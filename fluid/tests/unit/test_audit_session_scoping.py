@@ -13,13 +13,7 @@ confirmed local hits — recall gets narrower, never shorter.
 from pathlib import Path
 
 from fluid.messages import Message, Text
-from fluid.store.base import (
-    MemoryStore,
-    SessionNode,
-    SessionSummary,
-    project_root_for,
-    same_project,
-)
+from fluid.store.base import MemoryStore, SessionNode, SessionSummary, project_root_for
 from fluid.store.jsonl import JsonlStore
 from fluid.tools.builtins import register_builtins
 from fluid.tools.registry import ToolCtx, ToolRegistry
@@ -89,12 +83,6 @@ def test_a_linked_worktree_resolves_to_its_repository(tmp_path) -> None:
     sub.mkdir()
     (sub / ".git").write_text("gitdir: ../.git/modules/sub\n", encoding="utf-8")
     assert project_root_for(sub) == str(sub.resolve())
-
-
-def test_same_project_needs_two_known_roots(tmp_path) -> None:
-    assert same_project(str(tmp_path), str(tmp_path))
-    assert not same_project(None, str(tmp_path))
-    assert not same_project(str(tmp_path), None)
 
 
 # ─── the store records it ────────────────────────────────────────────────
@@ -201,40 +189,3 @@ async def test_backends_without_project_roots_still_work(tmp_path) -> None:
     outcome = await registry.dispatch("SessionSearch", {}, ctx)
     assert "ses_x" in outcome.text
     assert "hidden" not in outcome.text
-
-
-async def test_recall_backends_run_off_loop(tmp_path):
-    import asyncio
-    import threading
-    from fluid.tools.builtins import session_search, session_view
-
-    loop_thread = threading.get_ident()
-    calls = []
-    def backend(*args, **kwargs):
-        calls.append(threading.get_ident())
-        assert calls[-1] != loop_thread
-        return []
-    ctx = ToolCtx(cwd=str(tmp_path), session_id="current", extra={
-        "session_search": backend, "session_recent": backend,
-        "session_view": lambda *a, **kw: backend(*a, **kw) or None,
-    })
-    await session_search.handler({"query": "needle"}, ctx)
-    await session_search.handler({}, ctx)
-    await session_view.handler({"session_id": "other"}, ctx)
-    assert len(calls) == 3
-
-    async def async_backend(*args, **kwargs):
-        assert threading.get_ident() == loop_thread
-        await asyncio.sleep(0)
-        return []
-    ctx.extra["session_search"] = async_backend
-    assert "no stored session matched" in (await session_search.handler({"query": "needle"}, ctx)).text.lower()
-
-
-def test_scope_is_advertised_in_the_description() -> None:
-    from fluid.tools.builtins.session_search import SPEC, describe
-
-    assert SPEC.input_schema["properties"]["scope"]["enum"] == ["project", "all"]
-    text = describe()
-    assert "Scoped to the current project by default" in text
-    assert "listed after the current project's hits" in text

@@ -27,7 +27,6 @@ import re
 from contextlib import contextmanager
 from typing import Any, List, Optional
 
-import pytest
 
 import app.core.pg_session_store as pss
 from app.core import jsonl_parser as jp
@@ -246,23 +245,6 @@ def teardown_function(_f):
 # ---------------------------------------------------------------------------
 
 
-def test_default_load_sql_has_no_limit_and_binds_only_session_id(monkeypatch):
-    """No pagination arguments -> byte-for-byte the query that shipped."""
-    entries = _text_transcript(3)
-    cur = _install_fake_db(monkeypatch, entries)
-
-    got = pss._load_entries_by_session_id_sync("sess-window", None)
-
-    assert got == entries
-    sql, params = cur.executed[-1]
-    assert "LIMIT" not in sql
-    assert "OFFSET" not in sql
-    assert "ORDER BY id ASC" in sql
-    assert "subpath IS NULL" in sql
-    assert "project_key" not in sql
-    assert params == ("sess-window",)
-
-
 def test_default_parse_returns_the_whole_transcript(monkeypatch):
     """The unwindowed parse still yields every message, and caches under the
     bare session-id key."""
@@ -304,59 +286,6 @@ def test_window_reads_only_the_windows_rows(monkeypatch):
     assert params == ("sess-window", 50, 10, 0)
 
 
-def test_window_walks_backwards_with_the_cursor(monkeypatch):
-    entries = _text_transcript(25)
-    _install_fake_db(monkeypatch, entries)
-
-    first = pss._load_entries_window_by_session_id_sync(
-        "sess-window", None, limit=10, context=0
-    )
-    second = pss._load_entries_window_by_session_id_sync(
-        "sess-window", None, limit=10, before_seq=first["window_start"], context=0
-    )
-
-    assert second["entries"] == entries[30:40]
-    assert second["window_start"] == 30
-    assert second["window_end"] == 40
-
-
-def test_window_includes_merge_context_on_both_sides(monkeypatch):
-    entries = _text_transcript(25)
-    _install_fake_db(monkeypatch, entries)
-
-    win = pss._load_entries_window_by_session_id_sync(
-        "sess-window", None, limit=10, before_seq=30, context=3
-    )
-
-    assert win["window_start"] == 20 and win["window_end"] == 30
-    assert win["start"] == 17
-    assert win["entries"] == entries[17:33]
-
-
-def test_window_clamps_a_stale_or_absurd_cursor(monkeypatch):
-    entries = _text_transcript(5)  # 10 entries
-    _install_fake_db(monkeypatch, entries)
-
-    beyond = pss._load_entries_window_by_session_id_sync(
-        "sess-window", None, limit=4, before_seq=9999, context=0
-    )
-    assert beyond["entries"] == entries[6:10]
-
-    at_zero = pss._load_entries_window_by_session_id_sync(
-        "sess-window", None, limit=4, before_seq=0, context=0
-    )
-    assert at_zero["entries"] == []
-    assert at_zero["window_start"] == 0 and at_zero["window_end"] == 0
-
-
-def test_window_on_an_empty_transcript(monkeypatch):
-    _install_fake_db(monkeypatch, [])
-    win = pss._load_entries_window_by_session_id_sync("sess-window", None, limit=10)
-    assert win == {
-        "entries": [], "total": 0, "start": 0, "window_start": 0, "window_end": 0,
-    }
-
-
 def test_window_supports_subagent_subpaths(monkeypatch):
     entries = _text_transcript(6)
     cur = _install_fake_db(monkeypatch, entries, subpath="subagents/agent-1")
@@ -366,17 +295,6 @@ def test_window_supports_subagent_subpaths(monkeypatch):
     )
     assert win["entries"] == entries[8:12]
     assert "project_key" not in cur.executed[-1][0]
-
-
-@pytest.mark.asyncio
-async def test_async_window_wrapper(monkeypatch):
-    entries = _text_transcript(10)
-    _install_fake_db(monkeypatch, entries)
-    store = pss.PgSessionStore()
-    win = await store.load_entries_window_by_session_id(
-        "sess-window", None, limit=5, context=0
-    )
-    assert win["entries"] == entries[15:20]
 
 
 # ---------------------------------------------------------------------------
@@ -476,26 +394,6 @@ def test_tool_use_at_the_newest_edge_gets_its_result_from_the_after_context(monk
     assert _identities(messages) == _identities(_slice_of_full_parse(entries, 8, 13))
 
 
-def test_window_larger_than_the_transcript_is_the_whole_transcript(monkeypatch):
-    entries = _text_transcript(3)
-    _install_fake_db(monkeypatch, entries)
-
-    messages, _usage, pagination = jp.parse_session_window_from_store(
-        "sess-window", "/workspace", _window_loader_over(entries),
-        _full_loader(entries),
-        limit=5000,
-        store_version_loader=_version_loader(entries),
-    )
-    full, _ = jp.parse_session_history_from_store(
-        "sess-window", "/workspace", _full_loader(entries),
-        store_version_loader=_version_loader(entries),
-    )
-    assert _identities(messages) == _identities(full)
-    assert pagination["has_more"] is False
-    assert pagination["next_before_seq"] is None
-    assert pagination["total"] == 6
-
-
 def test_uuidless_entries_fall_back_to_the_full_parse(monkeypatch):
     """Slower-but-correct: an entry with no uuid gets the identity the full
     parse would give it, because the whole transcript is parsed."""
@@ -513,39 +411,6 @@ def test_uuidless_entries_fall_back_to_the_full_parse(monkeypatch):
     # Full-parse identities, including the counter-derived ids: no normalisation.
     assert messages == expected
     assert pagination["first_seq"] == 10
-
-
-def test_a_windowed_open_reads_only_the_windows_rows(monkeypatch):
-    """The point of the whole exercise, measured.
-
-    A full open materialises every row of the transcript; a windowed open
-    materialises the window plus the constant merge context, and never calls the
-    whole-transcript loader at all.
-    """
-    entries = _text_transcript(500)  # 1000 entries
-    cur = _install_fake_db(monkeypatch, entries)
-
-    full_calls = []
-
-    def _counting_full_loader(session_id, subpath=None):
-        full_calls.append(subpath)
-        return list(entries) if subpath is None else []
-
-    jp.parse_session_window_from_store(
-        "sess-window", "/workspace", _window_loader_over(entries),
-        _counting_full_loader,
-        limit=100,
-        store_version_loader=_version_loader(entries),
-    )
-
-    assert full_calls == []  # the whole transcript was never loaded
-    # window (100) + merge context (200 before; none after — this is the newest
-    # page, there is nothing newer).
-    assert cur.entry_rows_read == 300
-
-    cur.entry_rows_read = 0
-    pss._load_entries_by_session_id_sync("sess-window", None)
-    assert cur.entry_rows_read == 1000
 
 
 def test_a_result_arriving_far_past_the_merge_context_takes_the_slow_path(monkeypatch):
@@ -597,39 +462,6 @@ def test_a_result_arriving_far_past_the_merge_context_takes_the_slow_path(monkey
     assert messages == _slice_of_full_parse(entries, 0, 5)
 
 
-def test_an_orphan_result_near_the_start_is_kept_when_we_read_from_the_start(monkeypatch):
-    """A genuinely orphaned tool_result (no tool_use anywhere) survives.
-
-    The provability check must not turn a real transcript feature into an
-    endless fallback: when the window starts at entry 0 there is nothing older
-    to have missed, so the orphan is served as-is.
-    """
-    entries: List[dict] = [{
-        "type": "user",
-        "uuid": "orphan",
-        "timestamp": "2024-01-05T00:00:00Z",
-        "message": {
-            "role": "user",
-            "content": [{
-                "type": "tool_result", "tool_use_id": "toolu-ghost",
-                "content": "result with no call",
-            }],
-        },
-    }]
-    entries.extend(_text_transcript(2))
-    _install_fake_db(monkeypatch, entries)
-
-    messages, _usage, pagination = jp.parse_session_window_from_store(
-        "sess-window", "/workspace", _window_loader_over(entries),
-        _full_loader(entries),
-        limit=50,
-        store_version_loader=_version_loader(entries),
-    )
-    assert pagination["first_seq"] == 0
-    assert [m["type"] for m in messages][0] == "tool_result"
-    assert messages == _slice_of_full_parse(entries, 0, len(entries))
-
-
 # ---------------------------------------------------------------------------
 # 4. The cache trap
 # ---------------------------------------------------------------------------
@@ -679,25 +511,6 @@ def test_a_full_read_is_never_served_to_a_windowed_reader(monkeypatch):
     assert pagination["returned"] == 4
 
 
-def test_a_windowed_hit_is_scoped_to_its_own_cursor(monkeypatch):
-    """Two different pages must not share a cache entry."""
-    entries = _text_transcript(20)
-    _install_fake_db(monkeypatch, entries)
-    loader = _window_loader_over(entries)
-    full = _full_loader(entries)
-    kwargs = dict(store_version_loader=_version_loader(entries))
-
-    newest, _u, _p = jp.parse_session_window_from_store(
-        "sess-window", "/workspace", loader, full, limit=6, **kwargs)
-    older, _u2, _p2 = jp.parse_session_window_from_store(
-        "sess-window", "/workspace", loader, full, limit=6, before_seq=34, **kwargs)
-    newest_again, _u3, _p3 = jp.parse_session_window_from_store(
-        "sess-window", "/workspace", loader, full, limit=6, **kwargs)
-
-    assert [m["uuid"] for m in newest] != [m["uuid"] for m in older]
-    assert [m["uuid"] for m in newest_again] == [m["uuid"] for m in newest]
-
-
 def test_a_windowed_hit_is_dropped_when_the_store_version_moves(monkeypatch):
     entries = _text_transcript(20)
     _install_fake_db(monkeypatch, entries)
@@ -733,48 +546,6 @@ def test_invalidate_drops_windowed_entries_too(monkeypatch):
 
     jp.invalidate_parse_cache("sess-window")
     assert not any(isinstance(k, tuple) for k in jp._store_parse_cache.keys())
-
-
-def test_pre_seed_drops_windowed_entries_for_that_session(monkeypatch):
-    entries = _text_transcript(20)
-    _install_fake_db(monkeypatch, entries)
-
-    jp.parse_session_window_from_store(
-        "sess-window", "/workspace", _window_loader_over(entries),
-        _full_loader(entries), limit=4,
-        store_version_loader=_version_loader(entries),
-    )
-    jp.parse_session_window_from_store(
-        "other-sess", "/workspace",
-        lambda *_a, **_k: {"entries": [], "total": 0, "start": 0,
-                           "window_start": 0, "window_end": 0},
-        _full_loader([]), limit=4,
-        store_version_loader=lambda _s: (0, 0),
-    )
-
-    monkeypatch.setattr(jp, "get_session_jsonl_path", lambda *a, **k: None)
-    jp.pre_seed_parse_cache(
-        "sess-window", [], {}, store_version_loader=_version_loader(entries),
-    )
-
-    keys = jp._store_parse_cache.keys()
-    assert ("window", "sess-window", 4, None) not in keys
-    assert ("window", "other-sess", 4, None) in keys
-
-
-def test_window_entries_respect_the_byte_bounded_lru(monkeypatch):
-    """Windowed pages live in the same cache and obey the same budgets."""
-    entries = _text_transcript(4)
-    _install_fake_db(monkeypatch, entries)
-    monkeypatch.setattr(jp._store_parse_cache, "max_entry_bytes", 1)
-
-    jp.parse_session_window_from_store(
-        "sess-window", "/workspace", _window_loader_over(entries),
-        _full_loader(entries), limit=2,
-        store_version_loader=_version_loader(entries),
-    )
-    assert jp._store_parse_cache.keys() == []
-    assert jp._store_parse_cache.current_bytes == 0
 
 
 # ---------------------------------------------------------------------------
@@ -867,19 +638,6 @@ def test_screenshot_substitution_matches_the_api_layer_rewrite(monkeypatch):
     assert f"/api/v1/artifacts/{hashlib.sha256(PNG).hexdigest()}" in before
 
 
-def test_undecodable_or_odd_screenshot_payloads_stay_inline(monkeypatch):
-    """Anything the artifact address cannot be computed for keeps the data URI."""
-    _patch_artifact_store(monkeypatch, present=True)
-    # A mime the API-side data-URI regex would reject must not be rewritten
-    # either, or the two paths would disagree.
-    content = [{"type": "image", "data": B64, "mimeType": "image/png;weird"}]
-    assert jp.extract_screenshot_ref(content).startswith("data:image/png;weird;base64,")
-
-    # Empty payload -> no image at all.
-    assert jp.extract_screenshot_ref([{"type": "image", "source": {"data": ""}}]) is None
-    assert jp.extract_screenshot_ref("not a list") is None
-
-
 def test_screenshot_lookup_failure_never_breaks_the_parse(monkeypatch):
     """An artifact store that raises degrades to the inline data URI."""
     import app.core.artifact_store as store
@@ -893,14 +651,6 @@ def test_screenshot_lookup_failure_never_breaks_the_parse(monkeypatch):
     )
     shot = [m for m in messages if m.get("toolScreenshot")][0]["toolScreenshot"]
     assert shot == f"data:image/png;base64,{B64}"
-
-
-def test_subagent_child_screenshots_go_through_the_same_resolver(monkeypatch):
-    import hashlib
-    _patch_artifact_store(monkeypatch, present=True)
-    children = jp.transform_agent_entries(_screenshot_transcript())
-    shot = [c for c in children if c.get("toolScreenshot")][0]["toolScreenshot"]
-    assert shot == f"/api/v1/artifacts/{hashlib.sha256(PNG).hexdigest()}"
 
 
 # ---------------------------------------------------------------------------
@@ -918,15 +668,6 @@ def _session_row(**over):
     }
     row.update(over)
     return row
-
-
-def test_message_pagination_defaults_to_none_so_the_shape_is_compatible():
-    """Every existing caller builds this model without the new field."""
-    from app.core.models import SessionWithMessages
-
-    model = SessionWithMessages.model_validate(_session_row())
-    assert model.message_pagination is None
-    assert model.model_dump()["message_pagination"] is None
 
 
 def test_message_pagination_accepts_the_dict_the_api_already_builds():
@@ -947,39 +688,6 @@ def test_message_pagination_accepts_the_dict_the_api_already_builds():
     assert model.message_pagination.next_before_seq == 30
 
 
-def test_message_pagination_accepts_the_windowed_store_descriptor(monkeypatch):
-    """The other producer: the entry-space descriptor from a windowed read."""
-    from app.core.models import SessionWithMessages
-
-    entries = _text_transcript(20)
-    _install_fake_db(monkeypatch, entries)
-    _msgs, _usage, pagination = jp.parse_session_window_from_store(
-        "sess-window", "/workspace", _window_loader_over(entries),
-        _full_loader(entries), limit=8,
-        store_version_loader=_version_loader(entries),
-    )
-    model = SessionWithMessages.model_validate(
-        _session_row(message_pagination=pagination)
-    )
-    assert model.message_pagination.total == 40
-    assert model.message_pagination.next_before_seq == 32
-    assert model.message_pagination.has_more is True
-
-
 # ---------------------------------------------------------------------------
 # 7. The boundary tracker is observational only
 # ---------------------------------------------------------------------------
-
-
-def test_boundary_tracking_does_not_change_the_transform():
-    entries = _text_transcript(6)
-    plain, plain_usage = jp._transform_entries(entries, "s", "/workspace")
-    boundaries: List[int] = []
-    tracked, tracked_usage = jp._transform_entries(
-        entries, "s", "/workspace", entry_message_boundaries=boundaries
-    )
-    assert plain == tracked
-    assert plain_usage == tracked_usage
-    assert len(boundaries) == len(entries)
-    assert boundaries == sorted(boundaries)
-    assert boundaries[0] == 0

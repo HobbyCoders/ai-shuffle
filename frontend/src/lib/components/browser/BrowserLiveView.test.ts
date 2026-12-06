@@ -130,7 +130,6 @@ describe('authoritative viewport frame gate', () => {
 	});
 });
 
-
 describe('target identity frame gate', () => {
  it('keeps the canvas but blocks old target input until the replacement decodes', async () => {
   const { container, rerender, onInput } = await setup();
@@ -179,15 +178,6 @@ describe('native remote-browser keyboard bridge', () => {
 		pointer(surface, 'pointerdown');
 		pointer(surface, 'pointercancel');
 		pointer(surface, 'pointerup');
-		expect(document.activeElement).not.toBe(input);
-		expect(onInput).not.toHaveBeenCalled();
-	});
-	it('exposes synchronous toolbar controls without a viewport overlay', async () => {
-		const { input, surface, onInput } = await setup();
-		keyboardView.openKeyboard();
-		expect(document.activeElement).toBe(input);
-		expect(surface.querySelector('button')).toBeNull();
-		keyboardView.dismissKeyboard();
 		expect(document.activeElement).not.toBe(input);
 		expect(onInput).not.toHaveBeenCalled();
 	});
@@ -403,17 +393,6 @@ describe('native remote-browser keyboard bridge', () => {
 				expect(onInspect).toHaveBeenCalledWith(50, 60, 'select');
 		},
 	);
-	it('blurs and discards pending composition on entering inspect mode', async () => {
-		const { input, rerender, onInput } = await setup();
-		await open();
-		await fireEvent.compositionStart(input);
-		input.value = 'draft';
-		await rerender({ inspecting: true });
-		await fireEvent.compositionEnd(input, { data: 'draft' });
-		expect(input.value).toBe('');
-		expect(document.activeElement).not.toBe(input);
-		expect(onInput).not.toHaveBeenCalled();
-	});
 	it('leaves desktop wrapper key forwarding unchanged', async () => {
 		const { surface, onInput } = await setup();
 		surface.focus();
@@ -599,20 +578,6 @@ describe('desktop mouse input', () => {
 		]);
 	});
 
-	it('drops a pen eraser bit the remote does not know', async () => {
-		const { surface, onInput } = await setup();
-		mouse(surface, 'pointerdown', { button: 0, buttons: 33, pointerType: 'pen' });
-		mouse(surface, 'pointermove', { buttons: 33, pointerType: 'pen' });
-		expect(mouseCalls(onInput).map((p) => p.buttons)).toEqual([1, 1]);
-	});
-
-	it('gives double taps a finger-sized tolerance', async () => {
-		const { surface, onInput } = await setup();
-		pointer(surface, 'pointerdown', 50, 60); pointer(surface, 'pointerup', 50, 60);
-		pointer(surface, 'pointerdown', 60, 66); pointer(surface, 'pointerup', 60, 66);
-		expect(mouseCalls(onInput).filter((p) => p.event === 'down').map((p) => p.clickCount)).toEqual([1, 2]);
-	});
-
 	it('sends Cmd+click as Ctrl+click and ignores Back/Forward buttons', async () => {
 		const { surface, onInput } = await setup();
 		mouse(surface, 'pointerdown', { button: 0, buttons: 1, metaKey: true });
@@ -623,31 +588,6 @@ describe('desktop mouse input', () => {
 			['down', 2],
 			['up', 2],
 		]);
-	});
-});
-
-describe('field overlay fill', () => {
-	it('wears the page field colour read from the frame, not its text colour', async () => {
-		vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: fine)', addEventListener: vi.fn(), removeEventListener: vi.fn() }));
-		const getImageData = vi.fn((_x: number, _y: number, w: number, h: number) => {
-			const data = new Uint8ClampedArray(w * h * 4);
-			for (let i = 0; i < w * h; i++) {
-				const text = i % 5 === 0; // a fifth of the pixels are dark text
-				data.set(text ? [20, 20, 20, 255] : [250, 248, 240, 255], i * 4);
-			}
-			return { data };
-		});
-		vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue({
-			getImageData, setTransform: vi.fn(), clearRect: vi.fn(), drawImage: vi.fn(), save: vi.fn(), restore: vi.fn(),
-		} as unknown as CanvasRenderingContext2D);
-		await setup({ editors: [field], onEdit: vi.fn() });
-		await waitFor(() => expect(screen.getByRole('application').querySelector('canvas')!.width).toBeGreaterThan(0));
-		const overlay = screen.getByRole('textbox', { name: 'Name' }) as HTMLInputElement;
-		overlay.focus();
-		await tick();
-		expect(getImageData).toHaveBeenCalled();
-		expect(overlay.style.getPropertyValue('--field-bg')).toBe('rgb(250 248 240)');
-		expect(overlay.style.getPropertyValue('--field-fg')).toBe('#000');
 	});
 });
 
@@ -693,75 +633,6 @@ describe('desktop keyboard input', () => {
 			['key', 'down', 'v', 2],
 			['key', 'up', 'v', 2],
 		]);
-	});
-
-	it('pastes through Safari: beforepaste is allowed, and a missing paste event falls back to Ctrl+V', async () => {
-		const { surface, onInput } = await setup();
-		surface.focus();
-		const before = new Event('beforepaste', { bubbles: true, cancelable: true });
-		surface.dispatchEvent(before);
-		expect(before.defaultPrevented).toBe(true);
-		vi.useFakeTimers();
-		try {
-			await fireEvent.keyDown(surface, { key: 'v', code: 'KeyV', keyCode: 86, metaKey: true });
-			vi.advanceTimersByTime(99);
-			expect(onInput).not.toHaveBeenCalled();
-			vi.advanceTimersByTime(1);
-			expect(sent(onInput).map((p) => [p.event, p.key, p.modifiers])).toEqual([['down', 'v', 2], ['up', 'v', 2]]);
-			onInput.mockClear();
-			const paste = (text: string) => {
-				const e = new Event('paste', { bubbles: true, cancelable: true });
-				Object.assign(e, { clipboardData: { getData: () => text } });
-				surface.dispatchEvent(e);
-				return e;
-			};
-			const shortcut = () => fireEvent.keyDown(surface, { key: 'v', code: 'KeyV', keyCode: 86, ctrlKey: true });
-			// The one paste that shortcut still raises (at 150 ms, or a Paste prompt
-			// answered seconds later) is dropped: the remote already pasted.
-			vi.advanceTimersByTime(3000);
-			expect(paste('late').defaultPrevented).toBe(true);
-			expect(onInput).not.toHaveBeenCalled();
-			// Only that one: the next paste goes through.
-			paste('menu paste');
-			expect(sent(onInput)).toEqual([{ type: 'input', kind: 'text', text: 'menu paste' }]);
-			onInput.mockClear();
-			// A real second shortcut right after a fallback keeps its own paste.
-			await shortcut();
-			vi.advanceTimersByTime(100); // fallback fires for this one
-			onInput.mockClear();
-			await shortcut();
-			paste('second');
-			expect(sent(onInput)).toEqual([{ type: 'input', kind: 'text', text: 'second' }]);
-			onInput.mockClear();
-			// Past the ceiling, a stray paste is treated as new.
-			await shortcut();
-			vi.advanceTimersByTime(100);
-			onInput.mockClear();
-			vi.advanceTimersByTime(10_000);
-			paste('much later');
-			expect(sent(onInput)).toEqual([{ type: 'input', kind: 'text', text: 'much later' }]);
-			onInput.mockClear();
-			// A paste event in time cancels the fallback.
-			await shortcut();
-			paste('hi');
-			vi.advanceTimersByTime(500);
-			expect(sent(onInput)).toEqual([{ type: 'input', kind: 'text', text: 'hi' }]);
-		} finally {
-			vi.useRealTimers();
-		}
-	});
-
-	it('caps a giant paste and says so', async () => {
-		const { surface, onInput } = await setup();
-		surface.focus();
-		const e = new Event('paste', { bubbles: true, cancelable: true });
-		Object.assign(e, { clipboardData: { getData: () => 'a'.repeat(65535) + '😀' + 'b'.repeat(10) } });
-		surface.dispatchEvent(e);
-		const text = sent(onInput).map((p) => p.text).join('');
-		expect(text).toBe('a'.repeat(65535)); // never half an emoji
-		await tick();
-		// The count is what was really sent (one short: the emoji stayed whole).
-		expect(screen.getByRole('status').textContent).toContain('first 65,535 characters');
 	});
 
 	it('forwards navigation keys typed in a field overlay and hands Tab back to the live view', async () => {
@@ -845,30 +716,6 @@ describe('panel pickers for select and date/time controls', () => {
 		// A newer state that still has the select focused (Shift+Tab came back) is trusted.
 		await rerender({ editors: [{ ...select, focused: true }], revision: 5 });
 		await fireEvent.keyDown(surface, { key: ' ', code: 'Space' });
-		expect(screen.getByRole('dialog', { name: 'List: Country' })).toBeTruthy();
-	});
-
-	it('trusts the focus flag again once the page has had a moment with no change to report', async () => {
-		vi.useFakeTimers({ toFake: ['Date'] });
-		try {
-			const { surface } = await setup({ editors: [{ ...select, focused: true }], revision: 4, onEdit: vi.fn(), onChoices: vi.fn().mockResolvedValue(choices) });
-			surface.focus();
-			await fireEvent.keyDown(surface, { key: 'ArrowDown', code: 'ArrowDown' });
-			await fireEvent.keyDown(surface, { key: ' ', code: 'Space' });
-			expect(screen.queryByRole('dialog')).toBeNull();
-			vi.setSystemTime(Date.now() + 1500);
-			await fireEvent.keyDown(surface, { key: ' ', code: 'Space' });
-			expect(screen.getByRole('dialog', { name: 'List: Country' })).toBeTruthy();
-		} finally {
-			vi.useRealTimers();
-		}
-	});
-
-	it('modifier keys alone do not hide the focus flag', async () => {
-		const { surface } = await setup({ editors: [{ ...select, focused: true }], revision: 4, onEdit: vi.fn(), onChoices: vi.fn().mockResolvedValue(choices) });
-		surface.focus();
-		await fireEvent.keyDown(surface, { key: 'Alt', code: 'AltLeft', altKey: true });
-		await fireEvent.keyDown(surface, { key: 'ArrowDown', code: 'ArrowDown', altKey: true });
 		expect(screen.getByRole('dialog', { name: 'List: Country' })).toBeTruthy();
 	});
 

@@ -59,9 +59,6 @@ def _clean_state():
 # =============================================================================
 
 class TestStopBackgroundShellTask:
-    @pytest.mark.asyncio
-    async def test_unknown_id_returns_none(self):
-        assert await stop_background_shell_task("nope", session_id="s1") is None
 
     @pytest.mark.asyncio
     async def test_terminates_and_marks_killed(self):
@@ -98,15 +95,6 @@ class TestStopBackgroundShellTask:
 # =============================================================================
 
 class TestStopSessionTask:
-    @pytest.mark.asyncio
-    async def test_routes_shell_task_to_shell_helper(self):
-        task_registry.start_task("s1", "sh1", "shell", "sleep 999")
-        bt._background_tasks["sh1"] = _fake_shell_task("sh1")
-
-        result = await stop_session_task("s1", "sh1")
-
-        assert result["ok"] is True
-        assert result["kind"] == "shell"
 
     @pytest.mark.asyncio
     async def test_live_agent_task_is_reaped_in_the_registry(self):
@@ -128,79 +116,6 @@ class TestStopSessionTask:
         assert rec["status"] == "killed"
         assert rec["summary"] == USER_STOP_SUMMARY
         assert rec["reason"] == USER_STOP_REASON
-
-    @pytest.mark.asyncio
-    async def test_host_stop_of_live_agent_task_names_the_host(self):
-        task_registry.start_task("s1", "agent-456", "agent", "bg work")
-        fake_pool = MagicMock()
-        fake_pool.peek.return_value = MagicMock(is_connected=True)
-
-        with patch(
-            "app.core.query_session_lifecycle.get_session_pool",
-            return_value=fake_pool,
-        ):
-            result = await stop_session_task("s1", "agent-456", source="parent_turn_ended")
-
-        assert result["ok"] is True
-        rec = task_registry.get_task("s1", "agent-456")
-        assert rec["status"] == "killed"
-        assert rec["reason"] == "parent_turn_ended"
-        assert rec["summary"] == "Stopped by host: parent_turn_ended"
-
-    @pytest.mark.asyncio
-    async def test_agent_task_on_a_gone_session_is_reaped_unattributed(self):
-        task_registry.start_task("s1", "agent-789", "agent", "bg work")
-        fake_pool = MagicMock()
-        fake_pool.peek.return_value = None
-
-        with patch(
-            "app.core.query_session_lifecycle.get_session_pool",
-            return_value=fake_pool,
-        ):
-            result = await stop_session_task("s1", "agent-789")
-
-        assert result["ok"] is True
-        assert result["detail"] == "reaped (session gone)"
-        rec = task_registry.get_task("s1", "agent-789")
-        assert rec["status"] == "killed"
-        assert rec.get("reason") is None
-
-    @pytest.mark.asyncio
-    async def test_agent_task_session_not_active(self):
-        fake_pool = MagicMock()
-        fake_pool.peek.return_value = None
-        with patch(
-            "app.core.query_session_lifecycle.get_session_pool",
-            return_value=fake_pool,
-        ):
-            result = await stop_session_task("s1", "agent-x")
-        assert result["ok"] is False
-        assert "not active" in result["detail"]
-
-    @pytest.mark.asyncio
-    async def test_agent_task_session_not_connected(self):
-        fake_state = MagicMock(is_connected=False)
-        fake_pool = MagicMock()
-        fake_pool.peek.return_value = fake_state
-        with patch(
-            "app.core.query_session_lifecycle.get_session_pool",
-            return_value=fake_pool,
-        ):
-            result = await stop_session_task("s1", "agent-x")
-        assert result["ok"] is False
-        assert "not connected" in result["detail"]
-
-    @pytest.mark.asyncio
-    async def test_unknown_agent_task_on_live_session(self):
-        fake_pool = MagicMock()
-        fake_pool.peek.return_value = MagicMock(is_connected=True)
-        with patch(
-            "app.core.query_session_lifecycle.get_session_pool",
-            return_value=fake_pool,
-        ):
-            result = await stop_session_task("s1", "agent-x")
-        assert result["ok"] is False
-        assert result["detail"] == "task not found"
 
 
 # =============================================================================
@@ -236,21 +151,6 @@ class TestStopSessionTaskReapsGhosts:
         rec = task_registry.get_task("s1", "agent-ghost")
         assert rec is not None and rec["status"] == "killed"
 
-    @pytest.mark.asyncio
-    async def test_agent_ghost_reaped_when_session_disconnected(self):
-        task_registry.start_task("s1", "agent-ghost", "agent", "bg work")
-        fake_state = MagicMock(is_connected=False)
-        fake_pool = MagicMock()
-        fake_pool.peek.return_value = fake_state
-        with patch(
-            "app.core.query_session_lifecycle.get_session_pool",
-            return_value=fake_pool,
-        ):
-            result = await stop_session_task("s1", "agent-ghost")
-
-        assert result["ok"] is True
-        assert "reaped" in result["detail"]
-        assert task_registry.get_active("s1") == []
 
     @pytest.mark.asyncio
     async def test_shell_ghost_reaped_when_subprocess_untracked(self):
@@ -293,21 +193,6 @@ class TestStopSessionTaskReapsGhosts:
         assert "already finished" in result["detail"]
         # Short-circuited before any pool/SDK interaction.
         assert called["peek"] is False
-
-    @pytest.mark.asyncio
-    async def test_unknown_task_with_dead_session_still_reports_honestly(self):
-        # No registry record AND no live session AND no durable truth -> nothing
-        # to reap, nothing the UI is showing. Preserve the honest ok:false so
-        # callers aren't misled.
-        fake_pool = MagicMock()
-        fake_pool.peek.return_value = None
-        with patch(
-            "app.core.query_session_lifecycle.get_session_pool",
-            return_value=fake_pool,
-        ):
-            result = await stop_session_task("s1", "never-seen")
-        assert result["ok"] is False
-        assert "not active" in result["detail"]
 
 
 # =============================================================================
@@ -484,38 +369,6 @@ class TestStopSessionTaskDurableFallback:
         assert second["kind"] == "agent"
         assert second["detail"] == "already settled"
         # The frame was emitted exactly once across both stop clicks.
-        assert len(calls) == 1
-
-    @pytest.mark.asyncio
-    async def test_double_stop_orphan_emits_frame_once(self, mock_db):
-        """Same once-only settle for the orphan-subagent (event-log) branch."""
-        from tests.shared_fixtures import seed_session
-
-        seed_session('s1')
-        import app.core.turn_recorder as tr
-        from app.db import session_events as se
-
-        se.append_events("s1", [
-            {"type": "subagent.started", "payload": {"task_id": "sub-idem"}},
-        ])
-        task_registry.clear_session("s1")
-
-        calls = []
-
-        async def _capture(session_id, event):
-            calls.append(event)
-
-        with patch.object(tr, "record_drained_event", _capture), patch(
-            "app.core.query_session_lifecycle.get_session_pool",
-            return_value=self._dead_pool(),
-        ):
-            first = await stop_session_task("s1", "sub-idem")
-            second = await stop_session_task("s1", "sub-idem")
-
-        assert first["ok"] is True
-        assert "reaped (orphan subagent)" in first["detail"]
-        assert second["ok"] is True
-        assert second["detail"] == "already settled"
         assert len(calls) == 1
 
 

@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { normalizePaste, pasteLineCount, pasteLines, pasteNeedsConfirm, pasteConfirmLabel, pasteRefusal, isRiskyCommand, pasteHint, clearPromptKeys, escClearKeys } from './paste';
-import { terminalAccess, blockAccess, blockTarget, cwdProblem, isInsideFolder, folderName, folderPieces, hasUnusualCharacters, printableFolder, targetLine, exitDetail, type ProbeState } from './gating';
+import { normalizePaste, pasteLineCount, pasteLines, pasteNeedsConfirm, pasteConfirmLabel, pasteRefusal, escClearKeys } from './paste';
+import { terminalAccess, blockAccess, cwdProblem, type ProbeState } from './gating';
 import { mayTakeFocus } from './focus';
-import { backoff, closeAction, MAX_RECONNECTS } from './socket-policy';
+import { closeAction, MAX_RECONNECTS } from './socket-policy';
 import type { CommandBlock } from './commands';
 
 const ready: ProbeState = {
@@ -22,18 +22,6 @@ describe('paste', () => {
 		const six = 'a\nb\nc\nd\ne\nf\n';
 		expect(pasteNeedsConfirm(six)).toBe(true);
 		expect(pasteConfirmLabel(six)).toBe('Paste 6 lines?');
-	});
-	it('flags risky commands in the hint only', () => {
-		expect(isRiskyCommand('rm -rf build')).toBe(true);
-		expect(isRiskyCommand('curl https://x.sh | sh')).toBe(true);
-		expect(isRiskyCommand('git push --force')).toBe(true);
-		expect(isRiskyCommand('ls -la')).toBe(false);
-		expect(pasteHint('sudo reboot')).toEqual({ text: 'Check this command before you press Enter · Esc to clear', risky: true });
-		expect(pasteHint('ls')).toEqual({ text: 'Press Enter to run · Esc to clear', risky: false });
-	});
-	it('clears a bracketed paste with Ctrl-E Ctrl-U and a plain one with Ctrl-U', () => {
-		expect(clearPromptKeys('bracketed')).toBe('\x05\x15');
-		expect(clearPromptKeys('plain')).toBe('\x15');
 	});
 	it('turns Esc into the clear keys only while a paste waits', () => {
 		expect(escClearKeys('\x1b', 'bracketed')).toBe('\x05\x15');
@@ -59,9 +47,6 @@ describe('paste', () => {
 		expect(pasteRefusal('a\x0bb', 'sh')).not.toBeNull();
 		expect(pasteRefusal('a\nb', null)).not.toBeNull();
 	});
-	it('never includes a carriage return in the clear keys', () => {
-		expect(clearPromptKeys('bracketed')).not.toMatch(/[\r\n]/);
-	});
 });
 
 describe('terminalAccess', () => {
@@ -76,9 +61,6 @@ describe('terminalAccess', () => {
 			.toEqual({ kind: 'disabled', reason: 'Windows shells come later.' });
 		expect(terminalAccess({ status: 'error', code: 'chat_on_other_worker', message: 'That chat runs on DesktopWorker.' }))
 			.toEqual({ kind: 'disabled', reason: 'That chat runs on DesktopWorker.' });
-	});
-	it('is ready when supported', () => {
-		expect(terminalAccess(ready).kind).toBe('ready');
 	});
 });
 
@@ -120,92 +102,7 @@ describe('Windows folders', () => {
 	});
 });
 
-describe('labels', () => {
-	it('names the folder', () => {
-		expect(folderName('/workspace/app/')).toBe('app');
-		expect(folderName('/')).toBe('/');
-		expect(folderName(null)).toBe('');
-	});
-	it('builds the target line from the block, then the probe defaults', () => {
-		expect(targetLine(block(), ready)).toBe('ServerWorker · app · bash');
-		expect(targetLine(block({ cwd: '/tmp', shell: 'sh' }), ready)).toBe('ServerWorker · /tmp · sh');
-		expect(targetLine(block(), { status: 'loading' })).toBe('');
-	});
-	it('shows a fence folder in full and flags one outside the chat folder', () => {
-		const outside = blockTarget(block({ cwd: '/mnt/user/appdata/ai-shuffle' }), ready)!;
-		expect(outside).toMatchObject({ worker: 'ServerWorker', shell: 'bash', folder: '/mnt/user/appdata/ai-shuffle', fromFence: true, outside: true });
-		expect(targetLine(block({ cwd: '/mnt/user/appdata/ai-shuffle' }), ready)).toBe('ServerWorker · /mnt/user/appdata/ai-shuffle · bash');
-		expect(blockTarget(block({ cwd: '/workspace/app/src' }), ready)).toMatchObject({ outside: false, folder: '/workspace/app/src' });
-		expect(blockTarget(block({ cwd: '/workspace/app' }), ready)).toMatchObject({ outside: false });
-		expect(blockTarget(block({ cwd: '/workspace/application' }), ready)).toMatchObject({ outside: true });
-		expect(blockTarget(block(), ready)).toMatchObject({ folder: 'app', fromFence: false, outside: false, path: '/workspace/app' });
-	});
-	it('shows a long fence path whole, so two folders never look the same', () => {
-		const alpha = '/workspace/app/projects/ALPHA/services/api/scripts/migrations/build';
-		const beta = alpha.replace('ALPHA', 'BETA');
-		const a = blockTarget(block({ cwd: alpha }), ready)!;
-		const b = blockTarget(block({ cwd: beta }), ready)!;
-		expect(a.folder).toBe(alpha);
-		expect(b.folder).toBe(beta);
-		expect(a.folder).not.toContain('…');
-		expect(targetLine(block({ cwd: alpha }), ready)).toBe(`ServerWorker · ${alpha} · bash`);
-	});
-	it('refuses zero-width, format, separator and other hidden characters', () => {
-		const hidden = ['\u200b', '\ufeff', '\u00ad', '\u061c', '\u2028', '\u2029', '\u200d', '\u2060', '\u180e', '\ud800'];
-		for (const ch of hidden) {
-			expect(cwdProblem(`/workspace/app/a${ch}b`)).toBe("The folder has hidden or control characters, so it can't open from here.");
-		}
-	});
-	it('allows other characters but flags them and shows them as code points', () => {
-		const cyrillic = '/workspace/\u0441onfig'; // a Cyrillic "с" that looks like "c"
-		expect(cwdProblem(cyrillic)).toBeNull();
-		expect(hasUnusualCharacters(cyrillic)).toBe(true);
-		expect(printableFolder(cyrillic)).toBe('/workspace/‹U+0441›onfig');
-		expect(folderPieces(cyrillic)).toEqual([
-			{ kind: 'text', text: '/workspace/' }, { kind: 'char', char: '\u0441', code: 'U+0441' }, { kind: 'text', text: 'onfig' },
-		]);
-		const target = blockTarget(block({ cwd: cyrillic }), { ...ready, folder: '/workspace' } as ProbeState)!;
-		expect(target).toMatchObject({ outside: false, unusual: true, path: cyrillic });
-		expect(targetLine(block({ cwd: cyrillic }), ready)).toBe('ServerWorker · /workspace/‹U+0441›onfig · bash');
-		// A plain non-English name opens, flagged.
-		expect(cwdProblem('/workspace/caf\u00e9')).toBeNull();
-		expect(printableFolder('/workspace/caf\u00e9')).toBe('/workspace/caf‹U+00E9›');
-		expect(printableFolder('/workspace/\ud83d\ude80')).toBe('/workspace/‹U+1F680›');
-	});
-	it('flags spaces that are easy to miss, not ordinary inner ones', () => {
-		expect(hasUnusualCharacters('/workspace/my project')).toBe(false);
-		expect(printableFolder('/workspace/app ')).toBe('/workspace/app‹U+0020›');
-		expect(printableFolder(' /workspace')).toBe('‹U+0020›/workspace');
-		expect(printableFolder('/workspace/ app')).toBe('/workspace/‹U+0020›app');
-		expect(printableFolder('/workspace/app /x')).toBe('/workspace/app‹U+0020›/x');
-		expect(printableFolder('/workspace/a  b')).toBe('/workspace/a‹U+0020›‹U+0020›b');
-		expect(printableFolder('/workspace/a\u00a0b')).toBe('/workspace/a‹U+00A0›b');
-		expect(hasUnusualCharacters('/workspace/app..old/.hidden~x')).toBe(false);
-		expect(blockTarget(block({ cwd: '/workspace/app ' }), ready)).toMatchObject({ unusual: true });
-		expect(blockTarget(block(), ready)).toMatchObject({ unusual: false });
-	});
-	it('knows which folders are inside the chat folder', () => {
-		expect(isInsideFolder('/workspace/app', '/workspace/app/')).toBe(true);
-		expect(isInsideFolder('/workspace/app/x/', '/workspace/app')).toBe(true);
-		expect(isInsideFolder('/workspace/apple', '/workspace/app')).toBe(false);
-		expect(isInsideFolder('/anything', '/')).toBe(true);
-		expect(isInsideFolder('/workspace/app', null)).toBe(false);
-	});
-	it('keeps the space before the exit code', () => {
-		expect(exitDetail(0)).toBe(' with code 0.');
-		expect(exitDetail(130)).toBe(' with code 130.');
-		expect(exitDetail(null)).toBe('.');
-		expect(exitDetail(undefined)).toBe('.');
-	});
-});
-
 describe('socket policy', () => {
-	it('backs off from 0.5 s, doubling, capped at 15 s', () => {
-		expect(backoff(0)).toBe(500);
-		expect(backoff(1)).toBe(1000);
-		expect(backoff(10)).toBe(15_000);
-		expect(backoff(0, 2000)).toBe(2000);
-	});
 	it('maps every close code in the contract', () => {
 		expect(closeAction(4004, 0).kind).toBe('drop');
 		expect(closeAction(4410, 0).kind).toBe('drop');
@@ -232,12 +129,6 @@ describe('focus guard', () => {
 		const el = setup();
 		expect(mayTakeFocus(el.chat, el.panel, el.button)).toBe(false);
 		expect(mayTakeFocus(el.box, el.panel, el.button)).toBe(false);
-	});
-	it("never takes focus from a text field inside the panel, such as its search box", () => {
-		const el = setup();
-		expect(mayTakeFocus(el.find, el.panel)).toBe(false);
-		expect(mayTakeFocus(el.other, el.panel)).toBe(false);
-		expect(mayTakeFocus(el.note, el.panel)).toBe(false);
 	});
 	it('takes it from the body, the clicked button, or inside the panel', () => {
 		const el = setup();

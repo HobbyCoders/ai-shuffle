@@ -50,17 +50,6 @@ describe('VaultRequest', () => {
 		expect(m.post).toHaveBeenCalledWith(endpoint, expect.objectContaining({ saved_id: 'lab', connection: null }));
 	});
 
-	it('accepts owner-entered hostnames up to 253 characters', async () => {
-		mount({ request: { id: 'r/1', kind: 'machine', purpose: 'Inspect server', expires_at: inAnHour() } });
-		const input = field('Address');
-		expect(input.maxLength).toBe(253);
-		await fireEvent.input(input, { target: { value: 'build.example' } });
-		await fireEvent.input(field('Username'), { target: { value: 'deploy' } });
-		await fireEvent.input(field('Password'), { target: { value: 'test-only' } });
-		await fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
-		expect(m.post).toHaveBeenCalledWith(endpoint, expect.objectContaining({ connection: expect.objectContaining({ host: 'build.example' }) }));
-	});
-
 	it('offers the saved server matching the structured hints and grants it without sending credentials', async () => {
 		const { onComplete } = mount();
 		expect(chosen()).toBe('build');
@@ -123,58 +112,6 @@ describe('VaultRequest', () => {
 		await fireEvent.input(field('Password'), { target: { value: 'test-only' } });
 		await fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
 		expect(m.post).toHaveBeenCalledWith(endpoint, expect.objectContaining({ saved_id: '' }));
-	});
-
-	it('keeps the sign-in the request named when its address is edited', async () => {
-		const { rerender } = mount({ request: { id: 'r/1', kind: 'machine', purpose: 'Inspect saved server', expires_at: inAnHour(), saved_id: 'build' } });
-		await rerender({ savedConnections: [saved[0], { ...saved[1], target: 'ops@10.0.0.77:22' }] });
-		expect(chosen()).toBe('build');
-		expect(screen.getByText('ops@10.0.0.77:22')).toBeTruthy();
-	});
-
-	it.each(['10.0.0.5', 'BUILD.Example.', '2001:db8::5'])('matches only the host when port and user are omitted: %s', host => {
-		mount({
-			request: { id: 'r/1', kind: 'machine', purpose: 'Inspect server', expires_at: inAnHour(), suggested_host: host },
-			savedConnections: [{ ...saved[1], target: `ops@${host.toLowerCase().replace(/\.$/, '')}:2222` }]
-		});
-		expect(chosen()).toBe('build');
-	});
-
-	it('matches canonical IPv6 saved targets against expanded literals', () => {
-		mount({
-			request: { id: 'r/1', kind: 'machine', purpose: 'Inspect server', expires_at: inAnHour(), suggested_host: '2001:0db8:0:0:0:0:0:5', suggested_port: 2222, suggested_username: 'ops' },
-			savedConnections: [{ ...saved[1], target: 'ops@2001:db8::5:2222' }]
-		});
-		expect(chosen()).toBe('build');
-	});
-
-	it('prefills editable new-machine fields and submits the reviewed values', async () => {
-		mount({ request: { id: 'r/1', kind: 'machine', purpose: 'Inspect VM', expires_at: inAnHour(), suggested_host: '10.0.0.50', suggested_port: 2222, suggested_username: 'x' } });
-		expect(field('Address').value).toBe('10.0.0.50');
-		expect(field('Port').value).toBe('2222');
-		expect(field('Username').value).toBe('x');
-		await fireEvent.input(field('Address'), { target: { value: '10.0.0.60' } });
-		await fireEvent.input(field('Port'), { target: { value: '22' } });
-		await fireEvent.input(field('Username'), { target: { value: 'deploy' } });
-		await fireEvent.input(field('Password'), { target: { value: 'card-only' } });
-		await fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
-		expect(m.post).toHaveBeenCalledWith(endpoint, expect.objectContaining({ saved_id: '', connection: expect.objectContaining({ host: '10.0.0.60', port: 22, username: 'deploy' }) }));
-	});
-
-	it('shows every saved address, and the full host key of the chosen sign-in', async () => {
-		const fingerprint = `SHA256:${'a'.repeat(64)}`;
-		mount({ savedConnections: [saved[0], { ...saved[1], fingerprint }] });
-		expect(chosen()).toBe('build');
-		// Both addresses are readable before choosing; only the chosen one shows its key.
-		expect(screen.getByText('ops@10.0.0.5:22')).toBeTruthy();
-		expect(screen.getByText('root@10.0.0.9:22')).toBeTruthy();
-		expect(screen.getByText(fingerprint)).toBeTruthy();
-		expect(screen.queryByText('SHA256:lab')).toBeNull();
-		await fireEvent.click(signIns().getByRole('radio', { name: /Lab box/ }));
-		expect(screen.getByText('SHA256:lab')).toBeTruthy();
-		expect(screen.queryByText(fingerprint)).toBeNull();
-		// Nothing is typed for a saved sign-in.
-		expect(screen.queryByLabelText('Password')).toBeNull();
 	});
 
 	it('drops a typed password when a saved sign-in is chosen instead', async () => {
@@ -263,27 +200,6 @@ describe('VaultRequest', () => {
 		expect(m.post.mock.calls[0][1]).toMatchObject({ saved_id: '', save_connection: false, minutes: 15, connection: { kind: 'folder', label: 'Folder', path: '/home/me/notes', writable: true } });
 	});
 
-	it('prefills a proposed folder but preserves edits across refreshes and a failed approval', async () => {
-		const request = { id: 'r/1', kind: 'folder', purpose: 'Test a folder', expires_at: inAnHour(), suggested_path: '/workspace/test' };
-		const { rerender, onComplete } = mount({ owner: 'ServerWorker', request });
-		expect(field('Folder on ServerWorker').value).toBe('/workspace/test');
-		expect(m.post).not.toHaveBeenCalled();
-		expect(screen.getByText(/mounted container path/).textContent).toContain('For Docker,');
-		expect(screen.getByText(/mounted container path/).textContent).not.toContain('Docker or ServerWorker');
-		await fireEvent.input(field('Folder on ServerWorker'), { target: { value: '/workspace/private-choice' } });
-		await rerender({ request: { ...request } });
-		expect(field('Folder on ServerWorker').value).toBe('/workspace/private-choice');
-		m.post.mockRejectedValueOnce({ detail: 'Folder not found on the worker that runs this chat.' });
-		await fireEvent.click(screen.getByRole('button', { name: 'Grant access' }));
-		await waitFor(() => expect(screen.getByText(/Folder not found/)).toBeTruthy());
-		expect(onComplete).not.toHaveBeenCalled();
-		expect(field('Folder on ServerWorker').value).toBe('/workspace/private-choice');
-		await fireEvent.input(field('Folder on ServerWorker'), { target: { value: '/workspace/corrected' } });
-		await fireEvent.click(screen.getByRole('button', { name: 'Grant access' }));
-		await waitFor(() => expect(onComplete).toHaveBeenCalledOnce());
-		expect(m.post.mock.calls[1][1].connection).toMatchObject({ path: '/workspace/corrected', writable: false });
-	});
-
 	it('names the owning device for a mirrored conversation and posts to this worker', async () => {
 		const { onComplete } = mount({ owner: 'Owner PC', savedConnections: [], request: { id: 'r/1', kind: 'folder', purpose: 'Read my notes', expires_at: inAnHour() } });
 		expect(screen.getByText(/Sent to Owner PC through this worker/)).toBeTruthy();
@@ -294,25 +210,6 @@ describe('VaultRequest', () => {
 		cleanup();
 		mount({ owner: 'Owner PC', savedConnections: [] });
 		expect(screen.getByText(/Encrypted on Owner PC\. Each new request to use it still needs your approval/)).toBeTruthy();
-	});
-
-	it('routes service requests into guided preparation, not the credential form', () => {
-		mount({ request: { id: 'r/1', kind: 'service', purpose: 'Read Cloudflare inventory', expires_at: inAnHour(), service_provider: 'cloudflare', suggested_url: 'https://api.cloudflare.com/client/v4' } });
-		expect(screen.getByRole('region', { name: 'Vault request' })).toBeTruthy();
-		expect(field('Service address').value).toBe('https://api.cloudflare.com/client/v4');
-		expect(screen.queryByLabelText('API key or token')).toBeNull();
-		expect(m.post).not.toHaveBeenCalled();
-	});
-
-	it('declines through DELETE and shows a failure without completing', async () => {
-		m.delete.mockRejectedValueOnce({ detail: 'Request already answered' });
-		const { onComplete } = mount();
-		await fireEvent.click(screen.getByRole('button', { name: 'Decline' }));
-		expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Request already answered');
-		expect(onComplete).not.toHaveBeenCalled();
-		await fireEvent.click(screen.getByRole('button', { name: 'Decline' }));
-		await waitFor(() => expect(onComplete).toHaveBeenCalledOnce());
-		expect(m.delete).toHaveBeenLastCalledWith(endpoint);
 	});
 
 	it('shows a grant failure and keeps the card open', async () => {

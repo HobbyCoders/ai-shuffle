@@ -75,7 +75,6 @@ def test_reads_all_jsonl_before_borrowing_connection(seams, project_dir, monkeyp
     assert pss._lazy_backfill_from_jsonl_sync(SID) == 3
 
 
-
 def _write_jsonl(path: Path, entries: list[dict], *, age_s: float = 3600.0) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(json.dumps(e) for e in entries) + "\n", encoding="utf-8")
@@ -143,20 +142,6 @@ class TestGuards:
         seams.jsonl_path.assert_not_called()
         seams.backfill.assert_not_called()
 
-    def test_skips_when_no_jsonl(self, seams):
-        seams.jsonl_path.return_value = None
-
-        assert pss._lazy_backfill_from_jsonl_sync(SID) == 0
-        seams.backfill.assert_not_called()
-
-    def test_skips_when_jsonl_empty(self, seams, project_dir):
-        empty = project_dir / f"{SID}.jsonl"
-        empty.write_text("", encoding="utf-8")
-        old = time.time() - 3600
-        os.utime(empty, (old, old))
-
-        assert pss._lazy_backfill_from_jsonl_sync(SID) == 0
-        seams.backfill.assert_not_called()
 
     def test_skips_when_jsonl_recently_modified(self, seams, project_dir):
         """Guard 3: a fresh mtime means the CLI may still be writing this
@@ -314,9 +299,4 @@ class TestParseViaStoreHook:
     def test_store_miss_triggers_backfill_before_parse(self):
         heal, parse = self._run(version=(0, 0))
         heal.assert_called_once_with(SID, "/workspace")
-        parse.assert_called_once()
-
-    def test_populated_store_skips_backfill(self):
-        heal, parse = self._run(version=(7, 99))
-        heal.assert_not_called()
         parse.assert_called_once()

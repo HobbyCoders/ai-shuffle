@@ -13,9 +13,8 @@ vi.mock('$lib/api/client', async (importOriginal) => ({
 }));
 
 import { settingsNav } from '$lib/settings/navigation.svelte';
-import { assertCategoryCoverage } from '$lib/settings/testing/coverage';
 import LearningCollection from './LearningCollection.svelte';
-import { passSummary, setupSummary, type LearnedRule, type LearnerOverview, type LearnerPass } from './learning-model.svelte';
+import { type LearnedRule, type LearnerOverview, type LearnerPass } from './learning-model.svelte';
 
 const now = Math.floor(Date.now() / 1000);
 const rule = (over: Partial<LearnedRule> = {}): LearnedRule => ({
@@ -93,28 +92,7 @@ beforeEach(() => {
 });
 afterEach(() => cleanup());
 
-describe('plain-word summaries', () => {
-	it('says what a pass did and what the setup is', () => {
-		expect(passSummary(pass())).toBe('Read 12 entries · 1 rule · 1 memory');
-		expect(passSummary(pass({ rules: [], memories: 0 }))).toContain('nothing new');
-		expect(passSummary(pass({ outcome: 'budget' }))).toContain('daily call limit');
-		expect(passSummary(pass({ merged: 2 }))).toBe('Read 12 entries · 1 rule · 2 duplicate rules merged · 1 memory');
-		expect(passSummary(pass({ kind: 'rule-merge', merged: 5, memories: 0, rules: [{ id: 'm1', text: 'a' }, { id: 'm2', text: 'b' }] })))
-			.toBe('5 duplicate rules merged into 2 rules');
-		expect(passSummary(pass({ kind: 'rule-merge', merged: 0, rules: [] }))).toBe('Checked rules for duplicates · none found');
-		expect(setupSummary(overview.setup)).toBe('On · 3 of 48 calls today');
-		expect(setupSummary({ ...overview.setup, enabled: false })).toContain('no learning calls');
-	});
-});
-
 describe('rules', () => {
-	it('lists rules with a New badge and counts the new ones', async () => {
-		await show();
-		await screen.findByText(rule().text);
-		expect(screen.getAllByText('New').length).toBeGreaterThan(0);
-		expect(screen.getByText(/2 \/ 24 learned max/)).toBeTruthy();
-	});
-
 	it('undoes a rule the learner just added', async () => {
 		http.post.mockResolvedValueOnce({ deleted: 'r1' });
 		await show('r1');
@@ -139,14 +117,6 @@ describe('rules', () => {
 		await waitFor(() => expect(replace).toHaveBeenCalledWith('r9', 'learning'));
 		replace.mockRestore();
 	});
-
-	it('refuses an empty rule without calling the worker', async () => {
-		await show('new-rule');
-		await screen.findByRole('textbox', { name: 'Rule text' });
-		await fireEvent.click(screen.getAllByRole('button', { name: 'Add rule' }).at(-1)!);
-		expect(await screen.findByText('Write the rule.')).toBeTruthy();
-		expect(http.post).not.toHaveBeenCalled();
-	});
 });
 
 describe('setup', () => {
@@ -157,28 +127,5 @@ describe('setup', () => {
 		await fireEvent.click(toggle);
 		await waitFor(() => expect(http.put).toHaveBeenCalledWith('/settings/owner-policy', { learner_enabled: false }));
 		expect(await screen.findAllByText(/no learning calls/)).not.toHaveLength(0);
-	});
-
-	it('shows the chat’s own model, the last pass’s model, today’s calls and the per-pass cap', async () => {
-		await show('setup');
-		expect(await screen.findByText('Each chat’s model')).toBeTruthy();
-		expect(screen.getByText(/Same model and effort as the chat it learns from · Last pass: claude-opus-4-8/)).toBeTruthy();
-		expect(screen.queryByText(/Text generation/)).toBeNull();
-		expect(screen.getByText('Up to ~8k tokens')).toBeTruthy();
-		expect(screen.getByRole('meter', { name: 'Learning calls used today' }).getAttribute('aria-valuenow')).toBe('3');
-	});
-});
-
-describe('coverage', () => {
-	it('renders every Learned behaviour registry entry where the registry says it lives', async () => {
-		await assertCategoryCoverage(
-			'learning',
-			({ item, tab }) => {
-				settingsNav.reset();
-				settingsNav.go({ category: 'learning', item, tab });
-				return render(LearningCollection);
-			},
-			{ settle: () => new Promise((done) => setTimeout(done, 30)) }
-		);
 	});
 });

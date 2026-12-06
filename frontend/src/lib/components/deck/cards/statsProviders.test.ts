@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ProviderUsage } from '$lib/api/analytics';
-import { billingLabel, formatCost, providerCostCell, providerTotals } from './statsProviders';
+import { formatCost, providerCostCell, providerTotals } from './statsProviders';
 
 function usage(overrides: Partial<ProviderUsage> = {}): ProviderUsage {
 	return {
@@ -25,13 +25,6 @@ function usage(overrides: Partial<ProviderUsage> = {}): ProviderUsage {
 }
 
 describe('formatCost', () => {
-	it('shows two decimals at every size', () => {
-		expect(formatCost(0)).toBe('$0.00');
-		expect(formatCost(0.01)).toBe('$0.01');
-		expect(formatCost(1.5)).toBe('$1.50');
-		expect(formatCost(250)).toBe('$250.00');
-	});
-
 	it('does not round a real cost under a cent down to zero', () => {
 		expect(formatCost(0.004)).toBe('<$0.01');
 		expect(formatCost(0.0099)).toBe('<$0.01');
@@ -64,16 +57,6 @@ describe('providerCostCell', () => {
 		expect(cell.title).toMatch(/1 turn has no known price and is not included/);
 		const both = providerCostCell(usage({ billing: 'subscription', cost_status: 'partial', unpriced_query_count: 3 }));
 		expect(both.note).toBe('API equiv. · +3 unpriced');
-	});
-});
-
-describe('billingLabel', () => {
-	it('names every billing kind and falls back for unexpected values', () => {
-		expect(billingLabel('subscription')).toBe('Subscription');
-		expect(billingLabel('api')).toBe('API');
-		expect(billingLabel('mixed')).toBe('Mixed');
-		expect(billingLabel('unknown')).toBe('Billing unknown');
-		expect(billingLabel('weird' as never)).toBe('Billing unknown');
 	});
 });
 

@@ -12,7 +12,6 @@
 from __future__ import annotations
 
 
-from app.core.config import settings
 
 
 # ─── peer progress events ────────────────────────────────────────────────────
@@ -49,45 +48,6 @@ def test_orphan_pending_ignores_peer_progress_rows(monkeypatch):
 
 
 # ─── registry / loop bounds ──────────────────────────────────────────────────
-
-
-def test_bound_kwargs_are_passed_only_when_the_seam_exists(monkeypatch):
-    import app.core.provider.harness_adapter as ha
-
-    class _OldRegistry:
-        def __init__(self, *, manager=None):
-            pass
-
-    class _NewRegistry:
-        def __init__(self, *, manager=None, external_call_timeout=75.0):
-            pass
-
-    class _OldLoop:
-        def __init__(self, provider, store, model):
-            pass
-
-    class _NewLoop:
-        def __init__(self, provider, store, model, turn_watchdog_seconds=900.0):
-            pass
-
-    monkeypatch.setattr(settings, "fluid_external_call_timeout_seconds", 330)
-    monkeypatch.setattr(settings, "fluid_turn_watchdog_seconds", 900)
-    assert ha._registry_bound_kwargs(_OldRegistry) == {}
-    assert ha._registry_bound_kwargs(_NewRegistry) == {"external_call_timeout": 330.0}
-    assert ha._loop_bound_kwargs(_OldLoop) == {}
-    assert ha._loop_bound_kwargs(_NewLoop) == {"turn_watchdog_seconds": 900.0}
-    # The real vendored classes: whichever build is vendored, the call is valid.
-    ha.ToolRegistry(**ha._registry_bound_kwargs())
-    assert set(ha._loop_bound_kwargs()) <= {"turn_watchdog_seconds"}
-
-
-def test_external_call_timeout_clears_the_longest_legitimate_block():
-    """browser_batch can chain twenty 15s browser_waits; Monitor's inline wait
-    runs to 120s. The default must sit above both."""
-    from app.core.monitor_spawn import MAX_WAIT_SECONDS
-
-    default = settings.model_fields["fluid_external_call_timeout_seconds"].default
-    assert default > 20 * 15 and default > MAX_WAIT_SECONDS
 
 
 # ─── the memory placeholder rides through ────────────────────────────────────

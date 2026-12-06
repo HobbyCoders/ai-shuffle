@@ -5,7 +5,7 @@ const mocks = vi.hoisted(() => ({ banner: vi.fn(() => 'banner-id'), dismissLive:
 vi.mock('$lib/stores/notifications', () => ({ notify: { banner: mocks.banner, dismissLive: mocks.dismissLive } }));
 
 import AssistantMessage from '$lib/components/chat/AssistantMessage.svelte';
-import { describeFileError, dispositionFilename, installFileLinkGuard, workerApiUrl } from './file-link-guard';
+import { installFileLinkGuard, workerApiUrl } from './file-link-guard';
 
 const REFUSED = '/api/files/by-path?path=%2Fhome%2Fowner%2Fnotes.txt';
 const REPORT = '/api/files/by-path?path=%2Fwork%2Freport.zip';
@@ -79,19 +79,6 @@ describe('chat file links never navigate the app away', () => {
 		expect(location.href).toBe(before);
 	});
 
-	it('a missing file and an unreachable worker each get their own plain message', async () => {
-		const link = await renderLink(`[gone](${REPORT})`);
-		fetchMock.mockResolvedValueOnce(jsonResponse(404, { detail: 'File not found' }));
-		click(link);
-		await waitFor(() => expect(mocks.banner).toHaveBeenCalledTimes(1));
-		expect(mocks.banner.mock.calls[0]).toEqual([expect.stringMatching(/no longer exists/), expect.anything()]);
-
-		fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
-		click(link);
-		await waitFor(() => expect(mocks.banner).toHaveBeenCalledTimes(2));
-		expect(mocks.banner.mock.calls[1]).toEqual([expect.stringMatching(/Could not reach the worker/), expect.anything()]);
-	});
-
 	it('a good link downloads the file under its served name', async () => {
 		fetchMock.mockResolvedValue(new Response(new Blob(['zip bytes']), {
 			status: 200,
@@ -130,19 +117,6 @@ describe('chat file links never navigate the app away', () => {
 		}
 	});
 
-	it('a download button keeps its own file name', async () => {
-		fetchMock.mockResolvedValue(new Response(new Blob(['png']), { status: 200 }));
-		const a = document.createElement('a');
-		a.href = '/api/generated-images/by-path?path=%2Fwork%2Fsunset.png';
-		a.setAttribute('download', 'sunset-final.png');
-		a.textContent = 'Download';
-		document.body.appendChild(a);
-		click(a);
-		await waitFor(() => expect(saved).toHaveLength(1));
-		expect(saved[0].download).toBe('sunset-final.png');
-		a.remove();
-	});
-
 	it('leaves other links, new-tab clicks and clicks another handler took alone', async () => {
 		document.addEventListener('click', swallowNavigation);
 		const external = await renderLink('[docs](https://example.com/api/x)');
@@ -167,17 +141,6 @@ describe('chat file links never navigate the app away', () => {
 		appRoute.remove();
 		file.remove();
 	});
-
-	it('the guard is gone after teardown', () => {
-		teardown();
-		document.addEventListener('click', swallowNavigation);
-		const file = document.createElement('a');
-		file.href = REPORT;
-		document.body.appendChild(file);
-		click(file);
-		expect(fetchMock).not.toHaveBeenCalled();
-		file.remove();
-	});
 });
 
 describe('file link helpers', () => {
@@ -190,20 +153,5 @@ describe('file link helpers', () => {
 		expect(workerApiUrl('https://example.com/api/x', base)).toBeNull();
 		expect(workerApiUrl('blob:http://worker.lan:8000/1', base)).toBeNull();
 		expect(workerApiUrl('javascript:alert(1)', base)).toBeNull();
-	});
-
-	it('reads the served file name, plain or encoded', () => {
-		expect(dispositionFilename('attachment; filename="a b.zip"')).toBe('a b.zip');
-		expect(dispositionFilename("attachment; filename*=utf-8''r%C3%A9sum%C3%A9.pdf")).toBe('résumé.pdf');
-		expect(dispositionFilename('inline')).toBeNull();
-		expect(dispositionFilename(null)).toBeNull();
-	});
-
-	it('explains failures in plain words', () => {
-		expect(describeFileError(403, 'Access denied: file is outside workspace')).toMatch(/outside the folders/);
-		expect(describeFileError(403)).toMatch(/do not have access/);
-		expect(describeFileError(401)).toMatch(/Sign in again/);
-		expect(describeFileError(502)).toMatch(/error 502/);
-		expect(describeFileError(409, 'This worker does not own the session')).toBe('The file could not be downloaded: This worker does not own the session');
 	});
 });

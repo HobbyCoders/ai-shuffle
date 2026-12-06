@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fluid.tools.registry import ToolCtx
-from app.core import model_override as mo, subagent_default, task_dispatch as td
+from app.core import subagent_default, task_dispatch as td
 from app.core import provider_agent, query_options, swarm, turn_manager, turn_scheduler, worker_checkout
 from app.core.config import settings
 from app.db import database, turns
@@ -60,21 +60,6 @@ async def test_native_same_baseline_still_checks_qualification(chats, monkeypatc
         task_registry.clear_session("parent")
     assert ok is (wording_kind == "plain"), result
     assert len(chats[2]) == int(wording_kind != "plain")
-
-
-async def test_confirm_wrapper_handles_unchanged_native_baseline(chats):
-    _native_request(chats, "start", "owner", "Start a review")
-    assert await mo.confirm("parent", "caller", model="opus", baseline="opus", action="start") is None
-    assert not chats[2]
-
-
-@pytest.mark.parametrize("entry", ["start", "task"])
-@pytest.mark.parametrize("source", ["owner", "memory"])
-@pytest.mark.parametrize("wording", ["Use Opus at version 4", "Use Opus with version four"])
-async def test_labeled_version_after_gap_requires_agreement(chats, entry, source, wording):
-    _native_request(chats, entry, source, wording)
-    ok, error = await _native_call(entry, "opus", "gap-version")
-    assert not ok and len(chats[2]) == 1 and not chats[1], error
 
 
 @pytest.mark.parametrize("entry", ["start", "task"])

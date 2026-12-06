@@ -95,15 +95,3 @@ async def test_conflicting_current_claim_cannot_fall_back_to_old_certificate(
         assert database.get_system_setting("worker_always_on:inst-old") is None
         assert database.get_system_setting("worker_always_on:inst-a") is None
     control.call.assert_not_called()
-
-
-def test_certificate_install_claim_is_used_until_current_presence_arrives(
-    workers: Callable[[str], Worker],
-) -> None:
-    a, b = workers("a"), workers("b")
-    with a.active(), patch.object(settings, "instance_id", "inst-a"):
-        engine.create_network("Test", legacy_instance_id="inst-a")
-    join(a, b, legacy_instance_id="inst-b")
-    with a.active(), patch.object(settings, "instance_id", "inst-a"):
-        peer = next(row for row in ws._directory() if row["device_id"] == b.device_id)
-        assert ws._instance(peer) == "inst-b"

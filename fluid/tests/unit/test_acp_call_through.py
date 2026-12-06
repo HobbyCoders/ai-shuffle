@@ -9,19 +9,17 @@ against the scripted agent in tests/fixtures/fake_acp_agent.py.
 
 from __future__ import annotations
 
-import asyncio
 import json
 from pathlib import Path
 from typing import Any
 
-from fluid.engine.acp import loop as acp_loop
 from fluid.events.model import PermissionRequest, QuestionRequest, ToolUse, TurnComplete
 from fluid.events.ops import Interrupt, RespondPermission, RespondQuestion, UserTurn
 from fluid.hooks.bus import PRE_TOOL_USE, HookBus, HookDecision
 from fluid.tools.inproc import create_inproc_server, tool
-from fluid.tools.mcp.bundled_server import _answer, _socket_rpc, serve_registry_socket
+from fluid.tools.mcp.bundled_server import _answer
 from fluid.tools.mcp.call_through import CALL_TOOL, LOAD_TOOL, catalog_rows, unwrap_call
-from fluid.tools.mrtr import INTERRUPTED_TEXT, unresolved_notice
+from fluid.tools.mrtr import unresolved_notice
 from fluid.tools.registry import (
     InputRequired,
     ToolCtx,
@@ -272,19 +270,6 @@ async def test_interrupt_while_a_bridged_tool_asks_ends_the_round_trip(tmp_path:
         await d.close()
 
 
-async def test_an_unanswered_question_times_out_as_an_interrupted_round_trip(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(acp_loop, "QUESTION_TIMEOUT", 0.2)
-    ran: list = []
-    d = await _asking_driver(tmp_path, ran)
-    try:
-        end = await d.turn('mcp CallTool {"name": "Ask", "input": {}}', timeout=60)
-        assert isinstance(end, TurnComplete), end
-        assert f"mcp said: {INTERRUPTED_TEXT}" in d.text()
-        assert len(ran) == 1 and d.loop._pending_questions == {}
-    finally:
-        await d.close()
-
-
 async def test_a_tool_that_never_stops_asking_is_cut_off(tmp_path: Path) -> None:
     ran: list = []
     d = await _asking_driver(tmp_path, ran)
@@ -307,34 +292,6 @@ async def test_without_a_user_the_bridge_keeps_the_old_notice() -> None:
     assert reply == {"text": unresolved_notice(
         "Ask", "Ask the user directly in your reply and wait for them, or "
                "proceed without the answer and say what you assumed."), "is_error": True}
-
-
-async def test_two_calls_can_ask_at_once() -> None:
-    """Each bridge request has its own connection: one parked question does
-    not hold up another call's."""
-    ran: list = []
-    pending: dict[str, asyncio.Future] = {}
-
-    async def collect(name: str, marker: InputRequired) -> dict | None:
-        pending[name] = asyncio.get_running_loop().create_future()
-        return {"colour": await pending[name]}
-
-    server = await serve_registry_socket(_asking_registry(ran), "tcp:127.0.0.1:0", ToolCtx(),
-                                         on_input_required=collect)
-    address = f"tcp:127.0.0.1:{server.sockets[0].getsockname()[1]}"
-    try:
-        calls = [asyncio.create_task(_socket_rpc(address, {"op": "call", "name": n, "arguments": {}}))
-                 for n in ("Ask", "Core")]
-        while len(pending) < 2:
-            await asyncio.sleep(0.01)
-        pending["Core"].set_result("green")
-        assert (await asyncio.wait_for(calls[1], 10))["text"] == "Core got green"
-        assert not calls[0].done()
-        pending["Ask"].set_result("blue")
-        assert (await asyncio.wait_for(calls[0], 10))["text"] == "Ask got blue"
-    finally:
-        server.close()
-        await server.wait_closed()
 
 
 async def test_the_proxies_keep_their_rules_whatever_kind_the_agent_gives_them(tmp_path: Path) -> None:

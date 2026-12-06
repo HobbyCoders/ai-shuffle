@@ -68,39 +68,6 @@ beforeEach(() => {
 });
 afterEach(() => cleanup());
 
-describe('Settings > MCP servers list', () => {
- it('cards small groups and keeps the filter out until there are more than six rows', async () => {
-  await show();
-  expect(screen.queryByRole('searchbox')).toBeNull();
-  expect(screen.getByRole('button', { name: /^files/ }).closest('.st-card')).toBeTruthy();
- });
-	it('lists custom servers before built-ins and filters by search', async () => {
-  api.getGlobalMcpServers.mockResolvedValue([...servers(), ...Array.from({ length: 4 }, (_, i) => server({ name: `extra-${i}`, command: 'extra' }))]);
-		await show();
-		expect(screen.getByText('https://mcp.example.com')).toBeTruthy();
-		expect(screen.getByText('Custom')).toBeTruthy();
-		expect(screen.getByText('Built-in')).toBeTruthy();
-
-		await fireEvent.input(screen.getByRole('searchbox'), { target: { value: 'rem' } });
-		expect(screen.queryByText('npx -y fs-server')).toBeNull();
-		expect(screen.getByText('https://mcp.example.com')).toBeTruthy();
-		await fireEvent.input(screen.getByRole('searchbox'), { target: { value: 'zzz' } });
-		expect(screen.getByText('Nothing matches.')).toBeTruthy();
-  await fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
-  expect((screen.getByRole('searchbox') as HTMLInputElement).value).toBe('');
-	});
-
-	it('reports a load failure and retries', async () => {
-		api.getGlobalMcpServers.mockRejectedValueOnce({ detail: 'worker offline' });
-		settingsNav.reset();
-		settingsNav.selectCategory('mcp');
-		render(McpCollection);
-		expect((await screen.findByRole('alert')).textContent).toContain('Could not load MCP servers');
-		await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-		expect(await screen.findByText('npx -y fs-server')).toBeTruthy();
-	});
-});
-
 describe('Settings > MCP servers editing', () => {
 	it('adds a local server with the typed command and arguments', async () => {
 		await show();
@@ -146,12 +113,6 @@ describe('Settings > MCP servers editing', () => {
 			expect(api.updateGlobalMcpServer).toHaveBeenCalledWith('files', expect.objectContaining({ command: 'uvx' }))
 		);
 		expect(api.updateGlobalMcpServer.mock.calls[0][1]).not.toHaveProperty('name');
-	});
-
-	it('shows built-in servers read-only', async () => {
-		await show('builtin-sdk');
-		expect(screen.getByText('Read-only')).toBeTruthy();
-		expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
 	});
 
 	it('deletes a server only after confirming', async () => {

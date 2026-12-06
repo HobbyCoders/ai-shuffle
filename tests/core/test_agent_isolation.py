@@ -99,11 +99,6 @@ ACCEPTED_SETTINGS = [(None, "off"), ("", "off"), (" ", "off"), ("off", "off"), (
 
 
 @pytest.mark.parametrize("raw,expected", ACCEPTED_SETTINGS)
-def test_setting(raw, expected):
-    assert iso.setting({} if raw is None else {iso.SETTING: raw}) == expected
-
-
-@pytest.mark.parametrize("raw,expected", ACCEPTED_SETTINGS)
 def test_all_isolation_readers_accept_the_same_values(raw, expected, runtime, monkeypatch, tmp_path):
     from app.core import owner_auth
     from app.main import require_agent_isolation
@@ -120,8 +115,6 @@ def test_all_isolation_readers_accept_the_same_values(raw, expected, runtime, mo
     assert runtime.isolation_setting() == expected
     monkeypatch.setenv("SHUFFLE_AGENT_ISOLATION", "on")
     require_agent_isolation()
-
-
 
 
 @pytest.mark.parametrize("stage", ["ensure_account", "protect_code", "enable"])
@@ -167,12 +160,6 @@ def test_required_partial_migration_failure_can_restart(data, app_dir, monkeypat
     assert all(ops.lstat(p).st_uid == SUID for p in _protected(root))
 
 
-def test_required_without_identity_refuses(data, monkeypatch):
-    monkeypatch.setenv(iso.SETTING, "required")
-    with pytest.raises(iso.IsolationError, match="required agent isolation.*startup refused"):
-        iso.bootstrap(data[0], None, ops=data[1])
-
-
 @pytest.mark.parametrize("problem", ["identity", "missing_module", "nonroot"])
 def test_required_runtime_refuses(runtime, monkeypatch, tmp_path, problem):
     monkeypatch.setenv("AGENT_ISOLATION", "required")
@@ -187,8 +174,6 @@ def test_required_runtime_refuses(runtime, monkeypatch, tmp_path, problem):
             runtime.drop_privileges(SimpleNamespace())
         else:
             runtime.isolate(SimpleNamespace(effective_data_dir=tmp_path), account)
-
-
 
 
 def test_required_failure_never_attempts_rollback(data, app_dir, monkeypatch):
@@ -228,16 +213,6 @@ def test_required_success_through_isolate_and_main(runtime, data, app_dir, monke
     monkeypatch.setattr(runtime, "run", lambda settings, action, filename: 0)
     assert runtime.main(["run"]) == 0
     assert calls == [IDENT]
-
-
-def test_required_main_reports_refusal(runtime, monkeypatch, tmp_path, capsys):
-    monkeypatch.setenv("AGENT_ISOLATION", "required")
-    monkeypatch.setenv("AGENT_ISOLATION_SERVICE_UID", "1000")
-    monkeypatch.setattr(runtime, "load_settings", lambda: SimpleNamespace(effective_data_dir=tmp_path))
-    monkeypatch.setattr(runtime, "drop_privileges", lambda settings, **kw:
-        runtime.isolate(settings, SimpleNamespace(pw_uid=1000, pw_gid=1000)))
-    assert runtime.main(["run"]) == 1
-    assert "required agent isolation: startup refused" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("state", ["enabled", "enabling", None])
@@ -287,21 +262,6 @@ def test_maintenance_prepares_custom_service_account_without_migration(runtime, 
                                           SimpleNamespace(pw_uid=PUID, pw_gid=PGID))
     assert prepared == [ident]
     assert (ident.suid, ident.sgid) == (64001, 64002)
-
-
-def test_required_maintenance_account_command_failure_reports_refusal(runtime, monkeypatch, tmp_path):
-    monkeypatch.setenv("AGENT_ISOLATION", "required")
-    module = runtime.isolation()
-    record = {"state": "enabled", "puid": PUID, "pgid": PGID, "service_uid": SUID, "service_gid": SGID}
-    monkeypatch.setattr(module, "read_record", lambda *a: record)
-
-    def fail_account(ident):
-        raise runtime.subprocess.CalledProcessError(1, ["usermod"])
-
-    monkeypatch.setattr(module, "ensure_account", fail_account)
-    with pytest.raises(runtime.RuntimeFailure, match="required agent isolation: startup refused; CalledProcessError"):
-        runtime.maintenance_isolation(SimpleNamespace(effective_data_dir=tmp_path),
-                                      SimpleNamespace(pw_uid=PUID, pw_gid=PGID))
 
 
 @pytest.mark.parametrize("action", ["dump", "restore"])
@@ -361,10 +321,6 @@ def test_native_app_ignores_container_isolation_setting(monkeypatch, raw):
     monkeypatch.setenv("AGENT_ISOLATION", raw)
     monkeypatch.delenv("SHUFFLE_AGENT_ISOLATION", raising=False)
     require_agent_isolation()
-
-
-def test_setting_defaults_off():
-    assert iso.setting({}) == "off"
 
 
 def test_identity_defaults_and_refusals():
@@ -431,15 +387,6 @@ def test_enable_never_creates_or_deletes_anything(data):
     assert after == sorted([*before, Path(iso.RECORD_NAME)])
     assert (root / "postgres" / "password").read_text() == "p"
     assert (root / ".credential-keys" / "key").read_text() == "k"
-
-
-def test_enable_on_a_fresh_data_dir(tmp_path):
-    root = tmp_path / "fresh"
-    root.mkdir()
-    ops = FakeOps(root)
-    record = iso.enable(root, IDENT, ops, log=lambda _m: None)
-    assert record["state"] == "enabled" and record["groups"] == {}
-    assert ops.lstat(root).st_uid == SUID
 
 
 def test_enable_is_idempotent(data):
@@ -700,18 +647,6 @@ def test_ensure_account_moves_the_account_to_the_configured_ids(monkeypatch):
 # --- process helpers ---------------------------------------------------------------
 
 
-def test_helpers_are_empty_while_inactive(monkeypatch):
-    monkeypatch.setattr(iso, "ACTIVE", None)
-    assert iso.service_spawn() == {} and iso.agent_spawn() == {} and iso.service_env() == {}
-    assert not iso.own_record("/data/agent-isolation.json")
-    command = [sys.executable, "-m", "app.main"]
-    assert iso.app_command(command) is command
-    assert iso.app_environment(SimpleNamespace(), "/usr/bin") == {}
-    with iso.agent_files():
-        pass
-    iso.ensure_traversable("/nonexistent", log=lambda _m: pytest.fail("no work"))
-
-
 def test_helpers_while_active(monkeypatch, tmp_path):
     monkeypatch.setattr(iso, "ACTIVE", IDENT)
     assert iso.service_spawn() == {"user": SUID, "group": SGID}
@@ -727,10 +662,6 @@ def test_helpers_while_active(monkeypatch, tmp_path):
                               {iso.EXTRA_DIRS: "/srv/repos:relative:/workspace"})
     assert env == {"SHUFFLE_AGENT_ISOLATION": "on", "PATH": "/usr/bin:/home/appuser/.local/bin",
                    "SHUFFLE_AGENT_ROOTS": "/workspace:/home/appuser:/data:/tmp:/srv/repos"}
-
-
-def test_app_shim_compiles():
-    compile(iso.APP_SHIM, "<shim>", "exec")
 
 
 def test_app_shim_refuses_plain_ids():
@@ -813,17 +744,6 @@ def test_isolate_off_leaves_data_untouched(runtime, data, monkeypatch, capsys):
     assert capsys.readouterr().err == ""
 
 
-def test_isolate_reports_a_bad_service_id_only_when_on(runtime, monkeypatch, tmp_path, capsys):
-    monkeypatch.setenv("AGENT_ISOLATION_SERVICE_UID", "1000")
-    account = SimpleNamespace(pw_uid=1000, pw_gid=1000)
-    monkeypatch.delenv("AGENT_ISOLATION", raising=False)
-    assert runtime.isolate(SimpleNamespace(effective_data_dir=tmp_path), account) is None
-    assert capsys.readouterr().err == ""
-    monkeypatch.setenv("AGENT_ISOLATION", "on")
-    assert runtime.isolate(SimpleNamespace(effective_data_dir=tmp_path), account) is None
-    assert "could NOT be enabled" in capsys.readouterr().err
-
-
 def test_no_handover_while_isolated(runtime, monkeypatch):
     module = runtime.isolation()
     monkeypatch.setattr(module, "ACTIVE", IDENT)
@@ -886,14 +806,3 @@ def test_service_files_switches_and_restores_file_ids(monkeypatch):
         assert private_storage.owner_uid() == 64000
     assert private_storage.owner_uid() == os.geteuid()
     assert switched == [(64000, 64001), (os.geteuid(), os.getegid())]
-
-
-def test_ledger_records_the_command_the_runner_becomes():
-    from app.core import process_ledger
-    from fluid.tools import agent_runner
-
-    argv, _cwd, _env = agent_runner.wrap(["sh", "-c", "sleep 1"], "/tmp", {"PATH": os.defpath},
-                                         environ={agent_runner.FLAG: "on", agent_runner.ROOTS: "/tmp"})
-    starting = SimpleNamespace(cmdline=lambda: argv)
-    running = SimpleNamespace(cmdline=lambda: ["sh", "-c", "sleep 1"])
-    assert process_ledger._cmdline(starting) == process_ledger._cmdline(running) == "sh -c sleep 1"

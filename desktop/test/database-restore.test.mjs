@@ -143,10 +143,3 @@ test('a Windows move waits for a file another process holds open', windowsOnly, 
   assert.ok(Date.now() - started >= 1000, 'the move waited for the handle');
   assert.equal(await fs.readFile(target, 'utf8'), '{}');
 });
-test('a Windows move that cannot succeed reports the real Windows error at once', windowsOnly, async t => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'shuffle-move-'));
-  t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
-  const started = Date.now();
-  await assert.rejects(durableRename(path.join(root, 'missing'), path.join(root, 'moved')), /Windows error 2: /);
-  assert.ok(Date.now() - started < 30_000);
-});

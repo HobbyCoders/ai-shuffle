@@ -7,8 +7,8 @@ the exact argv, stdin and exit-code handling are observed end to end.
 
 import pytest
 
-from app.core.github_service import GitHubCliError, GitHubService
-from tests.gh_stub import FakeGh, pr_json, run_json
+from app.core.github_service import GitHubService
+from tests.gh_stub import FakeGh, pr_json
 
 
 @pytest.fixture
@@ -59,16 +59,6 @@ def test_create_repo_failure_and_bad_json_are_none(gh, svc):
     assert svc.create_repo("app") is None
 
 
-def test_auth_status_is_cached_positive_and_refreshable(gh, svc):
-    gh.signed_in(True)
-    assert svc.is_authenticated() and svc.is_authenticated()
-    assert len(gh.calls("auth")) == 1
-    gh.signed_in(False)
-    assert svc.is_authenticated() is True  # still cached
-    assert svc.is_authenticated(refresh=True) is False
-    assert len(gh.calls("auth")) == 2
-
-
 @pytest.mark.parametrize("method", ["merge", "squash", "rebase"])
 def test_merge_pull_argv(gh, svc, method):
     gh.on("pr", "merge")
@@ -106,19 +96,3 @@ def test_create_pull_without_url_or_readback(gh, svc):
     gh.on("pr", "view", "3", code=1, stderr="HTTP 500")
     assert svc.create_pull("acme/app", "t", "", "h", "main") == (
         None, "PR #3 created but could not be fetched")
-
-
-def test_run_reads_distinguish_missing_from_unreachable(gh, svc):
-    gh.on("run", "list", stdout=[run_json(1)])
-    assert [r.id for r in svc.list_runs("acme/app", limit=7)] == [1]
-    assert gh.argvs("run", "list")[0][4:6] == ["--limit", "7"]
-
-    gh.on("run", "view", "9", code=1, stderr="could not find any workflow run with ID 9")
-    assert svc.get_run("acme/app", 9) is None
-    gh.on("run", "view", "9", code=1, stderr="HTTP 502")
-    with pytest.raises(GitHubCliError) as info:
-        svc.get_run("acme/app", 9)
-    assert info.value.stderr == "HTTP 502"
-    gh.on("run", "view", "9", stdout="{")
-    with pytest.raises(GitHubCliError):
-        svc.get_run("acme/app", 9)

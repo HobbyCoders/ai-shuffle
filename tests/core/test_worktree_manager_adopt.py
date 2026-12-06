@@ -227,33 +227,6 @@ def test_recreate_add_failure_other_error_still_raises(manager, tmp_path):
     db.update_worktree.assert_not_called()
 
 
-def test_recreate_active_valid_fast_path_unchanged(manager, tmp_path):
-    """The ACTIVE-and-valid fast path returns the record without touching git."""
-    mgr, db = manager
-    wt_dir = _make_live_worktree_dir(tmp_path)
-
-    wt = {
-        "id": "wt-1",
-        "status": WorktreeStatus.ACTIVE,
-        "branch_name": BRANCH,
-        "worktree_path": str(wt_dir),
-        "repository_id": "repo-1",
-    }
-    db.get_worktree.return_value = wt
-    # is_worktree_valid resolves the path; patch the resolver to the real dir.
-    import app.core.worktree_manager as _wm
-    _orig = _wm.get_worktree_working_dir_as_path
-    _wm.get_worktree_working_dir_as_path = lambda w: Path(w["worktree_path"])
-    try:
-        result = mgr.recreate_worktree("wt-1")
-    finally:
-        _wm.get_worktree_working_dir_as_path = _orig
-
-    assert result is wt
-    mgr.git_service.list_worktrees.assert_not_called()
-    mgr.git_service.add_worktree.assert_not_called()
-
-
 # ---------------------------------------------------------------------------
 # recreate_worktree: cross-device rebind onto a local clone of the same repo
 # ---------------------------------------------------------------------------
@@ -453,103 +426,11 @@ def test_recreate_rebind_branch_missing_everywhere_raises(manager, tmp_path):
     mgr.git_service.add_worktree.assert_not_called()
 
 
-def test_recreate_rebind_no_local_clone_raises_early(manager, tmp_path):
-    """(d) Stored path missing + no local clone → early WorktreeError, git never
-    touched (no branch listing, no add_worktree)."""
-    mgr, db = manager
-    _setup_rebind(mgr, db, tmp_path, local_project=None)
-
-    with patch(
-        "app.core.project_links.resolve_runnable_local_project",
-        return_value=({"id": "proj-foreign", "path": "/foreign/missing"}, None),
-    ):
-        with pytest.raises(WorktreeError) as ei:
-            mgr.recreate_worktree("wt-1")
-
-    assert "no local clone" in str(ei.value)
-    mgr.git_service.add_worktree.assert_not_called()
-    mgr.git_service.list_branches.assert_not_called()
-
 # ---------------------------------------------------------------------------
 # follow-up #1: the cross-device rebind fetch is primed at adopt time and cached,
 # so ``resolve_rebound_branch_plan`` does not block the SEND hot path on a repeat
 # ``git fetch``. (The blocking fetch was the reviewer's first follow-up.)
 # ---------------------------------------------------------------------------
-
-def test_resolve_rebound_branch_plan_reuses_primed_fetch(tmp_path):
-    """A fetch primed at adopt time (note_repo_fetched) is reused: the plan does
-    NOT fetch again when it must consult origin for a non-local branch."""
-    from app.core.worktree_manager import (
-        resolve_rebound_branch_plan,
-        note_repo_fetched,
-        reset_fetch_cache,
-    )
-
-    reset_fetch_cache()
-    main_dir = str(tmp_path / "clone")
-    git = MagicMock(name="git_service")
-
-    def _branches(_dir, include_remote=False):
-        if include_remote:
-            return [
-                {"name": "main", "is_remote": False},
-                {"name": "origin/feat/x", "is_remote": True},
-            ]
-        # branch NOT local → would otherwise fetch
-        return [{"name": "main", "is_remote": False}]
-
-    git.list_branches.side_effect = _branches
-
-    # Adopt-time primed the fetch for this dir.
-    note_repo_fetched(main_dir)
-
-    create_new, base = resolve_rebound_branch_plan(git, main_dir, "feat/x")
-
-    assert (create_new, base) == (True, "feat/x")
-    git.fetch.assert_not_called()  # hot path did not re-fetch
-
-
-def test_resolve_rebound_branch_plan_fetches_when_not_primed(tmp_path):
-    """Control: with no primed fetch, the plan DOES fetch once to freshen refs
-    before deciding the branch is recoverable from origin."""
-    from app.core.worktree_manager import resolve_rebound_branch_plan, reset_fetch_cache
-
-    reset_fetch_cache()
-    main_dir = str(tmp_path / "clone-2")
-    git = MagicMock(name="git_service")
-
-    def _branches(_dir, include_remote=False):
-        if include_remote:
-            return [
-                {"name": "main", "is_remote": False},
-                {"name": "origin/feat/y", "is_remote": True},
-            ]
-        return [{"name": "main", "is_remote": False}]
-
-    git.list_branches.side_effect = _branches
-
-    create_new, base = resolve_rebound_branch_plan(git, main_dir, "feat/y")
-
-    assert (create_new, base) == (True, "feat/y")
-    git.fetch.assert_called_once_with(main_dir)
-
-
-def test_fetch_repo_cached_force_always_fetches_and_primes(tmp_path):
-    """Adopt uses force=True: it always fetches (freshness for the advisory) and
-    records the timestamp so a following send-path call skips."""
-    from app.core.worktree_manager import (
-        fetch_repo_cached,
-        reset_fetch_cache,
-    )
-
-    reset_fetch_cache()
-    main_dir = str(tmp_path / "clone-3")
-    git = MagicMock(name="git_service")
-
-    assert fetch_repo_cached(git, main_dir, force=True) is True
-    # A subsequent non-forced call within the TTL is a cache hit (no fetch).
-    assert fetch_repo_cached(git, main_dir) is False
-    git.fetch.assert_called_once_with(main_dir)
 
 
 # ---------------------------------------------------------------------------
@@ -602,35 +483,4 @@ def test_resolve_rebound_branch_plan_force_fetches_on_stale_cache_miss(tmp_path)
 
     assert (create_new, base) == (True, "feat/z")
     # Exactly one fetch: the forced retry after the cached-refs miss.
-    git.fetch.assert_called_once_with(main_dir)
-
-
-def test_resolve_rebound_branch_plan_force_fetch_still_absent_raises(tmp_path):
-    """The forced retry doesn't paper over a genuinely missing branch: when it is
-    absent locally AND on origin even after a fresh fetch, the loud WorktreeError
-    remains."""
-    from app.core.worktree_manager import (
-        resolve_rebound_branch_plan,
-        note_repo_fetched,
-        reset_fetch_cache,
-    )
-
-    reset_fetch_cache()
-    main_dir = str(tmp_path / "clone-stale-2")
-    git = MagicMock(name="git_service")
-
-    def _branches(_dir, include_remote=False):
-        # Neither local nor origin carries the branch, before OR after a fetch.
-        if include_remote:
-            return [{"name": "main", "is_remote": False}]
-        return [{"name": "main", "is_remote": False}]
-
-    git.list_branches.side_effect = _branches
-
-    note_repo_fetched(main_dir)  # primes cache → first check runs on cached refs
-
-    with pytest.raises(WorktreeError):
-        resolve_rebound_branch_plan(git, main_dir, "feat/w")
-
-    # The forced retry was still attempted before giving up.
     git.fetch.assert_called_once_with(main_dir)

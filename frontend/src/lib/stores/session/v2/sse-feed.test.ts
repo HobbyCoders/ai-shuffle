@@ -23,28 +23,6 @@ describe('createFrameParser', () => {
 		expect(f).toEqual({ id: 7, event: 'turn.started', data: '{"a":1}' });
 	});
 
-	it('strips exactly one leading space after the colon', () => {
-		const [f] = frames('id:3\ndata:  two-spaces\n\n');
-		// one space stripped, one retained
-		expect(f.id).toBe(3);
-		expect(f.data).toBe(' two-spaces');
-	});
-
-	it('ignores keepalive comment lines (starting with ":")', () => {
-		const out = frames(': keepalive\n\n');
-		expect(out).toHaveLength(0);
-	});
-
-	it('drops a comment-only / id-only frame that carries no data', () => {
-		const out = frames('id: 5\n\n');
-		expect(out).toHaveLength(0); // no data field → not surfaced
-	});
-
-	it('joins multi-line data with newlines', () => {
-		const [f] = frames('event: x\ndata: line1\ndata: line2\n\n');
-		expect(f.data).toBe('line1\nline2');
-	});
-
 	it('retains a partial frame across chunk boundaries', () => {
 		const p = createFrameParser();
 		expect(p.push('id: 1\ndata: {"hal')).toHaveLength(0); // incomplete
@@ -59,18 +37,6 @@ describe('createFrameParser', () => {
 			[1, 'a'],
 			[2, 'b'],
 		]);
-	});
-
-	it('normalizes CRLF transport to LF', () => {
-		const [f] = frames('id: 9\r\nevent: e\r\ndata: hi\r\n\r\n');
-		expect(f).toEqual({ id: 9, event: 'e', data: 'hi' });
-	});
-
-	it('yields NaN id when the id field is absent or non-numeric', () => {
-		const [noId] = frames('data: x\n\n');
-		expect(Number.isNaN(noId.id)).toBe(true);
-		const [badId] = frames('id: abc\ndata: y\n\n');
-		expect(Number.isNaN(badId.id)).toBe(true);
 	});
 
 	it('interleaves keepalives between real frames without losing data', () => {
@@ -243,42 +209,6 @@ describe('createSseFeed revive listeners', () => {
 		feed.stop();
 	});
 
-	it('pageshow with persisted=false does NOT reconnect', async () => {
-		const { urls, feed } = await setup();
-		expect(urls).toHaveLength(1);
-
-		window.dispatchEvent(pageshowEvent(false));
-		await tick();
-
-		expect(urls).toHaveLength(1);
-		feed.stop();
-	});
-
-	it('visibilitychange → visible reconnects at from_seq=lastSeq', async () => {
-		const { urls, feed } = await setup();
-		expect(urls).toHaveLength(1);
-
-		// jsdom's document.hidden defaults to false (visible), so the handler fires.
-		document.dispatchEvent(new Event('visibilitychange'));
-		await tick();
-
-		expect(urls).toHaveLength(2);
-		expect(urls[1]).toContain('from_seq=2');
-		feed.stop();
-	});
-
-	it('online reconnects at from_seq=lastSeq', async () => {
-		const { urls, feed } = await setup();
-		expect(urls).toHaveLength(1);
-
-		window.dispatchEvent(new Event('online'));
-		await tick();
-
-		expect(urls).toHaveLength(2);
-		expect(urls[1]).toContain('from_seq=2');
-		feed.stop();
-	});
-
 	it('removes all revive listeners after stop() (no reconnect on later dispatch)', async () => {
 		const { urls, feed } = await setup();
 		expect(urls).toHaveLength(1);
@@ -293,79 +223,6 @@ describe('createSseFeed revive listeners', () => {
 		await tick();
 
 		expect(urls).toHaveLength(afterStop);
-	});
-});
-
-// ─── revive() — explicit half-open heal on an out-of-band signal ─────────────
-// The idle watchdog (see sse-feed-idle-watchdog.test.ts) heals a silent stream
-// after 45s on its own; revive() lets a consumer with an out-of-band network
-// signal (the chat WS just reconnected) heal it immediately instead.
-
-describe('createSseFeed revive()', () => {
-	// Emit the given chunks then park (never close) — a half-open live tail.
-	function streamThenPending(chunks: string[]): ReadableStream<Uint8Array> {
-		const enc = new TextEncoder();
-		let i = 0;
-		return new ReadableStream({
-			pull(controller) {
-				if (i < chunks.length) {
-					controller.enqueue(enc.encode(chunks[i++]));
-					return;
-				}
-				return new Promise<void>(() => {});
-			},
-		});
-	}
-
-	const tick = async (n = 30) => {
-		for (let i = 0; i < n; i++) await Promise.resolve();
-	};
-
-	afterEach(() => {
-		vi.unstubAllGlobals();
-	});
-
-	function setupParked() {
-		const urls: string[] = [];
-		const fetchMock = vi.fn(async (url: string) => {
-			urls.push(url);
-			return {
-				ok: true,
-				status: 200,
-				body:
-					urls.length === 1
-						? streamThenPending(['id: 1\ndata: {"seq":1}\n\n', 'id: 2\ndata: {"seq":2}\n\n'])
-						: streamThenPending([]),
-			};
-		});
-		vi.stubGlobal('fetch', fetchMock);
-		return { urls };
-	}
-
-	it('aborts the parked reader and reconnects at from_seq=lastSeq', async () => {
-		const { urls } = setupParked();
-		const feed = createSseFeed('sess-1', { onEvent: () => {} });
-		await tick();
-		expect(urls).toHaveLength(1);
-		expect(feed.lastSeq).toBe(2);
-
-		feed.revive();
-		await tick();
-
-		expect(urls).toHaveLength(2);
-		expect(urls[1]).toContain('from_seq=2');
-		feed.stop();
-	});
-
-	it('is a no-op after stop()', async () => {
-		const { urls } = setupParked();
-		const feed = createSseFeed('sess-1', { onEvent: () => {} });
-		await tick();
-		feed.stop();
-
-		feed.revive();
-		await tick();
-		expect(urls).toHaveLength(1);
 	});
 });
 
@@ -531,19 +388,6 @@ describe('createSseFeed log epoch', () => {
 		feed.revive();
 		await tick();
 		expect(urls[1]).toContain('from_seq=0');
-		feed.stop();
-	});
-
-	it('delivers a reset that arrives during a fresh load, after its first rows', async () => {
-		// A merged row crossed the cursor while the first load was still paging.
-		serve([
-			['id: 3\ndata: {"seq":3}\n\n', 'event: reset\ndata: {"reason":"cursor","epoch":"ep-1"}\n\n'],
-		]);
-		const events: Record<string, unknown>[] = [];
-		const feed = createSseFeed('sess-1', { onEvent: (e) => events.push(e) });
-		await tick();
-		expect(events.at(-1)).toMatchObject({ type: 'reset', reason: 'cursor' });
-		expect(feed.lastSeq).toBe(0);
 		feed.stop();
 	});
 

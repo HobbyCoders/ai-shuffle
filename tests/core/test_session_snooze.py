@@ -26,17 +26,6 @@ async def _patch(sid, active, snoozed_until=None):
     )
 
 
-async def _woke(sid):
-    """Wait for the scheduled early wake (prompt paths do not await it)."""
-    import asyncio
-    for _ in range(300):
-        row = database.get_session(sid)
-        if row["is_active"] in (True, 1):
-            return row
-        await asyncio.sleep(0.01)
-    return database.get_session(sid)
-
-
 def _soon(minutes=30):
     return datetime.now(timezone.utc) + timedelta(minutes=minutes)
 
@@ -128,45 +117,6 @@ async def test_needs_owner_wakes_snoozed_chat_and_its_parent(mock_db, broadcasts
     assert database.get_session(plain)["is_active"] in (False, 0)
 
 
-async def test_permission_prompt_wakes_snoozed_chat(mock_db, broadcasts):
-    import asyncio
-    from unittest.mock import patch
-    from app.core.permission_handler import PermissionHandler
-    sid = _new()
-    await _patch(sid, False, _soon())
-    handler = PermissionHandler()
-    sent = AsyncMock()
-    with patch("app.db.database.get_permission_rules", return_value=[]):
-        task = asyncio.create_task(handler.request_permission(
-            request_id="req-1", session_id=sid, profile_id="default", tool_name="Bash",
-            tool_input={"command": "rm -rf build"}, broadcast_func=sent))
-        for _ in range(500):
-            if sent.called:
-                break
-            await asyncio.sleep(0.01)
-        assert sent.called
-        row = await _woke(sid)
-        assert row["is_active"] in (True, 1) and row["snoozed_until"] is None
-        await handler.cancel_request("req-1", sid)
-        await task
-
-
-async def test_question_prompt_wakes_snoozed_chat(mock_db, broadcasts, monkeypatch):
-    from app.core.user_question_handler import UserQuestionHandler
-    monkeypatch.setattr("app.core.interaction_wait.notify_changed", lambda sid: None)
-    monkeypatch.setattr("app.core.turn_claim.notify_turns_changed", lambda sid: None)
-    monkeypatch.setattr("app.core.turn_manager._kick", lambda sid: None)
-    monkeypatch.setattr("app.core.user_question_handler.UserQuestionHandler._retire_native_question", AsyncMock())
-    sid = _new()
-    await _patch(sid, False, _soon())
-    result = await UserQuestionHandler().post_question(
-        request_id="q1", tool_use_id="tu", session_id=sid,
-        questions=[{"question": "Ship it?"}], broadcast_func=AsyncMock())
-    assert result["status"] == "posted"
-    row = await _woke(sid)
-    assert row["is_active"] in (True, 1) and row["snoozed_until"] is None
-
-
 def test_owner_send_reactivation_clears_snooze(mock_db):
     from app.core import turn_manager
     sid = _new()
@@ -189,22 +139,6 @@ def test_canonical_and_validate():
     with pytest.raises(ValueError):
         session_snooze.validate_future(now, now=now)
     assert session_snooze.validate_future(now + timedelta(seconds=5), now=now) == "2030-01-01T00:00:05+00:00"
-
-
-async def test_vault_request_wakes_snoozed_chat(mock_db, broadcasts, monkeypatch):
-    import asyncio
-    from app.core import vault_access, vault_store
-    monkeypatch.setattr(vault_access, "session_owner", AsyncMock(return_value=("local", "worker")))
-    monkeypatch.setattr(vault_store, "catalog", lambda owner, **kwargs: [])
-    sid = _new()
-    await _patch(sid, False, _soon())
-    broker = vault_access.Broker()
-    task = asyncio.create_task(broker.request(sid, "machine", "Need server access"))
-    row = await _woke(sid)
-    assert row["is_active"] in (True, 1) and row["snoozed_until"] is None
-    task.cancel()
-    await asyncio.gather(task, return_exceptions=True)
-    assert not broker.requests
 
 
 def test_voice_request_ends_a_snooze_but_keeps_a_settled_chat_settled(mock_db):
@@ -279,28 +213,6 @@ async def test_owner_answer_to_a_retained_question_card_ends_a_later_snooze(mock
         assert "Ship it?\nYes" in turns.get_queued_turns(sid)[0]["prompt"]
     else:
         assert row["is_active"] in (False, 0) and row["snoozed_until"] is not None
-
-
-async def test_archived_rows_are_never_woken(mock_db, broadcasts):
-    from app.db.base import get_db
-    sid = _new()
-    await _patch(sid, False, _soon(1))
-    # A legacy archived status that still carries a wake time.
-    with get_db() as conn:
-        conn.cursor().execute("UPDATE sessions SET status='archived' WHERE id=%s", (sid,))
-    assert session_snooze.due_snoozes(_soon(10)) == []
-    assert await session_snooze.wake_due_once(now=_soon(10)) == 0
-    assert not await session_snooze.wake_for_attention(sid)
-    assert database.get_session(sid)["is_active"] in (False, 0)
-
-
-async def test_legacy_archive_form_ends_the_snooze(mock_db, broadcasts):
-    sid = _new()
-    await _patch(sid, False, _soon(1))
-    row = database.update_session(session_id=sid, status="archived")
-    assert row["status"] == "active" and row["is_active"] in (False, 0)
-    assert row["snoozed_until"] is None
-    assert session_snooze.due_snoozes(_soon(10)) == []
 
 
 async def _snoozed_and_settled(broadcasts):

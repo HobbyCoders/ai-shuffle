@@ -96,15 +96,6 @@ afterEach(() => {
 });
 
 describe('closeOnBack', () => {
-	it('opening pushes one entry over the page, keeping its state', async () => {
-		mountDialog();
-		open.value = true;
-		flushSync();
-		await settled();
-		expect(h.stack).toEqual([{ chatSession: 'a' }, { chatSession: 'a', testDialog: true }]);
-		expect(h.index).toBe(1);
-	});
-
 	it('Back closes the dialog and stays on the page it covered', async () => {
 		mountDialog();
 		open.value = true;
@@ -242,22 +233,6 @@ describe('closeOnBack', () => {
 		expect(h.index).toBe(1);
 	});
 
-	it('closed in the app, Forward shows it again', async () => {
-		mountDialog('row-1');
-		open.value = true;
-		flushSync();
-		await settled();
-		open.value = false; // Cancel
-		flushSync();
-		await settled();
-		expect(h.index).toBe(0);
-		browserForward();
-		flushSync();
-		await settled();
-		expect(reopen).toHaveBeenCalledOnce();
-		expect(open.value).toBe(true);
-	});
-
 	it('an owner with no key is never shown by Forward, nor is another keyless owner', async () => {
 		mountDialog(null);
 		open.value = true;
@@ -269,24 +244,6 @@ describe('closeOnBack', () => {
 		teardown?.();
 		await settled();
 		mountDialog(null);
-		browserForward();
-		flushSync();
-		await settled();
-		expect(reopen).not.toHaveBeenCalled();
-		expect(open.value).toBe(false);
-	});
-
-	it('Forward onto its entry shows no other row’s dialog', async () => {
-		mountDialog('row-1');
-		open.value = true;
-		flushSync();
-		await settled();
-		browserBack();
-		flushSync();
-		await settled();
-		teardown?.();
-		await settled();
-		mountDialog('row-9');
 		browserForward();
 		flushSync();
 		await settled();

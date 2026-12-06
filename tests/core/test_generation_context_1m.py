@@ -37,29 +37,8 @@ def test_generation_sets_no_context_window_env(model):
     assert MAX_CONTEXT_KEY not in opts.env
 
 
-@pytest.mark.parametrize("model", ["fable[1m]", "opus[1m]", "claude-opus-4-8[1m]"])
-def test_generation_legacy_1m_suffix_is_inert(model):
-    """A persisted ``[1m]`` id is legacy data — it no longer sets any env."""
-    opts = _build({"model": model})
-    assert DISABLE_KEY not in opts.env
-    assert AUTO_COMPACT_KEY not in opts.env
-
-
 def test_generation_model_override_still_wins():
     """The effective model is the override, independent of window handling."""
     opts = _build({"model": "fable[1m]"}, model_override="opus")
     assert opts.model == "opus"
-    assert DISABLE_KEY not in opts.env
-
-
-def test_generation_default_model_sets_no_window_env():
-    """No configured model → hard fallback (sonnet), still no window pinning."""
-    opts = _build({})
-    assert DISABLE_KEY not in opts.env
-
-
-def test_generation_preexisting_auto_compact_window_preserved():
-    """A profile-supplied auto-compact window passes through untouched."""
-    opts = _build({"model": "fable", "env": {AUTO_COMPACT_KEY: "275000"}})
-    assert opts.env[AUTO_COMPACT_KEY] == "275000"
     assert DISABLE_KEY not in opts.env

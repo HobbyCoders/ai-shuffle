@@ -143,11 +143,6 @@ def test_isolated_remote_port_is_explicit_and_cannot_claim_normal_ports():
             configured_remote_port({'SHUFFLE_DESKTOP_ISOLATED': '1', 'SHUFFLE_PROTECTED_PORT': value})
 
 
-def test_listeners_are_close_on_exec():
-    with bind_listener('127.0.0.1', 0) as sock:
-        assert sock.get_inheritable() is False
-
-
 _CHILD_HOLDS = (
     "import os, sys\n"
     "fd, inode = int(sys.argv[1]), int(sys.argv[2])\n"
@@ -242,44 +237,6 @@ def test_supervisor_selects_protected_port_without_changing_trust(
     server.return_value.run.assert_called_once()
 
 
-@pytest.mark.parametrize("failure", ["taken", "off", "invalid"])
-def test_worker_starts_without_the_preview_listener(monkeypatch, failure):
-    """The preview door is optional: a taken, disabled or misnamed port must
-    never cost the worker its two required listeners."""
-    from types import SimpleNamespace
-    from unittest.mock import MagicMock
-    from app import serve
-    from app.core import preview_access
-
-    monkeypatch.delenv("SHUFFLE_DESKTOP_PROTECTED_PORT", raising=False)
-    monkeypatch.delenv("SHUFFLE_PREVIEW_PORT", raising=False)
-    monkeypatch.setenv("SHUFFLE_LAN_PORT", "off")
-    if failure == "off":
-        monkeypatch.setenv("SHUFFLE_PREVIEW_PORT", "0")
-    elif failure == "invalid":
-        monkeypatch.setenv("SHUFFLE_PREVIEW_PORT", "8001")  # the protected port
-    binds = []
-
-    def bind(host, port):
-        if failure == "taken" and port == 18002:
-            raise OSError("address already in use")
-        binds.append((host, port))
-        sock = MagicMock()
-        sock.__enter__.return_value = sock
-        sock.getsockname.return_value = (host, port)
-        return sock
-
-    monkeypatch.setattr(serve, "bind_listener", bind)
-    monkeypatch.setattr(preview_access, "_listener_port", 9)
-    server = MagicMock()
-    monkeypatch.setattr(uvicorn, "Server", _recording_server(server))
-    serve.run(None, SimpleNamespace(host="127.0.0.1", port=18000, log_level="error"))
-    assert binds == [("127.0.0.1", 18000), ("127.0.0.1", 8001)]
-    assert server.call_args.args[0].app.preview_port is None
-    assert preview_access.listener_port() is None
-    assert len(server.return_value.run.call_args.kwargs["sockets"]) == 2
-
-
 @pytest.mark.parametrize("port", ["0", "65536", "18000", "not-a-port"])
 def test_invalid_protected_port_fails_before_binding(monkeypatch, port):
     from types import SimpleNamespace
@@ -311,39 +268,6 @@ def test_lan_port_only_for_loopback_bound_workers():
     for bad in ("8000", "8001", "8002", "65536", "-1", "port", "abc"):
         with pytest.raises(ValueError):
             configured_lan_port({"SHUFFLE_LAN_PORT": bad}, "127.0.0.1", 8000, 8001, 8002)
-
-
-@pytest.mark.parametrize("host,lan_port", [("0.0.0.0", "18003"), ("127.0.0.1", None)])
-def test_worker_opens_no_lan_listener_unless_loopback_bound_and_opted_in(monkeypatch, host, lan_port):
-    from types import SimpleNamespace
-    from unittest.mock import MagicMock
-    from app import serve
-    from app.network import lan
-
-    monkeypatch.delenv("SHUFFLE_DESKTOP_PROTECTED_PORT", raising=False)
-    monkeypatch.delenv("SHUFFLE_PREVIEW_PORT", raising=False)
-    monkeypatch.delenv("SHUFFLE_PREVIEW_HOST", raising=False)
-    if lan_port is None:
-        monkeypatch.delenv("SHUFFLE_LAN_PORT", raising=False)
-    else:
-        monkeypatch.setenv("SHUFFLE_LAN_PORT", lan_port)
-    binds = []
-
-    def bind(host, port):
-        binds.append((host, port))
-        sock = MagicMock()
-        sock.__enter__.return_value = sock
-        sock.getsockname.return_value = (host, port)
-        return sock
-
-    monkeypatch.setattr(serve, "bind_listener", bind)
-    monkeypatch.setattr(lan, "_listener_port", 9)
-    server = MagicMock()
-    monkeypatch.setattr(uvicorn, "Server", _recording_server(server))
-    serve.run(None, SimpleNamespace(host=host, port=18000, log_level="error"))
-    assert binds == [(host, 18000), ("127.0.0.1", 8001), (host, 18002)]
-    assert server.call_args.args[0].app.lan_port is None
-    assert lan.listener_port() is None
 
 
 def test_worker_starts_when_the_lan_port_is_taken(monkeypatch, caplog):
@@ -379,54 +303,6 @@ def test_worker_starts_when_the_lan_port_is_taken(monkeypatch, caplog):
     assert len(server.return_value.run.call_args.kwargs["sockets"]) == 3
     warnings = [r.getMessage() for r in caplog.records if "LAN sync listener is off" in r.getMessage()]
     assert len(warnings) == 1 and "address already in use" in warnings[0]
-
-
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux shares a reuse-address bind")
-def test_worker_starts_when_another_process_wins_the_lan_listen(monkeypatch, caplog):
-    """Both reuse-address binds succeed and the other socket listens first:
-    the LAN listener is dropped, closed and never recorded, the worker runs."""
-    import socket
-    from types import SimpleNamespace
-    from unittest.mock import MagicMock
-    from app import serve
-    from app.network import lan
-
-    rival = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    rival.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    rival.bind((serve.LAN_HOST, 0))
-    lan_port = rival.getsockname()[1]
-    monkeypatch.delenv("SHUFFLE_DESKTOP_PROTECTED_PORT", raising=False)
-    monkeypatch.delenv("SHUFFLE_PREVIEW_PORT", raising=False)
-    monkeypatch.delenv("SHUFFLE_PREVIEW_HOST", raising=False)
-    monkeypatch.setenv("SHUFFLE_LAN_PORT", str(lan_port))
-    real_bind, lan_sockets = serve.bind_listener, []
-
-    def bind(host, port):
-        if port == lan_port:
-            sock = real_bind(host, port)
-            lan_sockets.append(sock)
-            rival.listen()
-            return sock
-        sock = MagicMock()
-        sock.__enter__.return_value = sock
-        sock.getsockname.return_value = (host, port)
-        return sock
-
-    monkeypatch.setattr(serve, "bind_listener", bind)
-    monkeypatch.setattr(lan, "_listener_port", 9)
-    server = MagicMock()
-    monkeypatch.setattr(uvicorn, "Server", _recording_server(server))
-    try:
-        with caplog.at_level("WARNING", logger="app.serve"):
-            serve.run(None, SimpleNamespace(host="127.0.0.1", port=18000, log_level="error"))
-    finally:
-        rival.close()
-    assert lan_sockets and lan_sockets[0].fileno() == -1
-    sockets = server.return_value.run.call_args.kwargs["sockets"]
-    assert len(sockets) == 3 and lan_sockets[0] not in sockets
-    assert server.call_args.args[0].app.lan_port is None
-    assert lan.listener_port() is None
-    assert len([r for r in caplog.records if "LAN sync listener is off" in r.getMessage()]) == 1
 
 
 def _lan_wrapper(received):

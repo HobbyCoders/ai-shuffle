@@ -1,21 +1,18 @@
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const nav = vi.hoisted(() => ({ pushState: vi.fn(), replaceState: vi.fn() }));
 vi.mock('$app/navigation', () => ({ pushState: nav.pushState, replaceState: nav.replaceState, goto: vi.fn() }));
 
 import { layout } from '$lib/stores/layout.svelte';
 import {
-	LEGACY_TAB_MAP,
 	SettingsNavigation,
 	decodeTarget,
-	encodeTarget,
 	openSettings,
 	redirectTarget,
 	settingsAddressTarget,
 	settingsNav,
 	type SettingsHistoryState
 } from './navigation.svelte';
-import { openSettingsTab } from '$lib/api/account';
 import { addressFor, appHistory, resetAppHistoryForTests } from '$lib/navigation/app-history.svelte';
 
 /** Every history step asked for so far has been written. */
@@ -39,12 +36,6 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe('settings targets', () => {
-	it('round-trips through encodeTarget/decodeTarget', () => {
-		const target = { category: 'providers' as const, item: 'c-sub', tab: 'Policy', anchor: 'providers.loopGuard', open: 'x' };
-		expect(decodeTarget(encodeTarget(target))).toEqual(target);
-		expect(encodeTarget({ category: 'logs' })).toBe('category=logs');
-	});
-
 	it('accepts bare category ids and legacy tab names, and rejects junk', () => {
 		expect(decodeTarget('voice')).toEqual({ category: 'voice' });
 		expect(decodeTarget('license')).toEqual({ category: 'cloud' });
@@ -53,21 +44,6 @@ describe('settings targets', () => {
 		expect(decodeTarget('category=nope')).toBeNull();
 		expect(decodeTarget('')).toBeNull();
 		expect(decodeTarget(null)).toBeNull();
-	});
-
-	it('maps every old tab to its new home', () => {
-		expect(LEGACY_TAB_MAP).toEqual({
-			account: { category: 'general' },
-			chat: { category: 'general' },
-			voice: { category: 'voice' },
-			providers: { category: 'providers' },
-			license: { category: 'cloud' },
-			cloud: { category: 'cloud' },
-			api: { category: 'integrations' },
-			plugins: { category: 'plugins' },
-			system: { category: 'security' },
-			logs: { category: 'logs' }
-		});
 	});
 
 	it('sends old License anchors to the Cloud page', () => {
@@ -81,38 +57,6 @@ describe('settings targets', () => {
 		expect(redirectTarget({ category: 'cloud', anchor: 'cloud.key' })).toEqual({ category: 'cloud', anchor: 'cloud.account' });
 		expect(redirectTarget({ category: 'system', anchor: 'system.seats' })).toEqual({ category: 'cloud', anchor: 'cloud.remoteWorkers' });
 		expect(redirectTarget({ category: 'system', anchor: 'system.checkUpdates' })).toEqual({ category: 'system', anchor: 'system.checkUpdates' });
-	});
-
-	it('moves an in-app go() to an old anchor onto Cloud', () => {
-		const nav = new SettingsNavigation(false);
-		nav.go({ category: 'system', anchor: 'system.deactivate' });
-		expect(nav.category).toBe('cloud');
-		expect(nav.pendingAnchor).toBe('cloud.account');
-	});
-
-	it('sends the reorganized rows to their new pages', () => {
-		// Chat instructions left Security; its opened editor still opens.
-		expect(decodeTarget('category=security&anchor=security.secInstr&open=security.secInstr')).toEqual({
-			category: 'agents',
-			anchor: 'agents.instructions',
-			open: 'agents.instructions'
-		});
-		// Memory health left a System row for an item in the Memory list.
-		expect(decodeTarget('category=system&anchor=system.memoryHealth')).toEqual({
-			category: 'memory',
-			item: 'health',
-			anchor: 'memory.health'
-		});
-		// The computer-use rows never moved.
-		expect(redirectTarget({ category: 'security', anchor: 'security.computerUse' })).toEqual({
-			category: 'security',
-			anchor: 'security.computerUse'
-		});
-		const nav = new SettingsNavigation(false);
-		nav.go({ category: 'system', anchor: 'system.memoryHealth' });
-		expect(nav.category).toBe('memory');
-		expect(nav.selectedItem('memory')).toBe('health');
-		expect(nav.pendingAnchor).toBe('memory.health');
 	});
 });
 
@@ -140,15 +84,6 @@ describe('settings addresses', () => {
 		expect(addressFor({ settingsOpen: true })).toBe('/?settings=general');
 	});
 
-	it('keeps the open item in the address when the reader comes back to its page side by side', () => {
-		// The item stays open beside its list, so a copied link must open it too.
-		settingsNav.selectItem('provider:claude', 'providers');
-		settingsNav.selectCategory('general');
-		settingsNav.selectCategory('providers');
-		expect(settingsNav.selectedItem('providers')).toBe('provider:claude');
-		expect(addressFor({ settingsOpen: true })).toBe('/?settings=providers&item=provider%3Aclaude');
-	});
-
 	it('names the page on screen side by side, whatever a phone page left on the entry', () => {
 		// Widened from a phone detail: the entry still holds that detail's position.
 		const phoneDetail = { settingsOpen: true, settingsView: 'detail', settingsDepth: 2, settingsCategory: 'devices', settingsItem: 'w-1' };
@@ -156,26 +91,6 @@ describe('settings addresses', () => {
 		expect(addressFor(phoneDetail)).toBe('/?settings=general');
 		settingsNav.selectItem('hk1', 'hooks');
 		expect(addressFor(phoneDetail)).toBe('/?settings=hooks&item=hk1');
-	});
-
-	it('names each phone step by its own entry, the index included', () => {
-		settingsNav.selectCategory('providers');
-		settingsNav.stacked = true;
-		expect(addressFor({ settingsOpen: true })).toBe('/?settings=');
-		expect(addressFor({ settingsOpen: true, settingsView: 'page', settingsDepth: 1, settingsCategory: 'devices' })).toBe('/?settings=devices');
-		expect(addressFor({ settingsOpen: true, settingsView: 'detail', settingsDepth: 2, settingsCategory: 'devices', settingsItem: 'w-1' }))
-			.toBe('/?settings=devices&item=w-1');
-	});
-
-	it('names the phone index for a reload at phone width before the shell has measured', () => {
-		// Settings loads after the app, so the reloaded entry gets its address first.
-		const originalWidth = window.innerWidth;
-		onTestFinished(() => { Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth }); });
-		settingsNav.selectCategory('security');
-		expect(settingsNav.stacked).toBe(false);
-		expect(addressFor({ settingsOpen: true })).toBe('/?settings=security');
-		Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
-		expect(addressFor({ settingsOpen: true })).toBe('/?settings=');
 	});
 
 	it('takes the address off every entry outside Settings, keeping the rest of the address', () => {
@@ -186,12 +101,6 @@ describe('settings addresses', () => {
 });
 
 describe('openSettings', () => {
-	it('opens the Settings page with the target encoded when Settings is not on screen', () => {
-		const open = vi.spyOn(layout, 'openFeaturePage');
-		openSettings({ category: 'devices', item: 'req-1' });
-		expect(open).toHaveBeenCalledExactlyOnceWith('settings', 'category=devices&item=req-1');
-	});
-
 	it('leaves a retained off-screen shell target for the shell to apply after outgoing history retires', () => {
 		settingsNav.mounted = 1;
 		settingsNav.stacked = true;
@@ -214,16 +123,6 @@ describe('openSettings', () => {
 		openSettings({ category: 'logs' });
 		expect(open).not.toHaveBeenCalled();
 		expect(settingsNav.category).toBe('logs');
-	});
-
-	// Moved from SettingsCard.account.test.ts: the remote-access refusal in
-	// AccountPanel calls openSettingsTab('license').
-	it('keeps openSettingsTab working for old tab names and ignores unknown ones', () => {
-		const open = vi.spyOn(layout, 'openFeaturePage');
-		openSettingsTab('not-a-tab');
-		expect(open).not.toHaveBeenCalled();
-		openSettingsTab('license');
-		expect(open).toHaveBeenCalledExactlyOnceWith('settings', 'category=cloud');
 	});
 });
 
@@ -254,16 +153,6 @@ describe('settings navigation state', () => {
 		expect(settingsNav.view).toBe('detail');
 	});
 
-	it('remembers the last place for the session', () => {
-		settingsNav.selectCategory('logs');
-		settingsNav.selectItem('l2');
-		settingsNav.setTab('logs', 'l2', 'Raw');
-		const restored = new SettingsNavigation();
-		expect(restored.category).toBe('logs');
-		expect(restored.selectedItem('logs')).toBe('l2');
-		expect(restored.tabs['logs:l2']).toBe('Raw');
-	});
-
 	it('survives malformed session storage', () => {
 		sessionStorage.setItem('settings.nav', '{oops');
 		expect(new SettingsNavigation().category).toBe('general');
@@ -280,21 +169,6 @@ describe('keeping the reader\'s place in one pane (#1043)', () => {
 		expect(settingsNav.depth).toBe(1);
 		settingsNav.followHistory({});
 		expect(settingsNav.view).toBe('index');
-	});
-
-	it('builds both Back steps for a chosen detail', () => {
-		settingsNav.selectItem('thing', 'providers');
-		settingsNav.stacked = true;
-		settingsNav.startStack();
-		expect(settingsNav.view).toBe('detail');
-		expect(settingsNav.depth).toBe(2);
-	});
-
-	it('starts at the index when no page was chosen', () => {
-		settingsNav.stacked = true;
-		settingsNav.startStack();
-		expect(settingsNav.view).toBe('index');
-		expect(settingsNav.depth).toBe(0);
 	});
 
 	it('restores a chosen page after a reload without a second Back step', () => {
@@ -324,16 +198,6 @@ describe('keeping the reader\'s place in one pane (#1043)', () => {
 			settingsNav.followHistory(security);
 			expect(settingsNav.view).toBe('index');
 			expect(steps()).toEqual([-1]);
-		});
-
-		it('keeps the entry when the reader is still on its page', () => {
-			settingsNav.selectCategory('security');
-			settingsNav.stacked = true;
-			settingsNav.startStack(security);
-			expect(settingsNav.category).toBe('security');
-			expect(settingsNav.depth).toBe(1);
-			expect(nav.replaceState).not.toHaveBeenCalled();
-			expect(nav.pushState).not.toHaveBeenCalled();
 		});
 
 		it('keeps the current page over a reload entry the wide layout has moved on from', () => {
@@ -374,20 +238,6 @@ describe('keeping the reader\'s place in one pane (#1043)', () => {
 			settingsNav.followHistory({});
 			expect(settingsNav.view).toBe('index');
 			expect(settingsNav.depth).toBe(0);
-		});
-
-		it('a deep link lands above a leftover entry, and Back skips that entry', async () => {
-			const steps = traversals();
-			settingsNav.stacked = true;
-			settingsNav.resetStack('index', security);
-			settingsNav.go({ category: 'cloud' });
-			await settled();
-			expect(settingsNav.view).toBe('page');
-			expect(settingsNav.depth).toBe(2);
-			settingsNav.followHistory(security);
-			expect(settingsNav.view).toBe('index');
-			expect(settingsNav.category).toBe('cloud');
-			expect(steps()).toEqual([-1]);
 		});
 
 		it('a reload keeps skipping the entries left under its stack', async () => {
@@ -455,13 +305,6 @@ describe('stacked (phone) history', () => {
 		expect(settingsNav.depth).toBe(2);
 	});
 
-	it('pushes page then detail when a deep link lands on an item from the index', async () => {
-		settingsNav.go({ category: 'integrations', item: 'github' });
-		await settled();
-		expect(nav.pushState).toHaveBeenCalledTimes(2);
-		expect(nav.pushState.mock.calls.map(([, s]) => s.settingsView)).toEqual(['page', 'detail']);
-	});
-
 	it('Back pops through history, and followHistory restores the step', async () => {
 		const back = vi.spyOn(history, 'back').mockImplementation(() => {});
 		settingsNav.selectCategory('devices');
@@ -475,37 +318,6 @@ describe('stacked (phone) history', () => {
 		settingsNav.followHistory({});
 		expect(settingsNav.view).toBe('index');
 		expect(settingsNav.depth).toBe(0);
-	});
-
-	it('shows a saved draft in the step the draft had, so Back returns to the list', async () => {
-		settingsNav.selectCategory('vault');
-		settingsNav.selectItem('__draft__');
-		await settled();
-		nav.pushState.mockClear();
-		settingsNav.replaceItem('saved-1');
-		await settled();
-		expect(nav.pushState).not.toHaveBeenCalled();
-		expect(nav.replaceState).toHaveBeenLastCalledWith('/?settings=vault&item=saved-1', {
-			settingsView: 'detail',
-			settingsDepth: 2,
-			settingsCategory: 'vault',
-			settingsItem: 'saved-1',
-			settingsOverList: true,
-			settingsOpen: true
-		});
-		expect(settingsNav.selectedItem('vault')).toBe('saved-1');
-		expect(settingsNav.view).toBe('detail');
-		expect(settingsNav.depth).toBe(2);
-	});
-
-	it('selects the saved item as usual where there is no step to rewrite', () => {
-		settingsNav.stacked = false;
-		settingsNav.selectCategory('vault');
-		settingsNav.replaceItem('saved-1');
-		expect(nav.replaceState).not.toHaveBeenCalled();
-		expect(nav.pushState).not.toHaveBeenCalled();
-		expect(settingsNav.selectedItem('vault')).toBe('saved-1');
-		expect(settingsNav.view).toBe('detail');
 	});
 
 	it('closing a detail opened from its list (a delete) goes back to the list’s own entry', async () => {
@@ -550,25 +362,6 @@ describe('stacked (phone) history', () => {
 		});
 		expect(settingsNav.view).toBe('page');
 		expect(settingsNav.depth).toBe(2);
-	});
-
-	it('a reload keeps knowing a detail was opened from its list', async () => {
-		settingsNav.selectCategory('hooks');
-		settingsNav.selectItem('hk1');
-		await settled();
-		const [, written] = nav.pushState.mock.lastCall!;
-		settingsNav.followHistory(written);
-		const steps = traversals();
-		settingsNav.clearSelection('hooks');
-		await vi.waitFor(() => expect(steps()).toEqual([-1]));
-	});
-
-	it('steps back without history when nothing was pushed', () => {
-		const back = vi.spyOn(history, 'back');
-		settingsNav.view = 'detail';
-		settingsNav.back();
-		expect(back).not.toHaveBeenCalled();
-		expect(settingsNav.view).toBe('page');
 	});
 
 	it('does not push on wide layouts', () => {

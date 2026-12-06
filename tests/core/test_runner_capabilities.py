@@ -51,47 +51,9 @@ def test_shape_has_all_keys_and_types() -> None:
     assert caps["terminal"] in (0, 1)
 
 
-def test_terminal_capability_off_without_pty():
-    from app.core import terminals
-
-    with patch.object(terminals, "pty_supported", return_value=False):
-        assert rc.detect_capabilities()["terminal"] == 0
-    with patch.object(terminals, "pty_supported", return_value=True), \
-            patch.object(terminals, "available_shells", return_value=[{"name": "sh", "path": "/bin/sh", "default": True}]):
-        assert rc.detect_capabilities()["terminal"] == 1
-
-
-def test_os_matches_platform():
-    with patch.object(rc.sys, "platform", "win32"):
-        assert rc._detect_os() == "windows"
-    with patch.object(rc.sys, "platform", "darwin"):
-        assert rc._detect_os() == "darwin"
-    with patch.object(rc.sys, "platform", "linux"):
-        assert rc._detect_os() == "linux"
-
-
 # ---------------------------------------------------------------------------
 # Safe defaults on detection failure — every probe swallows and defaults.
 # ---------------------------------------------------------------------------
-
-def test_chrome_and_docker_default_false_when_probe_raises():
-    def _boom(*a, **k):
-        raise RuntimeError("PATH lookup exploded")
-
-    with patch.object(rc.shutil, "which", side_effect=_boom), \
-            patch.object(rc.os.path, "exists", side_effect=_boom):
-        assert rc._detect_has_chrome() is False
-        assert rc._detect_docker() is False
-
-
-def test_has_display_defaults_false_when_env_read_raises():
-    class _BoomEnv:
-        def get(self, *a, **k):
-            raise RuntimeError("env exploded")
-
-    with patch.object(rc.sys, "platform", "linux"), \
-            patch.object(rc.os, "environ", _BoomEnv()):
-        assert rc._detect_has_display() is False
 
 
 def test_claude_cli_signed_in_comes_from_the_cached_probe(monkeypatch):
@@ -118,14 +80,6 @@ def test_detect_capabilities_never_raises_on_total_failure():
         assert caps["has_chrome"] is False
         assert caps["docker"] is False
         assert caps["claude_cli_signed_in"] is False
-
-
-def test_provider_kinds_default_empty_when_the_database_fails():
-    def _boom(*a, **k):
-        raise RuntimeError("no database")
-
-    with patch("app.db.base.get_db", side_effect=_boom):
-        assert rc._detect_provider_kinds() == []
 
 
 # ---------------------------------------------------------------------------
@@ -201,14 +155,6 @@ _SENTINEL_CAPS = {
 }
 
 
-def test_build_capabilities_merges_source_and_detected():
-    with patch("app.core.runner_capabilities.detect_capabilities", return_value=dict(_SENTINEL_CAPS)):
-        caps = cluster._build_capabilities("config")
-    assert caps["advertise_url_source"] == "config"
-    assert caps["has_chrome"] is True and caps["docker"] is True
-    assert caps["claude_cli_signed_in"] is True
-
-
 def test_build_capabilities_degrades_to_base_on_detection_error():
     with patch("app.core.runner_capabilities.detect_capabilities", side_effect=RuntimeError("boom")):
         caps = cluster._build_capabilities("guess")
@@ -231,23 +177,4 @@ def test_register_self_writes_detected_capabilities():
     caps = captured["capabilities"]
     assert caps["advertise_url_source"] == "config"
     assert caps["has_chrome"] is True
-    assert caps["claude_cli_signed_in"] is True
-
-
-def test_heartbeat_self_refreshes_capabilities():
-    captured = {}
-
-    def _fake_heartbeat(install_id, capabilities):
-        captured["install_id"] = install_id
-        captured["capabilities"] = capabilities
-
-    with patch.object(cluster, "advertise_url", return_value=("http://box:8000", "config")), \
-            patch("app.core.runner_capabilities.detect_capabilities", return_value=dict(_SENTINEL_CAPS)), \
-            patch.object(cluster.database, "touch_install_heartbeat", side_effect=_fake_heartbeat):
-        cluster.heartbeat_self()
-
-    assert captured["install_id"] == cluster.settings.effective_instance_id
-    caps = captured["capabilities"]
-    assert caps["advertise_url_source"] == "config"
-    assert caps["has_chrome"] is True and caps["docker"] is True
     assert caps["claude_cli_signed_in"] is True

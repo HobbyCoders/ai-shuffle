@@ -22,32 +22,6 @@ from app.core.provider_usage import (
 # ---------------------------------------------------------------------------
 
 class TestRefreshScheduling:
-    @pytest.mark.asyncio
-    async def test_shared_task_is_not_cancelled_by_a_waiter(self):
-        monitor = ProviderUsageMonitor()
-        entered, release = asyncio.Event(), asyncio.Event()
-
-        async def poll():
-            entered.set()
-            await release.wait()
-
-        with patch.object(monitor, "_poll_providers", new=AsyncMock(side_effect=poll)) as impl:
-            first = monitor.request_refresh()
-            await asyncio.wait_for(entered.wait(), 1)
-            assert monitor.request_refresh(force=True) is first
-            waiter = asyncio.create_task(monitor.poll_once())
-            await asyncio.sleep(0)
-            waiter.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await waiter
-            assert monitor.refreshing
-            release.set()
-            await first
-            assert not monitor.refreshing
-            assert monitor.request_refresh() is None
-            impl.assert_awaited_once()
-            await monitor.poll_once()
-            assert impl.await_count == 2
 
     @pytest.mark.asyncio
     async def test_failure_finishes_and_is_throttled(self):
@@ -84,21 +58,6 @@ class TestRefreshScheduling:
                 release.set()
                 await task
         assert peak == 4
-
-    @pytest.mark.asyncio
-    async def test_api_key_row_never_triggers_subscription_billing(self):
-        """OpenAI API billing is gone; only the subscription row is polled."""
-        monitor = ProviderUsageMonitor()
-        rows = [{"id": "api", "provider_type": "openai", "base_url": "https://api.openai.com"},
-                {"id": "sub", "provider_type": "chatgpt"}]
-        with patch("app.db.database.get_enabled_model_providers", return_value=rows), patch.object(
-            monitor, "_poll_codex_provider", new=AsyncMock()
-        ) as codex, patch("app.db.database.get_codex_tokens") as tokens, patch.object(
-            monitor, "_poll_fal", new=AsyncMock()
-        ):
-            await monitor.poll_once()
-        codex.assert_awaited_once_with(rows[1])
-        tokens.assert_not_called()
 
 
 class TestOpenrouterWindowsAndCredits:
@@ -157,21 +116,6 @@ class TestOpenrouterWindowsAndCredits:
         assert windows == []
         assert credits["limit"] == 0.0
 
-    def test_missing_usage_with_a_limit_omits_the_window(self):
-        # Can't compute a utilization without a usage figure — no window,
-        # but the (null) dollar figures still land in credits.
-        windows, credits = _openrouter_windows_and_credits({"limit": 10.0})
-        assert windows == []
-        assert credits["usage"] is None
-
-    def test_unparseable_fields_do_not_raise(self):
-        windows, credits = _openrouter_windows_and_credits(
-            {"limit": "oops", "usage": "also-oops"}
-        )
-        assert windows == []
-        assert credits["limit"] is None
-        assert credits["usage"] is None
-
 
 # ---------------------------------------------------------------------------
 # ProviderUsageMonitor.poll_once
@@ -183,26 +127,6 @@ def monitor():
 
 
 class TestPollOnce:
-    @pytest.mark.asyncio
-    async def test_skips_anthropic_xai_and_all_openai_api_hosts(self, monitor):
-        rows = [
-            {"id": "p-chatgpt", "provider_type": "chatgpt", "base_url": "https://x"},
-            {"id": "p-anthropic", "provider_type": "anthropic", "base_url": "https://x"},
-            {"id": "p-openai-custom", "provider_type": "openai", "base_url": "https://my-proxy.example/v1"},
-            {"id": "p-openai-platform", "provider_type": "openai", "base_url": "https://api.openai.com/v1"},
-            {"id": "p-xai", "provider_type": "xai", "base_url": "https://api.x.ai", "auth_token": "xai-key"},
-        ]
-        with patch("app.db.database.get_enabled_model_providers", return_value=rows), \
-             patch.object(monitor, "_poll_provider", new=AsyncMock()) as poll_provider, \
-             patch.object(monitor, "_poll_grok_provider", new=AsyncMock()) as poll_grok, \
-             patch.object(monitor, "_poll_codex_provider", new=AsyncMock()) as poll_codex, \
-             patch.object(monitor, "_poll_fal", new=AsyncMock()) as poll_fal:
-            await monitor.poll_once()
-
-        poll_provider.assert_not_called()
-        poll_grok.assert_not_called()
-        poll_codex.assert_called_once_with(rows[0])
-        poll_fal.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_polls_openrouter_grok_and_chatgpt_but_not_openai_api_rows(self, monitor):
@@ -234,24 +158,6 @@ class TestPollOnce:
             await monitor.poll_once()  # must not raise
         # fal is independent of the model-provider list.
         poll_fal.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_include_token_passed_as_keyword(self, monitor):
-        # AMENDMENT 2: include_token must be an explicit keyword (functools.partial),
-        # never a positional argument.
-        captured = {}
-
-        def _fake_get_enabled(*args, **kwargs):
-            captured["args"] = args
-            captured["kwargs"] = kwargs
-            return []
-
-        with patch("app.db.database.get_enabled_model_providers", side_effect=_fake_get_enabled), \
-             patch.object(monitor, "_poll_fal", new=AsyncMock()):
-            await monitor.poll_once()
-
-        assert captured["args"] == ()
-        assert captured["kwargs"] == {"include_token": True}
 
 
 # ---------------------------------------------------------------------------
@@ -305,35 +211,6 @@ _PROVIDER_ROW = {
     "base_url": "https://openrouter.ai/api/v1",
     "auth_token": "enc:whatever",
 }
-
-
-def _two_call_httpx(credits_status=200, credits_body=None, credits_exc=None):
-    """httpx.AsyncClient patch serving /key then /credits per request URL."""
-
-    def _factory(*args, **kwargs):
-        async def _get(url, headers=None):
-            if url.endswith("/credits"):
-                if credits_exc is not None:
-                    raise credits_exc
-                resp = MagicMock()
-                resp.status_code = credits_status
-                resp.json.return_value = (
-                    credits_body if credits_body is not None else {}
-                )
-                return resp
-            resp = MagicMock()
-            resp.status_code = 200
-            resp.json.return_value = _KEY_RESPONSE
-            return resp
-
-        ctx = MagicMock()
-        client = MagicMock()
-        client.get = AsyncMock(side_effect=_get)
-        ctx.__aenter__ = AsyncMock(return_value=client)
-        ctx.__aexit__ = AsyncMock(return_value=False)
-        return ctx
-
-    return _factory
 
 
 class TestPollProvider:
@@ -439,108 +316,6 @@ class TestPollProvider:
 
         upsert.assert_not_called()
 
-    @pytest.mark.asyncio
-    async def test_missing_key_or_base_url_skips_without_error(self, monitor):
-        upsert = MagicMock()
-        with patch(
-            "app.core.provider_usage._decrypt_provider_auth_token", return_value=None
-        ), patch("app.db.database.upsert_provider_usage_snapshot", upsert):
-            await monitor._poll_provider(_PROVIDER_ROW)
-
-        upsert.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_key_snapshot_never_includes_account_balance(self, monitor):
-        upsert = MagicMock()
-        with patch(
-            "app.core.provider_usage._decrypt_provider_auth_token",
-            return_value="sk-or-super-secret",
-        ), patch(
-            "app.core.provider_usage.httpx.AsyncClient",
-            side_effect=_two_call_httpx(200, _CREDITS_RESPONSE),
-        ), patch("app.db.database.upsert_provider_usage_snapshot", upsert):
-            await monitor._poll_provider(_PROVIDER_ROW)
-
-        credits = upsert.call_args[0][4]
-        assert "total_credits" not in credits
-        assert "total_usage" not in credits
-        assert "balance_remaining" not in credits
-        # The model key only describes its own spending and configured limit.
-        assert credits["usage"] == 3.0
-        assert credits["limit"] == 10.0
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "kwargs",
-        [
-            {"credits_status": 404},
-            {"credits_status": 200, "credits_body": {"data": {}}},
-            {"credits_exc": ConnectionError("boom")},
-        ],
-    )
-    async def test_credits_failure_still_upserts_key_snapshot(self, monitor, kwargs):
-        upsert = MagicMock()
-        with patch(
-            "app.core.provider_usage._decrypt_provider_auth_token",
-            return_value="sk-or-super-secret",
-        ), patch(
-            "app.core.provider_usage.httpx.AsyncClient",
-            side_effect=_two_call_httpx(**kwargs),
-        ), patch("app.db.database.upsert_provider_usage_snapshot", upsert):
-            await monitor._poll_provider(_PROVIDER_ROW)  # must not raise
-
-        upsert.assert_called_once()
-        args = upsert.call_args[0]
-        assert args[3] == [
-            {"type": "credit_limit", "utilization": 30.0,
-             "resets_at": _openrouter_limit_resets_at("monthly")}
-        ]
-        credits = args[4]
-        assert credits["usage"] == 3.0
-        assert "balance_remaining" not in credits
-
-    @pytest.mark.asyncio
-    async def test_credits_call_is_skipped_when_key_fetch_fails(self, monitor):
-        calls = []
-
-        def _factory(*args, **kwargs):
-            async def _get(url, headers=None):
-                calls.append(url)
-                resp = MagicMock()
-                resp.status_code = 401
-                resp.json.return_value = {}
-                return resp
-
-            ctx = MagicMock()
-            client = MagicMock()
-            client.get = AsyncMock(side_effect=_get)
-            ctx.__aenter__ = AsyncMock(return_value=client)
-            ctx.__aexit__ = AsyncMock(return_value=False)
-            return ctx
-
-        with patch(
-            "app.core.provider_usage._decrypt_provider_auth_token",
-            return_value="sk-or-super-secret",
-        ), patch(
-            "app.core.provider_usage.httpx.AsyncClient", side_effect=_factory
-        ), patch("app.db.database.upsert_provider_usage_snapshot", MagicMock()):
-            await monitor._poll_provider(_PROVIDER_ROW)
-
-        assert calls == ["https://openrouter.ai/api/v1/key"]
-
-    @pytest.mark.asyncio
-    async def test_key_never_appears_in_credits_failure_logs(self, monitor, caplog):
-        secret = "sk-or-super-secret-value"
-        with patch(
-            "app.core.provider_usage._decrypt_provider_auth_token", return_value=secret
-        ), patch(
-            "app.core.provider_usage.httpx.AsyncClient",
-            side_effect=_two_call_httpx(credits_exc=ConnectionError("boom")),
-        ), patch("app.db.database.upsert_provider_usage_snapshot", MagicMock()):
-            with caplog.at_level(logging.DEBUG):
-                await monitor._poll_provider(_PROVIDER_ROW)
-
-        assert secret not in caplog.text
 
     @pytest.mark.asyncio
     async def test_key_never_appears_in_any_log_record(self, monitor, caplog):

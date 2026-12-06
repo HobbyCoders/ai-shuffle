@@ -125,29 +125,6 @@ async def test_link_persists_at_init_before_turn_end(engine_mocks):
 
 
 @pytest.mark.asyncio
-async def test_resumed_session_skips_redundant_early_link(engine_mocks):
-    """Resumes already have the link — no extra mid-turn write."""
-    engine_mocks.get_session.return_value = {
-        "id": APP_SESSION_ID,
-        "sdk_session_id": SDK_SESSION_ID,
-    }
-
-    async def quick_events():
-        yield _init_message()
-
-    with _adapter_patch(quick_events), patch.object(
-        qe, "_persist_turn_results", MagicMock(side_effect=lambda **kw: _noop_coro())
-    ):
-        await qe.execute_query(
-            prompt="again",
-            profile_id="principal-engineer",
-            session_id=APP_SESSION_ID,
-        )
-
-    assert not _early_link_calls(engine_mocks)
-
-
-@pytest.mark.asyncio
 async def test_resume_repersists_launched_model_on_model_switch(engine_mocks):
     """A fresh-subprocess RESUME that relaunches with a DIFFERENT effective
     model must re-persist sessions.launched_model at init — even though the

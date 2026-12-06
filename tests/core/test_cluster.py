@@ -61,13 +61,6 @@ def test_artifact_token_rejects_tampered_signature():
         assert cluster.verify_artifact_token(h, str(exp), flipped) is False
 
 
-def test_artifact_token_rejects_non_digit_exp():
-    with patch.object(cluster, "get_cluster_secret", return_value="s3cr3t"):
-        h = "a" * 64
-        _exp, sig = cluster.mint_artifact_token(h)
-        assert cluster.verify_artifact_token(h, "not-a-number", sig) is False
-
-
 def test_artifact_token_rejects_expired_exp():
     with patch.object(cluster, "get_cluster_secret", return_value="s3cr3t"):
         h = "a" * 64

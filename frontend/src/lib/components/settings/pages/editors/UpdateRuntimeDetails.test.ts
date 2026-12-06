@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const transport = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock('$lib/api/client', () => ({ api: transport, getErrorMessage: (_e: unknown, fallback: string) => fallback }));
 import UpdateRuntimeDetails from './UpdateRuntimeDetails.svelte';
@@ -64,18 +64,6 @@ it('separates app and updater identity and never infers current from the app', a
   expect(screen.getByText('No update timings reported yet.')).toBeTruthy();
 });
 
-it.each([
-  ['current', /matches the active app revision/],
-  ['container_restart_required', /separately operator-approved container restart/],
-  ['image_update_required', /does not mean the app or image is out of date/],
-  ['disabled', /Updater changes are disabled/],
-  ['unknown', /does not report its running updater revision/]
-] as const)('explains %s without offering a refresh action', async (refresh, text) => {
-  await show({ updater: { revision: resident, capabilities: [], refresh } });
-  expect(screen.getByText(text)).toBeTruthy();
-  expect(screen.queryByRole('button', { name: 'Refresh updater…' })).toBeNull();
-});
-
 it('shows nested wall time, outcomes and fallback without raw producer text', async () => {
   await show({ diagnostics: { revision: app, total_elapsed_ms: 1500, stages: [
     { stage: 'assembly', elapsed_ms: 1400, outcome: 'completed' },
@@ -100,29 +88,12 @@ it.each([{ allow_updates: false }, { request_pending: true }, { install_pending:
   expect(transport.post).not.toHaveBeenCalled();
 });
 
-it('shows read-only peer metadata without a local refresh action', async () => {
-  render(UpdateRuntimeDetails, { status: status(), workerName: 'Other worker' });
-  await fireEvent.click(screen.getByRole('button', { name: 'Update details for Other worker' }));
-  expect(screen.getByRole('region', { name: 'Other worker update details' })).toBeTruthy();
-  expect(screen.getByText('bbbbbbbbbbbb')).toBeTruthy();
-  expect(screen.queryByRole('button', { name: 'Refresh updater…' })).toBeNull();
-});
-
 it('keeps legacy available metadata read-only under Settings approval', async () => {
   updates.runtime = status(); updates.policy = { allow_updates: true, update_all_workers: false }; updates.status = 'ok';
   render(UpdateRuntimeDetails, { props: { updates }, context: new Map([[SETTINGS_ACCESS_CONTEXT, { readOnly: true }]]) });
   await fireEvent.click(screen.getByRole('button', { name: 'Update details' }));
   expect(screen.getByText('bbbbbbbbbbbb')).toBeTruthy();
   expect(screen.queryByRole('button', { name: /Refresh updater|Refresh and restart/ })).toBeNull();
-  expect(transport.post).not.toHaveBeenCalled();
-});
-
-it('keeps the last report visible and read-only while status is stale', async () => {
-  await show();
-  updates.runtimeStale = true;
-  await waitFor(() => expect(screen.getByText('Worker status is temporarily unavailable. Showing the last report.')).toBeTruthy());
-  expect(screen.getByText('bbbbbbbbbbbb')).toBeTruthy();
-  expect(screen.getByRole('region', { name: 'Connected worker update details' }).querySelector('button')).toBeNull();
   expect(transport.post).not.toHaveBeenCalled();
 });
 

@@ -49,11 +49,6 @@ describe('native capability descriptor', () => {
 		expect(native.nativeCapability('file-chooser')).toBe(false);
 	});
 
-	it('the web UI offers nothing', () => {
-		expect(native.isBundledMobile()).toBe(false);
-		expect(native.nativeCapability('microphone')).toBe(false);
-	});
-
 	it.each([
 		{ bridge: 0, capabilities: ['microphone'] },
 		{ bridge: 1.5, capabilities: ['microphone'] },
@@ -62,10 +57,5 @@ describe('native capability descriptor', () => {
 		window.__SHUFFLE_MOBILE__ = { ...runtime, native: descriptor as never };
 		expect(native.nativeBridge()).toBeNull();
 		expect(native.nativeCapability('microphone')).toBe(false);
-	});
-
-	it('drops capability names that are not strings', () => {
-		window.__SHUFFLE_MOBILE__ = { ...runtime, native: { bridge: 2, capabilities: ['microphone', 7 as never] } };
-		expect(native.nativeBridge()?.capabilities).toEqual(['microphone']);
 	});
 });

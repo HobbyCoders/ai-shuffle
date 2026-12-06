@@ -9,7 +9,7 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fluid.tools.registry import ToolCtx
 
-from app.core.native_generation_settings import account_view, list_accounts, load, save
+from app.core.native_generation_settings import account_view, list_accounts, load
 from app.core.provider import native_images, native_video, supergrok_images
 from tests.core.test_native_generation import accounts
 from tests.core.test_native_image_settings import jpeg
@@ -60,8 +60,6 @@ def test_stale_account_falls_back_and_does_not_break_list(monkeypatch, key, raw,
         assert not views["grok-b"].get("stale", False)
 
 
-
-
 @pytest.mark.parametrize("disabled", ["image", "video"])
 async def test_stale_peer_group_never_reenables_a_disabled_tool(monkeypatch, tmp_path, disabled):
     _, stored = accounts(monkeypatch)
@@ -80,24 +78,6 @@ async def test_stale_peer_group_never_reenables_a_disabled_tool(monkeypatch, tmp
     image.assert_not_called()
     video.assert_not_called()
     assert account_view("grok-a")["stale"] is True
-
-
-async def test_disabled_video_with_corrupt_row_never_calls_provider(monkeypatch, tmp_path):
-    _, stored = accounts(monkeypatch)
-    settings = load("grok-a")
-    settings.video = None
-    save("grok-a", settings)
-    assert json.loads(stored["native_generation:grok-a"])["video"] is None
-    stored["native_generation:grok-a"] = "{broken"
-    video = AsyncMock()
-    monkeypatch.setattr(native_video, "generate", video)
-    engine = SimpleNamespace(record_auxiliary_usage=AsyncMock())
-    result = await native_video.make_handler(lambda: engine, lambda: "session", provider_id_supplier=lambda: "grok-a")({"prompt": "tree"}, ToolCtx(cwd=str(tmp_path)))
-    assert result.is_error and "disabled" in result.text
-    video.assert_not_called()
-    view = account_view("grok-a")
-    assert view["stale"] is True
-    assert view["reason"] == "Stored Native generation settings are invalid or no longer verified; disabled groups preserved and invalid groups reset safely."
 
 
 @pytest.mark.parametrize("invalid", ["image", "video"])

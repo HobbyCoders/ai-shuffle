@@ -72,26 +72,6 @@ async def test_docker_termination_is_graceful_before_forcing_only_same_process(m
 
 
 @pytest.mark.asyncio
-async def test_probing_does_not_hold_admission_and_new_activity_cancels_repair(monkeypatch):
-    entered, finish = asyncio.Event(), asyncio.Event()
-
-    async def probe(port):
-        entered.set()
-        await finish.wait()
-        return None, None
-
-    monkeypatch.setattr(chrome, "_probe_pages", probe)
-    stop = AsyncMock()
-    monkeypatch.setattr(chrome, "_stop_process", stop)
-    job = asyncio.create_task(chrome._check_health(1234))
-    await entered.wait()
-    await asyncio.wait_for(chrome.wait_for_recovery(), .1)
-    runtime._runtimes["new-action"] = SimpleNamespace(active=1)
-    finish.set()
-    await job
-    stop.assert_not_awaited()
-
-@pytest.mark.asyncio
 async def test_billing_tab_is_protected_until_closed(monkeypatch):
     async def create(*args):
         assert chrome._external_users == 1

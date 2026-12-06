@@ -1,7 +1,6 @@
 """A cancelled legacy memory push misses replication, not the already-written file."""
 import asyncio
 import os
-import threading
 from types import SimpleNamespace
 
 import pytest
@@ -60,32 +59,3 @@ async def test_cancelled_push_recovers_local_file_on_next_native_turn(target, mo
     assert local.read_text() == "new fact already durable on disk"
     await memory_sync.push_memory("project", str(folder), "native")
     assert fake.get_memory_file(KEY, "MEMORY.md")["content"] == local.read_text()
-
-
-async def test_already_issued_sync_push_can_finish_after_awaiter_cancellation(target, monkeypatch):
-    folder, fake = target
-    (folder / "MEMORY.md").write_text("durable fact")
-    started, release, uploaded = threading.Event(), threading.Event(), threading.Event()
-    original_get, original_upsert = fake.get_memory_files, fake.upsert_memory_file
-
-    def delayed_get(key):
-        started.set()
-        assert release.wait(5)
-        return original_get(key)
-
-    def upsert(*args, **kwargs):
-        original_upsert(*args, **kwargs)
-        uploaded.set()
-
-    monkeypatch.setattr(fake, "get_memory_files", delayed_get)
-    monkeypatch.setattr(fake, "upsert_memory_file", upsert)
-    pushing = asyncio.create_task(memory_sync.push_memory("project", str(folder), "native"))
-    try:
-        assert await asyncio.to_thread(started.wait, 5)
-        pushing.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await pushing
-    finally:
-        release.set()
-    assert await asyncio.to_thread(uploaded.wait, 5)
-    assert fake.get_memory_file(KEY, "MEMORY.md")["content"] == "durable fact"

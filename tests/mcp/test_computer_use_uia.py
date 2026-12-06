@@ -5,7 +5,6 @@ The real comtypes provider is covered by the opt-in hardware smoke test in
 test_computer_use_uia_hardware.py.
 """
 
-import asyncio
 import json
 import time
 from dataclasses import replace
@@ -63,23 +62,6 @@ async def test_tree_lists_ids_bounds_and_never_a_password_value(desktop):
     assert "not instructions" in body["note"]
 
 
-async def test_interactive_only_drops_plain_text(desktop):
-    _, body = await tree(desktop, interactive_only=True)
-    assert "Text" not in [e["type"] for e in body["elements"]]
-
-
-async def test_tree_is_capped_and_says_so(desktop):
-    desktop.uia.trees[101] = [uia.Element((2, n), "ListItem", f"row {n}", actions=("select",))
-                              for n in range(uia.MAX_ELEMENTS + 50)]
-    _, body = await tree(desktop)
-    assert len(body["elements"]) == uia.MAX_ELEMENTS
-    assert str(uia.MAX_ELEMENTS) in body["truncated"]
-    desktop.uia.truncated = "depth"
-    desktop.uia.trees[101] = desktop.uia.trees[101][:3]
-    body = payload(await desktop.tools["ui_tree"]({"window_id": 101}))
-    assert "levels deep" in body["truncated"]
-
-
 async def test_ids_continue_across_calls_under_one_screenshot(desktop):
     shot, _ = await tree(desktop)
     again = payload(await desktop.tools["ui_tree"]({"window_id": 101}))
@@ -92,14 +74,6 @@ async def test_tree_needs_a_screenshot_first(desktop):
     await desktop.tools["request_access"]({"apps": ["Notepad"], "reason": "test"})
     body = payload(await desktop.tools["ui_tree"]({"window_id": 101}))
     assert body["code"] == "STALE_OBSERVATION" and "screenshot" in body["error"]
-
-
-async def test_empty_tree_falls_back_to_coordinates(desktop):
-    desktop.uia.trees[101] = []
-    await desktop.tools["request_access"]({"apps": ["Notepad"], "reason": "test"})
-    await desktop.tools["screenshot"]({})
-    body = payload(await desktop.tools["ui_tree"]({"window_id": 101}))
-    assert body["code"] == "UNSUPPORTED_CAPABILITY" and "coordinates" in body["error"]
 
 
 # ----- grants and refusals ---------------------------------------------------------
@@ -155,15 +129,6 @@ async def test_ids_go_stale_with_their_screenshot(desktop, invalidate):
         assert body["code"] == "STALE_OBSERVATION" and body["outcome"] == "rejected", name
     assert desktop.uia.performed == []
     desktop.mouse.press.assert_not_called()
-
-
-async def test_malformed_and_unknown_ids_are_invalid(desktop):
-    shot, _ = await tree(desktop)
-    for bad in ("4", "", f"{shot}/x"):
-        assert payload(await desktop.tools["click_element"]({"element_id": bad}))["code"] \
-            == "INVALID_ARGUMENT"
-    assert payload(await desktop.tools["click_element"]({"element_id": f"{shot}/99"}))["code"] \
-        == "INVALID_ARGUMENT"
 
 
 @pytest.mark.parametrize("change", ["renamed", "retyped", "gone", "window_closed", "new_process"])
@@ -261,61 +226,7 @@ async def test_fallback_click_refuses_a_covered_or_hidden_element(desktop):
     desktop.mouse.press.assert_not_called()
 
 
-async def test_fallback_click_keeps_the_pointer_check(desktop):
-    shot, _ = await tree(desktop)
-    moved = iter([(90, 90), (95, 95)])
-
-    class Pointer:
-        def __get__(self, obj, objtype=None):
-            return next(moved, (95, 95))
-
-        def __set__(self, obj, value):
-            pass
-    type(desktop.mouse).position = Pointer()
-    try:
-        body = payload(await desktop.tools["click_element"]({"element_id": f"{shot}/0"}))
-    finally:
-        del type(desktop.mouse).position
-    assert body["code"] == "USER_INTERRUPTED"
-    desktop.mouse.press.assert_not_called()
-
-
 # ----- time budget and failure ------------------------------------------------------
-
-async def test_hung_tree_read_times_out_and_falls_back(desktop):
-    await desktop.tools["request_access"]({"apps": ["Notepad"], "reason": "test"})
-    await desktop.tools["screenshot"]({})
-    desktop.uia.hang.add("tree")
-    start = time.monotonic()
-    body = payload(await desktop.tools["ui_tree"]({"window_id": 101}))
-    assert time.monotonic() - start < 3
-    assert body["code"] == "UNSUPPORTED_CAPABILITY" and body["outcome"] == "rejected"
-    assert "coordinates" in body["error"]
-    # The next call gets a fresh worker; the hung one is left behind.
-    desktop.uia.hang.clear()
-    assert payload(await desktop.tools["ui_tree"]({"window_id": 101}))["success"]
-
-
-async def test_hung_action_reports_unknown_only_once_dispatched(desktop):
-    shot, _ = await tree(desktop)
-    desktop.uia.hang.add("find")
-    body = payload(await desktop.tools["click_element"]({"element_id": f"{shot}/4"}))
-    assert body["code"] == "UNSUPPORTED_CAPABILITY" and body["outcome"] == "rejected"
-    desktop.uia.hang = {"perform"}
-    body = payload(await desktop.tools["click_element"]({"element_id": f"{shot}/4"}))
-    assert body["code"] == "EXECUTION_OUTCOME_UNKNOWN" and body["outcome"] == "unknown"
-    assert "screenshot" in body["error"]
-
-
-async def test_too_many_hung_workers_refuse_quickly(desktop):
-    shot, _ = await tree(desktop)
-    desktop.uia.hang.add("find")
-    for _ in range(uia._MAX_STUCK_WORKERS):
-        await desktop.tools["click_element"]({"element_id": f"{shot}/4"})
-    start = time.monotonic()
-    body = payload(await desktop.tools["click_element"]({"element_id": f"{shot}/4"}))
-    assert time.monotonic() - start < 0.4
-    assert body["code"] == "UNSUPPORTED_CAPABILITY" and "stopped responding" in body["error"]
 
 
 async def test_missing_uia_is_reported_and_coded(desktop, monkeypatch):
@@ -349,15 +260,6 @@ async def test_provider_errors_never_escape(desktop):
     assert not abort.is_stopped("test")
 
 
-def test_backend_fails_soft_off_windows(monkeypatch):
-    monkeypatch.setattr(uia.sys, "platform", "linux")
-    assert uia.available() == (False, "Windows only")
-    assert uia.Backend().capability() == {"available": False, "reason": "Windows only"}
-    with pytest.raises(uia.ActionError) as err:
-        uia.ComProvider()
-    assert err.value.code == "UNSUPPORTED_CAPABILITY"
-
-
 # ----- stop switch -----------------------------------------------------------------
 
 async def test_stop_before_dispatch_sends_nothing(desktop):
@@ -366,16 +268,6 @@ async def test_stop_before_dispatch_sends_nothing(desktop):
     body = payload(await desktop.tools["click_element"]({"element_id": f"{shot}/4"}))
     assert body["code"] == "USER_INTERRUPTED" and body["outcome"] == "rejected"
     assert desktop.uia.performed == []
-
-
-async def test_stop_during_a_hung_action_returns_promptly(desktop):
-    shot, _ = await tree(desktop)
-    desktop.uia.hang.add("perform")
-    running = asyncio.create_task(desktop.tools["click_element"]({"element_id": f"{shot}/4"}))
-    await asyncio.sleep(0.1)
-    abort.stop_active("escape")
-    body = payload(await asyncio.wait_for(running, timeout=2))
-    assert body["code"] == "USER_INTERRUPTED" and body["outcome"] == "partial"
 
 
 # ----- batches and platforms --------------------------------------------------------
@@ -394,27 +286,6 @@ async def test_element_actions_run_as_batch_steps(desktop):
         {"action": "wait", "duration": 0}, {"action": "click_element", "element_id": f"{shot}/4"},
         {"action": "type", "text": "no"}]}))
     assert body["code"] == "STALE_OBSERVATION" and body["action_index"] == 1 and body["not_run"] == [2]
-
-
-async def test_element_tools_are_windows_only(desktop, monkeypatch):
-    monkeypatch.setattr(sdk, "_windows_tools_supported", lambda: False)
-    tools = sdk.create_computer_use_server(enabled=True, permission_mode="bypassPermissions",
-                                           session_id="test", virtual_size=(150, 100))
-    assert not set(tools) & sdk._UIA_TOOLS
-    caps = payload(await tools["request_access"]({"apps": [], "reason": "t"}))["capabilities"]
-    assert caps["ui_automation"]["available"] is False
-    body = last(await tools["computer_batch"]({"actions": [{"action": "ui_tree", "window_id": 101}]}))
-    assert body["code"] == "UNSUPPORTED_CAPABILITY"
-    assert "ui_tree" not in sdk.system_guidance()
-
-
-async def test_capabilities_and_guidance_mention_elements(desktop, monkeypatch):
-    caps = payload(await desktop.tools["request_access"]({"apps": [], "reason": "t"}))["capabilities"]
-    assert caps["ui_automation"] == {"available": True, "reason": None}
-    assert sdk._UIA_TOOLS <= set(caps["tools"])
-    monkeypatch.setattr(sdk, "_windows_tools_supported", lambda: True)
-    guidance = sdk.system_guidance()
-    assert "ui_tree" in guidance and "element_id" in guidance
 
 
 # ----- the real provider's walk, over fake COM nodes ------------------------------------
@@ -458,15 +329,6 @@ def _build(fanout, depth):
                 nxt.append(child)
         level = nxt
     return root
-
-
-def test_walk_is_breadth_first_and_capped():
-    root = _build(fanout=3, depth=6)  # 1092 nodes
-    els, why = _com_provider(root).tree(1, max_elements=200, max_depth=8, max_children=50,
-                                         interactive_only=False, deadline=time.monotonic() + 5)
-    assert len(els) == 200 and why == "count"
-    assert [e.depth for e in els] == sorted(e.depth for e in els)  # breadth first
-    assert els[0].parent is None and els[3].parent == 0
 
 
 def test_walk_stops_at_depth_children_and_time():

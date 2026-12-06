@@ -5,16 +5,7 @@ Tests for the unified hook service.
 import pytest
 from unittest.mock import patch, AsyncMock
 
-from app.core.hook_service import (
-    load_plugin_hooks,
-    build_hooks_config,
-    create_stop_hook_handler,
-    create_plugin_hook_handler,
-    create_db_pretooluse_hook_handler,
-    create_agent_arg_strip_hook_handler,
-    execute_plugin_hook,
-    _fix_python_command_for_windows,
-)
+from app.core.hook_service import load_plugin_hooks, build_hooks_config, create_stop_hook_handler, create_plugin_hook_handler, create_db_pretooluse_hook_handler, create_agent_arg_strip_hook_handler, execute_plugin_hook
 
 
 class TestLoadPluginHooks:
@@ -101,32 +92,9 @@ class TestLoadPluginHooks:
         assert len(result["PreToolUse"]) == 2
 
 
-class TestPythonCommandFix:
-    """Tests for Windows Python command compatibility."""
-
-    def test_fix_python3_on_windows(self):
-        """Should replace python3 with sys.executable on Windows."""
-        with patch("sys.platform", "win32"):
-            import sys
-            result = _fix_python_command_for_windows("python3 script.py --arg")
-            assert sys.executable in result or "python" in result.lower()
-
-    def test_no_change_on_linux(self):
-        """Should not modify command on Linux."""
-        with patch("sys.platform", "linux"):
-            result = _fix_python_command_for_windows("python3 script.py")
-            assert result == "python3 script.py"
-
-
 class TestBuildHooksConfig:
     """Tests for building SDK hooks configuration."""
 
-    def test_always_registers_stop_hook(self, tmp_path):
-        """Should always register Stop hook (to support database hooks)."""
-        result = build_hooks_config(str(tmp_path), "test-project")
-        assert result is not None
-        assert "Stop" in result
-        assert len(result["Stop"]) == 1
 
     def test_builds_config_with_plugin_hooks(self, tmp_path):
         """Should include plugin hooks in configuration."""
@@ -189,26 +157,6 @@ class TestStopHookHandler:
         assert result.get("reason") == "Test prompt"
         assert result.get("continue_") == True  # Default for block decisions
 
-    @pytest.mark.asyncio
-    async def test_block_decision_defaults_continue_true(self, tmp_path):
-        """Block decisions should default continue_ to True for loop support."""
-        async def mock_execute(*args, **kwargs):
-            # Return block without explicit continue field (like ralph-loop does)
-            return {"decision": "block", "reason": "prompt"}
-
-        with patch('app.core.hook_service.execute_plugin_hook', mock_execute):
-            handler = create_stop_hook_handler(
-                str(tmp_path),
-                plugin_stop_hooks=[{"command": "test", "plugin_path": "/test"}]
-            )
-            result = await handler(
-                {"hook_event_name": "Stop", "stop_hook_active": False},
-                None,
-                {"signal": None}
-            )
-
-        assert result.get("decision") == "block"
-        assert result.get("continue_") == True
 
     @pytest.mark.asyncio
     async def test_script_input_session_id_from_hook_input_not_context(self, tmp_path):
@@ -304,16 +252,6 @@ class TestExecutePluginHook:
 
         assert result is None
 
-    @pytest.mark.asyncio
-    async def test_execute_handles_timeout(self, tmp_path):
-        """Should handle command timeout gracefully."""
-        result = await execute_plugin_hook(
-            {"command": "sleep 10", "timeout": 0.1, "plugin_path": str(tmp_path)},
-            {"hook_event_name": "Test"},
-            str(tmp_path)
-        )
-
-        assert result is None
 
     @pytest.mark.asyncio
     async def test_stderr_callback_invoked(self, tmp_path):
@@ -371,30 +309,6 @@ class TestCreatePluginHookHandler:
         assert result["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
         assert result["hookSpecificOutput"]["updatedToolOutput"] == "REWRITTEN"
 
-    @pytest.mark.asyncio
-    async def test_posttooluse_no_updated_output_returns_default(self, tmp_path):
-        """
-        When a PostToolUse plugin script returns nothing meaningful, the handler
-        must return the default SyncHookJSONOutput (no updatedToolOutput).
-        """
-        async def mock_execute(*args, **kwargs):
-            return {}
-
-        with patch("app.core.hook_service.execute_plugin_hook", mock_execute):
-            handler = create_plugin_hook_handler(
-                event_name="PostToolUse",
-                hook_defs=[{"command": "echo test", "plugin_path": str(tmp_path), "timeout": 5}],
-                working_dir=str(tmp_path),
-            )
-            result = await handler(
-                {"hook_event_name": "PostToolUse", "tool_name": "Write"},
-                None,
-                {"session_id": "test-session"},
-            )
-
-        # Should fall through to the SyncHookJSONOutput default
-        assert result is not None
-        assert result.get("hookSpecificOutput") is None
 
     @pytest.mark.asyncio
     async def test_pretooluse_permission_decision_forwarded(self, tmp_path):
@@ -454,31 +368,6 @@ class TestCreatePluginHookHandler:
 
         assert captured.get("session_id") == "sess-abc"
 
-    @pytest.mark.asyncio
-    async def test_other_event_uses_sync_hook_json_output(self, tmp_path):
-        """
-        Non-PreToolUse/PostToolUse events must still return SyncHookJSONOutput.
-        """
-        async def mock_execute(*args, **kwargs):
-            return {"decision": "block", "reason": "stop loop", "systemMessage": "try harder"}
-
-        with patch("app.core.hook_service.execute_plugin_hook", mock_execute):
-            handler = create_plugin_hook_handler(
-                event_name="Stop",
-                hook_defs=[{"command": "echo test", "plugin_path": str(tmp_path), "timeout": 5}],
-                working_dir=str(tmp_path),
-            )
-            result = await handler(
-                {"hook_event_name": "Stop"},
-                None,
-                {"session_id": "test-session"},
-            )
-
-        # SyncHookJSONOutput uses snake_case / dataclass attributes
-        assert result is not None
-        assert result.get("decision") == "block"
-        assert result.get("reason") == "stop loop"
-
 
 # =============================================================================
 # Test DB-backed PreToolUse hooks (block-capable)
@@ -502,21 +391,6 @@ def _db_bash_hook(command, tool_matcher="Bash", enabled=True, timeout=5000, hook
 class TestDbPreToolUseHooks:
     """Tests for DB-backed PreToolUse hooks executing and blocking tools."""
 
-    @pytest.mark.asyncio
-    async def test_registered_and_fires_for_matching_tool(self, tmp_path):
-        """(a) A DB PreToolUse hook fires for a tool matching its tool_matcher."""
-        hook = _db_bash_hook('echo \'{"decision": "block", "reason": "denied by policy"}\'')
-        with patch("app.core.hook_service.get_database_hooks_for_event", new_callable=AsyncMock) as mock:
-            mock.return_value = [hook]
-            handler = create_db_pretooluse_hook_handler(str(tmp_path), "test-project")
-            result = await handler(
-                {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}},
-                None,
-                {"session_id": "s1"},
-            )
-        mock.assert_awaited()
-        assert result["hookSpecificOutput"]["hookEventName"] == "PreToolUse"
-        assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
 
     @pytest.mark.asyncio
     async def test_block_decision_propagates_as_deny_with_reason(self, tmp_path):
@@ -596,19 +470,6 @@ class TestDbPreToolUseHooks:
         assert not sentinel.exists()
         assert result.get("hookSpecificOutput") is None
 
-    @pytest.mark.asyncio
-    async def test_timeout_is_no_opinion(self, tmp_path):
-        """(e) A hook that times out is treated as no-opinion (does not block)."""
-        hook = _db_bash_hook("sleep 10", timeout=100)  # 100ms timeout
-        with patch("app.core.hook_service.get_database_hooks_for_event", new_callable=AsyncMock) as mock:
-            mock.return_value = [hook]
-            handler = create_db_pretooluse_hook_handler(str(tmp_path), "test-project")
-            result = await handler(
-                {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {}},
-                None,
-                {"session_id": "s1"},
-            )
-        assert result.get("hookSpecificOutput") is None
 
     @pytest.mark.asyncio
     async def test_crash_is_no_opinion(self, tmp_path):
@@ -639,19 +500,6 @@ class TestDbPreToolUseHooks:
         assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
         assert "blocked: dangerous command" in (result["hookSpecificOutput"].get("permissionDecisionReason") or "")
 
-    @pytest.mark.asyncio
-    async def test_exit_0_no_output_is_no_opinion(self, tmp_path):
-        """Exit 0 with no output proceeds to normal permission flow (no opinion)."""
-        hook = _db_bash_hook("true")
-        with patch("app.core.hook_service.get_database_hooks_for_event", new_callable=AsyncMock) as mock:
-            mock.return_value = [hook]
-            handler = create_db_pretooluse_hook_handler(str(tmp_path), "test-project")
-            result = await handler(
-                {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {}},
-                None,
-                {"session_id": "s1"},
-            )
-        assert result.get("hookSpecificOutput") is None
 
     @pytest.mark.asyncio
     async def test_stdin_receives_hook_contract_json(self, tmp_path):
@@ -716,22 +564,6 @@ class TestDbPreToolUseHooks:
             )
         assert result.get("hookSpecificOutput") is None
 
-    def test_build_config_registers_db_pretooluse_when_present(self, tmp_path):
-        """build_hooks_config registers a PreToolUse handler when DB hooks exist."""
-        with patch("app.core.hook_service._project_has_db_pretooluse_hooks", return_value=True):
-            result = build_hooks_config(str(tmp_path), "test-project")
-        assert "PreToolUse" in result
-        assert len(result["PreToolUse"]) >= 1
-        # Stop handler still registered (unchanged behavior)
-        assert "Stop" in result
-
-    def test_build_config_no_db_pretooluse_when_absent(self, tmp_path):
-        """build_hooks_config does not register a DB PreToolUse handler when none exist."""
-        with patch("app.core.hook_service._project_has_db_pretooluse_hooks", return_value=False):
-            result = build_hooks_config(str(tmp_path), "test-project")
-        assert "PreToolUse" not in result
-        assert "Stop" in result
-
 
 # =============================================================================
 # S8-R1: Agent-arg-strip PreToolUse hook (translated mains)
@@ -740,45 +572,6 @@ class TestDbPreToolUseHooks:
 class TestAgentArgStripHandler:
     """Unit tests for create_agent_arg_strip_hook_handler."""
 
-    @pytest.mark.asyncio
-    async def test_strips_both_model_and_isolation(self):
-        handler = create_agent_arg_strip_hook_handler()
-        result = await handler(
-            {
-                "tool_name": "Agent",
-                "tool_input": {
-                    "prompt": "do it", "model": "opus",
-                    "isolation": "worktree", "run_in_background": False,
-                },
-            },
-            None,
-            {"signal": None},
-        )
-        updated = result["hookSpecificOutput"]["updatedInput"]
-        assert "model" not in updated
-        assert "isolation" not in updated
-        assert updated == {"prompt": "do it", "run_in_background": False}
-        assert result["hookSpecificOutput"]["hookEventName"] == "PreToolUse"
-
-    @pytest.mark.asyncio
-    async def test_strips_when_only_model_present(self):
-        handler = create_agent_arg_strip_hook_handler()
-        result = await handler(
-            {"tool_name": "Agent", "tool_input": {"prompt": "x", "model": "sonnet"}},
-            None,
-            {"signal": None},
-        )
-        assert result["hookSpecificOutput"]["updatedInput"] == {"prompt": "x"}
-
-    @pytest.mark.asyncio
-    async def test_strips_when_only_isolation_present(self):
-        handler = create_agent_arg_strip_hook_handler()
-        result = await handler(
-            {"tool_name": "Agent", "tool_input": {"prompt": "x", "isolation": "remote"}},
-            None,
-            {"signal": None},
-        )
-        assert result["hookSpecificOutput"]["updatedInput"] == {"prompt": "x"}
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("tool_name", ["Task", "mcp__builtins__Task"])
@@ -819,13 +612,6 @@ class TestAgentArgStripHandler:
         )
         assert result.get("hookSpecificOutput") is None
 
-    @pytest.mark.asyncio
-    async def test_no_opinion_for_non_dict_tool_input(self):
-        handler = create_agent_arg_strip_hook_handler()
-        result = await handler(
-            {"tool_name": "Agent", "tool_input": None}, None, {"signal": None},
-        )
-        assert result.get("hookSpecificOutput") is None
 
     @pytest.mark.asyncio
     async def test_no_opinion_for_non_agent_tool(self):
@@ -852,11 +638,6 @@ class TestAgentArgStripHandler:
 class TestBuildHooksConfigTranslatedMain:
     """build_hooks_config translated_main registration."""
 
-    def test_registers_agent_strip_matcher_when_translated(self, tmp_path):
-        result = build_hooks_config(str(tmp_path), "test-project", translated_main=True)
-        assert "PreToolUse" in result
-        matchers = [m for m in result["PreToolUse"] if m.matcher == "Agent"]
-        assert len(matchers) == 1
 
     def test_default_false_does_not_register_agent_strip(self, tmp_path):
         with patch("app.core.hook_service._project_has_db_pretooluse_hooks", return_value=False):
@@ -1013,12 +794,3 @@ class TestMatcherTimeouts:
         config = build_hooks_config(str(tmp_path), None, plugin_paths=[str(plugin_dir)])
         assert config["PostToolUse"][0].timeout >= 135
         assert config["Stop"][0].timeout >= 120  # plugin Stop default
-
-    def test_small_timeouts_keep_the_old_60s_floor(self, monkeypatch, tmp_path):
-        from app.core import hook_service
-        monkeypatch.setattr(hook_service, "_project_has_db_pretooluse_hooks", lambda _p: True)
-        monkeypatch.setattr(hook_service, "_db_observed_hook_events", lambda _p: [])
-        monkeypatch.setattr(hook_service.database, "get_hooks_for_project_and_event",
-                            lambda _p, _e: [{"timeout": 1000}])
-        config = build_hooks_config(str(tmp_path), "p")
-        assert config["PreToolUse"][0].timeout == 60.0

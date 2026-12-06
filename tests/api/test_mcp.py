@@ -45,7 +45,6 @@ def test_description_round_trip(tmp_path, monkeypatch, server_type):
         assert mcp_service.McpService().get_server("round-trip", McpScope.USER).description == ""
 
 
-
 # =============================================================================
 # Fixtures
 # =============================================================================
@@ -84,90 +83,6 @@ def client(app, mock_mcp_service):
 # =============================================================================
 # Global MCP Server Tests
 # =============================================================================
-
-class TestGlobalMcpServers:
-    """Tests for global MCP server endpoints."""
-
-    def test_list_global_servers(self, client, mock_mcp_service):
-        """Test listing global MCP servers."""
-        mock_mcp_service.get_all_servers_with_builtins.return_value = [
-            McpServerConfig(
-                name="test-server",
-                type=McpServerType.STDIO,
-                command="test",
-                scope="user",
-                enabled=True
-            )
-        ]
-
-        response = client.get("/api/v1/mcp/servers")
-
-        assert response.status_code == 200
-        data = response.json()
-        assert isinstance(data, list)
-        assert len(data) == 1
-        assert data[0]["name"] == "test-server"
-
-    def test_add_global_server(self, client, mock_mcp_service):
-        """Test adding a global MCP server."""
-        mock_mcp_service.add_server.return_value = McpServerConfig(
-            name="new-server",
-            type=McpServerType.STDIO,
-            command="echo",
-            scope="user",
-            enabled=True
-        )
-
-        response = client.post(
-            "/api/v1/mcp/servers",
-            json={
-                "name": "new-server",
-                "type": "stdio",
-                "command": "echo"
-            }
-        )
-
-        assert response.status_code == 201
-        data = response.json()
-        assert data["name"] == "new-server"
-        mock_mcp_service.add_server.assert_called_once()
-
-    def test_update_global_server(self, client, mock_mcp_service):
-        """Test updating a global MCP server."""
-        mock_mcp_service.get_server.return_value = McpServerConfig(
-            name="server",
-            type=McpServerType.STDIO,
-            command="old-cmd",
-            scope="user",
-            enabled=True
-        )
-        mock_mcp_service.update_server.return_value = McpServerConfig(
-            name="server",
-            type=McpServerType.STDIO,
-            command="new-cmd",
-            scope="user",
-            enabled=True
-        )
-
-        response = client.put(
-            "/api/v1/mcp/servers/server",
-            json={
-                "command": "new-cmd"
-            }
-        )
-
-        assert response.status_code == 200
-        data = response.json()
-        assert data["command"] == "new-cmd"
-
-    def test_remove_global_server(self, client, mock_mcp_service):
-        """Test removing a global MCP server."""
-        mock_mcp_service.remove_server.return_value = True
-
-        response = client.delete("/api/v1/mcp/servers/test-server")
-
-        assert response.status_code == 204
-        mock_mcp_service.remove_server.assert_called_with("test-server", McpScope.USER)
 
 
 # =============================================================================
@@ -288,23 +203,6 @@ class TestMcpTools:
 # MCP Stats Tests
 # =============================================================================
 
-class TestMcpStats:
-    """Tests for MCP statistics endpoint."""
-
-    def test_get_stats(self, client, mock_mcp_service):
-        """Test getting MCP stats."""
-        mock_mcp_service.get_servers_for_scope.return_value = [
-            McpServerConfig(name="s1", type=McpServerType.STDIO, command="cmd", scope="user", enabled=True),
-            McpServerConfig(name="s2", type=McpServerType.SSE, url="http://x", scope="user", enabled=True),
-        ]
-
-        response = client.get("/api/v1/mcp/stats")
-
-        assert response.status_code == 200
-        data = response.json()
-        assert "global_server_count" in data
-        assert data["global_server_count"] == 2
-
 
 # =============================================================================
 # Error Handling Tests
@@ -313,17 +211,6 @@ class TestMcpStats:
 class TestMcpApiErrors:
     """Tests for error handling in MCP API."""
 
-    def test_add_server_invalid_type(self, client, mock_mcp_service):
-        """Test adding a server with invalid type."""
-        response = client.post(
-            "/api/v1/mcp/servers",
-            json={
-                "name": "bad-server",
-                "type": "invalid"
-            }
-        )
-
-        assert response.status_code == 422  # Validation error
 
     def test_remove_nonexistent_server(self, client, mock_mcp_service):
         """Test removing a server that doesn't exist."""

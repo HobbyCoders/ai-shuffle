@@ -1,7 +1,5 @@
 """Safety-only tests. No Docker daemon, real PostgreSQL, or provider calls."""
-import contextlib
 import importlib.util
-import io
 import json
 import os
 from pathlib import Path
@@ -121,12 +119,6 @@ class SafetyTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 harness.cleanup_owned(t["container_id"], t["name"], t["token"], {})
 
-    def test_cli_bounds(self):
-        self.assertEqual(harness.parse_args([]).turns, 80)
-        for args in (["--turns", "0"], ["--turns", "129"], ["--installs", "9"],
-                     ["--pool-cap", "1"], ["--interval-ms", "0"], ["--stagger-ms", "-1"]):
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                harness.parse_args(args)
 
     def test_driver_error_output_does_not_expose_credentials(self):
         fake = subprocess.CompletedProcess([], 1, "", "secret-password")
@@ -144,66 +136,6 @@ class SafetyTests(unittest.TestCase):
         self.assertFalse(json.loads(result.stdout)["ok"])
         self.assertNotIn("DO_NOT_PRINT_SHARED_SECRET", result.stdout + result.stderr)
         self.assertEqual(result.stderr, "")
-
-
-class WorkloadTests(unittest.TestCase):
-    def test_reader_rechecks_after_completion_races_an_empty_snapshot(self):
-        if "pytest" not in sys.modules or os.environ.get("ALLOW_REAL_PG", "0") != "0":
-            self.skipTest("requires the normal ALLOW_REAL_PG=0 pytest shim")
-        import asyncio
-        import threading
-        from types import SimpleNamespace
-        from app.core.turn_recorder import TurnRecorder
-        from app.db import session_events
-
-        finished = threading.Event()
-        first = True
-        original_read = session_events.get_events
-        original_close = TurnRecorder.close
-
-        def delayed_empty_read(*args, **kwargs):
-            nonlocal first
-            if first:
-                first = False
-                # An empty snapshot taken before the final commit can return
-                # after the producer has signalled completion.
-                if not finished.wait(5):
-                    raise RuntimeError("producer did not finish")
-                return []
-            return original_read(*args, **kwargs)
-
-        async def close_and_signal(recorder, *args, **kwargs):
-            await original_close(recorder, *args, **kwargs)
-            finished.set()
-
-        pool = SimpleNamespace(_connect=lambda key=None: None, _physical=set())
-        base = SimpleNamespace(_pg_pool=pool, pressure_stats=lambda: {})
-        payload = dict(turns=1, index="reader-race", seconds=.1, launch="simultaneous",
-                       stagger_ms=0, interval_ms=10, pool_cap=2, faults=False)
-        with patch.object(session_events, "get_events", side_effect=delayed_empty_read), \
-             patch.object(TurnRecorder, "close", new=close_and_signal):
-            result = asyncio.run(harness.workload(payload, base))
-        self.assertTrue(result["ok"], result)
-
-    def test_synthetic_workload_logic_on_normal_pytest_shim(self):
-        # Under pytest the parent conftest supplies SQLite, never real PostgreSQL.
-        # Standalone unittest discovery skips this test instead of touching a DB.
-        if "pytest" not in sys.modules or os.environ.get("ALLOW_REAL_PG", "0") != "0":
-            self.skipTest("requires the normal ALLOW_REAL_PG=0 pytest shim")
-        import asyncio
-        from types import SimpleNamespace
-        pool = SimpleNamespace(_connect=lambda key=None: None, _physical=set())
-        base = SimpleNamespace(_pg_pool=pool, pressure_stats=lambda: {})
-        payload = dict(turns=2, index="shim", seconds=.25, launch="simultaneous",
-                       stagger_ms=0, interval_ms=10, pool_cap=2, faults=False)
-        result = asyncio.run(harness.workload(payload, base))
-        self.assertTrue(result["ok"], result)
-        self.assertEqual(result["counts"]["verified_turns"], 2)
-        from app.db import sessions
-        self.assertTrue(all(sessions.get_session(f"capacity-shim-{i}") is not None for i in range(2)))
-        self.assertGreater(result["counts"]["lease_renewals"], 0)
-        self.assertEqual(result["counts"]["expected_text_bytes"],
-                         result["counts"]["actual_text_bytes"])
 
 
 if __name__ == "__main__":

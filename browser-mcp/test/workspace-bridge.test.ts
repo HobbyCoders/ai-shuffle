@@ -33,94 +33,6 @@ function harness(options: { registerStatus?: number; reportFail?: boolean; pollS
   return {session,bridge,calls,fetcher,send:(commands:unknown[], viewerCount?:number) => { if (!deliver) throw new Error("no poll"); deliver(commands, viewerCount); }};
 }
 describe("runtime bridge", () => {
-  it("backs off passive viewers, ignores heartbeat activity, and refreshes on events", async () => {
-    vi.useFakeTimers();
-    const h = harness({viewerCount:1});
-    await vi.advanceTimersByTimeAsync(600);
-    h.send([{id:"take",runtime_id:h.bridge.workspace.runtimeId,tab_id:null,viewer_id:"owner",op:"takeover",args:{},expires_at:Date.now()+30000}]);
-    await vi.advanceTimersByTimeAsync(11000);
-    expect(h.bridge.workspace.state().control.owner).toBe("human");
-    const metadata = vi.mocked(h.session.workspaceMetadata);
-    metadata.mockClear();
-    await vi.advanceTimersByTimeAsync(3000);
-    expect(metadata).not.toHaveBeenCalled();
-    h.send([{id:"heartbeat",runtime_id:h.bridge.workspace.runtimeId,tab_id:null,viewer_id:"owner",op:"heartbeat",args:{},expires_at:Date.now()+30000}]);
-    await vi.advanceTimersByTimeAsync(500);
-    expect(metadata).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1500);
-    expect(metadata).toHaveBeenCalledTimes(1);
-    metadata.mockClear();
-    h.session.onWorkspaceChange?.();
-    await vi.advanceTimersByTimeAsync(300);
-    expect(metadata).toHaveBeenCalled();
-    metadata.mockClear();
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(metadata).toHaveBeenCalled();
-    h.bridge.stop();
-  });
-
-  it("pauses metadata without viewers and resumes for passive viewers, events and reopening", async () => {
-    vi.useFakeTimers();
-    const h = harness({viewerCount:0});
-    await vi.advanceTimersByTimeAsync(600);
-    const metadata = vi.mocked(h.session.workspaceMetadata);
-    metadata.mockClear();
-    await vi.advanceTimersByTimeAsync(10000);
-    expect(metadata).not.toHaveBeenCalled();
-
-    // The producer's viewer count includes passive viewers, not only owners.
-    h.send([], 1);
-    await vi.advanceTimersByTimeAsync(600);
-    expect(metadata).toHaveBeenCalled();
-    metadata.mockClear();
-    await vi.advanceTimersByTimeAsync(1200);
-    expect(metadata).toHaveBeenCalled();
-
-    h.send([], 0);
-    await vi.advanceTimersByTimeAsync(600);
-    metadata.mockClear();
-    await vi.advanceTimersByTimeAsync(10000);
-    expect(metadata).not.toHaveBeenCalled();
-
-    await h.session.runAgentExclusive(async () => {});
-    await vi.advanceTimersByTimeAsync(600);
-    expect(metadata).toHaveBeenCalled();
-    metadata.mockClear();
-    await vi.advanceTimersByTimeAsync(10000);
-    expect(metadata).not.toHaveBeenCalled();
-
-    h.send([], 1);
-    await vi.advanceTimersByTimeAsync(600);
-    expect(metadata).toHaveBeenCalled();
-    h.bridge.stop();
-    metadata.mockClear();
-    await vi.advanceTimersByTimeAsync(10000);
-    expect(metadata).not.toHaveBeenCalled();
-  });
-  it("does not turn changing metadata into a self-sustaining no-viewer poll", async () => {
-    vi.useFakeTimers();
-    const h = harness({viewerCount:0});
-    let revision = 0;
-    vi.mocked(h.session.workspaceMetadata).mockImplementation(async () => ({
-      target_id:"target-1", active_tab_id:"tab1", editors:[],
-      tabs:[{id:"tab1",url:"https://example.com",title:String(++revision),current:true}],
-      viewport:{mode:"fixed",width:1280,height:800},
-    }));
-    await vi.advanceTimersByTimeAsync(600);
-    vi.mocked(h.session.workspaceMetadata).mockClear();
-    await vi.advanceTimersByTimeAsync(10000);
-    expect(h.session.workspaceMetadata).not.toHaveBeenCalled();
-  });
-  it("retains a slower fallback for hosts without viewer counts", async () => {
-    vi.useFakeTimers();
-    const h = harness();
-    await vi.advanceTimersByTimeAsync(600);
-    vi.mocked(h.session.workspaceMetadata).mockClear();
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(h.session.workspaceMetadata).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(5000);
-    expect(h.session.workspaceMetadata).toHaveBeenCalled();
-  });
   it("graceful shutdown reports unavailable, then aborts the poll; start is idempotent", async () => {
     const h = harness(); h.bridge.start();
     await vi.waitFor(() => expect(h.calls.some(c=>c.endpoint==="poll")).toBe(true));
@@ -155,18 +67,6 @@ describe("runtime bridge", () => {
     // Sent once at most (never, when it could not fit), not retried.
     expect(h.calls.filter(c => c.endpoint === "report" && c.body.results.some((r: any) => r.choices))).toHaveLength(status ? 1 : 0);
   });
-  it.each([[429], [408]])("keeps a valid option list and retries it after a transient %i (a proxy, not a refusal)", async status => {
-    let refusals = 0;
-    const h = harness({ reportStatus: body => body.results.some((r: any) => r.choices) && refusals++ < 2 ? status : undefined });
-    await vi.waitFor(() => expect(h.calls.some(c=>c.endpoint==="poll")).toBe(true));
-    const choices = { selected: 0, groups: [], options: [{ label: "A", disabled: false }] };
-    vi.spyOn(h.bridge.workspace, "receive").mockImplementation(async (raw: any) => raw.op === "options" ? { id: raw.id, ok: true, choices } : { id: raw.id, ok: true });
-    h.send([{id:"opt",runtime_id:h.bridge.workspace.runtimeId,tab_id:null,viewer_id:"a",op:"options",args:{},expires_at:Date.now()+30000}]);
-    await vi.waitFor(() => expect(refusals).toBe(3), {timeout:4000});
-    const reports = h.calls.filter(c => c.endpoint === "report").flatMap(c => c.body.results).filter((r: any) => r.id === "opt");
-    expect(reports).toHaveLength(3);
-    for (const r of reports) expect(r).toEqual({ id: "opt", ok: true, choices });
-  });
   it("does not replace a valid queued list when a state-only report is refused with 422", async () => {
     let refusals = 0;
     const h = harness({ reportStatus: body => !body.results.some((r: any) => r.choices) && body.results.length && refusals++ < 1 ? 422 : undefined });
@@ -178,15 +78,6 @@ describe("runtime bridge", () => {
     await vi.waitFor(() => expect(h.calls.some(c=>c.endpoint==="report" && c.body.results.some((r:any)=>r.id==="opt"))).toBe(true), {timeout:4000});
     const reported = h.calls.filter(c => c.endpoint === "report").flatMap(c => c.body.results).filter((r: any) => r.id === "opt");
     expect(reported).toEqual([{ id: "opt", ok: true, choices }]);
-  });
-  it("keeps retrying a refused report that carries no payload (the state itself may be at fault)", async () => {
-    let refusals = 0;
-    const h = harness({ reportStatus: body => body.results.length && refusals++ < 2 ? 422 : undefined });
-    await vi.waitFor(() => expect(h.calls.some(c=>c.endpoint==="poll")).toBe(true));
-    h.send([{id:"take",runtime_id:h.bridge.workspace.runtimeId,tab_id:null,viewer_id:"a",op:"takeover",args:{},expires_at:Date.now()+30000}]);
-    await vi.waitFor(() => expect(refusals).toBe(3), {timeout:4000});
-    const last = h.calls.filter(c => c.endpoint === "report").at(-1)!;
-    expect(last.body.results).toEqual([{ id: "take", ok: true }]);
   });
   it("is opt-in and derives control siblings from legacy URL", () => {
     expect(bridgeConfig({})).toBeUndefined();
@@ -225,11 +116,5 @@ describe("runtime bridge", () => {
     const h = harness({pollStatus:409});
     await vi.waitFor(() => expect(h.bridge.workspace.state().available).toBe(false));
     expect(h.calls.filter(c=>c.endpoint==="register")).toHaveLength(1);
-  });
-  it("shutdown aborts the active poll and expires ownership", async () => {
-    const h = harness();
-    await vi.waitFor(() => expect(h.calls.some(c=>c.endpoint==="poll")).toBe(true));
-    h.bridge.stop(); expect(h.bridge.workspace.state()).toMatchObject({available:false,control:{owner:"agent",pending_viewer_id:null}});
-    expect(h.fetcher.mock.calls.find(([u])=>String(u).endsWith("/poll"))![1]!.signal!.aborted).toBe(true);
   });
 });

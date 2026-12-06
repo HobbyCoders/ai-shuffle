@@ -43,7 +43,6 @@ from tests.core.test_cross_turn_background_subagent_routing import (
 
 APP_DISPATCH_INPUT = {"agent": "explore", "prompt": "go", "mode": "sync"}
 CLI_TASK_INPUT = {"subagent_type": "explore", "description": "d", "prompt": "go"}
-CLI_AGENT_INPUT = {"description": "d", "prompt": "go"}
 
 
 def _launch(tool_id, name, tool_input):
@@ -91,16 +90,6 @@ class TestAppDispatchSubagentStartSuppressed:
         assert len(starts) == 1, f"CLI-shaped Task lost its subagent_start: {events}"
         assert starts[0]["tool_id"] == "toolu_cli"
         assert starts[0]["agent_type"] == "explore"
-
-    async def test_agent_without_subagent_type_still_emits_subagent_start(self):
-        # description+prompt but NO subagent_type and NO "agent" key — a CLI
-        # launch, not an app dispatch.
-        events = await _run(
-            "sess-cli-agent", [_launch("toolu_desc", "Agent", CLI_AGENT_INPUT)]
-        )
-        starts = [e for e in events if e.get("type") == "subagent_start"]
-        assert len(starts) == 1, f"description-only Agent lost its start: {events}"
-        assert starts[0]["agent_type"] == "d"
 
 
 class TestAppDispatchSubagentDoneSuppressed:

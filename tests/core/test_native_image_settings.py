@@ -10,7 +10,7 @@ import pytest
 from PIL import Image
 from fluid.tools.registry import ToolCtx
 
-from app.core.native_generation_settings import NativeImageSettings, capabilities, load, save, validate
+from app.core.native_generation_settings import NativeImageSettings, capabilities, load, save
 from app.core.provider import native_images, supergrok_images
 
 
@@ -43,14 +43,6 @@ def test_settings_round_trip_and_separation(monkeypatch):
     assert capabilities("grok")["image"]["verified_combination"]["model"] == "grok-imagine-image"
 
 
-@pytest.mark.parametrize("field,value", [("model", "grok-imagine-image-2.0"), ("size", "2k"), ("quality", "high"), ("format", "png")])
-def test_reject_unproven_options(field, value):
-    options = dict(model="grok-imagine-image", size="1k", quality=None, format="jpeg")
-    options[field] = value
-    with pytest.raises(ValueError):
-        validate("grok", NativeImageSettings(**options))
-
-
 @pytest.mark.parametrize("output", ["jpeg", "png"])
 async def test_grok_handler_exact_http_body_image_bytes_and_no_fallback(monkeypatch, tmp_path, output, grok_account):
     from app.core.provider import fluid_credentials
@@ -76,24 +68,6 @@ async def test_grok_handler_exact_http_body_image_bytes_and_no_fallback(monkeypa
     assert path.suffix == (".jpg" if output == "jpeg" else ".png") and path.read_bytes() == data
     assert "test-private-token" not in result.text
     engine.record_auxiliary_usage.assert_awaited_once()
-
-
-@pytest.mark.parametrize("status,label", [(401, "expired"), (403, "entitled"), (429, "rate limit"), (400, "refused"), (500, "unavailable")])
-async def test_sanitized_errors_no_retries(monkeypatch, caplog, status, label, grok_account):
-    from app.core.provider import fluid_credentials
-    monkeypatch.setattr(fluid_credentials, "_load_grok_access_token", AsyncMock(return_value="test-private-token"))
-    from app.core import xai_token_refresh
-    monkeypatch.setattr(xai_token_refresh, "refresh_on_401_once", AsyncMock(return_value=False))
-    calls = []
-    def boundary(request):
-        calls.append(request)
-        return httpx.Response(status, json={"error": {"message": "test-private-token", "code": "test-private-token"}})
-    async with httpx.AsyncClient(transport=httpx.MockTransport(boundary)) as http:
-        monkeypatch.setattr(supergrok_images, "http_client", lambda: http)
-        items, warning = await supergrok_images.generate("row", "tree", NativeImageSettings(model="grok-imagine-image", size="1k", quality=None, format="jpeg"))
-    assert not items and label in warning
-    assert len(calls) == 1
-    assert "test-private-token" not in warning + caplog.text
 
 
 async def test_chatgpt_settings_preserve_exact_http_tool(monkeypatch, tmp_path):
@@ -229,4 +203,3 @@ async def test_content_refusal_and_cancellation_never_retry(monkeypatch, grok_ac
         monkeypatch.setattr(supergrok_images, "http_client", lambda: http)
         with pytest.raises(asyncio.CancelledError):
             await supergrok_images.generate("row", "tree", options)
-

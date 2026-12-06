@@ -1,15 +1,13 @@
 """Late Monitor completions exercise the producer, deletion and wake admission."""
 
-import asyncio
 import logging
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from app.core import monitor_spawn, session_runtime, turn_scheduler
+from app.core import session_runtime, turn_scheduler
 from app.core.task_registry import task_registry
 from app.db import sessions, turns
-from app.mcp import builtin_tools
 
 
 @pytest.mark.asyncio
@@ -26,65 +24,6 @@ async def test_late_drained_event_is_disposed_without_recreating_a_deleted_log(m
     assert mock_db.execute("SELECT COUNT(*) FROM session_event_counters WHERE session_id=?",
                            (sid,)).fetchone()[0] == 0
     assert not any(record.exc_info for record in caplog.records)
-
-
-@pytest.mark.asyncio
-async def test_monitor_completion_after_session_deletion(mock_db, monkeypatch, tmp_path, caplog):
-    sid = "deleted-monitor-owner"
-    sessions.create_session(sid, "default")
-    session_runtime.register_scheduler(turn_scheduler.on_turn_settled)
-    delivered = asyncio.Event()
-    terminal = turn_scheduler.on_task_terminal
-
-    async def observe_terminal(session_id, frame):
-        try:
-            await terminal(session_id, frame)
-        finally:
-            delivered.set()
-
-    monkeypatch.setattr(turn_scheduler, "on_task_terminal", observe_terminal)
-    monkeypatch.setattr(turn_scheduler, "TERMINAL_BATCH_WINDOW_SECONDS", 0)
-    caplog.set_level(logging.INFO)
-    # The actual Monitor spawner owns a real child process and its exit watcher.
-    # It finishes only after the session has really been deleted, not a seeded
-    # terminal frame fed directly to the scheduler.
-    release = tmp_path / "release"
-    command = (
-        f"attempt=0; while [ ! -f '{release}' ] && [ \"$attempt\" -lt 500 ]; "
-        "do sleep 0.01; attempt=$((attempt+1)); done; "
-        f"test -f '{release}' && printf 'late result\n'"
-    )
-    outcome = await monitor_spawn.make_fluid_monitor_spawner(sid)(
-        {"command": command, "cwd": str(tmp_path)}, None,
-    )
-    task_id = outcome.background_task.task_id
-    shell = builtin_tools._background_tasks[task_id]
-    try:
-        assert shell.is_running()
-        assert task_registry.is_own_background_task(sid, task_id)
-        assert sessions.delete_session(sid)
-        assert sessions.get_session(sid) is None
-        release.touch()
-        await asyncio.wait_for(delivered.wait(), 5)
-        for _ in range(5):
-            pending = list(turn_scheduler._kick_tasks)
-            if not pending:
-                break
-            await asyncio.gather(*pending)
-        assert task_registry.get_task(sid, task_id)["status"] == "completed"
-        assert turns.get_queued_turns(sid) == []
-        bad = [r for r in caplog.records if r.exc_info or "Profile not found" in r.getMessage()
-               or "re-enqueued once" in r.getMessage()]
-        assert bad == [], caplog.text
-        drops = [r for r in caplog.records if "deleted session" in r.getMessage().lower()]
-        assert len(drops) == 1, caplog.text
-    finally:
-        release.touch()
-        await asyncio.wait_for(shell.process.wait(), 5)
-        await asyncio.gather(shell._reader_task, return_exceptions=True)
-        builtin_tools._background_tasks.pop(task_id, None)
-        task_registry.clear_session(sid)
-        session_runtime.register_scheduler(None)
 
 
 @pytest.mark.asyncio

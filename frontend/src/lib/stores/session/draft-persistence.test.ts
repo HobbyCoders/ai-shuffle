@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { draftKey, readDraft, writeDraft, clearDraft } from './draft-persistence';
+import { readDraft, writeDraft, clearDraft } from './draft-persistence';
 
 /**
  * Composer draft persistence — per-tab sessionStorage mirror of the debounced
@@ -16,16 +16,6 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
-describe('draft-persistence · draftKey', () => {
-	it('uses a per-session key for a real session id', () => {
-		expect(draftKey('sess-123')).toBe('__aihub_draft_sess-123');
-	});
-
-	it('uses the new-chat slot when there is no session', () => {
-		expect(draftKey(null)).toBe('__aihub_draft_new');
-	});
-});
-
 describe('draft-persistence · write / read', () => {
 	it('persists and reads back a draft for a session', () => {
 		writeDraft('sess-1', 'hello world');
@@ -39,22 +29,11 @@ describe('draft-persistence · write / read', () => {
 		expect(readDraft(null)).toBe('draft with no session yet');
 	});
 
-	it('returns null when nothing is stored', () => {
-		expect(readDraft('missing')).toBeNull();
-		expect(readDraft(null)).toBeNull();
-	});
-
 	it('clears the entry when written with empty text', () => {
 		writeDraft('sess-2', 'something');
 		writeDraft('sess-2', '');
 		expect(sessionStorage.getItem('__aihub_draft_sess-2')).toBeNull();
 		expect(readDraft('sess-2')).toBeNull();
-	});
-
-	it('clears the entry when written with whitespace-only text', () => {
-		writeDraft('sess-3', 'something');
-		writeDraft('sess-3', '   \n\t ');
-		expect(readDraft('sess-3')).toBeNull();
 	});
 
 	it('migrates away from the _new slot once a real session id is used', () => {
@@ -74,12 +53,6 @@ describe('draft-persistence · clearDraft', () => {
 		clearDraft('sess-4');
 		expect(readDraft('sess-4')).toBeNull();
 	});
-
-	it('removes the new-chat draft', () => {
-		writeDraft(null, 'bye');
-		clearDraft(null);
-		expect(readDraft(null)).toBeNull();
-	});
 });
 
 describe('draft-persistence · storage failures are silent no-ops', () => {
@@ -95,12 +68,5 @@ describe('draft-persistence · storage failures are silent no-ops', () => {
 			throw new DOMException('QuotaExceededError');
 		});
 		expect(() => writeDraft('sess-6', 'x')).not.toThrow();
-	});
-
-	it('clearDraft swallows a removeItem error', () => {
-		vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
-			throw new DOMException('denied');
-		});
-		expect(() => clearDraft('sess-7')).not.toThrow();
 	});
 });

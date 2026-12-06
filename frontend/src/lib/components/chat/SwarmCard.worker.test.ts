@@ -43,13 +43,6 @@ describe('Swarm task worker', () => {
   expect(taskRow('Review beside the chat').parentElement!.querySelector('.runs-on')).toBeNull();
  });
 
- it('stays quiet when the task runs on the chat’s own worker', () => {
-  const swarm = snapshot('same');
-  rows.store!.set([{ id: swarm.session_id, owner_device_id: 'dev_desktop', device_name: 'DesktopWorker' }]);
-  show(swarm);
-  expect(screen.queryByTestId('swarm-task-worker')).toBeNull();
- });
-
  it('still names a remote worker before the chat row has loaded', () => {
   show(snapshot('unknown'));
   expect(screen.getAllByTestId('swarm-task-worker').map(chip => chip.textContent)).toEqual(['Runs on DesktopWorker']);

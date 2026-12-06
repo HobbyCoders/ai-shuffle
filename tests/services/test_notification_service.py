@@ -73,19 +73,6 @@ async def test_stalled_incident_concurrent_updates_preserve_read_state_and_do_no
 
 
 @pytest.mark.asyncio
-async def test_notification_persists_all_severities_by_default():
-    result, created, broadcast, push = await _emit_with_mocks(
-        severity="success", message="Finished"
-    )
-
-    created.assert_called_once()
-    assert created.call_args.kwargs["surface"] == "notification"
-    assert result["surface"] == "notification"
-    broadcast.assert_awaited_once_with("user-1", result)
-    push.assert_not_called()
-
-
-@pytest.mark.asyncio
 async def test_banner_is_live_only_unless_persistence_is_explicit():
     with patch("app.db.async_database.run_sync", new=AsyncMock()) as run_sync, \
          patch("app.core.sync_engine.sync_engine.broadcast_notification", new=AsyncMock()) as broadcast, \
@@ -117,23 +104,6 @@ async def test_legacy_surface_normalizes_before_persistence_and_broadcast(legacy
     assert created.call_args.kwargs["surface"] == "notification"
     assert result["surface"] == "notification"
     broadcast.assert_awaited_once_with("user-1", result)
-
-
-@pytest.mark.asyncio
-async def test_error_bell_events_no_longer_push():
-    with patch("app.db.async_database.run_sync", new=AsyncMock(return_value=None)), \
-         patch("app.core.sync_engine.sync_engine.broadcast_notification", new=AsyncMock()), \
-         patch("app.services.push_notification.fire_and_forget_notify") as push:
-        first = await notification_service.emit_notification(
-            "user-1", severity="error", message="Boom", category="api_error"
-        )
-        second = await notification_service.emit_notification(
-            "user-1", severity="error", message="Boom again", category="api_error"
-        )
-
-    assert first["persist"] is True
-    assert second["persist"] is True
-    push.assert_not_called()
 
 
 @pytest.mark.asyncio

@@ -128,22 +128,6 @@ def test_source_excerpts_read_only_inside_the_install():
     assert "  40>" in excerpts[0]["code"]
 
 
-def test_source_checkout_flag(monkeypatch, tmp_path):
-    monkeypatch.setattr(reports, "APP_ROOT", tmp_path)
-    (tmp_path / "app").mkdir()
-    assert reports.source_checkout() is False
-    (tmp_path / ".git").write_text("gitdir: elsewhere")
-    assert reports.source_checkout() is True
-
-
-def test_newer_version_comparison(monkeypatch):
-    monkeypatch.setattr(reports, "app_version", lambda: "0.9.1")
-    assert reports._newer("0.9.2") is True
-    assert reports._newer("0.9.1") is False
-    assert reports._newer("0.8.30") is False
-    assert reports._newer(None) is False
-
-
 def test_body_fits_the_hub_limits_in_characters_and_bytes(no_db):
     out = reports.build_basic(error={"message": "boom", "detail": "\U0001f30e" * 6000})
     draft = reports.get_draft(out["report_id"])

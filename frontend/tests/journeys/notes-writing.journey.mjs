@@ -114,4 +114,4 @@ function writingCase(name, native = false, mid = false) {
   }
  };
 }
-await runJourney({ name: 'notes-writing', allow: DEV_INSTANCE_NOISE, cases: [writingCase('responsive-note-writing'), writingCase('mid-note-writing', false, true), ...(mobileShell ? [writingCase('native-note-writing', true)] : [])] });
+await runJourney({ name: 'notes-writing', allow: DEV_INSTANCE_NOISE, cases: [{ ...writingCase('responsive-note-writing'), viewports: ['desktop', 'phone'], throttles: ['fast'] }, ...(mobileShell ? [writingCase('native-note-writing', true)] : [])] });

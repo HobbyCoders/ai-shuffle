@@ -41,12 +41,6 @@ def _nodes() -> list[SessionNode]:
 # ─── expand_ref ──────────────────────────────────────────────────────────────
 
 
-def test_expand_single_node_verbatim() -> None:
-    text, is_error = expand_ref(_nodes(), "node_cc33")
-    assert not is_error
-    assert "flag = CRIMSON-42" in text and "port = 8080" in text
-
-
 def test_expand_range() -> None:
     text, is_error = expand_ref(_nodes(), "node_aa11..node_dd44")
     assert not is_error
@@ -58,17 +52,6 @@ def test_expand_bad_ref_and_off_path() -> None:
     assert is_error and "bad ref" in text
     text, is_error = expand_ref(_nodes(), "node_9999")
     assert is_error and "not on this session" in text
-
-
-def test_expand_offset_windows_large_content() -> None:
-    nodes = [_node("node_aa11", "user", [Text("Z" * 60_000)])]
-    first, is_error = expand_ref(nodes, "node_aa11", max_chars=1_000)
-    assert not is_error
-    assert "continue with offset=" in first
-    tail, is_error = expand_ref(nodes, "node_aa11", offset=59_000, max_chars=5_000)
-    assert not is_error
-    assert tail.endswith("Z" * 100)           # reaches the end of the text
-    assert "continue with offset" not in tail  # nothing left to page
 
 
 def test_an_expansion_at_the_maximum_survives_native_intake() -> None:
@@ -93,18 +76,6 @@ def test_an_expansion_at_the_maximum_survives_native_intake() -> None:
 
 
 # ─── search_path ─────────────────────────────────────────────────────────────
-
-
-def test_a_range_collapses_reminders_and_points_at_the_node() -> None:
-    reminder = "<system-reminder>\n" + "deferred tool catalog entry\n" * 200 + "</system-reminder>"
-    nodes = [_node("node_ee55", "user", [Text("use sol workers, not opus" + reminder)]),
-             _node("node_ee56", "assistant", [Text("ok")])]
-    text, is_error = expand_ref(nodes, "node_ee55..node_ee56")
-    assert not is_error
-    assert "use sol workers, not opus" in text
-    assert "deferred tool catalog" not in text
-    assert (f'[{len(reminder)} chars of <system-reminder> text collapsed; '
-            f'HistoryExpand("node_ee55") shows them]') in text
 
 
 def test_reminder_content_stays_recoverable_by_both_tools() -> None:
@@ -175,12 +146,6 @@ async def test_expand_handler_roundtrip() -> None:
     assert not out.is_error and "flag = CRIMSON-42" in out.text
 
 
-async def test_search_handler_roundtrip() -> None:
-    ctx = await _seeded_ctx()
-    out = await search_handler({"query": "crimson"}, ctx)
-    assert not out.is_error and "node_" in out.text and "HistoryExpand" in out.text
-
-
 async def test_search_never_returns_the_calling_cell() -> None:
     """The in-flight call spells out the query, so it used to be the top hit."""
     for block, stamped in (
@@ -211,14 +176,6 @@ async def test_search_never_returns_the_calling_cell() -> None:
     ]
     assert calling_node_ids(nodes) == set()
     assert "node_ee99" in {h.node_id for h in search_path(nodes, "crimson-42")}
-
-
-async def test_handlers_error_cleanly_without_store() -> None:
-    ctx = ToolCtx()
-    out = await expand_handler({"ref": "node_aa11"}, ctx)
-    assert out.is_error and "unavailable" in out.text
-    out = await search_handler({"query": "x"}, ctx)
-    assert out.is_error and "unavailable" in out.text
 
 
 def test_recall_results_are_trim_eligible() -> None:

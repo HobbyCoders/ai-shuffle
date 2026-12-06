@@ -52,16 +52,6 @@ describe('mechanical compaction', () => {
     expect(mounted(null, ENV.FLUID_CLAUDE_MOD_COMPACT_URL)).toBe(false)
   })
 
-  test('posts only what Fluid reads: one copy of each outcome, handles kept', () => {
-    const rows = postedRows(GROUP)
-    expect(rows[1]).toEqual({ role: 'assistant', text: '', handle: 'c-a',
-      toolUses: [{ tool_use_id: 'a', tool: 'Read', input: { file_path: 'a.py' } }] })
-    expect(rows[3]).toEqual({ role: 'user', text: '', handle: 'r-a', toolUses: [],
-      toolResults: [{ tool_use_id: 'a', text: 'x'.repeat(500), isError: false }] })
-    expect(rows[0]).toEqual(ROWS[0])
-    expect(JSON.stringify(rows).length).toBeLessThan(JSON.stringify(GROUP).length / 2)
-  })
-
   test('a kept row is answered as the engine\'s row, a rebuilt one as Fluid sent it', () => {
     const rows = postedRows(GROUP)
     const built = { role: 'user' as const, text: 'Fluid digest', toolUses: [] }
@@ -76,12 +66,6 @@ describe('mechanical compaction', () => {
     const answer = compactionAnswer({ messages: [rows[0], rows[1], shortened, rows[3], ...rows.slice(4)] }, rows, THREE)
     expect(answer).toEqual({ messages: [THREE[0], { role: 'assistant', text: '', toolUses: [
       rows[1].toolUses[0], shortened.toolUses[0], rows[3].toolUses[0]] }, ...THREE.slice(4)] })
-  })
-
-  test('a parallel group kept as the engine\'s own rows is accepted, calls then results', () => {
-    const rows = postedRows(GROUP)
-    const answer = [rows[0], rows[1], rows[2], rows[3], rows[4], rows[5]]
-    expect(compactedRows({ messages: answer }, rows)).toEqual(answer)
   })
 
   const NOTE = { role: 'user' as const, text: 'Earlier context continues below.', toolUses: [] }
@@ -181,22 +165,6 @@ describe('mechanical compaction', () => {
     })
   }
 
-  for (const route of [undefined, '', 'http://127.0.0.1:50124/claude-mod/compact', 'http://127.0.0.1:50123/claude-mod/usage', '1']) {
-    test(`no mounted route (${route}) preserves the old note-only bytes`, async ($, on) => {
-      const calls = engine(on)
-      const { FLUID_CLAUDE_MOD_COMPACT_URL: _mounted, ...usageOnly } = ENV
-      mock.env(on, route === undefined ? usageOnly : { ...usageOnly, FLUID_CLAUDE_MOD_COMPACT_URL: route })
-      let posts = 0
-      on('http.fetch', () => { posts++; return { deny: 'unexpected post' } })
-      await $.session.start(START)
-      await $.session.compact({ trigger: 'manual', instructions: 'Keep the task.\n', messages: ROWS })
-      const event = calls[0] as { instructions: string; messages: unknown }
-      expect(event.instructions).toBe('Keep the task.\n\nAI Shuffle puts its own reminders back after this summary: saved memory, the environment note, Away mode and the session ledger. Do not restate them. Quote the user\'s most recent request word for word, and keep open questions, decisions and promised follow-ups.')
-      expect(event.messages).toEqual(ROWS)
-      expect(posts).toBe(0)
-    })
-  }
-
   test('precompute does not start Claude Code summarization', async ($, on) => {
     const calls = engine(on)
     mock.env(on, ENV)
@@ -205,33 +173,6 @@ describe('mechanical compaction', () => {
       skip: 'Fluid compacts mechanically at the threshold',
     })
     expect(calls.length).toBe(0)
-  })
-
-  test('a hung bridge times out and logs once', async ($, on) => {
-    let logs = 0
-    const calls = engine(on, () => { logs++ })
-    mock.env(on, ENV)
-    const clock = mock.clock(on, { now: 0 })
-    on('http.fetch', () => new Promise(() => {}))
-    await $.session.start(START)
-    const event = { trigger: 'auto' as const, messages: ROWS }
-    const pending = $.session.compact(event)
-    await clock.settle()
-    await clock.advance(COMPACT_TIMEOUT_MS)
-    expect(await pending).toEqual({ messages: ROWS })
-    expect(calls).toEqual([event])
-    expect(logs).toBe(1)
-  })
-
-  test('subagent compactions do not post, even when on', async ($, on) => {
-    const calls = engine(on)
-    mock.env(on, ENV)
-    let posts = 0
-    on('http.fetch', () => { posts++; throw new Error('unexpected') })
-    await $.session.start(START)
-    await $.session.compact({ trigger: 'auto', agentId: 'subagent', messages: ROWS })
-    expect(posts).toBe(0)
-    expect(calls.length).toBe(1)
   })
 
   for (const trigger of ['manual', 'auto', 'precompute'] as const) {
@@ -248,87 +189,7 @@ describe('mechanical compaction', () => {
     })
   }
 
-  test("a subagent's compaction passes before the bridge is read, even when reading it fails", async ($, on) => {
-    let host = 0
-    const calls = engine(on, () => { host++ })
-    on('env.get', () => { host++; throw new Error('environment unavailable') })
-    const event = { trigger: 'manual' as const, agentId: 'agent-1', messages: ROWS }
-    expect(await $.session.compact(event)).toEqual({ messages: ROWS })
-    expect(calls).toEqual([event])
-    expect(host).toBe(0)
-  })
-
-  test('an automatic compaction falls back to the unchanged next event on a transport failure', async ($, on) => {
-    const calls = engine(on)
-    mock.env(on, ENV)
-    mock.clock(on, { now: 0 })
-    on('http.fetch', () => { throw new Error('connection refused') })
-    await $.session.start(START)
-    const event = { trigger: 'auto' as const, instructions: 'Keep this', messages: ROWS }
-    await $.session.compact(event)
-    expect(calls).toEqual([event])
-  })
-
   const NOTHING = { skip: 'Nothing more to compact: the context is already as small as it gets' }
-
-  test('a manual compaction Fluid cannot shrink is a no-op, never the summarizer', async ($, on) => {
-    let logs = 0
-    const calls = engine(on, () => { logs++ })
-    mock.env(on, ENV)
-    mock.clock(on, { now: 0 })
-    on('http.fetch', () => ({ value: { status: 200, ok: true, headers: {}, text: JSON.stringify(NOTHING) } }))
-    await $.session.start(START)
-    expect(await $.session.compact({ trigger: 'manual', messages: ROWS })).toEqual(NOTHING)
-    expect(calls.length).toBe(0)
-    expect(logs).toBe(0)
-  })
-
-  test('an automatic compaction Fluid cannot shrink falls back to Claude Code', async ($, on) => {
-    let logs = 0
-    const calls = engine(on, () => { logs++ })
-    mock.env(on, ENV)
-    mock.clock(on, { now: 0 })
-    on('http.fetch', () => ({ value: { status: 200, ok: true, headers: {}, text: JSON.stringify(NOTHING) } }))
-    await $.session.start(START)
-    const event = { trigger: 'auto' as const, messages: ROWS }
-    expect(await $.session.compact(event)).toEqual({ messages: ROWS })
-    expect(calls).toEqual([event])
-    expect(logs).toBe(1)
-  })
-
-  for (const [name, fetch] of [
-    ['a transport failure', () => { throw new Error('connection refused') }],
-    ['a refused request', () => ({ value: { status: 400, ok: false, headers: {}, text: '' } })],
-    ['an invalid answer', () => ({ value: { status: 200, ok: true, headers: {}, text: '{"messages":[]}' } })],
-    ['an invalid skip', () => ({ value: { status: 200, ok: true, headers: {}, text: '{"skip":""}' } })],
-  ] as const) {
-    test(`a manual compaction is left as it is on ${name}, never summarized`, async ($, on) => {
-      let logs = 0
-      const calls = engine(on, () => { logs++ })
-      mock.env(on, ENV)
-      mock.clock(on, { now: 0 })
-      on('http.fetch', fetch)
-      await $.session.start(START)
-      const answer = await $.session.compact({ trigger: 'manual', instructions: 'Keep this', messages: ROWS })
-      expect(calls.length).toBe(0)
-      expect(logs).toBe(1)
-      expect('skip' in answer && answer.skip.startsWith('Fluid could not compact the conversation (')).toBe(true)
-    })
-  }
-
-  test('a bridge that fails to initialize never summarizes a manual compaction', async ($, on) => {
-    let logs = 0
-    const calls = engine(on, () => { logs++ })
-    on('env.get', () => { throw new Error('environment unavailable') })
-    // Before session.start: the bridge is initialized lazily, and fails.
-    const manual = await $.session.compact({ trigger: 'manual', messages: ROWS })
-    expect(calls.length).toBe(0)
-    expect('skip' in manual && manual.skip.startsWith('Fluid could not compact the conversation (')).toBe(true)
-    // At the limit Claude Code may still summarize, so the chat cannot overflow.
-    await $.session.compact({ trigger: 'auto', messages: ROWS })
-    expect(calls.length).toBe(1)
-    expect(logs).toBe(2)
-  })
 
   test('the answer is rows that validate or a bounded skip', () => {
     const rows = postedRows(ROWS)

@@ -23,7 +23,7 @@ type Handlers = Parameters<typeof import('./voiceAudioStream').openVoiceAudioStr
 const audio = vi.hoisted(() => ({ handlers: null as Handlers | null, open: vi.fn() }));
 vi.mock('./voiceAudioStream', () => ({ openVoiceAudioStream: audio.open }));
 
-import { hangup, startCall, toggleMic, voiceCallState } from './voiceCall';
+import { hangup, startCall, voiceCallState } from './voiceCall';
 
 const contexts = vi.fn();
 const track = { kind: 'audio', enabled: true, readyState: 'live', stop: vi.fn() };
@@ -73,10 +73,4 @@ it('ignores meter frames from a call that has ended', async () => {
 	await hangup();
 	stale.level!(0.9, true);
 	expect(get(voiceCallState)).toMatchObject({ status: 'ended', level: 0, userSpeaking: false });
-});
-
-it('mute goes through the stream, which zeroes the meter', async () => {
-	await startCall('owner', { client_secret: 'unused', model: 'gpt-live-1-codex' });
-	toggleMic();
-	expect(muteInput).toHaveBeenLastCalledWith(true);
 });

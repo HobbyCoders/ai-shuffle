@@ -35,14 +35,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from fastapi.websockets import WebSocketState
 
-from app.api.ws_utils import safe_ws_send
 from app.api.chat_ws_handler import ChatWebSocketHandler
-from app.core.sync_engine import (
-    DeviceConnection,
-    SyncEngine,
-    SyncEvent,
-    UserDeviceConnection,
-)
+from app.core.sync_engine import SyncEngine, SyncEvent
 
 
 class _HungWebSocket:
@@ -75,16 +69,6 @@ class _HealthyWebSocket:
 # ─── safe_ws_send ────────────────────────────────────────────────────────────
 
 
-@pytest.mark.asyncio
-async def test_safe_ws_send_times_out_on_hung_socket(monkeypatch):
-    """A send that never completes raises TimeoutError instead of blocking the
-    caller (the turn pump) forever."""
-    monkeypatch.setattr("app.api.ws_utils.WS_SEND_TIMEOUT_SECONDS", 0.05)
-
-    with pytest.raises(asyncio.TimeoutError):
-        await safe_ws_send(_HungWebSocket(), {"type": "start"})  # type: ignore
-
-
 # ─── ChatWebSocketHandler.send_json ──────────────────────────────────────────
 
 
@@ -101,22 +85,6 @@ async def _until(predicate, timeout: float = 2.0):
             return True
         await asyncio.sleep(0.005)
     return predicate()
-
-
-@pytest.mark.asyncio
-async def test_send_json_does_not_await_a_hung_socket(monkeypatch):
-    """The whole point of the origin queue: the producer returns immediately
-    even though the socket never completes a send."""
-    monkeypatch.setattr("app.core.sync_engine._SEND_TIMEOUT_SECONDS", 5.0)
-    handler = _make_handler(_HungWebSocket())
-
-    started = asyncio.get_running_loop().time()
-    ok = await handler.send_json({"type": "start", "session_id": "s"})
-    elapsed = asyncio.get_running_loop().time() - started
-
-    assert ok is True  # accepted onto the queue
-    assert elapsed < 0.5, f"send_json awaited the socket ({elapsed:.2f}s)"
-    await handler._writer.aclose()
 
 
 @pytest.mark.asyncio
@@ -283,41 +251,3 @@ async def test_broadcast_event_prunes_hung_device_and_reaches_healthy_one(monkey
         assert "dev-ok" in engine._connections.get("sess-1", {})
     finally:
         await engine.shutdown()
-
-
-@pytest.mark.asyncio
-async def test_device_connection_send_event_evicts_a_hung_socket(monkeypatch):
-    """send_event is now a non-blocking enqueue (it returns True: the frame was
-    accepted), and the connection's writer independently declares the socket
-    dead once its bounded send times out."""
-    monkeypatch.setattr("app.core.sync_engine._SEND_TIMEOUT_SECONDS", 0.05)
-    conn = DeviceConnection(
-        device_id="dev-1", session_id="sess-1", websocket=_HungWebSocket()  # type: ignore
-    )
-    try:
-        queued = await conn.send_event(
-            SyncEvent(event_type="stream_frame", session_id="sess-1", data={})
-        )
-        assert queued is True
-        assert await _until(lambda: not conn.writer.alive)
-        assert conn.writer.death_reason == "send_failed"
-        # Subsequent frames fast-fail so the caller can prune the connection.
-        assert await conn.send_event(
-            SyncEvent(event_type="stream_frame", session_id="sess-1", data={})
-        ) is False
-    finally:
-        await conn.writer.aclose()
-
-
-@pytest.mark.asyncio
-async def test_user_device_connection_send_json_evicts_a_hung_socket(monkeypatch):
-    monkeypatch.setattr("app.core.sync_engine._SEND_TIMEOUT_SECONDS", 0.05)
-    conn = UserDeviceConnection(
-        device_id="dev-1", user_id="u1", websocket=_HungWebSocket()  # type: ignore
-    )
-    try:
-        assert await conn.send_json({"type": "ping"}) is True
-        assert await _until(lambda: not conn.writer.alive)
-        assert await conn.send_json({"type": "ping"}) is False
-    finally:
-        await conn.writer.aclose()

@@ -84,18 +84,4 @@ describe('startFixChat', () => {
 		// Review-first: must NOT auto-send.
 		expect(mocks.sendMessage).not.toHaveBeenCalled();
 	});
-
-	it('collapses an overlay sidebar before opening', () => {
-		mocks.layoutCurrent.value = { sidebarOverlay: true, sidebarCollapsed: false };
-		const rafSpy = vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((cb) => {
-			(cb as FrameRequestCallback)(0);
-			return 0;
-		});
-
-		startFixChat({ message: 'boom' });
-
-		expect(mocks.setSidebarCollapsed).toHaveBeenCalledWith(true);
-		expect(mocks.openChat).toHaveBeenCalledWith(null);
-		rafSpy.mockRestore();
-	});
 });

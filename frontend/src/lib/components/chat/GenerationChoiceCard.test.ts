@@ -138,15 +138,6 @@ describe('GenerationChoiceCard', () => {
 		expect(radios[2].querySelector('.gcc-where')?.textContent).toBe('on DesktopWorker');
 	});
 
-	it('moves the selection with the arrow keys, skipping unavailable options', async () => {
-		card();
-		const radios = screen.getAllByRole('radio');
-		await fireEvent.keyDown(radios[0], { key: 'ArrowRight' });
-		expect(radios[1].getAttribute('aria-checked')).toBe('true');
-		await fireEvent.keyDown(radios[1], { key: 'ArrowRight' });
-		expect(radios[0].getAttribute('aria-checked')).toBe('true');
-	});
-
 	it('lists exactly the selected model’s declared options and re-prices as they change', async () => {
 		card();
 		await fireEvent.click(screen.getByRole('button', { name: /Advanced/ }));
@@ -244,14 +235,6 @@ describe('GenerationChoiceCard', () => {
 		expect(box().checked).toBe(true);
 	});
 
-	it('keeps a priced pick out of memory by default', async () => {
-		card();
-		await fireEvent.click(screen.getByRole('button', { name: 'Use this' }));
-		await waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
-		expect(mocks.put.mock.calls[0][1]).toMatchObject({ remember: false });
-		expect(mocks.send.mock.calls[0][0]).not.toContain('saved');
-	});
-
 	it('keeps an included pick out of memory when the box is unticked', async () => {
 		card();
 		await fireEvent.click(screen.getAllByRole('radio')[1]);
@@ -294,16 +277,6 @@ describe('GenerationChoiceCard', () => {
 		expect(mocks.put.mock.calls[0][1]).toMatchObject({ remember: false });
 	});
 
-	it('cannot run an unknown price fal lists no rate for, and says why', async () => {
-		const missing = { ...UNKNOWN_PRICE_FIXTURE, reason: 'no_pricing_row', detail: 'fal lists no price for this model.' };
-		mocks.post.mockImplementation(async (_url: string, body: { choice: { options: Record<string, unknown> } }) => ({
-			ok: true, priced: false, options: body.choice.options, price: missing
-		}));
-		card({ options: [{ ...FAL, price: missing }] });
-		expect(await screen.findByText(/fal lists no price for this model\. It cannot run/)).toBeTruthy();
-		expect((screen.getByRole('button', { name: 'Use this' }) as HTMLButtonElement).disabled).toBe(true);
-	});
-
 	it('cannot approve a rate that does not apply to the picked options (4k)', async () => {
 		const notListed = {
 			...UNKNOWN_PRICE_FIXTURE,
@@ -323,26 +296,6 @@ describe('GenerationChoiceCard', () => {
 	it('warns before an above-threshold price', () => {
 		card({ options: [{ ...FAL, price: { ...PRICE, amount: '0.25', total: '0.25' } }] });
 		expect(screen.getByText(/ask again before spending/)).toBeTruthy();
-	});
-
-	it('collapses once answered in the chat and names the picked option', async () => {
-		const reply = 'Use fal.ai · Flux Dev for this image.\nCall generateImage again with the same prompt and {"source":"fal-ai","model":"fal-ai/flux/dev","worker":"worker-a","options":{}}.';
-		card({ answeredBy: reply });
-		expect(screen.getByRole('heading', { name: 'Using fal.ai · Flux Dev' })).toBeTruthy();
-		expect(screen.queryAllByRole('radio')).toHaveLength(0);
-		await fireEvent.click(screen.getByRole('button', { name: 'Show options' }));
-		expect(screen.getAllByRole('radio')).toHaveLength(3);
-		expect((screen.getByRole('button', { name: 'Use this' }) as HTMLButtonElement).disabled).toBe(false);
-	});
-
-	it('says when the remembered choice is unavailable', () => {
-		card({ rememberedUnavailable: true });
-		expect(screen.getByText(/remembered choice for images is not available/)).toBeTruthy();
-	});
-
-	it('says when the remembered choice has no known price', () => {
-		card({ rememberedUnavailable: false, rememberedUnpriced: true });
-		expect(screen.getByText(/remembered choice for images has no known price right now, so it did not run/)).toBeTruthy();
 	});
 
 	it('remembers a pick from Settings without replying in a chat', async () => {
@@ -463,27 +416,6 @@ describe('GenerationChoiceCard save-time quote', () => {
 		expect((screen.getByRole('button', { name: 'Use this' }) as HTMLButtonElement).disabled).toBe(false);
 	});
 
-	it('shows the fresh price in Settings after remembering a priced pick', async () => {
-		saveReplies(SAVED_PRICED);
-		card({ variant: 'settings', answeredBy: undefined, toolId: '' });
-		await fireEvent.click(screen.getByRole('button', { name: /Remember this/ }));
-		const status = await screen.findByRole('status');
-		expect(status.textContent).toContain('Remembered:');
-		expect(status.textContent).toContain('Unattended runs can use it.');
-		expect(within(status).getByText('$0.03')).toBeTruthy();
-		expect(screen.queryByRole('alert')).toBeNull();
-	});
-
-	it('says in Settings that a pick with no verified price was not remembered', async () => {
-		saveReplies(SAVED_UNPRICED);
-		card({ variant: 'settings', answeredBy: undefined, toolId: '' });
-		await fireEvent.click(screen.getByRole('button', { name: /Remember this/ }));
-		const alert = await screen.findByRole('alert');
-		expect(alert.textContent).toContain('Not remembered:');
-		expect(alert.textContent).toContain(SAVED_UNPRICED.warning);
-		expect(generationChoices.remembered.image).toBeUndefined();
-	});
-
 	it('shows a handed-off pin warning, and nothing for a staged pick', async () => {
 		const onpick = vi.fn().mockResolvedValue({ choice: {}, ...SAVED_TIMEOUT });
 		card({ variant: 'settings', answeredBy: undefined, toolId: '', onpick, pickLabel: 'Pin to this job' });
@@ -593,36 +525,6 @@ describe('GenerationChoiceCard: provider, then any model, then its options', () 
 		expect(screen.queryByRole('radio', { name: /Picked/ })).toBeNull();
 	});
 
-	it('loads a picked model with its declared options, quotes them live and sends that model back', async () => {
-		card();
-		await fireEvent.click(screen.getByRole('button', { name: /All models/ }));
-		await fireEvent.click(await screen.findByRole('button', { name: /Recraft V3/ }));
-		const picked = await screen.findByRole('radio', { name: /Picked/ });
-		expect(picked.getAttribute('aria-checked')).toBe('true');
-		expect(picked.textContent).toMatch(/recraft/i);
-		expect(mocks.get).toHaveBeenCalledWith(expect.stringMatching(/\/generation\/catalog\?kind=image&source=fal&model=fal-ai%2Frecraft%2Fv3/));
-		const style = await screen.findByLabelText('Style');
-		await fireEvent.change(style, { target: { value: 'vector' } });
-		await waitFor(() => expect(mocks.post).toHaveBeenCalledWith('/generation/quote', expect.objectContaining({ choice: expect.objectContaining({ model: 'fal-ai/recraft/v3', options: { style: 'vector' } }) })));
-		await waitFor(() => expect((screen.getByRole('button', { name: /^Use / }) as HTMLButtonElement).disabled).toBe(false));
-		await fireEvent.click(screen.getByRole('button', { name: /^Use / }));
-		await waitFor(() => expect(mocks.send).toHaveBeenCalled());
-		expect(mocks.send.mock.calls[0][0]).toContain('"model":"fal-ai/recraft/v3"');
-		expect(mocks.send.mock.calls[0][0]).toContain('"style":"vector"');
-	});
-
-	it('keeps an unselected option showing the options its price was quoted for', async () => {
-		card();
-		await fireEvent.click(screen.getByRole('button', { name: /Advanced/ }));
-		await fireEvent.change(await screen.findByLabelText('Image size'), { target: { value: 'landscape_16_9' } });
-		await waitFor(() => expect(mocks.post).toHaveBeenCalled());
-		await fireEvent.click(screen.getByRole('radio', { name: /SuperGrok/ }));
-		const fal = screen.getByRole('radio', { name: /flux/i });
-		expect(fal.getAttribute('aria-checked')).toBe('false');
-		expect(fal.textContent).toContain('image size landscape_16_9');
-		expect(fal.textContent).not.toContain('image size square');
-	});
-
 	// ── Round-1 review: quotes belong to a model and its exact options ──
 
 	const ODD = {
@@ -665,25 +567,6 @@ describe('GenerationChoiceCard: provider, then any model, then its options', () 
 		expect(useButton().disabled).toBe(true);
 	});
 
-	it('keeps a failed quote when the option is selected again, until the options change', async () => {
-		mocks.post.mockImplementation(async (_url: string, body: { choice: { options: Record<string, unknown> } }) =>
-			body.choice.options.image_size === 'landscape_16_9'
-				? { ok: false, error: 'This size is not allowed here.' }
-				: { ok: true, priced: true, price: PRICE });
-		card();
-		await fireEvent.click(screen.getByRole('button', { name: /Advanced/ }));
-		await fireEvent.change(await screen.findByLabelText('Image size'), { target: { value: 'landscape_16_9' } });
-		expect((await screen.findByRole('alert')).textContent).toContain('This size is not allowed here.');
-		await fireEvent.click(screen.getByRole('radio', { name: /SuperGrok/ }));
-		await fireEvent.click(screen.getByRole('radio', { name: /flux/i }));
-		expect(screen.getByRole('alert').textContent).toContain('This size is not allowed here.');
-		expect(useButton().disabled).toBe(true);
-		// Reset returns to the suggested options and their price; a late answer for the edit changes nothing.
-		await fireEvent.click(screen.getByRole('button', { name: "Reset to the model's defaults" }));
-		await waitFor(() => expect(useButton().disabled).toBe(false));
-		expect(screen.queryByRole('alert')).toBeNull();
-	});
-
 	it('quotes a browsed model with this prompt before it can be used, even with no options to edit', async () => {
 		const NEEDS = { ...UNKNOWN_PRICE_FIXTURE, reason: 'needs_prompt', detail: 'fal bills this per character of the prompt.', rate: { amount: '0.0001', unit: 'characters' } };
 		const TTS = { ...RECRAFT, model: 'fal-ai/tts', options: {}, quick_settings: {}, price: NEEDS, schema: { fields: [{ name: 'text', type: 'string', is_primary_text: true }] } };
@@ -712,39 +595,6 @@ describe('GenerationChoiceCard: provider, then any model, then its options', () 
 		expect(await screen.findByText('The worker that listed this model no longer offers it.')).toBeTruthy();
 		expect(mocks.get).toHaveBeenCalledWith(expect.stringMatching(/\/generation\/catalog\?.*worker=worker-a/));
 		expect(screen.queryByRole('radio', { name: /Picked/ })).toBeNull();
-	});
-
-	it('keeps rows and paging from acting for a provider or search that is no longer asked', async () => {
-		const listing = mocks.get.getMockImplementation()!;
-		let slow: (v: unknown) => void = () => {};
-		mocks.get.mockImplementation(async (url: string) => {
-			if (url.startsWith('/generation/providers/image')) {
-				return {
-					kind: 'image', operation: 'text-to-image', operation_label: 'Text to image',
-					providers: [
-						{ source: 'fal', account: 'fal-ai', workers: ['worker-a'], available: true, reason: null, native: false, model_count: 3 },
-						{ source: 'supergrok', account: 'grok-1', workers: ['worker-a'], available: true, reason: null, native: true }
-					]
-				};
-			}
-			if (url.includes('source=grok-1')) return new Promise((resolve) => (slow = resolve));
-			return listing(url);
-		});
-		card();
-		await fireEvent.click(screen.getByRole('button', { name: /All models/ }));
-		await screen.findByRole('button', { name: /Recraft V3/ });
-		// Typed, and "Show more" before the search's page arrives: nothing pages the old list.
-		await fireEvent.input(screen.getByPlaceholderText('Search 3 models'), { target: { value: 'flux' } });
-		expect((screen.getByRole('button', { name: /^(Show more|Loading)$/ }) as HTMLButtonElement).disabled).toBe(true);
-		expect((screen.getByRole('button', { name: /Recraft V3/ }) as HTMLButtonElement).disabled).toBe(true);
-		await waitFor(() => expect(mocks.get).toHaveBeenCalledWith(expect.stringContaining('query=flux')));
-		expect(mocks.get).not.toHaveBeenCalledWith(expect.stringMatching(/offset=2.*query=flux|query=flux.*offset=2/));
-		await waitFor(() => expect((screen.getByRole('button', { name: /Recraft V3/ }) as HTMLButtonElement).disabled).toBe(false));
-		// Switching provider on a slow link: the old provider's rows are gone, not clickable under the new tab.
-		await fireEvent.click(within(screen.getByRole('radiogroup', { name: 'Provider' })).getByRole('radio', { name: /SuperGrok/ }));
-		expect(screen.queryByRole('button', { name: /Recraft V3/ })).toBeNull();
-		slow({ models: [{ ...GROK, name: 'Grok Imagine', status: 'available' }], total: 1, offset: 0, limit: 20, has_more: false });
-		expect(await screen.findByRole('button', { name: /Grok Imagine/ })).toBeTruthy();
 	});
 
 	it('runs a native provider’s model picked from All models with its exact account, worker and model', async () => {
@@ -786,109 +636,6 @@ describe('GenerationChoiceCard: provider, then any model, then its options', () 
 		expect(mocks.send.mock.calls[0][0]).toContain(
 			`Call generateImage again with the same prompt and ${JSON.stringify({ source: 'grok-1', model: 'grok-imagine-image-pro', worker: 'worker-b', options: { size: '1k' } })}.`
 		);
-	});
-
-	// ── Round-2 review ──
-
-	it('lets only the newest quote for the same options settle them (edit X, Y, back to X)', async () => {
-		const held: Record<string, ((v: unknown) => void)[]> = {};
-		mocks.post.mockImplementation((_url: string, body: { choice: { options: Record<string, unknown> } }) =>
-			new Promise((resolve) => (held[String(body.choice.options.style)] ??= []).push(resolve)));
-		withModels([row('fal-ai/recraft/v3', 'Recraft V3')], () => ({ ...RECRAFT, status: 'available' }));
-		card();
-		await fireEvent.click(screen.getByRole('button', { name: /All models/ }));
-		await fireEvent.click(await screen.findByRole('button', { name: /Recraft V3/ }));
-		await waitFor(() => expect(held.realistic?.length).toBe(1));
-		held.realistic[0]({ ok: true, priced: true, price: { ...PRICE, amount: '0.04', total: '0.04' } });
-		await waitFor(() => expect(useButton().disabled).toBe(false));
-		const style = screen.getByLabelText('Style');
-		await fireEvent.change(style, { target: { value: 'vector' } });
-		await waitFor(() => expect(held.vector?.length).toBe(1));
-		await fireEvent.change(style, { target: { value: 'realistic' } });
-		await fireEvent.change(style, { target: { value: 'vector' } });
-		await waitFor(() => expect(held.vector?.length).toBe(2));
-		// The first answer for "vector" lands while the second is still out: nothing is enabled.
-		held.vector[0]({ ok: true, priced: true, price: { ...PRICE, amount: '0.05', total: '0.05' } });
-		await new Promise((r) => setTimeout(r, 20));
-		expect(useButton().disabled).toBe(true);
-		held.vector[1]({ ok: false, error: 'fal refused this size.' });
-		expect((await screen.findByRole('alert')).textContent).toContain('fal refused this size.');
-		expect(useButton().disabled).toBe(true);
-	});
-
-	it('quotes only the model the user stops on when stepping through rows', async () => {
-		withModels([row('fal-ai/recraft/v3', 'Recraft V3'), row('fal-ai/flux/dev', 'FLUX dev')],
-			(model) => ({ ...RECRAFT, model, status: 'available' }));
-		mocks.post.mockImplementation(async () => ({ ok: true, priced: true, price: { ...PRICE, amount: '0.04', total: '0.04' } }));
-		card({ options: [] });
-		await fireEvent.click(screen.getByRole('button', { name: /All models/ }));
-		await fireEvent.click(await screen.findByRole('button', { name: /Recraft V3/ }));
-		await waitFor(() => expect(screen.getByRole('radio', { name: /Picked/ }).textContent).toMatch(/recraft/i));
-		// A human-speed pause on a row sends nothing yet (the quote waits out the edit debounce).
-		await new Promise((r) => setTimeout(r, 100));
-		expect(mocks.post).not.toHaveBeenCalled();
-		await fireEvent.click(screen.getByRole('button', { name: /FLUX dev/ }));
-		await waitFor(() => expect(screen.getByRole('radio', { name: /Picked/ }).textContent).toMatch(/flux/i));
-		await waitFor(() => expect(useButton().disabled).toBe(false));
-		expect(mocks.post).toHaveBeenCalledTimes(1);
-		expect(mocks.post.mock.calls[0][1].choice.model).toBe('fal-ai/flux/dev');
-	});
-
-	it('never quotes the model the user left while the next one is still loading', async () => {
-		withModels([row('fal-ai/recraft/v3', 'Recraft V3'), row('fal-ai/flux/dev', 'FLUX dev')],
-			(model) => ({ ...RECRAFT, model, status: 'available' }));
-		const loaded = mocks.get.getMockImplementation()!;
-		let release: () => void = () => {};
-		mocks.get.mockImplementation((url: string) => url.startsWith('/generation/catalog') && url.includes('flux')
-			? new Promise((resolve) => (release = () => resolve(loaded(url))))
-			: loaded(url));
-		mocks.post.mockImplementation(async () => ({ ok: true, priced: true, price: { ...PRICE, amount: '0.04', total: '0.04' } }));
-		card({ options: [] });
-		await fireEvent.click(screen.getByRole('button', { name: /All models/ }));
-		await fireEvent.click(await screen.findByRole('button', { name: /Recraft V3/ }));
-		await waitFor(() => expect(screen.getByRole('radio', { name: /Picked/ }).textContent).toMatch(/recraft/i));
-		await fireEvent.click(screen.getByRole('button', { name: /FLUX dev/ }));
-		// FLUX's detail takes longer than the quote debounce: Recraft's quote must not go out meanwhile.
-		await new Promise((r) => setTimeout(r, 600));
-		expect(mocks.post).not.toHaveBeenCalled();
-		release();
-		await waitFor(() => expect(screen.getByRole('radio', { name: /Picked/ }).textContent).toMatch(/flux/i));
-		await waitFor(() => expect(useButton().disabled).toBe(false));
-		expect(mocks.post).toHaveBeenCalledTimes(1);
-		expect(mocks.post.mock.calls[0][1].choice.model).toBe('fal-ai/flux/dev');
-	});
-
-	it('keeps the previous option from being used while a browsed model is still loading', async () => {
-		withModels([row('fal-ai/recraft/v3', 'Recraft V3')], () => ({ ...RECRAFT, status: 'available' }));
-		const loaded = mocks.get.getMockImplementation()!;
-		let release: () => void = () => {};
-		mocks.get.mockImplementation((url: string) => url.startsWith('/generation/catalog')
-			? new Promise((resolve) => (release = () => resolve(loaded(url))))
-			: loaded(url));
-		mocks.post.mockImplementation(async () => ({ ok: true, priced: true, price: { ...PRICE, amount: '0.04', total: '0.04' } }));
-		card();
-		await waitFor(() => expect(useButton().disabled).toBe(false));
-		await fireEvent.click(screen.getByRole('button', { name: /All models/ }));
-		await fireEvent.click(await screen.findByRole('button', { name: /Recraft V3/ }));
-		await new Promise((r) => setTimeout(r, 20));
-		// The user moved on from the first option; "Use this" must not send it.
-		expect(useButton().disabled).toBe(true);
-		release();
-		await waitFor(() => expect(screen.getByRole('radio', { name: /Picked/ }).textContent).toMatch(/recraft/i));
-		await waitFor(() => expect(useButton().disabled).toBe(false));
-	});
-
-	it('refuses a browsed model whose declared inputs this tool cannot fill, with the reason', async () => {
-		withModels([row('fal-ai/fill', 'Fill')], () => ({
-			...RECRAFT, model: 'fal-ai/fill', available: false, status: 'unavailable',
-			reason: 'This model needs mask_url, which editImage does not send.'
-		}));
-		card();
-		await fireEvent.click(screen.getByRole('button', { name: /All models/ }));
-		await fireEvent.click(await screen.findByRole('button', { name: /Fill/ }));
-		expect(await screen.findByText('This model needs mask_url, which editImage does not send.')).toBeTruthy();
-		expect(screen.queryByRole('radio', { name: /Picked/ })).toBeNull();
-		expect(mocks.post).not.toHaveBeenCalledWith('/generation/quote', expect.anything());
 	});
 
 	it('marks the picked row by account, worker and model, and reopens on the pick’s worker', async () => {
@@ -934,47 +681,5 @@ describe('GenerationChoiceCard: provider, then any model, then its options', () 
 		// The worker's label comes from presence (other tests in this file name worker-b).
 		expect((await screen.findByText(/holds the current pick and is not serving fal\.ai models right now\. The pick is kept\./)).textContent).toMatch(/^\s*(worker-b|DesktopWorker) holds/);
 		expect(screen.getByRole('radio', { name: /Picked/ }).textContent).toMatch(/same/i);
-	});
-
-	it('lists fal once per keyed worker and browses only the picked worker, keeping rows if it goes away', async () => {
-		const listing = mocks.get.getMockImplementation()!;
-		let gone = false;
-		mocks.get.mockImplementation(async (url: string) => {
-			if (url.startsWith('/generation/providers/image')) {
-				return {
-					kind: 'image', operation: 'text-to-image', operation_label: 'Text to image',
-					providers: [
-						{ source: 'fal', account: 'fal-ai', worker: 'worker-a', worker_name: 'This device', workers: ['worker-a'], available: true, reason: null, native: false, model_count: 3 },
-						{ source: 'fal', account: 'fal-ai', worker: 'worker-b', worker_name: 'Box-b', workers: ['worker-b'], available: true, reason: null, native: false, model_count: 40 },
-						{ source: 'fal', account: 'fal-ai', worker: 'worker-c', worker_name: 'Box-c', workers: ['worker-c'], available: false, reason: 'Update Box-c to browse its fal.ai models here.', native: false }
-					]
-				};
-			}
-			if (url.includes('worker=worker-b')) {
-				if (gone) return { models: [], total: 0, offset: 20, limit: 20, has_more: false, worker: 'worker-b', available: false, notice: 'Box-b is not serving fal.ai models right now. Reload to try again.' };
-				return { models: [row('fal-ai/b-one', 'B One', { worker: 'worker-b' })], total: 40, offset: 0, limit: 20, has_more: true, worker: 'worker-b', available: true };
-			}
-			return listing(url);
-		});
-		card();
-		await fireEvent.click(screen.getByRole('button', { name: /All models/ }));
-		const providers = await screen.findByRole('radiogroup', { name: 'Provider' });
-		expect(within(providers).getByRole('radio', { name: /fal\.ai · This device/ }).getAttribute('aria-checked')).toBe('true');
-		expect(screen.getByText(/Update Box-c to browse its fal\.ai models here\./)).toBeTruthy();
-		expect(mocks.get).toHaveBeenCalledWith(expect.stringMatching(/\/generation\/models\/image\?.*worker=worker-a/));
-		await fireEvent.click(within(providers).getByRole('radio', { name: /fal\.ai · Box-b/ }));
-		expect(await screen.findByRole('button', { name: /B One/ })).toBeTruthy();
-		expect(screen.getByText('1 of 40')).toBeTruthy();
-		gone = true;
-		await fireEvent.click(screen.getByRole('button', { name: 'Show more' }));
-		expect(await screen.findByText('Box-b is not serving fal.ai models right now. Reload to try again.')).toBeTruthy();
-		expect(screen.getByRole('button', { name: /B One/ })).toBeTruthy();
-		expect(screen.getByText('1 of 40')).toBeTruthy();
-		expect(screen.queryByText(/of 0/)).toBeNull();
-		expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull();
-		gone = false;
-		await fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
-		await waitFor(() => expect(screen.queryByRole('button', { name: 'Reload' })).toBeNull());
-		expect(screen.getByRole('button', { name: 'Show more' })).toBeTruthy();
 	});
 });

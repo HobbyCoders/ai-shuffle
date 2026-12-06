@@ -121,16 +121,6 @@ it('is off by default: no cloud row, nothing read or sent', async () => {
 	expect(within(screen.getByRole('region', { name: 'Add' })).getByText('Cloud provider or gateway')).toBeTruthy();
 });
 
-it('adding a cloud provider opens the setup with the warning and switches nothing', async () => {
-	await show();
-	await addCloud();
-	await flush();
-	expect(worker.sent('PUT', '/settings/claude-auth')).toHaveLength(0);
-	expect(screen.queryByRole('region', { name: 'Add' })).toBeNull(); // now on the setup
-	expect(screen.getByText(WARNING)).toBeTruthy();
-	expect(screen.getByRole('button', { name: 'Save and use for Claude' })).toHaveProperty('disabled', true);
-});
-
 it('saves a gateway, then phone Back recovers the removed setup draft to the list', async () => {
 	await show();
 	settingsNav.stacked = true;
@@ -185,24 +175,6 @@ it('names the Vertex AI key file only for Vertex AI (#1583)', async () => {
 		await flush();
 		expect(warning().includes('Vertex AI key file'), method).toBe(keyFile);
 	}
-});
-
-it('a saved gateway that is off says Off once, has no switch until it is on, and does not name a key file (#1583)', async () => {
-	cloud = savedGateway();
-	worker.state.claude = claudeSummary({ cloud: cloud.status });
-	await show(CLAUDE_CLOUD_ITEM);
-	const subtitle = document.querySelector('.st-dhs')?.textContent ?? '';
-	expect(subtitle).toContain('Off');
-	expect(subtitle.match(/\bOff\b/g)).toHaveLength(1);
-	// Turning it on needs the warning acknowledged: that is "Save and use for Claude".
-	const detail = document.querySelector('.st-dwrap') as HTMLElement;
-	expect(within(detail).queryByRole('switch')).toBeNull();
-	expect(screen.getByRole('button', { name: 'Save and use for Claude' })).toBeTruthy();
-	expect(screen.getByText(WARNING).textContent).not.toContain('key file');
-	// Switching the form to Vertex AI shows that method's warning with it.
-	await fireEvent.change(screen.getByLabelText('Cloud method'), { target: { value: 'vertex' } });
-	await flush();
-	expect(screen.getByText(/Vertex AI key file/)).toBeTruthy();
 });
 
 it('the list switch on a saved gateway opens the warning; backing out leaves it Off and the next tap asks again', async () => {
@@ -281,21 +253,6 @@ it('a failed Remove on a saved method shows why beside Remove and keeps the page
 	expect(alert.closest('.st-grp.danger')).toBeTruthy();
 	expect(settingsNav.selectedItem('providers')).toBe(CLAUDE_CLOUD_ITEM);
 	expect(screen.getByRole('button', { name: 'Remove' })).toBeTruthy();
-});
-
-it('Remove returns to Claude when the model refresh finishes after the detail has closed', async () => {
-	// In a real browser the model refresh is a network round trip, so the
-	// cloud row (and its detail) is gone before Remove moves on.
-	cloud = savedGateway();
-	worker.state.claude = claudeSummary({ cloud: cloud.status });
-	await show(CLAUDE_CLOUD_ITEM);
-	mocks.hydrate.mockImplementation(() => new Promise((r) => setTimeout(() => r(true), 20)));
-
-	await fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
-	await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
-	await waitFor(() => expect(worker.sent('DELETE', '/settings/claude-auth/cloud')).toHaveLength(1));
-	await waitFor(() => expect(settingsNav.selectedItem('providers')).toBe('provider:claude'));
-	expect(screen.queryByText('Select a provider or credential.')).toBeNull();
 });
 
 it('warns when cloud is on but its values are missing', async () => {

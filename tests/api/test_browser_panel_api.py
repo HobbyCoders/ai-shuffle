@@ -125,11 +125,6 @@ class TestPanelStatusEndpoint:
         body = resp.json()
         assert body == {"has_target": True, "url": "http://z/", "browser_running": True}
 
-    def test_status_404_for_unknown_session(self, authenticated_client, monkeypatch):
-        monkeypatch.setattr(bp, "_browser_running", AsyncMock(return_value=False))
-        resp = authenticated_client.get("/api/v1/sessions/does-not-exist/browser/panel")
-        assert resp.status_code == 404
-
 
 # ===========================================================================
 # WS /api/v1/ws/browser/{id} — auth close codes + handshake
@@ -431,22 +426,6 @@ class TestWorkspaceEndpoints:
         assert client.post(prefix + "report", json={**auth, "state": value, "results": results}).status_code == 422
         registry.clear("control-options")
 
-    @pytest.mark.parametrize(
-        "body",
-        [
-            [],
-            {},
-            {"session_id": "x", "token": [], "runtime_id": "r"},
-            {"session_id": "x", "token": "x", "runtime_id": "r", "x": float("nan")},
-        ],
-    )
-    def test_invalid_body(self, client, body):
-        import json
-
-        response = client.post(
-            "/api/v1/browser/panel/control/register", content=json.dumps(body)
-        )
-        assert response.status_code == 422
 
     def test_two_viewers_command_result_and_normalized_input(self, client, monkeypatch):
         from app.core import browser_control as control

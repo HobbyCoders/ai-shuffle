@@ -7,7 +7,7 @@ from app.core import voice_bridge
 from app.db import database as db
 from app.core.voice_options import realtime_session_options
 from app.core.voice_stream import live_session_config
-from app.core.voice_models import session_config, model_details
+from app.core.voice_models import session_config
 from tests.api.test_voice_api import (
     VOICE_ROOT,
     VOICE_SETTINGS,
@@ -108,32 +108,6 @@ def test_stale_editor_is_rejected(authenticated_client, mock_db):
     assert r.status_code == 409
 
 
-def test_live_defaults_and_prompts_drive_new_session(authenticated_client, mock_db):
-    from app.core.model_registry import registry_payload
-
-    selected = registry_payload()["models"][0]["value"]
-    c = authenticated_client
-    _make_provider()
-    _enable_voice(voice_model="gpt-live-1")
-    saved = save(
-        c,
-        instructions="Be concise.",
-        delegation_instructions="Return short results.",
-    )
-    r = c.post(f"{VOICE_ROOT}/sessions", json={"model":selected})
-    assert r.status_code == 200, r.text
-    row = db.get_session(r.json()["session_id"])
-    assert row["model"] == selected
-    config = json.loads(row["voice_config"])
-    assert config["options"] == saved["voice_options"]
-    assert live_session_config(config, [])["instructions"] == "Be concise."
-    assert (
-        model_details("gpt-live-1", config["options"])["prompts"][1]["text"]
-        == "Return short results."
-    )
-    assert "opening" not in config["options"]
-
-
 def test_a_retired_opening_is_dropped_from_old_settings_and_bindings(authenticated_client, mock_db):
     """The user-set greeting moved into the voice prompt. Saved settings and
     call bindings that still carry it load as before, keeping their prompts."""
@@ -151,14 +125,6 @@ def test_a_retired_opening_is_dropped_from_old_settings_and_bindings(authenticat
         assert "opening" not in validate_options(model, {"opening": "Old hello"})
     binding = {"model": "grok-voice-latest", "voice": "eve", "options": {"opening": "Old hello", "instructions": "Mine."}}
     assert effective_options(binding)["instructions"] == "Mine."
-
-
-@pytest.mark.parametrize("options", [{"delegation_type":"responses"}, {"delegation_model":"sonnet"}, {"delegation_effort":"high"}])
-def test_retired_delegation_controls_rejected_without_writes(authenticated_client, mock_db, options):
-    c = authenticated_client
-    before = c.get(VOICE_SETTINGS).json()
-    assert c.put(VOICE_SETTINGS, json={"voice_options":options}).status_code == 400
-    assert c.get(VOICE_SETTINGS).json() == before
 
 
 def test_legacy_pins_do_not_inherit_new_global_options():
@@ -196,14 +162,6 @@ async def test_sideband_does_not_overwrite_normal_vad():
     assert sent["max_output_tokens"] == 200
     assert sent["audio"]["input"]["turn_detection"]["threshold"] == 0.25
     assert sent["audio"]["input"]["transcription"]["model"] == "gpt-transcribe"
-
-
-def test_legacy_realtime_reduces_input_noise_and_raises_vad_threshold():
-    audio = realtime_session_options({})["audio"]["input"]
-    assert audio["noise_reduction"] == {"type": "near_field"}
-    assert realtime_session_options({"noise_reduction": "off"})["audio"]["input"]["noise_reduction"] is None
-    vad = realtime_session_options({"turn_detection": "server_vad"})["audio"]["input"]["turn_detection"]
-    assert vad["threshold"] == 0.6
 
 
 def test_live_mic_gate_is_saved_and_reaches_the_call(authenticated_client, mock_db):

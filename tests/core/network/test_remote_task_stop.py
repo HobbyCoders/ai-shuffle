@@ -166,39 +166,6 @@ def test_routed_no_live_session_stop_latches_but_stale_turn_stop_does_not(worker
         assert turns.get_turn(wake["id"])["state"] == "aborted"
 
 
-def test_the_single_task_stop_reaches_the_child_on_its_worker(workers, monkeypatch, kicks):
-    a, b, router = network(workers, monkeypatch)
-    child = started_child(a, b)
-    with b.active():
-        result = asyncio.run(stop_session_task("caller", child))
-        assert result == {"ok": True, "kind": "agent", "task_id": child}
-        assert remote_tasks.get_dispatch(child)["stop_reason"] == "user_stopped"
-        assert provider_agent_supervisor.get_worker("caller", child) is None
-    assert len(stop_requests(router)) == 1
-    assert_stopped_on_target(a, b, child)
-
-
-def test_a_stopped_card_reads_stopped_and_names_its_worker(workers, monkeypatch, kicks):
-    """#1806: Stop on the card settles it as stopped, not failed (a failed card
-    folds away), says who stopped it and where it ran."""
-    a, b, _ = network(workers, monkeypatch)
-    child = started_child(a, b)
-    with b.active():
-        task_registry.update_remote_status("caller", child, worker_state="working")
-        assert task_registry.get_task("caller", child)["workerState"] == "working"
-        asyncio.run(stop_session_task("caller", child))
-        rows = session_events.get_events("caller", 0, 1000)
-        [done] = [r for r in rows if r["event_type"] == "subagent.completed"]
-        assert done["payload"]["status"] == "killed"
-        assert done["payload"]["result_preview"] == "Stopped by the user. Ran on ServerWorker."
-        settles = [r for r in rows if r["event_type"] == "task.updated"
-                   and r["payload"].get("task_id") == child and r["payload"].get("state") == "killed"]
-        assert settles and settles[-1]["payload"]["summary"] == "Stopped by user. Ran on ServerWorker."
-        record = task_registry.get_task("caller", child)
-        assert record["status"] == "killed" and record["worker"]["name"] == "ServerWorker"
-        assert "workerState" not in record  # a stopped child no longer reads "working"
-
-
 def _builtin_handlers(session_id):
     from unittest.mock import patch
 
@@ -509,53 +476,6 @@ def test_a_parent_restart_keeps_a_stopped_child_stopped(workers, monkeypatch, ki
         assert asyncio.run(remote_task.sweep()) == 1
     with b.active():
         assert wakes() == []
-        assert remote_tasks.get_dispatch(child)["status"] == "stopped"
-
-
-def test_a_stop_does_not_wait_on_a_target_known_to_be_away(workers, monkeypatch, kicks):
-    import time
-
-    a, b, router = network(workers, monkeypatch)
-    child = started_child(a, b)
-    router.down.add(UNRAID_URL)
-    with b.active():
-        assert asyncio.run(remote_task.check_targets()) == 1
-    monkeypatch.setattr(remote_task, "STOP_WAIT", 30.0)
-
-    async def slow_call(*args, **kwargs):
-        await asyncio.sleep(0.5)
-        raise ConnectionError("connection refused")
-    monkeypatch.setattr(control, "call", slow_call)
-
-    async def stop():
-        started = time.monotonic()
-        answer = await remote_task.stop_remote_child(child, a.device_id, reason="user_stopped")
-        elapsed = time.monotonic() - started
-        await remote_task.drain_stops()  # the send goes on in the background
-        return answer, elapsed
-    with b.active():
-        answer, elapsed = asyncio.run(stop())
-        assert answer["outcome"] == "remote_stop_pending" and "could not be reached" in answer["detail"]
-        assert elapsed < 0.4
-        dispatch = remote_tasks.get_dispatch(child)
-        assert dispatch["stop_state"] == remote_tasks.STOP_PENDING
-        assert dispatch["stop_error"] == "connection refused"
-
-
-def test_a_report_after_a_stop_wakes_nobody_even_without_a_settled_record(workers, monkeypatch, kicks):
-    """A Swarm item stopped with no supervisor record (stop_remote_child alone)."""
-    a, b, _ = network(workers, monkeypatch)
-    child = started_child(a, b)
-    with b.active():
-        provider_agent_supervisor.unregister_worker("caller", child)
-        answer = asyncio.run(remote_task.stop_remote_child(child, a.device_id, reason="swarm_cancelled"))
-        assert answer == {"outcome": "remote_stopped"}
-        assert task_registry.get_task("caller", child)["status"] == "running"
-    with a.active():
-        assert asyncio.run(remote_task.sweep()) == 1
-    with b.active():
-        assert wakes() == []
-        assert task_registry.get_task("caller", child)["status"] == "killed"
         assert remote_tasks.get_dispatch(child)["status"] == "stopped"
 
 

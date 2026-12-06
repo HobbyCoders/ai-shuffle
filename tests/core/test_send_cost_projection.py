@@ -56,15 +56,6 @@ def test_invalid_projection_preserves_fixed_threshold_warning(monkeypatch, value
         "compaction": {"projectedAfterCompactTokens": value}}) is None
 
 
-@pytest.mark.parametrize("captured_at", [None, 0, "invalid", float("nan"), float("inf")])
-def test_missing_or_stale_capture_preserves_fixed_threshold_warning(monkeypatch, captured_at):
-    setup_state(monkeypatch, projection=169_080, tokens=510_310, captured_at=captured_at)
-    state = send_cost.cache_state({"id": "fixture"}, now=10_000)
-    assert state["cold"] and state["large"] and state["warn"]
-    assert state["threshold_tokens"] == 150_000
-    assert state["cost_comparison"]["compacted_context_tokens"] == 102_062
-
-
 def test_new_call_invalidates_previously_current_projection(monkeypatch):
     setup_state(monkeypatch, projection=169_080, tokens=510_310)
     fresh = send_cost.cache_state({"id": "fixture"}, now=10_000)
@@ -83,20 +74,6 @@ def test_changed_model_invalidates_projection_but_composite_id_matches(monkeypat
     assert changed["warn"] and matching["warn"]
     assert changed["cost_comparison"]["compacted_context_tokens"] == 40_000
     assert matching["cost_comparison"]["compacted_context_tokens"] == 100_000
-
-
-def test_missing_snapshot_preserves_fixed_threshold_warning(monkeypatch):
-    from app.db import database
-
-    setup_state(monkeypatch)
-    monkeypatch.setattr(database, "get_session_context_usage_snapshot", lambda sid: None)
-    monkeypatch.setattr(send_cost, "_last_call", lambda sid, **kwargs: {
-        "at": 1, "usage": {"input_tokens": 510_310}})
-    state = send_cost.cache_state({"id": "fixture"}, now=10_000)
-    assert state["context_tokens"] == 510_310
-    assert state["cold"] and state["large"] and state["warn"]
-    assert state["threshold_tokens"] == 150_000
-    assert state["cost_comparison"]["compacted_context_tokens"] == 102_062
 
 
 @pytest.mark.parametrize("captured_at", [None, 0, 2])

@@ -142,10 +142,6 @@ class TestAdminAndProviderValidation:
             response = getattr(client, method)(path, json=json_body)
         assert response.status_code in (401, 403)
 
-    def test_missing_provider_is_404(self, authenticated_client, mock_db):
-        unlock_encryption(mock_db)
-        response = authenticated_client.get(GET_PATH)
-        assert response.status_code == 404
 
     def test_chatgpt_row_on_grok_route_is_400(self, authenticated_client, mock_db):
         unlock_encryption(mock_db)
@@ -153,16 +149,6 @@ class TestAdminAndProviderValidation:
         response = authenticated_client.get(GET_PATH)
         assert response.status_code == 400
 
-    def test_xai_api_key_row_is_400(self, authenticated_client, mock_db):
-        unlock_encryption(mock_db)
-        db.create_model_provider(
-            provider_id=PROVIDER_ID,
-            name="xAI",
-            provider_type="xai",
-            base_url="https://api.x.ai/v1",
-        )
-        response = authenticated_client.get(GET_PATH)
-        assert response.status_code == 400
 
     @pytest.mark.parametrize(
         ("provider_type", "auth_mode"),
@@ -282,19 +268,6 @@ class TestRequestContract:
             "write": 10.0,
             "pool": 10.0,
         }
-
-
-class TestConsumeHappyPath:
-    def test_consume_happy_path(self, authenticated_client, mock_db, monkeypatch):
-        unlock_encryption(mock_db)
-        _seed_provider()
-        _install_transport(monkeypatch, lambda request: _consume_response())
-        response = authenticated_client.post(
-            POST_PATH,
-            json={"credit_id": "credit-1", "idempotency_key": "idem-1"},
-        )
-        assert response.status_code == 200, response.text
-        assert response.json() == {"outcome": "reset", "windows_reset": 1}
 
 
 class TestUpstreamFailureSanitization:

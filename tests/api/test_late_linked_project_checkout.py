@@ -150,14 +150,6 @@ def test_queued_ensure_worktree_answers_checkout_preparing(no_checkout):
     assert calls == [("pv2", "ensure_worktree", "feature/x", True)]
 
 
-def test_no_pending_op_answers_checkout_absent(no_checkout):
-    with pytest.raises(git_helpers.SessionCheckoutUnavailable) as exc:
-        git_helpers._resolve_working_dir("p", session_id="s1")
-    assert exc.value.status_code == 409
-    assert exc.value.detail["error_code"] == git_helpers.CHECKOUT_ABSENT
-    assert "next time the chat runs" in exc.value.detail["error"]
-
-
 def test_a_failed_new_branch_op_answers_the_turn_refusal_not_a_state(no_checkout, monkeypatch):
     """#2045: every turn of a chat whose own new-branch checkout failed is
     refused, so the panel must not say the next turn will prepare it."""

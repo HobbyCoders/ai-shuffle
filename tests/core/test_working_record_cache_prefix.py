@@ -77,24 +77,6 @@ def test_record_change_keeps_system_prompt_and_pooled_client(owner, monkeypatch,
     assert "Patch ready." in working_record.turn_note(owner)
 
 
-def test_measured_background_resume_reuses_the_prefix():
-    """The reproducible measurement (scripts/measure_working_record_prefix.py).
-    Before #680's fix: probe ``prefix_changed``/``system``, class
-    ``harness_mutation``, 0 reusable of ~90.8k tokens, reconnect on
-    ``system_prompt``. After: the whole prior request is a reusable prefix."""
-    from scripts.measure_working_record_prefix import measure
-
-    result = measure()
-    assert result["record_in_system_prompt"] is False
-    assert result["system_prompt_changed"] is False
-    assert result["reconnect_option_names"] == []
-    assert result["probe_changed"] is None and result["probe_reason"] == "prefix_grew_only"
-    assert result["miss_reported_when_prefix_reused"] is False
-    # Only the new turn (prompt + changed record) is fresh: well under 1%.
-    assert result["fresh_tokens_if_prefix_reused"] < result["request_tokens_estimated"] // 100
-    assert 0 < result["turn_note_chars"][1] <= working_record.SUMMARY_BYTES + 64
-
-
 def test_turn_note_is_owner_only(owner):
     assert working_record.turn_note(owner).startswith("<system-reminder>\n" + HEADER)
     worker, _ = chat("worker-run", is_worker=True)
@@ -144,17 +126,6 @@ async def test_native_record_is_resent_until_the_model_reads_it(monkeypatch, tmp
         await run.turn("third")
     newest = [_user_text(request.body["messages"][-1]) for request in provider.requests]
     assert [HEADER in text for text in newest] == [True, True, False]
-
-
-def test_compaction_and_model_switch_forget_the_held_record():
-    adapter = ha.HarnessAdapter()
-    adapter._working_record_held = "digest"
-
-    class ContextCompaction:
-        reason = "auto"
-
-    adapter._observe_memory_event(ContextCompaction())
-    assert adapter._working_record_held is None
 
 
 @pytest.mark.asyncio

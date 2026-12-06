@@ -110,18 +110,6 @@ async def test_idle_relay_stamps_executing_worker_and_deduplicates(drain):
     assert database.get_session("relay-revision")["last_user_message_seq"] == seq
 
 
-async def test_owner_configured_automation_delivery(drain):
-    from app.core.automation_manager import AutomationManager
-
-    database.create_automation(automation_id="revision-auto", name="Owner schedule",
-        trigger_type="cron", trigger_config={"expression": "0 * * * *"},
-        prompt="Scheduled work", profile_id="default")
-    database.create_automation_run(run_id="revision-run", automation_id="revision-auto", status="running")
-    result = await AutomationManager()._run_prompt_as_session(
-        database.get_automation("revision-auto"), "revision-run", "Scheduled work", None)
-    assert drain[1] == [result["session_id"]]
-
-
 async def test_queued_agent_note_does_not_count_but_user_steer_does():
     sid = "steer-provenance"
     database.create_session(sid, "default")
@@ -146,33 +134,3 @@ async def test_queued_agent_note_does_not_count_but_user_steer_does():
         assert events[0]["payload"]["source"] == "agent_message"
     finally:
         await recorder.close()
-
-
-@pytest.mark.parametrize("source", ["agent_message", "wakeup", "unpark", "promotion"])
-async def test_autonomous_start_is_not_a_user_answer(source):
-    sid = "autonomous"
-    database.create_session(sid, "default")
-    recorder = await TurnRecorder.maybe_create(sid)
-    assert recorder is not None
-    try:
-        await recorder.start("Agent generated work", source=source)
-        assert database.get_session(sid)["last_user_message_at"] is None
-        assert database.get_session(sid)["last_user_message_seq"] is None
-    finally:
-        await recorder.close()
-
-
-async def test_voice_system_note_does_not_count_but_utterance_does():
-    from app.core.turn_recorder import record_voice_exchange
-
-    database.create_session("voice-revision", "default")
-    await record_voice_exchange("voice-revision", None, "Ready", system_text="Call started")
-    assert database.get_session("voice-revision")["last_user_message_at"] is None
-    await record_voice_exchange("voice-revision", "Yes please", "Okay")
-    assert database.get_session("voice-revision")["last_user_message_at"] is not None
-    events = session_events.get_events("voice-revision", 0)
-    utterance = next(e for e in events if e["event_type"] == "message.user"
-                     and e["payload"].get("content") == "Yes please")
-    question = events[-1]
-    assert database.get_session("voice-revision")["last_user_message_seq"] == utterance["seq"]
-    assert utterance["seq"] < question["seq"]

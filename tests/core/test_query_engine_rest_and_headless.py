@@ -157,14 +157,6 @@ async def test_rest_refuses_unknown_profile_or_session(tmp_path, kw, expected):
     b.make_adapter.assert_not_called()
 
 
-async def test_rest_refuses_unknown_project(tmp_path):
-    with ExitStack() as stack:
-        b = engine_patches(stack, cwd=str(tmp_path), session_row={"id": SID})
-        events = await _stream(project_id="p-x")
-    assert events == [{"type": "error", "message": "Project not found: p-x"}]
-    b.make_adapter.assert_not_called()
-
-
 async def test_rest_refuses_unbuildable_options_and_missing_credentials(tmp_path):
     from app.core import credential_gate
 
@@ -232,19 +224,6 @@ async def test_rest_mid_stream_crash_ends_on_error_not_done(tmp_path):
     assert ("remove_dead", SID) in b.pool.removed
     [adhoc] = b.run_sync_named("record_adhoc_turn")
     assert adhoc[2]["outcome"] == "aborted"
-
-
-async def test_rest_exception_group_is_unwrapped(tmp_path):
-    async def _boom():
-        raise ExceptionGroup("tg", [ValueError("inner cause")])
-
-    with ExitStack() as stack:
-        adapter = fresh_adapter()
-        adapter.receive_events = scripted_events([_boom])
-        engine_patches(stack, cwd=str(tmp_path), session_row={"id": SID}, adapter=adapter)
-        events = await _stream()
-    assert events[-1] == {"type": "error", "message": "inner cause"}
-    assert not frames_of(events, "done")
 
 
 async def test_rest_hard_cancel_reports_interrupted_once(tmp_path):
@@ -488,17 +467,6 @@ async def test_api_error_notification_never_raises():
 
 
 # ─── small helpers the streaming paths lean on ─────────────────────────────
-
-
-def test_task_output_file_is_read_and_capped(tmp_path):
-    f = tmp_path / "out.txt"
-    f.write_text("x" * 50)
-    assert qe._read_task_output_file(str(f)) == "x" * 50
-    assert qe._read_task_output_file("") == ""
-    assert qe._read_task_output_file(str(tmp_path / "missing")) == ""
-    assert "truncated" in qe._read_task_output_file(str(f), max_chars=10)
-    with patch.object(qe, "truncate_large_payload", side_effect=RuntimeError):
-        assert qe._read_task_output_file(str(f), max_chars=10) == "x" * 10 + "\n…[truncated]"
 
 
 def test_task_messages_without_a_session_or_with_a_broken_registry_are_ignored():

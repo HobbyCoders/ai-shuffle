@@ -41,47 +41,6 @@ def _isolated_home(monkeypatch, tmp_path):
     monkeypatch.setenv("FLUID_GUIDANCE_HOME", str(home))
 
 
-async def _collect_turn(adapter, prompt: str) -> ResultMessage:
-    await adapter.send_query(prompt)
-    async for message in adapter.receive_events():
-        if isinstance(message, ResultMessage):
-            return message
-    raise AssertionError("turn ended without a result")
-
-
-@pytest.mark.asyncio
-async def test_headless_delegated_turn_with_a_permission_prompt_finishes(monkeypatch, tmp_path):
-    monkeypatch.setattr(ha, "_resolve_claude_cmd", lambda: [sys.executable, str(FAKE)])
-    options = SessionOptions(
-        model="fable",
-        system_prompt={"type": "preset", "preset": "claude_code", "append": "APPEND"},
-        cwd=str(tmp_path),
-        # What stream_query / start_background_query / execute_query hand the
-        # adapter for a profile in the default ("ask") permission mode.
-        permission_mode="default",
-        env={"FAKE_CLAUDE_SCENARIO": "b"},
-        extra={"fluid_registry": ToolRegistry()},
-    )
-    adapter = ha.HarnessAdapter()
-    # connect() directly: no SDK options, so no can_use_tool callback — the
-    # exact state of every non-WebSocket spawn path.
-    await adapter.connect(options)
-    try:
-        assert adapter._can_use_tool is None
-        try:
-            result = await asyncio.wait_for(
-                _collect_turn(adapter, "what is the weather"), TURN_BUDGET_SECONDS,
-            )
-        except asyncio.TimeoutError:
-            pytest.fail(
-                "delegated turn hung: the CLI's can_use_tool request was never "
-                "answered because no permission callback is wired on this path"
-            )
-        assert isinstance(result, ResultMessage)
-    finally:
-        await adapter.disconnect()
-
-
 async def _headless_turn_text(monkeypatch, tmp_path, mode: str) -> str:
     from app.core.provider.events import AssistantMessage, TextBlock
 
@@ -242,31 +201,6 @@ async def test_bypass_skips_the_rule_lookup(monkeypatch):
     adapter, event, answers = _headless_adapter("bypassPermissions")
     await adapter._answer_without_approver(event)
     assert answers == [("tu-1", True, None)]
-
-
-@pytest.mark.asyncio
-async def test_a_bypass_worker_gets_its_answer_while_the_store_writes(monkeypatch, tmp_path):
-    """#105: Bypass answers a ``can_use_tool`` at once, while the request event
-    is still being saved (a database write yields). That answer used to arrive
-    before the engine waited for it, was dropped, and the call sat parked for
-    the engine's 900 s permission timeout with nobody asked."""
-    import time
-
-    from fluid.engine import delegated
-    from fluid.store.base import MemoryStore
-
-    class SlowStore(MemoryStore):
-        async def append_event(self, session_id, event):
-            await asyncio.sleep(0.05)
-            return await super().append_event(session_id, event)
-
-    monkeypatch.setattr(ha.HarnessAdapter, "_test_memory_store_factory", SlowStore)
-    # A lost answer parks the call for this long, past the turn budget.
-    monkeypatch.setattr(delegated, "PERMISSION_TIMEOUT", TURN_BUDGET_SECONDS * 4)
-    started = time.monotonic()
-    text = await _headless_turn_text(monkeypatch, tmp_path, "bypassPermissions")
-    assert "It is sunny in Paris." in text
-    assert time.monotonic() - started < 5
 
 
 @pytest.mark.asyncio

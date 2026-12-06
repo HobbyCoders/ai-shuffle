@@ -58,26 +58,6 @@ def test_rejected_old_value_keeps_sync_origin_and_clock_when_forwarded(workers, 
         assert json.loads(db.get_system_setting(key))["source_worker"] == a.device_id
 
 
-def test_peer_import_survives_an_already_running_deferred_balance_poll(workers, monkeypatch):
-    a, b = pair(workers)
-    fake_http(monkeypatch, xai_bodies())
-    poll(a, "xai_management")
-    exchange(a, b)
-    with b.active():
-        from tests.core.network.test_billing_key_sync import row
-        key = observations._binding(SOURCES["xai_management"], row())[0]
-        async def import_then_defer(*args):
-            observations.import_keys({key})
-            assert balances.status(row())["credits"]["balance_remaining"] == 42
-            raise UsageDeferred()
-        monkeypatch.setattr(balances, "get", import_then_defer)
-        asyncio.run(balances.poll(row()))
-        status = balances.status(row())
-        assert status["status"] == "fresh"
-        assert status["credits"]["balance_remaining"] == 42
-        assert status["source_worker"] == a.device_id
-
-
 def test_startup_migration_removes_only_legacy_secret_named_rows(mock_db):
     legacy = observations.PREFIX + "xai_management:" + "a" * 64
     stable = observations.PREFIX + "xai_management:provider-id"

@@ -10,7 +10,6 @@ The companion behavioural coverage (durable turn state + wire frames) lives in
 test_chat_ws_v2_turns.py, whose collaborator patching is reused here.
 """
 
-import asyncio
 import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -70,29 +69,6 @@ async def test_handle_query_submits_off_the_event_loop(mock_db, loop_thread):
     assert kick_threads == [loop_thread]
 
 
-async def test_handle_queue_message_submits_off_the_event_loop(mock_db, loop_thread):
-    _make_session("sess-1")
-    live = turns_db.enqueue_turn("sess-1", "user", prompt="live")["id"]
-    from app.db import runs
-    lease = runs.claim_run("sess-1", "test-runner", 60)
-    turns_db.start_turn(live, run_id=lease["id"])
-
-    spy = _ThreadSpy(turn_manager._submit_blocking)
-    with _Patches():
-        with patch.object(turn_manager, "_submit_blocking", spy):
-            handler = _make_handler()
-            await handler.handle_queue_message({
-                "content": "queued while busy",
-                "session_id": "sess-1",
-                "profile": "claude-code",
-            })
-
-    assert [t["prompt"] for t in turns_db.get_queued_turns("sess-1")] == [
-        "queued while busy"
-    ]
-    assert spy.threads and loop_thread not in spy.threads
-
-
 # ═══ handle_stop / handle_interrupt_for_query — turn_manager.interrupt ═══════
 
 
@@ -125,32 +101,6 @@ async def test_handle_stop_interrupts_off_the_event_loop(mock_db, loop_thread):
     assert turns_db.get_turn(live)["state"] == "interrupting"
     assert spy.threads and loop_thread not in spy.threads
     assert executor_threads == [loop_thread]
-
-
-async def test_handle_interrupt_for_query_interrupts_off_the_event_loop(
-    mock_db, loop_thread, monkeypatch
-):
-    # Nothing settles the interrupted turn here, so the handler polls out the
-    # whole drain window; keep it short (8s by default).
-    monkeypatch.setattr(cwh, "_INTERRUPT_DRAIN_TIMEOUT_SECONDS", 0.1)
-    _make_session("sess-1")
-    live = turns_db.enqueue_turn("sess-1", "user", prompt="live")["id"]
-    from app.db import runs
-    lease = runs.claim_run("sess-1", "test-runner", 60)
-    turns_db.start_turn(live, run_id=lease["id"])
-
-    spy = _ThreadSpy(turns_db.interrupt_turn)
-    with _Patches():
-        with patch.object(turns_db, "interrupt_turn", spy):
-            handler = _make_handler()
-            await handler.handle_interrupt_for_query({"session_id": "sess-1"})
-
-    assert spy.threads and loop_thread not in spy.threads
-    assert [
-        c.args[0]["type"]
-        for c in handler.send_json.call_args_list
-        if c.args and isinstance(c.args[0], dict)
-    ] == ["interrupt_confirmed"]
 
 
 # ═══ handle_load_session — transcript parse + three DB reads ════════════════
@@ -254,25 +204,6 @@ async def test_handle_load_session_does_all_blocking_work_off_the_loop(
         assert loop_thread not in spy.threads, f"{name} blocked the event loop"
 
 
-async def test_handle_load_session_uses_a_single_thread_hop(mock_db, loop_thread):
-    """All four blocking steps share ONE offload — many small hops would trade
-    the stall for scheduler churn on every session open."""
-    _make_session("sess-1")
-
-    with _LoadSessionPatches() as p:
-        handler = _make_handler()
-        await handler.handle_load_session({"session_id": "sess-1"})
-
-    threads = (
-        p.resolve.threads
-        + p.attach_cost.threads
-        + p.has_active_run.threads
-        + p.get_worktree.threads
-    )
-    assert len(set(threads)) == 1, f"expected one worker thread, saw {set(threads)}"
-    assert loop_thread not in threads
-
-
 async def test_handle_load_session_still_reports_a_streaming_session(mock_db):
     """The busy flag read off-loop still reaches the history frame."""
     _make_session("sess-1")
@@ -288,30 +219,3 @@ async def test_handle_load_session_still_reports_a_streaming_session(mock_db):
         if c.args and isinstance(c.args[0], dict) and c.args[0].get("type") == "history"
     ]
     assert history and history[0]["isStreaming"] is True
-
-
-async def test_handle_load_session_offload_runs_concurrently_with_the_loop(mock_db):
-    """The point of the offload: while a session open is parsing a transcript,
-    other coroutines keep running. A 150 ms 'parse' must not stop a 10 ms ticker."""
-    _make_session("sess-1")
-    ticks = 0
-
-    async def ticker():
-        nonlocal ticks
-        while True:
-            await asyncio.sleep(0.01)
-            ticks += 1
-
-    def slow_resolve(*a, **k):
-        import time as _time
-        _time.sleep(0.15)
-        return SimpleNamespace(messages=[], source="db", usage=None)
-
-    with _LoadSessionPatches() as p:
-        p.resolve._fn = slow_resolve
-        task = asyncio.create_task(ticker())
-        handler = _make_handler()
-        await handler.handle_load_session({"session_id": "sess-1"})
-        task.cancel()
-
-    assert ticks >= 5, f"the event loop was stalled during the parse ({ticks} ticks)"

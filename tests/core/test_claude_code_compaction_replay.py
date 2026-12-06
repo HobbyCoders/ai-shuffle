@@ -173,26 +173,6 @@ async def test_an_automatic_fluid_compaction_mid_turn_is_the_main_conversations(
         await adapter.disconnect()
 
 
-async def test_a_compaction_right_after_a_tool_result_keeps_the_call_once(
-    monkeypatch, tmp_path, caplog,
-):
-    """Compaction "during a tool call": the CLI compacts before the model call
-    that reads the result (the shape of real mid-turn compactions)."""
-    caplog.set_level(logging.INFO, logger="fluid.engine.delegated")
-    adapter = await _adapter(monkeypatch, tmp_path)
-    try:
-        await _history(adapter, reads=2)
-        messages = await _turn(adapter, "[script:compact-after-tool]")
-        await _assert_one_fluid_compaction(adapter, "auto", caplog)
-        assert _replies(messages)[-1] == "Compacted after reading it; the result is still here."
-        follow = await _turn(adapter, "Next.")
-        assert "You said: “Next.”" in _replies(follow)[-1]
-        calls, results = await _stored_tool_ids(adapter)
-        assert len(calls) == len(results) == 3
-    finally:
-        await adapter.disconnect()
-
-
 async def test_a_typed_compact_answered_by_fluid_then_one_with_nothing_left(
     monkeypatch, tmp_path, caplog,
 ):

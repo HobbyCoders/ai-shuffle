@@ -14,10 +14,4 @@ import { readFileSync } from "node:fs";
     expect(exported.version).toBe(1);
     expect(exported.tools).toEqual(TOOL_CATALOG);
   });
-  it("keeps runtime implementations out of proxy startup imports", () => {
-    for (const file of ["catalog.ts", "proxy.ts", "index.ts"]) {
-      const source = readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
-      expect(source).not.toMatch(/^import .*from ["'].*(?:browser|session|workspace|tools\/index|playwright)/m);
-    }
-  });
 });

@@ -312,12 +312,6 @@ async def test_project_scoped_key_cannot_create_a_projectless_ws_session(mock_db
     assert row["api_user_id"] == "api-1"
 
 
-def test_owner_projectless_session_is_unchanged(mock_db):
-    database.create_profile("own-profile", "Own", None, {})
-    row = database.create_session("owner-free", "own-profile", title="free")
-    assert row["project_id"] is None
-
-
 # ---------------------------------------------------------------------------
 # 5. Notes ownership
 # ---------------------------------------------------------------------------

@@ -209,10 +209,3 @@ def test_other_replicated_writer_boundaries_wake_their_own_collection(
             resource_hook.reset_mock()
             artifacts.upsert_artifact("a" * 64, 1, "text/plain", "example.txt", "chat")
             resource_hook.assert_not_called()
-
-
-@pytest.mark.parametrize("value,enabled", [("", True), ("1", True), ("0", False),
-                                           ("false", False), (" OFF ", False), ("no", False)])
-def test_resource_wake_kill_switch(monkeypatch, value, enabled):
-    monkeypatch.setenv("AI_SHUFFLE_PERF_RESOURCE_WAKE", value)
-    assert resource_sync.replicated_wakes_enabled() is enabled

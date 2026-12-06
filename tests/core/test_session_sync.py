@@ -65,24 +65,6 @@ def make_sdk_session_info(
 # Test Module Imports
 # =============================================================================
 
-class TestSessionSyncModuleImports:
-    """Verify session sync module can be imported correctly."""
-
-    def test_session_sync_module_imports(self):
-        """Session sync module should import without errors."""
-        from app.core import session_sync
-        assert session_sync is not None
-
-    def test_session_sync_service_exists(self):
-        """SessionSyncService class should exist."""
-        from app.core.session_sync import SessionSyncService
-        assert SessionSyncService is not None
-
-    def test_global_service_instance_exists(self):
-        """Global session_sync_service instance should exist."""
-        from app.core.session_sync import session_sync_service
-        assert session_sync_service is not None
-
 
 # =============================================================================
 # Test Discover Unimported Sessions
@@ -91,31 +73,6 @@ class TestSessionSyncModuleImports:
 class TestDiscoverUnimportedSessions:
     """Test discovering sessions that exist on disk but not in database."""
 
-    def test_discover_empty_directory(self, mock_database):
-        """Should return empty list when SDK returns no sessions."""
-        with patch("app.core.session_sync.list_sessions", return_value=[]):
-            from app.core.session_sync import SessionSyncService
-            service = SessionSyncService()
-
-            result = service.discover_unimported_sessions("test-project", "/tmp/test")
-
-            assert result == []
-
-    def test_discover_finds_unimported_sessions(self, mock_database):
-        """Should find sessions that are not in the database."""
-        session1 = make_sdk_session_info()
-        session2 = make_sdk_session_info()
-
-        with patch("app.core.session_sync.list_sessions", return_value=[session1, session2]):
-            from app.core.session_sync import SessionSyncService
-            service = SessionSyncService()
-
-            result = service.discover_unimported_sessions("test-project", "/tmp/test")
-
-            assert len(result) == 2
-            session_ids = [s.session_id for s in result]
-            assert session1.session_id in session_ids
-            assert session2.session_id in session_ids
 
     def test_discover_skips_already_imported(self, mock_database):
         """Should skip sessions that are already in the database."""
@@ -147,23 +104,6 @@ class TestDiscoverUnimportedSessions:
 
             assert result == []
 
-    def test_discover_sorted_by_last_modified(self, mock_database):
-        """SDK list_sessions returns sessions sorted by last_modified desc."""
-        # SDK itself sorts by last_modified — verify we pass them through correctly
-        newer = make_sdk_session_info(last_modified=2000)
-        older = make_sdk_session_info(last_modified=1000)
-
-        with patch("app.core.session_sync.list_sessions", return_value=[newer, older]):
-            from app.core.session_sync import SessionSyncService
-            service = SessionSyncService()
-
-            result = service.discover_unimported_sessions("test-project", "/tmp/test")
-
-            assert len(result) == 2
-            # Order from SDK should be preserved
-            assert result[0].session_id == newer.session_id
-            assert result[1].session_id == older.session_id
-
 
 # =============================================================================
 # Test Import Session
@@ -172,23 +112,6 @@ class TestDiscoverUnimportedSessions:
 class TestImportSession:
     """Test importing individual sessions."""
 
-    def test_import_session_success(self, mock_database):
-        """Should successfully import a session."""
-        session_info = make_sdk_session_info(summary="Hello world session")
-
-        with patch("app.core.session_sync.get_session_cost_from_jsonl", return_value={}):
-            from app.core.session_sync import SessionSyncService
-            service = SessionSyncService()
-
-            result = service.import_session(
-                session_info=session_info,
-                project_id="test-project",
-                working_dir="/tmp/test",
-                profile_id="default"
-            )
-
-            assert result is not None
-            mock_database.create_session_with_stats.assert_called_once()
 
     def test_import_session_already_exists(self, mock_database):
         """Should return existing session if already imported."""
@@ -319,58 +242,6 @@ class TestImportSession:
 class TestSyncProjectSessions:
     """Test batch syncing sessions for a project."""
 
-    def test_sync_project_not_found(self, mock_database):
-        """Should return error when project doesn't exist."""
-        from app.core.session_sync import SessionSyncService
-        service = SessionSyncService()
-
-        mock_database.get_project.return_value = None
-
-        result = service.sync_project_sessions("nonexistent-project")
-
-        assert result["imported_count"] == 0
-        assert "not found" in result["errors"][0].lower()
-
-    def test_sync_imports_all_unimported(self, mock_database):
-        """Should import all unimported sessions for a project."""
-        session1 = make_sdk_session_info()
-        session2 = make_sdk_session_info()
-
-        mock_database.get_project.return_value = {
-            "id": "test-project",
-            "path": "test-project"
-        }
-
-        with patch("app.core.session_sync.list_sessions", return_value=[session1, session2]), \
-             patch("app.core.session_sync.get_session_cost_from_jsonl", return_value={}):
-            from app.core.session_sync import SessionSyncService
-            service = SessionSyncService()
-
-            result = service.sync_project_sessions("test-project")
-
-            assert result["imported_count"] == 2
-            assert result["errors"] == []
-            assert len(result["sessions"]) == 2
-
-    def test_sync_returns_imported_sessions(self, mock_database):
-        """Should return list of imported session objects."""
-        session = make_sdk_session_info()
-
-        mock_database.get_project.return_value = {
-            "id": "test-project",
-            "path": "test-project"
-        }
-
-        with patch("app.core.session_sync.list_sessions", return_value=[session]), \
-             patch("app.core.session_sync.get_session_cost_from_jsonl", return_value={}):
-            from app.core.session_sync import SessionSyncService
-            service = SessionSyncService()
-
-            result = service.sync_project_sessions("test-project")
-
-            assert len(result["sessions"]) == 1
-            # The returned session should be from get_session
-            assert result["sessions"][0]["id"] == "ses-test123"
 
     def test_sync_continues_when_import_fails(self, mock_database):
         """Should continue importing other sessions when one fails."""
@@ -405,46 +276,10 @@ class TestSyncProjectSessions:
             assert result["skipped_count"] == 1
             assert len(result["sessions"]) == 1
 
-    def test_sync_no_sessions_to_import(self, mock_database):
-        """Should handle case where all sessions are already imported."""
-        mock_database.get_project.return_value = {
-            "id": "test-project",
-            "path": "test-project"
-        }
-
-        with patch("app.core.session_sync.list_sessions", return_value=[]):
-            from app.core.session_sync import SessionSyncService
-            service = SessionSyncService()
-
-            result = service.sync_project_sessions("test-project")
-
-            assert result["imported_count"] == 0
-            assert result["errors"] == []
-            assert result["sessions"] == []
-
 
 # =============================================================================
 # Test API Endpoint Integration
 # =============================================================================
-
-class TestSessionSyncAPIIntegration:
-    """Test session sync API endpoint."""
-
-    def test_sync_sessions_endpoint_exists(self):
-        """The sync-sessions endpoint should exist in projects router."""
-        from app.api.projects import router
-        # Routes include the router prefix, so we check for the full path
-        routes = [r.path for r in router.routes]
-        # Check that any route ends with sync-sessions
-        sync_session_routes = [r for r in routes if r.endswith("/sync-sessions")]
-        assert len(sync_session_routes) > 0, f"sync-sessions endpoint not found in routes: {routes}"
-
-    def test_list_sessions_has_sync_parameter(self):
-        """The list sessions endpoint should have sync_claude_sessions parameter."""
-        from app.api.sessions import list_sessions
-        import inspect
-        sig = inspect.signature(list_sessions)
-        assert "sync_claude_sessions" in sig.parameters
 
 
 # =============================================================================

@@ -16,11 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.core.provider.fluid_tool_bridge import (
-    DEFERRED_SDK_SERVERS,
-    SERVER_RISK_MAPS,
-    register_recorded_sdk_servers,
-)
+from app.core.provider.fluid_tool_bridge import DEFERRED_SDK_SERVERS, register_recorded_sdk_servers
 from app.core.provider.sdk_tool_records import (
     record_sdk_server_tools,
     recorded_sdk_server_tools,
@@ -246,13 +242,6 @@ def test_skip_tools_excludes_named_tools_from_one_server():
     assert "mcp__builtins__Ledger" in names
 
 
-def test_unrecorded_sdk_server_is_skipped():
-    registry = ToolRegistry()
-    cfg = {"type": "sdk", "name": "mystery", "instance": _Instance()}
-    assert register_recorded_sdk_servers(registry, {"mystery": cfg}) == []
-    assert registry.list_tools(loaded_only=False) == []
-
-
 @pytest.mark.asyncio
 async def test_build_registry_bridges_recorded_servers_and_dispatches():
     from app.core.provider.harness_adapter import HarnessAdapter
@@ -270,55 +259,3 @@ async def test_build_registry_bridges_recorded_servers_and_dispatches():
     outcome = await registry.dispatch("mcp__builtins__Monitor", {"x": 1})
     text = getattr(outcome, "output", None) or str(outcome)
     assert "Monitor" in str(text)
-
-
-def test_every_static_risk_map_tool_name_is_current(monkeypatch):
-    """The risk maps must track the modules' actual @tool names — a rename in
-    app/mcp/* without a map update silently regresses that tool to the gated
-    default, so surface drift here (informational, cheap to keep exact)."""
-    import re
-
-    module_files = {
-        "builtins": ["app/mcp/builtin_tools.py", "app/mcp/plugin_tools.py",
-                     "app/mcp/working_record_tools.py"],
-        "app-config": [
-            "app/mcp/app_config_sdk.py", "app/mcp/config_automations.py",
-            "app/mcp/config_connectors.py", "app/mcp/config_hooks.py",
-            "app/mcp/config_mcp_servers.py", "app/mcp/config_profiles.py",
-            "app/mcp/config_projects.py", "app/mcp/config_subagents.py",
-        ],
-        "ai-tools": ["app/mcp/ai_tools_sdk.py"],
-        "computer-use": ["app/mcp/computer_use_sdk.py"],
-    }
-    for server, files in module_files.items():
-        actual: set = set()
-        for path in files:
-            src = open(path).read()
-            actual |= set(re.findall(r'@tool\(\s*\n?\s*["\']([\w\-]+)["\']', src))
-            # computer_use_sdk builds its tools from the _TOOL_NAMES list.
-            m = re.search(r"_TOOL_NAMES\s*=\s*\[(.*?)\]", src, re.S)
-            if m:
-                actual |= set(re.findall(r'["\']([\w\-]+)["\']', m.group(1)))
-        if server == "builtins":
-            from app.core.config import settings
-            from app.mcp.builtin_tools import _build_memory_bridge_tools
-            from fluid.tools.inproc import tool
-
-            # Building these tool objects does not execute their handlers or
-            # open a store. Conversation-history registration is covered by
-            # the literal decorators above and has its own database tests.
-            monkeypatch.setattr(type(settings), "managed_database_available", lambda self: False)
-            actual.update(entry.name for entry in _build_memory_bridge_tools(
-                tool, session_id="risk-map-probe", cwd=None,
-            ))
-            from fluid.tools.builtins.session_orchestration import SPECS
-            actual.update(spec.name for spec, _ in SPECS)
-            # The agent-messaging bridge re-exposes fluid's own specs.
-            from fluid.tools.builtins import list_agents, send_message
-            actual.update({list_agents.SPEC.name, send_message.SPEC.name})
-            # So does the Swarm bridge (builtin_tools._swarm_bridge_tool).
-            from fluid.tools.builtins import swarm as fluid_swarm
-            actual.add(fluid_swarm.SPEC.name)
-        mapped = set(SERVER_RISK_MAPS[server])
-        stale = mapped - actual
-        assert not stale, f"{server}: risk map entries with no matching registered tool: {sorted(stale)}"

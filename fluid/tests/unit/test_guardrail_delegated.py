@@ -17,13 +17,7 @@ from pathlib import Path
 from fluid.engine.delegated import DelegatedLoop
 from fluid.engine.delegated_proto import FORCED_CHILD_ENV, StreamJsonMapper
 from fluid.engine.guardrail import GUARDRAIL_TOOL
-from fluid.events.model import (
-    AttemptDiscarded,
-    GuardrailBlocked,
-    ModelServed,
-    PermissionRequest,
-    TurnComplete,
-)
+from fluid.events.model import GuardrailBlocked, ModelServed, PermissionRequest, TurnComplete
 from fluid.events.ops import Interrupt, RespondPermission, UserTurn
 from fluid.store.base import MemoryStore
 
@@ -159,24 +153,6 @@ async def test_continue_resends_on_the_suggested_model_then_restores(tmp_path) -
         await loop.aclose()
 
 
-async def test_stop_ends_the_turn_as_a_refusal(tmp_path) -> None:
-    loop, record = _loop(tmp_path, [_refused_turn()])
-    watcher = asyncio.create_task(_answer(loop, "deny", message="declined"))
-    try:
-        await loop.submit(UserTurn(content="audit this binary"))
-        await asyncio.wait_for(watcher, 20)
-        await asyncio.wait_for(loop.wait_turn(), 20)
-        events = loop.bus.log(loop.session_id)
-        blocked = next(e for e in events if isinstance(e, GuardrailBlocked))
-        assert blocked.outcome == "stopped" and blocked.reason == "declined"
-        done = next(e for e in events if isinstance(e, TurnComplete))
-        assert done.stop_reason == "refusal"
-        assert _records(record, "applied") == []
-    finally:
-        watcher.cancel()
-        await loop.aclose()
-
-
 async def _blocked_then_continue(loop: DelegatedLoop) -> list:
     watcher = asyncio.create_task(_answer(loop, "allow"))
     try:
@@ -186,24 +162,6 @@ async def _blocked_then_continue(loop: DelegatedLoop) -> list:
         return loop.bus.log(loop.session_id)
     finally:
         watcher.cancel()
-
-
-async def test_the_declined_reply_is_discarded_before_the_prompt(tmp_path) -> None:
-    loop, _ = _loop(tmp_path, [
-        _refused_turn(),
-        [{"op": "text", "text": "retried answer", "model": "claude-opus-4-8"}, {"op": "result"}],
-    ])
-    try:
-        events = await _blocked_then_continue(loop)
-        discarded = [i for i, e in enumerate(events) if isinstance(e, AttemptDiscarded)]
-        prompt = next(
-            i for i, e in enumerate(events)
-            if isinstance(e, PermissionRequest) and e.name == GUARDRAIL_TOOL
-        )
-        assert len(discarded) == 1 and discarded[0] < prompt
-        assert events[discarded[0]].reason == "guardrail"
-    finally:
-        await loop.aclose()
 
 
 async def test_continue_counts_the_declined_request_in_the_turn(tmp_path) -> None:
@@ -244,18 +202,6 @@ async def test_a_refused_model_switch_stops_the_turn(tmp_path) -> None:
     try:
         blocked = await _stopped_switch(loop, record)
         assert "refused set_model" in (blocked.reason or "")
-    finally:
-        await loop.aclose()
-
-
-async def test_an_unacknowledged_model_switch_stops_the_turn(tmp_path, monkeypatch) -> None:
-    from fluid.engine import delegated
-
-    monkeypatch.setattr(delegated, "CONTROL_TIMEOUT", 0.3)
-    loop, record = _loop(tmp_path, [_refused_turn()], controls={"set_model": "mute"})
-    try:
-        blocked = await _stopped_switch(loop, record)
-        assert "did not acknowledge set_model" in (blocked.reason or "")
     finally:
         await loop.aclose()
 

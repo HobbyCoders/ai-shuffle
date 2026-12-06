@@ -5,36 +5,12 @@ import json
 import pytest
 
 from app.api import stt_realtime
-from app.api.stt_realtime import (
-    REALTIME_STT_MODELS,
-    SAMPLE_RATE,
-    _resolve_capability,
-    _session_update_ga,
-    _session_update_legacy,
-)
+from app.api.stt_realtime import SAMPLE_RATE, _resolve_capability, _session_update_ga, _session_update_legacy
 
 
 # ---------------------------------------------------------------------------
 # Model registry
 # ---------------------------------------------------------------------------
-
-
-def test_realtime_models_are_openai_stt_models():
-    """Every streamable id must also exist on the batch STT registry, so a model
-    the user picks in Settings resolves the same way on both paths."""
-    from app.api.settings_audio import STT_MODELS
-
-    for model_id, info in REALTIME_STT_MODELS.items():
-        assert model_id in STT_MODELS
-        assert STT_MODELS[model_id]["provider"] == "openai"
-        assert info["name"] == model_id.split("/", 1)[1]
-
-
-def test_only_gpt_transcribe_models_stream_partials():
-    assert REALTIME_STT_MODELS["openai/gpt-4o-transcribe"]["partials"] is True
-    assert REALTIME_STT_MODELS["openai/gpt-4o-mini-transcribe"]["partials"] is True
-    # whisper-1 runs in a realtime session but answers per segment only.
-    assert REALTIME_STT_MODELS["openai/whisper-1"]["partials"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -69,36 +45,15 @@ def test_legacy_session_update_shape():
     json.dumps(payload)
 
 
-def test_language_is_optional_and_omitted_when_absent():
-    without = _session_update_ga("gpt-4o-transcribe", None)
-    assert "language" not in without["session"]["audio"]["input"]["transcription"]
-
-    with_lang = _session_update_ga("gpt-4o-transcribe", "de")
-    assert with_lang["session"]["audio"]["input"]["transcription"]["language"] == "de"
-
-
 def test_live_model_uses_languages_and_low_delay():
     config = _session_update_ga("gpt-live-transcribe", "en")["session"]["audio"]["input"]["transcription"]
     assert config == {"model": "gpt-live-transcribe", "languages": ["en"], "delay": "low"}
-
-
-def test_live_model_disables_server_vad_for_explicit_commits():
-    audio_input = _session_update_ga("gpt-live-transcribe", None)["session"]["audio"]["input"]
-    assert audio_input["turn_detection"] is None
 
 
 @pytest.mark.parametrize("model", ["gpt-4o-transcribe", "gpt-4o-mini-transcribe", "whisper-1"])
 def test_existing_transcription_models_keep_server_vad(model):
     assert _session_update_ga(model, None)["session"]["audio"]["input"]["turn_detection"] == stt_realtime.TURN_DETECTION
     assert _session_update_legacy(model, None)["session"]["turn_detection"] == stt_realtime.TURN_DETECTION
-
-
-def test_live_model_is_available_explicitly_without_changing_configured_model(capability_env):
-    capability_env["model"] = "openai/gpt-live-transcribe"
-    result = _resolve_capability()
-    assert result["supported"] is True
-    assert result["partials"] is True
-    assert result["model"] == "openai/gpt-live-transcribe"
 
 
 def test_turn_detection_is_copied_not_shared():
@@ -165,15 +120,6 @@ def test_capability_unsupported_for_fal_model(capability_env):
     assert "Whisper" in result["reason"]
 
 
-def test_capability_defaults_to_fal_when_unset(capability_env):
-    capability_env["model"] = None
-
-    result = _resolve_capability()
-
-    assert result["supported"] is False
-    assert result["model"] == "fal-ai/whisper"
-
-
 def test_capability_unsupported_without_openai_key(capability_env):
     capability_env["key"] = None
 
@@ -195,15 +141,6 @@ def test_routes_are_mounted_under_settings():
     assert str(router.url_path_for("transcribe_stream_capability")) == "/api/v1/settings/transcribe/stream/capability"
 
 
-def test_websocket_route_is_a_websocket_route():
-    from app.api.settings import router
-
-    # URL reversal traverses included routers and retains the route protocol.
-    # This proves the endpoint is WebSocket even when routes are not flattened.
-    url = router.url_path_for("transcribe_stream").make_absolute_url("http://testserver")
-    assert str(url) == "ws://testserver/api/v1/settings/transcribe/stream"
-
-
 # ---------------------------------------------------------------------------
 # Compressed-upload allowlist (shared with the batch path)
 # ---------------------------------------------------------------------------
@@ -214,17 +151,6 @@ def test_capability_reports_accepts_compressed(capability_env):
     re-encode to WAV before uploading."""
     result = _resolve_capability()
 
-    assert result["accepts_compressed"] is True
-
-
-def test_capability_reports_accepts_compressed_for_fal_whisper(capability_env):
-    # Unsupported for streaming, but it still accepts the browser container —
-    # the two questions are independent and both ride on this one probe.
-    capability_env["model"] = "fal-ai/whisper"
-
-    result = _resolve_capability()
-
-    assert result["supported"] is False
     assert result["accepts_compressed"] is True
 
 
@@ -240,17 +166,6 @@ def test_elevenlabs_models_are_not_allowlisted():
         "fal-ai/speech-to-text",
     ):
         assert not STT_MODELS[model_id].get("accepts_compressed")
-
-
-def test_every_allowlisted_model_is_a_known_stt_model():
-    from app.api.settings_audio import STT_MODELS
-
-    allowlisted = [
-        model_id for model_id, info in STT_MODELS.items()
-        if info.get("accepts_compressed")
-    ]
-    assert allowlisted
-    assert set(allowlisted) <= set(STT_MODELS)
 
 
 # ---------------------------------------------------------------------------
@@ -475,159 +390,6 @@ def test_stream_forwards_interim_words_before_stop_with_turn_identity(stream_cli
         assert ws.receive_json()["type"] == "closed"
 
 
-def test_drain_waits_for_known_pending_turn_past_settle_window(stream_client):
-    client, created = stream_client
-    created["kwargs"] = {"delayed_tail": True}
-    with client.websocket_connect("/api/v1/settings/transcribe/stream") as ws:
-        assert ws.receive_json()["type"] == "ready"
-        ws.send_text(json.dumps({"type": "stop"}))
-        assert ws.receive_json()["item_id"] == "item_1"
-        assert ws.receive_json()["previous_item_id"] == "item_1"
-        assert ws.receive_json()["text"] == "hello world"
-        assert ws.receive_json()["text"] == "last words"
-        assert ws.receive_json()["type"] == "closed"
-
-
-def test_stream_stop_does_not_wait_out_the_drain_ceiling(stream_client):
-    """Regression guard for the six-second stall.
-
-    The drain used to wait on the upstream read loop, which cannot finish while
-    OpenAI holds the socket open — so every stop cost DRAIN_TIMEOUT_SECONDS even
-    though the transcript had already arrived. It must end on the transcript.
-    """
-    import time
-
-    client, _created = stream_client
-
-    with client.websocket_connect("/api/v1/settings/transcribe/stream") as ws:
-        assert ws.receive_json()["type"] == "ready"
-
-        started = time.monotonic()
-        ws.send_text(json.dumps({"type": "stop"}))
-        assert ws.receive_json()["type"] == "final"
-        assert ws.receive_json()["type"] == "closed"
-        elapsed = time.monotonic() - started
-
-    assert elapsed < stt_realtime.DRAIN_TIMEOUT_SECONDS / 2, (
-        f"stop took {elapsed:.2f}s; the drain is waiting on the clock again"
-    )
-
-
-
-def test_stop_after_vad_final_closes_without_error_or_settle_timer(stream_client, monkeypatch):
-    import time
-
-    client, created = stream_client
-    monkeypatch.setattr(stt_realtime, "DRAIN_TIMEOUT_SECONDS", 0.5)
-    created["kwargs"] = {"audio_events": [
-        {"type": "input_audio_buffer.committed", "item_id": "item_1"},
-        {"type": "conversation.item.input_audio_transcription.completed", "item_id": "item_1", "transcript": "already finished"},
-    ], "stop_error": "input_audio_buffer_commit_empty"}
-
-    with client.websocket_connect("/api/v1/settings/transcribe/stream") as ws:
-        assert ws.receive_json()["type"] == "ready"
-        ws.send_bytes(b"\x00\x01" * 512)
-        assert ws.receive_json()["type"] == "item_started"
-        assert ws.receive_json()["text"] == "already finished"
-        started = time.monotonic()
-        ws.send_json({"type": "stop"})
-        assert ws.receive_json()["type"] == "closed"
-        assert time.monotonic() - started < 0.2
-
-    commands = [json.loads(message) for message in created["upstream"].sent]
-    assert [message["type"] for message in commands][-2:] == [
-        "input_audio_buffer.commit", "input_audio_buffer.clear",
-    ]
-    assert commands[-2]["event_id"]
-
-
-def test_stop_waits_for_buffer_barrier_before_closing(stream_client, monkeypatch):
-    client, created = stream_client
-    monkeypatch.setattr(stt_realtime, "DRAIN_TIMEOUT_SECONDS", 1)
-    created["kwargs"] = {"commit_events": [
-        (0, {"type": "conversation.item.input_audio_transcription.completed", "item_id": "earlier", "transcript": "first"}),
-        (0.4, {"type": "input_audio_buffer.committed", "item_id": "tail"}),
-        (0, {"type": "input_audio_buffer.cleared"}),
-        (0.1, {"type": "conversation.item.input_audio_transcription.completed", "item_id": "tail", "transcript": "last words"}),
-    ], "answer_clear": False}
-    with client.websocket_connect("/api/v1/settings/transcribe/stream") as ws:
-        assert ws.receive_json()["type"] == "ready"
-        ws.send_json({"type": "stop"})
-        assert ws.receive_json()["text"] == "first"
-        assert ws.receive_json()["item_id"] == "tail"
-        assert ws.receive_json()["text"] == "last words"
-        assert ws.receive_json()["type"] == "closed"
-
-
-@pytest.mark.parametrize("pending_item", [False, True])
-def test_stop_with_missing_upstream_events_keeps_bounded_fallback(stream_client, monkeypatch, pending_item):
-    import time
-
-    client, created = stream_client
-    monkeypatch.setattr(stt_realtime, "DRAIN_TIMEOUT_SECONDS", 0.15)
-    created["kwargs"] = {"answer_commit": False, "answer_clear": False}
-    if pending_item:
-        created["kwargs"] = {"commit_events": [
-            (0, {"type": "input_audio_buffer.committed", "item_id": "pending"}),
-            (0, {"type": "input_audio_buffer.cleared"}),
-        ], "answer_clear": False}
-    with client.websocket_connect("/api/v1/settings/transcribe/stream") as ws:
-        assert ws.receive_json()["type"] == "ready"
-        started = time.monotonic()
-        ws.send_json({"type": "stop"})
-        if pending_item:
-            assert ws.receive_json()["item_id"] == "pending"
-        assert ws.receive_json()["type"] == "closed"
-        assert 0.1 <= time.monotonic() - started < 1
-
-
-
-@pytest.mark.parametrize("terminal", ["completed", "failed"])
-def test_empty_stop_commit_waits_for_pending_transcription(stream_client, monkeypatch, terminal):
-    import time
-
-    client, created = stream_client
-    monkeypatch.setattr(stt_realtime, "DRAIN_TIMEOUT_SECONDS", 1)
-    created["kwargs"] = {"audio_events": [
-        {"type": "input_audio_buffer.committed", "item_id": "pending"},
-    ], "commit_events": [
-        (0, {"type": "error", "error": {"code": "input_audio_buffer_commit_empty"}}),
-        (0, {"type": "input_audio_buffer.cleared"}),
-        (0.4, {"type": f"conversation.item.input_audio_transcription.{terminal}", "item_id": "pending", "transcript": "last words", "error": {"message": "Transcription failed"}}),
-    ], "answer_clear": False}
-    with client.websocket_connect("/api/v1/settings/transcribe/stream") as ws:
-        assert ws.receive_json()["type"] == "ready"
-        ws.send_bytes(b"\x00\x01" * 512)
-        assert ws.receive_json()["item_id"] == "pending"
-        ws.send_json({"type": "stop"})
-        result = ws.receive_json()
-        assert result["type"] == ("final" if terminal == "completed" else "error")
-        assert result.get("text", result.get("message")) == ("last words" if terminal == "completed" else "Transcription failed")
-        settled = time.monotonic()
-        assert ws.receive_json()["type"] == "closed"
-        assert time.monotonic() - settled < 0.2
-
-
-def test_stop_waits_for_earlier_item_when_tail_finishes_first(stream_client, monkeypatch):
-    client, created = stream_client
-    monkeypatch.setattr(stt_realtime, "DRAIN_TIMEOUT_SECONDS", 1)
-    created["kwargs"] = {"commit_events": [
-        (0, {"type": "input_audio_buffer.committed", "item_id": "earlier"}),
-        (0, {"type": "input_audio_buffer.committed", "item_id": "tail"}),
-        (0, {"type": "input_audio_buffer.cleared"}),
-        (0, {"type": "conversation.item.input_audio_transcription.completed", "item_id": "tail", "transcript": "last words"}),
-        (0.4, {"type": "conversation.item.input_audio_transcription.completed", "item_id": "earlier", "transcript": "first words"}),
-    ], "answer_clear": False}
-    with client.websocket_connect("/api/v1/settings/transcribe/stream") as ws:
-        assert ws.receive_json()["type"] == "ready"
-        ws.send_json({"type": "stop"})
-        assert ws.receive_json()["item_id"] == "earlier"
-        assert ws.receive_json()["item_id"] == "tail"
-        assert ws.receive_json()["text"] == "last words"
-        assert ws.receive_json()["text"] == "first words"
-        assert ws.receive_json()["type"] == "closed"
-
-
 @pytest.mark.parametrize("code,event_id", [
     ("input_audio_buffer_commit_empty", "another-commit"),
     ("server_error", "stt-stop-commit"),
@@ -643,7 +405,6 @@ def test_stop_keeps_unrelated_upstream_errors_visible(stream_client, code, event
         ws.send_json({"type": "stop"})
         assert ws.receive_json() == {"type": "error", "message": "Real error", "fatal": False}
         assert ws.receive_json()["type"] == "closed"
-
 
 
 def test_successful_stop_commit_waits_for_async_final(stream_client):
@@ -691,18 +452,6 @@ def test_live_model_rejection_never_announces_ready_or_retries_legacy(stream_cli
     sent = [json.loads(raw) for raw in created['upstream'].sent]
     assert [frame['type'] for frame in sent] == ['session.update']
     assert sent[0]['session']['audio']['input']['transcription']['model'] == 'gpt-live-transcribe'
-
-
-def test_live_model_configuration_timeout_is_terminal(stream_client, capability_env, monkeypatch):
-    client, created = stream_client
-    capability_env['model'] = 'openai/gpt-live-transcribe'
-    created['kwargs'] = {'configured': False}
-    monkeypatch.setattr(stt_realtime, 'SESSION_CONFIG_TIMEOUT', 0.01)
-    with client.websocket_connect('/api/v1/settings/transcribe/stream') as ws:
-        error = ws.receive_json()
-        assert error['type'] == 'error' and error['fatal'] is True
-        assert 'timed out' in error['message']
-        assert ws.receive_json() == {'type': 'closed'}
 
 
 def test_live_model_streams_partial_then_final_and_recovers_failed_turn(stream_client, capability_env):

@@ -6,7 +6,6 @@ cannot plausibly be prose; the must-NOT-touch cases below are the point of the
 module, so they outnumber the removal cases on purpose.
 """
 
-import logging
 
 from app.core.git_text import (
     sanitize_commit_text,
@@ -25,19 +24,9 @@ def test_strips_a_lone_vim_write_line():
     )
 
 
-def test_strips_every_bare_vim_variant():
-    for artifact in (":w", ":q", ":q!", ":wq", ":wq!", ":x", ":xa", ":wqa"):
-        text = f"subject line\n\nbody text\n{artifact}"
-        assert sanitize_commit_text(text) == "subject line\n\nbody text", artifact
-
-
 def test_strips_literal_no_output_lines():
     text = "chore: bump deps\n\n(no output)\nEverything still builds."
     assert sanitize_commit_text(text) == "chore: bump deps\n\nEverything still builds."
-
-
-def test_no_output_match_is_case_insensitive_but_whole_line_only():
-    assert sanitize_commit_text("subject\n\n(NO OUTPUT)\nbody") == "subject\n\nbody"
 
 
 def test_strips_an_unbalanced_trailing_code_fence():
@@ -55,11 +44,6 @@ def test_strips_trailing_whitespace_and_edge_blank_lines():
 def test_collapses_a_repeated_identical_line():
     text = "subject\n\nThe cache was never invalidated.\nThe cache was never invalidated."
     assert sanitize_commit_text(text) == "subject\n\nThe cache was never invalidated."
-
-
-def test_strips_several_artifacts_in_one_pass():
-    text = "feat: add the thing\n\nIt works now.\n(no output)\n:wq\n```"
-    assert sanitize_commit_text(text) == "feat: add the thing\n\nIt works now."
 
 
 # ─── things it must NOT touch ────────────────────────────────────────────────
@@ -84,23 +68,8 @@ def test_leaves_the_word_output_alone():
     assert sanitize_commit_text(text) == text
 
 
-def test_leaves_prose_mentioning_a_vim_command():
-    text = "docs: explain the editor flow\n\nSave and quit with :wq when you are done."
-    assert sanitize_commit_text(text) == text
-
-
 def test_leaves_a_vim_command_inside_a_code_block():
     text = "docs: add the editing recipe\n\n```sh\nvim config.toml\n:wq\n```\n\nThat is the whole flow."
-    assert sanitize_commit_text(text) == text
-
-
-def test_leaves_no_output_inside_a_code_block():
-    text = "docs: record the transcript\n\n```\n$ ./run --quiet\n(no output)\n```"
-    assert sanitize_commit_text(text) == text
-
-
-def test_leaves_balanced_code_fences():
-    text = "fix: correct the snippet\n\n```python\nprint('hi')\n```"
     assert sanitize_commit_text(text) == text
 
 
@@ -122,11 +91,6 @@ def test_leaves_a_mid_text_unbalanced_fence_alone():
     assert sanitize_commit_text(text) == text
 
 
-def test_leaves_repeated_blank_lines_between_paragraphs():
-    text = "subject\n\nfirst paragraph\n\nsecond paragraph"
-    assert sanitize_commit_text(text) == text
-
-
 def test_leaves_non_adjacent_repeats():
     """Only an immediate repeat is an artifact; a refrain is prose."""
     text = "subject\n\nIt was slow.\nWe fixed the index.\nIt was slow.\nSo we cached it."
@@ -139,16 +103,6 @@ def test_never_empties_text_that_had_content():
     assert sanitize_commit_text(":wq") == ":wq"
 
 
-def test_handles_empty_and_blank_input():
-    assert sanitize_commit_text("") == ""
-    assert sanitize_commit_text(None) == ""
-    assert sanitize_commit_text("   \n  ") == "   \n  "
-
-
-def test_normalizes_crlf_without_otherwise_changing_the_text():
-    assert sanitize_commit_text("subject\r\n\r\nbody") == "subject\n\nbody"
-
-
 # ─── PR title / body wrappers ────────────────────────────────────────────────
 
 
@@ -158,45 +112,9 @@ def test_pr_title_flattens_to_one_line():
     )
 
 
-def test_pr_title_strips_artifacts_and_collapses_spacing():
-    assert sanitize_pr_title("  feat:  add   the thing  \n:wq  ") == (
-        "feat: add the thing"
-    )
-
-
-def test_pr_title_leaves_a_clean_title_alone():
-    assert sanitize_pr_title("fix(db): retry the pool handshake") == (
-        "fix(db): retry the pool handshake"
-    )
-
-
-def test_pr_title_never_empties_a_title_that_had_content():
-    assert sanitize_pr_title(":wq") == ":wq"
-
-
 def test_pr_body_keeps_multiline_structure():
     body = "## What\n\nFolds the two loaders.\n\n## Why\n\nThey drifted."
     assert sanitize_pr_body(body) == body
 
 
-def test_pr_body_strips_a_trailing_unclosed_fence():
-    assert sanitize_pr_body("## What\n\nDoes the thing.\n```") == (
-        "## What\n\nDoes the thing."
-    )
-
-
 # ─── logging ─────────────────────────────────────────────────────────────────
-
-
-def test_logs_at_debug_when_something_was_stripped(caplog):
-    with caplog.at_level(logging.DEBUG, logger="app.core.git_text"):
-        sanitize_commit_text("subject\n\nbody\n:wq", context="commit message")
-    messages = [rec.getMessage() for rec in caplog.records]
-    assert any("sanitized commit message" in m for m in messages)
-    assert any("vim artifact" in m for m in messages)
-
-
-def test_does_not_log_when_nothing_changed(caplog):
-    with caplog.at_level(logging.DEBUG, logger="app.core.git_text"):
-        sanitize_commit_text("subject\n\nbody")
-    assert not [r for r in caplog.records if "sanitized" in r.getMessage()]

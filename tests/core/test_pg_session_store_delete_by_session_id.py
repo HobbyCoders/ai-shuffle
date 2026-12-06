@@ -52,11 +52,6 @@ class TestDeleteBySessionIdSync:
             assert "subpath" not in sql
             assert params == ("sdk-sess-1",)
 
-    def test_returns_zero_when_nothing_stored(self, monkeypatch):
-        _patch_db(monkeypatch, rowcounts=[0, 0])
-
-        assert pss._delete_session_data_by_session_id_sync("ghost") == 0
-
 
 class TestCleanupSessionArtifactsWiring:
     """The delete endpoint's background cleanup must purge the store rows

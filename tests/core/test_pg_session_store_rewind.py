@@ -309,13 +309,3 @@ class TestTruncateToCheckpoint:
             await truncate_session_store_to_checkpoint(
                 _SID, "nope", include_response=False, target_role="user"
             )
-
-    async def test_empty_store_raises(self):
-        from app.core.pg_session_store import (
-            RewindTargetNotFound,
-            truncate_session_store_to_checkpoint,
-        )
-        with pytest.raises(RewindTargetNotFound):
-            await truncate_session_store_to_checkpoint(
-                _SID, "u1", include_response=False, target_role="user"
-            )

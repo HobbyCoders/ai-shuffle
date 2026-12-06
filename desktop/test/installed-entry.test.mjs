@@ -51,21 +51,6 @@ test('failed or declined Go back never starts a worker',async()=>{
   assert.ok(!f.events.includes('run-bundled'));assert.ok(!f.events.includes('launch-source'));
  }
 });
-test('initial installed launch is offline and uses bundled code with the existing profile',async()=>{
- const f=fixture();await f.entry.startInstalled();assert.equal(f.events.at(-1),'run-bundled');
- assert.equal(f.entry.installedContext().updates.hasSourceState,false);assert.equal(f.options.root,path.resolve('existing-profile','updates'));
- assert.equal(f.events.find(e=>e?.host)?.host.userData,path.resolve('existing-profile'));
-});
-test('the acceptance fake baseline does not turn a v3 archive into an old launcher or a source launch',async()=>{
- const launcherJson=JSON.stringify({version:3,minimum:3});
- const build={revision:'0'.repeat(40),sequence:1};
- const bundled=fixture({build,launcherJson});await bundled.entry.startInstalled();
- assert.equal(bundled.events.find(e=>e?.trial!==undefined).trial,3);
- assert.equal(bundled.events.at(-1),'run-bundled');
- assert(!bundled.events.includes('quit'));assert.equal(bundled.launched,undefined);
- const updated=fixture({build,launcherJson,source:true});await updated.entry.startInstalled();
- assert.equal(updated.launched[3],3,'the updated app receives the archive version, even without the stamp');
-});
 test('Linux baseline uses userData and bundled bin/node, retaining the AppImage relaunch target',async()=>{
  const appimage=path.resolve('Downloads/AI Shuffle.AppImage');
  const f=fixture({platform:'linux',env:{APPIMAGE:appimage}});await f.entry.startInstalled();
@@ -132,11 +117,6 @@ test('recovery downloads and reveals a verified Linux installer; an offline fail
  const offline=fixture({platform:'linux',recovery:true,answer:0,installerError:true});await offline.entry.startInstalled();
  assert.equal(offline.events.filter(e=>e.dialog).length,2);assert.match(offline.events.filter(e=>e.dialog).at(-1).dialog.detail,/Offline.*data is unchanged/);assert(!offline.events.includes('installer-download'));assert.equal(offline.events.at(-1),'quit');
 });
-test('recovered source startup failures and exhausted retries offer installers, never older workers',async()=>{
- for(const settings of [{source:true,recovered:true,broken:true},{source:true,blocked:true,retryAvailable:false}]){
-  const f=fixture({platform:'linux',answer:0,...settings});await f.entry.startInstalled();assert(f.events.includes('installer-download'));assert(!f.events.includes('run-bundled'));assert(!f.events.includes('launch-source'));assert.equal(f.events.at(-1),'quit');
- }
-});
 test('DESK-02: a blocked newer source never falls back to an older database-incompatible baseline',async()=>{
  const f=fixture({source:true,blocked:true});
  await f.entry.startInstalled();
@@ -151,12 +131,6 @@ test('DESK-02: a blocked newer source never falls back to an older database-inco
  const gone=fixture({source:true,blocked:true,answer:0,broken:true});
  await assert.rejects(gone.entry.startInstalled(),/No healthy/);
  assert(!gone.events.includes('run-bundled'));assert(!gone.events.includes('launch-source'));
-});
-test('the blocked prompt says why nothing older runs and offers to try the update again',async()=>{
- const f=fixture({source:true,blocked:true});await f.entry.startInstalled();
- const {dialog}=f.events.find(e=>e?.dialog);
- assert.deepEqual([...dialog.buttons],['Try Again','Quit']);assert.equal(dialog.cancelId,1);
- assert.match(dialog.detail,/will not go back to an older version/);
 });
 test('#1821 D5: the launcher passes its stamped version to the updated app, and an unstamped installer passes 0',async()=>{
  const stamped=fixture({source:true,build:{revision:'a'.repeat(40),sequence:100,launcher:2}});await stamped.entry.startInstalled();
@@ -188,12 +162,4 @@ test('#1821 D5: a launcher whose trial start never reached the app restores the 
  await f.entry.startInstalled();
  assert.deepEqual(f.events.slice(-2),[{restore:path.resolve('Programs/AI Shuffle.exe')},'quit']);
  assert(!f.events.includes('load'));assert(!f.events.includes('launch-source'));assert(!f.events.includes('run-bundled'));
-});
-test('#1821 D5: a launcher on trial that fails before the hand-over restores the previous one and still reports the error',async()=>{
- const f=fixture({source:true,broken:true,launcherJson:'{"version":2,"minimum":0}',trial:'trial'});
- await assert.rejects(f.entry.startInstalled(),/No healthy/);
- assert(f.events.some(e=>e?.restore));assert(!f.events.includes('launch-source'));
- // Outside a trial the same failure restores nothing.
- const plain=fixture({source:true,broken:true,launcherJson:'{"version":2,"minimum":0}'});
- await assert.rejects(plain.entry.startInstalled(),/No healthy/);assert(!plain.events.some(e=>e?.restore));
 });

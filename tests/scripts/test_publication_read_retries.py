@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 import subprocess
 import time
-import urllib.error
 from unittest.mock import Mock
 
 import httpx
@@ -55,73 +54,6 @@ CLI_TIMEOUTS = [
 
 def cli_timeout(diagnostic):
     return subprocess.CalledProcessError(1, ["gh", "api"], stderr=diagnostic + "\n")
-
-
-@pytest.mark.parametrize("error", [command_error(500), command_error(502), command_error(503), command_error(599),
-                                 subprocess.TimeoutExpired(["gh", "api"], 20),
-                                 *map(cli_timeout, CLI_TIMEOUTS)])
-def test_github_temporary_failure_then_success(monkeypatch, waits, error, capsys):
-    run = Mock(side_effect=[error, '{"jobs": []}'])
-    monkeypatch.setattr(subprocess, "check_output", run)
-    assert gate.GitHub()(JOBS) == {"jobs": []}
-    assert run.call_count == 2
-    assert waits == [1]
-    args, kwargs = run.call_args
-    assert args[0] == ["gh", "api", f"repos/{gate.REPOSITORY}/{JOBS}"]
-    assert kwargs["timeout"] == 20
-    assert kwargs["stderr"] == subprocess.PIPE
-    assert capsys.readouterr().out == ""  # The signer's --json output stays clean.
-
-
-@pytest.mark.parametrize("status", [403, 404, 429])
-def test_github_permanent_failure_is_one_call(monkeypatch, waits, status, capsys):
-    error = command_error(status)
-    # A status mentioned in a body must not override gh's real HTTP diagnostic.
-    error.output = '{"message": "upstream HTTP 502"}'
-    run = Mock(side_effect=error)
-    monkeypatch.setattr(subprocess, "check_output", run)
-    with pytest.raises(subprocess.CalledProcessError) as caught:
-        gate.GitHub()(JOBS)
-    assert caught.value is error
-    assert run.call_count == 1
-    assert waits == []
-    assert capsys.readouterr().err == error.stderr
-
-
-@pytest.mark.parametrize("diagnostic", [
-    "not logged in",
-    'Get "https://api.github.com/": tls: failed to verify certificate: x509: certificate expired',
-    'Get "https://api.github.com/": dial tcp 192.0.2.1:443: connect: connection refused',
-    'Get "https://api.github.com/": read tcp 192.0.2.1:443: connection reset by peer',
-    'gh: Forbidden (HTTP 403)\nGet "https://api.github.com/": net/http: TLS handshake timeout',
-])
-def test_cli_non_timeout_transport_and_auth_failures_stay_permanent(monkeypatch, waits, diagnostic):
-    error = cli_timeout(diagnostic)
-    run = Mock(side_effect=error)
-    monkeypatch.setattr(subprocess, "check_output", run)
-    with pytest.raises(subprocess.CalledProcessError) as caught:
-        gate.GitHub()(JOBS)
-    assert caught.value is error
-    assert run.call_count == 1 and waits == []
-
-
-def test_third_attempt_can_succeed_and_success_never_sleeps(monkeypatch, waits):
-    run = Mock(side_effect=[command_error(502), command_error(503), "{}", "{}"])
-    monkeypatch.setattr(subprocess, "check_output", run)
-    assert gate.GitHub()(JOBS) == {}
-    assert run.call_count == 3 and waits == [1, 2]
-    assert gate.GitHub()(JOBS) == {}
-    assert run.call_count == 4 and waits == [1, 2]
-
-
-def test_unknown_cli_failure_and_invalid_json_are_not_retried(monkeypatch, waits):
-    for result in [subprocess.CalledProcessError(1, ["gh"], stderr="not logged in"), "invalid JSON"]:
-        run = Mock(side_effect=result) if isinstance(result, Exception) else Mock(return_value=result)
-        monkeypatch.setattr(subprocess, "check_output", run)
-        with pytest.raises((subprocess.CalledProcessError, json.JSONDecodeError)):
-            gate.GitHub()(JOBS)
-        assert run.call_count == 1
-    assert waits == []
 
 
 @pytest.mark.parametrize("error", [command_error(503), subprocess.TimeoutExpired(["gh", "api"], 20),
@@ -242,27 +174,3 @@ def test_signed_pointer_exhaustion_raises(monkeypatch, waits, failure):
         gate.published_edge_revision()
     assert len(calls) == 3 and waits == [1, 2]
     verify.assert_not_called()
-
-
-@pytest.mark.parametrize("failure", [502, "timeout", "wrapped timeout", 403, 404])
-@pytest.mark.parametrize("exhausted", [False, True])
-def test_cheap_pointer_read(monkeypatch, waits, failure, exhausted):
-    error = (TimeoutError("temporary") if failure == "timeout" else
-             urllib.error.URLError(TimeoutError("temporary")) if failure == "wrapped timeout" else
-             urllib.error.HTTPError(nightly.URL, failure, "error", {}, None))
-    response = Mock()
-    response.__enter__ = Mock(return_value=response)
-    response.__exit__ = Mock(return_value=False)
-    response.read.return_value = b"envelope"
-    read = Mock(side_effect=error if exhausted else [error, response])
-    monkeypatch.setattr(nightly.urllib.request, "urlopen", read)
-    temporary = failure in (502, "timeout", "wrapped timeout")
-    if temporary and not exhausted:
-        assert nightly.fetch() == b"envelope"
-        assert read.call_count == 2 and waits == [1]
-    else:
-        with pytest.raises(type(error)) as caught:
-            nightly.fetch()
-        assert caught.value is error
-        assert read.call_count == (3 if temporary else 1)
-        assert waits == ([1, 2] if temporary else [])

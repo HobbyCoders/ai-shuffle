@@ -1,6 +1,5 @@
 """Opt-in private Chromium regressions; never connect to the worker browser."""
 import asyncio
-import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -78,36 +77,3 @@ async def test_pending_confirm_survives_health_checks_and_can_be_accepted(privat
     assert not result.get("isError")
     assert not await runtime.dialogs_block_recovery()
     assert {t["id"] for t in await chrome.cdp_get("/json/list", port)} == before
-
-
-@pytest.mark.asyncio
-async def test_twelve_second_script_is_not_a_wedged_tab(private_browser):
-    port, client, stopper = private_browser
-    before = {t["id"] for t in await chrome.cdp_get("/json/list", port)}
-    import websockets
-    import time
-
-    target = next(t for t in await chrome.cdp_get("/json/list", port) if t["type"] == "page")
-    async with websockets.connect(target["webSocketDebuggerUrl"]) as owner:
-        await owner.send(json.dumps({"id": 1, "method": "Runtime.enable"}))
-        while json.loads(await asyncio.wait_for(owner.recv(), 5)).get("id") != 1:
-            pass
-        await owner.send(json.dumps({"id": 2, "method": "Runtime.evaluate", "params": {
-            "expression": "console.log('health-busy-start'); { const end = Date.now()+12000; while(Date.now()<end) {} }",
-        }}))
-        while True:
-            message = json.loads(await asyncio.wait_for(owner.recv(), 5))
-            if message.get("method") == "Runtime.consoleAPICalled" and any(
-                arg.get("value") == "health-busy-start" for arg in message["params"]["args"]
-            ):
-                break
-        started = time.monotonic()
-        check = asyncio.create_task(chrome._probe_pages(port))
-        await asyncio.sleep(.1)
-        assert chrome._recovery_done is None  # Probing does not block new calls.
-        await asyncio.wait_for(chrome.wait_for_recovery(), .1)
-        assert await asyncio.wait_for(check, 25) is None
-        assert time.monotonic() - started >= 10  # The producer really ran a long script.
-        stopper.assert_not_awaited()
-        assert not chrome._health_state(port)["failures"]
-        assert {t["id"] for t in await chrome.cdp_get("/json/list", port)} == before

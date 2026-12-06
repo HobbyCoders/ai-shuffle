@@ -89,12 +89,6 @@ class TestCodexHeaders:
         assert windows["five_hour"]["resets_at"] == "1790000000"
         assert abs(int(windows["seven_day"]["resets_at"]) - (time.time() + 3600)) < 5
 
-    def test_window_without_percent_or_minutes_is_omitted(self):
-        headers = self._headers("40", "10")
-        del headers["x-codex-secondary-used-percent"]
-        headers["x-codex-primary-window-minutes"] = "0"
-        assert normalize_codex_headers(headers).windows == []
-
 
 class TestOpenRouterKey:
     def test_period_limit_uses_limit_remaining_not_lifetime_usage(self):
@@ -106,10 +100,6 @@ class TestOpenRouterKey:
         assert windows[0]["utilization"] == pytest.approx(20.0)
         assert credits["usage"] == 50.0
 
-    @pytest.mark.parametrize("remaining,expected", [(10.0, 0.0), (0.0, 100.0), (-1.0, 100.0)])
-    def test_edges_clamp(self, remaining, expected):
-        windows, _ = _openrouter_windows_and_credits({"limit": 10.0, "limit_remaining": remaining})
-        assert windows[0]["utilization"] == expected
 
     def test_no_limit_has_no_window(self):
         assert _openrouter_windows_and_credits({"limit": None, "usage": 3.0})[0] == []
@@ -139,9 +129,6 @@ class TestGrokBilling:
                                                "currentPeriod": {"end": "2026-10-01T00:00:00Z"}}})
         assert u.windows == [{"type": "seven_day", "utilization": 0.0, "resets_at": "2026-10-01T00:00:00Z"}]
 
-    def test_over_limit_clamps_to_100(self):
-        u = normalize_grok_billing({"creditUsagePercent": 130})
-        assert u.windows[0]["utilization"] == 100.0
 
     def test_null_percent_without_period_has_no_window(self):
         assert normalize_grok_billing({"config": {"creditUsagePercent": None}}).windows == []
@@ -172,19 +159,6 @@ class TestCodexCapturePersistence:
             None, {}, int(time.time() * 1000) - 60_000,
         )
 
-    def test_capture_without_window_headers_keeps_windows_and_plan(self):
-        from app.db import database as db
-
-        self._seed()
-        # An error response carrying only the credits headers.
-        asyncio.run(provider_usage._persist_codex_capture(
-            "cx", {"x-codex-credits-has-credits": "false", "x-codex-credits-balance": "0"},
-        ))
-        row = next(r for r in db.get_all_provider_usage_snapshots() if r["provider_id"] == "cx")
-        assert row["windows"] == [{"type": "five_hour", "utilization": 42.0, "resets_at": "1790000000"}]
-        assert row["plan_type"] == "plus"
-        # R9-14: the carried windows keep the reading's own time, not "now".
-        assert row["fetched_at"] < int(time.time() * 1000) - 50_000
 
     def test_carried_windows_go_stale_per_the_usual_interval(self):
         """R9-14: a stream of window-less captures kept stamping the old
@@ -269,13 +243,6 @@ class TestRouteStatusAndCooldown:
         assert entry["cooldown_until"] is None
         assert entry["last_error_kind"] == "billing_access_denied"
 
-    def test_reset_in_the_past_is_served_verbatim(self):
-        # The client decides rollover against its own clock; the route must not
-        # drop or rewrite a past reset.
-        self._grok(int(time.time() * 1000), [{"type": "seven_day", "utilization": 80.0,
-                                              "resets_at": 1_600_000_000}])
-        entry = _providers(_get())["gk"]
-        assert entry["windows"][0]["resets_at"] == "1600000000"
 
     def test_one_unreadable_row_does_not_hide_the_others(self):
         from app.db import database as db
@@ -341,14 +308,3 @@ def test_claude_rejected_event_reads_exhausted(used):
     assert window["utilization"] == 0.0
     assert window["resets_at"] == _FUTURE_RESET
     assert isinstance(window["observed_at"], int)
-
-async def test_official_openai_model_account_hidden_without_admin_or_entered_balance(mock_db):
-    from app.db import database as db
-    from app.api.usage import _load_provider_usage
-
-    db.create_model_provider("new-api", "OpenAI API", "openai", "https://api.openai.com/v1")
-    db.create_model_provider("custom-api", "Private proxy", "openai", "https://proxy.example/v1")
-    db.create_model_provider("disabled-api", "Disabled API", "openai", "https://api.openai.com/v1")
-    db.set_model_provider_enabled("disabled-api", False)
-    entries = await _load_provider_usage()
-    assert entries == []

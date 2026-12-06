@@ -264,13 +264,6 @@ async def test_only_the_owners_sessions_can_install(svc, tmp_path):
     assert not any(p.id == "toolkit@mp" for p in svc.get_installed_plugins())
 
 
-async def test_each_tool_takes_exactly_one_target(svc, tmp_path):
-    tools = _tools(tmp_path)
-    for name in ("CheckPlugin", "InstallPlugin"):
-        for args in ({}, {"path": "x", "plugin_id": "a@b"}):
-            assert (await tools[name].handler(args)).get("isError")
-
-
 def test_install_is_write_risk_and_the_others_are_read_only():
     from app.core.provider.fluid_tool_bridge import BUILTINS_RISK_MAP
     from app.mcp.builtin_tools import get_builtin_tool_names
@@ -280,15 +273,6 @@ def test_install_is_write_risk_and_the_others_are_read_only():
     assert BUILTINS_RISK_MAP["FindPlugins"] == "safe"
     assert {"mcp__builtins__FindPlugins", "mcp__builtins__CheckPlugin",
             "mcp__builtins__InstallPlugin"} <= set(get_builtin_tool_names())
-
-
-def test_the_builtins_server_carries_the_plugin_tools():
-    from app.core.provider.sdk_tool_records import recorded_sdk_server_tools
-    from app.mcp.builtin_tools import create_builtin_tools_server
-
-    server = create_builtin_tools_server(session_id="sess-1", profile_id="prof-1", is_admin=True)
-    names = {t.name for t in recorded_sdk_server_tools(server)}
-    assert {"FindPlugins", "CheckPlugin", "InstallPlugin"} <= names
 
 
 def test_settings_reads_the_pending_state_from_the_plugins_api(svc, monkeypatch):

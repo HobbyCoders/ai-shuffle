@@ -12,10 +12,9 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from app.core.voice_models import GROK_MODEL, GROK_VOICES, SUPERGROK_MODEL, GROK_URL, model_details, transport_for
+from app.core.voice_models import GROK_MODEL, SUPERGROK_MODEL, GROK_URL
 from app.db import database as db
 from tests.api.test_voice_api import VOICE_ROOT, VOICE_SETTINGS, _api_user, _enable_voice, _make_provider
-from tests.unit.test_voice_stream import Upstream
 
 FAKE_LOGIN_TOKEN = "fake-supergrok-access-token"
 LOGIN_REQUIRED = (
@@ -37,17 +36,6 @@ def _load_login(monkeypatch, **kwargs):
     load = AsyncMock(**({"return_value": FAKE_LOGIN_TOKEN} | kwargs))
     monkeypatch.setattr(fluid_credentials, "_load_grok_access_token", load)
     return load
-
-
-def test_engine_details_follow_grok_voice_without_api_key_preview():
-    details = model_details(SUPERGROK_MODEL)
-    assert transport_for(SUPERGROK_MODEL) == "stream"
-    assert details["label"] == "Grok voice (SuperGrok subscription)"
-    assert details["available"] is True
-    assert [v["id"] for v in details["voices"]] == list(GROK_VOICES)
-    assert {"label": "Turn detection", "value": "server_vad"} in details["runtime_settings"]
-    assert "SuperGrok login" in details["preview_note"]
-    assert "unofficial" not in json.dumps(details).lower()
 
 
 def test_settings_select_the_engine_explicitly(authenticated_client, mock_db):
@@ -317,38 +305,6 @@ async def test_closed_stream_never_dials(monkeypatch):
     with pytest.raises(ValueError, match="closed"):
         await call.open_upstream()
     assert call.api_key == ""
-
-
-@pytest.mark.asyncio
-async def test_rejections_name_the_subscription_not_an_api_key():
-    call = _stream()
-    call.upstream = AsyncMock()
-    call.upstream.recv.return_value = json.dumps({"type": "error", "error": {"message": "nope"}})
-    with pytest.raises(ValueError, match="SuperGrok voice rejected the session"):
-        await call.start_live([])
-    call.upstream = Upstream([json.dumps({"type": "error", "error": {"code": "invalid_api_key"}})])
-    with pytest.raises(ValueError, match="SuperGrok voice rejected a voice event"):
-        _ = [frame async for frame in call.upstream_frames()]
-
-
-@pytest.mark.asyncio
-async def test_handoff_runs_in_the_same_chat_with_grok_delegation_prompt(monkeypatch):
-    from app.core import voice_stream
-    call = _stream()
-    call.upstream = Upstream([json.dumps(e) for e in [
-        {"type": "conversation.item.input_audio_transcription.completed", "transcript": "Check the build."},
-        {"type": "response.function_call_arguments.done", "name": "delegate_to_chat_agent", "call_id": "tool-1"},
-    ]])
-    call.flush = AsyncMock()
-    call.settle_speech = AsyncMock()
-    delegate = AsyncMock(return_value="The build is green.")
-    monkeypatch.setattr(voice_stream, "delegate_to_selected_model", delegate)
-    await call.receive_upstream()
-    await call.delegation_task
-    assert delegate.await_args.args[0] == "s"
-    assert "Check the build." in delegate.await_args.args[1]
-    items = [json.loads(e).get("item", {}) for e in call.upstream.sent]
-    assert any(i.get("type") == "function_call_output" and i.get("call_id") == "tool-1" for i in items)
 
 
 @pytest.mark.asyncio

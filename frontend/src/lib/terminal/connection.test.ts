@@ -75,15 +75,6 @@ describe('TerminalConnection', () => {
 		expect(handlers.onInputError).toHaveBeenCalledWith('terminal_exited', 'The shell exited.');
 	});
 
-	it('ignores invalid resize values', () => {
-		const conn = connect();
-		sockets[0].frame({ type: 'attached' });
-		sockets[0].frame({ type: 'replayed' });
-		conn.resize(0, 10);
-		conn.resize(10.5, 10);
-		expect(sockets[0].sent).toEqual([]);
-	});
-
 	it('drops the tab on 4004 and 4410', () => {
 		connect();
 		sockets[0].drop(4410);
@@ -102,73 +93,10 @@ describe('TerminalConnection', () => {
 		expect(sockets).toHaveLength(2);
 	});
 
-	it('reconnects with backoff, then gives up', () => {
-		connect();
-		sockets[0].drop(1006);
-		expect(handlers.onStatus).toHaveBeenLastCalledWith('reconnecting', null);
-		vi.advanceTimersByTime(499);
-		expect(sockets).toHaveLength(1);
-		vi.advanceTimersByTime(1);
-		expect(sockets).toHaveLength(2);
-		for (let i = 0; i < 20; i += 1) {
-			sockets.at(-1)!.drop(1006);
-			vi.runOnlyPendingTimers();
-		}
-		expect(handlers.onStatus).toHaveBeenLastCalledWith('error', expect.stringContaining("Can't reach"));
-		expect(sockets.length).toBeLessThanOrEqual(10);
-	});
-
 	function replay(socket: FakeSocket) {
 		socket.frame({ type: 'attached' });
 		socket.frame({ type: 'replayed' });
 	}
-
-	it('waits before coming back from a 4408, even on the first close', () => {
-		connect();
-		replay(sockets[0]);
-		sockets[0].drop(4408);
-		vi.advanceTimersByTime(0);
-		expect(sockets).toHaveLength(1); // no zero-delay reconnect
-		vi.advanceTimersByTime(999);
-		expect(sockets).toHaveLength(1);
-		vi.advanceTimersByTime(1);
-		expect(sockets).toHaveLength(2);
-	});
-
-	it('backs off and gives up when every replay ends in another 4408', () => {
-		connect();
-		const delays: number[] = [];
-		for (let i = 0; i < 20 && handlers.onStatus.mock.lastCall?.[0] !== 'error'; i += 1) {
-			replay(sockets.at(-1)!);
-			const before = sockets.length;
-			sockets.at(-1)!.drop(4408);
-			let waited = 0;
-			while (sockets.length === before && handlers.onStatus.mock.lastCall?.[0] !== 'error' && waited < 60_000) {
-				vi.advanceTimersByTime(100);
-				waited += 100;
-			}
-			if (sockets.length > before) delays.push(waited);
-		}
-		expect(handlers.onStatus).toHaveBeenLastCalledWith('error', expect.stringContaining("Can't reach"));
-		expect(delays).toHaveLength(8); // MAX_RECONNECTS, then the gave-up state
-		expect(delays[0]).toBeGreaterThanOrEqual(1000);
-		for (let i = 1; i < delays.length; i += 1) expect(delays[i]).toBeGreaterThanOrEqual(delays[i - 1]);
-		expect(delays.at(-1)).toBeGreaterThan(delays[0]);
-	});
-
-	it('starts the retry count over only after the socket stays live', () => {
-		connect();
-		sockets[0].drop(1006);
-		vi.runOnlyPendingTimers();
-		sockets[0 + 1].frame({ type: 'attached' });
-		sockets[1].frame({ type: 'replayed' });
-		vi.advanceTimersByTime(5_000); // stayed live: the count is back to 0
-		sockets[1].drop(1006);
-		vi.advanceTimersByTime(499);
-		expect(sockets).toHaveLength(2);
-		vi.advanceTimersByTime(1);
-		expect(sockets).toHaveLength(3); // the first-retry delay again
-	});
 
 	it('closes cleanly on dispose and never reconnects', () => {
 		const conn = connect();

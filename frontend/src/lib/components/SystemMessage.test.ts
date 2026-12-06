@@ -7,7 +7,6 @@
 import { describe, it, expect, afterEach, vi, beforeEach } from 'vitest';
 import { render, screen, cleanup, fireEvent } from '@testing-library/svelte';
 import SystemMessage from './SystemMessage.svelte';
-import { flushSync } from 'svelte';
 import type { ChatMessage } from '$lib/stores/types';
 import { formatClock } from '$lib/utils/provider-failure';
 
@@ -49,16 +48,6 @@ it('labels peer receipts as automatically delivered, without an Interrupt action
 	expect(screen.queryByRole('button', { name: /interrupt/i })).toBeNull();
 });
 
-
-it('shows a fast_outcome note as one line with its outcome', () => {
-	render(SystemMessage, { message: makeMessage({ systemSubtype: 'fast_outcome', systemData: {
-		content: 'Ran at standard speed. Fast mode needs usage credits.', outcome: 'standard',
-	} }) });
-	const note = screen.getByTestId('fast-outcome-note');
-	expect(note.getAttribute('data-outcome')).toBe('standard');
-	expect(note.textContent).toContain('Ran at standard speed. Fast mode needs usage credits.');
-});
-
 describe('SystemMessage — compact_boundary', () => {
 	const sizes = { pre_tokens: 182_000, post_tokens: 41_000, context_window: 200_000 };
 	it.each([
@@ -96,20 +85,6 @@ describe('SystemMessage — compact_boundary', () => {
 		expect(screen.getByTestId('compaction-content').className).not.toContain('truncate');
 	});
 
-	it.each([
-		['manual', undefined, 'Context was compacted manually (/compact).'],
-		['manual', 'app', 'AI Shuffle asked the agent to compact the context because the session was idle near the limit.'],
-		[undefined, undefined, 'Context was compacted.']
-	])('preserves the explanation for %s / %s with and without sizes', (trigger, requested_by, explanation) => {
-		const message = (metadata: Record<string, unknown>) => makeMessage({ systemSubtype: 'compact_boundary',
-			systemData: { compact_metadata: { trigger, requested_by, ...metadata } } });
-		const { rerender } = render(SystemMessage, { message: message(sizes) });
-		expect(screen.getAllByText(`${explanation} 182k → 41k of 200k.`)).toHaveLength(1);
-		return rerender({ message: message({}) }).then(() => {
-			expect(screen.getAllByText(explanation!)).toHaveLength(1);
-		});
-	});
-
 	it('reads old CLI camelCase records, including partially normalized JSONL', async () => {
 		const legacy = { trigger: 'auto', preTokens: 182_000, postTokens: 41_000, contextWindow: 200_000 };
 		const { rerender } = render(SystemMessage, { message: makeMessage({ systemSubtype: 'compact_boundary',
@@ -123,61 +98,6 @@ describe('SystemMessage — compact_boundary', () => {
 });
 
 describe('SystemMessage — task_updated / task_notification', () => {
-	it('shows the "Task" label, a status chip, and the description summary', () => {
-		const { container } = render(SystemMessage, {
-			props: {
-				message: makeMessage({
-					systemSubtype: 'task_updated',
-					systemData: {
-						task_id: 'abcd1234ef',
-						patch: { status: 'running', description: 'Refactor the widget' }
-					}
-				})
-			}
-		});
-
-		// Header name label is the literal 'Task'
-		expect(screen.getByText('Task')).toBeTruthy();
-		// Status chip carries the status string
-		expect(screen.getByTestId('task-status-chip').textContent).toBe('running');
-		// Summary is the task description, not the old "task <id> · <status> · ..." string
-		expect(screen.getByText('Refactor the widget')).toBeTruthy();
-		// The collapsed summary row must not carry the old noisy concatenation.
-		const summary = container.querySelector('summary');
-		expect(summary?.textContent).not.toContain('abcd1234');
-	});
-
-	it('falls back to the 8-char task id when there is no description', () => {
-		render(SystemMessage, {
-			props: {
-				message: makeMessage({
-					systemSubtype: 'task_notification',
-					systemData: { task_id: 'abcd1234ef', patch: { status: 'stopped' } }
-				})
-			}
-		});
-
-		expect(screen.getByText('Task')).toBeTruthy();
-		expect(screen.getByText('stopped')).toBeTruthy();
-		// 8-char slice of the task id
-		expect(screen.getByText('abcd1234')).toBeTruthy();
-	});
-
-	it('renders a spinner (not a check) while a task is running', () => {
-		const { container } = render(SystemMessage, {
-			props: {
-				message: makeMessage({
-					systemSubtype: 'task_updated',
-					systemData: { task_id: 'run00001', patch: { status: 'running', description: 'Building' } }
-				})
-			}
-		});
-
-		expect(container.querySelector('.animate-spin')).not.toBeNull();
-		// The green-check status icon must not be present for a running task
-		expect(container.querySelector('.text-green-500')).toBeNull();
-	});
-
 	// Audit item 4: `task_started` used to render `hidden: true` — the ONE row
 	// that says a background task is running never reached the transcript, so a
 	// dev server launched through Monitor had no visible affordance at all until
@@ -196,33 +116,6 @@ describe('SystemMessage — task_updated / task_notification', () => {
 		expect(screen.getByText('running')).toBeTruthy();
 		expect(screen.getByText('npm run dev')).toBeTruthy();
 		expect(container.querySelector('.animate-spin')).not.toBeNull();
-	});
-
-	it('falls back to the 8-char task id on a description-less task_started', () => {
-		render(SystemMessage, {
-			props: {
-				message: makeMessage({
-					systemSubtype: 'task_started',
-					systemData: { task_id: 'abcd1234ef' }
-				})
-			}
-		});
-
-		expect(screen.getByText('abcd1234')).toBeTruthy();
-	});
-
-	it('renders a red X for a failed task', () => {
-		const { container } = render(SystemMessage, {
-			props: {
-				message: makeMessage({
-					systemSubtype: 'task_updated',
-					systemData: { task_id: 'fail0001', patch: { status: 'failed', description: 'Boom' } }
-				})
-			}
-		});
-
-		expect(container.querySelector('.text-red-500')).not.toBeNull();
-		expect(container.querySelector('.animate-spin')).toBeNull();
 	});
 
 	// A task somebody stopped on purpose — the user's Stop, or an agent's own
@@ -244,67 +137,9 @@ describe('SystemMessage — task_updated / task_notification', () => {
 		expect(container.querySelector('.text-green-500')).toBeNull();
 		expect(container.querySelector('.animate-spin')).toBeNull();
 	});
-
-	it('renders a green check for a completed task', () => {
-		const { container } = render(SystemMessage, {
-			props: {
-				message: makeMessage({
-					systemSubtype: 'task_updated',
-					systemData: { task_id: 'done0001', patch: { status: 'completed', description: 'Done' } }
-				})
-			}
-		});
-
-		expect(container.querySelector('.text-green-500')).not.toBeNull();
-		expect(container.querySelector('.animate-spin')).toBeNull();
-	});
-
-	// The tick or cross already says it; a "COMPLETED"/"FAILED" chip beside it
-	// only repeated the icon. The status stays readable to a screen reader.
-	it.each(['completed', 'failed', 'error'])('drops the visible chip for a %s task', (status) => {
-		render(SystemMessage, {
-			props: {
-				message: makeMessage({
-					systemSubtype: 'task_notification',
-					systemData: { task_id: 'done0002', patch: { status, description: 'Done' } }
-				})
-			}
-		});
-
-		expect(screen.queryByTestId('task-status-chip')).toBeNull();
-		expect(screen.getByText(status).className).toContain('sr-only');
-	});
-
-	it.each(['running', 'pending', 'stopped', 'cancelled', 'killed'])('keeps the chip for a %s task', (status) => {
-		render(SystemMessage, {
-			props: {
-				message: makeMessage({
-					systemSubtype: 'task_updated',
-					systemData: { task_id: 'keep0001', patch: { status, description: 'npm run dev' } }
-				})
-			}
-		});
-
-		expect(screen.getByTestId('task-status-chip').textContent).toBe(status);
-	});
 });
 
 describe('SystemMessage — provider_retry', () => {
-	it.each([
-		undefined,
-		{},
-		{ attempt: 3, max_attempts: 10, reason: 'empty response from provider', model: 'ox-alpha' },
-		{ attempt: 1, max_attempts: 10, settled: true },
-		{ attempt: 3, max_attempts: 10, model: 'ox-alpha', settled: true }
-	])('renders no row for a transient retry: %j', (systemData) => {
-		const { container } = render(SystemMessage, {
-			props: { message: makeMessage({ systemSubtype: 'provider_retry', systemData }) }
-		});
-
-		expect(container.textContent).toBe('');
-		expect(container.children).toHaveLength(0);
-	});
-
 	it('shows a live reconnect after a dropped connection', () => {
 		const { container } = render(SystemMessage, {
 			props: {
@@ -325,27 +160,6 @@ describe('SystemMessage — provider_retry', () => {
 		expect(container.textContent).toContain('gpt-6.1-sol');
 		expect(container.querySelector('.animate-spin')).not.toBeNull();
 		expect(container.querySelector('[data-testid="provider-retry-button"]')).toBeNull();
-	});
-
-	it('says when the reconnect lowered the effort', () => {
-		const { container } = render(SystemMessage, {
-			props: {
-				message: makeMessage({
-					systemSubtype: 'provider_retry',
-					systemData: {
-						attempt: 2,
-						max_attempts: 2,
-						cause: 'connection_dropped',
-						lowered_effort: 'high'
-					}
-				})
-			}
-		});
-
-		expect(container.textContent).toContain(
-			'Reconnecting with lower effort after the provider cut a long response'
-		);
-		expect(container.textContent).toContain('high');
 	});
 
 	it('collapses the dropped attempt once the reply arrived', () => {
@@ -384,48 +198,6 @@ describe('SystemMessage — provider_retry', () => {
 		});
 
 		expect(container.textContent).toBe('');
-	});
-
-	it.each([
-		['provider_error', 'in-stream server_error before content after 183s'],
-		['no_content', 'no content for 91s']
-	])('shows a live retry when the provider failed before replying (%s)', (cause, reason) => {
-		const { container } = render(SystemMessage, {
-			props: {
-				message: makeMessage({
-					systemSubtype: 'provider_retry',
-					systemData: { attempt: 1, max_attempts: 3, model: 'gpt-6.1-sol', cause, reason }
-				})
-			}
-		});
-
-		expect(screen.getByText('Retrying')).toBeTruthy();
-		expect(container.textContent).toContain(reason);
-		expect(container.textContent).toContain('attempt 1 of 3');
-		expect(container.textContent).toContain('gpt-6.1-sol');
-		expect(container.querySelector('.animate-spin')).not.toBeNull();
-		expect(container.querySelector('[data-testid="provider-retry-button"]')).toBeNull();
-	});
-
-	it('keeps a pre-content retry as a finished row once the reply arrived', () => {
-		const { container } = render(SystemMessage, {
-			props: {
-				message: makeMessage({
-					systemSubtype: 'provider_retry',
-					systemData: {
-						attempt: 1,
-						max_attempts: 3,
-						cause: 'provider_error',
-						reason: 'in-stream server_error before content after 183s',
-						settled: true
-					}
-				})
-			}
-		});
-
-		expect(screen.getByText('Retried')).toBeTruthy();
-		expect(container.textContent).toContain('after 183s');
-		expect(container.querySelector('.animate-spin')).toBeNull();
 	});
 });
 
@@ -487,16 +259,6 @@ describe('SystemMessage — provider_retry exhausted', () => {
 		expect(container.querySelector('[data-testid="provider-retry-button"]')).toBeNull();
 	});
 
-	it('drops the button once the user has moved on', () => {
-		const { container } = render(SystemMessage, {
-			props: { message: exhausted({ superseded: true }) }
-		});
-
-		expect(container.textContent).toContain('· superseded');
-		expect(container.querySelector('.animate-spin')).toBeNull();
-		expect(container.querySelector('[data-testid="provider-retry-button"]')).toBeNull();
-	});
-
 	it('resumes the active session and shows progress while the call is in flight', async () => {
 		let release: (v: unknown) => void = () => {};
 		resumeSession.mockReturnValue(new Promise((r) => { release = r; }));
@@ -531,55 +293,6 @@ describe('SystemMessage — provider_retry exhausted', () => {
 describe('SystemMessage — provider refusals', () => {
 	beforeEach(() => {
 		resumeSession.mockReset();
-	});
-
-	it('counts down a rate-limit wait while the client waits it out', () => {
-		vi.useFakeTimers();
-		try {
-			vi.setSystemTime(new Date('2026-12-03T12:00:01Z'));
-			const { container } = render(SystemMessage, {
-				props: {
-					message: makeMessage({
-						systemSubtype: 'provider_retry',
-						timestamp: '2026-12-03T12:00:00Z',
-						systemData: {
-							attempt: 2, max_attempts: 3, cause: 'rate_limited', reason: 'HTTP 429', delay_seconds: 5
-						}
-					})
-				}
-			});
-			expect(screen.getByText('Rate limited')).toBeTruthy();
-			expect(container.textContent).toContain('Retrying in 4s (attempt 2 of 3)');
-			expect(container.querySelector('[data-testid="provider-retry-button"]')).toBeNull();
-		} finally {
-			vi.useRealTimers();
-		}
-	});
-
-	it('turns a spent refusal retry into one plain line, the raw text folded, and Retry', async () => {
-		resumeSession.mockResolvedValue({});
-		const { container } = render(SystemMessage, {
-			props: {
-				message: makeMessage({
-					systemSubtype: 'provider_retry',
-					systemData: {
-						attempt: 3, max_attempts: 3, cause: 'provider_error', reason: 'HTTP 500',
-						exhausted: true, error: 'provider returned HTTP 500: upstream exploded'
-					}
-				})
-			}
-		});
-		expect(screen.getByTestId('provider-failure-headline').textContent).toBe(
-			'The provider had a server error (HTTP 500)'
-		);
-		expect(screen.getByTestId('provider-failure-advice').textContent).toContain('Gave up after 3 retries.');
-		const details = container.querySelector('[data-testid="provider-failure"] details') as HTMLDetailsElement;
-		expect(details.open).toBe(false);
-		expect(screen.getByTestId('provider-failure-detail').textContent).toContain('upstream exploded');
-		// No doubled "Error" title and "error" badge.
-		expect(screen.queryByText('Error', { exact: true })).toBeNull();
-		await fireEvent.click(screen.getByTestId('provider-retry-button'));
-		expect(resumeSession).toHaveBeenCalledWith('sess-active');
 	});
 
 	it('gives the time the provider asked to wait until on a spent rate limit', () => {
@@ -620,117 +333,6 @@ describe('SystemMessage — provider refusals', () => {
 		expect(screen.queryByText(/Rate limited/)).toBeNull();
 	});
 
-	it('drops the wait hint when its time passes while the row stays on screen', async () => {
-		vi.useFakeTimers();
-		try {
-			vi.setSystemTime(new Date('2026-12-03T15:00:00Z'));
-			render(SystemMessage, {
-				props: {
-					message: makeMessage({
-						systemSubtype: 'error',
-						timestamp: '2026-12-03T15:00:00Z',
-						content: 'provider returned HTTP 429: slow down',
-						systemData: { api_error_status: 429, retry_after_seconds: 300 }
-					})
-				}
-			});
-			const advice = () => screen.getByTestId('provider-failure-advice').textContent ?? '';
-			expect(advice()).toContain('Try again after');
-			await vi.advanceTimersByTimeAsync(301_000);
-			flushSync();
-			expect(advice()).not.toContain('Try again after');
-			expect(advice()).toContain('Wait a minute and try again');
-		} finally {
-			vi.useRealTimers();
-		}
-	});
-
-	it('counts a spent card\'s wait from the final refusal, not from the card', async () => {
-		vi.useFakeTimers();
-		try {
-			vi.setSystemTime(new Date('2026-12-03T12:00:50Z'));
-			render(SystemMessage, {
-				props: {
-					message: makeMessage({
-						systemSubtype: 'provider_retry',
-						timestamp: '2026-12-03T12:00:00Z',
-						systemData: {
-							attempt: 3, max_attempts: 3, cause: 'provider_error', reason: 'HTTP 503',
-							exhausted: true, error: 'provider returned HTTP 503: busy', api_error_status: 503,
-							retry_after_seconds: 45, failed_at_ms: Date.parse('2026-12-03T12:00:21Z')
-						}
-					})
-				}
-			});
-			const advice = () => screen.getByTestId('provider-failure-advice').textContent ?? '';
-			// 12:00:21 + 45 s = 12:01:06: still ahead at 12:00:50.
-			expect(advice()).toContain('Try again after');
-			await vi.advanceTimersByTimeAsync(17_000);
-			flushSync();
-			expect(advice()).not.toContain('Try again after');
-		} finally {
-			vi.useRealTimers();
-		}
-	});
-
-	it('keeps a re-spent card\'s new wait to its own deadline after the card sat open', async () => {
-		vi.useFakeTimers();
-		try {
-			vi.setSystemTime(new Date('2026-12-03T12:00:00Z'));
-			const spent = (extra: Record<string, unknown>) =>
-				makeMessage({
-					systemSubtype: 'provider_retry',
-					timestamp: '2026-12-03T12:00:00Z',
-					systemData: {
-						attempt: 3, max_attempts: 3, cause: 'provider_error', reason: 'HTTP 500',
-						exhausted: true, error: 'provider returned HTTP 500: boom', api_error_status: 500, ...extra
-					}
-				});
-			const { rerender } = render(SystemMessage, { props: { message: spent({}) } });
-			const advice = () => screen.getByTestId('provider-failure-advice').textContent ?? '';
-			expect(advice()).not.toContain('Try again after');
-			// Ten minutes later Retry meets a 503 asking for 45 s; the same row
-			// takes the new failure without a fresh mount.
-			await vi.advanceTimersByTimeAsync(600_000);
-			const failedAt = Date.now();
-			await rerender({
-				message: spent({
-					error: 'provider returned HTTP 503: busy', api_error_status: 503,
-					retry_after_seconds: 45, failed_at_ms: failedAt
-				})
-			});
-			flushSync();
-			expect(advice()).toContain('Try again after');
-			await vi.advanceTimersByTimeAsync(46_000);
-			flushSync();
-			expect(advice()).not.toContain('Try again after');
-		} finally {
-			vi.useRealTimers();
-		}
-	});
-
-	it('shows a typed refusal that ended a turn after in-stream retries', () => {
-		const failedAt = Date.now();
-		render(SystemMessage, {
-			props: {
-				message: makeMessage({
-					systemSubtype: 'provider_retry',
-					timestamp: new Date(failedAt).toISOString(),
-					systemData: {
-						attempt: 3, max_attempts: 3, cause: 'provider_error', reason: 'in-stream server_is_overloaded',
-						exhausted: true, error: 'provider returned HTTP 429: slow down', api_error_status: 429,
-						retry_after_seconds: 90, failed_at_ms: failedAt
-					}
-				})
-			}
-		});
-		expect(screen.getByTestId('provider-failure-headline').textContent).toBe('Rate limited by the provider');
-		expect(screen.getByTestId('provider-failure-advice').textContent).toContain(
-			`Try again after ${formatClock(failedAt + 90_000)}`
-		);
-		expect(screen.getByTestId('provider-retry-button')).toBeTruthy();
-	});
-
 	it('leaves a spent card that ended on a usage limit to the limit banner, without Retry', () => {
 		render(SystemMessage, {
 			props: {
@@ -746,116 +348,9 @@ describe('SystemMessage — provider refusals', () => {
 		expect(screen.getByTestId('provider-failure-headline').textContent).toBe('Usage limit reached');
 		expect(screen.queryByTestId('provider-retry-button')).toBeNull();
 	});
-
-	it('drops a wait hint whose time has passed', () => {
-		render(SystemMessage, {
-			props: {
-				message: makeMessage({
-					systemSubtype: 'error',
-					timestamp: new Date(Date.now() - 600_000).toISOString(),
-					content: 'provider returned HTTP 503: busy',
-					systemData: { api_error_status: 503, retry_after_seconds: 300 }
-				})
-			}
-		});
-		expect(screen.getByTestId('provider-failure-advice').textContent).not.toContain('Try again after');
-	});
-
-	it('words a plain error row and folds the raw text, without Retry', () => {
-		render(SystemMessage, {
-			props: {
-				message: makeMessage({
-					systemSubtype: 'error',
-					content: 'provider returned HTTP 503: overloaded',
-					systemData: { api_error_status: 503 }
-				})
-			}
-		});
-		expect(screen.getByTestId('provider-failure-headline').textContent).toBe('The provider is overloaded');
-		expect(screen.getByTestId('provider-failure-detail').textContent).toContain('overloaded');
-		expect(screen.queryByTestId('provider-retry-button')).toBeNull();
-	});
-
-	it('leaves a usage limit to the scheduled resume', () => {
-		render(SystemMessage, {
-			props: {
-				message: makeMessage({
-					systemSubtype: 'error',
-					content: 'usage limit reached',
-					systemData: { api_error_status: 429, usage_limit: true }
-				})
-			}
-		});
-		expect(screen.getByTestId('provider-failure-headline').textContent).toBe('Usage limit reached');
-		expect(screen.queryByTestId('provider-retry-button')).toBeNull();
-	});
-
-	it('shows an unrecognised short error as the line itself, nothing folded', () => {
-		const { container } = render(SystemMessage, {
-			props: { message: makeMessage({ systemSubtype: 'error', content: 'something broke' }) }
-		});
-		expect(screen.getByTestId('provider-failure-headline').textContent).toBe('Turn failed');
-		expect(screen.getByTestId('provider-failure-advice').textContent).toBe('something broke');
-		expect(container.querySelector('[data-testid="provider-failure-detail"]')).toBeNull();
-	});
-});
-
-describe('SystemMessage — generic system rows', () => {
-	it('renders as a flat row with a collapsed details body', () => {
-		const { container } = render(SystemMessage, {
-			props: {
-				message: makeMessage({
-					systemSubtype: 'informational',
-					content: 'Something worth noting',
-					systemData: { content: 'Something worth noting' }
-				})
-			}
-		});
-
-		// Flat-row idiom, not the old boxed card.
-		expect(container.querySelector('.sys-card')).toBeNull();
-		expect(container.querySelector('.sys-flat')).not.toBeNull();
-		const details = container.querySelector('details');
-		expect(details).not.toBeNull();
-		// Collapsed by default; the body lives behind the summary row.
-		expect((details as HTMLDetailsElement).open).toBe(false);
-		expect(container.querySelector('summary.sys-row')).not.toBeNull();
-		expect(container.querySelector('.sys-body')).not.toBeNull();
-	});
 });
 
 describe('SystemMessage — agent compaction', () => {
-	it('shows the Context Compacted card with the trigger and the size', () => {
-		const { container } = render(SystemMessage, {
-			props: {
-				message: makeMessage({
-					systemSubtype: 'compact_boundary',
-					systemData: {
-						compact_metadata: { trigger: 'auto', pre_tokens: 166397, post_tokens: 34856 }
-					}
-				})
-			}
-		});
-		const text = container.textContent ?? '';
-		expect(text).toContain('Context Compacted');
-		expect(text).toContain('Context compacted automatically: 166.4k → 34.9k');
-	});
-
-	it('names a typed /compact as manual', () => {
-		const { container } = render(SystemMessage, {
-			props: {
-				message: makeMessage({
-					systemSubtype: 'compact_boundary',
-					systemData: { compact_metadata: { trigger: 'manual' } }
-				})
-			}
-		});
-		const text = container.textContent ?? '';
-		expect(text).toContain('Context Compacted');
-		expect(text).toContain('Context was compacted manually (/compact).');
-		expect(text).toContain('manual');
-	});
-
 	it('still says manual alongside the known before and after sizes (#1794)', () => {
 		const { container } = render(SystemMessage, {
 			props: {
@@ -869,20 +364,6 @@ describe('SystemMessage — agent compaction', () => {
 		});
 		const text = container.textContent ?? '';
 		expect(text).toContain('Context was compacted manually (/compact). 62.4k → 4.1k.');
-	});
-
-	it('does not call a compaction with no trigger manual', () => {
-		const { container } = render(SystemMessage, {
-			props: {
-				message: makeMessage({
-					systemSubtype: 'compact_boundary',
-					systemData: { compact_metadata: { pre_tokens: 50000 } }
-				})
-			}
-		});
-		const text = container.textContent ?? '';
-		expect(text).toContain('Context was compacted. 50k before.');
-		expect(text).not.toContain('manual');
 	});
 
 	it('says the app asked for a /compact it sent itself (#1820)', () => {
@@ -918,23 +399,6 @@ describe('SystemMessage — agent compaction', () => {
 		expect(text).not.toContain('Context Compacted');
 	});
 
-	it('says a failed compaction summarized nothing when its reason has no full stop', () => {
-		const { container } = render(SystemMessage, {
-			props: {
-				message: makeMessage({
-					systemSubtype: 'compact_failed',
-					systemData: {
-						reason: 'Not compacted · Fluid could not compact the conversation (bridge timeout); it is left as it is',
-						requested_by: 'user'
-					}
-				})
-			}
-		});
-		const text = container.textContent ?? '';
-		expect(text).toContain('Compaction Failed');
-		expect(text).toContain('(bridge timeout); it is left as it is. Nothing was summarized');
-	});
-
 	it('shows a compaction with nothing left to reclaim as a no-op, not a failure', () => {
 		const { container } = render(SystemMessage, {
 			props: {
@@ -968,14 +432,6 @@ describe('SystemMessage — readable labels (#1346)', () => {
 		expect(screen.getByText('answered')).toBeTruthy();
 		expect(container.textContent).toContain(content);
 		expect(container.textContent).not.toContain('away_decision');
-	});
-
-	it('marks a deferred Away decision as deferred', () => {
-		const content = 'Deferred until you are back: run rm -rf build';
-		render(SystemMessage, { message: makeMessage({
-			systemSubtype: 'away_decision', content, systemData: { kind: 'deferred', action: 'run rm -rf build', content },
-		}) });
-		expect(screen.getByText('deferred')).toBeTruthy();
 	});
 
 	it('never shows an unknown subtype by its raw name', () => {

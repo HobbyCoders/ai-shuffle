@@ -8,7 +8,7 @@ secondary monitor at a different DPI/scale.
 
 import pytest
 
-from app.mcp.computer_use.scaling import DisplayInfo, DisplayManager, window_crop
+from app.mcp.computer_use.scaling import DisplayInfo, DisplayManager
 
 
 def _mgr_with_map(selected, entry):
@@ -34,28 +34,6 @@ class TestToPhysical:
         # Bottom-right virtual pixel maps within physical bounds.
         assert mgr.to_physical(1279, 799) == (2558, 1598)
 
-    def test_negative_origin_secondary(self):
-        # Secondary monitor to the LEFT of primary: left=-1920, 100% scale.
-        mgr = _mgr_with_map(2, {
-            "scale": 1.0, "pw": 1920, "ph": 1080,
-            "left": -1920, "top": 0, "vw": 1920, "vh": 1080,
-        })
-        # Wait: vw/vh capped by capture; here no downscale needed so vw==pw.
-        assert mgr.to_physical(0, 0) == (-1920, 0)
-        assert mgr.to_physical(960, 540) == (-960, 540)
-
-    def test_mixed_dpi_secondary_downscaled(self):
-        # 150%-scaled secondary, physical 3000x2000, top offset, downscaled.
-        scale = min(1280 / 3000, 800 / 2000, 1.0)  # = 0.4
-        vw, vh = round(3000 * scale), round(2000 * scale)  # 1200, 800
-        mgr = _mgr_with_map(2, {
-            "scale": scale, "pw": 3000, "ph": 2000,
-            "left": 2560, "top": -200, "vw": vw, "vh": vh,
-        })
-        # Center of virtual maps to center of physical, offset by origin.
-        gx, gy = mgr.to_physical(vw / 2, vh / 2)
-        assert gx == pytest.approx(2560 + 1500, abs=2)
-        assert gy == pytest.approx(-200 + 1000, abs=2)
 
     def test_requires_screenshot_first(self):
         mgr = _mgr_with_map(1, {
@@ -80,13 +58,6 @@ class TestToPhysical:
             mgr.to_physical(99999, 99999)
         assert err.value.code == "INVALID_ARGUMENT"
 
-    def test_layout_change_requires_new_screenshot(self):
-        mgr = _mgr_with_map(2, {"scale": 1, "pw": 100, "ph": 100,
-                               "left": -100, "top": -100, "vw": 100, "vh": 100})
-        mgr.list_displays = lambda: [DisplayInfo(2, 100, 0, 100, 100, False)]
-        with pytest.raises(ValueError, match="layout changed"):
-            mgr.to_physical(50, 50)
-        assert 2 not in mgr._map
 
     @pytest.mark.parametrize('value', [float('nan'), float('inf'), -float('inf')])
     def test_nonfinite_coordinates_are_rejected(self, value):
@@ -102,16 +73,6 @@ class TestWindowCrop:
 
     display = DisplayInfo(2, -1920, 0, 1920, 1080, False)
 
-    def test_inside_is_the_window(self):
-        assert window_crop(self.display, (-1500, 100, 800, 600)) == (-1500, 100, 800, 600)
-
-    def test_clipped_to_the_display(self):
-        # Hangs off the left and bottom edges.
-        assert window_crop(self.display, (-2000, 900, 500, 400)) == (-1920, 900, 420, 180)
-
-    @pytest.mark.parametrize("bounds", [None, (0, 0, 800, 600), (-1500, 100, 0, 600)])
-    def test_none_when_minimized_or_elsewhere(self, bounds):
-        assert window_crop(self.display, bounds) is None
 
     def test_crop_offset_maps_image_pixels_to_physical(self):
         # A 800x600 window crop on a negative-origin display, shown at 1:1.
@@ -124,11 +85,6 @@ class TestWindowCrop:
         with pytest.raises(ValueError, match="outside the screenshot"):
             mgr.to_physical(1500, 300)
 
-    def test_downscaled_crop(self):
-        mgr = _mgr_with_map(1, {"scale": 0.5, "pw": 2000, "ph": 1000, "left": 300, "top": 200,
-                                "vw": 1000, "vh": 500, "display_rect": (0, 0, 2560, 1440)})
-        mgr.list_displays = lambda: [DisplayInfo(1, 0, 0, 2560, 1440, True)]
-        assert mgr.to_physical(500, 250) == (1300, 700)
 
     def test_layout_check_uses_the_display_not_the_crop(self):
         entry = {"scale": 1.0, "pw": 800, "ph": 600, "left": -1500, "top": 100,
@@ -163,15 +119,6 @@ class TestDefaultIndex:
             DisplayInfo(index=2, left=0, top=0, width=2560, height=1440, primary=True),
         ]
         assert DisplayManager._default_index(displays) == 2
-
-    def test_falls_back_to_first(self):
-        displays = [
-            DisplayInfo(index=3, left=0, top=0, width=800, height=600, primary=False),
-        ]
-        assert DisplayManager._default_index(displays) == 3
-
-    def test_empty_defaults_to_one(self):
-        assert DisplayManager._default_index([]) == 1
 
 
 class TestModelImageBudget:

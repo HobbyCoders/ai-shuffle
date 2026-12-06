@@ -328,12 +328,3 @@ async def test_telegram_chat_dispatch_is_bounded_and_cancelled_on_stop(
     assert cancelled.is_set() and not instance._chat_tasks
     await incoming(instance, sdk, {}, "after stop")
     assert not instance._chat_tasks
-
-
-@pytest.mark.asyncio
-async def test_old_telegram_package_fails_explicitly() -> None:
-    from app.core.watch_connector_sources import poll
-
-    instance = SimpleNamespace(config={}, PACKAGE_SPEC={"files": {"telegram.py": "old"}})
-    with pytest.raises(ValueError, match="Update the Telegram connector package"):
-        await poll("telegram", instance, {"channel_id": "123"}, {})

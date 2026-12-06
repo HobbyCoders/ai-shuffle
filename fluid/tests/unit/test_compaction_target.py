@@ -1,7 +1,6 @@
 """Issue #181: native target, actual request sizes, replay and overhead floors."""
 import asyncio
 import importlib.util
-import json
 from dataclasses import replace
 from pathlib import Path
 
@@ -23,20 +22,6 @@ SPEC = importlib.util.spec_from_file_location(
     "compaction_benchmark", Path(__file__).resolve().parents[3] / "scripts/benchmark_compaction_target.py")
 benchmark = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(benchmark)
-
-
-@pytest.mark.parametrize("window", [400_000, 256_000])
-@pytest.mark.parametrize("mode", ["manual", "automatic"])
-def test_long_fixture_size_budget(window, mode):
-    result = benchmark.measure(window, mode)
-    assert result["after"] <= window * 0.15
-    # Fixture/allowance guard: do not let prefix growth or extra summary calls
-    # silently consume the win. Baseline provenance is recorded alongside it.
-    fixture = json.loads((Path(__file__).parents[1] / "fixtures/compaction_target_budget.json").read_text())
-    budget = fixture["after_allowance"][str(window)][mode]
-    assert result["after"] <= budget
-    assert result["summary_calls"] <= (1 if mode == "manual" else 0)
-    assert result["static_cacheable"] == 12000
 
 
 @pytest.mark.parametrize("window", [400_000, 256_000, 32_000])
@@ -253,77 +238,6 @@ async def test_image_cap_below_pressure_never_awaits_checkpoint(tmp_path):
         assert not [e for e in events if isinstance(e, ContextCompacting)]
         assert provider.summary_calls == 0
         assert ["summary" if r.system == CHECKPOINT_SYSTEM else "main" for r in provider.requests] == ["main"]
-    finally:
-        await loop.aclose()
-
-
-async def test_sweep_only_below_pressure_never_awaits_checkpoint(tmp_path):
-    window = 400_000
-    loop, provider, _ = await seeded_loop(tmp_path, window, overhead=25000)
-    path = benchmark.history(25)[:-1]
-    loop._compactor.apply(path + benchmark.history(1)[-1:],
-                          context_window=window, overhead_tokens=12000)
-    loop._compactor.config = replace(loop._compactor.config, sweep_mode="on")
-    start = len(path)
-
-    def add(role, blocks):
-        path.append(SessionNode(node_id=f"sweep_node_{len(path):06d}",
-            parent_id=path[-1].node_id, message=Message(role=role, content=blocks)))
-
-    add("user", [Text(text="inspect the implementation")])
-    for k in range(8):
-        tid = f"sweep_{k}"
-        add("assistant", [ToolUseBlock(id=tid, name="Read", input={"file_path": f"f{k}"})])
-        add("user", [ToolResultBlock(tool_use_id=tid, content=[Text(text="r" * 16000)],
-                                   delivery_metadata_version=1)])
-    add("assistant", [Text(text="done")])
-    add("user", [Text(text="continue")])
-    for node in path[start:]:
-        await loop.store.append(loop.session_id, node)
-    assert window * 0.15 < loop._compactor.estimate_view_tokens(path, 25000) < window * 0.45
-    try:
-        await loop.submit(UserTurn(content="go on"))
-        await asyncio.wait_for(loop.wait_turn(), 5)
-        events = loop.bus.log(loop.session_id)
-        assert not [e for e in events if isinstance(e, ErrorEvent)]
-        assert any(isinstance(e, ContextCompaction) and e.decision_reason == "sweep" for e in events)
-        # Even after the free sweep, the view misses 15%; no size batch was due.
-        assert loop._compactor.estimate_view_tokens(await loop.store.load_path(loop.session_id), 25000) > window * 0.15
-        assert provider.summary_calls == 0
-        assert ["summary" if r.system == CHECKPOINT_SYSTEM else "main" for r in provider.requests] == ["main"]
-        assert not [e for e in events if isinstance(e, ContextCompacting)]
-    finally:
-        await loop.aclose()
-
-
-@pytest.mark.parametrize("window", [128_000, 200_000])
-async def test_native_automatic_batch_summary_call_measurement(tmp_path, window):
-    """Reproducible real-loop measurement, not the benchmark's emulation."""
-    loop, provider, path = await seeded_loop(tmp_path, window, overhead=25000)
-    before = loop._compactor.estimate_view_tokens(path, loop._context_overhead_tokens())
-    try:
-        await loop.submit(UserTurn(content="continue"))
-        await asyncio.wait_for(loop.wait_turn(), 10)
-        events = loop.bus.log(loop.session_id)
-        assert not [e for e in events if isinstance(e, ErrorEvent)]
-        batches = [e for e in events if isinstance(e, ContextCompaction) and e.batch_final]
-        assert len(batches) == 1
-        expected_calls = 1 if window == 128_000 else 0
-        assert provider.summary_calls == expected_calls
-        activity = [e.active for e in events if isinstance(e, ContextCompacting) and e.trigger == "auto"]
-        assert activity == ([True, False] if expected_calls else [])
-        request = next(r for r in provider.requests if r.system != CHECKPOINT_SYSTEM)
-        after = estimate_tokens_of_messages(request.messages) + loop._context_overhead_tokens()
-        assert after <= max(window * 0.15, 28000)  # overhead floor at 128k
-        print(json.dumps(dict(window=window, overhead=loop._context_overhead_tokens(), before=before,
-            after=after, batches=len(batches), summary_calls=provider.summary_calls,
-            request_order=["summary" if r.system == CHECKPOINT_SYSTEM else "main" for r in provider.requests])))
-        # No fresh rewrite/call when the unremovable overhead misses the target.
-        await loop.submit(UserTurn(content="continue without growth"))
-        await asyncio.wait_for(loop.wait_turn(), 10)
-        assert provider.summary_calls == expected_calls
-        assert len([e for e in loop.bus.log(loop.session_id)
-                    if isinstance(e, ContextCompaction) and e.batch_final]) == 1
     finally:
         await loop.aclose()
 

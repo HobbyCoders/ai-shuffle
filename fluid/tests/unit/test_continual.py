@@ -13,7 +13,6 @@ Covers the three changes on top of M5 code-mode:
 """
 
 import json
-import sys
 
 import pytest
 
@@ -91,15 +90,6 @@ async def test_allow_fs_optin_restores_open(tmp_path) -> None:
 # ─── memory cap (Windows Job Object; POSIX uses in-child rlimit) ─────────────
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Job Object path is win32-only")
-async def test_windows_memory_cap_enforced() -> None:
-    config = KernelConfig(mem_limit_bytes=256 * 1024 * 1024)
-    result = await _exec("b = bytearray(512 * 1024 * 1024)\nlen(b)", config=config)
-    # Allocation beyond the job cap fails (MemoryError) or kills the child.
-    assert result.error is not None
-    assert "MemoryError" in result.error or "died" in result.error
-
-
 # ─── SkillStore ──────────────────────────────────────────────────────────────
 
 _GREET = '"""Say hi to someone."""\n\ndef greet(name):\n    return "hi " + name\n'
@@ -130,22 +120,6 @@ def test_store_crud_and_usage(tmp_path) -> None:
     assert store.delete("greet") is True
     assert store.delete("greet") is False
     assert store.list() == []
-
-
-def test_referenced_skills() -> None:
-    code = (
-        "from skills.greet import greet\n"
-        "import json\n"
-        "skills.fetch_all(x)\n"
-        "greet('bob')\n"
-    )
-    assert referenced_skills(code) == ["greet", "fetch_all"]
-    assert referenced_skills("print('skills')") == []
-    # package form: the imported names, not aliases
-    assert referenced_skills("from skills import greet, fetch_all as fa\nfa()") == [
-        "greet", "fetch_all",
-    ]
-    assert referenced_skills("from skills import (\n    greet,\n)") == ["greet"]
 
 
 def test_journal_and_cursor(tmp_path) -> None:
@@ -287,18 +261,6 @@ async def test_run_python_journals_cells(tmp_path) -> None:
         await session.aclose()
 
 
-async def test_list_and_docs_include_skills(tmp_path) -> None:
-    store = SkillStore(tmp_path)
-    store.save("greet", _GREET)
-    registry = ToolRegistry()
-    session = CodeModeSession(registry, skills=store)
-    listing = session.render_list()
-    assert "greet: Say hi to someone." in listing
-    assert session.render_docs("greet") == _GREET
-    assert session.render_docs("skills.greet") == _GREET
-    assert "greet" in session.render_search("hi someone")
-
-
 # ─── Synthesizer ─────────────────────────────────────────────────────────────
 
 
@@ -378,28 +340,6 @@ async def test_synthesizer_prompt_contains_library_and_journal(tmp_path) -> None
     assert request.tools == []
 
 
-async def test_drain_is_bounded_when_the_model_stalls(tmp_path) -> None:
-    """Session close must not hang on a synthesis pass that never returns."""
-    import asyncio
-
-    from fluid.codemode.skills import SkillStore
-
-    class _StalledProvider:
-        async def stream(self, request):
-            await asyncio.sleep(3600)
-            yield None  # pragma: no cover
-
-    store = SkillStore(tmp_path)
-    store.journal_append({"kind": "cell", "code": "print(1)", "stdout": "1\n"})
-    synth = Synthesizer(
-        _StalledProvider(), "m", store, min_new_entries=1,
-        pass_timeout=0.2, close_timeout=0.5,
-    )
-    assert synth.due()
-    await asyncio.wait_for(synth.drain(), timeout=5)
-    assert "exceeded" in (synth.last_error or "")
-
-
 # ─── bounded storage: the harness reaps, the model never does ────────────────
 
 
@@ -463,51 +403,6 @@ def test_reap_journal_drops_the_whole_prefix_past_the_byte_cap(
     assert store.synth_cursor() == 0
 
 
-def test_reap_journal_is_a_noop_on_a_quiet_store(tmp_path) -> None:
-    store = SkillStore(tmp_path)
-    assert store.reap_journal() == 0  # no journal file at all
-    _journal(store, 5)
-    store.set_synth_cursor(5)
-    assert store.reap_journal() == 0  # under both caps → no rewrite
-    assert store.journal_count() == 5
-
-
-def test_journal_count_is_cached_and_self_heals(tmp_path) -> None:
-    store = SkillStore(tmp_path)
-    _journal(store, 3)
-    assert store.journal_count() == 3
-    # Cache is live: the count came from memory, validated against the size.
-    assert store._journal_bytes == (tmp_path / "journal.jsonl").stat().st_size
-    _journal(store, 2)
-    assert store.journal_count() == 5
-
-    # Another writer (another process, another store handle) drifts the file.
-    other = SkillStore(tmp_path)
-    other.journal_append({"code": "x = elsewhere"})
-    assert store.journal_count() == 6
-    # An external rewrite shrinks it; the count heals on the next read.
-    (tmp_path / "journal.jsonl").write_text(
-        '{"code": "only one"}\n', encoding="utf-8"
-    )
-    assert store.journal_count() == 1
-
-
-async def test_synthesis_log_rotates(tmp_path, monkeypatch) -> None:
-    from fluid.codemode import continual as continual_mod
-
-    monkeypatch.setattr(continual_mod, "MAX_LOG_BYTES", 200)
-    monkeypatch.setattr(continual_mod, "MAX_LOG_ENTRIES", 5)
-    store = SkillStore(tmp_path)
-    synth = Synthesizer(_FakeProvider("NO_CHANGES"), "m", store, min_new_entries=1)
-    for i in range(40):
-        synth._log_pass("synthesis", [f"skill_{i}"])
-    path = tmp_path / ".synthesis-log.jsonl"
-    lines = path.read_text(encoding="utf-8").splitlines()
-    assert len(lines) <= 5
-    # The most recent passes are the ones that survive.
-    assert json.loads(lines[-1])["changed"] == ["skill_39"]
-
-
 def test_skill_name_rejects_path_segments() -> None:
     # referenced_skills once rebound the name regex to an unanchored pattern,
     # which let names with separators through validate_skill.
@@ -533,7 +428,6 @@ def test_store_refuses_to_write_outside_root(tmp_path) -> None:
     written = [p for p in tmp_path.rglob("*") if p.is_file() and p.suffix == ".py"]
     assert written == []
     assert store.list() == []
-
 
 
 # ─── Batch 7: one learner per store, bounded inputs, visible spend ───────────

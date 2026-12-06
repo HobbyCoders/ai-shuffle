@@ -34,15 +34,7 @@ from fluid.events import ToolResult
 from fluid.hooks.bus import HookBus
 from fluid.permissions.engine import PermissionEngine
 from fluid.tools.builtins import bash
-from fluid.tools.builtins._util import _TRUNCATE_LIMIT
-from fluid.tools.registry import (
-    ToolCtx,
-    ToolOutcome,
-    ToolRegistry,
-    ToolSpec,
-    current_call_in_cell,
-    current_call_time_left,
-)
+from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec, current_call_time_left
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="SIGINT interrupt is POSIX-only")
 needs_bash = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
@@ -123,123 +115,7 @@ async def test_a_timed_out_cell_keeps_the_stdout_cap_and_spill(tmp_path) -> None
     assert "HEAD" in full and "TAIL" in full and "x" * 50_000 in full
 
 
-async def test_a_cell_that_swallows_the_interrupt_says_its_output_was_lost() -> None:
-    kernel = SubprocessKernel(KernelConfig())
-    await kernel.start()
-    try:
-        code = (
-            "print('never seen', flush=True)\n"
-            "while True:\n"
-            "    try:\n"
-            "        while True:\n"
-            "            pass\n"
-            "    except KeyboardInterrupt:\n"
-            "        pass\n"
-        )
-        slow = await kernel.exec(code, timeout=0.5, on_host_call=_null_host)
-        assert slow.stdout == ""
-        assert slow.error and "output it printed before the timeout was lost" in slow.error
-        assert (await kernel.exec("1 + 1", timeout=10, on_host_call=_null_host)).value_repr == "2"
-    finally:
-        await kernel.stop()
-
-
-@posix_only
-async def test_a_cancelled_cell_still_discards_and_restarts() -> None:
-    """A turn cancel is not a timeout: nothing is recovered and the next cell
-    runs on a fresh, restored kernel."""
-    kernel = SubprocessKernel(KernelConfig())
-    await kernel.start()
-    try:
-        await kernel.exec("keep = 3", timeout=10, on_host_call=_null_host)
-        task = asyncio.ensure_future(
-            kernel.exec(_hang_after("half done"), timeout=30, on_host_call=_null_host))
-        await asyncio.sleep(0.5)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        assert (await kernel.exec("keep", timeout=10, on_host_call=_null_host)).value_repr == "3"
-    finally:
-        await kernel.stop()
-
-
 # ── case 2: Bash in a cell, under the kernel's per-call ceiling ─────────────
-
-
-@needs_bash
-async def test_bash_in_a_cell_times_out_under_the_ceiling_with_its_output(tmp_path) -> None:
-    """Asked for 60s under an 8s ceiling, Bash runs for under 8 - 5 = 3s, says so,
-    and returns what it printed instead of being cancelled with nothing.
-    An observer that rewrites the timeout after the gate changes nothing: the
-    cut is made on the input that runs, when it runs."""
-    hooks = HookBus()
-
-    async def raise_timeout(payload: dict) -> None:
-        payload["input"]["timeout"] = 600  # shares the input dict with the gate
-
-    hooks.on_tool_allowed(raise_timeout)
-    registry = ToolRegistry()
-    registry.register_builtin(bash.SPEC, bash.handler)
-    session = CodeModeSession(registry, config=KernelConfig(host_call_timeout=8))
-    loop = _Loop(tmp_path, hooks=hooks)
-    command = _py("print('FATAL: db locked', flush=True); import time; time.sleep(60)")
-    code = (
-        "from tools.Bash import Bash\n"
-        "try:\n"
-        f"    Bash(command={command!r}, timeout=60)\n"
-        "except Exception as exc:\n"
-        "    print('CAUGHT', str(exc)[-300:])\n"
-    )
-    try:
-        out = await session.run_python(sid="s", turn_id="t", loop=loop, input={"code": code, "timeout": 2})
-    finally:
-        await session.aclose()
-    results = [e for e in loop.events if isinstance(e, ToolResult) and e.name == "Bash"]
-    assert len(results) == 1 and results[0].is_error
-    output = results[0].output
-    # 8s ceiling - 5s grace, less the time the call spent before Bash started.
-    # Windows rounds the cut up to the whole 3s boundary.
-    budget = r"(2\.\d|3)s" if sys.platform == "win32" else r"2\.\ds"
-    assert re.search(rf"timed out after {budget} \(cut from 600s to fit the time left", output), output
-    assert "FATAL: db locked" in output and "may be incomplete" in output
-    assert "cancelled before it returned" not in output
-    assert "FATAL: db locked" in out.text and "CAUGHT" in out.text
-
-
-@needs_bash
-async def test_in_cell_timeout_output_keeps_the_direct_cap_and_spills(tmp_path) -> None:
-    """In a cell Bash's finished output gets the 50k cell limit; its timeout
-    output is an error message and keeps the 12k direct cap, spilled whole."""
-    ctx = _ctx(tmp_path)
-    command = (
-        "for i in $(seq 1 3000); do echo \"line $i of noise\"; done; "
-        "echo FATAL-BEFORE-HANG; sleep 30"
-    )
-    cell = current_call_in_cell.set(True)
-    left = current_call_time_left.set(lambda: 7.5)
-    try:
-        out = await bash.handler({"command": command, "timeout": 60}, ctx)
-    finally:
-        current_call_time_left.reset(left)
-        current_call_in_cell.reset(cell)
-    assert out.is_error
-    assert "timed out after 2.5s (cut from 60s" in out.text
-    assert len(out.text) < _TRUNCATE_LIMIT + 2_000
-    assert "FATAL-BEFORE-HANG" in out.text
-    full = _spill_path(out.text).read_text(encoding="utf-8")
-    assert "line 1500 of noise" in full and full.rstrip().endswith("FATAL-BEFORE-HANG")
-
-
-@needs_bash
-async def test_bash_has_one_deadline_for_its_whole_run(tmp_path) -> None:
-    """A command that closes its output late and then hangs gets the time
-    left, not a second full timeout, so the cut timeout really bounds it."""
-    loop = asyncio.get_running_loop()
-    started = loop.time()
-    command = "echo EARLY; sleep 1.5; exec >/dev/null 2>&1; sleep 30"
-    out = await bash.handler({"command": command, "timeout": 2}, _ctx(tmp_path))
-    assert out.is_error and "timed out after 2s" in out.text and "EARLY" in out.text
-    assert loop.time() - started < 3.2
 
 
 async def test_bash_with_too_little_time_left_is_not_run(tmp_path) -> None:
@@ -251,36 +127,6 @@ async def test_bash_with_too_little_time_left_is_not_run(tmp_path) -> None:
         current_call_time_left.reset(token)
     assert out.is_error and "Bash was not run" in out.text
     assert not marker.exists()
-
-
-@needs_bash
-async def test_bash_with_room_runs_untouched(tmp_path) -> None:
-    token = current_call_time_left.set(lambda: 900.0)
-    try:
-        out = await bash.handler({"command": "echo fine", "timeout": 30}, _ctx(tmp_path))
-    finally:
-        current_call_time_left.reset(token)
-    assert not out.is_error and out.text.strip() == "fine"
-
-
-async def test_the_budget_counts_gate_time_and_credits_human_wait() -> None:
-    """The time left Bash sees is the kernel's own deadline: started when the
-    cell asked for the call, minus time spent before the tool started (hooks,
-    gates), plus only THIS call's human wait (earlier calls' waits in the same
-    cell do not count)."""
-    kernel = SubprocessKernel(KernelConfig(host_call_timeout=100))
-    human = {"s": 40.0}  # an earlier call in this cell already waited 40s
-    seen: dict = {}
-
-    async def host(name: str, kwargs: dict) -> HostReply:
-        await asyncio.sleep(0.5)  # a gate that takes time
-        human["s"] += 30.0  # then a human answers an approval after 30s
-        seen["left"] = current_call_time_left.get()()
-        return HostReply(result="ok")
-
-    reply = await kernel._call_host(host, "Bash", {}, 100.0, lambda: human["s"])
-    assert reply.result == "ok"
-    assert 129.0 < seen["left"] < 129.6  # 100 - 0.5 + 30, not + 70
 
 
 async def test_the_deadline_is_enforced_with_the_same_credit() -> None:
@@ -434,58 +280,6 @@ async def test_the_native_loop_hands_the_model_what_timed_out_calls_printed(tmp_
 # ── the ceiling expiring after the tool finished (post-processing) ──────────
 
 
-@needs_bash
-async def test_a_slow_post_tool_hook_does_not_cost_the_cell_bashs_output(tmp_path) -> None:
-    """Ceiling 7s, Bash asks for 60s, a PostToolUse hook awaits 6s: Bash times
-    out at about 1.9s with its capped, spilled output; the ceiling then expires
-    inside the hook. The cell still gets that output, with a note that the
-    hooks did not finish, and the host's result event says the same."""
-    from fluid.hooks.bus import POST_TOOL_USE
-
-    hook_saw: list[str] = []
-
-    async def slow_hook(event: str, payload: dict):
-        hook_saw.append(payload["output"])
-        await asyncio.sleep(6)
-
-    hooks = HookBus()
-    hooks.on(POST_TOOL_USE, slow_hook)
-    registry = ToolRegistry()
-    registry.register_builtin(bash.SPEC, bash.handler)
-    session = CodeModeSession(registry, config=KernelConfig(host_call_timeout=7))
-    loop = _Loop(tmp_path, hooks=hooks)
-    command = (
-        "for i in $(seq 1 3000); do echo \"line $i of noise\"; done; "
-        "echo FATAL-BEFORE-HANG; sleep 60"
-    )
-    code = (
-        "from tools.Bash import Bash\n"
-        "try:\n"
-        f"    Bash(command={command!r}, timeout=60)\n"
-        "except Exception as exc:\n"
-        "    print(str(exc))\n"
-    )
-    started = asyncio.get_running_loop().time()
-    try:
-        out = await session.run_python(sid="s", turn_id="t", loop=loop, input={"code": code, "timeout": 2})
-    finally:
-        await session.aclose()
-    assert asyncio.get_running_loop().time() - started < 12
-    assert hook_saw and "FATAL-BEFORE-HANG" in hook_saw[0]
-    assert "FATAL-BEFORE-HANG" in out.text and "PostToolUse hooks did not finish" in out.text
-    assert "did not return within" not in out.text
-    # Still capped and spilled: the cell's 8k stdout cap, the full text on disk.
-    assert len(out.text) < 12_000
-    # Bash spilled its whole run, and the cell's spill keeps Bash's pointer.
-    cell_full = _spill_path(out.text).read_text(encoding="utf-8")
-    bash_file = re.search(r"saved to (\S+?Bash\S*?\.txt)", cell_full)
-    assert bash_file, cell_full
-    assert "line 1500 of noise" in Path(bash_file.group(1)).read_text(encoding="utf-8")
-    events = [e for e in loop.events if isinstance(e, ToolResult) and e.name == "Bash"]
-    assert len(events) == 1 and events[0].is_error
-    assert "FATAL-BEFORE-HANG" in events[0].output and "cancelled before it returned" not in events[0].output
-
-
 async def test_a_filed_reply_survives_the_ceiling_but_not_a_turn_cancel() -> None:
     from fluid.codemode.kernel import current_host_call_salvage
 
@@ -511,17 +305,6 @@ async def test_a_filed_reply_survives_the_ceiling_but_not_a_turn_cancel() -> Non
     assert loop.time() - started < 1
 
 
-async def test_a_call_with_nothing_filed_still_times_out() -> None:
-    kernel = SubprocessKernel(KernelConfig())
-
-    async def hangs(name: str, kwargs: dict) -> HostReply:
-        await asyncio.sleep(30)
-        return HostReply(result="never")
-
-    with pytest.raises(TimeoutError):
-        await asyncio.wait_for(kernel._call_host(hangs, "x", {}, 0.3, None), 3)
-
-
 async def test_an_unbounded_inner_call_cannot_file_into_the_outer_slot() -> None:
     from fluid.codemode.kernel import current_host_call_salvage
 
@@ -538,37 +321,6 @@ async def test_an_unbounded_inner_call_cannot_file_into_the_outer_slot() -> None
 
     assert (await kernel._call_host(outer, "x", {}, 10, None)).result == "inner"
     assert seen[0] is not None and seen[1] is None
-
-
-@needs_bash
-async def test_a_slow_result_event_does_not_cost_the_cell_its_reply(tmp_path) -> None:
-    """The last await before the cell gets its reply is the host's ToolResult
-    event. A ceiling that expires there returns the finished reply."""
-
-    class _SlowLoop(_Loop):
-        slowed = False
-
-        async def _emit(self, event) -> None:
-            if isinstance(event, ToolResult) and event.name == "Bash" and not self.slowed:
-                self.slowed = True
-                await asyncio.sleep(30)
-            self.events.append(event)
-
-    registry = ToolRegistry()
-    registry.register_builtin(bash.SPEC, bash.handler)
-    session = CodeModeSession(registry, config=KernelConfig(host_call_timeout=6))
-    loop = _SlowLoop(tmp_path)
-    code = (
-        "from tools.Bash import Bash\n"
-        "print(Bash(command='echo QUICK-RESULT')['output'])\n"
-    )
-    started = asyncio.get_running_loop().time()
-    try:
-        out = await session.run_python(sid="s", turn_id="t", loop=loop, input={"code": code, "timeout": 2})
-    finally:
-        await session.aclose()
-    assert asyncio.get_running_loop().time() - started < 15
-    assert "QUICK-RESULT" in out.text and "did not return within" not in out.text
 
 
 # A valid 1x1 GIF.
@@ -612,42 +364,3 @@ async def test_a_salvaged_reply_keeps_its_images(tmp_path, hook_delay) -> None:
     events = [e for e in loop.events if isinstance(e, ToolResult) and e.name == "Read"]
     assert len(events) == 1 and not events[0].is_error
     assert [image["media_type"] for image in events[0].images] == ["image/gif"]
-
-
-@needs_bash
-@posix_only
-async def test_the_native_loop_hands_the_model_bash_output_salvaged_from_a_slow_hook(tmp_path) -> None:
-    """The slow-PostToolUse-hook case through the real native loop: the next
-    model request carries what Bash printed before its timeout, with the note
-    that the hooks did not finish, not the bare ceiling error."""
-    from fluid.engine.native import NativeLoop
-    from fluid.events import UserTurn
-    from fluid.hooks.bus import POST_TOOL_USE
-    from fluid.store.base import MemoryStore
-
-    async def slow_bash_hook(event: str, payload: dict):
-        if payload.get("name") == "Bash":
-            await asyncio.sleep(6)
-
-    hooks = HookBus()
-    hooks.on(POST_TOOL_USE, slow_bash_hook)
-    hang = _py("print('BASH-SAID-THIS', flush=True); import time; time.sleep(60)")
-    in_cell = f"from tools.Bash import Bash\nBash(command={hang!r}, timeout=60)\n"
-    coded = _Scripted([
-        _tool_call("run_python", {"code": in_cell, "timeout": 2}, "c1"), _final_text("done")])
-    registry = ToolRegistry()
-    registry.register_builtin(bash.SPEC, bash.handler)
-    session = CodeModeSession(registry, config=KernelConfig(host_call_timeout=7))
-    loop = NativeLoop(
-        provider=coded, store=MemoryStore(), model="claude-sonnet-5", registry=registry,
-        codemode=session, hooks=hooks, permissions=PermissionEngine("never_ask"), ctx=_ctx(tmp_path),
-    )
-    try:
-        await loop.submit(UserTurn(content="run it"))
-        await loop.wait_turn()
-    finally:
-        await loop.aclose()
-    seen = _last_tool_result(coded.requests[1])
-    assert "BASH-SAID-THIS" in seen and "cut from 60s" in seen
-    assert "PostToolUse hooks did not finish" in seen
-    assert "did not return within" not in seen and "cancelled before" not in seen

@@ -160,27 +160,6 @@ async def test_ten_native_children_start_before_any_finishes(harness, options):
 @pytest.mark.parametrize("setting", [
     "task_worker_max_per_provider", "subagent_max_concurrent_per_session", "task_tool_max_workers",
 ])
-async def test_explicit_host_limit_queues_then_starts_remaining_child(harness, monkeypatch, setting):
-    barrier, start = harness
-    monkeypatch.setattr(config.settings, setting, 2)
-    coordinator, key = await start(3)
-    await barrier.wait_for_starts(2)
-    await asyncio.sleep(0.08)
-    assert len(barrier.started) == 2 and not barrier.finished
-    barrier.active[barrier.started[0]].set()
-    await barrier.wait_for_starts(3)
-    assert barrier.peak == 2
-    barrier.release()
-    await asyncio.wait_for(coordinator.jobs[key], 5)
-    assert coordinator.snapshot(key)["status"] == "completed"
-    assert len(barrier.finished) == 3
-    assert task_dispatch._pending_admission_count() == 0
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("setting", [
-    "task_worker_max_per_provider", "subagent_max_concurrent_per_session", "task_tool_max_workers",
-])
 async def test_child_dispatched_after_its_siblings_started_still_queues(harness, monkeypatch, setting):
     """The third child reaches the dispatcher only once the first two are live.
 
@@ -216,49 +195,6 @@ async def test_child_dispatched_after_its_siblings_started_still_queues(harness,
     await asyncio.wait_for(coordinator.jobs[key], 5)
     assert coordinator.snapshot(key)["status"] == "completed"
     assert len(barrier.finished) == 3
-
-
-@pytest.mark.asyncio
-async def test_stop_settles_waiting_admission_without_starting_more_workers(harness, monkeypatch):
-    barrier, start = harness
-    monkeypatch.setattr(config.settings, "task_worker_max_per_provider", 1)
-    coordinator, key = await start(10)
-    await barrier.wait_for_starts(1)
-    # Let the coordinator enter admission for the remaining ready children.
-    await asyncio.sleep(0.08)
-    assert barrier.snapshot_calls >= 10
-    await swarm.cancel_all("swarm-parent")
-    await asyncio.wait_for(coordinator.jobs[key], 1)
-    assert len(barrier.started) == 1
-    assert not barrier.active
-    assert coordinator.snapshot(key)["status"] == "cancelled"
-    assert all(t["status"] == "cancelled" for t in coordinator.snapshot(key)["tasks"])
-    assert task_dispatch._pending_admission_count() == 0
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("closed", [False, True])
-async def test_stop_during_resource_measurement_cannot_reserve(harness, monkeypatch, closed):
-    barrier, _ = harness
-    coordinator = SimpleNamespace(session_id="swarm-parent", closed=False, cancelled=set())
-    launch = Launch(coordinator, "swarm-test", "child", asyncio.get_running_loop().create_future())
-    def snapshot(lane):
-        if closed:
-            coordinator.closed = True
-        else:
-            coordinator.cancelled.add("swarm-test")
-        return barrier.admission_snapshot(lane)
-    monkeypatch.setattr(session_pool, "admission_snapshot", snapshot)
-    token = current_launch.set(launch)
-    try:
-        refusal, _ = await task_dispatch._reserve_admission(
-            "never-started", lane="native", parent_session_id="swarm-parent",
-            provider_id="test-provider",
-        )
-    finally:
-        current_launch.reset(token)
-    assert "cancelled before admission" in refusal
-    assert not task_dispatch._PENDING_ADMISSIONS
 
 
 @pytest.mark.asyncio

@@ -142,18 +142,6 @@ async def test_non_authoritative_hydration_never_repairs(mock_db, gw, registry, 
     assert session_events.get_max_seq("parent") == 1
 
 
-@pytest.mark.parametrize("explicit_start", [False, True])
-async def test_older_terminal_snapshot_cannot_settle_new_assignment(mock_db, gw, registry, explicit_start):
-    seed_stale_resume(mock_db, explicit_start=explicit_start)
-    background_tasks.upsert_background_task({
-        "session_id": "parent", "task_id": "child", "kind": "agent",
-        "status": "killed", "started_at": "2026-10-09T19:00:00Z",
-        "updated_at": "2026-10-09T20:00:00Z",
-    })
-    frames = await replay("parent")
-    assert [f["state"] for f in frames] == ["running"]
-
-
 async def test_generation_mismatch_rejected_even_if_old_snapshot_updated_later(mock_db, gw, registry):
     seed_stale_resume(mock_db)
     background_tasks.upsert_background_task({

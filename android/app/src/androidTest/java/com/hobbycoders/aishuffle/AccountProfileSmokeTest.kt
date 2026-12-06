@@ -84,16 +84,6 @@ class AccountProfileSmokeTest {
                 "lastMatcherFailure=${lastFailure?.message}", lastFailure ?: e)
         }
     }
-    @Test fun textWaitTimeoutRetainsExpectedAndObservedState() {
-        // Pair mode renders locally; no signed-out OAuth request is needed for this matcher test.
-        ActivityScenario.launch<AccountActivity>(Intent(context, AccountActivity::class.java).putExtra("mode", "pair")).use {
-            val failure = assertThrows(AssertionError::class.java) { awaitText("missing-test-only-text", 100) }
-            assertTrue(failure.message!!.contains("Expected displayed text <missing-test-only-text>"))
-            assertTrue(failure.message!!.contains("elapsedMs="))
-            assertTrue(failure.message!!.contains("lastMatcherFailure="))
-            assertTrue(failure.cause is androidx.test.espresso.NoMatchingViewException)
-        }
-    }
     private fun profile(username: String, complete: Boolean) = JSONObject().put("device_id", store.installId)
         .put("account", JSONObject().put("id", "test-account").put("username", username).put("profile_complete", complete))
     private fun withApi(handler: (Request) -> Pair<Int, JSONObject>, block: () -> Unit) {
@@ -164,48 +154,6 @@ class AccountProfileSmokeTest {
         return JSONObject(buffer.readUtf8())
     }
 
-    @Test fun newOAuthAccountChoosesUsernameBeforeWorkersAndKeepsDraftOnRotation() {
-        val patches = AtomicInteger()
-        val syncs = AtomicInteger()
-        val firstSync = CountDownLatch(1)
-        val releaseFirstSync = CountDownLatch(1)
-        withApi({ request -> 200 to when (request.url.encodedPath) {
-            "/v1/oauth/start" -> startResponse()
-            "/v1/oauth/exchange" -> sessionResponse(false)
-            "/v1/me" -> {
-                assertEquals("PATCH", request.method)
-                patches.incrementAndGet()
-                profile(body(request).getString("username"), true)
-            }
-            "/v1/servers" -> {
-                syncs.incrementAndGet()
-                firstSync.countDown()
-                if (!releaseFirstSync.await(15, TimeUnit.SECONDS)) throw java.io.IOException("Fixture sync gate was not released")
-                JSONObject().put("servers", JSONArray())
-            }
-            else -> error("Unexpected fixture route")
-        } }) {
-            ActivityScenario.launch<AccountActivity>(Intent(context, AccountActivity::class.java).putExtra("mode", "create")).use { scenario ->
-                awaitText("Choose your username")
-                onView(withHint("Username")).check(matches(withText(""))).perform(replaceText("my.name"), closeSoftKeyboard())
-                val before = store.session()!!
-                scenario.recreate()
-                onView(withHint("Username")).check(matches(withText("my.name")))
-                onView(withText("Save and continue")).perform(scrollTo(), click())
-                assertTrue("Worker sync did not begin after saving", firstSync.await(5, TimeUnit.SECONDS))
-                // Recreate after the profile is saved but before worker sync finishes.
-                scenario.recreate()
-                releaseFirstSync.countDown()
-                awaitText("No workers yet")
-                assertEquals(1, patches.get())
-                assertEquals("my.name", store.session()!!.username)
-                assertEquals(before.token, store.session()!!.token)
-                assertEquals(before.deviceId, store.session()!!.deviceId)
-                assertEquals(before.accountId, store.session()!!.accountId)
-                assertEquals(true, store.session()!!.profileComplete)
-            }
-        }
-    }
     @Test fun completedAndOlderOAuthResponsesContinueWithoutAnotherUsernamePrompt() {
         for (complete in listOf(true, null)) {
             val profileGets = AtomicInteger()

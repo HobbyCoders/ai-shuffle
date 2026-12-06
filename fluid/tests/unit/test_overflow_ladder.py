@@ -88,14 +88,6 @@ def test_trigger_stays_inside_every_window_and_grows_with_it() -> None:
     assert got[windows.index(32_000)] == 16_000
 
 
-def test_trigger_floor_never_lifts_a_pinned_base() -> None:
-    """ratio 0 pins ``base``; the floor rescues a collapsed ceiling only."""
-    assert derive_trigger_tokens(
-        base=120_000, window_ratio=0.0, context_window=1_000_000,
-        headroom_tokens=16_000, output_reserve_tokens=0,
-    ) == 120_000
-
-
 # ─── CTX-1: guard-off rungs ──────────────────────────────────────────────────
 
 

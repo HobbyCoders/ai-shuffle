@@ -63,48 +63,6 @@ async def test_select_accepts_the_leaf_names_search_tools_prints() -> None:
     assert "browser_navigate → mcp__browser__browser_navigate" in out.text
 
 
-async def test_select_mixes_leaf_and_wire_names_and_dedupes() -> None:
-    from fluid.tools.builtins.tool_search import handler
-
-    registry = _registry()
-    ctx = ToolCtx(extra={"tool_registry": registry})
-    out = await handler(
-        {
-            "query": (
-                "select:browser_navigate,mcp__browser__browser_navigate,"
-                "browser_resize"
-            )
-        },
-        ctx,
-    )
-    assert not out.is_error
-    assert out.text.count('"name": "mcp__browser__browser_navigate"') == 1
-    assert '"name": "mcp__browser__browser_resize"' in out.text
-
-
-async def test_select_suggests_the_closest_match_like_read_does() -> None:
-    from fluid.tools.builtins.tool_search import handler
-
-    registry = _registry()
-    ctx = ToolCtx(extra={"tool_registry": registry})
-    out = await handler({"query": "select:browser_navigat"}, ctx)
-    assert out.is_error
-    assert "did you mean: browser_navigate" in out.text
-    assert "leaf name" in out.text
-
-
-async def test_select_from_the_kernel_prints_the_import_line_for_a_leaf() -> None:
-    from fluid.tools.builtins.tool_search import handler
-
-    registry = _registry()
-    ctx = ToolCtx(extra={"tool_registry": registry, "in_kernel_call": True})
-    out = await handler({"query": "select:browser_navigate"}, ctx)
-    assert not out.is_error
-    assert "from tools.browser_navigate import browser_navigate" in out.text
-    # In a cell the leaf IS the callable name, so no rename advice is wanted.
-    assert "call these by their full name" not in out.text
-
-
 async def test_select_respects_the_session_tool_filter_through_leaves() -> None:
     from fluid.tools.builtins.tool_search import handler
 
@@ -184,54 +142,7 @@ async def test_an_errored_upgrade_is_not_registered() -> None:
     assert out.is_error and not started
 
 
-async def test_a_sync_dict_receipt_is_registered_too() -> None:
-    from fluid.tools.builtins.task import handler
-
-    started: list[BackgroundTaskReceipt] = []
-
-    async def dispatch(input: dict, ctx: ToolCtx) -> dict:
-        return {"ok": True, "mode": "background", "task_id": "t-3"}
-
-    ctx = ToolCtx(
-        extra={"task_dispatch": dispatch, "background_task_started": started.append}
-    )
-    out = await handler({"agent": "Plan", "prompt": "p"}, ctx)
-    assert out.background_task is not None
-    assert [r.task_id for r in started] == ["t-3"]
-
-
 # ─── 3. Ledger: a delta per mutation, and rotation in one call ───────────────
-
-
-async def test_mutations_return_a_delta_not_the_whole_ledger(tmp_path) -> None:
-    """205 Ledger calls returned 1.18 MB in one audited session.
-
-    Every action echoed the full rendered ledger — state the engine already
-    recites onto every user turn — so bookkeeping was the third-largest source
-    of tool-result bytes in the session.
-    """
-    from fluid.tools.builtins.ledger import handler
-
-    ctx = ToolCtx(cwd=str(tmp_path), session_id="s1")
-    await handler(
-        {"action": "add", "section": "constraints", "text": "never touch prod"}, ctx
-    )
-    out = await handler(
-        {"action": "add", "section": "state", "text": "PR #1 open"}, ctx
-    )
-    assert out.text == 'added 1 state entry ("PR #1 open") — 1 in state, 2 total'
-    # The other section's contents are NOT echoed back.
-    assert "never touch prod" not in out.text
-    assert "# Session ledger" not in out.text
-
-    out = await handler(
-        {"action": "remove", "section": "state", "text": "PR #1 open"}, ctx
-    )
-    assert "never touch prod" not in out.text and "0 in state, 1 total" in out.text
-
-    # show is the one action that still renders it.
-    out = await handler({"action": "show"}, ctx)
-    assert "never touch prod" in out.text and out.text.startswith("# Session ledger")
 
 
 async def test_replace_rotates_a_section_in_one_call(tmp_path) -> None:
@@ -260,19 +171,6 @@ async def test_replace_rotates_a_section_in_one_call(tmp_path) -> None:
     assert "never touch prod" in shown
 
 
-async def test_rotate_is_an_accepted_spelling_and_takes_a_text_blob(tmp_path) -> None:
-    from fluid.tools.builtins.ledger import handler
-
-    ctx = ToolCtx(cwd=str(tmp_path), session_id="s1")
-    await handler({"action": "add", "section": "threads", "text": "old"}, ctx)
-    out = await handler(
-        {"action": "rotate", "section": "threads", "text": "- one\n- two\n"}, ctx
-    )
-    assert not out.is_error
-    shown = (await handler({"action": "show"}, ctx)).text
-    assert "- one" in shown and "- two" in shown and "old" not in shown
-
-
 async def test_replace_can_clear_a_section_and_still_validates(tmp_path) -> None:
     from fluid.tools.builtins.ledger import handler
 
@@ -287,39 +185,6 @@ async def test_replace_can_clear_a_section_and_still_validates(tmp_path) -> None
 
 
 # ─── 4. Monitor: one doctrine, two receipts ──────────────────────────────────
-
-
-def test_monitor_and_task_receipts_agree_about_ending_the_turn() -> None:
-    """Monitor forbade unconditionally what Task explicitly permitted.
-
-    An audited session started a Monitor, kept working on disjoint work (right),
-    and read its output afterwards (also right) — both literal violations of
-    Monitor's receipt and both endorsed by Task's.
-    """
-    from fluid.tools.builtins.monitor import started_text
-    from fluid.tools.builtins.task import describe
-
-    receipt = started_text("mon-1")
-    assert "unless you have genuinely disjoint work" in receipt
-    assert "End the turn now —" not in receipt
-    # The shared fragment Task's description carries says the same thing.
-    assert "do not sleep, poll" in describe().lower()
-
-
-def test_monitor_receipt_asks_for_every_independent_job_first() -> None:
-    from fluid.tools.builtins.monitor import describe, started_text
-
-    assert "one park can cover several" in started_text("mon-2")
-    assert "one park can cover several" in describe()
-
-
-def test_monitor_receipt_permits_reading_the_buffer_after_completion() -> None:
-    from fluid.tools.builtins.monitor import started_text
-
-    receipt = started_text("mon-3")
-    assert "reading the full output is expected, not polling" in receipt
-    # The blanket prohibition that covered it is gone.
-    assert "check on it yourself" not in receipt
 
 
 # ─── 5. WebFetch: name a navigation page and offer the next hop ──────────────

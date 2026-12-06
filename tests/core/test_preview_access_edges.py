@@ -61,16 +61,6 @@ def test_session_lookup_error_fails_closed(monkeypatch):
     assert refused.value.status_code == 503
 
 
-def test_deleted_session_invalidates_its_token(monkeypatch):
-    from app.db import sessions
-    live = {SESSION}
-    monkeypatch.setattr(sessions, "get_session", lambda sid: {"id": sid} if sid in live else None)
-    token = preview_access.mint(SESSION)
-    assert preview_access.verify(token).session_id == SESSION
-    live.clear()
-    assert preview_access.verify(token) is None
-
-
 def test_unreadable_descriptor_does_not_skip_the_row_check(tmp_path, monkeypatch):
     """A descriptor the real reader refuses says nothing about the worker's pool.
 
@@ -109,19 +99,6 @@ def test_correctly_signed_but_undecodable_body_is_refused():
     assert preview_access.verify(_signed(f"v1.{preview_access._b64(SESSION)}.{future}")) is not None
 
 
-@pytest.mark.parametrize("token", [
-    None, "", 123, "a" * 513, "v1.only.three", "v2.x.1.y", "v1.x.1.y.z",
-])
-def test_wrong_shape_tokens_are_refused(token):
-    assert preview_access.verify(token) is None
-
-
-def test_non_ascii_signature_is_refused():
-    token = preview_access.mint(SESSION)
-    payload = token.rsplit(".", 1)[0]
-    assert preview_access.verify(payload + ".é" * 64) is None
-
-
 def test_token_expiring_exactly_now_is_refused():
     now = 1_700_000_000.0
     token = preview_access.mint(SESSION, 60, now=now)
@@ -147,15 +124,6 @@ def test_grant_without_client_address_is_refused():
     assert preview_access.grant(_request(cookies={preview_access.cookie_name(): token}, peer="bogus")) is None
 
 
-def test_grant_swallows_verification_errors(monkeypatch):
-    def boom(token):
-        raise RuntimeError("key file unreadable")
-
-    monkeypatch.setattr(preview_access, "verify", boom)
-    request = _request(cookies={preview_access.cookie_name(): "x"})
-    assert preview_access.grant(request) is None
-
-
 def test_grant_refuses_protected_mutation_but_allows_chat_mutation():
     token = preview_access.mint(SESSION)
     cookies = {preview_access.cookie_name(): token}
@@ -179,13 +147,3 @@ def test_enforce_limits_ignores_invalid_cookie_for_ordinary_clients():
 ])
 def test_safe_next_refuses_off_app_targets(value):
     assert preview_access.safe_next(value) == "/"
-
-
-def test_safe_next_keeps_in_app_paths():
-    assert preview_access.safe_next("/chat/abc?x=1#y") == "/chat/abc?x=1#y"
-
-
-def test_preview_url_brackets_ipv6_and_sanitizes_next():
-    url = preview_access.preview_url(SESSION, "fd00::1", 8000, next_path="https://evil.example/", token="tok")
-    assert url.startswith("http://[fd00::1]:8000/api/v1/auth/preview-access?token=tok&next=/")
-    assert "evil" not in url

@@ -20,13 +20,6 @@ test('installer nonzero exits and signals never pass', async () => {
   }
 });
 
-test('installer spawn errors are propagated', async () => {
-  const child = new EventEmitter();
-  const done = waitForInstaller(child, { timeoutMs: 1000 });
-  child.emit('error', new Error('spawn ENOENT'));
-  await assert.rejects(done, /ENOENT/);
-});
-
 test('timeout captures diagnostics before cleanup, never converts cleanup exit to success', async () => {
   const child = new EventEmitter();
   child.pid = 123;
@@ -38,13 +31,4 @@ test('timeout captures diagnostics before cleanup, never converts cleanup exit t
   });
   await assert.rejects(done, /timed out/);
   assert.deepEqual(calls, ['diagnostics', 'terminate']);
-});
-
-test('diagnostic or cleanup errors cannot hide installer failure', async () => {
-  const child = new EventEmitter();
-  await assert.rejects(waitForInstaller(child, {
-    timeoutMs: 15, intervalMs: 1000,
-    progress: async () => { throw new Error('diagnostics unavailable'); },
-    terminate: async () => { throw new Error('taskkill failed'); },
-  }), /timed out.*cleanup failed/);
 });

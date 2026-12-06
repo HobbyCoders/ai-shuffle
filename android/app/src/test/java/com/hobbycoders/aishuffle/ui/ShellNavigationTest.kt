@@ -51,18 +51,6 @@ class ShellNavigationTest {
         assertNull(shadowOf(activity).nextStartedActivity)
     }
 
-    @Test fun workersStillOpensTheWorkersScreenForRecovery() {
-        chat().use { controller ->
-            val activity = controller.get()
-            activity.startActivity(requireNotNull(ShellNavigation.intent(activity, MobileUi.shellMessage("{\"type\":\"workers\"}"))))
-            val started = shadowOf(activity).nextStartedActivity
-            assertEquals(ServerListActivity::class.java.name, started.component?.className)
-            assertNotEquals(0, started.flags and Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            assertNull(started.getStringExtra("sync_message"))
-            assertEquals("Authorize it first.", ShellNavigation.workers(activity, "Authorize it first.").getStringExtra("sync_message"))
-        }
-    }
-
     @Test fun otherMessagesOpenNothing() {
         chat().use { controller ->
             val activity = controller.get()

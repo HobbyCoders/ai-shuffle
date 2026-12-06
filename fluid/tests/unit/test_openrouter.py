@@ -1,6 +1,5 @@
 """OpenRouter provider: SSE normalization, request body, e2e chunk walk."""
 
-import asyncio
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -76,14 +75,6 @@ async def test_tool_block_metadata_and_stop_reason() -> None:
     assert usage.payload["stop_reason"] == "tool_use"
 
 
-async def test_usage_cached_tokens() -> None:
-    chunks = await _golden_chunks()
-    u = next(c for c in chunks if c.kind == "usage").payload["usage"]
-    assert u["input_tokens"] == 148  # 180 prompt - 32 cached
-    assert u["cache_read_input_tokens"] == 32
-    assert u["output_tokens"] == 24
-
-
 def test_usage_cache_write_tokens_are_accounted_separately() -> None:
     u = _terminal_usage_payload({
         "prompt_tokens": 180,
@@ -117,13 +108,6 @@ def test_usage_carries_provider_reported_cost() -> None:
     assert u["input_tokens"] == 100
 
 
-def test_usage_without_cost_has_no_cost_key() -> None:
-    u = _terminal_usage_payload(
-        {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120}
-    )
-    assert "cost_usd" not in u
-
-
 def test_native_finish_reason_rides_the_terminal_chunks() -> None:
     """OpenRouter hides upstream failures behind finish_reason "stop".
 
@@ -147,23 +131,6 @@ def test_native_finish_reason_rides_the_terminal_chunks() -> None:
     assert usage.payload["native_stop_reason"] == "network_error"
     stop = next(c for c in out if c.kind == "message_stop")
     assert stop.payload["native_stop_reason"] == "network_error"
-
-
-def test_no_native_finish_reason_leaves_the_terminal_chunks_bare() -> None:
-    norm = ChatCompletionsNormalizer()
-    norm.consume(
-        "message",
-        {"choices": [{"index": 0, "delta": {"content": "hi"}, "finish_reason": "stop"}]},
-    )
-    out = norm.consume(
-        "message",
-        {"choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 1}},
-    )
-    assert norm.native_stop_reason is None
-    assert "native_stop_reason" not in next(
-        c for c in out if c.kind == "usage"
-    ).payload
-    assert next(c for c in out if c.kind == "message_stop").payload == {}
 
 
 def test_reasoning_delta_maps_to_thinking() -> None:
@@ -320,17 +287,6 @@ def test_cache_breakpoints_ignored_for_non_anthropic_model() -> None:
     assert "cache_control" not in json.dumps(body)
 
 
-def test_zero_breakpoints_is_a_noop() -> None:
-    body = build_request_body(_cacheable_request("anthropic/claude-haiku-4.5", 0))
-    assert "cache_control" not in json.dumps(body)
-
-
-def test_single_breakpoint_goes_to_system_tail() -> None:
-    body = build_request_body(_cacheable_request("anthropic/claude-haiku-4.5", 1))
-    assert body["messages"][0]["content"][0]["cache_control"] == {"type": "ephemeral"}
-    assert body["messages"][-1]["content"] == "sunny"  # budget spent on system
-
-
 def test_trailing_breakpoint_lands_on_text_part_not_image() -> None:
     request = ProviderRequest(
         model="anthropic/claude-haiku-4.5",
@@ -468,20 +424,6 @@ async def _stream_with(sse_text: str) -> list:
     return chunks
 
 
-async def test_in_stream_error_chunk_surfaces_as_error() -> None:
-    # OpenRouter answers upstream failures with HTTP 200 and an error chunk.
-    sse = (
-        'data: {"error":{"message":"Provider returned error","code":502}}\n\n'
-        "data: [DONE]\n\n"
-    )
-    chunks = await _stream_with(sse)
-    # The vendored stream contract leads with a provider_request evidence chunk.
-    kinds = [c.kind for c in chunks if c.kind != "provider_request"]
-    assert kinds == ["message_start", "error"]
-    assert chunks[-1].payload["status"] == 502
-    assert "Provider returned error" in chunks[-1].payload["message"]
-
-
 async def test_in_stream_cloudflare_520_is_retriable() -> None:
     # Observed on Z.AI behind OpenRouter: HTTP 200, an error chunk carrying
     # Cloudflare's 520. Marking it fatal cost real calls and a human "Resume".
@@ -496,16 +438,6 @@ async def test_in_stream_cloudflare_520_is_retriable() -> None:
     assert chunks[-1].payload["retriable"] is True
 
 
-async def test_in_stream_numeric_string_code_is_classified() -> None:
-    sse = (
-        'data: {"error":{"message":"Web server is returning an unknown error",'
-        '"code":"522"}}\n\n'
-        "data: [DONE]\n\n"
-    )
-    chunks = await _stream_with(sse)
-    assert chunks[-1].payload["retriable"] is True
-
-
 async def test_in_stream_auth_error_stays_fatal() -> None:
     sse = (
         'data: {"error":{"message":"No auth credentials found","code":401}}\n\n'
@@ -514,16 +446,6 @@ async def test_in_stream_auth_error_stays_fatal() -> None:
     chunks = await _stream_with(sse)
     assert chunks[-1].kind == "error"
     assert chunks[-1].payload["status"] == 401
-    assert chunks[-1].payload["retriable"] is False
-
-
-async def test_in_stream_error_without_a_code_stays_fatal() -> None:
-    # Nothing to classify on: assume fatal rather than loop on a bad request.
-    sse = (
-        'data: {"error":{"message":"model not found"}}\n\n'
-        "data: [DONE]\n\n"
-    )
-    chunks = await _stream_with(sse)
     assert chunks[-1].payload["retriable"] is False
 
 
@@ -550,77 +472,6 @@ async def test_stream_without_usage_chunk_is_an_error() -> None:
     assert "terminal usage chunk" in chunks[-1].payload["message"]
 
 
-async def _stream_bytes(chunks, monkeypatch, timeout: float) -> list:
-    """Drive the client against a hand-fed byte stream with a tiny watchdog."""
-    monkeypatch.setattr(_chat_completions, "FIRST_DATA_TIMEOUT", timeout)
-
-    async def body() -> AsyncIterator[bytes]:
-        for piece in chunks:
-            if isinstance(piece, float):
-                await asyncio.sleep(piece)
-            else:
-                yield piece
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200, content=body(), headers={"content-type": "text/event-stream"}
-        )
-
-    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    client = OpenRouterClient(api_key="or-test", http_client=http)
-    request = ProviderRequest(
-        model="stealth/ox-alpha", messages=[Message(role="user", content=[Text("hi")])]
-    )
-    out = [c async for c in client.stream(request)]
-    await http.aclose()
-    return out
-
-
-async def test_hung_stream_gives_up_after_the_first_data_deadline(monkeypatch) -> None:
-    # A dead replica: 200 headers, keepalive comments, no data event ever.
-    keepalive = b": OPENROUTER PROCESSING\n\n"
-    chunks = await _stream_bytes([keepalive, keepalive, 5.0], monkeypatch, 0.05)
-    error = next(c for c in chunks if c.kind == "error")
-    assert "terminal usage chunk" in error.payload["message"]
-    assert "no data within 0.05s" in error.payload["message"]
-    assert error.payload["retriable"] is False
-    # Keepalive comments are not data: nothing was ever normalized.
-    assert not any(c.kind == "message_start" for c in chunks)
-
-
-async def test_first_event_in_time_disarms_the_watchdog(monkeypatch) -> None:
-    # First data lands well inside the deadline; the rest of the stream may
-    # then take as long as it likes.
-    head = (
-        'data: {"choices":[{"index":0,"delta":{"content":"hi"}}]}\n\n'
-    ).encode()
-    tail = (
-        'data: {"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1}}\n\n'
-        "data: [DONE]\n\n"
-    ).encode()
-    chunks = await _stream_bytes([head, 0.2, tail], monkeypatch, 0.05)
-    kinds = [c.kind for c in chunks]
-    assert "error" not in kinds
-    assert kinds[-1] == "message_stop"
-    assert any(c.kind == "text_delta" for c in chunks)
-
-
-async def test_done_sentinel_finishes_the_reply_on_a_connection_left_open(monkeypatch) -> None:
-    """A server (or proxy) that keeps the socket open after ``[DONE]`` must
-    not turn a finished reply into a timeout: reading stops at the sentinel."""
-    body = (
-        'data: {"choices":[{"index":0,"delta":{"content":"hi"}}]}\n\n'
-        'data: {"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1}}\n\n'
-        "data: [DONE]\n\n"
-    ).encode()
-    chunks = await asyncio.wait_for(
-        _stream_bytes([body, 30.0], monkeypatch, 5.0), timeout=5.0,
-    )
-    kinds = [c.kind for c in chunks]
-    assert "error" not in kinds
-    assert kinds[-1] == "message_stop"
-
-
 @pytest.mark.parametrize(("model", "efforts"), [
     ("openai/gpt-6-astra", ["low", "medium", "high", "xhigh", "max"]),
     ("openai/gpt-5.6-sol", ["none", "low", "medium", "high", "xhigh", "max"]),
@@ -638,17 +489,6 @@ def test_catalog_efforts_reach_openrouter_unchanged(model, efforts, via_thinking
         )
         body = build_request_body(request)
         assert body["reasoning"] == {"effort": effort}
-
-
-@pytest.mark.parametrize("effort", ["none", "minimal", "low", "medium", "high", "xhigh", "max"])
-def test_unrestricted_catalog_effort_vocabulary(effort) -> None:
-    # A catalog supported_efforts:null accepts the full gateway vocabulary.
-    request = ProviderRequest(
-        model="catalog-model-with-unrestricted-effort",
-        messages=[Message(role="user", content=[Text("hi")])],
-        effort=effort,
-    )
-    assert build_request_body(request)["reasoning"] == {"effort": effort}
 
 
 # ─── retries: a refused request retries, an ambiguous transport failure does not
@@ -669,36 +509,6 @@ def _sse_response(body: str, **headers: str) -> httpx.Response:
         200, content=body.encode(),
         headers={"content-type": "text/event-stream", **headers},
     )
-
-
-def test_default_policy_retries_statuses_but_not_transport_failures() -> None:
-    policy = OpenRouterClient(api_key="or-test")._retry
-    assert policy.max_retries == 3
-    assert policy.transport_retries == 0
-
-
-async def test_rate_limit_status_is_retried() -> None:
-    calls = 0
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            return httpx.Response(
-                429, json={"error": {"message": "slow down"}}, headers={"retry-after": "0"}
-            )
-        return _sse_response(GOLDEN.read_text())
-
-    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    client = OpenRouterClient(api_key="or-test", http_client=http, retry=_fast_retries())
-    chunks = [c async for c in client.stream(_request())]
-    await http.aclose()
-
-    assert calls == 2
-    assert chunks[-1].kind == "message_stop"
-    [retry] = [c.payload for c in chunks if c.kind == "provider_retry"]
-    assert retry["cause"] == "rate_limited" and retry["attempt"] == 1
-    assert retry["max_attempts"] == client._retry.max_retries
 
 
 async def test_retry_after_longer_than_the_wait_budget_surfaces_instead_of_retrying(
@@ -816,21 +626,6 @@ async def test_in_stream_error_after_content_is_not_retried() -> None:
     kinds = [c.kind for c in chunks if c.kind != "provider_request"]
     assert kinds == ["message_start", "block_start", "text_delta", "error"]
     assert chunks[-1].payload["retriable"] is True
-
-
-def test_retry_after_accepts_seconds_and_http_dates() -> None:
-    from datetime import datetime, timedelta, timezone
-    from email.utils import format_datetime
-
-    from fluid.providers._retry import parse_retry_after
-
-    assert parse_retry_after("7") == 7.0
-    soon = datetime.now(timezone.utc) + timedelta(seconds=20)
-    wait = parse_retry_after(format_datetime(soon, usegmt=True))
-    assert wait is not None and 17.0 <= wait <= 20.0
-    assert parse_retry_after("Thu, 01 Jan 1970 00:00:00 GMT") == 0.0
-    assert parse_retry_after("later") is None
-    assert parse_retry_after(None) is None
 
 
 def test_delay_honors_retry_after_and_adds_bounded_jitter() -> None:

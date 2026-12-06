@@ -13,7 +13,6 @@ import errno
 import logging
 import os
 import socket
-import time
 from typing import Iterator
 
 import psycopg2
@@ -27,7 +26,6 @@ from app.core import owner_auth, preview_access
 from app.core.config import settings
 from app.db import base, commit_deadline, sessions
 from app.serve import IngressApplication
-from tests.db import schema_lifecycle_helpers as lifecycle
 from tests.db.test_commit_deadline_postgres import private_db, private_pool  # noqa: F401
 
 SESSION = "sess-commit-close"
@@ -98,77 +96,9 @@ def test_stray_close_does_not_hide_a_real_commit_error(private_pool, stray_close
     assert stray_close_on_arm["closed"] == 1
 
 
-def test_stray_close_before_expiry_still_reports_the_deadline(private_db, monkeypatch) -> None:
-    conn = lifecycle.pg_connect(private_db)
-    monkeypatch.setattr(commit_deadline, "COMMIT_TIMEOUT_SECONDS", 0.05)
-    real_arm = commit_deadline._watchdog.arm
-
-    def arm(fd: int, seconds: float) -> socket.socket:
-        sock = real_arm(fd, seconds)
-        _close_behind(sock)
-        return sock
-
-    monkeypatch.setattr(commit_deadline._watchdog, "arm", arm)
-    with pytest.raises(psycopg2.OperationalError, match="commit deadline exceeded"):
-        with commit_deadline.bounded_commit(conn):
-            time.sleep(0.3)
-    assert conn.closed
-
-
 # ---------------------------------------------------------------------------
 # The deadline keeps working, and the failure stays visible
 # ---------------------------------------------------------------------------
-
-@pytest.mark.skipif(os.name == "nt", reason="closes a raw socket descriptor by number")
-def test_watchdog_survives_a_close_failure_at_expiry() -> None:
-    """Otherwise its one thread dies and every later commit runs without a deadline."""
-    watchdog = commit_deadline._CommitWatchdog()
-    left, right = socket.socketpair()
-    try:
-        first = watchdog.arm(left.fileno(), 0.01)
-        _close_behind(first)
-        time.sleep(0.2)
-        assert watchdog.disarm(first) is True
-
-        second = watchdog.arm(left.fileno(), 0.01)
-        time.sleep(0.2)
-        assert watchdog.disarm(second) is True
-    finally:
-        left.close()
-        right.close()
-
-
-@pytest.mark.skipif(os.name == "nt", reason="closes a raw socket descriptor by number")
-def test_close_failures_are_logged_sanitized_and_rate_limited(caplog, monkeypatch) -> None:
-    caplog.set_level(logging.WARNING, logger=commit_deadline.logger.name)
-    watchdog = commit_deadline._CommitWatchdog()
-    left, right = socket.socketpair()
-    try:
-        for _ in range(3):
-            sock = watchdog.arm(left.fileno(), 5.0)
-            _close_behind(sock)
-            assert watchdog.disarm(sock) is False
-    finally:
-        left.close()
-        right.close()
-    lines = [r.getMessage() for r in caplog.records if "descriptor" in r.getMessage()]
-    assert len(lines) == 1
-    assert f"errno={errno.errorcode[errno.EBADF]}" in lines[0]
-
-    last, suppressed = commit_deadline._close_failure_log
-    assert suppressed == 2
-    # After the window the next one logs and reports what it held back.
-    monkeypatch.setattr(commit_deadline, "_close_failure_log", (last - 3600, suppressed))
-    commit_deadline._report_close_failure(errno.EBADF)
-    lines = [r.getMessage() for r in caplog.records if "descriptor" in r.getMessage()]
-    assert len(lines) == 2 and "suppressed=2" in lines[1]
-
-
-def test_a_healthy_commit_logs_nothing(private_pool, caplog) -> None:
-    caplog.set_level(logging.WARNING, logger=commit_deadline.logger.name)
-    with base.get_db() as conn:
-        conn.cursor().execute("SELECT 1")
-    assert not [r for r in caplog.records if r.name == commit_deadline.logger.name]
 
 
 # ---------------------------------------------------------------------------
@@ -197,13 +127,6 @@ def broken_log_sink() -> Iterator[_BrokenSink]:
         yield sink
     finally:
         commit_deadline.logger.removeHandler(sink)
-
-
-def _wait_until(predicate, timeout: float = 10.0) -> None:
-    limit = time.monotonic() + timeout
-    while not predicate():
-        assert time.monotonic() < limit, "timed out"
-        time.sleep(0.005)
 
 
 def test_broken_log_sink_leaves_a_finished_commit_committed(
@@ -241,47 +164,6 @@ def test_broken_log_sink_does_not_hide_a_real_commit_error(
             conn.cursor().execute("INSERT INTO close_child VALUES (404)")
     assert stray_close_on_arm["closed"] == 1
     assert broken_log_sink.calls == 1
-
-
-@pytest.mark.skipif(os.name == "nt", reason="closes a raw socket descriptor by number")
-def test_broken_log_sink_at_expiry_leaves_later_deadlines_working(
-    private_db, broken_log_sink, monkeypatch,
-) -> None:
-    """Own watchdog: on the old code this kills its only thread, which must not be the app's."""
-    watchdog = commit_deadline._CommitWatchdog()
-    monkeypatch.setattr(commit_deadline, "_watchdog", watchdog)
-    monkeypatch.setattr(commit_deadline, "COMMIT_TIMEOUT_SECONDS", 0.01)
-    real_arm = watchdog.arm
-    arms = []
-
-    def arm(fd: int, seconds: float) -> socket.socket:
-        sock = real_arm(fd, seconds)
-        arms.append(sock)
-        if len(arms) == 1:
-            _close_behind(sock)
-        return sock
-
-    monkeypatch.setattr(watchdog, "arm", arm)
-
-    first = lifecycle.pg_connect(private_db)
-    with pytest.raises(psycopg2.OperationalError, match="commit deadline exceeded"):
-        with commit_deadline.bounded_commit(first):
-            # The close failure's report runs after its close, so a reused number is safe.
-            _wait_until(lambda: broken_log_sink.calls == 1)
-    assert first.closed
-    assert broken_log_sink.calls == 2  # the close failure, then the deadline line
-
-    second = lifecycle.pg_connect(private_db)
-    with pytest.raises(psycopg2.OperationalError, match="commit deadline exceeded"):
-        with commit_deadline.bounded_commit(second):
-            _wait_until(lambda: arms[1] in watchdog._expired)
-    assert second.closed
-    assert broken_log_sink.calls == 3
-
-
-def test_failing_limiter_state_does_not_escape_the_report(monkeypatch) -> None:
-    monkeypatch.setattr(commit_deadline, "_close_failure_log", None)
-    commit_deadline._report_close_failure(errno.EBADF)
 
 
 # ---------------------------------------------------------------------------

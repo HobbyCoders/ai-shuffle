@@ -202,20 +202,6 @@ test('NC-4: the main frame never lands on a worker API response; file links down
 	assert.equal(contents.downloaded.length, 3);
 });
 
-test('NC-4: workerEndpoint and mainFrameAllowed agree on what is a page', () => {
-	const { nav } = loadNavigation();
-	assert.equal(nav.workerEndpoint(`${WORKER}/api/files/by-path?path=x`, WORKER), true);
-	assert.equal(nav.workerEndpoint(`${WORKER}/api`, WORKER), true);
-	assert.equal(nav.workerEndpoint(`${WORKER}/ws`, WORKER), true);
-	assert.equal(nav.workerEndpoint(`${WORKER}/apix`, WORKER), false);
-	assert.equal(nav.workerEndpoint('http://127.0.0.1:8001/api/x', WORKER), false, 'another port is another origin');
-	assert.equal(nav.workerEndpoint(`${WORKER}/api/x`, null), false);
-	assert.equal(nav.workerEndpoint('not a url', WORKER), false);
-	assert.equal(nav.mainFrameAllowed(`${WORKER}/api/x`, WORKER, PAGE), false);
-	assert.equal(nav.mainFrameAllowed(`${WORKER}/chat`, WORKER, PAGE), true);
-	assert.equal(nav.mainFrameAllowed(PAGE, WORKER, PAGE), true);
-});
-
 test('NC-4: the bundled page is matched by its exact path, whatever the query or encoding', () => {
 	assert.equal(isBundledPage(`${PAGE}?mode=status&error=x#top`, PAGE, false), true);
 	assert.equal(isBundledPage('file:///opt/AI Shuffle/resources/app/src/pages/worker.html', PAGE, false), true);

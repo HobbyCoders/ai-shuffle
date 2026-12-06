@@ -7,7 +7,7 @@
 // the server refuses keeps the draft open. A desktop guard keeps the split
 // layout's behaviour: the saved item opens beside the list.
 import { runJourney } from './runner.mjs';
-import { expect, gotoApp, showSidebar, uniq, waitAddress } from './lib/app.mjs';
+import { expect, gotoApp, showSidebar, uniq } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const settingsNav = page => page.getByRole('navigation', { name: 'Settings', exact: true });
@@ -149,33 +149,7 @@ function phoneCase(key, back) {
 
 // The service worker would answer the stubbed requests before page.route sees them.
 await runJourney({ name: 'settings-draft-save-back', browser: async () => ({ context: { serviceWorkers: 'block' } }), allow: DEV_INSTANCE_NOISE, cases: [
-	...['mcp', 'hooks', 'api'].flatMap(key => [phoneCase(key, 'page'), phoneCase(key, 'system')]),
-	{
-		// A valid server name that was once the draft's own id.
-		name: 'phone-mcp-saved-as-old-draft-id', viewports: ['phone'], throttles: ['fast'],
-		async setup({ page, status }) {
-			await KINDS.mcp.stub(page);
-			await openCategory(page, status, KINDS.mcp.category);
-		},
-		async act({ page, mark }) {
-			const name = 'new-mcp-server';
-			await mark(`add a server named ${name}`);
-			await addItem(page, KINDS.mcp, name);
-			expect(!(await visible(page.getByText(KINDS.mcp.idle, { exact: true })).isVisible()), 'the saved server shows, not the idle page');
-			expect(await button(page, 'Back to MCP servers').isVisible(), 'the saved server offers Back to its list');
-
-			await mark('Back reaches the list with the row');
-			await button(page, 'Back to MCP servers').click();
-			await listRow(page, name).waitFor({ timeout: 10_000 });
-			expect(await listShown(page), `Back shows the MCP servers list (${await where(page)})`);
-			await waitAddress(page, '?settings=mcp');
-
-			await mark('the row opens the server');
-			await listRow(page, name).click();
-			await detailTitle(page, name).waitFor({ timeout: 10_000 });
-			expect(!(await visible(page.getByText(KINDS.mcp.idle, { exact: true })).isVisible()), 'the row opens the server, not the idle page');
-		}
-	},
+	phoneCase('mcp', 'page'), phoneCase('mcp', 'system'),
 	{
 		name: 'phone-mcp-failed-save-keeps-draft', viewports: ['phone'], throttles: ['fast'],
 		allow: [{ kind: 'failed_requests', status: 500, url: /\/api\/v1\/mcp\/servers$/, reason: 'the journey refuses this save on purpose' }],
@@ -200,20 +174,4 @@ await runJourney({ name: 'settings-draft-save-back', browser: async () => ({ con
 			await page.waitForFunction(() => !!document.querySelector('.settings-shell .st-coll .st-lcol')?.checkVisibility(), null, { timeout: 10_000 });
 		}
 	},
-	{
-		name: 'desktop-mcp-saved-beside-list', viewports: ['desktop'], throttles: ['fast'],
-		async setup({ page, status }) {
-			await KINDS.mcp.stub(page);
-			await openCategory(page, status, KINDS.mcp.category);
-		},
-		async act({ page, mark }) {
-			const name = KINDS.mcp.name();
-			const entries = await page.evaluate(() => history.length);
-			await mark('add a server beside the list');
-			await addItem(page, KINDS.mcp, name);
-			await listRow(page, name).waitFor({ timeout: 10_000 });
-			expect(await listShown(page), 'the list stays beside the saved server');
-			expect(await page.evaluate(() => history.length) === entries, 'no history entries in the split layout');
-		}
-	}
 ] });

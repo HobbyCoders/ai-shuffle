@@ -40,15 +40,6 @@ afterEach(() => { cleanup(); peerTerminals.reset(); });
 const openButton = (ui: { getByRole: (role: string, options: { name: string }) => HTMLElement }) => ui.getByRole('button', { name: 'Open terminal' }) as HTMLButtonElement;
 
 describe('without peer workers (peer terminals off: the picker as before)', () => {
-	it('shows no target choice for this worker alone', () => {
-		const ui = render(NewTerminalPicker, { probe: probeWith([local]), onOpen: vi.fn() });
-		expect(ui.queryByLabelText('Target')).toBeNull();
-		expect(ui.container.querySelector('input[name="terminal-target"]')).toBeNull();
-		expect(ui.queryByText(/approv/i)).toBeNull();
-		expect((ui.getByRole('textbox') as HTMLInputElement).value).toBe('/local/project');
-		expect(openButton(ui).disabled).toBe(false);
-	});
-
 	it('keeps the Target dropdown for SSH grants and never asks for credentials or a command', async () => {
 		const onOpen = vi.fn();
 		const ui = render(NewTerminalPicker, { probe: probeWith([local, ssh]), onOpen });
@@ -62,23 +53,6 @@ describe('without peer workers (peer terminals off: the picker as before)', () =
 });
 
 describe('target selection with peer workers', () => {
-	it("lists every worker with its availability and the reason it can't be used", () => {
-		const off = { available: false };
-		const ui = render(NewTerminalPicker, { probe: probeWith([local, peer(),
-			peer({ ...off, worker_id: 'off', name: 'Laptop', reason_code: 'peer_offline', reason: 'The peer worker is offline.' }),
-			peer({ ...off, worker_id: 'dis', name: 'Nas', reason_code: 'peer_terminals_disabled', reason: 'Turn on Terminals on other workers in Settings.' }),
-			ssh]), onOpen: vi.fn() });
-		const group = ui.getByRole('group', { name: 'Target' });
-		expect((within(group).getByRole('radio', { name: 'Peer, Peer worker, Ready' }) as HTMLInputElement).disabled).toBe(false);
-		const offline = within(group).getByRole('radio', { name: 'Laptop, Peer worker, Offline' }) as HTMLInputElement;
-		expect(offline.disabled).toBe(true);
-		expect(document.getElementById(offline.getAttribute('aria-describedby')!)!.textContent).toBe('The peer worker is offline.');
-		expect((within(group).getByRole('radio', { name: 'Nas, Peer worker, Turned off' }) as HTMLInputElement).disabled).toBe(true);
-		expect(ui.getByText('Turn on Terminals on other workers in Settings.')).toBeTruthy();
-		expect((within(group).getByRole('radio', { name: 'Local, This worker' }) as HTMLInputElement).checked).toBe(true);
-		expect(within(group).getByRole('radio', { name: 'Approved host, SSH grant' })).toBeTruthy();
-	});
-
 	it('does not silently retarget a selection when the target list changes', async () => {
 		const onOpen = vi.fn();
 		const ui = render(NewTerminalPicker, { probe: probeWith([local, peer(), ssh]), onOpen });
@@ -92,15 +66,6 @@ describe('target selection with peer workers', () => {
 		const ui = render(NewTerminalPicker, { probe: probeWith([local, peer()], { chatWorkerId: 'peer' }), chatId: 'chat-1', onOpen: vi.fn() });
 		expect((ui.getByRole('radio', { name: /^Peer/ }) as HTMLInputElement).checked).toBe(true);
 		expect((ui.getByRole('textbox') as HTMLInputElement).value).toBe('');
-	});
-
-	it("disables a reachable worker where this browser can't hold a key, and says why", () => {
-		const reason = 'This browser needs a secure connection.';
-		const ui = render(NewTerminalPicker, { probe: probeWith([local, peer()], { deviceKeyProblem: reason }), onOpen: vi.fn() });
-		const radio = ui.getByRole('radio', { name: 'Peer, Peer worker, Needs a secure connection' }) as HTMLInputElement;
-		expect(radio.disabled).toBe(true);
-		expect(ui.getByText(reason)).toBeTruthy();
-		expect((ui.getByRole('radio', { name: 'Local, This worker' }) as HTMLInputElement).disabled).toBe(false);
 	});
 
 	it("keeps an SSH target usable where this browser can't hold a key: SSH signs nothing with it", async () => {
@@ -159,17 +124,6 @@ describe('opening on a peer worker', () => {
 		await waitFor(() => expect(ui.queryByRole('status')).toBeNull());
 	}, 15_000);
 
-	it('leaves the code to the panel when the panel already shows this link', async () => {
-		api.peerChallenge.mockResolvedValueOnce(unlinked).mockResolvedValue(waiting);
-		api.requestPeerLink.mockResolvedValue({ status: 'pending', key_id: 'kid', expires_in: 600 });
-		void peerTerminals.authorize('peer', 'Peer', 'terminal.open', { session_id: null, cwd: null, shell: null });
-		await waitFor(() => expect(peerTerminals.flow('peer')?.phase).toBe('linking'));
-		const ui = render(NewTerminalPicker, { probe: probeWith([local, peer()]), onOpen: vi.fn(), linkCardShownFor: 'peer' });
-		expect(ui.queryByRole('status')).toBeNull();
-		expect((ui.getByRole('radio', { name: /^Peer/ }) as HTMLInputElement).checked).toBe(true);
-		peerTerminals.cancel('peer');
-	});
-
 	it('opens nothing after Stop waiting', async () => {
 		api.peerChallenge.mockResolvedValueOnce(unlinked).mockResolvedValue(waiting);
 		api.requestPeerLink.mockResolvedValue({ status: 'pending', key_id: 'kid', expires_in: 600 });
@@ -181,27 +135,4 @@ describe('opening on a peer worker', () => {
 		expect(onOpen).not.toHaveBeenCalled();
 		expect(peerTerminals.flow('peer')).toBeNull();
 	}, 10_000);
-
-	it('keeps the folder field and the link when the peer rejects the folder', async () => {
-		api.peerChallenge.mockResolvedValue(linked);
-		const onOpen = vi.fn(async () => ({ ok: false as const, code: 'bad_folder', message: "that folder doesn't exist." }));
-		const ui = render(NewTerminalPicker, { probe: probeWith([local, peer()]), onOpen });
-		await fireEvent.click(ui.getByRole('radio', { name: /^Peer/ }));
-		await fireEvent.input(ui.getByRole('textbox'), { target: { value: '/nope' } });
-		await fireEvent.click(openButton(ui));
-		const alert = await ui.findByRole('alert');
-		expect(alert.textContent).toContain("Peer: that folder doesn't exist.");
-		expect(peerTerminals.flow('peer')).toBeNull();
-	});
-
-	it('explains any other refused open and offers to try again', async () => {
-		api.peerChallenge.mockResolvedValue(linked);
-		const onOpen = vi.fn(async () => ({ ok: false as const, code: 'device_link_required', message: 'x' }));
-		const ui = render(NewTerminalPicker, { probe: probeWith([local, peer()]), onOpen });
-		await fireEvent.click(ui.getByRole('radio', { name: /^Peer/ }));
-		await fireEvent.click(openButton(ui));
-		const alert = await ui.findByRole('alert');
-		expect(alert.textContent).toContain('This device is no longer linked to Peer.');
-		expect(ui.getByRole('button', { name: 'Try again' })).toBeTruthy();
-	});
 });

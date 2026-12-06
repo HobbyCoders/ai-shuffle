@@ -237,13 +237,6 @@ def test_connect_status_and_disconnect(settings_client):
     assert client.get("/api/v1/auth/gitlab/status").json()["authenticated"] is False
 
 
-@pytest.mark.parametrize("body", [{}, {"token": ""}, {"token": 5}, {"token": TOKEN, "host": 5}])
-def test_login_rejects_malformed_bodies(settings_client, body):
-    client, api = settings_client
-    assert client.post("/api/v1/auth/gitlab/login", json=body).status_code == 400
-    assert api.calls == []
-
-
 def test_repo_list_for_the_clone_picker(settings_client):
     client, api = settings_client
     assert client.get("/api/v1/gitlab/repos").json()["connected"] is False

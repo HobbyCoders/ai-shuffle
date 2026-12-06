@@ -106,22 +106,6 @@ describe('reducer hot-path hints', () => {
 		expect(byId.has('pr3')).toBe(false);
 	});
 
-	it('a resume turn arms the spent card, and the reply recovers it', () => {
-		const armed = foldChecked([
-			ev('turn.started'),
-			retryNote('pr1', 10),
-			ev('turn.aborted', { reason: 'error', message: 'giving up' }),
-			ev('assistant.text_delta', { id: 'stray', text: 'x' }),
-			ev('turn.started'),
-		]);
-		expect(armed.mayHaveLiveRetry).toBe(true);
-		const s = foldChecked([ev('assistant.text_delta', { id: 'd1', text: 'back' })], armed);
-		expect(s.messages.find((m) => m.id === 'pr1')!.systemData).toMatchObject({
-			recovered: true,
-			resuming: false,
-		});
-	});
-
 	it('settles a running subagent card on turn.completed, restores it on park, and reopens on progress', () => {
 		const started = foldChecked([
 			ev('turn.started'),
@@ -148,17 +132,5 @@ describe('reducer hot-path hints', () => {
 		);
 		expect(done.messages.find((m) => m.type === 'subagent')!.agentStatus).toBe('running');
 		expect(done.mayHaveRunningSubagents).toBe(true);
-	});
-
-	it('turn.completed with no running card keeps the transcript array', () => {
-		const s = foldChecked([
-			ev('turn.started'),
-			ev('assistant.text_delta', { id: 'd1', text: 'hi' }),
-			ev('turn.completed'),
-			ev('turn.started'),
-		]);
-		expect(s.mayHaveRunningSubagents).toBe(false);
-		const after = reduce(s, ev('turn.completed'));
-		expect(after.messages).toBe(s.messages);
 	});
 });

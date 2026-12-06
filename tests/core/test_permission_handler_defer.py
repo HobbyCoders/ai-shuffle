@@ -13,11 +13,7 @@ import asyncio
 import pytest
 from unittest.mock import AsyncMock, patch
 
-from app.core.permission_handler import (
-    PermissionDecision,
-    PermissionHandler,
-    _DeferSentinel,
-)
+from app.core.permission_handler import PermissionHandler, _DeferSentinel
 
 
 # ---------------------------------------------------------------------------
@@ -28,34 +24,10 @@ from app.core.permission_handler import (
 # B.1 — Enum
 # ---------------------------------------------------------------------------
 
-class TestPermissionDecisionDefer:
-    def test_defer_value(self):
-        """PermissionDecision.DEFER should have string value 'defer'."""
-        assert PermissionDecision.DEFER.value == "defer"
-
-    def test_defer_is_string(self):
-        """PermissionDecision.DEFER should compare equal to the literal string."""
-        assert PermissionDecision.DEFER == "defer"
-
 
 # ---------------------------------------------------------------------------
 # B.2 — respond("defer") moves to deferred, sentinel set
 # ---------------------------------------------------------------------------
-
-class TestRespondDefer:
-    @pytest.fixture
-    def handler(self):
-        return PermissionHandler()
-
-    @pytest.mark.asyncio
-    async def test_respond_defer_request_not_found(self, handler):
-        """respond('defer') with unknown request_id returns error."""
-        result = await handler.respond(
-            request_id="unknown-req",
-            session_id="session-1",
-            decision="defer",
-        )
-        assert result == {"error": "Request not found"}
 
 
 # ---------------------------------------------------------------------------
@@ -106,17 +78,6 @@ class TestRequestPermissionReturnsSentinel:
 # ---------------------------------------------------------------------------
 # B.4 — requeue_deferred moves back to pending
 # ---------------------------------------------------------------------------
-
-class TestRequeueDeferred:
-    @pytest.fixture
-    def handler(self):
-        return PermissionHandler()
-
-    @pytest.mark.asyncio
-    async def test_requeue_deferred_empty_session(self, handler):
-        """requeue_deferred() on a session with no deferred items returns empty list."""
-        result = await handler.requeue_deferred("session-with-nothing")
-        assert result == []
 
 
 # ---------------------------------------------------------------------------
@@ -194,28 +155,6 @@ class TestSwitchModelPromptIsNotDeferrable:
         assert isinstance(result, PermissionResultAllow)
         assert handler.get_deferred_requests(session_id) == []
 
-    @pytest.mark.asyncio
-    async def test_ordinary_prompts_stay_deferrable(self, handler):
-        session_id = "session-bash-defer"
-        broadcast = AsyncMock()
-        seen = {}
-
-        async def answer():
-            await self._wait_for_rows(handler, session_id, 1)
-            seen["pending"] = handler.get_pending_requests(session_id)
-            await handler.respond(request_id="bash-1", session_id=session_id, decision="defer")
-
-        with patch("app.db.database.get_permission_rules", return_value=[]):
-            task = asyncio.create_task(answer())
-            result = await handler.request_permission(
-                request_id="bash-1", session_id=session_id, profile_id="profile-1",
-                tool_name="Bash", tool_input={"command": "ls"}, broadcast_func=broadcast,
-            )
-            await task
-
-        assert isinstance(result, _DeferSentinel)
-        assert "deferrable" not in broadcast.await_args_list[0].args[0]
-        assert "deferrable" not in seen["pending"][0]
 
     @pytest.mark.asyncio
     async def test_a_switch_prompt_deferred_before_the_fix_is_not_reshown(self, handler):

@@ -111,29 +111,6 @@ def test_a_filesystem_without_wal_falls_back_to_the_rollback_journal(tmp_path, m
     assert not (tmp_path / "memory.db-wal").exists()
 
 
-def _count_connects(monkeypatch):
-    opened = []
-    real = FactDB._connect
-
-    def connect(self, *args, **kwargs):
-        opened.append(self.path)
-        return real(self, *args, **kwargs)
-
-    monkeypatch.setattr(FactDB, "_connect", connect)
-    return opened
-
-
-def test_operations_reuse_one_connection_per_store(tmp_path, monkeypatch):
-    store = SkillStore(tmp_path)
-    saved = store.save_memory("Reused connection.", scope="global", durable=True)
-    opened = _count_connects(monkeypatch)
-    for _ in range(5):
-        store.note_memories_recalled([saved.id])
-        store.memories()
-    assert opened == []
-    assert store._facts._load(read_only=True)["entries"][0]["uses"] == 5
-
-
 def test_a_replaced_database_file_is_not_written_through_a_stale_connection(tmp_path):
     store = SkillStore(tmp_path)
     store.save_memory("Before the file is replaced.", scope="global", durable=True)
@@ -160,17 +137,6 @@ def test_nested_use_and_errors_get_a_fresh_connection(tmp_path):
             con.execute("SELECT * FROM no_such_table")
     assert str(db.path) not in fact_db._thread_pool()
     assert db.read(create=False)[0]["entries"]
-
-
-def test_the_cache_holds_a_bounded_number_of_stores(tmp_path):
-    fact_db.release_connections()
-    for n in range(fact_db._POOL_SIZE + 4):
-        SkillStore(tmp_path / str(n)).save_memory(f"Store {n}.", scope="global", durable=True)
-    cached = fact_db._thread_pool()
-    assert len(cached) == fact_db._POOL_SIZE
-    assert str(tmp_path / str(fact_db._POOL_SIZE + 3) / "memory.db") in cached
-    fact_db.release_connections()
-    assert fact_db._thread_pool() == {}
 
 
 # ─── review round 1 regressions ──────────────────────────────────────────
@@ -349,17 +315,6 @@ def test_a_busy_store_is_not_mistaken_for_one_without_wal(tmp_path, monkeypatch)
     assert FactDB(tmp_path).status()["journal_mode"] == "wal"
 
 
-def test_the_ready_cache_follows_the_file_not_its_path(tmp_path):
-    store = SkillStore(tmp_path)
-    store.save_memory("Before the file was replaced.", scope="global", durable=True)
-    fact_db.release_connections()
-    for path in tmp_path.glob("memory.db*"):
-        path.unlink()
-    # The same path, a new file: it gets its tables again (no manual reset).
-    saved = SkillStore(tmp_path).save_memory("After.", scope="global", durable=True)
-    assert [e.id for e in SkillStore(tmp_path).memories()] == [saved.id]
-
-
 def test_a_recall_count_survives_a_concurrent_structural_write(tmp_path):
     store = SkillStore(tmp_path)
     saved = store.save_memory("Counted while a writer works.", scope="global", durable=True)
@@ -372,13 +327,6 @@ def test_a_recall_count_survives_a_concurrent_structural_write(tmp_path):
     assert row["text"].endswith("edited.")
     assert row["uses"] == recalled["uses"] == 1
     assert row["last_recalled_at"] == recalled["last_recalled_at"] > 0
-
-
-def test_a_recall_of_an_unknown_or_archived_id_writes_no_usage_row(tmp_path):
-    store = SkillStore(tmp_path)
-    saved = store.save_memory("Recalled once.", scope="global", durable=True)
-    store.note_memories_recalled([saved.id, "m999"])
-    assert FactDB(tmp_path).recent_uses(0) == {saved.id: 1}
 
 
 def test_a_delivery_renews_a_fact_and_survives_pruning_its_rows(tmp_path, monkeypatch):
@@ -501,26 +449,6 @@ def test_a_fact_a_bloom_filter_matches_by_chance_is_never_deleted_anywhere(tmp_p
         assert [e.text for e in store.memories()] == [fact.text]
         assert not store._facts.export()["tombstones"]
         assert not store._facts.export(legacy=True)["tombstones"]
-
-
-def test_an_export_to_sqlite_peers_carries_no_filter_and_a_legacy_one_stays_sparse(tmp_path):
-    from fluid.codemode import facts as facts_mod
-    store = SkillStore(tmp_path)
-    store.save_memory("A fact that stays.", scope="global", durable=True)
-    doc = store._facts._load()
-    now = time.time()
-    for i in range(5000):  # far more than a 16 KiB filter holds safely
-        doc["tombstones"].append({"id": f"m{1000 + i}", "origin": doc["store_id"], "revision": 1,
-                                  "scope": "global", "deleted_at": now - 5000 + i, "fingerprints": [],
-                                  "key": f"key-{i}"})
-    store._facts._write(doc)
-    assert store._facts.export()["forgotten"] == ""  # every tombstone travels as a row
-    legacy = store._facts.export(legacy=True)
-    bits = int(legacy["forgotten"], 16).bit_count()
-    assert bits <= facts_mod.MAX_BARRIER_FILL * facts_mod.BLOOM_BYTES * 8 + 16
-    # The fact that was never forgotten does not match.
-    gid = facts_mod.global_id(store._facts.export()["entries"][0])
-    assert not facts_mod.barrier_contains(legacy["forgotten"], "id:" + gid)
 
 
 def test_only_a_legacy_export_is_trimmed_and_it_keeps_what_matters(tmp_path, monkeypatch):

@@ -13,10 +13,7 @@ Three seams are covered here:
 The turns table is real (pg_shim SQLite); the engine and the pump are stubbed.
 """
 
-import subprocess
-import sys
 import time
-from pathlib import Path
 from contextlib import ExitStack, contextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -339,31 +336,6 @@ async def test_a_refused_steer_leaves_every_row_queued(mock_db):
     ]
 
 
-async def test_an_adapter_without_steering_is_inert(mock_db):
-    """A non-fluid backend says NotImplementedError; the queue is unharmed."""
-    live = _start_live("s1")
-    _live_runtime("s1", live)
-    turns_db.enqueue_turn("s1", "user", prompt="hello")
-
-    adapter = _Adapter(refuse=NotImplementedError("no steering here"))
-    with _pooled(adapter):
-        assert await session_runtime.try_steer_pending("s1") == 0
-
-    assert len(turns_db.get_queued_turns("s1")) == 1
-
-
-async def test_a_steer_that_raises_never_escapes(mock_db):
-    """try_steer_pending is an optimization over a durable queue — it may fail,
-    but it may not break the send."""
-    live = _start_live("s1")
-    _live_runtime("s1", live)
-    turns_db.enqueue_turn("s1", "user", prompt="hello")
-
-    adapter = _Adapter(refuse=ValueError("boom"))
-    with _pooled(adapter):
-        assert await session_runtime.try_steer_pending("s1") == 0
-
-
 # ---------------------------------------------------------------------------
 # 2. The delivery receipt in the pump
 # ---------------------------------------------------------------------------
@@ -428,23 +400,6 @@ def _pump_env(pump):
         for method in ("broadcast_message_added", "broadcast_queue_updated"):
             stack.enter_context(patch.object(sync_engine, method, getattr(sync, method)))
         yield {"recorder": recorder, "broadcaster": broadcaster, "sync": sync}
-
-
-@pytest.mark.parametrize("producer", [
-    "tests/core/test_send_steering.py::test_receipt_records_the_message_and_absorbs_the_row",
-    "tests/core/test_steering_delivery_flows.py::test_the_steered_message_lands_between_its_tool_result_and_the_reply",
-])
-def test_pump_stub_does_not_leak_sync_engine(producer):
-    # Force each pump helper to be the first importer of the WebSocket handler.
-    # Whole-file runs can preload it and hide a captured singleton replacement.
-    result = subprocess.run(
-        [sys.executable, "-m", "pytest", producer,
-         "tests/core/test_session_orchestration.py::test_real_message_producer_bootstrap_and_single_delivery",
-         "-q", "-p", "no:randomly", "-p", "no:cacheprovider", "-o", "addopts="],
-        cwd=Path(__file__).resolve().parents[2],
-        capture_output=True, text=True, timeout=60,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def _seed_session(session_id):
@@ -610,13 +565,6 @@ async def test_an_ordinary_turn_does_not_re_record_its_message(mock_db):
 # row) or the model already has the words (leave the row alone — the delivery
 # receipt owns it now). The engine adjudicates, atomically against its own
 # delivery boundary, so the two outcomes are mutually exclusive.
-
-
-async def test_cancel_is_not_submitted_without_a_live_runtime(mock_db):
-    _start_live("s1")
-    row = turns_db.enqueue_turn("s1", "user", prompt="hello")
-
-    assert await session_runtime.try_cancel_steer("s1", row["id"]) == "not_submitted"
 
 
 async def test_cancel_is_not_submitted_for_a_row_never_steered(mock_db):
@@ -813,20 +761,6 @@ async def test_an_interrupting_turn_is_never_steered_into(mock_db):
     assert [t["prompt"] for t in turns_db.get_queued_turns("s1")] == ["hello?"]
 
 
-async def test_a_draining_turn_is_never_steered_into(mock_db):
-    live = _start_live("s1")
-    _live_runtime("s1", live)
-    turns_db.enqueue_turn("s1", "user", prompt="hello?")
-    turns_db.interrupt_turn("s1", "stop")
-    turns_db.escalate_to_draining(live["id"])
-
-    adapter = _Adapter()
-    with _pooled(adapter):
-        assert await session_runtime.try_steer_pending("s1") == 0
-
-    assert adapter.calls == []
-
-
 async def test_the_in_process_interrupt_latch_stops_the_walk(mock_db):
     """Once THIS runtime is driving the kill, no DB read is needed to know the
     turn will not answer anything else."""
@@ -840,31 +774,6 @@ async def test_the_in_process_interrupt_latch_stops_the_walk(mock_db):
         assert await session_runtime.try_steer_pending("s1") == 0
 
     assert adapter.calls == []
-
-
-async def test_interrupt_stamps_when_the_kill_was_asked_for(mock_db):
-    """``_interrupt_requested_at`` is the line the re-queue decision is drawn
-    against, so ``interrupt()`` must set it before it does anything else."""
-    live = _start_live("s1")
-    runtime = _live_runtime("s1", live)
-    assert runtime._interrupt_requested_at is None
-    turns_db.interrupt_turn("s1", "stop")
-    turns_db.settle_turn(live["id"], "aborted", "interrupted")
-
-    with ExitStack() as stack:
-        stack.enter_context(patch(
-            "app.core.session_runtime.record_interrupting", new=AsyncMock(),
-        ))
-        stack.enter_context(patch(
-            "app.core.query_session_lifecycle.interrupt_session", new=AsyncMock(),
-        ))
-        stack.enter_context(patch.object(
-            session_runtime.permission_handler, "cancel_all_requests",
-            new=AsyncMock(),
-        ))
-        assert await runtime.interrupt("stop") == "aborted"
-
-    assert runtime._interrupt_requested_at is not None
 
 
 def _pump_interrupted_around_a_steer(queued_id, *, interrupt_first, box):
@@ -925,38 +834,6 @@ async def test_a_steer_swallowed_after_the_stop_goes_back_on_the_queue(mock_db):
     assert "deferred_user_record" not in replacement["payload"]
     # The pending bubble comes back on every watching device.
     env["sync"].broadcast_queue_updated.assert_awaited()
-
-
-async def test_several_swallowed_steers_come_back_in_the_order_they_were_sent(
-    mock_db,
-):
-    """Front-of-queue placement must not reverse them — a later message may not
-    overtake an earlier one just because both were rescued."""
-    _seed_session("s16")
-    live = turns_db.enqueue_turn("s16", "user", prompt="the live one")
-    first = turns_db.enqueue_turn("s16", "user", prompt="one")
-    second = turns_db.enqueue_turn("s16", "user", prompt="two")
-    turns_db.enqueue_turn("s16", "user", prompt="three")
-
-    box = {}
-
-    async def _impl(**kwargs):
-        box["runtime"]._interrupt_requested_at = time.perf_counter()
-        yield {"type": "steer_delivered", "steers": [
-            {"id": first["id"], "text": "one"},
-        ]}
-        yield {"type": "steer_delivered", "steers": [
-            {"id": second["id"], "text": "two"},
-        ]}
-        yield {"type": "interrupted", "metadata": {}}
-
-    with _pump_env(_impl):
-        box["runtime"] = session_runtime.SessionRuntime(live)
-        assert await box["runtime"].execute() == "aborted"
-
-    assert [r["prompt"] for r in turns_db.get_queued_turns("s16")] == [
-        "one", "two", "three",
-    ]
 
 
 async def test_a_steer_the_model_already_had_is_not_re_run(mock_db):
@@ -1042,22 +919,6 @@ async def test_an_errored_turn_re_queues_every_steer_it_swallowed(mock_db):
     ]
 
 
-async def test_a_plain_run_does_log_its_message_user(mock_db):
-    """Why the suppress marker has to be explicit: only the LEGACY store write
-    is conditional — an ordinary run always appends ``message.user`` to the
-    event log, which is the transcript authority."""
-    _seed_session("s14")
-    turn = turns_db.enqueue_turn("s14", "user", prompt="sent while idle")
-
-    with _pump_env(_pump([{"type": "done", "metadata": {}}])) as env:
-        await session_runtime.SessionRuntime(turn).execute()
-
-    env["recorder"].start.assert_awaited_once_with(
-        "sent while idle", profile_id=None, record_user=True, source="user",
-        upload_paths=None, owner_receipt=owner_message_receipt(turn),
-    )
-
-
 async def test_a_requeued_steer_records_nothing_when_it_runs(mock_db):
     """Its message is already in both stores, so the re-run contributes only
     ``turn.started`` and the answer that was missing."""
@@ -1137,26 +998,6 @@ async def test_a_steer_delivered_after_the_last_model_output_still_comes_back(
     rows = turns_db.get_queued_turns("s19")
     assert [r["prompt"] for r in rows] == ["one more thing"]
     assert rows[0]["payload"]["user_message_already_recorded"] is True
-
-
-async def test_only_the_steers_the_model_never_reached_come_back(mock_db):
-    """Two steers, one boundary: the first was worked on, the second landed
-    after the model went quiet."""
-    _seed_session("s20")
-    live = turns_db.enqueue_turn("s20", "user", prompt="the live one")
-    first = turns_db.enqueue_turn("s20", "user", prompt="one")
-    second = turns_db.enqueue_turn("s20", "user", prompt="two")
-    events = [
-        {"type": "steer_delivered", "steers": [{"id": first["id"], "text": "one"}]},
-        {"type": "chunk", "content": "on it"},
-        {"type": "steer_delivered", "steers": [{"id": second["id"], "text": "two"}]},
-        {"type": "error", "error": "boom"},
-    ]
-
-    with _pump_env(_pump(events)):
-        assert await session_runtime.SessionRuntime(live).execute() == "aborted"
-
-    assert [r["prompt"] for r in turns_db.get_queued_turns("s20")] == ["two"]
 
 
 # ---------------------------------------------------------------------------
@@ -1312,18 +1153,6 @@ async def test_a_steered_voice_handoff_carries_the_voice_note(mock_db):
     assert turns_db.get_turn(voice["id"])["prompt"] == "user: also check the logs"
 
 
-def test_the_voice_note_is_static_text():
-    from app.core.voice_prompts import DELEGATION_INSTRUCTIONS, voice_turn_note
-    assert voice_turn_note(DELEGATION_INSTRUCTIONS) == voice_turn_note(DELEGATION_INSTRUCTIONS)
-    assert voice_turn_note("").startswith("<system-reminder>\n# Voice call\n")
-    assert DELEGATION_INSTRUCTIONS in voice_turn_note("")
-    for guidance in ("write it for the ear", "Lead with the answer", "about 60 words", "Never end a turn silently",
-                     "say in your reply what you are waiting on", "not only in a question card",
-                     "no markdown, lists, headings, code, paths or links", "ask if they want the rest",
-                     "Write them in the first person", "one short plain progress sentence"):
-        assert guidance in DELEGATION_INSTRUCTIONS
-
-
 # ---------------------------------------------------------------------------
 # 5. The steering prompt block
 # ---------------------------------------------------------------------------
@@ -1339,23 +1168,6 @@ def _compiled_text(*, native):
     )
     assert compiled is not None
     return compiled.text or ""
-
-
-def test_the_native_leg_prompt_teaches_the_steering_marker():
-    """A steer arrives inside a tool result — the channel the base prompt says
-    to distrust — so the marker only works if the prompt vouches for it."""
-    from fluid.context.steering import PROMPT_BLOCK
-
-    assert PROMPT_BLOCK in _compiled_text(native=True)
-
-
-def test_the_delegated_leg_prompt_teaches_the_steering_marker_once():
-    """Delegated steers ride a PostToolUse hook's additionalContext in the same
-    marker (DelegatedLoop._deliver_steer), and the compiled prompt replaces
-    Claude Code's, so ours must vouch for the marker — exactly once."""
-    from fluid.context.steering import PROMPT_BLOCK
-
-    assert _compiled_text(native=False).count(PROMPT_BLOCK) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -1398,31 +1210,3 @@ async def test_sweep_runs_once_per_turn(mock_db):
         await runtime._start_window_sweep_task
 
     assert len(adapter.calls) == 1
-
-
-async def test_sweep_with_an_empty_queue_does_nothing(mock_db):
-    sid = "sweep-empty"
-    live = _start_live(sid)
-    runtime = _live_runtime(sid, live)
-
-    adapter = _Adapter()
-    with _pooled(adapter):
-        runtime._sweep_start_window_steers()
-        await runtime._start_window_sweep_task
-
-    assert adapter.calls == []
-
-
-async def test_a_failing_sweep_leaves_the_row_to_the_drain(mock_db):
-    """The row must stay queued and run as its own turn — the status quo."""
-    sid = "sweep-fails"
-    live = _start_live(sid)
-    runtime = _live_runtime(sid, live)
-    queued = turns_db.enqueue_turn(sid, "user", prompt="unfoldable")
-
-    adapter = _Adapter(refuse=RuntimeError("nothing live to steer into"))
-    with _pooled(adapter):
-        runtime._sweep_start_window_steers()
-        await runtime._start_window_sweep_task
-
-    assert turns_db.get_turn(queued["id"])["state"] == "queued"

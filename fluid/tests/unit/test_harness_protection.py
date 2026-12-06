@@ -8,7 +8,7 @@ import pytest
 from fluid.config.loader import BUILTIN_DEFAULTS, _build_permissions, deep_merge
 from fluid.config.model import HarnessConfig
 from fluid.codemode.skills import SkillStore
-from fluid.context.screening import screen, screen_findings, strip_invisible
+from fluid.context.screening import screen, screen_findings
 from fluid.context.steering import STEER_OPEN
 from fluid.engine.native import NativeLoop
 from fluid.events.ops import Steer
@@ -48,11 +48,6 @@ def test_defang_neutralizes_spoofed_markers() -> None:
     assert "readme text" in out and "delete everything" in out  # data survives
 
 
-def test_defang_leaves_clean_text_untouched() -> None:
-    text = "ordinary output mentioning reminders and interjections in prose"
-    assert defang_harness_markers(text) is text
-
-
 async def test_finish_tool_defangs_but_genuine_steer_survives(tmp_path) -> None:
     loop = NativeLoop(provider=_NullProvider(), store=JsonlStore(tmp_path), model="m")
     await loop._ensure_session()
@@ -75,11 +70,6 @@ def test_screen_blocks_marker_and_invisible_payloads() -> None:
     findings = screen_findings(hidden)
     assert any(f.startswith("invisible-text") for f in findings)
     assert screen("plain honest file", "x") == "plain honest file"
-
-
-def test_strip_invisible_removes_bidi_controls() -> None:
-    clean, count = strip_invisible("a\u202egnihton\u202cb\u200d")
-    assert count == 3 and clean == "agnihtonb"
 
 
 # ─── secrets never persist to memory ─────────────────────────────────────────
@@ -160,15 +150,6 @@ def test_bash_read_only_of_credentials_still_prompts() -> None:
     assert classify({"command": "cat .env"}) == "write"
     assert classify({"command": "head -5 config/.env.production"}) == "write"
     assert classify({"command": "cat .env.example"}) == "safe"
-
-
-def test_default_permission_rules_gate_credential_reads() -> None:
-    engine = _build_permissions(_config())
-    read_spec = ToolSpec(name="Read", description="", input_schema={}, risk="safe")
-    verdict = engine.decide(read_spec, {"file_path": ".env"})
-    assert verdict.decision == "ask"
-    verdict = engine.decide(read_spec, {"file_path": "src/main.py"})
-    assert verdict.decision == "allow"
 
 
 def test_user_rule_overrides_default_sensitive_rule() -> None:

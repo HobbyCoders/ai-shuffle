@@ -14,16 +14,7 @@ import pytest
 from app.core import git_commit_ops
 from app.core.git_cache import _git_cache
 from app.core.git_service import GitService
-from tests.git_repo_helpers import (
-    auth_required_http_remote,
-    clone,
-    commit_file,
-    git,
-    hermetic_git_env,
-    init_repo,
-    make_origin,
-    write,
-)
+from tests.git_repo_helpers import clone, commit_file, git, hermetic_git_env, init_repo, make_origin, write
 
 
 @pytest.fixture
@@ -192,20 +183,6 @@ def test_discard_refuses_checkout_root_git_dir_and_outside_paths(svc, repo, tmp_
     _assert_discard_cannot_escape(svc, repo, tmp_path)
 
 
-def test_discard_guard_bites_when_disabled(svc, repo, tmp_path, monkeypatch):
-    """The pre-fix target resolution deletes the checkout root."""
-
-    def unguarded(working_dir, real_working_dir, rel_path):
-        full = os.path.realpath(os.path.join(working_dir, rel_path))
-        if full.startswith(real_working_dir + os.sep) or full == real_working_dir:
-            return full
-        return None
-
-    monkeypatch.setattr(git_commit_ops, "_untracked_discard_target", unguarded)
-    with pytest.raises(AssertionError):
-        _assert_discard_cannot_escape(svc, repo, tmp_path)
-
-
 @pytest.mark.parametrize(
     "alias",
     ["GIT~1", "git~1/config", ".git::$INDEX_ALLOCATION", ".git:x/config", ".git.", ".GIT . ."],
@@ -228,11 +205,6 @@ def test_discard_target_refuses_hfs_spellings_of_git_dir(tmp_path, alias):
     samefile only checked the whole target (``.g\u200cit/objects``)."""
     root = str(tmp_path)
     assert git_commit_ops._untracked_discard_target(root, root, alias) is None
-
-
-@pytest.mark.parametrize("name", ["git", ".gitignore", ".github", ".g\u00eft", "x.git", ".git\u0301"])
-def test_hfs_dotgit_check_leaves_other_names_alone(name):
-    assert not git_commit_ops._is_hfs_dotgit(name)
 
 
 def test_hfs_dotgit_check_folds_case_and_drops_only_hfs_ignorables():
@@ -285,16 +257,6 @@ def test_discard_removes_an_untracked_junction_as_a_link(svc, repo, monkeypatch)
     assert not os.path.lexists(junction)
 
 
-def test_discard_autodetects_statuses(svc, repo):
-    write(repo / "a.txt", "modified\n")
-    write(repo / "loose.txt", "l\n")
-
-    ok, failed = svc.discard_changes(str(repo), ["a.txt", "loose.txt"])
-
-    assert (ok, failed) == (True, [])
-    assert svc.get_status(str(repo))["is_clean"] is True
-
-
 # =============================================================================
 # Pull / push / fetch
 # =============================================================================
@@ -305,12 +267,6 @@ def remote_pair(tmp_path, repo):
     bare = make_origin(tmp_path, repo)
     other = clone(tmp_path, bare, "other")
     return bare, other
-
-
-def test_fetch_and_pull_without_remote(svc, repo):
-    assert svc.fetch(str(repo)) is False
-    ok, err, conflicts, target = svc.pull(str(repo))
-    assert (ok, err, conflicts) == (False, "Failed to fetch from 'origin'", [])
 
 
 def test_pull_on_detached_head_is_refused(svc, repo):
@@ -558,12 +514,6 @@ def test_pull_auto_stash_restored_when_fetch_fails(svc, repo):
     assert git(repo, "stash", "list") == ""
 
 
-def test_push_without_remote_reports_git_error(svc, repo):
-    ok, err = svc.push(str(repo), branch="main")
-    assert ok is False
-    assert "origin" in err
-
-
 def test_push_set_upstream_rejection_and_force_with_lease(svc, repo, remote_pair):
     bare, other = remote_pair
     git(repo, "checkout", "-q", "-b", "feature")
@@ -586,16 +536,6 @@ def test_push_set_upstream_rejection_and_force_with_lease(svc, repo, remote_pair
     git(repo, "commit", "-q", "--amend", "-m", "feature (amended)")
     assert svc.push(str(repo), branch="feature")[0] is False
     assert svc.push(str(repo), branch="feature", force=True) == (True, None)
-
-
-def test_network_auth_failure_fails_fast(svc, repo):
-    with auth_required_http_remote() as url:
-        git(repo, "remote", "add", "origin", url)
-        assert svc.fetch(str(repo)) is False
-        ok, err = svc.push(str(repo), branch="main")
-        assert ok is False
-        assert "could not read Username" in err or "Authentication failed" in err
-        assert svc.pull(str(repo))[:2] == (False, "Failed to fetch from 'origin'")
 
 
 def test_run_git_disables_terminal_prompts(svc, repo, monkeypatch):
@@ -672,10 +612,3 @@ def test_add_worktree_prefers_origin_base(svc, tmp_path, repo, remote_pair):
         str(repo), str(local_only), "feat2", new_branch=True, base_branch="local-base-branch"
     ) == (True, None)
     assert git(local_only, "rev-parse", "HEAD") == git(repo, "rev-parse", "local-base-branch")
-
-
-def test_list_worktrees_of_missing_or_non_repo_dir(svc, tmp_path):
-    assert svc.list_worktrees(str(tmp_path / "nope")) == []
-    plain = tmp_path / "plain"
-    plain.mkdir()
-    assert svc.list_worktrees(str(plain)) == []

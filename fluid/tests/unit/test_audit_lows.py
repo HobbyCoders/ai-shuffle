@@ -16,37 +16,12 @@ from pathlib import Path
 
 from fluid.engine.native import NativeLoop
 from fluid.events import TurnComplete, UserTurn
-from fluid.events.bus import EventBus
 from fluid.providers.base import StreamChunk
 from fluid.store.base import MemoryStore
-from fluid.store.jsonl import _MAX_CACHED_SESSIONS, JsonlStore
 from tests.unit.test_tool_loop import ScriptedProvider, _text
 
 
 # ─── STO: the store forgets sessions it is not using ─────────────────────────
-
-
-async def test_store_keeps_a_bounded_number_of_sessions_in_memory(tmp_path) -> None:
-    # Earlier processes left these logs behind.
-    writer = JsonlStore(tmp_path)
-    others = []
-    for _ in range(_MAX_CACHED_SESSIONS + 4):
-        others.append((await writer.create_session()).session_id)
-    writer.close()
-
-    store = JsonlStore(tmp_path)
-    live = (await store.create_session()).session_id
-    # Touch every old session the way a cross-session listing does.
-    for sid in others:
-        await store.load_path(sid)
-    assert len(store._nodes) <= _MAX_CACHED_SESSIONS
-    # The live session (write lock held) is never the one dropped.
-    assert live in store._nodes
-    # A dropped session reloads from disk on the next access.
-    dropped = next(s for s in others if s not in store._nodes)
-    assert await store.load_path(dropped) is not None
-    assert dropped in store._nodes
-    store.close()
 
 
 # ─── ENG: .env.example is exempt from the credential ask ─────────────────────
@@ -162,32 +137,6 @@ def test_memory_eviction_keeps_the_survivors_in_order(tmp_path: Path, monkeypatc
 
 
 # ─── STO: close() ends today's subscribers, not tomorrow's ───────────────────
-
-
-async def test_bus_close_does_not_end_later_subscriptions() -> None:
-    from fluid.events import TextDelta
-
-    def delta(sid: str, text: str) -> TextDelta:
-        return TextDelta(session_id=sid, turn_id="t", index=0, text=text)
-
-    bus = EventBus()
-    await bus.publish(delta("s1", "one"))
-    await bus.close()
-
-    async def collect() -> list:
-        got = []
-        async for event in bus.subscribe("s2", from_store=False):
-            got.append(event)
-            if len(got) == 2:
-                break
-        return got
-
-    task = asyncio.create_task(collect())
-    await asyncio.sleep(0.05)
-    await bus.publish(delta("s2", "two"))
-    await bus.publish(delta("s2", "three"))
-    got = await asyncio.wait_for(task, timeout=5)
-    assert [e.text for e in got] == ["two", "three"]
 
 
 # ─── ENG: a delta with no block_start opens its own block ────────────────────

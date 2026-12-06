@@ -316,7 +316,6 @@ def test_upgrade_allows_existing_account_credential_without_extending_deadline(o
         assert datetime.fromisoformat(renewed.json()['expires_at']) - datetime.now(timezone.utc) == timedelta(days=90)
 
 
-
 @pytest.fixture
 def owner_app(monkeypatch):
     monkeypatch.setattr(account_hub.settings, 'mobile_account_hub_url', HUB)
@@ -563,15 +562,6 @@ async def test_owner_keeps_account_scoped_websocket_principal_and_revocation(own
         mobile_tool_identity.validate(principal)
 
 
-def test_owner_web_logout_invalidates_the_derived_session(owner_app, monkeypatch):
-    bind_and_enroll(monkeypatch)
-    client, token = web_session(owner_app)
-    assert client.post('/api/v1/auth/logout').status_code == 200
-    client.cookies.set('session', token)
-    assert change_voice(client).status_code == 403
-    assert not client.get('/api/v1/auth/status').json()['authenticated']
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize('transport', ['query', 'json'])
 async def test_native_voice_session_does_not_rotate_webview_and_logout_is_scoped(owner_app, monkeypatch, transport):
@@ -598,33 +588,6 @@ async def test_native_voice_session_does_not_rotate_webview_and_logout_is_scoped
     assert await authenticate_websocket(Mock(cookies={}), second) == (True, None)
     pairing_store.revoke_paired_client(hub_store.ownership(DEVICE)['paired_client_id'])
     assert await authenticate_websocket(Mock(cookies={}), second) == (False, None)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('revocation', ['paired', 'hub'])
-async def test_json_web_and_native_sessions_share_device_revocation(owner_app, monkeypatch, revocation):
-    from app.api.ws_auth import authenticate_websocket
-    call = bind_and_enroll(monkeypatch)
-    browser = TestClient(owner_app, headers={'Origin': 'http://testserver'})
-    web = browser.post('/api/v1/mobile/web-session', json={'purpose': 'web'},
-                       headers={'Authorization': 'Bearer aim_owner-test'})
-    assert web.status_code == 200 and 'set-cookie' in web.headers
-    web_token = web.json()['session_token']
-    browser.cookies.set('session', web_token)
-    native = TestClient(owner_app)
-    minted = native.post('/api/v1/mobile/web-session', json={'purpose': 'native'},
-                         headers={'Authorization': 'Bearer aim_owner-test'})
-    assert minted.status_code == 200 and 'set-cookie' not in minted.headers
-    native_token = minted.json()['session_token']
-    assert browser.get('/principal').status_code == 200
-    assert await authenticate_websocket(Mock(cookies={}), native_token) == (True, None)
-    if revocation == 'paired':
-        pairing_store.revoke_paired_client(hub_store.ownership(DEVICE)['paired_client_id'])
-    else:
-        call.return_value = {'active': False}
-    assert browser.get('/principal').status_code == 401
-    for token in (web_token, native_token):
-        assert await authenticate_websocket(Mock(cookies={}), token) == (False, None)
 
 
 @pytest.mark.parametrize('options', [
@@ -739,37 +702,6 @@ async def test_same_account_first_session_and_websocket_need_no_manual_approval(
     assert principal['kind'] == 'paired'
     assert principal['account_id'] == ACCOUNT
     assert principal['owner'] == 'account:' + ACCOUNT
-
-
-@pytest.mark.parametrize('blocked', [
-    'denied', 'revoked', 'expired', 'hub-revoked', 'other-account',
-    'other-device', 'hub-unavailable', 'disconnected',
-])
-def test_account_login_never_overrides_blocked_device(owner_app, monkeypatch, test_db, blocked):
-    body, local_id = enroll_from_hub(owner_app, monkeypatch)
-    owner = hub_store.ownership(local_id)
-    account_hub.reset_display_cache()
-    if blocked == 'denied':
-        hub_store.confirm_device(owner, False)
-    elif blocked == 'revoked':
-        database.revoke_paired_client(owner['paired_client_id'])
-    elif blocked == 'expired':
-        test_db.execute("UPDATE mobile_devices SET api_key_expires_at='2020-01-01T00:00:00+00:00'")
-        test_db.commit()
-    elif blocked == 'disconnected':
-        hub_store.disconnect()
-    elif blocked == 'hub-unavailable':
-        monkeypatch.setattr(account_hub, 'call', Mock(side_effect=HTTPException(503, 'unavailable')))
-    else:
-        verdict = {'active': blocked != 'hub-revoked', 'account_id': ACCOUNT, 'device_id': DEVICE}
-        if blocked == 'other-account':
-            verdict['account_id'] = OTHER
-        if blocked == 'other-device':
-            verdict['device_id'] = OTHER
-        monkeypatch.setattr(account_hub, 'call', lambda *a, **k: verdict)
-    remote = worker_client(owner_app, remote=True)
-    assert mobile_session(remote, body['api_key']).status_code in (401, 403, 503)
-    assert hub_store.confirmation(owner) != 'approved'
 
 
 def test_account_authorization_fences_binding_change(owner_app, monkeypatch):

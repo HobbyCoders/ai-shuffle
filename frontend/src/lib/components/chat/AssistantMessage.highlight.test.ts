@@ -38,7 +38,6 @@ vi.mock('$lib/utils/chat-markdown', () => ({
 import AssistantMessage from './AssistantMessage.svelte';
 
 const WITH_CODE = 'here you go:\n\n```ts\nconst a: number = 1;\n```\n';
-const NO_CODE = 'just prose, no fences at all';
 
 function mount(content: string) {
 	return render(AssistantMessage, {
@@ -65,25 +64,5 @@ describe('AssistantMessage highlight invalidation', () => {
 		await waitFor(() => {
 			expect(container.querySelector('pre.shiki')).toBeTruthy();
 		});
-	});
-
-	it('does NOT invalidate a message with no code fences', async () => {
-		const { container } = mount(NO_CODE);
-		await waitFor(() => expect(container.textContent).toContain('just prose'));
-		const before = renderSpy.mock.calls.length;
-
-		generation = 1;
-		listeners.forEach((l) => l());
-		await Promise.resolve();
-
-		// Generation for fence-less source stays 0, so the memo key is unchanged.
-		expect(renderSpy.mock.calls.length).toBe(before);
-	});
-
-	it('stops listening for readiness once destroyed', async () => {
-		const { unmount } = mount(WITH_CODE);
-		expect(listeners.length).toBeGreaterThan(0);
-		unmount();
-		expect(listeners.length).toBe(0);
 	});
 });

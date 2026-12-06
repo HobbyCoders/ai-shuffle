@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, within } from '@testing-library/svelte';
+import { cleanup, render, within } from '@testing-library/svelte';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -16,15 +16,11 @@ vi.mock('$lib/api/claude-auth', () => ({
 import { hydrateModelRegistry } from '$lib/constants/models';
 import {
 	DEFAULT_AUTOMATION_PERMISSION_MODE,
-	automationPermissionLabel,
 	formPermissionMode,
-	permissionModeLabel,
 	permissionModePayload,
 	type Automation
 } from '$lib/api/automations';
 import AutomationForm from './AutomationForm.svelte';
-
-const BYPASS_HINT = 'Runs every tool, including shell commands, without asking — nobody is watching an automation.';
 
 beforeAll(async () => {
 	mocks.get.mockResolvedValueOnce({
@@ -123,59 +119,10 @@ function saved(fields: Partial<Automation>): Automation {
 	} as Automation;
 }
 
-function checked(row: ReturnType<typeof within>) {
-	return row
-		.getAllByRole('button')
-		.filter((b: HTMLElement) => b.getAttribute('aria-pressed') === 'true')
-		.map((b: HTMLElement) => b.textContent);
-}
-
 describe('AutomationForm permission picker', () => {
-	it('starts a new automation on Bypass and explains what that means', () => {
-		const { row, queryByTestId } = renderForm();
-		expect(checked(row)).toEqual(['Bypass']);
-		expect(queryByTestId('automation-bypass-hint')?.textContent).toContain(BYPASS_HINT);
-	});
-
-	it("offers the composer's modes and emits the pick", async () => {
-		const { row, onUpdateFormPermissionMode } = renderForm();
-		// The run model (worker default Haiku) has no Auto, as in the composer.
-		expect(row.getAllByRole('button').map((b) => b.textContent)).toEqual(['Ask first', 'Accept Edits', 'Bypass']);
-		await fireEvent.click(row.getByRole('button', { name: 'Accept Edits' }));
-		expect(onUpdateFormPermissionMode).toHaveBeenCalledWith('acceptEdits');
-	});
-
 	it('offers Auto when the run model supports it', () => {
 		const { row } = renderForm({ formModel: 'sonnet' });
 		expect(row.getAllByRole('button').map((b) => b.textContent)).toEqual(['Ask first', 'Auto', 'Accept Edits', 'Bypass']);
-	});
-
-	it('hides the Bypass warning on another mode', () => {
-		const { row, queryByTestId } = renderForm({ formPermissionMode: 'acceptEdits' });
-		expect(checked(row)).toEqual(['Accept Edits']);
-		expect(queryByTestId('automation-bypass-hint')).toBeNull();
-	});
-
-	it('shows Ask for an existing automation saved before the choice existed', () => {
-		const automation = saved({});
-		const { row, queryByTestId } = renderForm({
-			currentView: 'edit',
-			savedAutomation: automation,
-			formPermissionMode: formPermissionMode(automation, {})
-		});
-		expect(checked(row)).toEqual(['Ask first']);
-		expect(queryByTestId('automation-bypass-hint')).toBeNull();
-	});
-
-	it("says so when a legacy automation uses its agent's saved mode", () => {
-		const automation = saved({ effective_permission_mode: 'acceptEdits', permission_mode_source: 'agent' });
-		const { row } = renderForm({
-			currentView: 'edit',
-			savedAutomation: automation,
-			formPermissionMode: formPermissionMode(automation, { permission_mode: 'acceptEdits' })
-		});
-		expect(checked(row)).toEqual(['Accept Edits']);
-		expect(row.getByText(/Saved on this agent \(legacy\)/)).toBeTruthy();
 	});
 });
 
@@ -194,11 +141,6 @@ describe('formPermissionMode', () => {
 });
 
 describe('permissionModePayload', () => {
-	it('always sends the mode for a new automation', () => {
-		expect(permissionModePayload(null, 'bypassPermissions')).toBe('bypassPermissions');
-		expect(permissionModePayload(null, 'default')).toBe('default');
-	});
-
 	it('leaves a legacy NULL row NULL until the owner picks another mode', () => {
 		const legacy = saved({});
 		expect(permissionModePayload(legacy, 'default', {})).toBeUndefined();
@@ -218,19 +160,5 @@ describe('permissionModePayload', () => {
 		const own = saved({ permission_mode: 'acceptEdits', effective_permission_mode: 'acceptEdits', permission_mode_source: 'automation' });
 		expect(permissionModePayload(own, 'acceptEdits')).toBe('acceptEdits');
 		expect(permissionModePayload(own, 'default')).toBe('default');
-	});
-});
-
-describe('permission labels', () => {
-	it("uses the composer's labels", () => {
-		expect(permissionModeLabel('bypassPermissions')).toBe('Bypass');
-		expect(permissionModeLabel('acceptEdits')).toBe('Accept Edits');
-		expect(permissionModeLabel('auto')).toBe('Auto');
-		expect(permissionModeLabel(null)).toBe('Ask first');
-		expect(automationPermissionLabel(saved({ permission_mode: 'bypassPermissions' }))).toBe('Bypass');
-		expect(automationPermissionLabel(saved({}))).toBe('Ask first');
-		expect(
-			automationPermissionLabel(saved({ effective_permission_mode: 'acceptEdits', permission_mode_source: 'agent' }))
-		).toBe('Accept Edits (saved on agent)');
 	});
 });

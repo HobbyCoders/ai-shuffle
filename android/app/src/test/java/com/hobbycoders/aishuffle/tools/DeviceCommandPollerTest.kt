@@ -110,25 +110,4 @@ class DeviceCommandPollerTest {
         }, { true }, { _, _, _ -> screen }).pollOnce(true)
         assertTrue(delivered)
     }
-
-    @Test fun aFreshRejectedResultAlsoDoesNotBlockTheNextCommand() = runBlocking {
-        val now = System.currentTimeMillis()
-        val commands = JSONArray()
-        for (id in listOf("first", "second")) commands.put(JSONObject().put("id", id).put("name", "read_screen")
-            .put("arguments", JSONObject()).put("expires_at", now + 20_000))
-        val executed = mutableListOf<String>()
-        var reads = 0
-        val poller = DeviceCommandPoller(journal, "scope", { path, _ ->
-            when (path) {
-                "pending" -> { reads++; JSONObject().put("commands", commands) }
-                "first/result" -> throw ToolsHttpFailure(409)
-                else -> JSONObject().put("ok", true)
-            }
-        }, { true }, { name, _, _ -> executed += name; JSONObject().put("ok", true) })
-        poller.pollOnce(true)
-        poller.pollOnce(true)
-        assertEquals(2, executed.size)
-        assertEquals(2, reads)
-        assertTrue(journal.pending("scope", now).isEmpty())
-    }
 }

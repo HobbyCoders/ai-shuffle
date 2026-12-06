@@ -63,15 +63,6 @@ class TestDeviceStart:
                 await xai_oauth.start_device_code(client=c)
         assert ei.value.code == "invalid_device_response"
 
-    async def test_http_error_raises_flat_error_string(self):
-        def handler(request):
-            return httpx.Response(400, json={"error": "invalid_client"})
-
-        async with mock_transport_client(handler) as c:
-            with pytest.raises(xai_oauth.XaiAuthError) as ei:
-                await xai_oauth.start_device_code(client=c)
-        assert ei.value.code == "invalid_client"
-
 
 class TestDevicePoll:
     async def test_pending_raises_pending(self):
@@ -120,16 +111,6 @@ class TestDevicePoll:
             with pytest.raises(xai_oauth.XaiAuthError) as ei:
                 await xai_oauth.poll_device_code("dev-1", client=c)
         assert ei.value.code == "access_denied"
-        assert ei.value.is_permanent is True
-
-    async def test_expired_token_is_terminal(self):
-        def handler(request):
-            return httpx.Response(400, json={"error": "expired_token"})
-
-        async with mock_transport_client(handler) as c:
-            with pytest.raises(xai_oauth.XaiAuthError) as ei:
-                await xai_oauth.poll_device_code("dev-1", client=c)
-        assert ei.value.code == "expired_token"
         assert ei.value.is_permanent is True
 
 

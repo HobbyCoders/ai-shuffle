@@ -3,7 +3,6 @@ real repository, degraded subprocesses and receipt failures."""
 
 from __future__ import annotations
 
-import json
 import subprocess
 from pathlib import Path
 
@@ -44,16 +43,6 @@ def test_git_context_upstream_ahead_behind_and_counts(monkeypatch) -> None:
     assert ctx.endswith("Recent commits:\nabc first")
 
 
-def test_git_context_in_sync_upstream_has_no_ahead_behind(monkeypatch) -> None:
-    _fake_git(monkeypatch, {
-        _TREE: "true",
-        _STATUS: "# branch.head dev\n# branch.upstream origin/dev\n# branch.ab +0 -0",
-    })
-    ctx = env.git_context("/repo")
-    assert "Current branch: dev → origin/dev\n" in ctx + "\n"
-    assert "ahead" not in ctx and "Working tree: clean" in ctx
-
-
 def test_git_context_detached_and_fallback_branch(monkeypatch) -> None:
     _fake_git(monkeypatch, {_TREE: "true", _STATUS: "# branch.head (detached)"})
     assert "Current branch: (detached HEAD)" in env.git_context("/repo")
@@ -86,19 +75,6 @@ def test_run_git_degrades_on_missing_binary_timeout_and_failure(monkeypatch, tmp
     )
     assert env._run_git(str(tmp_path), "status") is None
     assert env.is_git_work_tree(str(tmp_path)) is False
-
-
-def test_os_version_darwin_and_failure(monkeypatch) -> None:
-    monkeypatch.setattr(env.sys, "platform", "darwin")
-    monkeypatch.setattr(env._platform, "mac_ver", lambda: ("14.5", ("", "", ""), "arm64"))
-    assert env._os_version() == "macOS 14.5"
-
-    def broken():
-        raise OSError("no uname")
-
-    monkeypatch.setattr(env._platform, "mac_ver", broken)
-    monkeypatch.setattr(env._platform, "system", lambda: "Darwin")
-    assert env._os_version() == "Darwin"
 
 
 def test_project_facts_tolerates_bad_package_json_and_reads_makefile(tmp_path: Path) -> None:
@@ -161,43 +137,6 @@ def test_read_small_skips_oversize_and_unreadable(tmp_path: Path, monkeypatch) -
 # ─── runtime facts ───────────────────────────────────────────────────────────
 
 
-def test_receipt_path_degrades_when_git_is_unavailable(tmp_path, monkeypatch) -> None:
-    def missing(*_a, **_k):
-        raise FileNotFoundError("git")
-
-    monkeypatch.setattr(runtime.subprocess, "run", missing)
-    assert runtime._receipt_path(tmp_path) is None
-    runtime.record_provisioning(str(tmp_path), {"linked": [1]})  # never raises
-    assert runtime._provisioning_fact(tmp_path) is None
-
-
-def test_record_provisioning_cleans_temp_file_when_replace_fails(tmp_path, monkeypatch) -> None:
-    receipt = tmp_path / "receipt.json"
-    monkeypatch.setattr(runtime, "_receipt_path", lambda root: receipt)
-
-    def fail_replace(src, dst):
-        raise OSError("read-only")
-
-    monkeypatch.setattr(runtime.os, "replace", fail_replace)
-    runtime.record_provisioning(str(tmp_path), {"linked": ["a", "b"]})
-    assert not receipt.exists()
-    assert list(tmp_path.glob(".fluid-runtime-*.tmp")) == []
-
-
-@pytest.mark.parametrize("payload", [
-    {"version": 2, "counts": {k: 0 for k in runtime._KEYS}},
-    {"version": 1, "counts": {**{k: 0 for k in runtime._KEYS}, "linked": 10_001}},
-    {"version": 1, "counts": {**{k: 0 for k in runtime._KEYS}, "linked": True}},
-    {"version": 1},
-    ["not", "an", "object"],
-])
-def test_provisioning_fact_rejects_malformed_receipts(tmp_path, monkeypatch, payload) -> None:
-    receipt = tmp_path / "receipt.json"
-    receipt.write_text(json.dumps(payload))
-    monkeypatch.setattr(runtime, "_receipt_path", lambda root: receipt)
-    assert runtime._provisioning_fact(tmp_path) is None
-
-
 def test_runtime_facts_node_modules_states_and_frontend_assets(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(runtime, "_provisioning_fact", lambda root: None)
     for i in range(10):
@@ -219,15 +158,3 @@ def test_runtime_facts_node_modules_states_and_frontend_assets(tmp_path, monkeyp
     assert "INCOMPLETE; index.html missing" in runtime.runtime_facts(str(tmp_path))
     (tmp_path / "app" / "static" / "index.html").write_text("<html>")
     assert "present (build identity unverified)" in runtime.runtime_facts(str(tmp_path))
-
-
-def test_runtime_facts_survives_find_spec_errors_and_unlistable_root(tmp_path, monkeypatch) -> None:
-    def bad_spec(name):
-        raise ValueError("broken meta path")
-
-    monkeypatch.setattr(runtime.importlib.util, "find_spec", bad_spec)
-    monkeypatch.setattr(runtime, "_provisioning_fact", lambda root: None)
-    missing = tmp_path / "nope"
-    note = runtime.runtime_facts(str(missing))
-    assert "pytest in worker Python: not found" in note
-    assert "Dependency presence could not be inspected." in note

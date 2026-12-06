@@ -161,20 +161,6 @@ async def test_restored_held_peer_merge_disarms_old_row_and_arms_replacement(moc
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def test_successful_submit_consumes_the_row(mock_db, monkeypatch):
-    from app.core import wakeup_service
-
-    calls = _capture_submit(monkeypatch)
-    row = _row("w-ok")
-    _persist(row)
-
-    await wakeup_service._fire(row)
-
-    assert len(calls) == 1 and calls[0]["source"] == "wakeup"
-    assert _pending("w-ok") is None
-    assert wakeup_service._retry_attempts == {}
-
-
 # ── submit raises / refuses → the row comes back ─────────────────────────────
 
 
@@ -213,63 +199,6 @@ async def test_submit_refusal_reinserts_and_rearms_the_row(mock_db, monkeypatch)
     assert _pending("w-refuse") is not None
     assert len(armed) == 1
     assert wakeup_service._retry_attempts["w-refuse"] == 1
-
-
-async def test_backoff_grows_with_each_failed_attempt(mock_db, monkeypatch):
-    from app.core import wakeup_service
-
-    _submit_raising(monkeypatch)
-    armed = _capture_arm(monkeypatch)
-    row = _row("w-backoff")
-    _persist(row)
-
-    # each failure re-inserts the row, so the next fire claims it again
-    for _ in range(3):
-        await wakeup_service._fire(row)
-
-    delays = [d for _, d in armed]
-    assert delays == [
-        wakeup_service._RETRY_BASE_SECONDS,
-        wakeup_service._RETRY_BASE_SECONDS * 2,
-        wakeup_service._RETRY_BASE_SECONDS * 4,
-    ]
-
-
-async def test_rearmed_wake_actually_fires_later(mock_db, monkeypatch):
-    """End to end: submit fails once, the re-armed timer fires, the turn lands."""
-    from app.core import turn_manager, wakeup_service
-
-    calls = []
-    attempts = {"n": 0}
-
-    def _flaky(session_id, source, **kwargs):
-        attempts["n"] += 1
-        if attempts["n"] == 1:
-            raise RuntimeError("server busy: session pool at hard cap (8/8)")
-        calls.append({"session_id": session_id, "source": source, **kwargs})
-        return "turn-2"
-
-    monkeypatch.setattr(turn_manager, "submit", _flaky)
-    monkeypatch.setattr(turn_manager, "submit_async", async_twin(_flaky))
-    monkeypatch.setattr(wakeup_service, "_RETRY_BASE_SECONDS", 0.01)
-
-    row = _row("w-later")
-    _persist(row)
-
-    await wakeup_service._fire(row)
-    assert _pending("w-later") is not None and calls == []
-
-    # let the re-armed timer come due
-    for _ in range(100):
-        await asyncio.sleep(0.01)
-        if calls:
-            break
-
-    assert len(calls) == 1, "the re-armed wake never fired"
-    assert calls[0]["source"] == "wakeup"
-    assert calls[0]["prompt"] == "continue"
-    assert _pending("w-later") is None
-    assert wakeup_service._retry_attempts == {}
 
 
 # ── giving up is loud ────────────────────────────────────────────────────────

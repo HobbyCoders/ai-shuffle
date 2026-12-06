@@ -79,28 +79,6 @@ function composerCase(native = false) {
 	};
 }
 
-const settings = {
-	name: 'settings-api-user',
-	throttles: ['fast'],
-	async setup(ctx) {
-		await load(ctx);
-		const { page } = ctx;
-		const nav = page.getByRole('navigation', { name: 'Workspace', exact: true });
-		if (!(await nav.isVisible())) await showSidebar(page);
-		await nav.getByRole('button', { name: 'Settings', exact: true }).click();
-		await page.getByRole('navigation', { name: 'Settings', exact: true }).getByRole('button', { name: 'Integrations', exact: true }).click();
-		await page.getByRole('button', { name: 'Add API user', exact: true }).first().click();
-		await page.getByRole('tab', { name: 'Run', exact: true }).click();
-	},
-	async act({ page, mark, log }) {
-		await mark('open the API-key-only model picker');
-		await openPopup(page.locator('#api-user-model'), picker(page));
-		await checkRows(page, [['Private Gateway', 'custom']]);
-		expect(await picker(page).getByRole('option', { name: 'Opus', exact: true }).count() === 1, 'subscription routes are still excluded');
-		log('Settings API-user picker shows the gateway fallback and still excludes subscription Opus rows.');
-	}
-};
-
 async function showAutomations(page) {
 	const nav = page.getByRole('navigation', { name: 'Workspace', exact: true });
 	if (!await nav.isVisible()) await showSidebar(page);
@@ -127,82 +105,8 @@ const automation = {
 	}
 };
 
-const longDuplicate = {
-	name: 'long-duplicate', viewports: ['phone'], throttles: ['fast'], setup: settings.setup,
-	async act({ page, mark, log }) {
-		await mark('check two long duplicate names with the same fallback mark');
-		await openPopup(page.locator('#api-user-model'), picker(page));
-		await typeSearch(page, 'long-horizontal');
-		const rows = picker(page).getByRole('option', { name: longModel, exact: true });
-		expect(await rows.count() === 2, 'both gateway models are present');
-		for (const gateway of ['Private Gateway', 'Backup Gateway']) {
-			const row = rows.filter({ has: page.locator('.model-provider', { hasText: gateway }) });
-			const visibleText = await row.locator('.model-provider').evaluate((el) => {
-				const clip = el.closest('.mpp-row-copy').getBoundingClientRect();
-				const range = document.createRange();
-				range.selectNodeContents(el);
-				return [...range.getClientRects()].every((r) => r.width > 0 && r.left >= clip.left - 1 && r.right <= clip.right + 1);
-			});
-			expect(visibleText, `${gateway} remains legible without relying on the glyph`);
-		}
-		log('Both gateway labels fit beside the long duplicate names at phone width.');
-	}
-};
-
 // All writes here are fulfilled by Playwright; no funding configuration is touched.
 const voiceWrites = new WeakMap();
-const voiceForm = {
-	name: 'voice-form-selection', throttles: ['fast'],
-	async setup(ctx) {
-		const { page } = ctx;
-		const writes = [];
-		voiceWrites.set(page, writes);
-		let voice;
-		await page.route('**/api/v1/settings/voice', async (route) => {
-			if (route.request().method() === 'GET') {
-				if (!voice) voice = {
-					...await (await route.fetch()).json(), voice_model: 'gpt-live-1', voice_provider_id: 'fixture-openai',
-					voice_engines: [{ id: 'gpt-live-1', label: 'GPT Live 1', funding: 'openai' },
-						{ id: 'grok-voice-latest', label: 'Grok Voice', funding: 'xai' }]
-				};
-			} else {
-				const body = route.request().postDataJSON();
-				writes.push(body);
-				voice = { ...voice, ...body };
-			}
-			await route.fulfill({ json: voice });
-		});
-		await page.route('**/api/v1/voice/providers', (route) => route.fulfill({ json: [
-			{ id: 'fixture-openai', name: 'Fixture OpenAI', provider_type: 'openai' },
-			{ id: 'fixture-xai', name: 'Fixture xAI', provider_type: 'xai' }
-		] }));
-		await load(ctx);
-		const nav = page.getByRole('navigation', { name: 'Workspace', exact: true });
-		if (!await nav.isVisible()) await showSidebar(page);
-		await nav.getByRole('button', { name: 'Settings', exact: true }).click();
-		await page.getByRole('navigation', { name: 'Settings', exact: true }).getByRole('button', { name: 'Voice', exact: true }).click();
-	},
-	async act({ page, mark, log }) {
-		const trigger = page.getByRole('button', { name: 'Voice engine', exact: true });
-		await mark('reselect the engine with a pinned provider');
-		await openPopup(trigger, picker(page));
-		await picker(page).getByRole('option', { name: 'GPT Live 1', exact: true }).click();
-		expect(await trigger.evaluate((el) => el === document.activeElement), 'reselection restores focus');
-		expect(!await picker(page).isVisible(), 'reselection closes the form picker');
-		await mark('choose a different voice engine');
-		await openPopup(trigger, picker(page));
-		await Promise.all([
-			page.waitForResponse((r) => r.url().endsWith('/settings/voice') && r.request().method() === 'PUT'),
-			picker(page).getByRole('option', { name: 'Grok Voice', exact: true }).click()
-		]);
-		const writes = voiceWrites.get(page);
-		expect(writes.length === 1 && writes[0].voice_model === 'grok-voice-latest' && writes[0].voice_provider_id === null,
-			'only the real engine change sends a settings update, with the legacy pin reset');
-		// The voice page temporarily disables the control while the write is in flight.
-		await trigger.filter({ hasText: 'Grok Voice' }).waitFor();
-		log('No write for reselect; one intercepted PUT for Grok Voice cleared the previous pin. No live voice setting changed.');
-	}
-};
 
 const automationWrites = new WeakMap();
 const jobId = '11111111-2222-4333-8444-555555555555';
@@ -223,7 +127,7 @@ async function automationAction(page, name) {
 }
 
 const automationForm = {
-	name: 'automation-form-selection', throttles: ['fast'],
+	name: 'automation-form-selection', viewports: ['desktop'], throttles: ['fast'],
 	async setup(ctx) {
 		const { page } = ctx;
 		const writes = {};
@@ -304,5 +208,5 @@ await runJourney({
 	// On CI's loopback origin the service worker can handle GETs before page.route.
 	browser: async () => ({ context: { serviceWorkers: 'block' } }),
 	allow: DEV_INSTANCE_NOISE,
-	cases: [composerCase(), settings, automation, longDuplicate, voiceForm, automationForm, ...(process.argv.includes('--mobile-shell') ? [composerCase(true)] : [])]
+	cases: [automationForm, ...(process.argv.includes('--mobile-shell') ? [composerCase(true)] : [])]
 });

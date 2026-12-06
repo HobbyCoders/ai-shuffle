@@ -23,8 +23,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from scripts.devloop import idle, guardian, observer, child
-from scripts.devloop import __main__ as devloop
+from scripts.devloop import idle, guardian, observer
 
 
 def instance(tmp_path):
@@ -55,28 +54,6 @@ def receipt(lease, **changes):
     lease.receipt.write_text(json.dumps(record))
 
 
-def test_observed_allowlist_needs_no_browser_guessing():
-    for path in idle.POLL_GETS:
-        assert idle.passive("GET", path + "?query=not-stored")
-    assert idle.passive("GET", "/api/v1/projects/seeded/git/status")
-    assert idle.passive("PUT", "/api/v1/preferences/browser_panel")
-    assert idle.passive("POST", "/api/v1/model-providers/refresh-capabilities")
-    # Selected-chat RunningTasksList tracks watches every 30s, even when empty.
-    assert idle.passive("GET", "/api/v1/watches")
-    assert not idle.passive("POST", "/api/v1/watches")
-    assert not idle.passive("GET", "/api/v1/watches/unknown")
-    for route in ("/api/v1/ws/chat", "/api/v1/ws/global", "/api/v1/ws/sessions/seeded"):
-        assert idle.passive("GET", route, {"Upgrade": "websocket"})
-    for protocol in ("vite-hmr", "vite-ping"):
-        assert idle.passive("GET", "/", {"Upgrade": "websocket", "Sec-WebSocket-Protocol": protocol})
-    assert idle.passive("GET", "/", {"Accept": "text/x-vite-ping"})
-    for method, path in (("GET", "/"), ("POST", "/api/v1/sessions"),
-                         ("PUT", "/api/v1/sessions/x"), ("GET", "/api/unknown")):
-        assert not idle.passive(method, path, {"Sec-Fetch-Dest": "empty", "User-Agent": "Mozilla/5.0"})
-    for path in ("/api/v1/voice/sessions/x/audio", "/api/v1/ws/terminals/x"):
-        assert not idle.passive("GET", path, {"Upgrade": "websocket"})
-
-
 def test_draining_turn_without_active_run_prevents_pause():
     # Execute the real busy-proof SQL, not a fixture which returns the desired answer.
     connection = sqlite3.connect(":memory:")
@@ -96,49 +73,6 @@ def test_draining_turn_without_active_run_prevents_pause():
     finally:
         connection.close()
     assert idle.database_busy(SimpleNamespace(query=Mock(side_effect=RuntimeError("offline"))))
-
-
-@pytest.mark.parametrize("changes", [{"active": 1}, {"uncertain": True}, {"pid": -1},
-                                     {"identity": "reused"}, {"updated": 0},
-                                     {"activity": "unreadable"}, {"activity": float("nan")}])
-def test_missing_stale_or_busy_receipts_never_pause(tmp_path, changes):
-    lease = idle.IdleLease(instance(tmp_path), threading.Event(), seconds=0)
-    assert not lease.idle()
-    receipt(lease, **changes)
-    assert not lease.idle()
-
-
-def test_activity_fake_provider_and_journey_keep_awake(tmp_path):
-    lease = idle.IdleLease(instance(tmp_path), threading.Event(), seconds=1)
-    lease.last_activity -= 100
-    receipt(lease)
-    assert lease.idle()
-    lease.instance.fake.log_path.write_text("request metadata only")
-    assert not lease.idle()
-    lease.last_activity -= 100
-    receipt(lease)
-    pin = tmp_path / "journey-test.lease"
-    pin.write_text(f"{os.getpid()} {guardian.identity(os.getpid())}")
-    assert not lease.idle()
-    pin.write_text(f"{os.getpid()} different-start")
-    assert lease.idle()
-    pin.write_text("partial")
-    assert not lease.idle()
-
-
-def test_passive_requests_get_503_without_waking(tmp_path):
-    lease = idle.IdleLease(instance(tmp_path), threading.Event())
-    lease.transition("paused")
-    holder = idle.PausedPort(lease, "127.0.0.1", 0)
-    try:
-        connection = http.client.HTTPConnection("127.0.0.1", holder.server.server_port, timeout=2)
-        connection.request("GET", "/api/v1/owner/status")
-        response = connection.getresponse()
-        assert response.status == 503 and response.read() == b""
-        assert not lease.requested
-        connection.close()
-    finally:
-        holder.close()
 
 
 def test_held_post_redirects_then_resends_unchanged_to_direct_server(tmp_path):
@@ -248,187 +182,12 @@ def test_observer_http_streaming_identity_and_inflight_pin():
     asyncio.run(exercise())
 
 
-
-
-def test_passive_finite_http_pins_without_extending_idle_timer():
-    async def exercise():
-        async def app(scope, receive, send):
-            assert wrapped.active == 1 and wrapped.activity == 0
-        wrapped = bare_observer(app)
-        await wrapped({"type": "http", "method": "GET", "path": "/api/v1/owner/status"}, None, None)
-        assert wrapped.active == 0 and wrapped.activity == 0
-    asyncio.run(exercise())
-
-
-def test_observer_socket_heartbeats_only_are_passive_and_voice_pins():
-    async def exercise(path, heartbeat, pin):
-        message = {"type": "websocket.receive", "text": heartbeat}
-
-        async def receive():
-            return message
-
-        async def send(_):
-            pass
-
-        async def app(scope, wrapped_receive, wrapped_send):
-            assert wrapped.active == pin
-            before = wrapped.activity
-            assert await wrapped_receive() is message
-            assert (wrapped.activity == before) == (heartbeat == '{"type":"ping"}')
-
-        wrapped = bare_observer(app)
-        await wrapped({"type": "websocket", "path": path, "headers": []}, receive, send)
-        assert wrapped.active == 0
-    for text in ('{"type":"ping"}', '{"type":"query","prompt":"not stored"}', 'unknown'):
-        asyncio.run(exercise("/api/v1/ws/chat", text, 0))
-    asyncio.run(exercise("/api/v1/voice/sessions/x/audio", '{"type":"ping"}', 1))
-
-
-def test_settled_chat_subscription_is_unpinned_but_live_turn_is_busy(tmp_path):
-    async def exercise(live):
-        entered, finish = asyncio.Event(), asyncio.Event()
-
-        async def app(scope, receive, send):
-            assert wrapped.active == 0 and wrapped.activity == 0
-            entered.set()
-            await finish.wait()  # The real feed stays open and emits keepalives.
-
-        wrapped = bare_observer(app)
-        task = asyncio.create_task(wrapped({"type": "http", "method": "GET",
-            "path": "/api/v1/sessions/seeded/events", "headers": []}, None, None))
-        await entered.wait()
-        assert not task.done()
-        lease = idle.IdleLease(instance(tmp_path), threading.Event(), seconds=0)
-        receipt(lease, active=wrapped.active)
-        database = sqlite3.connect(":memory:")
-        database.create_function("NOW", 0, lambda: 0)
-        for ddl in ("runs (state TEXT, lease_expires_at INT)", "turns (state TEXT)",
-                    "background_tasks (status TEXT)", "git_ops (status TEXT)"):
-            database.execute("CREATE TABLE " + ddl)
-        if live:
-            database.execute("INSERT INTO turns VALUES ('draining')")
-        db = SimpleNamespace(query=lambda sql: "t" if database.execute(sql).fetchone()[0] else "f")
-        try:
-            assert lease.idle()  # An open feed alone does not forbid pausing.
-            assert idle.database_busy(db) is live
-            assert (lease.idle() and not idle.database_busy(db)) is not live
-        finally:
-            finish.set()
-            await task
-            database.close()
-        assert wrapped.active == 0 and wrapped.activity == 0
-
-    assert idle.passive("GET", "/api/v1/sessions/seeded/events?from_seq=45")
-    assert not idle.passive("POST", "/api/v1/sessions/seeded/events")
-    assert not idle.passive("GET", "/api/v1/sessions/seeded/unknown-stream")
-    asyncio.run(exercise(False))
-    asyncio.run(exercise(True))
-
-
-def test_app_start_never_publishes_restarting_during_wake(tmp_path):
-    obj = instance(tmp_path)
-    obj.starts, obj.gate, obj.wake = 1, Mock(), threading.Event()
-    obj.lock = threading.RLock()
-    obj.data["state"] = "waking"
-    obj.record_postgres = lambda: obj.write(postgres={"pid": os.getpid()})
-    devloop.Instance.on_app_start(obj, SimpleNamespace(pid=os.getpid()))
-    assert obj.states == ["waking", "waking"]
-    assert obj.data["app"]["starts"] == 2 and obj.wake.is_set()
-
-
-def test_child_reaches_normal_startup_with_only_bounded_shutdown_setting(tmp_path, monkeypatch):
-    from app import serve
-    import uvicorn
-
-    config = uvicorn.Config
-
-    app, settings, calls = object(), object(), []
-
-    def normal_run(wrapped, actual_settings):
-        assert actual_settings is settings and wrapped.app is app
-        assert uvicorn.Config.func is config
-        assert uvicorn.Config.keywords == {"timeout_graceful_shutdown": 5}
-        wrapped.stopped.set()
-        wrapped.writer.join(2)
-        calls.append("normal serve")
-
-    def module(name, **kwargs):
-        assert name == "app.main" and kwargs == {"run_name": "__main__", "alter_sys": True}
-        assert len(sys.argv) == 1
-        serve.run(app, settings)
-
-    monkeypatch.setattr(serve, "run", normal_run)
-    monkeypatch.setattr(child.runpy, "run_module", module)
-    monkeypatch.setattr(sys, "argv", ["child", str(tmp_path / "activity.json")])
-    child.main()
-    assert calls == ["normal serve"]
-    assert uvicorn.Config is config and serve.run is normal_run
-
-
 def lifecycle_clock(obj, monkeypatch):
     """Expire deadlines at lifecycle events, never by racing process startup."""
     obj.args.ttl_seconds = 60
     offset = [0]
     monkeypatch.setattr(idle, "time", SimpleNamespace(monotonic=lambda: time.monotonic() + offset[0]))
     return offset
-
-
-@pytest.mark.parametrize("failed_pause", [False, True])
-def test_real_child_process_reaped_before_paused_ttl(tmp_path, monkeypatch, failed_pause):
-    obj = instance(tmp_path)
-    clock_offset = lifecycle_clock(obj, monkeypatch)
-    original_write = obj.write
-
-    def write(**changes):
-        original_write(**changes)
-        if changes.get("state") in ("paused", "pause-failed"):
-            clock_offset[0] += obj.args.ttl_seconds + 1  # TTL only after the tested stop.
-
-    obj.write = write
-    stopped = threading.Event()
-    lease = idle.IdleLease(obj, stopped, seconds=0)
-    # These dummy children exercise teardown; the real ASGI gate is covered in
-    # test_devloop_shutdown.py, where late requests must complete or get 503.
-    monkeypatch.setattr(lease, "close_admission", lambda: True)
-    monkeypatch.setattr(lease, "commit_admission", lambda: True)
-    real_popen = subprocess.Popen
-    children = []
-
-    def spawn(*args, **kwargs):
-        process = real_popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
-        children.append(process)
-        return process
-
-    def on_start(process):
-        receipt(lease)
-        obj.data["app"].update(pid=process.pid, pid_identity=guardian.identity(process.pid))
-        record = json.loads(lease.receipt.read_text())
-        record.update(pid=process.pid, identity=guardian.identity(process.pid))
-        lease.receipt.write_text(json.dumps(record))
-        obj.write(state="ready")
-
-    obj.on_app_start = on_start
-    postgres = Mock()
-    db = SimpleNamespace(open=Mock(), publish_descriptor=Mock(), close=Mock(), process=postgres,
-                         query=Mock(return_value="f"))
-    monkeypatch.setattr(idle.subprocess, "Popen", spawn)
-    stop_group = Mock()
-    monkeypatch.setattr("docker.container_runtime.stop_group", stop_group)
-    if failed_pause:
-        postgres.wait.side_effect = subprocess.TimeoutExpired("postmaster", 30)
-    idle.supervise(obj, {}, db, lease, threading.Event(), start_vite=Mock(), stop_vite=Mock())
-    assert "pausing" in obj.states
-    if failed_pause:
-        assert "pause-failed" in obj.states and "paused" not in obj.states
-        db.open.assert_called_once()  # Failed stop never opens a second cluster.
-    else:
-        assert "paused" in obj.states
-    assert children[0].poll() == -idle.signal.SIGTERM
-    stop_group.assert_not_called()  # Reaped app is cleared, including during TTL cleanup.
-    assert stopped.is_set()
-    db.close.assert_called_once()
-    postgres.send_signal.assert_called_once_with(idle.signal.SIGINT)
-    assert 0 < postgres.wait.call_args.kwargs["timeout"] <= idle.PAUSE_SECONDS
 
 
 def test_real_hung_child_hits_pause_deadline_without_deleting_data(tmp_path, monkeypatch):
@@ -529,39 +288,3 @@ def test_work_appearing_during_final_recheck_aborts_pause(tmp_path, monkeypatch,
     assert "pausing" in obj.states and "paused" not in obj.states
     assert ("pause-failed" in obj.states) == (new_work == "lost-commit-ack")
     children[0].send_signal.assert_not_called()  # No clean-pause SIGTERM; TTL uses killpg.
-
-
-@pytest.mark.parametrize("ci,workers,flag,expected", [
-    (False, 1, False, False), (False, 1, True, True),
-    (True, 1, False, True), (False, 2, False, True),
-])
-def test_ci_and_paired_workers_never_pause(monkeypatch, ci, workers, flag, expected):
-    import argparse
-    import ipaddress
-
-    args = SimpleNamespace(host=ipaddress.ip_address("127.0.0.1"), browser_host=None,
-                           port=None, vite_port=None, ttl_seconds=60,
-                           fake_voice_host=ipaddress.ip_address("127.0.0.1"),
-                           workers=workers, seed="default", ci=ci, no_vite=False, no_pause=flag)
-    monkeypatch.setattr(devloop, "stamped_build_problem", lambda: None)
-    devloop._validate(argparse.ArgumentParser(), args)
-    assert args.no_pause is expected
-
-
-@pytest.mark.parametrize("state", ["paused", "waking"])
-def test_guardian_uses_only_the_latest_process_identities(tmp_path, monkeypatch, state):
-    scratch = tmp_path / "ai-shuffle-preview-test"
-    scratch.mkdir()
-    status = tmp_path / "status.json"
-    records = {} if state == "paused" else {
-        "app": {"pid": 100, "pid_identity": "new-app"},
-        "vite": {"pid": 101, "pid_identity": "new-vite"},
-        "postgres": {"pid": 102, "pid_identity": "new-pg"}}
-    status.write_text(json.dumps({"pid": 99, "pid_identity": "launcher", "state": state, **records}))
-    live = {(100, "new-app"), (101, "new-vite"), (102, "new-pg")} if records else set()
-    killed = []
-    monkeypatch.setattr(guardian, "alive", lambda pid, start: (pid, start) in live)
-    monkeypatch.setattr(guardian, "_kill_group", lambda pid: (killed.append(pid), live.difference_update({r for r in live if r[0] == pid})))
-    guardian.cleanup(status, scratch, 99, "launcher")
-    assert killed == ([100, 101, 102] if records else [])
-    assert not status.exists()

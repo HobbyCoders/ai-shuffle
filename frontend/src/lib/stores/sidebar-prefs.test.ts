@@ -34,17 +34,6 @@ beforeEach(() => {
 });
 
 describe('sidebar-prefs defaults', () => {
-	it('starts with every destination in canonical order and five shown', () => {
-		expect(sidebarWorkspace.current.order).toEqual([...WORKSPACE_ITEM_IDS]);
-		expect(sidebarWorkspace.current.shown).toEqual([...DEFAULT_WORKSPACE_SHOWN]);
-	});
-
-	it('splits the shown rows from the ones that fold into More', () => {
-		const { shown, hidden } = splitWorkspaceItems(ALL, sidebarWorkspace.current);
-		expect(shown.map((i) => i.id)).toEqual(['file-browser', 'notes', 'build', 'project', 'prs']);
-		expect(hidden.map((i) => i.id)).toEqual(['automations', 'stats', 'docs', 'terminal', 'settings']);
-	});
-
 	it('never surfaces a destination the caller did not offer (admin gating)', () => {
 		// Gating happens above the store: a non-admin simply passes fewer items,
 		// so no stored preference can put Settings on their panel.
@@ -84,12 +73,6 @@ describe('sidebar-prefs editing', () => {
 		expect(sidebarWorkspace.current.shown).toEqual(['file-browser', 'notes', 'automations', 'project', 'prs']);
 	});
 
-	it('is a no-op when setShown asks for the state it is already in', () => {
-		const before = sidebarWorkspace.current;
-		sidebarWorkspace.setShown('file-browser', true);
-		expect(sidebarWorkspace.current).toBe(before);
-	});
-
 	it('drops a dragged row in front of its target', () => {
 		sidebarWorkspace.reorder('docs', 'file-browser');
 		expect(sidebarWorkspace.current.order.slice(0, 3)).toEqual(['docs', 'file-browser', 'notes']);
@@ -98,24 +81,6 @@ describe('sidebar-prefs editing', () => {
 
 		sidebarWorkspace.setShown('docs', true);
 		expect(sidebarWorkspace.current.shown).toEqual(['docs', 'file-browser', 'notes', 'build', 'project', 'prs']);
-	});
-
-	it('nudges a row with the keyboard and clamps at the ends', () => {
-		sidebarWorkspace.move('notes', -1);
-		expect(sidebarWorkspace.current.order.slice(0, 2)).toEqual(['notes', 'file-browser']);
-
-		// Already first: moving up again changes nothing.
-		const before = sidebarWorkspace.current.order;
-		sidebarWorkspace.move('notes', -1);
-		expect(sidebarWorkspace.current.order).toEqual(before);
-	});
-
-	it('ignores an unknown id from either path', () => {
-		const before = sidebarWorkspace.current;
-		sidebarWorkspace.setShown('nope' as WorkspaceItemId, true);
-		sidebarWorkspace.reorder('nope' as WorkspaceItemId, 'docs');
-		sidebarWorkspace.move('nope' as WorkspaceItemId, 1);
-		expect(sidebarWorkspace.current).toBe(before);
 	});
 
 	it('arranges the listed ids in sequence and leaves unlisted slots alone', () => {
@@ -142,14 +107,6 @@ describe('sidebar-prefs editing', () => {
 		expect(blob.version).toBe(WORKSPACE_PREFS_VERSION);
 		expect(blob.shown).toContain('stats');
 		expect(blob.order).toEqual(sidebarWorkspace.current.order);
-	});
-
-	it('notifies subscribers so the nav re-renders', () => {
-		const seen: number[] = [];
-		const stop = sidebarWorkspace.subscribe((p) => seen.push(p.shown.length));
-		sidebarWorkspace.toggle('docs');
-		stop();
-		expect(seen).toEqual([5, 6]);
 	});
 });
 

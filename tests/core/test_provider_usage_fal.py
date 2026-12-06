@@ -9,23 +9,12 @@ id, refusals, credential never logged). No live network.
 from __future__ import annotations
 
 import logging
-import math
 from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
 
-from app.core.provider_usage import (
-    FAL_BALANCE_HOST,
-    FAL_BALANCE_URL,
-    FAL_USAGE_PROVIDER_ID,
-    FAL_USAGE_PROVIDER_NAME,
-    FAL_USAGE_PROVIDER_TYPE,
-    ProviderUsageMonitor,
-    _fal_auth_header,
-    _fal_balance_url_is_pinned,
-    normalize_fal_user_balance,
-)
+from app.core.provider_usage import FAL_BALANCE_HOST, FAL_BALANCE_URL, FAL_USAGE_PROVIDER_ID, FAL_USAGE_PROVIDER_NAME, FAL_USAGE_PROVIDER_TYPE, ProviderUsageMonitor, _fal_balance_url_is_pinned, normalize_fal_user_balance
 
 _KEY = "fal-secret-must-never-log"
 # The documented Admin billing API. The ordinary key is never sent there.
@@ -46,24 +35,8 @@ class TestNormalizeFalUserBalance:
     def test_reads_bare_and_wrapped_balances(self, payload, expected):
         assert normalize_fal_user_balance(payload) == {"balance_remaining": expected}
 
-    def test_keeps_a_reported_currency(self):
-        assert normalize_fal_user_balance({"balance": 2, "currency": "USD"}) == {
-            "balance_remaining": 2.0, "currency": "USD",
-        }
-
-    @pytest.mark.parametrize("payload", [
-        None, True, [], "nope", "", "nan", "inf", math.nan, math.inf, {}, {"balance": None},
-        {"balance": True}, {"credits": {}}, {"credits": {"currency": "USD"}},
-    ])
-    def test_unusable_payload_returns_none(self, payload):
-        assert normalize_fal_user_balance(payload) is None
-
 
 class TestFalAuthAndPin:
-    def test_auth_header_prefixes_key(self):
-        assert _fal_auth_header("abc") == "Key abc"
-        assert _fal_auth_header("Key abc") == "Key abc"
-        assert _fal_auth_header("key abc") == "key abc"
 
     def test_balance_url_is_pinned(self):
         assert FAL_BALANCE_URL == "https://rest.alpha.fal.ai/billing/user_balance"

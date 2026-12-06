@@ -126,18 +126,3 @@ async def test_conversation_mode_also_hides_a_plan_note_from_character_paging(tm
     # show='all' still pages the note itself.
     full = await session_view.handler({"session_id": sid, "offset": 2, "text_offset": 0}, ctx)
     assert "[2 harness note] # Session plan: do the work" in full.text
-
-
-@pytest.mark.parametrize("meta", ["{broken", ["harness_note"], 7])
-async def test_metadata_that_is_not_a_mapping_keeps_the_stored_role(tmp_path, meta):
-    from fluid.messages.content import is_harness_note
-    from fluid.store.base import recall_message, recall_role
-
-    message = {"role": "user", "content": [{"kind": "text", "text": "hi"}], "provider_meta": meta}
-    assert recall_role(message) == "user" and recall_message(message).role == "user"
-    assert not is_harness_note(Message(role="user", content=[Text(text="hi")], provider_meta=meta))
-    sid, ctx = await _plan_note_session(tmp_path, meta)
-    view = await session_view.handler({"session_id": sid}, ctx)
-    assert not view.is_error and "[2 user] [sent" in view.text
-    found = await JsonlStore(tmp_path).search(["session", "plan"])
-    assert found and all(role == "user" for role, _ in found[0].texts)

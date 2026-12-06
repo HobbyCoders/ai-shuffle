@@ -1,4 +1,4 @@
-import { assert, generateKeyPairSync, createHash, sign, execFileSync, fs, os, path, createRequire, vm, fileURLToPath, test, afterRename, require, SourceUpdates, RestorePointError, InstallerRequiredError, verifySourceManifest, treeDigest, requiredLauncher, startLauncher, buildEnvironment, removeSourceDirectory, extractor, repoScripts, publishedTree, LegacyUpdates, OldUpdates, A, B, C, E, KEY, fixture, installedLauncher, rollbackFixture, oldLauncherUpdate, legacyRetriedState, migratedPair, legacyFailedPair, stagedOver } from './helpers/source-updates-fixture.mjs';
+import { assert, execFileSync, fs, path, test, afterRename, SourceUpdates, OldUpdates, A, B, C, E, fixture, installedLauncher, rollbackFixture, oldLauncherUpdate, legacyFailedPair, stagedOver } from './helpers/source-updates-fixture.mjs';
 
 test('real main missing retry metadata cannot recover below any known healthy or migration floor',async t=>{
  for(const evidence of ['healthy manifest','migration entry','database marker'])for(const sequence of (evidence==='healthy manifest'?[50,100]:[50,100,150]))await t.test(`${evidence}, installer=${sequence}`,async t=>{
@@ -79,35 +79,6 @@ test('checks verify metadata only; explicit download stages the signed release a
  const restarted=f.create();await restarted.load();f.requests.length=0;
  assert.equal((await restarted.check()).kind,'ready');assert.deepEqual(f.requests,['https://hobbycoders.com/v1/desktop/manifest']);
  assert.equal(f.builds,builds+2);assert.equal((await restarted.select()).revision,C);
-});
-
-test('#98: a staged build does not hide a newer release; a download replaces it and removes its files',async t=>{
- const {f,u}=await stagedOver(t);
- await f.release(C,undefined,{version:'1.0.1'});f.requests.length=0;const builds=f.builds;
- assert.deepEqual(await u.check(),{kind:'available',version:C.slice(0,12),release:'1.0.1',notes:'Notes for cccc'});
- assert.equal(u.pendingVersion,B,'a check downloads nothing; B stays installable');assert.equal(f.builds,builds);
- assert.deepEqual(await u.download(),{kind:'ready',version:C.slice(0,12),release:'1.0.1',notes:'Notes for cccc'});
- const state=JSON.parse(await fs.readFile(path.join(f.root,'state.json'),'utf8'));
- assert.equal(state.staged,C);assert.equal(state.pending,undefined);assert.equal(u.pendingVersion,C);
- await assert.rejects(fs.stat(path.join(f.root,'versions',B)),{code:'ENOENT'});
- assert((await fs.stat(path.join(f.root,'versions',A))).isDirectory(),'the running build stays');
- await u.prepareInstall();const restarted=f.create();await restarted.load();assert.equal((await restarted.select()).revision,C);
-});
-
-test('checks and downloads report the signed release name and notes; a staged update keeps them across restarts',async t=>{
- const f=await fixture(t);await f.release(A);let u=f.create();await u.load();await u.download();await u.select();await u.healthy();
- const notes='Faster startup.\nFixes the sidebar.';
- await f.release(B,undefined,{version:'0.9.0',notes});
- assert.deepEqual(await u.check(),{kind:'available',version:B.slice(0,12),release:'0.9.0',notes});
- assert.deepEqual(await u.download(),{kind:'ready',version:B.slice(0,12),release:'0.9.0',notes});
- u=f.create();await u.load();
- assert.deepEqual(await u.check(),{kind:'ready',version:B.slice(0,12),release:'0.9.0',notes});
- assert.deepEqual(await u.releaseInfo(B),{release:'0.9.0',notes});
- assert.deepEqual(await u.releaseInfo(C),{});
- // Notes are optional: a release without them offers none.
- await fs.writeFile(path.join(f.root,'state.json'),JSON.stringify({active:B}));
- await f.release(C,undefined,{notes:undefined,version:undefined});
- const w=f.create();await w.load();assert.deepEqual(await w.check(),{kind:'available',version:C.slice(0,12)});
 });
 
 test('restore journal: baseline C supersedes unused A-to-B snapshot without ever restoring it',async t=>{

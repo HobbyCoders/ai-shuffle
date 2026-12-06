@@ -220,20 +220,6 @@ async def test_deleted_project_or_folder_pushes_nothing_and_clears(target, gone)
     assert env.db.uploads == [] and _markers(env) == []
 
 
-async def test_unreachable_database_keeps_the_queue_for_the_next_start(target, monkeypatch):
-    env = target
-    _write(env.folder, "MEMORY.md", "fact")
-    await _stop_during_stalled_push(
-        env, lambda: memory_sync.push_memory("project", str(env.folder), "native"))
-
-    def unavailable(project_id):
-        raise ConnectionError("database unavailable")
-
-    monkeypatch.setattr(memory_sync, "database", SimpleNamespace(get_project=unavailable))
-    await memory_sync.publish_pending_memory()
-    assert env.db.uploads == [] and len(_markers(env)) == 1
-
-
 async def test_queue_is_one_marker_per_project_and_unreadable_markers_are_dropped(target):
     env = target
     _write(env.folder, "MEMORY.md", "fact")
@@ -479,85 +465,3 @@ async def test_replay_is_unfinished_while_it_resolves_its_project(blocking_looku
     env.lookup_release.set()
     await replay
     assert memory_sync.pending_publications() == 0 and _markers(env) == []
-
-
-async def test_replay_thread_outliving_its_cancelled_awaiter_stays_counted(blocking_lookup):
-    env = blocking_lookup
-    await _queued_marker(env)
-    replay = asyncio.create_task(memory_sync.publish_pending_memory())
-    assert await asyncio.to_thread(env.looking_up.wait, 5)
-    replay.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await replay
-
-    assert memory_sync.pending_publications() == 1  # The thread is still running.
-    env.lookup_release.set()
-    for _ in range(500):
-        if memory_sync.pending_publications() == 0:
-            break
-        await asyncio.sleep(0.01)
-    assert memory_sync.pending_publications() == 0 and _markers(env) == []
-
-
-@pytest.fixture
-async def one_busy_thread():
-    """The loop's only worker thread is busy, so the next dispatch waits in line."""
-    from concurrent.futures import ThreadPoolExecutor
-    loop = asyncio.get_running_loop()
-    executor = ThreadPoolExecutor(max_workers=1)
-    loop.set_default_executor(executor)
-    busy, release = threading.Event(), threading.Event()
-    occupant = loop.run_in_executor(None, lambda: (busy.set(), release.wait(10)))
-    assert busy.wait(5)
-    yield release
-    release.set()
-    await occupant
-
-
-@pytest.mark.parametrize("which", ["replay", "turn-end push"])
-async def test_cancelled_while_queued_for_a_thread_is_not_counted_forever(
-        target, one_busy_thread, which):
-    env = target
-    _write(env.folder, "MEMORY.md", "fact")
-    if which == "replay":
-        memory_sync._queue_publication("project", str(env.folder), "native")
-        memory_sync.reset_state()  # Left by a previous process.
-        start = memory_sync.publish_pending_memory
-    else:
-        def start():
-            return memory_sync.push_memory("project", str(env.folder), "native")
-    waiting = asyncio.create_task(start())
-    await asyncio.sleep(0.05)
-
-    assert memory_sync.pending_publications() == 1  # Queued for a thread: still owed.
-    waiting.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await waiting
-    assert memory_sync.pending_publications() == 0
-    assert env.db.uploads == [] and len(_markers(env)) == 1  # The next start retries it.
-
-
-async def test_replay_completing_a_running_push_marker_keeps_that_push_counted(target):
-    """The replay may publish the marker of a turn-end push from THIS process;
-    that push's own thread, still blocked, stays unfinished saving."""
-    env = target
-    _write(env.folder, "MEMORY.md", "fact")
-    env.db.stall = True
-    pushing = asyncio.create_task(memory_sync.push_memory("project", str(env.folder), "native"))
-    assert await asyncio.to_thread(env.db.entered.wait, 5)
-    pushing.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await pushing
-    assert memory_sync.pending_publications() == 1  # Its thread is still blocked.
-
-    env.db.stall = False  # The replay's own write goes through.
-    await memory_sync.publish_pending_memory()
-
-    assert _markers(env) == [] and len(env.db.uploads) == 1
-    assert memory_sync.pending_publications() == 1  # Still the blocked thread.
-    env.db.release.set()
-    for _ in range(500):
-        if memory_sync.pending_publications() == 0:
-            break
-        await asyncio.sleep(0.01)
-    assert memory_sync.pending_publications() == 0

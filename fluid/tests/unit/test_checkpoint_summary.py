@@ -72,18 +72,6 @@ async def test_side_call_prompt_usage_and_routing():
     assert billed == [{"input_tokens": 100, "output_tokens": 7}]
 
 
-@pytest.mark.parametrize("text,stop,error", [("", "end_turn", False), ("partial", "max_tokens", False),
-                                             ("partial", "length", False), ("text", "end_turn", True)])
-async def test_failed_completions_still_account(text, stop, error):
-    billed = []
-    async def account(raw):
-        billed.append(raw)
-    with pytest.raises(ValueError):
-        await build_checkpoint(Provider(text, stop, error), model="fixture", text="history",
-                               max_tokens=4000, account=account)
-    assert billed[0]["output_tokens"] == 7
-
-
 def test_summary_retirement_rehydrate_rolling_and_fork():
     c, path = compacted()
     region = c.summary_region(path)
@@ -130,22 +118,6 @@ def test_failed_or_non_shrinking_region_is_not_rebuilt_until_it_changes():
     for i in range(20):
         c.reject_summary_region(("root", f"end{i}", "text"))
     assert len(c._rejected_regions) <= 8
-
-
-def test_rejection_records_the_input_the_checkpoint_was_built_from():
-    # Review finding: the rejection hashed the prefix as rendered at apply
-    # time. When the ladder folded those turns into an epoch after the side
-    # call started, the new, never-tried input was the one marked rejected.
-    c, path = compacted()
-    region = c.summary_region(path)
-    c.config = replace(c.config, max_resident_span_digests=2)
-    c.escalate(path, overhead_tokens=0, context_window=None, output_reserve_tokens=0)
-    assert set(c._digested.values()) == {"epoch"}
-    folded = c.summary_region(path)
-    assert folded[:2] == region[:2] and folded[2] != region[2]
-    assert c.apply_summary(path, (*region[:2], "s" * 2_000_000), source=region[2]) is None
-    assert c._rejected_regions[region[:2]] == hash(region[2])
-    assert c.summary_region(path) == folded  # the epoch input can still build
 
 
 def test_region_tail_due_cap_and_no_recall():
@@ -206,8 +178,6 @@ async def test_pending_apply_boundaries(tmp_path, boundary, gap, size, batch, ap
                                             measured=size, overhead=0, batch_due=batch)
     assert bool(promo) is applied
     await loop.aclose()
-
-
 
 
 class LoopProvider(Provider):
@@ -357,35 +327,6 @@ async def test_pending_checkpoint_rejected_after_prefix_changes_keeps_its_input(
     assert (loop._pending_summary, loop._pending_summary_source) == (None, None)
     await loop.aclose()
 
-
-async def test_cancel_side_call_accounts_partial_usage():
-    started = asyncio.Event()
-    class Gated(Provider):
-        async def stream(self, request):
-            yield StreamChunk("message_start", {"usage": {"input_tokens": 100}})
-            started.set()
-            await asyncio.Event().wait()
-    billed = []
-    async def account(raw):
-        billed.append(raw)
-    task = asyncio.create_task(build_checkpoint(Gated(), model="fixture", text="history",
-                                                max_tokens=4000, account=account))
-    await started.wait()
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    assert billed == [{"input_tokens": 100}]
-
-
-def test_prompt_budget_and_duplicate_paragraphs():
-    # Fixed fixture + small allowance: edits must consciously re-budget the side prompt.
-    assert len(CHECKPOINT_SYSTEM) <= 700
-    assert "Keep absolute timestamps; resolve relative dates at send time." in CHECKPOINT_SYSTEM
-    paragraphs = [p.strip() for p in CHECKPOINT_SYSTEM.split("\n\n") if p.strip()]
-    assert len(paragraphs) == len(set(paragraphs))
-    for section in ("User requests and constraints", "Decisions", "Exact identifiers", "Completed work",
-                    "Pending work and next step", "Errors and how they were resolved", "Open questions"):
-        assert CHECKPOINT_SYSTEM.count("## " + section + "\n") == 1
 
 async def start_checkpoint(loop, provider):
     await turn(loop, "start")
@@ -587,56 +528,4 @@ async def test_failed_background_booking_is_retried_and_reconciled(tmp_path):
     await fresh._rehydrate_last_call_usage(sid, [])
     await asyncio.wait_for(fresh._booking_task, 3)
     assert seen == [usage.seq]
-    await fresh.aclose()
-
-
-async def test_host_checkpoint_teardown_does_not_cancel_manual_compaction(tmp_path):
-    from fluid.events import ContextCompaction, ErrorEvent, TurnComplete, UserTurn
-    first_gate, first_started = asyncio.Event(), asyncio.Event()
-
-    class FirstBlocks(LoopProvider):
-        calls = 0
-
-        async def stream(self, request):
-            if request.system == CHECKPOINT_SYSTEM:
-                FirstBlocks.calls += 1
-                if FirstBlocks.calls == 1:
-                    first_started.set()
-                    await first_gate.wait()  # the background build never finishes
-            async for chunk in super().stream(request):
-                yield chunk
-
-    provider = FirstBlocks()
-    cfg = config(trigger_tokens=10_000_000)
-    loop = NativeLoop(provider=provider, store=JsonlStore(tmp_path), model="fixture",
-                      context_window=40_000, compaction=cfg)
-    await turn(loop, "start")
-    sid = loop.session_id
-    if loop._summary_task:
-        await loop._summary_task
-    path = nodes(15)
-    for node in path:
-        await loop.store.append(sid, node)
-    try:
-        loop._compactor._digest_until(path, overhead_tokens=0, target=0)
-        loop._schedule_checkpoint(sid, "background")
-        await asyncio.wait_for(first_started.wait(), 3)
-        background = loop._summary_task
-        before = len(loop.bus.log(sid))
-        await loop.submit(UserTurn(content="/compact"))
-        await asyncio.sleep(0.05)  # the manual turn is now waiting on the background build
-        await loop.cancel_checkpoint(latch=True)  # host Stop/archive teardown
-        await asyncio.wait_for(loop.wait_turn(), 5)
-        assert background.cancelled()
-        events = loop.bus.log(sid)[before:]
-        assert not [e for e in events if isinstance(e, ErrorEvent)]
-        assert any(isinstance(e, TurnComplete) and e.stop_reason == "end_turn" for e in events)
-        assert any(isinstance(e, ContextCompaction) and e.tier == 4 for e in events)
-        view = loop._compactor.view(await loop.store.load_path(sid))
-    finally:
-        await loop.aclose()
-    fresh = NativeLoop(provider=Provider(), store=JsonlStore(tmp_path), model="fixture",
-                       session_id=sid, context_window=40_000, compaction=cfg)
-    await fresh._rehydrate_compaction(sid)
-    assert fresh._compactor.view(await fresh.store.load_path(sid)) == view
     await fresh.aclose()

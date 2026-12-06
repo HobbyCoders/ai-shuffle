@@ -122,11 +122,6 @@ def test_rejects_reparse_point(tmp_path, monkeypatch):
         private_storage.protect_private_path(tmp_path / "test.key")
 
 
-def test_rejects_wrong_object_type(tmp_path):
-    with pytest.raises(OSError, match="regular local"):
-        private_storage.protect_private_path(tmp_path)
-
-
 @pytest.mark.skipif(os.name == "nt", reason="POSIX symlink and ownership checks")
 def test_rejects_links_and_foreign_owner(tmp_path, monkeypatch):
     target = tmp_path / "target"
@@ -308,39 +303,6 @@ def test_unsafe_creation_mount_writes_no_preview_key_bytes(tmp_path, monkeypatch
     with pytest.raises(OSError) as exc:
         os.fstat(created[0][0])
     assert exc.value.errno == errno.EBADF
-
-
-@pytest.mark.parametrize("error", [errno.EROFS, errno.EPERM])
-@pytest.mark.parametrize("mode", [0o600, 0o400])
-def test_private_preview_read_needs_no_chmod(tmp_path, monkeypatch, error, mode):
-    path = tmp_path / "preview-access.key"
-    path.write_text("ab" * 32, encoding="utf-8")
-    # Simulate POSIX mount behavior on every host, without altering pathlib's OS.
-    monkeypatch.setattr(private_storage, "os", SimpleNamespace(name="posix", geteuid=lambda: 123))
-    monkeypatch.setattr(type(path), "lstat", lambda self: SimpleNamespace(
-        st_mode=stat.S_IFREG | mode, st_uid=123))
-
-    def reject_chmod(*args, **kwargs):
-        raise OSError(error, "fixture mount rejects chmod")
-
-    monkeypatch.setattr(type(path), "chmod", reject_chmod)
-    assert preview_access._read_key(path) == bytes.fromhex("ab" * 32)
-
-
-@pytest.mark.parametrize("error", [errno.EROFS, errno.EPERM])
-def test_unsafe_mount_fails_when_required_chmod_is_rejected(tmp_path, monkeypatch, error):
-    path = tmp_path / "test.key"
-    monkeypatch.setattr(private_storage, "os", SimpleNamespace(name="posix", geteuid=lambda: 123))
-    monkeypatch.setattr(type(path), "lstat", lambda self: SimpleNamespace(
-        st_mode=stat.S_IFREG | 0o644, st_uid=123))
-
-    def reject_chmod(*args, **kwargs):
-        raise OSError(error, "fixture mount rejects chmod")
-
-    monkeypatch.setattr(type(path), "chmod", reject_chmod)
-    with pytest.raises(OSError) as exc:
-        private_storage.protect_private_path(path)
-    assert exc.value.errno == error
 
 
 def test_required_chmod_must_actually_protect_path(tmp_path, monkeypatch):

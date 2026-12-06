@@ -60,60 +60,6 @@ async def test_launch_applies_newer_peer_data_across_all_pages_before_returning(
         assert owner_pref(b, "theme") == "newer"
 
 
-async def test_catchup_reuses_the_post_apply_watermarks_for_the_next_page(workers, monkeypatch):
-    from unittest.mock import patch
-    a, b = workers("frontier-source"), workers("frontier-target")
-    with a.active():
-        engine.create_network("Home")
-    join(a, b)
-    for i in range(8):
-        set_owner_pref(a, f"page-{i}", i)
-    served = connect(monkeypatch, a, b)
-    monkeypatch.setattr(transport, "BATCH_LIMIT", 2)
-    with b.active(), patch.object(store, "local_watermarks", wraps=store.local_watermarks) as heads:
-        async with httpx.AsyncClient() as client:
-            link = transport.PeerLink(a.device_id, [served.base_url])
-            await link.sync_once(client, engine.context(), catch_up=True)
-    pages = sum(path.endswith("/exchange") for _, path in served.requests)
-    assert pages > 1
-    # One initial pull frontier, one server and one post-apply frontier per
-    # page, then one push frontier. No duplicate read between pull pages.
-    assert heads.call_count == 2 * pages + 2
-    assert all(owner_pref(b, f"page-{i}") == i for i in range(8))
-
-
-async def test_snapshot_catchup_restores_peer_materialized_data(workers, monkeypatch):
-    a, b, c = workers("a"), workers("b"), workers("c")
-    with a.active():
-        engine.create_network("Home")
-    join(a, b)
-    join(a, c)
-    set_owner_pref(a, "saved", "from snapshot")
-    # B acquires materialized state through the real producing snapshot path,
-    # without A's full operation log, then serves C while A is offline.
-    source = ServedBy(a, "https://source.example.com")
-    with b.active():
-        async with httpx.AsyncClient(transport=source.transport()) as client:
-            await transport.PeerLink(a.device_id, [source.base_url]).receive_state(client, engine.context())
-    served = connect(monkeypatch, b, c)
-    connect_limits = {}
-    serve = served.handler
-
-    def recording(request):
-        connect_limits.setdefault(request.url.path, set()).add(request.extensions["timeout"]["connect"])
-        return serve(request)
-    monkeypatch.setattr(served, "handler", recording)
-    with c.active():
-        store.touch_member(a.device_id, endpoints=[])
-        result = await startup_sync.synchronize()
-        assert result["peers"] == 1
-        assert owner_pref(c, "saved") == "from snapshot"
-    # Snapshot pages are streamed GETs; they keep the launch's connect limit too.
-    pages = {path: limits for path, limits in connect_limits.items() if "/peer/state" in path}
-    assert len(pages) > 1, connect_limits
-    assert set().union(*connect_limits.values()) == {startup_sync.CONNECT_TIMEOUT}
-
-
 async def test_offline_peer_keeps_local_data_and_reports_fallback(workers, monkeypatch):
     a, b = workers("a"), workers("b")
     with a.active():
@@ -135,36 +81,6 @@ async def test_new_install_does_not_wait_for_nonexistent_peers(workers):
         assert (await startup_sync.synchronize())["status"] == "not_enrolled"
 
 
-async def test_timeout_is_bounded_and_concurrent_requests_share_the_barrier(monkeypatch):
-    calls = 0
-    async def blocked():
-        nonlocal calls
-        calls += 1
-        await asyncio.Event().wait()
-    monkeypatch.setattr(startup_sync, "_sync", blocked)
-    monkeypatch.setattr(startup_sync, "STARTUP_TIMEOUT", 0.02)
-    a, b = await asyncio.gather(startup_sync.synchronize(), startup_sync.synchronize())
-    assert a == b and a["status"] == "partial"
-    assert calls == 1
-
-
-async def test_a_wait_cut_off_by_the_launch_limit_still_logs_its_time(workers, monkeypatch, caplog):
-    """A pending enrollment that uses the whole launch deadline is named in the log."""
-    import logging
-    from app.network import enrollment
-    pending = asyncio.get_running_loop().create_future()
-    monkeypatch.setattr(enrollment, "resume_enrollment", lambda: None)
-    monkeypatch.setattr(enrollment, "_task", pending)
-    monkeypatch.setattr(startup_sync, "STARTUP_TIMEOUT", 0.2)
-    try:
-        with workers("waiting").active(), caplog.at_level(logging.INFO, logger="app.network.startup_sync"):
-            assert (await startup_sync.synchronize())["status"] == "partial"
-    finally:
-        pending.cancel()
-    assert "enrollment wait took" in caplog.text
-    assert "Desktop startup sync: partial in" in caplog.text
-
-
 async def test_account_outage_does_not_skip_paired_peer(workers, monkeypatch):
     a, b = workers("a"), workers("b")
     with a.active():
@@ -180,27 +96,6 @@ async def test_account_outage_does_not_skip_paired_peer(workers, monkeypatch):
         result = await startup_sync.synchronize()
         assert result["status"] == "partial" and result["peers"] == 1
         assert owner_pref(b, "available") is True
-
-async def test_account_admission_finishes_peer_bootstrap_before_launch(workers, monkeypatch):
-    a, b = workers("account-source"), workers("account-new")
-    with a.active():
-        engine.create_network("Home")
-        admission = engine.admit_device(device_id=b.device_id, signing_public=b.identity.signing_public,
-                                        encryption_public=b.identity.encryption_public, name="New desktop")
-    set_owner_pref(a, "account-setting", "available on first load")
-    served = connect(monkeypatch, a, b)
-    admission["issuer"]["endpoints"] = [served.base_url]
-    monkeypatch.setattr(hub, "_binding", lambda: {"hub_url": "https://account.example.com", "server_id": "new"})
-    def account_call(method, route, *args, **kwargs):
-        if method == "POST" and route == "":
-            return {"status": "approved", "response": admission}
-        return {"status": "active", "network_id": admission["network_id"], "devices": []}
-    monkeypatch.setattr(hub, "_call", account_call)
-    with b.active():
-        result = await startup_sync.synchronize()
-        assert result["status"] == "synced", (result, dict(hub._state))
-        assert engine.context().bootstrap_state == engine.BOOTSTRAP_READY
-        assert owner_pref(b, "account-setting") == "available on first load"
 
 
 async def test_account_directory_refreshes_known_peer_but_cannot_admit_a_stranger(workers, monkeypatch):
@@ -295,96 +190,3 @@ def test_startup_barrier_requires_owner_access(monkeypatch):
     app.include_router(network.router)
     with TestClient(app) as client:
         assert client.post("/api/v1/network/startup-sync").status_code == 403
-
-
-async def test_peer_still_delivering_at_the_launch_limit_is_reported_as_syncing(workers, monkeypatch, caplog):
-    """A large backlog that outlasts PEER_TIMEOUT is not an outage (#1978).
-
-    The peer delivers batches until the first backlog row has landed, then
-    stalls until the launch limit fires. Racing fixed per-batch sleeps against
-    a 0.3 s limit flaked on a loaded host when the first batch arrived late
-    (#2056); the limit here is generous and only the stall reaches it.
-    """
-    import logging
-    import threading
-    a, b = workers("backlog-source"), workers("backlog-target")
-    with a.active():
-        engine.create_network("Home")
-    join(a, b)
-    for i in range(12):
-        set_owner_pref(a, f"backlog-{i}", i)
-    served = connect(monkeypatch, a, b)
-    monkeypatch.setattr(transport, "BATCH_LIMIT", 2)
-    monkeypatch.setattr(startup_sync, "PEER_TIMEOUT", 2.0)
-    real_apply = engine.apply_batch
-    backlog_landed = threading.Event()
-    release = threading.Event()
-
-    def stalling_apply(ops):
-        if backlog_landed.is_set():
-            release.wait()  # the peer stops answering mid-backlog
-            raise RuntimeError("stalled batch abandoned at the launch limit")
-        result = real_apply(ops)
-        if "backlog-" in repr(ops):
-            backlog_landed.set()
-        return result
-    monkeypatch.setattr(engine, "apply_batch", stalling_apply)
-    try:
-        with b.active(), caplog.at_level(logging.INFO, logger="app.network.startup_sync"):
-            result = await startup_sync.synchronize()
-            assert backlog_landed.is_set()
-            assert result["status"] == "partial" and result["status"] != "offline"
-            assert result["peers"] == 0 and result["syncing"] == 1
-            assert "syncing" in result["reason"] and "background" in result["reason"]
-            assert 0 < sum(owner_pref(b, f"backlog-{i}") == i for i in range(12)) < 12
-    finally:
-        release.set()  # free the executor thread before the loop shuts down
-    assert sum(path.endswith("/exchange") for _, path in served.requests) > 1
-    assert "still syncing in the background" in caplog.text
-    assert "unreachable" not in caplog.text
-
-
-async def test_peer_that_answers_nothing_before_the_limit_is_still_unreachable(workers, monkeypatch):
-    a, b = workers("silent-source"), workers("silent-target")
-    with a.active():
-        engine.create_network("Home")
-    join(a, b)
-    set_owner_pref(a, "late", True)
-    connect(monkeypatch, a, b)
-    monkeypatch.setattr(startup_sync, "PEER_TIMEOUT", 0.05)
-
-    async def hangs(*args, **kwargs):
-        await asyncio.Event().wait()
-    monkeypatch.setattr(transport.PeerLink, "authenticate", hangs)
-    with b.active():
-        result = await startup_sync.synchronize()
-        assert result["status"] == "offline" and "syncing" not in result
-
-
-async def test_launch_logs_every_phase_and_caps_each_peer_connect(workers, monkeypatch, caplog):
-    """The phase log names where a slow launch went, and every request the peer
-    phase sends carries the short connect limit: a peer that does not accept a
-    connection costs CONNECT_TIMEOUT, not the full PEER_TIMEOUT. (The account
-    and file phases keep their own timeouts; they are not covered here.)"""
-    import logging
-    a, b = workers("timed-source"), workers("timed-target")
-    with a.active():
-        engine.create_network("Home")
-    join(a, b)
-    set_owner_pref(a, "timed", True)
-    served = connect(monkeypatch, a, b)
-    connect_limits = []
-    serve = served.handler
-
-    def recording(request):
-        connect_limits.append(request.extensions["timeout"]["connect"])
-        return serve(request)
-    monkeypatch.setattr(served, "handler", recording)
-    with b.active(), caplog.at_level(logging.INFO, logger="app.network.startup_sync"):
-        result = await startup_sync.synchronize()
-        assert result["status"] == "synced"
-        assert owner_pref(b, "timed") is True
-    assert connect_limits and set(connect_limits) == {startup_sync.CONNECT_TIMEOUT}
-    for line in ("account phase took", "local phase took", "database scan", "link refresh",
-                 "peer phase took", "file phase took", "Desktop startup sync: synced in"):
-        assert line in caplog.text

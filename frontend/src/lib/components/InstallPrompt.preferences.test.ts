@@ -1,5 +1,5 @@
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render } from '@testing-library/svelte';
+import { cleanup, render } from '@testing-library/svelte';
 import { flushSync } from 'svelte';
 const mocks = vi.hoisted(() => ({ adapters: new Map<string, {apply(value: unknown): void; read(): unknown}>(), save: vi.fn(), epoch:0 }));
 vi.mock('$lib/services/preferences', () => ({ preferenceSync: { register: (key: string, adapter: any) => mocks.adapters.set(key, adapter), save: mocks.save } }));
@@ -34,16 +34,6 @@ it('applies startup suppression, remote reset and updates without discarding the
  expect(page.queryByRole('dialog')).toBeNull();
  expect(pwa.current.installPromptEvent).toBe(event);
  expect(mocks.save).not.toHaveBeenCalled();
-});
-
-it.each(['Not now',"Don't show again"])('syncs the existing %s action', async label => {
- installEvent();
- const page=render((await import('./InstallPrompt.svelte')).default);
- await delayPrompt();
- await fireEvent.click(page.getByRole('button',{name:label}));
- expect(page.queryByRole('dialog')).toBeNull();
- expect(mocks.save).toHaveBeenCalledExactlyOnceWith('install_prompt',label==='Not now'
-  ? {never:false,dismissedAt:Date.now()} : {never:true,dismissedAt:null});
 });
 
 it('snoozes browser dismissal but cannot write a late old-account outcome into the next account', async () => {

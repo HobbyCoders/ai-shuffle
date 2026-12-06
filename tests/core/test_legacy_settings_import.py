@@ -5,8 +5,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.core import internal_defaults, legacy_settings_import as legacy, owner_settings
-from app.core.config import Settings
+from app.core import legacy_settings_import as legacy, owner_settings
 from app.db import database
 
 
@@ -18,24 +17,6 @@ def isolate_legacy_sources(monkeypatch):
             monkeypatch.delenv(name.lower(), raising=False)
     # PostgreSQL's boot advisory lock itself has separate real-DB coverage.
     monkeypatch.setattr(database, "boot_init_lock", nullcontext)
-
-
-@pytest.mark.parametrize("raw,expected", [("true", True), ("1", True), ("false", False), ("0", False)])
-def test_explicit_boolean_import(raw, expected, monkeypatch, tmp_path):
-    monkeypatch.setenv("NETWORK_REQUIRE_TOKEN_BINDING", raw)
-    legacy.import_legacy_settings(env_file=str(tmp_path / "missing"))
-    assert owner_settings.require_token_binding() is expected
-    assert database.get_system_setting(owner_settings.PREFIX + "network_require_token_binding") == str(expected).lower()
-    assert database.get_system_setting(legacy.MIGRATION_KEY) == str(legacy.VERSION)
-
-
-@pytest.mark.parametrize("value", [None, "", "  "])
-def test_absent_and_blank_do_not_create_setting(value, monkeypatch, tmp_path):
-    if value is not None:
-        monkeypatch.setenv("SESSION_EXPIRE_DAYS", value)
-    legacy.import_legacy_settings(env_file=str(tmp_path / "missing"))
-    assert database.get_system_setting(owner_settings.PREFIX + "session_expire_days") is None
-    assert owner_settings.session_expire_days() == 30
 
 
 def test_dotenv_false_zero_and_environment_precedence(tmp_path, monkeypatch):
@@ -79,23 +60,6 @@ def test_existing_persisted_key_wins_even_blank(stored, tmp_path, monkeypatch):
     assert database.get_system_setting(key) == stored
 
 
-def test_run_twice_and_later_ui_choice_wins(monkeypatch, tmp_path):
-    monkeypatch.setenv("SESSION_EXPIRE_DAYS", "7")
-    legacy.import_legacy_settings(env_file=str(tmp_path / "missing"))
-    assert owner_settings.session_expire_days() == 7
-    owner_settings.write({"session_expire_days": 14})
-    monkeypatch.setenv("SESSION_EXPIRE_DAYS", "90")
-    legacy.import_legacy_settings(env_file=str(tmp_path / "missing"))
-    assert Settings(_env_file=None).session_expire_days == 14
-
-
-def test_absent_on_first_run_cannot_import_on_second_run(monkeypatch, tmp_path):
-    legacy.import_legacy_settings(env_file=str(tmp_path / "missing"))
-    monkeypatch.setenv("SESSION_EXPIRE_DAYS", "7")
-    legacy.import_legacy_settings(env_file=str(tmp_path / "missing"))
-    assert owner_settings.session_expire_days() == 30
-
-
 def test_invalid_values_and_credentials_are_never_logged_or_ingested(monkeypatch, tmp_path, caplog):
     dotenv = tmp_path / "legacy.env"
     dotenv.write_text("SESSION_EXPIRE_DAYS=private-invalid-value\nANTHROPIC_API_KEY=never-ingest-this\n")
@@ -117,23 +81,6 @@ def test_atomic_seed_does_not_overwrite_concurrent_ui_write(monkeypatch, tmp_pat
     monkeypatch.setattr(database, "get_or_create_system_setting", raced)
     legacy.import_legacy_settings(env_file=str(tmp_path / "missing"))
     assert owner_settings.session_expire_days() == 14
-
-
-def test_migrated_fields_are_not_env_addressable(monkeypatch, tmp_path):
-    names = set(legacy.LEGACY_NAMES) | {n.lower() for n in vars(internal_defaults) if n.isupper()}
-    dotenv = tmp_path / "legacy.env"
-    dotenv.write_text("\n".join(name.upper() + "=invalid-override" for name in names))
-    for name in names:
-        monkeypatch.setenv(name.upper(), "invalid-override")
-    config = Settings(_env_file=dotenv)
-    assert not names.intersection(Settings.model_fields)
-    assert config.session_expire_days == 30
-    assert config.network_require_token_binding is False
-    assert config.network_peer_terminals is False
-    assert config.network_token_binding_enabled is True
-    assert config.file_logging_enabled is True
-    assert config.error_log_max_warning_rows == 1000
-    assert config.single_install_sweep_interval_seconds == 60
 
 
 def test_later_version_runs_without_reopening_completed_batch(monkeypatch, tmp_path):

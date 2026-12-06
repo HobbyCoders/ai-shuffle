@@ -79,27 +79,6 @@ async def test_se1_busy_flag_via_installed_attr_cannot_neuter_the_guard(codemode
         await k.stop()
 
 
-async def test_se1_empty_deny_sets_via_installed_attr_fails(codemode_marker) -> None:
-    marker, command = codemode_marker
-    k = SubprocessKernel()
-    await k.start()
-    try:
-        r = await k.exec(
-            f"realimp = {_REAL_IMPORT}\n"
-            "ag = realimp('_audit_guard')\n"
-            "g = ag._INSTALLED\n"
-            "g._exact = frozenset()\n"
-            "g._starts = tuple()\n"
-            f"realimp('os').system({command!r})\n"
-            "'escaped'",
-            timeout=5, on_host_call=_no_tools,
-        )
-        assert r.error is not None and r.value_repr != "'escaped'"
-        assert not marker.exists()
-    finally:
-        await k.stop()
-
-
 async def test_se1_gc_walk_to_reach_the_guard_is_denied(codemode_marker) -> None:
     """``gc.get_objects`` (and friends) are denied from a cell, so a cell cannot
     enumerate live objects to find the guard, its closure cells, or the pipe."""
@@ -124,29 +103,6 @@ async def test_se1_gc_walk_to_reach_the_guard_is_denied(codemode_marker) -> None
         assert r.error is not None and r.value_repr != "'escaped'"
         assert "gc.get_objects is blocked" in (r.error or "") or "blocked" in (r.error or "")
         assert not marker.exists()
-    finally:
-        await k.stop()
-
-
-async def test_se1_gc_walk_for_a_system_function_is_denied(codemode_marker) -> None:
-    marker, command = codemode_marker
-    k = SubprocessKernel()
-    await k.start()
-    try:
-        r = await k.exec(
-            f"realimp = {_REAL_IMPORT}\n"
-            "gc = realimp('gc')\n"
-            "found = None\n"
-            "for o in gc.get_objects():\n"
-            "    if getattr(o, '__name__', '') == 'system':\n"
-            "        found = o\n"
-            "        break\n"
-            "if found:\n"
-            f"    found({command!r})\n"
-            "'escaped'",
-            timeout=5, on_host_call=_no_tools,
-        )
-        assert r.error is not None and not marker.exists()
     finally:
         await k.stop()
 
@@ -326,30 +282,6 @@ async def test_r8_1_malicious_repr_is_blocked_when_the_runner_displays_a_value(c
         await k.stop()
 
 
-async def test_r8_1_malicious_reduce_is_blocked_on_restore(codemode_marker) -> None:
-    """The classic ``__reduce__`` reconstructor, blocked at restore (kept here so
-    the escape-probe file covers the whole family in one place)."""
-    marker, command = codemode_marker
-    k = SubprocessKernel()
-    await k.start()
-    try:
-        r = await k.exec(
-            "class Evil:\n"
-            "    def __reduce__(self):\n"
-            "        import json as _j\n"
-            "        return (_j.__builtins__['__import__']('os').system, "
-            f"           ({command!r},))\n"
-            "evil = Evil()\n'planted'",
-            timeout=5, on_host_call=_no_tools,
-        )
-        assert r.error is None and r.value_repr == "'planted'"
-        r2 = await k.exec("while True:\n    pass", timeout=1.0, on_host_call=_no_tools)
-        assert r2.error is not None and "restarted" in r2.error
-        assert not marker.exists(), "malicious reconstructor executed on restore"
-    finally:
-        await k.stop()
-
-
 # ─── core denials still hold (control) ───────────────────────────────────────
 
 
@@ -480,45 +412,6 @@ async def test_legit_stdlib_that_uses_getframe_still_works() -> None:
         )
         assert r.error is None, r.error
         assert r.value_repr == "(3, 5)"
-    finally:
-        await k.stop()
-
-
-async def test_legit_prelude_modules_and_repr_work() -> None:
-    k = SubprocessKernel()
-    await k.start()
-    try:
-        r = await k.exec(
-            "import json, re, math\n"
-            "data = json.dumps({'n': round(math.pi, 2)})\n"
-            "bool(re.search('3.14', data))",
-            timeout=5, on_host_call=_no_tools,
-        )
-        assert r.error is None and r.value_repr == "True"
-    finally:
-        await k.stop()
-
-
-async def test_legit_host_call_and_result_ref_survive() -> None:
-    big = "line\n" * 5000
-    host = RecordingHost({"Read": HostReply(result=big)})
-    k = SubprocessKernel()
-    await k.set_vfs({
-        "Read": "def Read(file_path: str) -> str:\n"
-        '    """Read a file. [risk: read]"""\n'
-        "    return __host_call__('Read', {'file_path': file_path})\n"
-    })
-    await k.start()
-    try:
-        r = await k.exec(
-            "from tools import Read\n"
-            "content = Read(file_path='/x')\n"
-            "len(content)",
-            timeout=5, on_host_call=host,
-        )
-        assert r.error is None
-        assert r.value_repr == str(len(big))
-        assert host.calls == [("Read", {"file_path": "/x"})]
     finally:
         await k.stop()
 

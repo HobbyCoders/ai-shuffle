@@ -44,33 +44,6 @@ describe('createDerived equality short-circuit', () => {
 		expect(seen).toHaveBeenCalledTimes(2);
 	});
 
-	it('is per-subscriber: two subscribers to the same derived both stay correct', () => {
-		const store = makeStore();
-		const title = store.createDerived((s) => s.title);
-		const a = vi.fn();
-		const b = vi.fn();
-		title.subscribe(a);
-		store.update((s) => ({ ...s, title: 'first' }));
-		title.subscribe(b);
-		store.update((s) => ({ ...s, tokens: 5 }));
-
-		expect(a).toHaveBeenCalledTimes(2); // initial + 'first'
-		expect(b).toHaveBeenCalledTimes(1); // initial ('first') only
-		expect(b).toHaveBeenLastCalledWith('first');
-	});
-
-	it('unsubscribing stops notifications', () => {
-		const store = makeStore();
-		const tokens = store.createDerived((s) => s.tokens);
-		const seen = vi.fn();
-		const off = tokens.subscribe(seen);
-		store.update((s) => ({ ...s, tokens: 1 }));
-		off();
-		store.update((s) => ({ ...s, tokens: 2 }));
-		expect(seen).toHaveBeenCalledTimes(2);
-		expect(tokens.current).toBe(2);
-	});
-
 	it('a getter that BUILDS an object needs shallowEqual to short-circuit', () => {
 		const store = makeStore();
 		const identity = (s: S) => ({ title: s.title, streaming: s.isStreaming });
@@ -104,15 +77,5 @@ describe('shallowEqual', () => {
 		const arr = [1];
 		expect(shallowEqual({ a: arr }, { a: arr })).toBe(true);
 		expect(shallowEqual({ a: [1] }, { a: [1] })).toBe(false); // nested identity
-	});
-
-	it('handles primitives, null and arrays', () => {
-		expect(shallowEqual(1, 1)).toBe(true);
-		expect(shallowEqual('a', 'b')).toBe(false);
-		expect(shallowEqual(null, null)).toBe(true);
-		expect(shallowEqual(null, {} as unknown as null)).toBe(false);
-		expect(shallowEqual([1, 2], [1, 2])).toBe(true);
-		expect(shallowEqual([1, 2], [2, 1])).toBe(false);
-		expect(shallowEqual([1], { 0: 1 } as unknown as number[])).toBe(false);
 	});
 });

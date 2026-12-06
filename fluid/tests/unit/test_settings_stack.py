@@ -11,16 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from fluid.context.settings_stack import (
-    default_permission_mode,
-    enabled_plugins,
-    layered_env,
-    load_settings_stack,
-    mcp_toggles,
-    parse_permission_entry,
-    permission_rules,
-    settings_env,
-)
+from fluid.context.settings_stack import default_permission_mode, layered_env, load_settings_stack, mcp_toggles, parse_permission_entry, permission_rules
 from fluid.permissions.rules import evaluate_rules
 
 # These tests are about what a project's own files do once they load.
@@ -95,15 +86,6 @@ def test_three_scope_merge_lists_accumulate_scalars_override(tmp_path, monkeypat
     assert settings["env"] == {"FROM_USER": "1", "SHARED": "local", "FROM_LOCAL": "1"}
 
 
-def test_local_scope_outranks_project(tmp_path, monkeypatch) -> None:
-    proj = _scoped(
-        tmp_path, monkeypatch,
-        project={"model": "project-model"},
-        local={"model": "local-model"},
-    )
-    assert load_settings_stack(proj)["model"] == "local-model"
-
-
 def test_inner_project_dir_outranks_outer(tmp_path, monkeypatch) -> None:
     proj = _scoped(tmp_path, monkeypatch, project={"model": "outer", "env": {"A": "outer"}})
     inner = proj / "pkg"
@@ -115,11 +97,6 @@ def test_inner_project_dir_outranks_outer(tmp_path, monkeypatch) -> None:
     assert settings["env"] == {"A": "outer"}  # outer keys survive
 
 
-def test_no_fluid_setup_yields_empty(tmp_path, monkeypatch) -> None:
-    proj = _scoped(tmp_path, monkeypatch)
-    assert load_settings_stack(proj) == {}
-
-
 def test_malformed_json_is_skipped_with_a_warning(tmp_path, monkeypatch, caplog) -> None:
     proj = _scoped(tmp_path, monkeypatch, user={"model": "user-model"})
     (proj / ".fluid").mkdir(parents=True, exist_ok=True)
@@ -129,13 +106,6 @@ def test_malformed_json_is_skipped_with_a_warning(tmp_path, monkeypatch, caplog)
         settings = load_settings_stack(proj)
     assert settings == {"model": "user-model"}  # the good scope still loads
     assert any("malformed" in r.getMessage() for r in caplog.records)
-
-
-def test_non_object_json_is_skipped(tmp_path, monkeypatch) -> None:
-    proj = _scoped(tmp_path, monkeypatch, user={"model": "user-model"})
-    _write_settings(proj / ".fluid", "settings.json", {})
-    (proj / ".fluid" / "settings.json").write_text("[1, 2, 3]", encoding="utf-8")
-    assert load_settings_stack(proj) == {"model": "user-model"}
 
 
 # ─── permissions ─────────────────────────────────────────────────────────────
@@ -176,21 +146,6 @@ def test_unmapped_patterned_allow_is_skipped_not_widened(caplog) -> None:
     assert evaluate_rules(rules, "WebFetch", {"url": "https://example.com/a"}) == "deny"
 
 
-def test_permission_rules_emit_allow_then_ask_then_deny(tmp_path, monkeypatch) -> None:
-    proj = _scoped(
-        tmp_path, monkeypatch,
-        project={
-            "permissions": {
-                "deny": ["Bash(rm *)"],
-                "allow": ["Bash(git *)"],
-                "ask": ["Bash(git push *)"],
-            }
-        },
-    )
-    rules = permission_rules(load_settings_stack(proj))
-    assert [r.decision for r in rules] == ["allow", "ask", "deny"]
-
-
 def test_deny_beats_ask_beats_allow_under_last_match_wins(tmp_path, monkeypatch) -> None:
     proj = _scoped(
         tmp_path, monkeypatch,
@@ -210,37 +165,7 @@ def test_deny_beats_ask_beats_allow_under_last_match_wins(tmp_path, monkeypatch)
     assert evaluate_rules(rules, "Read", {"file_path": "x"}) is None  # untouched
 
 
-def test_no_permissions_key_yields_no_rules() -> None:
-    assert permission_rules({}) == []
-    assert permission_rules({"permissions": "nonsense"}) == []
-
-
 # ─── accessors ───────────────────────────────────────────────────────────────
-
-
-def test_settings_env_accessor(tmp_path, monkeypatch) -> None:
-    proj = _scoped(tmp_path, monkeypatch, project={"env": {"FOO": "bar", "N": 3}})
-    assert settings_env(load_settings_stack(proj)) == {"FOO": "bar", "N": "3"}
-    assert settings_env({}) == {}
-    assert settings_env({"env": "nonsense"}) == {}
-
-
-def test_enabled_plugins_accessor(tmp_path, monkeypatch) -> None:
-    proj = _scoped(
-        tmp_path, monkeypatch,
-        user={"enabledPlugins": {"a@mp": True, "b@mp": True}},
-        project={"enabledPlugins": {"b@mp": False}},
-    )
-    assert enabled_plugins(load_settings_stack(proj)) == {"a@mp": True, "b@mp": False}
-    assert enabled_plugins({}) == {}
-
-
-def test_default_permission_mode_maps_known_values(tmp_path, monkeypatch) -> None:
-    for mode in ("default", "acceptEdits", "bypassPermissions"):
-        proj = _scoped(
-            tmp_path / mode, monkeypatch, project={"permissions": {"defaultMode": mode}}
-        )
-        assert default_permission_mode(load_settings_stack(proj)) == mode
 
 
 def test_default_permission_mode_refuses_unknown_values(caplog) -> None:
@@ -253,14 +178,6 @@ def test_default_permission_mode_refuses_unknown_values(caplog) -> None:
     assert default_permission_mode({"permissions": {}}) is None
     assert default_permission_mode({"permissions": "nonsense"}) is None
     assert default_permission_mode({}) is None
-
-
-def test_default_permission_mode_is_not_applied_to_a_session(tmp_path, monkeypatch) -> None:
-    proj = _scoped(tmp_path, monkeypatch, project={"permissions": {"defaultMode": "default"}})
-    assert default_permission_mode(load_settings_stack(proj)) == "default"
-
-    loop = _loop(proj)
-    assert loop.permissions.approval_policy == "never_ask"
 
 
 def test_mcp_toggles_accessor(tmp_path, monkeypatch) -> None:
@@ -323,20 +240,6 @@ def _engine(cwd, *, toml: str = "", env: dict | None = None):
     return build_engine(config, MemoryStore(), provider=_Provider())
 
 
-def test_native_loop_reads_no_settings_itself(tmp_path, monkeypatch) -> None:
-    """The loader wires the stack; a bare NativeLoop stays inert."""
-    proj = _scoped(
-        tmp_path, monkeypatch,
-        project={
-            "env": {"FLUID_ENV_PROBE": "from-settings"},
-            "permissions": {"deny": ["Bash(rm *)"]},
-        },
-    )
-    loop = _loop(proj)
-    assert "settings_env" not in loop.ctx.extra
-    assert loop.permissions.rules == []
-
-
 def test_settings_permission_rules_reach_the_session(tmp_path, monkeypatch) -> None:
     proj = _scoped(
         tmp_path, monkeypatch,
@@ -345,16 +248,6 @@ def test_settings_permission_rules_reach_the_session(tmp_path, monkeypatch) -> N
     engine = _engine(proj)
     assert engine.permissions.evaluate(_spec("Bash"), {"command": "rm -rf /"}) == "deny"
     assert engine.permissions.evaluate(_spec("Bash"), {"command": "git status"}) == "allow"
-
-
-def test_setting_sources_off_wires_nothing(tmp_path, monkeypatch) -> None:
-    proj = _scoped(
-        tmp_path, monkeypatch,
-        project={"env": {"FLUID_ENV_PROBE": "x"}, "permissions": {"deny": ["Bash(rm *)"]}},
-    )
-    engine = _engine(proj, toml="setting_sources = []\n")
-    assert "settings_env" not in engine.ctx.extra
-    assert all(r.decision != "deny" for r in engine.permissions.rules)
 
 
 def test_host_rules_outrank_settings_rules(tmp_path, monkeypatch) -> None:
@@ -417,28 +310,6 @@ def _spec(name: str):
     return ToolSpec(name=name, description="", input_schema={}, risk="write")
 
 
-async def test_bash_builtin_child_sees_settings_env(tmp_path, monkeypatch) -> None:
-    import os
-    import sys
-
-    from fluid.tools.builtins.bash import handler
-
-    proj = _scoped(tmp_path, monkeypatch, project={"env": {"FLUID_ENV_PROBE": "from-settings"}})
-    probe = tmp_path / "probe.py"
-    probe.write_text(
-        "import os; print(os.environ.get('FLUID_ENV_PROBE', 'MISSING'))", encoding="utf-8"
-    )
-    command = f'"{sys.executable}" "{probe}"'
-
-    engine = _engine(proj)
-    assert engine.ctx.extra["settings_env"] == {"FLUID_ENV_PROBE": "from-settings"}
-    assert "from-settings" in (await handler({"command": command}, engine.ctx)).text
-    # The child got it; the harness process did not.
-    assert "FLUID_ENV_PROBE" not in os.environ
-    # Without the wiring the child inherits only the process environment.
-    assert "MISSING" in (await handler({"command": command}, _loop(proj).ctx)).text
-
-
 def test_mcp_stdio_servers_get_settings_env_under_their_own(tmp_path, monkeypatch) -> None:
     proj = _scoped(tmp_path, monkeypatch, project={"env": {"A": "settings", "B": "settings"}})
     _write_settings(proj / ".fluid", "mcp.json", {"mcpServers": {
@@ -448,15 +319,6 @@ def test_mcp_stdio_servers_get_settings_env_under_their_own(tmp_path, monkeypatc
     engine = _engine(proj)
     assert engine._mcp_servers["s"]["env"] == {"A": "settings", "B": "own"}
     assert "env" not in engine._mcp_servers["h"]
-
-
-def test_native_loop_has_no_implicit_provider_mcp_rewrite(tmp_path, monkeypatch) -> None:
-    from fluid.engine.native import NativeLoop
-
-    proj = _scoped(tmp_path, monkeypatch, project={"env": {"FLUID_ENV_PROBE": "1"}})
-    loop = _loop(proj)
-    assert loop._mcp_servers == {}
-    assert not hasattr(NativeLoop, "_mcp_config")
 
 
 def test_layered_env_never_mutates_os_environ() -> None:

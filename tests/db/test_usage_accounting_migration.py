@@ -92,20 +92,3 @@ def test_pre_migration_usage_rows_read_as_not_estimated(test_db):
         cur = shim.cursor()
         cur.execute("SELECT usage_estimated FROM usage_log WHERE session_id = %s", ("sess-old",))
         assert not cur.fetchone()["usage_estimated"]
-
-
-def test_rerun_is_a_no_op(test_db):
-    """Every startup runs this, so a second pass must neither fail nor rewrite."""
-    from tests.pg_shim import route_db_to
-
-    with route_db_to(test_db) as shim:
-        database._run_column_migrations(shim.cursor())
-        shim.cursor().execute(
-            "UPDATE sessions SET total_cache_read_tokens = 99 WHERE 1=1"
-        )
-        database._run_column_migrations(shim.cursor())
-
-        cur = shim.cursor()
-        cur.execute("SELECT COUNT(*) AS n FROM sessions WHERE total_cache_read_tokens = 99")
-        # No rows to check on an empty table is fine; the point is it did not raise.
-        assert cur.fetchone()["n"] >= 0

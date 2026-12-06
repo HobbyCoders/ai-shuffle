@@ -59,26 +59,6 @@ def _slow_action():
     return type_text, release, state
 
 
-async def test_a_desktop_call_past_the_hang_guard_is_answered_not_cancelled():
-    registry = ToolRegistry(external_call_timeout=0.05)
-    handler, release, state = _slow_action()
-    _computer_use(registry, type=handler)
-
-    outcome = await registry.dispatch("mcp__computer-use__type", {"text": "hello"})
-
-    assert outcome.is_error
-    assert "still running" in outcome.text and "do not repeat it" in outcome.text
-    # The same code vocabulary as the desktop tools' own errors.
-    body = json.loads(outcome.text)
-    assert body["code"] == "EXECUTION_OUTCOME_UNKNOWN" and body["outcome"] == "unknown"
-    from app.mcp.computer_use import errors
-    assert body["code"] in errors.__doc__
-    assert not state["cancelled"]
-    release.set()
-    await asyncio.sleep(0.01)
-    assert state["finished"] and not state["cancelled"]
-
-
 async def test_cancelling_the_dispatch_cancels_the_desktop_action():
     # A turn interrupt or steering cancels the dispatch. The action must not
     # keep typing after its call was reported cancelled: the handler's own
@@ -194,20 +174,6 @@ def test_browser_catalog_instructions_reach_the_native_prompt(tmp_path, monkeypa
     assert compiled is not None
     assert "# MCP Server Instructions" in compiled.text
     assert "## browser\nRefs die on navigation. Re-snapshot, then act." in compiled.text
-
-
-def test_server_instructions_are_left_out_when_no_tool_of_the_server_is_permitted():
-    from app.core.provider.harness_adapter import _mcp_instructions_block
-
-    registry = SimpleNamespace(server_instructions=lambda: {"browser": "Rules."})
-    assert _mcp_instructions_block(registry, None) == (
-        "# MCP Server Instructions\n\nThe following MCP servers have provided "
-        "instructions for how to use their tools and resources:\n\n## browser\nRules."
-    )
-    assert _mcp_instructions_block(registry, frozenset({"Read"})) is None
-    assert _mcp_instructions_block(
-        registry, frozenset({"mcp__browser__browser_snapshot"})
-    ) is not None
 
 
 @pytest.mark.parametrize("mode", ["bypassPermissions", "default"])

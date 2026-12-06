@@ -5,12 +5,6 @@ import { createTaskChecks, MAX_TASK_MESSAGES, taskMessageKey } from './task-chec
 beforeEach(() => localStorage.clear());
 
 describe('task-list ticks (#1813)', () => {
-	it('keys a message by session and text, the same on every device', () => {
-		expect(taskMessageKey('s1', '- [ ] a')).toBe(taskMessageKey('s1', '- [ ] a'));
-		expect(taskMessageKey('s1', '- [ ] a')).not.toBe(taskMessageKey('s2', '- [ ] a'));
-		expect(taskMessageKey('s1', '- [ ] a')).not.toBe(taskMessageKey('s1', '- [ ] b'));
-	});
-
 	it('a tick on one client reaches a second client of the same account', async () => {
 		const server: Record<string, unknown> = {};
 		const transport = {

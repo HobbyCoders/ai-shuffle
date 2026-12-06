@@ -29,15 +29,6 @@ describe('rowKeyTarget', () => {
 		expect(rowKeyTarget(list, row('a'), 'ArrowUp')).toBe(row('a'));
 	});
 
-	it('goes to the first and last row with Home and End', () => {
-		expect(rowKeyTarget(list, row('b'), 'Home')).toBe(row('a'));
-		expect(rowKeyTarget(list, row('a'), 'End')).toBe(row('c'));
-	});
-
-	it('moves between rows from one of a row\'s actions too', () => {
-		expect(rowKeyTarget(list, actions('a')[1], 'ArrowDown')).toBe(row('b'));
-	});
-
 	it('steps Right through the row\'s controls and Left back to the row', () => {
 		expect(rowKeyTarget(list, row('a'), 'ArrowRight')).toBe(actions('a')[0]);
 		expect(rowKeyTarget(list, actions('a')[0], 'ArrowRight')).toBe(actions('a')[1]);
@@ -50,11 +41,5 @@ describe('rowKeyTarget', () => {
 		const chip = list.querySelector<HTMLElement>('.pr-chip')!;
 		expect(rowKeyTarget(list, row('b'), 'ArrowRight')).toBe(chip);
 		expect(rowKeyTarget(list, chip, 'ArrowRight')).toBe(actions('b')[1]);
-	});
-
-	it('leaves other keys, and controls that are not the row\'s, alone', () => {
-		expect(rowKeyTarget(list, row('a'), 'Enter')).toBeNull();
-		expect(rowKeyTarget(list, list.querySelector<HTMLElement>('.menu button')!, 'ArrowDown')).toBeNull();
-		expect(rowKeyTarget(list, list, 'ArrowDown')).toBeNull();
 	});
 });

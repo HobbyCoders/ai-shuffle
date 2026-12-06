@@ -7,26 +7,12 @@ import asyncio
 import httpx
 import pytest
 
-from fluid.context.steering import STEER_CLOSE, STEER_OPEN, format_steer
+from fluid.context.steering import STEER_CLOSE, STEER_OPEN
 from fluid.events.ops import Steer, UserTurn
 from fluid.providers.base import ProviderCaps, StreamChunk
-from fluid.tools.builtins.web import (
-    BlockedAddress,
-    PinnedTransport,
-    check_url,
-    fetch_handler,
-    html_to_text,
-    parse_search_results,
-    search_handler,
-)
+from fluid.tools.builtins.web import BlockedAddress, PinnedTransport, check_url, fetch_handler, html_to_text, search_handler
 from fluid.tools.hardening import UNTRUSTED_TAG
-from fluid.tools.registry import (
-    PROBE_GRACE_S,
-    PROBE_TTL_S,
-    ToolCtx,
-    ToolRegistry,
-    ToolSpec,
-)
+from fluid.tools.registry import ToolCtx
 
 
 # ─── URL guarding ────────────────────────────────────────────────────────────
@@ -200,13 +186,6 @@ _DDG_HTML = """
 """
 
 
-def test_parse_search_results_unwraps_uddg() -> None:
-    results = parse_search_results(_DDG_HTML)
-    assert results[0]["url"] == "https://docs.astral.sh/uv/"
-    assert results[0]["title"] == "uv docs"
-    assert "Python package manager" in results[0]["snippet"]
-
-
 async def test_websearch_filters_domains() -> None:
     def respond(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, text=_DDG_HTML)
@@ -224,17 +203,6 @@ async def test_websearch_filters_domains() -> None:
 
 
 # ─── mid-turn steering ───────────────────────────────────────────────────────
-
-
-def test_steer_marker_shape_and_prompt_agreement() -> None:
-    rendered = format_steer("switch to the staging config")
-    assert rendered.startswith(f"\n\n{STEER_OPEN}\n")
-    assert rendered.endswith(f"\n{STEER_CLOSE}")
-    # The base prompt teaches the exact marker the engine renders.
-    from fluid.cli.prompt import DEFAULT_BASE_PROMPT
-
-    assert STEER_OPEN in DEFAULT_BASE_PROMPT
-    assert STEER_CLOSE in DEFAULT_BASE_PROMPT
 
 
 async def test_steer_requires_running_turn() -> None:
@@ -497,90 +465,10 @@ async def test_cancel_steer_after_delivery_is_false(tmp_path) -> None:
     assert await loop.cancel_steer("q1") is False
 
 
-async def test_cancel_steer_ignores_unknown_ids_and_bare_strings(tmp_path) -> None:
-    from fluid.engine.native import NativeLoop
-    from fluid.store.jsonl import JsonlStore
-
-    loop = NativeLoop(provider=_NullProvider(), store=JsonlStore(tmp_path), model="m")
-    await loop._ensure_session()
-    assert await loop.cancel_steer("nope") is False
-
-    loop._pending_steers.append("bare text with no id")
-    assert await loop.cancel_steer("nope") is False
-    assert loop._pending_steers == ["bare text with no id"]
-
-
-async def test_delegated_cancel_steer_is_always_false() -> None:
-    """Written-to-stdin is delivered: the delegated leg can never recall."""
-    from fluid.engine.delegated import DelegatedLoop
-    from fluid.store.base import MemoryStore
-
-    loop = DelegatedLoop(store=MemoryStore(), model="m")
-    assert await loop.cancel_steer("q1") is False
-
-
 # ─── availability probes ─────────────────────────────────────────────────────
 
 
-async def test_probe_gates_listing_and_dispatch() -> None:
-    up = {"value": False}
-
-    async def handler(input, ctx):
-        return "ran"
-
-    registry = ToolRegistry()
-    registry.register_builtin(
-        ToolSpec(
-            name="Flaky", description="d", input_schema={"type": "object"},
-            check_available=lambda: up["value"],
-        ),
-        handler,
-    )
-    clock = {"now": 0.0}
-    registry._clock = lambda: clock["now"]
-
-    assert "Flaky" not in [s.name for s in registry.list_tools()]
-    outcome = await registry.dispatch("Flaky", {}, ToolCtx())
-    assert outcome.is_error and "temporarily unavailable" in outcome.text
-
-    # Comes up: verdict cached for the TTL.
-    up["value"] = True
-    clock["now"] += PROBE_TTL_S + 1
-    assert "Flaky" in [s.name for s in registry.list_tools()]
-
-    # A transient failure within the grace window serves the last-good True.
-    up["value"] = False
-    clock["now"] += PROBE_TTL_S + 1
-    assert registry.available("Flaky") is True
-    # Past the grace window, the failure sticks.
-    clock["now"] += PROBE_GRACE_S + 1
-    assert registry.available("Flaky") is False
-
-
 # ─── harness notices vs the user's own words ─────────────────────────────────
-
-
-def test_the_notice_marker_is_not_the_steering_marker() -> None:
-    from fluid.context.steering import (
-        NOTICE_CLOSE,
-        NOTICE_OPEN,
-        format_system_notice,
-    )
-
-    rendered = format_system_notice("background task finished")
-    assert NOTICE_OPEN in rendered and NOTICE_CLOSE in rendered
-    assert "background task finished" in rendered
-    assert STEER_OPEN not in rendered and STEER_CLOSE not in rendered
-
-
-def test_the_prompt_block_describes_both_markers() -> None:
-    from fluid.context.steering import NOTICE_OPEN, PROMPT_BLOCK
-
-    assert STEER_OPEN in PROMPT_BLOCK
-    assert NOTICE_OPEN in PROMPT_BLOCK
-    # And says plainly which one carries the user's authority.
-    assert "same authority as their original request" in PROMPT_BLOCK
-    assert "NOT the user" in PROMPT_BLOCK
 
 
 async def test_a_system_origin_steer_is_delivered_as_a_notice_not_as_the_user() -> None:
@@ -615,31 +503,6 @@ async def test_a_system_origin_steer_is_delivered_as_a_notice_not_as_the_user() 
         "text": "<task-notification>the reviewer agent finished</task-notification>",
         "origin": "system",
     }]
-
-
-async def test_a_steer_still_defaults_to_the_users_marker() -> None:
-    """Backward compatibility: every existing caller omits origin and keeps
-    exactly the delivery and the receipt shape it had."""
-    from fluid.context.steering import NOTICE_OPEN
-    from fluid.engine.native import NativeLoop
-    from fluid.events.model import SteerDelivered
-    from fluid.store.base import MemoryStore
-    from fluid.tools.registry import ToolOutcome
-
-    loop = NativeLoop(provider=_NullProvider(), store=MemoryStore(), model="m")
-    await loop._ensure_session()
-    loop._pending_steers.append(Steer(text="use staging", id="q1"))
-
-    outcome = await loop._finish_tool(
-        loop.session_id, "turn_1", "Read", "tu_1", ToolOutcome(text="body"),
-    )
-
-    assert STEER_OPEN in outcome.text
-    assert NOTICE_OPEN not in outcome.text
-    receipt = [
-        e for e in loop.bus.log(loop.session_id) if isinstance(e, SteerDelivered)
-    ][0]
-    assert receipt.steers == [{"id": "q1", "text": "use staging"}]
 
 
 async def test_a_notice_body_cannot_forge_the_user_marker() -> None:

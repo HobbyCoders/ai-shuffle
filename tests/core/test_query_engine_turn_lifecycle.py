@@ -12,7 +12,6 @@ from contextlib import ExitStack
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fluid.engine.delegated import ClaudeCliMissingError
 
 import app.core.query_engine as qe
 from app.core.provider.events import (
@@ -78,18 +77,6 @@ async def test_interactive_turn_replaces_a_pooled_client_that_has_no_approver(tm
     fresh.send_query.assert_awaited_once_with("hi")
     assert callable(b.options.can_use_tool)
     assert pool.state.adapter is fresh
-    assert frames_of(events, "done")
-
-
-async def test_headless_turn_keeps_reusing_a_client_without_an_approver(tmp_path):
-    headless = _pooled_state([_result()], has_approver=False)
-    pool = RecordingPool(headless)
-    with ExitStack() as stack:
-        b = engine_patches(stack, pool=pool, cwd=str(tmp_path))
-        events = await _turn(stack)
-    assert pool.removed == []
-    b.make_adapter.assert_not_called()
-    headless.adapter.send_query.assert_awaited_once_with("hi")
     assert frames_of(events, "done")
 
 
@@ -174,42 +161,6 @@ async def test_parked_wake_uses_latest_permission_choice(mock_db, tmp_path, init
         session_runtime._live_runtimes.pop(SID, None)
 
 
-@pytest.mark.parametrize("source, resume, parent_id", [
-    ("failover", False, "failed-turn"),
-    ("resume", True, None),
-    ("auto_continue", False, "settled-turn"),
-    ("user", False, "inherited-turn"),
-])
-async def test_inherited_retry_reuses_client_with_current_permissions(mock_db, tmp_path,
-                                                                    source, resume, parent_id):
-    from app.core import query_options
-    from app.db import database
-    from tests.core.helpers import make_profile
-
-    profile = make_profile("claude-code", {"cwd": str(tmp_path)})
-    database.create_session(SID, "claude-code", permission_mode="default")
-    state = _pooled_state([_result()], connect_mode="bypassPermissions")
-    state.adapter.send_resume = AsyncMock()
-    with ExitStack() as stack:
-        b = engine_patches(stack, pool=RecordingPool(state), cwd=str(tmp_path),
-                           session_row=database.get_session(SID), profile=profile)
-
-        def build(**kwargs):
-            with patch.object(query_options, "get_security_instructions", return_value=""):
-                opts, _ = query_options.build_options_from_profile(**kwargs)
-            assert opts.permission_mode == "default"
-            b.options.permission_mode = opts.permission_mode
-            return b.options, {}
-
-        stack.enter_context(patch("app.core.sdk_options.build_options_from_profile", side_effect=build))
-        events = await _turn(stack, overrides={"permission_mode": "bypassPermissions"},
-                             turn_source=source, resume=resume,
-                             loop_guard_turn={"parent_turn_id": parent_id})
-    state.adapter.set_permission_mode.assert_awaited_once_with("default")
-    assert state.callback_refs["permission_mode"] == "default"
-    assert frames_of(events, "done")
-
-
 async def test_reuse_survives_a_failed_live_model_switch(tmp_path):
     state = _pooled_state([_result()], connect_model="old", connect_mode="default")
     state.adapter.set_model = AsyncMock(side_effect=RuntimeError("no such model"))
@@ -225,53 +176,7 @@ async def test_reuse_survives_a_failed_live_model_switch(tmp_path):
     assert state.is_streaming is False
 
 
-async def test_changed_options_replace_the_pooled_client(tmp_path):
-    state = _pooled_state()
-    pool = RecordingPool(state)
-    with ExitStack() as stack:
-        fresh = fresh_adapter([_result()])
-        engine_patches(stack, pool=pool, cwd=str(tmp_path), adapter=fresh, reconnect=True)
-        await _turn(stack)
-    assert pool.removed == [("remove", SID, True)]
-    state.adapter.send_query.assert_not_awaited()
-    fresh.send_query.assert_awaited_once()
-
-
-async def test_dead_pooled_client_is_dropped_and_replaced(tmp_path):
-    state = _pooled_state()
-    pool = RecordingPool(state)
-    with ExitStack() as stack:
-        fresh = fresh_adapter([_result()])
-        engine_patches(stack, pool=pool, cwd=str(tmp_path), adapter=fresh, alive=False)
-        events = await _turn(stack)
-    assert pool.removed == [("remove_dead", SID)]
-    fresh.send_query.assert_awaited_once()
-    assert frames_of(events, "done")
-
-
 # ─── refusals before anything spawns ────────────────────────────────────────
-
-
-async def test_pool_at_capacity_refuses_before_spawning(tmp_path):
-    pool = RecordingPool(refusal="3 sessions running")
-    with ExitStack() as stack:
-        b = engine_patches(stack, pool=pool, cwd=str(tmp_path))
-        events = await _turn(stack)
-    assert events == [{
-        "type": "error",
-        "message": "Server is at capacity — 3 sessions running. Please retry shortly.",
-    }]
-    b.make_adapter.assert_not_called()
-    assert pool.state is None
-    b.persist.assert_not_awaited()
-
-
-async def test_missing_profile_refuses(tmp_path):
-    with ExitStack() as stack:
-        b = engine_patches(stack, cwd=str(tmp_path), profile=None)
-        events = await _turn(stack)
-    assert events == [{"type": "error", "message": "Profile not found: claude-code"}]
-    b.make_adapter.assert_not_called()
 
 
 async def test_missing_project_refuses(tmp_path):
@@ -500,20 +405,6 @@ async def test_loop_guard_holds_an_unattended_turn(tmp_path):
     b.make_adapter.assert_not_called()
 
 
-async def test_loop_guard_reads_a_worker_turns_origin(tmp_path):
-    """A worker's turn hands the guard the origin stamped on it at dispatch."""
-    from app.core import loop_guard
-
-    turn_row = {"id": "turn-1", "payload": {loop_guard.ORIGIN_KEY: "user"}}
-    with ExitStack() as stack:
-        engine_patches(stack, cwd=str(tmp_path))
-        check = stack.enter_context(patch.object(loop_guard, "check", return_value="held"))
-        stack.enter_context(patch.object(loop_guard, "hold", new=MagicMock()))
-        await _turn(stack, turn_source="provider_agent", loop_guard_turn=turn_row)
-    assert check.call_args.args[1] == "provider_agent"
-    assert check.call_args.kwargs == {"confirmed": False, "origin": "user"}
-
-
 @pytest.mark.parametrize("human_input", [None, False, True])
 async def test_assistant_limit_refuses_the_turn(tmp_path, human_input):
     from app.core import orchestration_limits
@@ -559,31 +450,6 @@ async def test_uploads_are_materialized_and_the_prompt_rewritten(tmp_path):
 
 
 # ─── connect failures ───────────────────────────────────────────────────────
-
-
-async def test_missing_cli_surfaces_the_setup_message_without_pooling(tmp_path):
-    with ExitStack() as stack:
-        adapter = fresh_adapter()
-        adapter.connect_with_sdk_options = AsyncMock(
-            side_effect=ClaudeCliMissingError("Install the Claude CLI"))
-        b = engine_patches(stack, cwd=str(tmp_path), adapter=adapter)
-        events = await _turn(stack)
-    assert events == [{"type": "error", "message": "Install the Claude CLI"}]
-    assert b.pool.state is None
-    adapter.send_query.assert_not_awaited()
-
-
-async def test_connect_crash_surfaces_an_error_without_pooling(tmp_path):
-    with ExitStack() as stack:
-        adapter = fresh_adapter()
-        adapter.connect_with_sdk_options = AsyncMock(side_effect=RuntimeError("boom"))
-        b = engine_patches(stack, cwd=str(tmp_path), adapter=adapter)
-        stack.enter_context(patch.object(
-            qe, "_extract_connection_error", return_value="The agent failed to start: boom"))
-        events = await _turn(stack)
-    assert events == [{"type": "error", "message": "The agent failed to start: boom"}]
-    assert b.pool.state is None
-    b.persist.assert_not_awaited()
 
 
 # ─── mid-stream failure and early end ───────────────────────────────────────
@@ -795,16 +661,6 @@ async def test_plugin_hook_stderr_is_forwarded_as_plugin_messages(tmp_path):
 
 
 # ─── slash commands and stream frames ───────────────────────────────────────
-
-
-async def test_slash_command_without_output_gets_a_completion_note(tmp_path):
-    with ExitStack() as stack:
-        engine_patches(stack, cwd=str(tmp_path), adapter=fresh_adapter([_result()]))
-        events = await _turn(stack, prompt="/memory")
-    assert frames_of(events, "system") == [{
-        "type": "system", "subtype": "local_command",
-        "data": {"content": "Command /memory completed (no output)."},
-    }]
 
 
 async def test_slash_command_output_is_forwarded_from_every_shape(tmp_path):

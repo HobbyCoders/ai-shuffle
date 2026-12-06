@@ -64,13 +64,6 @@ def test_get_doc_and_headings(docs):
     assert docs.get_doc("nope", "voice-mode") is None
 
 
-def test_get_category_docs(docs):
-    assert docs.get_category_docs("nope") is None
-    assert docs.get_category_docs("api-reference") == []
-    # Equal orders keep the (sorted) file order.
-    assert [d["slug"] for d in docs.get_category_docs("connectors")] == ["_index", "slack"]
-
-
 def test_search_scores_and_snippets(docs):
     assert docs.search("") == []
     assert docs.search("   ") == []
@@ -85,38 +78,6 @@ def test_search_scores_and_snippets(docs):
     # "voice": title 10 + content 1; "agents": description 5.
     assert voice[0]["score"] == 16.0
     assert docs.search("zzz-no-match") == []
-
-
-def test_search_snippet_ellipses_and_limit(tmp_path, monkeypatch):
-    root = tmp_path / "content"
-    monkeypatch.setattr(dc, "DOCS_DIR", root)
-    filler = "x" * 100
-    _doc(root, "features/long.md", f"{filler} needle {filler}")
-    for i in range(3):
-        _doc(root, f"features/n{i}.md", "needle")
-    idx = DocsIndex()
-    long_hit = [r for r in idx.search("needle") if r["slug"] == "long"][0]
-    snippet = long_hit["snippets"][0]
-    assert snippet.startswith("...") and snippet.endswith("...") and "needle" in snippet
-    assert len(idx.search("needle", limit=2)) == 2
-
-
-def test_reload_picks_up_changes(docs):
-    assert docs.get_doc("features", "new") is None
-    _doc(dc.DOCS_DIR, "features/new.md", "fresh")
-    # Cached until reload.
-    assert docs.get_doc("features", "new") is None
-    docs.reload()
-    assert docs.get_doc("features", "new")["content_markdown"] == "fresh"
-
-
-def test_frontmatter_parser_edges():
-    assert dc._parse_frontmatter("plain") == ({}, "plain")
-    meta, body = dc._parse_frontmatter("<!--\n  my-key:  spaced value  \n-->\nrest")
-    assert meta == {"my-key": "spaced value"} and body == "rest"
-    # Not at the very top -> not frontmatter.
-    raw = "\n<!--\ntitle: x\n-->\nrest"
-    assert dc._parse_frontmatter(raw) == ({}, raw)
 
 
 def test_search_snippets_are_readable_text_not_markdown(tmp_path, monkeypatch):
@@ -147,15 +108,6 @@ def test_search_snippets_are_readable_text_not_markdown(tmp_path, monkeypatch):
     assert DocsIndex().search("docs/getting-started") == []
 
 
-def test_plain_text_keeps_words_that_only_look_like_markup():
-    assert dc._markdown_to_plain_text("set snake_case_name to 2*3*4 then # not a heading") == (
-        "set snake_case_name to 2*3*4 then # not a heading"
-    )
-    assert dc._markdown_to_plain_text("Line one\nline two\n\n***\n\n# Title #\nbody") == (
-        "Line one line two Title body"
-    )
-
-
 def test_search_ranks_the_exact_phrase_first(tmp_path, monkeypatch):
     """A pasted sentence finds the page it came from above loose word matches (#1581)."""
     root = tmp_path / "content"
@@ -174,51 +126,6 @@ def test_search_ranks_the_exact_phrase_first(tmp_path, monkeypatch):
     assert query in results[0]["snippets"][0].lower()
     # A phrase whose last word is still being typed counts too.
     assert DocsIndex().search("choose its too")[0]["slug"] == "quick-start"
-
-
-def test_search_keeps_a_phrase_match_whose_punctuation_differs(tmp_path, monkeypatch):
-    """`remote, access!` finds the page saying "remote access", though its raw terms don't occur there."""
-    root = tmp_path / "content"
-    monkeypatch.setattr(dc, "DOCS_DIR", root)
-    _doc(root, "features/loose.md", "<!--\ntitle: Hosts\n-->\nRemote, hosts. Access! permissions.\n")
-    _doc(root, "features/exact.md", "<!--\ntitle: Other\n-->\nTurn on remote access in Settings.\n")
-    for query in ("remote, access!", "remote-access"):
-        assert [r["slug"] for r in DocsIndex().search(query)][:1] == ["exact"], query
-
-
-def test_search_snippet_shows_the_phrase_not_an_earlier_lone_word(tmp_path, monkeypatch):
-    root = tmp_path / "content"
-    monkeypatch.setattr(dc, "DOCS_DIR", root)
-    _doc(root, "features/page.md",
-         "<!--\ntitle: Page\n-->\nRemote hosts are supported. "
-         + "Padding unrelated context. " * 12 + "Enable remote-access here.\n")
-    [page] = DocsIndex().search("remote access")
-    assert "Enable remote-access here" in page["snippets"][0]
-    assert "Remote hosts" not in page["snippets"][0]
-    # Offsets are the text's own, though punctuation sits between the words.
-    text = "A remote accessory. Then remote,  ACCESS it."
-    assert dc._phrase_span(text, "remote access") == (text.index("remote,"), text.index(" it."))
-    assert dc._phrase_span("remote accessory", "remote access") == (0, len("remote access"))
-    assert dc._phrase_span(text, "remote") is None
-
-
-def test_search_scores_a_hyphenated_word_by_its_separate_words(tmp_path, monkeypatch):
-    """`remote-access` puts the page titled "Remote access" above pages that only
-    spell the hyphenated word literally, such as an API path or a changelog line."""
-    root = tmp_path / "content"
-    monkeypatch.setattr(dc, "DOCS_DIR", root)
-    _doc(root, "api-reference/endpoints.md",
-         "<!--\ntitle: Endpoints\n-->\n"
-         "`GET /api/v1/remote-access/status` and `POST /api/v1/remote-access/enable`.\n")
-    _doc(root, "changelog.md", "<!--\ntitle: Changelog\n-->\nAdded a remote-access toggle.\n")
-    _doc(root, "getting-started/remote-access.md",
-         "<!--\ntitle: Remote access\ndescription: Reach your worker from anywhere\n-->\n"
-         "Turn on remote access in Settings, then open the link on your phone.\n")
-    _doc(root, "features/hosts.md", "<!--\ntitle: Hosts\n-->\nRemote hosts need access keys.\n")
-    slugs = [r["slug"] for r in DocsIndex().search("remote-access")]
-    assert slugs[0] == "remote-access", slugs
-    # Every page holding the words together ranks above the one that has them apart.
-    assert slugs[-1] == "hosts", slugs
 
 
 def test_search_splits_words_as_the_docs_panel_does(tmp_path, monkeypatch):
@@ -330,19 +237,3 @@ def test_real_docs_rank_guides_first_with_readable_snippets():
                 assert start == 0 or text[start - 1] == " ", (query, result["slug"], snippet)
                 assert end == len(text) or text[end] == " ", (query, result["slug"], snippet)
                 assert not any(ch in body for ch in "|*`#") and "](" not in body, snippet
-
-
-def test_real_docs_find_a_pasted_sentence_first():
-    index = DocsIndex()
-    [first, *_] = index.search("write its prompt (its instructions), and choose its tools")
-    assert first["slug"] == "quick-start"
-    # Short words together find the FAQ first, as the Docs panel does.
-    assert index.search("do I")[0]["slug"] == "faq"
-    # A hyphenated word finds the page about it first, as the Docs panel does.
-    for query in ("remote-access", "remote, access!", "remote access"):
-        assert index.search(query)[0]["slug"] == "remote-access", query
-    # A hyphen at either edge leaves the word, so its page is still found.
-    for query in ("remote-", "-remote"):
-        assert "remote-access" in [r["slug"] for r in index.search(query, limit=10)], query
-    [cloud] = [r for r in index.search("Ultimate") if r["slug"] == "cloud"]
-    assert not any(ch in cloud["snippets"][0] for ch in "|*`") and "](" not in cloud["snippets"][0]

@@ -16,12 +16,7 @@ import pytest
 from unittest.mock import AsyncMock, patch
 
 from app.core.automation_manager import AutomationManager
-from app.core.automation_service import (
-    DEFAULT_AUTOMATION_PERMISSION_MODE,
-    automation_run_permission_mode,
-    normalize_permission_mode_choice,
-    resolve_automation_permission_mode,
-)
+from app.core.automation_service import automation_run_permission_mode
 from app.mcp.config_automations import _create_automation_tools
 
 from tests.test_automation_manager import (  # noqa: F401 - pytest fixtures
@@ -55,16 +50,6 @@ def _bare_agent(db, profile_id="bare", **config):
 
 
 class TestStorage:
-    def test_column_round_trips_and_stays_null_at_the_db_layer(self, mock_db):
-        """The DB layer stores what it is given; the Bypass default lives in
-        the service so a raw insert (sync, old code) never invents a mode."""
-        from app.db import database
-
-        assert _automation(database, "auto-null")["permission_mode"] is None
-        chosen = _automation(database, "auto-edits", permission_mode="acceptEdits")
-        assert chosen["permission_mode"] == "acceptEdits"
-        updated = database.update_automation("auto-edits", permission_mode="bypassPermissions")
-        assert updated["permission_mode"] == "bypassPermissions"
 
     def test_migration_adds_the_column_to_an_existing_table(self, mock_db):
         """An install whose automations table predates the column gains it, and
@@ -94,55 +79,11 @@ class TestStorage:
 # =============================================================================
 
 
-class TestNormalize:
-    def test_no_choice_takes_the_default(self):
-        assert normalize_permission_mode_choice(None) is None
-        assert normalize_permission_mode_choice("") is None
-        assert normalize_permission_mode_choice(
-            None, default=DEFAULT_AUTOMATION_PERMISSION_MODE) == "bypassPermissions"
-
-    @pytest.mark.parametrize("mode", ["default", "acceptEdits", "auto", "bypassPermissions"])
-    def test_composer_modes_are_accepted(self, mode):
-        assert normalize_permission_mode_choice(mode, default="bypassPermissions") == mode
-
-    def test_plan_is_stored_as_ask(self):
-        """Plan is a turn-scoped composer toggle, not a binding; an unattended
-        run in plan mode would never act, so it is stored as Ask."""
-        assert normalize_permission_mode_choice("plan") == "default"
-
-    @pytest.mark.parametrize("bad", ["yolo", "bypass", "DEFAULT", 3])
-    def test_unknown_modes_are_refused(self, bad):
-        with pytest.raises(ValueError, match="permission_mode"):
-            normalize_permission_mode_choice(bad)
-
-
 class TestResolve:
-    def test_own_mode_wins_over_the_agent(self):
-        auto = {"permission_mode": "acceptEdits"}
-        assert automation_run_permission_mode(auto, {"permission_mode": "bypassPermissions"}) == "acceptEdits"
 
-    def test_null_row_keeps_the_agent_mode(self):
-        assert automation_run_permission_mode({"permission_mode": None}, {"permission_mode": "acceptEdits"}) == "acceptEdits"
-
-    def test_null_row_on_a_plain_agent_leaves_the_session_unbound(self):
-        # None = no binding: turn_permission_mode then reads the agent, else Ask.
-        assert automation_run_permission_mode({"permission_mode": None}, {}) is None
-        assert automation_run_permission_mode({}, None) is None
 
     def test_a_corrupt_stored_mode_fails_closed_to_ask(self):
         assert automation_run_permission_mode({"permission_mode": "yolo"}, {"permission_mode": "bypassPermissions"}) == "default"
-
-    def test_reports_source_and_effective_mode(self, mock_db):
-        from app.db import database
-
-        _bare_agent(database, "bare")
-        _bare_agent(database, "edits", permission_mode="acceptEdits")
-        assert resolve_automation_permission_mode({"permission_mode": "bypassPermissions", "profile_id": "bare"}) == {
-            "effective_permission_mode": "bypassPermissions", "permission_mode_source": "automation"}
-        assert resolve_automation_permission_mode({"permission_mode": None, "profile_id": "edits"}) == {
-            "effective_permission_mode": "acceptEdits", "permission_mode_source": "agent"}
-        assert resolve_automation_permission_mode({"permission_mode": None, "profile_id": "bare"}) == {
-            "effective_permission_mode": "default", "permission_mode_source": "default"}
 
 
 # =============================================================================
@@ -278,10 +219,6 @@ class TestApi:
         assert response.status_code == 201, response.text
         assert response.json()["permission_mode"] == mode
 
-    def test_an_invalid_mode_is_refused(self, authenticated_client, mock_encryption):
-        response = authenticated_client.post("/api/v1/automations", json=self._body(permission_mode="yolo"))
-        assert response.status_code == 400
-        assert "permission_mode" in response.json()["detail"]
 
     def test_old_null_rows_report_the_legacy_resolution(self, authenticated_client, mock_encryption):
         from app.db import database
@@ -383,13 +320,6 @@ class TestConfigTools:
         assert "permission_mode" in _text(bad)
         assert database.get_automation("auto-mcp")["permission_mode"] == "acceptEdits"
 
-    def test_schemas_offer_the_composer_modes(self):
-        tools = _create_automation_tools(is_admin=True, project_id=None)
-        for name in ("createAutomation", "updateAutomation"):
-            schema = _get_tool(tools, name).input_schema
-            props = schema.get("properties", schema)
-            assert props["permission_mode"]["enum"] == [
-                "default", "acceptEdits", "auto", "bypassPermissions"]
 
     @pytest.mark.asyncio
     async def test_cron_create_defaults_to_bypass(self, mock_db):

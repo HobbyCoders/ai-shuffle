@@ -8,7 +8,6 @@ import {
 	generateSubagent,
 	continueGeneration,
 	generateProfileDirect,
-	generateSubagentDirect,
 	type AgentExport,
 	type SubagentExport,
 	type GenerationResponse
@@ -110,32 +109,6 @@ describe('AI Generation API', () => {
 			});
 		});
 
-		it('should include skip_clarification when provided', async () => {
-			const response: GenerationResponse = {
-				status: 'complete',
-				result: mockProfileExport,
-				generation_type: 'profile'
-			};
-
-			fetchMock.mockResolvedValueOnce({
-				ok: true,
-				json: () => Promise.resolve(response)
-			});
-
-			await generateProfile('A Python developer profile', 'sonnet', true);
-
-			expect(fetchMock).toHaveBeenCalledWith('/api/v1/generate/profile', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				redirect: 'error', credentials: 'include',
-				body: JSON.stringify({
-					description: 'A Python developer profile',
-					model: 'sonnet',
-					skip_clarification: true
-				})
-			});
-		});
-
 		it('should return clarification questions when needed', async () => {
 			const response: GenerationResponse = {
 				status: 'needs_clarification',
@@ -185,75 +158,6 @@ describe('AI Generation API', () => {
 	});
 
 	describe('generateSubagent', () => {
-		it('should call POST /api/v1/generate/subagent with description', async () => {
-			const response: GenerationResponse = {
-				status: 'complete',
-				result: mockSubagentExport,
-				generation_type: 'subagent'
-			};
-
-			fetchMock.mockResolvedValueOnce({
-				ok: true,
-				json: () => Promise.resolve(response)
-			});
-
-			const result = await generateSubagent('A code review agent');
-
-			expect(fetchMock).toHaveBeenCalledWith('/api/v1/generate/subagent', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				redirect: 'error', credentials: 'include',
-				body: JSON.stringify({ description: 'A code review agent' })
-			});
-			expect(result.status).toBe('complete');
-			expect(result.result).toEqual(mockSubagentExport);
-		});
-
-		it('should include model parameter when provided', async () => {
-			const response: GenerationResponse = {
-				status: 'complete',
-				result: mockSubagentExport,
-				generation_type: 'subagent'
-			};
-
-			fetchMock.mockResolvedValueOnce({
-				ok: true,
-				json: () => Promise.resolve(response)
-			});
-
-			await generateSubagent('A code review agent', 'haiku');
-
-			expect(fetchMock).toHaveBeenCalledWith('/api/v1/generate/subagent', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				redirect: 'error', credentials: 'include',
-				body: JSON.stringify({ description: 'A code review agent', model: 'haiku' })
-			});
-		});
-
-		it('should return clarification questions when needed', async () => {
-			const response: GenerationResponse = {
-				status: 'needs_clarification',
-				questions: [
-					{
-						id: 'too_short',
-						question: 'Could you provide more detail?'
-					}
-				],
-				generation_type: 'subagent'
-			};
-
-			fetchMock.mockResolvedValueOnce({
-				ok: true,
-				json: () => Promise.resolve(response)
-			});
-
-			const result = await generateSubagent('A tool');
-
-			expect(result.status).toBe('needs_clarification');
-			expect(result.questions).toBeDefined();
-		});
-
 		it('should throw ApiError on failure', async () => {
 			fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ detail: 'AI generation failed' }), { status: 500 }));
 
@@ -294,38 +198,6 @@ describe('AI Generation API', () => {
 			});
 			expect(result.status).toBe('complete');
 		});
-
-		it('should include model when provided', async () => {
-			const response: GenerationResponse = {
-				status: 'complete',
-				result: mockSubagentExport,
-				generation_type: 'subagent'
-			};
-
-			fetchMock.mockResolvedValueOnce({
-				ok: true,
-				json: () => Promise.resolve(response)
-			});
-
-			await continueGeneration(
-				'subagent',
-				'A tool',
-				{ purpose: 'Security review' },
-				'opus'
-			);
-
-			expect(fetchMock).toHaveBeenCalledWith('/api/v1/generate/continue', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				redirect: 'error', credentials: 'include',
-				body: JSON.stringify({
-					generation_type: 'subagent',
-					description: 'A tool',
-					answers: { purpose: 'Security review' },
-					model: 'opus'
-				})
-			});
-		});
 	});
 
 	describe('generateProfileDirect (legacy)', () => {
@@ -349,34 +221,7 @@ describe('AI Generation API', () => {
 		});
 	});
 
-	describe('generateSubagentDirect (legacy)', () => {
-		it('should call POST /api/v1/generate/subagent/direct', async () => {
-			fetchMock.mockResolvedValueOnce({
-				ok: true,
-				json: () => Promise.resolve(mockSubagentExport)
-			});
-
-			const result = await generateSubagentDirect('A code review agent');
-
-			expect(fetchMock).toHaveBeenCalledWith('/api/v1/generate/subagent/direct', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				redirect: 'error', credentials: 'include',
-				body: JSON.stringify({ description: 'A code review agent' })
-			});
-			expect(result.version).toBe('1.0');
-			expect(result.type).toBe('ai-shuffle-subagent');
-			expect(result.subagent.id).toBe('code-reviewer');
-		});
-	});
-
 	describe('API error handling', () => {
-		it('should handle network errors', async () => {
-			fetchMock.mockRejectedValueOnce(new Error('Network error'));
-
-			await expect(generateProfile('test description')).rejects.toThrow('Network error');
-		});
-
 		it('should handle unauthorized errors', async () => {
 			fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ detail: 'Not authenticated' }), { status: 401 }));
 

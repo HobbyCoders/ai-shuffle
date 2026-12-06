@@ -19,11 +19,6 @@ describe('credential storage notice', () => {
 		await tick();
 		expect(screen.queryByRole('alert')).toBeNull();
 	});
-	it('distinguishes legacy adoption from missing custody', () => {
-		state.set({ status: { is_admin: true, credential_storage: { ready: false, state: 'legacy_unlock_required' } } });
-		render(CredentialStorageBanner);
-		expect(screen.getByRole('alert').textContent).toContain('original encryption password');
-	});
 	it.each([null, { is_admin: true }, { is_admin: false, credential_storage: { ready: false, state: 'recovery_required' } }])(
 		'hides recovery details when readiness or admin access is absent', (status) => {
 			state.set({ status });

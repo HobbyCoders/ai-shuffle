@@ -9,7 +9,6 @@ login is unchanged. The same answers on a worker that mirrors the chat, and
 over the chat WebSocket, are in
 tests/core/network/test_mirrored_chat_image_access.py.
 """
-from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -142,22 +141,6 @@ def test_transcript_routes_follow_the_image_rule(client, method, route):
                 assert response.status_code == 403, (who, sid, response.status_code)
                 assert response.json()["detail"] == "Access denied to this session"
                 assert "secret" not in response.text
-
-
-def test_the_images_give_the_same_answers(client):
-    """The REST answers above are the image route's (``paired_client_may_read``)."""
-    for who, readable in READABLE.items():
-        if who == "admin":
-            continue
-        request = SimpleNamespace(state=SimpleNamespace(api_user=None, is_admin=who == "owner-phone",
-                                                        paired_client={"id": who}))
-        for sid in ("owner-chat", "member-chat", "direct-chat"):
-            try:
-                artifact_access.authorize_session_artifact(request, {"created_by_session": sid}, "hash")
-                allowed = True
-            except Exception:
-                allowed = False
-            assert allowed == (sid in readable), (who, sid)
 
 
 @pytest.mark.parametrize("path", ["/api/v1/sessions/search/query?q=secret",

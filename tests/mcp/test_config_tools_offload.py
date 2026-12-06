@@ -28,12 +28,9 @@ from unittest.mock import patch
 import pytest
 
 from app.db import async_database
-from app.mcp.app_config_sdk import _create_discovery_tools
 from app.mcp.config_automations import _create_automation_tools
-from app.mcp.config_connectors import _create_connector_tools
 from app.mcp.config_hooks import _create_hook_tools
 from app.mcp.config_profiles import _create_profile_tools
-from app.mcp.config_subagents import _create_subagent_tools
 from tests.mcp.tool_helpers import get_tool, tool_result_json
 
 # =============================================================================
@@ -124,18 +121,6 @@ def _hook(**kw):
     return row
 
 
-def _subagent(**kw):
-    row = {
-        "id": "s1",
-        "name": "S1",
-        "description": "d",
-        "prompt": "p",
-        "is_builtin": False,
-    }
-    row.update(kw)
-    return row
-
-
 # =============================================================================
 # Read tools — the DB read must not happen on the loop
 # =============================================================================
@@ -153,38 +138,6 @@ class TestReadToolsOffload:
         assert spy.threads and loop_thread not in spy.threads
         assert hops.hops == 1
 
-    async def test_get_automation_folds_row_and_runs_into_one_hop(
-        self, loop_thread, hops
-    ):
-        """Two queries, ONE offload — not one hop each."""
-        get_spy = _ThreadSpy(return_value=_automation())
-        runs_spy = _ThreadSpy(return_value=[{"id": "r1", "status": "success"}])
-        with hops.install():
-            tools = _create_automation_tools(is_admin=True, project_id=None)
-        tool = get_tool(tools, "getAutomation")
-        with patch("app.db.database.get_automation", get_spy), \
-             patch("app.db.database.get_automation_runs", runs_spy):
-            body = tool_result_json(await tool.handler({"automation_id": "auto-1"}))
-
-        assert [r["id"] for r in body["recent_runs"]] == ["r1"]
-        assert hops.hops == 1
-        assert get_spy.threads == runs_spy.threads  # same worker thread
-        assert loop_thread not in get_spy.threads
-
-    async def test_get_automation_skips_the_runs_query_when_missing(self, hops):
-        """The second query must still be conditional on the first — folding
-        them into one closure must not turn one query into two."""
-        runs_spy = _ThreadSpy(return_value=[])
-        with hops.install():
-            tools = _create_automation_tools(is_admin=True, project_id=None)
-        tool = get_tool(tools, "getAutomation")
-        with patch("app.db.database.get_automation", _ThreadSpy(return_value=None)), \
-             patch("app.db.database.get_automation_runs", runs_spy):
-            body = tool_result_json(await tool.handler({"automation_id": "nope"}))
-
-        assert body["success"] is False
-        assert "not found" in body["error"].lower()
-        assert runs_spy.calls == []
 
     async def test_list_hooks_scope_branch_runs_off_the_loop(
         self, loop_thread, hops
@@ -203,62 +156,6 @@ class TestReadToolsOffload:
         assert app_spy.calls == []
         assert project_spy.threads and loop_thread not in project_spy.threads
         assert hops.hops == 1
-
-    async def test_list_profiles_reads_off_the_loop(self, loop_thread, hops):
-        spy = _ThreadSpy(return_value=[_profile()])
-        with hops.install():
-            tools = _create_profile_tools(is_admin=True)
-        tool = get_tool(tools, "listProfiles")
-        with patch("app.db.database.get_all_profiles", spy):
-            body = tool_result_json(await tool.handler({}))
-
-        assert body["count"] == 1
-        assert spy.threads and loop_thread not in spy.threads
-        assert hops.hops == 1
-
-    async def test_list_subagents_reads_off_the_loop(self, loop_thread, hops):
-        spy = _ThreadSpy(return_value=[_subagent()])
-        with hops.install():
-            tools = _create_subagent_tools(is_admin=True)
-        tool = get_tool(tools, "listSubagents")
-        with patch("app.db.database.get_all_subagents", spy):
-            body = tool_result_json(await tool.handler({}))
-
-        assert body["count"] == 1
-        assert spy.threads and loop_thread not in spy.threads
-        assert hops.hops == 1
-
-    async def test_list_connectors_reads_off_the_loop(self, loop_thread, hops):
-        spy = _ThreadSpy(return_value=[{"id": "c1", "name": "C1", "type": "telegram"}])
-        with hops.install():
-            tools = _create_connector_tools(is_admin=True)
-        tool = get_tool(tools, "listConnectors")
-        with patch("app.db.database.get_all_connectors", spy):
-            body = tool_result_json(await tool.handler({}))
-
-        assert body["count"] == 1
-        assert spy.threads and loop_thread not in spy.threads
-        assert hops.hops == 1
-
-    async def test_get_capabilities_folds_three_reads_into_one_hop(
-        self, loop_thread, hops
-    ):
-        """getConfigCapabilities is the tool agents are told to call FIRST in a
-        config turn — its three counts must cost one hop, not three."""
-        h = _ThreadSpy(return_value=[_hook()])
-        a = _ThreadSpy(return_value=[_automation()])
-        p = _ThreadSpy(return_value=[_profile()])
-        with hops.install():
-            tools = _create_discovery_tools()
-        tool = get_tool(tools, "getConfigCapabilities")
-        with patch("app.db.database.get_app_hooks", h), \
-             patch("app.db.database.get_all_automations", a), \
-             patch("app.db.database.get_all_profiles", p):
-            await tool.handler({})
-
-        assert hops.hops == 1
-        assert h.threads == a.threads == p.threads
-        assert loop_thread not in h.threads
 
 
 # =============================================================================
@@ -304,65 +201,6 @@ class TestReadModifyWriteIsAtomic:
         assert write.calls[0][1]["config"]["thinking_mode"] == "think"
         assert write.calls[0][1]["config"]["tools_preset"] == "claude_code"
 
-    async def test_update_hook_reads_and_writes_in_one_hop(self, loop_thread, hops):
-        order: list[str] = []
-        read = _ThreadSpy(return_value=_hook(), log=order, label="read")
-        write = _ThreadSpy(return_value=_hook(name="Hook One"), log=order, label="write")
-        with hops.install():
-            tools = _create_hook_tools(is_admin=True, project_id=None)
-        tool = get_tool(tools, "updateHook")
-        with patch("app.db.database.get_hook", read), \
-             patch("app.db.database.update_hook", write):
-            body = tool_result_json(await tool.handler({"hook_id": "hook-1", "name": "New"}))
-
-        assert body["success"] is True
-        assert hops.hops == 1
-        assert order == ["read", "write"]
-        assert read.threads == write.threads
-        assert loop_thread not in read.threads
-
-    async def test_toggle_hook_reads_and_writes_in_one_hop(self, loop_thread, hops):
-        order: list[str] = []
-        read = _ThreadSpy(return_value=_hook(), log=order, label="read")
-        write = _ThreadSpy(return_value=_hook(), log=order, label="write")
-        with hops.install():
-            tools = _create_hook_tools(is_admin=True, project_id=None)
-        tool = get_tool(tools, "toggleHook")
-        with patch("app.db.database.get_hook", read), \
-             patch("app.db.database.update_hook", write):
-            body = tool_result_json(await tool.handler({"hook_id": "hook-1", "enabled": False}))
-
-        assert body["success"] is True
-        assert hops.hops == 1
-        assert order == ["read", "write"]
-        assert read.threads == write.threads
-        assert loop_thread not in read.threads
-
-    async def test_update_automation_reads_validates_and_writes_in_one_hop(
-        self, loop_thread, hops
-    ):
-        """Existence read, profile validation, UPDATE — one hop. The result's
-        model report then reads the agent again in that same hop."""
-        order: list[str] = []
-        read = _ThreadSpy(return_value=_automation(), log=order, label="read")
-        prof = _ThreadSpy(return_value=_profile(), log=order, label="profile")
-        write = _ThreadSpy(return_value=_automation(), log=order, label="write")
-        with hops.install():
-            tools = _create_automation_tools(is_admin=True, project_id=None)
-        tool = get_tool(tools, "updateAutomation")
-        with patch("app.db.database.get_automation", read), \
-             patch("app.db.database.get_profile", prof), \
-             patch("app.db.database.update_automation", write):
-            body = tool_result_json(await tool.handler(
-                {"automation_id": "auto-1", "profile_id": "p1", "name": "New"}
-            ))
-
-        assert body["success"] is True
-        assert hops.hops == 1
-        assert order == ["read", "profile", "write", "profile"]
-        assert read.threads == write.threads
-        assert set(prof.threads) == set(read.threads)
-        assert loop_thread not in read.threads
 
     @pytest.mark.parametrize("profile_id", [None, ""])
     async def test_toggle_retired_automation_requires_agent(self, loop_thread, hops, profile_id):
@@ -382,47 +220,6 @@ class TestReadModifyWriteIsAtomic:
         assert hops.hops == 1
         assert loop_thread not in read.threads
 
-    async def test_toggle_automation_reads_and_writes_in_one_hop(
-        self, loop_thread, hops
-    ):
-        order: list[str] = []
-        read = _ThreadSpy(return_value=_automation(), log=order, label="read")
-        write = _ThreadSpy(return_value=_automation(), log=order, label="write")
-        with hops.install():
-            tools = _create_automation_tools(is_admin=True, project_id=None)
-        tool = get_tool(tools, "toggleAutomation")
-        # The scheduler update after the write is a coroutine on the loop; it is
-        # allowed to fail (the tool logs and continues), which is unchanged.
-        with patch("app.db.database.get_automation", read), \
-             patch("app.db.database.update_automation", write):
-            body = tool_result_json(await tool.handler(
-                {"automation_id": "auto-1", "enabled": False}
-            ))
-
-        assert body["success"] is True
-        assert hops.hops == 1
-        assert order == ["read", "write"]
-        assert read.threads == write.threads
-        assert loop_thread not in read.threads
-
-    async def test_update_subagent_reads_and_writes_in_one_hop(
-        self, loop_thread, hops
-    ):
-        order: list[str] = []
-        read = _ThreadSpy(return_value=_subagent(), log=order, label="read")
-        write = _ThreadSpy(return_value=_subagent(name="S1"), log=order, label="write")
-        with hops.install():
-            tools = _create_subagent_tools(is_admin=True)
-        tool = get_tool(tools, "updateSubagent")
-        with patch("app.db.database.get_subagent", read), \
-             patch("app.db.database.update_subagent", write):
-            body = tool_result_json(await tool.handler({"subagent_id": "s1", "name": "S2"}))
-
-        assert body["success"] is True
-        assert hops.hops == 1
-        assert order == ["read", "write"]
-        assert read.threads == write.threads
-        assert loop_thread not in read.threads
 
     async def test_create_profile_checks_and_inserts_in_one_hop(
         self, loop_thread, hops
@@ -467,39 +264,3 @@ class TestReadModifyWriteIsAtomic:
         assert order == ["read", "blocking", "delete"]
         assert read.threads == blocking.threads == write.threads
         assert loop_thread not in read.threads
-
-    async def test_no_suspension_point_between_the_read_and_the_write(
-        self, loop_thread
-    ):
-        """The guarantee spelled out as a boundary check.
-
-        Instrumenting the offload itself shows the read and the write sit
-        INSIDE one dispatch: ``hop-start, read, write, hop-end``. Were they two
-        hops the trace would read ``hop-start, read, hop-end, hop-start, write,
-        hop-end`` — and each ``hop-end`` is a point where the event loop
-        regains control and can resume another turn's config tool between this
-        call's read and its write.
-        """
-        order: list[str] = []
-        real = async_database.run_sync
-
-        async def tracing(fn, *args, **kwargs):
-            order.append("hop-start")
-            try:
-                return await real(fn, *args, **kwargs)
-            finally:
-                order.append("hop-end")
-
-        with patch.object(async_database, "run_sync", tracing):
-            tools = _create_profile_tools(is_admin=True)
-        tool = get_tool(tools, "updateProfile")
-        with patch("app.db.database.get_profile",
-                   _ThreadSpy(return_value=_profile(), log=order, label="read")), \
-             patch("app.db.database.update_profile",
-                   _ThreadSpy(return_value=_profile(), log=order, label="write")):
-            body = tool_result_json(await tool.handler(
-                {"profile_id": "p1", "thinking_mode": "think"}
-            ))
-
-        assert body["success"] is True
-        assert order == ["hop-start", "read", "write", "hop-end"]

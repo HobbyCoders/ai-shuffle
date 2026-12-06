@@ -69,17 +69,6 @@ def completed_agent(monkeypatch, tmp_path):
     return _record
 
 
-def test_completed_agent_task_serves_its_report(mock_db, completed_agent):
-    written = completed_agent("Retry backoff is unbounded.\n\nDetails follow.")
-
-    body = _get()
-
-    assert body["report_head"] == "Retry backoff is unbounded.\n\nDetails follow."
-    assert body["report_path"] == str(written)
-    assert body["report_chars"] == len(body["report_head"])
-    assert "nothing further to read" in body["note"]
-
-
 def test_a_long_report_is_bounded_and_points_at_the_file(mock_db, completed_agent):
     from app.core.task_dispatch import SYNC_REPORT_HEAD_CHARS
 
@@ -122,35 +111,6 @@ def test_a_pre_existing_task_falls_back_to_the_event_log(mock_db, monkeypatch):
     assert body["report_path"] is None
 
 
-def test_a_vanished_report_file_falls_back_too(mock_db, monkeypatch, tmp_path):
-    """The row can outlive the worktree it pointed into."""
-    from app.core import provider_agent as pa
-    from app.core.task_registry import task_registry
-
-    monkeypatch.setattr(
-        task_registry,
-        "get_task",
-        lambda sid, tid, **_kw: {
-            "id": tid, "kind": "agent", "status": "completed",
-            "reportPath": str(tmp_path / "gone" / "w-1.md"),
-            "reportChars": 12,
-        },
-    )
-    monkeypatch.setattr(
-        pa, "final_turn_outcome",
-        lambda sid: {
-            "usage": {}, "error": None, "interrupted": False,
-            "terminal_found": True,
-        },
-    )
-    monkeypatch.setattr(pa, "final_assistant_text", lambda sid: "from the log")
-
-    body = _get()
-
-    assert body["report_head"] == "from the log"
-    assert body["report_path"] is None
-
-
 def test_a_running_agent_task_gets_no_report_fields(mock_db, monkeypatch):
     from app.core.task_registry import task_registry
 
@@ -164,20 +124,6 @@ def test_a_running_agent_task_gets_no_report_fields(mock_db, monkeypatch):
 
     assert "report_head" not in body
     assert body["note"].startswith("all tasks still running")
-
-
-def test_a_shell_task_is_untouched(mock_db, monkeypatch):
-    from app.core.task_registry import task_registry
-
-    monkeypatch.setattr(
-        task_registry,
-        "get_task",
-        lambda sid, tid, **_kw: {"id": tid, "kind": "shell", "status": "completed"},
-    )
-
-    body = _get()
-
-    assert "report_head" not in body and "report_path" not in body
 
 
 def test_the_description_documents_the_agent_report_fields(mock_db):

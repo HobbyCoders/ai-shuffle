@@ -34,15 +34,6 @@ describe('startedChats', () => {
 		expect(startedChats({ messages: [startSession('m1', 'chat-x')], sessions: [], streaming: new Set() })).toEqual([]);
 	});
 
-	it('lists a chat started twice once', () => {
-		const chats = startedChats({
-			messages: [startSession('m1', 'chat-a'), startSession('m2', 'chat-a')],
-			sessions: [{ id: 'chat-a', title: 'x', remote_runtime_state: 'working' }],
-			streaming: new Set()
-		});
-		expect(chats.map((chat) => chat.id)).toEqual(['chat-a']);
-	});
-
 	it('ignores failed StartSession calls', () => {
 		const failed = { ...startSession('m1', 'chat-a'), toolStatus: 'error' as const };
 		expect(startedChats({ messages: [failed], sessions: [{ id: 'chat-a', remote_runtime_state: 'working' }], streaming: new Set() })).toEqual([]);

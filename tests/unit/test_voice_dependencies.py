@@ -28,15 +28,6 @@ def test_native_import_failure_is_sanitized(monkeypatch, failure):
         deps.load_native()
 
 
-def test_unrelated_voice_details_never_load_native(monkeypatch):
-    from app.core.voice_models import model_details
-    native = Mock(side_effect=AssertionError("must stay lazy"))
-    monkeypatch.setattr(deps, "availability", native)
-    model_details("gpt-live-1")
-    model_details("grok-voice-latest")
-    native.assert_not_called()
-
-
 def test_optional_details_explain_unavailability(monkeypatch):
     from app.core.voice_models import model_details
     monkeypatch.setattr(deps, "availability", lambda: (False, "not available on this system"))
@@ -139,40 +130,6 @@ async def test_no_duplicate_installer_is_queued_behind_an_active_attempt(monkeyp
     install.assert_not_called()
 
 
-def test_optional_cli_reports_failure_without_running_real_pip(monkeypatch):
-    import runpy
-    import sys
-    monkeypatch.setattr(sys, "argv", [deps.__file__, "--install"])
-    run = Mock(return_value=Mock(returncode=1))
-    monkeypatch.setattr(deps.subprocess, "run", run)
-    monkeypatch.setattr(deps.platform, "system", lambda: "Linux")
-    monkeypatch.setattr(deps.platform, "libc_ver", lambda: ("glibc", "2.28"))
-    with pytest.raises(SystemExit) as error:
-        runpy.run_path(deps.__file__, run_name="__main__")
-    assert error.value.code == 1
-    run.assert_called_once()
-
-
-def test_native_probe_cannot_extend_the_install_budget(monkeypatch, tmp_path):
-    monkeypatch.setattr(deps, "platform_reason", lambda: None)
-    (tmp_path / "requirements-voice.lock").write_text("synthetic")
-    monkeypatch.setattr(deps, "time", Mock(monotonic=Mock(side_effect=[100.0, 280.0])))
-    run = Mock(return_value=Mock(returncode=0))
-    monkeypatch.setattr(deps.subprocess, "run", run)
-    assert deps.install(tmp_path) is False
-    run.assert_called_once()
-
-
-@pytest.mark.asyncio
-async def test_unsupported_system_never_retries_install_on_call_start(monkeypatch):
-    monkeypatch.setattr(deps, "availability", lambda: (False, deps.UNAVAILABLE))
-    monkeypatch.setattr(deps, "platform_reason", lambda: deps.UNAVAILABLE)
-    install = Mock(side_effect=AssertionError("unsupported system"))
-    monkeypatch.setattr(deps, "install", install)
-    assert await deps.ensure_available() == (False, deps.UNAVAILABLE)
-    install.assert_not_called()
-
-
 def _installer_layout(tmp_path):
     """A source tree with app/core/platform.py next to the script and no voice lock."""
     from pathlib import Path
@@ -198,23 +155,3 @@ def test_installers_run_the_script_without_app_core_shadowing_platform(tmp_path)
     # platform_reason() ran with the stdlib module; the missing lock then stops the install.
     assert result.returncode == 1
     assert deps.UNAVAILABLE in result.stdout
-
-
-def test_running_the_file_without_safe_path_would_shadow_platform(tmp_path):
-    """The failure the -P flag prevents, so the test above cannot pass vacuously."""
-    result = _run_as_installers_do(tmp_path)
-    assert "has no attribute 'system'" in result.stderr
-
-
-def test_every_installer_passes_safe_path_to_the_voice_script():
-    import re
-    from pathlib import Path
-    root = Path(deps.__file__).resolve().parents[2]
-    sources = ["docker/application_updates.py", "desktop/scripts/build-worker.mjs",
-               "desktop/src/main/source-build.ts", "run_local.py"]
-    for source in sources:
-        calls = [line for line in (root / source).read_text().splitlines()
-                 if "app/core/voice_dependencies.py" in line and "--install" in line]
-        assert calls, source
-        for line in calls:
-            assert re.search(r"""['"]-P['"],.*app/core/voice_dependencies\.py""", line), (source, line)

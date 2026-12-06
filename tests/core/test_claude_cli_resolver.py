@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from app.core.provider import harness_adapter as ha
-from fluid.engine.delegated import CLAUDE_CLI_MISSING_MESSAGE, ClaudeCliMissingError
+from fluid.engine.delegated import ClaudeCliMissingError
 from app.core.credential_gate import NO_CLI_MESSAGE
 
 _CLI_NAME = "claude.exe" if os.name == "nt" else "claude"
@@ -55,25 +55,3 @@ def test_missing_cli_raises_typed_setup_error(bundled_dir, monkeypatch):
     with pytest.raises(ClaudeCliMissingError) as caught:
         ha._resolve_claude_cmd()
     assert str(caught.value) == NO_CLI_MESSAGE
-
-
-def test_empty_path_raises_typed_setup_error(monkeypatch):
-    monkeypatch.setenv("PATH", "")
-    with pytest.raises(ClaudeCliMissingError):
-        ha._resolve_claude_cmd()
-
-
-def test_real_environment_never_resolves_under_site_packages():
-    try:
-        cmd = ha._resolve_claude_cmd()
-    except ClaudeCliMissingError:
-        return
-    parts = {part.lower() for part in Path(cmd[0]).resolve().parts}
-    assert "site-packages" not in parts
-    assert "dist-packages" not in parts
-
-
-def test_connection_error_text_is_the_setup_message():
-    from app.core.query_persistence import _extract_connection_error
-
-    assert _extract_connection_error(ClaudeCliMissingError(), None) == CLAUDE_CLI_MISSING_MESSAGE

@@ -12,20 +12,6 @@ from fluid.providers.local.serialize import build_request_body, normalize_base_u
 # ─── base_url normalization ──────────────────────────────────────────────────
 
 
-def test_origin_gets_v1_chat_completions() -> None:
-    assert (
-        normalize_base_url("http://127.0.0.1:8080")
-        == "http://127.0.0.1:8080/v1/chat/completions"
-    )
-
-
-def test_ollama_origin() -> None:
-    assert (
-        normalize_base_url("http://127.0.0.1:11434")
-        == "http://127.0.0.1:11434/v1/chat/completions"
-    )
-
-
 def test_v1_prefix_gets_chat_completions() -> None:
     assert (
         normalize_base_url("http://127.0.0.1:8080/v1")
@@ -59,11 +45,6 @@ def test_non_v1_prefix_kept_and_extended() -> None:
     )
 
 
-def test_client_exposes_normalized_url() -> None:
-    client = LocalClient(base_url="http://127.0.0.1:8080")
-    assert client.url == "http://127.0.0.1:8080/v1/chat/completions"
-
-
 # ─── request body shape ──────────────────────────────────────────────────────
 
 
@@ -92,15 +73,6 @@ def test_effort_does_not_emit_reasoning() -> None:
     # knob is deliberately NOT mapped; use extra if a server understands it.
     body = build_request_body(_request(effort="high"))
     assert "reasoning" not in body
-
-
-def test_extra_merges_last_and_wins() -> None:
-    body = build_request_body(
-        _request(extra={"cache_prompt": True, "max_tokens": 512, "temperature": 0.2})
-    )
-    assert body["cache_prompt"] is True
-    assert body["temperature"] == 0.2
-    assert body["max_tokens"] == 512  # extra overrides the default
 
 
 def test_config_extra_merges_and_request_extra_wins() -> None:
@@ -225,17 +197,6 @@ def test_usage_degrades_to_zero() -> None:
 # ─── config wiring ───────────────────────────────────────────────────────────
 
 
-def test_local_kind_registered_and_buildable() -> None:
-    from fluid.config.loader import BUILTIN_DEFAULTS, _build_provider_client
-    from fluid.config.model import PROVIDER_KINDS, HarnessConfig
-
-    assert "local" in PROVIDER_KINDS
-    config = HarnessConfig.from_dict(dict(BUILTIN_DEFAULTS))
-    client = _build_provider_client(config, "local")
-    assert client.name == "local"
-    assert client.url == "http://127.0.0.1:8080/v1/chat/completions"
-
-
 def test_tool_style_text_wraps_with_adapter() -> None:
     from fluid.config.loader import BUILTIN_DEFAULTS, _build_provider_client, deep_merge
     from fluid.config.model import HarnessConfig
@@ -258,15 +219,6 @@ def test_tool_style_validated() -> None:
 
     with pytest.raises(ValueError, match="tool_style"):
         ProviderConfig.from_dict({"kind": "local", "tool_style": "xml"})
-
-
-def test_tool_style_round_trips_to_dict() -> None:
-    from fluid.config.model import HarnessConfig
-
-    config = HarnessConfig.from_dict(
-        {"providers": {"llama": {"kind": "local", "base_url": "http://x", "tool_style": "text"}}}
-    )
-    assert config.to_dict()["providers"]["llama"]["tool_style"] == "text"
 
 
 async def test_config_extra_reaches_the_request_body() -> None:

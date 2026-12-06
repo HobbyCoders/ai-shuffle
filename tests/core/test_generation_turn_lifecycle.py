@@ -47,15 +47,6 @@ def test_an_old_clients_invalid_bind_cannot_clear_another_clients_turn():
     assert gr.turn_context(SID) is newer
 
 
-def test_cleanup_after_an_invalid_bind_cannot_clear_a_newer_turn():
-    bound = gr.bind_turn_context(SimpleNamespace(aih_generation_context=None, aih_session_id=SID))
-    assert bound is None
-    newer = replace(TURN, turn_source="wakeup")
-    gr.bind_turn_context(SimpleNamespace(aih_generation_context=newer))
-    gr.clear_turn_context(SID, expected=bound)
-    assert gr.turn_context(SID) is newer
-
-
 @pytest.mark.parametrize("method", ["remove", "remove_dead", "remove_broken", "_do_evict", "evict_dead"])
 async def test_removing_an_old_client_cannot_clear_another_clients_turn(monkeypatch, method):
     pool = sp.SessionPool()

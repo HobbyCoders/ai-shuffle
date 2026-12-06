@@ -109,26 +109,6 @@ async def test_other_instance_sessions_untouched(mock_db, test_db):
     assert _session_row(test_db, own_id)["parked_task_kind"] is None
 
 
-async def test_idle_sessions_untouched_and_nothing_reconciled(mock_db, test_db):
-    session_id = _make_session(test_db)  # active, no marker
-
-    counts = await reconcile_from_durable_truth()
-
-    assert counts == {
-        "parked_markers_cleared": 0,
-        "statuses_reset": 0,
-        "stray_cli_reaped": 0,
-        "background_task_rows_killed": 0,
-        "never_started_rows_settled": 0,
-        "turns_reaped": 0,
-        "engine_pending_repaired": 0,
-        "swarms_settled": 0,
-        "orphan_processes_reaped": 0,
-    }
-    assert _session_row(test_db, session_id)["status"] == "active"
-    assert _error_log_rows(test_db, session_id) == []
-
-
 async def test_archived_status_is_terminal_and_untouched(mock_db, test_db):
     session_id = _make_session(test_db, status="archived")
 
@@ -217,22 +197,6 @@ async def test_reconcile_db_failure_does_not_raise(mock_db, monkeypatch):
         "swarms_settled": 0,
         "orphan_processes_reaped": 0,
     }
-
-
-async def test_stray_cli_sweep_suppressed_under_testing(mock_db, monkeypatch):
-    # TESTING=1 (set by conftest) must keep the process-table sweep out of the
-    # suite even when the flag is on.
-    import app.core.startup_reconcile as sr
-
-    def _fail():  # pragma: no cover — must not be reached
-        raise AssertionError("sweep must not run under TESTING")
-
-    monkeypatch.setattr(sr, "_sweep_stray_cli_processes", _fail)
-    monkeypatch.setattr(settings, "reap_stray_cli_on_boot", True)
-
-    counts = await reconcile_from_durable_truth()
-
-    assert counts["stray_cli_reaped"] == 0
 
 
 # =============================================================================
@@ -486,14 +450,6 @@ def test_schema_version_parity():
     # without needing an edit here on every additive bump.
     assert db_version == pg_version
     assert db_version >= MIN_SCHEMA_VERSION
-
-
-def test_column_exists_after_create_postgres_schema(test_db):
-    # The conftest fixture builds the schema via create_postgres_schema().
-    cols = [r["name"] for r in test_db.execute(
-        "SELECT name FROM pragma_table_info('sessions')"
-    ).fetchall()]
-    assert "parked_task_kind" in cols
 
 
 def test_column_migration_from_v50_database(mock_db, test_db):

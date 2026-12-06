@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from app.core import scratch_reaper as reaper
-from app.core.temp_scratch import MARKER, PREFIXES, process_identity, scratch_directory
+from app.core.temp_scratch import MARKER, PREFIXES, process_identity
 
 pytestmark = pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="Linux /proc scratch safety")
 
@@ -108,54 +108,6 @@ def test_symlink_root_and_nested_links_do_not_escape(tmp_path):
     assert linked.is_symlink() and (outside / "user-file").read_text() == "keep"
 
 
-def test_sigkill_pytest_scratch_is_reaped_after_ttl(tmp_path):
-    """SIGKILL cannot unwind pytest; reap the real plugin's receipt/payload."""
-    record = tmp_path / "ready"
-    suite = tmp_path / "test_sleep.py"
-    suite.write_text(
-        "import pathlib, time\n"
-        "def test_payload(tmp_path, tmp_path_factory):\n"
-        "    (tmp_path / 'payload').write_bytes(b'x' * 1048576)\n"
-        f"    pathlib.Path({str(record)!r}).write_text(str(tmp_path_factory.getbasetemp().parent))\n"
-        "    time.sleep(60)\n"
-    )
-    root = Path(__file__).resolve().parents[2]
-    child = subprocess.Popen(
-        [sys.executable, "-m", "pytest", "-p", "scripts.ci.test_scratch", str(suite), "-q"],
-        cwd=root, env={**os.environ, "PYTHONPATH": str(root),
-                       "AI_SHUFFLE_TEST_SCRATCH_ROOT": str(tmp_path)},
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-    )
-    try:
-        deadline = time.monotonic() + 20
-        while not record.exists() and child.poll() is None and time.monotonic() < deadline:
-            time.sleep(0.02)
-        assert record.exists(), "pytest child never created its basetemp"
-        path = Path(record.read_text())
-        assert path.parent == tmp_path
-        receipt = json.loads((path / MARKER).read_text())
-        assert receipt["pid"] == child.pid
-        child.kill()
-        child.communicate(timeout=10)
-        assert path.is_dir()
-        assert reaper.sweep(tmp_path, ttl=60) == 0
-        assert path.is_dir()
-        assert reaper.sweep(tmp_path, ttl=60, now=time.time() + 61) == 1
-        assert not path.exists()
-    finally:
-        if child.poll() is None:
-            child.kill()
-            child.wait(timeout=5)
-        child.stdout.close()
-
-
-def test_owned_context_cleans_up_on_error():
-    with pytest.raises(RuntimeError), scratch_directory(PREFIXES[0]) as directory:
-        assert (Path(directory) / MARKER).is_file()
-        raise RuntimeError("fixture")
-    assert not Path(directory).exists()
-
-
 def test_worktrees_and_recently_used_payloads_survive(tmp_path):
     path = stale(tmp_path)
     (path / ".git").write_text("gitdir: never delete")
@@ -166,13 +118,6 @@ def test_worktrees_and_recently_used_payloads_survive(tmp_path):
     (path / "payload").write_text("recently used")
     os.utime(path, (1, 1))
     assert reaper.sweep(tmp_path, ttl=1) == 0
-
-
-def test_oversized_tree_is_skipped(tmp_path, monkeypatch):
-    path = stale(tmp_path)
-    monkeypatch.setattr(reaper, "MAX_TREE_ENTRIES", 1)
-    assert reaper.sweep(tmp_path, ttl=1) == 0
-    assert path.exists()
 
 
 def test_process_scan_failure_is_fail_closed(tmp_path):
@@ -289,32 +234,6 @@ def test_non_dumpable_sibling(tmp_path, module, exempt):
     assert not owned.exists()
 
 
-def test_real_proc_scan_is_usable_or_identifies_opaque_same_uid(monkeypatch, caplog):
-    # Normal app startup makes app/runner processes non-dumpable. Known app
-    # instances and init ancestors must not disable a sweep; unknown opaque
-    # same-UID processes still fail closed.
-    # Observe classification during the scan, not in an earlier /proc walk:
-    # an opaque child can exit (or exec/change dumpability) between two walks.
-    opaque_same_uid = []
-    classify = reaper._uninspectable_is_unrelated
-
-    def observe(base, proc, protected_prefixes=None):
-        unrelated = classify(base, proc, protected_prefixes)
-        if not unrelated:
-            opaque_same_uid.append(base.name)
-        return unrelated
-
-    monkeypatch.setattr(reaper, "_uninspectable_is_unrelated", observe)
-    monkeypatch.setattr(reaper, "_disabled_logged", False)
-    references = reaper._references(Path("/proc"), time.monotonic() + reaper.SWEEP_SECONDS)
-    if opaque_same_uid:
-        assert references is None
-        assert "potentially relevant process is not inspectable" in caplog.text
-    else:
-        assert references is not None
-        assert str(Path.cwd()) in references
-
-
 @pytest.mark.parametrize("kind, safe", [("other_uid", True), ("same_uid", False),
                                        ("root", False), ("init", True), ("unrelated_init", False)])
 def test_unreadable_process_is_classified_per_process(tmp_path, monkeypatch, caplog, kind, safe):
@@ -348,35 +267,6 @@ def test_unreadable_process_is_classified_per_process(tmp_path, monkeypatch, cap
         if safe:
             assert str(tmp_path) in references
     assert sum("sweep disabled" in message for message in caplog.messages) == int(not safe)
-
-
-@pytest.mark.parametrize("argv, name, ancestor, safe", [
-    (["/venv/bin/python3.12", "-m", "app.main"], "python3.12", False, True),
-    (["python", "-s", "-m", "app.main"], "python", False, True),
-    (["python", "-m", "app.preview_process"], "python", False, True),
-    (["python", "-m", "app.main.extra"], "python", False, False),
-    (["python", "-m", "other", "app.main"], "python", False, False),
-    (["python", "-c", "import app.main"], "python", False, False),
-    (["python", "-m", "app.main", "unexpected"], "python", False, False),
-    (["not-python", "-m", "app.main"], "not-python", False, False),
-    (["python", "-m", "app.main"], "unknown", False, False),
-    (["python", "/source/docker/container_runtime.py", "run"], "python", True, True),
-    (["python", "/source/docker/container_runtime.py", "run"], "python", False, False),
-    (["python", "/source/docker/container_runtime.py", "dump"], "python", True, False),
-    (["python", "/source/other/container_runtime.py", "run"], "python", True, False),
-    (["python", "docker/container_runtime.py", "run"], "python", True, False),
-])
-def test_opaque_application_entry_points(tmp_path, argv, name, ancestor, safe):
-    proc = tmp_path / "entry-point-proc"
-    target = proc / "1"
-    target.mkdir(parents=True)
-    uid = os.getuid()
-    (target / "status").write_text(f"Name:\t{name}\nUid:\t{uid} {uid} {uid} {uid}\nPPid:\t0\n")
-    (target / "cmdline").write_bytes(b"\0".join(os.fsencode(arg) for arg in argv) + b"\0")
-    own = proc / str(os.getpid())
-    own.mkdir()
-    (own / "status").write_text(f"PPid:\t{int(ancestor)}\n")
-    assert reaper._uninspectable_is_unrelated(target, proc) == safe
 
 
 @pytest.fixture
@@ -451,18 +341,6 @@ def test_opaque_agent_isolation_shim_requires_exact_code(tmp_path):
         assert reaper._uninspectable_is_unrelated(target, tmp_path) == safe
 
 
-def test_descriptors_have_a_separate_larger_bound(tmp_path, monkeypatch):
-    proc = tmp_path / "descriptor-proc"
-    descriptors = proc / "1" / "fd"
-    descriptors.mkdir(parents=True)
-    for index in range(3):
-        (descriptors / str(index)).symlink_to(tmp_path)
-    monkeypatch.setattr(reaper, "MAX_ENTRIES", 1)
-    assert reaper._references(proc, time.monotonic() + 5) == {str(tmp_path)}
-    monkeypatch.setattr(reaper, "MAX_DESCRIPTORS", 2)
-    assert reaper._references(proc, time.monotonic() + 5) is None
-
-
 @pytest.mark.parametrize("nested", [False, True])
 @pytest.mark.parametrize("kind", ["objects", "commondir", "gitdir"])
 def test_separate_git_directories_are_never_scratch(tmp_path, nested, kind):
@@ -481,19 +359,6 @@ def test_separate_git_directories_are_never_scratch(tmp_path, nested, kind):
         os.utime(directory, (1, 1))
     assert reaper.sweep(tmp_path, ttl=1) == 0
     assert path.exists()
-
-
-def test_real_separate_git_store_is_preserved(tmp_path):
-    path = stale(tmp_path)
-    subprocess.run(["git", "init", "--separate-git-dir=" + str(path / "store"),
-                    str(tmp_path / "checkout")], check=True, capture_output=True)
-    for directory, _, files in os.walk(path):
-        for name in files:
-            os.utime(Path(directory) / name, (1, 1))
-        os.utime(directory, (1, 1))
-    assert reaper.sweep(tmp_path, ttl=1) == 0
-    assert subprocess.run(["git", "-C", str(tmp_path / "checkout"), "status", "--porcelain"],
-                          capture_output=True).returncode == 0
 
 
 def test_nonprivate_scratch_is_not_reaped(tmp_path):

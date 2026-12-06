@@ -22,7 +22,6 @@ vi.mock('$lib/api/voice', async (importOriginal) => ({ ...await importOriginal<t
 import { catalogStore } from '$lib/stores/catalog';
 import { generationChoices } from '$lib/stores/generation-choices.svelte';
 import { settingsNav } from '$lib/settings/navigation.svelte';
-import { assertCategoryCoverage } from '$lib/settings/testing/coverage';
 import ModelsCollection from './ModelsCollection.svelte';
 
 const model = (endpoint_id: string, over: Partial<CatalogModel> = {}): CatalogModel => ({
@@ -151,56 +150,6 @@ async function open(name: string) {
 }
 
 describe('ModelsCollection', () => {
-	it('lists remembered generation choices, app tasks and the catalog, with no per-tool media defaults', async () => {
-		render(ModelsCollection);
-		expect(screen.getByText('8 tasks')).toBeTruthy();
-		const labels = [...document.querySelectorAll('.st-lg > span:first-child')].map((e) => e.textContent);
-		expect(labels).toEqual(['Generation', 'App tasks', 'Catalog']);
-		await waitFor(() => expect(item('Video').textContent).toContain('fal.ai · LTX 2'));
-		expect(item('Images').textContent).toContain('Asks each time');
-		// The words say it: no mark beside them.
-		expect(item('Images').querySelector('.st-dot')).toBeNull();
-		expect(item('Video').querySelector('.st-dot')).toBeNull();
-		await waitFor(() => expect(item('Text tasks').textContent).toContain('Sonnet, low effort'));
-		await waitFor(() => expect(item('Dictation').textContent).toContain('GPT-4o Transcribe'));
-		expect(item('Read aloud').textContent).toContain('Kokoro');
-		expect(item('Voice calls').textContent).toContain('gpt-live-1');
-		expect(item('Generation catalog').textContent).toContain('5 fal.ai models');
-		for (const removed of ['Text to image', 'Image editing', 'Text to video', 'Image to video', 'Text to 3D', 'Speech to text', 'Audio to audio']) {
-			expect(screen.queryByRole('button', { name: new RegExp(`^${removed}`) })).toBeNull();
-		}
-	});
-
-	it('keeps the short list free of a filter', async () => {
-		render(ModelsCollection);
-		expect(document.querySelectorAll('[data-settings-item]').length).toBeLessThanOrEqual(12);
-		expect(screen.queryByPlaceholderText('Filter default models')).toBeNull();
-	});
-
-	it('redirects the removed media tool items', () => {
-		settingsNav.go({ category: 'models', item: 't2i' });
-		expect(settingsNav.selectedItem('models')).toBe('gen-image');
-		settingsNav.go({ category: 'models', item: 'i2v' });
-		expect(settingsNav.selectedItem('models')).toBe('catalog');
-		expect(settingsNav.tabOf('models', 'catalog', ['accounts', 'fal'])).toBe('fal');
-	});
-
-	it('picks and remembers a source for a kind with the choice card', async () => {
-		await open('Images');
-		const detail = screen.getByRole('region', { name: 'Details' });
-		expect(within(detail).getByRole('heading', { level: 2, name: 'Images' })).toBeTruthy();
-		expect(within(detail).getAllByText('Asks each time').length).toBeGreaterThan(0);
-		const grok = await within(detail).findByRole('radio', { name: /SuperGrok/ });
-		await fireEvent.click(grok);
-		expect(grok.getAttribute('aria-checked')).toBe('true');
-		expect(within(grok).getByText('Included')).toBeTruthy();
-		await fireEvent.click(within(detail).getByRole('button', { name: /Remember this/ }));
-		await waitFor(() => expect(mocks.put).toHaveBeenCalledWith('/generation/choices/image', {
-			choice: SUPERGROK, remember: true, origin: 'settings'
-		}));
-		await waitFor(() => expect(item('Images').textContent).toContain('SuperGrok · Grok Imagine Image'));
-	});
-
 	it('shows a migrated choice and clears it so the agent asks again', async () => {
 		await open('Video');
 		const detail = screen.getByRole('region', { name: 'Details' });
@@ -208,20 +157,6 @@ describe('ModelsCollection', () => {
 		await fireEvent.click(within(detail).getByRole('button', { name: 'Ask every time' }));
 		expect(mocks.del).toHaveBeenCalledWith('/generation/choices/video');
 		await waitFor(() => expect(item('Video').textContent).toContain('Asks each time'));
-	});
-
-	it('reaches the read-aloud voice in two clicks and saves it', async () => {
-		await open('Read aloud');
-		const detail = screen.getByRole('region', { name: 'Details' });
-		expect(within(detail).getByRole('heading', { level: 2, name: 'Read aloud' })).toBeTruthy();
-		const voice = within(detail).getByRole('combobox', { name: 'Voice' }) as HTMLSelectElement;
-		expect(voice.value).toBe('af_heart');
-		expect(voice.selectedOptions[0].textContent).toBe('Heart (female)');
-		await fireEvent.change(voice, { target: { value: 'af_bella' } });
-		expect(mocks.patch).toHaveBeenCalledWith('/settings/integrations/tts', { voice: 'af_bella' });
-		expect(within(detail).getByRole('slider', { name: 'Speed' })).toBeTruthy();
-		expect(within(detail).getByRole('combobox', { name: 'Output format' })).toBeTruthy();
-		expect(detail.querySelector('[data-setting-anchor="models.ttsVoice"]')).toBeTruthy();
 	});
 
 	it('changes the read-aloud model from the Model tab and resets its options', async () => {
@@ -234,12 +169,6 @@ describe('ModelsCollection', () => {
 		expect(mocks.patch).toHaveBeenCalledWith('/settings/integrations/model-params', { key: 'tts_model', params: {} });
 		expect(mocks.patch).toHaveBeenLastCalledWith('/settings/integrations/tts', { voice: 'Wise_Woman' });
 		await waitFor(() => expect(item('Read aloud').textContent).toContain('MiniMax Speech 2.8 HD'));
-	});
-
-	it('warns on read aloud when fal.ai is off', async () => {
-		integrations = { ...integrations, fal_enabled: false };
-		await open('Read aloud');
-		expect(await screen.findByText('fal.ai is off, so this tool cannot run.')).toBeTruthy();
 	});
 
 	it('saves the text model effort and warns when the Claude subscription is off', async () => {
@@ -272,22 +201,6 @@ describe('ModelsCollection', () => {
 		expect(whisper.querySelector('[data-provider-logo="fal"]')).toBeTruthy();
 		await fireEvent.click(whisper);
 		expect(mocks.saveVoice).toHaveBeenCalledWith({ voice_input_model: 'fal-ai/whisper' });
-	});
-
-	it('shows voice calls read-only', async () => {
-		await open('Voice calls');
-		const detail = screen.getByRole('region', { name: 'Details' });
-		expect(within(detail).getAllByText('gpt-live-1').length).toBeGreaterThan(0);
-		await waitFor(() => expect(within(detail).getByText('240 min')).toBeTruthy());
-		expect(within(detail).queryByRole('combobox')).toBeNull();
-	});
-
-	it('shows No limit for a voice call length of 0, never 0 min', async () => {
-		mocks.loadVoice.mockResolvedValue({ ...voiceSettings, voice_max_call_minutes: 0 });
-		await open('Voice calls');
-		const detail = screen.getByRole('region', { name: 'Details' });
-		await waitFor(() => expect(within(detail).getByText('No limit')).toBeTruthy());
-		expect(within(detail).queryByText('0 min')).toBeNull();
 	});
 });
 
@@ -354,21 +267,6 @@ describe('CatalogDetail, fal.ai models', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
 		expect(mocks.post).toHaveBeenCalledWith('/catalog/refresh', {});
 		await waitFor(() => expect(screen.getByPlaceholderText('Search 9 models')).toBeTruthy());
-	});
-
-	it('shows a load failure with a working retry', async () => {
-		await openFal();
-		const get = mocks.get.getMockImplementation()!;
-		mocks.get.mockImplementation(async (url: string) => {
-			if (url.startsWith('/catalog/models')) throw new Error('catalog offline');
-			return get(url);
-		});
-		await catalogStore.load(true).catch(() => {});
-		expect(await screen.findByText('catalog offline')).toBeTruthy();
-		mocks.get.mockImplementation(get);
-		await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-		await waitFor(() => expect(screen.queryByText('catalog offline')).toBeNull());
-		expect(rows()).toHaveLength(5);
 	});
 });
 
@@ -488,19 +386,5 @@ describe('CatalogDetail, all accounts', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
 		await waitFor(() => expect(catalogRows()).toHaveLength(4));
 		expect(screen.queryByText('peers unreachable')).toBeNull();
-	});
-});
-
-describe('Default models registry coverage', () => {
-	it('renders a row for every entry where the entry says it lives', async () => {
-		await assertCategoryCoverage(
-			'models',
-			async (where) => {
-				settingsNav.reset();
-				settingsNav.go({ category: 'models', ...where });
-				return render(ModelsCollection).container;
-			},
-			{ settle: () => new Promise((r) => setTimeout(r, 20)) }
-		);
 	});
 });

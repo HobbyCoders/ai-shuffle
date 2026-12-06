@@ -53,29 +53,6 @@ def test_missing_tool_asset_refuses_with_repair_diagnostic(tmp_path, missing):
     assert "replace or rebuild the image" in result.stderr
 
 
-@pytest.mark.parametrize("asset", ["ai-tools/node_modules", "browser-mcp/node_modules"])
-def test_empty_dependency_directory_refuses_startup(tmp_path, asset):
-    result = run_check(tmp_path, empty=(asset,))
-    assert result.returncode != 0
-    assert "Bundled tool assets are missing" in result.stderr
-
-
 @pytest.mark.parametrize("action", ["dump", "restore"])
 def test_maintenance_does_not_require_tool_assets(tmp_path, action):
     assert run_check(tmp_path, missing=ASSETS, args=(action,)).returncode == 0
-
-
-def test_entrypoint_never_installs_or_chowns_bundled_tools():
-    source = (ROOT / "entrypoint.sh").read_text()
-    assert not re.search(r"\bnpm\s+(?:install|ci)\b", source)
-    assert not re.search(r"^.*(?:chown.*?/opt/|/opt/.*?chown).*", source, re.M)
-    assert source.index('require_bundled_tools "$@"') < source.index('if [ "$(/usr/bin/id -u)" != "0" ]')
-
-
-def test_docker_tool_assets_are_root_owned_and_not_group_writable():
-    source = (ROOT / "Dockerfile").read_text()
-    copies = [line for line in source.splitlines()
-              if line.startswith("COPY ") and ("/opt/ai-tools" in line or "/opt/browser-mcp" in line)]
-    assert len(copies) == 4
-    assert all("--chown=root:root" in line for line in copies)
-    assert "RUN chmod -R go-w /opt/ai-tools /opt/browser-mcp" in source

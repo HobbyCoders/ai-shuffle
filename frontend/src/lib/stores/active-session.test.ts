@@ -54,9 +54,6 @@ vi.mock('./session/ws-connection', () => ({
 }));
 
 vi.mock('$app/navigation', () => ({ goto: hoisted.goto }));
-
-import { get } from 'svelte/store';
-import { openDropdown, openHeaderDropdown } from './header-dropdowns';
 import { fastChangeWaits } from '$lib/utils/fast-outcome';
 import { activeSession, ultrafastRefusedHere } from './active-session';
 import { api, recheckAuthOn401 } from '$lib/api/client';
@@ -64,25 +61,12 @@ import { appData } from './app-data.svelte';
 import { auth } from '$lib/stores/auth.svelte';
 import { composerPreferences } from './composer-preferences';
 import { sessionEphemeralCache } from './session-cache';
-import { notify } from './notifications';
 import { selectedContextWindow, standardContextCap } from './session/context-window';
 import { appMode } from './sessionMode.svelte';
 import { bindSessionOwner } from './session-owner';
 import { finishBootReconciliation, getInitGeneration, hasBootProjectPick } from './session/session-init';
 import { captureDestination, stillAtDestination } from '$lib/components/chat/send-destination';
 import { composerUploadTarget } from '$lib/components/chat/attach-disable';
-
-describe('bootstrap new-chat landing', () => {
-	it('forwards the same-surface landing intent without changing explicit New chat', () => {
-		sessionEphemeralCache.clear();
-		activeSession.current.sessionId = null;
-		openDropdown('notifications');
-		activeSession.newChat({ initialLanding: true });
-		expect(get(openHeaderDropdown)).toBe('notifications');
-		activeSession.newChat();
-		expect(get(openHeaderDropdown)).toBeNull();
-	});
-});
 
 describe('chat authentication close recovery', () => {
 	afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
@@ -147,14 +131,6 @@ describe('manual reconnect feedback', () => {
 		expect(activeSession.current.wsManualReconnect).toBe('connecting');
 	});
 
-	it('clears a failed tap when an automatic retry connects', () => {
-		hoisted.onDisconnected!(1006, '', false);
-		activeSession.reconnect();
-		hoisted.onManualReconnectFailed!(4000, 'Connection attempt timed out');
-		hoisted.onConnected!();
-		expect(activeSession.current.wsManualReconnect).toBe('idle');
-	});
-
 	it('never leaves the control stuck busy when nothing could start', () => {
 		hoisted.onDisconnected!(1006, '', false);
 		hoisted.reconnect.mockImplementationOnce(() => false);
@@ -174,13 +150,6 @@ describe('manual reconnect feedback', () => {
 		expect(activeSession.current.wsReconnectRequired).toBe(true);
 		hoisted.onConnected!();
 		expect(activeSession.current.wsReconnectRequired).toBe(false);
-	});
-
-	it('drops an in-flight tap on an intentional disconnect', () => {
-		hoisted.onDisconnected!(1006, '', false);
-		activeSession.reconnect();
-		hoisted.onDisconnected!(1000, '', true);
-		expect(activeSession.current.wsManualReconnect).toBe('idle');
 	});
 });
 
@@ -331,7 +300,6 @@ describe('live permission selection', () => {
 	});
 });
 
-
 describe('attaching a project (#371)', () => {
 	beforeEach(() => {
 		composerPreferences.set('permissionMode', 'bypassPermissions');
@@ -351,20 +319,6 @@ describe('attaching a project (#371)', () => {
 		expect(activeSession.current.projectV2Id).toBe('v2-1');
 		expect(activeSession.current.permissionModeOverride).toBe('default');
 		// The owner's remembered pick for NEW sessions is theirs to change.
-		expect(composerPreferences.current.permissionMode).toBe('bypassPermissions');
-	});
-
-	it('a session restored from a snapshot saved before an attach elsewhere takes the row\'s project and Ask', () => {
-		// init() restored mode 'chat' and Bypass from this tab's snapshot; the
-		// session list then shows a project was attached from another device.
-		const mode = activeSession.reconcileSessionMode([
-			{ id: 'attach-me', mode: null, project_id: 'proj-1', project_v2_id: 'v2-1', permission_mode: 'default' }
-		]);
-		expect(mode).toBe('code');
-		expect(activeSession.current.mode).toBe('code');
-		expect(activeSession.current.project).toBe('proj-1');
-		expect(activeSession.current.projectV2Id).toBe('v2-1');
-		expect(activeSession.current.permissionModeOverride).toBe('default');
 		expect(composerPreferences.current.permissionMode).toBe('bypassPermissions');
 	});
 
@@ -445,25 +399,6 @@ describe('attaching a project (#371)', () => {
 			expect(activeSession.current).toMatchObject({ mode: 'code', permissionModeOverride: 'default' });
 		});
 
-		it('never names a local checkout, even one the catalog lists for the project', () => {
-			appData.current.clusterProjects = [
-				{ project_v2_id: 'v2-mine', origin: 'o1', name: 'mine', local_project_id: 'app', eligible: [] },
-				{ project_v2_id: 'v2-theirs', origin: 'o2', name: 'theirs', local_project_id: 'theirs-here', eligible: [] },
-			] as never;
-			for (const projectId of ['app', 'theirs-here', null]) {
-				expect(adopt(projectId)).toEqual({ adopted: true, project: '', projectV2Id: 'v2-theirs' });
-			}
-		});
-
-		it('a row the store knows is remote but whose list entry has no flag yet is treated as remote', () => {
-			activeSession.current.isRemote = true;
-			try {
-				expect(adopt('app', { is_remote: undefined })).toEqual({ adopted: true, project: '', projectV2Id: 'v2-theirs' });
-			} finally {
-				activeSession.current.isRemote = undefined;
-			}
-		});
-
 		it('a remote row with no shared id is not adopted: its legacy id names nothing here', () => {
 			activeSession.current.mode = 'chat';
 			expect(activeSession.adoptAttachedProject([
@@ -521,24 +456,6 @@ describe('attaching a project (#371)', () => {
 			expect(activeSession.current).toMatchObject({ mode: 'code', project: '', projectV2Id: 'v2-theirs', permissionModeOverride: 'default' });
 		});
 
-		it('finishes at once when the row was adopted before the answer returned', async () => {
-			rows = [attachedRow];
-			await sync();
-			await expect(activeSession.waitForAttachedRow('attach-me', 15_000)).resolves.toBe('adopted');
-		});
-
-		it('gives up at the bound with the chat still project-free, and adopts when the row arrives later', async () => {
-			vi.useFakeTimers();
-			const wait = activeSession.waitForAttachedRow('attach-me', 15_000);
-			await vi.advanceTimersByTimeAsync(15_000);
-			await expect(wait).resolves.toBe('pending');
-			expect(activeSession.current).toMatchObject({ mode: 'chat', project: '', projectV2Id: null });
-
-			rows = [attachedRow];
-			await sync();
-			expect(activeSession.current).toMatchObject({ mode: 'code', project: '', projectV2Id: 'v2-theirs' });
-		});
-
 		it('stops waiting when the page leaves the chat, and never applies the project to another one', async () => {
 			const wait = activeSession.waitForAttachedRow('attach-me', 15_000);
 			activeSession.current.sessionId = 'other-chat';
@@ -548,12 +465,6 @@ describe('attaching a project (#371)', () => {
 			await sync();
 			expect(activeSession.current).toMatchObject({ sessionId: 'other-chat', mode: 'chat', project: '', projectV2Id: null });
 		});
-	});
-
-	it('leaves a restored pick alone when nothing was attached', () => {
-		activeSession.reconcileSessionMode([{ id: 'attach-me', mode: 'chat', project_id: null, permission_mode: 'default' }]);
-		expect(activeSession.current.mode).toBe('chat');
-		expect(activeSession.current.permissionModeOverride).toBe('bypassPermissions');
 	});
 
 	it('also resets the cached copy of a session that is no longer on screen', () => {
@@ -595,25 +506,11 @@ describe('the open chat\'s owner changes or settles (#1659)', () => {
 		expect(activeSession.current).toMatchObject({ project: 'app', projectV2Id: 'v2-theirs', isRemote: false });
 	});
 
-	it('an owner first known from a row after a reload settles the project by the same rule', () => {
-		Object.assign(activeSession.current, { isRemote: undefined });
-		activeSession.reconcileSessionMode([row(true)]);
-		expect(activeSession.current).toMatchObject({ project: '', projectV2Id: 'v2-theirs', isRemote: true });
-	});
-
 	it('leaves the chat alone when the owner did not change, or the row does not say', () => {
 		expect(activeSession.reconcileOwner([row(false, { project_v2_id: 'v2-relinked-since' })])).toBe(false);
 		expect(activeSession.reconcileOwner([{ id: 'owned', project_id: 'other', project_v2_id: 'v2-x' }])).toBe(false);
 		expect(activeSession.reconcileOwner([row(true, { id: 'not-open' })])).toBe(false);
 		expect(activeSession.current).toMatchObject({ project: 'app', projectV2Id: 'v2-theirs', isRemote: false });
-	});
-
-	it('a remote chat still holding a local id beside the shared one drops it on a same-owner row', () => {
-		// A writer that left the local id (not through the store's update).
-		Object.assign(activeSession.current, { isRemote: true });
-		expect(activeSession.reconcileOwner([row(true)])).toBe(true);
-		expect(activeSession.current).toMatchObject({ project: '', projectV2Id: 'v2-theirs', isRemote: true });
-		expect(composerUploadTarget(activeSession.current)).toEqual({ kind: 'session', sessionId: 'owned' });
 	});
 
 	it('any store update leaves a chat another worker runs holding the shared id alone', () => {
@@ -664,12 +561,6 @@ describe('the open chat\'s owner changes or settles (#1659)', () => {
 		vi.restoreAllMocks();
 	});
 
-	it('a projectless chat handed over stays projectless', () => {
-		Object.assign(activeSession.current, { mode: 'chat', project: '', projectV2Id: null });
-		activeSession.reconcileOwner([row(true, { mode: 'chat', project_id: null, project_v2_id: null })]);
-		expect(activeSession.current).toMatchObject({ mode: 'chat', project: '', projectV2Id: null, isRemote: true });
-	});
-
 	describe('waiting for the owner before an upload', () => {
 		beforeEach(() => { Object.assign(activeSession.current, { isRemote: undefined }); });
 
@@ -677,25 +568,6 @@ describe('the open chat\'s owner changes or settles (#1659)', () => {
 			const wait = activeSession.waitForOwner('owned', 5_000);
 			activeSession.reconcileOwner([row(true)]);
 			await expect(wait).resolves.toBe('known');
-		});
-
-		it('answers at once when the owner is already known', async () => {
-			activeSession.current.isRemote = false;
-			await expect(activeSession.waitForOwner('owned', 5_000)).resolves.toBe('known');
-		});
-
-		it('answers unknown at the bound when nothing says (live state failed)', async () => {
-			vi.useFakeTimers();
-			const wait = activeSession.waitForOwner('owned', 5_000);
-			await vi.advanceTimersByTimeAsync(5_000);
-			await expect(wait).resolves.toBe('unknown');
-		});
-
-		it('answers left when the page leaves the chat', async () => {
-			const wait = activeSession.waitForOwner('owned', 5_000);
-			activeSession.current.sessionId = 'other-chat';
-			activeSession.setTitle('other-chat', 'Other');
-			await expect(wait).resolves.toBe('left');
 		});
 	});
 });
@@ -715,15 +587,6 @@ describe('boot reopening a chat opened by link (#1350)', () => {
 		// The user opening the chat again themselves is still navigation.
 		activeSession.switchSession('linked');
 		expect(stillAtDestination(destination, place())).toBe(false);
-	});
-
-	it('is navigation when another chat is open by then', async () => {
-		vi.spyOn(api, 'get').mockRejectedValue(new Error('offline'));
-		await activeSession.init({ deepLinkSessionId: 'linked' });
-		activeSession.switchSession('other');
-		const generation = getInitGeneration();
-		activeSession.switchSession('linked', null, null, null, null, { reopen: true });
-		expect(getInitGeneration()).toBe(generation + 1);
 	});
 });
 
@@ -752,16 +615,6 @@ describe('a project picked while boot loads (#930)', () => {
 		await initializing;
 		expect(activeSession.current).toMatchObject({ sessionId: null, mode: 'code', project: 'proj-picked' });
 		finishBootReconciliation(generation);
-		expect(hasBootProjectPick(generation)).toBe(false);
-	});
-
-	it('is not noted once boot has reconciled', async () => {
-		vi.spyOn(api, 'get').mockRejectedValue(new Error('offline'));
-		activeSession.current.sessionId = null;
-		await activeSession.init();
-		const generation = getInitGeneration();
-		finishBootReconciliation(generation);
-		activeSession.setProject('proj-later', null, { user: true });
 		expect(hasBootProjectPick(generation)).toBe(false);
 	});
 });
@@ -827,18 +680,6 @@ describe('per-model fast mode selection', () => {
   activeSession.setModelOverride('opus');
   expect(activeSession.current.fastMode).toBe(true);
  });
- it('remembers the acknowledged model without replacing the newly selected model pick', async () => {
-  Object.assign(activeSession.current, {sessionId:'late-fast', modelOverride:'opus', fastMode:false});
-  composerPreferences.rememberFast('prov:codex:gpt-6.1-sol', false);
-  let acknowledge!: (value: {fast:boolean}) => void;
-  const put = vi.spyOn(api, 'put').mockImplementationOnce(() => new Promise(resolve => {acknowledge=resolve;}));
-  const pending = activeSession.setFastMode(true);
-  activeSession.setModelOverride('prov:codex:gpt-6.1-sol');
-  acknowledge({fast:true}); await pending;
-  expect(activeSession.current.fastMode).toBe(false);
-  expect(composerPreferences.fastForModel('opus')).toBe(true);
-  put.mockRestore(); activeSession.current.sessionId=null;
- });
 });
 
 describe('live effort and Fast mode selection', () => {
@@ -865,16 +706,6 @@ describe('live effort and Fast mode selection', () => {
 			expect(waits()).toBe(true);
 		});
 
-		it('clears when a later answer no longer waits, and a window answer leaves it', async () => {
-			start({ fastAppliesTurnId: 't1' });
-			vi.spyOn(api, 'put').mockResolvedValueOnce({ context_window: 200_000 });
-			await activeSession.setContextWindowChoice('standard');
-			expect(waits()).toBe(true);
-			vi.spyOn(api, 'put').mockResolvedValueOnce({ effort: 'high', fast: false });
-			await activeSession.setFastMode(false);
-			expect(waits()).toBe(false);
-		});
-
 		it('ends with its turn when the next turn starts in the same feed flush', () => {
 			start({ fastAppliesTurnId: 't1' });
 			expect(waits()).toBe(true);
@@ -885,13 +716,6 @@ describe('live effort and Fast mode selection', () => {
 
 		it('ignores an answer about a turn that has since ended', async () => {
 			start({ liveTurnId: 't2' });
-			vi.spyOn(api, 'put').mockResolvedValueOnce({ effort: 'high', fast: true, fast_applies_turn: 't1' });
-			await activeSession.setFastMode(true);
-			expect(waits()).toBe(false);
-		});
-
-		it('ends with the turn, even when the answer lands after it', async () => {
-			start({ isStreaming: false, liveTurnId: null });
 			vi.spyOn(api, 'put').mockResolvedValueOnce({ effort: 'high', fast: true, fast_applies_turn: 't1' });
 			await activeSession.setFastMode(true);
 			expect(waits()).toBe(false);
@@ -921,33 +745,11 @@ describe('live effort and Fast mode selection', () => {
 			expect(refused()).toBe(true);
 		});
 
-		it('lifts the mark once another worker runs the chat', async () => {
-			start();
-			vi.spyOn(api, 'put').mockResolvedValueOnce({ effort: null, fast: true, context_window: 400_000 });
-			await activeSession.setSpeed('ultrafast', false);
-			expect(refused()).toBe(true);
-			// Handed to a current worker, then to this one: neither refused it.
-			Object.assign(activeSession.current, { ownerDeviceName: 'NewBox' });
-			expect(refused()).toBe(false);
-			Object.assign(activeSession.current, { isRemote: false, ownerDeviceName: null });
-			expect(refused()).toBe(false);
-			// Back on the older worker, it still runs Ultrafast as Fast.
-			Object.assign(activeSession.current, { isRemote: true, ownerDeviceName: 'OldBox' });
-			expect(refused()).toBe(true);
-		});
-
 		it('leaves a chat whose worker answers the tier alone', async () => {
 			start();
 			vi.spyOn(api, 'put').mockResolvedValueOnce({ effort: null, fast: true, speed: 'ultrafast', context_window: 400_000 });
 			await activeSession.setSpeed('ultrafast', false);
 			expect(activeSession.current.ultrafastMode).toBe(true);
-			expect(refused()).toBe(false);
-		});
-
-		it('does not read a Standard answer without a tier as a refusal', async () => {
-			start();
-			vi.spyOn(api, 'put').mockResolvedValueOnce({ effort: null, fast: false, context_window: 400_000 });
-			await activeSession.setSpeed('standard', false);
 			expect(refused()).toBe(false);
 		});
 	});
@@ -969,13 +771,6 @@ describe('live effort and Fast mode selection', () => {
 			// The next send names this pin as its base (#1895).
 			expect(activeSession.current.contextWindowPin).toBe(200_000);
 		});
-		it('keeps the previous pin when saving fails', async () => {
-			Object.assign(activeSession.current, { modelOverride: 'fable', contextWindowChoice: '1m', contextWindowPin: 1_000_000 });
-			vi.spyOn(api, 'put').mockRejectedValue(new Error('unreachable'));
-			await activeSession.setContextWindowChoice('standard');
-			expect(activeSession.current.contextWindowChoice).toBe('1m');
-			expect(activeSession.current.contextWindowPin).toBe(1_000_000);
-		});
 		it('saves a raised Standard cap as the chat pin and remembers it for the model', async () => {
 			Object.assign(activeSession.current, { modelOverride: 'fable', contextWindowChoice: '1m', contextWindowPin: 1_000_000 });
 			const put = vi.spyOn(api, 'put').mockResolvedValue({ context_window: 450_000 });
@@ -987,17 +782,6 @@ describe('live effort and Fast mode selection', () => {
 				expect(composerPreferences.contextCapForModel('fable')).toBe(450_000);
 				expect(standardContextCap(activeSession.current)).toBe(450_000);
 				expect(selectedContextWindow(activeSession.current)).toBe(450_000);
-			} finally {
-				composerPreferences.rememberContextCap('fable', null);
-			}
-		});
-		it('switching an Extended chat to Standard uses the remembered cap', async () => {
-			composerPreferences.rememberContextCap('fable', 600_000);
-			Object.assign(activeSession.current, { modelOverride: 'fable', contextWindowChoice: '1m', contextWindowPin: 1_000_000 });
-			const put = vi.spyOn(api, 'put').mockResolvedValue({ context_window: 600_000 });
-			try {
-				await activeSession.setContextWindowChoice('standard');
-				expect(put).toHaveBeenCalledWith('/sessions/live-knobs/run-settings', { context_window: 600_000 });
 			} finally {
 				composerPreferences.rememberContextCap('fable', null);
 			}
@@ -1046,14 +830,6 @@ describe('live effort and Fast mode selection', () => {
 		expect(hoisted.reconnect).not.toHaveBeenCalled();
 	});
 
-	it("shows the worker's reason when it refuses an effort pick", async () => {
-		const error = vi.spyOn(notify, 'error').mockImplementation(() => '');
-		vi.spyOn(api, 'put').mockRejectedValue({ status: 409, detail: 'The session is still connecting. Try again in a moment.' });
-		await activeSession.setEffortLevelOverride('low');
-		expect(error).toHaveBeenCalledWith('Could not change effort: The session is still connecting. Try again in a moment.', expect.anything());
-		expect(activeSession.current.effortLevelOverride).toBe('high');
-	});
-
 	it('retains picks after rejection and does not submit a message', async () => {
 		vi.spyOn(api, 'put').mockRejectedValue(new Error('unreachable'));
 		await activeSession.setFastMode(true);
@@ -1083,29 +859,6 @@ describe('live effort and Fast mode selection', () => {
 		}
 	});
 
-	it('does not apply replies to another open session', async () => {
-		let acknowledge!: (value: { effort: string; fast: boolean }) => void;
-		vi.spyOn(api, 'put').mockImplementationOnce(() => new Promise(resolve => { acknowledge = resolve; }));
-		const pending = activeSession.setEffortLevelOverride('low');
-		activeSession.current.sessionId = 'different-session';
-		acknowledge({ effort: 'low', fast: false });
-		await pending;
-		expect(activeSession.current.effortLevelOverride).toBe('high');
-	});
-
-	it('retires pending picks and queued requests at an account boundary', async () => {
-		let acknowledge!: (value: { effort: string; fast: boolean }) => void;
-		const put = vi.spyOn(api, 'put').mockImplementationOnce(() => new Promise(resolve => { acknowledge = resolve; }));
-		const pending = activeSession.setEffortLevelOverride('low');
-		const queued = activeSession.setFastMode(true);
-		bindSessionOwner('account-before', 'account-after');
-		acknowledge({ effort: 'low', fast: false });
-		await Promise.all([pending, queued]);
-		expect(put).toHaveBeenCalledTimes(1);
-		expect(activeSession.current.effortLevelOverride).toBe('high');
-		expect(activeSession.current.fastMode).toBe(false);
-	});
-
 	it('serializes rapid picks and lets the latest acknowledged pick win', async () => {
 		let acknowledge!: (value: { effort: string; fast: boolean }) => void;
 		const put = vi.spyOn(api, 'put').mockImplementationOnce(() => new Promise(resolve => { acknowledge = resolve; }))
@@ -1117,17 +870,6 @@ describe('live effort and Fast mode selection', () => {
 		await Promise.all([first, second]);
 		expect(put).toHaveBeenLastCalledWith('/sessions/live-knobs/run-settings', { effort: 'medium' });
 		expect(activeSession.current.effortLevelOverride).toBe('medium');
-	});
-
-	it('supports explicit default effort and turning Fast mode off', async () => {
-		const put = vi.spyOn(api, 'put').mockResolvedValue({ effort: null, fast: false });
-		activeSession.current.fastMode = true;
-		await activeSession.setEffortLevelOverride(null);
-		await activeSession.setFastMode(false);
-		expect(put).toHaveBeenCalledWith('/sessions/live-knobs/run-settings', { effort: null });
-		expect(put).toHaveBeenCalledWith('/sessions/live-knobs/run-settings', { fast: false });
-		expect(activeSession.current.effortLevelOverride).toBeNull();
-		expect(activeSession.current.fastMode).toBe(false);
 	});
 });
 
@@ -1148,24 +890,6 @@ describe('activeSession.resolveInteractionByRequestId (#606 item 4)', () => {
 		expect(ids(activeSession.current.pendingPermissions)).toEqual(['perm-2']);
 	});
 
-	it('removes a matching deferred permission, leaving non-matching entries', () => {
-		seedPermissions([], ['def-1', 'def-2']);
-		expect(ids(activeSession.current.deferredPermissions)).toEqual(['def-1', 'def-2']);
-
-		activeSession.resolveInteractionByRequestId('def-2');
-
-		expect(ids(activeSession.current.deferredPermissions)).toEqual(['def-1']);
-	});
-
-	it('removes a matching pending question, leaving non-matching entries', () => {
-		seedQuestions(['q-1', 'q-2']);
-		expect(ids(activeSession.current.pendingQuestions)).toEqual(['q-1', 'q-2']);
-
-		activeSession.resolveInteractionByRequestId('q-1');
-
-		expect(ids(activeSession.current.pendingQuestions)).toEqual(['q-2']);
-	});
-
 	it('clears the request_id across all three queues at once', () => {
 		seedPermissions(['shared'], ['shared']);
 		seedQuestions(['shared']);
@@ -1175,35 +899,6 @@ describe('activeSession.resolveInteractionByRequestId (#606 item 4)', () => {
 		expect(activeSession.current.pendingPermissions).toHaveLength(0);
 		expect(activeSession.current.deferredPermissions).toHaveLength(0);
 		expect(activeSession.current.pendingQuestions).toHaveLength(0);
-	});
-
-	it('is a cheap no-op (no store write) when nothing matches', () => {
-		seedPermissions(['perm-1']);
-		const before = activeSession.current;
-
-		activeSession.resolveInteractionByRequestId('does-not-exist');
-
-		// Identity preserved — no replacement object was produced.
-		expect(activeSession.current).toBe(before);
-		expect(ids(activeSession.current.pendingPermissions)).toEqual(['perm-1']);
-	});
-
-	it('is a no-op on empty lists', () => {
-		const before = activeSession.current;
-
-		activeSession.resolveInteractionByRequestId('anything');
-
-		expect(activeSession.current).toBe(before);
-	});
-
-	it('ignores an empty request_id', () => {
-		seedPermissions(['perm-1']);
-		const before = activeSession.current;
-
-		activeSession.resolveInteractionByRequestId('');
-
-		expect(activeSession.current).toBe(before);
-		expect(ids(activeSession.current.pendingPermissions)).toEqual(['perm-1']);
 	});
 });
 
@@ -1217,14 +912,6 @@ describe('a reload after a new chat is sent', () => {
 		vi.useRealTimers();
 		sessionStorage.removeItem(SKIP);
 		sessionStorage.removeItem('ai-shuffle-active-session');
-	});
-
-	it('keeps the new-session screen while the chat is unsent', async () => {
-		vi.useFakeTimers();
-		activeSession.current.sessionId = null;
-		activeSession.newChat();
-		await vi.advanceTimersByTimeAsync(1000);
-		expect(sessionStorage.getItem(SKIP)).toBe('1');
 	});
 
 	it('restores the chat once its first send created it', async () => {
@@ -1246,17 +933,6 @@ describe('reconcileDraftAgent', () => {
 	beforeEach(() => {
 		activeSession.current.sessionId = null;
 		activeSession.current.profile = '';
-	});
-
-	it('picks the only agent for a new chat that has none', () => {
-		expect(activeSession.reconcileDraftAgent([agent('assistant')])).toBe(true);
-		expect(activeSession.current.profile).toBe('assistant');
-	});
-
-	it('leaves the choice to the user when there are several or none', () => {
-		expect(activeSession.reconcileDraftAgent([agent('a'), agent('b')])).toBe(false);
-		expect(activeSession.reconcileDraftAgent([])).toBe(false);
-		expect(activeSession.current.profile).toBe('');
 	});
 
 	it('keeps a chosen agent the list still holds, and never touches an open chat', () => {

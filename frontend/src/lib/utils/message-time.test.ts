@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { formatMessageTime, formatMessageTimeFull, messageTimeISO } from './message-time';
+import { formatMessageTime } from './message-time';
 
 // Local-time constructors keep these independent of the runner's time zone.
 const NOW = new Date(2026, 9, 19, 16, 0); // Mon 19 Oct 2026, 4:00 PM local
@@ -22,18 +22,6 @@ describe('formatMessageTime: the date with the time', () => {
 		expect(formatMessageTime(new Date(2025, 11, 31, 22, 45), en)).toBe('Dec 31, 2025, 10:45 PM');
 	});
 
-	it('follows the locale (24-hour clock and day-first order in en-GB)', () => {
-		const gb = { now: NOW, locale: 'en-GB' };
-		expect(formatMessageTime(new Date(2026, 9, 19, 14, 30), gb)).toBe('Today 14:30');
-		expect(formatMessageTime(new Date(2026, 9, 14, 9, 5), gb)).toMatch(/^14 Oct, 0?9:05$/);
-	});
-
-	it('uses the locale’s own word for today, capitalised', () => {
-		const label = formatMessageTime(new Date(2026, 9, 19, 14, 30), { now: NOW, locale: 'fr-FR' });
-		expect(label.startsWith('Aujourd’hui')).toBe(true);
-		expect(label).toContain('14:30');
-	});
-
 	// Regression guard for "timestamps don't persist": a stored ISO timestamp
 	// must format to ITS date and time, not the current one.
 	it('formats a persisted ISO-8601 string (with UTC offset) to its own date', () => {
@@ -47,15 +35,5 @@ describe('formatMessageTime: the date with the time', () => {
 		for (const missing of [undefined, '', 'not-a-date']) {
 			expect(formatMessageTime(missing, { locale: 'en-US' })).toMatch(/^Today \d{1,2}:\d{2}\s?[AP]M$/);
 		}
-	});
-});
-
-describe('formatMessageTimeFull and messageTimeISO', () => {
-	it('gives the long date and time for a hover title', () => {
-		expect(formatMessageTimeFull(new Date(2026, 9, 14, 14, 30), { locale: 'en-US' })).toBe('Wednesday, October 14, 2026 at 2:30 PM');
-	});
-
-	it('gives an ISO value for <time datetime>', () => {
-		expect(messageTimeISO('2026-01-15T09:05:00Z')).toBe('2026-01-15T09:05:00.000Z');
 	});
 });

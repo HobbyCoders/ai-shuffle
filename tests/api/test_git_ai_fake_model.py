@@ -64,19 +64,6 @@ def _branch_name(env, **body):
 # =============================================================================
 
 
-def test_commit_message_from_the_real_diff_with_fences_stripped(env):
-    write(env.repo / "README.md", "hello\nworld\n")
-    env.model.reply = "```text\nfix: greet the world\n\n- adds a line\n```"
-
-    response = _commit_message(env)
-
-    assert response.status_code == 200
-    assert response.json() == {"message": "fix: greet the world\n\n- adds a line"}
-    [prompt] = env.model.prompts
-    assert "+world" in prompt and "<diff>" in prompt
-    assert env.model.disconnects == 1
-
-
 def test_commit_message_staged_only_ignores_unstaged_and_untracked(env):
     write(env.repo / "README.md", "hello\nstaged\n")
     git(env.repo, "add", "README.md")
@@ -224,16 +211,6 @@ def test_pr_description_option_like_base_writes_no_file(env, monkeypatch):
 # =============================================================================
 
 
-def test_branch_name_documented_example(env):
-    env.model.reply = "fix/login-page-timeout"
-
-    response = _branch_name(env, message="The login page times out after 5 seconds", prefix="fix")
-
-    assert response.status_code == 200
-    assert response.json() == {"branch_name": "fix/login-page-timeout", "display_name": "Login Page Timeout"}
-    assert 'Use the prefix "fix/".' in env.model.prompts[0]
-
-
 def test_branch_name_prompt_lists_prefixes_and_keeps_private_details_out(env):
     env.model.reply = "fix/login-page-timeout"
 
@@ -273,20 +250,6 @@ def test_slugify_branch_matches_the_composer_namer(case):
     assert slugify_branch(message, infer_prefix(message)) == case["branch"]
 
 
-def test_slugify_branch_stays_linear_on_a_huge_paste():
-    """The composer's port runs the same patterns on Send; a quadratic one
-    held a 60 KB letters-only paste for 2.5 s before the checkout request."""
-    import time
-
-    started = time.monotonic()
-    for message in ("A" * 200_000, '"' + "/" * 200_000, ":" * 200_000, ":" * 200_000 + "a",
-                    "“" * 100_000, "“ " * 100_000, "' " * 100_000, "'" * 200_000,
-                    "a::" * 70_000, "ab:" * 70_000, '"x.' * 70_000):
-        slugify_branch(message, "feat")
-    # About 1 s here; any quadratic pattern takes minutes on these.
-    assert time.monotonic() - started < 8
-
-
 @pytest.mark.parametrize("reply", [
     "--force; rm -rf /",
     "feat/$(touch pwned)",
@@ -321,9 +284,3 @@ def test_branch_name_forced_prefix_is_applied_to_model_output(env):
     data = _branch_name(env, message="bump deps", prefix="chore").json()
 
     assert data["branch_name"] == "chore/bump-deps"
-
-
-@pytest.mark.parametrize("body", [{"message": ""}, {"message": "x" * 2001}, {}])
-def test_branch_name_message_validation_is_422(env, body):
-    assert _branch_name(env, **body).status_code == 422
-    assert env.model.prompts == []

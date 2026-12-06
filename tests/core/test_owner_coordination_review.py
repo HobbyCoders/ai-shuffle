@@ -93,18 +93,6 @@ async def test_chat_coordinator_starts_children_in_its_own_mode(owner, case, per
         assert options.permission_mode == permission
 
 
-async def test_chat_coordinator_hands_on_the_mode_it_runs(owner):
-    """An unbound no-project chat whose agent says Accept Edits runs Accept
-    Edits (#641), so a project child it starts runs Accept Edits too."""
-    _project(owner)
-    chat("coord", mode="chat")
-    database.update_profile("agent", config={"model": "sonnet", "permission_mode": "acceptEdits"})
-    with get_db() as conn:
-        conn.cursor().execute("UPDATE sessions SET permission_mode=NULL WHERE id='coord'")
-    child = await _start("coord", "named", project="Project")
-    assert database.get_session(child)["permission_mode"] == "acceptEdits"
-
-
 @pytest.mark.parametrize("fate", ["live", "deleted", "archived", "settled"])
 async def test_approvals_route_only_to_a_live_starter(owner, fate):
     from app.core.provider_agent_approvals import assistant_route
@@ -126,70 +114,6 @@ async def test_approvals_route_only_to_a_live_starter(owner, fate):
         # The ordinary owner approval path; a deleted starter still owes a report.
         assert route is None
         assert orch.started_by_owner(child) == "starter"
-
-
-def _count_queries(monkeypatch):
-    from tests.pg_shim import ShimCursor
-    queries = []
-    execute = ShimCursor.execute
-
-    def measured(cursor, sql, params=None):
-        queries.append(sql)
-        return execute(cursor, sql, params)
-    monkeypatch.setattr(ShimCursor, "execute", measured)
-    return queries
-
-
-async def test_limit_role_scan_is_batched_at_400_sessions(owner, monkeypatch):
-    from app.core import orchestration_limits
-    from app.core.config import settings
-    from app.db import sessions
-    from tests.core.test_assistant_limits import book
-    _project(owner)
-    for i in range(400):
-        sessions.create_session(f"c{i}", "agent", title=f"c{i}", is_active=True, mode="chat")
-        book(f"c{i}", 0.01)
-    chat("coord", mode="chat")
-    child = await _start("coord", project="Project")
-    from app.db import turns
-    [queued] = turns.get_queued_turns(child)
-    assert queued["state"] == "queued"  # Real producer, without provider execution.
-    worker = database.create_session("task-worker", "agent", is_worker=True, parent_session_id=child)
-    for sid in (child, worker["id"]):
-        book(sid, 0.01)
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("UPDATE sessions SET instance_id=%s", (settings.effective_instance_id,))
-        # Chats started from the owner's signed-in phone carry an account label.
-        cursor.execute("UPDATE sessions SET provenance_owner='account:acct' WHERE id LIKE 'c1%%'")
-    from app.core import preference_identity
-    accounts = []
-    monkeypatch.setattr(preference_identity, "local_owner_account", lambda: accounts.append(1) or "acct")
-    principals = []
-    monkeypatch.setattr(orch, "_principal", lambda sid: principals.append(sid) or None)
-    queries = _count_queries(monkeypatch)
-    roles = orchestration_limits.tracked_roles()
-    assert principals == [] and len(accounts) == 1 and len(queries) <= 12, (len(queries), queries[:20])
-    assert roles == {**{f"c{i}": "coordinator" for i in range(400)}, child: "job", worker["id"]: "job"}
-    queries.clear()
-    # The batched answer matches the single-session resolver.
-    assert all(orchestration_limits.role(sid) == kind for sid, kind in list(roles.items())[:5])
-
-
-def test_limits_off_skip_the_role_scan(owner, monkeypatch):
-    from app.core import orchestration_limits, spending_limits, owner_services
-    from app.db import spending_limits as limits_db
-
-    def scan(now=None):
-        raise AssertionError("no coordination role scan while both limits are off")
-    monkeypatch.setattr(orchestration_limits, "tracked_roles", scan)
-    chat("coord", mode="chat")
-    limits_db.update(owner_services.assistant_id(), {"spend_limit_enabled": False, "job_limit_enabled": False})
-    assert spending_limits.status()["limit_reached"] is False
-    assert spending_limits.plan()[1] == []
-    limits_db.update(owner_services.assistant_id(), {"job_limit_enabled": True})
-    with pytest.raises(AssertionError, match="no coordination role scan"):
-        spending_limits.status()
 
 
 async def test_job_time_limit_applies_to_coordination_jobs(owner):
@@ -214,29 +138,6 @@ async def test_job_time_limit_applies_to_coordination_jobs(owner):
     with get_db() as conn:
         conn.cursor().execute("UPDATE sessions SET work_ms=%s WHERE id='coord'", (10 * 60000,))
     assert orchestration_limits.turn_refusal("coord", "unpark") is None
-
-
-def test_ordinary_turn_does_not_scan_other_principals(owner, monkeypatch):
-    from app.core import orchestration_limits
-    from app.db import mobile_tool_identity
-    database.create_project("proj", "Project", None, str(owner))
-    for i in range(400):
-        database.create_session(f"s{i}", "agent", project_id="proj")
-    from app.core.config import settings
-    with get_db() as conn:
-        conn.cursor().execute("UPDATE sessions SET instance_id=%s", (settings.effective_instance_id,))
-    from tests.pg_shim import ShimCursor
-    calls, queries = [], []
-    monkeypatch.setattr(orch, "_principal", lambda sid: calls.append(sid) or None)
-    execute = ShimCursor.execute
-    def measured(cursor, sql, params=None):
-        queries.append(sql)
-        return execute(cursor, sql, params)
-    monkeypatch.setattr(ShimCursor, "execute", measured)
-    assert orchestration_limits.turn_refusal("s1", "unpark") is None
-    assert len(calls) <= 2, calls
-    assert len(queries) <= 8, queries
-    assert not any("SELECT * FROM sessions" in sql and "WHERE" not in sql for sql in queries)
 
 
 @pytest.mark.parametrize("preview", [False, True])

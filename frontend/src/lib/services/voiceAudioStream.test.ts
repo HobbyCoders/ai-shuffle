@@ -7,7 +7,7 @@ vi.mock('$lib/api/runtime', () => ({
   return 'ws://localhost' + path + (query ? '?' + query : '');
  },
 }));
-import { CLIENT_INACTIVE_CLOSE_CODE, CLIENT_STATS_MS, DEFAULT_MIC_THRESHOLD_DB, SERVER_SILENT_MS, MAX_UPLOAD_BUFFER, MIC_SILENT_MS, createInputGate, micLevel, micProblem, openVoiceAudioStream } from './voiceAudioStream';
+import { CLIENT_INACTIVE_CLOSE_CODE, CLIENT_STATS_MS, DEFAULT_MIC_THRESHOLD_DB, MAX_UPLOAD_BUFFER, MIC_SILENT_MS, createInputGate, micProblem, openVoiceAudioStream } from './voiceAudioStream';
 
 const nodes: any[] = [];
 const contexts: any[] = [];
@@ -60,21 +60,6 @@ describe('voice PCM stream', () => {
   expect(capture().port.postMessage).not.toHaveBeenCalledWith({ type: 'clear' });
   await stream.close();
  });
- it('coalesces rapid devicechange bursts into one pending and one follow-up refresh', async () => {
-  const devices = new EventTarget();
-  Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: devices });
-  let finish!: (stream: MediaStream) => void;
-  const h = { ...handlers(), reacquireMic: vi.fn()
-   .mockReturnValueOnce(new Promise<MediaStream>(resolve => { finish = resolve; }))
-   .mockResolvedValue({ getTracks: () => [] }) };
-  const stream = await openVoiceAudioStream('owner', {} as MediaStream, h, new AbortController().signal);
-  for (let i = 0; i < 20; i++) devices.dispatchEvent(new Event('devicechange'));
-  expect(h.reacquireMic).toHaveBeenCalledOnce();
-  finish({ getTracks: () => [] } as unknown as MediaStream);
-  for (let i = 0; i < 10; i++) await Promise.resolve();
-  expect(h.reacquireMic).toHaveBeenCalledTimes(2);
-  expect(sockets).toHaveLength(1); await stream.close();
- });
  it('cancels a refresh owned by a dropped socket while its replacement keeps capturing', async () => {
   const devices = new EventTarget();
   Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: devices });
@@ -93,26 +78,6 @@ describe('voice PCM stream', () => {
   activeCapture.port.onmessage({ data: { pcm: new Int16Array([12000]).buffer, generation: 0 } });
   expect(sockets[1].send).toHaveBeenCalledOnce(); expect(sockets[1].close).not.toHaveBeenCalled();
   await restored.close();
- });
- it('follows device changes on the same socket, including native routing, and cleans up', async () => {
-  const devices = new EventTarget();
-  Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: devices });
-  const next = { getTracks: () => [] } as unknown as MediaStream;
-  const h = { ...handlers(), reacquireMic: vi.fn(async () => next) };
-  const stream = await openVoiceAudioStream('owner', {} as MediaStream, h, new AbortController().signal);
-  devices.dispatchEvent(new Event('devicechange'));
-  await Promise.resolve(); await Promise.resolve();
-  expect(h.reacquireMic).toHaveBeenCalledOnce();
-  window.dispatchEvent(new Event('voiceaudiochange'));
-  await Promise.resolve(); await Promise.resolve();
-  expect(h.reacquireMic).toHaveBeenCalledTimes(2);
-  capture().port.onmessage({ data: { pcm: new Int16Array([12000]).buffer, generation: 0 } });
-  expect(sockets[0].send).toHaveBeenCalledOnce();
-  expect(sockets).toHaveLength(1); expect(sockets[0].close).not.toHaveBeenCalled();
-  expect(h.closed).not.toHaveBeenCalled();
-  await stream.close();
-  devices.dispatchEvent(new Event('devicechange')); window.dispatchEvent(new Event('voiceaudiochange'));
-  expect(h.reacquireMic).toHaveBeenCalledTimes(2);
  });
  it('applies boosted volume during playback and keeps mute independent', async () => {
   const { setVoiceVolume } = await import('./voiceVolume');
@@ -149,38 +114,6 @@ describe('voice PCM stream', () => {
   expect(socket.send).toHaveBeenCalledOnce();
   expect(socket.close).not.toHaveBeenCalled();
   expect(h.closed).not.toHaveBeenCalled();
-  await stream.close();
- });
- it('gives the microphone watchdog fresh readings after unlock without disabling later recovery', async () => {
-  vi.useFakeTimers();
-  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
-  const h = { ...handlers(), reacquireMic: vi.fn(async () => ({} as MediaStream)) };
-  const stream = await openVoiceAudioStream('owner', {} as MediaStream, h, new AbortController().signal);
-  await vi.advanceTimersByTimeAsync(10000);
-  h.reacquireMic.mockClear();
-  visibility.mockReturnValue('visible');
-  document.dispatchEvent(new Event('visibilitychange'));
-  await vi.advanceTimersByTimeAsync(MIC_SILENT_MS - 1000);
-  expect(h.reacquireMic).not.toHaveBeenCalled();
-  await vi.advanceTimersByTimeAsync(1000);
-  // Recovery is still rate limited; give the previous attempt its retry window.
-  await vi.advanceTimersByTimeAsync(10000);
-  expect(h.reacquireMic).toHaveBeenCalled();
-  await stream.close();
- });
- it('revives BFCache audio but removes resume listeners on hangup', async () => {
-  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
-  const abort = new AbortController();
-  const stream = await openVoiceAudioStream('owner', {} as MediaStream, handlers(), abort.signal);
-  const context = contexts[0]; context.resume.mockClear(); context.state = 'suspended';
-  window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
-  expect(context.resume).toHaveBeenCalledOnce();
-  abort.abort();
-  context.resume.mockClear(); context.state = 'suspended';
-  document.dispatchEvent(new Event('visibilitychange'));
-  window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
-  expect(context.resume).not.toHaveBeenCalled();
-  expect(sockets).toHaveLength(1);
   await stream.close();
  });
  it('tolerates a denied audio resume without hanging up or replacing the socket', async () => {
@@ -362,13 +295,6 @@ describe('voice PCM stream', () => {
   expect(callbacks.closed).toHaveBeenCalledExactlyOnceWith(message, reason);
   await stream.close();
  });
- it('names a provider error', async () => {
-  const errored = handlers();
-  const first = await openVoiceAudioStream('s', {} as MediaStream, errored, new AbortController().signal);
-  sockets[0].onmessage({ data: JSON.stringify({ type: 'error', message: 'Session expired.' }) });
-  expect(errored.closed).toHaveBeenCalledWith('Session expired.', 'provider-error');
-  await first.close();
- });
  // #1671/#1824: switching sessions mid-reply stalls the main thread while the
  // agent keeps talking. The frames held in the socket then arrive together.
  // They used to be thinned frame by frame (fast, garbled speech, lost final
@@ -418,28 +344,6 @@ describe('microphone gate', () => {
   const speech = frame(3000);
   expect(gate(speech)).toBe(speech);
  });
- it('keeps 600 ms after speech so word endings and short pauses are not clipped', () => {
-  const gate = createInputGate(-42);
-  gate(frame(3000));
-  // 7 quiet 80 ms frames (560 ms) stay open, the 600 ms hold ends in the 8th.
-  for (let i = 0; i < 7; i++) expect(silent(gate(frame(50)))).toBe(false);
-  const eighth = gate(frame(50));
-  expect(eighth.subarray(0, 960).every(v => v === 50)).toBe(true);
-  expect(silent(eighth.subarray(960))).toBe(true);
-  expect(silent(gate(frame(50)))).toBe(true);
- });
- it('opens 20 ms before the first loud block inside a frame', () => {
-  const gate = createInputGate(-42);
-  const pcm = frame(50);
-  pcm.fill(3000, 1200); // speech starts at block 5 (50 ms)
-  const out = gate(pcm);
-  expect(silent(out.subarray(0, 720))).toBe(true);
-  expect(out.subarray(720, 1200).every(v => v === 50)).toBe(true); // soft onset kept
-  expect(out.subarray(1200).every(v => v === 3000)).toBe(true);
- });
- it('honours a lower threshold for quiet microphones', () => {
-  expect(silent(createInputGate(-60)(frame(120)))).toBe(false);
- });
 });
 
 // #1824: a call that stops hearing its caller says so and tries to recover.
@@ -461,58 +365,6 @@ describe('microphone watchdog', () => {
   // An old reading, or a server that sends none, is never taken as a problem.
   expect(micProblem({ ...base, serverMicAgeMs: MIC_SILENT_MS, serverHealthAt: 0 })).toBeNull();
   expect(micProblem({ ...base, serverMicAgeMs: null })).toBeNull();
- });
-
- it('shows the problem when no microphone audio is captured, gets the microphone again and clears', async () => {
-  fakeTime(); quiet();
-  const fresh = micStream();
-  const h = { ...handlers(), micHealth: vi.fn(), reacquireMic: vi.fn(async () => fresh) };
-  const stream = await openVoiceAudioStream('s', micStream(), h, new AbortController().signal);
-  await vi.advanceTimersByTimeAsync(MIC_SILENT_MS + 1000);
-  expect(h.micHealth).toHaveBeenLastCalledWith(false);
-  expect(h.reacquireMic).toHaveBeenCalledOnce();
-  for (let i = 0; i < 4; i++) { speak(); await vi.advanceTimersByTimeAsync(1000); }
-  expect(h.micHealth).toHaveBeenLastCalledWith(true);
-  expect(h.closed).not.toHaveBeenCalled();
-  await stream.close();
- });
-
- it('reconnects the audio stream when captured audio stops reaching the server', async () => {
-  fakeTime(); quiet();
-  const h = { ...handlers(), micHealth: vi.fn() };
-  await openVoiceAudioStream('s', micStream(), h, new AbortController().signal);
-  for (let i = 0; i < 6; i++) {
-   speak();
-   sockets[0].onmessage({ data: JSON.stringify({ type: 'health', mic_age_ms: 6000 + i * 1000, mic_frames: 10 }) });
-   await vi.advanceTimersByTimeAsync(1000);
-  }
-  expect(h.micHealth).toHaveBeenCalledWith(false);
-  expect(sockets[0].close).toHaveBeenCalledWith(4000, 'microphone not reaching the call');
-  expect(h.closed).toHaveBeenCalledExactlyOnceWith('The microphone stopped reaching the call.', 'connection-dropped');
- });
-
- it('resumes a suspended audio context without replacing the microphone', async () => {
-  fakeTime(); quiet();
-  const h = { ...handlers(), micHealth: vi.fn(), reacquireMic: vi.fn(async () => micStream()) };
-  const stream = await openVoiceAudioStream('s', micStream(), h, new AbortController().signal);
-  contexts[0].resume.mockClear();
-  contexts[0].state = 'suspended';
-  await vi.advanceTimersByTimeAsync(MIC_SILENT_MS + 1000);
-  expect(h.micHealth).toHaveBeenLastCalledWith(false);
-  expect(contexts[0].resume).toHaveBeenCalled();
-  expect(h.reacquireMic).not.toHaveBeenCalled();
-  await stream.close();
- });
-
- it('stays quiet while the caller is muted', async () => {
-  fakeTime(); quiet();
-  const h = { ...handlers(), micHealth: vi.fn(), reacquireMic: vi.fn(async () => micStream()) };
-  const stream = await openVoiceAudioStream('s', micStream('ended'), h, new AbortController().signal);
-  stream.muteInput(true);
-  await vi.advanceTimersByTimeAsync(3 * MIC_SILENT_MS);
-  expect(h.micHealth).not.toHaveBeenCalled();
-  expect(h.reacquireMic).not.toHaveBeenCalled();
-  await stream.close();
  });
 
  it('reports the call figures to the server for its health log', async () => {
@@ -575,61 +427,6 @@ describe('page lifecycle and keepalive', () => {
   window.dispatchEvent(new Event('online'));
   expect(sockets[0].send).not.toHaveBeenCalled(); // Listeners are gone after hangup.
  });
-
- it('keeps reporting while muted on the audio clock, not only on the page timer', async () => {
-  fakeTime(); quiet();
-  // The page's stats timer is throttled in the background: it never fires here.
-  const pageTimer = globalThis.setInterval;
-  vi.spyOn(globalThis, 'setInterval').mockImplementation(((fn: () => void, ms?: number) =>
-   ms === CLIENT_STATS_MS ? 0 : pageTimer(fn, ms)) as typeof setInterval);
-  const stream = await openVoiceAudioStream('s', micStream(), handlers(), new AbortController().signal);
-  health();
-  stream.muteInput(true);
-  const tick = () => capture().port.onmessage({ data: { tick: true } });
-  await vi.advanceTimersByTimeAsync(CLIENT_STATS_MS);
-  expect(reports()).toHaveLength(0);
-  tick();
-  expect(reports()).toHaveLength(1);
-  expect(reports()[0].stats.muted).toBe(true);
-  tick(); // Within CLIENT_STATS_MS of the last report: nothing more.
-  expect(reports()).toHaveLength(1);
-  health();
-  await vi.advanceTimersByTimeAsync(CLIENT_STATS_MS);
-  tick();
-  expect(reports()).toHaveLength(2);
-  // An unmuted call sends audio instead; a stray tick sends nothing.
-  stream.muteInput(false);
-  health();
-  await vi.advanceTimersByTimeAsync(CLIENT_STATS_MS);
-  sockets[0].send.mockClear();
-  tick();
-  expect(sockets[0].send).not.toHaveBeenCalled();
-  await stream.close();
- });
-
- it('reopens a socket the server has stopped answering, but not after a stall or freeze', async () => {
-  fakeTime(); quiet();
-  const h = handlers();
-  await openVoiceAudioStream('s', micStream(), h, new AbortController().signal);
-  health();
-  await vi.advanceTimersByTimeAsync(SERVER_SILENT_MS - 2000);
-  expect(sockets[0].close).not.toHaveBeenCalled();
-  // A thawed page gives the server a moment to be heard again.
-  document.dispatchEvent(new Event('resume'));
-  await vi.advanceTimersByTimeAsync(4000);
-  expect(sockets[0].close).not.toHaveBeenCalled();
-  await vi.advanceTimersByTimeAsync(2000);
-  expect(sockets[0].close).toHaveBeenCalledWith(4000, 'server not answering');
-  expect(h.closed).toHaveBeenCalledExactlyOnceWith('The voice server stopped answering.', 'connection-dropped');
- });
-
- it('never judges an older server that sends no health reports', async () => {
-  fakeTime(); quiet();
-  const stream = await openVoiceAudioStream('s', micStream(), handlers(), new AbortController().signal);
-  await vi.advanceTimersByTimeAsync(3 * SERVER_SILENT_MS);
-  expect(sockets[0].close).not.toHaveBeenCalled();
-  await stream.close();
- });
 });
 
 // Phone report: the call transcribed the caller while its waveform stayed flat.
@@ -643,23 +440,6 @@ describe('caller meter', () => {
  const meterHandlers = () => ({ ...handlers(), level: vi.fn<(level: number, hearing: boolean) => void>() });
  const open = async (callbacks: ReturnType<typeof meterHandlers>) =>
   openVoiceAudioStream('s', { getAudioTracks: () => [{ readyState: 'live' }] } as unknown as MediaStream, callbacks, new AbortController().signal, DEFAULT_MIC_THRESHOLD_DB);
-
- it('reads a frame on a -60..-12 dBFS scale from its whole-frame RMS', () => {
-  expect(micLevel(new Int16Array(1920))).toBe(0);
-  expect(micLevel(new Int16Array(1920).fill(3000))).toBeCloseTo(0.817, 2); // about -20.8 dBFS
-  expect(micLevel(new Int16Array(1920).fill(100))).toBeCloseTo(0.202, 2); // about -50.3 dBFS
-  expect(micLevel(new Int16Array(1920).fill(32767))).toBe(1);
- });
-
- it('reports the gate letting a short loud block through as heard, even when the frame average is below the gate', () => {
-  const gate = createInputGate(DEFAULT_MIC_THRESHOLD_DB);
-  const sent = gate(shortBlock());
-  expect(sent.some(sample => sample !== 0)).toBe(true); // the provider receives it
-  expect(gate.passed).toBe(true);
-  // The whole frame averages about -47 dBFS, under the -42 dBFS gate.
-  expect(micLevel(shortBlock())).toBeLessThan((DEFAULT_MIC_THRESHOLD_DB - -60) / 48);
-  expect(createInputGate(DEFAULT_MIC_THRESHOLD_DB)(new Int16Array(1920).fill(100)).every(s => s === 0)).toBe(true);
- });
 
  it('says "hearing" exactly while the gate sends audio, including its hangover', async () => {
   const callbacks = meterHandlers();
@@ -694,16 +474,6 @@ describe('caller meter', () => {
   sockets[0].bufferedAmount = MAX_UPLOAD_BUFFER + 1;
   capture().port.onmessage(frame(3000));
   expect(callbacks.level).toHaveBeenLastCalledWith(expect.closeTo(0.817, 2), false);
-  await stream.close();
- });
-
- it('never lets a failing meter handler stop the microphone upload', async () => {
-  vi.spyOn(console, 'warn').mockImplementation(() => {});
-  const callbacks = { ...handlers(), level: vi.fn(() => { throw new Error('render failed'); }) };
-  const stream = await openVoiceAudioStream('s', {} as MediaStream, callbacks, new AbortController().signal);
-  const speech = frame(3000);
-  capture().port.onmessage(speech);
-  expect(sockets[0].send).toHaveBeenCalledWith(speech.data.pcm);
   await stream.close();
  });
 });

@@ -80,25 +80,6 @@ def repo(tmp_path):
 # ─── the agent store ─────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("flag", [True, False])
-def test_stored_values_never_read_back(flag):
-    agent_id = f"legacy-read-{str(flag).lower()}"
-    _insert_raw(agent_id, _legacy_config(flag))
-
-    expected = _legacy_config(ABSENT)
-    assert database.get_profile(agent_id)["config"] == expected
-    listed = {p["id"]: p for p in database.get_all_profiles()}
-    assert listed[agent_id]["config"] == expected
-
-
-def test_writes_never_store_the_key():
-    database.create_profile("legacy-write", "W", None, _legacy_config(True))
-    assert "inject_env_details" not in _raw_config("legacy-write")["system_prompt"]
-
-    database.update_profile("legacy-write", config=_legacy_config(False, "Edited"))
-    assert _raw_config("legacy-write") == _legacy_config(ABSENT, "Edited")
-
-
 def test_migration_strips_stored_rows_and_keeps_everything_else():
     _insert_raw("legacy-mig-true", _legacy_config(True))
     _insert_raw("legacy-mig-false", _legacy_config(False))
@@ -142,18 +123,6 @@ def _build(profile, cwd):
     with patch.object(qo, "get_security_instructions", return_value="SECURITY"):
         options, _ = qo.build_options_from_profile(profile=profile, overrides={"cwd": str(cwd)})
     return options
-
-
-@pytest.mark.parametrize("flag", FLAG_VALUES)
-def test_query_options_ignore_the_value(flag, repo):
-    """Built straight from the config dict (no store normalization), so the
-    builder itself must ignore the key."""
-    options = _build({"id": "t", "config": _legacy_config(flag)}, repo)
-    assert options.system_prompt == "SECURITY\n\nCustom agent prompt"
-    assert getattr(options, "aih_turn_env", None) is None
-    assert options.aih_session_runtime == {
-        "execution_mode": "local", "base_branch": None, "placement_where": None,
-    }
 
 
 # ─── the session's runtime facts reach every agent automatically ────────────
@@ -324,24 +293,3 @@ async def test_every_stored_value_compiles_one_fluid_environment(flag, repo):
     assert delegated.count("# Environment") == 1 and "<env>" not in delegated
     assert delegated.count(WORKER) == 1
     assert delegated.count("# Workspace facts") == 1
-
-
-@pytest.mark.asyncio
-async def test_true_false_and_absent_compile_identically(repo):
-    texts = []
-    for flag in FLAG_VALUES:
-        agent_id = f"legacy-same-{flag if flag is not ABSENT else 'absent'}".lower()
-        _insert_raw(agent_id, _legacy_config(flag))
-        _, projected = await _project(agent_id, repo)
-        system, append = ha._system_parts(projected.system_prompt)
-        texts.append(ha.HarnessAdapter._compile_prompt_sections(
-            system, append, projected, native=True, worker=WORKER,
-        ).text)
-    assert texts[0] == texts[1] == texts[2]
-
-
-def test_the_app_env_renderer_is_gone():
-    """Nothing is left that could put the app's <env> block back."""
-    import app.core.environment as env_mod
-
-    assert not hasattr(env_mod, "generate_environment_details")

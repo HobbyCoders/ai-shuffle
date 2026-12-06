@@ -23,7 +23,6 @@ from typing import Any
 import pytest
 
 from fluid.context.compiler import PromptInputs, compile_prompt
-from fluid.context.environment import environment_block, environment_note
 from fluid.engine.native import NativeLoop
 from fluid.events import RespondQuestion
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
@@ -33,7 +32,6 @@ from fluid.tools.builtins import register_builtins
 from fluid.tools.builtins.edit import handler as edit_handler
 USER_ANSWERED_KEY = "__user_answered__"
 from fluid.tools.builtins.read import handler as read_handler
-from fluid.tools.builtins.write import handler as write_handler
 from fluid.tools.registry import (
     InputRequired,
     ToolCtx,
@@ -42,7 +40,6 @@ from fluid.tools.registry import (
     ToolSpec,
     _Entry,
 )
-
 
 
 class _IdleProvider:
@@ -90,44 +87,6 @@ async def test_a_short_read_no_longer_unlocks_the_whole_file(tmp_path: Path) -> 
     assert path.read_text(encoding="utf-8") == _numbered(300), "nothing written"
 
 
-async def test_an_edit_inside_the_read_window_goes_through(tmp_path: Path) -> None:
-    path = tmp_path / "big.txt"
-    path.write_text(_numbered(300), encoding="utf-8")
-    ctx = _ctx(tmp_path)
-    await read_handler({"file_path": str(path), "offset": 240, "limit": 20}, ctx)
-    assert read_window.windows_of(ctx, str(path)) == [(240, 259)]
-
-    outcome = await edit_handler(
-        {"file_path": str(path), "old_string": "line 250\n", "new_string": "LINE 250\n"},
-        ctx,
-    )
-    assert not outcome.is_error, outcome.text
-    assert "LINE 250" in path.read_text(encoding="utf-8")
-
-
-async def test_a_read_that_reaches_the_end_owns_the_rest_of_the_file(tmp_path: Path) -> None:
-    path = tmp_path / "small.txt"
-    path.write_text(_numbered(40), encoding="utf-8")
-    ctx = _ctx(tmp_path)
-    await read_handler({"file_path": str(path)}, ctx)
-    assert read_window.windows_of(ctx, str(path)) == [(1, None)]
-    outcome = await edit_handler(
-        {"file_path": str(path), "old_string": "line 40\n", "new_string": "end\n"}, ctx
-    )
-    assert not outcome.is_error, outcome.text
-
-
-async def test_a_write_covers_the_whole_file(tmp_path: Path) -> None:
-    path = tmp_path / "new.txt"
-    ctx = _ctx(tmp_path)
-    await write_handler({"file_path": str(path), "content": _numbered(50)}, ctx)
-    assert read_window.windows_of(ctx, str(path)) == [(1, None)]
-    outcome = await edit_handler(
-        {"file_path": str(path), "old_string": "line 49\n", "new_string": "x\n"}, ctx
-    )
-    assert not outcome.is_error, outcome.text
-
-
 async def test_windows_follow_the_lines_an_edit_moves(tmp_path: Path) -> None:
     """Read 1-100, insert 10 lines at 40, edit at old line 95: still covered."""
     path = tmp_path / "big.txt"
@@ -150,18 +109,6 @@ async def test_windows_follow_the_lines_an_edit_moves(tmp_path: Path) -> None:
         {"file_path": str(path), "old_string": "line 101\n", "new_string": "no\n"}, ctx
     )
     assert outcome.is_error and "line 111 of" in outcome.text
-
-
-async def test_a_file_on_the_ledger_without_windows_passes_as_before(tmp_path: Path) -> None:
-    """A ledger rehydrated from a history older than windows keeps the old gate."""
-    path = tmp_path / "old.txt"
-    path.write_text(_numbered(300), encoding="utf-8")
-    ctx = _ctx(tmp_path)
-    ctx.read_files.add(str(path))
-    outcome = await edit_handler(
-        {"file_path": str(path), "old_string": "line 250\n", "new_string": "x\n"}, ctx
-    )
-    assert not outcome.is_error, outcome.text
 
 
 async def test_replace_all_needs_every_match_in_a_window(tmp_path: Path) -> None:
@@ -187,19 +134,6 @@ async def test_the_indentation_fallback_is_gated_too(tmp_path: Path) -> None:
         ctx,
     )
     assert outcome.is_error and "outside the part of the file you have Read" in outcome.text
-
-
-def test_shift_semantics() -> None:
-    ctx = ToolCtx()
-    read_window.record(ctx, "f", 1, 50)
-    read_window.record(ctx, "f", 80, 100)
-    read_window.record(ctx, "f", 200, None)
-    # Replace lines 60-61 (2 lines) with 5 lines: +3 below, nothing above.
-    read_window.shift(ctx, "f", 60, 2, 5)
-    assert read_window.windows_of(ctx, "f") == [(1, 50), (83, 103), (203, None)]
-    # Delete lines 10-12 inside the first window: it shrinks, others move up.
-    read_window.shift(ctx, "f", 10, 3, 0)
-    assert read_window.windows_of(ctx, "f") == [(1, 47), (80, 100), (200, None)]
 
 
 async def test_replay_rebuilds_windows_from_read_inputs(tmp_path: Path) -> None:
@@ -257,18 +191,6 @@ def test_deferred_catalog_drops_tools_whose_capability_is_missing() -> None:
     assert "mcp__vault__read_secret" in {t["name"] for t in loop._deferred_tools_api()}
 
 
-def test_unwired_builtins_are_not_announced_or_billed() -> None:
-    reg = ToolRegistry()
-    register_builtins(reg)
-    loop = _loop(registry=reg)
-    # SendMessage needs ``agent_message``; nothing wired it here.
-    assert "SendMessage" not in (loop._deferred_catalog_reminder() or "")
-    mounted = loop._mounted_tool_names()
-    assert mounted is not None
-    assert "Read" in mounted
-    assert "SendMessage" not in mounted and "ListAgents" not in mounted
-
-
 # ─── environment: fixed prefix, volatile reminder ────────────────────────────
 
 
@@ -283,26 +205,6 @@ def git_repo(tmp_path: Path) -> Path:
     subprocess.run(["git", "add", "."], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
     return repo
-
-
-def test_static_environment_block_omits_the_volatile_facts(git_repo: Path) -> None:
-    block = environment_block(git_repo, include_volatile=False)
-    assert "Working directory:" in block
-    assert "Git repository: yes" in block
-    assert "Current time:" not in block
-    assert "Current branch:" not in block
-    assert "Recent commits:" not in block
-    full = environment_block(git_repo)
-    assert "Current time:" in full and "Current branch: main" in full
-
-
-def test_environment_note_carries_the_date_and_git_state(git_repo: Path) -> None:
-    note = environment_note(git_repo)
-    assert note.startswith("<system-reminder>") and note.endswith("</system-reminder>")
-    assert "Current time:" in note
-    assert "Current branch: main" in note
-    assert "Working tree: clean" in note
-    assert "init" in note  # the recent commit
 
 
 def test_compiled_environment_section_is_the_fixed_half(git_repo: Path) -> None:

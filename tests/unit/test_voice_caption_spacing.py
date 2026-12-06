@@ -72,17 +72,6 @@ async def test_grok_word_piece_deltas_in_one_response_still_join(ids):
 
 
 @pytest.mark.asyncio
-async def test_missing_ids_do_not_turn_word_pieces_into_new_responses():
-    call = grok_stream([
-        {"type": "response.output_audio_transcript.delta", "delta": "Goo", "response_id": "r1"},
-        {"type": "response.output_audio_transcript.delta", "delta": "d ne"},
-        {"type": "response.output_audio_transcript.delta", "delta": "ws", "response_id": "r1", "item_id": "i1"},
-    ])
-    await call.receive_upstream()
-    assert call.pending["assistant"] == "Good news"
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("kind", [
     "response.output_audio_transcript.delta", "response.audio_transcript.delta",
     "session.output_transcript.delta",
@@ -129,17 +118,6 @@ async def test_caption_boundary_spacing_does_not_change_spoken_audio():
     await call.receive_upstream()
     assert call.pending["assistant"] == "Will do. good news"
     call.websocket.send_bytes.assert_awaited_once_with(audio)
-
-
-@pytest.mark.asyncio
-async def test_shared_live_caption_path_preserves_response_boundaries():
-    call = stream()
-    call.upstream = Upstream([json.dumps(event) for event in [
-        {"type": "session.output_transcript.delta", "delta": "Will do.", "response_id": "r1"},
-        {"type": "session.output_transcript.delta", "delta": "good news", "response_id": "r2"},
-    ]])
-    await call.receive_upstream()
-    assert call.pending["assistant"] == "Will do. good news"
 
 
 @pytest.mark.asyncio

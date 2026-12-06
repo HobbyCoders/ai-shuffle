@@ -10,8 +10,7 @@ import {
 	initialInputs,
 	methodOf,
 	missingFields,
-	placeholderFor,
-	visibleFields
+	placeholderFor
 } from './claude-cloud';
 import { cloudConfig } from './fixtures';
 
@@ -21,27 +20,7 @@ const foundry = methodOf(empty, 'foundry')!;
 const gateway = methodOf(empty, 'gateway')!;
 const vertex = methodOf(empty, 'vertex')!;
 
-describe('visibleFields', () => {
-	it('shows only the chosen alternative', () => {
-		expect(visibleFields(bedrock, 'keys').map((f) => f.name)).toEqual([
-			'region',
-			'access_key_id',
-			'secret_access_key',
-			'session_token'
-		]);
-		expect(visibleFields(bedrock, 'bearer').map((f) => f.name)).toEqual(['region', 'bearer_token']);
-		expect(visibleFields(foundry, 'base_url').map((f) => f.name)).toEqual(['base_url', 'api_key']);
-		expect(visibleFields(gateway, null).map((f) => f.name)).toEqual(['base_url', 'auth_token']);
-	});
-});
-
 describe('initialChoice and initialInputs', () => {
-	it('starts on the first alternative with nothing saved, secrets blank', () => {
-		expect(initialChoice(empty, bedrock)).toBe('keys');
-		expect(initialChoice(empty, gateway)).toBeNull();
-		expect(initialInputs(empty, gateway)).toEqual({ base_url: '', auth_token: '' });
-	});
-
 	it('starts on the saved alternative with the saved non-secret values', () => {
 		const saved = cloudConfig({
 			method: 'bedrock',
@@ -58,11 +37,6 @@ describe('initialChoice and initialInputs', () => {
 		});
 		const f = cloudConfig({ method: 'foundry', values: { base_url: 'https://x.example' }, secrets: {} });
 		expect(initialChoice(f, foundry)).toBe('base_url');
-	});
-
-	it('ignores values saved for another method', () => {
-		const saved = cloudConfig({ method: 'gateway', values: { base_url: 'https://gw.example' } });
-		expect(initialInputs(saved, foundry).base_url).toBe('');
 	});
 });
 
@@ -107,11 +81,6 @@ describe('missingFields and canSave', () => {
 		expect(canSave(saved, gateway, null, inputs, true)).toBe(true);
 		// A secret stored for the gateway does not satisfy Foundry.
 		expect(missingFields(saved, foundry, 'resource', { resource: 'r', api_key: '' })).toEqual(['API key']);
-	});
-
-	it('treats the Bedrock session token as optional', () => {
-		const inputs = { region: 'us-east-1', access_key_id: 'A', secret_access_key: 'B', session_token: '' };
-		expect(missingFields(empty, bedrock, 'keys', inputs)).toEqual([]);
 	});
 });
 

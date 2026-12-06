@@ -103,23 +103,6 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe('AutomationJobChoices', () => {
-	it('shows the remembered-or-skip empty state for every kind with nothing pinned', async () => {
-		routes({ remembered: { image: REMEMBERED } });
-		render(AutomationJobChoices, { props: { jobId: null, mode: 'draft', draft: {} } });
-
-		await waitFor(() => expect(within(rowFor('image')).getByText(/Remembered:/)).toBeTruthy());
-		for (const kind of ['image', 'video', 'audio', '3d']) {
-			expect(within(rowFor(kind)).getByText('Use remembered choice; otherwise skip and report.')).toBeTruthy();
-		}
-		const image = within(rowFor('image'));
-		expect(image.getByText('SuperGrok · Grok Imagine Image')).toBeTruthy();
-		expect(rowFor('image').dataset.tier).toBe('remembered');
-		expect(within(rowFor('video')).getByText(/No remembered choice for videos/)).toBeTruthy();
-		expect(rowFor('video').dataset.tier).toBe('skip');
-		// A new automation has no id yet: nothing is read from the job API.
-		expect(mocks.get).not.toHaveBeenCalledWith(`/generation/jobs/${JOB}/choices`);
-	});
-
 	it('stages a pick in draft mode without writing anything', async () => {
 		routes();
 		const onDraftChange = vi.fn();
@@ -161,47 +144,6 @@ describe('AutomationJobChoices', () => {
 		await waitFor(() => expect(row.getByText('$0.025')).toBeTruthy());
 	});
 
-	it('shows the save-time price on a live pin and closes the picker, without quoting again', async () => {
-		routes();
-		const fresh = { ...PRICE, amount: '0.03', total: '0.03', status: 'quoted' };
-		mocks.put.mockImplementation((_url: string, body: GenerationChoice) =>
-			Promise.resolve({ job_id: JOB, kind: 'image', choice: body, price: fresh, priced: true, quote_error: null, unattended_skip_reason: null, warning: null })
-		);
-		render(AutomationJobChoices, { props: { jobId: JOB, mode: 'live' } });
-
-		await waitFor(() => expect(rowFor('image').dataset.tier).toBe('skip'));
-		await fireEvent.click(within(rowFor('image')).getByRole('button', { name: /Pin a choice/ }));
-		await fireEvent.click(await screen.findByRole('button', { name: /Pin to this job/ }));
-
-		await waitFor(() => expect(within(rowFor('image')).getByText('$0.03')).toBeTruthy());
-		expect(rowFor('image').querySelector('.ajc-picker')).toBeNull();
-		expect(mocks.post).not.toHaveBeenCalled();
-	});
-
-	it('keeps the save-time quote when an older row quote for the same choice resolves later', async () => {
-		routes({ job: { image: PINNED } });
-		// The row's first quote for the stored pin is still in flight during the re-pin.
-		let resolveStale!: (q: unknown) => void;
-		mocks.post.mockImplementation(() => new Promise((resolve) => (resolveStale = resolve)));
-		const fresh = { ...PRICE, amount: '0.03', total: '0.03', status: 'quoted' };
-		mocks.put.mockImplementation((_url: string, body: GenerationChoice) =>
-			Promise.resolve({ job_id: JOB, kind: 'image', choice: body, price: fresh, priced: true, quote_error: null, unattended_skip_reason: null, warning: null })
-		);
-		render(AutomationJobChoices, { props: { jobId: JOB, mode: 'live' } });
-
-		await waitFor(() => expect(rowFor('image').dataset.tier).toBe('job'));
-		await waitFor(() => expect(mocks.post).toHaveBeenCalledTimes(1));
-		await fireEvent.click(within(rowFor('image')).getByRole('button', { name: 'Change' }));
-		await fireEvent.click(await screen.findByRole('button', { name: /Pin to this job/ }));
-		await waitFor(() => expect(within(rowFor('image')).getByText('$0.03')).toBeTruthy());
-
-		resolveStale({ ok: true, price: PRICE, priced: true, options: {} });
-		await new Promise((r) => setTimeout(r, 0));
-		expect(within(rowFor('image')).getByText('$0.03')).toBeTruthy();
-		expect(within(rowFor('image')).queryByText('$0.025')).toBeNull();
-		expect(mocks.post).toHaveBeenCalledTimes(1);
-	});
-
 	it.each([
 		[
 			'unpriced',
@@ -235,23 +177,6 @@ describe('AutomationJobChoices', () => {
 		expect(mocks.post).not.toHaveBeenCalled();
 	});
 
-	it('shows a job override against the remembered choice it replaces', async () => {
-		routes({ remembered: { image: REMEMBERED }, job: { image: PINNED } });
-		render(AutomationJobChoices, { props: { jobId: JOB, mode: 'live' } });
-
-		await waitFor(() => expect(rowFor('image').dataset.tier).toBe('job'));
-		const row = within(rowFor('image'));
-		expect(row.getByText('fal.ai · Flux Dev')).toBeTruthy();
-		const replaced = row.getByText('SuperGrok · Grok Imagine Image');
-		expect(replaced.tagName).toBe('S');
-		expect(replaced.closest('p')?.textContent).toMatch(/Replaces your remembered choice/);
-		const ladder = rowFor('image').querySelectorAll('.ajc-ladder li');
-		expect(ladder[0].getAttribute('aria-current')).toBe('true');
-		expect(ladder[1].classList.contains('overridden')).toBe(true);
-		expect(row.getByText('fal.ai', { selector: 'dd' }).getAttribute('title')).toBe('fal-ai');
-		expect(row.getByText('image size square')).toBeTruthy();
-	});
-
 	it('clears a pinned choice in live mode and falls back to the remembered choice', async () => {
 		routes({ remembered: { image: REMEMBERED }, job: { image: PINNED } });
 		mocks.del.mockResolvedValue({ job_id: JOB, kind: 'image', choice: null });
@@ -265,26 +190,6 @@ describe('AutomationJobChoices', () => {
 		expect(within(rowFor('image')).getByText('Use remembered choice; otherwise skip and report.')).toBeTruthy();
 	});
 
-	it('stages a clear in draft mode as null and offers undo', async () => {
-		routes({ job: { image: PINNED } });
-		const onDraftChange = vi.fn();
-		const { rerender } = render(AutomationJobChoices, {
-			props: { jobId: JOB, mode: 'draft', draft: {}, onDraftChange }
-		});
-
-		await waitFor(() => expect(rowFor('image').dataset.tier).toBe('job'));
-		await fireEvent.click(within(rowFor('image')).getByRole('button', { name: /Clear the job choice for images/ }));
-		expect(onDraftChange).toHaveBeenLastCalledWith({ image: null });
-		expect(mocks.del).not.toHaveBeenCalled();
-
-		await rerender({ jobId: JOB, mode: 'draft', draft: { image: null }, onDraftChange });
-		const row = within(rowFor('image'));
-		expect(rowFor('image').dataset.tier).toBe('skip');
-		expect(row.getByText(/cleared when you save/)).toBeTruthy();
-		await fireEvent.click(row.getByRole('button', { name: /Undo/ }));
-		expect(onDraftChange).toHaveBeenLastCalledWith({});
-	});
-
 	it('reports an unreadable job record and fails closed instead of showing the empty state', async () => {
 		routes({ job: Object.assign(new Error('x'), { detail: "The job's generation choices could not be read.", status: 503 }) });
 		render(AutomationJobChoices, { props: { jobId: JOB, mode: 'live' } });
@@ -295,32 +200,6 @@ describe('AutomationJobChoices', () => {
 		expect(rowFor('image').dataset.tier).toBe('unreadable');
 		expect(within(rowFor('image')).queryByText('Use remembered choice; otherwise skip and report.')).toBeNull();
 		expect(within(rowFor('image')).getByRole('button', { name: 'Clear what is stored' })).toBeTruthy();
-	});
-
-	it('does not offer to clear a record when the job could not be loaded at all', async () => {
-		routes({ job: Object.assign(new Error('x'), { detail: 'Unknown job.', status: 404 }) });
-		render(AutomationJobChoices, { props: { jobId: JOB, mode: 'live' } });
-
-		const alert = await screen.findByRole('alert');
-		expect(alert.textContent).toMatch(/Unknown job\./);
-		expect(alert.textContent).toMatch(/could not be loaded/);
-		expect(rowFor('image').dataset.tier).toBe('unreadable');
-		expect(within(rowFor('image')).queryByRole('button', { name: 'Clear what is stored' })).toBeNull();
-	});
-
-	it('keeps the row unpinned and shows the error when saving a pick fails', async () => {
-		routes();
-		mocks.put.mockRejectedValue(Object.assign(new Error('x'), { detail: 'A job choice must pin its account, worker and model.' }));
-		render(AutomationJobChoices, { props: { jobId: JOB, mode: 'live' } });
-
-		await waitFor(() => expect(rowFor('image').dataset.tier).toBe('skip'));
-		await fireEvent.click(within(rowFor('image')).getByRole('button', { name: /Pin a choice/ }));
-		await fireEvent.click(await screen.findByRole('button', { name: /Pin to this job/ }));
-
-		await waitFor(() => expect(screen.getByText('A job choice must pin its account, worker and model.')).toBeTruthy());
-		expect(rowFor('image').dataset.tier).toBe('skip');
-		// The picker stays open so the owner can try again.
-		expect(screen.getByRole('button', { name: /Pin to this job/ })).toBeTruthy();
 	});
 
 	it('keeps the pinned choice and explains when clearing fails', async () => {

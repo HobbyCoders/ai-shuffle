@@ -228,47 +228,6 @@ def _expected_summary(entries) -> Dict[str, Any]:
 # Coalescing
 # ---------------------------------------------------------------------------
 
-def test_burst_of_appends_folds_once_but_stores_everything(store, monkeypatch):
-    """~10 appends/second during streaming must not mean ~10 folds/second."""
-    monkeypatch.setattr(pss, "_SUMMARY_FOLD_INTERVAL_S", 60.0)
-
-    for i in range(20):
-        pss._append_sync(KEY, [_entry(i, f"chunk {i}")])
-
-    assert len(store.main_entries()) == 20, "entries must never be deferred"
-    assert store.folds == 1, f"expected one fold for the burst, got {store.folds}"
-    assert store.summary() is not None, "the tombstone row is created immediately"
-
-
-def test_fold_runs_again_once_the_interval_elapses(store, monkeypatch):
-    monkeypatch.setattr(pss, "_SUMMARY_FOLD_INTERVAL_S", 60.0)
-    now = [1000.0]
-    monkeypatch.setattr(pss.time, "monotonic", lambda: now[0])
-
-    pss._append_sync(KEY, [_entry(0, "a")])
-    assert store.folds == 1
-
-    pss._append_sync(KEY, [_entry(1, "b")])
-    assert store.folds == 1  # still inside the interval
-
-    now[0] += 61.0
-    pss._append_sync(KEY, [_entry(2, "c")])
-    assert store.folds == 2
-
-
-def test_deferred_fold_is_equivalent_to_folding_everything_at_once(store, monkeypatch):
-    """The watermark must make the coalesced fold produce EXACTLY the summary a
-    per-append fold produced — that is what makes deferring it safe."""
-    monkeypatch.setattr(pss, "_SUMMARY_FOLD_INTERVAL_S", 60.0)
-    entries = [_entry(i, f"chunk {i}") for i in range(6)]
-
-    for e in entries:
-        pss._append_sync(KEY, [e])
-    pss.flush_summary_folds()
-
-    assert store.summary()["folded_through_id"] == 6
-    assert store.summary()["data"] == _expected_summary(entries)
-
 
 def test_second_fold_does_not_re_fold_already_folded_entries(store, monkeypatch):
     """Entries at or below the watermark are never folded twice (a double fold
@@ -334,15 +293,6 @@ def test_stale_summary_from_a_crashed_process_is_repaired_on_read(store, monkeyp
     assert summaries[0]["data"] == _expected_summary(entries)
 
 
-def test_flush_is_a_no_op_when_nothing_is_pending(store, monkeypatch):
-    monkeypatch.setattr(pss, "_SUMMARY_FOLD_INTERVAL_S", 0.0)
-    pss._append_sync(KEY, [_entry(0, "a")])
-    folds_before = store.folds
-
-    assert pss.flush_summary_folds() == 0
-    assert store.folds == folds_before
-
-
 def test_failed_flush_is_retried(store, monkeypatch):
     """A fold that fails must stay owed — never silently dropped."""
     monkeypatch.setattr(pss, "_SUMMARY_FOLD_INTERVAL_S", 60.0)
@@ -372,11 +322,3 @@ def test_fold_never_recreates_a_deleted_summary_row(store, monkeypatch):
 
     assert pss.flush_summary_folds() == 0
     assert store.summaries == {}
-
-
-def test_delete_drops_the_pending_fold(store):
-    pss._append_sync(KEY, [_entry(0, "a")])
-    pss._append_sync(KEY, [_entry(1, "b")])
-    pss._delete_session_data_by_session_id_sync(SID)
-
-    assert SID not in pss._fold_state

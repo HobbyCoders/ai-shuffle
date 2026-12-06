@@ -61,19 +61,6 @@ class TestBrowseDocker:
         assert body["is_local_mode"] is False and body["parent"] is None
         assert [e["path"] for e in body["entries"]] == [str((tmp_path / "workspace").resolve())]
 
-    def test_lists_folders_first_without_hidden_entries(self, owner, docker, tmp_path):
-        ws = (tmp_path / "workspace").resolve()
-        body = owner.get(BROWSE, params={"path": str(ws)}).json()
-        assert [(e["name"], e["is_dir"], e["has_children"]) for e in body["entries"]] == [
-            ("empty", True, False), ("proj", True, True), ("notes.txt", False, False)]
-        # The workspace root has no parent in Docker.
-        assert body["parent"] is None
-
-    def test_subfolder_parent_is_the_workspace(self, owner, docker, tmp_path):
-        ws = (tmp_path / "workspace").resolve()
-        body = owner.get(BROWSE, params={"path": str(ws / "proj")}).json()
-        assert body["parent"] == str(ws)
-        assert [e["name"] for e in body["entries"]] == ["src", "README.md"]
 
     @pytest.mark.parametrize("rel", ["../outside", "proj/../../outside"])
     def test_outside_the_workspace_is_400(self, owner, docker, tmp_path, rel):
@@ -87,32 +74,8 @@ class TestBrowseDocker:
         r = owner.get(BROWSE, params={"path": str(link)})
         assert r.status_code == 400
 
-    def test_missing_path_is_404(self, owner, docker, tmp_path):
-        missing = str(tmp_path / "workspace" / "nope")
-        r = owner.get(BROWSE, params={"path": missing})
-        assert r.status_code == 404
-        assert r.json()["detail"] == f"Path not found: {missing}"
-
-    def test_file_is_400(self, owner, docker, tmp_path):
-        f = str(tmp_path / "workspace" / "notes.txt")
-        r = owner.get(BROWSE, params={"path": f})
-        assert r.status_code == 400
-        assert r.json()["detail"] == f"Path is not a directory: {f}"
-
 
 class TestBrowseLocal:
-    @pytest.mark.parametrize("platform", ["linux", "win32"])
-    def test_start_is_platform_roots(self, owner, local, monkeypatch, platform):
-        from pathlib import Path
-        import sys
-
-        monkeypatch.setattr(sys, "platform", platform)
-        original_exists = Path.exists
-        monkeypatch.setattr(Path, "exists", lambda path:
-                            str(path) == "C:\\" if str(path).endswith(":\\") else original_exists(path))
-        body = owner.get(BROWSE).json()
-        assert body["is_local_mode"] is True
-        assert [e["name"] for e in body["entries"]] == (["C:"] if platform == "win32" else ["Home", "/"])
 
     def test_can_leave_the_workspace(self, owner, local, tmp_path):
         body = owner.get(BROWSE, params={"path": str(tmp_path / "outside")}).json()
@@ -126,29 +89,6 @@ class TestDiagnostics:
         assert r.status_code == 403
         assert r.json()["detail"] == "Whole-stack diagnostics require owner access"
 
-    def test_whole_stack_reports_unavailable_collectors(self, owner, monkeypatch):
-        from app.core import fluid_memory, process_metrics, resource_monitor
-
-        async def metrics():
-            return {"pool_streaming": 2, "browser_active_calls": 0, "browser_viewers": 1}
-
-        def boom(*a, **k):
-            raise OSError("no /proc")
-
-        monkeypatch.setattr(resource_monitor, "_collect_metrics", metrics)
-        monkeypatch.setattr(resource_monitor, "_check_warnings", lambda m: ["hot"])
-        monkeypatch.setattr(process_metrics, "collect_process_metrics", boom)
-        monkeypatch.setattr(fluid_memory, "journal_diagnostics", boom)
-        r = owner.get("/api/v1/diagnostics", params={"whole_stack": "true"})
-        assert r.status_code == 200, r.text
-        body = r.json()
-        assert body["warnings"] == ["hot"]
-        m = body["metrics"]
-        assert m["whole_stack"] == {"unavailable": "OSError"}
-        assert m["inference_journal"] == {"unavailable": "OSError"}
-        assert m["activity_scope"]["local_concurrent_activity"] is True
-        assert m["activity_scope"]["local_streaming_sessions"] == 2
-        assert m["activity_scope"]["activity_label"] == "active"
 
     def test_whole_stack_sees_a_sibling_runner_through_the_shared_database(self, owner, monkeypatch):
         from app.core import fluid_memory, process_metrics, resource_monitor

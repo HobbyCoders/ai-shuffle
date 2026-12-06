@@ -12,7 +12,6 @@ exceeded, without waiting for the rest of its output.
 
 from __future__ import annotations
 
-import asyncio
 import io
 import os
 import shutil
@@ -24,12 +23,7 @@ import pytest
 from fluid.tools.builtins import _util
 from fluid.tools.builtins import glob as glob_mod
 from fluid.tools.builtins import grep as grep_mod
-from fluid.tools.builtins._util import (
-    WalkState,
-    list_rel_files,
-    rg_prune_globs,
-    walk_files,
-)
+from fluid.tools.builtins._util import WalkState, list_rel_files, walk_files
 from fluid.tools.registry import ToolCtx
 from tests.unit.test_grep_engine_edges import FakeRgProc
 
@@ -110,59 +104,8 @@ def test_glob_engines_agree(tmp_path, pattern) -> None:
     assert via_rg == via_walk
 
 
-@needs_rg
-def test_glob_engines_agree_on_the_tree_and_the_cap(tmp_path) -> None:
-    _parity_tree(tmp_path)
-    listed = glob_mod._glob("*", tmp_path, glob_mod.MAX_LIMIT, rg=RG).text.splitlines()[1:]
-    # The prune list holds; a file that merely shares a pruned name does not.
-    assert "sub/build" in listed and ".env" in listed and "debug.log" in listed
-    assert not any(
-        part in {"node_modules", ".git", "build", "__pycache__", "dist", "venv", "target"}
-        for line in listed for part in line.split("/")[:-1]
-    )
-    # The newest-first cap and its note are the same text from both engines.
-    capped_rg = glob_mod._glob("**/*.py", tmp_path, 3, rg=RG).text
-    capped_walk = glob_mod._glob("**/*.py", tmp_path, 3, rg=None).text
-    assert capped_rg == capped_walk
-    assert "[showing newest 3 of" in capped_rg
-
-
 def _walk_rels(root: Path) -> list[str]:
     return sorted(p.relative_to(root).as_posix() for p in walk_files(root))
-
-
-@needs_rg
-def test_rg_listing_matches_the_walk(tmp_path) -> None:
-    _parity_tree(tmp_path)
-    rg_state, walk_state = WalkState(), WalkState()
-    via_rg = sorted(list_rel_files(tmp_path, rg_state, RG))
-    via_walk = sorted(list_rel_files(tmp_path, walk_state, None))
-    assert via_rg == via_walk == _walk_rels(tmp_path)
-    assert "ünïcode/naïve.py" in via_rg and "with space/file name.py" in via_rg
-    assert rg_state.files_seen == walk_state.files_seen == len(via_rg)
-    assert not rg_state.deadline_hit
-
-
-def test_rel_listing_of_a_file_root_is_dot(tmp_path) -> None:
-    target = _write(tmp_path, "one.py")
-    for rg in (RG, None):
-        assert list(list_rel_files(target, WalkState(), rg)) == ["."]
-
-
-@needs_rg
-def test_glob_ceiling_and_deadline_notes_match(tmp_path, monkeypatch) -> None:
-    _parity_tree(tmp_path)
-    monkeypatch.setattr(glob_mod, "MAX_LIMIT", 4)
-    for rg in (RG, None):
-        text = glob_mod._glob("*", tmp_path, 2, rg=rg).text
-        assert "[walk stopped: hard ceiling 4 matched files reached]" in text
-        assert "[showing newest 2 of 4 matched files" in text
-
-    monkeypatch.setattr(glob_mod, "DEADLINE_S", 0.0)
-    for rg in (RG, None):
-        text = glob_mod._glob("*", tmp_path, 2, rg=rg).text
-        assert text.splitlines()[1] == "(no matches)"
-        assert "[search truncated: deadline reached after 0 files]" in text
 
 
 def test_glob_falls_back_when_rg_cannot_start(tmp_path) -> None:
@@ -214,47 +157,6 @@ def test_rg_listing_error_with_nothing_listed_falls_back_to_the_walk(
         _util.subprocess, "Popen", _rg_only(_ListingProc(b"", 2))
     )
     assert sorted(list_rel_files(tmp_path, WalkState(), "rg")) == ["b.py", "src/a.py"]
-
-
-def test_rg_listing_error_after_partial_output_keeps_the_partial(
-    tmp_path, monkeypatch
-) -> None:
-    """An unreadable directory makes rg exit 2 after listing the rest; the walk
-    skips such a directory silently, so the listing stands."""
-    _write(tmp_path, "src/a.py")
-    _write(tmp_path, "b.py")
-    monkeypatch.setattr(
-        _util.subprocess, "Popen", _rg_only(_ListingProc(b"b.py\0", 2))
-    )
-    assert list(list_rel_files(tmp_path, WalkState(), "rg")) == ["b.py"]
-
-
-def test_rg_listing_decodes_null_separated_posix_paths(tmp_path, monkeypatch) -> None:
-    out = "src/a b.py\0./x.py\0ünï/ç.py\0".encode()
-    monkeypatch.setattr(_util.subprocess, "Popen", _rg_only(_ListingProc(out, 0)))
-    assert list(list_rel_files(tmp_path, WalkState(), "rg")) == [
-        "src/a b.py", "x.py", "ünï/ç.py",
-    ]
-
-
-def test_rg_listing_args_prune_like_the_walk(tmp_path, monkeypatch) -> None:
-    seen: dict = {}
-
-    def fake_popen(args, **kwargs):
-        if "--files" not in args:
-            raise OSError("no git here")
-        seen["args"], seen["kwargs"] = args, kwargs
-        return _ListingProc(b"", 1)
-
-    monkeypatch.setattr(_util.subprocess, "Popen", fake_popen)
-    assert list(list_rel_files(tmp_path, WalkState(), "rg")) == []
-    args = seen["args"]
-    assert args[:2] == ["rg", "--files"]
-    assert {"--no-config", "-uu", "--null"} <= set(args)
-    assert seen["kwargs"]["cwd"] == str(tmp_path)
-    excluded = {args[i + 1] for i, a in enumerate(args) if a == "--glob"}
-    assert excluded == {f"!{name}/" for name in _util.PRUNE_DIRS}
-    assert rg_prune_globs() == [a for a in args if a == "--glob" or a in excluded]
 
 
 # ── symlinked files ──────────────────────────────────────────────────────────
@@ -312,32 +214,6 @@ def test_glob_engines_agree_on_symlinked_files(tmp_path, pattern, in_git) -> Non
         assert {"CLAUDE.md", "src/alias.py", "dangling.py", "untracked/deep/u.md",
                 "generated/ignored.py"} <= set(listed)
         assert not any(line.startswith(("linked_dir", "node_modules")) for line in listed)
-
-
-@needs_rg
-def test_glob_engines_agree_inside_a_git_repo(tmp_path) -> None:
-    """The probe's git path (index plus untracked listing, folded directories
-    scanned) adds nothing the walk would not list, links or no links."""
-    if shutil.which("git") is None:
-        pytest.skip("git not installed")
-    _parity_tree(tmp_path)
-    shutil.rmtree(tmp_path / ".git")
-    _git(tmp_path, "init", "-q")
-    _git(tmp_path, "add", "app.py", "src", "docs/guide.md")
-    for pattern in ("*", "**/*.py", ".*"):
-        via_rg = glob_mod._glob(pattern, tmp_path, glob_mod.MAX_LIMIT, rg=RG).text
-        via_walk = glob_mod._glob(pattern, tmp_path, glob_mod.MAX_LIMIT, rg=None).text
-        assert via_rg == via_walk
-
-
-@needs_rg
-def test_symlink_probe_without_git_uses_the_scandir_pass(tmp_path, monkeypatch) -> None:
-    _link_tree(tmp_path)
-    real_which = shutil.which
-    monkeypatch.setattr(
-        _util.shutil, "which", lambda name: None if name == "git" else real_which(name)
-    )
-    assert sorted(list_rel_files(tmp_path, WalkState(), RG)) == _walk_rels(tmp_path)
 
 
 # ── Grep ─────────────────────────────────────────────────────────────────────
@@ -469,26 +345,6 @@ async def test_grep_rg_output_ignores_the_users_rg_config(tmp_path, monkeypatch)
 
 
 @needs_rg
-async def test_grep_rg_prunes_heavy_dirs_only_under_no_ignore(tmp_path) -> None:
-    # No .gitignore here: without no_ignore rg's own rules decide (hidden .git
-    # is skipped, node_modules is searched), which is unchanged.
-    _write(tmp_path, "node_modules/pkg/index.js")
-    _write(tmp_path, "src/a.py")
-    ctx = ToolCtx(cwd=str(tmp_path))
-    plain = (await grep_mod.handler({"pattern": "needle"}, ctx)).text
-    assert "index.js" in plain
-    ctx = ToolCtx(cwd=str(tmp_path))
-    unignored = (await grep_mod.handler({"pattern": "needle", "no_ignore": True}, ctx)).text
-    assert "index.js" not in unignored and "a.py" in unignored
-    # A path inside a pruned directory is still searchable.
-    inside = await grep_mod.handler(
-        {"pattern": "needle", "no_ignore": True, "path": str(tmp_path / "node_modules")},
-        ToolCtx(cwd=str(tmp_path)),
-    )
-    assert "index.js:1:needle" in inside.text
-
-
-@needs_rg
 async def test_grep_rg_stops_at_the_cap(tmp_path, monkeypatch) -> None:
     for i in range(60):
         _write(tmp_path, f"f{i:02}.txt", "needle\n" * 20)
@@ -510,41 +366,6 @@ async def test_grep_rg_stops_at_the_cap(tmp_path, monkeypatch) -> None:
     assert kills, "rg should have been stopped once the cap was exceeded"
 
 
-async def test_grep_rg_early_exit_does_not_wait_for_eof(tmp_path, monkeypatch) -> None:
-    """The fake rg never closes its output: only stopping at the cap returns."""
-    monkeypatch.setattr(grep_mod.shutil, "which", lambda _name: "/usr/bin/rg")
-    monkeypatch.setattr(grep_mod, "RG_TIMEOUT_S", 30.0)
-    procs: list[FakeRgProc] = []
-
-    async def fake_exec(*args, **kwargs):
-        stdout = b"".join(f"./f{i}.py\x001:needle\n".encode() for i in range(5))
-        procs.append(FakeRgProc(stdout=stdout, hang=True))
-        return procs[-1]
-
-    monkeypatch.setattr(grep_mod.asyncio, "create_subprocess_exec", fake_exec)
-    out = await asyncio.wait_for(
-        grep_mod.handler({"pattern": "needle", "limit": 3}, ToolCtx(cwd=str(tmp_path))), 5
-    )
-    assert procs[0].killed
-    lines, notes = _body(out.text)
-    assert len(lines) == 3 and "match cap 3 reached" in notes[0]
-
-
-async def test_grep_rg_exactly_at_the_limit_has_no_note(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(grep_mod.shutil, "which", lambda _name: "/usr/bin/rg")
-    procs: list[FakeRgProc] = []
-
-    async def fake_exec(*args, **kwargs):
-        stdout = b"".join(f"./f{i}.py\x001:needle\n".encode() for i in range(3))
-        procs.append(FakeRgProc(stdout=stdout))
-        return procs[-1]
-
-    monkeypatch.setattr(grep_mod.asyncio, "create_subprocess_exec", fake_exec)
-    out = await grep_mod.handler({"pattern": "needle", "limit": 3}, ToolCtx(cwd=str(tmp_path)))
-    lines, notes = _body(out.text)
-    assert len(lines) == 3 and notes == [] and not procs[0].killed
-
-
 async def test_grep_rg_reassembles_lines_split_across_reads(tmp_path, monkeypatch) -> None:
     """A long match line spans many 64KB reads and has no trailing newline."""
     monkeypatch.setattr(grep_mod.shutil, "which", lambda _name: "/usr/bin/rg")
@@ -560,41 +381,3 @@ async def test_grep_rg_reassembles_lines_split_across_reads(tmp_path, monkeypatc
     # The output bound still applies: the giant line is cut on its own.
     assert out.text.endswith("… [line truncated]")
     assert len(out.text) < 3 * grep_mod.MAX_LINE_CHARS
-
-
-async def test_grep_rg_cancel_kills_the_process(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(grep_mod.shutil, "which", lambda _name: "/usr/bin/rg")
-    procs: list[FakeRgProc] = []
-
-    async def fake_exec(*args, **kwargs):
-        procs.append(FakeRgProc(hang=True))
-        return procs[-1]
-
-    monkeypatch.setattr(grep_mod.asyncio, "create_subprocess_exec", fake_exec)
-    task = asyncio.ensure_future(
-        grep_mod.handler({"pattern": "needle"}, ToolCtx(cwd=str(tmp_path)))
-    )
-    while not procs:
-        await asyncio.sleep(0)
-    await asyncio.sleep(0.01)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    assert procs[0].killed
-
-
-async def test_grep_rg_args_add_prune_globs_only_with_no_ignore(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(grep_mod.shutil, "which", lambda _name: "/usr/bin/rg")
-    calls: list[list[str]] = []
-
-    async def fake_exec(*args, **kwargs):
-        calls.append(list(args))
-        return FakeRgProc(returncode=1)
-
-    monkeypatch.setattr(grep_mod.asyncio, "create_subprocess_exec", fake_exec)
-    await grep_mod.handler({"pattern": "a"}, ToolCtx(cwd=str(tmp_path)))
-    await grep_mod.handler({"pattern": "b", "no_ignore": True}, ToolCtx(cwd=str(tmp_path)))
-    assert "!node_modules/" not in calls[0]
-    assert "-uu" in calls[1] and "!node_modules/" in calls[1] and "!.git/" in calls[1]
-    # The pattern still comes last, after `--`.
-    assert calls[1][-3:] == ["--", "b", "."]

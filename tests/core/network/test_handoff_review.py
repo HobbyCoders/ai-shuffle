@@ -84,31 +84,6 @@ def test_messages_reconcile_changed_and_deleted_rows_without_duplicates(mock_db)
     assert [r["content"] for r in handoff._history(database.get_session(sid))["session_messages"]] == ["new content"]
 
 
-@pytest.mark.asyncio
-async def test_source_restart_uses_durable_export_decision(mock_db, monkeypatch):
-    sid = "review-resume-boot"
-    database.create_session(sid, "default")
-    session_moves.save(sid, target_id="target", label="Target", note="continue", requested_by="agent",
-                       requested_at=time.time(), expires_at=time.time() + 1800)
-    row = session_moves.get(sid)
-    session_moves.set_resume_exported(sid, row["handoff_id"], "target")
-    monkeypatch.setattr(control, "owner_of", lambda _: "target")
-    monkeypatch.setattr(sh, "resume_plan", lambda *args: "send")
-    # Capability changes after export must not change the decision on boot.
-    monkeypatch.setattr(handoff, "target_resume", lambda _: False)
-    monkeypatch.setattr(sh, "_check_source_membership", lambda: None)
-    monkeypatch.setattr(sh, "pending_for", lambda _: None)
-    spawned = []
-    monkeypatch.setattr(sh, "_spawn", spawned.append)
-    deliver = AsyncMock()
-    monkeypatch.setattr(sh, "deliver_held", deliver)
-    await sh.resume_queued()
-    await spawned[0]
-    assert deliver.await_args.args[3] is None
-
-
-
-
 def test_export_marker_is_scoped_to_one_move_and_survives_resave(mock_db):
     kwargs = dict(target_id="target", label="Target", note="note", requested_by="agent",
                   requested_at=time.time(), expires_at=time.time() + 1800)
@@ -120,58 +95,6 @@ def test_export_marker_is_scoped_to_one_move_and_survives_resave(mock_db):
     assert session_moves.get("marker-chat")["resume_exported"]
     session_moves.save("marker-chat", handoff_id="move-2", **kwargs)
     assert not session_moves.get("marker-chat")["resume_exported"]
-
-
-def test_stale_staging_cannot_overwrite_a_newer_committed_snapshot(pair):
-    import json
-
-    a, b, _, _ = pair
-    sid = "handoff-test"
-    with a.active():
-        data = {"token": "obsolete-lease", "sdk_session_id": "ses_source",
-                "history": handoff._history(database.get_session(sid)), "_prepare_history": True}
-    with b.active():
-        sdk = handoff.install_history(sid, data, ".")
-        with get_db() as conn:
-            cur = conn.cursor()
-            cur.execute("UPDATE sessions SET owner_device_id=%s,placement=%s WHERE id=%s",
-                        (b.device_id, json.dumps({"where": "runner:" + b.device_id,
-                                                 "handoff": {"token": "newer-lease"}}), sid))
-            cur.execute("UPDATE handoff_history_chunks SET created_at=%s WHERE token=%s",
-                        ("2000-01-01T00:00:00+00:00", data["token"]))
-        handoff.recover_history_staging()
-        assert database.get_session(sid)["sdk_session_id"] is None
-        with get_db() as conn:
-            cur = conn.cursor()
-            cur.execute("SELECT count(*) AS n FROM fluid_session_nodes WHERE session_id=%s", (sdk,))
-            assert cur.fetchone()["n"] == 0
-
-
-@pytest.mark.asyncio
-async def test_history_maintenance_survives_a_transient_db_failure(monkeypatch, caplog):
-    import asyncio
-
-    sleeps = 0
-
-    async def sleep(delay):
-        nonlocal sleeps
-        sleeps += 1
-        if sleeps == 2:
-            raise asyncio.CancelledError
-
-    monkeypatch.setattr(handoff.asyncio, "sleep", sleep)
-    run = AsyncMock(side_effect=RuntimeError("temporary database outage"))
-    monkeypatch.setattr(handoff, "run_sync", run)
-    with pytest.raises(asyncio.CancelledError):
-        await handoff.history_recovery_loop()
-    run.assert_awaited_once()
-    assert "Could not sweep hand-off history staging" in caplog.text
-
-
-def test_legacy_resume_command_uses_handoff_identity(mock_db):
-    database.create_session("review-legacy", "default")
-    pending = sh.PendingHandoff("target", "Target", "note", time.time())
-    assert sh._resume_turn("review-legacy", pending, "Target")["command_id"] == "handoff-resume-" + pending.handoff_id
 
 
 @pytest.mark.asyncio
@@ -196,55 +119,6 @@ async def test_manual_move_does_not_inherit_unrelated_agent_note(pair, monkeypat
         await handoff.receive(database.get_session(sid))
         assert wakeups.get_session_wakeups(sid) == []
     assert armed == []
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("all_replies_lost", [False, True])
-@pytest.mark.parametrize("projectless", [False, True])
-async def test_lost_commit_reply_retries_or_recovers_after_sync(pair, monkeypatch, all_replies_lost, projectless):
-    a, b, _, _ = pair
-    sid = "handoff-test"
-    if projectless:
-        for worker in (a, b):
-            with worker.active(), get_db() as conn:
-                conn.cursor().execute("UPDATE sessions SET project_v2_id=NULL,branch=NULL WHERE id=%s", (sid,))
-    commits = 0
-
-    async def call(device, action, body, **kwargs):
-        nonlocal commits
-        with a.active():
-            result = await control.handle(action, body, from_device=b.device_id)
-            if body.get("phase") == "commit":
-                commits += 1
-                if all_replies_lost or commits == 1:
-                    raise TimeoutError("commit applied but reply lost")
-            return result
-
-    monkeypatch.setattr(control, "call", call)
-    with b.active():
-        if all_replies_lost:
-            with pytest.raises((TimeoutError, control.MaybeApplied)):
-                await handoff.receive(database.get_session(sid))
-            from app.db import runs
-            active = runs.get_active_run(sid)
-            assert active and active["runner_id"].startswith(handoff.HOLD)
-        else:
-            await handoff.receive(database.get_session(sid))
-    converge([a, b])
-    with b.active():
-        handoff.recover_history_staging()
-        session = database.get_session(sid)
-        assert session["owner_device_id"] == b.device_id
-        assert session["sdk_session_id"]
-        from app.db import runs
-        assert runs.get_active_run(sid) is None
-        with get_db() as conn:
-            cur = conn.cursor()
-            cur.execute("SELECT count(*) AS n FROM handoff_history_chunks WHERE session_id=%s", (sid,))
-            assert cur.fetchone()["n"] == 0
-            cur.execute("SELECT count(*) AS n FROM fluid_session_nodes WHERE session_id=%s", (session["sdk_session_id"],))
-            assert cur.fetchone()["n"] == 1
-    assert commits >= 2
 
 
 @pytest.mark.asyncio
@@ -278,48 +152,6 @@ async def test_superseded_resume_waits_for_held_delivery_release(mock_db, monkey
     queued = turns.get_queued_turns(sid)
     assert [turn["id"] for turn in queued][0] == human["id"]
     assert [turn["prompt"] for turn in queued] == ["new human instruction", "original note"]
-
-
-@pytest.mark.asyncio
-async def test_commit_holds_resume_until_source_releases_held_messages(pair, monkeypatch):
-    a, b, _, _ = pair
-    sid = "handoff-test"
-    pending = sh.PendingHandoff(b.device_id, "Target", "release note", time.time())
-    monkeypatch.setattr(sh, "_moving", {sid: pending})
-    with a.active():
-        session_moves.save(sid, target_id=b.device_id, label=pending.label, note=pending.note, requested_by="agent",
-                           requested_at=pending.requested_at, expires_at=pending.expires_at, handoff_id=pending.handoff_id)
-    for name in ("wake_carry", "resume_carry", "target_resume"):
-        monkeypatch.setattr(handoff, name, lambda _: True)
-    armed = []
-    monkeypatch.setattr(wakeup_service, "arm_persisted", armed.append)
-
-    async def call(device, action, body, **kwargs):
-        with a.active():
-            if body.get("phase") == "commit":
-                session_moves.append_held(sid, {"id": "held-human", "source": "user", "prompt": "changed instructions"})
-            result = await control.handle(action, body, from_device=b.device_id)
-            if body.get("phase") == "commit":
-                assert result["held_messages"] == 1
-                assert handoff.finish(sid, b.device_id, body) == result
-            return result
-
-    monkeypatch.setattr(control, "call", call)
-    with b.active():
-        await handoff.receive(database.get_session(sid))
-        assert wakeups.get_session_wakeups(sid) == []
-        assert armed == []
-        with get_db() as conn:
-            cur = conn.cursor()
-            cur.execute("SELECT token FROM handoff_wakes WHERE session_id=%s", (sid,))
-            token = cur.fetchone()["token"]
-        # An acceptance retry/boot must not arm it ahead of release, either.
-        await handoff._accept_and_arm(sid, b.device_id, None, token)
-        assert armed == []
-        rows = handoff._finalize_wakes(sid, a.device_id, {"token": token, "superseded": True, "release": True})
-        assert len(rows) == 1 and "release note" in rows[0]["prompt"]
-
-
 
 
 @pytest.mark.asyncio

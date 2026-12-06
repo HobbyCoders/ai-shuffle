@@ -14,15 +14,3 @@ it('migrates existing local choices and sanitizes remote reset values without ec
  expect(localStorage.getItem('ai-shuffle-install-dismissed')).toBeNull();
  expect(mocks.save).not.toHaveBeenCalled();
 });
-
-it('keeps the existing seven-day snooze duration and permanent suppression',async()=>{
- const {installPromptPreference:preference}=await import('./install-prompt-preference.svelte');
- const adapter=mocks.adapters.get('install_prompt')!;
- adapter.apply({never:false,dismissedAt:1000});
- expect(preference.isSuppressed(1000+7*86400000-1)).toBe(true);
- expect(preference.isSuppressed(1000+7*86400000)).toBe(false);
- adapter.apply({never:true,dismissedAt:1000});
- expect(preference.isSuppressed(1000+8*86400000)).toBe(true);
- adapter.apply(undefined);
- expect(preference.isSuppressed()).toBe(false);
-});

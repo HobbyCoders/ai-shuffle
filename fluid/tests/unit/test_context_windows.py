@@ -2,7 +2,7 @@
 
 import pytest
 
-from fluid.providers.windows import bare_model_id, context_window_for
+from fluid.providers.windows import context_window_for
 
 
 @pytest.mark.parametrize(
@@ -42,14 +42,3 @@ def test_known_ids_resolve_by_longest_prefix(model: str, window: int) -> None:
 @pytest.mark.parametrize("model", ["", None, "qwen2.5-coder", "local/llama-3", "gpt-oss-120b"])
 def test_local_and_unknown_ids_stay_unknown(model) -> None:
     assert context_window_for(model) is None
-
-
-def test_lookup_ignores_case_and_whitespace() -> None:
-    assert context_window_for("  Claude-Opus-5 ") == 1_000_000
-
-
-def test_vendor_prefixes_are_stripped_before_the_lookup() -> None:
-    assert bare_model_id("anthropic/claude-opus-5") == "claude-opus-5"
-    assert bare_model_id("anthropic.claude-opus-5") == "claude-opus-5"
-    assert bare_model_id("openai/gpt-5-mini:free") == "gpt-5-mini:free"
-    assert bare_model_id(None) == ""

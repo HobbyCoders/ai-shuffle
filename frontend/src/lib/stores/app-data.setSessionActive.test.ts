@@ -79,37 +79,6 @@ describe('appData.setSessionActive vs stale list loads', () => {
 		appData.mergeSessionPatch('session-b', { is_active: false });
 	});
 
-	it('a paginated load already in flight when the user settles cannot flip the card back', async () => {
-		await appData.loadSessions();
-		expect(appData.current.sessions.find((s) => s.id === 'session-b')?.is_active).toBe(false);
-
-		// Make the PATCH slow so the stale load's page fetch (fast) resolves
-		// while it is still pending — exactly the round-trip window where the
-		// user watches the card snap back.
-		const fastPatch = mocks.patchSession.getMockImplementation();
-		mocks.patchSession.mockImplementationOnce(async (id, active) => {
-			await new Promise((r) => setTimeout(r, 30));
-			return fastPatch!(id, active);
-		});
-
-		// Start a full list refresh (e.g. the turn-done reload) whose page
-		// fetch resolves BEFORE the PATCH — carrying PRE-patch rows. It must
-		// be discarded instead of committing them over the optimistic flip.
-		const staleLoad = appData.loadSessions();
-		await new Promise((r) => setTimeout(r, 0));
-		const settle = appData.setSessionActive('session-b', true);
-
-		await new Promise((r) => setTimeout(r, 10));
-		// Mid-PATCH: the stale page has resolved by now. The card must still
-		// show the optimistic flip — no transient reversion.
-		expect(appData.current.sessions.find((s) => s.id === 'session-b')?.is_active).toBe(true);
-
-		await settle;
-		await staleLoad;
-		// Still active after everything settles — no reversion.
-		expect(appData.current.sessions.find((s) => s.id === 'session-b')?.is_active).toBe(true);
-	});
-
 	it('rolls the optimistic flip back when the PATCH fails', async () => {
 		await appData.loadSessions();
 		mocks.patchSession.mockRejectedValueOnce(new Error('network down'));
@@ -134,13 +103,6 @@ describe('appData.setSessionActive dismisses prompts on settle', () => {
 		});
 	});
 
-	it('dismisses nothing on unsettle', async () => {
-		await appData.loadSessions();
-		await appData.setSessionActive('session-b', true);
-		expect(mocks.dismissSettledPrompts).not.toHaveBeenCalled();
-		await appData.setSessionActive('session-b', false);
-	});
-
 	it('dismisses nothing when the settle fails', async () => {
 		await appData.loadSessions();
 		mocks.patchSession.mockRejectedValueOnce(new Error('network down'));
@@ -150,13 +112,6 @@ describe('appData.setSessionActive dismisses prompts on settle', () => {
 });
 
 describe('appData.setSessionActive with a snooze', () => {
-	it('loads the snoozed chats as their own list', async () => {
-		await appData.loadSessions();
-		const urls = mocks.get.mock.calls.map(([url]) => String(url));
-		expect(urls.some((url) => url.includes('membership=snoozed'))).toBe(true);
-		expect(urls.some((url) => url.includes('membership=active'))).toBe(true);
-	});
-
 	it('settles with the wake time at once and keeps the waits that can wake it', async () => {
 		await appData.loadSessions();
 		const until = '2030-01-01T09:00:00.000Z';

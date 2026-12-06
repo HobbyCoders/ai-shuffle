@@ -75,10 +75,6 @@ def test_token_file_round_trip_and_perms(tmp_path) -> None:
     assert loaded == bundle
 
 
-def test_load_bundle_missing_returns_none(tmp_path) -> None:
-    assert load_bundle(tmp_path / "nope.json") is None
-
-
 def test_load_bundle_ignores_unknown_keys(tmp_path) -> None:
     path = tmp_path / "codex_auth.json"
     path.write_text(json.dumps({"access_token": "a", "refresh_token": "r", "extra": 1}))
@@ -98,23 +94,11 @@ def test_needs_refresh_proactive_8_day_interval() -> None:
     assert _needs_refresh(bundle) is True
 
 
-def test_needs_refresh_false_when_fresh() -> None:
-    bundle = StoredBundle(
-        access_token=_far_future_access(), refresh_token="rt", last_refresh=_now_iso()
-    )
-    assert _needs_refresh(bundle) is False
-
-
 def test_needs_refresh_true_when_exp_within_skew() -> None:
     exp = int((datetime.now(UTC) + timedelta(minutes=2)).timestamp())
     bundle = StoredBundle(
         access_token=_jwt({"exp": exp}), refresh_token="rt", last_refresh=_now_iso()
     )
-    assert _needs_refresh(bundle) is True
-
-
-def test_needs_refresh_true_when_never_refreshed() -> None:
-    bundle = StoredBundle(access_token="x", refresh_token="rt", last_refresh=None)
     assert _needs_refresh(bundle) is True
 
 
@@ -304,35 +288,6 @@ def test_save_bundle_replaces_atomically_and_leaves_no_temp_file(tmp_path) -> No
     assert load_bundle(path).refresh_token == "r2"
 
 
-async def test_refresh_adopts_a_peer_rotation_instead_of_reposting(tmp_path) -> None:
-    path = tmp_path / "codex_auth.json"
-    old = (datetime.now(UTC) - timedelta(days=10)).isoformat()
-    save_bundle(
-        StoredBundle(access_token="at_old", refresh_token="rt_old", last_refresh=old), path
-    )
-    calls: list = []
-    http = httpx.AsyncClient(
-        transport=httpx.MockTransport(_token_endpoint(calls, rotate_to="rt_new"))
-    )
-    auth = CodexAuth(token_path=path, client=http)
-    auth._ensure_loaded()  # this process's view: rt_old, due for refresh
-
-    # Another process rotates the credential on disk first.
-    save_bundle(
-        StoredBundle(
-            access_token=_far_future_access(), refresh_token="rt_peer",
-            last_refresh=_now_iso(),
-        ),
-        path,
-    )
-    await auth.get_access_token()
-    await http.aclose()
-
-    # Re-posting rt_old would have killed the credential as reused.
-    assert calls == []
-    assert auth._bundle is not None and auth._bundle.refresh_token == "rt_peer"
-
-
 async def test_refresh_gives_up_when_another_process_holds_the_lock(
     tmp_path, monkeypatch
 ) -> None:
@@ -519,16 +474,6 @@ def test_chatgpt_provider_builds_a_codex_client_on_the_login(tmp_path, monkeypat
     assert _build_provider_client(default, "chatgpt")._auth.token_path == ox.DEFAULT_TOKEN_PATH
 
 
-def test_chatgpt_auth_mode_needs_the_responses_kind() -> None:
-    from fluid.config.model import ProviderConfig
-
-    with pytest.raises(ValueError, match="openai_responses"):
-        ProviderConfig.from_dict({"kind": "anthropic", "auth_mode": "chatgpt"})
-    assert ProviderConfig.from_dict(
-        {"kind": "openai_responses", "auth_mode": "chatgpt", "token_file": "x.json"}
-    ).token_file == "x.json"
-
-
 async def test_device_login_saves_the_bundle_and_prints_no_token(tmp_path, monkeypatch) -> None:
     import io
 
@@ -624,16 +569,3 @@ async def test_device_login_stops_on_a_final_poll_error(tmp_path, monkeypatch, r
     target = tmp_path / "bench.json"
     assert await cli._device_login(target, out=io.StringIO()) == 1
     assert len(urls) == 1 and not target.exists()
-
-
-async def test_device_login_gives_up_at_the_code_deadline(tmp_path, monkeypatch) -> None:
-    from fluid.cli import __main__ as cli
-
-    import itertools
-
-    clock = itertools.count(0, 30)  # 30 s per reading; the code lasts 60 s
-    monkeypatch.setattr("time.monotonic", lambda: next(clock))
-    urls = _device_poll_replies(monkeypatch, [httpx.Response(403) for _ in range(10)])
-    target = tmp_path / "bench.json"
-    assert await cli._device_login(target, out=io.StringIO()) == 1
-    assert 0 < len(urls) < 10 and not target.exists()

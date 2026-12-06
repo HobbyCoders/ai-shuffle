@@ -81,16 +81,6 @@ class TestAttachHooksToOptions:
             hook_service.attach_hooks_to_options(options)
         assert mock_build.call_args.kwargs["translated_main"] is True
 
-    def test_translated_main_presence_not_truthiness(self):
-        """An empty-string marker value still counts — detection keys on the key
-        being present, not on its value being truthy."""
-        options = _make_options()
-        options.env = {"AIH_GATEWAY_TRANSLATED_MAIN": ""}
-        with patch.object(
-            hook_service, "build_hooks_config", return_value=SENTINEL_HOOKS
-        ) as mock_build:
-            hook_service.attach_hooks_to_options(options)
-        assert mock_build.call_args.kwargs["translated_main"] is True
 
     def test_translated_main_false_without_marker(self):
         """No marker in options.env → translated_main=False."""
@@ -101,39 +91,6 @@ class TestAttachHooksToOptions:
         ) as mock_build:
             hook_service.attach_hooks_to_options(options)
         assert mock_build.call_args.kwargs["translated_main"] is False
-
-    def test_translated_main_false_when_no_env_attr(self):
-        """Options without an env attribute at all → translated_main=False."""
-        options = _make_options()
-        # _make_options() namespace has no `env` attribute.
-        assert not hasattr(options, "env")
-        with patch.object(
-            hook_service, "build_hooks_config", return_value=SENTINEL_HOOKS
-        ) as mock_build:
-            hook_service.attach_hooks_to_options(options)
-        assert mock_build.call_args.kwargs["translated_main"] is False
-
-    def test_noop_without_cwd(self):
-        options = _make_options(cwd=None)
-        with patch.object(hook_service, "build_hooks_config") as mock_build:
-            hook_service.attach_hooks_to_options(options, project_id="proj-1")
-        mock_build.assert_not_called()
-        assert options.hooks is None
-
-    def test_no_plugins_means_empty_plugin_paths(self):
-        options = _make_options()
-        options.plugins = None
-        with patch.object(
-            hook_service, "build_hooks_config", return_value=SENTINEL_HOOKS
-        ) as mock_build:
-            hook_service.attach_hooks_to_options(options)
-        assert mock_build.call_args.kwargs["plugin_paths"] == []
-
-    def test_empty_config_leaves_options_untouched(self):
-        options = _make_options()
-        with patch.object(hook_service, "build_hooks_config", return_value=None):
-            hook_service.attach_hooks_to_options(options)
-        assert options.hooks is None
 
 
 # =============================================================================

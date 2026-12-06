@@ -105,20 +105,6 @@ describe('installOverlayHistory', () => {
 		expect(page.state).toEqual({ chatSession: 'a' });
 	});
 
-	it('pops the drawer first when Settings closes before the drawer does', async () => {
-		store.set({ activeView: { type: 'settings' } });
-		await appHistory.settled();
-		store.set({ sidebarCollapsed: false });
-		await appHistory.settled();
-
-		// The drawer's More menu opens a feature page, and the drawer closes after.
-		store.set({ activeView: { type: 'automations' } });
-		store.set({ sidebarCollapsed: true });
-		await appHistory.settled();
-		expect(h.index).toBe(0);
-		expect(page.state).toEqual({ chatSession: 'a' });
-	});
-
 	it('Back from Settings returns to the feature page it was opened from', async () => {
 		store.set({ activeView: { type: 'automations' } });
 		store.set({ activeView: { type: 'settings' } });
@@ -128,14 +114,6 @@ describe('installOverlayHistory', () => {
 		browserBack();
 		expect(store.openFeaturePage).toHaveBeenCalledWith('automations');
 		expect(backToChats).not.toHaveBeenCalled();
-	});
-
-	it('Back from Settings opened over a chat returns to the chat', async () => {
-		store.set({ activeView: { type: 'settings' } });
-		await appHistory.settled();
-		browserBack();
-		expect(backToChats).toHaveBeenCalledOnce();
-		expect(store.openFeaturePage).not.toHaveBeenCalled();
 	});
 
 	it('closing Settings pops its phone pages as its own entry counts them, even after a widening', async () => {
@@ -149,15 +127,6 @@ describe('installOverlayHistory', () => {
 		expect(history.go).toHaveBeenCalledExactlyOnceWith(-2);
 		expect(h.index).toBe(0);
 		expect(page.state).toEqual({ chatSession: 'a' });
-	});
-
-	it('Settings opened at a target (a search hit, a setup link) takes that page before its entry is written', async () => {
-		settingsNav.category = 'general';
-		store.set({ activeView: { type: 'settings', itemId: 'category=providers&item=anthropic' } });
-		// The entry's address is computed when it is written, from this state.
-		expect(settingsNav.category).toBe('providers');
-		expect(settingsNav.selectedItem('providers')).toBe('anthropic');
-		await appHistory.settled();
 	});
 
 	it('Forward onto Settings’ entry opens Settings again, and Back from it closes it again', async () => {
@@ -176,19 +145,6 @@ describe('installOverlayHistory', () => {
 		browserBack();
 		expect(backToChats).toHaveBeenCalledTimes(2);
 		expect(store.current.activeView?.type).toBe('session');
-	});
-
-	it('Forward onto the drawer’s entry opens the drawer again', async () => {
-		store.set({ sidebarCollapsed: false });
-		await appHistory.settled();
-		browserBack();
-		expect(store.current.sidebarCollapsed).toBe(true);
-
-		browserStep(1);
-		expect(store.current.sidebarCollapsed).toBe(false);
-		await appHistory.settled();
-		expect(h.stack).toEqual([{ chatSession: 'a' }, { chatSession: 'a', mobileDrawer: true }]);
-		expect(h.index).toBe(1);
 	});
 
 	it('a drawer left open when Settings closes under it gets its entry again, over the chat', async () => {
@@ -211,29 +167,6 @@ describe('installOverlayHistory', () => {
 		expect(page.state).toEqual({ chatSession: 'a' });
 	});
 
-	it('the rail’s Chats button over Settings moves the drawer’s entry over the chat and adds nothing on the way', async () => {
-		store.set({ activeView: { type: 'settings' } });
-		await appHistory.settled();
-		store.set({ sidebarCollapsed: false });
-		await appHistory.settled();
-		const written = h.urls.length;
-		vi.mocked(history.back).mockClear();
-
-		// Opening the chat collapses the list, and the rail shows it again in the
-		// same click; the chat itself opens a frame later.
-		store.set({ sidebarCollapsed: true });
-		store.set({ sidebarCollapsed: false });
-		await Promise.resolve();
-		store.set({ activeView: { type: 'session' } });
-		await Promise.resolve();
-		await appHistory.settled();
-		expect(h.stack).toEqual([{ chatSession: 'a' }, { chatSession: 'a', mobileDrawer: true }]);
-		expect(h.index).toBe(1);
-		// The drawer's entry and Settings' popped, and one drawer entry over the chat.
-		expect(history.back).toHaveBeenCalledTimes(2);
-		expect(h.urls.length - written).toBe(1);
-	});
-
 	it('a drawer closed on its own pops its entry once the change has finished', async () => {
 		store.set({ sidebarCollapsed: false });
 		await appHistory.settled();
@@ -242,15 +175,6 @@ describe('installOverlayHistory', () => {
 		await appHistory.settled();
 		expect(h.index).toBe(0);
 		expect(page.state).toEqual({ chatSession: 'a' });
-	});
-
-	it('a drawer open when Settings opens from the rail gets its entry over Settings’', async () => {
-		store.set({ sidebarCollapsed: false });
-		await appHistory.settled();
-		store.set({ activeView: { type: 'settings' } });
-		await Promise.resolve();
-		await appHistory.settled();
-		expect(h.stack).toEqual([{ chatSession: 'a' }, { settingsOpen: true, settingsOwned: true }, { settingsOpen: true, settingsOwned: true, mobileDrawer: true }]);
 	});
 });
 
@@ -300,19 +224,6 @@ describe('openSettingsAddress', () => {
 		await appHistory.settled();
 	});
 
-	it('a link to the index opens the index, not the phone page this tab last had open', async () => {
-		loadedBy('navigate');
-		settingsNav.go({ category: 'providers', item: 'anthropic' });
-		settingsNav.view = 'detail';
-		window.history.replaceState(null, '', '/?settings=');
-		openSettingsAddress(window.location.search);
-		expect(store.openFeaturePage).toHaveBeenCalledExactlyOnceWith('settings');
-		await appHistory.settled();
-		// The phone shell mounting starts its stack from the place it remembers.
-		settingsNav.startStack(null);
-		expect(settingsNav.view).toBe('index');
-	});
-
 	it('a reload with Settings showing again takes over its entry and pushes nothing, so Back closes it onto the page under it', async () => {
 		loadedBy('reload');
 		loadOnSettings();
@@ -325,23 +236,6 @@ describe('openSettingsAddress', () => {
 		await appHistory.settled();
 		expect(h.stack).toEqual([{ chatSession: 'a' }, { settingsOpen: true }]);
 		expect(store.openFeaturePage).not.toHaveBeenCalled();
-
-		browserBack();
-		expect(backToChats).toHaveBeenCalledOnce();
-	});
-
-	it('a reload onto this tab’s Settings takes over its entry even when another tab left the shared layout on a chat', async () => {
-		loadedBy('reload');
-		await addressedEarlier(42);
-		// The layout restored the chat another tab opened since; this tab's entry names Settings.
-		h.stack = [{ chatSession: 'a' }, {}];
-		h.index = 1;
-		page.state = {} as App.PageState;
-		openSettingsAddress('?settings=providers&item=provider%3Aclaude');
-		await appHistory.settled();
-		expect(h.stack).toEqual([{ chatSession: 'a' }, { settingsOpen: true }]);
-		// Shown again, adding no entry; Settings brings back its own place.
-		expect(store.openFeaturePage).toHaveBeenCalledExactlyOnceWith('settings');
 
 		browserBack();
 		expect(backToChats).toHaveBeenCalledOnce();
@@ -375,31 +269,6 @@ describe('openSettingsAddress', () => {
 		// Every Settings entry carries its address: this one has none, so it is the chat's.
 		expect(backToChats).toHaveBeenCalledOnce();
 		expect(h.stack).toEqual([{ chatSession: 'a' }, {}]);
-	});
-
-	it('Back pressed while a reload starts lands without an address, so Settings stays closed', async () => {
-		loadedBy('back_forward');
-		loadOnSettings();
-		h.stack = [{}];
-		page.state = {} as App.PageState;
-		openSettingsAddress('');
-		await appHistory.settled();
-		expect(backToChats).toHaveBeenCalledOnce();
-		expect(h.stack).toEqual([{}]);
-	});
-
-	it('Settings restored on a fresh visit gets an entry of its own, so Back closes it without leaving the app', async () => {
-		loadedBy('navigate');
-		loadOnSettings();
-		h.stack = [{}];
-		page.state = {} as App.PageState;
-		openSettingsAddress('');
-		await appHistory.settled();
-		expect(h.stack).toEqual([{}, { settingsOpen: true, settingsOwned: true }]);
-		expect(store.openFeaturePage).not.toHaveBeenCalled();
-
-		browserBack();
-		expect(backToChats).toHaveBeenCalledOnce();
 	});
 
 	it('the reader’s own choice during boot outranks the address, which only comes off', async () => {

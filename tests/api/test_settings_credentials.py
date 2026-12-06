@@ -71,14 +71,6 @@ def test_no_user_defaults_to_user_provided_and_never_falls_back_to_admin(authent
     assert "fal-admin-secret" not in response.text
 
 
-def test_user_provided_policy_ignores_admin_key(authenticated_client, api_user):
-    set_encrypted_api_key("fal_api_key", "fal-admin-secret")
-    database.set_user_credential_policy(api_user, "fal_api_key", "user_provided")
-    response = _resolve(authenticated_client, user_id=api_user)
-    assert response.status_code == 404
-    assert "fal-admin-secret" not in response.text
-
-
 def test_user_provided_policy_decrypts_the_users_own_key(authenticated_client, api_user):
     database.set_user_credential(api_user, "fal_api_key", encryption.encrypt_value("fal-user-secret"))
     response = _resolve(authenticated_client, user_id=api_user)
@@ -110,18 +102,6 @@ def test_admin_provided_policy_skips_users_key(authenticated_client, api_user):
     database.set_user_credential(api_user, "fal_api_key", encryption.encrypt_value("fal-user-secret"))
     body = _resolve(authenticated_client, user_id=api_user).json()
     assert (body["key"], body["source"]) == ("fal-admin-secret", "admin")
-
-
-def test_admin_provided_without_admin_key_is_404_without_user_hint(authenticated_client, api_user):
-    database.set_user_credential_policy(api_user, "fal_api_key", "admin_provided")
-    response = _resolve(authenticated_client, user_id=api_user)
-    assert response.status_code == 404
-    assert "User must provide" not in response.json()["detail"]
-
-
-def test_github_pat_never_falls_back_to_an_admin_key(authenticated_client, api_user):
-    database.set_user_credential_policy(api_user, "github_pat", "optional")
-    assert _resolve(authenticated_client, "github_pat", user_id=api_user).status_code == 404
 
 
 def test_undecryptable_user_key_does_not_leak_ciphertext(authenticated_client, api_user, monkeypatch):

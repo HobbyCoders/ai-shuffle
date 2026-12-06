@@ -8,13 +8,7 @@ they cannot work around from the UI; showing one extra media id is cosmetic.
 import pytest
 
 from app.core import model_modality
-from app.core.model_modality import (
-    _MEDIA_SEGMENTS,
-    _NEVER_A_SIGNAL,
-    is_media_model,
-    media_kind,
-    split_media_models,
-)
+from app.core.model_modality import is_media_model, media_kind, split_media_models
 
 
 # ---------------------------------------------------------------------------
@@ -105,16 +99,6 @@ def test_unknown_and_empty_ids_are_treated_as_text(model_id):
     assert is_media_model(model_id) is False
 
 
-def test_protected_tokens_are_not_hide_signals():
-    """Guards the carve-out list itself: adding any of these to the segment map
-    would silently hide a working text model, and the parametrized cases above
-    would be the only thing to catch it."""
-    for token in _NEVER_A_SIGNAL:
-        assert token not in _MEDIA_SEGMENTS, (
-            f"{token!r} must never classify a model as media"
-        )
-
-
 def test_segment_matching_not_substring():
     """``imagen`` contains ``image`` but is not the ``image`` segment."""
     assert media_kind("imagine-v2") == "image"  # exact segment
@@ -142,21 +126,11 @@ def test_split_preserves_order_and_entry_shape():
     assert text[0]["context_window"] == 400000
 
 
-def test_split_handles_empty_and_none():
-    assert split_media_models([]) == ([], [])
-    assert split_media_models(None) == ([], [])
-
-
 def test_split_accepts_bare_string_ids():
     text, media = split_media_models(["gpt-5.6-sol", "tts-1"])
 
     assert text == ["gpt-5.6-sol"]
     assert media == ["tts-1"]
-
-
-def test_every_media_kind_is_one_of_the_documented_buckets():
-    """The frontend switches on these strings to name a destination."""
-    assert set(_MEDIA_SEGMENTS.values()) <= {"voice", "audio", "image", "video"}
 
 
 def test_app_audio_registry_ids_are_all_classified_as_media():

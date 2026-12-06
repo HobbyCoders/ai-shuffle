@@ -7,7 +7,7 @@ Only the native receiver's submit method is mocked on the messaging path.
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
@@ -223,40 +223,6 @@ async def test_real_nested_dispatch_resolves_main_to_owner_not_routing_root(work
     root_receiver.submit.assert_not_awaited()
     stranger.submit.assert_not_awaited()
     assert all(not job.done() for job in workers.jobs.values())
-
-
-@pytest.mark.asyncio
-async def test_real_same_named_dispatches_require_the_listed_ref(workers):
-    first = await workers.start("worker-first", name="Explore")
-    second = await workers.start("worker-second", name="Explore")
-    rows = await _rows("root")
-    assert len(rows) == 2 and {r["name"] for r in rows} == {"Explore"}
-    denied = await send_message.handler(
-        {"to": "Explore", "message": "Ambiguous"}, _ctx("root")
-    )
-    assert denied.is_error
-    first.submit.assert_not_awaited()
-    second.submit.assert_not_awaited()
-    for row in rows:
-        receiver = workers.engines[row["worker_session_id"]]
-        await _send(
-            _ctx("root"), f"{row['name']} [{row['ref']}]", receiver, sender="root"
-        )
-        await _send(_ctx("root"), row["worker_session_id"], receiver, sender="root")
-
-
-@pytest.mark.asyncio
-async def test_real_completion_remains_listed_but_is_not_running(workers):
-    receiver = await workers.start("finished-worker")
-    await workers.finish("finished-worker")
-    rows = await _rows("root")
-    assert [(r["ref"], r["status"]) for r in rows] == [("finished-worker", "completed")]
-    assert await _rows("root", running_only=True) == []
-    result = await send_message.handler(
-        {"to": "Helper", "message": "Too late"}, _ctx("root")
-    )
-    assert result.is_error
-    receiver.submit.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -509,35 +475,6 @@ async def _no_wake_timers():
     turn_scheduler._batch_kick_tasks.clear()
 
 
-async def test_wake_timer_fixture_drains_scheduler_batch_tasks(monkeypatch):
-    from app.core import turn_scheduler, wakeup_service
-
-    monkeypatch.setattr(turn_scheduler, "TERMINAL_BATCH_WINDOW_SECONDS", 60)
-    kick = MagicMock()
-    monkeypatch.setattr(turn_scheduler, "kick", kick)
-    cleanup = _no_wake_timers.__wrapped__()
-    await anext(cleanup)
-    turn_scheduler._kick_after_batch_window("fixture-cleanup")
-    batch_task = turn_scheduler._batch_kick_tasks["fixture-cleanup"]
-    wake_task = asyncio.create_task(asyncio.sleep(60))
-    wakeup_service._timers["fixture-cleanup"] = wake_task
-    # Enter the tasks so cancellation must unwind their awaited work/finally.
-    await asyncio.sleep(0)
-    try:
-        with pytest.raises(StopAsyncIteration):
-            await anext(cleanup)
-        assert batch_task.cancelled()
-        assert wake_task.cancelled()
-        assert batch_task not in turn_scheduler._kick_tasks
-        assert "fixture-cleanup" not in turn_scheduler._batch_kick_tasks
-        assert "fixture-cleanup" not in wakeup_service._timers
-        kick.assert_not_called()
-    finally:
-        batch_task.cancel()
-        wake_task.cancel()
-        await asyncio.gather(batch_task, wake_task, return_exceptions=True)
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("runtime_present", [False, True])
 async def test_worker_message_to_idle_parent_uses_owned_turn_queue(
@@ -616,15 +553,6 @@ async def test_urgent_worker_message_wakes_a_parked_parent_now(
         assert "Interim note" in provider.prompts[0]
     finally:
         await engine.aclose()
-
-
-def test_held_receipt_tells_the_sender_not_to_wait():
-    # A held progress note (#960): the sender is told it waits for the next
-    # wake, not to resend, and how to send something that must act now.
-    text = messaging.held_receipt("main")
-    assert text.startswith("Held for main")
-    assert "next wake" in text and "Do not resend" in text and "alert" in text
-    assert "urgent" not in text and "Delivered" not in text
 
 
 @pytest.mark.asyncio

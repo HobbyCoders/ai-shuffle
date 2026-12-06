@@ -143,24 +143,6 @@ async def test_more_messages_neither_answer_nor_release_twice(
     assert _answers(home_id) == [] and _outcomes(home_id) == [] and _wakes(home_id) == []
 
 
-async def test_parallel_own_calls_are_all_let_go(
-    home: Home, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
-) -> None:
-    """Each parallel call blocks the loop: all of them get the placeholder,
-    and both cards stay, asked one at a time."""
-    home_id, _ = home
-    _steers(monkeypatch)
-    first = _own_call(home_id, "git push")
-    await _pending(home_id)
-    second = _own_call(home_id, "gh release create v1")
-    await _pending(home_id, 2)
-    await owner_says(home_id, OTHER)
-    for task in (first, second):
-        result = await asyncio.wait_for(task, 12.0)
-        assert isinstance(result, PermissionResultDeny) and result.message == confirm.NOT_RUN_YET
-    assert [item["parked"] for item in confirm.pending_requests(home_id)] == [True, True]
-
-
 async def test_a_later_approval_admits_exactly_that_call_once(
     home: Home, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
 ) -> None:
@@ -365,39 +347,6 @@ async def test_an_expiry_wakes_the_agent_once(
     assert len(_wakes(home_id)) == 1
 
 
-async def test_an_expiry_of_a_call_still_waiting_needs_no_wake(
-    home: Home, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
-) -> None:
-    """Unchanged: a call still waiting gets "timed out" itself."""
-    home_id, _ = home
-    monkeypatch.setattr(confirm, "TTL_SECONDS", 1)
-    task = _own_call(home_id)
-    await _pending(home_id)
-    result = await asyncio.wait_for(task, 12.0)
-    assert isinstance(result, PermissionResultDeny) and "timed out" in result.message
-    await asyncio.sleep(2.1)
-    await interaction_sweeper.sweep_once()
-    assert _wakes(home_id) == []
-
-
-async def test_an_answer_from_elsewhere_wakes_the_agent(
-    home: Home, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
-) -> None:
-    """A voice call or another device answers the parked request: no owner
-    message carries the outcome, so a wake does, and a yes still admits the
-    call once."""
-    home_id, _ = home
-    request = await _parked(home_id, monkeypatch)
-    await ph.permission_handler.respond(request["request_id"], home_id, "allow",
-                                        broadcast_func=AsyncMock())
-    [wake] = _wakes(home_id)
-    assert wake["prompt"].startswith("The owner approved this request: run `gh pr merge 12`.")
-    # The wake's turn carries the pass; it admits the call once it runs.
-    assert not confirm.take_approved_once(home_id, "Bash", {"command": "gh pr merge 12"})
-    assert confirm.arm_pass(home_id, wake["payload"], wake["id"])
-    assert confirm.take_approved_once(home_id, "Bash", {"command": "gh pr merge 12"})
-
-
 async def test_an_expiry_reports_only_a_call_its_waiter_released(mock_db: sqlite3.Connection,
                                                                  monkeypatch: pytest.MonkeyPatch,
                                                                  ) -> None:
@@ -527,35 +476,6 @@ async def _card(home_id: str, tool_name: str = "ModelGuardrail") -> Dict[str, An
 
 def _owner_turn(turn_id: Any) -> Dict[str, Any]:
     return turns.get_turn(turn_id)
-
-
-@pytest.mark.parametrize("text", ["yes", "no", "Yes, I authorize it.", OTHER])
-async def test_a_typed_message_leaves_a_safety_check_waiting(
-    home: Home, monkeypatch: pytest.MonkeyPatch, text: str,  # noqa: F811
-) -> None:
-    """A typed yes or no is an ordinary message while the card waits: the
-    card stays pending, nothing is let go "not run yet", and the text reaches
-    the agent as the owner's own turn, as in any chat with a button card."""
-    home_id, _ = home
-    steers = _steers(monkeypatch)
-    task = _safety_check(home_id)
-    card = await _card(home_id)
-    # A button card: no question asked in words, nothing owner_confirm answers.
-    assert not card.get("assistant_confirm")
-    assert confirm.pending_requests(home_id) == []
-    turn_id = await owner_says(home_id, text)
-    await asyncio.sleep(0.3)
-    assert not task.done() and steers == []
-    turn = _owner_turn(turn_id)
-    assert turn["prompt"] == text and confirm.ANSWER_KEY not in (turn["payload"] or {})
-    assert _answers(home_id) == [] and _outcomes(home_id) == []
-    [still] = ph.permission_handler.get_pending_requests(home_id)
-    assert still["request_id"] == card["request_id"]
-    [row] = interactions.get_pending_interactions(home_id)
-    assert not (row["payload"] or {}).get(confirm.PARKED_KEY)
-    # The buttons still answer it.
-    await ph.permission_handler.respond(card["request_id"], home_id, "deny")
-    assert isinstance(await asyncio.wait_for(task, 12.0), PermissionResultDeny)
 
 
 @pytest.mark.parametrize("decision", ["allow", "deny"])

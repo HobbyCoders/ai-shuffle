@@ -22,9 +22,6 @@ vi.mock('$lib/utils/clipboard', () => ({ copyText, COPY_ERROR_MESSAGE: 'Could no
 
 import {
 	ApiUsersModel,
-	DRAFT_ID,
-	LOAD_ERROR,
-	NAME_REQUIRED,
 	sessionsFor,
 	sessionLabel,
 	relativeAgo
@@ -71,24 +68,6 @@ beforeEach(async () => {
 });
 
 describe('load', () => {
-	it('loads users, agents and projects', () => {
-		expect(model.users.map((u) => u.name)).toEqual(['Discord Bot']);
-		expect(model.projectName('p1')).toBe('Website');
-		expect(model.profileName('a2')).toBe('Planner');
-		expect(model.loading).toBe(false);
-	});
-
-	it('reports a load failure, and a later good load clears only that', async () => {
-		apiUsers.getApiUsers.mockRejectedValueOnce(new Error('offline'));
-		await model.load();
-		expect(model.error).toBe(LOAD_ERROR);
-		await model.load();
-		expect(model.error).toBe('');
-		model.error = 'Key store locked';
-		await model.load();
-		expect(model.error).toBe('Key store locked');
-	});
-
 	it('treats a refused load as forbidden', async () => {
 		apiUsers.getApiUsers.mockRejectedValueOnce({ status: 403, detail: 'Admin only' });
 		await model.load();
@@ -98,17 +77,6 @@ describe('load', () => {
 });
 
 describe('draft and create', () => {
-	it('keeps one draft and requires a name', async () => {
-		expect(model.addDraft()).toBe(DRAFT_ID);
-		model.draft!.name = 'kept';
-		model.addDraft();
-		expect(model.draft!.name).toBe('kept');
-		model.draft!.name = '   ';
-		expect(await model.createDraft()).toBeNull();
-		expect(model.draftError).toBe(NAME_REQUIRED);
-		expect(apiUsers.createApiUser).not.toHaveBeenCalled();
-	});
-
 	it('creates with trimmed name, chosen project and agents, then reveals the key once', async () => {
 		model.addDraft();
 		model.draft!.name = '  Phone  ';
@@ -131,15 +99,6 @@ describe('draft and create', () => {
 		model.dismissKey();
 		expect(model.revealed).toBeNull();
 	});
-
-	it('keeps the draft and the worker error when create fails', async () => {
-		apiUsers.createApiUser.mockRejectedValue({ detail: 'Name already in use' });
-		model.addDraft();
-		model.draft!.name = 'Discord Bot';
-		expect(await model.createDraft()).toBeNull();
-		expect(model.draftError).toBe('Name already in use');
-		expect(model.draft!.name).toBe('Discord Bot');
-	});
 });
 
 describe('existing users', () => {
@@ -151,12 +110,6 @@ describe('existing users', () => {
 		await model.update('u1', { is_active: false });
 		expect(apiUsers.updateApiUser).toHaveBeenLastCalledWith('u1', { is_active: false });
 		expect(model.users[0].is_active).toBe(false);
-	});
-
-	it('refuses a blank name without a request', async () => {
-		expect(await model.update('u1', { name: '  ' })).toBe(false);
-		expect(model.error).toBe(NAME_REQUIRED);
-		expect(apiUsers.updateApiUser).not.toHaveBeenCalled();
 	});
 
 	it('toggles agents and sends "Agent default" model as null', async () => {

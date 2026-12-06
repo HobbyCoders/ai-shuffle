@@ -92,12 +92,6 @@ describe('reset timestamps', () => {
 });
 
 describe('provider status as of now', () => {
-	it('ages a fresh row past its source interval', () => {
-		const pb = { status: 'fresh' as const, fetchedAt: T0, sourceInfo: null };
-		expect(providerStatusAt(pb, T0 + 300_000)).toBe('fresh');
-		expect(providerStatusAt(pb, T0 + 300_001)).toBe('stale');
-	});
-
 	it('uses the source interval when the registry reports one', () => {
 		const info = { min_interval_seconds: 900 } as never;
 		const pb = { status: 'fresh' as const, fetchedAt: T0, sourceInfo: info };

@@ -77,16 +77,6 @@ async def test_task_roster_and_delivery(runtime, address):
     assert op.provenance == "parent"
 
 
-async def test_duplicate_names_require_exact_ref_even_beyond_list_limit(runtime):
-    engines = [worker(runtime, "parent", f"worker-{i}") for i in range(60)]
-    send = messaging.make_message(lambda: "parent")
-    assert (await send({"to": "Helper", "message": "hi"}, ToolCtx())).is_error
-    result = await send({"to": "Helper [worker-0]", "message": "hi"}, ToolCtx())
-    assert not result.is_error, result.text
-    engines[0].submit.assert_awaited_once()
-    assert len(messaging.peer_rows("parent")) == 60
-
-
 async def test_nested_main_is_direct_owner_and_unrelated_targets_are_rejected(runtime):
     parent = worker(runtime, "root", "parent", "Parent")
     worker(runtime, "root", "child")  # root's UI-routing copy

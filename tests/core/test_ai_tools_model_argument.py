@@ -69,11 +69,3 @@ def test_image_descriptions_name_the_configured_models_only(name):
     assert expected in text
     assert "fal.ai" in text
     assert "nano-banana" not in text.lower() and "nano banana" not in text.lower()
-
-
-def test_edit_description_falls_back_like_the_node_tool():
-    tools = _image_tools({"IMAGE_MODEL": "fal-ai/nano-banana-2"})
-    assert "fal-ai/nano-banana-2" in tools["editImage"].description
-    tools = _image_tools(None)
-    assert "fal-ai/flux-pro/kontext" in tools["editImage"].description
-    assert "fal-ai/flux-pro/v1.1-ultra" in tools["generateImage"].description

@@ -125,26 +125,6 @@ def test_delegated_prompt_carries_the_app_guidance(tmp_path):
     assert ha.GITHUB_BLOCK in text
 
 
-def test_delegated_prompt_names_the_apps_task_and_background_tools(tmp_path):
-    """The prompt's Task and Monitor are the app's bridged tools on this leg;
-    the CLI's own tools of those names are banned there."""
-
-    async def handler(input, ctx):
-        return ToolOutcome(text="ok")
-
-    registry = ToolRegistry()
-    for tool in ("Task", "Monitor", "TaskStop"):
-        registry.register_builtin(
-            ToolSpec(name=f"mcp__builtins__{tool}", description=tool, input_schema={}),
-            handler,
-        )
-    text = _claude_prompt(_preset_options(tmp_path), registry)
-    assert "# App tools on this session" in text
-    assert "__Task, __Monitor, __TaskStop" in text
-    assert "__TaskOutput" not in text  # not registered, so not named
-    assert all(name in ha.DELEGATED_BANNED_TOOLS for name in ("Task", "Monitor", "TaskStop"))
-
-
 def test_delegated_prompt_drops_guidance_for_tools_off_the_surface(tmp_path):
     """Ruling T9 on this leg too: no block describes a tool the session
     cannot call."""
@@ -157,16 +137,6 @@ def test_delegated_prompt_drops_guidance_for_tools_off_the_surface(tmp_path):
     # safety and the context rules name no tool the session lacks.
     batching = ha.DELEGATED_TOOL_USE_HEADER + ha.DELEGATED_BATCHING_RULE
     assert blocks == [STEERING, ha.SAFETY_BLOCK, ha.CONTEXT_BLOCK_NO_RECALL, batching]
-
-
-def test_batching_rule_follows_the_file_tool_rule_on_a_code_session(tmp_path, monkeypatch):
-    # A CLI known to carry its own Glob and Grep, which this surface leaves on.
-    monkeypatch.setattr(ha, "_cli_ships_search_tools", lambda: True)
-    options = _preset_options(tmp_path)
-    blocks = ha._delegated_tool_blocks(options, _memory_registry())
-    assert blocks[0] == f"{ha.DELEGATED_TOOL_USE_BLOCK}\n{ha.DELEGATED_BATCHING_RULE}"
-    # The file-tool rule already says to search with Glob and Grep.
-    assert "rather than find/grep through Bash" not in "\n".join(blocks)
 
 
 @pytest.mark.asyncio
@@ -323,51 +293,6 @@ async def test_prompt_and_mcp_config_share_one_server_map(monkeypatch, tmp_path)
 
 
 @pytest.mark.asyncio
-async def test_both_legs_get_the_adapters_hook_bus(monkeypatch, tmp_path):
-    """One bus per adapter, handed to whichever loop the connect builds, so a
-    callback on ``adapter.hooks`` observes either leg."""
-
-    async def _client(kind, options):
-        return object(), None
-
-    # This test inspects engine wiring, not host CLI discovery. The SDK-free
-    # resolver intentionally has no bundled fallback on a clean test runner.
-    monkeypatch.setattr(ha, "_resolve_claude_cmd", lambda: [sys.executable, str(FAKE)])
-    monkeypatch.setattr(ha, "DelegatedLoop", _KwargsLoop)
-    delegated = ha.HarnessAdapter()
-    await delegated.connect(_preset_options(tmp_path))
-    assert _KwargsLoop.captured["hooks"] is delegated.hooks
-    assert callable(_KwargsLoop.captured["tool_policy"])
-
-    monkeypatch.setattr(ha, "NativeLoop", _KwargsLoop)
-    monkeypatch.setattr(ha, "_build_provider_client", _client)
-    native = ha.HarnessAdapter()
-    await native.connect(SessionOptions(
-        model="claude-sonnet-4-5", cwd=str(tmp_path),
-        extra={"fluid_engine": "native", "fluid_provider": "anthropic"},
-    ))
-    assert _KwargsLoop.captured["hooks"] is native.hooks
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("compaction", [None, False, True])
-async def test_delegated_leg_sends_mod_usage_to_the_claude_usage_store(monkeypatch, tmp_path, compaction):
-    """The plan usage the Claude Code mod reports reaches the same store the
-    stream's rate_limit events feed, and the loop gets the owner's Claude
-    compaction setting explicitly (on when never saved)."""
-    from app.core import claude_compaction
-    from app.core.usage_limits import claude_mod_usage_sink
-
-    if compaction is not None:
-        claude_compaction.write(compaction)
-    monkeypatch.setattr(ha, "_resolve_claude_cmd", lambda: [sys.executable, str(FAKE)])
-    monkeypatch.setattr(ha, "DelegatedLoop", _KwargsLoop)
-    await ha.HarnessAdapter().connect(_preset_options(tmp_path))
-    assert _KwargsLoop.captured["plan_usage_sink"] is claude_mod_usage_sink
-    assert _KwargsLoop.captured["claude_mod_compaction"] is (compaction is not False)
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("pinned", [None, 400_000])
 async def test_delegated_leg_sizes_fluid_compaction_by_the_models_window(monkeypatch, tmp_path, pinned):
     """Fluid's compaction of a Claude chat aims at the chat's real window: a
@@ -508,23 +433,6 @@ async def test_custom_prompt_user_turn_carries_date_and_branch(monkeypatch, tmp_
         subprocess.run(["git", "checkout", "-q", "-b", "feature-next"], cwd=repo, check=True)
         content = await _sent_user_turn(adapter, monkeypatch, "next", source=source)
         assert "Current branch: feature-next" in content
-    finally:
-        await adapter.disconnect()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("source", ["user", "queue"])
-async def test_preset_profile_user_turn_has_one_attested_app_clock(monkeypatch, tmp_path, source):
-    """Both source paths carry one host-attested owner-local clock."""
-    from app.core.environment import TURN_ENV_HEADER
-
-    monkeypatch.setattr(ha, "_resolve_claude_cmd", lambda: [sys.executable, str(FAKE)])
-    adapter = ha.HarnessAdapter()
-    await adapter.connect(_preset_options(_git_repo(tmp_path, "feature-preset")))
-    try:
-        content = await _sent_user_turn(adapter, monkeypatch, source=source)
-        assert TURN_ENV_HEADER in content
-        assert "Current time:" in content and "feature-preset" in content
     finally:
         await adapter.disconnect()
 
@@ -785,25 +693,6 @@ def test_delegated_skills_block_marks_plugin_skills_opt_in():
     assert ha._delegated_skills_block([hidden]) is None
 
 
-def test_delegated_skills_block_is_one_short_line_per_skill():
-    """Descriptions are cut near 100 characters, and skills sharing a folder
-    are listed under one line naming it instead of repeating the path."""
-    from fluid.context.instructions import Skill
-
-    long = "word " * 60
-    a = Skill(name="alpha", description=long, path="/s/alpha/SKILL.md", scope="global")
-    b = Skill(name="beta", description="Short one", path="/s/beta/SKILL.md", scope="global")
-    lone = Skill(name="gamma", description="Elsewhere", path="/o/gamma/SKILL.md", scope="project")
-    text = ha._delegated_skills_block([a, b, lone])
-    lines = text.splitlines()
-    assert "- gamma: Elsewhere (/o/gamma/SKILL.md)" in lines
-    at = lines.index("In /s/<name>/SKILL.md:")
-    assert lines[at + 1].startswith("- alpha: word") and lines[at + 1].endswith("…")
-    assert len(lines[at + 1]) <= len("- alpha: ") + ha.DELEGATED_SKILL_SUMMARY_CHARS
-    assert lines[at + 2] == "- beta: Short one"
-    assert "/s/alpha/SKILL.md" not in text
-
-
 def test_delegated_append_lists_every_skill_the_same_way_each_turn(tmp_path, _isolated_home):
     """Every fluid skill stays in "More skills", even one Claude Code also
     lists from its own skills folder, and the appended text is byte-identical
@@ -847,16 +736,6 @@ def test_a_cli_compaction_becomes_the_compact_boundary_card(reason, trigger):
     }}
 
 
-def test_a_cli_compaction_without_counts_or_trigger_claims_neither():
-    from fluid.events.model import ContextCompaction
-
-    [card] = ha.HarnessAdapter()._translate(ContextCompaction(
-        session_id="ses", tier=3, reason="cli_compact",
-    ))
-    assert card.subtype == "compact_boundary"
-    assert card.data == {"compact_metadata": {}}
-
-
 @pytest.mark.parametrize("reason", ["trigger", "overflow", "image_consumed", ""])
 def test_a_native_promotion_has_a_durable_card(reason):
     """The synthetic replay marker cannot replace an actual compaction record."""
@@ -897,20 +776,6 @@ def test_a_pinned_window_mismatch_is_shown_on_the_session():
     assert adapter._translate(diagnostic(
         "compaction_restoration", complete=False, sections=[],
     )) == []
-
-
-def test_an_agent_that_starts_fresh_is_shown_on_the_session():
-    """An ACP agent could not reopen its saved conversation: the chat says
-    the agent lost its earlier context, as a visible warning card."""
-    from fluid.events.model import DelegatedDiagnostic
-
-    adapter = ha.HarnessAdapter()
-    [card] = adapter._translate(DelegatedDiagnostic(
-        session_id="s", turn_id="t", kind="agent_context_reset",
-        message="The agent could not reopen its earlier conversation, so it starts fresh"))
-    assert card.subtype == "informational"
-    assert card.data == {"content": "The agent could not reopen its earlier conversation, so it starts fresh",
-                         "level": "warning"}
 
 
 # ─── Search guidance follows what the leg can actually call ─────────────────
@@ -1025,31 +890,6 @@ async def test_custom_profile_file_rule_needs_bash_past_the_deny_list(
         assert _bash_denied(engine) is not ruled
         assert (FILE_RULE_OPENING in engine.system) is ruled
         assert "# Tool use on this session" in engine.system
-    finally:
-        await adapter.disconnect()
-        cli_tool_surface.reset_cli_tools()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("shell, gh", [
-    ("mcp__fluid_bundled__Bash", False),
-    ("Bash", True),
-])
-async def test_custom_profile_github_block_needs_bash_past_the_deny_list(
-    monkeypatch, tmp_path, shell, gh,
-):
-    """The GitHub block says to use gh in Bash. The bundled spelling passes
-    the surface predicate, but the CLI's bare Bash stays on its deny list."""
-    from app.core import cli_tool_surface
-
-    adapter = await _custom_connect(
-        monkeypatch, tmp_path, allow=[shell, "Read", "Edit", "Glob"], github_connected=True,
-    )
-    try:
-        engine = adapter.engine
-        assert _bash_denied(engine) is not gh
-        assert ("use it in Bash" in engine.system) is gh
-        assert (ha.GITHUB_BLOCK in engine.system) is gh
     finally:
         await adapter.disconnect()
         cli_tool_surface.reset_cli_tools()

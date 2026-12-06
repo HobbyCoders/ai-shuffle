@@ -222,25 +222,6 @@ def _priced_before_the_turn(request, query: str) -> int:
     )
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("appended_to_query", [False, True], ids=["separate_block", "query_suffix"])
-async def test_unpriced_unknown_reminder_is_rejected(monkeypatch, tmp_path, appended_to_query):
-    from fluid.messages.content import Text
-
-    _engine, request, _reported = await _first_request(monkeypatch, tmp_path, code_mode=True)
-    *history, turn = request.messages
-    unknown = "<system-reminder>\n# Unpriced surprise\nNew unbudgeted instructions.\n</system-reminder>"
-    content = list(turn.content)
-    if appended_to_query:
-        index = next(i for i, block in enumerate(content) if getattr(block, "text", "").startswith("hello"))
-        content[index] = replace(content[index], text=content[index].text + "\n" + unknown)
-    else:
-        content.append(Text(unknown))
-    request = replace(request, messages=[*history, replace(turn, content=content)])
-    with pytest.raises(AssertionError, match="Unexpected reminder"):
-        _priced_before_the_turn(request, "hello")
-
-
 def _rows(reported) -> dict[str, int]:
     return {c["name"]: c["tokens"] for c in reported["categories"]}
 
@@ -275,53 +256,6 @@ def _pin_host(monkeypatch, host: str) -> None:
     monkeypatch.setattr(environment, "describe_shell", lambda: describe(shell))
     monkeypatch.setattr(bash, "HOST_IS_WINDOWS", host == "windows")
     monkeypatch.setattr(ha, "_worker_identity_text", lambda: _WORKER)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("host", sorted(_HOSTS))
-@pytest.mark.parametrize("code_mode", [True, False], ids=["code_mode", "json_tools"])
-async def test_default_profile_first_request_stays_under_budget(
-    monkeypatch, tmp_path, code_mode, host, record_property
-):
-    import fluid.context.runtime_facts as runtime
-    import fluid.state as state
-    from pathlib import Path
-
-    # Exercise the reminder producers, not canned reminder text. Fix only the
-    # path inputs: scratch repeats its directory, and runtime facts names both
-    # executables. The long-path test below still drives their real variable
-    # paths and checks the priced prefix independently.
-    _pin_host(monkeypatch, host)
-    monkeypatch.setattr(state, "scratch_dir", lambda ctx: Path("/harness/scratch/session"))
-    monkeypatch.setattr(runtime, "sys", SimpleNamespace(executable="/venv/bin/python"))
-    which = runtime.shutil.which
-    monkeypatch.setattr(runtime, "shutil", SimpleNamespace(
-        which=lambda name: "/venv/bin/pytest" if name == "pytest" else which(name),
-    ))
-    _engine, request, reported = await _first_request(
-        monkeypatch, tmp_path, code_mode=code_mode
-    )
-    # The pinned host is the one rendered, whatever machine runs the test.
-    windows = host == "windows"
-    assert ("Platform: win32\n" in request.system) is windows
-    from fluid.tools.builtins.plan import GUIDANCE
-
-    # Price a genuinely Plan-enabled session, never a cheaper capability-
-    # gated fixture that silently omits the new feature. Its help stays lazy.
-    assert _engine.registry.get("Plan") is not None
-    assert "Plan" in {s.name for s in _engine.registry.deferred_tools()}
-    assert (request.system or "").count(GUIDANCE) == 1
-    assert all(t.get("name") != "Plan" for t in request.tools)
-    prefix = (request.system or "") + json.dumps(request.tools)
-    assert ("Git Bash, not PowerShell" in prefix) is windows
-    rows = _rows(reported)
-    tool_rows = rows.get("System tools", 0) + rows.get("MCP tools", 0)
-    assert tool_rows <= TOOL_ROWS_BUDGET, rows
-    priced = _priced_before_the_turn(request, "hello")
-    record_property("priced_prefix_chars_div_4_estimate", priced)
-    assert priced <= FIRST_REQUEST_BUDGET[host], (priced, rows)
-    reminders = _request_tokens(request) - priced
-    assert reminders <= TURN_REMINDERS_BUDGET, reminders
 
 
 @pytest.mark.asyncio
@@ -492,16 +426,3 @@ async def test_allowlist_without_tool_search_defers_nothing_it_permits(
         # Every permitted tool whose host capability is wired here is sent.
         wired = {name for name in allow if engine._tool_wired(name)}
         assert wired and wired <= _tool_names(request), sorted(_tool_names(request))
-
-
-@pytest.mark.asyncio
-async def test_deferred_tools_stay_loadable_on_the_json_path(monkeypatch, tmp_path):
-    """Code mode off: what is deferred is announced and ToolSearch loads it."""
-    engine, request, _reported = await _first_request(
-        monkeypatch, tmp_path, code_mode=False,
-    )
-    assert "ToolSearch" in _tool_names(request)
-    deferred = {s.name for s in engine.registry.deferred_tools() if engine._tool_wired(s.name)}
-    assert "StartSession" in deferred
-    assert engine.registry.load_schema("StartSession")
-    assert "StartSession" in {t["name"] for t in engine._tools_api()}

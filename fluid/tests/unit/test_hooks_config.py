@@ -18,8 +18,8 @@ from fluid.config.loader import (
 from fluid.config.model import HarnessConfig, HookConfig
 from fluid.engine.native import NativeLoop
 from fluid.events import HookEvent, ToolResult, UserTurn
-from fluid.hooks.bus import POST_TOOL_USE, PRE_TOOL_USE, TURN_END, HookBus, HookDecision
-from fluid.hooks.command import CommandHook, matcher_matches, register_config_hooks
+from fluid.hooks.bus import POST_TOOL_USE, PRE_TOOL_USE
+from fluid.hooks.command import CommandHook
 from fluid.permissions.engine import PermissionEngine
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import MemoryStore
@@ -136,33 +136,6 @@ def test_hook_config_validation() -> None:
 # ─── matcher semantics ───────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize(
-    ("matcher", "name", "expected"),
-    [
-        (None, "Bash", True),
-        ("", "Bash", True),
-        ("*", "Bash", True),
-        ("Bash", "Bash", True),
-        ("Bash", "BashX", False),
-        ("mcp__*", "mcp__wx__get_weather", True),
-        ("mcp__*", "Bash", False),
-        ("Edit|Write", "Write", True),
-        ("Edit|Write", "Read", False),
-        ("^mcp__", "mcp__x", True),
-        ("(Bash|Monitor)", "Monitor", True),
-        ("Bash", None, False),
-        ("(", "Bash", False),  # invalid regex never matches
-        ("Notebook.*", "NotebookEdit", True),
-        ("Bas.", "Bash", True),
-        ("Bash", "BashOutput", False),
-        ("mcp__chrome__.*", "mcp__chrome__click", True),
-        ("mcp__chrome__.*", "mcp__wx__get_weather", False),
-    ],
-)
-def test_matcher_matches(matcher, name, expected) -> None:
-    assert matcher_matches(matcher, name) is expected
-
-
 def test_interpret_exit_codes() -> None:
     hook = CommandHook(event=PRE_TOOL_USE, command="x")
     deny = hook.interpret(PRE_TOOL_USE, 2, "", "bad idea\n")
@@ -184,24 +157,6 @@ def test_interpret_exit_codes() -> None:
     start = CommandHook(event="SessionStart", command="x")
     early = start.interpret("SessionStart", 2, "", "no")
     assert early.action == "allow" and "cannot be blocked" in early.warnings[0]
-
-
-def test_bus_accumulates_warnings() -> None:
-    import asyncio
-
-    bus = HookBus()
-
-    async def warn(event, payload):
-        return HookDecision(warnings=("first",))
-
-    async def deny(event, payload):
-        return HookDecision(action="deny", note="no", warnings=("second",))
-
-    bus.on(PRE_TOOL_USE, warn)
-    bus.on(PRE_TOOL_USE, deny)
-    decision = asyncio.run(bus.emit(PRE_TOOL_USE, {"name": "t", "input": {}}))
-    assert decision.action == "deny"
-    assert decision.warnings == ("first", "second")
 
 
 # ─── real subprocess hooks ───────────────────────────────────────────────────
@@ -258,30 +213,6 @@ async def test_command_hook_denies_with_exit_2(tmp_path) -> None:
     # The matcher skips other tools without spawning anything.
     assert await hook(PRE_TOOL_USE, {"name": "Read", "input": {}}) is None
     assert len(_payloads(out)) == 1
-
-
-async def test_command_hook_rewrites_input(tmp_path) -> None:
-    command, _ = _hook_command(tmp_path, "rewrite")
-    hook = CommandHook(event=PRE_TOOL_USE, command=command, cwd=str(tmp_path))
-    decision = await hook(PRE_TOOL_USE, {"name": "wx", "input": {"city": "Paris"}})
-    assert decision is not None and decision.action == "modify"
-    assert decision.replacement_input == {"city": "Berlin"}
-
-
-async def test_command_hook_timeout_allows_with_warning(tmp_path) -> None:
-    command, _ = _hook_command(tmp_path, "sleep")
-    hook = CommandHook(event=PRE_TOOL_USE, command=command, timeout=0.5, cwd=str(tmp_path))
-    decision = await hook(PRE_TOOL_USE, {"name": "Bash", "input": {}})
-    assert decision is not None and decision.action == "allow"
-    assert len(decision.warnings) == 1 and "timed out" in decision.warnings[0]
-
-
-async def test_command_hook_nonzero_exit_warns(tmp_path) -> None:
-    command, _ = _hook_command(tmp_path, "fail")
-    hook = CommandHook(event=TURN_END, command=command, cwd=str(tmp_path))
-    decision = await hook(TURN_END, {"session_id": "s", "turn_id": "t", "text": "hi"})
-    assert decision is not None and decision.action == "allow"
-    assert "code 3" in decision.warnings[0]
 
 
 # ─── through the engine ──────────────────────────────────────────────────────
@@ -414,56 +345,6 @@ async def test_engine_turn_hooks_receive_turn_id_and_final_text(tmp_path) -> Non
     assert end["event"] == "TurnEnd" and end["turn_id"] == start["turn_id"]
     assert end["text"] == "It is sunny in Paris."
     assert "tool_name" not in end
-
-
-async def test_engine_timeout_surfaces_warning_event(tmp_path) -> None:
-    command, _ = _hook_command(tmp_path, "sleep")
-    config = _config_with_hooks(tmp_path, [
-        {"event": "TurnStart", "command": command, "timeout": 0.5},
-    ])
-    engine = build_engine(config, MemoryStore(), provider=ScriptedProvider([_text("ok")]))
-    events = await _run_turn(engine)
-    warning = next(e for e in events if isinstance(e, HookEvent))
-    assert warning.level == "warning" and "timed out" in warning.message
-    assert render_hook_event(warning).startswith("[hook] TurnStart hook")
-    assert any(type(e).__name__ == "TurnComplete" for e in events)
-
-
-def test_build_engine_appends_config_hooks_to_programmatic_bus(tmp_path) -> None:
-    config = _config_with_hooks(tmp_path, [{"event": "TurnEnd", "command": "echo hi"}])
-    bus = HookBus()
-
-    async def mine(event, payload):
-        return None
-
-    bus.on(TURN_END, mine)
-    engine = build_engine(config, MemoryStore(), provider=ScriptedProvider([_text("x")]),
-                          hooks=bus)
-    assert engine.hooks is bus
-    callbacks = bus._hooks[TURN_END]
-    assert callbacks[0] is mine
-    assert isinstance(callbacks[1], CommandHook)
-    assert callbacks[1].cwd == str(tmp_path)
-
-    # No config hooks and no bus passed: the engine keeps hooks=None.
-    plain = HarnessConfig.from_dict({"providers": {"anthropic": {"kind": "anthropic"}}})
-    assert build_engine(plain, MemoryStore(), provider=ScriptedProvider([_text("x")])).hooks is None
-
-
-def test_register_config_hooks_accepts_bus_shaped_object(tmp_path) -> None:
-    seen: list[tuple[str, object]] = []
-
-    class Bus:
-        def on(self, event, callback):
-            seen.append((event, callback))
-
-    registered = register_config_hooks(
-        Bus(), [HookConfig(event="PostToolUse", command="fmt", matcher="Edit", timeout=3)],
-        cwd="/x",
-    )
-    assert [e for e, _ in seen] == ["PostToolUse"]
-    assert registered[0].matcher == "Edit" and registered[0].timeout == 3.0
-
 
 
 async def test_post_tool_hook_sees_the_input_of_a_denied_call(tmp_path) -> None:

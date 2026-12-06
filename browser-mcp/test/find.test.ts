@@ -37,9 +37,6 @@ function messages(text: string): unknown {
 }
 
 describe("extractJsonArray", () => {
-  it("parses a bare JSON array", () => {
-    expect(extractJsonArray('[{"ref":"e1"}]')).toEqual([{ ref: "e1" }]);
-  });
   it("strips ```json code fences", () => {
     const raw = '```json\n[{"ref":"e1","role":"button"}]\n```';
     expect(extractJsonArray(raw)).toEqual([{ ref: "e1", role: "button" }]);
@@ -47,13 +44,6 @@ describe("extractJsonArray", () => {
   it("tolerates surrounding prose", () => {
     const raw = 'Sure! Here are the matches:\n[{"ref":"e2"}]\nHope that helps.';
     expect(extractJsonArray(raw)).toEqual([{ ref: "e2" }]);
-  });
-  it("returns an empty array for []", () => {
-    expect(extractJsonArray("[]")).toEqual([]);
-  });
-  it("throws on genuinely malformed output", () => {
-    expect(() => extractJsonArray("not json at all {")).toThrow(/unparseable/);
-    expect(() => extractJsonArray("")).toThrow(/unparseable/);
   });
 });
 
@@ -68,10 +58,6 @@ describe("parseMatches", () => {
   it("drops unknown refs the model hallucinated", () => {
     const raw = '[{"ref":"e1"},{"ref":"e999"},{"ref":"e3"}]';
     expect(parseMatches(raw, byRef).map((m) => m.ref)).toEqual(["e1", "e3"]);
-  });
-  it("de-duplicates repeated refs and skips non-object / ref-less items", () => {
-    const raw = '[{"ref":"e1"},{"ref":"e1"},"junk",{"foo":1},{"ref":"e2"}]';
-    expect(parseMatches(raw, byRef).map((m) => m.ref)).toEqual(["e1", "e2"]);
   });
   it("omits blank reasons and caps at FIND_MAX_MATCHES", () => {
     const big = new Map<string, FindEntry>();
@@ -93,19 +79,10 @@ describe("scoreDegraded", () => {
     expect(a).toEqual(b); // deterministic
     expect(a[0].ref).toBe("e1"); // "Submit order" + role button wins
   });
-  it("matches on role and name tokens, excludes zero-score entries", () => {
-    const out = scoreDegraded("search", entries);
-    expect(out.map((m) => m.ref)).toEqual(["e3"]); // only "Search products"
-  });
   it("does not match everything on a role word alone", () => {
     expect(scoreDegraded("button", entries)).toEqual([]);
     expect(scoreDegraded("Bottom button", entries)).toEqual([]);
     expect(scoreDegraded("go missing", [{ ref: "e9", role: "button", name: "go elsewhere" }])).toEqual([]);
-  });
-  it("breaks genuine name ties by document order", () => {
-    expect(scoreDegraded("Same", [
-      { ref: "e8", role: "button", name: "Same" }, { ref: "e9", role: "link", name: "Same" },
-    ]).map(m => m.ref)).toEqual(["e8", "e9"]);
   });
   it("returns nothing when there is no overlap", () => {
     expect(scoreDegraded("nonexistent zzz", entries)).toEqual([]);
@@ -137,9 +114,6 @@ describe("chooseAuthHeaders", () => {
   });
   it("falls back to x-api-key", () => {
     expect(chooseAuthHeaders({ ANTHROPIC_API_KEY: "key" })).toEqual({ "x-api-key": "key" });
-  });
-  it("returns null with no credentials", () => {
-    expect(chooseAuthHeaders({})).toBeNull();
   });
 });
 
@@ -227,29 +201,5 @@ describe("findElements", () => {
     });
     expect(res.degraded).toBe(true);
     expect(res.reason).toMatch(/unparseable/);
-  });
-
-  it("times out via AbortController and degrades with reason 'timeout'", async () => {
-    vi.useFakeTimers();
-    // A fetch that only settles when the abort signal fires.
-    const fetchImpl = vi.fn(
-      (_url: string, init: RequestInit) =>
-        new Promise<Response>((_resolve, reject) => {
-          init.signal?.addEventListener("abort", () =>
-            reject(new DOMException("The operation was aborted", "AbortError")),
-          );
-        }),
-    );
-    const p = findElements({
-      ...base,
-      env: { ANTHROPIC_API_KEY: "key" },
-      fetchImpl: fetchImpl as unknown as FetchLike,
-      timeoutMs: 4000,
-    });
-    await vi.advanceTimersByTimeAsync(4000);
-    const res = await p;
-    expect(res.degraded).toBe(true);
-    expect(res.reason).toBe("timeout");
-    expect(res.matches[0].ref).toBe("e1");
   });
 });

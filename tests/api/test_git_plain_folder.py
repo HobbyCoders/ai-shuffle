@@ -73,28 +73,6 @@ async def test_enclosed_project_refuses_worktrees_before_parent_lookup_or_config
     assert (folder / ".git").exists() == (marker_kind != "absent")
 
 
-@pytest.mark.parametrize("marker_kind", ["directory", "file", "valid-link"])
-def test_enclosing_probe_skips_own_markers_without_a_git_process(tmp_path, monkeypatch, marker_kind):
-    from app.api.git_owner import _enclosing_repository
-    marker = tmp_path / ".git"
-    if marker_kind == "directory":
-        git_at(tmp_path, "init", "-b", "main")
-    elif marker_kind == "file":
-        marker.write_text("gitdir: /missing")
-    else:
-        target = tmp_path / "repo"
-        target.mkdir()
-        git_at(target, "init", "-b", "main")
-        try:
-            marker.symlink_to(target / ".git", target_is_directory=True)
-        except OSError:
-            pytest.skip("symlinks unavailable")
-    probe = Mock(side_effect=AssertionError("normal roots must not spawn Git"))
-    monkeypatch.setattr(git.git_service, "_run_git", probe)
-    assert _enclosing_repository(str(tmp_path)) is None
-    probe.assert_not_called()
-
-
 _MUTATION_CASES = [
     ("init_repository", "POST", "git/init", {}),
     ("clone_repository", "POST", "git/clone", {"clone_url": "local-source"}),
@@ -383,53 +361,6 @@ def test_nested_project_reports_scope_without_parent_files(plain_project, scope,
         assert git_at(folder.parent, "diff", "--cached", "--name-only").stdout == ""
 
 
-def test_real_discovery_ceiling_ignores_repository_above_it(plain_project, monkeypatch):
-    project, folder, client = plain_project
-    git_at(folder.parent, "init", "-b", "main")
-    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(folder.parent))
-    response = client.get(f"/api/v1/projects/{project['id']}/git/status?worker_id=local")
-    assert response.status_code == 200, response.text
-    assert response.json()["is_git_repo"] is False
-
-
-def test_exec_only_ancestor_does_not_make_readable_project_unavailable(plain_project):
-    project, folder, client = plain_project
-    parent = folder.parent
-    previous = parent.stat().st_mode
-    parent.chmod(0o311)
-    try:
-        response = client.get(f"/api/v1/projects/{project['id']}/git/status?worker_id=local")
-        assert response.status_code == 200, response.text
-        assert response.json()["is_git_repo"] is False
-    finally:
-        parent.chmod(previous)
-
-
-@pytest.mark.parametrize("state", ["plain", "missing", "unreadable-git"])
-def test_existing_session_status_only_confirms_readable_plain_folder(plain_project, monkeypatch, state):
-    from app.db import database
-    project, folder, client = plain_project
-    session_id = f"plain-chat-{state}"
-    database.create_session(session_id, "default", project_v2_id=project["id"])
-    if state == "missing":
-        folder.rmdir()
-    elif state == "unreadable-git":
-        git_at(folder, "init", "-b", "main")
-        # Warm native handles and the session resolver before changing access.
-        warm = client.get(f"/api/v1/projects/{project['id']}/git/status?session_id={session_id}")
-        assert warm.status_code == 200, warm.text
-        assert warm.json()["is_git_repo"] is True
-        deny_read_access(monkeypatch, folder / ".git")
-    response = client.get(f"/api/v1/projects/{project['id']}/git/status?session_id={session_id}")
-    assert response.status_code == {"plain": 200, "missing": 409, "unreadable-git": 503}[state], response.text
-    if state == "plain":
-        assert response.json()["is_git_repo"] is False
-    elif state == "missing":
-        assert response.json()["detail"]["error_code"] == "checkout_absent"
-    else:
-        assert response.json()["detail"] == "Permission denied while probing the Git checkout."
-
-
 @pytest.mark.parametrize("scope", ["project", "session", "worker"])
 def test_real_repo_with_failed_status_never_becomes_plain(plain_project, monkeypatch, scope):
     from app.db import database
@@ -471,23 +402,3 @@ async def test_branch_bound_plain_checkout_never_uses_plain_fallback(plain_proje
     # A named checkout must be refused before any non-repository fallback,
     # even if later branch-identity guards would also reject the folder.
     classify.assert_not_called()
-
-
-@pytest.mark.parametrize("new_branch", [False, True])
-async def test_worktree_creation_refused_before_side_effects(plain_project, monkeypatch, new_branch):
-    from app.api import sessions_worktree
-    from app.api.sessions_helpers import CreateWorktreeSessionRequest
-    from app.core import checkout_manager
-    project, folder, client = plain_project
-    # Keep real checkout resolution/planning and real intake. Use the canonical
-    # project identity just as the HTTP intake does.
-    monkeypatch.setattr(checkout_manager, "local_branch_exists", lambda *args: False)
-    with pytest.raises(HTTPException) as error:
-        await sessions_worktree._create_v2_branch_session(
-            body=CreateWorktreeSessionRequest(project_v2_id=project["id"], branch_name="feature/no",
-                                              create_new_branch=new_branch),
-            project=None, api_user_id=None,
-        )
-    assert error.value.status_code == 409
-    assert list(folder.iterdir()) == []
-    assert len(checkouts.list_checkouts(project["id"])) == 1

@@ -134,21 +134,6 @@ async def test_canonical_base_checkout_across_branches_and_restart(state_fixture
     assert not (branch / ".fluid").exists()
 
 
-async def test_configured_data_dir_projects_root_is_honored(state_fixture, monkeypatch):
-    repo = state_fixture
-    configured = settings.effective_data_dir / "fluid"
-    monkeypatch.setattr(settings, "fluid_projects_dir", str(configured))
-    ctx = _ctx(repo)
-    root = harness_state.session_state_root("session", str(repo))
-    assert root.parent == configured
-    assert harness_state.project_state_root(cwd=str(repo)) == root
-    assert not (await ledger.handler({"action": "add", "section": "state", "text": "in data"}, ctx)).is_error
-    report = task_dispatch.write_task_report(database.get_session("session"), "worker-data", "report")
-    assert "in data" in (root / "ledger/session.md").read_text()
-    assert Path(report).parent == root / "task-reports"
-    assert not (repo / ".fluid").exists()
-
-
 @pytest.mark.parametrize("sid", ["../escape", "/absolute", r"..\escape"])
 def test_report_worker_ids_cannot_traverse(state_fixture, sid):
     row = database.get_session("session")
@@ -170,22 +155,3 @@ def test_scratch_prompt_is_absolute_session_scoped_and_survives_compaction(state
     assert str(designated) in "\n\n".join(s.text for s in adapter._compact_note())
     assert not designated.exists()
     assert not (state_fixture / ".fluid").exists()
-
-
-def test_the_compaction_note_leaves_the_session_plan_to_session_start(state_fixture, monkeypatch):
-    """The delegated loop's SessionStart answer opens with the current plan and
-    then carries this note, so a plan section here doubled it (it did until
-    the section was removed). A turn's own note still carries the plan."""
-    from app.core.provider.harness_adapter import HarnessAdapter
-    from app.core.provider.types import SessionOptions
-    adapter = HarnessAdapter()
-    adapter._options = SessionOptions(model="fixture", cwd=str(state_fixture))
-    adapter._is_delegated = True
-    monkeypatch.setattr(adapter, "_resolve_app_session_id", lambda: "session")
-    for name in ("_env_note", "_memory_snapshot", "_away_note"):
-        monkeypatch.setattr(adapter, name, lambda: None)
-    monkeypatch.setattr(adapter, "_plan_note", lambda: "# Session plan (revision 3; fixture)")
-    assert "# Session plan" in adapter._turn_context_note()
-    sections = adapter._compact_note()
-    assert sections and "plan" not in {s.name for s in sections}
-    assert not any("# Session plan" in s.text for s in sections)

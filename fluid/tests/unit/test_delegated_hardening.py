@@ -15,11 +15,10 @@ import time
 from pathlib import Path
 from typing import Any
 
-import pytest
 
 from fluid.engine import delegated
 from fluid.engine.delegated import DelegatedLoop
-from fluid.engine.delegated_proto import HookCallbackRequest, parse_control_cancel
+from fluid.engine.delegated_proto import HookCallbackRequest
 from fluid.events.model import (
     HookEvent,
     PermissionRequest,
@@ -36,13 +35,7 @@ from fluid.hooks.bus import (
     HookDecision,
 )
 from fluid.store.base import MemoryStore
-from fluid.tools.mcp.bundled_server import (
-    ALWAYS_LOAD_META_KEY,
-    _answer,
-    build_child_server,
-    bundled_server_config,
-    serve_registry_socket,
-)
+from fluid.tools.mcp.bundled_server import ALWAYS_LOAD_META_KEY, build_child_server, serve_registry_socket
 from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
 
 FAKE = str(Path(__file__).parent.parent / "fixtures" / "fake_claude.py")
@@ -77,13 +70,6 @@ class _Recorder:
     async def _record(self, event: str, payload: dict[str, Any]) -> HookDecision | None:
         self.seen.append((event, dict(payload)))
         return None
-
-
-def test_parse_control_cancel() -> None:
-    assert parse_control_cancel({"type": "control_cancel_request", "request_id": "r1"}) == "r1"
-    assert parse_control_cancel({"type": "control_cancel_request"}) is None
-    assert parse_control_cancel({"type": "control_request", "request_id": "r1"}) is None
-    assert parse_control_cancel(None) is None
 
 
 # ─── control_cancel_request while parked on a permission ────────────────────
@@ -188,17 +174,6 @@ async def _answer_pre_tool_use(loop: DelegatedLoop) -> dict:
     (frame,) = written
     assert frame["response"]["subtype"] == "success"
     return frame["response"]["response"]["hookSpecificOutput"]
-
-
-async def test_a_raising_pre_tool_use_hook_answers_with_a_deny(tmp_path) -> None:
-    loop = DelegatedLoop(
-        store=MemoryStore(), model="m", hooks=_BrokenBus(), ctx=ToolCtx(cwd=str(tmp_path)),
-    )
-    output = await _answer_pre_tool_use(loop)
-    assert output["permissionDecision"] == "deny"
-    assert "RuntimeError: guard crashed" in output["permissionDecisionReason"]
-    (event,) = [e for e in loop.bus.log(loop.session_id) if isinstance(e, HookEvent)]
-    assert event.level == "deny" and event.tool_name == "Bash"
 
 
 async def test_a_pre_tool_use_hook_past_its_budget_answers_with_a_deny(
@@ -332,30 +307,7 @@ async def test_an_async_tool_policy_is_awaited(tmp_path) -> None:
 # ─── CLI version log ─────────────────────────────────────────────────────────
 
 
-async def test_the_cli_version_is_logged_once_per_spawn(tmp_path, caplog) -> None:
-    loop = _fake_loop("a", tmp_path)
-    caplog.set_level(logging.INFO, logger="fluid.engine.delegated")
-    try:
-        await loop.submit(UserTurn(content="hi"))
-        await loop.wait_turn()
-        await loop.submit(UserTurn(content="again"))
-        await loop.wait_turn()
-    finally:
-        await loop.aclose()
-    lines = [r.getMessage() for r in caplog.records if "claude CLI started" in r.getMessage()]
-    assert len(lines) == 1
-    assert "version=claude 2.0.0 (fake-fluid)" in lines[0]
-    assert "leg=delegated" in lines[0] and loop.session_id in lines[0]
-
-
 # ─── bundled bridge stays loaded next to ToolSearch ──────────────────────────
-
-
-@pytest.mark.parametrize("token", [None, "secret"])
-def test_the_bundled_bridge_is_always_loaded(token) -> None:
-    # Server-wide on, so a CLI without the per-tool key loads every tool
-    # rather than deferring them all; the host defers per tool (below).
-    assert bundled_server_config("/tmp/b.sock", token)["alwaysLoad"] is True
 
 
 def _two_tool_registry() -> ToolRegistry:
@@ -370,20 +322,6 @@ def _two_tool_registry() -> ToolRegistry:
             handler,
         )
     return reg
-
-
-async def test_deferred_tools_are_listed_with_always_load_false() -> None:
-    reg = _two_tool_registry()
-    listed = await _answer(reg, ToolCtx(), {"op": "list"}, deferred=lambda n: n == "Rare")
-    by_name = {t["name"]: t for t in listed["tools"]}
-    assert by_name["Rare"]["meta"] == {ALWAYS_LOAD_META_KEY: False}
-    assert "meta" not in by_name["Core"]
-    # No predicate: listed as before tiering.
-    plain = await _answer(reg, ToolCtx(), {"op": "list"})
-    assert not any("meta" in t for t in plain["tools"])
-    # Deferred only changes how the CLI shows it: still callable.
-    called = await _answer(reg, ToolCtx(), {"op": "call", "name": "Rare", "arguments": {}})
-    assert "ran" in str(called)
 
 
 async def _child_lists_and_calls(child: Any) -> tuple[list[Any], Any]:

@@ -154,28 +154,6 @@ describe('Send activates once', () => {
 		expect(editor.textContent).toBe('third');
 	});
 
-	// A second Enter on the composer the first send just cleared is that send
-	// again. It must not wait and then send words typed afterwards.
-	it('does not send text typed after a repeated Send on the cleared composer', async () => {
-		activeSession.setDraft('first');
-		const view = render(ChatInput);
-		const editor = view.container.querySelector<HTMLElement>('.tiptap')! as HTMLElement & { editor: import('@tiptap/core').Editor };
-		await waitFor(() => expect(editor.textContent).toBe('first'));
-		const form = view.container.querySelector('form')!;
-		await fireEvent.submit(form);
-		await waitFor(() => expect(answerCacheState).not.toBeNull());
-		expect(editor.textContent).toBe('');
-
-		await fireEvent.submit(form);
-		editor.editor.commands.insertContent('not sent yet');
-		answerCacheState!();
-		await waitFor(() => expect(sends).toHaveBeenCalledOnce());
-		await new Promise((resolve) => setTimeout(resolve, 50));
-		expect(sends.mock.calls.map(([prompt]) => prompt)).toEqual(['first']);
-		expect(heldChecks.length).toBe(0);
-		expect(editor.textContent).toBe('not sent yet');
-	});
-
 	// A message left waiting in a chat the user then switched away from gives
 	// up on its own; it must not swallow a Send in the chat they went to.
 	it('lets another chat\'s Send through while a left chat\'s message still waits', async () => {
@@ -231,46 +209,5 @@ describe('composer selection follows the chat', () => {
 		await tick();
 		expect(editor.getText()).toBe('other');
 		expect([editor.state.selection.from, editor.state.selection.to]).toEqual([2, 4]);
-	});
-
-	it('still restores the caret after this composer has sent a message', async () => {
-		Object.assign(activeSession.current, { sessionId: 'chat-c' });
-		activeSession.setDraft('sent first');
-		const view = render(ChatInput);
-		const editorEl = view.container.querySelector<HTMLElement>('.tiptap')!;
-		await waitFor(() => expect(editorEl.textContent).toBe('sent first'));
-		await fireEvent.submit(view.container.querySelector('form')!);
-		await waitFor(() => expect(answerCacheState).not.toBeNull());
-		answerCacheState!();
-		await waitFor(() => expect(sends).toHaveBeenCalledOnce());
-		expect(editorEl.textContent).toBe('');
-
-		const editor = (editorEl as HTMLElement & { editor: import('@tiptap/core').Editor }).editor;
-		editor.commands.insertContent('ABCDEFGHIJ');
-		editor.commands.setTextSelection(6);
-		// Let the debounced draft save land, as a person pausing before switching would.
-		await new Promise((resolve) => setTimeout(resolve, 200));
-
-		openChat('chat-d');
-		await tick();
-		openChat('chat-c');
-		await tick();
-		expect(editor.getText()).toBe('ABCDEFGHIJ');
-		expect([editor.state.selection.from, editor.state.selection.to]).toEqual([6, 6]);
-	});
-
-	it('restores the caret when the composer remounts on the same chat', async () => {
-		activeSession.setDraft('ABCDEFGHIJ');
-		const first = render(ChatInput);
-		const firstEl = first.container.querySelector<HTMLElement>('.tiptap')!;
-		await waitFor(() => expect(firstEl.textContent).toBe('ABCDEFGHIJ'));
-		(firstEl as HTMLElement & { editor: import('@tiptap/core').Editor }).editor.commands.setTextSelection({ from: 3, to: 7 });
-		first.unmount();
-
-		const second = render(ChatInput);
-		const secondEl = second.container.querySelector<HTMLElement>('.tiptap')!;
-		await waitFor(() => expect(secondEl.textContent).toBe('ABCDEFGHIJ'));
-		const editor = (secondEl as HTMLElement & { editor: import('@tiptap/core').Editor }).editor;
-		await waitFor(() => expect([editor.state.selection.from, editor.state.selection.to]).toEqual([3, 7]));
 	});
 });

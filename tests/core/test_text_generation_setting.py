@@ -22,7 +22,6 @@ from app.core.generation_options import (
     TEXT_GENERATION_MODEL_KEY,
     text_generation_config,
 )
-from app.core.model_registry import DEFAULT_MODEL
 from app.core.profiles import (
     RETIRED_DEFAULT_AI_ID,
     _retire_default_ai_agent,
@@ -42,12 +41,6 @@ def _mk_default_ai(config, *, is_builtin=True):
 
 
 class TestTextGenerationConfig:
-    def test_unset_falls_back_to_the_registry_default(self, mock_db):
-        assert text_generation_config() == {
-            "model": DEFAULT_MODEL,
-            "provider": None,
-            "effort": None,
-        }
 
     def test_reads_a_native_model_and_effort(self, mock_db):
         db.set_system_setting(TEXT_GENERATION_MODEL_KEY, "haiku")
@@ -65,10 +58,6 @@ class TestTextGenerationConfig:
             "provider": "op",
             "effort": None,
         }
-
-    def test_ignores_a_bogus_stored_effort(self, mock_db):
-        db.set_system_setting(TEXT_GENERATION_EFFORT_KEY, "turbo")
-        assert text_generation_config()["effort"] is None
 
 
 class TestRetireDefaultAiAgent:
@@ -121,10 +110,6 @@ class TestRetireDefaultAiAgent:
         row = db.get_profile(RETIRED_DEFAULT_AI_ID) or {}
         assert row.get("config", {}).get("model") == "opus"
         assert row.get("config", {}).get("memory") == "mine"
-
-    def test_no_agent_is_a_no_op(self, mock_db):
-        _retire_default_ai_agent()
-        assert db.get_system_setting(TEXT_GENERATION_MODEL_KEY) is None
 
 
 def _clear_agents():

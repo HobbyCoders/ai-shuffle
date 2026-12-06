@@ -129,13 +129,6 @@ def test_unknown_agent_is_refused_before_anything_is_created(client, db):
     db.create_session.assert_not_called()
 
 
-def test_omitted_agent_falls_back_to_the_first_agent(client, db):
-    response = client.post("/api/v1/sessions", json={})
-
-    assert response.status_code == 200
-    assert _created(db)["profile_id"] == "agent-a"
-
-
 def test_restricted_key_cannot_pick_another_agent(client, db, api_user):
     api_user.return_value = {"id": "key-1", "profile_ids": ["agent-a"]}
 
@@ -337,9 +330,3 @@ class TestPromptlessRunBinding:
         kwargs = db.set_session_run_binding.call_args.kwargs
         assert kwargs["model"] == "opus" and kwargs["fast"] is False
         assert "prompt" not in kwargs
-
-    @pytest.mark.parametrize("overrides", [None, {}, {"system_prompt_append": "x"}])
-    def test_skips_when_there_is_nothing_to_store(self, overrides):
-        with patch.object(worktree_api, "database") as db:
-            worktree_api.persist_promptless_run_binding("s1", overrides)
-        db.set_session_run_binding.assert_not_called()

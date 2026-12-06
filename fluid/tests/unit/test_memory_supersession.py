@@ -179,33 +179,11 @@ def test_lineage_expires_and_replacement_preserves_bounded_identity(tmp_path, mo
     assert "owner question" not in section and OLD not in section
 
 
-def test_supersession_fixture_has_bounded_unique_paragraphs(tmp_path):
-    store = SkillStore(tmp_path)
-    pair(store)
-    section = store.render_memory_section("project:fixture")
-    assert len(section) <= 500
-    facts = [line for line in section.splitlines() if line.startswith("- [")]
-    assert len(facts) == len(set(facts)) == 1
-    paragraphs = section.split("\n\n")
-    assert len(paragraphs) == len(set(paragraphs))
-
-
-@pytest.mark.parametrize("old_version,replaced,expected", [
-    ("v1.2", "v1.2", True), ("v1.2", "v1.3", False), ("v1.2.3", "v1.2", False),
-])
-def test_replacement_entities_keep_version_dots(tmp_path, old_version, replaced, expected):
-    store = SkillStore(tmp_path)
-    old = store.save_memory(f"Backend subagent code tasks use model {old_version}.", protected=True)
-    store.save_memory(f"Backend subagent code tasks use model v2.0, replacing {replaced}. Review stays separate.", protected=True)
-    assert bool(next(e for e in store.memories() if e.id == old.id).superseded_by) == expected
-
-
 def test_global_replacement_does_not_retire_an_older_task_exception(tmp_path):
     store = SkillStore(tmp_path)
     old = store.save_memory("For this task, " + OLD, scope="project:fixture", protected=True)
     store.save_memory(NEW, protected=True)
     assert not next(e for e in store.memories() if e.id == old.id).superseded_by
-
 
 
 def test_recently_curated_legacy_store_repairs_once_without_shifting_lifecycle(tmp_path, monkeypatch):

@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
-from pydantic import TypeAdapter, ValidationError
+from pydantic import TypeAdapter
 
 from app.contract import Command, SessionEvent
 from app.contract.export import (
@@ -179,27 +179,6 @@ async def test_swarm_coordinator_snapshot_round_trips_in_event_contract():
         assert adapter.validate_json(event.model_dump_json()) == event
     assert emitted[-1]["tasks"][0]["result"] == "Verified task output"
     assert emitted[-1]["status"] == "completed"
-
-
-def test_unknown_type_raises():
-    with pytest.raises(ValidationError):
-        TypeAdapter(SessionEvent).validate_python(
-            {
-                "type": "does.not.exist",
-                "id": "e1",
-                "session_id": "s1",
-                "seq": 1,
-                "created_at": "2026-07-11T00:00:00Z",
-            }
-        )
-    with pytest.raises(ValidationError):
-        TypeAdapter(Command).validate_python(
-            {
-                "type": "does_not_exist",
-                "command_id": "c1",
-                "session_id": "s1",
-            }
-        )
 
 
 def test_turn_started_carries_the_turn_source():

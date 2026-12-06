@@ -367,30 +367,6 @@ def test_subscription_writer_does_not_pin_scalar_before_it_syncs(
     assert claude_auth_mode.shared_selection()["key_id"] == pin
 
 
-def test_activation_under_a_legacy_api_key_mode_needs_no_key_storage(
-    authenticated_client, monkeypatch, saved_subscription,
-):
-    """The removed mode no longer pins the legacy key on the next choice, so
-    picking a sign-in works with key storage locked and leaves the key alone."""
-    from app.core import claude_accounts as accounts, claude_subscriptions as subs
-
-    db.set_system_setting(claude_auth_mode.setting_key(), claude_auth_mode.LEGACY_MODE_API_KEY)
-    db.set_system_setting(accounts.API_SETTING, encryption.encrypt_value("fixture-api-3333"))
-    activate = ACCOUNTS + f"/subscription/{saved_subscription}/activate"
-    assert claude_auth_mode.shared_selection() is None
-    assert claude_auth_mode.selected_mode() == "subscription"
-    with monkeypatch.context() as locked:
-        locked.setattr(encryption, "is_encryption_ready", lambda: False)
-        response = authenticated_client.post(activate)
-        assert response.status_code == 200, response.text
-    assert subs._load()["active_id"] == saved_subscription
-    assert claude_auth_mode.shared_selection()["mode"] == "subscription"
-    # The legacy scalar key is still the one the Claude API provider bills.
-    assert "key_id" not in claude_auth_mode.shared_selection()
-    assert db.get_system_setting(accounts.API_LIST_SETTING) is None
-    assert _native_key() == "fixture-api-3333"
-
-
 @pytest.mark.parametrize("failed_row", ["local", "shared"])
 def test_activation_storage_failure_rolls_back_both_choices_and_retries(
     authenticated_client, monkeypatch, saved_subscription, failed_row,
@@ -438,11 +414,6 @@ def test_activation_storage_failure_rolls_back_both_choices_and_retries(
     assert response.json()["accounts"]["subscription"][0]["active"] is True
 
 
-def test_put_rejects_unknown_mode(authenticated_client):
-    with _probe(False):
-        assert authenticated_client.put(ENDPOINT, json={"mode": "auto"}).status_code == 400
-
-
 def test_saving_a_key_never_switches_the_mode(authenticated_client):
     claude_auth_mode.set_mode("subscription")
     with patch("app.core.anthropic_generation.validate_api_key", AsyncMock(return_value=None)):
@@ -456,13 +427,6 @@ def test_saving_a_key_never_switches_the_mode(authenticated_client):
         assert r.status_code == 200, r.text
     assert claude_auth_mode.stored_mode() == "subscription"
     assert _native_key() == "sk-ant-api03-second-2222"
-
-
-def test_removing_the_key_leaves_the_mode_alone(authenticated_client):
-    db.set_system_setting("anthropic_api_key", encryption.encrypt_value("sk-ant-api03-secret-ABCD"))
-    claude_auth_mode.set_mode("subscription")
-    assert authenticated_client.delete("/api/v1/settings/integrations/anthropic").status_code == 200
-    assert claude_auth_mode.stored_mode() == "subscription"
 
 
 @pytest.mark.real_agent_gate

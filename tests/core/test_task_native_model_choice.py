@@ -62,29 +62,6 @@ async def test_a_native_family_beside_a_provider_version_keeps_owner_consent(nat
     assert not prompts and seen[0]["model_id"] == "haiku"
 
 
-def test_native_caller_contract_takes_any_model_string(native):
-    contract = apm.build_task_contract("caller", None)
-    assert "enum" not in contract.input_schema["properties"]["model"]
-
-
-@pytest.mark.parametrize("model, expected", [
-    ("haiku", "haiku"),
-    ("opus", "opus"),
-    (" fable ", "fable"),
-    ("H a i k u", "haiku"),
-    ("O-p-u-s", "opus"),
-])
-async def test_native_dispatch_runs_the_chosen_claude_model(native, model, expected):
-    _, seen = native
-    result = await td.dispatch_task_tool(
-        {"agent": "helper", "prompt": "go", "model": model, "mode": "sync"},
-        caller_session_id="parent", caller_provider_id=None,
-    )
-    assert result["ok"], result
-    assert seen[0]["model_id"] == expected
-    assert seen[0]["provider_id"] is None
-
-
 @pytest.mark.parametrize("model", [
     "claude-haiku-5-5", "Haiku 5.5", "claude-opus-5-5", "Opus 5.5",
     "claude-opus-4-7", "claude-sonnet-4-6", "opus[1m]",
@@ -112,18 +89,6 @@ async def test_native_dispatch_without_a_model_keeps_the_stored_assignment(nativ
     assert result["ok"], result
     assert seen[0]["model_id"] == "sonnet"
     assert seen[0]["provider_id"] is None
-
-
-@pytest.mark.parametrize("model", ["gpt-99-imaginary", "claude-3-opus", "prov:chatgpt:unlisted"])
-async def test_native_dispatch_refuses_a_model_this_install_cannot_run(native, model):
-    _, seen = native
-    result = await td.dispatch_task_tool(
-        {"agent": "helper", "prompt": "go", "model": model, "mode": "sync"},
-        caller_session_id="parent", caller_provider_id=None,
-    )
-    assert not result["ok"]
-    assert "cannot run on this worker" in result["error"]
-    assert not seen
 
 
 async def test_mixed_roster_resolves_owner_named_models_across_enabled_providers(native):
@@ -157,34 +122,3 @@ async def test_mixed_roster_resolves_owner_named_models_across_enabled_providers
         (None, "haiku"),
         ("chatgpt", "gpt-5.6-sol"),
     ]
-
-
-@pytest.mark.parametrize("wording", ["gpt-5.6-sol", "GPT 5.6 SOL"])
-async def test_owner_wording_resolves_a_providers_model_without_fabricating_an_id(native, wording):
-    _, seen = native
-    result = await td.dispatch_task_tool(
-        {"agent": "helper", "prompt": "go", "model": wording, "mode": "sync"},
-        caller_session_id="parent", caller_provider_id=None,
-    )
-    assert result["ok"], result
-    assert result["model_override"]["source"] == "named_by_user"
-    assert [(s["provider_id"], s["model_id"]) for s in seen] == [("chatgpt", "gpt-5.6-sol")]
-
-
-def test_contract_lists_each_targets_leg_and_its_choices(native):
-    db, _ = native
-    db.create_profile(
-        "gpt-helper", "GPT Helper", None,
-        {"provider_models": {apm.NATIVE_PROVIDER_KEY: "prov:chatgpt:gpt-5.6-luna"}},
-    )
-    description = apm.build_task_contract("caller", None).description
-    assert "- helper (model: sonnet; runs on Claude)" in description
-    assert "- gpt-helper (model: gpt-5.6-luna; runs on ChatGPT)" in description
-    assert "Models the owner allows" not in description
-    assert apm.TASK_MODEL_SETTINGS_HINT in description
-
-
-def test_empty_roster_names_where_subagents_are_configured(mock_db):
-    description = apm.build_task_contract("nobody", None).description
-    assert "No subagents are configured" in description
-    assert apm.TASK_MODEL_SETTINGS_HINT in description

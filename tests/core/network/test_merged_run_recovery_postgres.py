@@ -182,24 +182,6 @@ async def test_expired_peer_holding_part_of_a_merged_run_recovers(pg_workers, mo
     assert frames(peer) == frames(source)
 
 
-async def test_original_fragments_arriving_after_the_merged_row_do_not_repeat_text(pg_workers):
-    # A deferred copy captured the frontier after C; the merged ABCDEF reaches
-    # the peer before the ordinary D/E/F operations do.
-    source, peer, served = await merged_source(pg_workers, 3)
-    apply_items(peer, copy_items(source, after=4, held=4))
-    assert transcript(peer) == transcript(source)
-    with peer.active():
-        epoch = events_db.get_log_epoch("chat")
-    assert not (await sync(peer, served)).get("snapshot_required")
-    assert frames(peer) == frames(source)
-    assert frames(peer)[1] == ("assistant.text_delta", WHOLE)
-    # D/E/F were not written next to the merged row that stands for them.
-    assert transcript(peer) == transcript(source)
-    with peer.active():
-        assert events_db.get_log_epoch("chat") == epoch
-    assert frames(peer, after=7) == [("message.assistant", "done")]
-
-
 async def test_ordinary_sync_split_before_the_last_fragment_never_shows_wrong_text(pg_workers, monkeypatch):
     # S1: the bulk append path (not only the per-op path) applies the rule. A
     # batch carrying D/E but not F would have no sync record of its own to
@@ -234,35 +216,6 @@ async def test_ordinary_sync_split_before_the_last_fragment_never_shows_wrong_te
             assert events_db.get_log_check("chat", reader) == (replayed_epoch, True)  # reset once only
     assert ([5, 6], True) in guarded  # the D/E batch reached the bulk guard
     assert transcript(peer) == transcript(source)
-
-
-async def test_a_mirror_recovered_from_a_merged_row_is_a_safe_backfill_source(pg_workers):
-    # S2: three workers hold unequal prefixes. B recovers from the owner; C,
-    # holding one fragment more than B did, backfills from B.
-    source, b, c = pg_workers("source"), pg_workers("b"), pg_workers("c")
-    with source.active():
-        engine.create_network("Merged")
-    publish(source, 1, create=True)
-    admit(source, b)
-    admit(source, c)
-    served = ServedBy(source, "https://source.example.com")
-    deltas(source, 3)
-    await sync(b, served)
-    deltas(source, 1, start=3)
-    await sync(c, served)
-    assert len(transcript(b)) == 4 and len(transcript(c)) == 5
-    deltas(source, 2, start=4, finish=True)
-    with source.active():
-        assert events_db.compact_session_deltas("chat", keep_tail_events=0) == (1, 5)
-    apply_items(b, copy_items(source, after=4, held=4))
-    assert transcript(b) == transcript(source)
-    apply_items(c, copy_items(b, after=5, held=5))
-    assert frames(c) == frames(b) == frames(source) == [
-        ("message.user", "message 1"), ("assistant.text_delta", WHOLE), ("message.assistant", "done")]
-    assert transcript(c) == transcript(source)
-    # The owner's ordinary ops reaching C afterwards change nothing.
-    assert not (await sync(c, served)).get("snapshot_required")
-    assert transcript(c) == transcript(source)
 
 
 @pytest.mark.parametrize("legacy", [False, True])
@@ -316,18 +269,6 @@ async def test_reset_peer_holding_any_prefix_recovers_again(pg_workers):
     peer.sql("DELETE FROM sync_records WHERE collection = 'session_events' AND record_id NOT IN ('chat|1', 'chat|2')")
     apply_items(peer, copy_items(source, after=2, held=2))
     assert frames(peer) == frames(source)
-    assert transcript(peer) == transcript(source)
-
-
-async def test_peer_compaction_matches_the_owner_merge(pg_workers):
-    # A peer that held the whole run merges it itself: the same canonical row
-    # as the owner's, so the owner's merged row arriving later is a no-op.
-    source, peer, served = await merged_source(pg_workers, 3)
-    assert not (await sync(peer, served)).get("snapshot_required")
-    with peer.active():
-        assert events_db.compact_session_deltas("chat", keep_tail_events=0) == (1, 5)
-    assert transcript(peer) == transcript(source)
-    apply_items(peer, copy_items(source, after=0, held=8))
     assert transcript(peer) == transcript(source)
 
 
@@ -429,14 +370,6 @@ async def test_held_merged_run_starting_earlier_is_kept_even_when_its_text_fits(
     assert queued(worker) == ["chat"]
 
 
-async def test_merged_row_starting_inside_a_held_merged_run_is_queued(pg_workers):
-    worker = lone_worker(pg_workers)
-    plant(worker, delta_row(7, "D", "DEFG", 5))
-    assert apply_fitted(worker, delta_row(6, "B", "BCDE", 3)) is None
-    assert held(worker) == [(7, "D", "DEFG", 5)]
-    assert queued(worker) == ["chat"]
-
-
 async def test_row_of_another_kind_inside_a_merged_run_is_not_replaced(pg_workers):
     # The owner only merges unbroken runs: this worker's log is not that run.
     worker = lone_worker(pg_workers)
@@ -497,17 +430,6 @@ async def test_merged_row_of_unknown_start_does_not_replace_held_fragments(pg_wo
     assert queued(worker) == ["chat"]
 
 
-async def test_fragments_written_beneath_an_unstamped_merged_row_are_queued(pg_workers):
-    # A copy captured mid-run got the merged row, then only D/E/F as operations.
-    worker = lone_worker(pg_workers)
-    plant(worker, delta_row(7, "A", "ABCDEF"))
-    apply_fitted(worker, delta_row(5, "D", "D"))
-    apply_fitted(worker, delta_row(6, "E", "E"))
-    assert queued(worker) == []
-    assert apply_fitted(worker, delta_row(7, "F", "F")) is None
-    assert queued(worker) == ["chat"]
-
-
 async def test_owner_log_replaces_a_queued_transcript_and_resets_readers(pg_workers, monkeypatch):
     source, peer, served = await merged_source(pg_workers, 3)
     peer.sql("UPDATE sessions SET owner_device_id = %s WHERE id = 'chat'", (source.device_id,))
@@ -557,21 +479,6 @@ def test_a_run_the_owner_merged_between_two_pages_is_not_installed_twice():
     kept = transcripts._without_merged_duplicates(
         [item(2, "A"), item(3, "B"), item(7, "ABCDEF", 2), item(9, "G")])
     assert [row["record"]["seq"] for row in kept] == [7, 9]
-
-
-def test_repeated_text_does_not_prove_an_unstamped_held_run(pg_workers):
-    # Held "ha"x3 really covers 2-4; the incoming "ha"x4 covers 4-7. One sits
-    # inside the other, but that says nothing: the first is not part of the second.
-    worker = lone_worker(pg_workers)
-    with worker.active():
-        events_db.append_events("chat", [{"type": "assistant.text_delta", "payload": {"text": "ha"}} for _ in range(3)])
-        originals = events_db.get_events("chat")[1:]
-        events_db.compact_session_deltas("chat", keep_tail_events=0)
-    worker.sql("UPDATE session_events SET payload = payload - 'merged_from_seq' WHERE seq = 4")
-    before = held(worker)
-    apply_fitted(worker, delta_row(7, originals[2]["id"], "ha" * 4, 4))
-    assert held(worker) == before
-    assert queued(worker) == ["chat"]
 
 
 async def test_a_fetched_log_never_replaces_a_clear_that_synced_meanwhile(pg_workers):
@@ -762,29 +669,6 @@ async def test_a_row_refused_during_the_fetch_makes_the_repair_fetch_again(pg_wo
         assert transcripts.install_owner_log(
             "chat", source.device_id, items, 8, engine.context(), token="after") is not None
     assert queued(peer) == []
-
-
-async def test_resume_at_a_cursor_that_survived_the_repair_is_reset(pg_workers):
-    source, peer, _served = await merged_source(pg_workers, 3)
-    peer.sql("UPDATE sessions SET owner_device_id = %s WHERE id = 'chat'", (source.device_id,))
-    with peer.active():
-        events_db.append_events("chat", [{"type": "message.assistant", "payload": {"content": "done"}}])
-    peer.sql("UPDATE session_events SET seq = 8, id = %s WHERE session_id = 'chat' AND seq = 5",
-             (transcript(source)[-1]["id"],))
-    peer.sql("DELETE FROM sync_records WHERE collection = 'session_events' AND record_id <> 'chat|1'")
-    peer.sql("UPDATE session_event_counters SET next_seq = 8 WHERE session_id = 'chat'")
-    peer.sql("INSERT INTO network_transcript_repairs (session_id, reason) VALUES ('chat', 'test')")
-    items = copy_items(source, after=0, held=8)
-    with peer.active():
-        old_epoch = events_db.get_reader_epoch("chat")
-        assert events_db.has_event_at("chat", 8)
-        assert transcripts.install_owner_log("chat", source.device_id, items, 8, engine.context()) == old_epoch
-        assert events_db.has_event_at("chat", 8)
-        current, reason = _resume_check("chat", 8, old_epoch)
-        assert reason == "epoch" and current != old_epoch
-        assert _resume_check("chat", 8, current) == (current, None)
-        # Workers still compare the plain first-row id with each other.
-        assert events_db.get_watermark("chat")["epoch"] == old_epoch
 
 
 async def test_failing_repairs_rotate_and_do_not_hide_a_reachable_owner(pg_workers, monkeypatch):

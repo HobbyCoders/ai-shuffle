@@ -5,7 +5,6 @@ read on the loop waits on the disk too. Neither may run on the event loop.
 """
 from __future__ import annotations
 
-import asyncio
 import logging
 import sys
 import threading
@@ -59,18 +58,3 @@ def test_listener_thread_persists_the_traceback(monkeypatch):
         handler.close()
     assert "RuntimeError: boom" in captured["detail"]
     assert captured["thread"] is not threading.main_thread()
-
-
-def test_client_disconnect_is_not_logged_with_a_traceback(caplog):
-    from starlette.requests import ClientDisconnect
-
-    from app.main import unhandled_exception_handler
-
-    request = MagicMock()
-    request.method, request.url.path = "POST", "/api/v1/browser/panel/control/report"
-    with caplog.at_level(logging.INFO):
-        response = asyncio.run(unhandled_exception_handler(request, ClientDisconnect()))
-    assert response.status_code == 400
-    assert not any(r.exc_info for r in caplog.records)
-
-

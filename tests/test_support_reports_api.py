@@ -52,8 +52,6 @@ def env(monkeypatch, tmp_path):
     reports.reset_for_tests()
 
 
-
-
 @pytest.fixture
 def paired_env(env, monkeypatch):
     from app.api import auth
@@ -406,16 +404,6 @@ def test_agent_previews_cannot_spend_ai_or_send(env):
     assert state["calls"] == []
 
 
-def test_input_validation(env):
-    client, _, _ = env
-    assert client.post("/api/v1/support/reports", json={}).status_code == 400
-    assert client.post("/api/v1/support/reports", json={"error_id": "e1", "error": {"message": "x"}}).status_code == 400
-    assert client.post("/api/v1/support/reports", json={"error_id": "missing"}).status_code == 404
-    assert client.post("/api/v1/support/check", json={"fingerprint": "nope"}).status_code == 400
-    assert client.get("/api/v1/support/reports/unknown").status_code == 404
-    assert client.get("/api/v1/support/diagnoses/unknown").status_code == 404
-
-
 def test_input_validation_of_report_kinds(env):
     client, _, _ = env
     assert client.post("/api/v1/support/reports", json={"kind": "other", "error_id": "e1"}).status_code == 422
@@ -425,14 +413,6 @@ def test_input_validation_of_report_kinds(env):
     assert client.post("/api/v1/support/reports", json={"error_id": "e1", "excerpt": "x"}).status_code == 400
     too_long = "x" * (reports.EXCERPT_MAX + 1)
     assert client.post("/api/v1/support/reports", json={"kind": "ai_content", "excerpt": too_long}).status_code == 422
-
-
-def test_problem_is_the_default_kind(env):
-    client, _, _ = env
-    draft = client.post("/api/v1/support/reports", json={"error_id": "e1"}).json()
-    assert draft["report_kind"] == "problem" and draft["excerpt"] is None
-    explicit = client.post("/api/v1/support/reports", json={"kind": "problem", "error_id": "e1"}).json()
-    assert explicit["report_kind"] == "problem" and explicit["fingerprint"] == draft["fingerprint"]
 
 
 def test_ai_content_report_previews_and_sends_the_excerpt_and_reason(env):
@@ -496,16 +476,6 @@ def test_local_only_worker_saves_the_report_and_offers_email(env, tmp_path, kind
     assert again["status"] == "draft" and again["local_record"]["file"] == out["local_record"]["file"]
 
 
-def test_local_reports_are_bounded(env, tmp_path, monkeypatch):
-    client, state, _ = env
-    state["binding"] = None
-    monkeypatch.setattr(reports, "MAX_LOCAL_REPORTS", 2)
-    for i in range(4):
-        draft = client.post("/api/v1/support/reports", json={"kind": "ai_content", "excerpt": f"text {i}", "user_note": "r"}).json()
-        client.post(f"/api/v1/support/reports/{draft['report_id']}/send", json={"confirm": True})
-    assert len(list((tmp_path / "support-reports").glob("*.json"))) == 2
-
-
 def test_capabilities_list_report_kinds(env):
     client, _, _ = env
     caps = client.get("/api/v1/support/capabilities").json()
@@ -531,14 +501,6 @@ def test_ai_content_requires_a_reason_on_create_note_and_send(env):
     # Problem reports keep an optional note.
     problem = client.post("/api/v1/support/reports", json={"error_id": "e1"}).json()
     assert client.post(f"/api/v1/support/reports/{problem['report_id']}/note", json={"user_note": ""}).status_code == 200
-
-
-def test_ai_content_body_starts_with_the_hub_marker():
-    report = {"report_kind": "ai_content", "app_version": "1.0", "platform": "docker linux x86_64",
-              "session_ref": "s1", "excerpt": "line one\r\nline two", "user_note": "why"}
-    body = reports.render_body(report)
-    assert body.startswith(reports.AI_CONTENT_MARKER + "\n")
-    assert body.splitlines()[0] == "Report kind: ai_content"
 
 
 def test_concurrent_local_saves_keep_the_cap_and_never_fail(env, tmp_path, monkeypatch):

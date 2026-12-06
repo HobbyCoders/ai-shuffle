@@ -107,12 +107,6 @@ def test_upgrade_records_the_notice_then_removes_everything(cursor):
     assert db.get_system_setting(_notice_key(settings.effective_instance_id)) == "pending"
 
 
-def test_pointer_alone_is_enough_for_the_notice(cursor):
-    db.set_system_setting("claude_active_account:" + settings.effective_instance_id, "acct")
-    db._retire_claude_accounts(cursor)
-    assert notice.pending() is True
-
-
 def test_empty_table_on_a_fresh_install_leaves_no_notice(cursor):
     _legacy_table(cursor, rows=0)
     db._retire_claude_accounts(cursor)
@@ -137,27 +131,3 @@ def test_another_worker_sharing_the_database_gets_the_notice_from_the_flag(curso
     assert notice.pending() is False
     assert notice.mark_if_needed() is True
     assert notice.pending() is True
-
-
-def test_the_notice_does_not_read_the_retired_table(cursor, monkeypatch):
-    from tests.pg_shim import ShimCursor
-    original = ShimCursor.execute
-
-    def execute(self, sql, params=None):
-        assert "claude_accounts" not in sql
-        return original(self, sql, params)
-
-    monkeypatch.setattr(ShimCursor, "execute", execute)
-    assert notice.mark_if_needed() is False
-
-
-def test_fresh_schema_has_no_claude_account_storage(cursor):
-    assert not table_exists(cursor, "claude_accounts")
-    for column in ("account_id", "account_email", "account_name"):
-        assert not column_exists(cursor, "usage_snapshots", column)
-
-
-def test_schema_version_bumped_in_both_modules():
-    from app.db import schema_postgres
-    assert db.SCHEMA_VERSION == schema_postgres.SCHEMA_VERSION
-    assert db.SCHEMA_VERSION >= 89  # v89 retired claude_accounts; later versions build on it

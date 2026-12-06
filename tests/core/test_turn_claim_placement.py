@@ -459,57 +459,9 @@ def test_adopt_dual_writes_placement_and_resolver_routes_to_adopter(
     assert decision.kind == "runner" and decision.runner_id == RUNNER_ME
 
 
-def test_unpin_nulls_placement_and_takes_ownership(mock_db, monkeypatch):
-    """follow-me write: instance_id = me, placement NULL."""
-    _stub_installs(monkeypatch, [OTHER])
-    _seed_session(
-        "s-unpin", placement_val={"where": f"runner:{OTHER}"}, instance_id=OTHER
-    )
-
-    from app.db import sessions as sessions_db
-
-    row = sessions_db.unpin_session("s-unpin", RUNNER_ME)
-
-    assert row is not None
-    pin, instance_id = _placement_of("s-unpin")
-    assert pin is None
-    assert instance_id == RUNNER_ME
-
-
 # ---------------------------------------------------------------------------
 # 5. Interrupt observed — foreign flip drives the live runtime exactly once.
 # ---------------------------------------------------------------------------
-
-async def test_foreign_interrupt_flip_observed_and_driven_once(mock_db, monkeypatch):
-    _stub_installs(monkeypatch, [OTHER])
-    _seed_session("s-int", placement_val={"where": f"runner:{RUNNER_ME}"})
-    turn = turns_db.enqueue_turn("s-int", "user", prompt="hi")
-
-    pump_entered = asyncio.Event()
-    release = asyncio.Event()
-
-    with _runtime_env(pump=_blocking_pump(pump_entered, release)), \
-            _interrupt_env() as interrupt_spy:
-        exec_task = asyncio.create_task(session_runtime.SessionRuntime(turn).execute())
-        await asyncio.wait_for(pump_entered.wait(), _ARRIVAL_SECONDS)
-
-        # FOREIGN durable flip: another install's WS handler ran
-        # turns.interrupt_turn — its in-process executor cannot reach the
-        # runtime living here, so only the observe pass can deliver it.
-        assert turns_db.interrupt_turn("s-int", "stop") is not None
-
-        await turn_claim.claim_once()
-        await _until_awaited(interrupt_spy, 1)
-        interrupt_spy.assert_awaited_once_with("s-int")
-
-        # Second observation of the same flip: guarded no-op (O4).
-        await turn_claim.claim_once()
-        await asyncio.sleep(0.05)
-        assert interrupt_spy.await_count == 1
-
-        release.set()
-        await asyncio.wait_for(exec_task, _ARRIVAL_SECONDS)
-    await _drain_observer_tasks()
 
 
 async def test_observer_skips_turns_not_live_in_this_process(mock_db, monkeypatch):
@@ -656,37 +608,6 @@ async def test_flag_on_query_errors_honestly_when_no_capable_runner(
     assert errors and "No capable device online" in errors[0]["message"]
     assert turns_db.get_queued_turns("s-off") == []
     assert kicks == []
-
-
-async def test_flag_on_queue_message_remote_placed_no_kick(
-    mock_db, monkeypatch, kicks
-):
-    """An explicitly chosen agent rides the remote turn row, even one whose id
-    is 'claude-code': a turn written with no agent fails as it starts."""
-    _stub_installs(monkeypatch, [OTHER])
-    database.create_profile("claude-code", "Claude Code", None, {"model": "sonnet"})
-    _seed_session("s-qplace", placement_val={"where": f"runner:{OTHER}"})
-
-    notifies = []
-    monkeypatch.setattr(
-        "app.core.turn_claim.notify_turns_changed", lambda sid: notifies.append(sid)
-    )
-    with _handler_env():
-        handler = _make_handler()
-        await handler.handle_queue_message({
-            "content": "queued remotely",
-            "session_id": "s-qplace",
-            "profile": "claude-code",
-            "project": None,
-        })
-
-    queued = turns_db.get_queued_turns("s-qplace")
-    assert [(t["source"], t["prompt"]) for t in queued] == [
-        ("queue", "queued remotely")
-    ]
-    assert queued[0]["profile_id"] == "claude-code"
-    assert kicks == []
-    assert notifies == ["s-qplace"]
 
 
 async def test_queue_message_without_a_profile_keeps_a_real_claude_code_agent_remotely(

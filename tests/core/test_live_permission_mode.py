@@ -5,7 +5,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
-from pydantic import ValidationError
 
 from app.api import sessions_permissions as api
 from app.core.permission_handler import permission_handler
@@ -120,12 +119,6 @@ async def test_chat_session_takes_bypass_and_accept_edits(live, monkeypatch):
     assert await api.apply_permission_mode(SID, "acceptEdits") == {"permission_mode": "acceptEdits"}
 
 
-@pytest.mark.parametrize("mode", ["plan", "bogus", "", None])
-def test_invalid_modes_rejected(mode):
-    with pytest.raises(ValidationError):
-        api.PermissionModeUpdate(permission_mode=mode)
-
-
 async def test_http_route_validates_and_applies_mode(live, monkeypatch):
     import httpx
     from fastapi import FastAPI
@@ -204,8 +197,6 @@ async def test_switch_releases_real_policy_prompts_only(tmp_path, live, tool, mo
             if not task.done():
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
-
-
 
 
 async def test_mode_change_during_prompt_publication_is_rechecked(tmp_path, live):

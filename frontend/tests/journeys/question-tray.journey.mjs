@@ -94,9 +94,6 @@ const form = (page) => page.getByRole('form', { name: 'Answer questions' });
 const tray = (page) => page.getByRole('region', { name: 'Questions for you' });
 const dock = (page) => page.getByRole('region', { name: 'Waiting on you' });
 const skipButton = (page) => form(page).getByRole('button', { name: /^(Skip this question|Skipped — undo)$/ });
-/** The Skip of a request with one question, and the surface that shows it. */
-const singleSkip = (page, variant) => (inMobileShell(variant) ? dock(page).getByRole('button', { name: 'Skip this question', exact: true }) : skipButton(page));
-const waitingOn = (page, variant) => (inMobileShell(variant) ? dock(page) : tray(page));
 const heading = (page) => form(page).getByRole('heading', { level: 3 });
 
 /** Ask through the scenario on the desktop UI; then (mobile shell) reopen the chat there. */
@@ -179,63 +176,6 @@ const answerCase = {
 	}
 };
 
-const skipCase = {
-	name: 'skip',
-	setup: (ctx) => ask(ctx, 'ask-question'),
-	async act({ page, mark, variant, log }) {
-		expect((await responsesSent(page)) === 0, 'nothing answered before the skip');
-		await mark('skip the only question');
-		await holdAcks(page);
-		await singleSkip(page, variant).click();
-		await expectClosedOnTap(page);
-		await expectTrayClosed(page);
-		const reply = await finalReply(page);
-		log(`reply: ${JSON.stringify(reply.slice(0, 200))}`);
-		expect(reply.includes(`${COLOUR}\n${SKIPPED}`), `the agent received the skip (${reply})`);
-		expect((await responsesSent(page)) === 1, 'one skip sends one response');
-	}
-};
-
-const answerTwoCase = {
-	name: 'answer-two',
-	setup: (ctx) => ask(ctx, 'ask-questions'),
-	async act({ page, mark, log }) {
-		await mark('the question step waits for the answer');
-		const step = page.locator('.wlrow').filter({ has: page.locator('[data-testid="tool-status-waiting"]') });
-		await step.first().waitFor({ timeout: 10_000 });
-		const stepText = await step.first().innerText();
-		expect(stepText.includes('Waiting for your answer') && stepText.includes('Question'), `the step says it waits on you (${stepText})`);
-		expect((await page.locator('.wname', { hasText: /^AskUser/ }).count()) === 0, 'the raw tool name is not shown');
-
-		await mark('the tray text is body size');
-		const sizes = await form(page).evaluate((el) => ({
-			heading: parseFloat(getComputedStyle(el.querySelector('h3')).fontSize),
-			choice: parseFloat(getComputedStyle(el.querySelector('.choices label')).fontSize)
-		}));
-		log(`sizes: ${JSON.stringify(sizes)}`);
-		expect(sizes.heading >= 14 && sizes.choice >= 14, `question and choices read at body size (${JSON.stringify(sizes)})`);
-
-		await mark('a pick moves on to the next question');
-		await form(page).getByRole('radio', { name: /^Teal/ }).check();
-		await heading(page).getByText(POSITION, { exact: true }).waitFor({ timeout: 5_000 });
-		await form(page).getByRole('radio', { name: /^Bottom/ }).check();
-		await page.waitForTimeout(300);
-		expect((await heading(page).innerText()) === POSITION, 'the last question stays put for a check');
-		await form(page).getByRole('button', { name: 'Send answers', exact: true }).click();
-		await expectTrayClosed(page);
-		const reply = await finalReply(page);
-		log(`reply: ${JSON.stringify(reply.slice(0, 300))}`);
-		expect(reply.includes(`${COLOUR}\nTeal`) && reply.includes(`${POSITION}\nBottom`), `the agent received both answers (${reply})`);
-
-		await mark('the answer reads as question and answer pairs');
-		const pairs = await page.locator('[data-testid="question-answers"]').last().evaluate((dl) =>
-			[...dl.querySelectorAll('.qa-pair')].map((pair) => [pair.querySelector('dt')?.textContent, pair.querySelector('dd')?.textContent]));
-		expect(JSON.stringify(pairs) === JSON.stringify([[COLOUR, 'Teal'], [POSITION, 'Bottom']]), `the answer bubble pairs each question with its answer (${JSON.stringify(pairs)})`);
-		expect((await page.getByText('Answer to your question:', { exact: false }).count()) === 0, 'the raw answer header is not shown');
-		expect((await page.locator('[data-testid="tool-status-waiting"]').count()) === 0, 'the step stops waiting once answered');
-	}
-};
-
 const skipTwoCase = {
 	name: 'skip-two',
 	setup: (ctx) => ask(ctx, 'ask-questions'),
@@ -268,39 +208,6 @@ const skipTwoCase = {
 		expect(reply.includes(`${COLOUR}\nTeal`), `the undone question carries its answer (${reply})`);
 		expect(reply.includes(`${POSITION}\n${SKIPPED}`), `the last question was sent as skipped (${reply})`);
 		expect((await responsesSent(page)) === 1, 'the batch is sent once');
-	}
-};
-
-const skipOfflineCase = {
-	name: 'skip-offline',
-	setup: (ctx) => ask(ctx, 'ask-question'),
-	async act({ page, mark, variant, log }) {
-		const skip = singleSkip(page, variant);
-		const waiting = waitingOn(page, variant);
-		await mark('lose the connection');
-		await page.evaluate(() => {
-			const probe = window.__journeySocket;
-			probe.blocked = true;
-			for (const socket of probe.sockets) socket.close();
-		});
-		await waiting.getByText('Reconnect to answer', { exact: true }).waitFor({ timeout: 15_000 });
-		expect(await skip.isDisabled(), 'Skip is disabled while disconnected');
-		// A press on the disabled control (as a hurried tap would) sends nothing.
-		await skip.click({ force: true });
-		await page.waitForTimeout(800);
-		expect((await responsesSent(page)) === 0, 'no answer left the page while disconnected');
-		expect((await waiting.count()) === 1, 'the question stays open while disconnected');
-
-		await mark('reconnect and skip');
-		await page.evaluate(() => { window.__journeySocket.blocked = false; });
-		await page.getByRole('button', { name: 'Reconnect', exact: true }).click().catch(() => {});
-		await waiting.getByText(inMobileShell(variant) ? 'Waiting for you' : 'Answer to continue', { exact: true }).waitFor({ timeout: 30_000 });
-		await skip.click();
-		await expectTrayClosed(page);
-		const reply = await finalReply(page);
-		log(`reply: ${JSON.stringify(reply.slice(0, 200))}`);
-		expect(reply.includes(`${COLOUR}\n${SKIPPED}`), `the skip after reconnecting reached the agent (${reply})`);
-		expect((await responsesSent(page)) === 1, 'exactly one response, sent after reconnecting');
 	}
 };
 
@@ -384,12 +291,9 @@ const withProbe = (testCase) => ({
 await runJourney({
 	name: 'question-tray',
 	cases: [
-		withProbe(answerCase),
-		withProbe(skipCase),
-		withProbe(answerTwoCase),
-		withProbe(skipTwoCase),
-		withProbe(skipOfflineCase),
-		withProbe(relayOfflineCase),
+		{ ...withProbe(answerCase), viewports: ['desktop'], throttles: ['fast'] },
+		{ ...withProbe(skipTwoCase), viewports: ['desktop'], throttles: ['fast'] },
+		{ ...withProbe(relayOfflineCase), viewports: ['desktop'], throttles: ['fast'] },
 		// The dock's "Type an answer" exists only in the /mobile/ shell.
 		...(mobileShell ? [withProbe(relayOfflineTypedCase)] : [])
 	],

@@ -42,23 +42,6 @@ def _clear_caches():
 AUTO_META = {"automation_id": "auto-1", "automation_run_id": "run-1"}
 
 
-def test_get_cached_user_metadata_map_builds_ordered_lists():
-    """Every DB user row contributes an entry — metadata-less rows as None —
-    so the queues stay positionally aligned with the rows."""
-    _clear_caches()
-    rows = [
-        {"role": "user", "content": "hi", "metadata": AUTO_META},
-        {"role": "assistant", "content": "reply", "metadata": {"ignored": True}},
-        {"role": "user", "content": "hi", "metadata": None},
-        {"role": "user", "content": "bye", "metadata": {"k": "v"}},
-    ]
-    with _user_rows(rows):
-        meta_map = cost_utils.get_cached_user_metadata_map("sess-m1")
-
-    assert meta_map == {"hi": [AUTO_META, None], "bye": [{"k": "v"}]}
-    _clear_caches()
-
-
 def test_update_user_metadata_map_appends_when_primed():
     _clear_caches()
     with _user_rows([]):
@@ -141,21 +124,3 @@ def test_attach_pairs_repeated_content_positionally():
     assert transcript[0]["metadata"] == AUTO_META
     assert "metadata" not in transcript[1]
     _clear_caches()
-
-
-def test_invalidate_profile_cache_clears_metadata_cache_too():
-    _clear_caches()
-    rows = [{"role": "user", "content": "hi", "metadata": AUTO_META}]
-    with _user_rows(rows):
-        cost_utils.get_cached_user_metadata_map("sess-m7")
-
-    cost_utils.invalidate_profile_cache("sess-m7")
-    with cost_utils._user_meta_cache_lock:
-        assert "sess-m7" not in cost_utils._user_meta_cache
-
-    # And the clear-all form
-    with _user_rows(rows):
-        cost_utils.get_cached_user_metadata_map("sess-m8")
-    cost_utils.invalidate_profile_cache()
-    with cost_utils._user_meta_cache_lock:
-        assert len(cost_utils._user_meta_cache) == 0

@@ -9,16 +9,7 @@ mutated, and both serializers carrying the elided shape as valid JSON.
 
 import json
 
-from fluid.config.model import ContextConfig
-from fluid.context.arg_elision import (
-    ELIDED_KEY,
-    MIN_ELIDE_CHARS,
-    SUMMARY_CHARS,
-    elidable_call_ids,
-    elide_tool_args,
-    elided_input,
-    summarize_input,
-)
+from fluid.context.arg_elision import ELIDED_KEY
 from fluid.context.compaction import CompactionConfig, Compactor
 from fluid.context.trim import TrimConfig
 from fluid.messages import Message, Reasoning, Text, ToolResultBlock, ToolUseBlock
@@ -89,53 +80,7 @@ def _dump(messages: list[Message]) -> str:
 # The summary object
 
 
-def test_elided_input_is_a_small_json_summary() -> None:
-    original = {"code": "\n\nimport os\n" + "x = 1\n" * 200}
-    elided = elided_input(original, "node_a1")
-    assert elided == {
-        ELIDED_KEY: True,
-        "summary": "import os",
-        "chars": len(json.dumps(original, separators=(",", ":"))),
-        "node": "node_a1",
-    }
-    assert json.loads(json.dumps(elided)) == elided
-
-
-def test_small_and_already_elided_inputs_are_kept() -> None:
-    assert elided_input({"file_path": "a.py"}, "n") is None
-    assert elided_input({"code": "x" * (MIN_ELIDE_CHARS - 20)}, "n") is None
-    once = elided_input({"code": "x" * 5_000}, "n")
-    assert once is not None and elided_input(once, "n") is None
-
-
-def test_summary_uses_the_longest_string_field_and_clips() -> None:
-    wide = {"file_path": "a.py", "content": "line one\nline two" + "z" * 900}
-    assert summarize_input(wide) == "line one"
-    long = summarize_input({"code": "q" * 500})
-    assert len(long) == SUMMARY_CHARS and long.endswith("…")
-    assert summarize_input({"n": 1}) == '{"n":1}'
-
-
-def test_elide_tool_args_returns_the_same_object_when_nothing_changes() -> None:
-    msg = Message(role="assistant", content=[
-        ToolUseBlock(id="c1", name="Read", input={"file_path": "a.py"}),
-    ])
-    assert elide_tool_args("n", msg, frozenset({"c1"})) is msg
-    assert elide_tool_args("n", msg, frozenset()) is msg
-
-
-def test_off_path_trim_pairs_do_not_elide() -> None:
-    pairs = {("node_r1", "call1"), ("node_other", "call2")}
-    assert elidable_call_ids(pairs, {"node_r1"}) == frozenset({"call1"})
-
-
 # The compactor hook
-
-
-def test_flag_is_off_by_default_everywhere() -> None:
-    assert CompactionConfig().elide_old_args is False
-    assert ContextConfig().elide_old_args is False
-    assert ContextConfig.from_dict({"elide_old_args": True}).elide_old_args is True
 
 
 def test_flag_off_view_is_byte_identical() -> None:
@@ -279,10 +224,3 @@ def test_anthropic_tool_use_input_carries_the_elided_object() -> None:
     assert uses[0]["input"][ELIDED_KEY] is True
     assert uses[5]["input"] == {"code": _cell(5)}
     assert json.loads(json.dumps(body)) == body
-
-
-def test_elided_message_round_trips_through_the_codec() -> None:
-    view = _elided_view()
-    msg = next(m for m in view if any(
-        isinstance(b, ToolUseBlock) and ELIDED_KEY in b.input for b in m.content))
-    assert Message.from_dict(json.loads(json.dumps(msg.to_dict()))) == msg

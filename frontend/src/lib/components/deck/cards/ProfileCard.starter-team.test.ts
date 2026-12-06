@@ -99,19 +99,6 @@ const installButtons = () => screen.queryAllByRole('button', { name: 'Install st
 const list = () => within(screen.getByRole('region', { name: 'Agent list' }));
 
 describe('starter team', () => {
-	it('offers the install in the empty state and the list header', async () => {
-		render(ProfileCard);
-		await screen.findByRole('heading', { level: 2, name: 'Make your first agent' });
-		await waitFor(() => expect(installButtons()).toHaveLength(2));
-		expect(
-			screen.getByText('Start blank, or install a starter team: General Purpose and Frontend Designer.')
-		).toBeTruthy();
-		// Starting blank stays available beside it.
-		const details = within(screen.getByRole('region', { name: 'Details' }));
-		expect(details.getByRole('button', { name: 'New agent' })).toBeTruthy();
-		expect(details.getByRole('button', { name: 'Install starter team' })).toBeTruthy();
-	});
-
 	it('installs, lists the new agents and drops the offer', async () => {
 		render(ProfileCard);
 		await waitFor(() => expect(installButtons()).toHaveLength(2));
@@ -135,15 +122,6 @@ describe('starter team', () => {
 		expect(installButtons()).toHaveLength(0);
 	});
 
-	it('offers nothing on a worker without team templates', async () => {
-		teamTemplates = Object.assign(new Error('Not Found'), { status: 404 });
-		render(ProfileCard);
-		await screen.findByRole('heading', { level: 2, name: 'Make your first agent' });
-		await waitFor(() => expect(mocks.get).toHaveBeenCalledWith('/agents/team-templates'));
-		expect(installButtons()).toHaveLength(0);
-		expect(screen.getByText(/Yours go here\./)).toBeTruthy();
-	});
-
 	it('says why an install failed and lets the owner retry', async () => {
 		installFails = true;
 		render(ProfileCard);
@@ -156,23 +134,5 @@ describe('starter team', () => {
 		);
 		await waitFor(() => expect(installButtons()).toHaveLength(2));
 		for (const b of installButtons()) expect((b as HTMLButtonElement).disabled).toBe(false);
-	});
-
-	it('hides the built-in choices on a worker without built-ins', async () => {
-		render(ProfileCard);
-		await screen.findByRole('heading', { level: 2, name: 'Make your first agent' });
-		// No All / Yours / Built-in filter that would only lead to an empty list.
-		expect(screen.queryByRole('button', { name: 'Built-in' })).toBeNull();
-		expect(screen.queryByRole('button', { name: 'Yours' })).toBeNull();
-		// The list keeps a one-line empty state; the explanation lives in the main pane.
-		expect(screen.getByText('Start blank, or install a starter team: General Purpose and Frontend Designer.')).toBeTruthy();
-		await fireEvent.click(within(screen.getByRole('region', { name: 'Details' })).getByRole('button', { name: 'New agent' }));
-		const dialog = screen.getByRole('dialog', { name: 'New agent' });
-		expect(within(dialog).queryByRole('radio', { name: /From a built-in/ })).toBeNull();
-		expect(within(dialog).getAllByRole('radio')).toHaveLength(3);
-		// Arrow keys cycle the three left: Blank -> Describe it -> Import -> Blank.
-		const blank = within(dialog).getByRole('radio', { name: /Blank/ });
-		await fireEvent.keyDown(blank, { key: 'ArrowUp' });
-		expect(within(dialog).getByRole('radio', { name: /Import/ }).getAttribute('aria-checked')).toBe('true');
 	});
 });

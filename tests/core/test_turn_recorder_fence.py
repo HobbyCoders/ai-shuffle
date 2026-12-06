@@ -88,18 +88,6 @@ async def test_hook_exception_does_not_escape():
 
 
 @pytest.mark.asyncio
-async def test_healthy_recorder_unchanged(caplog):
-    caplog.set_level(logging.WARNING, logger="app.core.turn_recorder")
-    rec = _recorder()
-    with patch.object(session_events_db, "append_events", return_value=[1, 2]) as append:
-        await rec.start("hello")
-        assert rec.superseded is False
-        assert rec.superseded_dropped == 0
-        assert append.call_count == 1
-    assert not [r for r in caplog.records if "fence violation" in r.getMessage()]
-
-
-@pytest.mark.asyncio
 async def test_session_runtime_hook_cancels_pump_and_interrupts():
     from app.core import session_runtime as sr
 

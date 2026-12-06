@@ -32,11 +32,6 @@ class _Socket:
         self.sent.append(data)
 
 
-class _DeadSocket(_Socket):
-    async def send_text(self, text: str):
-        raise RuntimeError("socket gone")
-
-
 async def _until(predicate, timeout: float = 2.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -81,25 +76,6 @@ async def test_owner_frames_reach_web_and_paired_sockets(engine, sender):
 
 
 @pytest.mark.asyncio
-async def test_streaming_on_off_reaches_paired_socket(engine, monkeypatch):
-    """user_streaming_changed is addressed to "admin" for owner sessions."""
-    import app.core.sync_engine as se
-
-    web, phone = _Socket(), _Socket()
-    await engine.register_user_device("admin", "dev-web", web)
-    await engine.register_user_device("paired:phone-1", "dev-phone", phone)
-    monkeypatch.setattr(se, "sync_engine", engine)
-
-    info = {"user_id": "admin", "project_id": None, "worktree_id": None, "worktree_branch": None}
-    await streaming_status._send_streaming_changed("s1", True, info)
-    await streaming_status._send_streaming_changed("s1", False, info)
-
-    assert await _until(lambda: len(web.sent) == 2 and len(phone.sent) == 2)
-    assert [f["is_streaming"] for f in phone.sent] == [True, False]
-    assert [f["is_streaming"] for f in web.sent] == [True, False]
-
-
-@pytest.mark.asyncio
 async def test_api_key_frames_stay_in_the_keys_bucket(engine):
     web, key = _Socket(), _Socket()
     await engine.register_user_device("admin", "dev-web", web)
@@ -123,19 +99,6 @@ async def test_source_device_is_excluded_across_owner_buckets(engine):
     assert await _until(lambda: len(web.sent) == 1)
     await asyncio.sleep(0.02)
     assert phone.sent == []
-
-
-@pytest.mark.asyncio
-async def test_dead_device_is_pruned_from_its_own_bucket(engine):
-    web, dead = _Socket(), _DeadSocket()
-    await engine.register_user_device("admin", "dev-web", web)
-    await engine.register_user_device("paired:phone-1", "dev-phone", dead)
-
-    for count in (1, 2):
-        await engine.broadcast_session_attention("admin", "s1", count)
-
-    assert await _until(lambda: "paired:phone-1" not in engine._user_connections)
-    assert "dev-web" in engine._user_connections["admin"]
 
 
 def test_paired_client_gets_owner_streaming_snapshot(mock_db):

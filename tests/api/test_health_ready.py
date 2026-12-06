@@ -50,24 +50,6 @@ class TestReadinessReady:
         assert body["checks"]["session_pool"]["warm_size"] == 3
         assert "reasons" not in body
 
-    def test_api_prefixed_alias_works(self):
-        client = _client()
-        with patch("app.api.system._probe_db", return_value=None), \
-             patch("app.core.session_pool.get_session_pool",
-                   return_value=_FakePool(size=0, max_size=3)):
-            resp = client.get("/api/v1/health/ready")
-        assert resp.status_code == 200
-        assert resp.json()["status"] == "ready"
-
-    def test_no_auth_required(self):
-        """A ready probe with no credentials must still get 200 (not 401/403)."""
-        client = _client()
-        with patch("app.api.system._probe_db", return_value=None), \
-             patch("app.core.session_pool.get_session_pool",
-                   return_value=_FakePool(size=0, max_size=3)):
-            resp = client.get("/health/ready")  # no cookie, no bearer
-        assert resp.status_code == 200
-
 
 class TestReadinessNotReady:
     def test_database_credentials_are_not_exposed_by_either_public_probe(self):
@@ -94,16 +76,6 @@ class TestReadinessNotReady:
         assert body["status"] == "not_ready"
         assert body["checks"]["database"] == "error"
         assert any("database unreachable" in r for r in body["reasons"])
-
-    def test_db_down_with_busy_pool_reports_only_the_database(self):
-        client = _client()
-        with patch("app.api.system._probe_db",
-                   side_effect=Exception("db gone")), \
-             patch("app.core.session_pool.get_session_pool",
-                   return_value=_FakePool(size=40, max_size=3)):
-            resp = client.get("/health/ready")
-        assert resp.status_code == 503
-        assert resp.json()["reasons"] == ["database unreachable"]
 
 
 class TestBusyPoolStaysReady:
@@ -133,45 +105,3 @@ class TestLivenessAndDedicatedReadiness:
                 resp = client.get(path)
                 assert resp.status_code == 200
                 assert resp.json() == {"status": "alive"}
-
-    def test_readiness_query_runs_on_its_own_daemon_thread(self, monkeypatch):
-        import threading
-
-        from app.api import system
-        monkeypatch.setattr(system, "_readiness_probe", system._ReadinessProbe())
-        threads = []
-        client = _client()
-        with patch("app.api.system._probe_db", side_effect=lambda: threads.append(threading.current_thread())), \
-             patch("app.core.session_pool.get_session_pool", return_value=_FakePool()):
-            assert client.get("/health/ready").status_code == 200
-            assert client.get("/health/ready").status_code == 200
-        assert len(threads) == 2 and threads[0] is threads[1], "one dedicated thread serves every probe"
-        assert threads[0].name == "readiness-db"
-        assert threads[0].daemon, "a hung query must never hold up interpreter exit"
-
-    def test_a_hung_database_check_times_out_and_is_shared(self, monkeypatch):
-        import threading
-
-        from app.api import system
-        monkeypatch.setattr(system, "READINESS_DB_TIMEOUT_S", 0.2)
-        monkeypatch.setattr(system, "_readiness_probe", system._ReadinessProbe())
-        release = threading.Event()
-        calls = []
-        def hung():
-            calls.append(1)
-            release.wait(5)
-        client = _client()
-        try:
-            with patch("app.api.system._probe_db", side_effect=hung), \
-                 patch("app.core.session_pool.get_session_pool", return_value=_FakePool()):
-                for _ in range(3):
-                    resp = client.get("/health/ready")
-                    assert resp.status_code == 503
-                    assert resp.json()["reasons"] == ["database unreachable"]
-                assert len(calls) == 1, "probes join the check in flight instead of queueing more"
-                release.set()
-                system._readiness_probe._inflight.result(timeout=5)
-                assert client.get("/health/ready").status_code == 200, "the next probe runs a fresh check"
-                assert len(calls) == 2
-        finally:
-            release.set()

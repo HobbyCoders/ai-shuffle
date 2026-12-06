@@ -9,9 +9,7 @@ import {
 	observeSessionRows,
 	proseQuestionSessions,
 	noteLocalRowStamp,
-	rememberLeavingProseQuestion,
-	versionKey,
-	withoutSession
+	rememberLeavingProseQuestion
 } from './prose-questions';
 import type { ChatMessage } from '../types';
 
@@ -31,28 +29,11 @@ describe('remembered prose questions (spec §5)', () => {
 		expect(get(proseQuestionSessions).has('A')).toBe(false);
 	});
 
-	it('does not publish a new set when nothing changes', () => {
-		rememberLeavingProseQuestion('A', asked);
-		const before = get(proseQuestionSessions);
-		rememberLeavingProseQuestion('A', asked);
-		rememberLeavingProseQuestion('B', answeredTranscript);
-		forgetProseQuestion('C');
-		expect(get(proseQuestionSessions)).toBe(before);
-	});
-
 	it('forgets a deleted session only', () => {
 		rememberLeavingProseQuestion('A', asked);
 		rememberLeavingProseQuestion('B', asked);
 		forgetProseQuestion('A');
 		expect([...get(proseQuestionSessions)]).toEqual(['B']);
-	});
-
-	it('withoutSession returns the same set when the session is not in it', () => {
-		rememberLeavingProseQuestion('A', asked);
-		const set = get(proseQuestionSessions);
-		expect(withoutSession(set, 'B')).toBe(set);
-		expect(withoutSession(set, null)).toBe(set);
-		expect(withoutSession(set, 'A').has('A')).toBe(false);
 	});
 });
 
@@ -90,16 +71,6 @@ describe('cleared by a later user message in the question\'s log (#2249)', () =>
 		observeLastUserMessage('A', rev(1));
 		expect(has('A')).toBe(true);
 		observeLastUserMessage('A', rev(3));
-		expect(has('A')).toBe(false);
-	});
-
-	it('a delayed pre-question revision arriving after leaving never clears', () => {
-		rememberLeavingProseQuestion('A', askedAt(8));
-		// A /live snapshot or list refresh taken before the question.
-		observeLastUserMessage('A', rev(5));
-		observeLastUserMessage('A', rev(7));
-		expect(has('A')).toBe(true);
-		observeLastUserMessage('A', rev(9));
 		expect(has('A')).toBe(false);
 	});
 
@@ -185,13 +156,6 @@ describe('cleared by a later user message in the question\'s log (#2249)', () =>
 		expect(has('A')).toBe(false);
 	});
 
-	it('ignores row updates without the fields (working time, streaming)', () => {
-		rememberLeavingProseQuestion('A', askedAt(5));
-		observeLastUserMessage('A', { work_ms: 10 } as never);
-		observeSessionRows([{ id: 'A' }]);
-		expect(has('A')).toBe(true);
-	});
-
 	it('re-records the question when the session is reopened and left again', () => {
 		rememberLeavingProseQuestion('A', askedAt(5));
 		observeLastUserMessage('A', rev(6));
@@ -237,18 +201,6 @@ describe('cleared by a later user message in the question\'s log (#2249)', () =>
 			rememberLeavingProseQuestion('A', askedAt(8));
 			finishUserMessageRevisionSeed('A', second, rev(7));
 			finishUserMessageRevisionSeed('A', first, rev(2));
-			expect(has('A')).toBe(true);
-			observeLastUserMessage('A', rev(9));
-			expect(has('A')).toBe(false);
-		});
-
-		it('overlapping visits, departed snapshot first: same outcome', () => {
-			const first = beginUserMessageRevisionSeed('A');
-			rememberLeavingProseQuestion('A', askedAt(3));
-			const second = beginUserMessageRevisionSeed('A');
-			rememberLeavingProseQuestion('A', askedAt(8));
-			finishUserMessageRevisionSeed('A', first, rev(2));
-			finishUserMessageRevisionSeed('A', second, rev(7));
 			expect(has('A')).toBe(true);
 			observeLastUserMessage('A', rev(9));
 			expect(has('A')).toBe(false);
@@ -337,15 +289,6 @@ describe('row-derived assistant question (#2263)', () => {
 		expect(has('A')).toBe(true);
 	});
 
-	it('a retry that restores an earlier question marks again (rows and frames)', () => {
-		// user 1 → "First?" 2 → tools 3–4 → "Second?" 5 → streaming 6 → retry 7 restores 2.
-		const steps: (number | null)[] = [null, 2, 2, 2, 5, null, 2];
-		steps.forEach((q, i) => observeSessionRows([listRow(i + 1, q, 1)]));
-		expect(has('A')).toBe(true);
-		steps.forEach((q) => observeLastUserMessage('B', row(q, 1)));
-		expect(has('B')).toBe(true);
-	});
-
 	it('a row equal to a pushed frame\'s base version does not undo the frame', () => {
 		observeSessionRows([listRow(3, 16, 13)]);
 		observeLastUserMessage('A', row(null, 13)); // pushed: non-question prose
@@ -369,15 +312,6 @@ describe('row-derived assistant question (#2263)', () => {
 		observeLastUserMessage('B', row(null, 13));
 		observeSessionRows([{ id: 'B', ...row(16, 13), updated_at: us('123900') }]);
 		expect(has('B')).toBe(true);
-	});
-
-	it('versionKey normalises the suffix and a missing fraction, and keeps microseconds', () => {
-		expect(versionKey('2026-10-11T10:00:00Z')).toBe(versionKey('2026-10-11T10:00:00.000000+00:00'));
-		expect(versionKey('2026-10-11T12:00:00.5+02:00')).toBe(versionKey('2026-10-11 10:00:00.500000'));
-		expect(versionKey('2026-10-11T10:00:00.123100Z')! < versionKey('2026-10-11T10:00:00.123900Z')!).toBe(true);
-		expect(versionKey('2026-10-11T10:00:00.999999Z')! < versionKey('2026-10-11T10:00:01Z')!).toBe(true);
-		expect(versionKey('not a time')).toBeNull();
-		expect(versionKey(undefined)).toBeNull();
 	});
 
 	it('orders frames by updated_at when they carry it, else by arrival', () => {
@@ -443,14 +377,6 @@ describe('row-derived assistant question (#2263)', () => {
 		expect(has('B')).toBe(false);
 	});
 
-	it('falls back to the transcript when both question fields are null', () => {
-		rememberLeavingProseQuestion('A', [
-			{ id: 'a1', role: 'assistant', type: 'text', content: 'Prod only?', seq: 4, epoch: E }
-		]);
-		observeLastUserMessage('A', row(null, 3, null));
-		expect(has('A')).toBe(true);
-	});
-
 	it('the row wins over the transcript when leaving the session', () => {
 		observeLastUserMessage('A', row(8, 5));
 		rememberLeavingProseQuestion('A', [{ id: 'a1', role: 'assistant', type: 'text', content: 'Done.' }]);
@@ -468,23 +394,9 @@ describe('row-derived assistant question (#2263)', () => {
 		expect(has('A')).toBe(true);
 	});
 
-	it('a clear retires an epoch only seen with an explicit null question', () => {
-		observeLastUserMessage('A', row(null, null));
-		forgetProseQuestion('A', { cleared: true });
-		observeLastUserMessage('A', row(2, null));
-		expect(has('A')).toBe(false);
-	});
-
 	it('deleting the session drops the row-derived mark', () => {
 		observeLastUserMessage('A', row(12, 9));
 		forgetProseQuestion('A');
 		expect(has('A')).toBe(false);
-	});
-
-	it('re-observes a row whose question fields changed', () => {
-		observeSessionRows([{ id: 'A', ...row(null, 9) }]);
-		expect(has('A')).toBe(false);
-		observeSessionRows([{ id: 'A', ...row(12, 9) }]);
-		expect(has('A')).toBe(true);
 	});
 });

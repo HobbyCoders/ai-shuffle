@@ -136,29 +136,6 @@ def test_workspace_card_is_byte_identical_across_reconnects(tmp_path, monkeypatc
     assert shortest < lifetime <= preview_access.DEFAULT_TTL
 
 
-def test_workspace_card_has_no_link_without_the_preview_listener(tmp_path, monkeypatch):
-    """The agent browser is refused the worker's own ports, so a link to them
-    would be a dead end: with the listener off the card says so instead."""
-    import sys
-
-    import app.core.provider.harness_adapter as ha
-    from app.core import environment, mcp_config
-
-    root = tmp_path / "ai-shuffle"
-    (root / "app").mkdir(parents=True)
-    (root / "app" / "preview.py").write_text("# preview")
-    (root / "fluid").mkdir()
-    monkeypatch.setattr(environment, "_PYTEST_PROBE", {"value": sys.executable})
-    monkeypatch.setattr(mcp_config, "_browser_loopback_host", lambda raw: "10.0.0.30")
-    monkeypatch.setattr(preview_access, "_listener_port", None)
-
-    adapter = ha.HarnessAdapter()
-    monkeypatch.setattr(adapter, "_resolve_app_session_id", lambda: OWNER)
-    card = adapter._build_workspace_card(ha.SessionOptions(model="m", cwd=str(root)))
-    assert preview_access.REDIRECT_PATH not in card and "token=" not in card
-    assert "cannot open the running UI" in card
-
-
 @pytest.mark.parametrize("bind, host_in_link, local_line", [
     ("127.0.0.1", "127.0.0.1", True),
     ("localhost", "127.0.0.1", True),

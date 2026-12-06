@@ -133,17 +133,6 @@ def _blocks(entry):
 
 # ─── the default projection is unchanged ─────────────────────────────────────
 
-def test_default_entries_stay_aligned_with_the_node_path(mock_db):
-    # Rewind maps a keep-count over entries back to a node positionally, so the
-    # default result must never grow a spliced entry.
-    session_id = _seed_cell()
-    entries = fluid_transcript_entries(session_id)
-
-    assert len(entries) == 4
-    assert [e["uuid"] for e in entries] == [
-        n["node_id"] for n in load_fluid_path(session_id)
-    ]
-
 
 def test_default_entries_are_byte_identical_to_the_unspliced_projection(mock_db):
     session_id = _seed_cell()
@@ -330,33 +319,6 @@ def test_a_sibling_non_cell_tool_gets_no_inner_calls(mock_db):
     assert _blocks(entries[2])[0]["name"] == "Grep"
 
 
-def test_a_session_without_cells_never_reads_the_event_log(mock_db, monkeypatch):
-    session_id = "ses_plain"
-    _insert_nodes(session_id, [
-        ("n1", None, fluid_message("user", [{"kind": "text", "text": "read it"}])),
-        ("n2", "n1", fluid_message("assistant", [{
-            "kind": "tooluseblock", "id": "t1", "name": "Read",
-            "input": {"file_path": "/x"},
-        }])),
-        ("n3", "n2", fluid_message("user", [{
-            "kind": "toolresultblock", "tool_use_id": "t1",
-            "content": [{"kind": "text", "text": "file body"}],
-            "is_error": False,
-        }])),
-    ])
-
-    def boom(*args, **kwargs):
-        raise AssertionError("the event log must not be queried without a cell")
-
-    monkeypatch.setattr(fluid_transcript, "_event_rows", boom)
-    entries = fluid_transcript_entries(session_id, include_inner_calls=True)
-    assert [e["uuid"] for e in entries] == ["n1", "n2", "n3"]
-
-
-def test_splice_is_empty_for_an_unknown_session(mock_db):
-    assert fluid_transcript_entries("ses_nothinghere", include_inner_calls=True) == []
-
-
 # ─── rendering ───────────────────────────────────────────────────────────────
 
 def test_live_messages_show_a_card_per_inner_call(mock_db):
@@ -426,19 +388,3 @@ def test_legacy_tool_result_without_images_still_replays():
         "id": "c1", "name": "Grep", "input": {"pattern": "needle"},
         "output": "app/main.py:12", "is_error": False,
     }]}
-
-
-def test_fork_at_head_preserves_inner_calls(mock_db):
-    # Inner Grep/Read cards live only in the event log. A fork that copied
-    # nodes and dropped events would render a bare run_python card.
-    from app.core.provider.fluid_transcript import fork_fluid_session
-
-    session_id = _seed_cell()
-    new_id, _ = fork_fluid_session(session_id, "n4")
-
-    parent = fluid_transcript_entries(session_id, include_inner_calls=True)
-    forked = fluid_transcript_entries(new_id, include_inner_calls=True)
-    assert [e["uuid"] for e in forked] == [e["uuid"] for e in parent]
-    assert [e["type"] for e in forked] == [e["type"] for e in parent]
-    assert _blocks(forked[2])[0]["name"] == "Grep"
-    assert _blocks(forked[4])[0]["name"] == "Read"

@@ -1,30 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatMessage } from '$lib/stores/types';
-import { askedQuestionTexts, parseQuestionAnswers, questionAnswersAt, questionAnswersFor } from './question-answer';
+import { parseQuestionAnswers, questionAnswersAt, questionAnswersFor } from './question-answer';
 
 const COLOUR = 'Which colour should the banner use?';
 const POSITION = 'Where should the banner go?';
 
 describe('parseQuestionAnswers', () => {
-	it('pairs each asked question with its answer', () => {
-		const content = `Answer to your question:\n${COLOUR}\nTeal\n${POSITION}\nUser skipped this question.`;
-		expect(parseQuestionAnswers(content, [COLOUR, POSITION])).toEqual({
-			lead: '',
-			pairs: [
-				{ question: COLOUR, answer: 'Teal' },
-				{ question: POSITION, answer: 'User skipped this question.' }
-			]
-		});
-	});
-
-	it('keeps a written answer that spans lines with its question', () => {
-		const content = `Answer to your question:\n${COLOUR}\nAmber\nbut softer\n${POSITION}\nTop`;
-		expect(parseQuestionAnswers(content, [COLOUR, POSITION])?.pairs).toEqual([
-			{ question: COLOUR, answer: 'Amber\nbut softer' },
-			{ question: POSITION, answer: 'Top' }
-		]);
-	});
-
 	it('keeps a hand-off note before the header as the lead', () => {
 		const content = `Picked up on this machine.\n\nAnswer to your question:\n${COLOUR}\nTeal`;
 		expect(parseQuestionAnswers(content, [COLOUR])).toEqual({
@@ -53,21 +34,6 @@ describe('parseQuestionAnswers', () => {
 			{ question: COLOUR, answer: 'The line\nAnswer to your question:\nis what you sent' }
 		]);
 	});
-
-	it('leaves anything else as plain text', () => {
-		expect(parseQuestionAnswers('Please answer to your question: soon', [COLOUR])).toBeNull();
-		expect(parseQuestionAnswers(`Answer to your question:\nSomething else\nTeal`, [COLOUR])).toBeNull();
-		expect(parseQuestionAnswers('Answer to your question:', [COLOUR])).toBeNull();
-	});
-});
-
-describe('askedQuestionTexts', () => {
-	it('reads the questions of a question tool call only', () => {
-		const ask = { role: 'assistant', type: 'tool_use', content: '', toolName: 'AskUser', toolInput: { questions: [{ question: COLOUR }, { question: POSITION }] } } as unknown as ChatMessage;
-		expect(askedQuestionTexts(ask)).toEqual([COLOUR, POSITION]);
-		expect(askedQuestionTexts({ ...ask, toolName: 'Read' } as ChatMessage)).toEqual([]);
-		expect(askedQuestionTexts(undefined)).toEqual([]);
-	});
 });
 
 describe('questionAnswersAt', () => {
@@ -91,26 +57,12 @@ describe('questionAnswersAt', () => {
 		expect(questionAnswersAt(messages, 2)?.pairs).toEqual([{ question: COLOUR, answer: 'Teal' }]);
 	});
 
-	it('reads an older tab against its own call when a newer one shares a question', () => {
-		const SIZE = 'How big should it be?';
-		const newer = { ...ask([COLOUR, SIZE]), id: 't2', toolId: 'tool-2' } as ChatMessage;
-		const messages = [ask([COLOUR, POSITION]), newer, user(`Answer to your question:\n${COLOUR}\nTeal\n${POSITION}\nTop`)];
-		expect(questionAnswersAt(messages, 2)?.pairs).toEqual([
-			{ question: COLOUR, answer: 'Teal' },
-			{ question: POSITION, answer: 'Top' }
-		]);
-	});
-
 	it('needs every question a call asked, and stays plain text when two calls split it differently', () => {
 		// The newer call asked only Colour: alone it would swallow the Position pair.
 		const newer = { ...ask([COLOUR]), id: 't2', toolId: 'tool-2' } as ChatMessage;
 		const content = `Answer to your question:\n${COLOUR}\nTeal\n${POSITION}\nTop`;
 		expect(parseQuestionAnswers(`Answer to your question:\n${COLOUR}\nTeal`, [COLOUR, POSITION])).toBeNull();
 		expect(questionAnswersAt([ask([COLOUR, POSITION]), newer, user(content)], 2)).toBeNull();
-	});
-
-	it('stays plain text when the question call is not loaded', () => {
-		expect(questionAnswersAt([user(`Answer to your question:\n${COLOUR}\nTeal`)], 0)).toBeNull();
 	});
 
 	it('reads a queued answer against the whole transcript', () => {

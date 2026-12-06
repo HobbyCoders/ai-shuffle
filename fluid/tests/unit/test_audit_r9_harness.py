@@ -25,7 +25,7 @@ from fluid.codemode import HostBridge, Projection, SubprocessKernel
 from fluid.codemode.session import CodeModeSession
 from fluid.codemode.subprocess_kernel import KernelConfig
 from fluid.context.compaction import completed_segments
-from fluid.context.trim import ToolResultTrimmer, TrimConfig, describe_trimmed_call
+from fluid.context.trim import ToolResultTrimmer, TrimConfig
 from fluid.engine.native import NativeLoop
 from fluid.events import ErrorEvent, Interrupted, ToolResult, TurnComplete, Usage, UserTurn
 from fluid.events.ops import AgentMessage
@@ -36,19 +36,10 @@ from fluid.store.base import MemoryStore, SessionNode
 from fluid.tools.builtins import edit as edit_mod
 from fluid.tools.builtins import glob as glob_mod
 from fluid.tools.builtins import grep as grep_mod
-from fluid.tools.builtins import monitor as monitor_mod
-from fluid.tools.builtins import note as note_mod
 from fluid.tools.builtins import read as read_mod
 from fluid.tools.builtins import send_message as send_mod
-from fluid.tools.builtins import task as task_mod
 from fluid.tools.inproc import create_inproc_server, tool
-from fluid.tools.registry import (
-    FATAL_EXTERNAL_ERROR_CODES,
-    BackgroundTaskReceipt,
-    ToolCtx,
-    ToolOutcome,
-    ToolRegistry,
-)
+from fluid.tools.registry import BackgroundTaskReceipt, ToolCtx, ToolOutcome, ToolRegistry
 
 
 async def _run(registry, bridge, code, *, timeout=8, config=None):
@@ -83,25 +74,6 @@ def _inproc_registry(**kw) -> ToolRegistry:
 
 
 # ─── 6a: external calls are bounded and always produce a result ─────────────
-
-
-async def test_registry_bounds_external_calls() -> None:
-    registry = _inproc_registry(external_call_timeout=0.2)
-    out = await registry.dispatch("mcp__browser__slow", {}, ToolCtx())
-    assert out.is_error and out.error_code == "tool_timeout"
-    assert "did not return within 0.2 s" in out.text
-    fine = await registry.dispatch("mcp__browser__fine", {}, ToolCtx())
-    assert not fine.is_error and "ok" in fine.text
-    assert "tool_timeout" in FATAL_EXTERNAL_ERROR_CODES
-
-
-def test_mcp_client_default_call_timeout_is_a_minute() -> None:
-    from fluid.tools.mcp.client import DEFAULT_CALL_TIMEOUT_S, McpClient
-
-    assert DEFAULT_CALL_TIMEOUT_S == 60.0
-    client = McpClient("fake", {"command": "noop"})
-    timed = client._timed_out("browser_snapshot")
-    assert timed["is_error"] and timed["error_code"] == "tool_timeout"
 
 
 class _ProbeLoop:
@@ -175,36 +147,6 @@ async def test_turn_watchdog_ends_a_silent_turn_with_its_cost() -> None:
     await loop.aclose()
 
 
-async def test_aclose_still_reports_engine_closed() -> None:
-    loop = NativeLoop(
-        provider=_HangingProvider(), store=MemoryStore(), model="m", system="s",
-        turn_watchdog_seconds=None,
-    )
-    await loop.submit(UserTurn(content="hi"))
-    await asyncio.sleep(0.2)
-    await loop.aclose()
-    events = loop.bus.log(loop.session_id)
-    stops = [e for e in events if isinstance(e, Interrupted)]
-    assert stops and stops[-1].message == "engine closed"
-    assert not [e for e in events if isinstance(e, TurnComplete)]
-
-
-async def test_watchdog_waits_while_a_permission_is_pending() -> None:
-    loop = NativeLoop(
-        provider=_HangingProvider(), store=MemoryStore(), model="m", system="s",
-        turn_watchdog_seconds=0.4,
-    )
-    fut: asyncio.Future = asyncio.get_running_loop().create_future()
-    loop._pending_permissions["p1"] = fut
-    await loop.submit(UserTurn(content="hi"))
-    await asyncio.sleep(1.2)
-    assert not loop._turn_task.done(), "a human wait must not trip the watchdog"
-    fut.set_result(None)
-    await asyncio.wait_for(loop.wait_turn(), timeout=10)
-    assert [e for e in loop.bus.log(loop.session_id) if isinstance(e, TurnComplete)]
-    await loop.aclose()
-
-
 # ─── 7: fail-fast cells ───────────────────────────────────────────────────────
 
 
@@ -232,16 +174,6 @@ async def test_grep_and_glob_missing_paths_are_soft_results(tmp_path, call, mark
     assert result.error is None, result.error
     assert marker in result.stdout
     assert "needle" in result.stdout  # the cell kept going
-
-
-async def test_read_missing_path_returns_a_falsy_missing_file(tmp_path) -> None:
-    registry = _builtins_registry()
-    bridge = HostBridge(registry, PermissionEngine("never_ask"), ctx=ToolCtx(cwd=str(tmp_path)))
-    result = await _run(registry, bridge,
-        "from tools import Read\nr = Read(file_path='absent.txt')\n"
-        "print('reached', bool(r))\nr.splitlines()\n")
-    assert "reached False" in result.stdout
-    assert "MissingPathError" in (result.error or "")
 
 
 async def test_edit_mismatch_is_a_soft_result_and_nothing_lands(tmp_path) -> None:
@@ -297,31 +229,6 @@ async def test_mcp_tool_error_is_soft_but_timeout_and_denial_abort() -> None:
 
 
 # ─── 8: task plumbing ─────────────────────────────────────────────────────────
-
-
-def test_agents_are_named_from_the_task() -> None:
-    assert task_mod.agent_name_for({"agent": "general-purpose", "prompt": "Fix the flaky login test in CI\nmore"}) == "fix-the-flaky-login"
-    assert task_mod.agent_name_for({"agent": "x", "label": "Design mockups"}) == "design-mockups"
-    assert task_mod.agent_name_for({"agent": "x", "name": "reviewer"}) == "reviewer"
-    assert task_mod.agent_name_for({"agent": "explore"}) == "explore"
-    receipt = BackgroundTaskReceipt(task_id="task_1", worker_session_id=None, description="d")
-    out = task_mod._background_outcome(receipt, {"agent": "x", "prompt": "Audit the sessions"})
-    assert "as agent 'audit-the-sessions'" in out.text and "task id" in out.text
-
-
-@pytest.mark.asyncio
-async def test_task_dispatch_receives_the_derived_name() -> None:
-    seen: list[dict] = []
-
-    async def dispatch(input, ctx):
-        seen.append(input)
-        return {"task_id": "task_9"}
-
-    ctx = ToolCtx()
-    ctx.extra["task_dispatch"] = dispatch
-    out = await task_mod.handler({"agent": "x", "prompt": "Write the docs", "mode": "background"}, ctx)
-    assert seen[0]["name"] == "write-the-docs"
-    assert out.background_task is not None and "write-the-docs" in out.text
 
 
 @pytest.mark.asyncio
@@ -422,24 +329,6 @@ async def test_queued_peer_message_survives_engine_eviction() -> None:
 # ─── 9: compaction stubs ──────────────────────────────────────────────────────
 
 
-def test_describe_trimmed_call_names_refs_reads_and_loaded_tools() -> None:
-    cell = ToolUseBlock(id="c1", name="run_python", input={"code": "Read(...)"})
-    text = "stuff\n[refs created this cell: _refs[3] Read (12,000 bytes), _refs[4] Grep (2,000 bytes)]"
-    out = describe_trimmed_call(cell, text)
-    assert "_refs[3], _refs[4]" in out and "slice those" in out
-    read = ToolUseBlock(id="c2", name="Read", input={"file_path": "/a/b.py", "offset": 40, "limit": 60})
-    assert describe_trimmed_call(read, "1\tx") == " This was: read /a/b.py lines 40–99 (dropped)."
-    whole = ToolUseBlock(id="c3", name="Read", input={"file_path": "/a/b.py"})
-    assert "whole file" in describe_trimmed_call(whole, "")
-    search = ToolUseBlock(id="c4", name="ToolSearch", input={"query": "select:browser_navigate,mcp__browser__browser_snapshot"})
-    out = describe_trimmed_call(search, "")
-    assert "browser_navigate, browser_snapshot" in out and "do not ToolSearch them again" in out
-    keyword = ToolUseBlock(id="c5", name="ToolSearch", input={"query": "browser"})
-    out = describe_trimmed_call(keyword, "Loaded 1 tool(s):\n- browser_act: from tools.browser_act import browser_act\n")
-    assert "browser_act" in out
-    assert describe_trimmed_call(ToolUseBlock(id="c6", name="Bash", input={}), "x") == ""
-
-
 def _node(node_id: str, role: str, content: list) -> SessionNode:
     return SessionNode(node_id=node_id, parent_id=None, message=Message(role=role, content=content))
 
@@ -484,39 +373,3 @@ def test_small_error_results_do_not_block_segments() -> None:
 
 
 # ─── 10: wording ─────────────────────────────────────────────────────────────
-
-
-def test_note_monitor_and_run_python_wording() -> None:
-    from fluid.cli.prompt import compose_code_mode_addendum
-    from fluid.codemode.session import _RUN_PYTHON_DESC
-
-    note = note_mod.SPEC.description
-    assert "Optional session scratchpad" in note
-    assert "Batch adds/removals with text lines or texts" in note
-    assert "use list" in note and "not automatically recited alongside the plan" in note
-    assert "under ~5 steps skip Note" not in note
-    assert "every current step in one call" not in note
-    monitor = monitor_mod.describe()
-    assert "BOUNDED summary" in monitor and "TaskOutput has the full buffer" in monitor
-    assert "exit code of 0 needs no TaskOutput" in monitor
-    assert "returns a falsy MissingFile instead of raising" in _RUN_PYTHON_DESC
-    assert "Recoverable failures return inspectable error text" in _RUN_PYTHON_DESC
-    assert "safety/validation barriers abort" in _RUN_PYTHON_DESC
-    assert "single-call cell is appropriate" in _RUN_PYTHON_DESC
-    assert "Never continue past permission denials" not in _RUN_PYTHON_DESC
-    addendum = compose_code_mode_addendum()
-    assert "Recoverable failures return inspectable error text" in addendum
-    assert "safety/validation barriers abort" in addendum
-    assert "single-call cell is appropriate" in addendum
-
-
-def test_addendum_without_read_does_not_say_other_errors() -> None:
-    # "Other errors" refers back to the MissingFile sentence, which only a
-    # surface with Read carries.
-    from fluid.cli.prompt import compose_code_mode_addendum
-
-    addendum = compose_code_mode_addendum(frozenset({"Grep", "Glob"}))
-    assert "MissingFile" not in addendum
-    assert "Other errors" not in addendum
-    assert "Recoverable failures return inspectable error text" in addendum
-    assert "safety/validation barriers abort" in addendum

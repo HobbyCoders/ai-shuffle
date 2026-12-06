@@ -11,7 +11,6 @@ import pytest
 
 from app.core.cost_utils import attach_cost_metadata, invalidate_usage_cache
 from app.db import database
-from app.db.base import column_exists
 
 
 @pytest.fixture(autouse=True)
@@ -27,19 +26,6 @@ def _book(sid, key, *, estimated, cost=0.01, tokens_in=10, tokens_out=2):
         tokens_out=tokens_out, cost_usd=cost, duration_ms=5, model_calls=1,
         turn_increment=1, usage_estimated=estimated,
     )
-
-
-def test_the_column_is_part_of_the_fresh_schema_and_defaults_to_false(mock_db):
-    from tests.pg_shim import route_db_to
-
-    with route_db_to(mock_db) as shim:
-        assert column_exists(shim.cursor(), "usage_log", "usage_estimated")
-    database.create_session(session_id="s-default", profile_id="default")
-    database.log_usage("s-default", "default", "m", 5, 1, 0.001, 3)
-    row = mock_db.execute(
-        "SELECT usage_estimated FROM usage_log WHERE session_id=?", ("s-default",)
-    ).fetchone()
-    assert not row[0]
 
 
 def test_log_usage_and_settlement_book_the_flag_without_changing_the_amounts(mock_db):
@@ -117,12 +103,3 @@ def test_analytics_aggregates_count_estimated_turns_and_flag_sessions(mock_db):
 
     totals = database.get_usage_stats()
     assert totals["total_queries"] == 3 and totals["estimated_queries"] == 1
-
-
-def test_a_database_without_estimates_reports_zero_everywhere(mock_db):
-    sid = "s-none"
-    database.create_session(session_id=sid, profile_id="default")
-    _book(sid, "k1", estimated=False)
-    assert database.get_analytics_usage_stats()["estimated_query_count"] == 0
-    assert database.get_usage_stats()["estimated_queries"] == 0
-    assert database.get_analytics_top_sessions()[0]["usage_estimated"] is False

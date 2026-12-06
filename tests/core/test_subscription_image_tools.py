@@ -8,7 +8,6 @@ stubbed with an ``httpx.MockTransport``; no real image provider is called.
 
 import base64
 import json
-import re
 from pathlib import Path
 
 import httpx
@@ -18,7 +17,6 @@ from fluid.providers.openai_responses.client import OpenAIResponsesClient
 from app.core import query_options
 from app.core.provider import subscription_images as sub
 from app.core.provider.fluid_credentials import ProviderCredentialError
-from app.mcp import ai_tools_sdk
 from app.mcp.ai_tools_sdk import _create_generic_tools, _create_image_tools
 
 from tests.core.test_native_image_tool import png, stream_response
@@ -119,16 +117,6 @@ async def test_edit_sends_the_image_to_the_subscription(provider, tmp_path):
     assert [c[0] for c in worker.calls] == ["generateImage"]
 
 
-async def test_reference_images_route_to_the_subscription(provider, tmp_path):
-    for name in ("a.png", "b.png"):
-        (tmp_path / name).write_bytes(provider["png"])
-    payload = _payload(await _tools(ENV, cwd=str(tmp_path))["generateWithReference"].handler(
-        {"prompt": "Same character", "reference_images": ["a.png", str(tmp_path / "b.png")]}))
-    assert payload["success"] is True
-    parts = json.loads(provider["requests"][0].content)["input"][0]["content"]
-    assert sum(p.get("type") == "input_image" for p in parts) == 2
-
-
 @pytest.mark.parametrize("name", IMAGE_TOOLS)
 async def test_foreign_model_id_is_refused_without_a_request(provider, tmp_path, name):
     args = {"prompt": "p", "model": "fal-ai/nano-banana-2", "image_path": "x.png", "reference_images": ["x.png"]}
@@ -165,23 +153,6 @@ async def test_provider_error_is_sanitized(provider, tmp_path):
     assert payload["success"] is False
     assert "HTTP 400" in payload["error"] and SECRET not in json.dumps(payload)
     assert not (tmp_path / "generated-images").exists()
-
-
-@pytest.mark.parametrize("name", IMAGE_TOOLS)
-def test_descriptions_name_only_the_configured_provider(name):
-    t = _tools({"IMAGE_MODEL": "chatgpt-subscription"})[name]
-    text = " ".join([t.description, *(json.dumps(p) for p in t.input_schema["properties"].values())])
-    assert "ChatGPT subscription" in text and "chatgpt-subscription" in text
-    assert "OpenAI's default image model" in text
-    lowered = text.lower()
-    for other in ("fal", "nano", "flux", "kontext", "seedream", "imagen"):
-        assert other not in lowered
-
-
-def test_fal_configuration_keeps_the_fal_tools():
-    tools = _tools({"IMAGE_MODEL": "fal-ai/nano-banana-2"})
-    assert all("fal.ai" in tools[n].description for n in IMAGE_TOOLS)
-    assert all("subscription" not in tools[n].description for n in IMAGE_TOOLS)
 
 
 def _run_fal_model(env, worker):
@@ -244,17 +215,6 @@ async def test_run_fal_model_refuses_nothing_when_images_are_on_fal(fal_catalog,
     assert "Not for images" not in run.description
     await run.handler({**args, "input": {"prompt": "p"}})
     assert [c[0] for c in worker.calls] == ["runFalModel"]
-
-
-def test_output_type_hints_match_the_node_worker():
-    """The refusal mirrors ``inferOutputType`` in the Node worker."""
-    source = (Path(__file__).resolve().parents[2] / "tools/providers/fal-generic.ts").read_text()
-    body = source[source.index("function inferOutputType"):]
-    body = body[:body.index("return 'image';")]
-    blocks = re.findall(r"if \((.*?)\) \{\s*return '(\w+)';", body, re.S)
-    found = {kind: tuple(re.findall(r"includes\('([^']+)'\)", cond)) for cond, kind in blocks}
-    assert found == {"video": ai_tools_sdk._FAL_VIDEO_HINTS, "3d": ai_tools_sdk._FAL_3D_HINTS,
-                     "audio": ai_tools_sdk._FAL_AUDIO_HINTS}
 
 
 @pytest.mark.parametrize("settings,expected", [

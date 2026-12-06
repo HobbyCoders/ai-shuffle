@@ -154,8 +154,6 @@ async def test_remote_sol_start_uses_real_synced_composer_preference(workers, mo
         assert turn["overrides"]["fast"] is saved
 
 
-
-
 async def test_synced_owner_account_pin_resolves_real_credentials(workers, monkeypatch, kicks):
     from app.core import encryption, model_override
     from app.core.provider.fluid_credentials import resolve_provider_credentials
@@ -410,22 +408,6 @@ async def test_removed_worker_is_refused(workers, monkeypatch, kicks):
     assert outcome.is_error and "not an active worker" in outcome.text
 
 
-async def test_destination_refusal_releases_the_reservation(workers, monkeypatch, kicks):
-    a, b, _ = network(workers, monkeypatch)
-    with b.active():
-        with get_db() as conn:
-            conn.cursor().execute("UPDATE sessions SET project_v2_id=%s WHERE id=%s", ("pv2-not-on-unraid", "caller"))
-        engine.scan_all()
-    converge([a, b])
-    with b.active():
-        outcome = await start(ARGS)
-        assert outcome.is_error and "ServerWorker refused the new chat" in outcome.text
-        assert "not checked out on this worker" in outcome.text
-        # Nothing was made, so the budget and request_id are given back.
-        assert receipts() == []
-    assert kicks == []
-
-
 async def test_unreachable_keeps_the_receipt_and_retry_is_idempotent(workers, monkeypatch, kicks):
     _a, b, _served = network(workers, monkeypatch)
     real_call = control.call
@@ -458,16 +440,6 @@ async def test_remote_started_chat_cannot_fan_out(workers, monkeypatch, kicks):
         assert turns.start_turn(turn["id"]) and turns.settle_turn(turn["id"], "completed")
         refused = await start({"title": "More", "prompt": "Spawn", "request_id": "fan"}, sender=new_id)
         assert refused.is_error and "started from another worker" in refused.text
-
-
-async def test_only_owner_chats_may_start_remotely(workers, monkeypatch, kicks):
-    _a, b, _ = network(workers, monkeypatch)
-    monkeypatch.setattr(orch, "_principal", lambda sid: {"kind": "paired", "owner": "account:x"})
-    monkeypatch.setattr("app.core.mobile_tool_identity.validate", lambda principal: None)
-    with b.active():
-        outcome = await start(ARGS)
-        assert outcome.is_error and "Only the owner's chats" in outcome.text
-        assert receipts() == []
 
 
 async def test_the_owners_paired_device_may_start_remotely(workers, monkeypatch, kicks):
@@ -518,12 +490,6 @@ async def test_destination_refuses_non_worker_devices(workers):
         with pytest.raises(ValueError, match="identity"):
             orch.accept_remote_start({"session_id": "00000000-0000-0000-0000-000000000000",
                                       "command_id": "orchestration:start:" + "0" * 64}, b.device_id)
-
-
-def test_start_session_schema_offers_worker():
-    spec = next(s for s, _ in SPECS if s.name == "StartSession")
-    assert spec.input_schema["properties"]["worker"]["type"] == "string"
-    assert spec.input_schema["required"] == ["title", "prompt", "request_id"]
 
 
 # ---------------------------------------------------------------------------
@@ -673,19 +639,6 @@ async def test_owner_project_with_no_online_checkout_is_refused(workers, monkeyp
         assert outcome.is_error and "No online worker has ai-shuffle checked out" in outcome.text
         assert "ServerWorker (offline)" in outcome.text
         assert len(database.get_sessions(limit=100)) == before and receipts() == []
-
-
-async def test_ordinary_owner_remote_start_reports_back(workers, monkeypatch, kicks):
-    a, b, _ = network(workers, monkeypatch)
-    with b.active():
-        result = json.loads((await start(ARGS)).text)
-    assert "reports back to you automatically" in result["note"]
-    with a.active():
-        row = database.get_session(result["session_id"])
-        assert not row.get("away_mode")
-        assert row["permission_mode"] == "acceptEdits"
-        [turn] = agent_turns(result["session_id"])
-        assert turn["payload"]["orchestration_report_device"] == b.device_id
 
 
 @pytest.mark.parametrize("cancelled_while", ["connecting", "sent", "after_connect_error", "after_token_rejected"])

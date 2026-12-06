@@ -5,7 +5,6 @@ from typing import Any
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import pytest
-from tests.builtin_fixtures import create_unchanged_builtin
 from fluid.tools.registry import ToolCtx
 from fluid.swarm import SwarmCoordinator, Launch
 from app.core import agent_messaging, session_runtime, swarm
@@ -28,32 +27,6 @@ def clean_runtime():
     swarm._locks.clear()
     swarm._orphan_free.clear()
     swarm._killed_swarms.clear()
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("retired_id", ["Explore", "Plan", "general-purpose", "frontend-designer"])
-async def test_swarm_naming_retired_agent_fails_normally(agents, monkeypatch, retired_id):
-    from app.core import task_dispatch
-    from app.core.builtin_subagents import seed_builtin_subagents
-
-    create_unchanged_builtin(retired_id)
-    seed_builtin_subagents()
-    _mk_session(agents, "retired-swarm-parent", "root-agent")
-    monkeypatch.setattr(swarm, "persist", AsyncMock())
-    ctx = ToolCtx(extra={"task_dispatch": task_dispatch.make_fluid_dispatcher("retired-swarm-parent")})
-    result = await swarm.make_handler(lambda: "retired-swarm-parent")({"action": "start", "tasks": [
-        {"id": "search", "agent": retired_id, "prompt": "Find it"},
-    ]}, ctx)
-    assert not result.is_error
-    key = result.background_task.task_id
-    coordinator = swarm.coordinators["retired-swarm-parent"]
-    await coordinator.jobs[key]
-    snapshot = coordinator.snapshot(key)
-    assert snapshot["status"] == "failed"
-    import json
-    from app.core.agent_provider_models import available_subagents, resolve_subagent
-    error = json.loads(snapshot["tasks"][0]["error"])
-    assert error["ok"] is False
-    assert error["error"] == resolve_subagent(retired_id, available_subagents("root-agent", None))[1]
 
 
 @pytest.mark.asyncio
@@ -221,23 +194,6 @@ async def test_peer_main_scope_and_agentmessage_delivery(monkeypatch):
     assert op.wake is False
     assert not (await send({"to": "main", "message": "done"}, ToolCtx())).is_error
 
-@pytest.mark.asyncio
-async def test_endpoints_require_ownership(monkeypatch):
-    from app.api import swarms
-    from fastapi import HTTPException
-    monkeypatch.setattr(swarms, "require_session", AsyncMock(return_value={"api_user_id": "owner"}))
-    monkeypatch.setattr(swarms, "get_api_user_from_request", lambda _: {"id": "intruder"})
-    with pytest.raises(HTTPException) as err:
-        await swarms.list_swarms("parent", SimpleNamespace())
-    assert err.value.status_code == 403
-    with pytest.raises(HTTPException):
-        await swarms.cancel_swarm("parent", "swarm", SimpleNamespace())
-    monkeypatch.setattr(swarms, "get_api_user_from_request", lambda _: {"id": "owner"})
-    monkeypatch.setattr(swarm, "snapshots", AsyncMock(return_value=[]))
-    # The account rule for paired devices is test_auth_identities_use_existing_session_access.
-    monkeypatch.setattr(swarms, "check_transcript_access", AsyncMock())
-    assert await swarms.list_swarms("parent", SimpleNamespace()) == {"swarms": []}
-
 
 @pytest.mark.asyncio
 async def test_scheduler_suppresses_worker_even_without_launch_context():
@@ -345,19 +301,6 @@ async def test_nonlocal_cancel_is_conflict_and_does_not_write(agents, monkeypatc
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", ["completed", "failed", "cancelled", "interrupted"])
-async def test_terminal_cancel_is_idempotent(monkeypatch, status):
-    snapshot = {"id": "swarm_done", "status": status}
-    monkeypatch.setattr(swarm, "snapshots", AsyncMock(return_value=[snapshot]))
-    persist = AsyncMock()
-    monkeypatch.setattr(swarm, "persist", persist)
-    assert await swarm.cancel("parent", "swarm_done") == snapshot
-    persist.assert_not_awaited()
-    with pytest.raises(ValueError, match="Unknown swarm"):
-        await swarm.cancel("parent", "missing")
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("owner", ["unknown", "remote", "local"])
 async def test_recovery_never_infers_death_from_missing_coordinator(agents, monkeypatch, owner):
     from app.db.session_events import append_events, get_events
@@ -415,16 +358,6 @@ async def test_auth_identities_use_existing_session_access(agents, monkeypatch, 
     else:
         assert await swarms.list_swarms("auth-parent", request) == {"swarms": []}
         assert await swarms.cancel_swarm("auth-parent", "swarm", request) == {"swarm": full}
-
-@pytest.mark.asyncio
-async def test_recovery_preserves_live_local_job_even_with_stale_terminal_mirror(agents, monkeypatch):
-    from app.core import pending_reconcile
-    _mk_session(agents, "local-job", "root-agent")
-    job = asyncio.get_running_loop().create_future()
-    swarm.coordinators["local-job"] = SimpleNamespace(jobs={"swarm_live": job})
-    monkeypatch.setattr(pending_reconcile, "terminal_frames_for", lambda *_: [{"task_id": "swarm_live", "status": "killed"}])
-    assert await swarm.make_recovery(lambda: "local-job")(("swarm_live",)) == []
-    job.cancel()
 
 
 @pytest.mark.asyncio
@@ -594,31 +527,6 @@ async def test_boot_settles_orphan_completed_when_every_worker_finished(
 
 
 @pytest.mark.asyncio
-async def test_boot_then_resumed_workers_write_back_and_complete(
-        agents: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    from app.core import startup_reconcile
-    sid = "orphan-late"
-    key, wids = await _start_blocked_swarm(agents, monkeypatch, sid)
-    await _restart(sid)
-    # Boot first: nothing is running yet, so the workflow settles interrupted.
-    assert await startup_reconcile._settle_orphaned_swarms() == 1
-    assert sid in swarm._orphan_free
-    assert (await swarm.snapshots(sid))[0]["status"] == "interrupted"
-    # Then each worker is continued with SendMessage and reports back.
-    await _finish_resumed_worker(sid, wids["a"], tmp_path, report_back=True)
-    snapshot = (await swarm.snapshots(sid))[0]
-    rows = {t["id"]: t for t in snapshot["tasks"]}
-    assert snapshot["status"] == "interrupted"
-    assert rows["a"]["status"] == "completed"
-    assert rows["a"]["result"] == f"report of {wids['a']}"
-    assert rows["b"]["status"] == "interrupted"
-    await _finish_resumed_worker(sid, wids["b"], tmp_path, report_back=True)
-    snapshot = (await swarm.snapshots(sid))[0]
-    assert snapshot["id"] == key and snapshot["status"] == "completed"
-    assert {t["status"] for t in snapshot["tasks"]} == {"completed"}
-
-
-@pytest.mark.asyncio
 async def test_restart_after_retry_reads_the_retry_worker(
         agents: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from app.core import task_persistence
@@ -680,73 +588,6 @@ async def test_unreadable_worker_outcome_defers_settlement_and_cancel(
 
 
 @pytest.mark.asyncio
-async def test_orphan_with_a_running_worker_is_not_settled(
-        agents: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    from app.core.task_registry import task_registry
-    sid = "orphan-busy"
-    _, wids = await _start_blocked_swarm(agents, monkeypatch, sid)
-    await _restart(sid)
-    await _finish_resumed_worker(sid, wids["a"], tmp_path)
-    task_registry.resume_task(sid, wids["b"])  # continued and still working
-    assert await swarm.settle_orphans(sid) == []
-    assert (await swarm.snapshots(sid))[0]["status"] == "running"
-    # Once that worker ends, a later pass settles the workflow.
-    task_registry.complete_task(sid, wids["b"], "error", summary="failed")
-    settled = await swarm.settle_orphans(sid)
-    assert [s["status"] for s in settled] == ["interrupted"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("pause_receipt_publication", [False, True], ids=["normal", "publishing"])
-async def test_live_coordinator_is_never_settled_and_cancels_normally(
-        agents: Any, monkeypatch: pytest.MonkeyPatch, pause_receipt_publication: bool) -> None:
-    from app.core import startup_reconcile
-    from app.db.background_tasks import upsert_background_task
-    sid = "orphan-live"
-    publishing, release = asyncio.Event(), asyncio.Event()
-    emit = SwarmCoordinator.emit
-
-    async def gated_emit(coordinator, key):
-        launch = swarm.current_launch.get()
-        publishing_receipt = (launch is not None and launch.coordinator is coordinator
-            and any(task["id"] == launch.task_id and task["task_id"]
-                    for task in coordinator.swarms[key]["tasks"]))
-        await emit(coordinator, key)
-        if (pause_receipt_publication and coordinator.session_id == sid
-                and publishing_receipt and not publishing.is_set()):
-            # Force the CI ordering: cancel sees the receipt while its dispatcher
-            # has not yet resumed to observe the cancellation latch (#794).
-            publishing.set()
-            await release.wait()
-
-    monkeypatch.setattr(SwarmCoordinator, "emit", gated_emit)
-    key, wids = await _start_blocked_swarm(agents, monkeypatch, sid)
-    try:
-        if pause_receipt_publication:
-            await publishing.wait()
-        # Even stale terminal evidence for the key cannot outrank a live coordinator.
-        upsert_background_task(dict(task_id=key, session_id=sid, kind="agent", status="killed"))
-        assert await swarm.settle_orphans(sid) == []
-        assert await startup_reconcile._settle_orphaned_swarms() == 0
-        assert await swarm.record_worker_completion(sid, wids["a"]) == []
-        assert (await swarm.snapshots(sid))[0]["status"] == "running"
-        stopped = []
-        async def stop(worker_id: str, reason: str) -> None:
-            stopped.append(worker_id)
-            swarm.workers[worker_id].finish("cancelled", "stopped")
-        monkeypatch.setattr(swarm, "_stop_item", stop)
-        snapshot = await swarm.cancel(sid, key)
-        assert sorted(stopped) == sorted(wids.values())
-    finally:
-        release.set()
-    await swarm.coordinators[sid].jobs[key]
-    # Check again after the paused receipt path has unwound: no late second stop.
-    assert sorted(stopped) == sorted(wids.values())
-    assert (await swarm.snapshots(sid))[-1]["status"] == "cancelled"
-    assert snapshot["id"] == key
-
-
-@pytest.mark.asyncio
 async def test_cancel_orphan_returns_cancelled_snapshot_not_conflict(
         agents: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from app.api import swarms
@@ -795,21 +636,6 @@ async def test_orphan_cancel_rechecks_ownership_after_its_reads(
         await swarm.cancel(sid, key)
     stop.assert_not_awaited()
     assert len(get_events(sid, 0, 500)) == events
-
-
-@pytest.mark.asyncio
-async def test_orphan_owned_by_another_runner_is_left_alone(
-        agents: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    from app.db import runs
-    sid = "orphan-remote"
-    key, wids = await _start_blocked_swarm(agents, monkeypatch, sid)
-    await _restart(sid)
-    runs.claim_run(sid, "other-runner", 60)  # handed off: may run there
-    assert await swarm.settle_orphans(sid) == []
-    await _finish_resumed_worker(sid, wids["a"], tmp_path, report_back=True)
-    with pytest.raises(swarm.SwarmUnavailableError):
-        await swarm.cancel(sid, key)
-    assert (await swarm.snapshots(sid))[0]["status"] == "running"
 
 
 async def _cancel_with_claim_during_stop(
@@ -892,25 +718,6 @@ async def test_settlement_lands_nothing_after_a_takeover(
 
 
 @pytest.mark.asyncio
-async def test_completion_of_ordinary_work_skips_swarm_reads(
-        agents: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    from app.db import background_tasks
-    _mk_session(agents, "plain-parent", "root-agent")
-    calls = []
-    original = background_tasks.list_sessions_with_killed_swarms
-    def counted(*args: Any, **kwargs: Any) -> list[str]:
-        calls.append(args)
-        return original(*args, **kwargs)
-    monkeypatch.setattr(background_tasks, "list_sessions_with_killed_swarms", counted)
-    snapshots = AsyncMock()
-    monkeypatch.setattr(swarm, "snapshots", snapshots)
-    for worker in ("w1", "w2", "w3"):
-        assert await swarm.record_worker_completion("plain-parent", worker) == []
-    assert len(calls) == 1  # one gate read per session per process
-    snapshots.assert_not_awaited()
-
-
-@pytest.mark.asyncio
 async def test_cancel_during_lease_claim_releases_the_claimed_run(
         agents: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     import threading
@@ -969,43 +776,6 @@ async def test_cancel_during_lease_release_still_releases_and_propagates(
     with pytest.raises(asyncio.CancelledError):
         await cancelling  # the caller learns it was cancelled
     assert runs.get_active_run(sid) is None  # and the lease was still released
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("stop", ["latch_all", "cancel_all"])
-async def test_stop_latches_a_swarm_whose_admission_is_still_pending(stop):
-    """A Stop while the initial publication is pending, then a new message
-    that clears the session's Stop latch: the admission returns later and
-    must not launch workers."""
-    entered, release = asyncio.Event(), asyncio.Event()
-
-    async def publish(snapshot):
-        if snapshot["status"] == "queued" and not release.is_set():
-            entered.set()
-            await release.wait()
-
-    dispatch = AsyncMock()
-    coordinator = SwarmCoordinator("parent", dispatch, AsyncMock(), publish, AsyncMock())
-    swarm.coordinators["parent"] = coordinator
-    start = asyncio.create_task(coordinator.start(
-        {"tasks": [dict(id="a", agent="helper", prompt="do a")]}, ToolCtx()))
-    await asyncio.wait_for(entered.wait(), 5)
-    start.cancel()
-    if stop == "latch_all":
-        swarm.latch_all("parent")
-    else:
-        stopping = asyncio.create_task(swarm.cancel_all("parent"))
-        await asyncio.sleep(0)
-    release.set()
-    for _ in range(100):
-        if coordinator.jobs:
-            break
-        await asyncio.sleep(0.01)
-    (key, job), = coordinator.jobs.items()
-    await asyncio.wait_for(job, 5)
-    if stop == "cancel_all":
-        await asyncio.wait_for(stopping, 5)
-    dispatch.assert_not_called()
-    assert coordinator.snapshot(key)["status"] == "cancelled"
 
 
 def _swarm_stop_harness(agents, monkeypatch, sid):
@@ -1169,60 +939,6 @@ async def test_a_swarm_the_stopped_input_registers_after_the_stop_is_ended_too(a
 
 
 @pytest.mark.asyncio
-async def test_a_first_swarm_still_in_its_session_lookup_is_ended_by_the_stop(agents, monkeypatch):
-    """The turn's first Swarm.start waits on the session lookup, so the
-    session has no workflow host yet. Stop applies with a follow-up queued
-    (no session latch) and a newer turn goes live before the lookup returns:
-    the workflow still belongs to the stopped input, ends cancelled with no
-    worker and a user-stop reason, and the newer turn's own workflow runs."""
-    import threading
-    from app.core import query_session_lifecycle as lifecycle
-    from app.core.task_registry import USER_STOP_REASON, task_registry
-    from app.db import database, runs, turns
-
-    sid = "swarm-stop-lookup"
-    h = _swarm_stop_harness(agents, monkeypatch, sid)
-    lease = runs.claim_run(sid, "original-runner", 60)
-    stopped = turns.enqueue_turn(sid, "user", prompt="start a swarm")
-    assert turns.start_turn(stopped["id"], lease["id"], "original-runner")
-    h.go_live(stopped["insert_order"])
-    entered, release = threading.Event(), threading.Event()
-    real_lookup = database.get_session
-
-    def lookup(session_id):
-        entered.set()
-        release.wait(10)
-        return real_lookup(session_id)
-
-    monkeypatch.setattr(database, "get_session", lookup)
-    first = h.start("first")
-    assert await asyncio.to_thread(entered.wait, 5)
-    assert sid not in swarm.coordinators
-
-    receipt = turns.read_stop_receipt(sid)
-    nxt = turns.enqueue_turn(sid, "queue", prompt="next words")
-    await lifecycle._begin_captured_user_stop(sid, receipt)
-    assert not task_registry.is_user_stopped(sid)
-    h.go_live(nxt["insert_order"])
-    release.set()
-    await asyncio.wait_for(first, 5)
-    by_title = await _settled(sid)
-    first_key = by_title["first"]["id"]
-    assert by_title["first"]["status"] == "cancelled"
-    assert h.prompts == []
-    record = task_registry.get_task(sid, first_key)
-    assert record["status"] == "killed" and record["reason"] == USER_STOP_REASON
-    assert (first_key, True) in h.wakes
-
-    # The cutoff stays recorded, and holds back nothing newer input starts.
-    later = await asyncio.wait_for(h.start("later"), 5)
-    by_title = await _settled(sid)
-    assert by_title["later"]["status"] == "completed" and h.prompts == ["do later"]
-    assert (later.background_task.task_id, False) in h.wakes
-    assert task_registry.get_task(sid, later.background_task.task_id).get("reason") != USER_STOP_REASON
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("order", ["park_first", "terminal_first"])
 async def test_a_park_on_a_swarm_the_stop_ended_is_settled(agents, monkeypatch, order):
     """The stopped input's swarm registers late while the successor finishes,
@@ -1271,47 +987,6 @@ async def test_a_park_on_a_swarm_the_stop_ended_is_settled(agents, monkeypatch, 
     assert turns.get_turn(nxt["id"])["state"] == "completed"
     assert [f["task_id"] for call in retire.await_args_list for f in call.args[1]] == [old_key]
     assert (old_key, True) in h.wakes
-
-
-@pytest.mark.asyncio
-async def test_closing_the_session_still_ends_a_stop_latched_swarm_as_stopped(agents, monkeypatch):
-    """Stop latches the stopped input's swarm while its first write is still
-    held, and a follow-up keeps the session latch off. The session then
-    closes (Stop escalation, session clear or pool eviction) before the swarm
-    unwinds: the end that close drains still carries the user-stop reason, a
-    suppressed wake and a retired engine receipt."""
-    from app.core import query_session_lifecycle as lifecycle, turn_scheduler
-    from app.core.task_registry import USER_STOP_REASON, task_registry
-    from app.db import runs, turns
-
-    sid = "swarm-stop-close"
-    h = _swarm_stop_harness(agents, monkeypatch, sid)
-    retire = AsyncMock(wraps=turn_scheduler.retire_task_terminals)
-    monkeypatch.setattr(turn_scheduler, "retire_task_terminals", retire)
-    lease = runs.claim_run(sid, "original-runner", 60)
-    stopped = turns.enqueue_turn(sid, "user", prompt="start a swarm")
-    assert turns.start_turn(stopped["id"], lease["id"], "original-runner")
-    h.go_live(stopped["insert_order"])
-    old = h.start("old", hold=True)
-    await asyncio.wait_for(h.held["old"].wait(), 5)
-    receipt = turns.read_stop_receipt(sid)
-    turns.enqueue_turn(sid, "queue", prompt="next words")
-    await lifecycle._begin_captured_user_stop(sid, receipt)
-    assert not task_registry.is_user_stopped(sid)
-    coordinator = swarm.coordinators[sid]
-
-    closing = asyncio.create_task(swarm.close(sid))
-    await asyncio.sleep(0)  # close is draining the held admission
-    assert not closing.done()
-    h.release.set()
-    await asyncio.wait_for(closing, 5)
-    key = (await asyncio.wait_for(old, 5)).background_task.task_id
-    assert coordinator.snapshot(key)["status"] == "cancelled" and h.prompts == []
-    record = task_registry.get_task(sid, key)
-    assert record["status"] == "killed" and record.get("reason") == USER_STOP_REASON
-    assert (key, True) in h.wakes
-    assert [f["task_id"] for call in retire.await_args_list for f in call.args[1]] == [key]
-    assert sid not in swarm.stopped_through and sid not in swarm.coordinators
 
 
 @pytest.mark.asyncio

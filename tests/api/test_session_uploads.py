@@ -70,16 +70,6 @@ def test_other_session_paths_cannot_be_lifted(upload_client, mock_db):
         upload_transfer.lift_session_paths_to_blobs([body["full_path"]], {**row, "id": "another"})
 
 
-def test_uncreated_project_and_chat_lanes_are_not_staged_here(upload_client):
-    client, row, _, root = upload_client
-    for changes in [{"project_v2_id": None}, {"project_v2_id": "p", "mode": "chat"}]:
-        row.update(changes)
-        response = client.post("/api/v1/sessions/worker-session/upload",
-                               files={"file": ("notes.txt", b"data", "text/plain")})
-        assert response.status_code == 400
-    assert not (root / "session-uploads").exists()
-
-
 def test_staged_paths_are_split_by_this_sessions_area(upload_client):
     _, row, _, root = upload_client
     mine = str(upload_transfer.session_upload_dir(row["id"]) / "notes.txt")

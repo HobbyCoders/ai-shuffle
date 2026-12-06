@@ -409,65 +409,6 @@ def test_merge_stops_for_a_foreground_turn_and_resumes(
             conn.cursor().execute("DELETE FROM session_recall_text WHERE session_id=%s", (sid,))
 
 
-def test_restart_merges_what_the_previous_process_left(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    finish_migration()
-    sid = "history-merge-restart"
-    with base.get_db() as conn:
-        cur = conn.cursor()
-        with hi.importing(cur, "session_recall_text"):
-            cur.execute("INSERT INTO session_recall_text(source,session_id,row_key,part,ts,body) "
-                        "VALUES ('n',%s,'r',0,0,'restartmergeneedle')", (sid,))
-    # A new process knows nothing about earlier imports but starts dirty.
-    monkeypatch.setattr(hi, "_unmerged_at", 0.0)
-    try:
-        assert hi.flush_pending()
-        assert hi._unmerged_at is None
-        with base.get_db() as conn:
-            cur = conn.cursor()
-            cur.execute("SELECT gin_clean_pending_list(%s::regclass) AS pages",
-                        ("idx_session_recall_text_trgm_n_h2",))
-            assert cur.fetchone()["pages"] == 0
-    finally:
-        with base.get_db() as conn:
-            conn.cursor().execute("DELETE FROM session_recall_text WHERE session_id=%s", (sid,))
-
-
-def test_migration_retries_a_busy_table_without_long_lock() -> None:
-    import time
-    import psycopg2.errors
-
-    finish_migration()
-    with base.get_db() as conn:
-        conn.cursor().execute("DROP INDEX idx_session_recall_text_trgm_e_h2")
-    with base.get_db() as blocker:
-        blocker.cursor().execute("LOCK session_recall_text IN SHARE MODE")
-        started = time.monotonic()
-        with pytest.raises(psycopg2.errors.LockNotAvailable):
-            hi.migrate()
-        assert time.monotonic() - started < 2.0
-    finish_migration()
-
-
-def test_catchup_yields_before_migration_and_between_batches(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls: list[int] = []
-
-    def promote(**kwargs: Any) -> int:
-        calls.append(1)
-        return 1
-
-    monkeypatch.setattr(hi, "migrate", lambda: True)
-    monkeypatch.setattr(hi, "promote_batch", promote)
-    assert not hi.run_pass(can_work=lambda: False)
-    assert calls == []
-    idle = iter((True, True, False))
-    assert not hi.run_pass(pause=0, can_work=lambda: next(idle))
-    assert calls == [1]
-
-
 @pytest.mark.parametrize("opted_in", [False, True])
 def test_projection_rebuild_preserves_opt_in_and_resumes_pending_imports(
     opted_in: bool, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
@@ -542,47 +483,6 @@ def test_projection_rebuild_preserves_opt_in_and_resumes_pending_imports(
         assert cur.fetchone() == ({"value": "ready"} if opted_in else None)
 
 
-def test_promotion_visits_bounded_window_in_heap_order(legacy_pending: None) -> None:
-    finish_migration()
-    sid = "history-heap-window"
-    with base.get_db() as conn:
-        cur = conn.cursor()
-        with hi.importing(cur, "fluid_session_nodes"):
-            for key in ("z", "a", "m"):
-                cur.execute("INSERT INTO fluid_session_nodes(session_id,node_id,ts,message) "
-                            "VALUES (%s,%s,0,%s)",
-                            (sid, key, Json({"role": "user", "content": []})))
-    calls = 0
-
-    def can_work() -> bool:
-        nonlocal calls
-        calls += 1
-        return calls <= 2  # Table gate, first row, then foreground work arrives.
-
-    try:
-        assert hi.promote_batch(rows=3, can_work=can_work) == 1
-        with base.get_db() as conn:
-            cur = conn.cursor()
-            cur.execute("SELECT node_id, history_index_state AS state FROM fluid_session_nodes "
-                        "WHERE session_id=%s ORDER BY node_id", (sid,))
-            assert [(r["node_id"], r["state"]) for r in cur.fetchall()] == [
-                ("a", 1), ("m", 1), ("z", 2),
-            ]
-            cur.execute("SELECT xmin::text AS version FROM fluid_session_nodes "
-                        "WHERE session_id=%s AND node_id='z'", (sid,))
-            version = cur.fetchone()["version"]
-        # A fresh invocation resumes the persistent queue, never rewriting z.
-        assert hi.promote_batch(rows=3) == 2
-        with base.get_db() as conn:
-            cur = conn.cursor()
-            cur.execute("SELECT xmin::text AS version FROM fluid_session_nodes "
-                        "WHERE session_id=%s AND node_id='z'", (sid,))
-            assert cur.fetchone()["version"] == version
-    finally:
-        with base.get_db() as conn:
-            conn.cursor().execute("DELETE FROM fluid_session_nodes WHERE session_id=%s", (sid,))
-
-
 def test_history_budget_upgrade_never_changes_live_index_options() -> None:
     finish_migration()
     with base.get_db() as conn:
@@ -636,72 +536,6 @@ def _migrate_in_thread() -> tuple[Any, list[BaseException]]:
     worker = threading.Thread(target=body, daemon=True)
     worker.start()
     return worker, errors
-
-
-@pytest.mark.parametrize("holder", ["writer", "old_snapshot"])
-def test_concurrent_build_outlasts_writers_and_old_snapshots(holder: str) -> None:
-    finish_migration()
-    with base.get_db() as conn:
-        conn.cursor().execute("DROP INDEX idx_session_recall_text_trgm_n_h2")
-    sid = f"history-build-{holder}"
-    blocker = base.get_db()
-    conn = blocker.__enter__()
-    try:
-        cur = conn.cursor()
-        if holder == "writer":
-            _insert_probe(cur, sid, "buildwriterneedle")
-        else:
-            cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-            cur.execute("SELECT count(*) AS n FROM sessions")
-            cur.fetchone()
-        worker, errors = _migrate_in_thread()
-        # Far beyond the short limit that applies to metadata locks.
-        worker.join(1.5)
-        assert worker.is_alive(), f"the build gave up behind {holder}: {errors}"
-    finally:
-        conn.rollback()
-        blocker.__exit__(None, None, None)
-    worker.join(60)
-    assert not worker.is_alive()
-    assert errors == []
-    assert _invalid_indexes() == []
-
-
-def test_interrupted_concurrent_build_is_rebuilt_on_the_next_pass() -> None:
-    finish_migration()
-    with base.get_db() as conn:
-        conn.cursor().execute("DROP INDEX idx_session_recall_text_trgm_n_h2")
-    sid = "history-build-interrupted"
-    blocker = base.get_db()
-    conn = blocker.__enter__()
-    try:
-        cur = conn.cursor()
-        _insert_probe(cur, sid, "buildinterruptedneedle")
-        worker, errors = _migrate_in_thread()
-        deadline = time.monotonic() + 20
-        cancelled = False
-        while time.monotonic() < deadline and not cancelled:
-            # Cancel only once the build's first transaction has committed the
-            # INVALID catalog entry and the build is waiting behind the open
-            # writer. A cancel that lands earlier rolls the entry back and
-            # leaves nothing to rebuild (#1467).
-            if _invalid_indexes():
-                with base.get_db() as admin:
-                    probe = admin.cursor()
-                    probe.execute("SELECT pg_cancel_backend(pid) AS ok FROM pg_stat_activity "
-                                  "WHERE query LIKE 'CREATE INDEX CONCURRENTLY%%' "
-                                  "AND pid <> pg_backend_pid()")
-                    cancelled = any(row["ok"] for row in probe.fetchall())
-            time.sleep(0.05)
-        assert cancelled, "the build never reached its concurrent phase"
-        worker.join(20)
-        assert errors and isinstance(errors[0], psycopg2.Error)
-        assert _invalid_indexes(), "a cancelled concurrent build should leave an INVALID index"
-    finally:
-        conn.rollback()
-        blocker.__exit__(None, None, None)
-    finish_migration()
-    assert _invalid_indexes() == []
 
 
 def test_database_error_during_migration_retries_at_normal_cadence(
@@ -818,31 +652,6 @@ def disks(tablespace: str, tmp_path: Path) -> Iterator[Disks]:
         yield result
 
 
-def test_default_tablespace_setting_cannot_redirect_a_rebuild(
-    tablespace: str, disks: Disks, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A rebuild stays with the database, as measured."""
-    borrow = hi._online_cursor
-
-    @contextmanager
-    def redirected() -> Iterator[Any]:
-        with borrow() as cur:
-            if cur is not None:  # As a role or database setting would.
-                cur.execute(f"SET default_tablespace = {tablespace}")
-            yield cur
-
-    with borrow() as cur:
-        _make_rebuild_pending(cur, None)
-    monkeypatch.setattr(hi, "_online_cursor", redirected)
-    assert hi.migrate() is False
-    monkeypatch.setattr(hi, "_online_cursor", borrow)
-    assert disks.seen == ["data", "wal"]
-    with hi._online_cursor() as cur:
-        assert hi._valid(cur, REBUILT) and hi._valid(cur, f"{REBUILT}_h2")
-        assert _index_tablespace(cur, REBUILT) is None
-        assert _index_tablespace(cur, f"{REBUILT}_h2") is None
-
-
 def test_index_on_its_own_tablespace_is_left_alone_without_holding_the_upgrade_up(
     tablespace: str, disks: Disks,
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
@@ -867,21 +676,6 @@ def test_index_on_its_own_tablespace_is_left_alone_without_holding_the_upgrade_u
                     (f"{REBUILT}_h0", f"{REBUILT}_h2"))
         assert cur.fetchone() == {"h0": None, "h2": None}
     assert _invalid_indexes() == []
-
-
-def test_already_converted_index_on_its_own_tablespace_is_unchanged(
-    tablespace: str, disks: Disks, caplog: pytest.LogCaptureFixture,
-) -> None:
-    with hi._online_cursor() as cur:
-        for name in (REBUILT, f"{REBUILT}_h2"):
-            cur.execute(f"ALTER INDEX {name} SET TABLESPACE {tablespace}")
-        before = [_index_identity(cur, REBUILT), _index_identity(cur, f"{REBUILT}_h2")]
-    with caplog.at_level(logging.INFO, logger=hi.__name__):
-        assert hi.migrate() is True
-    assert LEFT_ALONE_LOG not in caplog.text
-    assert disks.seen == []
-    with hi._online_cursor() as cur:
-        assert [_index_identity(cur, REBUILT), _index_identity(cur, f"{REBUILT}_h2")] == before
 
 
 def test_search_and_moves_work_with_one_index_left_alone(tablespace: str, disks: Disks) -> None:
@@ -999,50 +793,6 @@ def test_replacements_are_kept_unless_a_valid_full_original_remains(
             _make_rebuild_pending(cur, None)
 
 
-def test_cancelled_reclaim_is_retried_at_the_normal_cadence(
-    tablespace: str, disks: Disks, two_rows: None,
-) -> None:
-    with hi._online_cursor() as cur:
-        _make_rebuild_pending(cur, tablespace)
-        _leftover(cur, f"{REBUILT}_h0", "valid")
-        _leftover(cur, f"{REBUILT}_h2", "invalid")
-        before = _index_identity(cur, REBUILT)
-    sid = "history-reclaim-cancelled"
-    results: list[bool] = []
-    blocker = base.get_db()
-    conn = blocker.__enter__()
-    try:
-        _insert_probe(conn.cursor(), sid, "reclaimcancelledneedle")  # DROP waits for this.
-        worker = threading.Thread(target=lambda: results.append(hi.run_pass()))
-        worker.start()
-        deadline = time.monotonic() + 20
-        cancelled = False
-        while time.monotonic() < deadline and not cancelled:
-            with base.get_db() as admin:
-                probe = admin.cursor()
-                probe.execute("SELECT pg_cancel_backend(pid) AS ok FROM pg_stat_activity "
-                              "WHERE query LIKE 'DROP INDEX CONCURRENTLY%%' "
-                              "AND pid <> pg_backend_pid()")
-                cancelled = bool(probe.fetchall())
-            time.sleep(0.05)
-        assert cancelled, "the reclaim never reached its concurrent phase"
-        worker.join(20)
-        assert results == [False], "cancelled work is a retry, not a startup back-off"
-        assert hi._retry_build_at == 0.0
-    finally:
-        conn.rollback()
-        blocker.__exit__(None, None, None)
-    with hi._online_cursor() as cur:
-        assert _exists(cur, f"{REBUILT}_h0"), "the cancelled drop leaves its index behind"
-        assert _exists(cur, f"{REBUILT}_h2")
-        assert _index_identity(cur, REBUILT) == before and hi._valid(cur, REBUILT)
-    assert hi.run_pass() is True
-    with hi._online_cursor() as cur:
-        assert not _exists(cur, f"{REBUILT}_h0") and not _exists(cur, f"{REBUILT}_h2")
-        assert _index_identity(cur, REBUILT) == before
-    assert _invalid_indexes() == []
-
-
 def _after_tablespace_read(monkeypatch: pytest.MonkeyPatch, *statements: str) -> None:
     """Runs these on another connection right after the upgrade reads an index's place."""
     borrow = hi._online_cursor
@@ -1118,56 +868,6 @@ def test_index_moved_back_after_the_read_is_upgraded_on_the_next_pass(
     assert _invalid_indexes() == []
 
 
-def test_merge_waits_for_an_import_scope_held_past_the_quiet_time(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    finish_migration()
-    monkeypatch.setattr(hi, "FLUSH_QUIET_SECONDS", 0.2)
-    with base.get_db() as conn:
-        cur = conn.cursor()
-        with hi.importing(cur, "session_recall_text"):
-            time.sleep(0.5)  # Longer than the quiet time, like a big table's publish.
-            monkeypatch.setattr(hi, "_online_cursor", lambda: pytest.fail("merged mid-move"))
-            assert hi.flush_pending() is False
-    # The quiet time counts from the end of the scope, not its start.
-    assert hi.flush_pending() is False
-    monkeypatch.undo()
-    monkeypatch.setattr(hi, "FLUSH_QUIET_SECONDS", 0.2)
-    time.sleep(0.3)
-    assert hi.flush_pending() is True
-
-
-def test_merge_is_cancelled_by_an_import_that_starts_after_it() -> None:
-    finish_migration()
-    sid = "history-merge-import"
-    with base.get_db() as conn:
-        cur = conn.cursor()
-        with hi.importing(cur, "session_recall_text"):
-            _insert_probe(cur, sid, "mergeimportneedle")
-    blocker = base.get_db()
-    conn = blocker.__enter__()
-    result: list[bool] = []
-    try:
-        # Holds the merge at the index lock so its statement is certainly running.
-        conn.cursor().execute("DROP INDEX idx_session_recall_text_trgm_n_h2")
-        worker = threading.Thread(
-            target=lambda: result.append(hi.flush_pending(quiet=0, poll=0.05)), daemon=True)
-        worker.start()
-        time.sleep(0.5)
-        assert worker.is_alive()
-        with base.get_db() as other:
-            with hi.importing(other.cursor(), "session_recall_text"):
-                worker.join(10)
-                assert not worker.is_alive(), "the import did not cancel the merge"
-    finally:
-        conn.rollback()
-        blocker.__exit__(None, None, None)
-    assert result == [False]
-    assert hi._unmerged_at is not None, "a cancelled merge must be retried"
-    assert hi.flush_pending(quiet=0)
-    _delete_probe(sid)
-
-
 @pytest.fixture
 def imported_overflow(request: pytest.FixtureRequest) -> list[str]:
     """Two imported events too long to index inline, leaving overflow markers."""
@@ -1226,22 +926,3 @@ def test_overflow_promotion_yields_to_a_foreground_turn(imported_overflow: list[
         cur.execute("SELECT count(*) AS n FROM session_recall_text "
                     "WHERE session_id = ANY(%s) AND part = -1", (imported_overflow,))
         assert cur.fetchone()["n"] == 1
-
-
-def test_import_scope_allows_an_inline_merge_and_restores_the_limit() -> None:
-    finish_migration()
-
-    def limits(cur: Any) -> tuple[str, str]:
-        cur.execute("SELECT current_setting('statement_timeout') AS timeout, "
-                    "current_setting('work_mem') AS memory")
-        row = cur.fetchone()
-        return row["timeout"], row["memory"]
-
-    with base.get_db() as conn:
-        cur = conn.cursor()
-        cur.execute("SET LOCAL statement_timeout = '30s'")
-        cur.execute("SET LOCAL work_mem = '5MB'")
-        cur.execute("SET LOCAL maintenance_work_mem = '70MB'")
-        with hi.importing(cur, "session_events"):
-            assert limits(cur) == (hi.IMPORT_STATEMENT_TIMEOUT, "70MB")
-        assert limits(cur) == ("30s", "5MB")

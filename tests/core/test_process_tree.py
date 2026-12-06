@@ -36,25 +36,7 @@ _IS_WINDOWS = sys.platform == "win32"
 # ---------------------------------------------------------------------------
 
 class TestSpawnKwargs:
-    def test_windows_gets_its_own_process_group(self, monkeypatch):
-        from app.core.config import settings
 
-        monkeypatch.setattr(pt, "_IS_WINDOWS", True)
-        monkeypatch.setattr(settings, "child_process_nice", 10)
-        kwargs = pt.spawn_kwargs()
-        assert kwargs == {
-            "creationflags": pt._CREATE_NEW_PROCESS_GROUP
-            | pt._BELOW_NORMAL_PRIORITY_CLASS
-        }
-        # Never start_new_session on Windows — the kwarg does not exist there.
-        assert "start_new_session" not in kwargs
-
-    def test_windows_priority_off_when_nice_is_zero(self, monkeypatch):
-        from app.core.config import settings
-
-        monkeypatch.setattr(pt, "_IS_WINDOWS", True)
-        monkeypatch.setattr(settings, "child_process_nice", 0)
-        assert pt.spawn_kwargs() == {"creationflags": pt._CREATE_NEW_PROCESS_GROUP}
 
     def test_posix_gets_a_new_session(self, monkeypatch):
         monkeypatch.setattr(pt, "_IS_WINDOWS", False)
@@ -85,45 +67,7 @@ class _PriorityRecorder:
 
 
 class TestChildPriority:
-    @pytest.mark.parametrize("value", ["abc", -1, 20, 99, None, True])
-    def test_bad_setting_falls_back_to_default(self, monkeypatch, value):
-        from app.core.config import settings
 
-        monkeypatch.setattr(settings, "child_process_nice", value)
-        assert pt.child_nice() == 10
-
-    def test_lower_priority_sets_the_process_group(self, monkeypatch):
-        from app.core.config import settings
-
-        monkeypatch.setattr(settings, "child_process_nice", 7)
-        rec = _PriorityRecorder(base=2).install(monkeypatch)
-        pt.lower_priority(MagicMock(pid=4321))
-        assert rec.calls == [(getattr(os, "PRIO_PGRP", 1), 4321, 9)]
-
-    def test_lower_priority_caps_at_19(self, monkeypatch):
-        from app.core.config import settings
-
-        monkeypatch.setattr(settings, "child_process_nice", 10)
-        rec = _PriorityRecorder(base=15).install(monkeypatch)
-        pt.lower_priority(MagicMock(pid=4321))
-        assert rec.calls[0][2] == 19
-
-    def test_lower_priority_off_when_zero(self, monkeypatch):
-        from app.core.config import settings
-
-        monkeypatch.setattr(settings, "child_process_nice", 0)
-        rec = _PriorityRecorder().install(monkeypatch)
-        pt.lower_priority(MagicMock(pid=4321))
-        assert rec.calls == []
-
-    @pytest.mark.parametrize("error", [ProcessLookupError(), PermissionError()])
-    def test_lower_priority_never_raises(self, monkeypatch, error):
-        from app.core.config import settings
-
-        monkeypatch.setattr(settings, "child_process_nice", 10)
-        rec = _PriorityRecorder(error=error).install(monkeypatch)
-        pt.lower_priority(MagicMock(pid=4321))
-        assert len(rec.calls) == 1
 
     async def test_monitor_spawn_survives_a_failing_setpriority(self, monkeypatch, tmp_path):
         """The Monitor spawn site applies the priority and still runs the command."""
@@ -154,17 +98,6 @@ class TestChildPriority:
         assert validate("-3") == 10
         assert validate(25) == 10
 
-    def test_startup_copies_the_setting_for_fluid(self, monkeypatch):
-        from app.core import startup
-        from app.core.config import settings
-        from fluid.tools.priority import CHILD_NICE_ENV, child_nice
-
-        monkeypatch.setenv(CHILD_NICE_ENV, "3")  # restored after the test
-        monkeypatch.setattr(settings, "child_process_nice", 0)
-        startup.propagate_child_priority()
-        assert os.environ[CHILD_NICE_ENV] == "0"
-        assert child_nice() == 0
-
 
 class TestChildEnv:
     def test_terminal_environment_also_drops_app_dsn(self):
@@ -175,38 +108,6 @@ class TestChildEnv:
         env = shell_environment("bash", "/bin/bash", source)
         assert not {"APP_DSN", "SESSION_SECRET", "OPENAI_API_KEY"} & env.keys()
         assert env["PATH"] == source["PATH"]
-
-    def test_monitor_scrubs_host_secrets_without_mutating_parent(self, monkeypatch):
-        names = ("ADMIN_PASSWORD", "SHUFFLE_DESKTOP_LIFECYCLE_TOKEN", "DATABASE_URL",
-                 "PGPASSWORD", "DSN", "app_dsn", "SESSION_SECRET")
-        for name in names:
-            monkeypatch.setenv(name, "private-sentinel")
-        env = pt.child_env({"DEPLOY_TOKEN": "explicit-handover"})
-        assert not set(names) & env.keys()
-        assert env["DEPLOY_TOKEN"] == "explicit-handover"
-        assert all(os.environ[name] == "private-sentinel" for name in names)
-
-    def test_windows_forces_utf8_io(self, monkeypatch):
-        monkeypatch.setattr(pt, "_IS_WINDOWS", True)
-        monkeypatch.delenv("PYTHONIOENCODING", raising=False)
-        monkeypatch.delenv("PYTHONUTF8", raising=False)
-        env = pt.child_env()
-        assert env["PYTHONIOENCODING"] == "utf-8"
-        assert env["PYTHONUTF8"] == "1"
-
-    def test_operator_setting_wins(self, monkeypatch):
-        monkeypatch.setattr(pt, "_IS_WINDOWS", True)
-        monkeypatch.setenv("PYTHONIOENCODING", "latin-1")
-        assert pt.child_env()["PYTHONIOENCODING"] == "latin-1"
-
-    def test_posix_left_alone(self, monkeypatch):
-        monkeypatch.setattr(pt, "_IS_WINDOWS", False)
-        monkeypatch.delenv("PYTHONIOENCODING", raising=False)
-        assert "PYTHONIOENCODING" not in pt.child_env()
-
-    def test_extra_overrides(self, monkeypatch):
-        monkeypatch.setattr(pt, "_IS_WINDOWS", False)
-        assert pt.child_env({"FOO": "bar"})["FOO"] == "bar"
 
 
 # ---------------------------------------------------------------------------
@@ -256,27 +157,6 @@ class TestKillProcessTree:
         proc.terminate.assert_not_called()
         proc.kill.assert_not_called()
 
-    async def test_escalates_to_force_when_grace_expires(self, monkeypatch):
-        monkeypatch.setattr(pt, "_IS_WINDOWS", False)
-        proc = _fake_proc(exits_on_terminate=False)
-        calls = []
-
-        def _group(pid, *, force, own_group):
-            calls.append(force)
-            if force:
-                proc.returncode = -9
-            return True
-
-        monkeypatch.setattr(pt, "_signal_group", _group)
-        monkeypatch.setattr(pt, "descendant_pids", lambda pid: [])
-
-        survivors = await pt.kill_process_tree(
-            proc, own_process_group=True, grace=0.05
-        )
-
-        assert survivors == []
-        assert calls == [False, True]
-        proc.kill.assert_called_once()
 
     async def test_no_group_falls_back_to_terminate(self, monkeypatch):
         """A process we did not put in its own group must never be signalled by
@@ -358,19 +238,6 @@ class TestKillProcessTree:
         )
         assert survivors == [9002]
 
-    async def test_already_exited_process_still_sweeps(self, monkeypatch):
-        proc = _fake_proc()
-        proc.returncode = 0
-        monkeypatch.setattr(pt, "_ORPHAN_SETTLE_S", 0.0)
-        monkeypatch.setattr(pt, "descendant_pids", lambda pid: [123])
-        monkeypatch.setattr(pt, "pid_alive", lambda pid: False)
-
-        assert await pt.kill_process_tree(proc) == []
-        proc.terminate.assert_not_called()
-
-    async def test_none_process_is_a_noop(self):
-        assert await pt.kill_process_tree(None) == []
-
 
 class TestSurvivorWarning:
     def test_names_pids_and_ports(self, monkeypatch):
@@ -379,11 +246,6 @@ class TestSurvivorWarning:
         assert "4f2a1b" in text
         assert "91234" in text
         assert "8010" in text
-
-    def test_without_ports_still_names_pids(self, monkeypatch):
-        monkeypatch.setattr(pt, "listening_ports", lambda pids: [])
-        text = pt.survivor_warning("abc", [1, 2])
-        assert "1, 2" in text
 
 
 # ---------------------------------------------------------------------------

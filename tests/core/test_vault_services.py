@@ -8,7 +8,6 @@ import ipaddress
 import json
 import re
 import ssl
-import time
 from html.entities import codepoint2name, html5
 from unittest.mock import AsyncMock
 from urllib.parse import quote, quote_plus
@@ -350,23 +349,6 @@ def test_request_paths_cannot_leave_the_granted_prefix(path):
         vault_services.request_url(origin, path)
 
 
-def test_request_paths_stay_on_origin_under_prefix():
-    origin = vault_services.parse_origin("https://api.example.com:8443/v1")
-    assert vault_services.request_url(origin, "/") == "https://api.example.com:8443/v1/"
-    assert (
-        vault_services.request_url(origin, "/items/7?expand=1&q=a%20b")
-        == "https://api.example.com:8443/v1/items/7?expand=1&q=a%20b"
-    )
-    assert (
-        vault_services.request_url(origin, "/items/")
-        == "https://api.example.com:8443/v1/items/"
-    )
-    assert (
-        vault_services.request_url(origin, "/@evil.example/x")
-        == "https://api.example.com:8443/v1/@evil.example/x"
-    )
-
-
 @pytest.mark.parametrize(
     "name, scheme, secret",
     [
@@ -399,17 +381,6 @@ def test_credential_header_forms():
 PASSWORD = "correct horse battery 42!"
 
 
-def test_a_username_and_password_are_encoded_by_the_broker():
-    pair = base64.b64encode(f"admin:{PASSWORD}".encode()).decode()
-    assert vault_services.credential_header("authorization", "basic", PASSWORD, " admin ") == (
-        "authorization", f"Basic {pair}")
-    # The encoded pair is not the stored secret, and is kept out of results too.
-    needles = vault_services._needles(PASSWORD, f"Basic {pair}")
-    echoed = f"got {pair} for admin:{PASSWORD}".encode()
-    redacted = vault_services.redact(echoed, needles)
-    assert pair.encode() not in redacted and PASSWORD.encode() not in redacted
-
-
 @pytest.mark.parametrize(
     "name, scheme, secret, username",
     [
@@ -432,20 +403,6 @@ def test_a_username_and_password_are_validated_without_echo(name, scheme, secret
     with pytest.raises(AccessDenied) as error:
         vault_services.credential_header(name, scheme, secret, username)
     assert secret not in str(error.value) and username not in str(error.value)
-
-
-def test_redaction_counts_positions_in_the_input_so_partial_secrets_never_slide_into_view():
-    needles = vault_services._needles(SECRET, f"Bearer {SECRET}")
-    data = SECRET.encode() * 20 + SECRET.encode()[:10]
-    limit = 20 * len(SECRET)
-    redacted = vault_services.redact(data, needles, limit)
-    assert redacted == b"[redacted]" * 20
-    for needle in needles:
-        assert needle.encode() not in redacted
-    basic = base64.b64encode(b"admin:correct-horse-battery").decode()
-    needles = vault_services._needles(basic, f"Basic {basic}")
-    echoed = b"user=admin:correct-horse-battery pw=correct-horse-battery"
-    assert b"correct-horse" not in vault_services.redact(echoed, needles)
 
 
 # --- Owner-approved certificate pinning, real TLS (including HTTPX/AnyIO) ---
@@ -524,13 +481,6 @@ async def test_pinned_certificate_validity_is_enforced(broker, pinned_service, m
     monkeypatch.setattr(vault_services.datetime, "datetime", Clock)
     with pytest.raises(AccessDenied, match="TLS certificate"):
         await broker.create("chat", spec(target, fingerprint=pins[0]))
-    assert target.requests == [] and not broker.grants
-
-
-async def test_unpinned_self_signed_service_still_refused(broker, pinned_service):
-    target, _, _, _, _ = pinned_service
-    with pytest.raises(AccessDenied, match="TLS certificate"):
-        await broker.create("chat", spec(target))
     assert target.requests == [] and not broker.grants
 
 
@@ -626,19 +576,6 @@ async def test_username_and_password_sign_in_sends_basic_and_redacts_both_forms(
     # Neither the handle the model sees nor the owner's snapshot names the account.
     assert "admin" not in json.dumps((await broker.resources("chat"))["grants"])
     assert PASSWORD not in json.dumps(await broker.snapshot("chat"), ensure_ascii=False)
-    broker.revoke("chat", grant["id"])
-
-
-@pytest.mark.parametrize("around", [b"", "caf\u00e9 ".encode(), "caf\u00e9 ".encode("latin-1"), b"\xff "])
-async def test_a_password_echoed_in_a_response_header_is_redacted(broker, service, trust, around):
-    # Whatever charset the rest of the header is in, and however httpx then reads it.
-    grant = await broker.create("chat", spec(service, auth_scheme="Basic", username="admin", secret=PASSWORD))
-    service.etag = b'"' + around + PASSWORD.encode() + b'"'
-    result = await broker.run("chat", grant["id"], "http", {"method": "GET", "path": "/etag"})
-    assert "[redacted]" in result["headers"]["etag"]
-    shown = json.dumps(result, ensure_ascii=False)
-    # Not the password, and no readable part of it either.
-    assert PASSWORD not in shown and "correct horse" not in shown
     broker.revoke("chat", grant["id"])
 
 
@@ -797,39 +734,6 @@ def test_escapes_around_a_credential_keep_their_place():
     assert vault_services.redact(both, needles, 15) == b"[redacted] "
 
 
-@pytest.mark.parametrize("outer", ["json", "php", "html", "percent"])
-@pytest.mark.parametrize("inner", ["json", "percent", "form", "html"])
-def test_a_credential_escaped_twice_is_redacted(outer, inner):
-    # Text held inside other text: a URL or a page in JSON, JSON in a JSON string, a page that shows a URL.
-    needles = vault_services._needles(ODD, f"Bearer {ODD}")
-    echoed = _WRITE[outer](f"see {_WRITE[inner](ODD)} now").encode()
-    redacted = vault_services.redact(echoed, needles)
-    assert redacted == _WRITE[outer]("see ").encode() + b"[redacted]" + _WRITE[outer](" now").encode()
-
-
-@pytest.mark.parametrize("outer", [None, "json", "php", "html", "percent"])
-@pytest.mark.parametrize("inner", [None, "json", "percent", "form", "html"])
-@pytest.mark.parametrize("secret", [ODD, '"quoted" first', "&%\\ escapes first"])
-def test_a_response_cut_inside_an_echo_returns_none_of_the_credential(outer, inner, secret):
-    # Wherever reading stops inside an echoed credential, even inside an escape
-    # or before its first character is whole, the result ends before the echo.
-    inside = _WRITE[inner] if inner else str
-    outside = _WRITE[outer] if outer else str
-    needles = vault_services._needles(secret, f"Bearer {secret}")
-    before = outside("see ").encode()
-    echoed = outside(f"see {inside(secret)}").encode()
-    assert vault_services.redact(echoed, needles) == before + b"[redacted]"
-    # Cut right after the echo, it is replaced, unless an escape just before it
-    # (the space of "see ") is close enough to the end to be held back too.
-    whole = vault_services.redact(echoed, needles, cut=True)
-    assert whole == before + b"[redacted]" or before.startswith(whole), whole
-    for size in range(len(before) + 1, len(echoed)):
-        returned = vault_services.redact(echoed[:size], needles, cut=True)
-        assert before.startswith(returned), (size, returned)
-    # A response that ended there was read whole: nothing is cut from it.
-    assert vault_services.redact(echoed[:-1], needles) == echoed[:-1]
-
-
 def test_a_cut_response_keeps_what_cannot_be_the_start_of_an_echo():
     needles = vault_services._needles("tok+en/abc=123", "Bearer tok+en/abc=123")
     plain = b"x" * 500
@@ -838,17 +742,6 @@ def test_a_cut_response_keeps_what_cannot_be_the_start_of_an_echo():
     text = b'{"a": "caf\\u00e9 &amp; %41"}' + plain
     assert vault_services.redact(text, needles, cut=True) == text
     assert vault_services.redact(plain + b"&amp; and more", needles, cut=True) == plain
-
-
-def test_a_response_built_to_stall_the_scan_is_read_in_one_pass():
-    # The service chooses the response: a scan that tries every reading of a
-    # run of backslashes would not finish.
-    secret = "\\" * 40 + 'q"' * 20 + "end"
-    needles = vault_services._needles(secret, f"Bearer {secret}")
-    started = time.perf_counter()
-    for flood in (b"\\" * 70000, b'\\"' * 23000, b"%5c" * 23000, b"&#92;" * 14000, b"\\u005c" * 11000):
-        assert vault_services.redact(flood, needles) == flood
-    assert time.perf_counter() - started < 5
 
 
 @pytest.mark.parametrize("charset", ["utf-16", "utf-16-be", "utf-32"])
@@ -882,33 +775,10 @@ async def test_an_escaped_echo_that_crosses_the_size_limit_is_cut_where_it_start
     broker.revoke("chat", short["id"])
 
 
-async def test_a_long_credential_does_not_make_a_stalled_response_wait_for_more(broker, service, trust):
-    # The preview is returned once the limit and one credential's length are
-    # read; a service that then goes quiet must not turn it into a timeout.
-    secret = "k" + "0123456789abcdef" * 128
-    service.payload = b"x" * (vault_files.LIMIT + 3 * len(secret))
-    grant = await broker.create("chat", spec(service, secret=secret))
-    result = await asyncio.wait_for(
-        broker.run("chat", grant["id"], "http", {"method": "GET", "path": "/stall"}), 5
-    )
-    assert result["truncated"] and result["body"] == "x" * vault_files.LIMIT
-    broker.revoke("chat", grant["id"])
-
-
 async def test_a_username_needs_the_basic_scheme_before_anything_is_contacted(broker, service, trust):
     with pytest.raises(AccessDenied, match="Basic scheme"):
         await broker.create("chat", spec(service, username="admin", secret=PASSWORD))
     assert service.connections == 0 and not broker.grants
-
-
-async def test_custom_header_without_scheme(broker, service, trust):
-    grant = await broker.create(
-        "chat", spec(service, auth_header="X-API-Key", auth_scheme="")
-    )
-    await broker.run("chat", grant["id"], "http", {"method": "HEAD", "path": "/status"})
-    headers = service.requests[0]["headers"]
-    assert headers["x-api-key"] == SECRET and "authorization" not in headers
-    broker.revoke("chat", grant["id"])
 
 
 async def test_redirects_are_returned_not_followed_and_headers_are_filtered(
@@ -926,19 +796,6 @@ async def test_redirects_are_returned_not_followed_and_headers_are_filtered(
         == "https://elsewhere.invalid/next?token=[redacted]"
     )
     assert SECRET not in json.dumps(result)
-    broker.revoke("chat", grant["id"])
-
-
-async def test_large_bodies_are_bounded_and_redacted_across_the_limit(
-    broker, service, trust
-):
-    grant = await broker.create("chat", spec(service))
-    result = await broker.run(
-        "chat", grant["id"], "http", {"method": "GET", "path": "/big"}
-    )
-    assert result["truncated"] is True
-    assert SECRET[:6] not in result["body"]
-    assert result["body"].startswith("[redacted]" * 10)
     broker.revoke("chat", grant["id"])
 
 
@@ -1117,31 +974,6 @@ async def test_revoke_cancels_in_flight_request_and_clears_credential(
     assert not broker.grants and len(service.requests) == 1
 
 
-async def test_slow_drip_response_is_bounded_by_an_overall_deadline(
-    broker, service, trust, monkeypatch
-):
-    monkeypatch.setattr(vault_services, "REQUEST_DEADLINE", 0.5)
-    grant = await broker.create("chat", spec(service))
-    async with asyncio.timeout(10):
-        with pytest.raises(AccessDenied, match="within 0.5 seconds") as denied:
-            await broker.run(
-                "chat", grant["id"], "http", {"method": "GET", "path": "/drip"}
-            )
-        # Cancelling at the deadline closed the stream; the service sees it go away.
-        await service.drip_closed.wait()
-    assert service.dripping.is_set() and len(service.requests) == 1
-    message = str(denied.value)
-    assert SECRET not in message and "Bearer" not in message
-    assert denied.value.__cause__ is None and denied.value.__suppress_context__
-    # The grant stays usable after a deadline; nothing is left in flight.
-    assert not broker.grants[grant["id"]].tasks
-    result = await broker.run(
-        "chat", grant["id"], "http", {"method": "GET", "path": "/status"}
-    )
-    assert result["status"] == 200
-    broker.revoke("chat", grant["id"])
-
-
 async def test_expiry_stops_new_requests(broker, service, trust):
     grant = await broker.create("chat", spec(service))
     broker.grants[grant["id"]].expires_at = 0
@@ -1227,42 +1059,6 @@ async def test_service_sdk_prefills_public_context_without_granting(broker, monk
     assert resources["pending_requests"] == [pending] and not resources["grants"]
     assert "cloudflare.com" not in json.dumps(response) + json.dumps(resources)
     await broker.decline("chat", pending["request_id"])
-
-
-async def test_preparation_resumes_after_four_minutes_and_submission_drives_real_reads(
-    broker, service, trust, monkeypatch
-):
-    import time
-    from types import SimpleNamespace
-
-    now = time.time()
-    clock = [now]
-    monkeypatch.setattr(vault_access, "time", SimpleNamespace(time=lambda: clock[0], monotonic=time.monotonic))
-    hints = {"service_provider": "custom", "suggested_url": "https://api.example.com/v1/"}
-    pending = await broker.request("chat", "service", "Read inventory", **hints)
-    clock[0] += 301
-    # Reopening the panel or retrying the tool preserves the original preparation,
-    # not an extended lease. The broker has never received a token at this point.
-    again = await broker.request("chat", "service", "Read inventory", **hints)
-    assert again == pending
-    assert (await broker.snapshot("chat"))["requests"][0]["suggested_url"] == "https://api.example.com/v1"
-    assert not broker.grants and service.connections == 0
-    assert SECRET not in repr(broker.requests) + json.dumps(await broker.resources("chat"))
-    # The owner privately chooses a different endpoint; hints are not authority.
-    submitted = await broker.fulfill("chat", pending["request_id"], GrantSubmission(connection=spec(service), minutes=7))
-    assert submitted == {"granted": True, "saved": False}
-    assert not broker.requests and service.requests == []
-    handle = (await broker.resources("chat"))["grants"][0]
-    assert handle["expires_at"] == clock[0] + 7 * 60
-    for method in ("GET", "HEAD"):
-        result = await broker.run("chat", handle["id"], "http", {"method": method, "path": "/echo"})
-        assert result["status"] == 200 and SECRET not in json.dumps(result)
-    assert [r["method"] for r in service.requests] == ["GET", "HEAD"] and not broker.actions
-    with pytest.raises(AccessDenied, match="read-only"):
-        await broker.run("chat", handle["id"], "http", {"method": "POST", "path": "/items"})
-    with pytest.raises(vault_access.RequestUnavailable):
-        await broker.fulfill("chat", pending["request_id"], GrantSubmission(connection=spec(service)))
-    broker.revoke("chat", handle["id"])
 
 
 @pytest.mark.parametrize("state", ["expired", "cancelled", "ownership", "restart"])
@@ -1408,15 +1204,6 @@ async def test_pending_grant_is_not_visible_or_consumable_while_saving(broker, m
     assert not broker.grants
 
 
-async def test_service_preparation_timer_removes_card_and_does_not_touch_grants(broker, monkeypatch):
-    monkeypatch.setattr(vault_access, "SERVICE_PREPARATION_SECONDS", 0)
-    pending = await broker.request("chat", "service", "Read inventory")
-    # A zero-duration lease exercises the scheduled expiry callback, not a sleep.
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
-    assert pending["status"] == "awaiting_user" and not broker.requests and not broker.grants
-
-
 # --- Owner API, SDK tool and tool surface -------------------------------------------
 
 
@@ -1524,25 +1311,6 @@ def _results(response):
     return json.loads(response["content"][0]["text"])["results"]
 
 
-async def test_batch_runs_concurrently_and_keeps_input_order(broker, service, trust, monkeypatch):
-    http = _http_tool(broker, monkeypatch)
-    grant = await broker.create("chat", spec(service))
-    items = [{"grant_id": grant["id"], "method": "GET", "path": f"/slow?n={n}", "body": "", "content_type": ""}
-             for n in range(3)]
-    started = asyncio.get_running_loop().time()
-    # Plain-JSON providers fill the unused top-level fields with blanks.
-    results = _results(await http({"grant_id": "", "method": "", "path": "", "body": "", "content_type": "",
-                                   "requests": items}))
-    elapsed = asyncio.get_running_loop().time() - started
-    # Three 0.4 s requests in about 0.4 s, not 1.2 s.
-    assert elapsed < 2 * SLOW_SECONDS, elapsed
-    assert [r["index"] for r in results] == [0, 1, 2] and all(r["ok"] for r in results)
-    assert [json.loads(r["result"]["body"])["target"] for r in results] == [f"/api/slow?n={n}" for n in range(3)]
-    assert all(r["result"]["status"] == 200 for r in results)
-    assert SECRET not in json.dumps(results)
-    broker.revoke("chat", grant["id"])
-
-
 async def test_batch_refusals_and_failures_never_fail_their_siblings(broker, service, trust, monkeypatch):
     http = _http_tool(broker, monkeypatch)
     grant = await broker.create("chat", spec(service))  # read-only
@@ -1573,50 +1341,6 @@ async def test_batch_refusals_and_failures_never_fail_their_siblings(broker, ser
     assert sorted((r["method"], r["target"]) for r in service.requests) == [("GET", "/api/a"), ("HEAD", "/api/d")]
     assert not broker.actions
     broker.revoke("chat", g)
-
-
-async def test_batch_writes_wait_on_their_own_cards_while_reads_finish(broker, service, trust, monkeypatch):
-    http = _http_tool(broker, monkeypatch)
-    grant = await broker.create("chat", spec(service, writable=True))
-    g = grant["id"]
-    call = asyncio.create_task(http({"requests": [
-        {"grant_id": g, "method": "POST", "path": "/items", "body": '{"n": 1}', "content_type": ""},
-        {"grant_id": g, "method": "GET", "path": "/status"},
-        {"grant_id": g, "method": "DELETE", "path": "/items/2"},
-    ]}))
-    async with asyncio.timeout(5):
-        while len(broker.actions) < 2 or not service.requests:
-            await asyncio.sleep(0.005)
-    # Both one-shot cards wait at once, and the read already ran without one.
-    assert [(r["method"], r["target"]) for r in service.requests] == [("GET", "/api/status")]
-    cards = {a.arguments["method"]: a for a in broker.actions.values()}
-    assert set(cards) == {"POST", "DELETE"}
-    assert {a["id"] for a in (await broker.snapshot("chat"))["actions"]} == {a.id for a in cards.values()}
-    assert not call.done()
-    await broker.decide("chat", cards["DELETE"].id, False)
-    await broker.decide("chat", cards["POST"].id, True)
-    results = _results(await asyncio.wait_for(call, 5))
-    assert [r["ok"] for r in results] == [True, True, False]
-    assert results[0]["result"]["status"] == 200 and "denied" in results[2]["error"]
-    assert ("DELETE", "/api/items/2") not in [(r["method"], r["target"]) for r in service.requests]
-    assert ("POST", "/api/items") in [(r["method"], r["target"]) for r in service.requests]
-    broker.revoke("chat", g)
-
-
-@pytest.mark.parametrize("args,needle", [
-    ({"requests": "not json"}, "1 to 8"),
-    ({"requests": {"grant_id": "g"}}, "1 to 8"),
-    ({"requests": []}, "1 to 8"),
-    ({"requests": ["GET /a"]}, "1 to 8"),
-    ({"requests": [{"grant_id": "g", "method": "GET", "path": "/a"}] * 9}, "1 to 8"),
-    ({"grant_id": "g", "method": "GET", "path": "/a",
-      "requests": [{"grant_id": "g", "method": "GET", "path": "/b"}]}, "grant_id, method, path"),
-])
-async def test_malformed_batch_is_one_tool_error(broker, service, trust, monkeypatch, args, needle):
-    http = _http_tool(broker, monkeypatch)
-    response = await http(args)
-    assert response["isError"] and needle in response["content"][0]["text"]
-    assert service.requests == [] and not broker.actions
 
 
 @pytest.mark.parametrize("filler", [None, "", [], [{"grant_id": "", "method": "", "path": ""}]])

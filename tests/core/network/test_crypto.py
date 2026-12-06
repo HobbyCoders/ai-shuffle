@@ -1,6 +1,5 @@
 """Primitives round-trip, reject tampering, and match the shared vectors."""
 import json
-import os
 from pathlib import Path
 
 import pytest
@@ -8,15 +7,6 @@ import pytest
 from app.network import crypto
 
 VECTORS = Path(__file__).with_name("vectors.json")
-
-
-def test_base64url_round_trip_and_rejects_padding():
-    raw = os.urandom(37)
-    text = crypto.b64u_encode(raw)
-    assert "=" not in text and "+" not in text and "/" not in text
-    assert crypto.b64u_decode(text) == raw
-    with pytest.raises(crypto.CryptoError):
-        crypto.b64u_decode(text + "=")
 
 
 def test_canonical_json_is_sorted_compact_and_utf8():

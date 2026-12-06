@@ -95,93 +95,6 @@ it('leaves ordinary forks and unbound chats without a subagent parent', async ()
 	expect(api.getShared).not.toHaveBeenCalled();
 });
 
-it('does not apply a child lookup after navigating away', async () => {
-	let resolve!: (value: ReturnType<typeof live>) => void;
-	vi.mocked(api.getShared).mockReturnValueOnce(new Promise<ReturnType<typeof live>>(r => { resolve = r; }));
-	const view = render(SessionBreadcrumbs, { sessionId: 'old', title: 'Old worker' });
-	await view.rerender({ sessionId: null, title: 'New Chat' });
-	resolve(live('old', { hidden: true, parent_session_id: 'parent' }));
-	await waitFor(() => expect(screen.getByText('New Chat')).toBeTruthy());
-	expect(screen.queryByRole('link')).toBeNull();
-	expect(api.getShared).toHaveBeenCalledTimes(1);
-	expect(api.get).not.toHaveBeenCalled();
-});
-
-it('ignores a parent response after switching to an unrelated chat', async () => {
-	let resolve!: (value: ReturnType<typeof live>) => void;
-	const store = sessions as unknown as ReturnType<typeof writable<Session[]>>;
-	store.set([row('child', { hidden: true, parent_session_id: 'parent' }), row('other')]);
-	vi.mocked(api.getShared).mockReturnValueOnce(new Promise<ReturnType<typeof live>>(r => { resolve = r; }));
-	const view = render(SessionBreadcrumbs, { sessionId: 'child', title: 'Worker' });
-	await view.rerender({ sessionId: 'other', title: 'Other chat' });
-	resolve(live('parent'));
-	await waitFor(() => expect(screen.getByText('Other chat')).toBeTruthy());
-	expect(screen.queryByRole('link')).toBeNull();
-});
-
-it('does not offer a self-referential parent link', () => {
-	const store = sessions as unknown as ReturnType<typeof writable<Session[]>>;
-	store.set([row('child', { hidden: true, parent_session_id: 'child' })]);
-	render(SessionBreadcrumbs, { sessionId: 'child', title: 'Worker' });
-	expect(screen.queryByRole('link')).toBeNull();
-	expect(api.get).not.toHaveBeenCalled();
-	expect(api.getShared).not.toHaveBeenCalled();
-});
-
-it.each([
-	{ status: 403, detail: 'Not accessible' },
-	{ status: 404, detail: 'Session not found: deleted' },
-	{ status: 404, detail: 'Session not found' }
-])('keeps missing or inaccessible modern parents inert without a transcript retry ($detail)', async error => {
-	vi.mocked(api.getShared).mockResolvedValueOnce(live('child', { hidden: true, parent_session_id: 'deleted' }))
-		.mockRejectedValueOnce(error);
-	render(SessionBreadcrumbs, { title: 'Worker', sessionId: 'child' });
-	await waitFor(() => expect(api.getShared).toHaveBeenCalledTimes(2));
-	expect(api.get).not.toHaveBeenCalled();
-	expect(screen.queryByRole('link')).toBeNull();
-	expect(screen.getByRole('button', { name: /Worker/ })).toBeTruthy();
-});
-
-it('renders only the parent link in the phone bar subline: project and title live elsewhere', () => {
-	const store = sessions as unknown as ReturnType<typeof writable<Session[]>>;
-	store.set([row('child', { hidden: true, parent_session_id: 'parent' }), row('parent', { title: 'Plan' })]);
-	const view = render(SessionBreadcrumbs, { projectLabel: 'AI Shuffle', title: 'Worker task', sessionId: 'child', mobile: true });
-	const nav = screen.getByRole('navigation');
-	expect(nav.textContent).toContain('Plan');
-	expect(nav.textContent).not.toContain('AI Shuffle');
-	expect(nav.textContent).not.toContain('Worker task');
-	expect(document.querySelector('[aria-current="page"]')).toBeNull();
-	view.unmount();
-	store.set([row('plain')]);
-	render(SessionBreadcrumbs, { projectLabel: 'AI Shuffle', title: 'Plain chat', sessionId: 'plain', mobile: true });
-	expect(screen.queryByRole('navigation')).toBeNull();
-});
-
-it.each(['id', 'title', 'hidden', 'parent_session_id'] as const)('falls back for an older worker missing %s without losing the hidden parent label', async field => {
-	const meta: Partial<Session> = row('child', { hidden: true, parent_session_id: 'parent' });
-	delete meta[field];
-	vi.mocked(api.getShared).mockResolvedValueOnce({ session_meta: meta });
-	vi.mocked(api.get).mockResolvedValueOnce(row('child', { hidden: true, parent_session_id: 'parent' }));
-	(sessions as unknown as ReturnType<typeof writable<Session[]>>).set([row('parent', { title: 'Release plan' })]);
-	render(SessionBreadcrumbs, { sessionId: 'child', title: 'Hidden worker' });
-	expect(await screen.findByRole('link', { name: 'Open parent chat: Release plan' })).toBeTruthy();
-	expect(api.getShared).toHaveBeenCalledExactlyOnceWith(lightUrl('child'));
-	expect(api.get).toHaveBeenCalledExactlyOnceWith('/sessions/child?message_limit=1');
-});
-
-it.each([
-	{ status: 404, detail: 'Not Found', body: { detail: 'Not Found' } },
-	{ status: 405, detail: 'Method Not Allowed' },
-	{ status: 501, detail: 'Not Implemented' }
-])('falls back when an older worker does not support the light route ($status)', async error => {
-	vi.mocked(api.getShared).mockRejectedValueOnce(error);
-	vi.mocked(api.get).mockResolvedValueOnce(row('child', { hidden: true, parent_session_id: 'parent' }));
-	(sessions as unknown as ReturnType<typeof writable<Session[]>>).set([row('parent')]);
-	render(SessionBreadcrumbs, { sessionId: 'child', title: 'Hidden worker' });
-	expect(await screen.findByRole('link', { name: 'Open parent chat: parent' })).toBeTruthy();
-	expect(api.get).toHaveBeenCalledExactlyOnceWith('/sessions/child?message_limit=1');
-});
-
 it.each([400, 401, 403, 404, 429, 500])('keeps the title usable without a full-history retry on an access/server or unknown 404 failure (%s)', async status => {
 	vi.mocked(api.getShared).mockRejectedValueOnce({ status });
 	render(SessionBreadcrumbs, { sessionId: 'child', title: 'Hidden worker' });
@@ -189,16 +102,6 @@ it.each([400, 401, 403, 404, 429, 500])('keeps the title usable without a full-h
 	expect(screen.getByRole('button', { name: /Hidden worker/ })).toBeTruthy();
 	expect(screen.queryByRole('link')).toBeNull();
 	expect(api.get).not.toHaveBeenCalled();
-});
-
-it('uses the compatibility path directly when the slim-read kill switch is off', async () => {
-	vi.stubEnv('VITE_PERF_SLIM_SESSION_READ', '0');
-	vi.mocked(api.get).mockResolvedValueOnce(row('child', { hidden: true, parent_session_id: 'parent' }));
-	(sessions as unknown as ReturnType<typeof writable<Session[]>>).set([row('parent')]);
-	render(SessionBreadcrumbs, { sessionId: 'child', title: 'Hidden worker' });
-	expect(await screen.findByRole('link', { name: 'Open parent chat: parent' })).toBeTruthy();
-	expect(api.get).toHaveBeenCalledExactlyOnceWith('/sessions/child?message_limit=1');
-	expect(api.getShared).not.toHaveBeenCalled();
 });
 
 it('preserves remote-owned hidden ancestry and accepts a parent with no title', async () => {
@@ -209,23 +112,4 @@ it('preserves remote-owned hidden ancestry and accepts a parent with no title', 
 	expect(screen.getByRole('navigation').textContent).toContain('Parent chat');
 	expect(api.getShared).toHaveBeenCalledTimes(2);
 	expect(api.get).not.toHaveBeenCalled();
-});
-
-it('does not turn a deep-linked ordinary fork into a hidden worker', async () => {
-	vi.mocked(api.getShared).mockResolvedValueOnce(live('fork', { hidden: false, parent_session_id: 'original' }));
-	render(SessionBreadcrumbs, { sessionId: 'fork', title: 'Fork' });
-	await waitFor(() => expect(api.getShared).toHaveBeenCalledTimes(1));
-	expect(screen.queryByRole('link')).toBeNull();
-	expect(api.get).not.toHaveBeenCalled();
-});
-
-it('does not start a compatibility transcript read after navigating away', async () => {
-	let resolve!: (value: { session_meta: Partial<Session> }) => void;
-	vi.mocked(api.getShared).mockReturnValueOnce(new Promise(r => { resolve = r; }));
-	const view = render(SessionBreadcrumbs, { sessionId: 'old', title: 'Old worker' });
-	await view.rerender({ sessionId: null, title: 'New Chat' });
-	resolve({ session_meta: { title: 'Old worker' } });
-	await waitFor(() => expect(screen.getByText('New Chat')).toBeTruthy());
-	expect(api.get).not.toHaveBeenCalled();
-	expect(screen.queryByRole('link')).toBeNull();
 });

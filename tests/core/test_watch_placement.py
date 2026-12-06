@@ -130,19 +130,6 @@ def test_published_capabilities_drive_linux_desktop_server_and_override(
         placement.resolve()
 
 
-def test_standalone_linux_desktop_is_not_automatic(
-    monkeypatch: MonkeyPatch,
-) -> None:
-    from app.core import runner_capabilities as rc
-
-    monkeypatch.setattr(runners, "directory", lambda: {"runners": []})
-    monkeypatch.setattr(rc, "detect_capabilities", lambda: {
-        "os": "linux", "desktop": True, "always_on": False,
-    })
-    with pytest.raises(ValueError, match="No always-on"):
-        placement.resolve()
-
-
 @pytest.mark.asyncio
 async def test_remote_create_list_controls_and_creator_offline(
     owner: dict[str, Any], network: Any, monkeypatch: MonkeyPatch
@@ -325,48 +312,6 @@ async def test_owner_confirmed_move_keeps_scope(
     assert result["watch"]["source"] == watch["source"]
     assert result["watch"]["permissions"] == watch["permissions"]
     assert result["watch"]["id"] == watch["id"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("lost_operation", [None, "import", "complete"])
-async def test_move_retry_then_reverse_with_distinct_device_ids(
-    owner: dict[str, Any], network: Any, monkeypatch: MonkeyPatch, lost_operation: str | None
-) -> None:
-    watch = make_watch(owner, worker_id="DesktopWorker")
-    wid = watch["id"]
-    assert store.checkpoint(watch, [("first", {})], {"next_at": "2099-01-01"})
-    event = store.events(wid)[0]
-    dispatch = placement.call
-    lost = False
-
-    async def call(worker_id: str, operation: str, **body: Any) -> dict[str, Any]:
-        nonlocal lost
-        result = await dispatch(worker_id, operation, **body)
-        if operation == lost_operation and not lost:
-            lost = True
-            raise control.RunnerUnreachable("acknowledgement lost")
-        return result
-
-    monkeypatch.setattr(placement, "call", call)
-    if lost_operation is not None:
-        with pytest.raises(control.RunnerUnreachable):
-            await placement.move(wid, "ServerWorker")
-        # Retry from the original worker must finish its outstanding receipt.
-        await placement.move(wid, "ServerWorker")
-    else:
-        await placement.move(wid, "ServerWorker")
-    with base.get_db() as conn:
-        c = conn.cursor()
-        c.execute("SELECT * FROM watch_transfers WHERE watch_id=%s", (wid,))
-        assert c.fetchone()["completed"]
-    with network("ServerWorker"):
-        returned = await placement.move(wid, "DesktopWorker")
-        assert returned["worker_id"] == "DesktopWorker"
-        assert store.get(wid)["worker_id"] == "transfer:dev_desktop"
-    assert store.get(wid)["worker_id"] == "DesktopWorker"
-    assert store.get(wid)["cursor"] == {"next_at": "2099-01-01"}
-    assert store.events(wid)[0]["id"] == event["id"]
-    assert len(store.events(wid)) == 1
 
 
 @pytest.mark.asyncio

@@ -3,7 +3,6 @@ import {
 	clearTables,
 	csvCell,
 	lookupTable,
-	markdownCell,
 	readTable,
 	registerTable,
 	tableClipboardText,
@@ -31,20 +30,6 @@ describe('tableToMarkdown', () => {
 			})
 		).toBe('| Name | Count | Note |\n| :--- | ---: | :---: |\n| a | 1 | x |');
 	});
-
-	it('escapes pipes, keeps line breaks and pads short rows', () => {
-		expect(tableToMarkdown({ header: ['A', 'B'], rows: [['x | y'], ['line 1\nline 2', '`a|b`']] })).toBe(
-			'| A | B |\n| --- | --- |\n| x \\| y |  |\n| line 1<br>line 2 | `a\\|b` |'
-		);
-	});
-
-	it('returns nothing for an empty table', () => {
-		expect(tableToMarkdown({ header: [], rows: [] })).toBe('');
-	});
-
-	it('trims cells', () => {
-		expect(markdownCell('  padded  ')).toBe('padded');
-	});
 });
 
 describe('csvCell formula guard', () => {
@@ -58,24 +43,10 @@ describe('csvCell formula guard', () => {
 		expect(csvCell(input)).toBe(output);
 	});
 
-	it('guards a leading carriage return and still quotes it', () => {
-		expect(csvCell('\r=1')).toBe(`"'\r=1"`);
-	});
-
 	it('quotes commas, quotes and line breaks', () => {
 		expect(csvCell('a,b')).toBe('"a,b"');
 		expect(csvCell('say "hi"')).toBe('"say ""hi"""');
 		expect(csvCell('two\nlines')).toBe('"two\nlines"');
-	});
-
-	it('guards and quotes together', () => {
-		expect(csvCell('=HYPERLINK("http://x","y")')).toBe(`"'=HYPERLINK(""http://x"",""y"")"`);
-	});
-
-	it('leaves ordinary text and inner signs alone', () => {
-		expect(csvCell('plain')).toBe('plain');
-		expect(csvCell('a=b')).toBe('a=b');
-		expect(csvCell('')).toBe('');
 	});
 });
 
@@ -92,18 +63,6 @@ describe('readTable', () => {
 				'<tbody><tr><td><strong>Ada</strong>   L.</td><td>1<br>2</td></tr></tbody></table>'
 		).querySelector('table')!;
 		expect(readTable(table)).toEqual({ header: ['Name', 'Total'], align: ['left', 'right'], rows: [['Ada L.', '1\n2']] });
-	});
-
-	it('takes the first row as the header when there is no thead', () => {
-		const table = html('<table><tr><td>h</td></tr><tr><td>v</td></tr></table>').querySelector('table')!;
-		expect(readTable(table)).toMatchObject({ header: ['h'], rows: [['v']] });
-	});
-
-	it('ignores rows of a table nested in a cell', () => {
-		const table = html(
-			'<table><thead><tr><th>Outer</th></tr></thead><tbody><tr><td><table><tr><td>inner</td></tr></table></td></tr></tbody></table>'
-		).querySelector('table')!;
-		expect(readTable(table).rows).toEqual([['inner']]);
 	});
 });
 

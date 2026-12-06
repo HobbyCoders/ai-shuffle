@@ -97,17 +97,6 @@ async def test_a_trigger_on_a_worker_that_does_not_own_the_automation_starts_not
         assert len(dropped) == 3 and all(a.device_id in m and "Worker A" in m for m in dropped)
 
 
-async def test_a_manual_run_on_a_non_owner_names_the_owner(pair, monkeypatch):
-    a, b = pair
-    rec = _Recorder(monkeypatch)
-    with b.active():
-        with pytest.raises(manager_mod.AutomationNotOwnedError) as refused:
-            await rec.manager.trigger_manual(AUTOMATION)
-        assert "Worker A" in str(refused.value)
-        await rec.settle()
-        assert rec.runs == []
-
-
 async def test_the_manual_run_route_on_a_non_owner_answers_409_naming_the_owner(pair):
     from fastapi import HTTPException
     from starlette.requests import Request

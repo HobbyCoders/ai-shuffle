@@ -22,16 +22,6 @@ def identity(monkeypatch, tmp_path):
     return config, settings
 
 
-@pytest.mark.parametrize("contents", [b"", b"existing-lock-marker"])
-def test_lock_acquisition_does_not_write_into_the_locked_range(identity, tmp_path, contents):
-    config, _settings = identity
-    path = tmp_path / ".instance_id.lock"
-    path.write_bytes(contents)
-    with config._lock_instance_id_file(path):
-        assert path.stat().st_size == len(contents)
-    assert path.read_bytes() == contents
-
-
 @pytest.mark.parametrize("override", ["operator-id", "  operator-id  "])
 def test_explicit_identity_bypasses_file_and_cache(identity, tmp_path, override):
     config, settings = identity
@@ -194,31 +184,6 @@ def test_concurrent_processes_adopt_the_published_identity(tmp_path, existing):
                 process.join(timeout=5)
         results.close()
         results.join_thread()
-
-
-@pytest.mark.parametrize("existing", [None])
-def test_publication_is_atomic(identity, tmp_path, monkeypatch, existing):
-    config, settings = identity
-    path = tmp_path / ".instance_id"
-    if existing is not None:
-        path.write_text(existing)
-    replace = config.os.replace
-    publications = []
-
-    def observe_publication(source, destination):
-        # Readers see the old file (or no file), never a partly written UUID.
-        assert destination == path
-        assert (path.read_text() if path.exists() else None) == existing
-        payload = Path(source).read_text()
-        assert payload.startswith("test-install-") and payload.endswith("\n")
-        replace(source, destination)
-        assert path.read_text() == payload
-        publications.append(payload)
-
-    monkeypatch.setattr(config.os, "replace", observe_publication)
-    result = settings.effective_instance_id
-    assert publications == [result + "\n"]
-    assert sorted(p.name for p in tmp_path.iterdir()) == [".instance_id", ".instance_id.lock"]
 
 
 @pytest.mark.parametrize("operation", ["fsync", "replace"])

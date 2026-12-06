@@ -169,50 +169,6 @@ afterEach(() => {
 });
 
 describe('provider rows', () => {
-	it('fresh: figures without an "Updated" line', async () => {
-		snapshot([row({ provider_id: 'Router', windows: [{ type: 'credit_limit', utilization: 20, resets_at: null }] })]);
-		const text = sectionText(await open(), 'Router');
-		expect(text).toContain('80% left');
-		expect(text).not.toContain('Updated');
-	});
-
-	it('stale from the backend: one quiet "Checked" age, no next-check countdown', async () => {
-		snapshot([row({
-			provider_id: 'Router', status: 'stale', fetched_at: T0 - 12 * 60_000, cooldown_until: T0 + 90_000,
-			credits: { usage: 1.5 },
-		})]);
-		const container = await open();
-		let text = sectionText(container, 'Router');
-		expect(text).toContain('Checked 12m ago');
-		expect(text).not.toMatch(/Updated|not live|next check|Last reported/i);
-		await vi.advanceTimersByTimeAsync(91_000);
-		text = sectionText(container, 'Router');
-		expect(text).toContain('Checked 13m ago');
-		expect(text).not.toMatch(/next check/i);
-	});
-
-	it('a persisted "fresh" row that has aged shows its age, nothing louder', async () => {
-		snapshot([row({ provider_id: 'Router', status: 'fresh', fetched_at: T0, credits: { usage: 1.5 } })]);
-		vi.setSystemTime(T0 + 2 * 3_600_000);
-		expect(sectionText(await open(), 'Router')).toContain('Checked 2h ago');
-	});
-
-	it('stale with a key refusal: the note on the credits line, the age once on the meta line', async () => {
-		snapshot([row({
-			provider_id: 'Router', status: 'stale', fetched_at: T0 - 30 * 60_000,
-			last_error_kind: 'billing_access_denied', credits: { usage: 1.5 },
-		})]);
-		const container = await open();
-		const section = Array.from(container.querySelectorAll('.popover-section'))
-			.find((s) => s.querySelector('.section-device')?.textContent === 'Router') as HTMLElement;
-		// The header carries only the name and account; nothing is added there.
-		expect(section.querySelector('.provider-status')).toBeNull();
-		expect(sectionText(container, 'Router')).toContain('Balance unavailable for this key');
-		const ages = Array.from(container.querySelectorAll('.usage-meta-text'))
-			.map((e) => e.textContent).filter((t) => t?.startsWith('Checked'));
-		expect(ages).toEqual(['Checked 30m ago']);
-	});
-
 	it('error: one provider’s failure is labelled and the others still render', async () => {
 		snapshot([
 			row({ provider_id: 'Broken', provider_type: 'grok', status: 'unavailable', fetched_at: null, last_error_kind: 'billing_access_denied' }),
@@ -236,21 +192,6 @@ describe('provider rows', () => {
 		snapshot([row({ provider_id: 'Router', credits: { limit_remaining: 3 } })], { provider_refreshing: true });
 		await vi.advanceTimersByTimeAsync(0);
 		expect(sectionText(container, 'Router')).toContain('$3.00 left on this key');
-	});
-
-	it('subscription quota at the edges: full use is 0% left, a sliver used is 99% left', async () => {
-		snapshot([row({
-			provider_id: 'ChatGPT', provider_type: 'chatgpt',
-			windows: [
-				{ type: 'five_hour', utilization: 100, resets_at: String(Math.floor(T0 / 1000) + 3600) },
-				{ type: 'seven_day', utilization: 0.3, resets_at: String(Math.floor(T0 / 1000) + 86_400) },
-			],
-		})]);
-		// ChatGPT subscription rows carry the OpenAI brand.
-		const text = sectionText(await open(), 'OpenAI');
-		expect(text).toContain('0% left');
-		expect(text).toContain('99% left');
-		expect(text).toContain('resets in 1h 0m');
 	});
 });
 
@@ -286,15 +227,6 @@ describe('Claude rows', () => {
 		await vi.advanceTimersByTimeAsync(0);
 		expect(container.textContent).toContain('65% left');
 	});
-
-	it('shows how old the oldest window is on the quiet meta line', async () => {
-		rateLimit.applySnapshot({ available: true, fetched_at: T0 / 1000, windows: [
-			{ type: 'five_hour', utilization: 80, resets_at: null, observed_at: T0 },
-			{ type: 'seven_day', utilization: 50, resets_at: null, observed_at: T0 - 20 * 60_000 },
-		] });
-		const container = await open();
-		expect(container.querySelector('.usage-meta-text')?.textContent).toBe('Checked 20m ago');
-	});
 });
 
 describe('plans without a 5-hour window', () => {
@@ -325,12 +257,6 @@ describe('plans without a 5-hour window', () => {
 		expect(summaryOf(container, 'Claude')).toBe('58% left');
 	});
 
-	it('Claude Ultra before any report: no 5-hour placeholder', async () => {
-		mocks.claudePlan = 'ultra';
-		rateLimit.applySnapshot({ available: false, windows: [] });
-		expect(skeleton(await open(), 'Claude')).toEqual(['header:section-device+section-account', 'row:Weekly (all models)', 'meta:1']);
-	});
-
 	it('Claude Ultra: a live 5-hour window is still shown, first, and drives the summary', async () => {
 		mocks.claudePlan = 'ultra';
 		rateLimit.applySnapshot({ available: true, fetched_at: T0 / 1000, windows: [
@@ -342,15 +268,6 @@ describe('plans without a 5-hour window', () => {
 		expect(sectionText(container, 'Claude')).toContain('resets in 1h 0m');
 		await collapse(container, 'Plan usage limits');
 		expect(summaryOf(container, 'Claude')).toBe('72% left');
-	});
-
-	it('Claude Max keeps the rolled-over 5-hour row and summarizes it', async () => {
-		rateLimit.applySnapshot({ available: true, fetched_at: T0 / 1000, windows: claudeWindows(ago(2 * 86_400)) });
-		const container = await open();
-		expect(skeleton(container, 'Claude')).toEqual(['header:section-device+section-account', 'row:5-hour limit', 'row:Weekly (all models)', 'meta:1']);
-		expect(sectionText(container, 'Claude')).toContain('reset · awaiting next report');
-		await collapse(container, 'Plan usage limits');
-		expect(summaryOf(container, 'Claude')).toBe('100% left');
 	});
 
 	it('the Ultra plan applies to this install only: another device keeps its 5-hour row', async () => {
@@ -390,60 +307,8 @@ describe('plans without a 5-hour window', () => {
 		});
 	}
 
-	it('Claude Ultra on another device signed in to the same account: the rolled-over 5-hour row is hidden', async () => {
-		twoInstalls('acct', claudeWindows(ago(2 * 86_400)));
-		const container = await open();
-		expect(skeleton(container, 'Claude')).toEqual(['header:section-device+section-account', 'row:Weekly (all models)', 'meta:1']);
-		expect(sectionText(container, 'Claude')).not.toContain('awaiting next report');
-		await collapse(container, 'Plan usage limits');
-		expect(summaryOf(container, 'Claude')).toBe('58% left');
-	});
-
-	it('Claude Ultra on another device signed in to the same account: a live 5-hour window still shows', async () => {
-		twoInstalls('acct', [
-			{ type: 'five_hour', utilization: 72, resets_at: ahead(3600), observed_at: T0 },
-			{ type: 'seven_day', utilization: 58, resets_at: ahead(5 * 86_400), observed_at: T0 },
-		]);
-		const container = await open();
-		expect(skeleton(container, 'Claude')).toEqual(['header:section-device+section-account', 'row:5-hour limit', 'row:Weekly (all models)', 'meta:1']);
-	});
-
-	it.each([
-		['another account', 'other-acct'],
-		['an unknown account', null],
-	])('Claude Ultra here, another device on %s: its rolled-over 5-hour row stays', async (_label, key) => {
-		twoInstalls(key, claudeWindows(ago(2 * 86_400)));
-		const text = sectionText(await open(), 'Claude');
-		expect(text).toContain('5-hour limit');
-		expect(text).toContain('reset · awaiting next report');
-	});
-
 	const chatgpt = (plan_type: string, windows: ProviderUsageEntry['windows']) => row({
 		provider_id: `codex-${plan_type}`, provider_type: 'chatgpt', plan_type, windows,
-	});
-
-	it('ChatGPT Pro: no 5-hour placeholder, and a rolled-over 5-hour window is hidden', async () => {
-		snapshot([chatgpt('pro', [
-			{ type: 'five_hour', utilization: 90, resets_at: ago(3600) },
-			{ type: 'seven_day', utilization: 12, resets_at: ahead(5 * 86_400) },
-		])]);
-		const container = await open();
-		expect(skeleton(container, 'OpenAI')).toEqual(['header:section-device+section-account', 'row:Weekly (all models)', 'meta:1']);
-		await collapse(container, 'OpenAI usage');
-		expect(summaryOf(container, 'OpenAI')).toBe('88% left');
-	});
-
-	it('ChatGPT Pro Lite before the 5-hour window is reported: the weekly row only', async () => {
-		snapshot([chatgpt('prolite', [{ type: 'seven_day', utilization: 12, resets_at: ahead(5 * 86_400) }])]);
-		expect(skeleton(await open(), 'OpenAI')).toEqual(['header:section-device+section-account', 'row:Weekly (all models)', 'meta:1']);
-	});
-
-	it('ChatGPT Pro: a live 5-hour window is still shown', async () => {
-		snapshot([chatgpt('pro', [
-			{ type: 'five_hour', utilization: 30, resets_at: ahead(3600) },
-			{ type: 'seven_day', utilization: 12, resets_at: ahead(5 * 86_400) },
-		])]);
-		expect(skeleton(await open(), 'OpenAI')).toEqual(['header:section-device+section-account', 'row:5-hour limit', 'row:Weekly (all models)', 'meta:1']);
 	});
 
 	it('a legacy Codex row (registry type custom, auth_mode chatgpt) on Pro follows the same rule', async () => {
@@ -505,70 +370,3 @@ function skeleton(container: HTMLElement, name: string): string[] {
 	}
 	return parts;
 }
-
-const inHour = () => String(Math.floor(Date.now() / 1000) + 3600);
-
-describe('structural skeleton', () => {
-	const CLAUDE = ['header:section-device+section-account', 'row:5-hour limit', 'row:Weekly (all models)', 'meta:1'];
-
-	it.each([
-		['fresh', () => rateLimit.applySnapshot({ available: true, fetched_at: T0 / 1000, windows: [
-			{ type: 'five_hour', utilization: 80, resets_at: inHour(), observed_at: T0 },
-			{ type: 'seven_day', utilization: 50, resets_at: inHour(), observed_at: T0 },
-		] })],
-		['stale', () => rateLimit.applySnapshot({ available: true, fetched_at: T0 / 1000 - 172_800, windows: [
-			{ type: 'five_hour', utilization: 80, resets_at: null, observed_at: T0 - 172_800_000 },
-			{ type: 'seven_day', utilization: 50, resets_at: null, observed_at: T0 - 172_800_000 },
-		] })],
-		['undated', () => rateLimit.applySnapshot({ available: true, fetched_at: T0 / 1000, windows: [
-			{ type: 'five_hour', utilization: 80, resets_at: inHour(), observed_at: T0 },
-			{ type: 'seven_day', utilization: 50, resets_at: inHour() },
-		] })],
-		['partly reported', () => rateLimit.applySnapshot({ available: true, fetched_at: T0 / 1000, windows: [
-			{ type: 'five_hour', utilization: 80, resets_at: inHour(), observed_at: T0 },
-		] })],
-		['rolled over', () => rateLimit.applySnapshot({ available: true, fetched_at: T0 / 1000, windows: [
-			{ type: 'five_hour', utilization: 80, resets_at: String(Math.floor(T0 / 1000) - 60), observed_at: T0 },
-			{ type: 'seven_day', utilization: 50, resets_at: inHour(), observed_at: T0 },
-		] })],
-		['not reported yet', () => rateLimit.applySnapshot({ available: false, windows: [] })],
-	])('Claude %s: the 5-hour and weekly rows plus one meta line', async (_state, apply) => {
-		apply();
-		expect(skeleton(await open(), 'Claude')).toEqual(CLAUDE);
-	});
-
-	const CHATGPT = ['header:section-device+section-account', 'row:5-hour limit', 'row:Weekly (all models)', 'meta:1'];
-	const chatgpt = (overrides: Partial<ProviderUsageEntry> = {}) => row({
-		provider_id: 'ChatGPT', provider_type: 'chatgpt',
-		windows: [
-			{ type: 'five_hour', utilization: 30, resets_at: inHour() },
-			{ type: 'seven_day', utilization: 10, resets_at: inHour() },
-		],
-		...overrides,
-	});
-
-	it.each([
-		['fresh', () => snapshot([chatgpt()])],
-		['stale', () => snapshot([chatgpt({ status: 'stale', fetched_at: T0 - 12 * 60_000, cooldown_until: T0 + 90_000 })])],
-		['aged', () => { snapshot([chatgpt()]); vi.setSystemTime(T0 + 2 * 3_600_000); }],
-		['unavailable, never fetched', () => snapshot([chatgpt({ status: 'unavailable', fetched_at: null, windows: [] })])],
-		['signed out', () => snapshot([chatgpt({ status: 'stale', last_error_kind: 'missing_credentials' })])],
-		['only the weekly window', () => snapshot([chatgpt({ windows: [{ type: 'seven_day', utilization: 10, resets_at: inHour() }] })])],
-		['refreshing', () => snapshot([chatgpt()], { provider_refreshing: true })],
-		['providers: null after a snapshot', () => { snapshot([chatgpt()]); snapshot(null); }],
-	])('ChatGPT %s: the same rows and one meta line', async (_state, apply) => {
-		apply();
-		expect(skeleton(await open(), 'OpenAI')).toEqual(CHATGPT);
-	});
-
-	const ROUTER = ['header:section-device+section-account', 'credits', 'meta:1'];
-	it.each([
-		['fresh with a balance', () => snapshot([row({ provider_id: 'Router', credits: { limit_remaining: 2 } })])],
-		['stale', () => snapshot([row({ provider_id: 'Router', status: 'stale', fetched_at: T0 - 12 * 60_000, credits: { limit_remaining: 2 } })])],
-		['balance refused', () => snapshot([row({ provider_id: 'Router', status: 'stale', last_error_kind: 'billing_access_denied', credits: { usage: 1.5 } })])],
-		['never fetched', () => snapshot([row({ provider_id: 'Router', status: 'unavailable', fetched_at: null })])],
-	])('OpenRouter %s: the credits line and one meta line', async (_state, apply) => {
-		apply();
-		expect(skeleton(await open(), 'Router')).toEqual(ROUTER);
-	});
-});

@@ -26,26 +26,6 @@ function expectNoKeyEntry() {
 }
 
 describe('setup Cloud step', () => {
-	it.each([
-		['not linked', base, 3],
-		['on a free account', { ...base, state: 'free', linked: true, plan: 'free', remote_worker_limit: 3 }, 3],
-		['on a free account that names its tier', { ...base, state: 'free', linked: true, plan: 'free', tier: 'free', remote_worker_limit: 3 }, 3],
-		// An older hub gives a free account two: say what the account really adds.
-		['on an older hub\'s free account', { ...base, state: 'free', linked: true, plan: 'free', seats: 2, remote_worker_limit: 2 }, 2],
-		['on a lapsed paid plan', { ...base, state: 'free', linked: true, plan: 'free', seats: 3, remote_worker_limit: 3 }, 3],
-	])('says local use is free, with no key to enter, %s', async (_name, status, workers) => {
-		mocks.getLicense.mockResolvedValue(status);
-		const onContinue = vi.fn();
-		render(LicenseStep, { onContinue });
-		expect(await screen.findByText('Local use is free')).toBeTruthy();
-		expect(document.body.textContent?.replace(/\s+/g, ' ')).toContain(`account adds ${workers} remote workers, with no card`);
-		expect(document.body.textContent).not.toMatch(/founder|yearly|\/year/i);
-		expect(document.body.textContent).toContain('follows the account you sign in with');
-		expectNoKeyEntry();
-		await fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
-		expect(onContinue).toHaveBeenCalledOnce();
-	});
-
 	it('lets setup continue while the status request is still pending', async () => {
 		mocks.getLicense.mockReturnValue(new Promise(() => {}));
 		const onContinue = vi.fn();

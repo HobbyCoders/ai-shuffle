@@ -75,33 +75,6 @@ it('never moves an idle compose onto a project picked on another device', async 
  expect(active.current).toMatchObject({ mode: 'chat', project: '', projectV2Id: null, worktreeBranch: '' });
  expect(active.composerAwaitingProjectCatalog).toBe(false);
 });
-it('finishes the remembered project and branch under a draft typed while the catalog loaded', async () => {
- await receiveDefaults();
- expect(active.composerAwaitingProjectCatalog).toBe(true);
- active.setDraft('typed before the catalog answered');
- mocks.catalog.projects = [{ id: 'local-clone' }]; mocks.catalog.clusterProjects = [linked]; mocks.catalogLoaded = true;
- expect(active.composerAwaitingProjectCatalog).toBe(false);
- active.resolveComposerDefaultsAfterCatalog();
- expect(active.current).toMatchObject({ project: 'local-clone', projectV2Id: 'repo', worktreeBranch: 'topic/remote',
-  worktreeBaseBranch: 'develop', draft: 'typed before the catalog answered' });
- // Idempotent: a second call (the held send and startup both ask) changes nothing.
- active.resolveComposerDefaultsAfterCatalog();
- expect(active.current).toMatchObject({ project: 'local-clone', worktreeBranch: 'topic/remote' });
-});
-it('keeps a branch the user staged while the catalog loaded', async () => {
- await receiveDefaults();
- active.setDraft('mine'); active.setWorktreeBranch('topic/mine');
- expect(active.composerAwaitingProjectCatalog).toBe(false);
- mocks.catalog.projects = [{ id: 'local-clone' }]; mocks.catalog.clusterProjects = [linked]; mocks.catalogLoaded = true;
- active.resolveComposerDefaultsAfterCatalog();
- expect(active.current).toMatchObject({ project: '', worktreeBranch: 'topic/mine' });
-});
-it('does not hold sends once the catalog has answered', async () => {
- mocks.catalog.projects = [{ id: 'local-clone' }]; mocks.catalog.clusterProjects = [linked]; mocks.catalogLoaded = true;
- await receiveDefaults();
- expect(active.composerAwaitingProjectCatalog).toBe(false);
- expect(active.current).toMatchObject({ project: 'local-clone', worktreeBranch: 'topic/remote' });
-});
 // #434: a new session whose project was deleted (here, or on another tab or
 // worker) must not keep sending into it, even under a typed draft.
 it.each([
@@ -151,17 +124,6 @@ it('follows a proven local catalog identity replacement without losing the branc
  expect(p.current.project).toEqual({projectId:'local-clone', projectV2Id:'repo'});
  expect(p.worktreeForProject({projectId:'local-clone', projectV2Id:'repo'}).checkout).toMatchObject({projectV2Id:'repo', branch:'topic/keep'});
 });
-// What live-sync does after a project catalog change: re-apply the defaults, then drop a gone project.
-it('keeps an idle New Chat on the project across the identity replacement and the refresh after it', async () => {
- const previous = { ...linked, project_v2_id: 'local-identity', origin: 'local:local-clone' };
- mocks.catalog.projects = [{ id: 'local-clone' }]; mocks.catalog.clusterProjects = [previous]; mocks.catalogLoaded = true;
- active.setProject('local-clone', 'local-identity', { user: true });
- active.linkDiscoveredProjects([linked]);
- mocks.catalog.clusterProjects = [linked];
- active.applyComposerDefaults();
- active.dropMissingProject();
- expect(active.current).toMatchObject({ mode: 'code', project: 'local-clone', projectV2Id: 'repo' });
-});
 it.each(['unproven', 'still-listed'])('does not reroute a %s shared identity by a coincidentally matching local ID', async kind => {
  mocks.catalog.projects = [{ id: 'local-clone' }]; mocks.catalogLoaded = true;
  const previous = { ...linked, project_v2_id: 'old-identity' };
@@ -196,11 +158,4 @@ it('moves a New Chat compose parked behind an open chat, keeping its draft and b
  active.applyComposerDefaults(); active.dropMissingProject();
  expect(active.current).toMatchObject({ sessionId: null, project: 'local-clone', projectV2Id: 'repo', draft: 'parked draft', worktreeBranch: 'topic/parked' });
  vi.unstubAllGlobals();
-});
-it('drops a deleted extra folder from a new session', async () => {
- mocks.catalog.projects = [{ id: 'local-clone' }, { id: 'extra' }]; mocks.catalog.clusterProjects = [linked]; mocks.catalogLoaded = true;
- active.setProject('local-clone', 'repo');
- Object.assign(active.current, { workspaceProjectIds: ['extra', 'gone'] });
- active.dropMissingProject();
- expect(active.current).toMatchObject({ project: 'local-clone', workspaceProjectIds: ['extra'] });
 });

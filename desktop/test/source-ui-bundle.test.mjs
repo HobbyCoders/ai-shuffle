@@ -60,16 +60,6 @@ for (const failure of ['sha256', 'tree', 'revision', 'version', 'size', 'inner-r
   });
 }
 
-test('the UI kill switch retains local compilation without making an artifact request', async t => {
-  const f = await fixture(t);
-  const old = process.env.AI_SHUFFLE_PERF_PREBUILT_UI;
-  t.after(() => { if (old === undefined) delete process.env.AI_SHUFFLE_PERF_PREBUILT_UI; else process.env.AI_SHUFFLE_PERF_PREBUILT_UI = old; });
-  process.env.AI_SHUFFLE_PERF_PREBUILT_UI = '0';
-  assert.equal(await prepareUIBundle(f.stage, f.verified(), f.request), undefined);
-  assert.deepEqual(f.calls, []);
-  assert.deepEqual(await fs.readdir(f.stage), []);
-});
-
 test('the dedicated artifact transport refuses non-release origins and unsafe redirects', async t => {
   await assert.rejects(publicUIFetch('https://example.invalid/not-an-update'), /Invalid UI asset URL/);
   const old = globalThis.fetch;

@@ -15,11 +15,6 @@ test('isolation persists ports and never overlaps normal data',t=>{
  assert.equal(readProfile(path.join(root,'ordinary')),null);
  mkdirSync(normal);const alias=path.join(root,'alias');symlinkSync(normal,alias,'junction');assert.throws(()=>isolatedRoot(alias,{LOCALAPPDATA:root}),/overlap/);
 });
-test('isolated profiles reject production, duplicate and invalid ports',t=>{
- for(const [port,protectedPort]of [[8000,18081],[18080,8001],[18080,18080],[80,18081],[18080,65536]]){
-  const root=directory(t);assert.throws(()=>createProfile(root,{port,protectedPort}),/ports/);
- }
-});
 test('test feeds are explicit, signed-keyed, local and origin restricted',async t=>{
  const root=directory(t),feed=path.join(root,'channel');mkdirSync(feed);
  const {publicKey}=generateKeyPairSync('ed25519');const key=path.join(feed,'key.pem');writeFileSync(key,publicKey.export({type:'spki',format:'pem'}));

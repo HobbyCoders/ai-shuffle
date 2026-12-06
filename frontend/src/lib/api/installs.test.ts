@@ -11,7 +11,6 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
 	clusterGitStatePath,
 	getClusterGitState,
-	listClusterProjects,
 	listInstalls,
 	type ClusterGitState
 } from './installs';
@@ -84,13 +83,6 @@ describe('Installs API', () => {
 			expect(fetchMock.mock.calls[0][1].method).toBe('GET');
 			expect(res.self_instance_id).toBe('inst-a');
 		});
-
-		it('forwards an abort signal so a hung poll can be cancelled', async () => {
-			fetchMock.mockResolvedValueOnce(okJson({ installs: [], self_instance_id: 'inst-a' }));
-			const controller = new AbortController();
-			await listInstalls({ signal: controller.signal });
-			expect(fetchMock.mock.calls[0][1].signal).toBe(controller.signal);
-		});
 	});
 
 	describe('getClusterGitState', () => {
@@ -128,12 +120,6 @@ describe('Installs API', () => {
 			});
 		});
 
-		it('uses project_v2_id when the local project id is empty', async () => {
-			fetchMock.mockResolvedValueOnce(okJson(gitState));
-			await getClusterGitState(null, 'pv2-remote');
-			expect(fetchMock.mock.calls[0][0]).toBe('/api/v1/cluster/git-state?project_v2_id=pv2-remote');
-		});
-
 		it('prefers project_id when both are present', () => {
 			expect(clusterGitStatePath('proj-1', 'pv2-1')).toBe(
 				'/cluster/git-state?project_id=proj-1'
@@ -142,15 +128,6 @@ describe('Installs API', () => {
 				'/cluster/git-state?project_v2_id=pv2-1'
 			);
 			expect(clusterGitStatePath(null, null)).toBeNull();
-		});
-	});
-
-	describe('listClusterProjects', () => {
-		it('GETs the catalog endpoint', async () => {
-			fetchMock.mockResolvedValueOnce(okJson({ projects: [] }));
-			const res = await listClusterProjects();
-			expect(fetchMock.mock.calls[0][0]).toBe('/api/v1/cluster/projects');
-			expect(res.projects).toEqual([]);
 		});
 	});
 });

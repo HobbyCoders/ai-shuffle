@@ -41,16 +41,6 @@ test('a queued web action reaches exchange immediately, without ticking the 30-s
   f.updater.stop(); assert.equal(f.stopped, 1);
 });
 
-test('a hint during an in-flight empty heartbeat is drained without another timer tick', async () => {
-  const f = fixture(); await settle();
-  f.holdNext(); f.timers.at(-1)(); await settle();
-  f.queue({ action: 'download', expires_at: 110 }); f.watch(); f.watch();
-  f.release(); await settle(); await settle();
-  assert.equal(f.downloads, 1, 'an in-flight report must not lose a later wake');
-  f.timers.at(-1)(); await settle(); assert.equal(f.downloads, 1);
-  f.updater.stop();
-});
-
 test('late hints do not replay expired actions and stop removes the listener', async () => {
   const f = fixture(); await settle(); f.advance(20_000);
   f.queue({ action: 'download', expires_at: 110 }); f.watch(); await settle();

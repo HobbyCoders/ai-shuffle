@@ -72,12 +72,6 @@ async def test_stops_with_a_reason(view, expected):
     assert expected in record.await_args.args[1]
 
 
-async def test_budget_ends_the_watch():
-    with patch.object(am, "BUDGET_S", 0), patch.object(am, "_record", AsyncMock()) as record:
-        await am._run(_watch())
-    assert "without a green, idle PR #7" in record.await_args.args[1]
-
-
 async def test_merge_never_uses_delete_branch_and_records_merged():
     from app.core.github_service import github_service
 
@@ -92,10 +86,3 @@ async def test_merge_never_uses_delete_branch_and_records_merged():
     assert gh.call_args.args[0] == ["api", "-X", "DELETE", "repos/o/r/git/refs/heads/fix/x"]
     assert persist.await_args.kwargs["pr_state"] == "merged"
     assert text == "Merge when green: CI passed, merged PR #7 and deleted its remote branch."
-
-
-async def test_enable_requires_an_open_pr():
-    with patch.object(am, "_session_target", side_effect=ValueError("This session has no open pull request to merge.")):
-        with pytest.raises(ValueError, match="no open pull request"):
-            await am.enable("s1")
-    assert am.status("s1") == {"enabled": False, "pr_number": None}

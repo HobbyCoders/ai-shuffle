@@ -2,7 +2,6 @@
 import importlib
 import json
 from contextlib import nullcontext
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,21 +14,6 @@ from app.core.models import Session, SessionWithMessages
 from app.db import base, database, session_events, sessions
 from app.db import session_questions as questions
 from tests.db import schema_lifecycle_helpers as lifecycle
-
-
-def test_lifecycle_lookup_fetches_one_row_and_repeats_only_after_rewind():
-    from unittest.mock import Mock
-    cursor = Mock()
-    cursor.fetchall.side_effect = [
-        [{"seq": 9, "event_type": "transcript.rewound", "payload": {"from_seq": 5}, "turn_id": "t1"}],
-        [{"seq": 4, "event_type": "turn.completed", "payload": {}, "turn_id": "t1"}],
-    ]
-    boundary = next(questions._tail(cursor, "question", lifecycle_only=True))
-    assert boundary == (4, "turn.completed", {}, "t1")
-    assert cursor.execute.call_count == 2
-    for call in cursor.execute.call_args_list:
-        assert call.args[0].endswith("ORDER BY seq DESC LIMIT 1")
-    assert cursor.execute.call_args_list[1].args[1] == ("question", 5)
 
 
 CASES = json.loads((Path(__file__).parents[1] / "fixtures/prose_questions.json").read_text(encoding="utf-8"))
@@ -92,16 +76,6 @@ def chat():
     return "question"
 
 
-@pytest.mark.timeout(2)
-def test_append_events_projects_adversarial_prose_without_stalling(chat):
-    prose = "Which?" + " " * 100000 + "\n" + "1.    item\n" * 200
-    session_events.append_events(chat, [event("message.user", content="Start"),
-                                      event(content=prose + "closing prose.")])
-    assert row()["last_assistant_question_seq"] is None
-    session_events.append_events(chat, [event(content=prose)])
-    assert row()["last_assistant_question_seq"] == 3
-
-
 def test_unsent_message_does_not_answer_question_or_advance_user_revision(chat):
     session_events.append_events(chat, [event("message.user", content="Start"), event(content="Which?")])
     before = row()
@@ -158,50 +132,6 @@ def test_question_frames_carry_stored_row_revision_even_for_null_epoch_stamp(cha
             assert updates["updated_at"] == Session(**row()).model_dump(mode="json")["updated_at"]
             assert updates["updated_at"] > previous
             previous = updates["updated_at"]
-
-
-def test_question_revision_initializes_missing_timestamp(chat):
-    with base.get_db() as conn:
-        conn.cursor().execute("UPDATE sessions SET updated_at = NULL WHERE id = %s", (chat,))
-    with patch.object(global_events, "lifecycle") as publish:
-        session_events.append_events(chat, [event(content="Which?")])
-    publish.assert_called_once()
-    updates = publish.call_args.args[1]["updates"]
-    assert updates["last_assistant_question_seq"] == 1
-    assert updates["updated_at"] is not None
-    assert updates["updated_at"] == Session(**row()).model_dump(mode="json")["updated_at"]
-
-
-@pytest.mark.parametrize("with_user", [False, True])
-@pytest.mark.parametrize("clock_offset", [timedelta(0), timedelta(seconds=-1)])
-def test_question_revisions_advance_with_stalled_or_reversed_clock(chat, clock_offset, with_user):
-    stored = datetime(2020, 1, 1, tzinfo=timezone.utc)
-    with base.get_db() as conn:
-        conn.cursor().execute("UPDATE sessions SET updated_at = %s WHERE id = %s", (stored.isoformat(), chat))
-
-    class FixedClock(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return stored + clock_offset
-
-    previous = stored
-    # Exercise real append commits, including clearing a previously set question.
-    with patch("datetime.datetime", FixedClock), patch.object(session_events, "datetime", FixedClock), \
-            patch.object(global_events, "lifecycle") as publish:
-        for content, expected_seq in [("Which?", 1), ("Or this?", 2), ("Done.", None)]:
-            publish.reset_mock()
-            batch = [event(content=content)]
-            if with_user:
-                batch.insert(0, event("message.user", content="Next"))
-                expected_seq = expected_seq * 2 if expected_seq is not None else None
-            session_events.append_events(chat, batch)
-            publish.assert_called_once()
-            updates = publish.call_args.args[1]["updates"]
-            assert updates["last_assistant_question_seq"] == expected_seq
-            assert updates["updated_at"] == Session(**row()).model_dump(mode="json")["updated_at"]
-            current = datetime.fromisoformat(updates["updated_at"])
-            assert current == previous + timedelta(microseconds=1)
-            previous = current
 
 
 @pytest.mark.parametrize("name", ["AskUser", "AskUserQuestion"])

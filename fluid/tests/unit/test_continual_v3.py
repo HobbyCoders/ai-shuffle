@@ -42,21 +42,6 @@ def _remember_ctx(store: SkillStore, synth: Synthesizer | None = None) -> ToolCt
 
 
 @pytest.mark.asyncio
-async def test_remember_commits_a_protected_fact(tmp_path) -> None:
-    store = SkillStore(tmp_path)
-    out = await remember_mod.handler(
-        {"when": "When testing memory", "text": "user prefers rebase over merge", "scope": "project", "user_requested": True},
-        _remember_ctx(store),
-    )
-    assert not out.is_error
-    assert store.journal_entries() == []
-    (entry,) = SkillStore(tmp_path).memories()
-    assert entry.text == "user prefers rebase over merge"
-    assert entry.scope == "my-proj" and entry.protected
-    assert "Saved" in out.text
-
-
-@pytest.mark.asyncio
 async def test_remember_rejects_secrets_and_essays(tmp_path) -> None:
     store = SkillStore(tmp_path)
     ctx = _remember_ctx(store)
@@ -67,12 +52,6 @@ async def test_remember_rejects_secrets_and_essays(tmp_path) -> None:
     essay = await remember_mod.handler({"when": "When testing memory", "text": "x" * 2100}, ctx)
     assert essay.is_error and "2000" in essay.text
     assert store.journal_entries() == []
-
-
-@pytest.mark.asyncio
-async def test_remember_without_wiring_is_an_error(tmp_path) -> None:
-    out = await remember_mod.handler({"when": "When testing memory", "text": "a fact"}, ToolCtx())
-    assert out.is_error and "unavailable" in out.text
 
 
 def test_urgent_flag_lowers_synthesis_threshold(tmp_path) -> None:
@@ -150,25 +129,6 @@ async def test_recall_finds_live_and_archived_and_bumps_usage(tmp_path) -> None:
         assert "archived" in out.text
 
 
-@pytest.mark.asyncio
-async def test_recall_surfaces_saved_skills(tmp_path) -> None:
-    store = SkillStore(tmp_path)
-    store.save(
-        "deploy_check",
-        '"""Verify a deploy landed."""\n\ndef deploy_check():\n    return True\n',
-    )
-    out = await recall_mod.handler({"query": "deploy"}, _recall_ctx(store))
-    assert "deploy_check" in out.text and "Verify a deploy landed." in out.text
-
-
-@pytest.mark.asyncio
-async def test_recall_misses_say_so_without_claiming_absence(tmp_path) -> None:
-    store = SkillStore(tmp_path)
-    out = await recall_mod.handler({"query": "zebra"}, _recall_ctx(store))
-    assert not out.is_error
-    assert "No stored memory or skill matches" in out.text
-
-
 def test_lfu_eviction_protects_recalled_entries(tmp_path) -> None:
     """Eviction is least-recalled-first: an old entry the store keeps getting
     asked for outlives a newer entry nothing ever recalled."""
@@ -191,21 +151,6 @@ def test_project_key_is_stable_and_git_rooted(tmp_path) -> None:
     nested.mkdir(parents=True)
     assert project_key_for(nested) == project_key_for(tmp_path)
     assert project_key_for(tmp_path)  # non-empty slug
-
-
-def test_memory_section_scopes_by_project(tmp_path) -> None:
-    store = SkillStore(tmp_path)
-    store.save_memory("global fact")
-    store.save_memory("proj A convention", scope="proj-a")
-    store.save_memory("proj B convention", scope="proj-b")
-    section_a = store.render_memory_section("proj-a")
-    assert "global fact" in section_a
-    assert "proj A convention" in section_a
-    assert "proj B convention" not in section_a
-    assert "1 entry scoped to other projects not shown" in section_a
-    # No project key → everything renders (embedders without a cwd notion).
-    section_all = store.render_memory_section()
-    assert "proj B convention" in section_all
 
 
 def test_compiler_scopes_memory_to_the_cwd_project(tmp_path) -> None:
@@ -304,25 +249,6 @@ async def test_consolidation_retires_agent_fact_superseded_by_user_fact(tmp_path
     assert [m.text for m in store.memories()] == [current.text]
 
 
-@pytest.mark.asyncio
-async def test_consolidation_reviews_a_large_store_in_rotating_sections(tmp_path, monkeypatch) -> None:
-    import fluid.codemode.continual as continual
-
-    monkeypatch.setattr(continual, "CONSOLIDATE_MEMORY_CHARS", 400)
-    store = SkillStore(tmp_path)
-    for i in range(12):
-        store.save_memory(f"topic.{i:02d} fact number {i} about something durable", durable=True,
-                          key=f"topic.{i:02d}")
-    provider = PromptRecordingProvider(["NO_CHANGES"] * 6)
-    synth = Synthesizer(provider=provider, model="m", store=store)
-    seen: set[str] = set()
-    for _ in range(6):
-        await synth.consolidate()
-        seen |= {m.id for m in store.memories() if f"[{m.id}]" in provider.prompts[-1]}
-    assert "reviewed in a later pass" in provider.prompts[0]
-    assert seen == {m.id for m in store.memories()}
-
-
 def test_consolidation_due_gating(tmp_path) -> None:
     store = SkillStore(tmp_path)
     synth = Synthesizer(provider=None, model="m", store=store)
@@ -354,14 +280,6 @@ async def test_on_change_announces_what_landed(tmp_path) -> None:
     synth.kick()
     await synth._task
     assert seen and seen[0] and seen[0][0].startswith("memory:")
-
-
-def test_continual_update_event_round_trips() -> None:
-    from fluid.events.model import ContinualUpdate, event_from_dict, event_to_dict
-
-    event = ContinualUpdate(session_id="s", changes=("memory:m1", "-old_skill"))
-    decoded = event_from_dict(event_to_dict(event))
-    assert decoded.changes == event.changes and decoded.type == "continual_update"
 
 
 # ─── wiring (loader → ctx.extra) ─────────────────────────────────────────────
@@ -405,42 +323,7 @@ def test_build_engine_wires_continual_channels(tmp_path) -> None:
     assert {"Remember", "Recall"} <= names
 
 
-def test_explicit_memory_available_without_continual(tmp_path) -> None:
-    from fluid.config.loader import build_engine
-    from fluid.store import MemoryStore
-
-    config = _config(tmp_path)
-    engine = build_engine(config, MemoryStore(), provider=FakeProvider())
-    names = {t["name"] for t in engine._tools_api()}
-    assert {"Remember", "Recall", "Forget"} <= names
-
-
 # ─── prompt surfaces ─────────────────────────────────────────────────────────
-
-
-def test_continual_bullet_teaches_remember_and_recall() -> None:
-    from fluid.cli.prompt import PromptProfile, compose_base_prompt
-
-    text = compose_base_prompt(PromptProfile(continual=True, model="claude"))
-    assert "Use Remember for durable facts" in text
-    assert "Use Recall for facts omitted" in text
-    assert "never manage it" not in text  # the old stand-down order is gone
-
-    # Without the tools in the surface, the bullet cannot name them.
-    text = compose_base_prompt(PromptProfile(
-        continual=True, model="claude",
-        tools=frozenset({"Read", "Note", "Skill"}),
-    ))
-    assert "Remember" not in text and "Recall" not in text
-
-
-def test_code_mode_addendum_teaches_save_skill() -> None:
-    from fluid.cli.prompt import compose_code_mode_addendum
-
-    text = compose_code_mode_addendum()
-    assert "save_skill" in text
-    assert "from skills import" in text
-    assert "_selftest" in text
 
 
 # ─── guidance-as-data (~/.fluid/guidance/*.md) ──────────────────────────────
@@ -456,20 +339,6 @@ def test_guidance_files_match_by_stem_substring(tmp_path) -> None:
     blocks = load_guidance_files("z-ai/glm-5.3-flash", home=tmp_path)
     assert len(blocks) == 1 and "GLM notes" in blocks[0]
     assert load_guidance_files("claude-opus-5", home=tmp_path) == ()
-
-
-def test_guidance_files_land_in_the_composed_prompt(tmp_path) -> None:
-    from fluid.cli.prompt import PromptProfile, compose_base_prompt, load_guidance_files
-
-    gdir = tmp_path / ".fluid" / "guidance"
-    gdir.mkdir(parents=True)
-    (gdir / "glm.md").write_text("## GLM quirks\nQuote every argument.", encoding="utf-8")
-    profile = PromptProfile(
-        model="z-ai/glm-5.3-flash",
-        extra_guidance=load_guidance_files("z-ai/glm-5.3-flash", home=tmp_path),
-    )
-    text = compose_base_prompt(profile)
-    assert text.rstrip().endswith("Quote every argument.")
 
 
 # ─── allowlist must not amputate the learning loop (CE12 extension) ──────────

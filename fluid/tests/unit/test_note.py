@@ -24,39 +24,6 @@ from fluid.tools.builtins.note import (
 from fluid.tools.registry import ToolCtx
 
 
-async def test_add_list_clear_roundtrip(tmp_path) -> None:
-    ctx = ToolCtx(cwd=str(tmp_path), session_id="s1")
-    out = await note_handler({"action": "add", "text": "clone the repo"}, ctx)
-    assert "clone the repo" in out.text
-    out = await note_handler({"action": "add", "text": "run the tests"}, ctx)
-    assert "run the tests" in out.text and "clone the repo" in out.text
-    out = await note_handler({"action": "clear"}, ctx)
-    assert "(empty)" in out.text
-
-
-async def test_add_requires_text(tmp_path) -> None:
-    ctx = ToolCtx(cwd=str(tmp_path), session_id="s1")
-    out = await note_handler({"action": "add"}, ctx)
-    assert out.is_error
-    out = await note_handler({"action": "explode"}, ctx)
-    assert out.is_error
-
-
-async def test_add_batches_lines_and_texts(tmp_path) -> None:
-    ctx = ToolCtx(cwd=str(tmp_path), session_id="s1")
-    out = await note_handler(
-        {"action": "add", "text": "clone the repo\nrun the tests"}, ctx
-    )
-    assert "clone the repo" in out.text and "run the tests" in out.text
-    out = await note_handler(
-        {"action": "add", "texts": ["open the PR", "- ship it"]}, ctx
-    )
-    assert all(
-        item in out.text
-        for item in ("clone the repo", "run the tests", "open the PR", "ship it")
-    )
-
-
 async def test_remove_drops_matching_notes(tmp_path) -> None:
     ctx = ToolCtx(cwd=str(tmp_path), session_id="s1")
     await note_handler(

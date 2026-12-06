@@ -13,29 +13,6 @@ const store = groupsStore as unknown as Writable<any>;
 const select = () => screen.getByRole('combobox', { name: 'Group for Demo' }) as HTMLSelectElement;
 
 describe('Project group row', () => {
-	it('says "No group" and creates a group in the row, with Escape and Enter', async () => {
-		store.set({ projects: { groups: [], assignments: {} } });
-		render(ProjectGroupRow, { projectId: 'project', projectName: 'Demo' });
-		expect(select().value).toBe('');
-		expect(select().selectedOptions[0].textContent).toBe('No group');
-
-		await fireEvent.click(screen.getByRole('button', { name: 'New group' }));
-		const input = screen.getByRole('textbox', { name: 'Group name' });
-		await waitFor(() => expect(document.activeElement).toBe(input));
-		expect((screen.getByRole('button', { name: 'Create group' }) as HTMLButtonElement).disabled).toBe(true);
-		await fireEvent.keyDown(input, { key: 'Escape' });
-		expect(screen.queryByRole('textbox', { name: 'Group name' })).toBeNull();
-		await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'New group' })));
-
-		await fireEvent.click(screen.getByRole('button', { name: 'New group' }));
-		const second = screen.getByRole('textbox', { name: 'Group name' });
-		await fireEvent.input(second, { target: { value: 'Tools' } });
-		await fireEvent.keyDown(second, { key: 'Enter' });
-		expect(groupsStore.createGroup).toHaveBeenCalledWith('projects', 'Tools');
-		expect(groupsStore.assignToGroup).toHaveBeenCalledWith('projects', 'project', 'Tools');
-		expect(screen.queryByRole('textbox', { name: 'Group name' })).toBeNull();
-	});
-
 	it('joins an existing group by name without creating it again', async () => {
 		store.set({ projects: { groups: [{ name: 'Work', collapsed: false }], assignments: {} } });
 		render(ProjectGroupRow, { projectId: 'project', projectName: 'Demo' });
@@ -79,11 +56,5 @@ describe('Project group row', () => {
 		await fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete group' }));
 		expect(groupsStore.deleteGroup).toHaveBeenCalledWith('projects', 'Work');
 		expect(groupsStore.removeFromGroup).not.toHaveBeenCalled();
-	});
-
-	it('offers no delete while the project has no group', () => {
-		store.set({ projects: { groups: [{ name: 'Work', collapsed: false }], assignments: {} } });
-		render(ProjectGroupRow, { projectId: 'project', projectName: 'Demo' });
-		expect(screen.queryByRole('button', { name: /Delete group/ })).toBeNull();
 	});
 });

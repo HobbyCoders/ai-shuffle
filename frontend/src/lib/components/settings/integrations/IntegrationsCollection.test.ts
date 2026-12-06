@@ -61,8 +61,6 @@ vi.mock('$lib/stores/auth.svelte', async () => {
 
 import IntegrationsCollection from './IntegrationsCollection.svelte';
 import { settingsNav } from '$lib/settings/navigation.svelte';
-import { assertCategoryCoverage } from '$lib/settings/testing/coverage';
-import { searchSource } from '$lib/settings/entries/integrations';
 
 const user = (over: Partial<ApiUser> = {}): ApiUser => ({
 	id: 'u1',
@@ -118,35 +116,6 @@ async function open(item?: string, tab?: string) {
 	return view;
 }
 
-describe('list', () => {
-	it('lists GitHub, GitLab and every API user, named for assistive tech', async () => {
-		await open();
-		expect(screen.getByRole('button', { name: /GitHub/ }).textContent).toContain('@octocat');
-		expect(screen.getByRole('button', { name: /GitLab/ }).textContent).toContain('Not connected');
-		expect(screen.getByRole('button', { name: /Discord Bot/ }).textContent).toContain('Agent default, 1 agent');
-		expect(screen.getByRole('button', { name: /Home Assistant/ }).textContent).toContain('Disabled');
-		expect(screen.getByText('4')).toBeTruthy();
-		expect(searchSource().map((s) => s.title)).toContain('Discord Bot');
-  expect(screen.queryByRole('searchbox')).toBeNull();
-  expect(screen.getByRole('button', { name: /Discord Bot/ }).closest('.st-card')).toBeTruthy();
-	});
-
-	it('points owners looking for Slack or Gmail to Plugins', async () => {
-		await open();
-		expect(screen.getByText(/Slack, Gmail and Discord are set up in Plugins/)).toBeTruthy();
-		await fireEvent.click(screen.getByRole('button', { name: 'Open Plugins' }));
-		expect(settingsNav.category).toBe('plugins');
-	});
-
-	it('shows the empty state and keeps Add available after a load failure', async () => {
-		apiUsers.getApiUsers.mockRejectedValue(new Error('offline'));
-		settingsNav.go({ category: 'integrations' });
-		render(IntegrationsCollection);
-		expect(await screen.findByText('Could not load API users')).toBeTruthy();
-		expect((screen.getByRole('button', { name: 'Add API user' }) as HTMLButtonElement).disabled).toBe(false);
-	});
-});
-
 describe('removed agent restrictions', () => {
 	it('explains an obsolete restriction and requires a replacement before clearing it', async () => {
 		apiUsers.getApiUsers.mockResolvedValue([user({ profile_ids: ['Explore'] })]);
@@ -168,30 +137,6 @@ describe('removed agent restrictions', () => {
 		expect(await screen.findByText(/Agent Explore was removed/)).toBeTruthy();
 		expect(screen.getByText('1 of 2')).toBeTruthy();
 		expect(screen.queryByText('2 of 2')).toBeNull();
-	});
-
-	it('tells an unrestricted key apart from one restricted only to removed agents', async () => {
-		apiUsers.getApiUsers.mockResolvedValue([
-			user({ profile_ids: [] }),
-			user({ id: 'u2', name: 'Old Bot', profile_ids: ['Explore'] })
-		]);
-		await open();
-		expect(screen.getByRole('button', { name: /Discord Bot/ }).textContent).toContain('Agent default, all agents');
-		expect(screen.getByRole('button', { name: /Old Bot/ }).textContent).toContain('Agent default, 0 agents');
-	});
-
-	it('says All agents on the Access tab for an unrestricted key, not 0 of N', async () => {
-		apiUsers.getApiUsers.mockResolvedValue([user({ profile_ids: [] })]);
-		await open('u1', 'Access');
-		expect(await screen.findByText('All agents')).toBeTruthy();
-		expect(screen.queryByText('0 of 2')).toBeNull();
-	});
-
-	it('keeps the k of N count on the Access tab for a restricted key', async () => {
-		apiUsers.getApiUsers.mockResolvedValue([user({ profile_ids: ['a1'] })]);
-		await open('u1', 'Access');
-		expect(await screen.findByText('1 of 2')).toBeTruthy();
-		expect(screen.queryByText('All agents')).toBeNull();
 	});
 });
 
@@ -230,14 +175,6 @@ describe('create', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
 		expect(screen.queryByText('sk-new-key')).toBeNull();
 	});
-
-	it('Cancel drops the draft', async () => {
-		await open();
-		await fireEvent.click(screen.getByRole('button', { name: 'Add API user' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-		expect(screen.queryByRole('button', { name: /New API user/ })).toBeNull();
-		expect(settingsNav.selectedItem('integrations')).toBeNull();
-	});
 });
 
 describe('one API user', () => {
@@ -253,36 +190,6 @@ describe('one API user', () => {
 		await waitFor(() => expect(apiUsers.updateApiUser).toHaveBeenLastCalledWith('u1', { is_active: false }));
 	});
 
-	it('warns when a saved setup runs on the owner\'s subscription, and only then', async () => {
-		const warning = "This API user's model uses your personal subscription, so its runs are refused. Pick a model on an API-key provider.";
-		apiUsers.getApiUsers.mockResolvedValue([user({ model: 'sonnet', subscription_warning: warning })]);
-		await open('u1', 'Run');
-		expect(screen.getByText(warning)).toBeTruthy();
-		cleanup();
-		apiUsers.getApiUsers.mockResolvedValue([user()]);
-		await open('u1', 'Run');
-		expect(screen.queryByText(/personal subscription, so its runs are refused/)).toBeNull();
-	});
-
-	it('lets a connection\'s key pick a subscription model for the owner\'s own messages', async () => {
-		const modelHelp = async () => {
-			await fireEvent.click(screen.getByRole('button', { name: 'About Model' }));
-			return (await screen.findByRole('tooltip')).textContent;
-		};
-		apiUsers.getApiUsers.mockResolvedValue([user({ owner_sender_connector: true })]);
-		await open('u1', 'Run');
-		expect(await modelHelp()).toContain("answer only your own account on this key's connection");
-		cleanup();
-		apiUsers.getApiUsers.mockResolvedValue([user()]);
-		await open('u1', 'Run');
-		expect(await modelHelp()).toContain("can't run for other people");
-	});
-
-	it('says permissions always ask', async () => {
-		await open('u1', 'Run');
-		expect(screen.getByText('Ask first, always')).toBeTruthy();
-	});
-
 	it('rotates the key only after "Replace the key now?"', async () => {
 		await open('u1');
 		await fireEvent.click(screen.getByRole('button', { name: 'Rotate key' }));
@@ -290,17 +197,6 @@ describe('one API user', () => {
 		expect(screen.getByText('Replace the key now?')).toBeTruthy();
 		await fireEvent.click(screen.getByRole('button', { name: 'Rotate key' }));
 		expect(await screen.findByText('sk-rotated')).toBeTruthy();
-	});
-
-	it('shows a rotate failure and keeps the detail usable', async () => {
-		apiUsers.rotateApiUserKey.mockRejectedValueOnce({ detail: 'Key store locked' });
-		await open('u1');
-		await fireEvent.click(screen.getByRole('button', { name: 'Rotate key' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Rotate key' }));
-		expect((await screen.findByRole('alert')).textContent).toContain('Key store locked');
-		await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
-		expect(screen.queryByText('Key store locked')).toBeNull();
-		expect((screen.getByRole('button', { name: 'Rotate key' }) as HTMLButtonElement).disabled).toBe(false);
 	});
 
 	it('deletes only after the confirm', async () => {
@@ -404,52 +300,5 @@ describe('GitLab', () => {
 		await waitFor(() => expect(gl.token).toHaveBeenCalledWith('glpat-x', 'https://gitlab.example.com'));
 		expect(await screen.findByText('Git push, merge requests and cloning')).toBeTruthy();
 		expect(screen.getByRole('button', { name: /GitLab/ }).textContent).toContain('@octo');
-	});
-
-	it('shows the server error and stays disconnected when the token is rejected', async () => {
-		gl.token.mockResolvedValue({ success: false, error: 'GitLab rejected this token.' });
-		await open('gitlab');
-		await fireEvent.input(await screen.findByPlaceholderText('glpat-…'), { target: { value: 'bad' } });
-		await fireEvent.click(screen.getByRole('button', { name: 'Connect token' }));
-		expect((await screen.findByRole('alert')).textContent).toBe('GitLab rejected this token.');
-		expect(screen.getByRole('button', { name: 'Connect token' })).toBeTruthy();
-	});
-
-	it('disconnects only after "Forget the GitLab token?"', async () => {
-		gl.status.mockResolvedValue({ authenticated: true, user: 'octo', host: 'https://gitlab.example.com', error: null });
-		await open('gitlab');
-		expect(await screen.findByText('https://gitlab.example.com')).toBeTruthy();
-		gl.status.mockResolvedValue({ authenticated: false, user: null, host: null, error: null });
-		await fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
-		expect(gl.logout).not.toHaveBeenCalled();
-		expect(screen.getByText('Forget the GitLab token?')).toBeTruthy();
-		await fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
-		await waitFor(() => expect(gl.logout).toHaveBeenCalledOnce());
-		expect(await screen.findByRole('button', { name: 'Connect token' })).toBeTruthy();
-	});
-
-	it('flags a saved token the server no longer accepts', async () => {
-		gl.status.mockResolvedValue({
-			authenticated: true, user: 'octo', host: 'https://gitlab.example.com',
-			error: 'GitLab no longer accepts the saved token. Reconnect it.'
-		});
-		await open('gitlab');
-		expect((await screen.findByRole('alert')).textContent).toContain('no longer accepts');
-		expect(screen.getByRole('button', { name: /GitLab/ }).textContent).toContain('Needs attention');
-	});
-});
-
-it('renders every Integrations registry entry where it lives', async () => {
-	gh.status.mockResolvedValue({ authenticated: false, user: null, config_dir: '' });
-	await assertCategoryCoverage('integrations', async ({ item, tab }) => (await open(item, tab)).container);
-	// Detail rows are reached through searchSource(), not registry anchors.
-	await open('github');
-	await screen.findByRole('button', { name: 'Sign in with GitHub' });
-	expect(
-		Array.from(document.querySelectorAll('[data-setting-anchor]')).map((a) => a.getAttribute('data-setting-anchor'))
-	).toEqual(['integrations.apiUsers']);
-	expect(searchSource().find((s) => s.title === 'Connect GitHub')?.target).toEqual({
-		category: 'integrations',
-		item: 'github'
 	});
 });

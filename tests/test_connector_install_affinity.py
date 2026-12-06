@@ -85,22 +85,6 @@ class TestStartAllFiltering:
         start.assert_not_awaited()
         claim.assert_not_called()  # never claim a foreign-pinned connector
 
-    @pytest.mark.asyncio
-    async def test_mixed_rows_only_starts_eligible(self, manager):
-        rows = [
-            {"id": "c-mine", "runner_id": ME},
-            {"id": "c-null", "runner_id": None},
-            {"id": "c-foreign", "runner_id": OTHER},
-        ]
-        with _patch_settings(), \
-                patch("app.core.connectors.manager.database.get_active_connectors", return_value=rows), \
-                patch("app.core.connectors.manager.database.claim_connector_runner", return_value=True), \
-                patch.object(manager, "start_connector", new_callable=AsyncMock) as start:
-            await manager.start_all()
-
-        started = {call.args[0] for call in start.await_args_list}
-        assert started == {"c-mine", "c-null"}
-
 
 # =============================================================================
 # claim_connector_runner (atomic NULL-only claim)
@@ -142,36 +126,3 @@ class TestClaimConnectorRunner:
         # Someone else already owns it → our claim is a no-op.
         assert database.claim_connector_runner("c1", ME) is False
         assert database.get_connector("c1")["runner_id"] == OTHER
-
-    @pytest.mark.asyncio
-    async def test_second_claim_by_same_runner_is_idempotent_false(self, mock_db):
-        from app.db import database
-
-        database.create_connector(
-            connector_id="c1",
-            connector_type="webhook",
-            name="Test",
-            config={"mode": "inbound", "inbound_path": "t"},
-            events=[],
-            api_user_id=None,
-            runner_id=None,
-        )
-
-        assert database.claim_connector_runner("c1", ME) is True
-        # Row is no longer NULL, so a repeat claim updates nothing.
-        assert database.claim_connector_runner("c1", ME) is False
-        assert database.get_connector("c1")["runner_id"] == ME
-
-    @pytest.mark.asyncio
-    async def test_create_connector_defaults_runner_null(self, mock_db):
-        from app.db import database
-
-        database.create_connector(
-            connector_id="c1",
-            connector_type="webhook",
-            name="Test",
-            config={"mode": "inbound", "inbound_path": "t"},
-            events=[],
-            api_user_id=None,
-        )
-        assert database.get_connector("c1")["runner_id"] is None

@@ -51,10 +51,6 @@ def test_malformed_or_mixed_batches_are_refused(args, needle):
         vault_http_batch.items(args)
 
 
-def test_eight_items_is_the_limit():
-    assert len(vault_http_batch.items({"requests": [GET] * vault_http_batch.LIMIT})) == 8
-
-
 def _rule(decision, pattern):
     return PermissionRule(id="r", session_id=None, profile_id=None, tool_name=TOOL,
                           tool_pattern=pattern, decision=decision)

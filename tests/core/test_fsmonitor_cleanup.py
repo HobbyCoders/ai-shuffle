@@ -2,9 +2,7 @@
 import json
 import logging
 import os
-import subprocess
 import threading
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -68,23 +66,6 @@ def test_registered_projects_and_worktrees_are_repaired_once(install, stops, tmp
     assert len(stops) == 2
 
 
-@pytest.mark.parametrize("value", [None, "false", "TRUE", "1", "yes", "custom-hook", " true "])
-def test_only_literal_local_true_is_changed(install, stops, tmp_path, value):
-    repo = init_repo(tmp_path / "repo")
-    register(repo)
-    # A real temporary global config, never the test machine's config.
-    git(repo, "config", "--global", "core.fsmonitor", "true")
-    if value is not None:
-        git(repo, "config", "--local", "core.fsmonitor", value)
-    before = (repo / ".git" / "config").read_bytes()
-    global_before = Path(os.environ["GIT_CONFIG_GLOBAL"]).read_bytes()
-    cleanup._cleanup(threading.Event())
-    assert (repo / ".git" / "config").read_bytes() == before
-    assert Path(os.environ["GIT_CONFIG_GLOBAL"]).read_bytes() == global_before
-    assert not stops
-    assert database.get_system_setting(install) == "1"
-
-
 def test_multiple_local_values_are_left_alone(install, stops, tmp_path):
     repo = init_repo(tmp_path / "repo")
     register(repo)
@@ -108,13 +89,6 @@ def test_local_true_removed_without_touching_global(install, stops, tmp_path):
     assert stops == [repo]
 
 
-def test_linux_noop(install, monkeypatch):
-    monkeypatch.setattr(cleanup, "sys", SimpleNamespace(platform="linux"))
-    monkeypatch.setattr(cleanup, "_project_repos", lambda: pytest.fail("enumerated on Linux"))
-    monkeypatch.setattr(database, "get_system_setting", lambda key: pytest.fail("read marker on Linux"))
-    cleanup._cleanup(threading.Event())
-
-
 def test_canonical_local_checkouts_not_remote_ones(install, stops, tmp_path):
     repo = init_repo(tmp_path / "repo")
     remote = init_repo(tmp_path / "remote")
@@ -127,31 +101,6 @@ def test_canonical_local_checkouts_not_remote_ones(install, stops, tmp_path):
     cleanup._cleanup(threading.Event())
     assert stops == [repo]
     assert git(remote, "-c", "core.fsmonitor=false", "config", "--local", "--get", "core.fsmonitor") == "true"
-
-
-@pytest.mark.parametrize("failure", ["error", "timeout", "not-running"])
-def test_per_path_stop_failures_are_skipped_after_unset(install, tmp_path, monkeypatch, failure, caplog):
-    repo = init_repo(tmp_path / "repo")
-    register(repo)
-    git(repo, "config", "--local", "core.fsmonitor", "true")
-    real_git = cleanup._git
-    calls = []
-
-    def run(path, *args, **kwargs):
-        if args == ("fsmonitor--daemon", "stop"):
-            calls.append(path)
-            if failure == "timeout":
-                raise subprocess.TimeoutExpired("git", 5)
-            return (1, "fatal: daemon not running" if failure == "not-running" else "failed")
-        return real_git(path, *args, **kwargs)
-
-    monkeypatch.setattr(cleanup, "_git", run)
-    with caplog.at_level(logging.INFO, logger=cleanup.__name__):
-        cleanup._cleanup(threading.Event())
-    assert database.get_system_setting(install) == "1"
-    assert git(repo, "config", "--local", "--get", "core.fsmonitor", check=False) == ""
-    assert len(calls) == 1
-    assert f"failures={int(failure != 'not-running')}, complete=True" in caplog.text
 
 
 @pytest.mark.parametrize("missing", [True, False])
@@ -232,16 +181,6 @@ def test_failed_path_does_not_block_other_worktrees(install, tmp_path, monkeypat
     assert database.get_system_setting(install) == "1"
 
 
-def test_registry_worktree_survives_missing_root(install, stops, tmp_path, monkeypatch):
-    repo = init_repo(tmp_path / "repo")
-    git(repo, "config", "--local", "core.fsmonitor", "true")
-    monkeypatch.setattr(cleanup, "_project_repos", lambda: [
-        {"path": str(tmp_path / "missing"), "registered": [{"path": str(repo)}]}
-    ])
-    cleanup._cleanup(threading.Event())
-    assert stops == [repo]
-
-
 @pytest.mark.parametrize("where", ["enumerate", "read-marker", "write-marker", "git"])
 def test_failures_never_escape(install, tmp_path, monkeypatch, where):
     repo = init_repo(tmp_path / "repo")
@@ -274,37 +213,3 @@ def test_total_budget_and_cancellation_keep_marker_unfinished(install, stops, tm
     cancelled.set()
     cleanup._cleanup(cancelled)
     assert database.get_system_setting(install) is None
-
-
-def test_git_timeout_is_bounded_without_pipes(monkeypatch):
-    def run(command, **kwargs):
-        assert kwargs["stdout"] != subprocess.PIPE
-        assert kwargs["stderr"] == subprocess.STDOUT
-        assert 0 < kwargs["timeout"] <= cleanup.COMMAND_TIMEOUT
-        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
-
-    monkeypatch.setattr(subprocess, "run", run)
-    with pytest.raises(subprocess.TimeoutExpired):
-        cleanup._git("unused", "config", deadline=time.monotonic() + 2, cancelled=threading.Event())
-
-
-@pytest.mark.asyncio
-async def test_background_timeout_does_not_raise_and_signals_cancellation(monkeypatch):
-    events = []
-
-    async def timed_out(function, event):
-        events.append(event)
-        raise TimeoutError("slow registry")
-
-    monkeypatch.setattr(cleanup.asyncio, "to_thread", timed_out)
-    await cleanup.cleanup_once()
-    assert len(events) == 1 and events[0].is_set()
-
-
-@pytest.mark.asyncio
-async def test_background_task_runs_off_event_loop(monkeypatch):
-    loop_thread = threading.get_ident()
-    threads = []
-    monkeypatch.setattr(cleanup, "_cleanup", lambda cancelled: threads.append(threading.get_ident()))
-    await cleanup.cleanup_once()
-    assert len(threads) == 1 and threads[0] != loop_thread

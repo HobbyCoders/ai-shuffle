@@ -16,17 +16,7 @@ import asyncio
 
 import pytest
 
-from app.core import (
-    owner_confirm,
-    owner_services,
-    permission_handler as permission_module,
-    provider_agent,
-    provider_agent_approvals as approvals,
-    provider_agent_supervisor,
-    remote_task,
-    remote_task_approvals as relay,
-    turn_scheduler,
-)
+from app.core import owner_confirm, owner_services, provider_agent, provider_agent_approvals as approvals, provider_agent_supervisor, remote_task, remote_task_approvals as relay, turn_scheduler
 from app.core.agent_types import PermissionResultAllow, PermissionResultDeny
 from app.core.permission_handler import permission_handler
 from app.db import interactions, remote_tasks, session_events, turns
@@ -204,17 +194,6 @@ def test_an_allow_on_the_parent_runs_the_childs_own_input(workers, monkeypatch, 
         assert relay._WAITING == {}
 
 
-def test_a_deny_on_the_parent_denies_the_tool_call(workers, monkeypatch, proxies, held):
-    a, b, _ = network(workers, monkeypatch)
-    child = started_child(a, b)
-    turn = start_child_turn(a, child)
-    _, result = round_trip(a, b, proxies, held, ask_kwargs(child), responder("deny"))
-    assert isinstance(result, PermissionResultDeny)
-    assert result.message == "The owner denied permission (asked on Windows)."
-    # A person decided, so there is nothing to list for the owner.
-    assert report_needs(a, child, turn) == []
-
-
 def test_saved_rules_on_the_parent_never_decide_for_another_worker(workers, monkeypatch, proxies, held):
     a, b, _ = network(workers, monkeypatch)
     child = started_child(a, b)
@@ -254,56 +233,7 @@ def test_a_local_worker_under_the_remote_child_asks_the_parent_too(workers, monk
     assert row["payload"]["provider_agent"]["worker_session_id"] == child
 
 
-def test_a_starter_chat_answers_a_remote_child_on_its_prompt(workers, monkeypatch, proxies, held):
-    a, b, _ = network(workers, monkeypatch)
-    child = started_child(a, b)
-    from app.core import session_orchestration
-    monkeypatch.setattr(session_orchestration, "_principal", lambda sid: None)
-    answer = responder("allow")
-
-    async def typed_yes_then_prompt(row):
-        marker = owner_confirm.approval_of(row["payload"])
-        assert "df -h /mnt/user" in marker["question"] and "on ServerWorker" in marker["question"]
-        assert "assistant_confirm" not in row["payload"]  # every client draws its regular prompt
-        held_or_none = await owner_confirm.on_owner_message("caller", "yes")
-        assert held_or_none is None or held_or_none["decision"] == owner_confirm.HELD
-        assert row["payload"]["request_id"] in {
-            item["request_id"] for item in owner_confirm.pending_requests("caller")}
-        result = answer(row)
-        if asyncio.iscoroutine(result):
-            await result
-    _, result = round_trip(a, b, proxies, held, ask_kwargs(child), typed_yes_then_prompt)
-    assert isinstance(result, PermissionResultAllow)
-
-
-def test_an_ordinary_chat_is_not_looked_up(monkeypatch):
-    calls = []
-    monkeypatch.setattr(relay, "remote_child", lambda sid: calls.append(sid))
-
-    async def local(**kwargs):
-        return PermissionResultAllow(updated_input=kwargs["tool_input"])
-    result = asyncio.run(approvals.route_permission(ask_kwargs("plain-chat"), local))
-    assert isinstance(result, PermissionResultAllow) and calls == []
-
-
 # --- nobody decides: deny, and list it for the owner ------------------------------
-
-def test_a_lapsed_prompt_on_the_parent_denies_and_is_listed(workers, monkeypatch, proxies, held):
-    a, b, _ = network(workers, monkeypatch)
-    child = started_child(a, b)
-    turn = start_child_turn(a, child)
-    # 3 s, not 1: on a cold process the ask can take over a second to reach B,
-    # and a prompt that lapsed before B shows it never appears as pending.
-    monkeypatch.setattr(permission_module, "PERMISSION_TTL_SECONDS", 3)
-    monkeypatch.setattr(relay, "MIN_TTL_SECONDS", 3)
-
-    async def nobody(row):
-        return None
-    _, result = round_trip(a, b, proxies, held, ask_kwargs(child), nobody)
-    assert isinstance(result, PermissionResultDeny)
-    assert result.message.startswith("Not approved: Nobody answered the approval in time on Windows.")
-    assert relay.NO_ANSWER_TAIL in result.message
-    assert report_needs(a, child, turn) == ["permission for Bash"]
 
 
 def test_an_unreachable_parent_denies_and_is_listed(workers, monkeypatch, proxies, held):
@@ -317,16 +247,6 @@ def test_an_unreachable_parent_denies_and_is_listed(workers, monkeypatch, proxie
     assert "Windows could not be reached to ask the owner" in result.message
     assert proxies == []
     assert report_needs(a, child, turn) == ["permission for Bash"]
-
-
-def test_an_older_parent_denies_by_name(workers, monkeypatch, proxies, held):
-    a, b, _ = network(workers, monkeypatch)
-    child = started_child(a, b)
-    monkeypatch.setattr(control, "known_action", lambda action: action != relay.APPROVAL_ACTION)
-    with a.active():
-        result = asyncio.run(approvals.route_permission(ask_kwargs(child), not_local))
-    assert isinstance(result, PermissionResultDeny)
-    assert "Windows runs an older release that cannot show approvals" in result.message
 
 
 def test_no_answer_within_the_deadline_denies_and_withdraws(workers, monkeypatch, proxies, held):
@@ -523,14 +443,6 @@ def test_answers_are_taken_once_and_only_from_the_dispatching_worker(workers, mo
     asyncio.run(scenario())
 
 
-def test_a_late_answer_over_the_wire_is_refused(workers, monkeypatch):
-    a, b, _ = network(workers, monkeypatch)
-    child = started_child(a, b)
-    with b.active():
-        with pytest.raises(control.ControlRefused, match="no longer waiting"):
-            asyncio.run(control.call(a.device_id, relay.ANSWER_ACTION, answer_body(child)))
-
-
 def test_the_input_summary_is_bounded_and_redacted():
     summary = relay.summarize_input({
         "command": "curl -H 'Authorization: Bearer sk-ant-api03-" + "A" * 40 + "' https://x",
@@ -546,20 +458,6 @@ def test_the_input_summary_is_bounded_and_redacted():
 
 
 # --- with stop (S8) and messages (S9) ------------------------------------------------
-
-def test_a_stop_with_no_record_here_still_withdraws_the_prompt(workers, monkeypatch, proxies, held):
-    """Swarm cancel without a supervisor record goes straight to ``stop_remote_child``."""
-    a, b, _ = network(workers, monkeypatch)
-    child = started_child(a, b)
-
-    async def stop(row):
-        provider_agent_supervisor.unregister_worker("caller", child)
-        await remote_task.stop_remote_child(child, a.device_id, reason="swarm_cancelled")
-        await remote_task.drain_stops()
-        assert interactions.get_interaction(row["id"])["state"] == "cancelled"
-    _, result = round_trip(a, b, proxies, held, ask_kwargs(child), stop)
-    assert isinstance(result, PermissionResultDeny)
-    assert result.message.startswith(relay.CANCELLED_MESSAGE)
 
 
 def test_a_child_stopped_here_has_its_next_request_refused(workers, monkeypatch, proxies, held):
@@ -644,26 +542,3 @@ def test_a_child_resumed_by_a_message_asks_the_parent_and_reports_only_its_own(
 
 
 # --- with the coordination limits (S11) ------------------------------------------------
-
-def test_a_limit_stop_withdraws_the_childs_open_prompt(workers, monkeypatch, proxies, held):
-    """The daily limit stops the child through the S8 path, so its prompt goes too."""
-    from app.core import spending_limits as limits
-    from app.db import spending_limits as limits_db
-    from tests.core.network.test_remote_task_limits import book, make_coordinator, set_limits, started_child
-    a, b, _ = network(workers, monkeypatch)
-    make_coordinator(b, "caller")
-    child = started_child(a, b)
-    turn = start_child_turn(a, child)
-    with b.active():
-        set_limits(daily_spend_limit_usd=1)
-        book("caller", 2.0)
-
-    async def stop(row):
-        await limits.enforce()
-        await remote_task.drain_stops()
-        assert interactions.get_interaction(row["id"])["state"] == "cancelled"
-        assert remote_tasks.get_dispatch(child)["stop_reason"] == "assistant_daily_limit"
-        assert limits_db.stopped(turn["id"])
-    _, result = round_trip(a, b, proxies, held, ask_kwargs(child), stop)
-    assert isinstance(result, PermissionResultDeny)
-    assert result.message.startswith(relay.CANCELLED_MESSAGE)

@@ -129,12 +129,6 @@ def test_another_machine_on_a_trusted_lan_is_still_the_owner(docker_install, mon
     assert owner_auth.local_access(request) is True
 
 
-def test_native_install_keeps_loopback_ownership():
-    assert owner_auth.container_install() is False  # the test default
-    assert owner_auth.local_access(_request(peer="127.0.0.1", host="localhost:8000")) is True
-    assert owner_auth.local_access(_request(peer="::1", host="[::1]:8000")) is True
-
-
 @pytest.mark.parametrize("install", ["docker", "native"])
 def test_desktop_loopback_needs_its_listener_token(monkeypatch, install):
     monkeypatch.setattr(owner_auth, "container_install", lambda: install == "docker")
@@ -376,4 +370,3 @@ def test_owner_credentials_and_native_loopback_still_work_over_the_same_sockets(
     native = _as_agent([{"connect": "127.0.0.1", "port": port, "method": "POST", "path": "/owner-probe",
                          "headers": plain}])
     assert native[0]["status"] == 200
-

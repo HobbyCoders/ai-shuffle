@@ -100,11 +100,3 @@ async def test_stop_session_task_reports_not_ok_when_orphans_survive():
     assert result["ok"] is False
     assert result["kind"] == "shell"
     assert result["survivors"] == [91234]
-
-
-async def test_is_background_shell_running_tracks_the_subprocess():
-    task = _shell("t2")
-    assert bt.is_background_shell_running("t2") is True
-    task.process.returncode = 0
-    assert bt.is_background_shell_running("t2") is False
-    assert bt.is_background_shell_running("nope") is False

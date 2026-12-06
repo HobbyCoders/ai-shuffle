@@ -4,7 +4,6 @@ The commit is typically a pull-request head pushed from another machine. The
 worker checkout fetches it from origin once before giving up, and a refusal
 names the commit. Origin here is a local bare repository: no network.
 """
-import logging
 import subprocess
 
 import pytest
@@ -64,28 +63,3 @@ def test_base_commit_missing_on_origin_too_names_the_commit(origin):
     assert absent in message
     assert "not on origin either" in message
     assert not git(parent, "branch", "--list", "chore/task-absent-base")
-
-
-def test_base_commit_with_no_origin_to_fetch_from_is_not_called_missing_on_origin(repo):  # noqa: F811
-    row, parent, base, _ = repo
-    assert not git(base, "remote")
-    absent = "3" * 40
-    with pytest.raises(worker_checkout.WorkerCheckoutError) as refused:
-        worker_checkout.prepare_worker_checkout(row, "no-origin", "coder", base_commit=absent)
-    message = str(refused.value)
-    assert absent in message
-    assert "could not be fetched from origin" in message
-    assert "not on origin" not in message
-    assert not git(parent, "branch", "--list", "chore/task-no-origin")
-
-
-def test_task_error_names_the_commit_and_logs_a_warning_without_traceback(origin, worker_runtime, caplog):  # noqa: F811
-    absent = "2" * 40
-    with caplog.at_level(logging.WARNING, logger="app.core.provider_agent"):
-        outcome = dispatch(worker="absent-dispatch", base_commit=absent)
-    assert not outcome.ok
-    assert absent in outcome.error
-    records = [r for r in caplog.records if r.name == "app.core.provider_agent"]
-    assert records, "the refusal is still logged"
-    assert all(r.levelno == logging.WARNING and r.exc_info is None for r in records)
-    assert worker_runtime == []

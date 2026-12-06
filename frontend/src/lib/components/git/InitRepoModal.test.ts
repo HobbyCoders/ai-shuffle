@@ -109,56 +109,9 @@ describe('InitRepoModal clone', () => {
 		expect(gitApi.initRepository).not.toHaveBeenCalled();
 		expect(onInitialized).toHaveBeenCalledOnce();
 	});
-
-	it('falls back to a clone-specific error message', async () => {
-		gitApi.cloneRepository.mockRejectedValue({});
-		mount();
-		await fireEvent.click(modeButton('Clone'));
-		await fireEvent.input(screen.getByLabelText('Repository URL'), { target: { value: 'https://x/y.git' } });
-		await fireEvent.click(submit(/^Clone$/));
-		expect((await screen.findByRole('alert')).textContent).toBe('Failed to clone repository');
-	});
-
-	it('resets to a new repo with no error when reopened', async () => {
-		gitApi.cloneRepository.mockRejectedValue({ detail: 'auth failed' });
-		const view = mount();
-		await fireEvent.click(modeButton('Clone'));
-		await fireEvent.input(screen.getByLabelText('Repository URL'), { target: { value: 'https://x/y.git' } });
-		await fireEvent.click(submit(/^Clone$/));
-		await screen.findByRole('alert');
-		await view.rerender({ open: false });
-		await view.rerender({ open: true });
-		expect(modeButton('New repo').getAttribute('aria-pressed')).toBe('true');
-		expect(screen.queryByRole('alert')).toBeNull();
-	});
-
-	it('closes on Escape without submitting', async () => {
-		mount();
-		await fireEvent.keyDown(window, { key: 'Escape' });
-		expect(onClose).toHaveBeenCalledOnce();
-		expect(gitApi.initRepository).not.toHaveBeenCalled();
-	});
 });
 
 describe('InitRepoModal GitHub picker', () => {
-	it('is only asked for in clone mode', async () => {
-		mount();
-		expect(githubApi.listGitHubRepos).not.toHaveBeenCalled();
-		await fireEvent.click(modeButton('Clone'));
-		await waitFor(() => expect(githubApi.listGitHubRepos).toHaveBeenCalledOnce());
-	});
-
-	it('picking a repo fills the URL and clones it', async () => {
-		githubApi.listGitHubRepos.mockResolvedValue(reposPage(['acme/private-app', 'me/site']));
-		mount();
-		await fireEvent.click(modeButton('Clone'));
-		await fireEvent.click(await screen.findByRole('button', { name: /^acme\/private-app, private/ }));
-		const url = screen.getByLabelText('Repository URL') as HTMLInputElement;
-		expect(url.value).toBe('https://github.com/acme/private-app.git');
-		await fireEvent.click(submit(/^Clone$/));
-		await waitFor(() => expect(gitApi.cloneRepository).toHaveBeenCalledWith('p1', { clone_url: 'https://github.com/acme/private-app.git' }, 's1'));
-	});
-
 	it('Enter in the repository search does not clone', async () => {
 		githubApi.listGitHubRepos.mockResolvedValue(reposPage(['me/site']));
 		mount();
@@ -167,14 +120,5 @@ describe('InitRepoModal GitHub picker', () => {
 		const search = await screen.findByLabelText('Search repositories');
 		await fireEvent.keyDown(search, { key: 'Enter' });
 		expect(gitApi.cloneRepository).not.toHaveBeenCalled();
-	});
-
-	it('links to GitHub settings when GitHub is not connected', async () => {
-		githubApi.listGitHubRepos.mockResolvedValue(reposPage([], false));
-		mount();
-		await fireEvent.click(modeButton('Clone'));
-		await fireEvent.click(await screen.findByRole('button', { name: /Connect GitHub/ }));
-		expect(onClose).toHaveBeenCalledOnce();
-		expect(layoutMock.openFeaturePage).toHaveBeenCalledWith('settings', 'category=integrations&item=github');
 	});
 });

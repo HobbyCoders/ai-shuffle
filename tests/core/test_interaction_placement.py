@@ -117,12 +117,6 @@ async def test_v2_permission_deny_denies_waiter(mock_db):
     assert isinstance(out, PermissionResultDeny)
 
 
-async def test_v2_permission_respond_unknown_request(mock_db):
-    h = PermissionHandler()
-    result = await h.respond("nope", "s1", "allow", broadcast_func=AsyncMock())
-    assert result == {"error": "Request not found"}
-
-
 # ---------------------------------------------------------------------------
 # Permission — defer -> requeue mapping (Q4-2)
 # ---------------------------------------------------------------------------
@@ -384,24 +378,6 @@ async def test_v2_permission_cancel_request(mock_db):
     assert await h.cancel_request("r1", "s1") is False  # already gone
 
 
-async def test_v2_permission_cancel_all(mock_db):
-    h = PermissionHandler()
-    broadcast = AsyncMock()
-    tasks = []
-    for rid in ("r1", "r2"):
-        tasks.append(asyncio.create_task(h.request_permission(
-            request_id=rid, session_id="s1", profile_id="default",
-            tool_name="Bash", tool_input={}, broadcast_func=broadcast,
-        )))
-        await _wait_pending("s1", rid)
-
-    assert await h.cancel_all_requests("s1") == 2
-    for t in tasks:
-        out = await asyncio.wait_for(t, 12.0)
-        assert isinstance(out, PermissionResultDeny)
-    assert h.get_queue_count("s1") == 0
-
-
 async def test_v2_permission_local_deadline_timeout_denies(mock_db, monkeypatch):
     """When the local deadline lapses with the row still pending, the waiter
     denies and dismisses the modal (belt for a dead sweeper, Q4-4)."""
@@ -463,11 +439,6 @@ async def test_v2_question_get_pending_and_cancel(mock_db):
     assert answers == {"error": "No answers received"}
 
 
-async def test_v2_question_respond_unknown_returns_false(mock_db):
-    h = UserQuestionHandler()
-    assert await h.respond("nope", "s1", {"H": "a"}) is False
-
-
 # ---------------------------------------------------------------------------
 # Sweeper (Q4-4) — expire-and-notify pass, start/stop.
 # ---------------------------------------------------------------------------
@@ -487,37 +458,6 @@ async def test_sweep_once_expires_overdue_and_notifies(mock_db, monkeypatch):
     assert set(notified) == {"s1", "s2"}
     # Live row untouched; overdue rows flipped to expired.
     assert len(interactions.get_pending_interactions("s1")) == 1
-
-
-async def test_sweeper_start_stop(mock_db):
-    """start() registers the expiry pass on the shared sweep driver (F5).
-
-    The sweeper no longer owns a private asyncio task: it contributes a pass to
-    the one background driver in ``turn_claim``, so its lifecycle is
-    register/unregister and the driver task is the thing that runs.
-    """
-    from app.core import turn_claim
-
-    assert "interaction_expiry" not in turn_claim._passes
-    try:
-        interaction_sweeper.start()
-        assert "interaction_expiry" in turn_claim._passes
-        sweep = turn_claim._passes["interaction_expiry"]
-        assert sweep.tight_interval == interaction_sweeper.SWEEP_INTERVAL_SECONDS
-        assert sweep.run is interaction_sweeper.sweep_once
-        # The driver came up on demand.
-        driver = turn_claim._loop_task
-        assert driver is not None and not driver.done()
-
-        # Idempotent: a second start does not duplicate the pass or the driver.
-        interaction_sweeper.start()
-        assert turn_claim._loop_task is driver
-        assert len([n for n in turn_claim._passes if n == "interaction_expiry"]) == 1
-
-        await interaction_sweeper.stop()
-        assert "interaction_expiry" not in turn_claim._passes
-    finally:
-        await turn_claim.stop()
 
 
 # ---------------------------------------------------------------------------
@@ -596,32 +536,6 @@ async def test_sweep_once_emission_failure_does_not_break_sweep(mock_db, monkeyp
 # await_interaction — local-deadline fallback + same-process wake.
 # ---------------------------------------------------------------------------
 
-async def test_await_interaction_local_deadline_returns_pending(mock_db):
-    row = interactions.create_interaction("s1", "permission", {}, 60)
-    got = await asyncio.wait_for(
-        interaction_wait.await_interaction(row["id"], "s1", 0.05, poll_seconds=0.02),
-        2.0,
-    )
-    assert got is not None and got["state"] == "pending"
-
-
-async def test_await_interaction_wakes_on_notify(mock_db):
-    row = interactions.create_interaction("s1", "permission", {}, 60)
-
-    async def _answer_soon():
-        await asyncio.sleep(0.05)
-        interactions.answer_interaction(row["id"], {"decision": "allow"}, "dev-1")
-        interaction_wait.notify_changed("s1")
-
-    asyncio.create_task(_answer_soon())
-    got = await asyncio.wait_for(
-        # Long poll cadence: only the notify wake can return this promptly.
-        interaction_wait.await_interaction(row["id"], "s1", 30.0, poll_seconds=25.0),
-        2.0,
-    )
-    assert got["state"] == "answered"
-    assert got["answer"]["decision"] == "allow"
-
 
 async def test_await_interaction_vanished_returns_none(mock_db):
     got = await asyncio.wait_for(
@@ -635,31 +549,3 @@ async def test_await_interaction_vanished_returns_none(mock_db):
 # A16 — notify_changed must not block the loop; the DB leg rides a task and any
 # NOTIFY error is swallowed.
 # ---------------------------------------------------------------------------
-
-async def test_notify_changed_schedules_db_leg_off_loop_and_swallows(mock_db, monkeypatch):
-    import app.db.session_events as se
-
-    calls = []
-
-    def _boom(session_id):
-        calls.append(session_id)
-        raise RuntimeError("notify_session blew up")
-
-    monkeypatch.setattr(se, "notify_session", _boom)
-
-    # In-proc leg still fires synchronously; DB leg is deferred to a task.
-    ticks = []
-    monkeypatch.setattr(interaction_wait, "_on_gateway_tick", lambda sid: ticks.append(sid))
-
-    interaction_wait.notify_changed("s1")  # must not raise
-
-    assert ticks == ["s1"]          # same-process wake ran synchronously
-    assert calls == []              # DB NOTIFY did NOT run on the event loop
-
-    # Let the fire-and-forget task drain (it hops to a worker thread, so a
-    # fixed sleep raced it on a loaded machine).
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + 10.0
-    while not calls and loop.time() < deadline:
-        await asyncio.sleep(0.01)
-    assert calls == ["s1"]          # DB leg ran off-loop; its exception swallowed

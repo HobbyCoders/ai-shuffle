@@ -8,14 +8,11 @@ continuation sent request N+1 on a turn capped at N. Every dispatch now counts
 
 from __future__ import annotations
 
-import asyncio
 
 import pytest
 
 from fluid.engine import native
 from fluid.events import HookEvent, ProviderRetry, ToolResult, TurnComplete, Usage
-from fluid.events.model import GuardrailBlocked, PermissionRequest
-from fluid.events.ops import RespondPermission, UserTurn
 from fluid.hooks.bus import TURN_END, HookBus, HookDecision
 from fluid.messages import Text
 from fluid.providers.base import StreamChunk
@@ -145,44 +142,3 @@ async def test_a_rejection_nothing_can_rewrite_keeps_its_error_at_the_cap() -> N
     assert errors and "38025 patches" in errors[-1].message
     # The error ends the turn; it does not end on the cap.
     assert not [e for e in events if isinstance(e, TurnComplete)]
-
-
-async def test_a_refusal_at_the_cap_does_not_ask_to_switch_models() -> None:
-    """S7: a provider refusal opened the switch-model prompt and, on allow,
-    reported "Continued this turn on…" though the cap kept the retry from
-    going out. At the cap the person is not asked and the turn ends on it."""
-    from fluid.engine.native import NativeLoop
-    from fluid.store.base import MemoryStore
-    from tests.unit.test_guardrail import _Provider, _refusal
-
-    provider = _Provider([
-        _refusal("claude-opus-5-5", {"category": "cyber"}),
-        _text("never sent"),
-    ])
-    loop = NativeLoop(
-        provider=provider, store=MemoryStore(), model="claude-opus-5-5",
-        max_model_calls_per_turn=1,
-    )
-
-    async def allow_any_prompt() -> None:
-        while True:
-            log = loop.bus.log(loop.session_id) if loop._session is not None else []
-            asked = next((e for e in log if isinstance(e, PermissionRequest)), None)
-            if asked is not None:
-                await loop.submit(RespondPermission(request_id=asked.request_id, decision="allow"))
-                return
-            await asyncio.sleep(0.01)
-
-    answerer = asyncio.create_task(allow_any_prompt())
-    try:
-        await loop.submit(UserTurn(content="scan this host"))
-        await asyncio.wait_for(loop.wait_turn(), 10)
-    finally:
-        answerer.cancel()
-    events = loop.bus.log(loop.session_id)
-    assert provider.models == ["claude-opus-5-5"]
-    assert not [e for e in events if isinstance(e, PermissionRequest)]
-    outcomes = [e.outcome for e in events if isinstance(e, GuardrailBlocked)]
-    assert outcomes == ["stopped"]
-    done = [e for e in events if isinstance(e, TurnComplete)]
-    assert len(done) == 1 and done[0].stop_reason == "max_calls"

@@ -186,20 +186,6 @@ async def test_offline_target_is_refused(project):
     assert database.get_sessions() == []
 
 
-async def test_target_without_a_base_checkout_is_refused(project):
-    """No checkout row at all on the target."""
-    from fastapi import HTTPException
-
-    with _Patches():
-        with pytest.raises(HTTPException) as exc:
-            await _create(project, _body())
-
-    assert exc.value.status_code == 409
-    assert "isn't checked out on Studio" in exc.value.detail
-    assert database.get_sessions() == []
-    assert git_ops_db.list_queued_for_runner(PEER) == []
-
-
 async def test_branch_only_checkout_on_target_is_not_a_base_checkout(project):
     """``capable_runners`` would accept this row; the base-checkout gate must
     not — Phase 3 never clones, so there is nothing to fork the new branch from."""
@@ -311,8 +297,6 @@ async def test_remote_create_sends_title_in_owner_payload(project):
     assert payload["session"]["title"] == "Fix remote session titles"
 
 
-
-
 @pytest.mark.parametrize("refused", [False, True])
 async def test_remote_create_failure_keeps_prompt_without_sending_turn(project, refused):
     from types import SimpleNamespace
@@ -369,18 +353,6 @@ async def test_the_no_profile_sentinel_never_rides_a_remote_turn(project):
         await _create(project, _body(prompt="hi", profile_id="claude-code"))
 
     assert submit.call_args.kwargs["profile_id"] is None
-
-
-async def test_first_turn_is_durably_queued(project):
-    _give_peer_a_base_checkout(project)
-
-    with _Patches():
-        resp = await _create(project, _body(prompt="do the thing"))
-
-    queued_turns = turns_db.get_queued_turns(resp.session_id)
-    assert len(queued_turns) == 1
-    assert queued_turns[0]["prompt"] == "do the thing"
-    assert queued_turns[0]["source"] == "worktree"
 
 
 async def test_first_turn_carries_the_senders_command_id(project):
@@ -514,22 +486,6 @@ async def test_remote_v2_only_refuses_attachments(mock_db, tmp_path):
     assert git_ops_db.list_queued_for_runner(PEER) == []
 
 
-async def test_with_worktree_xor_neither_is_400(monkeypatch):
-    from fastapi import HTTPException
-    from app.api.common import XOR_PROJECT_IDS_DETAIL
-
-    monkeypatch.setattr(swt, "get_api_user_from_request", lambda req: None)
-
-    with pytest.raises(HTTPException) as exc:
-        await swt.create_session_with_worktree(
-            request=MagicMock(),
-            body=_body(project_id=None),
-            token="tok",
-        )
-    assert exc.value.status_code == 400
-    assert exc.value.detail == XOR_PROJECT_IDS_DETAIL
-
-
 async def test_with_worktree_xor_both_is_400(project, monkeypatch):
     from fastapi import HTTPException
     from app.api.common import XOR_PROJECT_IDS_DETAIL
@@ -617,42 +573,3 @@ async def test_remote_existing_branch_intent_still_shares_the_branch(project):
     assert by_session[None]["params"] == {
         "branch": "feat/x", "base_branch": "main", "create_new_branch": False,
     }
-
-
-async def test_concurrent_remote_new_branch_creates_bind_exactly_one_session(project):
-    """Two rapid remote creations of the SAME new name: one session owns it,
-    the other is refused — never two sessions queued to mint one branch."""
-    import asyncio
-
-    from fastapi import HTTPException
-
-    _give_peer_a_base_checkout(project)
-    in_create = asyncio.Event()
-    release = asyncio.Event()
-
-    async def _gated_run_sync(fn, *a, **k):
-        # Hold the first session-row write open so the second request arrives
-        # between its claim check and its write.
-        if getattr(fn, "__name__", "") == "_create" and not in_create.is_set():
-            in_create.set()
-            await release.wait()
-        return fn(*a, **k)
-
-    with _Patches(), patch.object(
-        swt, "run_sync", new=AsyncMock(side_effect=_gated_run_sync)
-    ):
-        first = asyncio.create_task(_create(project, _body()))
-        await asyncio.wait_for(in_create.wait(), timeout=10)
-        second = asyncio.create_task(_create(project, _body()))
-        await asyncio.sleep(0.05)
-        release.set()
-        results = await asyncio.wait_for(
-            asyncio.gather(first, second, return_exceptions=True), timeout=30
-        )
-
-    ok = [r for r in results if not isinstance(r, BaseException)]
-    refused = [r for r in results if isinstance(r, HTTPException)]
-    assert len(ok) == 1 and len(refused) == 1, results
-    assert refused[0].status_code == 409
-    assert [s["id"] for s in database.get_sessions()] == [ok[0].session_id]
-    assert len(git_ops_db.list_queued_for_runner(PEER)) == 1

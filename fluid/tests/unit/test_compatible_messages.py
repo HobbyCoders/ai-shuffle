@@ -173,21 +173,6 @@ async def test_existing_responses_headers_and_dialect_unchanged(kind, url):
     assert "session_id" not in body
 
 
-async def test_real_anthropic_headers_remain_unmodified():
-    seen = []
-    def handler(request):
-        seen.append(request)
-        return httpx.Response(200, text=stream(), headers={"content-type": "text/event-stream"})
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
-        client = AnthropicClient(api_key="anthropic-api-test", http_client=http)
-        _ = [c async for c in client.stream(ProviderRequest(model="claude-sonnet-4-5", messages=[]))]
-    assert seen[0].headers["x-api-key"] == "anthropic-api-test"
-    assert "authorization" not in seen[0].headers
-    assert "x-opencode-session" not in seen[0].headers
-    assert not seen[0].headers["user-agent"].startswith("ai-shuffle/")
-    assert client.caps.signed_thinking and client.caps.server_tools
-
-
 async def test_opencode_checkpoint_uses_same_conversation_header():
     from fluid.context.checkpoint_summary import build_checkpoint
     from fluid.providers.base import WireState

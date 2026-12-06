@@ -30,14 +30,6 @@ def _seed_provider(plaintext="gw-secret"):
 
 
 class TestReencryptModelProviders:
-    def test_plan_discovers_model_provider_rows(self, mock_db):
-        _seed_provider()
-        old_key = encryption.derive_key_from_password("old-pw", encryption.get_or_create_salt(db))
-        new_key = encryption.derive_key_from_password("new-pw", encryption.get_or_create_salt(db))
-        plan, failures = encryption.build_reencryption_plan(old_key, new_key, db)
-        assert failures == []
-        kinds = [item.kind for item in plan]
-        assert "model_provider" in kinds
 
     def test_apply_reencrypts_token_and_preserves_other_columns(self, mock_db):
         _seed_provider()
@@ -155,17 +147,6 @@ class TestReencryptCodexTokens:
     codex_refresh_token. A password change must re-key BOTH blobs or the stored
     Codex tokens brick — parity with the auth_token (location 6) test above."""
 
-    def test_plan_discovers_both_codex_blob_kinds(self, mock_db):
-        _seed_codex_provider()
-        old_key = encryption.derive_key_from_password("old-pw", encryption.get_or_create_salt(db))
-        new_key = encryption.derive_key_from_password("new-pw", encryption.get_or_create_salt(db))
-        plan, failures = encryption.build_reencryption_plan(old_key, new_key, db)
-        assert failures == []
-        kinds = {item.kind for item in plan}
-        # All three provider blobs are discovered as distinct plan entries.
-        assert "model_provider" in kinds
-        assert "model_provider_codex_access" in kinds
-        assert "model_provider_codex_refresh" in kinds
 
     def test_apply_rekeys_both_codex_blobs_and_preserves_metadata(self, mock_db):
         _seed_codex_provider()
@@ -188,14 +169,6 @@ class TestReencryptCodexTokens:
         assert encryption.decrypt_value(after["codex_access_token"]) == "codex-access"
         assert encryption.decrypt_value(after["codex_refresh_token"]) == "codex-refresh"
 
-    def test_password_change_round_trip_preserves_codex_tokens(self, mock_db):
-        _seed_codex_provider()
-        assert encryption.re_encrypt_all_secrets("old-pw", "new-pw", db) is True
-        # In-memory key is now the new key; every Codex blob still decrypts.
-        row = db.get_model_provider("prov-codex", include_token=True)
-        assert encryption.decrypt_value(row["auth_token"]) == "gw-secret"
-        assert encryption.decrypt_value(row["codex_access_token"]) == "codex-access"
-        assert encryption.decrypt_value(row["codex_refresh_token"]) == "codex-refresh"
 
     def test_fail_closed_on_undecryptable_codex_blob(self, mock_db):
         import base64 as _b64

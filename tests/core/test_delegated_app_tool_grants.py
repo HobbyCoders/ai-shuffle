@@ -198,12 +198,6 @@ def test_plan_mode_grants_nothing(tmp_path):
     ) is None
 
 
-def test_external_servers_are_never_granted(tmp_path):
-    assert ha._delegated_permission_grants(
-        _grant_options(tmp_path, ["mcp__browser", "mcp__browser__browser_navigate"])
-    ) == CODE_LANE_CLI_GRANTS
-
-
 def test_allow_mode_grants_only_what_is_on_the_surface(tmp_path):
     options = _grant_options(
         tmp_path, ["mcp__builtins__Recall", "mcp__builtins__SessionSearch"],

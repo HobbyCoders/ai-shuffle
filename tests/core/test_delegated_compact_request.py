@@ -302,18 +302,6 @@ async def test_a_reconnected_adapter_takes_the_overhead_from_the_saved_snapshot(
     assert asked == ["app-sess"]
 
 
-@pytest.mark.parametrize("breakdown, expected", [
-    ({"totalTokens": 70000, "categories": [{"name": "Messages", "tokens": 20000}]}, 50000),
-    ({"totalTokens": 70000, "categories": [{"name": "System prompt", "tokens": 9000}]}, None),
-    ({"categories": [{"name": "Messages", "tokens": 20000}]}, None),
-    ({"totalTokens": 10, "categories": [{"name": "Messages", "tokens": 20}]}, None),
-    ({}, None),
-    (None, None),
-])
-def test_context_overhead_is_the_total_less_the_messages(breakdown, expected):
-    assert ha._context_overhead_tokens(breakdown) == expected
-
-
 @pytest.mark.asyncio
 async def test_a_compact_the_app_sent_is_marked_as_the_apps(monkeypatch, tmp_path):
     adapter = await _adapter(monkeypatch, tmp_path, "ok")

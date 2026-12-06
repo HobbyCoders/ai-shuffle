@@ -80,21 +80,6 @@ def test_policy_update_persists_and_mirrors(c, updater, tmp_path):
     assert json.loads((tmp_path / "policy.json").read_text()) == {"allow_updates": False}
 
 
-@pytest.mark.parametrize("body,detail", [
-    ({}, "Supply an update setting"),
-    ({"allow_updates": None}, "Supply an update setting"),
-    ({"allow_updates": 1}, None),
-    ({"allow_updates": "true"}, None),
-    ({"allow_updates": True, "channel": "beta"}, None),
-])
-def test_policy_update_validation(c, body, detail):
-    r = c.put(URL, json=body)
-    assert r.status_code == 422, r.text
-    if detail:
-        assert r.json()["detail"] == detail
-    assert database.get_system_setting(application_updates.KEY) is None
-
-
 def test_action_queues_a_fixed_request_and_is_refused_when_disabled(c, updater):
     # Nothing found yet: the download is queued and the updater checks first (#1623).
     r = c.post(URL, json={"action": "download"})

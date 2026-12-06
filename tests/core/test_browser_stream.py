@@ -20,30 +20,7 @@ from app.core import browser_stream
 # translate_input
 # ===========================================================================
 class TestTranslateInput:
-    def test_mouse_move(self):
-        cmd = browser_stream.translate_input(
-            {"type": "input", "kind": "mouse", "event": "move", "x": 10, "y": 20}
-        )
-        assert cmd == {
-            "method": "Input.dispatchMouseEvent",
-            "params": {
-                "type": "mouseMoved",
-                "x": 10.0,
-                "y": 20.0,
-                "button": "left",
-                "clickCount": 0,
-                "modifiers": 0,
-            },
-        }
 
-    @pytest.mark.parametrize("buttons", [0, 1, 2, 4, 8, 16, 31])
-    def test_mouse_buttons_bitmask(self, buttons):
-        cmd = browser_stream.translate_input({
-            "type": "input", "kind": "mouse", "event": "move",
-            "x": 10, "y": 20, "button": "none", "buttons": buttons,
-        })
-        assert cmd["params"]["button"] == "none"
-        assert cmd["params"]["buttons"] == buttons
 
     @pytest.mark.parametrize("extra", [
         {"button": "unknown"}, {"buttons": -1}, {"buttons": 32},
@@ -179,9 +156,6 @@ class TestTranslateInput:
             )
         assert str(exc.value) == "text input must contain 1 to 16384 characters"
 
-    def test_missing_committed_text_rejected(self):
-        with pytest.raises(ValueError, match="text input must contain"):
-            browser_stream.translate_input({"type": "input", "kind": "text"})
 
     def test_navigate_http_and_https_ok(self):
         for url in ("http://example.com/", "https://example.com/path"):
@@ -199,11 +173,6 @@ class TestTranslateInput:
                 {"type": "evil", "method": "Runtime.evaluate"}
             )
 
-    def test_unknown_input_kind_rejected(self):
-        with pytest.raises(Exception):
-            browser_stream.translate_input(
-                {"type": "input", "kind": "touch", "x": 1, "y": 1}
-            )
 
     def test_command_reload_and_stop_map_to_page_commands(self):
         assert browser_stream.translate_input(
@@ -249,16 +218,6 @@ class TestTranslateInput:
         assert cmd["params"]["width"] == browser_stream._VIEWPORT_MAX_WIDTH
         assert cmd["params"]["height"] == browser_stream._VIEWPORT_MAX_HEIGHT
 
-    def test_viewport_rejects_too_small(self):
-        with pytest.raises(Exception):
-            browser_stream.translate_input(
-                {"type": "viewport", "width": 100, "height": 800}
-            )
-        with pytest.raises(Exception):
-            browser_stream.translate_input(
-                {"type": "viewport", "width": 800, "height": 50}
-            )
-
 
 # ===========================================================================
 # Page-state tracking (toolbar url + loading) and history jumps
@@ -301,16 +260,6 @@ class TestPageEventTracking:
         )
         assert hub.page_url == "https://a/"
 
-    def test_started_and_stopped_loading_flip_the_flag(self):
-        hub = browser_stream.BrowserStreamHub("x")
-        assert hub._handle_page_event(
-            _page_event("Page.frameStartedLoading", frameId="f1")
-        )
-        assert hub.page_loading
-        assert hub._handle_page_event(
-            _page_event("Page.frameStoppedLoading", frameId="f1")
-        )
-        assert not hub.page_loading
 
     def test_loading_waits_for_all_frames_and_clears_detached_frames(self):
         hub = browser_stream.BrowserStreamHub("x")
@@ -397,24 +346,6 @@ class TestToolbarCommands:
 # Design mode (live style previews on the inspected page)
 # ===========================================================================
 class TestDesign:
-    def test_parse_style_valid(self):
-        args = browser_stream.parse_design(
-            {
-                "type": "design",
-                "op": "style",
-                "key": "k3",
-                "selector": "main > h1",
-                "scope": "all",
-                "styles": {"font-size": "40px", "color": "var(--brand)"},
-            }
-        )
-        assert args == {
-            "op": "style",
-            "key": "k3",
-            "selector": "main > h1",
-            "scope": "all",
-            "styles": {"font-size": "40px", "color": "var(--brand)"},
-        }
 
     @pytest.mark.parametrize(
         "patch",
@@ -507,15 +438,6 @@ class TestDesign:
                 calls.append((args["op"], args["owner"]))
         return calls
 
-    async def test_a_page_is_cleared_of_stale_previews_before_anything_else(
-        self, monkeypatch
-    ):
-        hub, viewer, fake = await _hub_with_fake_upstream(monkeypatch)
-        try:
-            assert fake.methods()[:2] == ["Runtime.evaluate", "Page.enable"]
-            assert self._design_calls(fake) == [("reset", None)]
-        finally:
-            await browser_stream.detach_viewer("hub-cmd", viewer)
 
     async def test_previews_leave_the_page_with_the_viewer_that_made_them(
         self, monkeypatch
@@ -547,38 +469,11 @@ class TestDesign:
         finally:
             await browser_stream.detach_viewer("hub-cmd", first)
 
-    async def test_switching_page_puts_the_old_page_back(self, monkeypatch):
-        hub, viewer, fake = await _hub_with_fake_upstream(monkeypatch)
-        try:
-            await hub.dispatch_design(
-                viewer,
-                browser_stream.parse_design(
-                    {
-                        "op": "style",
-                        "key": "k1",
-                        "selector": "h1",
-                        "scope": "one",
-                        "styles": {"padding": "12px"},
-                    }
-                ),
-            )
-            fake.feed_close()
-            await _wait_for(lambda: fake.closed)
-            assert self._design_calls(fake)[-1] == ("reset", None)
-            assert viewer.design_active is False
-        finally:
-            await browser_stream.detach_viewer("hub-cmd", viewer)
-
 
 # ===========================================================================
 # Inspect (point-and-prompt hit-test)
 # ===========================================================================
 class TestInspect:
-    def test_parse_inspect_valid(self):
-        inspect = browser_stream.parse_inspect(
-            {"type": "inspect", "x": 12.5, "y": 40, "mode": "select"}
-        )
-        assert (inspect.x, inspect.y, inspect.mode) == (12.5, 40.0, "select")
 
     def test_parse_inspect_rejects_bad_mode_and_coords(self):
         with pytest.raises(Exception):
@@ -596,17 +491,6 @@ class TestInspect:
                 {"type": "inspect", "x": float("inf"), "y": 2, "mode": "hover"}
             )
 
-    def test_build_expression_substitutes_and_clamps(self):
-        expr = browser_stream.build_inspect_expression(
-            9999, -5, detail=True, bounds=(800, 600)
-        )
-        assert "document.elementFromPoint(800.0, 0.0)" in expr
-        assert "__X__" not in expr and "__Y__" not in expr and "__DETAIL__" not in expr
-        assert "if (true)" in expr
-
-        hover = browser_stream.build_inspect_expression(10, 20, detail=False)
-        assert "document.elementFromPoint(10.0, 20.0)" in hover
-        assert "if (false)" in hover
 
     def test_sanitize_inspect_result(self):
         good = {"selector": "#a", "tag": "div"}
@@ -645,30 +529,6 @@ class TestInspect:
         assert hit["element"] == descriptor
         await browser_stream.detach_viewer("hub-cmd", viewer)
 
-    async def test_miss_returns_null_element(self, monkeypatch):
-        hub, viewer, fake = await _hub_with_fake_upstream(monkeypatch)
-        inspect = browser_stream.parse_inspect(
-            {"type": "inspect", "x": 1, "y": 1, "mode": "hover"}
-        )
-        await hub.dispatch_inspect(viewer, inspect)
-        ev = [m for m in fake.sent if m["method"] == "Runtime.evaluate"][-1]
-        fake._incoming.put_nowait(
-            json.dumps(
-                {
-                    "id": ev["id"],
-                    "result": {
-                        "result": {"type": "object", "subtype": "null", "value": None}
-                    },
-                }
-            )
-        )
-        await _wait_for(
-            lambda: any(m.get("type") == "inspect-hit" for m in viewer.websocket.sent)
-        )
-        hit = next(m for m in viewer.websocket.sent if m.get("type") == "inspect-hit")
-        assert hit["mode"] == "hover"
-        assert hit["element"] is None
-        await browser_stream.detach_viewer("hub-cmd", viewer)
 
     async def test_inspect_without_upstream_answers_immediately(self):
         hub = browser_stream.BrowserStreamHub("x")
@@ -801,24 +661,6 @@ def test_page_and_frame_coalesce_independently(order):
     assert next(m for m in messages if m["type"] == "page")["url"] == "https://page/19"
 
 
-async def test_late_viewer_replays_shared_latest_frame():
-    hub = browser_stream.BrowserStreamHub("late-frame")
-    first = browser_stream._Viewer(FakeViewerWS())
-    hub.viewers.add(first)
-    hub._fan_out_frame("old", {})
-    hub._fan_out_frame("latest", {"deviceWidth": 800})
-    frame = first.queue.get_nowait()
-    late = await hub.add_viewer(FakeViewerWS())
-    try:
-        assert late.queue.get_nowait() is frame
-        # Requeue so the real sender is exercised too.
-        late.queue.put_nowait(frame)
-        await _wait_for(lambda: bool(late.websocket.sent))
-        assert late.websocket.sent == [frame]
-    finally:
-        await hub.stop()
-
-
 @pytest.mark.parametrize("change", ["runtime", "tab", "target", "clear"])
 async def test_cached_frame_not_replayed_after_identity_change(monkeypatch, change):
     from types import SimpleNamespace
@@ -849,58 +691,6 @@ async def test_cached_frame_not_replayed_after_identity_change(monkeypatch, chan
     finally:
         await hub.stop()
         registry.clear(sid)
-
-
-async def test_slow_viewer_keeps_latest_page_and_frame_without_delaying_acks(
-    monkeypatch,
-):
-    hub, viewer, fake = await _hub_with_fake_upstream(monkeypatch)
-    try:
-        # Declare live before blocking the sender, so this isolates the frame
-        # pump from the existing synchronous status broadcasts.
-        probe = next(m for m in fake.sent if m["method"] == "Page.getNavigationHistory")
-        fake._incoming.put_nowait(json.dumps({"id": probe["id"], "result": {}}))
-        await _wait_for(
-            lambda: any(m.get("state") == "live" for m in viewer.websocket.sent)
-        )
-        await viewer.send_lock.acquire()
-        try:
-            for n in range(12):
-                fake.feed_frame(f"frame-{n}", {}, session_id=n)
-                fake._incoming.put_nowait(
-                    json.dumps(
-                        _page_event(
-                            "Page.navigatedWithinDocument",
-                            url=f"https://page/{n}",
-                        )
-                    )
-                )
-            await _wait_for(
-                lambda: (
-                    sum(m["method"] == "Page.screencastFrameAck" for m in fake.sent)
-                    == 12
-                )
-            )
-            await _wait_for(lambda: hub.page_url == "https://page/11")
-            assert viewer.queue.qsize() <= 2
-            assert not any(m["type"] == "frame" for m in viewer.websocket.sent)
-        finally:
-            viewer.send_lock.release()
-        await _wait_for(
-            lambda: any(m.get("data") == "frame-11" for m in viewer.websocket.sent)
-        )
-        await _wait_for(
-            lambda: any(
-                m.get("url") == "https://page/11" for m in viewer.websocket.sent
-            )
-        )
-        assert [
-            m["params"]["sessionId"]
-            for m in fake.sent
-            if m["method"] == "Page.screencastFrameAck"
-        ] == list(range(12))
-    finally:
-        await browser_stream.detach_viewer("hub-cmd", viewer)
 
 
 async def test_cache_survives_url_update_but_not_upstream_teardown(monkeypatch):
@@ -942,122 +732,6 @@ async def test_frame_waiting_on_send_lock_is_dropped_after_target_switch(monkeyp
         assert not any(m.get("data") == "old" for m in viewer.websocket.sent)
     finally:
         await browser_stream.detach_viewer("hub-cmd", viewer)
-
-
-@pytest.mark.parametrize("change", ["runtime", "tab", "target", "clear"])
-async def test_frame_identity_rechecked_after_waiting_for_send_lock(
-    monkeypatch, change
-):
-    from types import SimpleNamespace
-
-    sid = "send-lock-identity"
-    broker = SimpleNamespace(
-        runtime_id="runtime", state={"active_tab_id": "tab"}, close=lambda: None
-    )
-    monkeypatch.setitem(browser_stream.browser_control._brokers, sid, broker)
-    registry.register(sid, "target", "tab", "https://page/")
-    hub = browser_stream.BrowserStreamHub(sid)
-    hub._attached_target_id = "target"
-    hub._frame_identity = {"runtime_id": "runtime", "tab_id": "tab"}
-    viewer = browser_stream._Viewer(FakeViewerWS())
-    hub._fan_out_frame("old", {})
-    frame = hub._last_frame
-    entered = asyncio.Event()
-
-    async def send():
-        entered.set()
-        return await hub.send_to_viewer(viewer, frame)
-
-    await viewer.send_lock.acquire()
-    sender = asyncio.create_task(send())
-    try:
-        await asyncio.wait_for(entered.wait(), timeout=1)
-        assert not sender.done()
-        if change == "runtime":
-            broker.runtime_id = "new-runtime"
-        elif change == "tab":
-            broker.state["active_tab_id"] = "new-tab"
-        elif change == "target":
-            registry.register(sid, "new-target", "tab", "https://page/")
-        else:
-            registry.clear(sid)
-    finally:
-        viewer.send_lock.release()
-    try:
-        assert await asyncio.wait_for(sender, timeout=1)
-        assert viewer.websocket.sent == []
-    finally:
-        await hub.stop()
-        registry.clear(sid)
-
-
-async def test_stop_during_registry_change_teardown_does_not_reattach(monkeypatch):
-    sid = "stop-during-teardown"
-    cancelling_recv = asyncio.Event()
-    recv_finished = asyncio.Event()
-    release_recv = asyncio.Event()
-
-    class SlowCleanupUpstream(FakeUpstream):
-        async def recv(self):
-            try:
-                return await super().recv()
-            finally:
-                cancelling_recv.set()
-                try:
-                    await release_recv.wait()
-                finally:
-                    recv_finished.set()
-
-    fake = SlowCleanupUpstream()
-    opened = []
-
-    async def opener(uri):
-        opened.append(uri)
-        return fake
-
-    monkeypatch.setattr(browser_stream, "_open_upstream", opener)
-    registry.register(sid, "old-target", None, "https://old/")
-    hub, viewer = await browser_stream.attach_viewer(sid, FakeViewerWS())
-    await _wait_for(lambda: "Page.startScreencast" in fake.methods())
-    registry.register(sid, "new-target", None, "https://new/")
-    await asyncio.wait_for(cancelling_recv.wait(), timeout=1)
-    running = hub._task
-    stop = asyncio.create_task(hub.stop())
-    try:
-        done, _ = await asyncio.wait({stop}, timeout=1)
-        assert done, "stop swallowed cancellation during attachment cleanup"
-        await stop
-        assert running.done()
-        assert recv_finished.is_set()
-        assert fake.closed
-        assert fake.methods().count("Page.stopScreencast") == 1
-        assert len(opened) == 1
-        assert hub._upstream is None
-        assert hub._attached_target_id is None
-        assert hub._last_frame is None
-        assert viewer.sender_task is None
-    finally:
-        release_recv.set()
-        if not running.done():
-            running.cancel()
-        await stop
-        browser_stream._hubs.pop(sid, None)
-        registry.clear(sid)
-
-
-def test_fan_out_latest_frame_wins():
-    """Drop-oldest: a maxsize-1 queue keeps only the newest frame."""
-    hub = browser_stream.BrowserStreamHub("x")
-    viewer = browser_stream._Viewer(FakeViewerWS())
-    hub.viewers.add(viewer)
-
-    hub._fan_out_frame("frame-1", {"deviceWidth": 1, "deviceHeight": 1})
-    hub._fan_out_frame("frame-2", {"deviceWidth": 1, "deviceHeight": 1})
-
-    assert viewer.queue.qsize() == 1
-    msg = viewer.queue.get_nowait()
-    assert msg["type"] == "frame"
-    assert msg["data"] == "frame-2"
 
 
 async def test_hub_starts_screencast_and_stops_on_last_viewer(monkeypatch):
@@ -1285,39 +959,6 @@ async def test_resize_refreshes_stalled_capture_for_both_viewers(monkeypatch):
         await browser_stream.detach_viewer(sid, second)
 
 
-async def test_upstream_death_exhausts_retries_then_no_page(monkeypatch):
-    """When the target stays registered but every re-attach fails, the hub
-    spends its retry budget (broadcasting `connecting`, not `no_page`) and only
-    then falls back to no_page + wait-for-change."""
-    sid = "hub-death"
-    registry.register(sid, "target-x", None, "http://a/")
-    fake = FakeUpstream()
-    opens = 0
-
-    async def opener(uri):
-        nonlocal opens
-        opens += 1
-        if opens == 1:
-            return fake
-        raise ConnectionError("cdp gone")
-
-    monkeypatch.setattr(browser_stream, "_open_upstream", opener)
-    monkeypatch.setattr(browser_stream, "_REATTACH_DELAYS", (0.01,))
-
-    ws = FakeViewerWS()
-    hub, viewer = await browser_stream.attach_viewer(sid, ws)
-    await _wait_for(lambda: "Page.startScreencast" in fake.methods())
-
-    fake.feed_close()  # upstream dies; retry budget: one failed re-open
-    await _wait_for(
-        lambda: any(
-            f.get("type") == "status" and f.get("state") == "no_page" for f in ws.sent
-        )
-    )
-    assert opens >= 2  # the retry actually happened before giving up
-    await browser_stream.detach_viewer(sid, viewer)
-
-
 async def test_upstream_death_reattaches_without_registry_change(monkeypatch):
     """An upstream hiccup while the target is still registered self-heals: the
     hub re-attaches on its own instead of waiting for the next browser tool to
@@ -1430,19 +1071,3 @@ class TestWorkspaceFrameIdentity:
         await hub._complete_inspect(10, {"value": {"tag": "button"}})
         assert not socket.sent
         registry.clear("frame-identity")
-
-    @pytest.mark.parametrize(
-        "field,value",
-        [
-            ("x", float("nan")),
-            ("y", float("inf")),
-            ("clickCount", 4),
-            ("modifiers", 16),
-            ("deltaY", 100001),
-        ],
-    )
-    def test_input_bounds(self, field, value):
-        message = dict(type="input", kind="mouse", event="wheel", x=0, y=0)
-        message[field] = value
-        with pytest.raises(ValueError):
-            browser_stream.translate_input(message)

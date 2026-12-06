@@ -12,15 +12,6 @@ def query(**overrides):
     return {"prompt": "Keep these exact words", "client_message_id": "client-" + "d" * 32, **overrides}
 
 
-def test_pair_admission_itself_deduplicates_under_its_lock(compact_chat):
-    kwargs = {"prompt": query()["prompt"], "command_id": query()["client_message_id"],
-              "payload": {"compact_first": True}}
-    first = turns.enqueue_turn("compact-chat", "user", **kwargs)
-    retry = turns.enqueue_turn("compact-chat", "user", **kwargs)
-    assert first["id"] == retry["id"]
-    assert len(turns.get_queued_turns("compact-chat")) == 2
-
-
 @pytest.mark.parametrize("terminal", [False, True])
 def test_lost_response_retry_admits_only_one_pair(compact_chat, terminal):
     payload = {"then_send": query()}

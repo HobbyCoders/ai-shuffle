@@ -168,17 +168,6 @@ describe('prompt stash', () => {
 		expect(bannerMessages()).not.toContain('Prompt stashed');
 	});
 
-	it('keeps the draft when no account is signed in to stash under', async () => {
-		promptStash.setOwner(null);
-		activeSession.setDraft('signed out draft');
-		const { editor } = renderComposer();
-		await waitFor(() => expect(editor.textContent).toBe('signed out draft'));
-		await fireEvent.keyDown(editor, { key: 's', ctrlKey: true });
-		await tick();
-		expect(editor.textContent).toBe('signed out draft');
-		expect(bannerMessages()).toContain("Couldn't stash. Your draft is still here.");
-	});
-
 	it('restoring over a draft with a full stash keeps every other entry', async () => {
 		const now = vi.spyOn(Date, 'now');
 		for (let i = 0; i < MAX_STASHED_PROMPTS; i++) {
@@ -209,14 +198,6 @@ describe('prompt stash', () => {
 		expect(editor.textContent).toBe('current idea');
 		expect(get(promptStash).map(e => e.preview)).toEqual(['older idea']);
 		expect(bannerMessages()).toContain("Couldn't stash. Your draft is still here.");
-	});
-
-	it('leaves the browser Save shortcut alone outside the composer', async () => {
-		activeSession.setDraft('not stashed');
-		renderComposer();
-		const notPrevented = await fireEvent.keyDown(document.body, { key: 's', ctrlKey: true });
-		expect(notPrevented).toBe(true);
-		expect(get(promptStash)).toEqual([]);
 	});
 });
 

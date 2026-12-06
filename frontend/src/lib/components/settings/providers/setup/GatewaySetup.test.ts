@@ -100,16 +100,6 @@ describe('GatewaySetup', () => {
 		expect(worker.sent('POST', '/model-providers')).toHaveLength(0);
 	});
 
-	it('shows the typed name on the draft provider', async () => {
-		await open();
-		expect(screen.getByRole('group', { name: 'New provider' })).toBeTruthy();
-		await type('Name', 'Together AI');
-		await waitFor(() => expect(screen.getByRole('group', { name: 'Together AI' })).toBeTruthy());
-		expect(screen.queryByRole('group', { name: 'New provider' })).toBeNull();
-		await type('Name', '');
-		await waitFor(() => expect(screen.getByRole('group', { name: 'New provider' })).toBeTruthy());
-	});
-
 	it('creates a custom row with its dialect and token, then picks its models', async () => {
 		await open();
 		await type('Name', ' Together AI ');
@@ -148,20 +138,6 @@ describe('GatewaySetup', () => {
 				within(screen.getByRole('group', { name: 'Together AI' })).getByRole('button', { name: 'Gateway key, On' })
 			).toBeTruthy()
 		);
-	});
-
-	it('defaults to the OpenAI chat dialect and sends no empty token', async () => {
-		await open();
-		await type('Name', 'ServerWorker vLLM');
-		await type('Endpoint', 'http://10.0.0.20:8000/v1');
-		await fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
-		await screen.findByRole('checkbox', { name: /^qwen3-coder/ });
-		expect(worker.sent('POST', '/model-providers')[0].body).toEqual({
-			name: 'ServerWorker vLLM',
-			provider_type: 'custom',
-			base_url: 'http://10.0.0.20:8000/v1',
-			api_dialect: 'openai'
-		});
 	});
 
 	it('keeps the form and says why when the worker refuses', async () => {

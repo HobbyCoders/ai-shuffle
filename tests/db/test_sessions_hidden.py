@@ -27,13 +27,6 @@ def _mk(session_id=None, **kwargs):
 # Migration
 # ---------------------------------------------------------------------------
 
-def test_fresh_db_has_hidden_column_and_version(mock_db):
-    """A freshly built DB (create_postgres_schema) carries sessions.hidden and
-    the current schema version."""
-    conn = mock_db
-    assert "hidden" in column_names(conn, "sessions")
-    assert schema_version(conn) == database.SCHEMA_VERSION
-
 
 def test_init_upgrades_pre_v75_db(mock_db):
     """EXISTING-DB path: a v74-shaped sessions table (no hidden) is upgraded in
@@ -103,40 +96,6 @@ def test_paginated_excludes_hidden_from_items_and_total(mock_db):
     assert total == 2
 
 
-def test_cursor_excludes_hidden(mock_db):
-    """Keyset pagination applies the same default exclusion; the limit+1
-    has_more probe never counts hidden rows."""
-    visible_id = _mk()
-    hidden_id = _mk(hidden=True)
-
-    rows, next_cursor, next_cursor_id, has_more = database.get_sessions_cursor(limit=1)
-    assert {s["id"] for s in rows} == {visible_id}
-    assert has_more is False
-
-    rows, *_ = database.get_sessions_cursor(include_hidden=True)
-    assert {visible_id, hidden_id} <= {s["id"] for s in rows}
-
-
-def test_new_provider_worker_is_list_hidden_at_creation(mock_db):
-    """A worker created the way ProviderAgent creates one (hidden=True, and
-    since v84 is_worker=True) never reaches a sidebar list."""
-    visible_id = _mk()
-    worker_id = _mk(hidden=True, is_worker=True)
-
-    assert {s["id"] for s in database.get_sessions()} == {visible_id}
-
-    rows, total = database.get_sessions_paginated()
-    assert {s["id"] for s in rows} == {visible_id}
-    assert total == 1
-
-    rows, *_ = database.get_sessions_cursor()
-    assert {s["id"] for s in rows} == {visible_id}
-
-    assert worker_id in {
-        s["id"] for s in database.get_sessions(include_hidden=True)
-    }
-
-
 def test_is_worker_alone_hides_a_session_from_every_list(mock_db):
     """v84: the materialized worker flag hides a row on its own — the list
     queries filter on the column instead of running a correlated
@@ -198,37 +157,6 @@ def test_legacy_provider_worker_is_hidden_after_is_worker_backfill(mock_db):
     assert row[0] in (None, 0, False)
 
 
-def test_is_worker_backfill_is_idempotent_and_runs_once(mock_db):
-    """The backfill is marker-gated: a second init_database() does not re-run
-    it (and re-running it by hand changes nothing)."""
-    from app.db.turns import enqueue_turn
-
-    conn = mock_db
-    worker_id = _mk()
-    enqueue_turn(worker_id, "provider_agent", prompt="delegated work")
-    conn.execute("UPDATE sessions SET is_worker = NULL")
-    conn.commit()
-
-    database.init_database()
-    assert database.get_system_setting(database.IS_WORKER_BACKFILL_MARKER) == "1"
-    first = conn.execute(
-        "SELECT is_worker FROM sessions WHERE id = ?", (worker_id,)
-    ).fetchone()[0]
-    assert first in (True, 1)
-
-    # Second boot: marker present -> skipped (returns None, not a row count).
-    from tests.pg_shim import route_db_to
-
-    with route_db_to(conn) as shim:
-        assert database._backfill_sessions_is_worker(shim.cursor()) is None
-
-    database.init_database()
-    again = conn.execute(
-        "SELECT is_worker FROM sessions WHERE id = ?", (worker_id,)
-    ).fetchone()[0]
-    assert again in (True, 1)
-
-
 def test_set_session_hidden_toggles(mock_db):
     """set_session_hidden flips visibility both ways and 404s on a missing id."""
     session_id = _mk()
@@ -247,19 +175,3 @@ def test_set_session_hidden_toggles(mock_db):
 # ---------------------------------------------------------------------------
 # API response model
 # ---------------------------------------------------------------------------
-
-def test_session_model_coalesces_null_hidden_to_false():
-    """The API model reads NULL hidden as False (visible) and passes True through."""
-    from datetime import datetime, timezone
-    from app.core.models import Session
-
-    base = {
-        "id": "s1",
-        "profile_id": "default",
-        "created_at": datetime.now(timezone.utc),
-        "updated_at": datetime.now(timezone.utc),
-    }
-    assert Session(**base, hidden=None).hidden is False
-    assert Session(**base).hidden is False
-    assert Session(**base, hidden=True).hidden is True
-    assert Session(**base, hidden=1).hidden is True

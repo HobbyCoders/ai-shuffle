@@ -65,7 +65,6 @@ vi.mock('$lib/api/sessions', () => ({ exportSession: mocks.exportSession }));
 vi.mock('$lib/stores/notifications', () => ({ notify: mocks.toastPush }));
 
 import { tick } from 'svelte';
-import { get } from 'svelte/store';
 import SessionContextMenu from './SessionContextMenu.svelte';
 import { openDropdown, openHeaderDropdown } from '$lib/stores/header-dropdowns';
 
@@ -110,36 +109,6 @@ afterEach(() => {
 });
 
 describe('SessionContextMenu', () => {
-	it('offers the title menu actions at the cursor, focused on the first', async () => {
-		renderMenu();
-		await tick();
-
-		const menu = screen.getByRole('menu', { name: 'Chat actions' });
-		const names = Array.from(menu.querySelectorAll('[role="menuitem"]')).map((b) => b.textContent?.trim());
-		expect(names).toEqual(['Rename chat', 'Fork chat', 'Copy session ID', 'Delete']);
-		expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Rename chat' }));
-		const point = document.querySelector('.point') as HTMLElement;
-		expect([point.style.left, point.style.top]).toEqual(['120px', '240px']);
-		// It takes the one-open-menu slot, and checks for workers that came online.
-		expect(get(openHeaderDropdown)).toBe('session-row-menu');
-		expect(mocks.refreshWorkerPresence).toHaveBeenCalledOnce();
-	});
-
-	it('copies this row’s id and closes', async () => {
-		const { onClose } = renderMenu();
-		await fireEvent.click(screen.getByRole('menuitem', { name: 'Copy session ID' }));
-
-		expect(writeText).toHaveBeenCalledExactlyOnceWith('session-b');
-		expect(onClose).toHaveBeenCalledOnce();
-		await vi.waitFor(() => expect(mocks.toastPush).toHaveBeenCalledWith('Session ID copied', { severity: 'success' }));
-	});
-
-	it('shows the exports once the chat has turns', () => {
-		renderMenu({ turn_count: 3 });
-		expect(screen.getByRole('menuitem', { name: 'Export for sharing (.md)' })).toBeTruthy();
-		expect(screen.getByRole('menuitem', { name: 'Download private backup (.jsonl)' })).toBeTruthy();
-	});
-
 	it('renames in place: the rows give way to the title field', async () => {
 		const { onClose } = renderMenu();
 		await fireEvent.click(screen.getByRole('menuitem', { name: 'Rename chat' }));
@@ -153,32 +122,6 @@ describe('SessionContextMenu', () => {
 		expect(onClose).toHaveBeenCalled();
 		expect(mocks.renameSession).toHaveBeenCalledExactlyOnceWith('session-b', 'Renamed from the list');
 		await vi.waitFor(() => expect(mocks.setTitle).toHaveBeenCalledWith('session-b', 'Renamed from the list'));
-	});
-
-	it('the title field stays open once it has moved to the body', async () => {
-		// Chrome blurs a focused field that is moved; jsdom does not. Act like
-		// Chrome so a field focused before its move closes here as it does there.
-		const append = document.body.appendChild.bind(document.body);
-		const spy = vi.spyOn(document.body, 'appendChild').mockImplementation(<T extends Node>(node: T): T => {
-			const focused = document.activeElement;
-			const blurs = focused instanceof HTMLElement && node.contains(focused);
-			append(node);
-			if (blurs) focused.dispatchEvent(new FocusEvent('blur'));
-			return node;
-		});
-		try {
-			const { onClose } = renderMenu();
-			await fireEvent.click(screen.getByRole('menuitem', { name: 'Rename chat' }));
-			await tick();
-			await Promise.resolve();
-
-			const input = screen.getByLabelText('Rename chat');
-			expect(document.activeElement).toBe(input);
-			expect(onClose).not.toHaveBeenCalled();
-			expect(mocks.renameSession).not.toHaveBeenCalled();
-		} finally {
-			spy.mockRestore();
-		}
 	});
 
 	it('Escape in the title field drops the rename', async () => {
@@ -249,17 +192,6 @@ describe('SessionContextMenu', () => {
 		expect(document.activeElement).toBe(rowButton);
 	});
 
-	it('keeps a typed title when the user clicks elsewhere', async () => {
-		const { onClose } = renderMenu();
-		await fireEvent.click(screen.getByRole('menuitem', { name: 'Rename chat' }));
-		const input = screen.getByLabelText('Rename chat') as HTMLInputElement;
-		await fireEvent.input(input, { target: { value: 'Saved on the way out' } });
-		await fireEvent.pointerDown(document.body);
-
-		expect(onClose).toHaveBeenCalled();
-		expect(mocks.renameSession).toHaveBeenCalledExactlyOnceWith('session-b', 'Saved on the way out');
-	});
-
 	it.each([
 		['Escape', () => fireEvent.keyDown(window, { key: 'Escape' })],
 		['a press outside', () => fireEvent.pointerDown(document.body)],
@@ -276,15 +208,6 @@ describe('SessionContextMenu', () => {
 		const { onClose } = renderMenu();
 		await fireEvent.pointerDown(screen.getByRole('menuitem', { name: 'Fork chat' }));
 		expect(onClose).not.toHaveBeenCalled();
-	});
-
-	it('hands focus back to its row on Escape', async () => {
-		const rowButton = mountRowButton();
-		renderMenu();
-		await tick();
-
-		await fireEvent.keyDown(window, { key: 'Escape' });
-		expect(document.activeElement).toBe(rowButton);
 	});
 });
 

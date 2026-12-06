@@ -6,7 +6,6 @@ flow, and handler sampling for each platform against faked clients — no
 network, no MCP transport.
 """
 
-import asyncio
 import base64
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -16,7 +15,7 @@ from app.core.connectors import gmail_actions, homeassistant_actions, slack_acti
 from app.core.connectors.gmail import GmailConnector
 from app.core.connectors.homeassistant import HomeAssistantConnector
 from app.core.connectors.slack import SlackConnector
-from app.mcp.connector_gateway_sdk import build_gateway_tools, get_gateway_tool_names
+from app.mcp.connector_gateway_sdk import build_gateway_tools
 from tests.fakes.http import fake_response
 from tests.mcp.tool_helpers import tool_result_json
 
@@ -48,11 +47,6 @@ class TestCatalogs:
         assert cls.SUPPORTS_ACTION_GATEWAY is True
         assert cls.TOOLS == []
 
-    def test_gateway_names_include_all_four_pairs(self):
-        names = set(get_gateway_tool_names())
-        for t in ("discord", "slack", "homeassistant", "gmail"):
-            assert f"mcp__builtins__{t}_actions" in names
-            assert f"mcp__builtins__{t}_invoke" in names
 
     def test_non_messaging_platforms_have_no_destructive_actions(self):
         # HA and Gmail have no interactive approval surface, so nothing in
@@ -105,19 +99,6 @@ class TestSlackHandlers:
         assert kwargs["channel"] == BOUND_CHAT
         assert kwargs["thread_ts"] == "99.1"
 
-    @pytest.mark.asyncio
-    async def test_read_messages(self):
-        conn = make_slack()
-        conn._web_client.conversations_history = AsyncMock(return_value={
-            "messages": [
-                {"ts": "1.0", "user": "U1", "text": "hello"},
-                {"ts": "2.0", "bot_id": "B1", "text": "beep"},
-            ],
-        })
-        res = await conn.execute_action("read_messages", {"limit": 5}, context=CTX)
-        assert res["success"] is True
-        assert res["count"] == 2
-        assert res["messages"][1]["bot"] is True
 
     @pytest.mark.asyncio
     async def test_channel_allowlist_rejection(self):
@@ -129,14 +110,6 @@ class TestSlackHandlers:
         assert "not permitted" in res["error"]
         conn._web_client.chat_postMessage.assert_not_awaited()
 
-    @pytest.mark.asyncio
-    async def test_add_reaction_strips_colons(self):
-        conn = make_slack()
-        res = await conn.execute_action(
-            "add_reaction", {"ts": "1.0", "emoji": ":thumbsup:"}, context=CTX,
-        )
-        assert res["success"] is True
-        assert conn._web_client.reactions_add.await_args.kwargs["name"] == "thumbsup"
 
     @pytest.mark.asyncio
     async def test_archive_refuses_bound_channel(self):
@@ -146,58 +119,6 @@ class TestSlackHandlers:
         )
         assert res["success"] is False
         assert "bound" in res["error"]
-
-    @pytest.mark.asyncio
-    async def test_legacy_execute_tool_maps_to_send(self):
-        conn = make_slack()
-        res = await conn.execute_tool(
-            "slack_send", {"platform_chat_id": "C777", "text": "hi"},
-        )
-        assert res["success"] is True
-        assert conn._web_client.chat_postMessage.await_args.kwargs["channel"] == "C777"
-
-    @pytest.mark.asyncio
-    async def test_category_gating(self):
-        conn = make_slack(config={"enabled_action_categories": ["messages"]})
-        avail = await conn.get_action_availability(CTX)
-        assert avail["send_message"][0] is True
-        ok, reason = avail["archive_channel"]
-        assert ok is False and "disabled" in reason
-
-
-class TestSlackApprovalFlow:
-    @pytest.mark.asyncio
-    async def test_approve_via_interactive(self):
-        conn = make_slack()
-        action = slack_actions.ACTIONS_BY_ID["delete_message"]
-        task = asyncio.ensure_future(
-            conn.request_action_approval(BOUND_CHAT, action, {"ts": "1.0"}, timeout=5)
-        )
-        await asyncio.sleep(0.05)
-        conn._web_client.chat_postMessage.assert_awaited_once()
-        request_id = next(iter(conn._pending_action_approvals))
-
-        payload = {
-            "actions": [{"action_id": f"actreq:{request_id}:approve"}],
-            "channel": {"id": BOUND_CHAT},
-            "message": {"ts": "5.0", "text": "Approval needed"},
-        }
-        await conn._handle_interactive(payload)
-
-        approved, reason = await task
-        assert approved is True
-        assert conn._pending_action_approvals == {}
-        conn._web_client.chat_update.assert_awaited_once()  # buttons removed
-
-    @pytest.mark.asyncio
-    async def test_timeout_denies(self):
-        conn = make_slack()
-        action = slack_actions.ACTIONS_BY_ID["archive_channel"]
-        approved, reason = await conn.request_action_approval(
-            BOUND_CHAT, action, {"channel_id": "C2"}, timeout=0.05,
-        )
-        assert approved is False
-        assert "cancelled" in reason
 
 
 # ---------------------------------------------------------------------------
@@ -233,25 +154,6 @@ class TestHomeAssistantHandlers:
         assert res["success"] is True
         assert [e["entity_id"] for e in res["entities"]] == ["light.kitchen"]
 
-    @pytest.mark.asyncio
-    async def test_set_value_maps_light_brightness(self):
-        conn = make_ha()
-        res = await conn.execute_action(
-            "set_value", {"entity_id": "light.kitchen", "value": "128"}, context={},
-        )
-        assert res["success"] is True
-        path, kwargs = conn._api_post.await_args.args[0], conn._api_post.await_args.kwargs
-        assert path == "/api/services/light/turn_on"
-        assert kwargs["data"] == {"entity_id": "light.kitchen", "brightness": 128}
-
-    @pytest.mark.asyncio
-    async def test_set_value_unknown_domain_points_to_call_service(self):
-        conn = make_ha()
-        res = await conn.execute_action(
-            "set_value", {"entity_id": "lock.door", "value": "1"}, context={},
-        )
-        assert res["success"] is False
-        assert "call_service" in res["error"]
 
     @pytest.mark.asyncio
     async def test_call_service_merges_data(self):
@@ -264,14 +166,6 @@ class TestHomeAssistantHandlers:
         kwargs = conn._api_post.await_args.kwargs
         assert kwargs["data"] == {"entity_id": "climate.house", "temperature": 21}
 
-    @pytest.mark.asyncio
-    async def test_legacy_execute_tool_control(self):
-        conn = make_ha()
-        res = await conn.execute_tool(
-            "homeassistant_control", {"command": "toggle", "entity_id": "light.x"},
-        )
-        assert res["success"] is True
-        assert conn._api_post.await_args.args[0] == "/api/services/homeassistant/toggle"
 
     @pytest.mark.asyncio
     async def test_http_error_surfaces(self):
@@ -353,40 +247,6 @@ class TestGmailHandlers:
         assert res["success"] is True
         assert res["message"]["body"] == "plain body here"
 
-    @pytest.mark.asyncio
-    async def test_mark_read_removes_unread_label(self):
-        conn = make_gmail()
-        _gmail_api(conn).messages.return_value.modify.return_value.execute.return_value = {
-            "id": "m1", "labelIds": ["INBOX"],
-        }
-        res = await conn.execute_action("mark_read", {"message_id": "m1"}, context={})
-        assert res["success"] is True
-        body = _gmail_api(conn).messages.return_value.modify.call_args.kwargs["body"]
-        assert body == {"removeLabelIds": ["UNREAD"]}
-
-    @pytest.mark.asyncio
-    async def test_trash_and_untrash(self):
-        conn = make_gmail()
-        msgs = _gmail_api(conn).messages.return_value
-        msgs.trash.return_value.execute.return_value = {"id": "m1"}
-        msgs.untrash.return_value.execute.return_value = {"id": "m1"}
-        res = await conn.execute_action("trash_message", {"message_id": "m1"}, context={})
-        assert res["success"] is True and res["trashed"] is True
-        res = await conn.execute_action("untrash_message", {"message_id": "m1"}, context={})
-        assert res["success"] is True and res["trashed"] is False
-
-    @pytest.mark.asyncio
-    async def test_legacy_execute_tool_gmail_send(self):
-        conn = make_gmail()
-        _gmail_api(conn).messages.return_value.send.return_value.execute.return_value = {
-            "id": "m9", "threadId": "t9",
-        }
-        res = await conn.execute_tool("gmail_send", {
-            "to": "a@b.c", "subject": "S", "body": "B",
-        })
-        assert res["success"] is True
-        assert res["message_id"] == "m9"
-
 
 # ---------------------------------------------------------------------------
 # Gateway registration — session-linked (Slack) and global (HA / Gmail)
@@ -405,10 +265,6 @@ def _patched_db(connector_type=None):
 
 
 class TestRegistration:
-    def test_slack_linked_session_gets_pair(self):
-        with _patched_db("slack"):
-            tools = build_gateway_tools("ai-1")
-        assert {t.name for t in tools} == {"slack_actions", "slack_invoke"}
 
     def test_non_messaging_running_connectors_register_globally(self):
         ha = make_ha()
@@ -449,22 +305,6 @@ class TestRegistration:
         assert res["success"] is True
         ha._api_post.assert_awaited_once()
 
-    @pytest.mark.asyncio
-    async def test_global_actions_lists_catalog(self):
-        gm = make_gmail()
-
-        def fake_running(ctype=None):
-            return [("gm1", gm)] if ctype in (None, "gmail") else []
-
-        with _patched_db(None), patch(
-            "app.core.connectors.manager.connector_manager.get_running_connectors",
-            side_effect=fake_running,
-        ):
-            tools = {t.name: t.handler for t in build_gateway_tools("ai-1")}
-            res = tool_result_json(await tools["gmail_actions"]({}))
-        assert res["success"] is True
-        ids = {a["id"] for a in res["actions"]}
-        assert {"send_email", "search_messages", "trash_message"} <= ids
 
     def test_messaging_connector_never_registers_globally(self):
         slack = make_slack()

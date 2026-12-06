@@ -331,19 +331,24 @@ def test_matrix_prints_exactly_the_six_step_outputs(only, expected_only, count, 
         assert parts == {} and len(shards) == count
 
 
-def _heaviest():
-    seconds = json.loads(ci.WEIGHTS.read_text())["seconds"]
-    name = max((n for n in seconds if (ci.JOURNEYS / n).is_file()), key=seconds.get)
-    assert seconds[name] > ci.PART_SECONDS
+def _heaviest(monkeypatch, tmp_path):
+    """No journey is heavy enough to split any more: weigh the one with the most cases as if it were."""
+    name = max(NAMES, key=lambda n: (len(ci.case_ids(ci.JOURNEYS / n)), n))
+    data = json.loads(ci.WEIGHTS.read_text())
+    data["seconds"][name] = ci.PART_SECONDS * 3
+    data["case_counts"][name] = len(ci.case_ids(ci.JOURNEYS / name))
+    weights = tmp_path / "journey_weights.json"
+    weights.write_text(json.dumps(data))
+    monkeypatch.setattr(ci, "WEIGHTS", weights)
     return name
 
 
 @pytest.mark.parametrize("event", ["push", "pull_request"])
-def test_only_a_pull_request_splits_a_heavy_selected_file(event, monkeypatch, capsys):
+def test_only_a_pull_request_splits_a_heavy_selected_file(event, monkeypatch, capsys, tmp_path):
     """A main push that selects one heavy file runs it whole (refresh-weights measures those)."""
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     monkeypatch.setenv("GITHUB_EVENT_NAME", event)
-    heavy = _heaviest()
+    heavy = _heaviest(monkeypatch, tmp_path)
     monkeypatch.setattr(ci, "event_selection", lambda event: ([heavy], "test", []))
     monkeypatch.setattr(ci, "already_proven", lambda key: None)
     assert ci.main(["matrix"]) == 0
@@ -356,7 +361,7 @@ def test_only_a_pull_request_splits_a_heavy_selected_file(event, monkeypatch, ca
     assert len(parts) >= 2 and len(shards) == len(parts)
     # Every case of the file exactly once, as the matrix job listed it.
     assert sorted(id for ids in parts.values() for id in ids) == sorted(ci.case_ids(ci.JOURNEYS / heavy))
-    buckets = ci.plan(ci.HOSTED_SHARDS, only=[heavy], parts=parts)
+    buckets = ci.plan(ci.HOSTED_SHARDS, weights_path=ci.WEIGHTS, only=[heavy], parts=parts)
     assert sorted(entry for bucket in buckets for entry in bucket) == sorted(parts)
     assert all(len(bucket) <= 1 for bucket in buckets)
 
@@ -414,8 +419,9 @@ def test_the_phone_plan_runs_every_phone_width_case_once_in_balanced_shards():
 
 
 def test_a_journey_whose_phone_cases_cannot_be_listed_still_runs_whole(monkeypatch):
-    names = ci.phone_journeys()[:3]
     listed = ci.phone_case_ids
+    # A journey that reads the flag but lists no phone-width case is in no shard.
+    names = [name for name in ci.phone_journeys() if listed(ci.JOURNEYS / name)][:3]
 
     def listing(path, timeout=60):
         if path.name == names[1]:

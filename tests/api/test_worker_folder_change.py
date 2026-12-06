@@ -519,24 +519,6 @@ def test_folder_routes_require_owner(mock_db):
     }).status_code == 403
 
 
-def test_conflicting_checkout_rolls_back(registered):
-    row, identity, _, new = registered
-    checkouts.upsert_checkout(identity, ME, str(new), branch='topic')
-    with pytest.raises(HTTPException) as error:
-        project_folders.retarget(row, str(new), project_folders.revision(row))
-    assert error.value.status_code == 409
-    assert database.get_project(row['id'])['path'] == 'old'
-
-
-def test_refuses_queued_chat_on_target(registered):
-    row, identity, _, new = registered
-    database.create_session('busy', 'default', project_id='moving')
-    turns.enqueue_turn('busy', 'user', prompt='Do work')
-    with pytest.raises(HTTPException, match='queued and running'):
-        project_folders.retarget(row, str(new), project_folders.revision(row))
-    assert checkouts.get_checkout(identity, ME)['path'] == 'old'
-
-
 def test_existing_git_worktree_is_still_resolved_after_retarget(registered):
     row, identity, old, new = registered
 

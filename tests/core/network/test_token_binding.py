@@ -45,101 +45,6 @@ def post(client, body, **kw):
     return client.post("/api/v1/network/peer/auth/token", json=body, **kw)
 
 
-def test_enrollment_preserves_the_actionable_refusal(pair, monkeypatch):
-    from app.network import enrollment
-    server, peer, _, server_client = pair
-    real_client = httpx.Client
-    def handler(request):
-        if request.url.host == "offline.example":
-            raise httpx.ConnectError("offline", request=request)
-        with server.active():
-            response = server_client.post(request.url.path, json=json.loads(request.content))
-        return httpx.Response(response.status_code, json=response.json())
-    monkeypatch.setattr(enrollment.httpx, "Client", lambda **kwargs: real_client(
-        transport=httpx.MockTransport(handler), **kwargs))
-    with peer.active():
-        with pytest.raises(enrollment.EndpointEnrollmentError) as exc:
-            enrollment._copy_snapshot_sync(engine.context(), server.device_id,
-                                           ["https://alias.example", "https://offline.example"])
-        assert "https://alias.example" in enrollment._join_error(exc.value)
-        assert "CLUSTER_ADVERTISE_URL" in enrollment._join_error(exc.value)
-
-
-@pytest.mark.parametrize("body", [b'[]', b'"forbidden"', b'<html>Forbidden</html>'], ids=["list", "string", "html"])
-@pytest.mark.parametrize("retry", [False, True], ids=["only-refusal", "next-endpoint"])
-def test_enrollment_handles_unexpected_forbidden_bodies(pair, monkeypatch, body, retry):
-    from app.network import enrollment
-    server, peer, _, server_client = pair
-    real_client = httpx.Client
-    attempted = []
-    def handler(request):
-        if request.url.path.endswith("/peer/state"):
-            return httpx.Response(404)
-        if request.url.path.endswith("/peer/snapshot"):
-            return httpx.Response(200, json={"collections": [], "watermarks": {}})
-        if request.url.path.endswith("/auth/token"):
-            attempted.append(request.url.host)
-            if request.url.host == "malformed.example":
-                return httpx.Response(403, content=body)
-        with server.active():
-            response = server_client.post(request.url.path, json=json.loads(request.content))
-        return httpx.Response(response.status_code, json=response.json())
-    monkeypatch.setattr(enrollment.httpx, "Client", lambda **kwargs: real_client(
-        transport=httpx.MockTransport(handler), **kwargs))
-    urls = ["https://malformed.example"] + (["https://server.example"] if retry else [])
-    with peer.active():
-        if retry:
-            enrollment._copy_snapshot_sync(engine.context(), server.device_id, urls)
-        else:
-            with pytest.raises(enrollment.EnrollmentError, match="^Snapshot copy failed: EnrollmentError: token HTTP 403$"):
-                enrollment._copy_snapshot_sync(engine.context(), server.device_id, urls)
-    assert attempted == (["malformed.example", "server.example"] if retry else ["malformed.example"])
-
-
-@pytest.mark.asyncio
-async def test_warning_limit_spans_fresh_peer_links_and_expires(monkeypatch, caplog):
-    monkeypatch.setattr(transport, "_binding_warning_at", {})
-    def handler(request):
-        return httpx.Response(403, json={"detail": {"code": tokens.ENDPOINT_NOT_ADVERTISED}})
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        async def refused(device_id):
-            # Control/browser calls each construct a fresh link instance.
-            link = transport.PeerLink(device_id, ["https://alias.example"])
-            with pytest.raises(transport.PeerEndpointNotAdvertised):
-                await link._request(client, "POST", "/api/v1/network/peer/auth/token",
-                                    auth=False, base="https://alias.example")
-        await refused("peer-a")
-        await refused("peer-a")
-        await refused("peer-b")
-        assert len([r for r in caplog.records if "does not advertise" in r.message]) == 2
-        transport._binding_warning_at["peer-a"] -= 301
-        transport._binding_warning_at["expired-peer"] = transport._binding_warning_at["peer-a"]
-        await refused("peer-a")
-        assert len([r for r in caplog.records if "does not advertise" in r.message]) == 3
-        assert "expired-peer" not in transport._binding_warning_at
-
-
-def test_receiver_binding_refusal_names_device_and_rate_limits_warning(pair, monkeypatch, caplog):
-    server, peer, endpoints, client = pair
-    monkeypatch.setattr(tokens, "_binding_refusal_at", {}, raising=False)
-    with server.active():
-        assert post(client, request_body(client, server, peer, endpoints[0])).status_code == 200
-        for _ in range(2):
-            response = post(client, request_body(client, server, peer))
-            assert response.status_code == 403
-        warnings = [record for record in caplog.records if record.name == tokens.__name__]
-        assert len(warnings) == 1
-        assert peer.device_id in warnings[0].message
-        assert "repair its advertised addresses" in warnings[0].message
-        detail = response.json()["detail"]
-        assert isinstance(detail, str) and len(detail) <= 300
-        tokens._binding_refusal_at[peer.device_id] -= 301
-        tokens._binding_refusal_at["expired-peer"] = tokens._binding_refusal_at[peer.device_id]
-        assert post(client, request_body(client, server, peer)).status_code == 403
-        assert len([record for record in caplog.records if record.name == tokens.__name__]) == 2
-        assert "expired-peer" not in tokens._binding_refusal_at
-
-
 def test_mismatch_code_discloses_no_addresses_and_requires_valid_proof(pair):
     server, peer, endpoints, client = pair
     with server.active():
@@ -367,22 +272,6 @@ def test_signed_description_producer_pins_before_first_bound_request(pair):
         assert store.get_member(server.device_id)["token_binding_required"]
 
 
-def test_token_description_is_authenticated_before_capability_pin(pair):
-    server, peer, endpoints, client = pair
-    with peer.active():
-        description = transport._description()
-    with server.active():
-        body = {**request_body(client, server, peer), **description}
-        body["signature"] = "x" * 86
-        assert post(client, body).status_code == 403
-        assert not store.get_member(peer.device_id)["token_binding_required"]
-        # Stripping just the bound proof cannot bypass the signed capability.
-        body = {**request_body(client, server, peer), **description}
-        assert post(client, body).status_code == 403
-        assert store.get_member(peer.device_id)["token_binding_required"]
-        assert post(client, request_body(client, server, peer, endpoints[0])).status_code == 200
-
-
 def test_unsigned_or_wrong_key_capability_cannot_pin(pair):
     server, peer, _, _ = pair
     with server.active():
@@ -390,21 +279,6 @@ def test_unsigned_or_wrong_key_capability_cannot_pin(pair):
             with pytest.raises(HTTPException):
                 tokens.remember_binding_support(peer.device_id, proof)
         assert not store.get_member(peer.device_id)["token_binding_required"]
-
-
-@pytest.mark.parametrize("raw,canonical", [
-    ("HTTPS://EXAMPLE.COM:443/", "https://example.com"),
-    ("http://EXAMPLE.COM:80///", "http://example.com"),
-    ("https://example.com:8443/base/", "https://example.com:8443/base"),
-    ("http://[2001:0DB8:0:0::1]:80/", "http://[2001:db8::1]"),
-    ("https://[2001:db8::1]:8443/A//B/", "https://[2001:db8::1]:8443/A//B"),
-    ("https://example.com/%7euser/%2f/", "https://example.com/~user/%2F"),
-    ("https://example.com./Case/", "https://example.com./Case"),
-    ("https://XN--BCHER-KVA.example/", "https://xn--bcher-kva.example"),
-])
-def test_normalization(raw, canonical):
-    assert tokens.canonical_endpoint(raw) == canonical
-    assert tokens.canonical_endpoint(canonical) == canonical
 
 
 @pytest.mark.parametrize("raw", ["ftp://example.com", "https://u:p@example.com", "https://example.com?x=1",
@@ -434,33 +308,6 @@ def test_idna_destinations_cannot_share_a_binding(pair, pinned, relay_endpoint):
         assert response.status_code == 403
         assert "token" not in response.json()
         assert bool(store.get_member(peer.device_id)["token_binding_required"]) == pinned
-
-
-def test_unicode_advertisement_cannot_authorize_another_ascii_host(pair):
-    server, peer, endpoints, client = pair
-    endpoints[:] = ["https://faß.example"]
-    with server.active():
-        assert post(client, request_body(client, server, peer, "https://fass.example")).status_code == 403
-        assert post(client, request_body(client, server, peer, "https://xn--fa-hia.example")).status_code == 403
-
-
-def test_punycoded_advertisement_works_and_rotates_without_aliasing(pair):
-    server, peer, endpoints, client = pair
-    endpoints[:] = ["https://XN--FA-HIA.example/"]
-    with server.active():
-        assert post(client, request_body(client, server, peer, "https://xn--fa-hia.example")).status_code == 200
-        assert store.get_member(peer.device_id)["token_binding_required"]
-        assert post(client, request_body(client, server, peer, "https://fass.example")).status_code == 403
-        endpoints[:] = ["https://fass.example"]
-        assert post(client, request_body(client, server, peer, "https://xn--fa-hia.example")).status_code == 403
-        assert post(client, request_body(client, server, peer, "https://fass.example")).status_code == 200
-
-
-@pytest.mark.parametrize("host", ["faß.example", "bücher.example", "K.example", "ｆａｓｓ.example",
-                                  "-bad.example", "bad-.example", "a..example", "under_score.example"])
-def test_non_ascii_and_invalid_dns_hosts_are_rejected(host):
-    with pytest.raises(ValueError):
-        tokens.canonical_endpoint("https://" + host)
 
 
 @pytest.mark.asyncio

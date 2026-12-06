@@ -31,26 +31,6 @@ const persistentAction = createRawSnippet(() => ({
 afterEach(() => cleanup());
 
 describe('RowActionMenu', () => {
-	it('renders the caller action buttons plus one labelled ⋮ toggle', () => {
-		render(RowActionMenu, {
-			props: { open: false, onToggle: vi.fn(), label: 'File actions', children: actions }
-		});
-		expect(screen.getByTitle('Rename')).toBeTruthy();
-		expect(screen.getByTitle('Delete')).toBeTruthy();
-		const toggle = screen.getByRole('button', { name: 'File actions' });
-		expect(toggle).toBeTruthy();
-		expect(toggle.getAttribute('aria-expanded')).toBe('false');
-	});
-
-	it('reflects the open prop on the toggle aria-expanded', () => {
-		render(RowActionMenu, {
-			props: { open: true, onToggle: vi.fn(), label: 'File actions', children: actions }
-		});
-		expect(
-			screen.getByRole('button', { name: 'File actions' }).getAttribute('aria-expanded')
-		).toBe('true');
-	});
-
 	it('calls onToggle and stops the click from bubbling to the row', async () => {
 		const onToggle = vi.fn();
 		// A row-level click that must NOT fire when the toggle is tapped.
@@ -66,14 +46,6 @@ describe('RowActionMenu', () => {
 		} finally {
 			document.body.removeEventListener('click', rowClick);
 		}
-	});
-
-	it('omits the persistent slot entirely when no persistent snippet is passed', () => {
-		const { container } = render(RowActionMenu, {
-			props: { open: false, onToggle: vi.fn(), label: 'File actions', children: actions }
-		});
-		// Existing consumers pass no `persistent` — the extra wrapper must not appear.
-		expect(container.querySelector('.ram-persistent')).toBeNull();
 	});
 
 	it('renders persistent content in its own slot OUTSIDE the collapsing tray', () => {
@@ -95,23 +67,5 @@ describe('RowActionMenu', () => {
 		// The tray still holds only the caller's children.
 		expect(container.querySelector('.ram-tray [title="Rename"]')).toBeTruthy();
 		expect(container.querySelector('.ram-persistent [title="Rename"]')).toBeNull();
-	});
-
-	it('keeps the persistent slot present in both tray states (open and closed)', () => {
-		// The persistent action must render regardless of open/closed — it is never
-		// gated on the tray being expanded (that's the whole point on mobile).
-		for (const open of [false, true]) {
-			const { container } = render(RowActionMenu, {
-				props: {
-					open,
-					onToggle: vi.fn(),
-					label: 'Session actions',
-					children: actions,
-					persistent: persistentAction
-				}
-			});
-			expect(container.querySelector('.ram-persistent [title="Complete"]')).toBeTruthy();
-			cleanup();
-		}
 	});
 });

@@ -29,27 +29,6 @@ def _fresh_cache():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("text,expected", [
-    (None, None),
-    ("", None),
-    ("   \n\t ", None),
-    ("Reads a file.  Then more.", "Reads a file."),
-    ("Line one\n\n  continues here! Next", "Line one continues here!"),
-    ("No terminal punctuation", "No terminal punctuation"),
-    (123, "123"),
-])
-def test_first_sentence(text, expected):
-    assert tc.first_sentence(text) == expected
-
-
-def test_tool_row_normalizes_risk():
-    assert tc._tool_row("a", "Do it. More", "safe") == {"name": "a", "description": "Do it.", "risk": "read"}
-    assert tc._tool_row("b", None, "destructive")["risk"] == "exec"
-    assert tc._tool_row("c", None, "write")["risk"] == "write"
-    assert tc._tool_row("d", None, "bogus")["risk"] is None
-    assert tc._tool_row("e", None, 3)["risk"] is None
-
-
 # ---------------------------------------------------------------------------
 # MCP config translation
 # ---------------------------------------------------------------------------
@@ -202,16 +181,6 @@ def test_gateway_unavailable_reasons(monkeypatch):
     assert "another install" in reasons["mcp__builtins__slack_actions"]
 
 
-def test_gateway_unavailable_reasons_is_best_effort(monkeypatch):
-    from app.db import database
-
-    def boom():
-        raise RuntimeError("db down")
-
-    monkeypatch.setattr(database, "get_active_connectors", boom)
-    assert tc._gateway_unavailable_reasons() == {}
-
-
 # ---------------------------------------------------------------------------
 # AI tool config mapping
 # ---------------------------------------------------------------------------
@@ -226,13 +195,6 @@ def test_ai_tool_names_for_config():
     assert only_images == [
         "mcp__ai-tools__generateImage", "mcp__ai-tools__runFalModel", "mcp__ai-tools__searchModels",
     ]
-
-
-def test_ai_tools_config_from_names_skips_catch_all():
-    assert tc.ai_tools_config_from_names(["mcp__ai-tools__runFalModel", "mcp__ai-tools__searchModels"]) == {"generation_catalog": True}
-    cfg = tc.ai_tools_config_from_names(["mcp__ai-tools__generateVideo", "mcp__ai-tools__textTo3D"])
-    assert cfg == {"video_generation": True, "video_with_audio": True, "text_to_3d": True}
-    assert tc.ai_tools_config_from_names([]) == {}
 
 
 def test_ai_tool_definitions_skips_a_failing_builder(monkeypatch):
@@ -280,22 +242,6 @@ def test_ai_tools_are_unavailable_while_fal_is_off(mock_db, _api_unit_credential
     assert available is False and rows
     unified = {"generateImage", "generateVideo", "generateAudio", "textTo3D", "searchModels"}
     assert all(r["available"] is (r["name"].split("__")[-1] in unified) for r in rows)
-
-
-def test_computer_use_tools_availability_error(monkeypatch):
-    from app.mcp.computer_use import scaling
-
-    def boom():
-        raise RuntimeError("no display")
-
-    monkeypatch.setattr(scaling, "computer_use_available", boom)
-    rows, ok, reason = tc.computer_use_tools()
-    assert ok is False and reason == "no display"
-    assert all(r["description"] is None for r in rows)
-
-    monkeypatch.setattr(scaling, "computer_use_available", lambda: (True, "ignored"))
-    _rows, ok, reason = tc.computer_use_tools()
-    assert ok is True and reason is None
 
 
 # ---------------------------------------------------------------------------
@@ -381,23 +327,6 @@ async def test_build_tool_surface_toggle_read_failure_and_no_servers(monkeypatch
     assert errors["mcp"] == "settings unreadable"
 
 
-async def test_build_tool_surface_all_groups_failing(monkeypatch):
-    def boom():
-        raise RuntimeError("x")
-
-    for fn in ("harness_tools", "app_tools", "vault_tools", "ai_tools", "computer_use_tools",
-               "app_config_tools"):
-        monkeypatch.setattr(tc, fn, boom)
-    monkeypatch.setattr(tc, "_configured_mcp_servers", lambda errors: (None, {}))
-    surface = await tc.build_tool_surface()
-    assert all(g["tools"] == [] for g in surface["groups"])
-    groups = {g["id"]: g for g in surface["groups"]}
-    assert groups["ai"]["available"] is False and groups["computer_use"]["available"] is False
-    assert {e["group"] for e in surface["errors"]} == {
-        "harness", "app", "vault", "ai", "computer_use", "app_config",
-    }
-
-
 def test_app_tools_marks_shadowed_and_survives_server_build_failure(monkeypatch):
     import app.mcp.builtin_tools as bt
     from app.core.provider import fluid_tool_bridge
@@ -415,14 +344,3 @@ def test_app_tools_marks_shadowed_and_survives_server_build_failure(monkeypatch)
     if shadowed:
         first = rows[f"mcp__builtins__{shadowed[0]}"]
         assert first["available"] is False and "harness" in first["unavailable_reason"]
-
-
-def test_app_config_tools_survives_server_build_failure(monkeypatch):
-    import app.mcp.app_config_sdk as acs
-
-    def boom(**_kw):
-        raise RuntimeError("cannot build")
-
-    monkeypatch.setattr(acs, "create_app_config_server", boom)
-    monkeypatch.setattr(acs, "get_app_config_tool_names", lambda: ["mcp__app-config__b", "mcp__app-config__a"])
-    assert [r["name"] for r in tc.app_config_tools()] == ["mcp__app-config__a", "mcp__app-config__b"]

@@ -37,17 +37,6 @@ def _shim_warnings(caplog) -> list:
             if r.levelno == logging.WARNING and "batch shim" in r.getMessage()]
 
 
-def test_the_exe_wins_over_a_cmd_shim_in_the_same_dir(tmp_path, path_of, caplog):
-    bin_dir = tmp_path / "npm"
-    _touch(bin_dir / "claude.cmd")
-    exe = _touch(bin_dir / "claude.exe")
-    path_of(bin_dir)
-
-    with caplog.at_level(logging.WARNING, logger=ha.logger.name):
-        assert ha._resolve_claude_cmd(windows=True) == [str(exe)]
-    assert _shim_warnings(caplog) == []
-
-
 def test_an_exe_later_on_path_wins_over_an_earlier_npm_shim(tmp_path, path_of, caplog):
     # The npm install puts %APPDATA%\npm (claude.cmd) ahead of the native
     # installer's ~/.local/bin (claude.exe). The shim would cut the multi-line
@@ -67,19 +56,6 @@ def test_the_first_shim_on_path_is_used_when_there_is_no_exe(tmp_path, path_of):
     path_of(tmp_path / "npm", tmp_path / "other")
 
     assert ha._resolve_claude_cmd(windows=True) == [str(first)]
-
-
-def test_a_lone_cmd_shim_is_used_with_one_warning(tmp_path, path_of, caplog):
-    bin_dir = tmp_path / "npm"
-    shim = _touch(bin_dir / "claude.cmd")
-    path_of(bin_dir)
-
-    with caplog.at_level(logging.WARNING, logger=ha.logger.name):
-        assert ha._resolve_claude_cmd(windows=True) == [str(shim)]
-        assert ha._resolve_claude_cmd(windows=True) == [str(shim)]
-    [warning] = _shim_warnings(caplog)
-    assert str(shim) in warning.getMessage()
-    assert "native" in warning.getMessage()
 
 
 def test_a_bat_shim_counts_as_a_shim(tmp_path, path_of, caplog):

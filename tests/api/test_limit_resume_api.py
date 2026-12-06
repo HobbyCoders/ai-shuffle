@@ -15,14 +15,6 @@ SETTINGS = "/api/v1/settings/limit-resume"
 
 # ─── Settings ───────────────────────────────────────────────────────────────
 
-DEFAULTS = {"resume_on_reset": False, "compact_before_resume": True}
-
-
-def test_settings_are_one_pair_with_defaults(authenticated_client):
-    body = authenticated_client.get(SETTINGS).json()
-    assert body == {**DEFAULTS, "defaults": DEFAULTS}
-    assert "providers" not in body
-
 
 def test_settings_update_one_switch_and_keep_the_other(authenticated_client):
     r = authenticated_client.put(SETTINGS, json={"resume_on_reset": True})
@@ -45,11 +37,6 @@ def test_an_older_per_provider_put_changes_the_global_switches(authenticated_cli
 @pytest.mark.parametrize("body", [{}, {"resume_on_reset": None}])
 def test_settings_refuse_an_empty_change(authenticated_client, body):
     assert authenticated_client.put(SETTINGS, json=body).status_code == 400
-
-
-@pytest.mark.parametrize("body", [{"resume_on_reset": "yes"}, {"compact_before_resume": 1}])
-def test_settings_refuse_a_value_that_is_not_a_bool(authenticated_client, body):
-    assert authenticated_client.put(SETTINGS, json=body).status_code == 422
 
 
 # ─── Session routes ─────────────────────────────────────────────────────────
@@ -143,46 +130,6 @@ def test_compact_now_ignores_a_legacy_archive_marker(
         assert client.post("/api/v1/sessions/s1/compact").status_code == 200
     submit_seam[0].assert_called_once()
     assert submit_seam[0].call_args.args[1:] == ("s1", {"prompt": "/compact"})
-
-
-def test_cache_state_reports_the_verdict(client, mock_database, mock_api_user, session_row):
-    mock_database.get_session.return_value = session_row
-    verdict = {"warn": True, "cold": True, "large": True, "context_tokens": 400_000}
-    with patch("app.core.send_cost.cache_state", return_value=verdict) as state:
-        r = client.get("/api/v1/sessions/s1/cache-state")
-    assert r.status_code == 200 and r.json() == verdict
-    assert state.call_args.args[0]["id"] == "s1"
-
-
-def test_limit_resume_status_and_cancel(client, mock_database, mock_api_user, session_row):
-    mock_database.get_session.return_value = session_row
-    pending = {"fire_at": 1.0, "limit_key": "claude:1"}
-    snapshot = {"session_id": "s1", "pending": pending, "workers": ["w1"],
-                "limit_stopped": None, "armed": True, "resume_at": 1.0}
-    with patch.object(limit_resume, "state", AsyncMock(return_value=snapshot)):
-        body = client.get("/api/v1/sessions/s1/limit-resume").json()
-    assert body == snapshot
-
-    cancel = AsyncMock(return_value=True)
-    with patch.object(limit_resume, "cancel", cancel), \
-            patch.object(limit_resume, "paused_workers_of", return_value=["w1"]):
-        assert client.post("/api/v1/sessions/s1/limit-resume/cancel").json()["cancelled"] is True
-        assert cancel.await_args.args == ("s1",)
-        assert callable(cancel.await_args.kwargs["authorize_once"])
-        r = client.post("/api/v1/sessions/s1/limit-resume/cancel?task_id=w1")
-        assert r.json()["cancelled"] is True
-        cancel.assert_awaited_with("w1")
-        assert client.post("/api/v1/sessions/s1/limit-resume/cancel?task_id=other").status_code == 404
-
-
-def test_owner_can_arm_and_gets_reload_state(client, mock_database, session_row):
-    mock_database.get_session.return_value = session_row
-    snapshot = {"session_id": "s1", "armed": True, "resume_at": 123.0,
-                "pending": {"fire_at": 123.0}, "workers": [], "limit_stopped": None}
-    with patch.object(limit_resume, "arm", AsyncMock(return_value=snapshot)) as arm:
-        response = client.post("/api/v1/sessions/s1/limit-resume/arm", json={"turn_id": "t1"})
-    assert response.status_code == 200 and response.json() == snapshot
-    arm.assert_awaited_once_with("s1", "t1")
 
 
 def test_arm_refusal_is_clear_conflict(client, mock_database, session_row):

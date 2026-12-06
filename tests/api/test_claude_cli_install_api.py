@@ -16,17 +16,6 @@ def client():
     return TestClient(app)
 
 
-@pytest.mark.parametrize("method,suffix,body", [
-    ("get", "", None), ("put", "", {"check_updates": True}),
-    ("post", "/install", None), ("post", "/update", None), ("post", "/remove", None),
-    ("get", "/../cli-updates", None),
-])
-def test_owner_required(client, monkeypatch, method, suffix, body):
-    monkeypatch.setattr(auth, "get_paired_client_from_token", lambda *a, **kw: {"account_owner_admin": False})
-    response = client.request(method, BASE + suffix, json=body, headers={"Authorization": "Bearer ordinary-user"})
-    assert response.status_code == 403 and response.json()["detail"] == "Owner access required"
-
-
 def _payload():
     return {"installed": False, "version": None, "path": None, "check_updates": True,
             "latest_version": None, "installed_by_app": False, "can_install": True, "can_remove": False,

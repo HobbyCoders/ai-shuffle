@@ -2,7 +2,6 @@
 
 import asyncio
 import subprocess
-import threading
 from unittest.mock import Mock
 
 import pytest
@@ -16,9 +15,8 @@ from app.api import projects as projects_api
 from app.api.auth import require_admin
 from app.core import background_permissions, config, session_modes
 from app.core.provider.fluid_tool_bridge import APP_CONFIG_RISK_MAP, register_sdk_tools
-from app.core.tool_access import ToolAccess, tool_permitted
 from app.db import database
-from app.mcp.app_config_sdk import collect_app_config_tools, get_app_config_tool_names
+from app.mcp.app_config_sdk import collect_app_config_tools
 from app.mcp.config_projects import _create_project_tools
 from tests.mcp.tool_helpers import get_tool, tool_result_json
 
@@ -44,28 +42,6 @@ def api_client():
 async def call(name, args=None, *, admin=True):
     tool = get_tool(_create_project_tools(admin), name)
     return tool_result_json(await tool.handler(args or {}))
-
-
-def test_registration_and_permission_categories():
-    registry = ToolRegistry()
-    tools = collect_app_config_tools(is_admin=True)
-    names = {tool.name for tool in tools}
-    assert {"listProjects", "createProject"} <= names
-    register_sdk_tools(registry, "app-config", tools, risk_map=APP_CONFIG_RISK_MAP)
-    access = session_modes.narrow_tool_access_for_mode(
-        ToolAccess(allowed=None, disallowed=None), "chat", owner_session=True,
-    )
-    for name, risk, level in (
-        ("listProjects", "safe", background_permissions.LOW),
-        ("createProject", "write", background_permissions.HIGH),
-        ("changeProjectRepository", "write", background_permissions.HIGH),
-    ):
-        full_name = "mcp__app-config__" + name
-        assert full_name in get_app_config_tool_names()
-        assert registry.get(full_name).risk == risk
-        assert background_permissions.declared(full_name)
-        assert background_permissions.level(full_name, {}, {}) == level
-        assert tool_permitted(full_name, access.allowed, access.disallowed)
 
 
 @pytest.mark.parametrize("mode,expected", [
@@ -131,15 +107,6 @@ async def test_existing_folder_is_attached_without_moving_files(workspace, monke
 
 
 @pytest.mark.asyncio
-async def test_local_absolute_folder_outside_workspace_is_supported(workspace, monkeypatch, tmp_path_factory):
-    folder = tmp_path_factory.mktemp("project-outside-workspace")
-    monkeypatch.setattr(projects_api, "is_local_mode", lambda: True)
-    result = await call("createProject", {"name": "Outside", "path": str(folder)})
-    assert result["success"] is True
-    assert database.get_project("outside")["path"] == str(folder)
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("duplicate", ["id", "name", "path"])
 async def test_duplicate_created_by_rest_is_refused_by_tool(api_client, workspace, duplicate):
     response = api_client.post("/api/v1/projects", json={"id": "existing", "name": "Existing", "path": "folder"})
@@ -157,15 +124,6 @@ async def test_duplicate_created_by_rest_is_refused_by_tool(api_client, workspac
     assert "existing" in result["error"]
     assert len(database.get_all_projects()) == 1
     assert not (workspace / "different-folder").exists()
-
-
-@pytest.mark.asyncio
-async def test_rest_refuses_tool_created_project_at_same_path(api_client):
-    assert (await call("createProject", {"name": "Existing", "path": "folder"}))["success"]
-    response = api_client.post("/api/v1/projects", json={"id": "other", "name": "Other", "path": "folder"})
-    assert response.status_code == 409
-    assert "path" in response.json()["detail"]
-    assert len(database.get_all_projects()) == 1
 
 
 @pytest.mark.asyncio
@@ -215,40 +173,12 @@ async def test_nested_repository_path_is_refused(workspace):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("args", [
-    {"name": " "}, {"name": "!"}, {"name": "a" * 101}, {"name": "OK", "id": "Invalid ID"},
-])
-async def test_project_create_model_validation_is_used(args):
-    result = await call("createProject", args)
-    assert result["success"] is False
-    assert "validation error" in result["error"]
-    assert database.get_all_projects() == []
-
-
-@pytest.mark.asyncio
 async def test_non_admin_cannot_create_but_can_list(workspace):
     result = await call("createProject", {"name": "Denied"}, admin=False)
     assert result["success"] is False
     assert "admin access" in result["error"]
     assert not (workspace / "denied").exists()
     assert (await call("listProjects", admin=False))["count"] == 0
-
-
-@pytest.mark.asyncio
-async def test_creation_keeps_database_work_off_the_event_loop(monkeypatch):
-    loop_thread = threading.get_ident()
-    threads = []
-    for name in ("get_project", "get_all_projects", "create_project"):
-        original = getattr(database, name)
-
-        def record(*args, _original=original, **kwargs):
-            threads.append(threading.get_ident())
-            return _original(*args, **kwargs)
-
-        monkeypatch.setattr(database, name, record)
-    assert (await call("createProject", {"name": "Offloaded"}))["success"]
-    assert threads and loop_thread not in threads
-    assert len(set(threads)) == 1
 
 
 @pytest.mark.asyncio

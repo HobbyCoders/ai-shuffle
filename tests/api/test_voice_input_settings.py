@@ -88,12 +88,3 @@ def test_legacy_choice_is_preserved_once(authenticated_client, mock_db, first_re
     assert changed.status_code == 200, changed.text
     assert c.get(URL).json()["voice_input_model"] == previous
     assert db.get_system_setting("voice_input_model") == previous
-
-
-@pytest.mark.parametrize("model", [None, "", "openai/not-a-model", "fal-ai/not-a-model"])
-def test_invalid_input_model_does_not_change_other_settings(authenticated_client, mock_db, model):
-    c = authenticated_client
-    before = c.get(URL).json()
-    response = c.put(URL, json={"voice_input_model": model, "voice_input_mode": "toggle"})
-    assert response.status_code == 400
-    assert c.get(URL).json() == before

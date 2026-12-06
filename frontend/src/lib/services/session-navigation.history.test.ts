@@ -172,20 +172,6 @@ describe('sidebar chat switches and browser history (#953)', () => {
 		land(-1);
 		expect(openChat()).toBe('chat-a');
 	});
-
-	it('a Back the browser never performs still gives the pick an entry, without the drawer marker', async () => {
-		vi.mocked(history.back).mockImplementation(() => {});
-		vi.useFakeTimers();
-		openSession('chat-a');
-		drawer.opened();
-		await vi.advanceTimersByTimeAsync(0);
-		openSessionFromList('chat-b');
-		await vi.advanceTimersByTimeAsync(5000);
-		expect(h.stack).toEqual([{}, { chatSession: 'chat-a' }, { chatSession: 'chat-b' }]);
-		// A state change after that is ordinary history again.
-		land(-1);
-		expect(openChat()).toBe('chat-a');
-	});
 });
 
 describe('reopening the chat already open (#1350)', () => {

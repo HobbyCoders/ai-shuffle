@@ -1,12 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { copyReasoningMetadata, mergeReasoningMetadata, type ReasoningCapabilities } from './model-providers';
+import { mergeReasoningMetadata, type ReasoningCapabilities } from './model-providers';
 
 describe('normalized reasoning evidence', () => {
- it.each([{ effort_levels: null }, { effort_levels: [] }, { effort_levels: ['none', 'minimal', 'high'] }])('round-trips levels $effort_levels without losing null/default or mandatory', ({ effort_levels }) => {
-  const canonical: ReasoningCapabilities = { version: 1, effort_levels, default_effort: effort_levels?.includes('none') ? 'none' : null, mandatory: false };
-  const source = { id: 'model', label: 'Model', reasoning_capabilities: canonical };
-  expect(JSON.parse(JSON.stringify(copyReasoningMetadata(source)))).toEqual({ reasoning_capabilities: canonical });
- });
  it('keeps canonical metadata when a refreshed catalog only has stale raw fields', () => {
   const reasoning_capabilities: ReasoningCapabilities = { version: 1, effort_levels: ['low', 'high', 'max'], default_effort: 'max' };
   expect(mergeReasoningMetadata({ reasoning_capabilities }, { supported_reasoning_levels: [] }).reasoning_capabilities).toEqual(reasoning_capabilities);

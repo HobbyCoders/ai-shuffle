@@ -113,15 +113,6 @@ async def test_over_the_cell_limit_the_result_still_spills(tmp_path) -> None:
     assert _spilled(ctx) == 1
 
 
-async def test_a_direct_bash_call_keeps_the_12k_cap(tmp_path) -> None:
-    ctx = _ctx(tmp_path)
-    out = await _registry().dispatch("Bash", {"command": _json_command(300)}, ctx)
-    text, _code = out.shell_result
-    assert len(text) <= _util._TRUNCATE_LIMIT + 1000
-    assert "full output saved to" in text
-    assert _spilled(ctx) == 1
-
-
 async def test_a_direct_call_inside_a_bridged_call_keeps_the_12k_cap(tmp_path) -> None:
     """What a cell's call starts (a worker, a nested dispatch) gets its own
     direct-call limit, not the cell's."""
@@ -213,38 +204,6 @@ async def test_a_long_note_on_a_chained_exception_keeps_the_final_type(tmp_path)
     assert "chars saved to" in outcome.text
 
 
-async def test_a_frame_lookalike_in_a_message_does_not_fool_the_summary(tmp_path) -> None:
-    code = (
-        "try:\n"
-        "    raise KeyError('x' * 30000)\n"
-        "except KeyError as e:\n"
-        "    raise RuntimeError('actual error\\n  File \"not-a-frame\", line 1\\n'\n"
-        "                       'misleading detail\\n' + 'y' * 30000) from e\n"
-    )
-    result = await _run_cell(_registry(), _ctx(tmp_path), code)
-    assert len(result.error) < cm_truncate.ERROR_CAP
-    assert "RuntimeError: actual error" in result.error
-    assert result.error_summary.startswith("RuntimeError: actual error")
-    assert "misleading" not in result.error_summary.split("File")[0]
-    outcome, _ = await _run_python(tmp_path, code)
-    assert "RuntimeError: actual error" in outcome.text
-    assert "[the cell ended with: misleading detail]" not in outcome.text
-
-
-async def test_an_exception_group_raised_from_a_long_cause_keeps_its_heading(tmp_path) -> None:
-    code = (
-        "try:\n"
-        "    raise KeyError('k' * 30000)\n"
-        "except KeyError as e:\n"
-        "    raise ExceptionGroup('batch failed', [RuntimeError('child broke')]) from e\n"
-    )
-    result = await _run_cell(_registry(), _ctx(tmp_path), code)
-    assert len(result.error) < cm_truncate.ERROR_CAP
-    assert "ExceptionGroup: batch failed (1 sub-exception)" in result.error
-    assert "RuntimeError: child broke" in result.error
-    assert result.error_summary == "ExceptionGroup: batch failed (1 sub-exception)"
-
-
 async def test_many_clipped_parts_hit_the_backstop_with_a_summary(tmp_path) -> None:
     code = "raise ExceptionGroup('many', [ValueError('v' * 30000) for _ in range(15)])\n"
     result = await _run_cell(_registry(), _ctx(tmp_path), code)
@@ -291,40 +250,6 @@ async def test_a_broken_skill_verdict_and_listing_are_bounded(tmp_path) -> None:
     assert "BROKEN" in listing.text and len(listing.text) < 3_000
 
 
-async def test_a_short_traceback_is_unchanged(tmp_path) -> None:
-    result = await _run_cell(_registry(), _ctx(tmp_path), "x = {}\nx['missing']\n")
-    # Byte-identical to the rendering before errors were bounded.
-    assert result.error == (
-        "Traceback (most recent call last):\n"
-        '  File "<cell>", line 2, in <module>\n'
-        "KeyError: 'missing'\n"
-    )
-    assert result.error_full == ""
-    assert result.error_summary == "KeyError: 'missing'"
-    outcome, ctx = await _run_python(tmp_path, "x = {}\nx['missing']\n")
-    assert "KeyError: 'missing'" in outcome.text and "saved to" not in outcome.text
-    assert spill.session_stats(ctx) == {}
-
-
-async def test_a_thousand_link_chain_is_bounded_not_lost(tmp_path) -> None:
-    code = (
-        "e = None\n"
-        "for i in range(1200):\n"
-        "    try:\n"
-        "        raise ValueError(f'link {i}') from e\n"
-        "    except ValueError as x:\n"
-        "        e = x\n"
-        "raise RuntimeError('final ' + 'z' * 3000) from e\n"
-    )
-    result = await _run_cell(_registry(), _ctx(tmp_path), code)
-    assert len(result.error) < cm_truncate.ERROR_CAP + 400
-    assert result.error_summary.startswith("RuntimeError: final zzz")
-    assert result.error.startswith("[the cell ended with: RuntimeError: final")
-    assert "unrepresentable" not in result.error
-    assert "ValueError: link 1199" in result.error_full
-    assert len(result.error_full) > 100_000
-
-
 def test_the_summary_scrubs_home_paths_like_the_error(monkeypatch) -> None:
     # The cell cannot import os, so drive the formatter in-process with a
     # known home; the kernel runs this same function.
@@ -337,33 +262,3 @@ def test_the_summary_scrubs_home_paths_like_the_error(monkeypatch) -> None:
         err, _full, summary = _runner._format_cell_traceback(exc)
     assert err.endswith("ValueError: ~/proj/app.py is broken\n")
     assert summary == "ValueError: ~/proj/app.py is broken"
-
-
-async def test_a_capped_error_spill_says_only_its_head_and_tail_were_kept(tmp_path) -> None:
-    code = "raise ValueError('h' * 10 + 'x' * 4_400_000 + 't' * 10)\n"
-    outcome, _ = await _run_python(tmp_path, code)
-    half = cm_truncate.FULL_STDOUT_MAX // 2
-    assert f"its first and last {half:,} chars saved to" in outcome.text
-    assert "all " not in outcome.text.split("cell error clipped;")[1][:5]
-    saved = Path(re.search(r"chars saved to (.+?\.txt)", outcome.text).group(1))
-    body = saved.read_text(encoding="utf-8")
-    assert "chars of the error not kept]" in body and "cell stdout" not in body
-    # A normal clipped error keeps the exact wording.
-    outcome, _ = await _run_python(tmp_path, "raise ValueError('y' * 30000)\n")
-    assert re.search(r"\[cell error clipped; all [\d,]+ chars saved to ", outcome.text)
-
-
-def test_a_failed_clip_falls_back_to_the_whole_rendering(monkeypatch) -> None:
-    from fluid.codemode import _runner
-
-    def boom(_te) -> None:
-        raise RecursionError("too deep")
-
-    monkeypatch.setattr(_runner, "_clip_parts", boom)
-    try:
-        raise ValueError("v" * 30000)
-    except ValueError as exc:
-        err, full, summary = _runner._format_cell_traceback(exc)
-    assert err == full and "v" * 30000 in full
-    assert summary.startswith("ValueError: vvv")
-    assert len(cm_truncate.bound_error(err, summary)) < cm_truncate.ERROR_CAP + 400

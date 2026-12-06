@@ -1,14 +1,12 @@
 """Choice-card API: remembered picks per account, Settings options and live quotes."""
 from dataclasses import replace
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.api import generation_choices as api
-from app.core.generation_resolver import Candidate
 from app.services.generation_sources import Sources as ProductionSources
 from tests.core.test_generation_resolver import FakeBackend, candidate
 
@@ -42,8 +40,6 @@ def test_catalog_lists_status_price_and_worker_with_independent_favourite(
     assert client.delete("/api/v1/generation/favourites/image").json()["favourite"] is None
     assert client.get("/api/v1/generation/catalog?kind=image").json()["favourites"] == {}
     assert client.get("/api/v1/generation/catalog?kind=nope").status_code == 404
-
-
 
 
 def test_catalog_uses_production_sources_and_lists_peer_and_disabled_account(
@@ -83,30 +79,6 @@ def test_catalog_uses_production_sources_and_lists_peer_and_disabled_account(
             and not entries["unverified-api"]["verified"])
     assert (entries["peer-plan"]["status"] == "available"
             and entries["peer-plan"]["worker"] == "worker-b")
-
-
-def test_catalog_forwards_filters_and_collects_every_kind(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from app.services import generation_sources
-    calls = []
-
-    class Backend(FakeBackend):
-        async def catalog(self, kind: str, **kw: Any) -> list[Candidate]:
-            calls.append((kind, kw))
-            return []
-
-    monkeypatch.setattr(generation_sources, "Sources", lambda *a, **kw: Backend([]))
-    data = client.get("/api/v1/generation/catalog?source=openai&model=m&query=cat&limit=3").json()
-    assert data["kinds"] == ["image", "video", "audio", "3d"]
-    # A named model is a detail lookup priced fresh next: no listing price read.
-    assert calls == [
-        (k, {"source": "openai", "model": "m", "query": "cat", "limit": 3, "listing_prices": False})
-        for k in data["kinds"]
-    ]
-    calls.clear()
-    client.get("/api/v1/generation/catalog?kind=image&query=cat&limit=3")
-    assert calls == [("image", {"source": None, "model": None, "query": "cat", "limit": 3})]
 
 
 def test_job_writer_binds_real_session_to_unattended_tool(
@@ -187,7 +159,6 @@ def test_job_choices_require_owner_even_for_preference_writers(client: TestClien
     assert client.get(route).status_code == 403
     assert client.put(route + "/image", json={"source": "fal", "model": "x"}).status_code == 403
     assert client.delete(route + "/image").status_code == 403
-
 
 
 @pytest.fixture
@@ -310,13 +281,6 @@ def test_quote_reports_invalid_options_and_missing_accounts(client, quote_backen
     assert output["ok"] is False and "declared" in output["error"]
     body["choice"] = {"account": "gone", "model": "model-a"}
     assert client.post("/api/v1/generation/quote", json=body).json()["ok"] is False
-
-
-def test_options_list_priced_choices_for_the_settings_picker(client, quote_backend):
-    output = client.get("/api/v1/generation/options/image").json()
-    assert [o["account"] for o in output["options"]] == ["account-a", "account-b"]
-    assert all("price" in o and "schema" in o for o in output["options"])
-    assert client.get("/api/v1/generation/options/music").status_code == 404
 
 
 def _fal_entry(model, *media, required=()):

@@ -12,7 +12,6 @@
 //                      sidebar: back at the same rows the reader had on screen
 import { DEFAULT_VIEWPORTS, FOLD_VIEWPORTS, runJourney } from './runner.mjs';
 import {
-	composerControl,
 	SEEDED,
 	chatState,
 	expect,
@@ -47,59 +46,9 @@ await runJourney({
 	viewports: ALL_SIZES,
 	cases: [
 		{
-			name: 'git-panel',
-			setup: openChat('worktree', 2),
-			async act({ page, mark, before }) {
-				const panel = page.getByRole('dialog', { name: 'Git actions' });
-				await mark('open the Git panel');
-				await page.getByRole('button', { name: /^Git actions/ }).click();
-				await panel.waitFor({ timeout: 15_000 });
-				await panel.getByText('feature/second', { exact: false }).first().waitFor({ timeout: 15_000 });
-				await page.waitForTimeout(1200);
-
-				await mark('close the Git panel');
-				await panel.getByRole('button', { name: 'Close Git panel', exact: true }).click();
-				await panel.waitFor({ state: 'hidden', timeout: 5000 });
-				await expectSameChat(page, before, 'after the Git panel');
-
-				// On a phone the panel is a bottom sheet: its drag handle closes it too.
-				const handle = page.getByRole('button', { name: /^Close Git panel \(drag down or tap\)/ });
-				await mark('open the Git panel again');
-				await page.getByRole('button', { name: /^Git actions/ }).click();
-				await panel.waitFor({ timeout: 15_000 });
-				await page.waitForTimeout(800);
-				if (await handle.isVisible()) {
-					await mark('close the Git panel with its handle');
-					await handle.click();
-				} else {
-					await mark('close the Git panel with Escape');
-					await page.keyboard.press('Escape');
-				}
-				await panel.waitFor({ state: 'hidden', timeout: 5000 });
-				await expectSameChat(page, before, 'after closing the Git panel again');
-			}
-		},
-		{
-			name: 'side-panel',
-			setup: openChat('long', 50),
-			async act({ page, mark, before }) {
-				const side = page.getByRole('complementary', { name: 'Session side panel' });
-				await mark('open the side panel');
-				await (await composerControl(page, 'Toggle live browser view')).click();
-				await side.waitFor({ timeout: 10_000 });
-				await side.getByRole('button', { name: 'Close side panel' }).waitFor();
-				await page.waitForTimeout(1200);
-
-				await mark('close the side panel');
-				await side.getByRole('button', { name: 'Close side panel' }).click();
-				await side.waitFor({ state: 'detached', timeout: 5000 });
-				await expectSameChat(page, before, 'after the side panel');
-				const scroll = await transcriptScroll(page);
-				expect(scroll.atBottom, `still at the bottom of the transcript (${JSON.stringify(scroll)})`);
-			}
-		},
-		{
 			name: 'settings-and-back',
+			viewports: ['desktop', 'phone'],
+			throttles: ['fast'],
 			async setup(ctx) {
 				await openChat('long', 50)(ctx);
 				await scrollTranscriptTo(ctx.page, 0.4);

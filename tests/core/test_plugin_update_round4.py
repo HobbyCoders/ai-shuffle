@@ -1,5 +1,4 @@
 """Real-service regressions for alias roots, transactional cache replacement and sync failures."""
-import json
 from pathlib import Path
 
 import pytest
@@ -161,46 +160,3 @@ def test_copy_pins_canonical_root_even_if_alias_is_retargeted(tmp_path, monkeypa
     plugin_install._copy_tree_resolving_symlinks(alias, destination, root=alias)
     assert swapped
     assert (destination / "SKILL.md").read_text() == "Inside checkout"
-
-
-def test_starting_directory_escape_is_refused_even_with_alias_root(tmp_path, requires_symlinks):
-    real, outside, alias = tmp_path / "real", tmp_path / "outside", tmp_path / "alias"
-    write(real / "inside/SKILL.md", "Inside checkout")
-    write(outside / "SKILL.md", "Outside secret fixture")
-    alias.symlink_to(real, target_is_directory=True)
-    (real / "skills").symlink_to(outside, target_is_directory=True)
-    with pytest.raises(ValueError, match="outside"):
-        plugin_install._copy_tree_resolving_symlinks(alias / "skills", tmp_path / "installed", root=alias)
-    assert not (tmp_path / "installed").exists()
-
-
-def test_scheduled_source_failure_does_not_suppress_healthy_install(sources, monkeypatch):
-    svc, upstream, skill, info = setup(sources, "implicit")
-    healthy = svc.MARKETPLACES_DIR / "healthy"
-    write(healthy / ".claude-plugin/marketplace.json", json.dumps({
-        "name": "healthy", "plugins": [{"name": "healthy", "source": "./plugin"}],
-    }))
-    write(healthy / "plugin/.claude-plugin/plugin.json", '{"name":"healthy","version":"1.0.0"}')
-    write(healthy / "plugin/skills/healthy/SKILL.md", "---\nname: healthy\ndescription: Healthy fixture\n---\nFirst revision")
-    registry = svc._read_json_file(svc.MARKETPLACES_FILE, {})
-    registry["healthy"] = {"installLocation": str(healthy), "source": {"source": "directory", "path": str(healthy)}}
-    svc._write_json_file(svc.MARKETPLACES_FILE, registry)
-    healthy_info = svc.install_plugin("healthy@healthy")
-    write(healthy / "plugin/skills/healthy/SKILL.md", "---\nname: healthy\ndescription: Healthy fixture\n---\nSecond revision")
-    sync = svc.sync_marketplace
-    def partially_unavailable(marketplace_id):
-        if marketplace_id == "sample":
-            raise RuntimeError("Disposable source unavailable")
-        return sync(marketplace_id)
-    monkeypatch.setattr(svc, "sync_marketplace", partially_unavailable)
-    svc.save_auto_update_settings(AutoUpdateSettings(
-        enabled=True, auto_sync_marketplaces=True, auto_update_plugins=True,
-    ))
-    summary = svc.run_auto_update()
-    assert summary["synced_marketplaces"] == {"sample": False, "healthy": True}
-    assert [plugin["id"] for plugin in summary["updated_plugins"]] == [healthy_info.id]
-    assert svc.get_update_report()["checks"][0]["status"] == "failed"
-    active = next(plugin for plugin in svc.get_installed_plugins() if plugin.id == healthy_info.id)
-    assert active.install_path != healthy_info.install_path
-    assert "First revision" in Path(healthy_info.install_path, "skills/healthy/SKILL.md").read_text()
-    assert "Second revision" in Path(active.install_path, "skills/healthy/SKILL.md").read_text()

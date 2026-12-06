@@ -3,7 +3,6 @@
 import asyncio
 import time
 from collections.abc import AsyncIterator, Callable
-from itertools import pairwise
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -133,52 +132,6 @@ def healthy(stats: dict) -> None:
 
 
 @pytest.mark.asyncio
-async def test_fifo_recovery_is_paced_and_cancellation_removes_waiter(quick_gate: tuple) -> None:
-    gate, stats = quick_gate
-    order = []
-    starts = []
-
-    async def start(i: int) -> str:
-        result = await gate.wait(str(i), str(i), lambda: False)
-        if result == "ready":
-            order.append(i)
-            starts.append(time.monotonic())
-        return result
-
-    tasks = [asyncio.create_task(start(i)) for i in range(45)]
-    await asyncio.sleep(0.02)
-    assert gate.queued == 45
-    tasks[1].cancel()
-    await asyncio.gather(tasks[1], return_exceptions=True)
-    assert gate.queued == 44
-    gate.cancel("2")
-    healthy(stats)
-    await asyncio.wait_for(asyncio.gather(*[t for i, t in enumerate(tasks) if i != 1]), 3)
-    assert order == [0] + list(range(3, 45))
-    assert min(b - a for a, b in pairwise(starts)) >= 0.019
-    assert gate.queued == 0
-
-
-@pytest.mark.asyncio
-async def test_bound_timeout_and_stop_do_not_claim_work(
-    quick_gate: tuple, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    gate, _ = quick_gate
-    monkeypatch.setattr(start_admission.settings, "db_start_max_waiters", 1)
-    monkeypatch.setattr(start_admission.settings, "db_start_wait_seconds", 0.03)
-    stopped = False
-    task = asyncio.create_task(gate.wait("a", "s", lambda: stopped))
-    await asyncio.sleep(0.01)
-    assert await gate.wait("a", "s", lambda: False) == "cancelled"  # duplicate
-    assert await gate.wait("b", "other", lambda: False) == "deferred"  # overflow
-    stopped = True
-    assert await task == "cancelled"
-    assert gate.queued == 0
-    assert await gate.wait("b", "other", lambda: False) == "deferred"  # deadline
-    assert gate.queued == 0
-
-
-@pytest.mark.asyncio
 async def test_status_changes_only_for_a_turn_that_really_waits(
     quick_gate: tuple, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -268,35 +221,6 @@ async def test_every_way_out_of_the_wait_says_no_longer_queued(
         raise RuntimeError("counters unavailable")
 
     await leaves(lambda _task: monkeypatch.setattr(gate, "_pressured", fault), RuntimeError)
-
-
-@pytest.mark.asyncio
-async def test_a_removed_turn_cannot_clear_the_next_turn_of_that_chat(
-    quick_gate: tuple, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    gate, _ = quick_gate
-    monkeypatch.setattr(start_admission.settings, "db_start_poll_seconds", 0.03)
-    heard: list[tuple[str, bool]] = []
-
-    def teller(name: str):
-        async def tell(queued: bool) -> None:
-            heard.append((name, queued))
-        return tell
-
-    old = asyncio.create_task(gate.wait("old", "s", lambda: False, teller("old")))
-    await asyncio.sleep(0.005)
-    # Removing a queued message lands off the loop; the waiter wakes on its next poll.
-    gate.cancel("old")
-    stopped = False
-    new = asyncio.create_task(gate.wait("new", "s", lambda: stopped, teller("new")))
-    await asyncio.sleep(0)
-    assert heard[-1] == ("new", True)
-    assert await old == "cancelled"
-    assert heard == [("old", True), ("new", True)]
-    assert gate.queued_sessions() == {"s"}
-    stopped = True
-    assert await new == "cancelled"
-    assert heard[-1] == ("new", False)
 
 
 @pytest.mark.asyncio

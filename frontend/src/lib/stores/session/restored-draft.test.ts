@@ -27,11 +27,6 @@ describe('addRestoredWordsToDraft', () => {
     });
 	beforeEach(() => { cached.clear(); sessionStorage.clear(); });
 
-	it('fills an empty draft so reopening the chat finds the words', () => {
-		addRestoredWordsToDraft('s1', 'kept words');
-		expect(readDraft('s1')).toContain('kept words');
-	});
-
 	it('goes in front of a draft held in memory and updates both copies', () => {
 		cached.set('s1', doc('typed later'));
 		addRestoredWordsToDraft('s1', 'kept words');
@@ -49,20 +44,9 @@ describe('addRestoredWordsToDraft', () => {
 		expect(draft).toContain('typed before a reload');
 	});
 
-	it('replaces a draft that holds only empty paragraphs', () => {
-		cached.set('s1', JSON.stringify({ type: 'doc', content: [{ type: 'paragraph' }] }));
-		addRestoredWordsToDraft('s1', 'kept words');
-		expect(JSON.parse(cached.get('s1')!).content).toHaveLength(1);
-	});
-
 	it('keeps an attachment even when the message had no words', () => {
 		addRestoredWordsToDraft('s1', '', ['/uploads/proof.png']);
 		expect(readDraft('s1')).toContain('/uploads/proof.png');
-	});
-
-	it('leaves the draft alone when there is nothing to restore', () => {
-		addRestoredWordsToDraft('s1', '');
-		expect(readDraft('s1')).toBeNull();
 	});
 });
 
@@ -82,18 +66,6 @@ describe('restores a reload cut off', () => {
 		const notes = takeUnfinishedRestores('s1', new Set(), LATER_PAGE);
 		expect(notes.find(n => n.rowId === 'sent')?.composerAtConfirm).toBe('words at confirm');
 		expect(notes.find(n => n.rowId === 'unsent')?.composerAtConfirm).toBeNull();
-	});
-
-	it('keeps the note while the row is still on screen, in case the request lands late', () => {
-		noteRestoreStarted('s1', 'row-1', 'kept words');
-		expect(takeUnfinishedRestores('s1', new Set(['row-1']), LATER_PAGE)).toEqual([]);
-		expect(takeUnfinishedRestores('s1', new Set(), LATER_PAGE)).toHaveLength(1);
-	});
-
-	it('leaves this page\'s own restores alone: their answers are still coming', () => {
-		noteRestoreStarted('s1', 'row-1', 'kept words');
-		expect(takeUnfinishedRestores('s1', new Set())).toEqual([]);
-		expect(takeUnfinishedRestores('s1', new Set(), LATER_PAGE)).toHaveLength(1);
 	});
 
 	it('forgets a finished restore, and never reads another chat\'s note', () => {

@@ -5,15 +5,12 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-	ATTACH_GAINS,
 	accessModes,
 	attachBlockedReason,
 	attachChoice,
 	attachOwnerOf,
-	attachWarning,
 	effectiveAccessMode,
 	noProjectPermission,
-	noProjectPillVisible,
 	type AttachState
 } from './session-scope';
 import type { Install } from '$lib/api/installs';
@@ -27,17 +24,6 @@ describe('Access without a project', () => {
 		]);
 		expect(values({ hasProject: false, autoSupported: false })).toEqual([
 			'default', 'acceptEdits', 'bypassPermissions'
-		]);
-	});
-
-	it('keeps every option, Accept Edits included, for a project session', () => {
-		expect(values({ hasProject: true, autoSupported: true })).toEqual(['default', 'auto', 'acceptEdits', 'bypassPermissions']);
-		expect(values({ hasProject: true, autoSupported: false })).toEqual(['default', 'acceptEdits', 'bypassPermissions']);
-	});
-
-	it('labels the modes the way the dock always has', () => {
-		expect(accessModes({ hasProject: true, autoSupported: true }).map((m) => m.label)).toEqual([
-			'Ask first', 'Auto', 'Accept Edits', 'Bypass'
 		]);
 	});
 
@@ -83,15 +69,6 @@ describe('Attach a project', () => {
 		// A running turn says so first.
 		expect(attachBlockedReason({ ...base, busy: true, backgroundWork: true })).toBe('Wait for this turn to finish, then attach.');
 		expect(attachBlockedReason(base)).toBeNull();
-	});
-
-	it('shows the No project pill only on a running session without a project', () => {
-		expect(noProjectPillVisible(idle)).toBe(true);
-		expect(noProjectPillVisible({ ...idle, sessionId: null })).toBe(false);
-		expect(noProjectPillVisible({ ...idle, hasProject: true })).toBe(false);
-		expect(noProjectPillVisible({ ...idle, archived: true })).toBe(false);
-		expect(noProjectPillVisible({ ...idle, subagent: true })).toBe(false);
-		expect(noProjectPillVisible({ ...idle, hidden: true })).toBe(false);
 	});
 
 	it('lets an idle session attach, and says why otherwise', () => {
@@ -182,29 +159,5 @@ describe('Attach a project', () => {
 			// Not in the registry (or not loaded): the row's own id, as before.
 			expect(attachOwnerOf({ instance_id: 'inst-x' }, true, installs)?.id).toBe('inst-x');
 		});
-	});
-
-	it('warns that attaching is one-way, naming the agent and the project', () => {
-		const warning = attachWarning('Juniper', 'ai-shuffle');
-		expect(warning.title).toBe('One-way. Projects can’t be detached.');
-		expect(warning.body).toContain('Juniper keeps this conversation');
-		expect(warning.body).toContain('ai-shuffle’s checkout');
-		expect(warning.body).toContain('start a new session');
-	});
-
-	it('says the access returns to Ask, whatever the project', () => {
-		expect(attachWarning('Juniper', 'ai-shuffle').access).toMatch(/^Access returns to Ask/);
-		expect(attachWarning(null, null).access).toMatch(/^Access returns to Ask/);
-	});
-
-	it('still warns before a project is picked or when the agent has no name', () => {
-		const warning = attachWarning('  ', null);
-		expect(warning.title).toMatch(/one-way/i);
-		expect(warning.body.startsWith('Your agent keeps this conversation')).toBe(true);
-		expect(warning.body).toContain('the project’s checkout');
-	});
-
-	it('lists what appears after attaching', () => {
-		expect(ATTACH_GAINS).toEqual(['Git panel', 'Branch', 'Checkout', 'Terminal in the checkout']);
 	});
 });

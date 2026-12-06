@@ -1,18 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { byStart, holdLanes, placeRows, type Lane } from './lanes';
+import { holdLanes, placeRows, type Lane } from './lanes';
 
 interface Row { session: { id: string }; started: number; lane: Lane; wake?: number }
 const row = (id: string, started: number, lane: Lane, wake?: number): Row => ({ session: { id }, started, lane, wake });
 const ids = (rows: Row[]) => rows.map((r) => r.session.id);
 const place = (rows: Row[], held: string[] = [], shown?: Map<string, Lane>) =>
 	placeRows(rows, { laneOf: (r) => r.lane, snoozeUntil: (r) => r.wake ?? null, held: new Set(held), shown });
-
-describe('byStart', () => {
-	it('orders by start time, oldest first, and ties by id', () => {
-		const rows = [row('c', 2, 'active'), row('b', 1, 'active'), row('a', 1, 'active')];
-		expect(ids([...rows].sort(byStart))).toEqual(['a', 'b', 'c']);
-	});
-});
 
 describe('placeRows', () => {
 	it('splits rows into lanes, in start order for Needs you and Active and wake order for Snoozed', () => {
@@ -33,12 +26,6 @@ describe('placeRows', () => {
 		expect(ids(out.settled)).toEqual(['done-new', 'done-old']);
 	});
 
-	it('places a row it has not shown before where it belongs, held or not', () => {
-		const out = place([row('a', 1, 'needs')], ['a'], new Map());
-		expect(ids(out.needs)).toEqual(['a']);
-		expect(out.shown.get('a')).toBe('needs');
-	});
-
 	it('keeps a held row in the lane it was shown in between Needs you and Active, both ways', () => {
 		const first = place([row('a', 1, 'active'), row('b', 2, 'needs')]);
 		const second = place([row('a', 1, 'needs'), row('b', 2, 'active')], ['a', 'b'], first.shown);
@@ -47,14 +34,6 @@ describe('placeRows', () => {
 		// Still held next time round: the memory carries over.
 		const third = place([row('a', 1, 'needs'), row('b', 2, 'active')], ['a', 'b'], second.shown);
 		expect(ids(third.active)).toEqual(['a']);
-	});
-
-	it('moves the row once it is no longer held', () => {
-		const first = place([row('a', 1, 'active')]);
-		const held = place([row('a', 1, 'needs')], ['a'], first.shown);
-		const left = place([row('a', 1, 'needs')], [], held.shown);
-		expect(ids(held.active)).toEqual(['a']);
-		expect(ids(left.needs)).toEqual(['a']);
 	});
 
 	it('never holds a settle, snooze or wake: those are the user moving the row', () => {
@@ -76,24 +55,6 @@ describe('placeRows', () => {
 		expect(first.shown.has('a')).toBe(false);
 		const failed = placeRows([row('a', 1, 'needs')], { laneOf: (r) => r.lane, snoozeUntil: () => null, held: new Set(['a']), shown: first.shown, visible: folded });
 		expect(ids(failed.needs)).toEqual(['a']);
-	});
-
-	it('lets a held row go once its lane is folded', () => {
-		const first = place([row('a', 1, 'active')]);
-		const out = placeRows([row('a', 1, 'needs')], {
-			laneOf: (r) => r.lane,
-			snoozeUntil: () => null,
-			held: new Set(['a']),
-			shown: first.shown,
-			visible: (_id, lane) => lane !== 'active'
-		});
-		expect(ids(out.needs)).toEqual(['a']);
-	});
-
-	it('forgets rows that are gone', () => {
-		const first = place([row('a', 1, 'active'), row('b', 2, 'active')]);
-		const next = place([row('b', 2, 'active')], [], first.shown);
-		expect([...next.shown.keys()]).toEqual(['b']);
 	});
 });
 

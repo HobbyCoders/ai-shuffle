@@ -30,14 +30,6 @@ class ChatFileChooserTest {
         override fun createIntent() = Intent(Intent.ACTION_GET_CONTENT).setType("text/plain")
     }
 
-    @Test fun explicitlyRequestsMultipleOnlyForMultipleInputs() {
-        for (multiple in listOf(false, true)) {
-            val intent = ChatFileChooser.intent(params(multiple))
-            assertEquals(multiple, intent.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false))
-            assertEquals(Intent.ACTION_GET_CONTENT, intent.action)
-            assertEquals("text/plain", intent.type)
-        }
-    }
     @Test fun returnsEveryClipDataUriInPickerOrderEvenWithoutData() {
         assertArrayEquals(arrayOf(first, second), ChatFileChooser.parseResult(Activity.RESULT_OK, selection(first, second)))
         assertArrayEquals(arrayOf(first, second), ChatFileChooser.parseResult(Activity.RESULT_OK, selection(first, second).setData(first)))

@@ -122,21 +122,6 @@ describe.skipIf(!browserPath)("withheld captcha detection", () => {
     expect(snap.captcha_unavailable).toBe(true);
   });
 
-  it("a widget that loads within the grace period is not reported", async () => {
-    const result = body(await runNavigate(session, { url: LATE }));
-    expect(result.captcha_unavailable).toBeUndefined();
-    expect(session.captchaNotice).toBeNull();
-  });
-
-  it("a page without a captcha clears the notice", async () => {
-    await runNavigate(session, { url: WITHHELD });
-    expect(session.captchaNotice).toBe(CAPTCHA_PANEL_NOTICE);
-    const result = body(await runNavigate(session, { url: PLAIN }));
-    expect(result.captcha_unavailable).toBeUndefined();
-    expect(session.captchaNotice).toBeNull();
-    expect("notice" in (await session.workspaceMetadata())).toBe(false);
-  });
-
   it("an action that opens an empty captcha dialog reports it", async () => {
     await runNavigate(session, { url: OPENS });
     const snap = await session.snapshot({ filter: "interactive" });

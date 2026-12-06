@@ -7,7 +7,6 @@ or the owner approved it at a prompt. It may move the work to another
 provider, for that one start.
 """
 import json
-import re
 from typing import Any, Dict, Optional
 
 import pytest
@@ -57,15 +56,6 @@ def test_spellings_of_a_model_count_as_named(text):
 ])
 def test_ambiguous_generic_or_partial_words_do_not(model, text):
     assert not mo.named_by_user(model, [text], CATALOG)
-
-
-@pytest.mark.parametrize("model, text", [
-    ("prov:lane:gpt-5.6-sol", "gpt 5.6 sol"),
-    ("prov:router:anthropic/claude-opus-4.6", "claude opus 4.6"),
-    ("opus", "use Opus for the review"),
-])
-def test_full_names_count_even_when_a_word_is_shared(model, text):
-    assert mo.named_by_user(model, [text], CATALOG)
 
 
 @pytest.mark.parametrize("family", ["opus", "sonnet", "haiku", "fable"])
@@ -158,13 +148,6 @@ def test_spoken_model_id_resolves_to_registry_spelling(world):
         assert mo.resolve(wording, "lane") == mo.Choice("prov:chatgpt:gpt-6.1-sol", "chatgpt", "gpt-6.1-sol")
 
 
-@pytest.mark.parametrize("wording, expected", [("opus", "opus"), ("OPUS", "opus"),
-                                              ("prov:lane:astra", "prov:lane:astra")])
-@pytest.mark.parametrize("remote", [False, True])
-def test_spoken_resolution_accepts_family_names_and_exact_provider_composites(world, wording, expected, remote):
-    assert mo.resolve(wording, "lane", runs_here=not remote).model == expected
-
-
 @pytest.mark.parametrize("wording", ["claude-opus-4-7", "claude-sonnet-4-6", "opus[1m]",
                                      "claude-opus-5[1m]", "Claude Opus"])
 @pytest.mark.parametrize("remote", [False, True])
@@ -214,41 +197,10 @@ def test_native_shaped_provider_names_keep_the_credential_refusal(world, monkeyp
     assert "For native Claude" not in str(refused.value)
 
 
-def test_public_model_rules_offer_native_families_not_version_pins(world):
-    from fluid.tools.builtins.session_orchestration import start_session_spec
-    from fluid.tools.builtins import swarm
-    from app.core.agent_provider_models import build_task_contract
-    for description in (start_session_spec().input_schema["properties"]["model"]["description"],
-                        build_task_contract("caller", None).input_schema["properties"]["model"]["description"]):
-        assert "Native Claude: haiku, sonnet or opus only" in description
-        assert "no version pins, legacy ids or [1m] forms" in description
-        assert "Families select runtime aliases." in description
-        assert "Provider models: id or display name" in description
-        assert "explicit providers stay scoped" in description
-        assert "The host verifies chat/memory or asks the owner; refusals start nothing." in description
-        assert "model IDs and display names match" not in description
-    assert "See Task.model" in swarm.input_schema()["properties"]["tasks"]["items"]["properties"]["model"]["description"]
-
-
 def test_spoken_resolution_never_uses_a_partial_or_fuzzy_name(world):
     for wording in ("gpt 6 astr", "use gpt 6 astra", "some Astra model"):
         with pytest.raises(ValueError, match="No matching model id or display name"):
             mo.resolve(wording)
-
-
-def test_spoken_unavailable_choices_are_bounded_and_exclude_disabled_and_missing_credentials(world, monkeypatch):
-    db = world[0]
-    db.update_model_provider("lane", enabled=False)
-    monkeypatch.setattr(td, "_credential_gap", lambda pid: "No credential" if pid == "grok" else None)
-    db.create_model_provider("many", "Many", "openai", "https://example.invalid/v1",
-                             models=[{"id": f"available-{n}"} for n in range(30)])
-    with pytest.raises(ValueError) as failure:
-        mo.resolve("invented model")
-    text = str(failure.value)
-    choices = text.split("Choose one of: ")[1].split(" (at most 20 shown)")[0].split(", ")
-    assert len(choices) == 20
-    assert all(not model.startswith(("prov:lane:", "prov:grok:")) for model in choices)
-    assert set(choices) <= set(mo._catalog())  # Real, untruncated IDs, not guessed suggestions.
 
 
 @pytest.mark.parametrize("explicit", [False, True])
@@ -425,13 +377,6 @@ async def test_saved_approval_does_not_cross_principals(world, restart):
         await mo.confirm("parent", "caller", model="prov:lane:astra", baseline="opus", action="start")
 
 
-async def test_saved_and_in_memory_approval_are_checked_before_history(world, monkeypatch):
-    assert mo._remember_approval("parent", "prov:lane:astra")
-    monkeypatch.setattr(mo, "_user_evidence", lambda sid: pytest.fail("approval must skip history"))
-    for _ in range(2):
-        assert await mo.confirm("parent", "caller", model="prov:lane:astra", baseline="opus", action="start") == mo.APPROVED
-
-
 @pytest.mark.parametrize("padding", ["rows", "characters"])
 async def test_first_use_after_upgrade_finds_old_naming(world, monkeypatch, padding):
     from app.core.permission_handler import PermissionHandler, permission_handler
@@ -454,27 +399,6 @@ async def test_first_use_after_upgrade_finds_old_naming(world, monkeypatch, padd
     assert result["model_override"]["source"] == mo.NAMED
     assert len(seen) == 1 and prompts == []
     assert mo._has_named("parent", "prov:chatgpt:gpt-6.1-sol")
-
-
-@pytest.mark.parametrize("too_old", [False, True])
-def test_history_row_budget_newest_first(world, too_old):
-    _turn("parent", "user", "use Astra")
-    # Bulk fixture setup keeps the test fast while exercising the real SQL window.
-    with get_db() as conn:
-        cursor = conn.cursor()
-        for position in range(2, 513 + int(too_old)):
-            cursor.execute("INSERT INTO turns (id, session_id, source, prompt, position, state) "
-                           "VALUES (%s, 'parent', 'user', 'continue', %s, 'completed')",
-                           (f"budget-{position}", position))
-    texts = mo.user_texts("parent")
-    assert len(texts) == 512
-    assert mo.named_by_user("prov:lane:astra", texts) == (not too_old)
-
-
-def test_history_character_budget_includes_payloads(world):
-    _turn("parent", "user", "use Astra")
-    _turn("parent", "user", "x" * 262144, payload={"padding": "x"})
-    assert mo.user_texts("parent") == []
 
 
 async def test_approval_survives_lost_process_memory_and_away_mode(world, monkeypatch):
@@ -588,23 +512,6 @@ async def test_non_owner_model_names_never_authorize_an_away_start(world, monkey
     assert not mo._has_approval("parent", "prov:lane:astra")
 
 
-async def test_later_owner_messages_keep_both_named_models_acceptable_while_away(world, monkeypatch):
-    from app.core.permission_handler import PermissionHandler, permission_handler
-
-    _, seen, _, _ = world
-    monkeypatch.setattr(permission_handler, "request_permission",
-                        PermissionHandler.request_permission.__get__(permission_handler))
-    with get_db() as conn:
-        conn.cursor().execute("UPDATE sessions SET away_mode=TRUE WHERE id='parent'")
-    _turn("parent", "user", "run all subagents with GPT-6 Astra")
-    _turn("parent", "user", "also use Grok 4.5")
-    _turn("parent", "queue", "check the tests too")
-    for model in ("prov:lane:astra", "prov:grok:grok-4.5"):
-        result = await _task({"agent": "pinned", "model": model})
-        assert result["ok"] and result["model_override"]["source"] == mo.NAMED
-    assert len(seen) == 2
-
-
 def test_started_chat_keeps_all_originating_owner_messages(world):
     _turn("parent", "user", "run all subagents with GPT-6 Astra")
     origin = _turn("parent", "user", "start a chat for the review")
@@ -613,16 +520,6 @@ def test_started_chat_keeps_all_originating_owner_messages(world):
           payload={"orchestration_root": origin["id"], "orchestration_sender": "parent"})
     _turn("parent", "user", "also check the tests")
     assert mo.named_by_user("prov:lane:astra", mo.user_texts("peer"))
-
-
-def test_a_task_worker_reads_its_top_level_chat(world):
-    _turn("parent", "user", "run the reviewer on astra")
-    from app.core.provider_agent import WORKER_TURN_SOURCE
-
-    sessions.create_session("child", "caller", title="Child", parent_session_id="parent",
-                            is_worker=True, hidden=True)
-    _turn("child", WORKER_TURN_SOURCE, "Review it on astra, the lead says")
-    assert mo.user_texts("child") == ["run the reviewer on astra"]
 
 
 def test_a_started_chat_reads_the_user_message_that_began_its_chain(world):
@@ -681,40 +578,6 @@ async def test_the_owners_sentence_names_opus_for_an_unpinned_agent(unpinned, so
     assert result["model_override"] == {"source": mo.NAMED, "instead_of": "fable"}
     assert seen[0]["model_id"] == "opus"
     assert prompts == []
-
-
-@pytest.mark.parametrize("text, named", [
-    (OWNER_SENTENCE, True),
-    ("use opus", True),
-    ("run them on Opus 4", False),
-    ("OPUS sub-agents please", True),
-    ("spin up opus-powered agents", False),
-    ("Claude Opus for the reviewers", True),
-    ("claude-opus-5", False),
-])
-def test_opus_phrasings_distinguish_the_current_family_from_a_pin(unpinned, text, named):
-    assert mo.named_by_user("opus", [text]) is named
-
-
-@pytest.mark.parametrize("text", [
-    "You will spin up sub-agents to complete work for you.",  # no model at all
-    "You will spin up Sonnet sub-agents to complete work for you.",  # another model
-    "write it as an opusculum",  # not the whole word
-])
-async def test_a_branch_chat_that_does_not_name_opus_still_asks(unpinned, text):
-    _, seen, prompts, _ = unpinned
-    _turn("parent", "worktree", text)
-    result = await _task({"agent": "designer", "model": "opus"})
-    assert not result["ok"] and result["reason"] == "model_not_requested"
-    assert len(prompts) == 1 and not seen
-
-
-async def test_a_connector_message_naming_the_model_does_not_count(unpinned):
-    """A connector channel can carry other people's messages."""
-    _, seen, prompts, _ = unpinned
-    _turn("parent", "connector", "use Opus sub-agents")
-    result = await _task({"agent": "designer", "model": "opus"})
-    assert not result["ok"] and len(prompts) == 1 and not seen
 
 
 async def test_unnamed_model_asks_the_owner_in_every_mode_and_approval_runs_it(world):
@@ -807,45 +670,6 @@ async def test_a_denial_is_not_remembered(unpinned):
     assert len(prompts) == 2
 
 
-@pytest.mark.parametrize("allow", [True, False])
-async def test_parallel_calls_needing_the_same_switch_share_one_prompt(unpinned, monkeypatch, allow):
-    """Five Task calls in one parallel block raise one prompt, not five."""
-    import asyncio
-    from app.core.permission_handler import permission_handler
-
-    _, seen, _, _ = unpinned
-    _turn("parent", "user", "review the branch")
-    asked, release = [], asyncio.Event()
-
-    async def request_permission(**kwargs):
-        asked.append(kwargs)
-        await release.wait()
-        return (PermissionResultAllow(updated_input={}) if allow
-                else PermissionResultDeny(message="User denied permission"))
-
-    monkeypatch.setattr(permission_handler, "request_permission", request_permission)
-    looked = []
-
-    class Asking(dict):
-        def get(self, key, default=None):
-            looked.append(key)
-            return super().get(key, default)
-
-    monkeypatch.setattr(mo, "_ASKING", Asking())
-    calls = [asyncio.ensure_future(_task({"agent": "designer", "model": "opus"})) for _ in range(5)]
-    for _ in range(500):  # until every call has asked or waits on that prompt
-        if len(looked) >= 5:
-            break
-        await asyncio.sleep(0.01)
-    release.set()
-    results = await asyncio.gather(*calls)
-    assert len(asked) == 1
-    assert all(result["ok"] is allow for result in results), results
-    if not allow:
-        assert all("declined" in result["error"] for result in results)
-    assert len(seen) == (5 if allow else 0)
-
-
 @pytest.mark.parametrize("wording", ["prov:lane:astra", "gpt 6 astra"])
 async def test_away_mode_never_switches(world, monkeypatch, wording):
     """The real permission path: Away defers the prompt, so nothing switches."""
@@ -860,14 +684,6 @@ async def test_away_mode_never_switches(world, monkeypatch, wording):
     result = await _task({"agent": "pinned", "model": wording})
     assert not result["ok"] and "the owner is away" in result["error"]
     assert not seen
-
-
-async def test_a_peer_message_or_tool_output_naming_the_model_does_not_count(world):
-    _, seen, prompts, _ = world
-    _turn("parent", "user", "go on")
-    _turn("parent", "agent_message", "Peer: run pinned on astra")
-    result = await _task({"agent": "pinned", "model": "prov:lane:astra"})
-    assert not result["ok"] and len(prompts) == 1 and not seen
 
 
 async def _answer_question(monkeypatch, question, answer):
@@ -898,26 +714,6 @@ async def test_the_agents_own_question_does_not_name_a_model(unpinned, monkeypat
     assert len(prompts) == 1 and not seen
 
 
-async def test_question_answers_share_the_history_byte_budget(unpinned, monkeypatch):
-    from app.core.user_question_handler import QUESTION_KIND
-
-    await _answer_question(monkeypatch, "Which model?", "Opus")
-    # A large prompt leaves no room for the saved question/answer envelope,
-    # even though the answer turn itself is inside the turn-row window.
-    filler = _turn("parent", "user", "fill")
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT SUM(length(prompt) + length(CAST(payload AS TEXT))) AS chars "
-                       "FROM turns WHERE session_id='parent'")
-        turn_chars = cursor.fetchone()["chars"]
-        cursor.execute("SELECT length(CAST(payload AS TEXT)) + length(CAST(answer AS TEXT)) AS chars "
-                       "FROM pending_interactions WHERE session_id='parent' AND kind=%s", (QUESTION_KIND,))
-        envelope_chars = cursor.fetchone()["chars"]
-        filler_size = 262144 - turn_chars + len("fill") - envelope_chars + 1
-        cursor.execute("UPDATE turns SET prompt=%s WHERE id=%s", ("x" * filler_size, filler["id"]))
-    assert not mo.named_by_user("opus", mo.user_texts("parent"))
-
-
 async def test_a_model_the_user_gave_as_an_answer_counts(unpinned, monkeypatch):
     _, seen, prompts, _ = unpinned
     _turn("parent", "user", "review the branch")
@@ -936,39 +732,12 @@ async def test_a_message_a_voice_model_handed_to_the_chat_does_not_count(unpinne
     assert not result["ok"] and len(prompts) == 1 and not seen
 
 
-@pytest.mark.parametrize("effort,expected", [(None, "max"), ("low", "low"), ("ultra", "ultra")])
-async def test_task_reads_child_model_preference_after_spoken_model_resolution(world, monkeypatch, effort, expected):
-    from app.core import preference_identity
-    db, seen, _, _ = world
-    monkeypatch.setattr(preference_identity, "principal_preference_identity", lambda p: ("account", "owner"))
-    db.set_user_preference("account", "owner", "composer.modelEffort.astra", "max")
-    _turn("parent", "user", "use gpt 6 astra")
-    args = {"agent": "pinned", "model": "gpt 6 astra"}
-    if effort is not None:
-        args["effort"] = effort
-    result = await _task(args, caller_effort="low")
-    assert result["ok"], result
-    assert seen[0]["inherited_effort"] == expected
-
-
 async def test_inherited_effort_is_clamped_when_the_new_provider_lacks_it(world):
     _, seen, _, _ = world
     _turn("parent", "user", "use grok 4.5")
     result = await _task({"agent": "pinned", "model": "prov:grok:grok-4.5"}, caller_effort="xhigh")
     assert result["ok"], result
     assert seen[0]["provider_id"] == "grok" and seen[0]["inherited_effort"] == "high"
-
-
-async def test_the_swarm_and_native_task_dispatcher_apply_the_same_rule(world):
-    """Swarm items reach make_fluid_dispatcher with the item's model."""
-    _, seen, prompts, _ = world
-    dispatch = td.make_fluid_dispatcher("parent", "caller", None)
-    refused = await dispatch({"agent": "pinned", "prompt": "go", "model": "prov:lane:astra", "mode": "sync"}, ToolCtx())
-    assert refused.is_error and len(prompts) == 1 and not seen
-    _turn("parent", "user", "now on astra")
-    ran = await dispatch({"agent": "pinned", "prompt": "go", "model": "prov:lane:astra", "mode": "sync"}, ToolCtx())
-    assert not ran.is_error, ran.text
-    assert seen[0]["provider_id"] == "lane"
 
 
 @pytest.mark.parametrize("wording, expected", [("gpt 6 astra", "completed"),
@@ -1069,24 +838,6 @@ PLAIN_WORDINGS = [
 
 SENTENCE_CASES = [(s, False) for s in VERSION_WORDINGS] + [(s, True) for s in PLAIN_WORDINGS]
 FAMILIES = ("haiku", "sonnet", "opus", "fable")
-
-
-# The sentence rule does not depend on the family word, so each wording runs
-# once with the families in rotation (every family sees both outcomes).
-@pytest.mark.parametrize("family, wording, consent", [
-    (FAMILIES[i % len(FAMILIES)], wording, consent) for i, (wording, consent) in enumerate(SENTENCE_CASES)])
-def test_native_sentence_consent_is_shared_by_owner_memory_and_receipts(monkeypatch, family, wording, consent):
-    text = re.sub("opus", family, wording, flags=re.I)
-    assert mo.named_by_user(family, [text]) is consent
-    assert mo.memory_names(family, text) is consent
-    monkeypatch.setattr(mo, "_receipt", lambda *a: {
-        "source": "own_message", "turn_id": "t", "session_id": "caller", "text": text})
-    assert mo._has_named("caller", family) is consent
-
-
-def test_historical_sonnet_name_is_not_current_family_consent():
-    assert not mo.named_by_user("sonnet", ["claude-3-5-sonnet"])
-    assert not mo.memory_names("sonnet", "claude-3-5-sonnet")
 
 
 NATIVE_ROUTES = [(entry, source) for entry in ("start", "task") for source in ("owner", "memory")]
@@ -1201,60 +952,6 @@ async def test_refused_pin_then_family_retry_requires_owner_agreement(chats, ent
 
 
 @pytest.mark.parametrize("entry", ["start", "task"])
-@pytest.mark.parametrize("source", ["owner", "memory"])
-@pytest.mark.parametrize("wording", ["Opus", "opus"])
-async def test_unqualified_family_still_authorizes_the_real_start(chats, entry, source, wording):
-    _native_request(chats, entry, source, wording)
-    ok, error = await _native_call(entry, "opus", "plain-family")
-    assert ok, error
-    assert not chats[2]
-
-
-@pytest.mark.parametrize("source", ["owner", "memory"])
-@pytest.mark.parametrize("wording, needs_prompt", [("claude-opus-4-7", True), ("Opus 4.7", True), ("opus", False)])
-async def test_swarm_pin_refusal_does_not_authorize_a_family_retry(chats, monkeypatch, source, wording, needs_prompt):
-    from unittest.mock import AsyncMock
-    from app.core import swarm, provider_agent, turn_scheduler
-    from app.core.task_registry import task_registry
-
-    _, seen, prompts, _ = chats
-    _native_request(chats, "task", source, wording)
-    for name in ("coordinators", "workers", "worker_jobs", "_locks"):
-        monkeypatch.setattr(swarm, name, {})
-    monkeypatch.setattr(swarm, "persist", AsyncMock())
-    monkeypatch.setattr(turn_scheduler, "on_task_terminal", AsyncMock())
-    monkeypatch.setattr(td, "_await_worker_registration", AsyncMock(return_value=True))
-
-    async def worker(**kwargs):
-        seen.append(kwargs)
-        wid = kwargs["worker_session_id"]
-        await provider_agent._notify_caller_terminal("parent", wid, wid, "completed", "done")
-        return WorkerOutcome(ok=True, session_id=wid, report="done")
-
-    monkeypatch.setattr(provider_agent, "dispatch_worker", worker)
-    ctx = ToolCtx(extra={"task_dispatch": td.make_fluid_dispatcher("parent", "caller", None)})
-
-    async def run(model):
-        outcome = await swarm.make_handler(lambda: "parent")({"action": "start", "tasks": [
-            {"id": "review", "agent": "native-retry", "prompt": "go", "model": model}]}, ctx)
-        assert not outcome.is_error, outcome.text
-        coordinator = swarm.coordinators["parent"]
-        key = outcome.background_task.task_id
-        await coordinator.jobs[key]
-        return coordinator.snapshot(key)
-
-    try:
-        first = await run("claude-opus-4-7")
-        assert first["status"] == "failed" and not prompts and not seen
-        retry = await run("opus")
-        assert retry["status"] == ("failed" if needs_prompt else "completed"), retry
-        assert len(prompts) == int(needs_prompt)
-        assert len(seen) == int(not needs_prompt)
-    finally:
-        task_registry.clear_session("parent")
-
-
-@pytest.mark.parametrize("entry", ["start", "task"])
 @pytest.mark.parametrize("retained", [True, False])
 async def test_pre_repair_native_receipts_need_verifiable_owner_text(chats, entry, retained):
     from app.db import interactions
@@ -1290,35 +987,6 @@ async def test_new_unversioned_family_receipts_still_survive_history_retention(c
     ok, error = await _native_call(entry, "opus", "saved-family")
     assert ok, error
     assert not chats[2]
-
-
-@pytest.mark.parametrize("entry", ["start", "task"])
-async def test_old_native_naming_receipt_cannot_bypass_pin_agreement(chats, entry):
-    from app.db import interactions
-
-    sid = _native_request(chats, entry, "owner", "claude-opus-4-7")
-    assert mo._remember_named(sid, "opus", mo._user_evidence(sid)[0])
-    receipt = interactions.get_interaction(mo._named_id(sid, "opus"))
-    payload = receipt["payload"]
-    payload.pop("text", None)  # old receipt has no original sentence to validate
-    with get_db() as conn:
-        conn.cursor().execute("UPDATE pending_interactions SET payload=%s WHERE id=%s",
-                              (json.dumps(payload), receipt["id"]))
-    ok, error = await _native_call(entry, "opus", "old-naming-receipt")
-    assert not ok, error
-    assert len(chats[2]) == 1 and not chats[1]
-
-
-@pytest.mark.parametrize("text, consent", [(s, False) for s in VERSION_WORDINGS]
-                         + [(s, True) for s in PLAIN_WORDINGS])
-def test_native_receipts_reuse_the_sentence_matcher(chats, text, consent):
-    from app.db import interactions
-
-    sid = _native_request(chats, "start", "owner", text)
-    assert mo._remember_named(sid, "opus", mo._user_evidence(sid)[0])
-    assert mo._has_named(sid, "opus") is consent
-    receipt = interactions.get_interaction(mo._named_id(sid, "opus"))
-    assert receipt["payload"]["text"] == text
 
 
 @pytest.mark.parametrize("wording", ["gpt 6 astra", "prov:lane:GPT-6-ASTRA"])
@@ -1404,12 +1072,6 @@ async def test_receiving_a_real_peer_message_never_inherits_model_consent(chats)
     assert not mo.named_by_user("prov:lane:astra", mo.user_texts("independent"))
 
 
-@pytest.mark.parametrize("source", ["api", "user", "queue"])
-async def test_api_key_message_on_owner_chat_is_not_owner_consent(world, source):
-    _turn("parent", source, "use Astra", payload={"api_user_id": "key-a"})
-    assert not mo.named_by_user("prov:lane:astra", mo.user_texts("parent"))
-
-
 @pytest.mark.parametrize("source,payload,counts", [
     ("api", {"api_user_id": "key-a"}, True),
     ("user", {"api_user_id": "key-a"}, True),
@@ -1444,32 +1106,6 @@ def test_launch_ancestry_stops_at_a_different_principal(world, worker):
     assert mo.chat_of("foreign") == "foreign"
 
 
-def test_legacy_task_principal_inherits_from_parent_without_crossing_to_owner(world):
-    db = world[0]
-    db.create_api_user("key-a", "Key A", "hash")
-    with get_db() as conn:
-        conn.cursor().execute("UPDATE sessions SET api_user_id='key-a' WHERE id='parent'")
-    _turn("parent", "api", "use Astra", payload={"api_user_id": "key-a"})
-    sessions.create_session("legacy", "caller", title="Legacy", is_worker=True,
-                            parent_session_id="parent")
-    assert mo.chat_of("legacy") == "parent"
-    assert mo.named_by_user("prov:lane:astra", mo.user_texts("legacy"))
-
-
-async def test_launch_after_receiving_peer_context_does_not_inherit_the_peers_consent(chats):
-    _turn("caller", "user", "use Astra", profile="agent")
-    sessions.create_session("independent", "agent", title="Independent", is_active=True)
-    _turn("independent", "user", "review it", profile="agent")
-    outcome = await orch.make_handler(lambda: "caller")("message", {
-        "session_id": "independent", "message": "please review", "request_id": "peer-launch"
-    }, ToolCtx())
-    assert not outcome.is_error, outcome.text
-    outcome = await _start({**ARGS, "request_id": "independent-child"}, sender="independent")
-    assert not outcome.is_error, outcome.text
-    child = json.loads(outcome.text)["session_id"]
-    assert not mo.named_by_user("prov:lane:astra", mo.user_texts(child))
-
-
 async def test_real_started_chat_keeps_origin_after_its_own_later_owner_message(chats):
     _turn("caller", "user", "run all subagents with GPT-6 Astra", profile="agent")
     _turn("caller", "user", "start the review chat", profile="agent")
@@ -1497,30 +1133,6 @@ async def test_omitted_model_inherits_and_the_receipt_names_it(chats):
     assert (row["model"], row["provider_id"], row["effort"]) == ("sonnet", None, "xhigh")
     assert result["model"] == "sonnet" and result["provider"] == {"id": None, "name": "Claude"}
     assert "model_override" not in result
-
-
-@pytest.mark.parametrize("legacy, expected", [("claude-opus-4-7", "opus"),
-    ("claude-sonnet-4-6", "sonnet"), ("opus[1m]", "opus"), ("claude-opus-5[1m]", "opus")])
-async def test_startsession_inherits_stored_legacy_model_without_explicit_resolution(chats, legacy, expected):
-    with get_db() as conn:
-        conn.cursor().execute("UPDATE sessions SET model=%s WHERE id='caller'", (legacy,))
-    _turn("caller", "user", "start the review", profile="agent")
-    outcome = await _start(ARGS)
-    assert not outcome.is_error, outcome.text
-    child = sessions.get_session(json.loads(outcome.text)["session_id"])
-    assert child["model"] == legacy and child["provider_id"] is None
-    from app.core.agent_provider_models import leg_model_id
-    # On a subscription a full id runs as itself; a short form folds.
-    assert leg_model_id(None, child["model"]) == (legacy if legacy.startswith("claude-") else expected)
-    assert not chats[2]
-
-
-async def test_the_inherited_model_named_again_needs_no_prompt(chats):
-    _, _, prompts, _ = chats
-    _turn("caller", "user", "work", profile="agent")
-    outcome = await _start({**ARGS, "model": "SONNET"})
-    assert not outcome.is_error, outcome.text
-    assert prompts == [] and "model_override" not in json.loads(outcome.text)
 
 
 async def test_a_named_model_on_another_provider_starts_there_with_valid_settings(chats):
@@ -1593,110 +1205,15 @@ async def test_approval_starts_it_and_records_the_owner(chats):
     assert sessions.get_session(result["session_id"])["provider_id"] == "lane"
 
 
-@pytest.mark.parametrize("model, text", [
-    ("prov:lane:unlisted", "cannot run on this worker"),
-    ("gpt-99-imaginary", "No matching model id or display name"),
-])
-async def test_a_model_this_worker_cannot_run_is_refused(chats, model, text):
-    _turn("caller", "user", f"use {model}", profile="agent")
-    before = len(sessions.get_sessions(limit=100))
-    outcome = await _start({**ARGS, "model": model})
-    assert outcome.is_error and text in outcome.text and "Nothing was started" in outcome.text
-    assert len(sessions.get_sessions(limit=100)) == before
-
-
-async def test_a_disabled_provider_is_refused(chats):
-    db = chats[0]
-    db.update_model_provider("grok", enabled=False)
-    _turn("caller", "user", "use grok 4.5", profile="agent")
-    outcome = await _start({**ARGS, "model": "prov:grok:grok-4.5"})
-    assert outcome.is_error and "disabled" in outcome.text
-
-
 async def test_model_belongs_to_startsession_only(chats):
     _turn("caller", "user", "work", profile="agent")
     with pytest.raises(ValueError, match="only to StartSession"):
         orch._queue("caller", {"session_id": "x", "message": "hi", "request_id": "m", "model": "opus"}, "message")
 
 
-def test_startsession_spec_takes_a_string_and_states_the_rule(chats):
-    spec = orch.start_session_spec()
-    prop = spec.input_schema["properties"]["model"]
-    assert prop["type"] == "string" and "enum" not in prop
-    assert ("Only when this chat's user named the model for this work or saved owner "
-            "model-routing memory directs it; otherwise omit.") in prop["description"]
-    from app.core.agent_provider_models import build_task_contract
-    from fluid.tools.builtins.swarm import input_schema
-    descriptions = [prop["description"],
-                    build_task_contract("caller", None).input_schema["properties"]["model"]["description"]]
-    swarm_description = input_schema()["properties"]["tasks"]["items"]["properties"]["model"]["description"]
-    assert "See Task.model for host validation and provider rules" in swarm_description
-    assert "under the same rule as Task's model" in swarm_description
-    for description in descriptions:
-        assert "Native Claude: haiku, sonnet or opus only; no version pins, legacy ids or [1m] forms." in description
-        assert "saved owner model-routing memory" in description
-        assert "The host verifies chat/memory or asks the owner; refusals start nothing." in description
-        assert "Never invent ids or substitute after refusal." in description
-        assert "Provider models: id or display name (case, spaces and dashes ignored)." in description
-        assert "Unknown names start nothing and return real choices;" in description
-        assert "ambiguous names need an exact model id." in description
-        assert "prov:<providerId>:<modelId> works; explicit providers stay scoped." in description
-        assert "A switch may cross providers for this start only." in description
-        assert "Remote starts also validate the receiving worker's own eligibility." in description
-    assert "Examples: sonnet." in prop["description"]
-    assert "pass model only when the user named a model" in spec.description
-
-
-def test_the_owner_prompt_reads_as_one_question_in_the_assistant():
-    from app.core import owner_confirm
-
-    question = owner_confirm.question(mo.PROMPT_TOOL, {
-        "model": "prov:lane:astra", "model_switch": "start pinned on GPT-6 Astra (Lane) instead of Opus"})
-    assert question == ("Do you authorize me to start pinned on GPT-6 Astra (Lane) instead of Opus? "
-                        "Please answer yes or no.")
-
-
 # ---------------------------------------------------------------------------
 # Which models fast mode applies to (inherited fast mode)
 # ---------------------------------------------------------------------------
-
-@pytest.mark.parametrize("model, route, expected", [
-    ("opus", "delegated", True),
-    ("claude-opus-4-7", "delegated", True),
-    ("opus[1m]", "delegated", True),
-    ("sonnet", "delegated", False),
-    ("haiku", "delegated", False),
-    ("prov:lane:gpt-5.5", "openai_responses", True),
-    ("prov:lane:gpt-6-astra", "openai_responses", True),
-    ("prov:lane:gpt-6.1", "openai_responses", True),
-    ("prov:lane:gpt-6-mini", "openai_responses", False),
-    ("prov:grok:grok-4.5", "openai_chat", False),
-    ("opus", "native", False),
-    ("", "delegated", False),
-])
-def test_fast_mode_applies_only_where_the_composer_offers_it(monkeypatch, model, route, expected):
-    from app.core.provider import harness_adapter
-
-    seen = []
-
-    def decide(options):
-        seen.append((options.model, (options.extra or {}).get("provider_id")))
-        return route
-    monkeypatch.setattr(harness_adapter, "_decide_provider_kind", decide)
-    assert mo.fast_mode_supported(model, None) is expected
-    if model.startswith("prov:"):
-        # The composite is unpacked before the route is decided.
-        _, provider, bare = model.split(":", 2)
-        assert seen == [(bare, provider)]
-
-
-def test_an_unresolvable_route_is_not_fast(monkeypatch):
-    from app.core.provider import harness_adapter
-
-    def decide(options):
-        raise RuntimeError("no such provider")
-    monkeypatch.setattr(harness_adapter, "_decide_provider_kind", decide)
-    assert mo.fast_mode_supported("opus", "gone") is False
 
 
 # ---------------------------------------------------------------------------

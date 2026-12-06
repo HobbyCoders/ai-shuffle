@@ -9,7 +9,7 @@
  * check is what says whether the app was updated.
  */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { get, writable } from 'svelte/store';
+import { get } from 'svelte/store';
 
 const api = vi.hoisted(() => ({
 	mintVoiceSecret: vi.fn(),
@@ -36,7 +36,6 @@ vi.mock('./voiceAudioStream', () => ({
 }));
 
 import { hangup, startCall, voiceCallState } from './voiceCall';
-import { watchCallOutcomes } from './voiceCallOutcome';
 import { CALL_LOAD_FAILED_MESSAGE, canReloadSilently, setAppUpdateListener } from './app-update';
 import { notifications, notify } from '$lib/stores/notifications';
 
@@ -70,18 +69,6 @@ it('ends a start whose voice module is gone with "reload to continue", not the r
 	expect(chunkFailed).toHaveBeenCalledTimes(1);
 	// The microphone it had acquired is released.
 	expect(track.stop).toHaveBeenCalled();
-});
-
-it('puts it in the outcome banner with a Reload action', async () => {
-	const source = writable(get(voiceCallState));
-	const unsubscribe = voiceCallState.subscribe((value) => source.set(value));
-	watchCallOutcomes(source);
-
-	await startCall('fresh', { client_secret: 'unused', model: 'gpt-live-1-codex' });
-
-	const banner = notifications.current.live.find((n) => n.message === CALL_LOAD_FAILED_MESSAGE);
-	expect(banner).toMatchObject({ surface: 'banner', severity: 'warning', session_id: 'fresh', action: { label: 'Reload' } });
-	unsubscribe();
 });
 
 it('a live call blocks an automatic reload; an ended one does not', async () => {

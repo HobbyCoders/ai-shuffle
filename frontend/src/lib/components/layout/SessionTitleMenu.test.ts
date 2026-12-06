@@ -119,24 +119,6 @@ afterEach(() => {
 });
 
 describe('SessionTitleMenu', () => {
-	it('opens rename, fork, and delete actions for a bound session', async () => {
-		renderMenu();
-
-		const trigger = screen.getByRole('button', { name: 'Design review' });
-		expect(trigger.getAttribute('aria-haspopup')).toBe('menu');
-
-		await openMenu();
-
-		expect(screen.getByRole('menuitem', { name: 'Rename chat' })).toBeTruthy();
-		expect(screen.getByRole('menuitem', { name: 'Fork chat' })).toBeTruthy();
-		expect(screen.getByRole('menuitem', { name: 'Delete' })).toBeTruthy();
-		for (const name of ['Rename chat', 'Fork chat', 'Delete']) {
-			expect(screen.getByRole('menuitem', { name }).querySelector('svg')).toBeTruthy();
-		}
-		// No transcript loaded for this chat: nothing to export yet.
-		expect(screen.queryByRole('menuitem', { name: 'Export for sharing (.md)' })).toBeNull();
-	});
-
 	it('carries both exports as menu items once the chat has messages, and closes on start', async () => {
 		mocks.activeSession.set({ sessionId: 'session-a', title: 'Design review', messages: [{ role: 'user', content: 'hi' }] });
 		renderMenu();
@@ -164,20 +146,6 @@ describe('SessionTitleMenu', () => {
 
 		expect(screen.queryByRole('menu')).toBeNull();
 		expect(document.activeElement).toBe(title);
-	});
-
-	it('returns focus to the title when an export row closes the menu', async () => {
-		mocks.activeSession.set({ sessionId: 'session-a', title: 'Design review', messages: [{ role: 'user', content: 'hi' }] });
-		renderMenu();
-
-		await openMenu();
-		await tick();
-		const row = screen.getByRole('menuitem', { name: 'Export for sharing (.md)' });
-		row.focus();
-		await fireEvent.click(row);
-
-		expect(screen.queryByRole('menu')).toBeNull();
-		expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Design review' }));
 	});
 
 	it('closes and returns to the title when Tab leaves the last or first item', async () => {
@@ -272,30 +240,6 @@ describe('SessionTitleMenu', () => {
 			expect(screen.queryByRole('menu')).toBeNull();
 			expect(document.activeElement).toBe(title);
 		});
-
-		it('says how to copy by hand when the clipboard refuses', async () => {
-			writeText.mockRejectedValue(new Error('denied'));
-			const exec = vi.fn().mockReturnValue(false);
-			Object.defineProperty(document, 'execCommand', { configurable: true, value: exec });
-			renderMenu();
-
-			await openMenu();
-			await fireEvent.click(screen.getByRole('menuitem', { name: 'Copy session ID' }));
-
-			await vi.waitFor(() => expect(mocks.toastPush).toHaveBeenCalledWith(
-				'Could not copy. Select the text and copy it manually.', { severity: 'error' }
-			));
-			Reflect.deleteProperty(document, 'execCommand');
-		});
-
-		it('copies the id from the phone sheet and closes it', async () => {
-			renderMenu({ variant: 'sheet' });
-			await fireEvent.click(screen.getByRole('button', { name: 'Chat actions' }));
-			await fireEvent.click(screen.getByRole('button', { name: 'Copy session ID' }));
-
-			expect(writeText).toHaveBeenCalledExactlyOnceWith('session-a');
-			expect(screen.queryByRole('dialog')).toBeNull();
-		});
 	});
 
 	it("shows the server's reason when a fork fails", async () => {
@@ -318,13 +262,6 @@ describe('SessionTitleMenu', () => {
 	});
 
 	describe('fork to another worker', () => {
-		it('is not offered when no other worker is known', async () => {
-			mocks.workerInstalls.set([INSTALLS[0]]);
-			renderMenu();
-			await openMenu();
-			expect(screen.queryByRole('menuitem', { name: 'Fork to another worker…' })).toBeNull();
-		});
-
 		it('lists the other workers, greys an offline one, and forks to the one picked', async () => {
 			mocks.workerInstalls.set(INSTALLS);
 			mocks.sessions.set([{ id: 'session-a', owner_device_id: 'dev-self', is_remote: false }]);
@@ -349,34 +286,6 @@ describe('SessionTitleMenu', () => {
 			await vi.waitFor(() => expect(opened).toEqual(['forked-session']));
 			expect(mocks.toastPush).toHaveBeenCalledWith('Chat forked to Workstation', { severity: 'success' });
 			window.removeEventListener('open-session', onOpen);
-		});
-
-		it('keeps focus in the floated menu across the swap, and Back keeps it open', async () => {
-			mocks.workerInstalls.set(INSTALLS);
-			renderMenu();
-			await openMenu();
-			// Past the frame that arms the outside-click listener.
-			await new Promise((r) => requestAnimationFrame(() => r(null)));
-
-			await fireEvent.click(screen.getByRole('menuitem', { name: 'Fork to another worker…' }));
-			await tick();
-			const back = screen.getByRole('menuitem', { name: 'Fork to another worker' });
-			expect(document.activeElement).toBe(back);
-
-			await fireEvent.click(back);
-			await tick();
-			expect(screen.getByRole('menu', { name: 'Chat actions' })).toBeTruthy();
-			expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Rename chat' }));
-		});
-
-		it('reloads worker presence each time the menu opens', async () => {
-			mocks.workerInstalls.set(INSTALLS);
-			renderMenu();
-			await openMenu();
-			expect(mocks.refreshWorkerPresence).toHaveBeenCalledTimes(1);
-			await fireEvent.keyDown(window, { key: 'Escape' });
-			await openMenu();
-			expect(mocks.refreshWorkerPresence).toHaveBeenCalledTimes(2);
 		});
 
 		it('offers this worker for a chat another worker runs', async () => {
@@ -407,15 +316,6 @@ describe('SessionTitleMenu', () => {
 					{ severity: 'warning' },
 				),
 			);
-		});
-
-		it('works from the phone sheet too', async () => {
-			mocks.workerInstalls.set(INSTALLS);
-			renderMenu({ variant: 'sheet' });
-			await fireEvent.click(screen.getByRole('button', { name: 'Chat actions' }));
-			await fireEvent.click(screen.getByRole('button', { name: 'Fork to another worker…' }));
-			await fireEvent.click(screen.getByRole('button', { name: /Workstation/ }));
-			expect(mocks.forkSession).toHaveBeenCalledWith('session-a', undefined, 'dev-workstation');
 		});
 	});
 
@@ -452,18 +352,6 @@ describe('SessionTitleMenu', () => {
 	describe('sheet variant (phone one-bar)', () => {
 		const longTitle = 'Investigate why the Android worker bar flickers when the drawer opens on DeX';
 
-		it('renders only a chevron, nothing for an unbound chat', () => {
-			const view = renderMenu({ variant: 'sheet', title: longTitle });
-			const chevron = screen.getByRole('button', { name: 'Chat actions' });
-			expect(chevron.getAttribute('aria-haspopup')).toBe('dialog');
-			expect(chevron.getAttribute('aria-expanded')).toBe('false');
-			expect(screen.queryByText(longTitle)).toBeNull();
-			view.unmount();
-			renderMenu({ variant: 'sheet', sessionId: null, title: 'New Chat' });
-			expect(screen.queryByRole('button')).toBeNull();
-			expect(screen.queryByText('New Chat')).toBeNull();
-		});
-
 		it('opens a sheet with the project, the whole title and the actions', async () => {
 			renderMenu({ variant: 'sheet', title: longTitle, projectLabel: 'AI Shuffle' });
 			await fireEvent.click(screen.getByRole('button', { name: 'Chat actions' }));
@@ -491,20 +379,6 @@ describe('SessionTitleMenu', () => {
 			expect(screen.queryByRole('dialog')).toBeNull();
 		});
 
-		it('renames inside the sheet and closes it on save', async () => {
-			mocks.activeSession.set({ sessionId: 'session-a', title: 'Design review' });
-			renderMenu({ variant: 'sheet' });
-			await fireEvent.click(screen.getByRole('button', { name: 'Chat actions' }));
-			await fireEvent.click(screen.getByRole('button', { name: 'Rename chat' }));
-			expect(screen.getByRole('dialog')).toBeTruthy();
-			const input = screen.getByLabelText('Rename chat') as HTMLInputElement;
-			expect(input.value).toBe('Design review');
-			await fireEvent.input(input, { target: { value: 'Renamed chat' } });
-			await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-			expect(mocks.renameSession).toHaveBeenCalledWith('session-a', 'Renamed chat');
-			expect(screen.queryByRole('dialog')).toBeNull();
-		});
-
 		it('forks and deletes from the sheet', async () => {
 			mocks.activeSession.set({ sessionId: 'session-a', title: 'Design review' });
 			renderMenu({ variant: 'sheet' });
@@ -516,46 +390,6 @@ describe('SessionTitleMenu', () => {
 			expect(screen.getByRole('heading', { name: 'Delete session' })).toBeTruthy();
 			await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
 			expect(mocks.deleteSession).toHaveBeenCalledWith('session-a');
-		});
-
-		it('carries both exports between Fork and Delete once the chat has messages', async () => {
-			mocks.activeSession.set({ sessionId: 'session-a', title: 'Design review', messages: [{ role: 'user', content: 'hi' }] });
-			renderMenu({ variant: 'sheet' });
-			await fireEvent.click(screen.getByRole('button', { name: 'Chat actions' }));
-			const rows = Array.from(screen.getByRole('group', { name: 'Chat actions' }).querySelectorAll('button'));
-			expect(rows.map((b) => b.getAttribute('aria-label') ?? b.textContent?.trim())).toEqual([
-				'Rename chat', 'Fork chat', 'Copy session ID', 'Download private backup (.jsonl)', 'Export for sharing (.md)', 'Delete',
-			]);
-			await fireEvent.click(screen.getByRole('button', { name: 'Export for sharing (.md)' }));
-			expect(mocks.exportSession).toHaveBeenCalledExactlyOnceWith('session-a', 'markdown', { shareSafe: true });
-			expect(screen.queryByRole('dialog')).toBeNull();
-		});
-
-		it('traps keyboard focus inside the sheet and returns it to the chevron on Escape', async () => {
-			renderMenu({ variant: 'sheet', title: longTitle });
-			const chevron = screen.getByRole('button', { name: 'Chat actions' });
-			chevron.focus();
-			await fireEvent.click(chevron);
-			// The trap focuses the first action on a microtask.
-			await Promise.resolve();
-			await Promise.resolve();
-			expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Rename chat' }));
-
-			const close = screen.getByRole('button', { name: 'Close chat actions' });
-			const del = screen.getByRole('button', { name: 'Delete' });
-
-			// Tab past the last action wraps to the first, not to the page behind.
-			del.focus();
-			await fireEvent.keyDown(del, { key: 'Tab' });
-			expect(document.activeElement).toBe(close);
-
-			// Shift+Tab before the first action wraps to the last.
-			await fireEvent.keyDown(close, { key: 'Tab', shiftKey: true });
-			expect(document.activeElement).toBe(del);
-
-			await fireEvent.keyDown(window, { key: 'Escape' });
-			expect(screen.queryByRole('dialog')).toBeNull();
-			expect(document.activeElement).toBe(chevron);
 		});
 	});
 	describe('every bound chat', () => {

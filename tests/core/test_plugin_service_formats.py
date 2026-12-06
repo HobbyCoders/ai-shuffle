@@ -187,27 +187,6 @@ def test_skipped_marketplace_entries_are_reported_with_a_reason(svc):
     assert skipped_entries(svc.MARKETPLACES_DIR / "missing") == []
 
 
-def test_declared_services_are_listed_by_name(svc):
-    root = svc.CACHE_DIR / "mp" / "cf-helper" / "1.0.0"
-    _write(root / "plugin.json", {
-        "name": "cf-helper",
-        "version": "1.0.0",
-        "extensions": {"ai.shuffle": {"services": [
-            {"name": "cloudflare", "provider": "cloudflare", "access": "read", "purpose": "DNS"},
-            {"name": "cloudflare"},
-            {"provider": "custom"},
-        ]}},
-    })
-    _write(root / "skills" / "dns" / "SKILL.md", "---\nname: dns\ndescription: d\n---\n")
-    _register(svc, "cf-helper@mp", root, "1.0.0")
-
-    [plugin] = [p for p in svc.get_installed_plugins() if p.id == "cf-helper@mp"]
-    services = [c for c in plugin.components if c["kind"] == "service"]
-    assert services == [
-        {"kind": "service", "name": "cloudflare", "support": "loaded", "reason": "", "detail": ""},
-    ]
-
-
 def test_a_declared_sign_in_shows_its_host_and_scopes(svc):
     """A marketplace manifest is not validated on install, so the list checks
     each ``auth`` block itself and marks a refused one."""

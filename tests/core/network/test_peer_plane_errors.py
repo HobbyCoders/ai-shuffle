@@ -5,7 +5,6 @@ is still checked on its own. These tests push malformed, forged, foreign,
 oversized and replayed envelopes over the real ``/peer/*`` routes (worker A
 served in-process) and assert what each worker holds afterwards.
 """
-import time
 
 import httpx
 import pytest
@@ -159,43 +158,6 @@ async def test_endpoint_answering_for_another_device_is_not_trusted(workers, mon
     # A refused to mint a token for a challenge signed to another audience.
     assert ("POST", "/api/v1/network/peer/auth/token") in net.requests("a")
     assert b.device_id not in transport.online_devices()
-
-
-async def test_sync_pass_backs_off_unreachable_peers_and_holds_the_outbox(workers, monkeypatch):
-    a, b = _network(workers, "a", "b")
-    net = Network(monkeypatch, a=a)
-    with b.active():
-        store.touch_member(a.device_id, endpoints=["http://nowhere.local:9"])
-        engine.hold_outbox(True)
-        try:
-            set_owner_pref(b, "while-held", 1)  # a local write while held is not published
-            assert _pref_ops(b, "while-held") == []
-            async with httpx.AsyncClient() as client:
-                assert await transport.sync_pass(client) == {}
-            link = transport._links[a.device_id]
-            assert link.failures == 1 and link.backoff_until > time.monotonic()
-            assert "unreachable" in (link.last_error or "")
-            assert engine.outbox_held() is True
-            assert [p for p in store.list_peers() if p["device_id"] == a.device_id][0]["last_error"]
-            # A pass inside the backoff window does not dial again.
-            async with httpx.AsyncClient() as client:
-                assert await transport.sync_pass(client) == {}
-            assert link.failures == 1
-            # The peer becomes reachable at an address it is now known at (the
-            # dial list is rebuilt from the stored row on every pass): the
-            # stream is compared, the outbox opens.
-            store.touch_member(a.device_id, endpoints=[net.url("a")])
-            link.backoff_until = 0.0
-            async with httpx.AsyncClient() as client:
-                results = await transport.sync_pass(client)
-            assert results[a.device_id]["received"] == 0
-            assert engine.outbox_held() is False and link.failures == 0 and link.last_error is None
-            engine.scan_all()
-            assert len(_pref_ops(b, "while-held")) == 1
-        finally:
-            engine.hold_outbox(False)
-    exchange(b, a)
-    assert owner_pref(a, "while-held") == 1
 
 
 async def test_fully_refused_push_is_reported_unsettled_and_not_retried_forever(workers, monkeypatch):

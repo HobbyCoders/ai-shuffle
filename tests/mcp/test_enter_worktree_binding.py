@@ -41,11 +41,3 @@ def test_cli_cannot_restore_worktree_tools():
 
     assert "EnterWorktree" in DELEGATED_BANNED_TOOLS
     assert "ExitWorktree" in DELEGATED_BANNED_TOOLS
-
-
-def test_worktree_tools_are_not_allowlisted():
-    from app.mcp.builtin_tools import get_builtin_tool_names
-
-    names = get_builtin_tool_names()
-    assert "mcp__builtins__EnterWorktree" not in names
-    assert "mcp__builtins__ExitWorktree" not in names

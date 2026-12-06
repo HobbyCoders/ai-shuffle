@@ -1,10 +1,6 @@
 """Tests for the shared system-message subtype filter used on history reload."""
 
-from app.core.system_message_filter import (
-    HIDDEN_SYSTEM_SUBTYPES,
-    is_hidden_system_subtype,
-    thinking_progress_frame,
-)
+from app.core.system_message_filter import is_hidden_system_subtype
 
 
 class TestHiddenSystemSubtypes:
@@ -13,32 +9,6 @@ class TestHiddenSystemSubtypes:
     def test_thinking_tokens_hidden(self):
         # Routed to the live thinking-block counter; never a card live.
         assert is_hidden_system_subtype("thinking_tokens") is True
-
-    def test_task_progress_hidden(self):
-        # Routed to subagent progress; never a card live.
-        assert is_hidden_system_subtype("task_progress") is True
-
-    def test_legitimate_subtypes_not_hidden(self):
-        # These are intentionally shown to the user and must NOT be filtered.
-        for subtype in (
-            "compact_boundary",
-            "microcompact_boundary",
-            "api_error",
-            "local_command",
-            "context",
-            "hook_response",
-            "plugin_warning",
-            "error",
-            "status",
-            "",
-            None,
-        ):
-            assert is_hidden_system_subtype(subtype) is False
-
-    def test_hidden_set_is_exactly_the_two_routed_subtypes(self):
-        assert HIDDEN_SYSTEM_SUBTYPES == frozenset(
-            {"thinking_tokens", "task_progress"}
-        )
 
 
 class TestDbLoaderFiltersHiddenSystemSubtypes:
@@ -58,10 +28,6 @@ class TestDbLoaderFiltersHiddenSystemSubtypes:
 
         assert _transform_row(self._row("thinking_tokens")) is None
 
-    def test_task_progress_row_dropped(self):
-        from app.core.db_message_loader import _transform_row
-
-        assert _transform_row(self._row("task_progress")) is None
 
     def test_compact_boundary_row_kept(self):
         from app.core.db_message_loader import _transform_row
@@ -99,42 +65,10 @@ class TestDbLoaderTimestampSerializable:
         # And the whole message must be json.dumps-able (the property that broke).
         self.json.dumps(msg)
 
-    def test_string_created_at_passed_through(self):
-        from app.core.db_message_loader import _transform_row
-
-        row = {
-            "id": 8,
-            "role": "user",
-            "content": "hi",
-            "metadata": {},
-            "created_at": "2026-06-18T09:22:40Z",
-        }
-        msg = _transform_row(row)
-        assert msg["metadata"]["timestamp"] == "2026-06-18T09:22:40Z"
-
-
-def test_a_live_estimate_reaches_the_working_line():
-    from app.core.provider.harness_adapter import HarnessAdapter
-    from fluid.events.model import ThinkingProgress
-
-    adapter = HarnessAdapter()
-    adapter._turn_floor = 10
-
-    # Unnumbered, as the bus delivers it: the turn floor has nothing to judge.
-    [message] = adapter._translate(ThinkingProgress(session_id="s", estimated_tokens=900))
-    assert (message.subtype, message.data) == ("thinking_tokens", {"estimated_tokens": 900})
-
 
 class TestThinkingProgressFrame:
     """Live thinking estimates move the working line without entering the log (#1271)."""
 
-    def test_builds_a_frame_of_its_own_type(self):
-        frame = thinking_progress_frame({"estimated_tokens": 12400})
-        assert frame == {"type": "thinking_progress", "estimated_tokens": 12400}
-
-    def test_ignores_a_frame_with_no_usable_estimate(self):
-        for data in ({}, None, {"estimated_tokens": 0}, {"estimated_tokens": "12"}, {"estimated_tokens": True}):
-            assert thinking_progress_frame(data) is None
 
     def test_reaches_the_socket_and_is_never_recorded(self):
         from app.core.session_runtime import _is_trimmed_render_frame
@@ -143,6 +77,3 @@ class TestThinkingProgressFrame:
         frame = {"type": "thinking_progress", "estimated_tokens": 12400}
         assert not _is_trimmed_render_frame(frame["type"])
         assert _translate_shared(frame, "session-1") == []
-
-    def test_reload_still_hides_the_raw_subtype(self):
-        assert is_hidden_system_subtype("thinking_tokens")

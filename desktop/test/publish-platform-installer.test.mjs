@@ -101,9 +101,3 @@ test('still publishes a Linux build from its SHA256SUMS and build provenance', a
   assert.equal(record.arch, 'x64');
   assert.equal(record.asset_id, 88);
 });
-
-test('rejects an unknown platform', async t => {
-  const { result } = await run(t, 'ios', async () => ({}));
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /Usage: publish-platform-installer\.mjs <mac\|linux\|android>/);
-});

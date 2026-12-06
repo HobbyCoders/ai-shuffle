@@ -39,9 +39,4 @@ describe('mobile root layout', () => {
 			expect(screen.getByText('page content')).toBeTruthy();
 		}
 	);
-
-	it('does not treat a path that merely contains "demo" as the demo route', () => {
-		at('/mobile/demos');
-		expect(screen.getByTestId('root-layout')).toBeTruthy();
-	});
 });

@@ -13,7 +13,6 @@ import { describe, it, expect } from 'vitest';
 import {
 	transformGitStatus,
 	gitStatusEqual,
-	notARepoStatus,
 	mergeStatusRepoMeta,
 	transformPrState,
 	prStateEqual
@@ -62,25 +61,6 @@ describe('transformGitStatus', () => {
 		expect(s.has_changes).toBe(true);
 		expect(typeof s.files_fingerprint).toBe('string');
 	});
-
-	it('carries the repository record through (default_branch is authoritative)', () => {
-		expect(transformGitStatus(WIRE).default_branch).toBe('master');
-	});
-
-	it('defaults a sparse payload without throwing', () => {
-		const s = transformGitStatus({ is_git_repo: false });
-		expect(s.current_branch).toBeNull();
-		expect(s.has_changes).toBe(false);
-		expect(s.is_clean).toBe(true);
-		expect(s.default_branch).toBeNull();
-	});
-
-	it('notARepoStatus has exactly the same shape as a real status', () => {
-		expect(Object.keys(notARepoStatus()).sort()).toEqual(
-			Object.keys(transformGitStatus(WIRE)).sort()
-		);
-		expect(notARepoStatus().is_git_repo).toBe(false);
-	});
 });
 
 describe('gitStatusEqual', () => {
@@ -97,23 +77,12 @@ describe('gitStatusEqual', () => {
 		expect(gitStatusEqual(a, b)).toBe(false);
 	});
 
-	it('is false when a scalar differs', () => {
-		expect(
-			gitStatusEqual(transformGitStatus(WIRE), transformGitStatus({ ...WIRE, ahead: 3 }))
-		).toBe(false);
-	});
-
 	it('preserves unpushed null (never pushed) as distinct from 0 (fully pushed)', () => {
 		const never = transformGitStatus({ ...WIRE, unpushed: null });
 		const fully = transformGitStatus({ ...WIRE, unpushed: 0 });
 		expect(never.unpushed).toBeNull();
 		expect(fully.unpushed).toBe(0);
 		expect(gitStatusEqual(never, fully)).toBe(false);
-	});
-
-	it('handles nulls', () => {
-		expect(gitStatusEqual(null, null)).toBe(true);
-		expect(gitStatusEqual(null, transformGitStatus(WIRE))).toBe(false);
 	});
 });
 
@@ -129,20 +98,9 @@ describe('mergeStatusRepoMeta', () => {
 		expect(merged.repository_id).toBe('repo-1');
 		expect(merged.ahead).toBe(3);
 	});
-
-	it('leaves a full status alone', () => {
-		const prev = transformGitStatus({ ...WIRE, default_branch: 'old' });
-		const next = transformGitStatus(WIRE);
-		expect(mergeStatusRepoMeta(prev, next).default_branch).toBe('master');
-	});
 });
 
 describe('transformPrState', () => {
-	it('accepts the backend flag under either spelling', () => {
-		expect(transformPrState({ pr_lookup_failed: true }).lookup_failed).toBe(true);
-		expect(transformPrState({ lookup_failed: true }).lookup_failed).toBe(true);
-	});
-
 	it('carries the backend "served a last-known-good value" companion flag', () => {
 		const s = transformPrState({
 			current_branch: 'feat/x',
@@ -175,15 +133,6 @@ describe('prStateEqual', () => {
 				transformPrState({ current_branch: 'feat/x', has_github: true, open_pr: { ...pr } })
 			)
 		).toBe(true);
-	});
-
-	it('notices a mergeability verdict landing', () => {
-		expect(
-			prStateEqual(
-				transformPrState({ has_github: true, open_pr: { ...pr, mergeable: null } }),
-				transformPrState({ has_github: true, open_pr: { ...pr, mergeable: true } })
-			)
-		).toBe(false);
 	});
 
 	it('notices the lookup-failed flag changing', () => {

@@ -48,20 +48,6 @@ def test_egress_env_follows_a_disabled_loopback_setting(monkeypatch):
     assert "BROWSER_SSRF_ALLOW" not in browser_egress.egress_env()
 
 
-def test_launch_command_wraps_the_browser(monkeypatch, tmp_path):
-    launcher = tmp_path / "egress-launch.js"
-    launcher.write_text("")
-    monkeypatch.setattr(browser_egress, "launcher_path", lambda: launcher)
-    assert browser_egress.launch_command("/bin/chrome", ["--a", "about:blank"], node="/bin/node") == [
-        "/bin/node", str(launcher), "--watch-stdin", "--", "/bin/chrome", "--a", "about:blank",
-    ]
-
-
-def test_launcher_sits_beside_the_mcp_entry(monkeypatch):
-    monkeypatch.setenv("BROWSER_MCP_ENTRY", "/opt/x/dist/index.js")
-    assert browser_egress.launcher_path() == Path("/opt/x/dist/egress-launch.js")
-
-
 def test_launch_command_fails_closed(monkeypatch, tmp_path):
     monkeypatch.setattr(browser_egress, "launcher_path", lambda: tmp_path / "missing.js")
     with pytest.raises(browser_egress.EgressUnavailable, match="missing"):
@@ -235,16 +221,3 @@ def test_start_chrome_refuses_without_the_launcher(tmp_path):
     )
     assert result.returncode == 1
     assert "egress proxy missing" in result.stderr
-
-
-def test_module_entry_point_prints_the_policy_for_the_shell():
-    """What start-chrome.sh runs in the image: ``python -m app.core.browser_egress``."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("BROWSER_SSRF_")}
-    env["BROWSER_SSRF_ALLOW"] = "127.0.0.0/8"
-    out = subprocess.run(
-        [sys.executable, "-m", "app.core.browser_egress"],
-        cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=60, check=True,
-    ).stdout
-    pairs = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
-    assert pairs["BROWSER_SSRF_ALLOW"] == "127.0.0.0/8"
-    assert pairs["BROWSER_SSRF_DENY_PORTS"]

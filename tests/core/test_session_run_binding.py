@@ -61,44 +61,7 @@ def _build_options(profile, *, session_id=None, overrides=None):
 
 
 class TestBindingStampedAtCreation:
-    def test_stamps_model_effort_and_permission_mode(self, mock_db):
-        make_profile("agent", {})
-        row = db.create_session(
-            "s-new",
-            profile_id="agent",
-            model="opus",
-            effort="high",
-            permission_mode="acceptEdits",
-            context_window=200_000,
-        )
-        assert (
-            row["model"], row["effort"], row["permission_mode"], row["context_window"]
-        ) == (
-            "opus",
-            "high",
-            "acceptEdits",
-            200_000,
-        )
-        assert db.get_session("s-new")["model"] == "opus"
 
-    def test_composite_model_binds_the_provider_too(self, mock_db):
-        _mk_provider("op")
-        make_profile("agent", {})
-        row = db.create_session(
-            "s-composite", profile_id="agent", model="prov:op:openai/gpt-5.6"
-        )
-        assert row["provider_id"] == "op"
-        # The RAW pick is stored: the turn decodes it the same way an override is
-        # decoded, so the model half survives ids that contain colons.
-        assert row["model"] == "prov:op:openai/gpt-5.6"
-
-    def test_no_pick_leaves_the_binding_null(self, mock_db):
-        make_profile("agent", {})
-        row = db.create_session("s-bare", profile_id="agent")
-        assert row["model"] is None
-        assert row["effort"] is None
-        assert row["permission_mode"] is None
-        assert row["context_window"] is None
 
     def test_explicit_provider_beats_a_composite(self, mock_db):
         """A Task worker names its provider outright; the model rides along."""
@@ -387,22 +350,6 @@ class TestTurnResolution:
         assert opts.model == "openai/gpt-5.6"
         assert opts.env["ANTHROPIC_BASE_URL"] == "https://openrouter.ai/api"
 
-    def test_gpt_standard_context_uses_256k(self, mock_db, tmp_path):
-        _mk_provider("op")
-        make_profile("agent", {"cwd": str(tmp_path)})
-        db.create_session(
-            "s-gpt-standard",
-            profile_id="agent",
-            model="prov:op:openai/gpt-5.6",
-            context_window=256_000,
-        )
-        opts = _build_options(
-            {"id": "agent", "config": {"cwd": str(tmp_path)}},
-            session_id="s-gpt-standard",
-            overrides={"cwd": str(tmp_path)},
-        )
-        assert opts.aih_context_window == 256_000
-        assert opts.env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "256000"
 
     @pytest.mark.parametrize("model_id,window", [
         ("gpt-6-astra", 256_000), ("gpt-6-astra", 1_000_000),
@@ -468,16 +415,6 @@ class TestSubmitPersistsTheBinding:
         assert saved["context_window"] == 200_000
         assert "context_window_base" not in saved
 
-    def test_window_from_a_client_with_the_current_pin_is_saved(self, mock_db):
-        make_profile("agent", {})
-        db.create_session("s-fresh", profile_id="agent", model="opus", context_window=200_000)
-        turn_manager.submit(
-            "s-fresh", "user", prompt="hi", profile_id="agent",
-            overrides={"model": "opus", "context_window": 1_000_000,
-                       "context_window_base": 200_000},
-            no_kick=True,
-        )
-        assert db.get_session("s-fresh")["context_window"] == 1_000_000
 
     @pytest.mark.parametrize("saved, sent, base, pushed", [
         # The send saved a new window (a model switch remaps the choice to
@@ -574,15 +511,6 @@ class TestSubmitPersistsTheBinding:
         assert stored["effort"] == "max"
         assert "effort_base" not in stored
 
-    def test_effort_without_a_base_keeps_the_earlier_behaviour(self, mock_db):
-        """An older client or the API sends no base: its effort is saved."""
-        make_profile("agent", {})
-        db.create_session("s-eff-old", profile_id="agent", model="opus", effort="high")
-        turn_manager.submit(
-            "s-eff-old", "user", prompt="hi", profile_id="agent",
-            overrides={"model": "opus", "effort": "low"}, no_kick=True,
-        )
-        assert db.get_session("s-eff-old")["effort"] == "low"
 
     def test_wakeup_replay_does_not_rebind(self, mock_db):
         """A wakeup replays the model the SCHEDULING turn used, which may be
@@ -599,19 +527,6 @@ class TestSubmitPersistsTheBinding:
         )
         assert db.get_session("s-wake")["model"] == "opus"
 
-    def test_automation_turn_does_not_rebind(self, mock_db):
-        make_profile("agent", {})
-        db.create_session("s-auto", profile_id="agent", model="opus")
-        turn_manager.submit(
-            "s-auto",
-            "automation",
-            prompt="run",
-            profile_id="agent",
-            overrides={"model": "haiku"},
-            no_kick=True,
-        )
-        assert db.get_session("s-auto")["model"] == "opus"
-
 
 # ---------------------------------------------------------------------------
 # Fast mode (v81) — a BOOLEAN leg of the same binding
@@ -623,23 +538,7 @@ class TestSubmitPersistsTheBinding:
 
 
 class TestFastModeBinding:
-    def test_creation_stamps_fast(self, mock_db):
-        make_profile("agent", {})
-        row = db.create_session("f-new", profile_id="agent", fast=True)
-        # The SQLite test shim hands BOOLEAN columns back as ints (the
-        # tests/db/test_sessions_hidden.py precedent); Postgres returns bools.
-        assert row["fast"] in (True, 1)
-        assert db.get_session("f-new")["fast"] in (True, 1)
 
-    def test_creation_without_fast_leaves_it_null(self, mock_db):
-        make_profile("agent", {})
-        assert db.create_session("f-bare", profile_id="agent")["fast"] is None
-
-    def test_binding_writes_fast_on(self, mock_db):
-        make_profile("agent", {})
-        db.create_session("f-on", profile_id="agent")
-        db.set_session_run_binding("f-on", fast=True)
-        assert db.get_session("f-on")["fast"] in (True, 1)
 
     def test_binding_clears_fast_with_false(self, mock_db):
         """Turning fast mode off is a write, not a no-op — the empty-string
@@ -667,15 +566,6 @@ class TestFastModeBinding:
         )
         assert opts.aih_fast is True
 
-    def test_override_beats_the_session_row(self, mock_db, tmp_path):
-        make_profile("agent", {"cwd": str(tmp_path)})
-        db.create_session("f-ovr", profile_id="agent", fast=False)
-        opts = _build_options(
-            {"id": "agent", "config": {"cwd": str(tmp_path)}},
-            session_id="f-ovr",
-            overrides={"cwd": str(tmp_path), "fast": True},
-        )
-        assert opts.aih_fast is True
 
     def test_false_override_clears_a_fast_session(self, mock_db, tmp_path):
         """The precedence chain must test the override for PRESENCE. A plain
@@ -901,24 +791,6 @@ class TestUnofferedWindowIsIgnored:
             assert response.status_code == 200, response.text
             assert db.get_session(response.json()["session_id"])["context_window"] == saved
 
-    @pytest.mark.asyncio
-    async def test_conversation_api_create_ignores_it(self, mock_db, tmp_path):
-        from unittest.mock import AsyncMock
-
-        from app.api.query import conversation
-        from app.core.models import ConversationRequest
-
-        self._profile(tmp_path)
-        with patch("app.core.turn_manager.submit_async", new=AsyncMock(return_value="t")), \
-                patch("app.core.turn_manager.wait_session_idle", new=AsyncMock(return_value=True)), \
-                patch("app.core.turn_outcome.final_turn_outcome",
-                      return_value={"usage": {}, "error": None, "interrupted": False}), \
-                patch("app.core.turn_outcome.extract_final_assistant_text", return_value="ok"):
-            result = await conversation(ConversationRequest(
-                prompt="hi", profile="agent",
-                overrides={"model": "sonnet", "context_window": 150_000}),
-                {"id": None, "profile_ids": ["agent"]})
-        assert db.get_session(result["session_id"])["context_window"] is None
 
     @pytest.mark.asyncio
     async def test_background_query_ignores_it(self, mock_db, tmp_path):

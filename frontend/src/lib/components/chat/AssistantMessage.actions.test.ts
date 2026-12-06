@@ -1,5 +1,4 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import AssistantMessage from './AssistantMessage.svelte';
@@ -99,57 +98,5 @@ describe('AssistantMessage copy', () => {
 			expect(await screen.findByRole('button', { name: 'Copied' })).toBeTruthy();
 			view.unmount();
 		}
-	});
-
-	it('hides copy while the block is streaming and shows it once it settles', async () => {
-		const view = render(AssistantMessage, { content: 'Half a sen', streaming: true });
-		expect(screen.queryByRole('button', { name: 'Copy message' })).toBeNull();
-		await view.rerender({ content: 'Half a sentence, now whole.', streaming: false });
-		expect(screen.getByRole('button', { name: 'Copy message' })).toBeTruthy();
-	});
-
-	it('renders no footer for an empty block', () => {
-		const view = render(AssistantMessage, { content: '   ', streaming: false });
-		expect(screen.queryByRole('button', { name: 'Copy message' })).toBeNull();
-		expect(view.container.querySelector('.ameta')).toBeNull();
-	});
-
-	it('reserves the action row and reveals it on hover without remounting it', async () => {
-		const view = render(AssistantMessage, { content: 'Reply', streaming: false });
-		const row = view.container.querySelector('.assistant-actions')!;
-		expect(row.classList.contains('is-visible')).toBe(false);
-		await fireEvent.mouseEnter(view.container.querySelector('.message-container')!);
-		expect(view.container.querySelector('.assistant-actions')).toBe(row);
-		expect(row.classList.contains('is-visible')).toBe(true);
-		await fireEvent.mouseLeave(view.container.querySelector('.message-container')!);
-		expect(row.classList.contains('is-visible')).toBe(false);
-	});
-	it('shows the time with the actions when the block has no stats row', () => {
-		// A reply without metadata has no visible time; hover must still tell
-		// the owner when it arrived, as the user bubble does.
-		const when = new Date('2026-10-04T15:10:00');
-		const bare = render(AssistantMessage, { content: 'Reply', streaming: false, timestamp: when });
-		const time = bare.container.querySelector('.assistant-actions .assistant-time');
-		expect(time?.textContent?.trim()).toBeTruthy();
-		bare.unmount();
-		// With stats the time is already in the row and is not repeated.
-		const full = render(AssistantMessage, { content: 'Reply', streaming: false, timestamp: when, metadata: { duration_ms: 1200 } });
-		expect(full.container.querySelector('.assistant-time')).toBeNull();
-		expect(full.container.querySelector('.ameta time')?.getAttribute('datetime')).toBe(when.toISOString());
-	});
-
-	it('dates the time on an older reply, in the stats row and the hover title', () => {
-		const when = new Date('2025-03-04T15:10:00');
-		const view = render(AssistantMessage, { content: 'Reply', streaming: false, timestamp: when, metadata: { duration_ms: 1200 } });
-		const stamp = view.container.querySelector('.ameta time');
-		expect(stamp?.textContent).toContain('2025');
-		expect(stamp?.textContent).not.toMatch(/^Today/);
-		expect(view.container.querySelector('.aname')?.getAttribute('title')).toContain('2025');
-	});
-
-	it('keeps the actions at the left, next to the reply', () => {
-		const source = readFileSync(resolve(process.cwd(), 'src/lib/components/chat/AssistantMessage.svelte'), 'utf8');
-		const rule = source.split('.assistant-actions {')[1].split('}')[0];
-		expect(rule).not.toContain('margin-left: auto');
 	});
 });

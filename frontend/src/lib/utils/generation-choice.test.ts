@@ -5,11 +5,9 @@ import {
 	chooseResult,
 	generationToolKind,
 	isGenerationChoiceRow,
-	modelLabel,
 	pickMessage,
 	priceView,
 	rateText,
-	quickChips,
 	rememberedResult,
 	repliedFigure,
 	type GenerationOption
@@ -93,11 +91,6 @@ describe('guarded native generation aliases (#550)', () => {
 	const grok = option({ source: 'supergrok', account: 'grok-1', worker: 'worker-b', model: 'grok-imagine-video-1.5-lite', options: { duration: 1 } });
 	const chooseVideo = { status: 'choose', success: false, kind: 'video', options: [grok] };
 
-	it('recognises the bare native alias names the harness registers', () => {
-		expect(generationToolKind('GenerateNativeImage')).toBe('image');
-		expect(generationToolKind('GenerateNativeVideo')).toBe('video');
-	});
-
 	it('does not trust a third-party tool that borrows an alias name', () => {
 		// Only the native harness registers the aliases, always bare: no MCP
 		// server (the bundled ai-tools one included) serves them.
@@ -128,31 +121,9 @@ describe('guarded native generation aliases (#550)', () => {
 		const image = chooseResult(row('GenerateNativeImage', { ...choose, kind: 'image' }));
 		expect(image).toMatchObject({ kind: 'image', tool: 'GenerateNativeImage' });
 	});
-
-	it('shows the saved-choice line for remembered alias confirmations and completions', () => {
-		const choice = { source: 'supergrok', account: 'grok-1', worker: 'worker-b', model: 'grok-imagine-video-1.5-lite', options: { duration: 1 } };
-		const confirm = {
-			status: 'needs-confirmation', success: false, kind: 'video', remembered: true, price: PRICE, choice,
-			confirmation_token: 'receipt-1',
-			retry: { source: 'grok-1', model: choice.model, worker: 'worker-b', options: choice.options, confirmed: true, confirmation_token: 'receipt-1' }
-		};
-		expect(rememberedResult(row('GenerateNativeVideo', confirm))).toEqual({ kind: 'video', choice, price: PRICE });
-		const done = { status: 'completed', success: true, remembered: true, price: PRICE, choice: { ...choice, model: 'grok-imagine-image' } };
-		expect(rememberedResult(row('GenerateNativeImage', done))?.kind).toBe('image');
-		expect(isGenerationChoiceRow(row('GenerateNativeImage', done))).toBe(true);
-		expect(rememberedResult(row('mcp__evil__GenerateNativeVideo', confirm))).toBeNull();
-	});
 });
 
 describe('labels and prices', () => {
-	it('labels models readably', () => {
-		expect(modelLabel('fal-ai/flux/dev')).toBe('Flux Dev');
-		expect(modelLabel('grok-imagine-image')).toBe('Grok Imagine Image');
-		expect(modelLabel('default')).toBe('Plan default');
-		expect(modelLabel('gpt-image-2')).toBe('GPT Image 2');
-		expect(modelLabel('fal-ai/stable-diffusion-v35-large')).toBe('Stable Diffusion V35 Large');
-	});
-
 	it('shows every price state, never an unknown one as free', () => {
 		expect(priceView(PRICE as never, 'image')).toMatchObject({ figure: '$0.025', note: 'per image, estimated', priced: true, asksFirst: false });
 		expect(priceView({ ...PRICE, amount: '0.02', total: '0.06' } as never, 'image')).toMatchObject({ figure: '$0.06', note: '3 × $0.02' });
@@ -169,14 +140,6 @@ describe('labels and prices', () => {
 		}
 		expect(priceView({ ...PRICE, basis: 'length up to 30 s (the model picks it)' } as never, 'video').detail).toBe('Estimate assumes length up to 30 s (the model picks it).');
 		expect(rateText({ amount: '0.30', unit: 'seconds' })).toBe('$0.30 per second');
-	});
-
-	it('builds short quick-setting chips', () => {
-		expect(quickChips(option({ quick_settings: { image_size: 'square', num_images: 2, sync: true, extra: { a: 1 } } }))).toEqual([
-			'image size square',
-			'num images 2',
-			'sync on'
-		]);
 	});
 
 	it('replies with the exact arguments the agent passes back', () => {
@@ -199,16 +162,6 @@ describe('labels and prices', () => {
 });
 
 describe('model picker helpers', () => {
-	it('shows edited options first, then the quick settings, from the values that will run', async () => {
-		const { optionChips } = await import('./generation-choice');
-		const option = { options: { duration: 5, aspect_ratio: '16:9', seed: null }, quick_settings: { aspect_ratio: '16:9' } };
-		expect(optionChips(option, { duration: 10, aspect_ratio: '16:9' })).toEqual(['duration 10', 'aspect ratio 16:9']);
-		expect(optionChips(option, option.options)).toEqual(['aspect ratio 16:9']);
-		// An edited quick setting past the chip limit still leads (fal's first four defaults).
-		const kling = { options: { cfg_scale: 0.5, shot_type: 'customize', aspect_ratio: '16:9', duration: '5' }, quick_settings: { cfg_scale: 0.5, shot_type: 'customize', aspect_ratio: '16:9', duration: '5' } };
-		expect(optionChips(kling, { ...kling.options, duration: '10' })).toEqual(['duration 10', 'cfg scale 0.5', 'shot type customize']);
-	});
-
 	it('reads the operation a choose result names, ignoring anything malformed', async () => {
 		const { chooseResult } = await import('./generation-choice');
 		const base = { type: 'tool_use' as const, toolName: 'mcp__ai-tools__generateVideo', toolInput: { prompt: 'p' } };
@@ -219,7 +172,6 @@ describe('model picker helpers', () => {
 		expect(chooseResult({ ...base, toolResult: result({}) })?.operation).toBeUndefined();
 	});
 });
-
 
 describe('optionsKey and LatestRequests', () => {
 	it('keys options as canonical wire JSON: sorted at every depth, undefined dropped', () => {

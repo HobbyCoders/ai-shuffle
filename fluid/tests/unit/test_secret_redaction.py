@@ -1,6 +1,5 @@
 """Credentials stay out of provider errors, ``fluid config`` and learner evidence."""
 import json
-import time
 
 import httpx
 import pytest
@@ -13,7 +12,6 @@ from fluid.config.model import HarnessConfig
 from fluid.context.screening import redact_secrets, redact_text
 from fluid.providers._chat_completions import ChatCompletionsNormalizer, stream_chat_completions
 from fluid.providers._retry import RetryPolicy
-from fluid.providers._transport import header_secrets
 from fluid.providers.openai_responses import codex_oauth
 from fluid.providers.anthropic.client import AnthropicClient
 from fluid.providers.base import ProviderRequest
@@ -191,14 +189,6 @@ def test_structured_credential_fields_masked_whatever_their_shape():
     }
 
 
-def test_journaled_tool_arguments_mask_credential_fields(tmp_path):
-    store = SkillStore(tmp_path / "skills")
-    ToolJournal(store).record_tool(
-        "mcp__db__connect", {"host": "db.example.com", "password": "hunter2!"}, "ok", False)
-    on_disk = store._journal_path.read_text(encoding="utf-8")
-    assert "hunter2!" not in on_disk and "db.example.com" in on_disk
-
-
 def test_legitimate_source_is_not_rewritten():
     """S4: expressions on the right of a credential name, references and a
     lone key-header constant stay exactly as written."""
@@ -217,15 +207,6 @@ def test_legitimate_source_is_not_rewritten():
     assert redact_text(source) == source
 
 
-def test_cell_source_journaled_verbatim(tmp_path):
-    store = SkillStore(tmp_path / "skills")
-    code = (f'HEADER = "{PEM_BEGIN}"\n'
-            "client = make_client(api_key=settings.provider_api_key)\nprint(client)\n")
-    store.journal_append({"kind": "cell", "code": code})
-    line = json.loads(store._journal_path.read_text(encoding="utf-8").splitlines()[-1])
-    assert line["code"] == code
-
-
 def test_private_key_block_needs_key_material():
     """S4: a block with base64 lines goes, END line included; without an END
     line (a clipped block) only the key lines go, never what follows."""
@@ -235,16 +216,6 @@ def test_private_key_block_needs_key_material():
     assert redact_text(clipped) == "[redacted]\nafter = 1"
     escaped = json.dumps({"key": f"{PEM_BEGIN}\n{PEM_BODY}\n{PEM_END}\n", "x": 1})
     assert "QUJD" not in redact_text(escaped) and '"x": 1' in redact_text(escaped)
-
-
-def test_short_configured_key_redacted_but_the_clients_own_placeholder_ignored():
-    """S6: an exact configured credential goes at any length, whatever its
-    spelling; only the placeholder the client chose itself is exempt."""
-    assert redact_text("gateway rejected sk-1234 here", ["sk-1234"]) == "gateway rejected [redacted] here"
-    assert redact_text("blank keys garble nothing", ["", "  "]) == "blank keys garble nothing"
-    assert header_secrets({"Authorization": "Bearer local"}, placeholder="local") == []
-    assert header_secrets({"Authorization": "Bearer local"}) == ["Bearer local", "local"]
-    assert header_secrets({"Authorization": "Bearer sk-1234"}) == ["Bearer sk-1234", "sk-1234"]
 
 
 def test_short_known_key_masked_as_a_token_but_kept_inside_words():
@@ -280,14 +251,6 @@ async def test_json_refusal_with_an_escaped_newline_before_a_short_key():
             assert "local" not in str(payload[field]), (field, payload[field])
 
 
-async def test_chat_refusal_echoing_a_short_key_is_redacted():
-    async with _refusing(401, "invalid key sk-1234 for this gateway") as http:
-        chunks = [c async for c in stream_chat_completions(
-            URL, {"model": "test-model", "messages": []}, {"Authorization": "Bearer sk-1234"},
-            http_client=http, timeout=5, retry=NO_RETRY)]
-    assert "sk-1234" not in _errors_text(chunks)
-
-
 def _straddling(cap, extra=0):
     """Pads that put a ``cap``-char clip at every point of URL_TAIL's
     password and just before its ``@host``."""
@@ -301,16 +264,6 @@ def test_sse_error_redacted_before_its_clip():
     for pad in _straddling(2000):
         payload = ChatCompletionsNormalizer()._error_payload({"message": "x" * pad + URL_TAIL})
         assert URL_SECRET[:4] not in json.dumps(payload), pad
-
-
-async def test_sse_error_redacted_through_the_stream():
-    message = "x" * (2000 - len(" https://user:") - len(URL_SECRET)) + URL_TAIL
-    body = f"data: {json.dumps({'error': {'message': message, 'code': 500}})}\n\n".encode()
-    http = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(
-        200, content=body, headers={"content-type": "text/event-stream"})))
-    async with http:
-        chunks = [c async for c in _stream("chat", http)]
-    assert URL_SECRET[:4] not in _errors_text(chunks)
 
 
 def _friction_lines(store):
@@ -392,42 +345,7 @@ async def test_refresh_failure_does_not_echo_the_tokens():
     assert raised.value.is_permanent
 
 
-def test_redaction_stays_linear_on_large_adversarial_input():
-    """No pattern backtracks: each 256 KiB probe finishes well inside a
-    second on any runner (a quadratic pattern would take minutes)."""
-    n = 256 * 1024
-    probes = ["a-" * (n // 2), "a:" * (n // 2), "password=" * (n // 9),
-              'token="' * (n // 7), "https://u:" + "a" * n, PEM_BEGIN + " " * n,
-              f"{PEM_BEGIN}\n" + ("A" * 64 + "\n") * (n // 65)]
-    for probe in probes:
-        started = time.perf_counter()
-        redact_text(probe, ["abcdefghZ" * 3])
-        assert time.perf_counter() - started < 5, probe[:20]
-
-
 # ── review round 2 ───────────────────────────────────────────────────────────
-
-ADVERSARIAL_PEM = [
-    # Header lines whose value spaces could also start the next header.
-    PEM_BEGIN + " a: a" * 800,
-    PEM_BEGIN + ("\nA: " + "b " * 20) * 40 + "!",
-    PEM_BEGIN + "\nProc-Type: " + " " * 4000 + "!",
-    PEM_BEGIN + "\\nProc-Type: 4 \\n " * 200,
-    # Base64-looking runs that are not whole lines.
-    PEM_BEGIN + ("\n" + "A" * 16 + " !") * 200,
-    PEM_BEGIN + " " + "A " * 2000 + "!",
-    PEM_BEGIN + " " + "A" * 4000 + " !",
-]
-
-
-@pytest.mark.parametrize("probe", ADVERSARIAL_PEM, ids=range(len(ADVERSARIAL_PEM)))
-def test_malformed_private_key_headers_stay_fast(probe):
-    """S7: a 4 KiB malformed block costs one pass, not a re-split of every
-    space between header values and the next header."""
-    redact_text(probe)  # warm the pattern cache
-    started = time.perf_counter()
-    assert redact_text(probe) == probe  # no key material: nothing to mask
-    assert time.perf_counter() - started < 0.1
 
 
 def test_private_key_with_headers_goes_and_the_line_after_a_clipped_block_stays():

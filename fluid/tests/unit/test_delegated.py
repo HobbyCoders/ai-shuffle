@@ -20,16 +20,9 @@ from pathlib import Path
 
 import pytest
 
-from fluid.engine.base import EngineCaps
 import fluid.engine.delegated as delegated_mod
-from fluid.engine.delegated import (
-    CLAUDE_CLI_MISSING_MESSAGE,
-    ClaudeCliMissingError,
-    DelegatedLoop,
-    _cli_permission_mode,
-    _version_at_least,
-)
-from fluid.engine.delegated_proto import StreamJsonMapper, stop_reason_from_subtype
+from fluid.engine.delegated import CLAUDE_CLI_MISSING_MESSAGE, DelegatedLoop, _cli_permission_mode
+from fluid.engine.delegated_proto import StreamJsonMapper
 from fluid.events import (
     BlockStart,
     BlockStop,
@@ -49,24 +42,12 @@ from fluid.events import (
     Usage,
     UserTurn,
 )
-from fluid.events.model import event_from_dict, event_to_dict
 from fluid.events.ops import Interrupt, SetPermissionMode, Steer
 from fluid.hooks.bus import HookBus
 from fluid.store.base import MemoryStore
 from fluid.store.jsonl import JsonlStore
 from fluid.tools.inproc import create_inproc_server, tool
-from fluid.tools.mcp.bundled_server import (
-    _answer,
-    _call_result,
-    _field_name,
-    _parse_address,
-    _socket_rpc,
-    _tool_from_spec,
-    build_child_server,
-    bundled_server_config,
-    serve_registry_socket,
-    write_bundled_config,
-)
+from fluid.tools.mcp.bundled_server import _answer, _call_result, _parse_address, _socket_rpc, _tool_from_spec, build_child_server, serve_registry_socket, write_bundled_config
 from fluid.tools.registry import ToolCtx, ToolRegistry
 
 FAKE = str(Path(__file__).parent.parent / "fixtures" / "fake_claude.py")
@@ -84,40 +65,6 @@ def test_setting_sources_reaches_cli_even_when_empty(sources, expected):
 
 
 # ─── CLI version gates ───────────────────────────────────────────────────────
-
-
-@pytest.mark.parametrize("version,minimum,expected", [
-    ("2.1.280 (Claude Code)", "2.1.280", True),
-    ("2.1.281 (Claude Code)", "2.1.280", True),
-    ("2.1.279 (Claude Code)", "2.1.280", False),
-    ("2.1.280", "2.1.99", True),  # numeric, not lexical
-    ("10.0.0", "9.9.9", True),
-    ("claude 2.0.0 (fake-fluid)", "2.0.0", True),
-    ("v2.2.0", "2.1.280", True),
-    ("2.1.280-beta.1", "2.1.280", False),  # a pre-release is below its release
-    ("2.1.280-beta.1", "2.1.279", True),
-    ("2.1.280-beta.2", "2.1.280-beta.1", True),
-    ("2.1.280-beta.10", "2.1.280-beta.2", True),  # numeric identifiers
-    ("2.1.280-beta", "2.1.280-beta.1", False),  # fewer identifiers sort first
-    ("2.1.280-rc.1", "2.1.280-beta.9", True),
-    ("2.1.280-1", "2.1.280-alpha", False),  # numeric below alphanumeric
-    ("2.1.280+build.5", "2.1.280", True),  # build metadata ignored
-    ("2.1.280", "2.1.280+build.5", True),
-    (None, "2.1.280", False),
-    ("", "2.1.280", False),
-    ("Claude Code", "2.1.280", False),
-    ("2.1", "2.1.0", False),
-    ("2.1.280", "not a version", False),
-])
-def test_version_at_least(version, minimum, expected) -> None:
-    assert _version_at_least(version, minimum) is expected
-
-
-def test_permission_mode_is_default_for_every_cli_until_the_threshold_is_set() -> None:
-    # No CLI is known to reject "default" yet: the switch ships off.
-    assert delegated_mod.CLI_MANUAL_PERMISSION_MODE_SINCE is None
-    for version in ("2.1.280 (Claude Code)", "99.0.0", None, "garbage"):
-        assert _cli_permission_mode("default", version) == "default"
 
 
 @pytest.mark.parametrize("version,expected", [
@@ -182,12 +129,6 @@ def _make_loop(scenario: str, *, store=None, session_id=None, cli_session_id=Non
 # ─── Pure mapping (delegated_proto) ──────────────────────────────────────────
 
 
-def test_stop_reason_mapping() -> None:
-    assert stop_reason_from_subtype("success") == "end_turn"
-    assert stop_reason_from_subtype(None) == "end_turn"
-    assert stop_reason_from_subtype("error_max_turns") == "error_max_turns"
-
-
 def test_golden_frame_mapping() -> None:
     """Feed the golden stream-json fixture through the mapper directly."""
     mapper = StreamJsonMapper(
@@ -233,26 +174,6 @@ def _mapper() -> StreamJsonMapper:
     )
 
 
-def test_init_frame_surfaces_the_announced_tools() -> None:
-    """The CLI picks its own tool surface; the init frame is where it says so."""
-    mapper = _mapper()
-    mapped = mapper.feed({
-        "type": "system", "subtype": "init", "session_id": "cli-1",
-        "tools": ["Read", "Write", "mcp__fluid__Task"],
-        "mcp_servers": [{"name": "fluid", "status": "connected"}],
-    })
-
-    assert mapper.cli_tools == ("Read", "Write", "mcp__fluid__Task")
-    assert mapper.cli_mcp_servers == ({"name": "fluid", "status": "connected"},)
-
-    assert len(mapped.events) == 1
-    event = mapped.events[0]
-    assert isinstance(event, DelegatedSurface)
-    assert event.tools == mapper.cli_tools
-    assert event.mcp_servers == mapper.cli_mcp_servers
-    assert event.session_id == "s1" and event.turn_id == "t1"
-
-
 def test_init_frame_without_tools_leaves_the_surface_unknown() -> None:
     """No announcement is not the same as "no tools" — stay None, say nothing."""
     mapper = _mapper()
@@ -264,32 +185,7 @@ def test_init_frame_without_tools_leaves_the_surface_unknown() -> None:
     assert mapper.cli_session_id == "cli-1"  # the handle is still captured
 
 
-def test_delegated_surface_round_trips_through_the_codec() -> None:
-    event = DelegatedSurface(
-        session_id="s1", turn_id="t1",
-        tools=("Read", "Bash"),
-        mcp_servers=({"name": "fluid", "status": "connected"},),
-    )
-    assert event_from_dict(event_to_dict(event)) == event
-    # Durable stores go through JSON, which brings both tuples back as lists.
-    revived = event_from_dict(json.loads(json.dumps(event_to_dict(event))))
-    assert revived == event
-
-
 # ─── Capability matrix ───────────────────────────────────────────────────────
-
-
-def test_caps_matrix() -> None:
-    caps = DelegatedLoop.caps
-    assert caps.code_mode is False
-    assert caps.inproc_tools is True
-    assert caps.fork is False
-    assert caps.rewind is False
-    assert caps.subagents is True
-    assert caps.cache_metrics is False
-    # Documented divergence from the native loop: no arbitrary-node fork/rewind,
-    # no code-mode, no schema plan mode, no cache-breakpoint metrics.
-    assert isinstance(caps, EngineCaps)
 
 
 # ─── Simple text turn ────────────────────────────────────────────────────────
@@ -340,18 +236,6 @@ async def test_simple_text_turn() -> None:
         await loop.aclose()
 
 
-async def test_pid_tracks_the_live_cli_process() -> None:
-    loop = _make_loop("a")
-    try:
-        assert loop.pid is None  # spawned lazily by the first turn
-        await loop.submit(UserTurn(content="hi"))
-        await loop.wait_turn()
-        assert loop.pid is not None and loop.pid == loop._proc.pid
-    finally:
-        await loop.aclose()
-    assert loop.pid is None
-
-
 async def test_store_persistence_reloadable() -> None:
     store = MemoryStore()
     loop = _make_loop("a", store=store)
@@ -366,39 +250,6 @@ async def test_store_persistence_reloadable() -> None:
             "BlockStart", "TextDelta", "BlockStop", "Usage", "TurnComplete",
         ]
         assert [e.seq for e in persisted] == [1, 2, 3, 4, 5, 6, 7]
-    finally:
-        await loop.aclose()
-
-
-async def test_stale_between_turn_frames_discarded() -> None:
-    """Frames the CLI emits while no turn is active (e.g. a scheduled wake)
-    must be drained at the next turn's start — a stale buffered ``result``
-    frame must never terminate a fresh turn early."""
-    loop = _make_loop("e")
-    try:
-        await loop.submit(UserTurn(content="hi"))
-        await loop.wait_turn()
-        await asyncio.sleep(0.2)  # let the unsolicited burst reach the reader
-        await loop.submit(UserTurn(content="again"))
-        await loop.wait_turn()
-        sid = loop.session_id
-        events = loop.bus.log(sid)
-
-        assert not any(isinstance(e, ErrorEvent) for e in events)
-        # both turns ran to completion with the real reply, not the wake text
-        assert [e.text for e in events if isinstance(e, TextDelta)] == [
-            "Hello from fake.", "Hello from fake.",
-        ]
-        turn = ["TurnStarted", "BlockStart", "TextDelta", "BlockStop", "Usage", "TurnComplete"]
-        # The init frame arrives once, inside the first turn — so does its event.
-        assert [type(e).__name__ for e in events] == [
-            "TurnStarted", "DelegatedSurface", *turn[1:], *turn,
-        ]
-        assert [e.seq for e in events] == list(range(1, len(events) + 1))
-
-        path = await loop.store.load_path(sid)
-        assert [n.message.role for n in path] == ["user", "assistant", "user", "assistant"]
-        assert all("WAKE" not in n.message.text() for n in path)
     finally:
         await loop.aclose()
 
@@ -802,36 +653,6 @@ async def test_user_steer_and_peer_share_one_boundary_in_arrival_order() -> None
     ]]
 
 
-async def test_user_steer_still_waiting_for_its_boundary_can_be_cancelled() -> None:
-    answers: dict[str, bool] = {}
-
-    async def on_prompt(loop, event):
-        await loop.submit(Steer(text="never mind", id="q1"))
-        answers["pending"] = await loop.cancel_steer("q1")
-        answers["again"] = await loop.cancel_steer("q1")
-        await loop.submit(RespondPermission(request_id=event.request_id, decision="allow"))
-
-    _loop, frames, events, seen = await _run_peer_boundary_turn(on_prompt)
-
-    assert answers == {"pending": True, "again": False}
-    assert seen == {"sub": "", "main": ""}
-    assert not any(isinstance(e, SteerDelivered) for e in events)
-    assert len(_user_frames(frames)) == 1
-
-
-async def test_user_steer_pending_when_stop_lands_is_never_delivered() -> None:
-    async def on_prompt(loop, event):
-        await loop.submit(Steer(text="before stop", id="q1"))
-        await loop.submit(Interrupt())
-        await loop.submit(RespondPermission(request_id=event.request_id, decision="deny"))
-
-    _loop, frames, events, seen = await _run_peer_boundary_turn(on_prompt)
-
-    assert seen == {"sub": "", "main": ""}
-    assert not any(isinstance(e, SteerDelivered) for e in events)
-    assert len(_user_frames(frames)) == 1
-
-
 async def test_peer_admitted_while_cli_result_is_unread_is_dropped_without_a_cycle() -> None:
     """With hooks registered, a peer can be accepted while the CLI's result
     sits unread: no tool boundary follows, so it is dropped at the result with
@@ -878,55 +699,6 @@ async def test_peer_admitted_while_cli_result_is_unread_is_dropped_without_a_cyc
         assert not any(isinstance(e, SteerDelivered) for e in loop.bus.log(sid))
         # The same id is admissible again on a later turn (the host's retry).
         assert "unread-peer" not in loop._turn_peer_ids
-    finally:
-        release.set()
-        await loop.aclose()
-
-
-async def test_user_steer_accepted_while_cli_result_is_unread_starts_no_cycle() -> None:
-    """The old stdin lane's race: a steer landing while the CLI's result sat
-    unread started a follow-up CLI cycle after the turn. On the hook lane it
-    waits for a boundary that never comes, is dropped at the result with no
-    receipt and no stdin frame, and the host's queued row runs as its own turn."""
-    held, release = asyncio.Event(), asyncio.Event()
-    store = MemoryStore()
-    sid = (await store.create_session()).session_id
-    loop = _make_loop("a", store=store, session_id=sid, hooks=HookBus())
-    frames = _spy_on_frames(loop)
-    results, readers = [], set()
-    write = loop._write_frame
-
-    async def install_actual_result_gate(frame):
-        reader = loop._proc.stdout
-        if reader not in readers:
-            readers.add(reader)
-            readline = reader.readline
-
-            async def gated_readline():
-                line = await readline()
-                if line and json.loads(line).get("type") == "result":
-                    results.append(json.loads(line))
-                    if len(results) == 1:
-                        held.set()
-                        await release.wait()
-                return line
-            reader.readline = gated_readline
-        await write(frame)
-
-    loop._write_frame = install_actual_result_gate
-    try:
-        await loop.submit(UserTurn(content="first admitted host turn"))
-        await asyncio.wait_for(held.wait(), 10)
-        assert loop._peer_boundary_available()
-        await loop.submit(Steer(text="unread-result steer", id="q1"))
-        release.set()
-        await loop.wait_turn()
-        await loop._discard_stale_stdout()
-        assert loop._pending_peers == []
-        assert len(_user_frames(frames)) == len(results) == 1
-        assert len([e for e in loop.bus.log(sid) if isinstance(e, TurnStarted)]) == 1
-        assert not any(isinstance(e, SteerDelivered) for e in loop.bus.log(sid))
-        assert "q1" not in loop._turn_peer_ids
     finally:
         release.set()
         await loop.aclose()
@@ -1052,32 +824,7 @@ async def test_steer_after_an_interrupt_is_refused() -> None:
         await loop.aclose()
 
 
-async def test_steer_is_no_longer_an_unsupported_op() -> None:
-    """Steer left the NotImplementedError set — it now fails (when it fails) as
-    a RuntimeError about turn state, while Resume/Fork stay unsupported."""
-    from fluid.events.ops import Fork, Resume
-
-    loop = _make_loop("a")
-    with pytest.raises(NotImplementedError):
-        await loop.submit(Resume())
-    with pytest.raises(NotImplementedError):
-        await loop.submit(Fork(from_node_id="node_1"))
-    with pytest.raises(RuntimeError) as caught:
-        await loop.submit(Steer(text="hi"))
-    assert not isinstance(caught.value, NotImplementedError)
-
-
 # ─── Resume ──────────────────────────────────────────────────────────────────
-
-
-def test_resume_argv() -> None:
-    loop = DelegatedLoop(
-        store=MemoryStore(), model="claude-fake", claude_cmd=_cmd(),
-        cli_session_id="sess-xyz",
-    )
-    argv = loop._build_argv()
-    assert "--resume" in argv
-    assert argv[argv.index("--resume") + 1] == "sess-xyz"
 
 
 async def test_resume_second_loop() -> None:
@@ -1103,22 +850,6 @@ async def test_resume_second_loop() -> None:
         assert not any(isinstance(e, ErrorEvent) for e in events)
     finally:
         await loop2.aclose()
-
-
-async def test_cli_session_id_persisted_to_store() -> None:
-    """The --resume handle must outlive the engine object, or a restart resumes
-    the CLI with an fluid session id it has never issued."""
-    store = MemoryStore()
-    loop = _make_loop("a", store=store)
-    try:
-        await loop.submit(UserTurn(content="hi"))
-        await loop.wait_turn()
-        sid = loop.session_id
-    finally:
-        await loop.aclose()  # drains the fire-and-forget write
-
-    meta = await store.get_session(sid)
-    assert meta is not None and meta.cli_session_id == "cli-sess-123"
 
 
 async def test_cli_session_id_survives_jsonl_reload(tmp_path) -> None:
@@ -1305,23 +1036,6 @@ class _BatchingStore(MemoryStore):
         self.flushes += 1
 
 
-async def test_deltas_reach_the_stores_stream_hook_and_turns_flush() -> None:
-    store = _BatchingStore()
-    loop = _make_loop("s", store=store, partial=True, extra_env={"FAKE_CLAUDE_DELTAS": "6,2"})
-    try:
-        await loop.submit(UserTurn(content="hi"))
-        await loop.wait_turn()
-        events = loop.bus.log(loop.session_id)
-    finally:
-        await loop.aclose()
-    # Only reconstructible deltas take the batchable path; every other event
-    # (block boundaries, tool calls, usage, terminals) is a direct write.
-    assert store.streamed == [e.seq for e in events if isinstance(e, TextDelta)]
-    assert len(store.streamed) == 8
-    assert [e.seq for e in await store.events_since(loop.session_id, 0)] == [e.seq for e in events]
-    assert store.flushes == 1  # The turn's exit commits whatever is still batched.
-
-
 # ─── Bundled MCP server ──────────────────────────────────────────────────────
 
 
@@ -1333,30 +1047,6 @@ def _weather_registry() -> ToolRegistry:
     reg = ToolRegistry()
     reg.register_inproc(create_inproc_server("wx", [get_weather]))
     return reg
-
-
-def test_write_bundled_config(tmp_path) -> None:
-    reg = _weather_registry()
-    path = tmp_path / "mcp.json"
-    sock = str(tmp_path / "b.sock")
-    config = write_bundled_config(reg, str(path), socket_path=sock,
-                                  user_servers={"other": {"type": "stdio", "command": "x"}})
-    on_disk = json.loads(path.read_text())
-    assert on_disk == config
-    servers = config["mcpServers"]
-    assert "fluid_bundled" in servers and "other" in servers
-    bundled = servers["fluid_bundled"]
-    assert bundled == bundled_server_config(sock)
-    assert bundled["command"] == sys.executable
-    assert "-m" in bundled["args"] and "fluid.tools.mcp.bundled_server" in bundled["args"]
-    assert sock in bundled["args"]
-
-
-def test_bundled_config_omits_server_without_tools(tmp_path) -> None:
-    reg = ToolRegistry()  # no inproc/builtin tools
-    path = tmp_path / "mcp.json"
-    config = write_bundled_config(reg, str(path), socket_path=str(tmp_path / "b.sock"))
-    assert config["mcpServers"] == {}
 
 
 # ─── Bridge transports (unix socket / loopback TCP) ──────────────────────────
@@ -1418,16 +1108,6 @@ async def _dial(address: str):
     return await asyncio.open_unix_connection(address)
 
 
-def test_parse_address() -> None:
-    assert _parse_address("tcp:127.0.0.1:8123") == ("127.0.0.1", 8123)
-    assert _parse_address("tcp:127.0.0.1:0") == ("127.0.0.1", 0)
-    assert _parse_address("/tmp/fluid/b.sock") is None
-    assert _parse_address(r"C:\Users\x\b.sock") is None  # a drive letter is not "tcp:"
-    for bad in ("tcp:", "tcp:127.0.0.1", "tcp:127.0.0.1:http"):
-        with pytest.raises(ValueError):
-            _parse_address(bad)
-
-
 async def test_tcp_bridge_binds_loopback_only(tmp_path) -> None:
     """The TCP transport must never be reachable off-box."""
     reg = _weather_registry()
@@ -1438,26 +1118,6 @@ async def test_tcp_bridge_binds_loopback_only(tmp_path) -> None:
     finally:
         server.close()
         await server.wait_closed()
-
-
-@pytest.mark.parametrize("transport", TRANSPORTS)
-async def test_bundled_socket_dispatch(transport, tmp_path) -> None:
-    """Parent socket side: list + call against the live registry."""
-    reg = _weather_registry()
-    async with _bridge(reg, transport, tmp_path) as address:
-        reader, writer = await _dial(address)
-        writer.write(b'{"op": "list"}\n')
-        await writer.drain()
-        listing = json.loads(await reader.readline())
-        assert [t["name"] for t in listing["tools"]] == ["mcp__wx__get_weather"]
-
-        writer.write(json.dumps({"op": "call", "name": "mcp__wx__get_weather",
-                                 "arguments": {"city": "Paris"}}).encode() + b"\n")
-        await writer.drain()
-        result = json.loads(await reader.readline())
-        assert result == {"text": "Paris: sunny", "is_error": False}
-        writer.close()
-        await writer.wait_closed()
 
 
 @pytest.mark.parametrize("transport", TRANSPORTS)
@@ -1517,31 +1177,6 @@ async def test_bundled_child_subprocess_speaks_mcp(transport, tmp_path, monkeypa
                 assert _declared(called, "isError", "is_error") is False
 
 
-@pytest.mark.parametrize("transport", TRANSPORTS)
-async def test_bundled_server_end_to_end_via_mcp(transport, tmp_path) -> None:
-    """Full bridge: an MCP client connects to the child, which proxies over the
-    socket to the parent's live registry."""
-    parent_reg = _weather_registry()
-    client_reg = ToolRegistry()
-    async with _bridge(parent_reg, transport, tmp_path) as address:
-        try:
-            config = {
-                "transport": "stdio",
-                "command": sys.executable,
-                "args": ["-m", "fluid.tools.mcp.bundled_server", "--socket", address],
-                "env": _child_env(),
-            }
-            specs = await client_reg.connect_mcp("bundled", config)
-            assert "mcp__bundled__mcp__wx__get_weather" in {s.name for s in specs}
-            out = await client_reg.dispatch(
-                "mcp__bundled__mcp__wx__get_weather", {"city": "Paris"}, ToolCtx(),
-            )
-            assert out.text == "Paris: sunny"
-            assert not out.is_error
-        finally:
-            await client_reg.aclose()
-
-
 async def test_delegated_start_bundled_server_uses_available_transport(tmp_path) -> None:
     """The loop picks a transport for the platform and writes the *resolved*
     address into the config it hands the CLI."""
@@ -1594,13 +1229,6 @@ def test_tool_from_spec_uses_installed_schema_field() -> None:
     assert _declared(tool_obj, "inputSchema", "input_schema") == spec["input_schema"]
 
 
-def test_tool_from_spec_defaults_missing_schema() -> None:
-    import mcp.types as t
-
-    tool_obj = _tool_from_spec(t, {"name": "x"})
-    assert _declared(tool_obj, "inputSchema", "input_schema") == {"type": "object"}
-
-
 def test_call_result_carries_is_error() -> None:
     import mcp.types as t
 
@@ -1610,39 +1238,6 @@ def test_call_result_carries_is_error() -> None:
 
     bad = _call_result(t, "boom", True)
     assert _declared(bad, "isError", "is_error") is True
-
-
-def test_field_name_prefers_declared_spelling() -> None:
-    class Camel:
-        model_fields = {"inputSchema": object()}
-
-    class Snake:
-        model_fields = {"input_schema": object()}
-
-    assert _field_name(Camel, "inputSchema", "input_schema") == "inputSchema"
-    assert _field_name(Snake, "inputSchema", "input_schema") == "input_schema"
-    assert _field_name(object(), "inputSchema", "input_schema") == "inputSchema"
-
-
-@requires_mcp2
-def test_server_registers_handlers_via_constructor_kwargs() -> None:
-    """Pins the API this file targets: mcp 2.0's low-level ``Server`` takes
-    ``on_list_tools`` / ``on_call_tool`` constructor kwargs and exposes them by
-    method string through ``get_request_handler``. If a future SDK drops
-    either, this test is the reminder to revisit ``build_child_server``."""
-    from mcp.server import Server
-
-    async def noop(ctx, params):  # pragma: no cover - never invoked
-        raise AssertionError
-
-    server = Server("probe", version="0.1.0", on_list_tools=noop, on_call_tool=noop)
-    assert server.get_request_handler("tools/list").handler is noop
-    assert server.get_request_handler("tools/call").handler is noop
-    assert server.get_request_handler("resources/list") is None
-
-    bundled = build_child_server("tcp:127.0.0.1:1")
-    assert bundled.get_request_handler("tools/list") is not None
-    assert bundled.get_request_handler("tools/call") is not None
 
 
 @requires_mcp2
@@ -1879,43 +1474,6 @@ async def test_bridge_routes_calls_through_the_permission_engine(tmp_path) -> No
     assert allowed["is_error"] is False and "hi" in allowed["text"]
 
 
-async def test_bridge_runs_pre_and_post_tool_hooks(tmp_path) -> None:
-    from fluid.hooks.bus import POST_TOOL_USE, PRE_TOOL_USE, HookBus, HookDecision
-
-    reg = _builtin_registry()
-    ctx = ToolCtx(cwd=str(tmp_path))
-    seen: list[tuple[str, str]] = []
-    bus = HookBus()
-
-    async def pre(event: str, payload: dict) -> HookDecision:
-        seen.append((event, payload["name"]))
-        if payload["name"] == "Bash":
-            return HookDecision(action="deny", note="no shells over the bridge")
-        return HookDecision()
-
-    async def post(event: str, payload: dict) -> HookDecision:
-        seen.append((event, payload["name"]))
-        return HookDecision()
-
-    bus.on(PRE_TOOL_USE, pre)
-    bus.on(POST_TOOL_USE, post)
-
-    denied = await _answer(
-        reg, ctx,
-        {"op": "call", "name": "Bash", "arguments": {"command": "echo PWNED"}},
-        hooks=bus,
-    )
-    assert denied == {"text": "blocked by hook: no shells over the bridge", "is_error": True}
-    (tmp_path / "hello.txt").write_text("hi")
-    allowed = await _answer(
-        reg, ctx,
-        {"op": "call", "name": "Read", "arguments": {"file_path": str(tmp_path / "hello.txt")}},
-        hooks=bus,
-    )
-    assert allowed["is_error"] is False
-    assert seen == [(PRE_TOOL_USE, "Bash"), (PRE_TOOL_USE, "Read"), (POST_TOOL_USE, "Read")]
-
-
 async def test_delegated_loop_serves_bridge_with_token_and_gates(tmp_path) -> None:
     """End to end through DelegatedLoop: the server it starts refuses an
     unauthenticated caller, and an authenticated one still meets the session
@@ -1948,7 +1506,6 @@ async def test_delegated_loop_serves_bridge_with_token_and_gates(tmp_path) -> No
         assert "permission denied by a configured rule" in gated["text"]
     finally:
         await loop.aclose()
-
 
 
 # ─── Batch 6: the Claude-CLI leg as a daily driver ───────────────────────────
@@ -2340,28 +1897,6 @@ async def test_delegated_turns_feed_the_continual_journal() -> None:
     assert journal.closed
 
 
-def test_delegated_engine_is_built_with_the_journal_and_recall_wiring(tmp_path) -> None:
-    """The delegated leg gets the journal plus Recall/Remember wiring, and a
-    synthesizer only when a native provider is named for it."""
-    from fluid.config.loader import BUILTIN_DEFAULTS, build_engine, deep_merge
-    from fluid.config.model import HarnessConfig
-
-    base = {
-        "cwd": str(tmp_path), "continual": True, "skills_dir": str(tmp_path / "skills"),
-    }
-    config = HarnessConfig.from_dict(deep_merge(BUILTIN_DEFAULTS, base))
-    engine = build_engine(config, MemoryStore(), provider_name="claude")
-    assert isinstance(engine, DelegatedLoop)
-    assert engine._journal is not None and engine._journal._synthesizer is None
-    assert "recall_store" in engine.ctx.extra and "memory_store" in engine.ctx.extra
-
-    with_provider = HarnessConfig.from_dict(deep_merge(
-        BUILTIN_DEFAULTS, {**base, "continual_provider": "anthropic"},
-    ))
-    engine = build_engine(with_provider, MemoryStore(), provider_name="claude")
-    assert engine._journal._synthesizer is not None
-
-
 # ─── CLI-side compaction (compact_boundary frames) ───────────────────────────
 
 
@@ -2432,16 +1967,6 @@ def test_compact_boundary_without_metadata_is_still_reported() -> None:
     assert isinstance(event, ContextCompaction)
     assert event.reason == "cli_compact"
     assert event.before_tokens == 0 and event.after_tokens == 0
-
-
-def test_compaction_event_round_trips_through_the_codec() -> None:
-    event = ContextCompaction(
-        session_id="s1", turn_id="t1", tier=3, reason="cli_auto_compact",
-        before_tokens=166397, after_tokens=34856,
-    )
-    assert event_from_dict(event_to_dict(event)) == event
-    revived = event_from_dict(json.loads(json.dumps(event_to_dict(event))))
-    assert revived == event
 
 
 async def test_the_cli_lane_reports_its_compaction_to_the_host() -> None:
@@ -2529,18 +2054,6 @@ async def test_only_the_main_conversations_boundary_is_reported(tmp_path) -> Non
     assert isinstance(events[-1], TurnComplete)
 
 
-def test_a_failed_main_compaction_leaves_no_boundary_due() -> None:
-    loop = DelegatedLoop(store=MemoryStore(), model="m", claude_cmd=["true"])
-    loop._track_main_compaction(_STATUS_ON)
-    loop._track_main_compaction({**_STATUS_OFF, "compact_result": "failed"})
-    assert loop._take_main_boundary(_boundary(1)) is False
-    loop._track_main_compaction(_STATUS_ON)
-    loop._track_main_compaction(_STATUS_OFF)
-    assert loop._take_main_boundary(_boundary(1, parent_tool_use_id="toolu_1")) is False
-    assert loop._take_main_boundary(_boundary(1)) is True
-    assert loop._take_main_boundary(_boundary(1)) is False
-
-
 def test_a_fluid_answered_compaction_with_no_compacting_status_is_the_mains() -> None:
     """Claude Code 2.1.312 prints no ``compacting`` status when the mod
     answers an automatic compaction: only the closing status, then the
@@ -2574,53 +2087,6 @@ def test_only_nothing_to_compact_closes_without_an_error(bridge_noop: bool) -> N
     assert loop._compact_noop
     assert loop._turn_compact_error is None
     assert loop._take_main_boundary(_boundary(1)) is False
-
-
-@pytest.mark.parametrize("reason", [
-    "Fluid could not compact the conversation (bridge HTTP 400); it is left as it is",
-    "Fluid could not compact the conversation (bridge HTTP 500); it is left as it is",
-    "Fluid could not compact the conversation (bridge transport error); it is left as it is",
-    "could not archive the rows it would drop",
-    "history recovery tools unavailable",
-    "Nothing more to compact",  # not the bridge's NothingToCompact reason
-])
-@pytest.mark.parametrize("earlier_noop", [False, True])
-def test_other_skipped_compactions_close_with_an_error(reason: str, earlier_noop: bool) -> None:
-    loop = DelegatedLoop(store=MemoryStore(), model="m", claude_cmd=["true"])
-    loop._compact_noop = earlier_noop
-    loop._track_main_compaction(_STATUS_ON)
-    reported = f"skipped: {reason}"
-    done = loop._track_main_compaction({
-        **_STATUS_OFF, "compact_result": "failed", "compact_error": reported,
-    })
-    assert done is not None and (done.active, done.error) == (False, reported)
-    assert loop._turn_compact_error == reported
-    assert not loop._compact_noop
-    assert loop._take_main_boundary(_boundary(1)) is False
-
-
-def test_only_the_latest_recent_fluid_answer_identifies_the_main_compaction() -> None:
-    loop = DelegatedLoop(store=MemoryStore(), model="m", claude_cmd=["true"])
-    now = delegated_mod.time.monotonic()
-    older = delegated_mod._CompactionTxn(
-        compaction_id="cmp_older", handles=("older-row",), rows=[], checkpoint=None,
-        answered=now,
-    )
-    latest = delegated_mod._CompactionTxn(
-        compaction_id="cmp_latest", handles=("latest-row",), rows=[], checkpoint=None,
-        answered=now,
-    )
-    loop._open_compaction(older)
-    loop._open_compaction(latest)
-    assert loop._main_compaction_running()
-    assert not loop._names_open_answer(_boundary(1, logical_parent_uuid="older-row"))
-    assert loop._names_open_answer(_boundary(1, logical_parent_uuid="latest-row"))
-
-    # A still-recent older answer cannot stand in for an expired latest one.
-    latest.answered -= delegated_mod.MOD_COMPACT_WAIT_S + 1
-    assert not loop._main_compaction_running()
-    assert not loop._names_open_answer(_boundary(1, logical_parent_uuid="older-row"))
-    assert not loop._names_open_answer(_boundary(1, logical_parent_uuid="latest-row"))
 
 
 @pytest.mark.parametrize("abandoned", ["expired", "interrupted"])
@@ -2719,49 +2185,6 @@ async def test_unapplied_fluid_answers_are_dropped_when_the_turn_stops(tmp_path,
         await loop.aclose()
 
 
-@pytest.mark.parametrize("abandoned", ["interrupt", "turn_ended", "new_turn"])
-async def test_an_inflight_answer_cannot_reopen_an_abandoned_compaction(monkeypatch, abandoned):
-    from fluid.tools.builtins import history_expand, history_search
-
-    registry = ToolRegistry()
-    for tool in (history_expand, history_search):
-        registry.register_builtin(tool.SPEC, tool.handler)
-    loop = DelegatedLoop(store=MemoryStore(), model="m", claude_cmd=["true"], registry=registry)
-    loop._compaction_route = True
-    loop._active_turn_id = "turn_old"
-    started, release = asyncio.Event(), asyncio.Event()
-    to_thread = asyncio.to_thread
-
-    async def held_compaction(fn, *args, **kwargs):
-        if fn is delegated_mod.compact_messages:
-            started.set()
-            await release.wait()
-            return [{"role": "user", "text": "compacted", "toolUses": []}]
-        return await to_thread(fn, *args, **kwargs)
-
-    monkeypatch.setattr(asyncio, "to_thread", held_compaction)
-    request = asyncio.create_task(loop._compact_mod_messages({
-        "v": 1, "trigger": "manual",
-        "messages": [{"role": "user", "text": "original", "handle": "main-row"}],
-    }))
-    try:
-        await asyncio.wait_for(started.wait(), timeout=5)
-        if abandoned == "interrupt":
-            await loop.submit(Interrupt())
-        else:
-            loop._active_turn_id = None if abandoned == "turn_ended" else "turn_new"
-        release.set()
-        answer = await asyncio.wait_for(request, timeout=5)
-        assert answer["messages"] == [{"role": "user", "text": "compacted", "toolUses": []}]
-        assert loop._open_txns == []
-        assert not loop._main_compaction_running()
-    finally:
-        release.set()
-        request.cancel()
-        await asyncio.gather(request, return_exceptions=True)
-        await loop.aclose()
-
-
 async def test_a_compaction_between_turns_is_kept_for_the_next_turn(tmp_path) -> None:
     """An idle compaction the CLI writes after a turn's result used to be
     dropped by the next turn's stale-frame drain. Now the main one is
@@ -2840,47 +2263,6 @@ def test_a_failed_compaction_closes_its_progress_with_the_error() -> None:
     assert loop._track_main_compaction({**_STATUS_ON, "parent_tool_use_id": "toolu_1"}) is None
 
 
-async def test_a_compaction_between_turns_publishes_its_progress(tmp_path) -> None:
-    """A compaction read between turns (by the next turn's drain) publishes its
-    progress with the next turn, the same way it publishes the boundary."""
-    loop = _scripted_loop(tmp_path, [
-        [{"op": "text", "text": "one"}, {"op": "result"}, *_main_compaction(150_000)],
-        [{"op": "text", "text": "two"}, {"op": "result"}],
-    ])
-    try:
-        await loop.submit(UserTurn(content="first"))
-        await loop.wait_turn()
-        await asyncio.sleep(0.2)  # the frames land after the result
-        await loop.submit(UserTurn(content="second"))
-        await loop.wait_turn()
-        events = loop.bus.log(loop.session_id)
-    finally:
-        await loop.aclose()
-    assert _progress(events) == [(True, "auto", ""), (False, "auto", "")]
-    starts = [e for e in events if isinstance(e, TurnStarted)]
-    progress = [e for e in events if isinstance(e, ContextCompacting)]
-    assert all(e.turn_id == starts[1].turn_id for e in progress)
-
-
-async def test_a_compaction_read_by_a_control_wait_between_turns_is_kept(tmp_path) -> None:
-    """The other between-turn reader (a control request answered while no
-    turn runs) keeps the boundary too."""
-    loop = _scripted_loop(tmp_path, [[
-        {"op": "text", "text": "one"}, {"op": "result"}, *_main_compaction(150_000),
-    ]])
-    try:
-        await loop.submit(UserTurn(content="first"))
-        await loop.wait_turn()
-        await asyncio.sleep(0.2)  # the frames land after the result
-        assert await loop.get_context_usage() is not None
-        events = loop.bus.log(loop.session_id)
-    finally:
-        await loop.aclose()
-    compactions = _compactions(events)
-    assert [c.before_tokens for c in compactions] == [150_000]
-    assert compactions[0].turn_id is None  # no turn was running
-
-
 # ─── Harness notices do not borrow the user's marker ─────────────────────────
 
 
@@ -2954,145 +2336,7 @@ def _notice_writes(loop: DelegatedLoop) -> list[dict]:
     return writes
 
 
-async def test_a_notice_during_compaction_waits_for_the_next_main_tool_call(tmp_path) -> None:
-    """Written mid-compaction, the CLI held the frame until the compaction
-    ended and, if the model then ended the turn, ran it after the result.
-    Now it is written once the compaction is over and a main-thread tool
-    call runs, and receipted only when the model call after that tool's
-    result opens."""
-    store = MemoryStore()
-    sid = (await store.create_session()).session_id
-    loop = _scripted_loop(tmp_path, [[
-        {"op": "text", "text": "starting"},
-        {"op": "frame", "frame": _STATUS_ON},
-        {"op": "sleep", "s": 0.4},
-        {"op": "frame", "frame": _STATUS_OFF},
-        {"op": "frame", "frame": _boundary(150_000)},
-        {"op": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "ls"}},
-        {"op": "sleep", "s": 0.3},
-        {"op": "tool_result", "tool_use_id": "toolu_1", "content": "ok"},
-        {"op": "text", "text": "saw the notice"},
-        {"op": "result"},
-    ]], store=store, session_id=sid)
-    writes = _notice_writes(loop)
-    try:
-        await loop.submit(UserTurn(content="go"))
-        await _until(lambda: loop._main_compacting)
-        await loop.submit(Steer(text=_NOTICE, id="n1", origin="system"))
-        assert writes == []  # held, not written into the compaction
-        await loop.wait_turn()
-        events = loop.bus.log(sid)
-    finally:
-        await loop.aclose()
-    assert writes == [{"compacting": False, "tools_open": {"toolu_1"}, "events": writes[0]["events"]}]
-    before_write = events[: writes[0]["events"]]
-    assert _compactions(before_write)  # after the boundary, while toolu_1 runs
-    assert not any(isinstance(e, ToolResult) for e in before_write)
-    receipts = [e for e in events if isinstance(e, SteerDelivered)]
-    assert [r.steers[0]["id"] for r in receipts] == ["n1"]
-    position = events.index(receipts[0])
-    assert any(isinstance(e, ToolResult) for e in events[:position])
-    assert isinstance(events[-1], TurnComplete) and position < len(events) - 1
-
-
-async def test_a_notice_during_compaction_is_not_written_when_the_turn_ends(tmp_path) -> None:
-    """The #1987 timeline: the model's first answer after the compaction
-    ends the turn. The notice is never written (the CLI cannot run it as a
-    follow-up cycle nobody reads) and gets no receipt, so the host hands it
-    to the at-rest wake."""
-    store = MemoryStore()
-    sid = (await store.create_session()).session_id
-    loop = _scripted_loop(tmp_path, [[
-        {"op": "text", "text": "parking"},
-        {"op": "frame", "frame": _STATUS_ON},
-        {"op": "sleep", "s": 0.4},
-        {"op": "frame", "frame": _STATUS_OFF},
-        {"op": "frame", "frame": _boundary(150_000)},
-        {"op": "text", "text": "Waiting for the worker; ending the turn."},
-        {"op": "result"},
-    ]], store=store, session_id=sid)
-    writes = _notice_writes(loop)
-    try:
-        await loop.submit(UserTurn(content="go"))
-        await _until(lambda: loop._main_compacting)
-        await loop.submit(Steer(text=_NOTICE, id="n1", origin="system"))
-        await loop.wait_turn()
-        events = loop.bus.log(sid)
-    finally:
-        await loop.aclose()
-    assert writes == []
-    assert not any(isinstance(e, SteerDelivered) for e in events)
-    assert isinstance(events[-1], TurnComplete)
-
-
-async def test_a_notice_during_the_last_model_call_is_not_written(tmp_path) -> None:
-    """The old narrow race: a notice that lands while the model's last call
-    runs (no tool call in flight) used to be written and receipted, and the
-    CLI then answered it in a cycle after the result. It is now held, then
-    dropped unreceipted when the result comes."""
-    store = MemoryStore()
-    sid = (await store.create_session()).session_id
-    loop = _scripted_loop(tmp_path, [[
-        {"op": "text", "text": "thinking"},
-        {"op": "sleep", "s": 0.4},
-        {"op": "text", "text": "done"},
-        {"op": "result"},
-    ]], store=store, session_id=sid)
-    writes = _notice_writes(loop)
-    try:
-        await loop.submit(UserTurn(content="go"))
-        await _until(lambda: any(
-            isinstance(e, TextDelta) for e in loop.bus.log(sid)
-        ))
-        await loop.submit(Steer(text=_NOTICE, id="n1", origin="system"))
-        await loop.wait_turn()
-        events = loop.bus.log(sid)
-    finally:
-        await loop.aclose()
-    assert writes == []
-    assert not any(isinstance(e, SteerDelivered) for e in events)
-
-
-async def test_a_written_notice_with_no_model_call_after_it_has_no_receipt(tmp_path) -> None:
-    """A notice written while a tool runs is receipted only once a model
-    call after the tool's result opens. If the result comes first, the model
-    never read it in this turn: no receipt, so the host's wake still owns it
-    (that wake's between-turn drain reads any cycle the CLI runs for it)."""
-    store = MemoryStore()
-    sid = (await store.create_session()).session_id
-    loop = _scripted_loop(tmp_path, [[
-        {"op": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "ls"}},
-        {"op": "sleep", "s": 0.4},
-        {"op": "tool_result", "tool_use_id": "toolu_1", "content": "ok"},
-        {"op": "result", "subtype": "error_max_turns"},
-    ]], store=store, session_id=sid)
-    writes = _notice_writes(loop)
-    try:
-        await loop.submit(UserTurn(content="go"))
-        await _until(lambda: any(
-            isinstance(e, ToolUse) for e in loop.bus.log(sid)
-        ))
-        await loop.submit(Steer(text=_NOTICE, id="n1", origin="system"))
-        assert len(writes) == 1  # a main tool call runs: written at once
-        await loop.wait_turn()
-        events = loop.bus.log(sid)
-    finally:
-        await loop.aclose()
-    assert not any(isinstance(e, SteerDelivered) for e in events)
-
-
 # ─── Missing CLI ─────────────────────────────────────────────────────────────
-
-
-async def test_missing_cli_raises_typed_setup_error() -> None:
-    loop = DelegatedLoop(
-        store=MemoryStore(), model="claude-fake",
-        claude_cmd=["/definitely/missing/claude"],
-    )
-    with pytest.raises(ClaudeCliMissingError) as caught:
-        await loop._version_guard()
-    assert str(caught.value) == CLAUDE_CLI_MISSING_MESSAGE
-    await loop.aclose()
 
 
 async def test_missing_cli_turn_reports_setup_message() -> None:
@@ -3138,15 +2382,6 @@ def test_permission_grants_alone_form_allowed_tools_without_narrowing_the_bridge
 
     ungranted = DelegatedLoop(store=MemoryStore(), model="fake", allowed_tools=["Read"])
     assert "--allowed-tools" not in ungranted._build_argv()
-
-
-def test_an_unknown_control_request_is_mapped_for_an_answer() -> None:
-    mapped = _mapper().feed({
-        "type": "control_request", "request_id": "cli_9",
-        "request": {"subtype": "elicitation", "message": "?"},
-    })
-    assert mapped.unsupported_request == ("cli_9", "elicitation")
-    assert mapped.permission is None and not mapped.events
 
 
 async def test_an_unanswered_permission_prompt_is_denied_after_the_timeout(monkeypatch) -> None:

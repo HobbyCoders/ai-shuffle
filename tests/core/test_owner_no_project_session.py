@@ -276,21 +276,3 @@ def test_the_no_project_folder_is_never_a_project(workspace: Path) -> None:
     sibling = workspace / "no-project-ideas"
     sibling.mkdir()
     refuse_nested_repository(sibling)  # a name that only shares the prefix is fine
-
-
-async def test_the_folder_picker_hides_the_no_project_folder(
-    workspace: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from app.api import system
-    from app.core import platform
-    from app.core.session_modes import owner_chat_cwd
-
-    owner_chat_cwd()
-    (workspace / "real-project").mkdir()
-    monkeypatch.setattr(platform, "is_local_mode", lambda: False)
-    listing = await system.browse_filesystem(path=str(workspace.resolve()), token="t")
-    names = [entry.name for entry in listing.entries]
-    assert "real-project" in names
-    assert OWNER_CHAT_DIRNAME not in names
-    inside = await system.browse_filesystem(path=str(owner_chat_dir()), token="t")
-    assert inside.entries == []

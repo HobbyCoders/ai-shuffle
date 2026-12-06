@@ -1,7 +1,7 @@
 """Test-only SQL/ASGI byte counters; no production hooks or timing thresholds.
 
-``count_statements`` is the existing SQLite trace counter, shared rather than
-copied from test_hot_path_query_counts. ``measure_sql`` adds request-scoped
+``count_statements`` is the SQLite trace counter the query-count tests
+share. ``measure_sql`` adds request-scoped
 counting on the PostgreSQL wrapper AND that same shim. Use a bare router app
 (no lifespan) to keep warm-up/background work outside a ratchet.
 """

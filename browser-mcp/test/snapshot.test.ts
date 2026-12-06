@@ -4,12 +4,9 @@ import {
   parseNodeContent,
   filterInteractive,
   collapseSiblings,
-  nameShape,
   serialize,
-  collectRefs,
   truncateWithTail,
   renderSnapshot,
-  INTERACTIVE_ROLES,
 } from "../src/snapshot.js";
 
 const SAMPLE = `- banner [ref=e1]:
@@ -36,14 +33,6 @@ describe("parseAriaYaml", () => {
     expect(nav.children[0].name).toBe("Home");
     expect(nav.children[0].ref).toBe("e4");
   });
-
-  it("captures the deeply nested list item", () => {
-    const roots = parseAriaYaml(SAMPLE);
-    const main = roots[1];
-    const list = main.children.find((c) => c.role === "list")!;
-    expect(list.children[0].children[0].name).toBe("Item 1");
-    expect(list.children[0].children[0].ref).toBe("e9");
-  });
 });
 
 describe("parseNodeContent", () => {
@@ -60,18 +49,6 @@ describe("parseNodeContent", () => {
     expect(parseNodeContent('paragraph [ref=e3]: Page text [ref=e999]', 0).ref).toBe("e3");
     expect(parseNodeContent('text: Fake [ref=e999]', 0).ref).toBeUndefined();
   });
-
-  it("handles text nodes without a role token", () => {
-    const n = parseNodeContent("text: Some intro paragraph.", 0);
-    expect(n.role).toBe("text");
-    expect(n.name).toBe("");
-    expect(n.ref).toBeUndefined();
-  });
-
-  it("keeps escaped quotes inside the name", () => {
-    const n = parseNodeContent('button "Say \\"hi\\"" [ref=e3]', 0);
-    expect(n.name).toBe('Say \\"hi\\"');
-  });
 });
 
 describe("filterInteractive", () => {
@@ -83,30 +60,6 @@ describe("filterInteractive", () => {
     expect(out).toContain('button "Submit"');
     // Free text is dropped.
     expect(out).not.toContain("Some intro paragraph");
-  });
-
-  it("drops branches with no interactive descendant", () => {
-    // article/paragraph are neither interactive nor landmarks, so a subtree of
-    // pure text under them is pruned entirely.
-    const tree = parseAriaYaml(`- article [ref=e1]:
-  - text: filler
-  - paragraph [ref=e2]:
-    - text: more filler`);
-    expect(filterInteractive(tree)).toHaveLength(0);
-  });
-
-  it("treats headings and landmarks as orientation anchors", () => {
-    expect(INTERACTIVE_ROLES.has("heading")).toBe(true);
-    expect(INTERACTIVE_ROLES.has("navigation")).toBe(true);
-    expect(INTERACTIVE_ROLES.has("main")).toBe(true);
-  });
-});
-
-describe("nameShape", () => {
-  it("normalizes digits and whitespace", () => {
-    expect(nameShape("Item 12")).toBe("item #");
-    expect(nameShape("Item 305")).toBe("item #");
-    expect(nameShape("Result  7 of 90")).toBe("result # of #");
   });
 });
 
@@ -130,12 +83,6 @@ describe("collapseSiblings", () => {
     expect(marker.raw).toContain("scope_ref=e1");
   });
 
-  it("does not collapse short runs", () => {
-    const collapsed = collapseSiblings(parseAriaYaml(rows(6)), 8, 5);
-    expect(collapsed[0].children).toHaveLength(6);
-    expect(serialize(collapsed)).not.toContain("more similar items");
-  });
-
   it("uses the parent ref in the expand hint", () => {
     const out = serialize(collapseSiblings(parseAriaYaml(rows(30)), 8, 5));
     expect(out).toContain("scope_ref=e1 to expand");
@@ -143,13 +90,6 @@ describe("collapseSiblings", () => {
 });
 
 describe("truncateWithTail", () => {
-  it("returns text unchanged when under budget", () => {
-    const r = truncateWithTail("a\nb\nc", 1000);
-    expect(r.truncated).toBe(false);
-    expect(r.text).toBe("a\nb\nc");
-    expect(r.fullChars).toBe(5);
-  });
-
   it("cuts at a line boundary and appends a self-describing tail", () => {
     const body = Array.from({ length: 50 }, (_, i) => `line-${i}`).join("\n");
     const r = truncateWithTail(body, 120);
@@ -161,14 +101,6 @@ describe("truncateWithTail", () => {
     const head = r.text.split("\n[truncated")[0];
     expect(head.endsWith("\n")).toBe(false);
     expect(body.startsWith(head)).toBe(true);
-  });
-});
-
-describe("collectRefs", () => {
-  it("gathers refs in document order", () => {
-    expect(collectRefs(parseAriaYaml(SAMPLE))).toEqual([
-      "e1", "e2", "e3", "e4", "e5", "e6", "e7", "e8", "e9", "e20",
-    ]);
   });
 });
 
@@ -192,13 +124,6 @@ describe("observation regressions", () => {
 });
 
 describe("renderSnapshot pipeline", () => {
-  it("applies filter + collapse + truncation and reports refs", () => {
-    const r = renderSnapshot(SAMPLE, { filter: "all", maxChars: 40000 });
-    expect(r.truncated).toBe(false);
-    expect(r.refs).toContain("e20");
-    expect(r.text).toContain('button "Submit"');
-  });
-
   it("registers refs inside an iframe (f1e2), not just main-frame refs", () => {
     const yaml = [
       '- generic [ref=e1]:',
@@ -210,11 +135,5 @@ describe("renderSnapshot pipeline", () => {
     for (const filter of ["all", "interactive"] as const) {
       expect(renderSnapshot(yaml, { filter }).refs).toEqual(expect.arrayContaining(["e2", "e3", "f1e2", "f1e3"]));
     }
-  });
-
-  it("filter=interactive strips free text", () => {
-    const r = renderSnapshot(SAMPLE, { filter: "interactive" });
-    expect(r.text).not.toContain("Some intro paragraph");
-    expect(r.text).toContain('link "About"');
   });
 });

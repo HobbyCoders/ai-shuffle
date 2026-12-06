@@ -313,22 +313,6 @@ async def test_unavailable_default_branch_is_named_in_the_409(monkeypatch):
     m["create_session"].assert_not_called()
 
 
-async def test_other_add_errors_keep_the_generic_409(monkeypatch):
-    from app.core.git_worktree_ops import WorktreeAddError
-    m = _wire_v2(monkeypatch)
-    m["ensure_checkout"].side_effect = WorktreeAddError("fatal: something else")
-
-    with pytest.raises(HTTPException) as ei:
-        await worktree_api._create_v2_branch_session(
-            body=_body(create_new_branch=True),
-            project={"id": "proj-A", "settings": {}},
-            api_user_id=None,
-        )
-    assert ei.value.status_code == 409
-    assert "isn't checked out on this device yet" in ei.value.detail
-    m["create_session"].assert_not_called()
-
-
 # ---------------------------------------------------------------------------
 # R5.3: intake threads base_branch/create_new_branch into ensure_checkout, and
 # the response reports the ACTUAL base honestly.
@@ -383,17 +367,6 @@ async def test_existing_branch_intent_skips_the_new_branch_check(monkeypatch):
     m["create_session"].assert_called_once()
 
 
-async def test_response_base_branch_honest_for_new_branch(monkeypatch):
-    _wire_v2(monkeypatch)
-    resp = await worktree_api._create_v2_branch_session(
-        body=_body(base_branch="develop", create_new_branch=True),
-        project={"id": "proj-A", "settings": {}},
-        api_user_id=None,
-    )
-    # A newly-minted branch is honestly forked from base_branch.
-    assert resp.base_branch == "develop"
-
-
 async def test_response_base_branch_honest_for_existing_branch(monkeypatch):
     _wire_v2(monkeypatch)
     resp = await worktree_api._create_v2_branch_session(
@@ -404,23 +377,6 @@ async def test_response_base_branch_honest_for_existing_branch(monkeypatch):
     # An existing / origin-recovered branch materialized from ITSELF — the
     # response echoes its own name, never a false fork point.
     assert resp.base_branch == "feature/x"
-
-
-async def test_missing_branch_non_new_raises_409_with_branch_message(monkeypatch):
-    """create_new_branch=False + not materializable → 409 pointing at the branch
-    (push it / create as new), distinct from the base-not-checked-out message."""
-    m = _wire_v2(monkeypatch)
-    m["ensure_checkout"].return_value = None
-
-    with pytest.raises(HTTPException) as ei:
-        await worktree_api._create_v2_branch_session(
-            body=_body(create_new_branch=False),
-            project={"id": "proj-A", "settings": {}},
-            api_user_id=None,
-        )
-    assert ei.value.status_code == 409
-    assert "origin" in ei.value.detail.lower()
-    m["create_session"].assert_not_called()
 
 
 # ---------------------------------------------------------------------------

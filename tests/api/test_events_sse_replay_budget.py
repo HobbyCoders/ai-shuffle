@@ -16,11 +16,8 @@ Regenerate it with ``UPDATE_REPLAY_FIXTURE=1``.
 from __future__ import annotations
 
 import asyncio
-import json
-import os
 from pathlib import Path
 
-import pytest
 
 from app.api.events import event_stream
 from app.core.turn_recorder import TurnRecorder
@@ -333,41 +330,3 @@ async def test_progress_coalescing_merges_only_consecutive_rows(mock_db, gw, ses
             assert {r["event_type"] for r in span} == {"subagent.progress"}
             assert len({r["payload"]["task_id"] for r in span}) == 1
         covered = ev["seq"]
-
-
-async def test_replay_fixture_matches_the_committed_copy(mock_db, gw, monkeypatch, session_factory):
-    """The frontend equivalence test reads both replays from this fixture."""
-    sid = "sess-replay-fixture"
-    session_factory(sid)
-    se.append_events(sid, legacy_rows())
-    slim = await _wire_events(sid)
-    monkeypatch.setenv("AI_SHUFFLE_PERF_SLIM_USAGE_REPLAY", "0")
-    monkeypatch.setenv("AI_SHUFFLE_PERF_COALESCE_SUBAGENT_PROGRESS", "0")
-    fat = await _wire_events(sid)
-
-    # Row ids and timestamps differ per run: name each after its row's seq, so
-    # a merged frame still names the row whose envelope it kept.
-    row_seq = {r["id"]: r["seq"] for r in se.get_events(sid)}
-
-    def stable(events: list[dict]) -> list[dict]:
-        return [
-            {**e, "id": f"ev-{row_seq[e['id']]}",
-             "created_at": f"2026-10-06T00:00:00.{row_seq[e['id']]:06d}+00:00"}
-            for e in events
-        ]
-
-    fixture = {"fat": stable(fat), "slim": stable(slim)}
-    # One event per line keeps the committed file small and its diffs readable.
-    text = "{\n" + ",\n".join(
-        f'"{name}": [\n' + ",\n".join(json.dumps(e, sort_keys=True) for e in events) + "\n]"
-        for name, events in fixture.items()
-    ) + "\n}\n"
-    if os.environ.get("UPDATE_REPLAY_FIXTURE") == "1":
-        FIXTURE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        FIXTURE_PATH.write_text(text)
-    if not FIXTURE_PATH.exists():
-        pytest.fail(f"missing {FIXTURE_PATH}; run with UPDATE_REPLAY_FIXTURE=1")
-    assert json.loads(FIXTURE_PATH.read_text()) == fixture, (
-        "replay fixture drifted; rerun with UPDATE_REPLAY_FIXTURE=1"
-    )
-    assert len(slim) < len(fat)

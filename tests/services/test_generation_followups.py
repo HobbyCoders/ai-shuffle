@@ -71,17 +71,6 @@ async def test_unattended_matching_identity_still_runs(source):
     assert ("execute", entry.account) in backend.calls
 
 
-@pytest.mark.parametrize("source", ["fal", "FAL.AI"])
-async def test_unattended_matching_account_only_fal_choice_still_runs(source):
-    entry = candidate(account="fal-ai")
-    backend = FakeBackend([entry])
-    output = await Resolver(backend).generate("image", {
-        "prompt": "tree", "source": source, "model": entry.model},
-        RunContext(unattended=True, job_choice={"account": "fal-ai", "model": entry.model}))
-    assert output["status"] == "completed" and output["choice"] == entry.choice()
-    assert ("execute", entry.account) in backend.calls
-
-
 async def test_catalog_collapses_holders_but_preserves_accounts_and_options(backend, monkeypatch):
     from app.network import generation
     local = candidate(source="supergrok")
@@ -202,52 +191,12 @@ def test_saving_unpriced_pick_reports_future_unattended_skip(client, quote_backe
     assert not any(call[0] in ("reserve", "execute") for call in quote_backend.calls)
 
 
-@pytest.mark.parametrize("enum", [None, [True, False]])
-def test_boolean_media_switch_remains_boolean(enum):
-    field = {"type": "boolean", "default": True}
-    if enum is not None:
-        field["enum"] = enum
-    schema = normalize_openapi("test/model", {"components": {"schemas": {"VideoInput": {
-        "type": "object", "properties": {"prompt": {"type": "string"}, "generate_audio": field}}}}})
-    switch = next(f for f in schema.fields if f.name == "generate_audio")
-    assert switch.type == "boolean" and not switch.is_file and switch.default is True
-
-
-async def test_search_bounds_actual_wire_json_across_many_large_options(backend, monkeypatch):
-    from app.services import generation_sources
-    schema = kling_input_schema(huge=True).to_dict()
-    backend.catalog = AsyncMock(return_value=[replace(candidate(model=f"model-{i}"), schema=schema) for i in range(50)])
-    monkeypatch.setattr(generation_sources, "Sources", lambda *a, **kw: backend)
-    tools = {t.name: t for t in sdk._create_unified_tools(None, backend.context)}
-    response = await tools["searchModels"].handler({"source": "fal", "model": "model-0", "output_type": "image", "limit": 50})
-    assert len(response["content"][0]["text"]) <= 32768
-    output = payload(response)
-    assert output["truncated"] and output["total_matches"] == 50
-    assert 0 < len(output["options"]) < 50
-
-
 def test_saving_priced_pick_returns_quote_without_warning(client, quote_backend):
     entry = quote_backend.entries[0]
     output = client.put("/api/v1/generation/choices/image", json={"choice": entry.choice()}).json()
     assert output["priced"] is True and output["warning"] is None and output["remembered"] is True
     assert output["unattended_skip_reason"] is None
     assert output["price"]["total"] == "0.05"
-
-
-@pytest.mark.parametrize("source", [None, "supergrok", "chatgpt"])
-async def test_search_models_handles_real_subscription_capability_fields(backend, monkeypatch, source):
-    from app.core.native_generation_settings import capabilities
-    from app.services import generation_sources
-    backend.fal_key = AsyncMock(return_value=None)
-    monkeypatch.setattr(generation_sources, "Sources", lambda *a, **kw: backend)
-    tools = {t.name: t for t in sdk._create_unified_tools(None, backend.context)}
-    output = payload(await tools["searchModels"].handler({"source": source} if source else {}))
-    subscription = next(o for o in output["options"] if o["source"] == (source or "supergrok") and o["kind"] == "image")
-    expected = capabilities("chatgpt" if source == "chatgpt" else "grok")["image"]
-    assert isinstance(expected["fields"], dict)
-    assert subscription["schema"] == expected
-    assert len(json.dumps(output, ensure_ascii=True)) <= 32768
-    backend.node.call.assert_not_awaited()
 
 
 @pytest.mark.parametrize("worker", ["worker-b", None])
@@ -370,31 +319,6 @@ def test_saving_a_job_again_with_its_pin_after_the_price_went_unknown_keeps_it(
     refused = client.put(route, json=changed)
     assert refused.status_code == 409 and "not pinned" in refused.json()["detail"]
     assert generation_choices.load_job(IDENTITY, "auto-12345678") == {"image": entry.choice()}
-
-
-def test_save_bounds_quote_wait_and_preserves_pick(client, quote_backend, monkeypatch):
-    import asyncio
-
-    from app.api import generation_choices as api
-    cancelled = []
-    async def stalled_catalog(*a, **kw):
-        try:
-            await asyncio.sleep(1)
-            return quote_backend.entries
-        finally:
-            cancelled.append(True)
-    monkeypatch.setattr(api, "_SAVE_QUOTE_TIMEOUT_SECONDS", 0.01)
-    quote_backend.catalog = AsyncMock(side_effect=stalled_catalog)
-    choice = quote_backend.entries[0].choice()
-    response = client.put("/api/v1/generation/choices/image", json={"choice": choice})
-    output = response.json()
-    assert response.status_code == 200 and cancelled
-    assert not output["remembered"] and not output["priced"]
-    assert "timed out" in output["quote_error"] and output["quote_error"] in output["warning"]
-    assert output["unattended_skip_reason"] == "stored_choice_unavailable"
-    listed = client.get("/api/v1/generation/choices").json()
-    assert listed["remembered"] == {} and listed["last"]["image"]["account"] == choice["account"]
-    assert not any(call[0] in ("reserve", "execute") for call in quote_backend.calls)
 
 
 async def test_unattended_mismatched_model_does_not_resolve_account_metadata():

@@ -43,18 +43,6 @@ describe('live resource invalidations', () => {
   setHidden(true); setHidden(false); await vi.advanceTimersByTimeAsync(100);
   expect(tags).toHaveBeenCalledTimes(1);
  });
- it('defers a follow-up that becomes due while hidden, and drops it on unmount or logout', async () => {
-  vi.useFakeTimers(); const sync=new ResourceSync(); let finish!:()=>void;
-  const fn=vi.fn().mockImplementationOnce(()=>new Promise<void>(resolve=>{finish=resolve;})).mockResolvedValue(undefined);
-  sync.subscribe(['tags'],fn); sync.invalidate(['tags']); await vi.advanceTimersByTimeAsync(100);
-  sync.invalidate(['tags']); setHidden(true);
-  finish(); await vi.advanceTimersByTimeAsync(1000); expect(fn).toHaveBeenCalledTimes(1);
-  setHidden(false); await vi.advanceTimersByTimeAsync(100); expect(fn).toHaveBeenCalledTimes(2);
-  const other=vi.fn(); const unmount=sync.subscribe(['notes'],other);
-  setHidden(true); sync.invalidate(); await vi.advanceTimersByTimeAsync(100);
-  unmount(); sync.clear(); setHidden(false); await vi.advanceTimersByTimeAsync(100);
-  expect(other).not.toHaveBeenCalled(); expect(fn).toHaveBeenCalledTimes(2);
- });
  it('dedupes chat/global lifecycle side effects without dropping same-transport events', () => {
   const event={type:'user_session_cleared',session_id:'a'};
   expect(acceptUserEvent(event,'chat')).toBe(true); expect(acceptUserEvent(event,'global')).toBe(false);

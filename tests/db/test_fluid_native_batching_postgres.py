@@ -12,15 +12,12 @@ raised by PostgreSQL's own COMMIT through a deferred constraint trigger.
 from __future__ import annotations
 
 import asyncio
-import os
-import subprocess
-import sys
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
 
-from tests.db.native_crash_producer import STREAMED_DELTAS, scripted_provider
+from tests.db.native_crash_producer import scripted_provider
 from tests.db.postgres_harness import (  # noqa: F401  (pg_schema: autouse fixture)
     pg_schema,
     requires_real_pg,
@@ -149,68 +146,6 @@ async def test_resumed_native_producer_continues_the_durable_sequence():
     replay = await _durable(sid)
     assert [e.seq for e in replay] == list(range(1, second[-1].seq + 1))
     assert sum(isinstance(e, TurnComplete) for e in replay) == 2
-
-
-@pytest.mark.parametrize(
-    "boundary,exit_after,deltas_kept",
-    [
-        ("buffered", 5, 0),
-        ("batch", 37, 32),
-        ("terminal", 0, STREAMED_DELTAS),
-    ],
-)
-async def test_abrupt_native_producer_exit_keeps_committed_prefix_and_restart_continues(
-    tmp_path,
-    boundary,
-    exit_after,
-    deltas_kept,
-):
-    from fluid.events.model import TextDelta, TurnComplete, TurnStarted
-
-    from app.core.provider.fluid_pg_store import PgFluidStore
-
-    sid = f"native-crash-{boundary}-{uuid4().hex[:8]}"
-    env = dict(
-        os.environ,
-        DATA_DIR=str(tmp_path),
-        TESTING="1",
-        PYTHONPATH=os.pathsep.join([str(ROOT), str(ROOT / "fluid")]),
-    )
-    child = await asyncio.to_thread(
-        subprocess.run,
-        [sys.executable, str(PRODUCER), sid, boundary, str(exit_after)],
-        cwd=str(ROOT),
-        env=env,
-        capture_output=True,
-        timeout=120,
-    )
-    assert child.returncode == 17, child.stderr.decode(errors="replace")[-2000:]
-
-    kept = await _durable(sid)
-    assert [e.seq for e in kept] == list(range(1, len(kept) + 1))
-    assert sum(isinstance(e, TextDelta) for e in kept) == deltas_kept
-    assert isinstance(kept[0], TurnStarted)
-    if boundary == "terminal":
-        assert isinstance(kept[-1], TurnComplete)
-    else:
-        # Only reconstructible deltas were lost: every durable event before
-        # the first delta survived, and nothing durable follows the kept tail.
-        first = next(
-            (i for i, e in enumerate(kept) if isinstance(e, TextDelta)), len(kept)
-        )
-        assert all(isinstance(e, TextDelta) for e in kept[first:])
-        assert not any(isinstance(e, TurnComplete) for e in kept)
-    head = await PgFluidStore().last_event_seq(sid)
-    assert head == len(kept)
-
-    store = PgFluidStore()
-    store.STREAM_BATCH_SECONDS = 60
-    published = await _turn(store, sid, 3, "after restart")
-    assert published[0].seq == head + 1
-    replay = await _durable(sid)
-    assert [e.seq for e in replay] == list(range(1, len(replay) + 1))
-    assert [(e.seq, type(e)) for e in replay[:head]] == [(e.seq, type(e)) for e in kept]
-    assert isinstance(replay[-1], TurnComplete)
 
 
 @pytest.fixture

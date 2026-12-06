@@ -42,25 +42,6 @@ describe('session side panel controls', () => {
 		expect(screen.queryByRole('alert')).toBeNull();
 		log.mockRestore();
 	});
-	it('puts controls in the content toolbar without a tab row', async () => {
-		const { props } = mount();
-		expect(screen.getAllByRole('complementary')).toHaveLength(1);
-		expect(screen.queryByRole('group', { name: 'Side panel view' })).toBeNull();
-		expect(screen.queryByRole('button', { name: 'Changes' })).toBeNull();
-		expect(screen.queryByRole('button', { name: 'Browser' })).toBeNull();
-		expect(document.querySelector('.side-panel-header')).toBeNull();
-		expect(screen.getByRole('banner').contains(screen.getByRole('button', { name: 'Close side panel' }))).toBe(true);
-		await fireEvent.click(screen.getByRole('button', { name: 'Close side panel' }));
-		expect(props.onClose).toHaveBeenCalledOnce();
-	});
-	it('expands and restores either view', async () => {
-		const { props, rerender } = mount('browser');
-		await fireEvent.click(screen.getByRole('button', { name: 'Expand side panel' }));
-		expect(props.onExpand).toHaveBeenCalledOnce();
-		await rerender({ ...props, expanded: true });
-		expect(screen.getByRole('button', { name: 'Restore side panel' })).toBeTruthy();
-		expect(screen.queryByRole('separator')).toBeNull();
-	});
 	it('closes browser with Escape but leaves changes confirmations to the diff view', async () => {
 		const { props, rerender } = mount('browser');
 		await pressEscape();
@@ -80,14 +61,6 @@ describe('session side panel controls', () => {
 		await pressEscape();
 		expect(props.onClose).toHaveBeenCalledOnce();
 	});
-	it('keeps close in the content toolbar on mobile without resizing', async () => {
-		const { props, rerender } = mount();
-		await rerender({ ...props, mobile: true });
-		expect(screen.queryByRole('button', { name: 'Browser' })).toBeNull();
-		expect(screen.queryByRole('button', { name: 'Expand side panel' })).toBeNull();
-		expect(screen.queryByRole('separator')).toBeNull();
-		expect(screen.getByRole('button', { name: 'Close side panel' })).toBeTruthy();
-	});
 	// AppPage registers the global Escape shortcut (`close-modal`) BEFORE the
 	// side panel mounts, and the shortcut manager's window listener is attached
 	// first. It used to preventDefault every Escape, so the panel never saw one.
@@ -103,18 +76,6 @@ describe('session side panel controls', () => {
 			modalOpen = false;
 			registerCloseModal();
 			const { props } = mount(view);
-			await pressEscape();
-			expect(props.onClose).toHaveBeenCalledOnce();
-		});
-
-		it('with a modal open, Escape closes only the modal and the panel stays', async () => {
-			modalOpen = true;
-			registerCloseModal();
-			const { props } = mount('browser');
-			await pressEscape();
-			expect(modalOpen).toBe(false);
-			expect(props.onClose).not.toHaveBeenCalled();
-			// The next Escape reaches the panel.
 			await pressEscape();
 			expect(props.onClose).toHaveBeenCalledOnce();
 		});

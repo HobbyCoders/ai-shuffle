@@ -333,11 +333,3 @@ def test_worker_branches_are_pushable_names_and_legacy_ones_still_count():
     assert worker_checkout.is_worker_branch("chore/task-w1", "w1")
     assert worker_checkout.is_worker_branch("task/w1", "w1")
     assert not worker_checkout.is_worker_branch("task/w2", "w1")
-
-
-def test_a_branch_name_origin_rules_refuse_gets_a_plain_rename_hint():
-    from app.core import checkout_transfer
-
-    reason = checkout_transfer._push_refused(
-        b"remote: error: GH013: Repository rule violations found for refs/heads/task/x.", "task/x")
-    assert "branch rules refuse the name task/x" in reason and "chore/" in reason

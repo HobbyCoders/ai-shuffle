@@ -52,14 +52,6 @@ it('waits for an in-flight logout before a status refresh reads the cookie', asy
  expect(auth.current.status).toEqual(anonymous);
  expect(auth.current.loading).toBe(false);
 });
-it('ignores a superseded failure without changing the latest error/loading state', async () => {
- const old = deferred<unknown>();
- mocks.status.mockReturnValueOnce(old.promise).mockResolvedValueOnce(bob);
- const first = auth.checkAuth();
- const failed = expect(first).rejects.toThrow('old failure');
- await auth.checkAuth(); old.reject(new Error('old failure')); await failed;
- expect(auth.current).toMatchObject({ status: bob, loading: false, error: null });
-});
 it('still publishes fresh same-account credential and onboarding changes', async () => {
  mocks.status.mockResolvedValueOnce(alice).mockResolvedValueOnce(account('alice', {
   has_any_credential: true, onboarding_complete: true

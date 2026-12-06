@@ -131,29 +131,6 @@ def test_protected_fact_survives_inference_flood_and_prompt_has_budget(tmp_path)
         store.save_memory("A curator rewrite", memory_id=name.id)
 
 
-def test_inferred_and_harvested_facts_survive_protected_flood(tmp_path):
-    # The desktop store: ~28 KB of protected Remember facts filled the whole
-    # 8,000-char snapshot, so no learner fact or env.* harvest ever rendered.
-    # The index ranks by task, project scope and usefulness, not by tier, so
-    # newer project facts are listed ahead of an older protected flood.
-    store = SkillStore(tmp_path)
-    for i in range(120):
-        store.save_memory(f"Explicit project note {i} " + "x" * 280, protected=True, scope="project:x")
-    store.save_memory("Prefers short answers that lead with the outcome.", provenance="user")
-    store.save_memory("pytest is importable from /usr/local/bin/python.",
-                      provenance="tool", key="env.pytest", scope="project:x")
-    store.save_memory("The dashboard keeps its filter in localStorage key dash.filter.",
-                      provenance="session", scope="project:x")
-    out = store.render_memory_section("project:x")
-    assert "pytest is importable" in out
-    assert "dash.filter" in out
-    assert "Explicit project note 119" in out  # protected still fills the rest
-    assert "scoped to other projects" not in out  # budget drops are not scope drops
-    assert "omitted for space" in out
-    body = out.split("\n\n")[1]  # the fact lines, between header and footers
-    assert len(body) <= facts.MAX_PROMPT_CHARS
-
-
 def test_six_live_shaped_unprotected_facts_all_render_under_a_protected_flood(tmp_path):
     # The verified claim is "0 of 6 to 6 of 6": the desktop store's six
     # in-scope unprotected facts, at its median line length of about 306
@@ -342,24 +319,6 @@ def test_learner_budget_leaves_room_for_consolidation(tmp_path, monkeypatch):
     assert store._facts.claim_inference_call()
     assert store._facts.claim_inference_call()
     assert not store._facts.claim_inference_call()
-
-
-def test_unknown_rewrite_cannot_insert(tmp_path):
-    with pytest.raises(ValueError, match="Unknown memory ID"):
-        SkillStore(tmp_path).save_memory("Unexpected insertion", memory_id="m999")
-
-
-def test_archive_forget_preserves_provenance_and_removes_retained_text(tmp_path):
-    store = SkillStore(tmp_path)
-    first = store.save_memory("Synthetic low-trust observation", provenance="tool")
-    for i in range(MAX_MEMORIES):
-        store.save_memory(f"Filler observation {i}")
-    assert store.archived_memories()[0].provenance == "tool"
-    # Round 9: tool-provenance facts are searchable (Recall flags them).
-    hits = store.search_memories("low-trust")
-    assert hits and hits[0][0].provenance == "tool" and hits[0][1] is True
-    assert store.delete_memory(first.id)
-    assert "low-trust" not in stored_text(tmp_path)
 
 
 def test_expiry_is_not_refreshed_by_reads_or_replay(tmp_path, monkeypatch):

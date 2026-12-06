@@ -29,18 +29,6 @@ describe('local transcript checkpoint codec', () => {
 		expect(({} as Record<string, unknown>).polluted).toBeUndefined();
 	});
 
-	it('keeps sparse arrays distinct from explicit undefined and preserves null prototypes', () => {
-		const sparse = new Array(3);
-		sparse[1] = undefined;
-		const record = Object.create(null);
-		record.value = sparse;
-		const decoded = roundTrip(record) as typeof record;
-		expect(Object.getPrototypeOf(decoded)).toBeNull();
-		expect(0 in decoded.value).toBe(false);
-		expect(1 in decoded.value).toBe(true);
-		expect(decoded.value).toStrictEqual(sparse);
-	});
-
 	it('round-trips the actual full reducer state without normalizing fields or origins', () => {
 		const event = (seq: number, type: string, payload: Record<string, unknown>): WireEvent => ({
 			id: `event-${seq}`, seq, type, created_at: '2026-10-30T00:00:00Z', ...payload

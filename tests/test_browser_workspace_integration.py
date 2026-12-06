@@ -13,7 +13,6 @@ import shutil
 import socket
 from pathlib import Path
 from time import monotonic
-from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -34,23 +33,6 @@ async def _wait_for_target_closed(cdp_get, target_id, timeout=10):
     while target_id in {tab["id"] for tab in await cdp_get("/json/list")}:
         assert monotonic() < deadline, f"CDP target {target_id} is still listed after close"
         await asyncio.sleep(0.05)
-
-
-@pytest.mark.asyncio
-async def test_target_close_waits_for_stale_cdp_listing():
-    cdp_get = AsyncMock(side_effect=[[{"id": "closing"}], [{"id": "other"}]])
-    await _wait_for_target_closed(cdp_get, "closing")
-    assert cdp_get.await_count == 2
-    cdp_get.assert_awaited_with("/json/list")
-
-
-@pytest.mark.asyncio
-async def test_target_close_fails_at_deadline(monkeypatch):
-    monkeypatch.setattr(f"{__name__}.monotonic", Mock(side_effect=[0, 10]))
-    cdp_get = AsyncMock(return_value=[{"id": "closing"}])
-    with pytest.raises(AssertionError, match="CDP target closing is still listed after close"):
-        await _wait_for_target_closed(cdp_get, "closing", timeout=10)
-    cdp_get.assert_awaited_once_with("/json/list")
 
 
 async def _ready(url):

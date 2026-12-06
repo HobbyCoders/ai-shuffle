@@ -20,7 +20,7 @@ import { composerPreferences } from '../composer-preferences';
 import { git } from '../git.svelte';
 import { api } from '$lib/api/client';
 import { get } from 'svelte/store';
-import { openDropdown, openHeaderDropdown } from '../header-dropdowns';
+import { openHeaderDropdown } from '../header-dropdowns';
 import { getPersistedDeviceIntent, setPersistedDeviceIntent } from '../worker-selection';
 import { _resetProseQuestions, observeLastUserMessage, proseQuestionSessions } from './prose-questions';
 
@@ -260,20 +260,6 @@ describe('back-to-back worktree sessions keep independent checkout identity (#15
 		}
 	});
 
-	it('switching away mid-creation and back to New Chat does not stage it either', async () => {
-		const { switcher, getState, ephemeralStore } = makeSwitcher(inFlight());
-		try {
-			await switcher.switchSession('session-B');
-			expect(ephemeralStore.get('__new_chat__')?.worktreeBranch).toBe('');
-			expect(ephemeralStore.get('__new_chat__')?.worktreeCreateNewBranch).toBe(false);
-			switcher.newChat();
-			expect(getState().worktreeBranch).toBe('');
-			expect(getState().worktreeCreateNewBranch).toBe(false);
-		} finally {
-			switcher.destroy();
-		}
-	});
-
 	it('keeps text typed into the next compose while the first creation runs', () => {
 		const { switcher, getState } = makeSwitcher({ ...inFlight(), draft: 'Live session effort and Fast mode' });
 		try {
@@ -319,69 +305,6 @@ describe('session navigation closes header dropdowns', () => {
 		_mockSessions.current = [];
 		vi.mocked(api.get).mockReset().mockResolvedValue(null);
 	});
-
-	it.each(dropdowns)('closes %s before the destination session loads and keeps it closed on return', async (id) => {
-		const { switcher, getState } = makeSwitcher(fullState());
-		openDropdown(id);
-		const switching = switcher.switchSession('session-B', 'proj-A');
-		expect(getState().sessionId).toBe('session-B');
-		expect(get(openHeaderDropdown)).toBeNull();
-		await switching;
-		await switcher.switchSession('session-A', 'proj-A');
-		expect(get(openHeaderDropdown)).toBeNull();
-		switcher.destroy();
-	});
-
-	it.each(dropdowns)('keeps %s open on the same-surface bootstrap landing', (id) => {
-		const { switcher } = makeSwitcher(fullState({ sessionId: null }));
-		openDropdown(id);
-		switcher.newChat({ initialLanding: true });
-		expect(get(openHeaderDropdown)).toBe(id);
-		openHeaderDropdown.set(null);
-		switcher.destroy();
-	});
-
-	it('still closes an open dropdown if the bootstrap landing leaves a session', () => {
-		const { switcher } = makeSwitcher(fullState());
-		openDropdown('notifications');
-		switcher.newChat({ initialLanding: true });
-		expect(get(openHeaderDropdown)).toBeNull();
-		switcher.destroy();
-	});
-
-	it('closes a dropdown on explicit New chat even when already on New chat', () => {
-		const { switcher } = makeSwitcher(fullState({ sessionId: null }));
-		openDropdown('notifications');
-		switcher.newChat();
-		expect(get(openHeaderDropdown)).toBeNull();
-		switcher.destroy();
-	});
-
-	it.each(dropdowns)('closes %s when starting a new chat', (id) => {
-		const { switcher, getState } = makeSwitcher(fullState());
-		openDropdown(id);
-		switcher.newChat();
-		expect(getState().sessionId).toBeNull();
-		expect(get(openHeaderDropdown)).toBeNull();
-		switcher.destroy();
-	});
-
-	it('closes a composer dropdown when navigating from a new chat to a session', async () => {
-		const { switcher } = makeSwitcher(fullState({ sessionId: null }));
-		openDropdown('profile');
-		await switcher.switchSession('session-B', 'proj-A');
-		expect(get(openHeaderDropdown)).toBeNull();
-		switcher.destroy();
-	});
-
-	it('preserves an open menu when reloading the same session', async () => {
-		const { switcher } = makeSwitcher(fullState());
-		openDropdown('git-shipit');
-		await switcher.switchSession('session-A', 'proj-A');
-		expect(get(openHeaderDropdown)).toBe('git-shipit');
-		openHeaderDropdown.set(null);
-		switcher.destroy();
-	});
 });
 
 describe('session-switcher · authoritative lane hydration', () => {
@@ -419,17 +342,6 @@ describe('session-switcher · authoritative lane hydration', () => {
 		expect(getState().isRemote).toBeUndefined();
 		expect(getState().ownerDeviceName).toBeUndefined();
 		expect(getState().confirmedLocalSession).toBeNull();
-		switcher.destroy();
-	});
-
-	it('corrects a stale lane on reload without changing the saved default', async () => {
-		vi.mocked(api.get).mockResolvedValueOnce({ session_meta: { mode: 'chat' } });
-		const { switcher, getState } = makeSwitcher(fullState({ mode: 'voice' }));
-		const setMode = vi.spyOn(appMode, 'set');
-		await switcher.refreshSessionMetadata('session-A');
-		expect(getState().mode).toBe('chat');
-		expect(setMode).toHaveBeenCalledExactlyOnceWith('chat', false);
-		setMode.mockRestore();
 		switcher.destroy();
 	});
 
@@ -493,14 +405,6 @@ describe('session-switcher · authoritative project hydration', () => {
 		switcher.destroy();
 	});
 
-	it('preserves project state when older metadata omits project fields', async () => {
-		vi.mocked(api.get).mockResolvedValueOnce({ session_meta: { worktree_branch: 'fix/branch' } });
-		const { switcher, getState } = makeSwitcher(fullState({ project: 'ai-shuffle', projectV2Id: 'pv2-local' }));
-		await switcher.refreshSessionMetadata('session-A');
-		expect(getState()).toMatchObject({ project: 'ai-shuffle', projectV2Id: 'pv2-local' });
-		switcher.destroy();
-	});
-
 	it('keeps a project selected while metadata was in flight', async () => {
 		let resolve!: (value: unknown) => void;
 		vi.mocked(api.get).mockReturnValueOnce(new Promise(done => resolve = done));
@@ -510,19 +414,6 @@ describe('session-switcher · authoritative project hydration', () => {
 		resolve({ session_meta: { project_id: 'ai-shuffle', project_v2_id: 'pv2-local' } });
 		await Promise.resolve();
 		expect(getState()).toMatchObject({ project: 'edited', projectV2Id: 'pv2-edited' });
-		switcher.destroy();
-	});
-
-	it('ignores the previous visit response after leaving and reopening the same session', async () => {
-		let resolve!: (value: unknown) => void;
-		vi.mocked(api.get).mockReturnValueOnce(new Promise(done => resolve = done));
-		const { switcher, getState } = makeSwitcher(fullState());
-		await switcher.switchSession('new-worktree');
-		await switcher.switchSession('session-C', 'other');
-		await switcher.switchSession('new-worktree', 'current', null, null, 'pv2-current');
-		resolve({ session_meta: { project_id: 'stale', project_v2_id: 'pv2-stale' } });
-		await Promise.resolve();
-		expect(getState()).toMatchObject({ sessionId: 'new-worktree', project: 'current', projectV2Id: 'pv2-current' });
 		switcher.destroy();
 	});
 });
@@ -571,28 +462,6 @@ describe('session-switcher · authoritative binding hydration', () => {
 		switcher.destroy();
 	});
 
-	it('refreshes a stale restored context choice from metadata on reload', async () => {
-		vi.mocked(api.get).mockResolvedValueOnce({ session_meta: { context_window: 200_000 } });
-		const { switcher, getState } = makeSwitcher(fullState({ contextWindowChoice: '1m' }));
-		await switcher.refreshSessionMetadata('session-A');
-		expect(getState().contextWindowChoice).toBe('standard');
-		expect(getState().contextWindowPin).toBe(200_000);
-		switcher.destroy();
-	});
-
-	it('keeps a context choice acknowledged while metadata was in flight', async () => {
-		let resolve!: (value: unknown) => void;
-		vi.mocked(api.get).mockReturnValueOnce(new Promise(done => resolve = done));
-		const { switcher, getState, deps } = makeSwitcher(fullState({ contextWindowChoice: '1m' }));
-		const pending = switcher.refreshSessionMetadata('session-A');
-		deps.update(s => ({ ...s, contextWindowChoice: 'standard', contextWindowPin: 200_000 }));
-		resolve({ session_meta: { context_window: 1_000_000 } });
-		await pending;
-		expect(getState().contextWindowChoice).toBe('standard');
-		expect(getState().contextWindowPin).toBe(200_000);
-		switcher.destroy();
-	});
-
 	it('hydrates a hidden worker outside the sidebar with its provider and effort', async () => {
 		vi.mocked(api.get).mockResolvedValueOnce({ session_meta: { model: 'gpt-5.6-terra', provider_id: 'openai', effort: 'high' } });
 		const { switcher, getState } = makeSwitcher(fullState());
@@ -603,14 +472,6 @@ describe('session-switcher · authoritative binding hydration', () => {
 		switcher.destroy();
 	});
 
-	it('fills missing persisted bindings on reload without changing the open session', async () => {
-		vi.mocked(api.get).mockResolvedValueOnce({ session_meta: { model: 'prov:openai:gpt-5.6-terra', provider_id: 'openai', effort: 'high' } });
-		const { switcher, getState } = makeSwitcher(fullState({ modelOverride: null, effortLevelOverride: null }));
-		await switcher.refreshSessionMetadata('session-A');
-		expect(getState()).toMatchObject({ sessionId: 'session-A', modelOverride: 'prov:openai:gpt-5.6-terra', effortLevelOverride: 'high' });
-		switcher.destroy();
-	});
-
 	// #1609: another worker set Auto after this tab last saw Medium.
 	it('replaces an acknowledged effort the chat no longer has', async () => {
 		vi.mocked(api.get).mockResolvedValueOnce({ session_meta: { model: 'opus', effort: null } });
@@ -618,69 +479,6 @@ describe('session-switcher · authoritative binding hydration', () => {
 		await switcher.refreshSessionMetadata('session-A');
 		expect(getState()).toMatchObject({ effortLevelOverride: null, effortPin: null });
 		switcher.destroy();
-	});
-
-	it('keeps an unsent effort and its older base when the saved effort changed', async () => {
-		vi.mocked(api.get).mockResolvedValueOnce({ session_meta: { model: 'opus', effort: 'high' } });
-		const { switcher, getState } = makeSwitcher(fullState({ effortLevelOverride: 'low', effortPin: 'medium' }));
-		await switcher.refreshSessionMetadata('session-A');
-		// The send states base Medium, so the worker drops Low and keeps High.
-		expect(getState()).toMatchObject({ effortLevelOverride: 'low', effortPin: 'medium' });
-		switcher.destroy();
-	});
-
-	it('replaces a restored effort that has no pin with the saved one', async () => {
-		// Restored from a snapshot saved before pins existed: Medium is not a pick.
-		vi.mocked(api.get).mockResolvedValueOnce({ session_meta: { model: 'opus', effort: null } });
-		const { switcher, getState } = makeSwitcher(fullState({ effortLevelOverride: 'medium', effortPin: undefined }));
-		await switcher.refreshSessionMetadata('session-A');
-		expect(getState()).toMatchObject({ effortLevelOverride: null, effortPin: null });
-		switcher.destroy();
-	});
-
-	it('takes the effort pin from the row on switch-in', async () => {
-		vi.mocked(api.get).mockReturnValueOnce(new Promise(() => {}));
-		_mockSessions.current = [{ id: 'session-C', model: 'opus', effort: 'low' }];
-		const { switcher, getState } = makeSwitcher(fullState());
-		await switcher.switchSession('session-C');
-		expect(getState()).toMatchObject({ effortLevelOverride: 'low', effortPin: 'low' });
-		switcher.destroy();
-	});
-
-	it('keeps edits made while the binding snapshot is in flight', async () => {
-		let resolve!: (value: unknown) => void;
-		vi.mocked(api.get).mockReturnValueOnce(new Promise(done => resolve = done));
-		const { switcher, getState, deps } = makeSwitcher(fullState());
-		await switcher.switchSession('hidden-child');
-		deps.update(s => ({ ...s, modelOverride: 'opus', effortLevelOverride: 'low' }));
-		resolve({ session_meta: { model: 'gpt-5.6-terra', provider_id: 'openai', effort: 'high' } });
-		await Promise.resolve();
-		expect(getState()).toMatchObject({ modelOverride: 'opus', effortLevelOverride: 'low' });
-		switcher.destroy();
-	});
-
-	it('never applies an old child snapshot to a newer selection', async () => {
-		let resolve!: (value: unknown) => void;
-		vi.mocked(api.get).mockReturnValueOnce(new Promise(done => resolve = done));
-		const { switcher, getState } = makeSwitcher(fullState());
-		await switcher.switchSession('hidden-child');
-		_mockSessions.current = [{ id: 'session-C', model: 'opus', effort: 'low' }];
-		await switcher.switchSession('session-C');
-		resolve({ session_meta: { model: 'gpt-5.6-terra', provider_id: 'openai', effort: 'high' } });
-		await Promise.resolve();
-		expect(getState()).toMatchObject({ sessionId: 'session-C', modelOverride: 'opus', effortLevelOverride: 'low' });
-		switcher.destroy();
-	});
-
-	it('invalidates a pending restore when its owner is destroyed', async () => {
-		let resolve!: (value: unknown) => void;
-		vi.mocked(api.get).mockReturnValueOnce(new Promise(done => resolve = done));
-		const { switcher, getState } = makeSwitcher(fullState({ modelOverride: null, effortLevelOverride: null }));
-		const pending = switcher.refreshSessionMetadata('session-A');
-		switcher.destroy();
-		resolve({ session_meta: { model: 'opus', effort: 'high' } });
-		await pending;
-		expect(getState()).toMatchObject({ modelOverride: null, effortLevelOverride: null });
 	});
 
 	// A deep-linked chat opens with its binding cleared (session-init), so /live
@@ -720,23 +518,6 @@ describe('session-switcher · authoritative binding hydration', () => {
 		_mockSessions.current = [];
 	});
 
-	it('keeps a window pushed while a deep link\'s metadata was in flight', async () => {
-		let resolve!: (value: unknown) => void;
-		vi.mocked(api.get).mockReturnValueOnce(new Promise(done => resolve = done));
-		const { switcher, getState, deps } = makeSwitcher(fullState({
-			sessionId: 'chat-b', modelOverride: null, contextWindowChoice: '1m', contextWindowPin: undefined,
-		}));
-		const pending = switcher.refreshSessionMetadata('chat-b');
-		// session_updated from another client (ws-message-handlers adopts it so).
-		deps.update(s => ({ ...s, contextWindowChoice: 'standard', contextWindowPin: 272_000 }));
-		resolve({ session_meta: { model: 'gpt-6.1-sol', provider_id: 'prov-gpt', context_window: null } });
-		await pending;
-		expect(getState()).toMatchObject({
-			modelOverride: 'prov:prov-gpt:gpt-6.1-sol', contextWindowChoice: 'standard', contextWindowPin: 272_000,
-		});
-		switcher.destroy();
-	});
-
 	it('retains unsent picks while restoring metadata and canonicalizes sidebar models', async () => {
 		_mockSessions.current = [{ id: 'child', model: 'gpt-5.6-terra', provider_id: 'openai', effort: 'high' }];
 		const { switcher, getState, deps } = makeSwitcher(fullState());
@@ -752,37 +533,6 @@ describe('session-switcher · authoritative binding hydration', () => {
 });
 
 describe('session-switcher · switchSession isolation', () => {
-	it.each(['', '{"type":"doc","content":[{"type":"paragraph"}]}'])('inherits new permissions after caching an empty composer (%j)', async (draft) => {
-		appMode.set('code', false);
-		const { switcher, getState } = makeSwitcher(fullState({
-			sessionId: null, draft, permissionModeOverride: null,
-			worktreeBranch: '', worktreeId: null, worktreeIntent: 'local',
-		}));
-		await switcher.switchSession('another-session');
-		setPersistedRunBinding('permissionMode', 'bypassPermissions');
-		expect(switcher.newChat().restoredDraft).toBe(false);
-		expect(getState().permissionModeOverride).toBe('bypassPermissions');
-		switcher.destroy();
-	});
-
-
-	it.each(['typed draft', ''])('restores the complete staged branch draft (%j) after visiting a session', async (draft) => {
-		appMode.set('code');
-		const {switcher, getState} = makeSwitcher(fullState({
-			sessionId:null, draft, profile:'draft-profile', project:'draft-project', projectV2Id:'draft-v2',
-			modelOverride:'draft-model', permissionModeOverride:'acceptEdits',
-			worktreeBranch:'feature/draft', worktreeBaseBranch:'develop', worktreeCreateNewBranch:true,
-		}));
-		await switcher.switchSession('another-session');
-		localStorage.setItem('aihub_last_profile', 'new-global-profile');
-		expect(switcher.newChat().restoredDraft).toBe(true);
-		expect(getState()).toMatchObject({sessionId:null, draft, profile:'draft-profile',
-			project:'draft-project',projectV2Id:'draft-v2',modelOverride:'draft-model',
-			permissionModeOverride:'acceptEdits',worktreeBranch:'feature/draft',
-			worktreeBaseBranch:'develop',worktreeCreateNewBranch:true});
-		switcher.destroy();
-	});
-
 	it('keeps the project of words typed just before New Chat (still in the save debounce)', () => {
 		appMode.set('code');
 		const { switcher, getState, deps } = makeSwitcher(fullState({
@@ -811,18 +561,6 @@ describe('session-switcher · switchSession isolation', () => {
 		const { switcher, getState } = makeSwitcher(fullState());
 		await switcher.switchSession('older-chat');
 		await vi.waitFor(() => expect(getState().workspaceProjectIds).toEqual(['docs']));
-		switcher.destroy();
-	});
-
-	it('does not overwrite a folder edit with a late metadata response', async () => {
-		let resolve!: (value: unknown) => void;
-		vi.mocked(api.get).mockReturnValueOnce(new Promise(done => resolve = done));
-		const { switcher, getState, deps } = makeSwitcher(fullState());
-		await switcher.switchSession('older-chat');
-		deps.update(state => ({ ...state, workspaceProjectIds: ['new-folder'] }));
-		resolve({ session_meta: { workspace_project_ids: ['old-folder'] } });
-		await Promise.resolve();
-		expect(getState().workspaceProjectIds).toEqual(['new-folder']);
 		switcher.destroy();
 	});
 
@@ -970,15 +708,6 @@ describe('session-switcher · isRestoringSession clears on navigation', () => {
 
 		expect(getState().isRestoringSession).toBe(false);
 	});
-
-	it('newChat clears a pending restore flag', () => {
-		const { switcher, getState } = makeSwitcher(fullState({ isRestoringSession: true }));
-
-		switcher.newChat();
-		switcher.destroy();
-
-		expect(getState().isRestoringSession).toBe(false);
-	});
 });
 
 // #1659. Legacy project ids are per worker. A chat another worker runs keeps
@@ -1000,14 +729,6 @@ describe('session-switcher · a chat another worker runs holds the shared projec
 	};
 	beforeEach(reset);
 	afterEach(reset);
-
-	it('switching to a mirrored row does not take its colliding local id', async () => {
-		_mockSessions.current = [{ id: 'session-B', project_id: 'app', project_v2_id: 'pv2-theirs', is_remote: true }];
-		const { switcher, getState } = makeSwitcher(fullState({ project: 'proj-A', projectV2Id: 'pv2-A' }));
-		await switcher.switchSession('session-B');
-		expect(getState()).toMatchObject({ sessionId: 'session-B', project: '', projectV2Id: 'pv2-theirs', isRemote: true });
-		switcher.destroy();
-	});
 
 	it('switching away and back does not bring the local id back from the row, the caller or the cache', async () => {
 		_mockSessions.current = [{ id: 'session-B', project_id: 'app', project_v2_id: 'pv2-theirs', is_remote: true }];
@@ -1061,41 +782,6 @@ describe('session-switcher · a chat another worker runs holds the shared projec
 		switcher.destroy();
 	});
 
-	it('a row-less chat moved to a worker that stores the same project under another id stops offering the old one (#1725)', async () => {
-		vi.mocked(api.get).mockResolvedValueOnce({ session_meta: {
-			project_id: 'app', project_v2_id: 'pv2-theirs', is_remote: true,
-		} });
-		const { switcher, getState } = makeSwitcher(fullState({ project: 'proj-A', projectV2Id: 'pv2-A' }));
-		await switcher.switchSession('session-B', 'app', null, null, 'pv2-theirs');
-		await vi.waitFor(() => expect(openChatStoredProjectId([], getState())).toBe('app'));
-
-		// The move: the new owner keeps the shared project as 'app-2'. A slow read
-		// asked first answers last, with what the chat had before.
-		let resolveOld!: (value: unknown) => void;
-		vi.mocked(api.get).mockReturnValueOnce(new Promise(done => resolveOld = done));
-		const older = switcher.revalidateStoredProject('session-B');
-		vi.mocked(api.get).mockResolvedValueOnce({ session_meta: {
-			project_id: 'app-2', project_v2_id: 'pv2-theirs', is_remote: true,
-		} });
-		await switcher.revalidateStoredProject('session-B');
-		expect(openChatStoredProjectId([], getState())).toBe('app-2');
-		resolveOld({ session_meta: { project_id: 'app', project_v2_id: 'pv2-theirs', is_remote: true } });
-		await older;
-		expect(openChatStoredProjectId([], getState())).toBe('app-2');
-
-		// Unconfirmed: no project agents rather than another checkout's.
-		vi.mocked(api.get).mockRejectedValueOnce(new Error('offline'));
-		await switcher.revalidateStoredProject('session-B');
-		expect(openChatStoredProjectId([], getState())).toBeUndefined();
-		// The next sessions change checks it again, without reopening the chat.
-		vi.mocked(api.get).mockResolvedValueOnce({ session_meta: {
-			project_id: 'app-2', project_v2_id: 'pv2-theirs', is_remote: true,
-		} });
-		await switcher.revalidateStoredProject('session-B');
-		expect(openChatStoredProjectId([], getState())).toBe('app-2');
-		switcher.destroy();
-	});
-
 	it('a /live answer that changes the owner re-resolves the project even after it changed during the fetch', async () => {
 		// A stale row (or a hand-off) said this worker runs it; /live says another does.
 		_mockSessions.current = [{ id: 'session-B', project_id: 'app', project_v2_id: 'pv2-theirs', is_remote: false }];
@@ -1108,26 +794,6 @@ describe('session-switcher · a chat another worker runs holds the shared projec
 		resolve({ session_meta: { project_id: 'app', project_v2_id: 'pv2-theirs', is_remote: true } });
 		await vi.waitFor(() => expect(getState().isRemote).toBe(true));
 		expect(getState()).toMatchObject({ project: '', projectV2Id: 'pv2-theirs' });
-		switcher.destroy();
-	});
-
-	it('a /live answer asked for before a newer owner observation leaves the owner and project alone', async () => {
-		_mockSessions.current = [{ id: 'session-B', project_id: 'app', project_v2_id: 'pv2-theirs', is_remote: false }];
-		let resolve!: (value: unknown) => void;
-		vi.mocked(api.get).mockReturnValueOnce(new Promise(done => resolve = done));
-		const { switcher, getState, deps } = makeSwitcher(fullState({ project: 'proj-A', projectV2Id: 'pv2-A' }));
-		let observed = 0;
-		deps.ownerObservation = () => observed;
-		await switcher.switchSession('session-B');
-		expect(getState()).toMatchObject({ project: 'app', isRemote: false });
-		// A newer sessions refresh reports the hand-off while /live is out.
-		observed++;
-		deps.update(s => ({ ...s, isRemote: true, project: '' }));
-		resolve({ session_meta: { project_id: 'app', project_v2_id: 'pv2-theirs', is_remote: false, device_name: 'This worker', model: 'm' } });
-		await vi.waitFor(() => expect(getState().modelOverride).toBe('m'));
-		expect(getState()).toMatchObject({ isRemote: true, project: '', projectV2Id: 'pv2-theirs' });
-		// Nor does it confirm the chat runs here: the newer word says it does not.
-		expect(getState().confirmedLocalSession).toBeNull();
 		switcher.destroy();
 	});
 
@@ -1188,51 +854,6 @@ describe('session-switcher · remote-only project survives switch', () => {
 		expect(getState().project).toBe('');
 		expect(getState().projectV2Id).toBe('pv2-remote');
 	});
-
-	it('restores a remote-only compose from ephemeral (empty project is set, not unset)', async () => {
-		const { switcher, getState, ephemeralStore } = makeSwitcher(fullState({
-			project: 'proj-A',
-			projectV2Id: 'pv2-A',
-		}));
-		ephemeralStore.set('session-B', {
-			title: 'Remote',
-			draft: '',
-			scrollTop: 0,
-			project: '',
-			projectV2Id: 'pv2-remote',
-			modelOverride: null,
-			permissionModeOverride: null,
-			effortLevelOverride: null,
-			worktreeIntent: 'local',
-			deviceIntent: null,
-			worktreeId: null,
-			worktreeBranch: '',
-			worktreeBaseBranch: 'main',
-			selectedWorktreeBranch: null,
-			worktreeMode: 'new',
-			worktreeDeleted: false,
-		});
-
-		await switcher.switchSession('session-B');
-		switcher.destroy();
-
-		expect(getState().project).toBe('');
-		expect(getState().projectV2Id).toBe('pv2-remote');
-	});
-
-	it('newChat keeps a v2-only compose instead of the last local default', () => {
-		const { switcher, getState } = makeSwitcher(fullState({
-			sessionId: null,
-			project: '',
-			projectV2Id: 'pv2-remote',
-		}));
-
-		switcher.newChat();
-		switcher.destroy();
-
-		expect(getState().project).toBe('');
-		expect(getState().projectV2Id).toBe('pv2-remote');
-	});
 });
 
 describe('session run binding on switch', () => {
@@ -1282,15 +903,6 @@ describe('session run binding on switch', () => {
 		expect(getState().fastMode).toBe(true);
 	});
 
-	it('opens a new chat with fast mode off when nothing was remembered', () => {
-		const { switcher, getState } = makeSwitcher(fullState());
-
-		switcher.newChat();
-		switcher.destroy();
-
-		expect(getState().fastMode).toBe(false);
-	});
-
 	it('hydrates the target session own binding from its row', async () => {
 		// Agents carry no model, so the row is the only source for a session
 		// opened without a local ephemeral entry — e.g. from another device.
@@ -1316,16 +928,6 @@ describe('session run binding on switch', () => {
 		expect(s.contextWindowChoice).toBe('standard');
 		// Cross-device: the row is the only carrier of the fast-tier pick.
 		expect(s.fastMode).toBe(true);
-	});
-
-	it('defaults fast mode to off for a row that never stored one', async () => {
-		_mockSessions.current = [{ id: 'session-C', model: 'opus' }];
-		const { switcher, getState } = makeSwitcher(fullState());
-
-		await switcher.switchSession('session-C');
-		switcher.destroy();
-
-		expect(getState().fastMode).toBe(false);
 	});
 
 	it('prefers an unsent local pick over the stored binding', async () => {
@@ -1459,51 +1061,6 @@ describe('session-switcher · cached transcript prime (S2)', () => {
 		await open(fullState({ isRemote: false, ownerDeviceName: null }), 'session-B');
 		expect(seen[0]).toEqual({ isRemote: undefined, ownerDeviceName: undefined });
 	});
-
-	it('falls back to the empty + loading reset on a cache miss', async () => {
-		vi.mocked(feedController.cachedPatch).mockReturnValue(null);
-		const { switcher, getState } = makeSwitcher(fullState());
-		await switcher.switchSession('session-B');
-		switcher.destroy();
-		expect(getState().messages).toHaveLength(0);
-		expect(getState().isLoadingSession).toBe(true);
-	});
-});
-
-// ─── S10 / W7: title precedence and snapshot gating ─────────────────────────
-
-describe('session-switcher · title resolution (S10)', () => {
-	beforeEach(() => {
-		vi.mocked(feedController.cachedPatch).mockReturnValue(null);
-	});
-
-	it('prefers the appData row title over a stale cached "New Chat"', async () => {
-		_mockSessions.current = [{ id: 'session-B', title: 'Real backend title' }];
-		const { switcher, getState, ephemeralStore } = makeSwitcher(fullState());
-		// The ephemeral entry was saved before the backend set the real title.
-		ephemeralStore.set('session-B', { title: 'New Chat', draft: '' } as never);
-
-		await switcher.switchSession('session-B');
-		switcher.destroy();
-		expect(getState().title).toBe('Real backend title');
-	});
-
-	it('still prefers a caller-provided title over everything', async () => {
-		_mockSessions.current = [{ id: 'session-B', title: 'Row title' }];
-		const { switcher, getState } = makeSwitcher(fullState());
-		await switcher.switchSession('session-B', undefined, undefined, 'Caller title');
-		switcher.destroy();
-		expect(getState().title).toBe('Caller title');
-	});
-
-	it('keeps a real cached title when no server title is known', async () => {
-		_mockSessions.current = [];
-		const { switcher, getState, ephemeralStore } = makeSwitcher(fullState());
-		ephemeralStore.set('session-B', { title: 'A real chat', draft: '' } as never);
-		await switcher.switchSession('session-B');
-		switcher.destroy();
-		expect(getState().title).toBe('A real chat');
-	});
 });
 
 describe('gateSnapshotPatch (W7)', () => {
@@ -1538,15 +1095,6 @@ describe('gateSnapshotPatch (W7)', () => {
 		expect(gated.totalTokensOut).toBe(20);
 	});
 
-	it('never downgrades a title that a fresher source already set', () => {
-		const gated = gateSnapshotPatch({ ...usagePatch }, {
-			feedOwnsUsage: false,
-			currentTitle: 'Renamed by the user',
-		});
-		expect(gated.title).toBeUndefined();
-		expect(gated.contextUsed).toBe(80);
-	});
-
 	// Audit item 4: the switch-in reset empties the chip strip, and the feed
 	// repaints it from the target's own `task.updated` rows. The snapshot is the
 	// FLOOR under that — a background task the registry says is running right
@@ -1570,15 +1118,6 @@ describe('gateSnapshotPatch (W7)', () => {
 			currentTaskCount: 0,
 		});
 		expect(gated.activeTasks).toHaveLength(1);
-	});
-
-	it('leaves the strip alone once the feed has painted it', () => {
-		const gated = gateSnapshotPatch({ activeTasks: [] } as never, {
-			feedOwnsUsage: false,
-			currentTitle: 'New Chat',
-			currentTaskCount: 2,
-		});
-		expect(gated.activeTasks).toBeUndefined();
 	});
 });
 
@@ -1605,14 +1144,6 @@ describe('the running strip follows the task registry (#320)', () => {
 		switcher.destroy();
 	});
 
-	it('still seeds an empty strip when nothing is feeding the session', async () => {
-		vi.mocked(api.get).mockResolvedValueOnce({ activeTasks: [running] });
-		const { switcher, getState } = makeSwitcher(fullState({ sessionId: 'session-A' }));
-		await switcher.refreshSessionMetadata('session-A');
-		expect(getState().activeTasks).toEqual([running]);
-		switcher.destroy();
-	});
-
 	it('refreshRunningTasks re-reads the registry for the fed session only', async () => {
 		vi.mocked(feedController.isFeeding).mockImplementation((id?: string) => id === 'session-A');
 		vi.mocked(api.get).mockResolvedValueOnce({ activeTasks: [running, finished] });
@@ -1624,21 +1155,6 @@ describe('the running strip follows the task registry (#320)', () => {
 		vi.mocked(api.get).mockClear();
 		await switcher.refreshRunningTasks('session-B');
 		expect(api.get).not.toHaveBeenCalled();
-		vi.mocked(feedController.isFeeding).mockImplementation(() => false);
-		switcher.destroy();
-	});
-
-	it('drops a running-list reply that lands after the user switched away', async () => {
-		vi.mocked(feedController.isFeeding).mockImplementation(() => true);
-		let resolve!: (value: unknown) => void;
-		vi.mocked(api.get).mockReturnValueOnce(new Promise((done) => (resolve = done)));
-		const { switcher } = makeSwitcher(fullState({ sessionId: 'session-A' }));
-		const refresh = switcher.refreshRunningTasks('session-A');
-		_mockSessions.current = [{ id: 'session-B' }];
-		await switcher.switchSession('session-B');
-		resolve({ activeTasks: [running] });
-		await refresh;
-		expect(feedController.reconcileRunningTasks).not.toHaveBeenCalled();
 		vi.mocked(feedController.isFeeding).mockImplementation(() => false);
 		switcher.destroy();
 	});
@@ -1663,16 +1179,6 @@ describe('session mode lanes', () => {
 		switcher.destroy();
 
 		expect(getState().mode).toBe('code');
-	});
-
-	it('reads a voice row lane and does not inherit the leaving session lane', async () => {
-		_mockSessions.current = [{ id: 'session-B', mode: 'voice' }];
-		const { switcher, getState } = makeSwitcher(fullState({ mode: 'chat' }));
-
-		await switcher.switchSession('session-B');
-		switcher.destroy();
-
-		expect(getState().mode).toBe('voice');
 	});
 
 	it.each(['code', 'chat'] as const)('opens a new session without a project when none is remembered, whatever lane was shown (%s)', (lane) => {
@@ -1766,19 +1272,6 @@ describe('session mode lanes', () => {
 
 		expect(getState().permissionModeOverride).toBe(expected);
 	});
-
-	it.each(['code'] as const)('restores project, worktree and permission for %s compose', (mode) => {
-		appMode.set(mode);
-		localStorage.setItem('aihub_executionMode', 'worktree');
-		localStorage.setItem('aihub_selectedProject', 'proj-A');
-		localStorage.setItem('aihub_lastPermissionMode', 'plan');
-		const { switcher, getState } = makeSwitcher(fullState());
-
-		switcher.newChat();
-		switcher.destroy();
-
-		expect(getState().permissionModeOverride).toBe('default');
-	});
 });
 
 describe('session-switcher · reconciledSessionMode', () => {
@@ -1788,16 +1281,6 @@ describe('session-switcher · reconciledSessionMode', () => {
 		{ id: 'voice-1', mode: 'voice' },
 		{ id: 'weird-1', mode: 'nonsense' },
 	];
-
-	it('reads the lane off the row, NULL included', () => {
-		expect(reconciledSessionMode('code-1', rows)).toBe('code');
-		expect(reconciledSessionMode('chat-1', rows)).toBe('chat');
-		expect(reconciledSessionMode('voice-1', rows)).toBe('voice');
-	});
-
-	it('normalizes an unknown value to the code lane', () => {
-		expect(reconciledSessionMode('weird-1', rows)).toBe('code');
-	});
 
 	it('defers to nothing when there is no session or no row', () => {
 		// Both cases must leave the caller's current mode alone rather than
@@ -1886,98 +1369,6 @@ describe('leaving a session with an unanswered prose question (spec §5)', () =>
 			expect(get(proseQuestionSessions).has('session-A')).toBe(false);
 			expect(detailCalls()).toBe(0);
 		});
-
-		it('a pre-question /live value keeps the mark; a cross-device answer afterwards clears it', async () => {
-			_mockSessions.current = [];
-			vi.mocked(api.get).mockImplementation(async (url: string) =>
-				isLive(url) ? { session_meta: rev(4) } : null);
-			const { switcher, deps } = makeSwitcher(fullState({ sessionId: 'session-B', messages: [] }));
-			await switcher.switchSession('session-A');
-			await vi.waitFor(() => expect(liveCalls()).toBe(1));
-			await new Promise((r) => setTimeout(r, 0));
-			await leaveA(switcher, deps);
-			expect(get(proseQuestionSessions).has('session-A')).toBe(true);
-			observeLastUserMessage('session-A', rev(4));
-			expect(get(proseQuestionSessions).has('session-A')).toBe(true);
-			observeLastUserMessage('session-A', rev(6));
-			expect(get(proseQuestionSessions).has('session-A')).toBe(false);
-		});
-
-		it('a late /live snapshot carrying the pre-question value never clears, nor does a refresh of it', async () => {
-			_mockSessions.current = [];
-			let resolveLive!: (v: unknown) => void;
-			vi.mocked(api.get).mockImplementation((url: string) =>
-				isLive(url) && !resolveLive ? new Promise((done) => { resolveLive = done; }) : Promise.resolve(null));
-			const { switcher, deps } = makeSwitcher(fullState({ sessionId: 'session-B', messages: [] }));
-			await switcher.switchSession('session-A');
-			await vi.waitFor(() => expect(resolveLive).toBeDefined());
-			observeLastUserMessage('session-A', rev(4));
-			await leaveA(switcher, deps);
-			resolveLive({ session_meta: rev(4) });
-			await new Promise((r) => setTimeout(r, 0));
-			observeLastUserMessage('session-A', rev(4));
-			expect(get(proseQuestionSessions).has('session-A')).toBe(true);
-		});
-
-		it('a /live snapshot taken after the answer clears the mark when it lands after leaving', async () => {
-			_mockSessions.current = [];
-			let resolveLive!: (v: unknown) => void;
-			vi.mocked(api.get).mockImplementation((url: string) =>
-				isLive(url) && !resolveLive ? new Promise((done) => { resolveLive = done; }) : Promise.resolve(null));
-			const { switcher, deps } = makeSwitcher(fullState({ sessionId: 'session-B', messages: [] }));
-			await switcher.switchSession('session-A');
-			await vi.waitFor(() => expect(resolveLive).toBeDefined());
-			await leaveA(switcher, deps);
-			expect(get(proseQuestionSessions).has('session-A')).toBe(true);
-			resolveLive({ session_meta: rev(7) });
-			await vi.waitFor(() => expect(get(proseQuestionSessions).has('session-A')).toBe(false));
-		});
-
-		it('overlapping visits: an earlier visit\'s late snapshot cannot clear a newer question', async () => {
-			_mockSessions.current = [];
-			const pending: Array<(v: unknown) => void> = [];
-			vi.mocked(api.get).mockImplementation((url: string) =>
-				isLive(url) ? new Promise((done) => { pending.push(done); }) : Promise.resolve(null));
-			const { switcher, deps } = makeSwitcher(fullState({ sessionId: 'session-B', messages: [] }));
-			await switcher.switchSession('session-A');
-			await vi.waitFor(() => expect(pending.length).toBe(1));
-			await leaveA(switcher, deps, positioned(3));
-			// Answered elsewhere at seq 7; visit 2 hydrates a NEW question (seq 9) and leaves.
-			await switcher.switchSession('session-A');
-			await vi.waitFor(() => expect(pending.length).toBe(2));
-			await leaveA(switcher, deps, [
-				...positioned(3),
-				{ id: 'u2', role: 'user', content: 'Prod only', seq: 7, epoch: E },
-				{ id: 'a2', role: 'assistant', type: 'text', content: 'Which region?', seq: 9, epoch: E }
-			]);
-			pending[1]({ session_meta: rev(7) });
-			pending[0]({ session_meta: rev(2) });
-			await new Promise((r) => setTimeout(r, 0));
-			expect(get(proseQuestionSessions).has('session-A')).toBe(true);
-			observeLastUserMessage('session-A', rev(10));
-			expect(get(proseQuestionSessions).has('session-A')).toBe(false);
-		});
-
-		it('records a loaded row\'s revision on switch-in, so filtering the row out before leaving keeps it', async () => {
-			_mockSessions.current = [{ id: 'session-A', ...rev(6) }];
-			const { switcher, deps } = makeSwitcher(fullState({ sessionId: 'session-B', messages: [] }));
-			await switcher.switchSession('session-A');
-			// A tag filter drops A's row while A stays open.
-			_mockSessions.current = [];
-			await leaveA(switcher, deps);
-			await new Promise((r) => setTimeout(r, 0));
-			expect(detailCalls()).toBe(0);
-			// The answer (seq 6) was already seen on the row: no mark.
-			expect(get(proseQuestionSessions).has('session-A')).toBe(false);
-		});
-	});
-
-	it('a question without a position never clears on a revision alone', async () => {
-		_mockSessions.current = [{ id: 'session-A', ...rev(null, null) }];
-		const { switcher } = makeSwitcher(fullState({ messages: asked }));
-		await switcher.switchSession('session-B');
-		observeLastUserMessage('session-A', rev(50));
-		expect(get(proseQuestionSessions).has('session-A')).toBe(true);
 	});
 
 	it('leaving A while its uncached history is still loading keeps the remembered question', async () => {

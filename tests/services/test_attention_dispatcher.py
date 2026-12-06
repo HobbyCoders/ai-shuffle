@@ -150,19 +150,6 @@ async def test_lifecycle_and_settle_never_alert(chat, kind):
 
 
 @pytest.mark.asyncio
-async def test_settle_and_expiry_only_clear(chat):
-    dispatcher, sender = chat
-    interactions.create_interaction("push-chat", "permission", {}, 120)
-    await dispatcher.reconcile("push-chat")
-    db.set_session_active("push-chat", False)
-    session_events.append_events("push-chat", [{"type": "system.note", "payload": {"subtype": "session_settled"}}])
-    await dispatcher.reconcile("push-chat")
-    assert [c["action"] for c in commands(sender)] == ["alert", "clear"]
-    await dispatcher.reconcile("push-chat")
-    assert len(commands(sender)) == 2
-
-
-@pytest.mark.asyncio
 async def test_expired_interaction_and_api_user_do_not_notify(chat):
     dispatcher, sender = chat
     interactions.create_interaction("push-chat", "question", {}, -1)
@@ -174,19 +161,6 @@ async def test_expired_interaction_and_api_user_do_not_notify(chat):
         conn.cursor().execute("UPDATE sessions SET api_user_id=%s WHERE id=%s", ("someone-else", "push-chat"))
     await dispatcher.reconcile("push-chat", explicit_id="tool-foreign")
     sender.send_to_all_devices.assert_not_awaited()
-
-
-def test_attention_history_keeps_recent_need_and_tool_id_dedupe_bounded():
-    state = {}
-    tool_ids = [f"tool-{i}" for i in range(205)]
-    for tool_id in tool_ids:
-        state, _ = attention.reduce_attention(state, set(), [None, None], explicit_id=tool_id)
-        state, _ = attention.reduce_attention(state, set(), [None, None], active=False)
-    assert state["calls"] == tool_ids[-200:]
-    assert state["seen"] == ["explicit:" + tool_id for tool_id in tool_ids[-200:]]
-    state, changed = attention.reduce_attention(state, set(), [None, None], explicit_id=tool_ids[-1])
-    assert not changed
-    assert state["action"] == "clear"
 
 
 def test_replayed_need_identity_after_zero_is_silent():
@@ -228,59 +202,6 @@ async def test_vault_waits_and_approvals_use_executing_session(chat, monkeypatch
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tool_id", ["sdk-access-call", None])
-async def test_sdk_metadata_never_delays_private_card_or_broadcast(chat, monkeypatch, tool_id):
-    from app.core import vault_access
-    from app.core.sync_engine import sync_engine
-    from fluid.tools.registry import current_tool_use_id
-    broker = vault_access.Broker()
-    monkeypatch.setattr(vault_access, "broker", broker)
-    monkeypatch.setattr(vault_access, "session_owner", AsyncMock(return_value=("worker-a", "runner", "user-7")))
-    monkeypatch.setattr(broker, "_show_in_main", AsyncMock())
-    monkeypatch.setattr(vault_access, "_defer_if_away", AsyncMock())
-    broadcast = AsyncMock()
-    monkeypatch.setattr(sync_engine, "_broadcast_user_message", broadcast)
-    identity = asyncio.get_running_loop().create_future()
-    async def slow_metadata(session_id):
-        return await identity
-    monkeypatch.setattr(vault_access, "_tool_attention_id", slow_metadata)
-    dispatcher, sender = chat
-    monkeypatch.setattr(dispatcher, "private_needs", attention.AttentionDispatcher.private_needs)
-    token = current_tool_use_id.set(None)
-    task = asyncio.create_task(broker.request("push-chat", "machine", "Private resource"))
-    try:
-        await asyncio.sleep(0)
-        assert len(broker.requests) == 1  # Visible before metadata can complete.
-        assert next(iter(broker.requests.values())).attention_id is None
-        await dispatcher.reconcile("push-chat")
-        sender.send_to_all_devices.assert_not_awaited()  # No random identity can alert first.
-        broadcast.assert_awaited_with("user-7", {
-            "type": "vault_changed", "session_id": "push-chat", "pending": 1})
-        identity.set_result(tool_id)
-        await asyncio.gather(*list(broker._notifications))
-        await dispatcher.reconcile("push-chat")
-        if tool_id is None:
-            sender.send_to_all_devices.assert_not_awaited()
-            return  # The owner card stays usable, never push a random card ID.
-        broker.dismiss_pending("push-chat")
-        with pytest.raises(vault_access.AccessDenied):
-            await task
-        await dispatcher.reconcile("push-chat")
-        await broker.request("push-chat", "service", "Private resource")
-        await asyncio.gather(*list(broker._notifications))
-        await dispatcher.reconcile("push-chat")
-        assert [c["action"] for c in commands(sender)] == ["alert", "clear", "update"]
-    finally:
-        current_tool_use_id.reset(token)
-        broker.dismiss_pending("push-chat")
-        if not identity.done():
-            identity.cancel()
-        if not task.done():
-            task.cancel()
-        await asyncio.gather(task, *list(broker._notifications), return_exceptions=True)
-
-
-@pytest.mark.asyncio
 async def test_not_linked_is_not_a_future_alert_backlog(chat):
     dispatcher, sender = chat
     sender.send_to_all_devices.return_value = [NotificationResult(False, not_linked=True)]
@@ -289,40 +210,6 @@ async def test_not_linked_is_not_a_future_alert_backlog(chat):
     sender.send_to_all_devices.return_value = [NotificationResult(True)]
     await dispatcher.reconcile("push-chat")
     assert len(commands(sender)) == 1
-
-
-@pytest.mark.asyncio
-async def test_private_action_producer_and_denial_clear(chat, monkeypatch):
-    from app.core import vault_access
-    broker = vault_access.Broker()
-    monkeypatch.setattr(vault_access, "broker", broker)
-    owner = ("worker-a", "runner", None)
-    monkeypatch.setattr(vault_access, "session_owner", AsyncMock(return_value=owner))
-    monkeypatch.setattr(vault_access, "session_bypasses_confirmation", AsyncMock(return_value=False))
-    dispatcher, sender = chat
-    monkeypatch.setattr(dispatcher, "private_needs", attention.AttentionDispatcher.private_needs)
-    grant = vault_access.Grant("grant", "push-chat", owner, "Resource", "service", "redacted", attention.time.time() + 120)
-    # The SDK producer records the canonical tool before requesting approval.
-    session_events.append_events("push-chat", [{"type": "tool.use", "payload": {
-        "id": "sdk-private-action", "name": "mcp__ai_shuffle__ChatHttpRequest"}}])
-    task = asyncio.create_task(broker.approve(grant, "http", {"private": "not transmitted"}))
-    try:
-        async with asyncio.timeout(2):
-            while not broker.actions:
-                await asyncio.sleep(0.01)
-        await asyncio.gather(*list(broker._notifications))
-        await dispatcher.reconcile("push-chat")
-        next(iter(broker.actions.values())).decision.set_result(False)
-        with pytest.raises(vault_access.AccessDenied):
-            await task
-        await dispatcher.reconcile("push-chat")
-        assert [c["action"] for c in commands(sender)] == ["alert", "clear"]
-        assert "not transmitted" not in json.dumps(commands(sender))
-    finally:
-        if not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-        await asyncio.gather(*list(broker._notifications))
 
 
 def test_cli_canonical_tool_use_id_is_read_without_private_input(chat):

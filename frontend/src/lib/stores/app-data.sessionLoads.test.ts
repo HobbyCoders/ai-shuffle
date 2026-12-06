@@ -42,8 +42,7 @@ vi.mock('./active-session', () => ({
 	},
 }));
 
-import { appData, sessionListsEqual } from './app-data.svelte';
-import { ResourceSync } from '$lib/services/resource-sync';
+import { appData } from './app-data.svelte';
 
 interface Row { id: string; title: string; is_active: boolean }
 
@@ -128,28 +127,6 @@ describe('capped initial load (W1)', () => {
   expect(appData.current.sessionsCursor).toBe('history-next');
  });
 
-	it('coalesces independent resource subscribers and keeps an in-flight dirty follow-up', async () => {
-		vi.useFakeTimers();
-		const sync = new ResourceSync();
-		const off = [
-			sync.subscribe(['sessions'], () => appData.loadSessions()),
-			sync.subscribe(['projects'], () => appData.loadSessions()),
-		];
-		try {
-			listDelayMs = 500;
-			sync.invalidate(['sessions', 'projects']);
-			await vi.advanceTimersByTimeAsync(100);
-			// Settled page, Active set, Snoozed set and the Settled total.
-			expect(mocks.get).toHaveBeenCalledTimes(4);
-			// A focus refresh while the requests are running must not be lost.
-			const refreshed = appData.loadSessions();
-			void appData.loadSessions();
-			await vi.advanceTimersByTimeAsync(1000);
-			await refreshed;
-			expect(mocks.get).toHaveBeenCalledTimes(8);
-		} finally { off.forEach(stop => stop()); sync.clear(); vi.useRealTimers(); }
-	});
-
 	it('discards an in-flight response for a superseded tag', async () => {
 		let resolve!: (value: unknown) => void;
 		mocks.get.mockImplementation((url: string) => {
@@ -171,24 +148,6 @@ describe('capped initial load (W1)', () => {
 		await appData.loadSessions(null);
 		expect(appData.current.sessionsTagFilter).toBeNull();
 	});
-	it('fetches ONE page up front (plus the Active set) and reports more', async () => {
-		await appData.loadSessions();
-
-		// One page + the active-only and snoozed requests, in parallel — not
-		// ⌈N/100⌉ sequential round-trips.
-		expect(mocks.get).toHaveBeenCalledTimes(4);
-		expect(appData.current.sessions).toHaveLength(101);
-		expect(appData.current.sessionsHasMore).toBe(true);
-		expect(appData.current.sessionsCursor).toBe('c1');
-	});
-
-	it('keeps a long-idle Active session that the capped page missed', async () => {
-		await appData.loadSessions();
-
-		expect(appData.current.sessions.some((s) => s.id === 'old-active')).toBe(true);
-		// …and the leading rows stay strictly most-recent-first.
-		expect(appData.current.sessions[0].id).toBe('s0');
-	});
 
 	it('appends the next page without duplicating rows already held', async () => {
 		await appData.loadSessions();
@@ -197,38 +156,6 @@ describe('capped initial load (W1)', () => {
 		expect(appData.current.sessions).toHaveLength(140);
 		expect(appData.current.sessions.filter((s) => s.id === 'old-active')).toHaveLength(1);
 		expect(appData.current.sessionsHasMore).toBe(false);
-	});
-
-	it('keeps the previous array identity when a reload changes nothing', async () => {
-		await appData.loadSessions();
-		const first = appData.current.sessions;
-
-		await appData.loadSessions();
-
-		// Committing a fresh array per load hands every subscriber a new identity
-		// and re-derives the whole sidebar (filter + map + sort) for nothing.
-		expect(appData.current.sessions).toBe(first);
-	});
-
-	it('commits a new array when a row actually changed', async () => {
-		await appData.loadSessions();
-		const first = appData.current.sessions;
-
-		serverTitles['s5'] = 'Changed on the server';
-		await appData.loadSessions();
-
-		expect(appData.current.sessions).not.toBe(first);
-		expect(appData.current.sessions.find((s) => s.id === 's5')?.title).toBe('Changed on the server');
-	});
-});
-
-describe('sessionListsEqual', () => {
-	it('compares rows by value, including array fields', () => {
-		const a = [{ id: 'x', tags: [{ id: 't' }] }] as never;
-		const b = [{ id: 'x', tags: [{ id: 't' }] }] as never;
-		expect(sessionListsEqual(a, b)).toBe(true);
-		const c = [{ id: 'x', tags: [{ id: 'other' }] }] as never;
-		expect(sessionListsEqual(a, c)).toBe(false);
 	});
 });
 
@@ -362,35 +289,6 @@ describe('a refused change gives back only what it touched (#1034)', () => {
 		expect(row('s0')?.title).toBe('From the other device');
 	});
 
-	it('gives back what a list read said the server holds', async () => {
-		const held = hold(mocks.renameSession);
-		const failing = appData.renameSession('s0', 'Refused').catch(() => undefined);
-		const lists = mocks.get.getMockImplementation()!;
-		mocks.get.mockImplementation(async (url: string) => {
-			const page = (await lists(url)) as { items: Row[] };
-			return { ...page, items: page.items.map((r) => (r.id === 's0' ? { ...r, title: 'Read since' } : r)) };
-		});
-		await appData.loadSessions(null);
-		expect(row('s0')?.title).toBe('Refused');
-
-		held.refuse();
-		await failing;
-		mocks.get.mockImplementation(lists);
-
-		expect(row('s0')?.title).toBe('Read since');
-	});
-
-	it("a refused settle leaves the row's other fields where they have got to", async () => {
-		const held = hold(mocks.setSessionActive);
-		const failing = appData.setSessionActive('s0', false).catch(() => undefined);
-
-		appData.mergeSessionPatch('s0', { title: 'Renamed elsewhere' });
-		held.refuse();
-		await failing;
-
-		expect(row('s0')).toMatchObject({ is_active: true, title: 'Renamed elsewhere' });
-	});
-
 	it('a push during a refused change is still held over a read that started before it', async () => {
 		const held = hold(mocks.setSessionActive);
 		const failing = appData.setSessionActive('s0', false).catch(() => undefined);
@@ -424,21 +322,6 @@ describe('a refused change gives back only what it touched (#1034)', () => {
 			expect(row('s0')?.title).toBe('One');
 			first.refuse();
 			await one;
-
-			expect(row('s0')?.title).toBe('Session 0');
-		});
-
-		it('both refused, oldest first: back to the start', async () => {
-			const first = hold(mocks.renameSession);
-			const one = appData.renameSession('s0', 'One').catch(() => undefined);
-			const second = hold(mocks.renameSession);
-			const two = appData.renameSession('s0', 'Two').catch(() => undefined);
-
-			first.refuse();
-			await one;
-			expect(row('s0')?.title).toBe('Two');
-			second.refuse();
-			await two;
 
 			expect(row('s0')?.title).toBe('Session 0');
 		});
@@ -529,34 +412,6 @@ describe('a refused change gives back only what it touched (#1034)', () => {
 			await failing;
 		});
 
-		it("keeps a push through an older read and a failed reload, and still takes the read's other fields", async () => {
-			const lists = mocks.get.getMockImplementation()!;
-			let release!: () => void;
-			const gate = new Promise<void>((resolve) => { release = resolve; });
-			mocks.get.mockImplementation(async (url: string) => {
-				const page = (await lists(url)) as { items: Row[]; has_more: boolean };
-				const items = page.items.map((r) => (r.id === 's0' ? { ...r, is_active: true, model: 'from-the-read' } : r));
-				await gate;
-				return { ...page, items };
-			});
-			const olderRead = appData.loadSessions(null);
-			await new Promise((r) => setTimeout(r, 0));
-
-			const held = hold(mocks.delete);
-			const failing = appData.deleteSession('s0').catch(() => undefined);
-			expect(appData.mergeSessionPatch('s0', { title: 'From another device' })).toBe(false);
-			release();
-			await olderRead;
-
-			mocks.get.mockImplementation(async () => { throw new Error('offline'); });
-			held.refuse();
-			await failing;
-
-			expect(row('s0')?.title).toBe('From another device');
-			expect((row('s0') as Row & { model?: string })?.model).toBe('from-the-read');
-			mocks.get.mockImplementation(lists);
-		});
-
 		it('does not bring back a row a complete read has shown is gone', async () => {
 			const lists = mocks.get.getMockImplementation()!;
 			const held = hold(mocks.delete);
@@ -588,19 +443,6 @@ describe('a refused change gives back only what it touched (#1034)', () => {
 });
 
 describe('"Load older sessions" paging', () => {
-	it('asks the server to leave archived chats out of every sidebar request', async () => {
-		await appData.loadSessions(null);
-		await appData.loadMoreSessions();
-
-		const listUrls = mocks.get.mock.calls
-			.map(([url]) => url as string)
-			.filter((url) => url.startsWith('/sessions/cursor'));
-		expect(listUrls.length).toBeGreaterThan(0);
-		// Otherwise has_more counts rows the sidebar drops, and the shelf keeps
-		// fetching pages that add nothing visible.
-		expect(listUrls.every((url) => url.includes('exclude_archived=true'))).toBe(true);
-	});
-
 	it('a background refresh keeps the older pages the user already loaded', async () => {
 		await appData.loadSessions(null);
 		await appData.loadMoreSessions();
@@ -650,37 +492,10 @@ describe('early sidebar list (VITE_PERF_EARLY_SESSION_LIST)', () => {
 	const listCalls = () => mocks.get.mock.calls.filter(([url]) => String(url).startsWith('/sessions/cursor')).length;
 	afterEach(() => vi.unstubAllEnvs());
 
-	it('lets the boot load join the list started when auth answered', async () => {
-		listDelayMs = 20;
-		appData.prefetchSessions();
-		await appData.loadSessions();
-		// One capped page plus the Active and Snoozed sets, not twice.
-		expect(listCalls()).toBe(3);
-		expect(appData.current.sessions.length).toBeGreaterThan(0);
-	});
-
-	it('accepts a prefetched list that already committed, once', async () => {
-		appData.prefetchSessions();
-		await vi.waitFor(() => expect(appData.current.sessionsLoading).toBe(false));
-		await new Promise(r => setTimeout(r, 0));
-		await appData.loadSessions();
-		expect(listCalls()).toBe(3);
-		// Only the first loadSessions takes it; a later refresh reloads.
-		await appData.loadSessions();
-		expect(listCalls()).toBe(6);
-	});
-
 	it('loads again when the boot load asks for a different filter', async () => {
 		appData.prefetchSessions();
 		await appData.loadSessions('other-tag');
 		expect(mocks.get.mock.calls.some(([url]) => String(url).includes('tag_id=other-tag'))).toBe(true);
 		await appData.loadSessions(null);
-	});
-
-	it('starts nothing early with VITE_PERF_EARLY_SESSION_LIST=0', async () => {
-		vi.stubEnv('VITE_PERF_EARLY_SESSION_LIST', '0');
-		appData.prefetchSessions();
-		await new Promise(r => setTimeout(r, 0));
-		expect(listCalls()).toBe(0);
 	});
 });

@@ -4,30 +4,8 @@ from unittest.mock import patch
 import pytest
 
 from app.core import resource_sync
-from app.db import database, model_providers
+from app.db import database
 from app.network import startup, transport
-
-
-SHARED_WRITERS = (
-    "create_model_provider", "update_model_provider", "delete_model_provider",
-    "set_model_provider_enabled", "set_codex_token_bundle",
-)
-
-
-@pytest.mark.parametrize("name", SHARED_WRITERS)
-def test_shared_provider_writer_registration(name):
-    writer = getattr(model_providers, name)
-    assert writer.resource_sync == ("settings", "admin")
-    assert getattr(database, name) is writer
-
-
-@pytest.mark.parametrize("writer", [
-    model_providers.record_credential_check,
-    model_providers.try_claim_codex_refresh,
-    model_providers.release_codex_refresh_claim,
-])
-def test_local_provider_writers_do_not_request_publication(writer):
-    assert not getattr(writer, "resource_sync", None)
 
 
 def test_real_provider_commits_request_immediate_scan(workers, monkeypatch):

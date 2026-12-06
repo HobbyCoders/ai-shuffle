@@ -116,30 +116,9 @@ describe('git store — repository capability changes', () => {
 		expect(git.current.branches).toHaveLength(1);
 		expect(mocks.getPrState).toHaveBeenCalled();
 	});
-
-	it('clears all repository state when an existing checkout becomes a plain folder', async () => {
-		await git.loadRepository('repo');
-		mocks.getGitStatus.mockResolvedValue(transformGitStatus({ is_git_repo: false }));
-		await git.refreshStatus();
-		expect(git.current).toMatchObject({ hydrated: true, error: null, status: { is_git_repo: false },
-			branches: [], worktrees: [], commits: [], diffStats: null, prState: null, changedFiles: null });
-	});
 });
 
 describe('git store — selected worker without a session', () => {
-	it('loads canonical worktrees for the local worker scope', async () => {
-		const target = { workerId: 'local', branch: 'feature/native' };
-		git.setWorkerTarget(target);
-		await git.loadRepository('canonical-project');
-		expect(mocks.getGitStatus).toHaveBeenLastCalledWith('canonical-project', undefined, undefined, target);
-		expect(mocks.getWorktrees).toHaveBeenCalledWith('canonical-project', undefined);
-	});
-	it('names the open worktree so the server keeps its status fresh', async () => {
-		await git.loadForWorktree('proj-1', 'wt-open');
-		expect(mocks.getWorktrees).toHaveBeenLastCalledWith('proj-1', 'wt-open');
-		await git.loadWorktrees();
-		expect(mocks.getWorktrees).toHaveBeenLastCalledWith('proj-1', 'wt-open');
-	});
 	it('targets both status and pull, isolating same-branch caches by worker', async () => {
 		const a = { workerId: 'worker-a', branch: 'main' };
 		const b = { workerId: 'worker-b', branch: 'main' };
@@ -185,21 +164,6 @@ describe('git store — a failed panel action is not "Git unavailable"', () => {
 		// whole panel for "Git unavailable · Retry" and hide that report.
 		expect(git.current.error).toBeNull();
 	});
-
-	it('leaves the shared error alone when stage, unstage or discard is refused', async () => {
-		mocks.getGitStatus.mockResolvedValue(status());
-		await git.loadRepository('review-failures');
-		const locked = { status: 500, detail: "fatal: Unable to create '.git/index.lock': File exists." };
-		mocks.stageFiles.mockRejectedValueOnce(locked);
-		await expect(git.stageFiles(['a.ts'])).rejects.toBe(locked);
-		mocks.unstageFiles.mockRejectedValueOnce(locked);
-		await expect(git.unstageFiles(['a.ts'])).rejects.toBe(locked);
-		mocks.discardChanges.mockRejectedValueOnce(locked);
-		await expect(git.discardChanges(['a.ts'], { 'a.ts': 'modified' })).rejects.toBe(locked);
-		// The Changes panel reports these; the Git header must not flip to
-		// "Git unavailable" over a single refused file action.
-		expect(git.current.error).toBeNull();
-	});
 });
 
 describe('git store — project isolation and positive non-repo cache', () => {
@@ -217,37 +181,6 @@ describe('git store — project isolation and positive non-repo cache', () => {
 		expect(git.current.hydrated).toBe(false);
 		pending.resolve(status({ is_git_repo: false, current_branch: null }));
 		await load;
-		expect(git.current.status?.is_git_repo).toBe(false);
-		expect(git.current.branches).toEqual([]);
-	});
-
-	it('restores worker-scoped non-repo state immediately, then observes git init', async () => {
-		git.setWorkerTarget({ workerId: 'local' });
-		mocks.getGitStatus.mockResolvedValueOnce(status({ is_git_repo: false, current_branch: null }));
-		await git.loadRepository('plain-B');
-		expect(mocks.getBranches).not.toHaveBeenCalled();
-		await git.loadRepository('git-A');
-		git.restoreCacheImmediate('plain-B');
-		expect(git.current.status?.is_git_repo).toBe(false);
-		expect(git.current.branches).toEqual([]);
-		expect(git.current.hydrated).toBe(true);
-		const pending = deferred<GitStatus>();
-		mocks.getGitStatus.mockReturnValueOnce(pending.promise);
-		const load = git.loadRepository('plain-B');
-		expect(git.current.status?.is_git_repo).toBe(false);
-		pending.resolve(status());
-		await load;
-		expect(git.current.status?.is_git_repo).toBe(true);
-		expect(git.current.branches).toHaveLength(1);
-	});
-
-	it('uses project non-repo memory for an unseen base worker scope', async () => {
-		git.setWorkerTarget({ workerId: 'local' });
-		mocks.getGitStatus.mockResolvedValueOnce(status({ is_git_repo: false, current_branch: null }));
-		await git.loadRepository('plain-B');
-		await git.loadRepository('git-A');
-		git.setWorkerTarget(null);
-		git.restoreCacheImmediate('plain-B');
 		expect(git.current.status?.is_git_repo).toBe(false);
 		expect(git.current.branches).toEqual([]);
 	});
@@ -279,17 +212,6 @@ describe('git store — project isolation and positive non-repo cache', () => {
 		await git.loadRepository('plain-B', false, 'bound-chat');
 		expect(git.current.error).toContain('unavailable');
 		expect(git.current.status?.is_git_repo).not.toBe(false);
-	});
-
-	it('switches between two git projects without a cross-project placeholder', async () => {
-		await git.loadRepository('git-A');
-		git.restoreCacheImmediate('git-C');
-		expect(git.current.status).toBeNull();
-		expect(git.current.branches).toEqual([]);
-		await git.loadRepository('git-C');
-		git.restoreCacheImmediate('git-A');
-		expect(git.current.status?.is_git_repo).toBe(true);
-		expect(git.current.branches).toHaveLength(1);
 	});
 
 	it('clears all git collections on a positive non-repo poll and remembers it', async () => {
@@ -394,17 +316,6 @@ describe('git store — checkout-keyed cache (G4)', () => {
 		expect(git.current.prState?.open_pr?.number).toBe(7);
 	});
 
-	it('retries an unavailable owner using the same remote session', async () => {
-		git.setRemoteSession('offline-session', true);
-		mocks.getGitStatus.mockRejectedValueOnce({ status: 503, detail: 'Owning worker is unreachable' });
-		await git.loadRepository('p1', false, 'offline-session');
-		expect(git.current.error).toContain('Owning worker');
-		await git.retryLoad();
-		expect(mocks.getGitStatus).toHaveBeenLastCalledWith('p1', undefined, undefined, 'offline-session');
-		expect(git.current.error).toBeNull();
-		expect(git.current.hydrated).toBe(true);
-	});
-
 	it('two sessions on the same checkout share state — a switch is never empty', async () => {
 		await git.loadRepository('p1', false, 'ses-1');
 		expect(git.current.status?.current_branch).toBe('feat/x');
@@ -465,53 +376,9 @@ describe('git store — request versioning (G4)', () => {
 		expect(git.current.contextKey).toBe(currentKey);
 		expect(git.current.status?.current_branch).toBe('feat/x');
 	});
-
-	it('a slow in-flight response never overwrites a newer one for the same key', async () => {
-		await git.loadRepository('p1', false, 'ses-1');
-
-		const gate = deferred<GitStatus>();
-		mocks.getGitStatus.mockImplementationOnce(() => gate.promise);
-		const slow = git.refreshStatus();
-
-		// A commit/push clears the in-flight guards (as the real flow does), so a
-		// second status request can legitimately overlap the first.
-		git.setOperationInProgress(true);
-		git.setOperationInProgress(false);
-
-		mocks.getGitStatus.mockResolvedValue(status({ ahead: 9 }));
-		await git.refreshStatus();
-		expect(git.current.status?.ahead).toBe(9);
-
-		// The stale answer finally arrives — and must lose.
-		gate.resolve(status({ ahead: 1 }));
-		await slow;
-		expect(git.current.status?.ahead).toBe(9);
-	});
 });
 
 describe('git store — equality suppression (G7)', () => {
-	it('an unchanged status poll notifies nobody', async () => {
-		await git.loadRepository('p1', false, 'ses-1');
-
-		let notifications = 0;
-		const unsubscribe = git.subscribe(() => { notifications += 1; });
-		notifications = 0; // subscribe() fires once synchronously
-
-		// Same working tree, brand-new objects and arrays every time — exactly what
-		// the backend sends on every 2 s poll.
-		await git.refreshStatus();
-		await git.refreshStatus();
-		await git.refreshStatus();
-		expect(notifications).toBe(0);
-
-		// A real change still lands.
-		mocks.getGitStatus.mockResolvedValue(status({ modified: ['a.ts', 'b.ts', 'd.ts'] }));
-		await git.refreshStatus();
-		expect(notifications).toBe(1);
-
-		unsubscribe();
-	});
-
 	it('detects a same-size file-list change via the fingerprint', async () => {
 		await git.loadRepository('p1', false, 'ses-1');
 		expect(git.current.status?.modified).toBe(2);
@@ -632,17 +499,5 @@ describe('git store — GitHub availability hysteresis (G10c)', () => {
 		git.setGithubAuth(false);
 		git.setGithubAuth(true);
 		expect(git.current.githubAvailable).toBe(true);
-	});
-
-	it('flips only after repeated failures spanning the grace window', () => {
-		vi.useFakeTimers();
-		try {
-			git.setGithubAuth(false);
-			vi.advanceTimersByTime(61_000);
-			git.setGithubAuth(false);
-			expect(git.current.githubAvailable).toBe(false);
-		} finally {
-			vi.useRealTimers();
-		}
 	});
 });

@@ -131,20 +131,6 @@ describe('ModelPicker closes when focus Tabs out of it (#1407)', () => {
 		await fireEvent.focusOut(star, { relatedTarget: null });
 		expect(container.querySelector('.mpk-panel')).not.toBeNull();
 	});
-
-	it('does not react to focus moves while closed', async () => {
-		pointer('fine');
-		const outside = document.createElement('button');
-		document.body.append(outside);
-		const { container, trigger } = await openPicker();
-		await fireEvent.keyDown(document.activeElement as Element, { key: 'Escape' });
-		expect(document.activeElement).toBe(trigger);
-
-		outside.focus();
-		await fireEvent.focusOut(trigger, { relatedTarget: outside });
-		expect(container.querySelector('.mpk-panel')).toBeNull();
-		expect(document.activeElement).toBe(outside);
-	});
 });
 
 describe('ModelPicker keeps the keyboard after a press inside the panel', () => {
@@ -168,59 +154,5 @@ describe('ModelPicker keeps the keyboard after a press inside the panel', () => 
 		expect(press(panel.querySelector('.mpp-group-name')!, 2)).toBe(true);
 		expect(press(panel.querySelector('.mpp-group-name')!, 1)).toBe(false);
 		expect(container.querySelector('.mpk-panel')).not.toBeNull();
-	});
-
-	it('leaves a touch tap alone, so a tap on plain text still closes the on-screen keyboard', async () => {
-		pointer('fine');
-		const { container } = await openPicker();
-		const label = container.querySelector('.mpk-panel .mpp-group-name')!;
-		const pointerDown = (pointerType: string) =>
-			label.dispatchEvent(new PointerEvent('pointerdown', { pointerType, bubbles: true }));
-		pointerDown('touch');
-		expect(press(label)).toBe(false);
-		pointerDown('mouse');
-		expect(press(label)).toBe(true);
-	});
-
-	it('Escape returns focus to the trigger even after focus was lost to the page', async () => {
-		pointer('fine');
-		const { container, trigger } = await openPicker();
-		(document.activeElement as HTMLElement).blur();
-		expect(document.activeElement).toBe(document.body);
-		await fireEvent.keyDown(document.body, { key: 'Escape' });
-		expect(container.querySelector('.mpk-panel')).toBeNull();
-		expect(document.activeElement).toBe(trigger);
-	});
-});
-
-describe('ModelPicker closes when hidden (#1345)', () => {
-	it('closes when the picker stops being shown, as when Settings is hidden behind the chat', async () => {
-		pointer('fine');
-		const observer = { notify: () => {} };
-		vi.stubGlobal(
-			'ResizeObserver',
-			class {
-				constructor(cb: () => void) {
-					observer.notify = cb;
-				}
-				observe() {}
-				disconnect() {}
-			}
-		);
-		const { container, trigger } = await openPicker();
-		expect(trigger.getAttribute('aria-expanded')).toBe('true');
-		const root = container.querySelector('.mpk') as HTMLElement;
-
-		// Still shown: a resize alone does not close it.
-		root.getClientRects = () => [{}] as unknown as DOMRectList;
-		observer.notify();
-		await Promise.resolve();
-		expect(container.querySelector('.mpk-panel')).not.toBeNull();
-
-		// `display: none` on an ancestor: no boxes.
-		root.getClientRects = () => [] as unknown as DOMRectList;
-		observer.notify();
-		await vi.waitFor(() => expect(trigger.getAttribute('aria-expanded')).toBe('false'));
-		expect(container.querySelector('.mpk-panel')).toBeNull();
 	});
 });

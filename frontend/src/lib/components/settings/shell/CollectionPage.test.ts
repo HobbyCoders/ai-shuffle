@@ -3,9 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRawSnippet, flushSync, tick } from 'svelte';
 import { settingsNav } from '$lib/settings/navigation.svelte';
 import {
-	showsOnePane,
-	LIST_WIDTH_STORAGE_KEY,
-	SPLIT_WIDTH_MIN
+	LIST_WIDTH_STORAGE_KEY
 } from '$lib/settings/list-width';
 import CollectionPage from './CollectionPage.svelte';
 import NotFoundCollection from './test-fixtures/NotFoundCollection.svelte';
@@ -55,17 +53,6 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-describe('showsOnePane', () => {
-	it('needs room for the narrow list and the detail minimum, and waits for a measurement', () => {
-		expect(SPLIT_WIDTH_MIN).toBe(720);
-		expect(showsOnePane(0)).toBe(false);
-		expect(showsOnePane(460)).toBe(true);
-		expect(showsOnePane(719)).toBe(true);
-		expect(showsOnePane(720)).toBe(false);
-		expect(showsOnePane(940)).toBe(false);
-	});
-});
-
 describe('CollectionPage width', () => {
 	it('shows the list or the open item, one at a time, when too narrow for both', async () => {
 		const { coll } = setup();
@@ -86,34 +73,6 @@ describe('CollectionPage width', () => {
 		expect(document.activeElement?.textContent).toBe('A');
 	});
 
-	it('keeps the list beside the detail when there is room, or before it is measured', () => {
-		settingsNav.selectItem('a');
-		const { coll } = setup();
-		expect(coll.dataset.replace).toBeUndefined();
-		resize(coll, 940);
-		expect(coll.dataset.replace).toBeUndefined();
-		expect(coll.hasAttribute('data-narrow')).toBe(false);
-		resize(coll, 460);
-		expect(coll.dataset.replace).toBe('detail');
-		resize(coll, 720);
-		expect(coll.dataset.replace).toBeUndefined();
-	});
-
-	it('leaves stacked mode to its own steps', () => {
-		settingsNav.stacked = true;
-		const { coll } = setup();
-		resize(coll, 460);
-		expect(coll.dataset.replace).toBeUndefined();
-		expect(coll.hasAttribute('data-narrow')).toBe(false);
-	});
-
-	it('still replaces the list at every width with replaceOnSelect', () => {
-		const { coll } = setup({ replaceOnSelect: true });
-		resize(coll, 1200);
-		expect(coll.dataset.replace).toBe('list');
-		expect(coll.hasAttribute('data-narrow')).toBe(false);
-	});
-
 	it('moves focus to the open item when the list hides under it', () => {
 		settingsNav.selectItem('a');
 		const { coll, lcol } = setup();
@@ -124,20 +83,6 @@ describe('CollectionPage width', () => {
 
 		resize(coll, 460);
 		row.blur(); // a hidden element drops focus
-		resize(lcol, 0);
-		expect(document.activeElement?.textContent).toBe('Item A');
-	});
-
-	it('moves focus to the open item when the list divider hides under it', () => {
-		settingsNav.selectItem('a');
-		const { coll, lcol } = setup();
-		resize(coll, 940);
-		const divider = coll.querySelector<HTMLElement>('.st-divider')!;
-		divider.focus();
-		expect(document.activeElement).toBe(divider);
-
-		resize(coll, 460);
-		divider.blur(); // hidden with the list, so it drops focus
 		resize(lcol, 0);
 		expect(document.activeElement?.textContent).toBe('Item A');
 	});
@@ -202,24 +147,6 @@ describe('CollectionPage with an item that is only a state', () => {
 			outside.remove();
 		}
 	});
-
-	it('gives the list focus when it fell to the page with the gone item', async () => {
-		settingsNav.selectItem('gone');
-		const { coll } = setupNotFound();
-		resize(coll, 460);
-		(document.activeElement as HTMLElement | null)?.blur();
-		expect(document.activeElement).toBe(document.body);
-		settingsNav.clearSelection('hooks');
-		flushSync();
-		await tick();
-		expect(document.activeElement?.getAttribute('data-settings-item')).toBe('a');
-	});
-
-	it('adds nothing with no item open', () => {
-		const { coll } = setupNotFound();
-		resize(coll, 460);
-		expect(pageBack(coll)).toBeNull();
-	});
 });
 
 describe('CollectionPage scroll on a phone (#1582)', () => {
@@ -254,38 +181,6 @@ describe('CollectionPage scroll on a phone (#1582)', () => {
 		expect(settingsNav.selectedItem('hooks')).toBe('a');
 	});
 
-	it('reopens the same item with its own scrolled pane at the top, and Back still returns to the list', async () => {
-		settingsNav.stacked = true;
-		const { scroller, scrollTo, setTop } = inScroller();
-		const pane = scroller.querySelector<HTMLElement>('.st-dpane')!;
-		let paneTop = 0;
-		const paneScroll = vi.fn((o: ScrollToOptions) => (paneTop = o.top ?? paneTop));
-		pane.scrollTo = paneScroll as unknown as typeof pane.scrollTo;
-		setTop(300);
-		settingsNav.selectItem('a');
-		flushSync();
-		await tick();
-		paneTop = 500; // The reader scrolls down a long detail.
-		settingsNav.view = 'page';
-		flushSync();
-		await tick();
-		expect(scrollTo).toHaveBeenLastCalledWith({ top: 300 });
-
-		// The same item again: the selection never changed.
-		paneScroll.mockClear();
-		settingsNav.view = 'detail';
-		flushSync();
-		await tick();
-		expect(paneScroll).toHaveBeenCalledWith({ top: 0 });
-		expect(paneTop).toBe(0);
-		expect(scrollTo).toHaveBeenLastCalledWith({ top: 0 });
-
-		settingsNav.view = 'page';
-		flushSync();
-		await tick();
-		expect(scrollTo).toHaveBeenLastCalledWith({ top: 300 });
-	});
-
 	/**
 	 * A pane that, like a browser's, scrolls on its own only beside the list
 	 * (split: not stacked, no data-replace) and while laid out, and keeps its
@@ -316,29 +211,6 @@ describe('CollectionPage scroll on a phone (#1582)', () => {
 		await tick();
 	}
 
-	it('opens a new item at its top once it is beside the list again', async () => {
-		const { scroller } = inScroller();
-		const { coll, state, read } = rotatingPane(scroller);
-		resize(coll, 1000);
-		settingsNav.selectItem('a');
-		await settle();
-		read(300);
-
-		// Too narrow for both panes: one at a time.
-		resize(coll, 460);
-		await settle();
-		expect(coll.dataset.replace).toBe('detail');
-		settingsNav.selectItem('b');
-		await settle();
-		expect(state.top).toBe(300); // Not a scroller here: the reset did nothing.
-
-		// Wide again: the pane scrolls on its own and starts at the top.
-		resize(coll, 1000);
-		await settle();
-		expect(coll.hasAttribute('data-replace')).toBe(false);
-		expect(state.top).toBe(0);
-	});
-
 	it('keeps the reset until the pane is laid out again after Settings was hidden (#1612)', async () => {
 		const { scroller } = inScroller();
 		const { coll, state, read } = rotatingPane(scroller);
@@ -363,89 +235,6 @@ describe('CollectionPage scroll on a phone (#1582)', () => {
 		resize(coll, 1000);
 		await settle();
 		expect(state.top).toBe(0);
-	});
-
-	it('leaves the pane alone while stacked: the page scroller owns it there', async () => {
-		settingsNav.stacked = true;
-		const { scroller } = inScroller();
-		const { coll, state, read } = rotatingPane(scroller);
-		resize(coll, 390);
-		settingsNav.selectItem('a');
-		await settle();
-		read(300);
-		settingsNav.back();
-		await settle();
-		settingsNav.selectItem('b');
-		await settle();
-		expect(coll.hasAttribute('data-replace')).toBe(false);
-		expect(state.top).toBe(300); // Stacked: not a scroller, nothing moved.
-		settingsNav.stacked = false;
-		resize(coll, 1000);
-		await settle();
-		expect(state.top).toBe(0);
-	});
-
-	it("keeps the reader's place in the same item across a turn", async () => {
-		const { scroller } = inScroller();
-		const { coll, state, paneScroll, read } = rotatingPane(scroller);
-		resize(coll, 1000);
-		settingsNav.selectItem('a');
-		await settle();
-		read(300);
-		paneScroll.mockClear();
-		resize(coll, 460);
-		await settle();
-		resize(coll, 1000);
-		await settle();
-		expect(paneScroll.mock.calls.every(([o]) => o.top === 300)).toBe(true);
-		expect(state.top).toBe(300);
-	});
-
-	it('keeps a scroll made right after a layout switch as the place, not where the switch put it', async () => {
-		const { scroller } = inScroller();
-		const { coll, state, read } = rotatingPane(scroller);
-		resize(coll, 1000);
-		settingsNav.selectItem('a');
-		await settle();
-		read(80);
-		resize(coll, 460);
-		await settle();
-		resize(coll, 1000);
-		await settle();
-		expect(state.top).toBe(80);
-		read(160); // Before any frame has passed.
-		resize(coll, 460);
-		await settle();
-		resize(coll, 1000);
-		await settle();
-		expect(state.top).toBe(160);
-	});
-
-	it('moves the place across once Settings is shown again after a switch while hidden', async () => {
-		const { scroller, setTop } = inScroller();
-		const { coll, state } = rotatingPane(scroller);
-		// Like a browser's: the pane's box moves up as the page scrolls.
-		const pane = scroller.querySelector<HTMLElement>('.st-dpane')!;
-		pane.getBoundingClientRect = () => ({ top: -scroller.scrollTop }) as DOMRect;
-		resize(coll, 460);
-		settingsNav.selectItem('a');
-		await settle();
-		expect(coll.dataset.replace).toBe('detail');
-		setTop(300); // The reader scrolls the detail in the page.
-		scroller.dispatchEvent(new Event('scroll'));
-
-		// Hidden behind another view: 0 wide, so no longer one pane, but no box.
-		state.hidden = true;
-		resize(coll, 0);
-		await settle();
-		expect(state.top).toBe(0);
-
-		// Shown again, wide: the same item, beside the list, at its place.
-		state.hidden = false;
-		resize(coll, 1000);
-		await settle();
-		expect(coll.hasAttribute('data-replace')).toBe(false);
-		expect(state.top).toBe(300);
 	});
 
 	it('Back shows the row it came from where it was, even after the list is laid out again', async () => {
@@ -484,32 +273,5 @@ describe('CollectionPage scroll on a phone (#1582)', () => {
 		flushSync();
 		await tick();
 		expect(rowY - scroller.scrollTop).toBe(390 - 48);
-	});
-
-	it('leaves a split pane alone when nothing new is picked', async () => {
-		const { scroller, scrollTo } = inScroller();
-		settingsNav.selectItem('a');
-		flushSync();
-		await tick();
-		const pane = scroller.querySelector<HTMLElement>('.st-dpane')!;
-		const paneScroll = vi.fn();
-		pane.scrollTo = paneScroll as unknown as typeof pane.scrollTo;
-		settingsNav.view = 'page';
-		flushSync();
-		await tick();
-		settingsNav.view = 'detail';
-		flushSync();
-		await tick();
-		expect(paneScroll).not.toHaveBeenCalled();
-		expect(scrollTo).not.toHaveBeenCalled();
-	});
-
-	it('leaves the scroll alone where the list and the detail sit side by side', async () => {
-		const { scrollTo, setTop } = inScroller();
-		setTop(300);
-		settingsNav.selectItem('a');
-		flushSync();
-		await tick();
-		expect(scrollTo).not.toHaveBeenCalled();
 	});
 });

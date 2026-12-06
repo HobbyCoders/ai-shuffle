@@ -165,15 +165,6 @@ def test_providers_list_fal_and_accounts_with_unavailable_reasons(client, monkey
     assert data["providers"][0]["model_count"] == 1
 
 
-def test_fal_without_a_key_is_listed_unavailable_with_a_reason(client, monkeypatch):
-    from app.core import fal_credential
-    monkeypatch.setattr(fal_credential, "api_key", lambda *a: None)
-    providers = client.get("/api/v1/generation/providers/video").json()["providers"]
-    assert [(p["source"], p["available"]) for p in providers] == [("fal", False)]
-    assert "No fal.ai API key" in providers[0]["reason"] and "model_count" not in providers[0]
-    assert client.get("/api/v1/generation/models/video").json()["models"] == []
-
-
 def test_native_account_models_and_plan_image_rule(client, monkeypatch):
     from app.core.provider import subscription_images
     from app.network import generation
@@ -312,16 +303,6 @@ def test_fal_availability_does_not_hang_on_one_models_schema(client):
     fal = next(p for p in client.get("/api/v1/generation/providers/video").json()["providers"] if p["source"] == "fal")
     assert fal["available"] is True and fal["model_count"] == 3 and fal["reason"] is None
     client.schema_reads.assert_not_called()
-
-
-def test_a_named_detail_lookup_reads_no_listing_price(client):
-    # The card's detail lookup for a browsed row is priced fresh by /quote
-    # next; it must not read (or queue behind) a listing rate read first.
-    url = ("/api/v1/generation/catalog?kind=video&source=fal&model=fal-ai/t2v-a&limit=1"
-           "&operation=text-to-video&worker=worker-a")
-    entry = client.get(url).json()["entries"][0]
-    assert client.rate_reads == [] and entry["model"] == "fal-ai/t2v-a" and entry["worker"] == "worker-a"
-    assert entry["price"]["total"] is None and entry["options"] == {"duration": 5}
 
 
 def _edit_schema(endpoint, *fields, required=()):

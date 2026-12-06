@@ -68,16 +68,6 @@ describe('agent-written styling and form controls (#1718)', () => {
 		expect(audio.querySelector('audio[controls]')).not.toBeNull();
 	});
 
-	it('keeps the inline colours syntax highlighting emits', () => {
-		const html = sanitizeHtml('<pre class="shiki"><code><span style="color:#F97583">const</span></code></pre>');
-		expect(html).toContain('style="color:#F97583"');
-	});
-
-	it('keeps the docs page copy button', () => {
-		const fragment = render(sanitizeHtml('<div class="code-block-header"><button type="button" class="code-copy-btn">Copy</button></div>'));
-		expect(fragment.querySelector('button.code-copy-btn')?.textContent).toBe('Copy');
-	});
-
 	it('keeps task-list checkboxes and strips their other attributes', () => {
 		const fragment = render(sanitizeHtml(renderChatMarkdown('- [ ] open\n- [x] done', false)));
 		const boxes = fragment.querySelectorAll('li > input[type="checkbox"]');

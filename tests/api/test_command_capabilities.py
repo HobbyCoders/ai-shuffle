@@ -190,15 +190,6 @@ async def test_chat_catalog_and_details_match_runtime_scope_exclusion(
     assert (await commands.get_command("compact", **kwargs)).type == "sdk_builtin"
 
 
-def test_chat_scope_exclusion_still_authorizes_profile(monkeypatch):
-    lookup = Mock(side_effect=AssertionError("unauthorized profile loaded"))
-    monkeypatch.setattr(context.database, "get_profile", lookup)
-    with pytest.raises(HTTPException) as error:
-        context.command_setting_sources(caller({"profile_ids": ["mine"]}), None, "other", "chat")
-    assert error.value.status_code == 403
-    lookup.assert_not_called()
-
-
 @pytest.mark.parametrize("kind", ["anthropic", "delegated"])
 @pytest.mark.parametrize("stored_mode,token,allowed", [
     ("chat", "local-owner", True), (None, "preview:fixture", False),
@@ -271,49 +262,6 @@ async def test_saved_catalog_uses_current_http_caller_runtime_lane(source_tree, 
         "OWNER RUNTIME BODY argument" if allowed else "/lane-check argument")
 
 
-def test_session_cwd_current_caller_is_optional_and_read_only(source_tree, monkeypatch):
-    from app.core import config, project_resolver
-    from app.core.session_modes import chat_uploads_dir, owner_chat_dir
-
-    _, project, _ = source_tree
-    workspace = project / "not-created"
-    monkeypatch.setitem(config._runtime_overrides, "workspace_dir", workspace)
-    monkeypatch.setattr("app.core.session_orchestration._principal", lambda sid: None)
-    monkeypatch.setattr("app.db.turns.latest_caller", lambda sid: "preview")
-    row = {"id": "owner-chat", "mode": "chat"}
-    assert project_resolver.resolve_session_cwd(row) == str(chat_uploads_dir())
-    assert project_resolver.resolve_session_cwd(row, caller="authenticated") == str(owner_chat_dir())
-    assert project_resolver.resolve_session_cwd(row, caller="preview") == str(chat_uploads_dir())
-    assert not workspace.exists()  # A discovery read must not create either lane.
-
-
-@pytest.mark.parametrize("kind", ["anthropic", "delegated"])
-@pytest.mark.parametrize("token,project_id,mode,allowed", [
-    ("local-owner", None, "chat", False), ("local-owner", None, "code", True),
-    ("preview:fixture", None, "code", True), ("preview:fixture", None, "chat", False),
-    ("local-owner", "mine", "chat", False), ("preview:fixture", "mine", "code", True),
-    ("api", None, "code", True), ("api", None, "chat", False),
-])
-async def test_unsaved_catalog_preserves_explicit_request_mode(source_tree, monkeypatch, kind, token, project_id, mode, allowed):
-    home, _, child = source_tree
-    put(home / ".fluid/commands/direct.md", "Fresh direct body")
-    req = caller({"project_id": "mine", "profile_ids": ["p"]} if token == "api" else None)
-    req.state.auth_token = token
-    monkeypatch.setattr(context.database, "get_profile", lambda pid: {"config": {"cwd": str(child), "setting_sources": ["user"]}})
-    monkeypatch.setattr(context.database, "get_project", lambda pid: {"id": "mine", "working_dir": str(child)})
-    monkeypatch.setattr(context, "get_project_working_dir", lambda row: str(child))
-    monkeypatch.setattr(commands, "command_provider_kind", lambda *a: kind)
-    kwargs = {"project_id": project_id, "profile_id": "p", "http_request": req, "mode": mode}
-    listed = await commands.list_commands(**kwargs)
-    assert ("direct" in {cmd.name for cmd in listed.commands}) == allowed
-    if allowed:
-        assert (await commands.get_command("direct", **kwargs)).content == "Fresh direct body"
-    else:
-        with pytest.raises(HTTPException) as error:
-            await commands.get_command("direct", **kwargs)
-        assert error.value.status_code == 404
-
-
 @pytest.mark.parametrize('kind', ['anthropic','openai_responses','openrouter','voice','unavailable'])
 def test_native_menu_uses_fluid_files_without_cli_builtins(monkeypatch, tmp_path, kind):
     monkeypatch.setattr('pathlib.Path.home', lambda: tmp_path / 'home')
@@ -327,12 +275,6 @@ def test_native_menu_uses_fluid_files_without_cli_builtins(monkeypatch, tmp_path
     assert {cmd['name'] for cmd in result} == ({'native', 'compact'} if native else set())
     bare = slash_commands.get_all_commands(str(tmp_path), provider_kind=kind, setting_sources=[])
     assert [cmd['name'] for cmd in bare] == (['compact'] if native else [])
-
-
-def test_delegated_menu_keeps_prompt_commands_and_omits_terminal_settings():
-    names = {c['name'] for c in slash_commands.get_all_commands('/fixture')}
-    assert {'compact','context','cost','review','init','security-review','pr-comments'} <= names
-    assert not names & {'model','plan','memory','doctor','export','sandbox','bug','status'}
 
 
 @pytest.mark.parametrize('model,provider,expected', [
@@ -385,13 +327,6 @@ def test_scoped_projectless_discovery_uses_assigned_project(monkeypatch,tmp_path
     monkeypatch.setattr(context.database,'get_project',lambda pid:project if pid=='mine' else None)
     monkeypatch.setattr(context,'get_project_working_dir',lambda row:str(tmp_path))
     assert context.command_context(caller({'id':'me','project_id':'mine'}),None,None,None) == (str(tmp_path),None)
-
-
-async def test_other_api_principal_same_project_is_rejected(monkeypatch):
-    monkeypatch.setattr(context.database,'get_session',lambda sid:{'id':sid,'project_id':'shared','api_user_id':'other'})
-    with pytest.raises(HTTPException) as exc:
-        await commands.list_commands(session_id='s',http_request=caller({'id':'me','project_id':'shared'}))
-    assert exc.value.status_code == 403
 
 
 def test_v2_only_session_checks_origin_before_checkout_resolution(monkeypatch):

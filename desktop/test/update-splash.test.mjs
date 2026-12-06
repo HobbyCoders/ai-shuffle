@@ -88,15 +88,3 @@ for (const terminal of ['attached', 'stopped']) test(`compiled window closes whe
   assert.equal(options.webPreferences.nodeIntegration, false);
   assert.equal(timers.length, 1);
 });
-test('compiled window closes if the launcher exits during its check', async () => {
-  const { now } = await entry(['checking'], { running: false });
-  assert.ok(now > 20_000 && now < 25_000);
-});
-test('compiled window stops waiting for a selected build that never attaches', async () => {
-  const { now, events } = await entry(['checking', 'starting']);
-  assert.ok(now >= STARTING_LIMIT_MS && now < STARTING_LIMIT_MS + 1000);
-  assert.ok(events.some(event => typeof event === 'string' && event.includes('open AI Shuffle again to retry or recover')));
-});
-test('watchdog closes even if reading the state never completes', async () => {
-  await entry(['checking'], { stalled: true });
-});

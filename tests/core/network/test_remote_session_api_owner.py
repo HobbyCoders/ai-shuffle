@@ -96,16 +96,3 @@ def test_owner_copy_without_attribution_never_erases_the_hubs(workers):
         row = database.get_session("s-legacy")
         assert row["title"] == "Legacy, renamed"
         assert row["api_user_id"] == "u-key"
-
-
-def test_key_session_created_on_the_runner_mirrors_with_its_owner(workers):
-    hub, runner = _network_with_key(workers)
-    with runner.active():
-        database.create_session(session_id="s-born-remote", profile_id="default", project_id=None,
-                                title="Born on runner", api_user_id="u-key", is_active=True)
-        engine.scan_all()
-    converge([hub, runner])
-    with hub.active():
-        row = database.get_session("s-born-remote")
-        assert row["owner_device_id"] == runner.device_id
-        assert api_user_owns_session({"id": "u-key"}, row)

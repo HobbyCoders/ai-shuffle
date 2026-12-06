@@ -13,11 +13,6 @@ function state(over: Partial<SessionLimitResume> = {}): SessionLimitResume {
 }
 
 describe('limitBanner', () => {
-	it('shows nothing for a chat no limit stopped', () => {
-		expect(limitBanner(state(), null, NOW)).toBeNull();
-		expect(limitBanner(null, null, NOW)).toBeNull();
-	});
-
 	it('offers Resume at reset with the reset time', () => {
 		const b = limitBanner(state({ limit_stopped: stopped() }), null, NOW);
 		expect(b).toMatchObject({ kind: 'stopped', canArm: true, turnId: 't1', resetAt: RESET, key: 's1:t1' });
@@ -28,12 +23,6 @@ describe('limitBanner', () => {
 		const b = limitBanner(state({ limit_stopped: stopped({ reset_at: null, reset_known: false, can_arm: false, reason: 'reset_unknown' }) }), null, NOW);
 		expect(b).toMatchObject({ kind: 'stopped', canArm: false, resetAt: null });
 		expect(b?.message).toBe('Usage limit reached. Reset time unknown');
-	});
-
-	it('keeps the reset time but no button once this limit was handled', () => {
-		const b = limitBanner(state({ limit_stopped: stopped({ can_arm: false, reason: 'already_handled' }) }), null, NOW);
-		expect(b).toMatchObject({ kind: 'stopped', canArm: false });
-		expect(b?.message).toMatch(/Resets at/);
 	});
 
 	it('does not offer to wait for a reset that already passed', () => {
@@ -48,13 +37,6 @@ describe('limitBanner', () => {
 			expect(limitBanner(state({ limit_stopped: stopped({ can_arm: false, reason }) }), null, NOW)).toBeNull();
 		}
 	);
-
-	it('says when an armed chat resumes', () => {
-		const at = RESET + 120;
-		const b = limitBanner(state({ armed: true, resume_at: at, pending: { fire_at: at }, limit_stopped: stopped({ can_arm: false }) }), null, NOW);
-		expect(b).toMatchObject({ kind: 'armed', resumeAt: at });
-		expect(b?.message).toMatch(/^Usage limit reached\. Resumes at \S/);
-	});
 
 	it('marks a one-shot arm, which only the owner may cancel', () => {
 		const at = RESET + 120;

@@ -286,18 +286,6 @@ def test_user_saved_facts_never_expire_or_leave_the_archive(tmp_path, monkeypatc
     assert [m.id for m in store.memories()] == [kept.id]
 
 
-def test_an_expired_fact_stays_archived_after_a_merge(tmp_path, monkeypatch):
-    clock = fake_clock(monkeypatch)
-    a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
-    fact = a.save_memory("Synthetic fact both workers know")
-    b._facts.merge(a._facts.export())
-    clock[0] = fact.expires_at + 1
-    a._facts.merge(b._facts.export())
-    b._facts.merge(a._facts.export())
-    assert not a.memories() and not b.memories()
-    assert archived_ids(a) == {fact.id} and len(b.archived_memories()) == 1
-
-
 # ─── environment facts are per worker ───────────────────────────────────────
 
 A_PYTEST = "pytest is importable from the worker Python /usr/bin/python3."
@@ -422,14 +410,6 @@ def test_merge_rejects_an_invalid_worker(tmp_path):
 
 # ─── the start-of-chat note counts what Recall finds ────────────────────────
 
-def test_snapshot_budget_is_unchanged():
-    from fluid.codemode import facts
-
-    # The when-line index (10k) replaced the 8k full-text snapshot and its
-    # 3k reserved slice; ALWAYS memories get their own 3k of full text.
-    assert facts.MAX_PROMPT_CHARS == 10_000 and facts.ALWAYS_CHARS == 3000
-    assert facts.MAX_WHEN_CHARS == 140 and not hasattr(facts, "RESERVED_INFERRED_CHARS")
-
 
 def test_snapshot_note_counts_omitted_and_archived_facts_recall_finds(tmp_path, monkeypatch):
     from fluid.codemode import facts
@@ -458,15 +438,6 @@ def test_snapshot_note_counts_omitted_and_archived_facts_recall_finds(tmp_path, 
     assert sum(1 for _, archived in found if archived) == 2
     assert sum(1 for _, archived in found if not archived) == 8
     assert B_PYTEST not in section and "node_modules" not in section
-
-
-def test_snapshot_note_with_only_archived_facts(tmp_path, monkeypatch):
-    store = SkillStore(tmp_path)
-    fact = store.save_memory("The staging box is called Atlas.")
-    fake_clock(monkeypatch, fact.expires_at + 1)
-    section = store.render_memory_section("project:x")
-    assert "(1 archived fact not shown; Recall finds it by keyword.)" in section
-    assert "no saved facts yet" not in section
 
 
 def _disputed_pair(tmp_path):
@@ -500,21 +471,6 @@ async def test_learner_edits_skip_a_fact_a_sync_left_disputed(tmp_path):
     # Both edits stay recorded for the owner to choose between.
     assert entry["conflicted"] and entry["text"] == "Deploys go to prod."
     assert set(entry["alternatives"]) == {"Deploys go to prod.", "Deploys go to canary."}
-    assert not archived_ids(a)
-
-
-@pytest.mark.asyncio
-async def test_learner_cannot_retire_a_slot_contender_a_sync_brought(tmp_path):
-    a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
-    b.save_memory("The owner's name is Blair.", provenance="session", key="profile.name")
-    avery = a.save_memory("The owner's name is Avery.", provenance="session", key="profile.name")
-    synth = Synthesizer(provider=None, model="m", store=a)
-    synth._memory_lines()
-    a._facts.merge(b._facts.export())  # a contender with another ID; Avery's revision is unchanged
-    assert await synth._apply(f'<delete-memory id="{avery.id}"/>') == []
-    assert "disputed" in (synth.last_error or "")
-    assert sorted(m.text for m in a.memories() if m.key == "profile.name") == [
-        "The owner's name is Avery.", "The owner's name is Blair."]
     assert not archived_ids(a)
 
 

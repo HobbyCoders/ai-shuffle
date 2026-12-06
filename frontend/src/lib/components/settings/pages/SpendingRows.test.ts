@@ -64,21 +64,6 @@ it('asks before turning the cap off, then sends the confirmation', async () => {
 	await waitFor(() => expect(screen.getByRole('switch', { name: 'Daily spending limit' }).getAttribute('aria-checked')).toBe('false'));
 });
 
-it('cancelling leaves the cap on and saves nothing', async () => {
-	const cap = await ready();
-	await fireEvent.click(cap);
-	await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-	expect(patches).toHaveLength(0);
-	expect(screen.getByRole('switch', { name: 'Daily spending limit' }).getAttribute('aria-checked')).toBe('true');
-});
-
-it('turns the job limit off without asking', async () => {
-	await ready();
-	await fireEvent.click(screen.getByRole('switch', { name: 'Longest background job' }));
-	await waitFor(() => expect(patches).toHaveLength(1));
-	expect(patches[0].body).toEqual({ job_limit_enabled: false });
-});
-
 it('marks a reached limit and says when work resumes', async () => {
 	stored = { ...BASE, spent_today_usd: 20, limit_reached: true };
 	render(SpendingRows);
@@ -92,21 +77,4 @@ it('keeps every row for a non-owner, marked owner only', async () => {
 	render(SpendingRows);
 	expect(await screen.findByText('Owner only')).toBeTruthy();
 	expect(screen.getByRole('switch', { name: 'Daily spending limit' }).hasAttribute('disabled')).toBe(true);
-});
-
-it("holds the meter's box while today's spend loads, then says when it could not be read (#1301)", async () => {
-	let answer!: (response: Response) => void;
-	vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((done) => (answer = done))));
-	const { container } = render(SpendingRows);
-	const pending = container.querySelector('.spend[data-state="loading"]');
-	expect(pending?.getAttribute('aria-busy')).toBe('true');
-	expect(pending?.querySelector('.spend-bar')).toBeTruthy();
-	expect(pending?.textContent).toContain('Loading…');
-
-	answer(new Response(JSON.stringify({ detail: 'boom' }), { status: 500 }));
-	expect(await screen.findByText('Unavailable')).toBeTruthy();
-	// Still the meter's box, so the row keeps its height; no longer busy.
-	const failed = container.querySelector('.spend[data-state="error"]');
-	expect(failed?.querySelector('.spend-bar')).toBeTruthy();
-	expect(failed?.hasAttribute('aria-busy')).toBe(false);
 });

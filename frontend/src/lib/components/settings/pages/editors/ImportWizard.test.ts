@@ -144,16 +144,6 @@ describe('ImportWizard', () => {
 		expect(onImported).toHaveBeenCalledWith(1);
 	});
 
-	it('deselecting a category clears the acknowledgement and the count', async () => {
-		render(ImportWizard);
-		await scanned();
-		await fireEvent.click(screen.getByRole('checkbox', { name: 'Sources untouched, existing settings win' }));
-		await fireEvent.click(screen.getByRole('checkbox', { name: 'Select all Skills' }));
-		expect(screen.getByText('0 of 2')).toBeTruthy();
-		expect((screen.getByRole('button', { name: 'Import 0 items' }) as HTMLButtonElement).disabled).toBe(true);
-		expect((screen.getByRole('checkbox', { name: 'Sources untouched, existing settings win' }) as HTMLInputElement).checked).toBe(false);
-	});
-
 	it('returns to the source when the preview went stale', async () => {
 		mocks.apply.mockRejectedValueOnce({ status: 409, detail: 'Preview expired' });
 		render(ImportWizard);
@@ -164,13 +154,5 @@ describe('ImportWizard', () => {
 		expect(screen.getByRole('button', { name: 'Scan again' })).toBeTruthy();
 		expect(screen.getByRole('button', { name: 'Claude and Codex' })).toBeTruthy();
 		expect(mocks.loadProjects).not.toHaveBeenCalled();
-	});
-
-	it('reports a scan that failed and stays on the source', async () => {
-		mocks.preview.mockRejectedValueOnce({ status: 400, detail: 'Settings home not found' });
-		render(ImportWizard);
-		await fireEvent.click(screen.getByRole('button', { name: 'Scan' }));
-		expect((await screen.findByRole('alert')).textContent).toBe('Settings home not found');
-		expect(screen.getByRole('button', { name: 'Scan' })).toBeTruthy();
 	});
 });

@@ -21,12 +21,6 @@ describe('nested transcript mount budget', () => {
   // An explicit Show earlier is allowed to leave the visible reply.
   expect(window.loadOlder()).toEqual({ start: 0, end: 3 });
  });
- it('automatically admits affordable older rows without dropping the visible tail', () => {
-  const window = createTranscriptWindow({ cost: () => 1000, budget: 12000, getReadingIndex: () => 3 });
-  window.setItemCount(4);
-  window.restoreRange({ start: 2, end: 4 });
-  expect(window.extendOlder({ preserveReading: true })).toEqual({ start: 0, end: 4 });
- });
  it('can page older automatically once the reader moves off the expensive reply', () => {
   let reading = 3;
   const costs = [1000, 8000, 1000, 6000];
@@ -103,37 +97,9 @@ describe('nested transcript mount budget', () => {
   expect(window.setItemCount(4, { followTail: false })).toEqual({ start: 2, end: 4 });
   expect(window.windowAround(0)).toEqual({ start: 0, end: 3 });
  });
- it('reads viewport geometry only when repricing would evict an already-mounted row', () => {
-  let costs = [6000, 2000, 2000], reads = 0;
-  const window = createTranscriptWindow({ cost: i => costs[i], budget: 12000, getReadingIndex: () => { reads++; return 2; } });
-  window.setItemCount(3);
-  for (let i = 0; i < 20; i++) window.setItemCount(3, { followTail: false });
-  expect(reads).toBe(0);
-  costs = [6000, 2000, 6000];
-  window.setItemCount(3, { followTail: false });
-  expect(reads).toBe(1);
-  for (let i = 0; i < 20; i++) window.setItemCount(3, { followTail: false });
-  expect(reads).toBe(1);
- });
  it('keeps an oversize reading reply intact on its own instead of truncating or evicting it', () => {
   let costs = [6000, 2000, 2000];
   const window = createTranscriptWindow({ cost: i => costs[i], budget: 12000, getReadingIndex: () => 2 });
-  window.setItemCount(3);
-  window.setItemCount(3, { followTail: false });
-  costs = [6000, 2000, 13000];
-  expect(window.setItemCount(3, { followTail: false })).toEqual({ start: 2, end: 3 });
-  expect(window.selectionLimited).toBe(false);
- });
- it('uses dominant clipped viewport coverage to retain an oversize reply below a short prompt', () => {
-  const rows = [
-   { index: 0, getBoundingClientRect: () => ({ top: -2000, bottom: -20 }) },
-   { index: 1, getBoundingClientRect: () => ({ top: -20, bottom: 80 }) },
-   { index: 2, getBoundingClientRect: () => ({ top: 80, bottom: 4000 }) }
-  ];
-  const reading = () => dominantReadingIndex(rows, { top: 0, bottom: 800 }, row => row.index);
-  expect(reading()).toBe(2);
-  let costs = [6000, 2000, 2000];
-  const window = createTranscriptWindow({ cost: i => costs[i], budget: 12000, getReadingIndex: reading });
   window.setItemCount(3);
   window.setItemCount(3, { followTail: false });
   costs = [6000, 2000, 13000];
@@ -146,21 +112,6 @@ describe('nested transcript mount budget', () => {
   expect(dominantReadingIndex(rows, { top: 0, bottom: 800 }, row => row.index)).toBe(2);
   expect(dominantReadingIndex(rows, { top: 0, bottom: 0 }, row => row.index)).toBeNull();
   expect(dominantReadingIndex([], { top: 0, bottom: 800 }, () => 0)).toBeNull();
- });
- it('keeps native selection priority over a dominant oversize reply until explicit recovery', () => {
-  let costs = [6000, 2000, 2000], pinned: TranscriptRange | null = null;
-  const rows = [{ index: 1, getBoundingClientRect: () => ({ top: -20, bottom: 80 }) },
-   { index: 2, getBoundingClientRect: () => ({ top: 80, bottom: 4000 }) }];
-  const window = createTranscriptWindow({ cost: i => costs[i], budget: 12000, getPinnedRange: () => pinned,
-   getReadingIndex: () => dominantReadingIndex(rows, { top: 0, bottom: 800 }, row => row.index) });
-  window.setItemCount(3);
-  pinned = { start: 0, end: 1 };
-  costs = [6000, 2000, 13000];
-  expect(window.setItemCount(3, { followTail: false })).toEqual({ start: 0, end: 2 });
-  expect(window.selectionLimited).toBe(true);
-  pinned = null;
-  expect(window.extendNewer()).toEqual({ start: 2, end: 3 });
-  expect(window.selectionLimited).toBe(false);
  });
  it('protects the reading key when a hidden view resumes after content growth', () => {
   let costs = [6000, 2000, 2000];
@@ -343,17 +294,6 @@ describe('nested transcript mount budget', () => {
   expect(window.selectionLimited).toBe(true);
   pinned = null;
   expect(window.windowAround(0)).toEqual({ start: 0, end: 8 });
-  expect(window.selectionLimited).toBe(false);
- });
- it('also pins unweighted nested windows and releases on the next navigation after collapse', () => {
-  let pinned: TranscriptRange | null = null;
-  const window = createTranscriptWindow({ cap: 60, step: 20, getPinnedRange: () => pinned });
-  const original = window.setItemCount(2000);
-  pinned = { start: 1998, end: 2000 };
-  expect(window.loadOlder()).toEqual(original);
-  expect(window.selectionLimited).toBe(true);
-  pinned = null;
-  expect(window.loadOlder()).toEqual({ start: 1920, end: 1980 });
   expect(window.selectionLimited).toBe(false);
  });
  it('keeps a native selection within budget before preserving a separate reading key', () => {

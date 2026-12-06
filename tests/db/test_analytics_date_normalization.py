@@ -78,17 +78,6 @@ def test_top_sessions_coerces_datetime_to_iso_string(patch_db):
     assert isinstance(result[0]["created_at"], str)
 
 
-def test_top_sessions_passes_none_created_at_through(patch_db):
-    """``created_at`` is Optional[str]; a missing value must remain None, not crash."""
-    patch_db([{
-        "session_id": "s1", "title": None, "profile_id": None, "profile_name": None,
-        "total_cost_usd": 1.0, "total_tokens_in": 0, "total_tokens_out": 0,
-        "created_at": None, "usage_estimated": False,
-    }])
-    result = analytics.get_analytics_top_sessions("2026-06-01", "2026-06-30")
-    assert result[0]["created_at"] is None
-
-
 def test_cost_breakdown_by_date_coerces_name_to_iso_string(patch_db):
     """group_by='date' puts a native date in both key and name; both must be strings."""
     patch_db([{

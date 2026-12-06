@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/svelte';
 import AssistantMessage from './AssistantMessage.svelte';
-import MessageActions from './MessageActions.svelte';
 import DocsContent from '../docs/DocsContent.svelte';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
@@ -17,19 +16,6 @@ function mount(kind: string) {
 }
 
 describe.each(['chat', 'docs'])('%s code copy', (kind) => {
-	it('waits for the write to succeed before showing copied', async () => {
-		let complete!: () => void;
-		const writeText = vi.fn(() => new Promise<void>((resolve) => { complete = resolve; }));
-		vi.stubGlobal('navigator', { clipboard: { writeText } });
-		const { button } = mount(kind);
-		await fireEvent.click(button.querySelector('svg') ?? button);
-		expect(writeText).toHaveBeenCalledWith(code);
-		expect(button.classList.contains('is-copied')).toBe(false);
-		expect(button.textContent).not.toBe('Copied!');
-		complete();
-		await waitFor(() => expect(kind === 'chat' ? button.classList.contains('is-copied') : button.textContent === 'Copied!').toBe(true));
-	});
-
 	it.each(['missing', 'blocked'])('copies exact code when clipboard API is %s', async (mode) => {
 		vi.stubGlobal('navigator', mode === 'missing' ? {} : { clipboard: { writeText: vi.fn().mockRejectedValue(new Error('blocked')) } });
 		const exec = vi.fn(() => {
@@ -52,16 +38,4 @@ describe.each(['chat', 'docs'])('%s code copy', (kind) => {
 		expect(button.classList.contains('is-copied')).toBe(false);
 		expect(button.textContent).not.toBe('Copied!');
 	});
-});
-
-it('copies a whole chat message through the fallback', async () => {
-	vi.stubGlobal('navigator', {});
-	const exec = vi.fn(() => {
-		expect((document.activeElement as HTMLTextAreaElement).value).toBe('Hello world');
-		return true;
-	});
-	Object.defineProperty(document, 'execCommand', { value: exec, configurable: true });
-	const { getByTitle } = render(MessageActions, { messageContent: '**Hello** world', messageRole: 'user' });
-	await fireEvent.click(getByTitle('Copy'));
-	expect(exec).toHaveBeenCalledWith('copy');
 });

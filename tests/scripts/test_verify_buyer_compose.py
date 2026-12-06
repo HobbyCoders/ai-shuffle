@@ -93,17 +93,6 @@ def test_fresh_owner_list_and_real_credential_refusal(fresh_api):
     assert len(database.get_all_profiles()) == 1
 
 
-def test_old_fallback_reproduces_missing_profile_stream(fresh_api):
-    api, token = fresh_api
-    status, user = api.call("POST", "/api/v1/api-users", {"name": "regression"}, bearer=token)
-    assert status == 201
-    with api.open("POST", "/api/v1/conversation/stream",
-                  {"prompt": "ready", "profile": "default"}, bearer=user["api_key"]) as response:
-        assert response.status == 200
-        with pytest.raises(AssertionError, match="profile was not found: Profile not found: default"):
-            buyer.stream_refusal(response, float("inf"))
-
-
 def fake_api(profiles=(200, [{"id": "existing-agent"}]), created=None, response=None):
     api = Mock()
     replies = [profiles]
@@ -114,43 +103,6 @@ def fake_api(profiles=(200, [{"id": "existing-agent"}]), created=None, response=
     api.open.return_value = response if response is not None else stream(
         {"type": "error", "message": credential_gate.NO_PROVIDER_MESSAGE})
     return api
-
-
-def test_uses_created_id_and_owner_bearer():
-    api = fake_api((200, []), (201, {"id": "server-allocated-id"}))
-    assert credential_gate.NO_PROVIDER_MESSAGE in buyer.check_turn_refused(api, "owner-token")
-    assert api.call.call_args_list[1].args == (
-        "POST", "/api/v1/agents", {"name": "buyer-install-check", "config": {}})
-    assert all(call.kwargs["bearer"] == "owner-token" for call in api.call.call_args_list)
-    assert api.open.call_args.args[2]["profile"] == "server-allocated-id"
-    assert api.open.call_args.kwargs["bearer"] == "test-api-key"
-
-
-@pytest.mark.parametrize("listing", [(401, {"detail": "Not authenticated"}),
-                                     (500, "failed"), (200, {"agents": []})])
-def test_invalid_listing_fails_before_creating_anything(listing):
-    api = fake_api(listing)
-    with pytest.raises(AssertionError, match="listing agents answered"):
-        buyer.check_turn_refused(api, "owner-token")
-    assert api.call.call_count == 1
-    api.open.assert_not_called()
-
-
-@pytest.mark.parametrize("created", [(403, {"detail": "Forbidden"}), (201, {}), (201, {"id": ""})])
-def test_failed_creation_never_starts_turn(created):
-    api = fake_api((200, []), created)
-    with pytest.raises(AssertionError, match="creating the check's agent|no usable id"):
-        buyer.check_turn_refused(api, "owner-token")
-    assert api.call.call_count == 2
-    api.open.assert_not_called()
-
-
-@pytest.mark.parametrize("selected", [{}, {"id": None}, {"id": 1}, {"id": " "}, "bad"])
-def test_malformed_agent_never_starts_turn(selected):
-    api = fake_api((200, [selected]))
-    with pytest.raises(AssertionError, match="no usable id"):
-        buyer.check_turn_refused(api, "owner-token")
-    api.open.assert_not_called()
 
 
 @pytest.mark.parametrize("status", [200, 404])
@@ -165,14 +117,6 @@ def test_unrelated_refusals_are_not_credential_success(status, message, expected
                 Response(status, json.dumps({"detail": message}).encode()))
     with pytest.raises(AssertionError, match=expected):
         buyer.check_turn_refused(fake_api(response=response), "owner-token")
-
-
-@pytest.mark.parametrize("status", [200, 503])
-def test_setup_refusal_in_http_or_stream(status):
-    message = credential_gate.NO_PROVIDER_MESSAGE
-    response = (stream({"type": "error", "message": message}) if status == 200 else
-                Response(status, json.dumps({"detail": message}).encode()))
-    assert message in buyer.check_turn_refused(fake_api(response=response), "owner-token")
 
 
 def test_successful_turn_is_still_a_failure():

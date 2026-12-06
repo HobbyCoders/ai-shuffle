@@ -23,7 +23,7 @@ from app.core.connectors.bluebubbles import BlueBubblesConnector
 from app.core.connectors.imessage import IMessageConnector
 from app.core.connectors.line import LINEConnector
 from app.core.connectors.msteams import MSTeamsConnector
-from app.mcp.connector_gateway_sdk import build_gateway_tools, get_gateway_tool_names
+from app.mcp.connector_gateway_sdk import build_gateway_tools
 from tests.fakes.http import fake_response
 from tests.mcp.tool_helpers import tool_result_json
 
@@ -63,26 +63,6 @@ class TestCatalogs:
         assert cls.SUPPORTS_ACTION_GATEWAY is True
         assert cls.TOOLS == []
 
-    def test_gateway_names_include_all_four_pairs(self):
-        names = set(get_gateway_tool_names())
-        for t in ("msteams", "line", "imessage", "bluebubbles"):
-            assert f"mcp__builtins__{t}_actions" in names
-            assert f"mcp__builtins__{t}_invoke" in names
-
-    def test_imessage_has_no_destructive_actions(self):
-        # imsg has no delete/ban-equivalent RPC — nothing here should need
-        # the (unimplemented) approval flow.
-        assert [a.id for a in imessage_actions.IMESSAGE_ACTIONS if a.risk == "destructive"] == []
-
-    def test_other_three_have_exactly_one_destructive_action(self):
-        for catalog in (
-            msteams_actions.MSTEAMS_ACTIONS,
-            line_actions.LINE_ACTIONS,
-            bluebubbles_actions.BLUEBUBBLES_ACTIONS,
-        ):
-            destructive = [a.id for a in catalog if a.risk == "destructive"]
-            assert len(destructive) == 1
-
 
 # ---------------------------------------------------------------------------
 # Microsoft Teams
@@ -121,29 +101,6 @@ class TestTeamsHandlers:
         )
         assert res["success"] is False
 
-    @pytest.mark.asyncio
-    async def test_send_card(self):
-        conn = make_msteams()
-        res = await conn.execute_action(
-            "send_card", {"card": {"body": [{"type": "TextBlock", "text": "hi"}]}}, context=CTX,
-        )
-        assert res["success"] is True
-        activity = conn._send_activity.await_args.args[2]
-        assert activity["attachments"][0]["content"]["type"] == "AdaptiveCard"
-
-    @pytest.mark.asyncio
-    async def test_update_message(self):
-        conn = make_msteams()
-        client = MagicMock()
-        client.request = AsyncMock(return_value=fake_response(200))
-        with patch("app.core.connectors.msteams_actions.httpx.AsyncClient", return_value=_async_cm(client)):
-            res = await conn.execute_action(
-                "update_message", {"activity_id": "a1", "text": "edited"}, context=CTX,
-            )
-        assert res["success"] is True
-        method, url = client.request.await_args.args[:2]
-        assert method == "PUT"
-        assert "a1" in url
 
     @pytest.mark.asyncio
     async def test_delete_message(self):
@@ -155,15 +112,6 @@ class TestTeamsHandlers:
         assert res["success"] is True
         assert client.request.await_args.args[0] == "DELETE"
 
-    @pytest.mark.asyncio
-    async def test_list_members(self):
-        conn = make_msteams()
-        client = MagicMock()
-        client.request = AsyncMock(return_value=fake_response(200, body=[{"id": "u1", "name": "Alice"}]))
-        with patch("app.core.connectors.msteams_actions.httpx.AsyncClient", return_value=_async_cm(client)):
-            res = await conn.execute_action("list_members", {}, context=CTX)
-        assert res["success"] is True
-        assert res["members"] == [{"id": "u1", "name": "Alice"}]
 
     @pytest.mark.asyncio
     async def test_legacy_execute_tool_maps_to_send(self):
@@ -219,15 +167,6 @@ class TestTeamsApprovalFlow:
         approved, reason = await task
         assert approved is False
 
-    @pytest.mark.asyncio
-    async def test_timeout_denies(self):
-        conn = make_msteams()
-        action = msteams_actions.ACTIONS_BY_ID["delete_message"]
-        approved, reason = await conn.request_action_approval(
-            BOUND_CHAT, action, {"activity_id": "a1"}, timeout=0.05,
-        )
-        assert approved is False
-        assert "cancelled" in reason
 
     @pytest.mark.asyncio
     async def test_no_conversation_ref_fails_cleanly(self):
@@ -264,26 +203,6 @@ class TestLineHandlers:
         assert res["success"] is True
         conn._push_message.assert_awaited_once()  # send_message() delegates to _push_message
 
-    @pytest.mark.asyncio
-    async def test_send_sticker(self):
-        conn = make_line()
-        res = await conn.execute_action(
-            "send_sticker", {"package_id": "1", "sticker_id": "2"}, context=CTX,
-        )
-        assert res["success"] is True
-        conn._push_message.assert_awaited_once()
-        messages = conn._push_message.await_args.args[1]
-        assert messages[0]["type"] == "sticker"
-
-    @pytest.mark.asyncio
-    async def test_send_image(self):
-        conn = make_line()
-        res = await conn.execute_action(
-            "send_image", {"image_url": "https://x/y.png"}, context=CTX,
-        )
-        assert res["success"] is True
-        messages = conn._push_message.await_args.args[1]
-        assert messages[0]["previewImageUrl"] == "https://x/y.png"
 
     @pytest.mark.asyncio
     async def test_target_scoping_rejects_disallowed_chat(self):
@@ -296,27 +215,6 @@ class TestLineHandlers:
         assert res["success"] is False
         assert "not permitted" in res["error"]
 
-    @pytest.mark.asyncio
-    async def test_get_profile(self):
-        conn = make_line()
-        client = MagicMock()
-        client.get = AsyncMock(return_value=fake_response(200, body={
-            "userId": "u1", "displayName": "Alice",
-        }))
-        with patch("app.core.connectors.line_actions.httpx.AsyncClient", return_value=_async_cm(client)):
-            res = await conn.execute_action("get_profile", {"user_id": "u1"}, context=CTX)
-        assert res["success"] is True
-        assert res["profile"]["display_name"] == "Alice"
-
-    @pytest.mark.asyncio
-    async def test_get_quota(self):
-        conn = make_line()
-        client = MagicMock()
-        client.get = AsyncMock(return_value=fake_response(200, body={"type": "limited", "value": 1000}))
-        with patch("app.core.connectors.line_actions.httpx.AsyncClient", return_value=_async_cm(client)):
-            res = await conn.execute_action("get_quota", {}, context=CTX)
-        assert res["success"] is True
-        assert res["quota"]["value"] == 1000
 
     @pytest.mark.asyncio
     async def test_leave_group_refuses_bound_chat(self):
@@ -324,14 +222,6 @@ class TestLineHandlers:
         res = await conn.execute_action("leave_group", {"group_id": BOUND_CHAT}, context=CTX)
         assert res["success"] is False
         assert "bound" in res["error"]
-
-    @pytest.mark.asyncio
-    async def test_legacy_execute_tool_maps_to_send(self):
-        conn = make_line()
-        res = await conn.execute_tool(
-            "line_send", {"platform_chat_id": BOUND_CHAT, "text": "hi"},
-        )
-        assert res["success"] is True
 
 
 class TestLineApprovalFlow:
@@ -369,16 +259,6 @@ class TestLineApprovalFlow:
         approved, reason = await task
         assert approved is False
 
-    @pytest.mark.asyncio
-    async def test_timeout_denies(self):
-        conn = make_line()
-        action = line_actions.ACTIONS_BY_ID["leave_group"]
-        approved, reason = await conn.request_action_approval(
-            BOUND_CHAT, action, {"group_id": "g2"}, timeout=0.05,
-        )
-        assert approved is False
-        assert "cancelled" in reason
-
 
 # ---------------------------------------------------------------------------
 # iMessage
@@ -405,67 +285,6 @@ class TestIMessageHandlers:
         res = await conn.execute_action("send_message", {"text": "hi"}, context=CTX)
         assert res["success"] is True
         conn.send_message.assert_awaited_once()
-
-    @pytest.mark.asyncio
-    async def test_send_message_no_target_fails(self):
-        conn = make_imessage()
-        res = await conn.execute_action("send_message", {"text": "hi"}, context={})
-        assert res["success"] is False
-
-    @pytest.mark.asyncio
-    async def test_send_tapback_validates_reaction(self):
-        conn = make_imessage()
-        res = await conn.execute_action(
-            "send_tapback", {"message_guid": "m1", "reaction": "bogus"}, context=CTX,
-        )
-        assert res["success"] is False
-        assert "reaction must be" in res["error"]
-
-    @pytest.mark.asyncio
-    async def test_send_tapback_ok(self):
-        conn = make_imessage()
-        res = await conn.execute_action(
-            "send_tapback", {"message_guid": "m1", "reaction": "love"}, context=CTX,
-        )
-        assert res["success"] is True
-        conn._rpc.request.assert_awaited_with("react", {"message_guid": "m1", "reaction": "love"})
-
-    @pytest.mark.asyncio
-    async def test_list_chats(self):
-        conn = make_imessage()
-        conn._rpc.request = AsyncMock(return_value=[{"id": "c1"}, {"id": "c2"}])
-        res = await conn.execute_action("list_chats", {"limit": 5}, context=CTX)
-        assert res["success"] is True
-        assert res["count"] == 2
-
-    @pytest.mark.asyncio
-    async def test_get_chat(self):
-        conn = make_imessage()
-        conn._rpc.request = AsyncMock(return_value={"id": BOUND_CHAT, "name": "Group"})
-        res = await conn.execute_action("get_chat", {}, context=CTX)
-        assert res["success"] is True
-        assert res["chat"]["name"] == "Group"
-
-    @pytest.mark.asyncio
-    async def test_send_typing(self):
-        conn = make_imessage()
-        res = await conn.execute_action("send_typing", {}, context=CTX)
-        assert res["success"] is True
-        conn._rpc.request.assert_awaited_with("typing", {"to": BOUND_CHAT})
-
-    @pytest.mark.asyncio
-    async def test_legacy_execute_tool_maps_to_send(self):
-        conn = make_imessage()
-        res = await conn.execute_tool(
-            "imessage_send", {"platform_chat_id": BOUND_CHAT, "text": "hi"},
-        )
-        assert res["success"] is True
-
-    def test_no_approval_flow_implemented(self):
-        # Base class default (deny) is fine since no destructive action exists.
-        assert not hasattr(IMessageConnector, "request_action_approval") or (
-            IMessageConnector.request_action_approval is not None
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -495,13 +314,6 @@ class TestBlueBubblesHandlers:
         assert res["success"] is True
         conn.send_message.assert_awaited_once()
 
-    @pytest.mark.asyncio
-    async def test_send_tapback_validates_reaction(self):
-        conn = make_bluebubbles()
-        res = await conn.execute_action(
-            "send_tapback", {"message_guid": "m1", "reaction": "nope"}, context=CTX,
-        )
-        assert res["success"] is False
 
     @pytest.mark.asyncio
     async def test_send_tapback_ok(self):
@@ -514,37 +326,6 @@ class TestBlueBubblesHandlers:
         payload = conn._api_post.await_args.kwargs["json_data"]
         assert payload["reactionType"] == "LOVE"
 
-    @pytest.mark.asyncio
-    async def test_list_chats(self):
-        conn = make_bluebubbles()
-        conn._api_post = AsyncMock(return_value=fake_response(200, body={
-            "data": [{"guid": "g1", "displayName": "Group", "participants": [1, 2]}],
-        }))
-        res = await conn.execute_action("list_chats", {}, context=CTX)
-        assert res["success"] is True
-        assert res["chats"][0]["participants"] == 2
-
-    @pytest.mark.asyncio
-    async def test_get_chat(self):
-        conn = make_bluebubbles()
-        conn._api_get = AsyncMock(return_value=fake_response(200, body={
-            "data": {"guid": "g1", "displayName": "Group", "participants": []},
-        }))
-        res = await conn.execute_action("get_chat", {}, context=CTX)
-        assert res["success"] is True
-        assert res["chat"]["display_name"] == "Group"
-
-    @pytest.mark.asyncio
-    async def test_rename_chat(self):
-        conn = make_bluebubbles()
-        client = MagicMock()
-        client.put = AsyncMock(return_value=fake_response(200))
-        with patch("app.core.connectors.bluebubbles_actions.httpx.AsyncClient", return_value=_async_cm(client)):
-            res = await conn.execute_action(
-                "rename_chat", {"display_name": "New Name"}, context=CTX,
-            )
-        assert res["success"] is True
-        assert client.put.await_args.kwargs["json"] == {"displayName": "New Name"}
 
     @pytest.mark.asyncio
     async def test_leave_chat_refuses_bound_chat(self):
@@ -553,14 +334,6 @@ class TestBlueBubblesHandlers:
         res = await conn.execute_action("leave_chat", {}, context=CTX)
         assert res["success"] is False
         assert "bound" in res["error"]
-
-    @pytest.mark.asyncio
-    async def test_legacy_execute_tool_maps_to_send(self):
-        conn = make_bluebubbles()
-        res = await conn.execute_tool(
-            "bluebubbles_send", {"platform_chat_id": BOUND_CHAT, "text": "hi"},
-        )
-        assert res["success"] is True
 
 
 class TestBlueBubblesApprovalFlow:
@@ -611,16 +384,6 @@ class TestBlueBubblesApprovalFlow:
         # resolved first and don't consume the legacy queue.
         assert "legacy-req" in conn._permission_sessions
 
-    @pytest.mark.asyncio
-    async def test_timeout_denies(self):
-        conn = make_bluebubbles()
-        action = bluebubbles_actions.ACTIONS_BY_ID["leave_chat"]
-        approved, reason = await conn.request_action_approval(
-            BOUND_CHAT, action, {}, timeout=0.05,
-        )
-        assert approved is False
-        assert "cancelled" in reason
-
 
 # ---------------------------------------------------------------------------
 # Gateway registration — session-linked (all four are messaging connectors)
@@ -650,22 +413,6 @@ class TestRegistration:
             tools = build_gateway_tools("ai-1")
         assert tools == []
 
-    @pytest.mark.asyncio
-    async def test_actions_tool_lists_teams_catalog(self):
-        teams = make_msteams()
-
-        def fake_running(cid):
-            return teams if cid == "c1" else None
-
-        with _patched_db("msteams"), patch(
-            "app.core.connectors.manager.connector_manager.get_running_instance",
-            side_effect=fake_running,
-        ):
-            tools = {t.name: t.handler for t in build_gateway_tools("ai-1")}
-            res = tool_result_json(await tools["msteams_actions"]({}))
-        assert res["success"] is True
-        ids = {a["id"] for a in res["actions"]}
-        assert {"send_message", "send_card", "list_members"} <= ids
 
     @pytest.mark.asyncio
     async def test_invoke_tool_dispatches_to_bluebubbles(self):

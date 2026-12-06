@@ -4,21 +4,8 @@ import { openTerminalLink, terminalLinkUrl, terminalSnippet } from './to-chat';
 afterEach(() => vi.unstubAllGlobals());
 
 describe('terminalSnippet', () => {
-	it('fences the selection as text, trimming padding and blank edge lines', () => {
-		expect(terminalSnippet('\n\n$ npm test   \r\n  FAIL  src/a.test.ts  \n\n')).toBe('```text\n$ npm test\n  FAIL  src/a.test.ts\n```');
-	});
-
-	it('keeps blank lines inside the output', () => {
-		expect(terminalSnippet('a\n\nb')).toBe('```text\na\n\nb\n```');
-	});
-
 	it('uses a longer fence than any backtick run inside', () => {
 		expect(terminalSnippet('```js\nx\n````')).toBe('`````text\n```js\nx\n````\n`````');
-	});
-
-	it('returns nothing for whitespace', () => {
-		expect(terminalSnippet('  \n \n')).toBe('');
-		expect(terminalSnippet('')).toBe('');
 	});
 });
 

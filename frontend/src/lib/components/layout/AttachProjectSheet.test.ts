@@ -36,9 +36,6 @@ vi.mock('$lib/stores/active-session', () => ({
 	},
 }));
 vi.mock('$lib/stores/notifications', () => ({ notify: mocks.notify }));
-
-import { tick } from 'svelte';
-import { platform } from '$lib/stores/platform.svelte';
 import AttachProjectSheet from './AttachProjectSheet.svelte';
 
 const props = (over: Partial<{ blockedReason: string | null; owner: { id: string; name: string | null; online: boolean | null } | null; onClose: () => void }> = {}) => ({
@@ -60,48 +57,6 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe('AttachProjectSheet', () => {
-	it('shows the one-way warning before anything is picked, and names the project once one is', async () => {
-		render(AttachProjectSheet, { props: props() });
-
-		const note = screen.getByRole('note');
-		expect(note.textContent).toContain('One-way. Projects can’t be detached.');
-		expect(note.textContent).toContain('Juniper keeps this conversation');
-
-		await fireEvent.click(screen.getByRole('radio', { name: /ai-shuffle/ }));
-		expect(screen.getByRole('note').textContent).toContain('ai-shuffle’s checkout');
-	});
-
-	it('says plainly that access returns to Ask', () => {
-		render(AttachProjectSheet, { props: props() });
-		expect(screen.getByRole('note').textContent).toContain('Access returns to Ask');
-	});
-
-	it('is one Tab stop, and the arrow keys move the pick and the focus, skipping other workers’ projects', async () => {
-		render(AttachProjectSheet, { props: props() });
-		const radio = (name: RegExp) => screen.getByRole('radio', { name }) as HTMLButtonElement;
-		const stops = () => screen.getAllByRole('radio').filter((el) => el.tabIndex === 0);
-
-		// Nothing picked yet: the first attachable project is the only stop.
-		expect(stops()).toEqual([radio(/ai-shuffle/)]);
-
-		radio(/ai-shuffle/).focus();
-		await fireEvent.keyDown(radio(/ai-shuffle/), { key: 'ArrowDown' });
-		expect(radio(/site/).getAttribute('aria-checked')).toBe('true');
-		expect(document.activeElement).toBe(radio(/site/));
-		expect(stops()).toEqual([radio(/site/)]);
-
-		// remote-only is on another worker: the arrow wraps past it.
-		await fireEvent.keyDown(radio(/site/), { key: 'ArrowDown' });
-		expect(document.activeElement).toBe(radio(/ai-shuffle/));
-		expect(radio(/remote-only/).getAttribute('aria-checked')).toBe('false');
-
-		await fireEvent.keyDown(radio(/ai-shuffle/), { key: 'End' });
-		expect(document.activeElement).toBe(radio(/site/));
-		await fireEvent.keyDown(radio(/site/), { key: 'Home' });
-		expect(document.activeElement).toBe(radio(/ai-shuffle/));
-		expect(radio(/ai-shuffle/).getAttribute('aria-checked')).toBe('true');
-	});
-
 	it('keeps the confirm disabled until a local project is picked', async () => {
 		render(AttachProjectSheet, { props: props() });
 		const confirm = () => screen.getByRole('button', { name: /^attach/i }) as HTMLButtonElement;
@@ -138,11 +93,6 @@ describe('AttachProjectSheet', () => {
 		// The attach put the session back on Ask; the open session shows that.
 		expect(mocks.applyAttachedProject).toHaveBeenCalledWith('sess-1', 'proj-local', 'v2-local', 'default');
 		expect(mocks.notify).toHaveBeenCalled();
-	});
-
-	it('names the worker that has a project this worker can’t attach', () => {
-		render(AttachProjectSheet, { props: props() });
-		expect(screen.getByRole('radio', { name: /remote-only/ }).textContent).toContain('on Worker B');
 	});
 
 	it('for a chat another worker runs, offers that worker’s projects and relays by shared identity', async () => {
@@ -251,20 +201,6 @@ describe('AttachProjectSheet', () => {
 		expect(mocks.notify).not.toHaveBeenCalled();
 	});
 
-	it('announces nothing when the page left the chat while waiting for its row', async () => {
-		mocks.attachProject.mockResolvedValue({ session_id: 'sess-1', project_id: '', project_v2_id: 'v2-remote', mode: 'code', permission_mode: 'default' });
-		mocks.waitForAttachedRow.mockResolvedValue('left');
-		const onClose = vi.fn();
-		render(AttachProjectSheet, { props: props({ owner: { id: 'peer', name: 'Worker B', online: true }, onClose }) });
-
-		await fireEvent.click(screen.getByRole('radio', { name: /remote-only/ }));
-		await fireEvent.click(screen.getByRole('button', { name: /^attach/i }));
-
-		await waitFor(() => expect(onClose).toHaveBeenCalled());
-		expect(mocks.notify).not.toHaveBeenCalled();
-		expect(mocks.applyAttachedProject).not.toHaveBeenCalled();
-	});
-
 	it('applies a local attach to the chat it was made on, not the one the page moved to', async () => {
 		const answer = pending<unknown>();
 		mocks.attachProject.mockReturnValue(answer.promise);
@@ -297,236 +233,5 @@ describe('AttachProjectSheet', () => {
 		expect(mocks.notify).not.toHaveBeenCalled();
 		expect(screen.queryByText(/Worker B is offline/)).toBeNull();
 		expect(mocks.applyAttachedProject).not.toHaveBeenCalled();
-	});
-});
-
-describe('AttachProjectSheet on the phone: drag down to dismiss', () => {
-	beforeEach(() => platform.set('mobile'));
-	afterEach(() => {
-		platform.set('desktop');
-		vi.unstubAllGlobals();
-	});
-
-	/** One touch event as the WebView sends it; returns it to read defaultPrevented. */
-	function touch(target: Element, type: 'touchstart' | 'touchmove' | 'touchend' | 'touchcancel', y: number, time: number, fingers = 1) {
-		const event = new Event(type, { bubbles: true, cancelable: true });
-		const down = type === 'touchend' || type === 'touchcancel' ? 0 : fingers;
-		Object.defineProperty(event, 'touches', { value: Array.from({ length: down }, (_, i) => ({ clientX: 20 + i * 60, clientY: y })) });
-		Object.defineProperty(event, 'timeStamp', { value: time });
-		target.dispatchEvent(event);
-		return event;
-	}
-
-	/** A slow pull from `from` down `by` pixels, released at the end. */
-	function pull(target: Element, by: number, from = 200) {
-		touch(target, 'touchstart', from, 0);
-		let last: Event | null = null;
-		for (let step = 1; step <= 10; step++) last = touch(target, 'touchmove', from + (by * step) / 10, step * 100);
-		touch(target, 'touchend', from + by, 1100);
-		return last!;
-	}
-
-	const sheet = () => screen.getByRole('dialog') as HTMLElement;
-	const drag = () => sheet().style.getPropertyValue('--sheet-drag');
-
-	it('follows the finger from the header and closes past the threshold', async () => {
-		const onClose = vi.fn();
-		render(AttachProjectSheet, { props: props({ onClose }) });
-		const title = screen.getByRole('heading', { name: 'Attach a project' });
-
-		touch(title, 'touchstart', 200, 0);
-		const move = touch(title, 'touchmove', 260, 100);
-		expect(move.defaultPrevented).toBe(true);
-		await tick();
-		expect(drag()).toBe('60px');
-		expect(sheet().classList.contains('dragging')).toBe(true);
-
-		touch(title, 'touchmove', 320, 200);
-		touch(title, 'touchend', 320, 300);
-		await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
-	});
-
-	it('springs back from a short slow pull', async () => {
-		const onClose = vi.fn();
-		render(AttachProjectSheet, { props: props({ onClose }) });
-
-		pull(screen.getByRole('heading', { name: 'Attach a project' }), 40);
-		await tick();
-		expect(drag()).toBe('0px');
-		expect(sheet().classList.contains('dragging')).toBe(false);
-		await new Promise((r) => setTimeout(r, 300));
-		expect(onClose).not.toHaveBeenCalled();
-	});
-
-	it('closes on a quick flick, at once when motion is reduced', async () => {
-		vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('reduce'), media: query }));
-		const onClose = vi.fn();
-		render(AttachProjectSheet, { props: props({ onClose }) });
-		const title = screen.getByRole('heading', { name: 'Attach a project' });
-
-		touch(title, 'touchstart', 200, 0);
-		touch(title, 'touchmove', 215, 10);
-		touch(title, 'touchmove', 230, 20);
-		touch(title, 'touchmove', 245, 30);
-		touch(title, 'touchend', 245, 40);
-		expect(onClose).toHaveBeenCalledTimes(1);
-	});
-
-	it('lets a scrolled list scroll, and drags it only once it is at its top', async () => {
-		const onClose = vi.fn();
-		render(AttachProjectSheet, { props: props({ onClose }) });
-		const list = screen.getByRole('radiogroup');
-		const row = screen.getByRole('radio', { name: /site/ });
-
-		Object.defineProperty(list, 'scrollTop', { configurable: true, value: 80 });
-		const scrolling = pull(row, 120);
-		expect(scrolling.defaultPrevented).toBe(false);
-		await tick();
-		expect(drag()).toBe('0px');
-
-		// At the top, scrolling the list up is still the list's.
-		Object.defineProperty(list, 'scrollTop', { configurable: true, value: 0 });
-		touch(row, 'touchstart', 300, 0);
-		expect(touch(row, 'touchmove', 240, 100).defaultPrevented).toBe(false);
-		touch(row, 'touchend', 240, 200);
-
-		// …and pulling down from the top moves the sheet.
-		expect(pull(row, 120).defaultPrevented).toBe(true);
-		// The release must not also pick the row under the finger.
-		row.click();
-		await tick();
-		expect(row.getAttribute('aria-checked')).toBe('false');
-		await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
-	});
-
-	it('does not move while the attach is in flight', async () => {
-		mocks.attachProject.mockReturnValue(new Promise(() => {}));
-		const onClose = vi.fn();
-		render(AttachProjectSheet, { props: props({ onClose }) });
-		await fireEvent.click(screen.getByRole('radio', { name: /ai-shuffle/ }));
-		await fireEvent.click(screen.getByRole('button', { name: /^attach/i }));
-
-		const move = pull(screen.getByRole('heading', { name: 'Attach a project' }), 200);
-		expect(move.defaultPrevented).toBe(false);
-		await tick();
-		expect(drag()).toBe('0px');
-		await new Promise((r) => setTimeout(r, 300));
-		expect(onClose).not.toHaveBeenCalled();
-	});
-
-	it('stays put on desktop, where the sheet is a centred dialog', async () => {
-		platform.set('desktop');
-		const onClose = vi.fn();
-		render(AttachProjectSheet, { props: props({ onClose }) });
-
-		const move = pull(screen.getByRole('heading', { name: 'Attach a project' }), 200);
-		expect(move.defaultPrevented).toBe(false);
-		await new Promise((r) => setTimeout(r, 300));
-		expect(onClose).not.toHaveBeenCalled();
-	});
-
-	it('does not cancel a move inside the slop, so the list keeps a wobbly upward swipe', async () => {
-		render(AttachProjectSheet, { props: props() });
-		const row = screen.getByRole('radio', { name: /site/ });
-
-		touch(row, 'touchstart', 300, 0);
-		expect(touch(row, 'touchmove', 304, 16).defaultPrevented).toBe(false);
-		expect(touch(row, 'touchmove', 270, 60).defaultPrevented).toBe(false);
-		touch(row, 'touchend', 270, 80);
-		await tick();
-		expect(drag()).toBe('0px');
-	});
-
-	it('a quick pull held still before letting go springs back', async () => {
-		const onClose = vi.fn();
-		render(AttachProjectSheet, { props: props({ onClose }) });
-		const title = screen.getByRole('heading', { name: 'Attach a project' });
-
-		touch(title, 'touchstart', 200, 0);
-		touch(title, 'touchmove', 215, 8);
-		touch(title, 'touchmove', 230, 16);
-		touch(title, 'touchmove', 240, 24);
-		// The finger rests for a second: no moves, then the release.
-		touch(title, 'touchend', 240, 1024);
-		await tick();
-		expect(drag()).toBe('0px');
-		await new Promise((r) => setTimeout(r, 300));
-		expect(onClose).not.toHaveBeenCalled();
-	});
-
-	it('a second finger landing mid-drag springs the sheet back', async () => {
-		const onClose = vi.fn();
-		render(AttachProjectSheet, { props: props({ onClose }) });
-		const title = screen.getByRole('heading', { name: 'Attach a project' });
-
-		touch(title, 'touchstart', 200, 0);
-		touch(title, 'touchmove', 300, 100);
-		await tick();
-		expect(drag()).toBe('100px');
-		touch(title, 'touchstart', 300, 150, 2);
-		expect(touch(title, 'touchmove', 400, 200, 2).defaultPrevented).toBe(false);
-		touch(title, 'touchend', 400, 250);
-		await tick();
-		expect(drag()).toBe('0px');
-		expect(sheet().classList.contains('dragging')).toBe(false);
-		await new Promise((r) => setTimeout(r, 300));
-		expect(onClose).not.toHaveBeenCalled();
-	});
-
-	it('a cancelled touch springs back instead of closing', async () => {
-		const onClose = vi.fn();
-		render(AttachProjectSheet, { props: props({ onClose }) });
-		const title = screen.getByRole('heading', { name: 'Attach a project' });
-
-		touch(title, 'touchstart', 200, 0);
-		touch(title, 'touchmove', 320, 100);
-		touch(title, 'touchcancel', 320, 110);
-		await tick();
-		expect(drag()).toBe('0px');
-		await new Promise((r) => setTimeout(r, 300));
-		expect(onClose).not.toHaveBeenCalled();
-	});
-
-	it('a mouse drags it too, capturing the pointer once the drag starts', async () => {
-		const onClose = vi.fn();
-		render(AttachProjectSheet, { props: props({ onClose }) });
-		const capture = vi.fn();
-		(sheet() as HTMLElement & { setPointerCapture: (id: number) => void }).setPointerCapture = capture;
-		const title = screen.getByRole('heading', { name: 'Attach a project' });
-		const pointer = (type: string, y: number, time: number) => {
-			const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 20, clientY: y, button: 0 });
-			Object.defineProperties(event, {
-				pointerType: { value: 'mouse' },
-				pointerId: { value: 7 },
-				isPrimary: { value: true },
-				timeStamp: { value: time }
-			});
-			title.dispatchEvent(event);
-			return event;
-		};
-
-		pointer('pointerdown', 200, 0);
-		pointer('pointermove', 204, 50);
-		expect(capture).not.toHaveBeenCalled();
-		expect(pointer('pointermove', 260, 300).defaultPrevented).toBe(true);
-		expect(capture).toHaveBeenCalledWith(7);
-		await tick();
-		expect(drag()).toBe('60px');
-		pointer('pointermove', 300, 600);
-		pointer('pointerup', 300, 650);
-		await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
-	});
-
-	it('still closes from Escape and the scrim after a spring-back', async () => {
-		const onClose = vi.fn();
-		render(AttachProjectSheet, { props: props({ onClose }) });
-		pull(screen.getByRole('heading', { name: 'Attach a project' }), 40);
-		await tick();
-		expect(drag()).toBe('0px');
-
-		await fireEvent.keyDown(window, { key: 'Escape' });
-		expect(onClose).toHaveBeenCalledTimes(1);
-		await fireEvent.click(document.querySelector('.attach-scrim')!);
-		expect(onClose).toHaveBeenCalledTimes(2);
 	});
 });

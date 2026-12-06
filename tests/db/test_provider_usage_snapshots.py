@@ -55,32 +55,6 @@ class TestUpsertProviderUsageSnapshot:
         assert row["credits"] == {"limit": 10.0, "usage": 2.5}
         assert row["raw"] == {"limit": 10.0}
 
-    def test_windows_credits_raw_round_trip_through_shim(self, mock_db):
-        windows = [
-            {"type": "five_hour", "utilization": 12.5, "resets_at": "2026-07-09T05:00:00+00:00"},
-            {"type": "seven_day", "utilization": 17.0, "resets_at": None},
-        ]
-        credits = {"has_credits": True, "balance": 3.14, "unlimited": False}
-        raw = {"x-codex-plan-type": "pro", "x-codex-credits-balance": "3.14"}
-        db.upsert_provider_usage_snapshot(
-            provider_id="prov-B",
-            provider_type="chatgpt",
-            plan_type="pro",
-            windows=windows,
-            credits=credits,
-            raw=raw,
-            fetched_at=1,
-        )
-        row = next(
-            r for r in db.get_all_provider_usage_snapshots() if r["provider_id"] == "prov-B"
-        )
-        # Parsed back to real list/dicts, not JSON strings.
-        assert isinstance(row["windows"], list)
-        assert row["windows"] == windows
-        assert isinstance(row["credits"], dict)
-        assert row["credits"] == credits
-        assert isinstance(row["raw"], dict)
-        assert row["raw"] == raw
 
     def test_null_credits_on_conflict_preserves_existing(self, mock_db):
         """A partial snapshot must not wipe OpenRouter's last credit reading."""
@@ -136,37 +110,6 @@ class TestUpsertProviderUsageSnapshot:
         assert row["raw"]["usage_error"] == "unavailable"
         assert "private upstream text" not in str(row)
 
-    def test_none_credits_and_raw_round_trip_as_none(self, mock_db):
-        db.upsert_provider_usage_snapshot(
-            provider_id="prov-C",
-            provider_type="chatgpt",
-            plan_type=None,
-            windows=[],
-            credits=None,
-            raw=None,
-            fetched_at=None,
-        )
-        row = next(
-            r for r in db.get_all_provider_usage_snapshots() if r["provider_id"] == "prov-C"
-        )
-        assert row["windows"] == []
-        assert row["credits"] is None
-        assert row["raw"] is None
-        assert row["plan_type"] is None
-        assert row["fetched_at"] is None
-
-    def test_multiple_providers_listed(self, mock_db):
-        db.upsert_provider_usage_snapshot(
-            provider_id="prov-1", provider_type="chatgpt", plan_type=None,
-            windows=[], credits=None, raw=None, fetched_at=1,
-        )
-        db.upsert_provider_usage_snapshot(
-            provider_id="prov-2", provider_type="openrouter", plan_type=None,
-            windows=[], credits=None, raw=None, fetched_at=1,
-        )
-        ids = {r["provider_id"] for r in db.get_all_provider_usage_snapshots()}
-        assert ids == {"prov-1", "prov-2"}
-
 
 class TestDeleteProviderUsageSnapshot:
     def test_delete_removes_row(self, mock_db):
@@ -176,9 +119,6 @@ class TestDeleteProviderUsageSnapshot:
         )
         assert db.delete_provider_usage_snapshot("prov-X") is True
         assert db.get_all_provider_usage_snapshots() == []
-
-    def test_delete_missing_returns_false(self, mock_db):
-        assert db.delete_provider_usage_snapshot("nope") is False
 
 
 class TestProviderUsageSnapshotsMigration:

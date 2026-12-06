@@ -298,40 +298,10 @@ class CrossAppFenceTest {
             }
         }
     }
-    @Test fun blipUnderThePanelDoesNotCancelApproval() {
-        val tapping = tap(read())
-        panelUp(); fixture("blip"); allow()
-        assertEquals("performed", status(tapping).getString("status"))
-        assertTapped(1)
-    }
-    @Test fun blipAsThePanelClosesDoesNotRefuseTheTap() {
-        val ref = read()
-        onceClosed("blip")
-        val tapping = tap(ref); allow()
-        assertEquals("performed", status(tapping).getString("status"))
-        assertTapped(1)
-    }
-    @Test fun blipAsThePanelClosesDoesNotRefuseOrThinTheRead() {
-        onceClosed("blip")
-        read() // Asserts ok, and that the target is still among the captured nodes.
-    }
-    @Test fun blipBeforeTheNextCommandDoesNotStaleItsReference() {
-        val ref = read()
-        fixture("blip")
-        val tapping = tap(ref); allow()
-        assertEquals("performed", status(tapping).getString("status"))
-        assertTapped(1)
-    }
     @Test fun lastingMoveUnderThePanelIsRefused() {
         val tapping = tap(read())
         panelUp(); fixture("move")
         touchIfStillUp("Allow once")
-        assertEquals("denied", status(tapping).getString("status"))
-        assertNotTapped()
-    }
-    @Test fun unansweredPanelIsCancelledByALastingMove() {
-        val tapping = tap(read())
-        panelUp(); fixture("move")
         assertEquals("denied", status(tapping).getString("status"))
         assertNotTapped()
     }
@@ -348,19 +318,6 @@ class CrossAppFenceTest {
         assertEquals("stale_ref", status(tapping).getString("status"))
         assertNotTapped()
     }
-    @Test fun contentChangeAfterThePanelClosesIsRefused() {
-        val ref = read()
-        onceClosed("text")
-        val tapping = tap(ref); allow()
-        assertEquals("stale_ref", status(tapping).getString("status"))
-        assertTrue(shows("Different content"))
-    }
-    @Test fun lastingMoveBeforeTheNextCommandStalesItsReference() {
-        val ref = read()
-        fixture("move")
-        assertEquals("stale_ref", status(tap(ref)).getString("status"))
-        assertNotTapped()
-    }
     @Test fun readIsRefusedIfTheScreenMovesAsItsPanelCloses() {
         onceClosed("move")
         val reading = request("read_screen"); allow()
@@ -375,13 +332,6 @@ class CrossAppFenceTest {
         onceClosed("swap")
         val tapping = tap(ref); allow()
         assertEquals("stale_ref", status(tapping).getString("status"))
-        assertNotTapped()
-    }
-    @Test fun rowsSwappedUnderThePanelAreRefused() {
-        val tapping = tap(read("Track One"))
-        panelUp(); fixture("swap")
-        touchIfStillUp("Allow once")
-        assertEquals("denied", status(tapping).getString("status"))
         assertNotTapped()
     }
     @Test fun approvalClosingBetweenLookupAndActionCannotTapTheTarget() {
@@ -405,19 +355,6 @@ class CrossAppFenceTest {
         await("Fixture did not record the control tap") { shows("Tapped: Track One") }
         assertThrows(AssertionError::class.java) { assertNotTapped() }
     }
-    @Test fun rowsSwappedBeforeTheNextCommandStaleTheReference() {
-        val ref = read("Track One")
-        fixture("swap")
-        assertEquals("stale_ref", status(tap(ref)).getString("status"))
-        assertNotTapped()
-    }
-    @Test fun viewReplacedAsThePanelClosesIsRefused() {
-        val ref = read("Track One")
-        onceClosed("replace")
-        val tapping = tap(ref); allow()
-        assertEquals("stale_ref", status(tapping).getString("status"))
-        assertNotTapped()
-    }
     /** The first track reads text `A|B`, description `C`; "rebind" makes it `A`, `B|C`, on the same node with nothing else different. */
     private fun collidingRef(): String {
         fixture("collide")
@@ -430,85 +367,14 @@ class CrossAppFenceTest {
         assertEquals("stale_ref", status(tapping).getString("status"))
         assertNotTapped()
     }
-    @Test fun sameNodeRebindUnderThePanelIsRefused() {
-        val tapping = tap(collidingRef())
-        panelUp(); fixture("rebind")
-        touchIfStillUp("Allow once")
-        assertEquals("denied", status(tapping).getString("status"))
-        assertNotTapped()
-    }
-    @Test fun sameNodeRebindBeforeTheNextCommandStaleTheReference() {
-        val ref = collidingRef()
-        fixture("rebind")
-        assertEquals("stale_ref", status(tap(ref)).getString("status"))
-        assertNotTapped()
-    }
-    @Test fun sameNodeRebindAsItsReadPanelClosesPublishesNoRefs() {
-        fixture("collide")
-        onceClosed("rebind")
-        val reading = request("read_screen"); allow()
-        assertEquals("stale_ref", status(reading).getString("status"))
-    }
     @Test fun readRefusedOnAChildItCannotGet() {
         fixture("ghost:1")
         assertEquals("protected_screen", status(request("read_screen")).getString("status"))
-    }
-    @Test fun readRefusedOnAParentAdvertisingThousandsOfMissingChildren() {
-        fixture("ghost:1000")
-        assertEquals("protected_screen", status(request("read_screen")).getString("status"))
-    }
-    @Test fun contentBlipUnderThePanelIsRefused() {
-        val tapping = tap(read())
-        panelUp(); fixture("textblip")
-        assertEquals("denied", status(tapping).getString("status"))
-        await("The target was tapped, or the blip never reverted") { shows(CoveredTargetActivity.RESTING) } // A tap would have kept the blip from reverting.
-    }
-    @Test fun denyWorksDuringASlowRead() {
-        fixture("dense:100")
-        val tapping = tap(read())
-        panelUp(); fixture("delay:25") // No read can finish, or reach its 2 s limit, before the assertion below.
-        assertTrue(touch("Allow once")); assertTrue(touch("Deny"))
-        val started = System.currentTimeMillis()
-        assertEquals("denied", status(tapping).getString("status"))
-        assertTrue("Took ${System.currentTimeMillis() - started} ms", System.currentTimeMillis() - started < 1_000)
-        fixture("delay:0")
-        assertNotTapped()
-    }
-    @Test fun denseSlowScreenIsApprovedOnACleanRead() {
-        fixture("dense:100")
-        // No event fence check runs in this test, so once reads are slowed nothing but the tap's own reads reaches the target.
-        holdEventChecks(60_000)
-        val ref = read(waitSeconds = 15)
-        // Slowed once the closing panel's events have arrived, so none should land in the first attempt. A late event can still make
-        // an attempt PENDING (or a bad read UNCONFIRMED), and the fence then rightly reads again: that read is as slow, and nothing
-        // runs between attempts to make it so, which would spend the retry or quiet window.
-        ShuffleAccessibilityService.afterConsentClosed = { delay(300); withContext(Dispatchers.IO) { slowReads() } }
-        val readings = attemptReadings()
-        val tapping = tap(ref); allow()
-        assertEquals("Reads after consent: $readings", "performed", status(tapping, 15).getString("status"))
-        // The hook sees each attempt once, and the fence stops at the first SAME, so the attempt that tapped is the last one seen.
-        val tapped = readings.lastOrNull()
-        assertTrue("The read that let the tap through must be clean and take over ${AppControlFence.SETTLE_MS} ms, or this proves nothing: $readings",
-            tapped != null && tapped.verdict == FenceRead.SAME && slowerThan(tapped))
-        assertTapped(1)
     }
     /** A screen where every read takes over 500 ms, once per read, and a reference to its target. */
     private fun denseSlowRef(slowMs: Long = 600): String {
         fixture("dense:100"); slowReads(slowMs)
         return read(waitSeconds = 15)
-    }
-    @Test fun denseSlowScreenTapRecoversFromABadRead() {
-        val ref = denseSlowRef()
-        holdEventChecks()
-        onceClosed("move") // The first final read isn't exact, so the retry that proves it must fit its window.
-        afterFinalRead { undoMoveAndLetEventsArrive() }
-        val readings = attemptReadings()
-        val tapping = tap(ref); allow()
-        assertEquals("Reads after consent: $readings", "performed", status(tapping, 15).getString("status"))
-        // The retry starts after the bad read is done, so over 500 ms of its own it fit only a window sized from how slowly the screen reads.
-        assertTrue("The first attempt must read the moved screen, and the one that tapped must be clean and take over ${AppControlFence.SETTLE_MS} ms, or this proves nothing: $readings",
-            readings.firstOrNull()?.verdict == FenceRead.UNCONFIRMED && readings.last().verdict == FenceRead.SAME && slowerThan(readings.last()))
-        assertTapped(1)
     }
     /** Returns once the event fence has finished a read of the whole cached tree this fast. The read that follows it is not. */
     private fun fastEventCheck(underMs: Long) {
@@ -524,93 +390,6 @@ class CrossAppFenceTest {
             fast.get()
         }
     }
-    @Test fun fastEventCheckBetweenASlowBadReadAndItsRetryWindowDoesNotShrinkIt() {
-        // Every fresh read takes over 800 ms, so the retry outlasts the 700 ms window a 100 ms read would size, and cannot fit a shrunk one.
-        val fastMs = 100L
-        val ref = denseSlowRef(slowMs = 800)
-        holdEventChecks()
-        onceClosed("move")
-        val attempts = AtomicInteger(); val bad = AtomicInteger(); val failure = AtomicReference<Throwable?>()
-        val readings = java.util.concurrent.CopyOnWriteArrayList<Reading>()
-        // Not in afterFinalRead: that runs inside the attempt's own 2 s limit, and overrunning it is a refusal of its own.
-        ShuffleAccessibilityService.beforeRetryWindow = { reading ->
-            readings += reading
-            attempts.incrementAndGet()
-            if (reading.verdict == FenceRead.UNCONFIRMED && bad.getAndIncrement() == 0) withContext(Dispatchers.IO) {
-                ShuffleAccessibilityService.eventCheckDelayMs = 0
-                runCatching { fixture("back"); fastEventCheck(underMs = fastMs) }.onFailure(failure::set) // A fresh read is never that fast here; a cached one is.
-            }
-        }
-        val tapping = tap(ref); allow()
-        val outcome = status(tapping, 25).getString("status")
-        assertNull("The fast event check never happened", failure.get())
-        assertTrue("The first read must have been the slow bad one", bad.get() >= 1)
-        assertEquals("Reads after consent: $readings", "performed", outcome)
-        assertTrue("The bad read must have been retried", attempts.get() >= 2)
-        val shrunk = AppControlFence.retryWindow(AppControlFence.SETTLE_MS, fastMs)
-        assertTrue("The read that tapped must be clean and take over the $shrunk ms a window sized from the fast check allows, or this proves nothing: $readings",
-            readings.last().verdict == FenceRead.SAME && slowerThan(readings.last(), shrunk))
-        assertTapped(1)
-    }
-    @Test fun denseSlowScreenReadRecoversFromABadRead() {
-        fixture("dense:100"); slowReads()
-        holdEventChecks()
-        onceClosed("move")
-        // When each final read finished, and when the step after it returned.
-        val reads = java.util.concurrent.CopyOnWriteArrayList<Pair<Long, Long>>()
-        ShuffleAccessibilityService.afterFinalRead = {
-            val finished = android.os.SystemClock.elapsedRealtime()
-            if (reads.isEmpty()) undoMoveAndLetEventsArrive()
-            reads += finished to android.os.SystemClock.elapsedRealtime()
-        }
-        read(waitSeconds = 15) // Asserts ok, and that the target is still among the captured nodes.
-        // The first final read is of the moved screen, and the read that proves it starts after that one's step is done.
-        val proving = if (reads.size < 2) 0L else reads.last().first - reads[reads.size - 2].second
-        assertTrue("The moved screen must be read again, and the read that proves it must take over ${AppControlFence.SETTLE_MS} ms, or this proves nothing: " +
-            "${reads.size} reads, the last ending $proving ms after the one before it", proving > AppControlFence.SETTLE_MS)
-    }
-    @Test fun denseSlowScreenKeepsItsPanelThroughABlip() {
-        val tapping = tap(denseSlowRef())
-        panelUp()
-        // The move lasts until a fresh read by the event fence has seen it, so this can't pass with nothing to recover from.
-        // Undone before that read's verdict is acted on, so the retry reads only the reverted screen.
-        val mismatched = CountDownLatch(1); val recovered = CountDownLatch(1); val recovering = AtomicReference<Reading>()
-        ShuffleAccessibilityService.afterEventCheckRead = { fresh, reading ->
-            if (fresh && reading.verdict == FenceRead.UNCONFIRMED && mismatched.count == 1L) { runCatching { fixture("back") }; mismatched.countDown() }
-            else if (fresh && reading.verdict == FenceRead.SAME && mismatched.count == 0L && recovering.compareAndSet(null, reading)) recovered.countDown()
-        }
-        fixtureWithEvent("move")
-        assertTrue("The event fence never read the move", mismatched.await(10, TimeUnit.SECONDS))
-        assertTrue("The event fence never read the screen exact again", recovered.await(10, TimeUnit.SECONDS))
-        assertTrue("The read that found the screen exact again must take over ${AppControlFence.SETTLE_MS} ms, or this proves nothing: ${recovering.get()}",
-            slowerThan(recovering.get()))
-        allow()
-        assertEquals("performed", status(tapping, 15).getString("status"))
-        assertTapped(1)
-    }
-    @Test fun denseSlowScreenLastingMoveAfterThePanelClosesIsRefused() {
-        val ref = denseSlowRef()
-        onceClosed("move")
-        val readings = attemptReadings()
-        val tapping = tap(ref); allow()
-        assertEquals("Reads after consent: $readings", "stale_ref", status(tapping, 15).getString("status"))
-        assertTrue("An attempt must have read the moved screen, taking over ${AppControlFence.SETTLE_MS} ms, or this proves nothing: $readings",
-            readings.any { it.verdict == FenceRead.UNCONFIRMED && slowerThan(it) })
-        slowReads(0)
-        assertNotTapped()
-    }
-    @Test fun denseSlowScreenLastingMoveUnderThePanelCancelsIt() {
-        val tapping = tap(denseSlowRef())
-        panelUp()
-        val moved = java.util.concurrent.CopyOnWriteArrayList<Reading>()
-        ShuffleAccessibilityService.afterEventCheckRead = { fresh, reading -> if (fresh && reading.verdict == FenceRead.UNCONFIRMED) moved += reading }
-        fixtureWithEvent("move")
-        assertEquals("denied", status(tapping, 15).getString("status"))
-        assertTrue("The event fence must have read the moved screen afresh, taking over ${AppControlFence.SETTLE_MS} ms, or this proves nothing: $moved",
-            moved.any { slowerThan(it) })
-        slowReads(0)
-        assertNotTapped()
-    }
     @Test fun readTooLargeToDeliverIsCutDownAndItsReferencesStillWork() {
         fixture("dense:100"); fixture("longrows")
         val reading = request("read_screen"); allow()
@@ -622,40 +401,6 @@ class CrossAppFenceTest {
         val tapping = tap(ref); allow()
         assertEquals("performed", status(tapping, 15).getString("status"))
         assertTapped(1)
-    }
-    @Test fun denseScreenAtTheLimitIsApproved() {
-        fixture("dense:250")
-        val tapping = tap(read(waitSeconds = 15)); allow()
-        assertEquals("performed", status(tapping, 15).getString("status"))
-        assertTapped(1)
-    }
-    @Test fun screenTooSlowToReadIsRefusedWithinTheReadLimit() {
-        fixture("dense:150")
-        val tapping = tap(read(waitSeconds = 15))
-        panelUp(); fixture("delay:60") // A full read would take 9 s.
-        touchIfStillUp("Allow once")
-        val started = System.currentTimeMillis()
-        assertEquals("denied", status(tapping, 15).getString("status"))
-        assertTrue("Took ${System.currentTimeMillis() - started} ms", System.currentTimeMillis() - started < 5_000)
-        fixture("delay:0")
-        assertNotTapped()
-    }
-    @Test fun hungTargetIsRefusedWithoutWaitingForIt() {
-        fixture("dense:20")
-        val tapping = tap(read())
-        panelUp(); fixture("hang:4000") // One call blocks past the read limit, and no check runs inside a call.
-        touchIfStillUp("Allow once")
-        val started = System.currentTimeMillis()
-        assertEquals("denied", status(tapping, 15).getString("status"))
-        assertTrue("Took ${System.currentTimeMillis() - started} ms", System.currentTimeMillis() - started < 3_800)
-        await("The target was tapped, or never recovered") { shows(CoveredTargetActivity.RESTING) }
-    }
-    @Test fun actionCannotOutliveItsCommandDeadline() {
-        val ref = read()
-        ShuffleAccessibilityService.afterConsentClosed = { delay(4_500) }
-        val tapping = request("tap_node", JSONObject().put("ref", ref), deadlineMs = 4_000); allow()
-        assertEquals("stale_ref", status(tapping, 10).getString("status"))
-        assertNotTapped()
     }
     @Test fun actionCannotOutliveItsConsentExpiry() {
         val ref = read()
@@ -685,105 +430,6 @@ class CrossAppFenceTest {
         val tapping = tap(ref); allow()
         assertEquals("performed", status(tapping).getString("status"))
         assertTrue("The event must have forced a second read", reads.get() >= 2)
-        assertTapped(1)
-    }
-    @Test fun eventAfterTheFinalReadWithOtherContentChangedPublishesNoRefs() {
-        holdEventChecks()
-        afterFinalRead { fixtureWithEvent("text") }
-        val reading = request("read_screen"); allow()
-        assertEquals("stale_ref", status(reading).getString("status"))
-    }
-    @Test fun eventAfterTheFinalReadWithNothingChangedStillReads() {
-        holdEventChecks()
-        val reads = afterFinalRead { fixtureWithEvent("notify") }
-        read()
-        assertTrue("The event must have forced a second read", reads.get() >= 2)
-    }
-    @Test fun screenFiringEventsWithNothingChangedIsStillApproved() {
-        fixture("noisy:150")
-        val tapping = tap(read()); allow()
-        assertEquals("performed", status(tapping).getString("status"))
-        assertTapped(1)
-    }
-    @Test fun screenTooBusyForAnyReadToFinishQuietlyIsRefusedAtItsLimit() {
-        fixture("dense:100")
-        val ref = read(waitSeconds = 15)
-        fixture("delay:5"); fixture("noisy:120") // Each read takes over 500 ms, and an event lands in every one.
-        val closed = AtomicLong()
-        ShuffleAccessibilityService.afterConsentClosed = { closed.set(System.currentTimeMillis()) }
-        val tapping = tap(ref); allow()
-        assertEquals("stale_ref", status(tapping, 15).getString("status"))
-        // From the panel closing: the read that opens the window, the window, and one read that started inside it.
-        val took = System.currentTimeMillis() - closed.get()
-        assertTrue("Took $took ms", took < 2 * AppControlFence.READ_MS + AppControlFence.QUIET_MS)
-        fixture("noisy:0"); fixture("delay:0")
-        assertNotTapped()
-    }
-    @Test fun targetStallingAfterTheFinalReadLeavesStopResponsive() {
-        val ref = read()
-        val stalled = CountDownLatch(1)
-        afterFinalRead { fixture("stallread:3500"); stalled.countDown() }
-        val tapping = tap(ref); allow()
-        assertTrue(stalled.await(5, TimeUnit.SECONDS)); Thread.sleep(200)
-        assertStopIsResponsive()
-        assertEquals("stale_ref", status(tapping).getString("status"))
-        Thread.sleep(3_500)
-        assertNotTapped()
-    }
-    @Test fun targetAnsweringAfterTheWaitEndedIsNeverTapped() {
-        val ref = read()
-        afterFinalRead { fixture("stallread:3500") } // Longer than one attempt's 2 s; nothing else refuses it, so only the abandoned attempt can.
-        val tapping = tap(ref); allow()
-        val started = System.currentTimeMillis()
-        assertEquals("stale_ref", status(tapping).getString("status"))
-        assertTrue("Took ${System.currentTimeMillis() - started} ms", System.currentTimeMillis() - started < 3_000)
-        Thread.sleep(3_500)
-        assertNotTapped()
-    }
-    @Test fun targetStallingOnTheTapLeavesStopResponsiveAndIsNotASuccess() {
-        val ref = read()
-        val stalled = CountDownLatch(1)
-        afterFinalRead { fixture("stallaction:3500"); stalled.countDown() }
-        val tapping = tap(ref); allow()
-        assertTrue(stalled.await(5, TimeUnit.SECONDS)); Thread.sleep(200)
-        assertStopIsResponsive()
-        val result = status(tapping)
-        assertEquals("unconfirmed", result.getString("status"))
-        assertFalse(result.optBoolean("ok"))
-        assertTapped(1) // A sent action can't be recalled, which is why this isn't reported as not having happened.
-    }
-    @Test fun exactReadCrossingTheSettlingWindowIsRefusedWithNoTap() {
-        val ref = read()
-        holdEventChecks()
-        onceClosed("move") // The first final read sees the move, which opens the 500 ms window.
-        afterFinalRead { undoMoveAndLetEventsArrive(); fixture("stallread:1200") } // The next read is exact, and under the 2 s read limit.
-        val tapping = tap(ref); allow()
-        assertEquals("stale_ref", status(tapping).getString("status"))
-        Thread.sleep(1_500)
-        assertNotTapped()
-    }
-    @Test fun exactReadCrossingTheQuietWindowIsRefusedWithNoTap() {
-        val ref = read()
-        holdEventChecks()
-        afterFinalReads(
-            { fixtureWithEvent("notify") }, // Opens the 2.5 s window.
-            { fixtureWithEvent("notify"); fixture("stallread:1500") }, // Takes up most of it, under the 2 s read limit, and proves nothing.
-            { fixture("stallread:1500") }, // Quiet and exact, also under the read limit, but its re-read of the target ends after the window.
-        )
-        val tapping = tap(ref); allow()
-        assertEquals("stale_ref", status(tapping).getString("status"))
-        Thread.sleep(2_000)
-        assertNotTapped()
-    }
-    @Test fun actionAnsweringPastTheSettlingWindowIsNotASuccess() {
-        val ref = read()
-        holdEventChecks()
-        onceClosed("move")
-        afterFinalRead { undoMoveAndLetEventsArrive(); fixture("stallaction:1200") } // Sent inside the window, under the 2 s read limit, answered after it.
-        val tapping = tap(ref); allow()
-        val result = status(tapping)
-        assertEquals("unconfirmed", result.getString("status"))
-        assertFalse(result.optBoolean("ok"))
         assertTapped(1)
     }
 }

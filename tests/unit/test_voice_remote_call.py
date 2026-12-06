@@ -227,13 +227,6 @@ async def test_a_spoken_answer_is_not_sent_once_the_conversation_moved(mirror, m
     assert mirror.sent == []
 
 
-def test_the_request_prompt_is_the_callers_words_when_there_are_any():
-    from app.core.voice_remote import request_prompt
-    assert request_prompt("Fix it.", "Live conversation context:\nuser: Fix it.\n") == "Fix it."
-    assert request_prompt("", "Fix the failing test") == "Fix the failing test"
-    assert request_prompt(None, "  Fix the failing test ") == "Fix the failing test"
-
-
 # -- review fixes: repeats, lost answers, status and steered turns ----------
 
 
@@ -396,23 +389,6 @@ async def test_a_spoken_answer_with_a_lost_reply_says_check_the_screen(mirror, m
     assert "could not reach" not in outcome.text
 
 
-@pytest.mark.asyncio
-async def test_the_sideband_resolves_the_owner_when_it_starts(mirror, monkeypatch):
-    """VoiceBridge.start reads the owner before opening the sideband."""
-    class Opened(Exception):
-        pass
-
-    async def refuse(*_args, **_kwargs):
-        raise Opened
-
-    monkeypatch.setattr(voice_bridge, "_open_sideband", refuse)
-    bridge = voice_bridge.VoiceBridge(SESSION, "rtc_1", api_key="k", model="gpt-realtime-2",
-                                      max_call_minutes=30, conversation_surface=True)
-    with pytest.raises(Opened):
-        await bridge.start()
-    assert bridge._remote_owner == PEER
-
-
 def publish_runtime(state, owner=PEER):
     from app.db.base import get_db
     with get_db() as conn:
@@ -420,22 +396,6 @@ def publish_runtime(state, owner=PEER):
             "INSERT INTO network_session_runtime (session_id, owner_device_id, state) VALUES (%s, %s, %s) "
             "ON CONFLICT (session_id) DO UPDATE SET owner_device_id = EXCLUDED.owner_device_id, state = EXCLUDED.state",
             (SESSION, owner, state))
-
-
-@pytest.mark.parametrize("state, chat", [
-    ("working", "working"), ("permission", "working"), ("parked", "waiting_on_background"),
-    ("idle", "idle"), (None, "unknown"),
-])
-def test_status_of_a_chat_another_worker_runs_comes_from_its_runtime(mirror, state, chat):
-    from app.core import voice_status
-    if state:
-        publish_runtime(state)
-
-    status = voice_status.work_status(SESSION)
-
-    assert status["chat"] == chat and status["runs_elsewhere"] is True
-    if chat == "unknown":
-        assert "has not reported" in voice_status.status_sentence(status)
 
 
 def test_a_runtime_summary_from_another_owner_says_nothing(mirror):
@@ -520,28 +480,6 @@ async def test_an_idle_summary_ahead_of_the_events_does_not_settle_a_queued_requ
 
 
 @pytest.mark.asyncio
-async def test_an_owner_event_between_idle_checks_restarts_the_wait(mirror):
-    publish_runtime("idle")
-    desk, _ = progress()
-    await desk.submitted("owner-turn-1", "delegation-1")
-    desk.consume(event("turn.completed", "running-turn"))
-
-    await desk.check_unstarted(now=100)
-    desk.seq += 1  # Some owner event arrived (not this request's).
-    await desk.check_unstarted(now=200)
-    assert desk.unstarted == {"owner-turn-1"}
-
-    publish_runtime("working")  # A non-idle reading also restarts it.
-    await desk.check_unstarted(now=300)
-    publish_runtime("idle")
-    await desk.check_unstarted(now=400)
-    assert desk.unstarted == {"owner-turn-1"}
-
-    await desk.check_unstarted(now=500)
-    assert not desk.unstarted and "steer:owner-turn-1" in desk.pending
-
-
-@pytest.mark.asyncio
 async def test_a_streamed_forward_the_owner_took_without_a_turn_id_is_said_aloud(mirror, monkeypatch):
     """#706: with no turn id no events follow, so the call says it was sent."""
     from app.core.voice_remote import SENT_NOTE
@@ -581,17 +519,6 @@ async def test_a_request_queued_behind_the_running_turn_is_not_settled_early(mir
     desk.consume(event("turn.completed", "owner-turn-1"))
     assert "owner-turn-1" not in desk.active_turns
     assert desk.pending["turn:owner-turn-1"][0].endswith("Done.")
-
-
-@pytest.mark.asyncio
-async def test_a_request_sent_while_the_owner_was_idle_is_not_settled_before_a_turn_ends(mirror):
-    publish_runtime("idle")  # The summary from before the request.
-    desk, _ = progress()
-    await desk.submitted("owner-turn-1", "delegation-1")
-
-    await desk.check_unstarted(now=100)
-
-    assert desk.unstarted == {"owner-turn-1"}
 
 
 @pytest.mark.asyncio

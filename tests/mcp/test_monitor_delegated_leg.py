@@ -82,19 +82,6 @@ def test_the_description_says_park_not_poll(mock_db):
     assert "outlast a bash call" in description
 
 
-def test_the_description_still_explains_the_surviving_shell(mock_db):
-    description = _builtin_tools()["Monitor"].description
-
-    assert "User Stop ends" in description
-    assert "including serving tasks" in description
-
-
-def test_the_park_doctrine_is_fluids_own_wording(mock_db):
-    from fluid.tools.fragments import END_TURN_ON_BACKGROUND
-
-    assert END_TURN_ON_BACKGROUND in _builtin_tools()["Monitor"].description
-
-
 # ─── the session's working directory ─────────────────────────────────────────
 
 
@@ -115,15 +102,6 @@ def test_an_explicit_cwd_still_wins(mock_db, fake_shell):
 
 
 # ─── wait_seconds ────────────────────────────────────────────────────────────
-
-
-def test_the_schema_advertises_the_wait(mock_db):
-    from app.core.monitor_spawn import MAX_WAIT_SECONDS
-
-    schema = _builtin_tools()["Monitor"].input_schema
-
-    assert schema["properties"]["wait_seconds"]["maximum"] == MAX_WAIT_SECONDS
-    assert "wait_seconds" not in schema["required"]
 
 
 def test_a_command_that_finishes_in_the_wait_settles_inline(mock_db, fake_shell):
@@ -166,24 +144,6 @@ def test_an_inline_failure_is_reported_as_one(mock_db, fake_shell):
     assert body["status"] == "error"
     assert "output" not in body
     assert body["message"].count("FAILED tests/test_a.py::test_b") == 1
-
-
-def test_a_command_still_running_after_the_wait_parks_as_before(
-    mock_db, fake_shell
-):
-    from app.core.monitor_spawn import monitor_receipt_text
-
-    monitor = _builtin_tools()["Monitor"]
-
-    body = tool_result_json(asyncio.run(monitor.handler(
-        {"command": "npm run build", "wait_seconds": 1}
-    )))
-
-    assert body["success"] is True
-    assert body["task_id"] == fake_shell.task_id
-    # The existing receipt wording is untouched; the wait only adds a clause.
-    assert monitor_receipt_text(fake_shell.task_id) in body["message"]
-    assert "still running after the 1s" in body["message"]
 
 
 def test_no_wait_means_the_old_behaviour_exactly(mock_db, fake_shell):

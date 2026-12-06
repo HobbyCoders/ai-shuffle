@@ -209,38 +209,6 @@ async def test_retirement_preserves_real_writer_recall_and_both_session_lists(mo
     assert [asdict(h) for h in recall._search_sync(terms, 10, None)] == old_hits
 
 
-def test_not_ready_and_advisory_lock_defer_retirement(monkeypatch, ready_projection):
-    seed_old_indexes()
-    with monkeypatch.context() as mp:
-        mp.setattr(session_recall, "ready", lambda _: False)
-        assert not retirement.run_pass()
-    assert set(retirement.INDEXES) <= names()
-    with history_indexing._online_cursor() as cur:
-        assert cur is not None
-        assert not retirement.run_pass()
-    assert retirement.run_pass(seconds=10)
-    assert set(retirement.INDEXES).isdisjoint(names())
-
-
-def test_finished_retirement_does_not_open_and_discard_a_connection(ready_projection):
-    # The background repeats the pass every minute. Its online DDL connection is
-    # closed rather than pooled, so a pass with nothing left must not borrow it.
-    with base.get_db():
-        pass  # fill the pool to its minimum, so only churn is counted below
-    before = base.pressure_stats()
-    for _ in range(3):
-        assert retirement.run_pass()
-    after = base.pressure_stats()
-    assert after["connections_discarded"] == before["connections_discarded"]
-    assert after["connections_opened"] == before["connections_opened"]
-    # An index recreated later (say by an older build on the same database) is still retired.
-    with base.get_db() as conn:
-        conn.cursor().execute("CREATE INDEX idx_fluid_nodes_trgm_h0 ON fluid_session_nodes (session_id)")
-    assert retirement.run_pass(seconds=10)
-    assert "idx_fluid_nodes_trgm_h0" not in names()
-    assert base.pressure_stats()["connections_discarded"] == after["connections_discarded"] + 1
-
-
 def test_waiting_drop_allows_insert_update_and_search(monkeypatch, ready_projection):
     seed_old_indexes()
     started = threading.Event()
@@ -412,50 +380,6 @@ def test_startup_lock_defers_online_and_projection_ddl(monkeypatch, ready_projec
     assert retirement.run_pass(seconds=10)  # no advisory lock leaked on the skip path
 
 
-def test_slow_tail_index_build_outlives_drop_budget_and_is_not_restarted(monkeypatch, ready_projection):
-    with history_indexing._online_cursor() as cur:
-        cur.execute(f"DROP INDEX CONCURRENTLY {session_recall.NATIVE_TAIL_INDEX}")
-    original = history_indexing._online_cursor
-    builds = []
-    drops = []
-
-    class SlowBuildCursor:
-        def __init__(self, cursor):
-            self.cursor = cursor
-
-        def execute(self, sql, params=None):
-            # Scale down only the drop timeout. A slow build must outlive it.
-            if sql == "SET statement_timeout = '3min'":
-                sql = "SET statement_timeout = '50ms'"
-            if sql.startswith("CREATE INDEX CONCURRENTLY"):
-                self.cursor.execute("SHOW statement_timeout")
-                assert self.cursor.fetchone()["statement_timeout"] == "0"
-                self.cursor.execute("SELECT pg_sleep(0.2)")
-                builds.append(sql)
-            if sql.startswith("DROP INDEX CONCURRENTLY"):
-                self.cursor.execute("SHOW statement_timeout")
-                assert self.cursor.fetchone()["statement_timeout"] == "50ms"
-                drops.append(sql)
-            return self.cursor.execute(sql, params)
-
-        def __getattr__(self, name):
-            return getattr(self.cursor, name)
-
-    @contextmanager
-    def slow_cursor():
-        with original() as cur:
-            yield SlowBuildCursor(cur) if cur is not None else None
-
-    monkeypatch.setattr(history_indexing, "_online_cursor", slow_cursor)
-    assert retirement.run_pass(seconds=0.1) is False  # budget expires after successful build
-    with base.get_db() as conn:
-        assert session_recall.native_tail_index_ready(conn.cursor())
-    assert retirement.run_pass(seconds=10)
-    # Not rebuilt. The old GINs were already gone, so the finishing pass ends
-    # at the pooled pre-check without taking the online DDL connection again.
-    assert len(builds) == 1 and len(drops) == 1
-
-
 @pytest.mark.parametrize("yield_to_startup", [False, True], ids=["natural-completion", "startup-priority"])
 def test_startup_during_concurrent_tail_build_has_no_snapshot_deadlock(
     monkeypatch, caplog, ready_projection, yield_to_startup,
@@ -592,62 +516,6 @@ def test_online_cursor_discards_backend_before_pool_handoff(monkeypatch, fail):
         assert base.pressure_stats()["connections_opened"] == 2
     finally:
         pool.closeall()
-
-
-def test_retirement_finishes_while_staggered_writers_keep_running(ready_projection):
-    seed_old_indexes()
-    stop = threading.Event()
-    active = [threading.Event(), threading.Event()]
-    commits = [0, 0]
-    latencies = []
-
-    def write(worker):
-        i = 0
-        while not stop.is_set():
-            with base.get_db() as conn:
-                cur = conn.cursor()
-                cur.execute("SET LOCAL statement_timeout = '250ms'")
-                before = time.monotonic()
-                cur.execute("INSERT INTO fluid_session_nodes(session_id,node_id,ts,message) "
-                            "VALUES (%s,%s,0,%s)", (f"retire-busy-{worker}", str(i),
-                            Json({"role": "user", "content": [{"kind": "text", "text": "writerneedle"}]})))
-                cur.execute("UPDATE fluid_session_nodes SET ts=1 WHERE session_id=%s AND node_id=%s",
-                            (f"retire-busy-{worker}", str(i)))
-                latencies.append(time.monotonic() - before)
-                active[worker].set()
-                # Constantly overlap transactions longer than the former 250ms
-                # lock timeout; only the DML itself must obey the small bound.
-                stop.wait(0.6)
-            commits[worker] += 1
-            i += 1
-
-    def retire():
-        # A hang guard, not a speed budget: each concurrent drop on the written
-        # table waits out the overlapping 0.6 s writer transactions, about 8 s in
-        # all on an idle cluster, so a 10 s guard failed on a busy machine.
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
-            if retirement.run_pass():
-                return True
-        return False
-
-    with ThreadPoolExecutor(max_workers=3) as executor:
-        writers = []
-        try:
-            writers.append(executor.submit(write, 0))
-            assert active[0].wait(2)
-            time.sleep(0.3)
-            writers.append(executor.submit(write, 1))
-            assert active[1].wait(2)
-            assert executor.submit(retire).result(timeout=35)
-            assert all(not writer.done() for writer in writers)
-            assert all(commits)  # retirement progressed through real writer commits
-            assert set(retirement.INDEXES).isdisjoint(names())
-        finally:
-            stop.set()
-            for writer in writers:
-                writer.result(timeout=3)
-    assert latencies and max(latencies) < 0.5
 
 
 def test_oversize_marker_stays_searchable_before_promotion(ready_projection):

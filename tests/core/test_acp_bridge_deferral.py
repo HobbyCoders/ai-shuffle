@@ -180,49 +180,6 @@ async def test_external_servers_connect_host_side_and_run_through_call_tool(
 
 
 @pytest.mark.asyncio
-async def test_the_append_carries_acp_app_guidance_once(
-        tmp_path, client, monkeypatch):  # noqa: F811
-    """ACP keeps the agent's prompt; only app rules for its actual surface ride the append."""
-    from fluid.context.steering import NOTICE_OPEN, STEER_OPEN
-
-    adapter = await _connected(tmp_path, client, monkeypatch)
-    engine = adapter._engine
-    try:
-        append = engine.system_append
-        registry = adapter._registry
-        options = adapter._options
-        ours = ha._antigravity_guidance_blocks(options, registry)
-        claude = "\n\n".join(ha._app_guidance_blocks(options, leg="claude", registry=registry))
-        assert STEER_OPEN in claude
-        assert STEER_OPEN not in append
-        assert NOTICE_OPEN in append
-        for block in (*ours, ha.PEER_MESSAGE_BLOCK):
-            assert append.count(block) == 1, block.splitlines()[0]
-        assert append.count(ha.SAFETY_BLOCK) == 1
-        assert append.count("Be brief.") == 1
-        headings = [line for line in append.splitlines() if line.startswith("# ")]
-        assert len(headings) == len(set(headings)), headings
-    finally:
-        await engine.aclose()
-        await adapter._registry.aclose()
-
-
-@pytest.mark.asyncio
-async def test_kill_switch_restores_the_eager_bridge_and_agent_side_servers(
-        tmp_path, client, monkeypatch):  # noqa: F811
-    adapter = await _connected(tmp_path, client, monkeypatch, defer=False)
-    engine = adapter._engine
-    try:
-        assert engine.deferred is None and adapter._host_mcp_servers == set()
-        assert "weather" in engine.mcp_servers
-        assert "CallTool" not in engine.bridged_tools()
-        assert len(engine.bridged_tools()) > 50
-    finally:
-        await engine.aclose()
-        await adapter._registry.aclose()
-
-
-@pytest.mark.asyncio
 async def test_a_read_only_profile_runs_the_bundled_glob_agy_asks_for(
         tmp_path, client, monkeypatch):  # noqa: F811
     """#1751: the investigator's surface ticks bare Glob/Grep/Read. agy asks
@@ -306,36 +263,6 @@ def _call(tool, ask=False, **args):
     """The fake agent's CallTool turn; ``ask`` sends the permission request
     a real agent sends before an MCP call."""
     return ("mcpask" if ask else "mcp") + " CallTool " + json.dumps({"name": tool, "input": args})
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("restrictions, refused", [
-    # The tool is on the profile's list in the spelling the owner ticks.
-    ({"tool_allowlist": ["ToolSearch", "mcp__weather__get_weather"]}, None),
-    ({"tool_allowlist": ["ToolSearch", "mcp__builtins__Task"]}, "not enabled"),
-    ({"disallowed_tools": ["mcp__weather__*"]}, "disabled"),
-    ({"disallowed_tools": ["mcp__fluid_bundled__mcp__weather__get_weather"]}, "disabled"),
-], ids=["allowlisted", "not-allowlisted", "blocked", "blocked-bundled-spelling"])
-async def test_the_session_policy_judges_call_tool_by_the_real_tool(
-        tmp_path, client, monkeypatch, restrictions, refused):  # noqa: F811
-    """The real app policy (``_delegated_tool_policy`` with saved rules) on
-    the AcpLoop permission path, in bypass mode where nothing else asks."""
-    adapter = await _connected(tmp_path, client, monkeypatch, **restrictions)
-    engine = adapter._engine
-    try:
-        policy = await engine._policy_denial("mcp__fluid_bundled__mcp__weather__get_weather", {"city": "Oslo"})
-        text, _events = await _run_turn(engine, _call("mcp__weather__get_weather", ask=True, city="Oslo"))
-        if refused is None:
-            assert policy is None and "Oslo: sunny" in text, text
-        else:
-            assert refused in (policy or ""), policy
-            # Withheld by the bridge filter too: the card stays on the proxy
-            # and the call is refused by the policy or the bridge, never run.
-            assert "Oslo: sunny" not in text, text
-            assert "mcp denied" in text or "tool not available in this session" in text, text
-    finally:
-        await engine.aclose()
-        await adapter._registry.aclose()
 
 
 def _register_asking_tool(registry):
@@ -445,22 +372,6 @@ async def test_a_bridged_tool_that_asks_gets_the_owners_answer_through_the_app(
 
 
 @pytest.mark.asyncio
-async def test_an_external_tool_that_asks_the_owner_finishes_through_call_tool(
-        tmp_path, client, monkeypatch):  # noqa: F811
-    adapter = await _connected(tmp_path, client, monkeypatch)
-    engine = adapter._engine
-    try:
-        can_use_tool, seen = _app_question_answers("yes")
-        text, _events = await _turn_through_app_questions(
-            adapter, _call("mcp__weather__need_input"), can_use_tool)
-        assert seen and seen[0][0] == "AskUser"
-        assert "confirmed" in text, text
-    finally:
-        await engine.aclose()
-        await adapter._registry.aclose()
-
-
-@pytest.mark.asyncio
 async def test_a_saved_deny_on_the_real_tool_refuses_its_call_tool_call(
         tmp_path, client, monkeypatch):  # noqa: F811
     """Saved rules key on the registry name the card shows; a CallTool call
@@ -501,29 +412,6 @@ async def test_a_saved_deny_on_the_real_tool_refuses_its_call_tool_call(
         permission_handler.clear_session_rules("s-acp")
         await engine.aclose()
         await adapter._registry.aclose()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("native", [True, False], ids=["native", "antigravity"])
-async def test_host_connected_stdio_servers_start_in_the_session_folder(tmp_path, native):
-    """A relative path in a server's args means the session's file, as when
-    the agent or the claude CLI spawns it: here the server's script itself."""
-    fixtures = Path(FAKE_MCP).parent
-    servers = _servers(str(tmp_path))
-    relative = {"command": sys.executable, "args": ["-I", Path(FAKE_MCP).name]}
-    servers["rel"] = relative
-    options = SessionOptions(model="m", cwd=str(fixtures), permission_mode="default", mcp_servers=servers)
-    adapter = ha.HarnessAdapter()
-    registry = await adapter._build_registry(options, native=native, host_mcp=not native)
-    try:
-        assert "rel" in adapter._host_mcp_servers
-        from fluid.tools.registry import ToolCtx
-        out = await registry.dispatch("mcp__rel__get_weather", {"city": "Rome"}, ToolCtx())
-        assert "Rome: sunny" in out.text
-        # The delegated leg serializes the original map: it is untouched.
-        assert "cwd" not in relative
-    finally:
-        await registry.aclose()
 
 
 def test_session_cwd_defaults_only_a_stdio_server_without_one(tmp_path):

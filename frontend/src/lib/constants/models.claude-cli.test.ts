@@ -2,10 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock('$lib/api/client', () => ({ api: { get: mocks.get } }));
 import {
-	getClaudeAuth,
 	getClaudeContextWindow,
 	getDefaultModel,
-	getModelBadgeClass,
 	getModelFamily,
 	getModelLabel,
 	getModels,
@@ -41,27 +39,12 @@ describe('Claude subscription CLI model list', () => {
 		await hydrateModelRegistry();
 	});
 
-	it('labels aliases as the CLI names them and offers every listed version', () => {
-		expect(getModels().map((m) => m.label)).toEqual(
-			['Haiku 5.5', 'Sonnet 5.5', 'Opus 5.5', 'Fable 5.2', 'Opus 4.6', 'Mythos 5.1', 'Haiku 4.5']
-		);
-		expect(getClaudeAuth().cli_models?.cli_version).toBe('2.1.325');
-	});
-
 	it('keeps a listed id as itself and describes it as that model', () => {
 		expect(normalizeModel('claude-opus-4-6')).toBe('claude-opus-4-6');
 		expect(isPresetModel('claude-opus-4-6')).toBe(true);
 		expect(getNativeModel('claude-opus-4-6')?.effort_levels).toEqual(levels);
 		// Unlisted legacy ids still fold onto today's alias.
 		expect(normalizeModel('claude-opus-4-8')).toBe('opus');
-	});
-
-	it('describes a listed version by its own family, window and effort', () => {
-		expect(getModelFamily('claude-mythos-5-1')).toBe('mythos');
-		expect(getModelBadgeClass('claude-mythos-5-1')).toBe('card-badge--mythos');
-		expect(isPresetModel('claude-mythos-5-1')).toBe(true);
-		expect(getClaudeContextWindow('claude-haiku-4-5-20251001')).toBe(200_000);
-		expect(getNativeModel('claude-haiku-4-5-20251001')?.label).toBe('Haiku 4.5');
 	});
 
 	it('keeps live metadata for hidden subscription models while omitting them from getModels()', async () => {

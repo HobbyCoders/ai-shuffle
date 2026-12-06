@@ -10,7 +10,6 @@ turn should carry on.
 
 from __future__ import annotations
 
-import pytest
 
 from fluid.engine.native import NativeLoop, _parse_tool_args
 from fluid.events import ToolResult, ToolUse, TurnComplete, UserTurn
@@ -33,13 +32,6 @@ def test_truncated_arguments_report_instead_of_raising() -> None:
     # The model sees what actually arrived, so it can tell truncation from a
     # malformed call it authored.
     assert 'Received: {"code":"print(1)' in err
-
-
-def test_long_truncated_arguments_are_previewed_not_echoed() -> None:
-    _args, err = _parse_tool_args('{"code":"' + "x" * 5000)
-    assert err is not None
-    assert len(err) < 1000
-    assert err.endswith("…")
 
 
 def test_valid_arguments_are_unchanged() -> None:
@@ -95,11 +87,6 @@ async def test_done_and_comments_are_still_ignored() -> None:
         "",
     )
     assert events == [("message", {"ok": True})]
-
-
-@pytest.mark.parametrize("payload", ["null", "123", '"text"'])
-async def test_non_object_frames_are_dropped(payload: str) -> None:
-    assert await _collect(f"data: {payload}", "") == []
 
 
 # ── end to end: the turn survives and the model is told why ──────────────

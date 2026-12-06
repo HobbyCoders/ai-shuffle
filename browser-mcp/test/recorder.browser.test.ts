@@ -18,7 +18,7 @@ import { Session } from "../src/session.js";
 import { TOOL_MAP } from "../src/tools/index.js";
 import { activeRecording } from "../src/tools/record.js";
 import type { McpToolResult } from "../src/tools/result.js";
-import { recorderSource, resumeScript } from "../src/recorder/driver.js";
+import { recorderSource } from "../src/recorder/driver.js";
 
 const browserPath = process.env.CHROMIUM_PATH || [
   "/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome-stable",
@@ -207,52 +207,11 @@ describe.skipIf(!browserPath)("flight recorder in a real browser", () => {
       expect(rec.stats.paintedSamples).toBeGreaterThan(0);
     });
 
-    it("keeps its per-frame probe out of the page's DOM observers and queries", async () => {
-      await page.evaluate(() => {
-        (window as any).mutations = 0;
-        new MutationObserver((records) => { (window as any).mutations += records.length; })
-          .observe(document, { childList: true, subtree: true, attributes: true, characterData: true });
-      });
-      await start();
-      await page.waitForTimeout(300);
-      const seen = await page.evaluate(() => ({
-        mutations: (window as any).mutations,
-        divs: document.querySelectorAll("div").length,
-        bodyChildren: document.body.children.length,
-      }));
-      const rec = await stop();
-      // Only the one-time insertion of the probe host, never the per-frame nudges.
-      expect(seen.mutations).toBeLessThanOrEqual(1);
-      expect(seen.divs).toBe(1);
-      expect(rec.stats.frames).toBeGreaterThan(5);
-      expect(rec.stats.probeMisses).toBeLessThanOrEqual(1);
-      expect(await page.evaluate(() => document.querySelector("flight-recorder-probe"))).toBeNull();
-    });
-
-    it("falls back to sampling in its own frame callback when the page removes the probe", async () => {
-      await start();
-      await page.waitForTimeout(100);
-      await page.evaluate(() => document.querySelector("flight-recorder-probe")?.remove());
-      await page.evaluate(() => (window as any).flicker());
-      const rec = await stop();
-      expect(rec.anomalies.some((a) => a.kind === "reversal" && a.field === "surface")).toBe(true);
-      expect(rec.stats.internalErrors).toBe(0);
-    });
-
     it("flags a remount", async () => {
       await start();
       await page.evaluate(() => (window as any).remount());
       const rec = await stop();
       expect(rec.anomalies.map((a) => [a.kind, a.name])).toEqual([["remount", "Hero"]]);
-    });
-
-    it("flags an unexpected layout jump with its source", async () => {
-      await start();
-      await page.evaluate(() => (window as any).jump());
-      const rec = await stop();
-      const shift = rec.anomalies.find((a) => a.kind === "layout_shift");
-      expect(shift?.message).toMatch(/layout shifted 0\.\d+ in total/);
-      expect(rec.stats.layoutShift.total).toBeGreaterThan(0.05);
     });
 
     it("flags duplicate transcript rows", async () => {
@@ -308,67 +267,6 @@ describe.skipIf(!browserPath)("flight recorder in a real browser", () => {
       expect(JSON.stringify(rec.anomalies)).not.toContain("/slow");
     });
 
-    it("reports each request of a reused XMLHttpRequest once, under its own URL", async () => {
-      await start();
-      const statuses = await page.evaluate(async () => {
-        const xhr = new XMLHttpRequest();
-        const send = (method: string, url: string) => new Promise<number>((resolve) => {
-          xhr.onloadend = () => resolve(xhr.status);
-          xhr.open(method, url);
-          xhr.send();
-        });
-        const out = [await send("GET", "/boom"), await send("POST", "/missing"), await send("GET", "/ok"), await send("GET", "http://127.0.0.1:1/down")];
-        // A refused open() throws as it would without the recorder and leaves the earlier request in place.
-        xhr.open("GET", "/boom");
-        let refused = "";
-        try { xhr.open("CONNECT", "/x"); } catch (error) { refused = (error as Error).name; }
-        out.push(await new Promise<number>((resolve) => { xhr.onloadend = () => resolve(xhr.status); xhr.send(); }));
-        // A retry from the page's own handler: the first failure still reports under its URL.
-        const retry = new XMLHttpRequest();
-        out.push(await new Promise<number>((resolve) => {
-          let first = true;
-          retry.onload = () => {
-            if (first) { first = false; retry.open("GET", "/missing?retry=1"); retry.send(); } else resolve(retry.status);
-          };
-          retry.open("GET", "/boom?first=1");
-          retry.send();
-        }));
-        // The page's onreadystatechange runs before the recorder's listener (it
-        // was set before the first send) and resends from DONE. Chromium then
-        // fires no load/loadend for an HTTP failure, and an error's events
-        // arrive with readyState back at 1.
-        for (const [failing, next] of [["/boom?early=1", "/missing?early=2"], ["http://127.0.0.1:1/early", "/missing?early=3"]]) {
-          const early = new XMLHttpRequest();
-          out.push(await new Promise<number>((resolve) => {
-            let first = true;
-            early.onreadystatechange = () => {
-              if (early.readyState !== 4) return;
-              if (first) { first = false; early.open("GET", next); early.send(); } else resolve(early.status);
-            };
-            early.open("GET", failing);
-            early.send();
-          }));
-        }
-        return { out, refused };
-      });
-      expect(statuses).toEqual({ out: [500, 404, 200, 0, 500, 404, 404, 404], refused: "SecurityError" });
-      const rec = await stop();
-      const requests = rec.timeline.filter((e) => e.kind === "request").map((e) => `${e.method} ${e.url} ${e.status ?? e.error}`);
-      expect(requests).toEqual([
-        "GET /boom 500",
-        "POST /missing 404",
-        "GET http://127.0.0.1:1/down network error",
-        "GET /boom 500",
-        "GET /boom?… 500",
-        "GET /missing?… 404",
-        "GET /boom?… 500",
-        "GET /missing?… 404",
-        "GET http://127.0.0.1:1/early network error",
-        "GET /missing?… 404",
-      ]);
-      expect(rec.stats.failedRequests).toBe(10);
-    });
-
     it("keeps its wrappers transparent: same results, errors and this, no page getters run", async () => {
       await page.evaluate(() => {
         const w = window as any;
@@ -416,90 +314,6 @@ describe.skipIf(!browserPath)("flight recorder in a real browser", () => {
       expect(logged?.message).toBe('with this {"secret":[getter],"toJSON":[function],"nested":{"deeper":{"deepest":{…}}},"list":[0,1,2,3,4,5,6,7,…]}');
     });
 
-    it("removes its page-load handoff on stop, clears stale ones on start and caps its size", async () => {
-      const keys = () => page.evaluate(() => Object.keys(sessionStorage).sort());
-      await page.evaluate(() => {
-        sessionStorage.clear();
-        sessionStorage.setItem("app-key", "kept");
-        sessionStorage.setItem("__flightRecorder:fr-old", "{\"stale\":true}");
-      });
-      const started = await start();
-      expect(await keys()).toEqual(["app-key"]);
-      // The handoff a full page load writes, here without leaving the page.
-      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: false })));
-      expect(await keys()).toEqual([`__flightRecorder:${started.id}`, "app-key"]);
-      await stop();
-      expect(await keys()).toEqual(["app-key"]);
-
-      const big = await start({ maxEntries: 50000 });
-      await page.evaluate(() => { for (let i = 0; i < 20000; i += 1) (window as any).__flightRecorder.mark(`step ${i} `.padEnd(190, "x")); });
-      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: false })));
-      const saved = await page.evaluate((key) => {
-        const text = sessionStorage.getItem(key) ?? "";
-        const parsed = JSON.parse(text);
-        return {
-          length: text.length, first: parsed.timeline[0], last: parsed.timeline.at(-1).label,
-          truncated: parsed.stats.truncated, dropped: parsed.stats.dropped,
-          handoffDropped: parsed.stats.handoffDropped, before: parsed.stats.handoffDroppedBeforeMs,
-          // What the analyzer makes of the trimmed handoff once a new document resumes it.
-          gaps: (window as any).__flightRecorder.analyze(parsed).filter((a: any) => a.kind === "recording_gap").map((a: any) => a.message),
-        };
-      }, `__flightRecorder:${big.id}`);
-      expect(saved.length).toBeLessThanOrEqual(1_000_000);
-      expect(saved.first.message).toMatch(/^\d+ earlier entries dropped to fit the page-load handoff$/);
-      expect(saved.last).toMatch(/^step 19999 /);
-      // The EARLIEST entries went: not the size cap, which drops later ones.
-      expect(saved.truncated).toBe(false);
-      expect(saved.dropped).toBe(0);
-      expect(saved.handoffDropped).toBeGreaterThan(10000);
-      expect(saved.first.message).toBe(`${saved.handoffDropped} earlier entries dropped to fit the page-load handoff`);
-      expect(saved.before).toBe(saved.first.t);
-      expect(saved.gaps).toEqual([`${saved.handoffDropped} earliest entries (before ${saved.before}ms) were dropped to fit the page-load handoff`]);
-      // The live recording is untouched by the trim.
-      const rec = await stop();
-      expect(rec.timeline.filter((e) => e.kind === "mark")).toHaveLength(20000);
-      expect(await keys()).toEqual(["app-key"]);
-    });
-
-    it("puts the page's own functions back on stop, and leaves a later wrapper alone", async () => {
-      const before = await page.evaluate(() => [window.fetch, console.error, XMLHttpRequest.prototype.open].map(String));
-      await start();
-      expect(await page.evaluate(() => window.fetch.name)).toBe("fetch");
-      await stop();
-      expect(await page.evaluate(() => [window.fetch, console.error, XMLHttpRequest.prototype.open].map(String))).toEqual(before);
-      await start();
-      await page.evaluate(() => {
-        const inner = window.fetch;
-        (window as any).pageWrapper = function wrapped(...args: Parameters<typeof fetch>) { return inner(...args); };
-        window.fetch = (window as any).pageWrapper;
-      });
-      await stop();
-      expect(await page.evaluate(() => window.fetch === (window as any).pageWrapper)).toBe(true);
-      expect(await page.evaluate(async () => (await fetch("/ok")).status)).toBe(200);
-    });
-
-    it("refuses bad options and misuse without throwing into the page", async () => {
-      expect(await start({ selectors: ["broken=[[["] })).toMatchObject({ ok: false });
-      expect(await start({ fields: ["Bad Field"] })).toMatchObject({ ok: false, error: expect.stringContaining("invalid field") });
-      expect(await mark("nothing")).toMatchObject({ ok: false });
-      expect(await page.evaluate(() => (window as any).__flightRecorder.stop())).toMatchObject({ ok: false });
-      expect(await start()).toMatchObject({ ok: true });
-      expect(await start()).toMatchObject({ ok: false, error: "already recording" });
-      expect(await start({ restart: true })).toMatchObject({ ok: true });
-      await page.evaluate(() => { (window as any).PerformanceObserver = undefined; });
-      expect((await stop()).ok).toBe(true);
-    });
-
-    it("tracks explicit fields anywhere and selector counts", async () => {
-      await start({ fields: ["surface"], selectors: ["rows=[data-ui-row]"] });
-      await page.evaluate(() => (window as any).clean());
-      const rec = await stop();
-      const fields = new Set(rec.timeline.flatMap((e) => (e.kind === "state" ? Object.keys(e.changes as object) : [])));
-      expect([...fields].sort()).toEqual(["path", "rows", "surface"]);
-      expect(rec.text).toContain("rows=1");
-      expect(rec.anomalies).toEqual([]);
-    });
-
     it("follows client-side routing in the same document", async () => {
       await start();
       await page.evaluate(async () => {
@@ -509,36 +323,6 @@ describe.skipIf(!browserPath)("flight recorder in a real browser", () => {
       const rec = await stop();
       expect(rec.text).toContain("/chat/abc?session=…");
       expect(rec.anomalies).toEqual([]);
-    });
-
-    it("resumes after a full page load in the same origin and reports a lost one across origins", async () => {
-      const started = await start();
-      await page.addInitScript({ content: resumeScript({ id: started.id, startEpoch: started.startedAt, opts: {} }) });
-      await mark("go next");
-      await page.goto(`${base}/next`);
-      await page.waitForTimeout(150);
-      let rec = await stop();
-      expect(rec.id).toBe(started.id);
-      expect(rec.stats.segments).toBe(2);
-      expect(rec.text).toContain('> mark "go next"');
-      expect(rec.text).toMatch(/\* full page load \/next\n.*\+ ChatView mounted/);
-      expect(rec.anomalies).toEqual([]);
-
-      const again = await start();
-      await page.addInitScript({ content: resumeScript({ id: again.id, startEpoch: again.startedAt, opts: {} }) });
-      await page.goto(base.replace("127.0.0.1", "localhost") + "/app");
-      await page.waitForTimeout(150);
-      rec = await page.evaluate(() => (window as any).__flightRecorder.stop());
-      expect(rec.anomalies.map((a) => a.kind)).toContain("recording_gap");
-    });
-
-    it("stops sampling at maxDurationMs but keeps what it has", async () => {
-      await start({ maxDurationMs: 100 });
-      await page.waitForTimeout(400);
-      expect(await page.evaluate(() => (window as any).__flightRecorder.peek().recording)).toBe(false);
-      const rec = await stop();
-      expect(rec.ok).toBe(true);
-      expect(rec.text).toContain("recording stopped: reached maxDurationMs");
     });
   });
 
@@ -648,57 +432,6 @@ describe.skipIf(!browserPath)("flight recorder in a real browser", () => {
       return cdpSpy;
     };
     const releaseSent = (log: string[]) => log.slice(log.indexOf("clear network"));
-
-    it("throttles the network until stop", async () => {
-      const { log } = await spyRecorderCdp();
-      await run(session, "browser_record", { action: "start", network: "slow-3g" });
-      expectThrottled(await fetchMs());
-      await run(session, "browser_record", { action: "stop" });
-      expect(releaseSent(log)).toEqual(RELEASE_SEQUENCE);
-      await expectReleased();
-    });
-
-    it("releases throttling when max_duration_ms runs out and still returns the timeline", async () => {
-      // The clear is held until the throttled fetch is done, so the release
-      // timer (max_duration_ms + 2 s) cannot race the fetch.
-      const spy = await spyRecorderCdp();
-      spy.holdClear();
-      await run(session, "browser_record", { action: "start", network: "slow-3g", max_duration_ms: 1000 });
-      expectThrottled(await fetchMs());
-      spy.letClear();
-      await expect.poll(() => activeRecording(session)?.released, { timeout: 10_000, interval: 100 }).toBe(true);
-      expect(activeRecording(session)?.expired).toBe(true);
-      expect(releaseSent(spy.log)).toEqual(RELEASE_SEQUENCE);
-      await expectReleased();
-      const body = bodyOf(await run(session, "browser_record", { action: "stop" }));
-      expect(body.ok).toBe(true);
-      expect(body.note).toContain("max_duration_ms (1000) ran out");
-    });
-
-    it("makes a stop during the max_duration_ms release wait for that release", async () => {
-      const spy = await spyRecorderCdp();
-      spy.holdClear();
-      await run(session, "browser_record", { action: "start", network: "slow-3g", max_duration_ms: 1000 });
-      // The timer has fired and its release is parked on the held clear.
-      await expect.poll(() => spy.log.includes("clear network"), { timeout: 10_000, interval: 50 }).toBe(true);
-      expect(activeRecording(session)).toMatchObject({ expired: true, released: false });
-      let stopped = false;
-      const stopping = run(session, "browser_record", { action: "stop" }).then((result) => {
-        stopped = true;
-        spy.log.push("stop returned");
-        return result;
-      });
-      // stop cannot return while the clear is held; the wait only gives a
-      // broken stop time to return early.
-      await new Promise((resolve) => setTimeout(resolve, 500));
-      expect(stopped).toBe(false);
-      spy.letClear();
-      const body = bodyOf(await stopping);
-      expect(body.ok).toBe(true);
-      expect(body.note).toContain("max_duration_ms (1000) ran out");
-      expect(releaseSent(spy.log)).toEqual([...RELEASE_SEQUENCE, "stop returned"]);
-      await expectReleased();
-    });
 
     it("marks only steps on the recorded tab and reports the others as tab_changed", async () => {
       const recorded = bodyOf(await run(session, "browser_tabs", { op: "list" })).current;

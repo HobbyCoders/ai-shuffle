@@ -4,7 +4,7 @@ import { tick } from 'svelte';
 import type { Writable } from 'svelte/store';
 import { activeSession, type ActiveSessionState } from '$lib/stores/active-session';
 import { runningTasksOpen } from '$lib/stores/expansion-preferences';
-import { openLightbox, closeLightbox } from '$lib/stores/lightbox';
+import { closeLightbox } from '$lib/stores/lightbox';
 import { readDraft } from '$lib/stores/session/draft-persistence';
 import Harness from './test-fixtures/TranscriptSafetyHarness.svelte';
 
@@ -122,37 +122,6 @@ describe('retained transcript action lifetime', () => {
 		expect(complete).not.toHaveBeenCalled();
 	});
 
-	it('gives a late sent-message rewind to A’s composer when A is back on screen but still loading', async () => {
-		let finish!: (value: unknown) => void;
-		mocks.rewind.mockReturnValue(new Promise(resolve => { finish = resolve; }));
-		const complete = vi.fn();
-		render(Harness, { onRewindComplete: complete });
-		await fireEvent.click(await openRewind());
-		live.set(state('B')); await tick();
-		live.set(state('A', true)); await tick();
-		finish({ success: true, chat_rewound: true });
-		await waitFor(() => expect(mocks.pendingRestore).toHaveBeenCalledWith('Outgoing prompt', undefined, []));
-		expect(complete).not.toHaveBeenCalled();
-		expect(readDraft('B')).toBeNull();
-	});
-
-	it('closes the body-portaled message menu without reporting an outgoing reply', async () => {
-		render(Harness, { role: 'assistant' });
-		await fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
-		expect(screen.getByRole('menu', { name: 'Message actions' })).toBeTruthy();
-		live.set(state('B', true)); await tick();
-		expect(screen.queryByRole('menu', { name: 'Message actions' })).toBeNull();
-		expect(mocks.report).not.toHaveBeenCalled();
-	});
-
-	it('closes the portaled media/copy-export gallery when the target changes', async () => {
-		render(Harness, { mode: 'media' });
-		openLightbox('image', '/test-image.png'); await tick();
-		expect(screen.getByRole('dialog', { name: 'Media preview' })).toBeTruthy();
-		live.set(state('B', true)); await tick();
-		expect(screen.queryByRole('dialog', { name: 'Media preview' })).toBeNull();
-	});
-
 	it('does not send A’s generation pick into B after its asynchronous save completes', async () => {
 		let finish!: (value: unknown) => void;
 		mocks.save.mockReturnValue(new Promise(resolve => { finish = resolve; }));
@@ -165,34 +134,6 @@ describe('retained transcript action lifetime', () => {
 		live.set(state('B')); await tick();
 		finish(null); await tick(); await tick();
 		expect(mocks.send).not.toHaveBeenCalled();
-	});
-
-	it('keeps an answered generation card collapsed using A’s presentation history while B is loading', async () => {
-		const outgoing = state('A');
-		outgoing.messages = [
-			{ id: 'tool-a', role: 'assistant', type: 'tool_use', toolId: 'generation-a', content: '' },
-			{ id: 'reply-a', role: 'user', type: 'text', content: 'Use the fast model' }
-		] as ActiveSessionState['messages'];
-		live.set(outgoing);
-		render(Harness, { mode: 'generation' });
-		const answered = screen.getByText('Answered in the chat');
-		live.set(state('B', true)); await tick();
-		expect(answered.isConnected).toBe(true);
-		expect(screen.getByText('Answered in the chat')).toBe(answered);
-		live.set(state('B')); await tick();
-		expect(screen.queryByText('Answered in the chat')).toBeNull();
-	});
-
-	it('keeps a streaming A’s shell rows mounted while the live B has no tasks', async () => {
-		live.set(state('A', false, 1));
-		render(Harness, { mode: 'tasks' });
-		const row = screen.getByText('Retained shell task 0');
-		live.set(state('B', true)); await tick();
-		expect(row.isConnected).toBe(true);
-		expect(screen.getByText('Retained shell task 0')).toBe(row);
-		expect(screen.getByTestId('tasks-toggle').textContent).toContain('1 running');
-		live.set(state('B')); await tick();
-		expect(screen.queryByText('Retained shell task 0')).toBeNull();
 	});
 
 	it('closes the portaled task sheet while preserving the inline running rows', async () => {

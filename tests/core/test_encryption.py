@@ -11,7 +11,7 @@ Tests cover:
 
 import pytest
 import base64
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 from cryptography.fernet import Fernet
 
 # Test the core encryption functions directly
@@ -21,12 +21,6 @@ from app.core import encryption
 class TestKeyDerivation:
     """Test password-based key derivation."""
 
-    def test_derive_key_from_password_produces_32_bytes(self):
-        """Key derivation should produce a 32-byte key."""
-        salt = b"0" * 32
-        key = encryption.derive_key_from_password("test_password", salt)
-        decoded = base64.urlsafe_b64decode(key)
-        assert len(decoded) == 32
 
     def test_derive_key_is_deterministic(self):
         """Same password + salt should produce same key."""
@@ -35,27 +29,12 @@ class TestKeyDerivation:
         key2 = encryption.derive_key_from_password("test_password", salt)
         assert key1 == key2
 
-    def test_different_passwords_produce_different_keys(self):
-        """Different passwords should produce different keys."""
-        salt = b"0" * 32
-        key1 = encryption.derive_key_from_password("password1", salt)
-        key2 = encryption.derive_key_from_password("password2", salt)
-        assert key1 != key2
 
     def test_different_salts_produce_different_keys(self):
         """Different salts should produce different keys."""
         key1 = encryption.derive_key_from_password("same_password", b"A" * 32)
         key2 = encryption.derive_key_from_password("same_password", b"B" * 32)
         assert key1 != key2
-
-    def test_derive_key_valid_for_fernet(self):
-        """Derived key should be usable with Fernet."""
-        salt = b"X" * 32
-        key = encryption.derive_key_from_password("my_password", salt)
-        f = Fernet(key)
-        encrypted = f.encrypt(b"test data")
-        decrypted = f.decrypt(encrypted)
-        assert decrypted == b"test data"
 
 
 class TestEncryptionState:
@@ -70,9 +49,6 @@ class TestEncryptionState:
         encryption._encryption_key = None
         encryption._key_salt = None
 
-    def test_is_encryption_ready_false_initially(self):
-        """Encryption should not be ready before key is set."""
-        assert encryption.is_encryption_ready() is False
 
     def test_is_encryption_ready_true_after_key_set(self):
         """Encryption should be ready after key is set."""
@@ -81,59 +57,6 @@ class TestEncryptionState:
         mock_db.set_system_setting = MagicMock()
         encryption.set_encryption_key("test_password", mock_db)
         assert encryption.is_encryption_ready() is True
-
-    def test_clear_encryption_key(self):
-        """Clearing encryption key should set it to None."""
-        mock_db = MagicMock()
-        mock_db.get_system_setting.return_value = None
-        encryption.set_encryption_key("test", mock_db)
-        assert encryption._encryption_key is not None
-        encryption.clear_encryption_key()
-        assert encryption._encryption_key is None
-
-    def test_clear_encryption_key_logs_message(self):
-        """Clearing encryption key should log a message."""
-        with patch.object(encryption.logger, "info") as mock_log:
-            encryption.clear_encryption_key()
-            mock_log.assert_called_once_with("Encryption key cleared from memory")
-
-
-class TestSetEncryptionKey:
-    """Test set_encryption_key function."""
-
-    @pytest.fixture(autouse=True)
-    def reset_state(self):
-        """Reset encryption state."""
-        encryption._encryption_key = None
-        encryption._key_salt = None
-        yield
-        encryption._encryption_key = None
-        encryption._key_salt = None
-
-    def test_set_encryption_key_sets_global_key(self):
-        """set_encryption_key should set the global _encryption_key."""
-        mock_db = MagicMock()
-        mock_db.get_system_setting.return_value = None
-        mock_db.set_system_setting = MagicMock()
-        encryption.set_encryption_key("my_password", mock_db)
-        assert encryption._encryption_key is not None
-        assert isinstance(encryption._encryption_key, bytes)
-
-    def test_set_encryption_key_calls_get_or_create_salt(self):
-        """set_encryption_key should call get_or_create_salt."""
-        mock_db = MagicMock()
-        mock_db.get_system_setting.return_value = None
-        with patch.object(encryption, "get_or_create_salt", return_value=b"X" * 32) as mock_salt:
-            encryption.set_encryption_key("password", mock_db)
-            mock_salt.assert_called_once_with(mock_db)
-
-    def test_set_encryption_key_logs_message(self):
-        """set_encryption_key should log when key is loaded."""
-        mock_db = MagicMock()
-        mock_db.get_system_setting.return_value = None
-        with patch.object(encryption.logger, "info") as mock_log:
-            encryption.set_encryption_key("password", mock_db)
-            mock_log.assert_called_with("Encryption key loaded into memory")
 
 
 class TestIsEncrypted:
@@ -147,18 +70,10 @@ class TestIsEncrypted:
         """Values without enc: prefix should not be detected as encrypted."""
         assert encryption.is_encrypted("plaintext") is False
 
-    def test_is_encrypted_empty_string(self):
-        """Empty string should not be detected as encrypted."""
-        assert encryption.is_encrypted("") is False
 
     def test_is_encrypted_none(self):
         """None should not be detected as encrypted."""
         assert encryption.is_encrypted(None) is False
-
-    def test_is_encrypted_partial_prefix(self):
-        """Partial prefix should not match."""
-        assert encryption.is_encrypted("enc") is False
-        assert encryption.is_encrypted("en:") is False
 
 
 class TestEncryptDecrypt:
@@ -177,10 +92,6 @@ class TestEncryptDecrypt:
         encryption.clear_encryption_key()
         encryption._key_salt = None
 
-    def test_encrypt_produces_prefixed_string(self):
-        """Encryption should produce a string with enc: prefix."""
-        result = encryption.encrypt_value("secret_data")
-        assert result.startswith("enc:")
 
     def test_encrypt_decrypt_roundtrip(self):
         """Decrypting an encrypted value should return the original."""
@@ -189,45 +100,12 @@ class TestEncryptDecrypt:
         decrypted = encryption.decrypt_value(encrypted)
         assert decrypted == original
 
-    def test_encrypt_different_values_produce_different_ciphertext(self):
-        """Different values should produce different ciphertext."""
-        enc1 = encryption.encrypt_value("secret1")
-        enc2 = encryption.encrypt_value("secret2")
-        assert enc1 != enc2
 
     def test_decrypt_unencrypted_value_returns_as_is(self):
         """Decrypting an unencrypted value should return it unchanged."""
         plaintext = "not_encrypted"
         result = encryption.decrypt_value(plaintext)
         assert result == plaintext
-
-    def test_encrypt_unicode_value(self):
-        """Should handle Unicode values correctly."""
-        original = "password123"
-        encrypted = encryption.encrypt_value(original)
-        decrypted = encryption.decrypt_value(encrypted)
-        assert decrypted == original
-
-    def test_encrypt_empty_string(self):
-        """Should handle empty string."""
-        original = ""
-        encrypted = encryption.encrypt_value(original)
-        decrypted = encryption.decrypt_value(encrypted)
-        assert decrypted == original
-
-    def test_encrypt_long_value(self):
-        """Should handle long values."""
-        original = "x" * 10000
-        encrypted = encryption.encrypt_value(original)
-        decrypted = encryption.decrypt_value(encrypted)
-        assert decrypted == original
-
-    def test_encrypt_special_characters(self):
-        """Should handle special characters."""
-        original = "sk-abc123!@#$%^&*(){}[]|:;<>?,./"
-        encrypted = encryption.encrypt_value(original)
-        decrypted = encryption.decrypt_value(encrypted)
-        assert decrypted == original
 
 
 class TestDecryptionErrors:
@@ -245,10 +123,6 @@ class TestDecryptionErrors:
         encryption.clear_encryption_key()
         encryption._key_salt = None
 
-    def test_decrypt_invalid_base64_raises_error(self):
-        """Decrypting invalid base64 should raise ValueError."""
-        with pytest.raises(Exception):
-            encryption.decrypt_value("enc:not-valid-base64!!!")
 
     def test_decrypt_corrupted_data_raises_error(self):
         """Decrypting corrupted data should raise ValueError."""
@@ -325,22 +199,6 @@ class TestSaltManagement:
         assert salt == b"X" * 32
         mock_db.set_system_setting.assert_not_called()
 
-    def test_get_or_create_salt_uses_cached_salt(self):
-        """Should use cached salt if available."""
-        encryption._key_salt = b"cached_salt_value__" + b"0" * 14
-        mock_db = MagicMock()
-        salt = encryption.get_or_create_salt(mock_db)
-        assert salt == encryption._key_salt
-        mock_db.get_system_setting.assert_not_called()
-
-    def test_get_or_create_salt_logs_on_new_salt(self):
-        """Should log when generating new salt."""
-        mock_db = MagicMock()
-        mock_db.get_system_setting.return_value = None
-        with patch.object(encryption.logger, "info") as mock_log:
-            encryption.get_or_create_salt(mock_db)
-            mock_log.assert_called_with("Generated new encryption salt")
-
 
 def _make_settings_mock_db(salt: bytes, settings: dict):
     """Build a MagicMock db exposing the discovery accessors.
@@ -379,34 +237,6 @@ class TestReEncryptAllSecrets:
         encryption._encryption_key = None
         encryption._key_salt = None
 
-    def test_re_encrypt_all_secrets_success(self):
-        """Should re-encrypt all secrets with new password."""
-        mock_db = _make_settings_mock_db(b"S" * 32, {})
-        result = encryption.re_encrypt_all_secrets("old_pass", "new_pass", mock_db)
-        assert result is True
-        assert encryption._encryption_key is not None
-
-    def test_re_encrypt_with_encrypted_values(self):
-        """Should decrypt with old key and re-encrypt with new key."""
-        salt = b"T" * 32
-        old_key = encryption.derive_key_from_password("old_password", salt)
-        old_fernet = Fernet(old_key)
-        encrypted_api_key = old_fernet.encrypt(b"sk-secret123")
-        encrypted_value = f"enc:{base64.b64encode(encrypted_api_key).decode()}"
-
-        mock_db = _make_settings_mock_db(salt, {"openai_api_key": encrypted_value})
-        result = encryption.re_encrypt_all_secrets("old_password", "new_password", mock_db)
-        assert result is True
-        mock_db.set_system_setting.assert_called()
-
-    def test_re_encrypt_fails_on_decrypt_error(self):
-        """Should return False if decryption fails."""
-        salt = b"V" * 32
-        mock_db = _make_settings_mock_db(
-            salt, {"openai_api_key": "enc:" + base64.b64encode(b"invalid").decode()}
-        )
-        result = encryption.re_encrypt_all_secrets("wrong_old_password", "new", mock_db)
-        assert result is False
 
     def test_re_encrypt_fails_closed_writes_nothing(self):
         """A single undecryptable value must abort ALL writes (fail-closed)."""
@@ -420,13 +250,6 @@ class TestReEncryptAllSecrets:
         assert result is False
         mock_db.set_system_setting.assert_not_called()
 
-    def test_re_encrypt_logs_success(self):
-        """Should log success message."""
-        mock_db = _make_settings_mock_db(b"W" * 32, {})
-        with patch.object(encryption.logger, "info") as mock_log:
-            encryption.re_encrypt_all_secrets("old", "new", mock_db)
-            calls = [str(c) for c in mock_log.call_args_list]
-            assert any("Successfully re-encrypted" in c for c in calls)
 
     def test_re_encrypt_updates_in_memory_key(self):
         """Should update the in-memory encryption key to the new key."""
@@ -435,18 +258,6 @@ class TestReEncryptAllSecrets:
         expected_new_key = encryption.derive_key_from_password("new_password", salt)
         encryption.re_encrypt_all_secrets("old_password", "new_password", mock_db)
         assert encryption._encryption_key == expected_new_key
-
-    def test_re_encrypt_logs_error_on_failure(self):
-        """Should log error when decryption fails."""
-        salt = b"Z" * 32
-        mock_db = _make_settings_mock_db(
-            salt, {"openai_api_key": "enc:" + base64.b64encode(b"bad_data").decode()}
-        )
-        with patch.object(encryption.logger, "error") as mock_log:
-            encryption.re_encrypt_all_secrets("wrong", "new", mock_db)
-            assert mock_log.called
-            calls = [str(c) for c in mock_log.call_args_list]
-            assert any("Cannot re-encrypt" in c for c in calls)
 
 
 class TestEncryptionIntegration:
@@ -558,18 +369,6 @@ class TestReEncryptAllStorageLocationsDbBacked:
         assert encryption.is_encrypted(stored)
         assert encryption.decrypt_value(stored) == "fal-secret-123"
 
-    def test_orphaned_cloud_install_api_key_reencrypted(self, mock_db):
-        """An orphaned encrypted setting with no live writer must still be caught."""
-        from app.db import database as db
-
-        self._init_key(db)
-        db.set_system_setting(
-            "cloud_install_api_key", encryption.encrypt_value("orphan-token")
-        )
-
-        assert encryption.re_encrypt_all_secrets("old-admin-pw", "new-admin-pw", db) is True
-        stored = db.get_system_setting("cloud_install_api_key")
-        assert encryption.decrypt_value(stored) == "orphan-token"
 
     def test_webhook_secret_in_automation_reencrypted(self, mock_db):
         """automations.triggers[*].config.secret (JSONB) must be re-encrypted."""

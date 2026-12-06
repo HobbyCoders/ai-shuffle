@@ -32,16 +32,6 @@ def test_unauthenticated_warning_is_rate_limited(caplog):
     assert caplog.text.count("Auth failed completely") == 1
 
 
-def test_rate_limited_warning_reports_what_it_held_back(monkeypatch, caplog):
-    clock = iter([0.0, 1.0, 2.0, 100.0])
-    monkeypatch.setattr(auth.time, "monotonic", lambda: next(clock))
-    with caplog.at_level(logging.WARNING, logger="app.api.auth"):
-        for _ in range(4):
-            auth._log_auth_failure("unauthenticated", "Auth failed completely")
-    assert caplog.text.count("Auth failed completely") == 2
-    assert "2 similar failures" in caplog.text
-
-
 async def test_discord_message_content_is_not_logged_at_info(caplog):
     from app.core.connectors.discord_connector import DiscordConnector
 

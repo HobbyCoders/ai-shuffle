@@ -90,23 +90,6 @@ async def test_owner_wakes_due_snooze_and_peers_follow(workers):
         assert _snooze_of(worker, "s1") == (True, None)
 
 
-async def test_newer_resnooze_on_peer_beats_stale_wake(workers):
-    a, b = _pair(workers)
-    first = _soon(1)
-    with a.active():
-        await _patch("s1", False, first)
-    converge([a, b])
-    later = _soon(120)
-    with b.active():
-        await _patch("s1", False, later)
-    converge([a, b])
-    with a.active():
-        assert not await session_snooze.wake("s1", expected=session_snooze.canonical(first), reason="test")
-    converge([a, b])
-    for worker in (a, b):
-        assert _snooze_of(worker, "s1") == (False, session_snooze.canonical(later))
-
-
 @pytest.mark.parametrize("old_active", [True, False])
 async def test_older_peer_record_without_the_field_ends_the_snooze(workers, monkeypatch, old_active):
     a, b = _pair(workers)

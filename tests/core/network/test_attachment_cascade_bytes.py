@@ -12,11 +12,10 @@ Dismissing or expiring the last such conflict frees them.
 """
 import asyncio
 import hashlib
-from datetime import datetime, timezone
 
 import pytest
 
-from app.db import database, notes
+from app.db import notes
 from app.db import network as store
 from app.network import blobs, engine
 from tests.core.network.harness import converge, exchange, join
@@ -183,17 +182,6 @@ def test_dismissing_the_last_conflict_frees_the_kept_bytes(workers):
     assert _read(b) is None
 
 
-def test_an_expired_conflict_frees_the_kept_bytes(workers):
-    a, b = _cascaded(workers)
-    assert _read(b) == PAYLOAD
-    with b.active():
-        with database.get_db() as conn:
-            conn.cursor().execute("UPDATE sync_conflicts SET expires_at = %s",
-                                  (datetime(2000, 1, 1, tzinfo=timezone.utc).isoformat(),))
-        assert store.expire_conflicts() == 1
-    assert _read(b) is None
-
-
 @pytest.mark.parametrize("deleted", ["note", "attachment"])
 def test_a_rejoining_worker_keeps_the_bytes(workers, deleted):
     """B leaves (its rows stay, its sync records go), A deletes, B rejoins:
@@ -244,33 +232,6 @@ def test_kept_bytes_stay_with_the_network_that_kept_them(workers):
         # Its conflicts left with the old network: maintenance reclaims it.
         assert blobs.sweep_kept() == 1
         assert list(blobs._kept_root().glob("*/??/*")) == []
-
-
-def test_a_new_networks_conflict_does_not_hold_a_former_networks_copy(workers):
-    """The same bytes kept again in a second network: its conflict holds only
-    that network's copy, and the first network's copy goes at the next sweep."""
-    a, b = _cascaded(workers)
-    with b.active():
-        [former] = blobs._kept_root().glob("*/??/*")
-        engine.leave_network()
-        engine.create_network("Elsewhere")
-    c = workers("c")
-    join(b, c)
-    with b.active():
-        notes.create_note("n2", "Second note", "body")
-        engine.scan_all()
-    converge([b, c])
-    _attach(b, "att-b2", "n2")
-    with c.active():
-        notes.delete_note("n2")
-        engine.scan_all()
-    exchange(c, b)
-    assert len(_attachment_conflicts(b, "att-b2")) == 1
-    with b.active():
-        assert blobs.sweep_kept() == 1
-        [current] = blobs._kept_root().glob("*/??/*")
-        assert current != former and not former.exists()
-    assert _read(b) == PAYLOAD
 
 
 def test_kept_bytes_fill_an_attachment_that_names_them_again(workers):

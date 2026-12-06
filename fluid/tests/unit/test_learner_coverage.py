@@ -109,14 +109,6 @@ def test_due_waits_for_the_pace_not_only_the_entry_count(tmp_path, monkeypatch):
     assert synth.due()
 
 
-async def test_a_claim_records_when_it_was_made(tmp_path):
-    store = SkillStore(tmp_path)
-    before = time.time()
-    assert store._facts.claim_inference_call()
-    budget = store._facts.inference_budget()
-    assert budget["calls"] == 1 and budget["last_at"] >= before
-
-
 # ─── the low-value filter ───────────────────────────────────────────────────
 
 def test_only_successful_read_only_work_is_low_value():
@@ -244,22 +236,6 @@ def test_health_flags_a_journal_dropping_entries_while_the_budget_is_spent(tmp_p
     assert "3390 were dropped unread" in learner["reason"]
     assert "budget ran out on 3 days" in learner["reason"]
     assert learner["detail"]["passes_7d"] == 138, "budget skips are not passes"
-
-
-def test_health_is_healthy_but_says_so_when_the_budget_ran_out_without_loss(tmp_path):
-    # A fixed midday clock: the fixture's rows span 72 hours, and the check
-    # counts calendar days, so a wall clock just after UTC midnight pushes
-    # the oldest day out of the window.
-    now = MIDDAY
-    store = _busy_store(tmp_path, now)
-    _write_loss(store, 1_646)
-    first = memory_health.check(store, now=now - 3 * DAY)
-    result = memory_health.check(store, now=now, previous=first)
-    learner = result["signals"][0]
-    assert learner["state"] == "healthy" and learner["detail"]["dropped_3d"] == 0
-    assert learner["reason"] == (
-        "The learner is saving facts. The daily learning budget ran out on 3 days of the last 3."
-    )
 
 
 def test_loss_samples_stay_bounded_to_the_window(tmp_path):
@@ -613,18 +589,6 @@ async def test_interleaved_projects_consume_only_the_contiguous_answered_prefix(
     assert store.synth_cursor() == 1
 
 
-def test_the_request_size_follows_the_learner_models_window():
-    small = continual_mod.PROMPT_CHAR_LIMIT
-    large = continual_mod.LARGE_PROMPT_CHAR_LIMIT
-    assert continual_mod.prompt_char_limit(None) == small
-    assert continual_mod.prompt_char_limit(32_768) == small
-    assert small < continual_mod.prompt_char_limit(64_000) < large
-    assert continual_mod.prompt_char_limit(272_000) == large
-    # A 32k-token window holds the default request (at a typical 3.5 chars
-    # a token) plus the output room, as it did before the larger prompt.
-    assert small / 3.5 + 16_000 + continual_mod.SYSTEM_PROMPT_TOKENS <= 32_768
-
-
 def test_an_unknown_model_keeps_the_small_request_and_a_known_window_raises_it(tmp_path):
     store = SkillStore(tmp_path)
     local = Synthesizer(NoChanges(), "qwen3-coder:30b", store)
@@ -675,17 +639,6 @@ async def test_a_remember_deferred_past_the_prompt_keeps_urgency(tmp_path, monke
     while synth._urgent:
         await synth._run_safe()
     assert any("The owner prefers Y." in p for p in provider.prompts)
-
-
-def test_budget_spent_days_come_from_the_store_without_skip_rows(tmp_path):
-    store = SkillStore(tmp_path)
-    for _ in range(46):
-        assert store._facts.claim_inference_call(reserve=2)
-    assert not store._facts.claim_inference_call(reserve=2)
-    today = int(time.time() // DAY)
-    assert store._facts.inference_budget_spent_days() == [today]
-    detail = memory_health.check(store)["signals"][0]["detail"]
-    assert detail["budget_spent_days_3d"] == 1 and detail["budget_skips_3d"] == 0
 
 
 def test_clipping_keeps_the_head_and_the_tail():

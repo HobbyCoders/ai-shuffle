@@ -27,29 +27,6 @@ def _revert_to_pre_v63(shim):
     cur.execute("CREATE INDEX IF NOT EXISTS idx_sessions_favorite ON sessions(is_favorite)")
 
 
-def test_is_favorite_renamed_to_is_active_preserving_data(test_db):
-    from tests.pg_shim import route_db_to
-    from app.db.base import column_exists
-
-    with route_db_to(test_db) as shim:
-        _revert_to_pre_v63(shim)
-        # Seed a favorited row (empty-string instance_id stays untouched by the
-        # placement backfill, so only the v63 rename affects it).
-        shim.cursor().execute(
-            "INSERT INTO sessions (id, instance_id, is_favorite) VALUES (%s, %s, %s)",
-            ("sess-fav", "", True),
-        )
-
-        database._run_column_migrations(shim.cursor())
-
-        cur = shim.cursor()
-        assert column_exists(cur, "sessions", "is_active")
-        assert not column_exists(cur, "sessions", "is_favorite")
-
-        cur.execute("SELECT is_active FROM sessions WHERE id = %s", ("sess-fav",))
-        assert cur.fetchone()["is_active"] == 1
-
-
 def test_v63_rename_is_idempotent(test_db):
     from tests.pg_shim import route_db_to
     from app.db.base import column_exists

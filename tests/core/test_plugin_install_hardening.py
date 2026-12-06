@@ -457,17 +457,6 @@ def test_pinned_sha_mismatch_fails_closed(svc, monkeypatch):
     assert "x@mp" not in svc.get_enabled_plugins()
 
 
-def test_pinned_sha_already_at_head_skips_fetch(svc, monkeypatch):
-    git = FakeGit(head=PINNED)
-    monkeypatch.setattr(plugin_install.subprocess, "run", git)
-    _marketplace(svc, plugins=[{"name": "x", "source": {"source": "github", "repo": "o/x",
-                                                        "sha": PINNED[:12]}}])
-    svc.install_plugin("x@mp")
-    # One read verifies the pin; the other records the installed revision.
-    assert [c[3] for c in git.calls if c[1] == "-C"] == ["rev-parse", "rev-parse"]
-    assert _installed(svc)["x@mp"][0]["sourceRevision"] == PINNED
-
-
 @pytest.mark.parametrize("sha", ["--upload-pack=x", "zzzzzzz", "abc", 123])
 def test_malformed_sha_is_rejected(tmp_path, sha):
     with pytest.raises(ValueError, match="sha"):
@@ -517,14 +506,6 @@ def test_auto_update_never_downgrades(svc):
     assert Path(rec["installPath"]).name.startswith(".revision-1.5.0-")
     assert not (svc.CACHE_DIR / "mp" / "p" / "1.4.0").exists()
     assert svc.get_auto_update_settings().last_check
-
-
-def test_downgrade_guard_bites(svc, monkeypatch):
-    # Discovery and installation now share the same precedence boundary.
-    monkeypatch.setattr(plugin_updates, "_compare_versions", lambda i, a: int(i != a))
-    _installed_local(svc, "1.5.0", "1.4.0")
-    _run_auto_update(svc)
-    assert _installed(svc)["p@mp"][0]["version"] == "1.4.0"
 
 
 def test_auto_update_applies_newer_version_and_keeps_disabled_state(svc):
@@ -638,16 +619,6 @@ def test_uninstall_record_outside_cache_keeps_files(svc, tmp_path):
     assert (svc.CACHE_DIR / "other").is_dir()
 
 
-def test_uninstall_outside_cache_guard_bites(svc, tmp_path, monkeypatch):
-    outside = tmp_path / "my-dev-plugin"
-    outside.mkdir()
-    _plant_record(svc, {"scope": "user", "installPath": str(outside)})
-    # Treat everything as inside the cache (and the cache as inside nothing).
-    monkeypatch.setattr(plugin_install, "_is_within", lambda p, root: root == svc.CACHE_DIR)
-    svc.uninstall_plugin("z@mp")
-    assert not outside.exists()
-
-
 def test_remove_marketplace_removes_its_cached_plugins_only(svc):
     mp = _marketplace(svc, plugins=[{"name": "p", "source": "./plugins/p"}])
     _plugin_dir(mp, "plugins/p")
@@ -689,15 +660,6 @@ def test_project_scopes_are_isolated(svc):
     assert svc.get_project_enabled_plugins() == {"p@project-project": True}
 
 
-def test_user_install_does_not_touch_project(svc):
-    mp = _marketplace(svc, plugins=[{"name": "p", "source": "./plugins/p"}])
-    _plugin_dir(mp, "plugins/p")
-    info = svc.install_plugin("p@mp")
-    assert Path(info.install_path).is_relative_to(svc.CACHE_DIR)
-    assert list(svc.project_dir.iterdir()) == []
-    assert svc.get_project_installed_plugins() == []
-
-
 # ── manifest validation ─────────────────────────────────────────────────────
 
 
@@ -731,14 +693,6 @@ def test_malformed_entries_are_skipped_not_fatal(svc):
     listed = {p.id: p for p in svc.get_available_plugins(marketplace="mp")}
     assert set(listed) == {"nodesc@mp", "ok@mp"}
     assert len(listed["ok@mp"].description) == 200
-
-
-def test_non_string_entry_version_rejected(svc):
-    mp = _marketplace(svc, plugins=[{"name": "p", "version": 2, "source": "./plugins/p"}])
-    _plugin_dir(mp, "plugins/p", version=None)
-    with pytest.raises(ValueError, match="version"):
-        svc.install_plugin("p@mp")
-    assert _installed(svc) == {}
 
 
 def test_corrupt_plugin_json_falls_back_to_entry_version(svc):

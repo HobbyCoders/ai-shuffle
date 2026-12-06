@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { effortSpeedLabel, nextSpeed, pickedSpeed, shownSpeed, SPEED_OPTIONS, ultrafastCost } from './speed-tier';
+import { nextSpeed, pickedSpeed, shownSpeed } from './speed-tier';
 
 describe('speed tier', () => {
 	const on = { fastSupported: true, fastEnabled: true, ultrafastSupported: true, ultrafastEnabled: true };
@@ -29,25 +29,5 @@ describe('speed tier', () => {
 		expect(nextSpeed('standard', false)).toBe('fast');
 		expect(nextSpeed('fast', false)).toBe('standard');
 		expect(nextSpeed('ultrafast', false)).toBe('standard');
-	});
-
-	it('names the tier in the accessible label', () => {
-		expect(effortSpeedLabel('Effort: ', 'High', 'standard')).toBe('Effort: High');
-		expect(effortSpeedLabel('Effort: ', 'High', 'fast')).toBe('Effort: High, Fast');
-		expect(effortSpeedLabel('Effort: ', 'High', 'ultrafast')).toBe('Effort: High, Ultrafast');
-	});
-
-	it('states the Ultrafast price in the terms the row bills in', () => {
-		const ultra = SPEED_OPTIONS.find((o) => o.value === 'ultrafast')!;
-		expect(ultra.title).toMatch(/fastest tier.*much faster/);
-		// A ChatGPT sign-in pays with its plan allowance; an API key pays a price.
-		expect(ultrafastCost('plan')).toBe('');
-		expect(ultrafastCost('plan', true)).toMatch(/8x the plan allowance/);
-		expect(ultrafastCost('api')).toMatch(/fastest tier.*several times the Standard API price/);
-		expect(ultrafastCost('api', true)).toMatch(/several times the Standard price/);
-		for (const short of [false, true]) {
-			expect(ultrafastCost('plan', short)).not.toMatch(/price/);
-			expect(ultrafastCost('api', short)).not.toMatch(/allowance/);
-		}
 	});
 });

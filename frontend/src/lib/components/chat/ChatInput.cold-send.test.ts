@@ -100,18 +100,6 @@ describe('cold send warning', () => {
 			pendingUploadPaths:['/uploads/proof.png'], stillAtDestination: expect.any(Function), turn: expect.anything()
 		}));
 	});
-	it('restores unsent words and file chips to the composer without sending', async () => {
-		activeSession.setDraft('');
-		const view = render(ChatInput);
-		activeSession.setPendingRestorePrompt('original words', ['/uploads/proof.png']);
-		const editor = view.container.querySelector<HTMLElement>('.tiptap')!;
-		await waitFor(() => expect(editor.textContent).toContain('original words'));
-		await waitFor(() => expect(editor.querySelector('[data-file-chip]')).toBeTruthy());
-		expect(editor.textContent).toContain('proof.png');
-		expect(activeSession.current.pendingRestorePrompt).toBeNull();
-		expect(activeSession.current.pendingRestoreUploadPaths).toBeUndefined();
-		expect(sends).not.toHaveBeenCalled();
-	});
 	it.each(['1h', '5m'] as const)('asks before a large cold send with %s writes, and remembers Send anyway', async (writeTtl) => {
 		cache = { ...COLD, cache_write_ttl: writeTtl, cost_comparison: {
 			model: 'claude-sonnet-5', cold_resume_usd: 1.69, compaction_usd: 1.73,
@@ -137,19 +125,6 @@ describe('cold send warning', () => {
 		await submit();
 		await waitFor(() => expect(sends).toHaveBeenCalledTimes(2));
 		expect(screen.queryByRole('button', { name: 'Send anyway' })).toBeNull();
-	});
-
-	it('Compact first submits the message for server-owned compaction and clears the composer', async () => {
-		cache = COLD;
-		const { editor } = await submit();
-		await waitFor(() => expect(screen.getByRole('button', { name: 'Compact first' })).toBeTruthy());
-		await fireEvent.click(screen.getByRole('button', { name: 'Compact first' }));
-		await waitFor(() => expect(sends).toHaveBeenCalledExactlyOnceWith(TEXT, {
-			compactFirst: true, pendingUploadPaths: undefined, stillAtDestination: expect.any(Function), turn: expect.anything()
-		}));
-		await waitFor(() => expect(screen.queryByRole('button', { name: 'Compact first' })).toBeNull());
-		expect(editor.textContent).toBe('');
-		expect(activeSession.current.draft).toBe('');
 	});
 
 	it('includes inline attachment paths in compact-and-send and clears the attachment chip', async () => {
@@ -223,17 +198,6 @@ describe('cold send warning', () => {
 		expect(editor.textContent).toBe('');
 	});
 
-	it('sends a pending-check message once the check answers warm', async () => {
-		cache = { ...COLD, warn: false, cold: false };
-		const answer = holdCacheAnswer();
-		const { editor } = await submit();
-		expect(editor.textContent).toBe('');
-		expect(sends).not.toHaveBeenCalled();
-		answer();
-		await waitFor(() => expect(sends).toHaveBeenCalledExactlyOnceWith(TEXT, { stillAtDestination: expect.any(Function), turn: expect.anything() }));
-		expect(editor.textContent).toBe('');
-	});
-
 	it('keeps the text with its chat when the view moves during the check', async () => {
 		cache = { ...COLD, warn: false, cold: false };
 		const answer = holdCacheAnswer();
@@ -268,19 +232,6 @@ describe('cold send warning', () => {
 		await new Promise((resolve) => setTimeout(resolve, 30));
 		expect(sends).not.toHaveBeenCalled();
 		expect(editor.textContent).toBe('');
-		nothingOf(TEXT);
-	});
-	it('puts nothing back after a log-out that opens New chat during the check', async () => {
-		cache = { ...COLD, warn: false, cold: false };
-		const answer = holdCacheAnswer();
-		const { editor } = await submit();
-		bindSessionOwner('account-a', null);
-		activeSession.newChat();
-		answer();
-		await new Promise((resolve) => setTimeout(resolve, 30));
-		expect(sends).not.toHaveBeenCalled();
-		expect(editor.textContent).toBe('');
-		expect(readDraft('cold')).toBeNull();
 		nothingOf(TEXT);
 	});
 

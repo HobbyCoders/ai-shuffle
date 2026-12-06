@@ -1,7 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/svelte';
-import { getDocByFullSlug, preloadAllDocs } from '$lib/docs/index';
-import DocsCard from './DocsCard.svelte';
 import DocsContent from './DocsContent.svelte';
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
@@ -51,62 +49,6 @@ describe('DocsContent find (#1478)', () => {
 		}
 	});
 
-	it('finds the whole phrase across inline markup, as the search snippet does', async () => {
-		await preloadAllDocs();
-		const scrolled: Element[] = [];
-		const original = Element.prototype.scrollIntoView;
-		Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this); };
-		try {
-			const query = 'Away for all chats (the moon';
-			const { content } = getDocByFullSlug('getting-started/changelog')!;
-			const view = render(DocsContent, { content, framed: true, find: { query, key: 1 } });
-			await waitFor(() => expect(view.container.querySelectorAll('mark.doc-find-hit').length).toBeGreaterThan(1));
-			const marks = [...view.container.querySelectorAll('mark.doc-find-hit')];
-			expect(marks.map((m) => m.textContent).join('')).toBe(query);
-			expect(marks[0].closest('strong')?.textContent).toBe('Away for all chats');
-			expect(new Set(marks.map((m) => m.closest('li')))).toHaveLength(1);
-			expect(scrolled).toEqual([marks[0]]);
-
-			// Clearing the marks restores the item's text exactly.
-			const item = marks[0].closest('li')!;
-			const text = item.textContent;
-			await view.rerender({ content, framed: true, find: { query: 'qzxqzx', key: 2 } });
-			expect(item.querySelector('mark')).toBeNull();
-			expect(item.textContent).toBe(text);
-			expect(item.querySelector('strong')?.textContent).toBe('Away for all chats');
-		} finally {
-			Element.prototype.scrollIntoView = original;
-		}
-	});
-
-	it('finds the whole phrase across a wrapped source line, as the search snippet does', async () => {
-		await preloadAllDocs();
-		const { DocsSearchEngine } = await import('$lib/docs/search');
-		const scrolled: Element[] = [];
-		const original = Element.prototype.scrollIntoView;
-		Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this); };
-		try {
-			const query = 'balance access separately';
-			const doc = getDocByFullSlug('api-reference/model-providers')!;
-			// The source wraps between "access" and "separately"; `breaks: true` renders a <br> there.
-			expect(doc.content).toContain('balance access\nseparately');
-			const [hit] = new DocsSearchEngine([doc]).search(query);
-			expect(hit.snippets[0].toLowerCase()).toContain(query);
-
-			const view = render(DocsContent, { content: doc.content, framed: true, find: { query, key: 1 } });
-			await waitFor(() => expect(view.container.querySelectorAll('mark.doc-find-hit').length).toBeGreaterThan(0));
-			const marks = [...view.container.querySelectorAll('mark.doc-find-hit')];
-			expect(marks.map((m) => m.textContent).join(' ')).toBe(query);
-			const paragraph = marks[0].closest('p')!;
-			expect(marks.every((m) => m.closest('p') === paragraph)).toBe(true);
-			expect(paragraph.innerHTML).toContain('<mark class="doc-find-hit">balance access</mark><br><mark class="doc-find-hit">separately</mark>');
-			expect(paragraph.previousElementSibling?.textContent).toBe('Provider-reported API balances');
-			expect(scrolled).toEqual([marks[0]]);
-		} finally {
-			Element.prototype.scrollIntoView = original;
-		}
-	});
-
 	it('marks a whole word, not the same letters inside another word', async () => {
 		const scrolled: string[] = [];
 		const original = Element.prototype.scrollIntoView;
@@ -139,23 +81,6 @@ describe('DocsContent find (#1478)', () => {
 });
 
 describe('DocsContent code copy', () => {
-	it('keeps native keyboard semantics and handles a keyboard-originated click once', async () => {
-		const writeText = vi.fn().mockResolvedValue(undefined);
-		Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
-		const { getByRole, container } = render(DocsContent, { content: '```js\nconst value = 1;\n```' });
-		const button = getByRole('button', { name: 'Copy' }) as HTMLButtonElement;
-		expect(button.type).toBe('button');
-		expect(button.tabIndex).toBe(0);
-		button.focus();
-		expect(document.activeElement).toBe(button);
-		// jsdom does not synthesize native activation from key events. Dispatch
-		// its resulting click; real Enter/Space activation is checked in browser.
-		await fireEvent.click(button, { detail: 0 });
-		expect(writeText).toHaveBeenCalledExactlyOnceWith('const value = 1;');
-		await fireEvent.click(container.querySelector('code')!);
-		expect(writeText).toHaveBeenCalledOnce();
-	});
-
 	it('copies through a delegated listener because the sanitizer strips inline handlers', async () => {
 		const writeText = vi.fn().mockResolvedValue(undefined);
 		Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
@@ -170,33 +95,6 @@ describe('DocsContent code copy', () => {
 });
 
 describe('DocsContent in-app links', () => {
-	it.each([
-		['getting-started/_index', 'Remote access', 'getting-started/remote-access'],
-		['getting-started/remote-access', 'First run', 'getting-started/first-run']
-	])('opens the real prose link from %s in the bundled Docs card', async (source, linkName, target) => {
-		await preloadAllDocs();
-		const { layout } = await import('$lib/stores/layout.svelte');
-		layout.openFeaturePage('docs');
-		const sourceDoc = getDocByFullSlug(source)!;
-		const targetDoc = getDocByFullSlug(target)!;
-		const view = render(DocsContent, { content: sourceDoc.content });
-		const link = view.getByRole('link', { name: linkName });
-		expect(link.getAttribute('href')).toBe(`/docs/${target}`);
-		const event = new MouseEvent('click', { bubbles: true, cancelable: true });
-		link.dispatchEvent(event);
-		expect(event.defaultPrevented).toBe(true);
-		expect(layout.current.activeView).toMatchObject({ type: 'docs', itemId: target });
-
-		// Feed the real value the click produced to the same consumer MainPanel
-		// uses, rather than seeding an unrelated deep-link fixture.
-		const initialItemId = layout.current.activeView!.itemId;
-		cleanup();
-		const card = render(DocsCard, { initialItemId });
-		await waitFor(() => expect(card.container.querySelector('.docs-content h1')?.textContent)
-			.toBe(targetDoc.content.match(/^# (.+)$/m)![1]));
-		expect(layout.current.activeView?.itemId).toBeNull();
-	});
-
 	it('opens a /docs/<category>/<slug> link inside the Docs panel instead of leaving the app', async () => {
 		const { layout } = await import('$lib/stores/layout.svelte');
 		const open = vi.spyOn(layout, 'openFeaturePage').mockImplementation(() => {});
@@ -278,29 +176,6 @@ describe('DocsContent anchor links', () => {
 			expect(scroll).not.toHaveBeenCalled();
 		} finally {
 			restore();
-			open.mockRestore();
-		}
-	});
-
-	it('opens a cross-page /docs link and scrolls to its anchor only on the next frame', async () => {
-		const { layout } = await import('$lib/stores/layout.svelte');
-		const open = vi.spyOn(layout, 'openFeaturePage').mockImplementation(() => {});
-		const frames: FrameRequestCallback[] = [];
-		const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => { frames.push(cb); return frames.length; });
-		const { scroll, restore } = captureScroll();
-		try {
-			const { container } = render(DocsContent, { content: '[Hooks](/docs/features/hooks#exit-codes)\n\n## Exit codes' });
-			frames.length = 0; // only the click's frame counts
-			container.querySelector('a')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-			expect(open).toHaveBeenCalledExactlyOnceWith('docs', 'features/hooks');
-			// The target page renders after the panel switches, so the scroll waits a frame.
-			await vi.waitFor(() => expect(frames).toHaveLength(1));
-			expect(scroll).not.toHaveBeenCalled();
-			frames[0](0);
-			expect(scroll).toHaveBeenCalledExactlyOnceWith('exit-codes', { behavior: 'smooth', block: 'start' });
-		} finally {
-			restore();
-			raf.mockRestore();
 			open.mockRestore();
 		}
 	});

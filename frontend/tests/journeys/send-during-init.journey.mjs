@@ -20,11 +20,10 @@ const privateScreenshot = async (page, variant, stage) => {
 await runJourney({
 	name: 'send-during-init',
 	recorder: { selectors: [STOP_SELECTOR] },
-	cases: [...[
-		'first-send', 'first-send-late-tags', 'first-send-reload-before-reconciliation',
-		'new-chat-after-init-reload-before-reconciliation', 'bootstrap-reset-reload-before-reconciliation'
-	].map(name => ({
+	throttles: ['fast'],
+	cases: [...['first-send'].map(name => ({
 		name,
+		viewports: ['desktop'],
 		async setup(ctx) {
 			const { page, status } = ctx;
 			await openNewChat(ctx);

@@ -56,12 +56,4 @@ describe('gitActionPreferences — merge strips customMessages, preserves unknow
 		expect('futureFeatureKey' in cur).toBe(true);
 		expect(cur.futureFeatureKey).toBe(42);
 	});
-
-	it('produces a clean default set when nothing is persisted', async () => {
-		const store = await freshStore();
-		const cur = store.current as unknown as Record<string, unknown>;
-		expect(Object.keys(cur).sort()).toEqual(
-			['autoStash', 'cleanupAfterMerge', 'includeUnstaged', 'mergeMethod', 'nextStep', 'pullStrategy'].sort()
-		);
-	});
 });

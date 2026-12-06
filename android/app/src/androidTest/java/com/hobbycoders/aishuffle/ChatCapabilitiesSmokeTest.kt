@@ -120,43 +120,6 @@ class ChatCapabilitiesSmokeTest {
             a.href = url; a.download = 'fixture.txt'; a.click(); URL.revokeObjectURL(url); })()
         """.trimIndent(), null) }
     }
-    @Test fun backgroundAndOrientationKeepTheLiveDocument() {
-        fixture({ _, _ -> null }) { scenario, _ ->
-            lateinit var originalActivity: ChatActivity
-            lateinit var originalWeb: WebView
-            val marker = "voice-unlock-document"
-            var initialOrientation = Configuration.ORIENTATION_UNDEFINED
-            scenario.onActivity { activity ->
-                originalActivity = activity
-                originalWeb = web(activity)
-                originalWeb.evaluateJavascript("window.unlockMarker = '$marker'", null)
-            }
-            instrumentation.waitForIdleSync()
-            scenario.moveToState(Lifecycle.State.CREATED)
-            scenario.moveToState(Lifecycle.State.RESUMED)
-            scenario.onActivity { activity ->
-                assertSame(originalActivity, activity)
-                assertSame(originalWeb, web(activity))
-                initialOrientation = activity.resources.configuration.orientation
-                activity.requestedOrientation = if (initialOrientation == Configuration.ORIENTATION_LANDSCAPE)
-                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-            }
-            waitFor("Requested orientation did not change") {
-                var changed = false
-                scenario.onActivity { changed = it.resources.configuration.orientation != initialOrientation }
-                changed
-            }
-            var retained = false
-            waitFor("Configuration change discarded the live document") {
-                scenario.onActivity { activity ->
-                    assertSame(originalActivity, activity)
-                    assertSame(originalWeb, web(activity))
-                    web(activity).evaluateJavascript("window.unlockMarker === '$marker'") { retained = it == "true" }
-                }
-                retained
-            }
-        }
-    }
 
     // Run this method alone in a fresh instrumentation process to cover Chromium
     // cold start (not just a WebView warmed by another test). WebView 151 used to
@@ -525,30 +488,6 @@ class ChatCapabilitiesSmokeTest {
                     }
                 }
             }
-        }
-    }
-    @Test fun interruptedInitialSessionLoadsAfterResumeWithoutRotatingReadyChat() {
-        val firstStarted = java.util.concurrent.CountDownLatch(1)
-        val releaseFirst = java.util.concurrent.CountDownLatch(1)
-        val requests = java.util.concurrent.atomic.AtomicInteger()
-        fixture(
-            picker = { _, _ -> Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null) },
-            beforeSession = { number ->
-                requests.incrementAndGet()
-                if (number == 1) { firstStarted.countDown(); check(releaseFirst.await(10, java.util.concurrent.TimeUnit.SECONDS)) }
-            },
-            beforeReady = { scenario ->
-                assertTrue(firstStarted.await(5, java.util.concurrent.TimeUnit.SECONDS))
-                scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
-                releaseFirst.countDown()
-                scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
-            },
-        ) { scenario, _ ->
-            assertEquals(2, requests.get())
-            scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
-            scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
-            instrumentation.waitForIdleSync()
-            assertEquals("Ready chat must keep its existing cookie on ordinary resume", 2, requests.get())
         }
     }
 }

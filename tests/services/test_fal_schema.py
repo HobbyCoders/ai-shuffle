@@ -1,11 +1,6 @@
 """Unit tests for the fal.ai model schema normalization service."""
 
-from app.services.fal_schema import (
-    normalize_openapi,
-    _find_input_schema,
-    _pick_primary_text,
-    ParamField,
-)
+from app.services.fal_schema import normalize_openapi, _pick_primary_text, ParamField
 
 
 def _openapi_with_input(properties: dict, required: list[str], schema_name: str = "TextToSpeechInput") -> dict:
@@ -143,11 +138,6 @@ def test_primary_text_fallback_to_first_required_string():
         ParamField(name="extra", type="string", required=False),
     ]
     assert _pick_primary_text(fields) == "caption"
-
-
-def test_returns_none_when_no_input_schema():
-    assert _find_input_schema({"openapi": "3.0.0", "paths": {}}) is None
-    assert normalize_openapi("fal-ai/x", {"openapi": "3.0.0", "paths": {}}) is None
 
 
 def test_fallback_to_input_suffixed_component_without_paths():

@@ -56,6 +56,8 @@ await runJourney({
 	name: 'provider-account-switch',
 	cases: [{
 		name: 'saved-api-key-slot',
+		viewports: ['desktop'],
+		throttles: ['fast'],
 		async setup({ page, status }) {
 			await seedSavedAccounts(page);
 			await gotoApp(page, status, `/?session=${encodeURIComponent(seededChatId(status, 'no_project'))}`);

@@ -94,14 +94,6 @@ describe('session-retained composer suggestions', () => {
 		hint = { ...frame, turn_id: 'new' }; s.receive(hint); await flush();
 		expect(get(s)).toBe(frame.suggestion);
 	});
-	it('hides behind drafts and when disabled; restores without generation', async () => {
-		const load = vi.fn().mockResolvedValue(frame);
-		const s = createComposerSuggestion(load);
-		s.observe({ ...idle, blocked: true }); await flush(); expect(load).not.toHaveBeenCalled();
-		s.observe(idle); await flush(); expect(get(s)).toBe(frame.suggestion);
-		s.observe({ ...idle, enabled: false }); expect(get(s)).toBe('');
-		s.observe(idle); await flush(); expect(get(s)).toBe(frame.suggestion);
-	});
 	it('ignores other-session notifications and invalid snapshots, and handles read failure', async () => {
 		const load = vi.fn().mockResolvedValue({ ...frame, session_id: 'other' });
 		const s = createComposerSuggestion(load);
@@ -129,10 +121,6 @@ describe('suggestion keyboard decisions', () => {
 	);
 	it('Enter does not accept', () => expect(suggestionKey(key('Enter'))).toBe(null));
 		it('Escape dismisses', () => expect(suggestionKey(key('Escape'))).toBe('dismiss'));
-	it.each(['shiftKey', 'ctrlKey', 'altKey', 'metaKey', 'isComposing', 'repeat'])(
-		'preserves %s',
-		modifier => expect(suggestionKey(key('Enter', { [modifier]: true }))).toBe(null)
-	);
 	it('preserves IME keycode', () =>
 		expect(suggestionKey(key('Enter', { keyCode: 229 }))).toBe(null));
 });

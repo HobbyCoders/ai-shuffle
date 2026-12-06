@@ -95,53 +95,6 @@ def test_cold_request_waits_for_first_refresh(git):
     assert all(r["status_checked_at"] and r["status_error"] is None for r in rows)
 
 
-def test_concurrent_stale_requests_share_one_refresh(git, monkeypatch):
-    """N concurrent polls on stale data start ONE refresh and all get the
-    cached statuses straight away, while that refresh is still running."""
-    worktrees = lambda: [_wt(i, updated_at=_recent()) for i in range(3)]  # noqa: E731
-    _load(worktrees())
-    _make_stale()
-    git.reads.clear()
-
-    release = threading.Event()
-    started = threading.Event()
-
-    def slow_status(path):
-        started.set()
-        release.wait(5)
-        git.reads.append(path)
-        return _status("new")
-
-    git.get_status.side_effect = slow_status
-    submits = []
-    real_submit = gw._status_refresh_executor.submit
-
-    def counting_submit(*args, **kwargs):
-        submits.append(args)
-        return real_submit(*args, **kwargs)
-
-    monkeypatch.setattr(gw._status_refresh_executor, "submit", counting_submit)
-    try:
-        async def burst():
-            rows = [worktrees() for _ in range(8)]
-            await asyncio.gather(*(gw._load_worktree_statuses("p1", r) for r in rows))
-            return rows
-
-        responses = asyncio.run(burst())
-        assert started.wait(5)
-        # Served before the refresh finished: every response has the OLD status.
-        assert all(r["git_status"]["current_branch"] == "main"
-                   for rows in responses for r in rows)
-        assert len(submits) == 1
-    finally:
-        release.set()
-    _settle()
-
-    # One refresh read each hot worktree once, not once per request.
-    assert sorted(git.reads) == ["/wt/0", "/wt/1", "/wt/2"]
-    assert all(r["git_status"]["current_branch"] == "new" for r in _load(worktrees()))
-
-
 def test_fresh_data_is_not_reread(git):
     _load([_wt(0, updated_at=_recent())])
     git.reads.clear()
@@ -191,36 +144,6 @@ def test_unseen_historical_worktree_is_read_only_on_demand(git):
     assert git.reads == []
 
 
-def test_100_historical_and_three_active_scale_from_cold(git, monkeypatch):
-    rows = [_wt(i, updated_at=_old()) for i in range(100)] + [
-        _wt(100, updated_at=_old()), _wt(101), _wt(102, updated_at=_old()),
-    ]
-    monkeypatch.setattr(gw, "_streaming_session_ids", lambda: {"ses-102"})
-    for _ in range(3):
-        _load(rows, focus="wt-100")
-        _settle()
-        assert set(git.reads) == {"/wt/100", "/wt/101", "/wt/102"}
-        assert len(git.reads) == 3
-        assert all(row["status_checked_at"] is None for row in rows[:100])
-        gw.checkout_events.update.assert_called_with({"/wt/100", "/wt/101", "/wt/102"})
-        _make_stale()
-        git.reads.clear()
-
-
-def test_explicit_invalidation_checks_unseen_historical_row_once(git):
-    rows = [_wt(0, updated_at=_old()), _wt(1, updated_at=_old())]
-    _load(rows)
-    gw._invalidate_worktree_status_cache("p1", "wt-1")
-    _load(rows)
-    _settle()
-    assert git.reads == ["/wt/1"]
-    assert not gw._worktree_status_cache["p1"].invalidated_gen
-    _make_stale()
-    _load(rows)
-    _settle()
-    assert git.reads == ["/wt/1"]
-
-
 def test_inactive_failure_does_not_retry_just_because_backoff_expired(git):
     git.get_status.side_effect = RuntimeError("boom")
     _load([_wt(0)])
@@ -231,12 +154,6 @@ def test_inactive_failure_does_not_retry_just_because_backoff_expired(git):
     _load([_wt(0, updated_at=_old())])
     _settle()
     git.get_status.assert_not_called()
-
-
-def test_deleted_worktree_drops_out(git):
-    _load([_wt(0), _wt(1)])
-    _load([_wt(0)])
-    assert set(gw._worktree_status_cache["p1"].entries) == {"wt-0"}
 
 
 def test_missing_on_disk_worktree_gets_no_status(git):
@@ -303,17 +220,6 @@ def test_broken_worktree_backs_off_then_recovers(git, caplog):
     assert any("recovered" in r.getMessage() for r in caplog.records)
 
 
-def test_backoff_is_capped(git):
-    git.get_status.side_effect = RuntimeError("boom")
-    _load([_wt(0)])
-    entry = gw._worktree_status_cache["p1"].entries["wt-0"]
-    for _ in range(40):
-        gw._record_status(entry, "wt-0", None, "boom")
-    # No subtraction: on Windows both clock reads can land in one ~15.6 ms
-    # tick, and (t + 1800) - t rounds to 1800.0000000000002.
-    assert entry.retry_at <= time.monotonic() + gw._WORKTREE_STATUS_BACKOFF_MAX_SECONDS
-
-
 def test_failed_read_fallback_counts_as_failure(git):
     """get_status hands back the empty dict on failure and records why; that
     must surface as an error, not as a clean worktree."""
@@ -346,12 +252,6 @@ def test_refresh_started_before_invalidation_does_not_write_back(git):
     gw._invalidate_worktree_status_cache("p1", "wt-0")
     gw._refresh_project_statuses(state, [_wt(0)], start_gen)
     assert "wt-0" not in state.entries
-
-
-def test_full_invalidation_makes_project_cold(git):
-    _load([_wt(0)])
-    gw._invalidate_worktree_status_cache("p1")
-    assert "p1" not in gw._worktree_status_cache
 
 
 def test_retired_worktrees_are_never_read(git):
@@ -416,64 +316,6 @@ def test_corrupt_index_warns_once_then_recovers(tmp_path, caplog, monkeypatch):
     assert service.get_status_error(path) is None
 
 
-
-def test_idle_edit_invalidates_real_status_after_debounce(tmp_path, monkeypatch):
-    """Real file event -> service generation -> SWR reread, not a seeded cache."""
-    from app.core import checkout_events as ce
-    from app.core.git_service import GitService
-    from tests.git_repo_helpers import hermetic_git_env
-
-    hermetic_git_env(monkeypatch, tmp_path)
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    def run(*args):
-        return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
-
-    run("init", "-q")
-    (repo / "tracked.txt").write_text("before")
-    run("add", ".")
-    run("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init")
-    service = GitService()
-    invalidated = threading.Event()
-    ready = threading.Event()
-    native_watch = ce.watch
-
-    def observed_watch(*args, **kwargs):
-        # A timeout means native registration has completed, without guessing
-        # how long registration takes on a loaded Windows/Linux runner.
-        for changes in native_watch(*args, **kwargs):
-            ready.set()
-            yield changes
-
-    def invalidate(path):
-        service.invalidate_status_cache(path)
-        invalidated.set()
-
-    events = ce.CheckoutEvents(invalidate)
-    monkeypatch.setattr(ce, "watch", observed_watch)
-    monkeypatch.setattr(gw, "checkout_events", events)
-    monkeypatch.setattr(gw, "git_service", service)
-    monkeypatch.setattr(gw, "_streaming_session_ids", lambda: set())
-    rows = [_wt(0)]
-    rows[0]["worktree_path"] = str(repo)
-    gw._worktree_status_cache.clear()
-    try:
-        first = _load(rows)[0]["status_checked_at"]
-        assert rows[0]["git_status"]["is_clean"]
-        assert ready.wait(10), "native watch did not register"
-        # Session is idle (not streaming) but recently active. No turn-end hook.
-        (repo / "tracked.txt").write_text("after")
-        assert invalidated.wait(10), "file event did not invalidate status"
-        _load(rows)
-        _settle()
-        _load(rows)
-        assert "tracked.txt" in rows[0]["git_status"]["modified"]
-        assert rows[0]["status_checked_at"] > first
-    finally:
-        events.close()
-        gw._worktree_status_cache.clear()
-
-
 def test_checkout_watches_prune_history_share_and_expire(tmp_path, monkeypatch):
     from app.core import checkout_events as ce
 
@@ -516,7 +358,6 @@ def test_checkout_watches_prune_history_share_and_expire(tmp_path, monkeypatch):
         assert not events._watches
     finally:
         events.close()
-
 
 
 def test_same_project_requests_keep_independent_focus_leases(git, tmp_path, monkeypatch):

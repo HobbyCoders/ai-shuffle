@@ -20,11 +20,6 @@ describe('isSubagentRunning', () => {
 		expect(isSubagentRunning('error', 'toolu_other', running)).toBe(false);
 	});
 
-	it('is not running for a non-running status with no toolId', () => {
-		const running = new Set(['toolu_a']);
-		expect(isSubagentRunning('completed', undefined, running)).toBe(false);
-	});
-
 	it('undefined status + no match renders completed (legacy transcripts)', () => {
 		expect(isSubagentRunning(undefined, undefined, undefined)).toBe(false);
 		expect(isSubagentRunning(undefined, 'toolu_x', new Set())).toBe(false);

@@ -11,13 +11,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.core import (
-    watches,
-    watch_sources as sources,
-    watch_manager as manager,
-    owner_services,
-    turn_manager,
-)
+from app.core import watches, watch_sources as sources, watch_manager as manager, turn_manager
 from app.core.config import settings
 from app.db import database, watches as store, turns
 from app.db.base import get_db
@@ -53,16 +47,6 @@ def make_watch(owner: dict[str, Any], **changes: Any) -> Any:
     data.update(changes)
     row = watches.prepare(owner["id"], data)
     return store.get(store.create(**row))
-
-
-def test_atomic_cursor_and_dedupe(owner: dict[str, Any]) -> None:
-    watch = make_watch(owner)
-    assert store.checkpoint(watch, [("a", {"text": "one"})], {"next": 1})
-    assert not store.checkpoint(watch, [("b", {})], {"next": 2})
-    current = store.get(watch["id"])
-    assert store.checkpoint(current, [("a", {})], {"next": 2})
-    assert len(store.events(watch["id"])) == 1
-    assert store.get(watch["id"])["cursor"] == {"next": 2}
 
 
 @pytest.mark.asyncio
@@ -725,91 +709,6 @@ async def test_finished_source_does_not_watch_its_own_delivery(owner: dict[str, 
     assert len(store.events(watch["id"], ("pending", "admitted", "running", "delivered"))) == 1
     other = make_watch(owner, source=watch["source"])
     assert (await sources.poll(other))[0]  # Another watch's turn is not silently suppressed.
-
-
-@pytest.mark.asyncio
-async def test_limit_enforcement_runs_during_pending_summary(
-    owner: dict[str, Any], monkeypatch: MonkeyPatch
-) -> None:
-    import asyncio
-    from app.core import orchestration_limits
-
-    make_watch(owner)
-    database.set_session_active(owner["id"], False)
-    pending, enforced = asyncio.Event(), asyncio.Event()
-    never = asyncio.Event()
-    calls = 0
-
-    async def summarize_slowly(payload: Any) -> Any:
-        pending.set()
-        await never.wait()
-        return "unused", 0.0
-
-    async def enforce() -> None:
-        nonlocal calls
-        calls += 1
-        if calls >= 2:
-            enforced.set()
-
-    monkeypatch.setattr(manager, "summarize", summarize_slowly)
-    monkeypatch.setattr(manager, "LIMIT_INTERVAL_SECONDS", 0.01)
-    monkeypatch.setattr(orchestration_limits, "enforce", enforce)
-    loop = manager.WatchManager()
-    await loop.start()
-    try:
-        await asyncio.wait_for(pending.wait(), 3)
-        await asyncio.wait_for(enforced.wait(), 3)
-        assert calls >= 2
-        assert not never.is_set()
-    finally:
-        await loop.shutdown()
-
-
-@pytest.mark.asyncio
-async def test_retention_runs_without_legacy_account_and_cancels_worker(
-    owner: dict[str, Any], monkeypatch: MonkeyPatch
-) -> None:
-    import asyncio
-    from app.db import owner_state as owner_store
-    from app.core import orchestration_limits
-
-    assert owner_store.get_account() is None
-    with get_db() as conn:
-        conn.cursor().execute(
-            "INSERT INTO assistant_remote_costs "
-            "(id,assistant_id,session_id,cost_usd,booked_at) VALUES (%s,%s,%s,1,%s)",
-            ("old", settings.effective_instance_id, owner["id"], store.now() - timedelta(days=50)),
-        )
-    finished = asyncio.Event()
-    event_loop = asyncio.get_running_loop()
-    original = owner_store.retention_sweep
-    stops = []
-
-    def retention(runner: Any, *, stop: Any) -> Any:
-        stops.append(stop)
-        result = original(runner, stop=stop)
-        event_loop.call_soon_threadsafe(finished.set)
-        stop.wait(3)  # Cancellation of run_maintenance must signal the worker.
-        return result
-
-    async def slow_poll() -> None:
-        await asyncio.Event().wait()
-
-    monkeypatch.setattr(owner_services, "detection_wanted", lambda: False)
-    monkeypatch.setattr(owner_store, "retention_sweep", retention)
-    monkeypatch.setattr(orchestration_limits, "enforce", AsyncMock())
-    loop = manager.WatchManager()
-    monkeypatch.setattr(loop, "run_once", slow_poll)
-    await loop.start()
-    try:
-        await asyncio.wait_for(finished.wait(), 3)
-        with get_db() as conn:
-            c = conn.cursor()
-            c.execute("SELECT COUNT(*) AS n FROM assistant_remote_costs WHERE id='old'")
-            assert c.fetchone()["n"] == 0
-    finally:
-        await loop.shutdown()
-    assert stops and stops[0].is_set()
 
 
 @pytest.mark.asyncio

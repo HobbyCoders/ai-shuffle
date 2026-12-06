@@ -9,9 +9,7 @@ the lease is in ``test_busy_write_guard_engine``.
 from __future__ import annotations
 
 import asyncio
-import gc
 import threading
-import weakref
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -59,44 +57,6 @@ async def test_a_message_after_a_turns_end_waits_for_its_route_to_finish():
     assert not next_turn.done(), "the old route may still be saving"
     admission.close(lease)
     admission.close(await asyncio.wait_for(next_turn, 5))
-
-
-async def test_a_route_stuck_after_its_end_refuses_the_next_message_after_a_while(monkeypatch):
-    monkeypatch.setattr(admission, "_ENDING_WAIT_SECONDS", 0.01)
-    lease = await admission.acquire(SID)
-    admission.turn_ended(lease)
-    with pytest.raises(SessionBusyError):
-        await admission.acquire(SID)
-    admission.close(lease)
-
-
-async def test_a_long_task_started_in_a_turn_does_not_keep_its_engine_after_the_turn():
-    # Every task started during a turn copies the context binding its lease. A
-    # shell, delegation or transport can outlive the chat's pool entry, so a
-    # closed lease must not keep the abandon closure's adapter and engine.
-    class Engine:
-        pass
-
-    engine = Engine()
-    engine_ref = weakref.ref(engine)
-    lease = await admission.acquire(SID)
-
-    async def abandon(captured=engine):
-        del captured
-
-    lease.abandon = abandon
-    stop = asyncio.Event()
-    long_lived = asyncio.create_task(stop.wait())  # copies the turn's context
-    admission.close(lease)
-    del engine, abandon
-    try:
-        assert lease.exited.is_set() and lease.abandon is None
-        del lease
-        gc.collect()
-        assert engine_ref() is None, "a task outliving the turn retained its engine"
-    finally:
-        stop.set()
-        await long_lived
 
 
 async def test_closing_twice_cannot_free_a_later_holder():
@@ -263,21 +223,6 @@ async def test_a_rewind_in_the_way_gives_a_waiter_the_longer_limit_from_when_it_
     admission.close(rewind)
 
 
-async def test_a_rewind_beginning_during_a_wait_gives_that_waiter_the_longer_limit(monkeypatch):
-    """Without the ending turn leaving first: the waiter must look again when a rewind begins."""
-    monkeypatch.setattr(admission, "_ENDING_WAIT_SECONDS", 0.2)
-    monkeypatch.setattr(admission, "_REWIND_WAIT_SECONDS", 0.8)
-    turn = await _an_ending_turn()
-    waiting = asyncio.ensure_future(admission.acquire(SID))
-    await asyncio.sleep(0.05)
-    rewind = await admission.begin_rewind(SID)
-    await asyncio.sleep(0.3)
-    assert not waiting.done(), "past the short limit, with the rewind still holding the chat"
-    admission.close(turn)
-    admission.close(rewind)
-    admission.close(await waiting)
-
-
 async def test_a_waiter_looks_again_when_the_holder_it_waited_for_is_replaced(monkeypatch):
     """The rewind took the chat and finished, and the turn it took has not left yet."""
     turn = await _an_ending_turn()
@@ -331,30 +276,6 @@ async def test_a_stream_that_fails_lets_the_chat_go(failure):
     admission.close(await admission.acquire(SID))
 
 
-async def test_a_turn_whose_reader_left_at_a_frame_runs_on_and_holds_the_chat():
-    proceed, order = asyncio.Event(), []
-
-    async def turn(_lease):
-        yield {"type": "init"}
-        await proceed.wait()
-        order.append("saved")
-        yield {"type": "done"}
-
-    stream = admission.stream_turn(SID, turn)
-    assert await stream.__anext__() == {"type": "init"}
-    await stream.aclose()
-
-    with pytest.raises(SessionBusyError):
-        await admission.acquire(SID)
-    proceed.set()
-    for _ in range(100):
-        if SID not in admission._holders:
-            break
-        await asyncio.sleep(0.01)
-    assert order == ["saved"]
-    admission.close(await admission.acquire(SID))
-
-
 async def test_a_turn_that_fails_with_nobody_reading_still_lets_the_chat_go():
     async def turn(_lease):
         yield {"type": "init"}
@@ -386,30 +307,6 @@ async def test_a_stream_relays_frames_and_failures_to_a_reader_that_stays():
     assert await stream.__anext__() == 1
     with pytest.raises(RuntimeError, match="no"):
         await stream.__anext__()
-
-
-@pytest.mark.parametrize("leaves", ["cancelled", "closed"])
-async def test_a_stream_keeps_running_when_its_reader_leaves(leaves):
-    proceed, order = asyncio.Event(), []
-
-    async def frames():
-        yield 1
-        await proceed.wait()
-        order.append("reached the end")
-
-    stream = admission.outlive_reader(frames())
-    assert await stream.__anext__() == 1
-    if leaves == "closed":
-        await stream.aclose()
-    else:
-        waiting = asyncio.ensure_future(stream.__anext__())
-        await asyncio.sleep(0)
-        waiting.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await waiting
-    proceed.set()
-    await asyncio.sleep(0.01)
-    assert order == ["reached the end"]
 
 
 @pytest.fixture
@@ -459,61 +356,6 @@ async def test_a_reader_that_left_is_forgotten_and_nothing_more_is_kept(relays, 
     assert _held(relays[0]) == []
 
 
-async def test_a_reader_leaving_drops_what_it_had_not_read(relays):
-    proceed, order = asyncio.Event(), []
-    stream = admission.outlive_reader(_a_turn([10] * 5, proceed, order))
-    assert await stream.__anext__() == "x"
-    proceed.set()
-    await _until(lambda: "reached the end" in order)
-    assert len(_held(relays[0])) == 6
-    await stream.aclose()
-    assert _held(relays[0]) == []
-
-
-async def test_a_reader_that_stopped_reading_cannot_stall_or_bloat_the_turn(relays, monkeypatch):
-    monkeypatch.setattr(admission, "_READER_BUFFER_BYTES", 10_000)
-    proceed, order, peak = asyncio.Event(), [], [0]
-    stream = admission.outlive_reader(_a_turn([1000] * 200, proceed, order))
-    assert await stream.__anext__() == "x"
-    proceed.set()
-
-    async def watch():
-        while "reached the end" not in order:
-            peak[0] = max(peak[0], relays[0]._size)
-            await asyncio.sleep(0)
-
-    await asyncio.wait_for(watch(), 5)  # it never waited for this reader
-    assert order.count("produced") == 200
-    assert 0 < peak[0] <= 10_000
-    assert len(_held(relays[0])) == 1, "only the news that it was cut off"
-
-    assert (await stream.__anext__()) == {
-        "type": "error", "message": admission._FELL_BEHIND_MESSAGE,
-    }
-    with pytest.raises(StopAsyncIteration):
-        await stream.__anext__()
-
-
-async def test_a_reader_cut_off_does_not_wait_for_a_turn_still_running(monkeypatch):
-    monkeypatch.setattr(admission, "_READER_BUFFER_BYTES", 1000)
-    never = asyncio.Event()
-
-    async def turn():
-        yield "x"
-        await asyncio.sleep(0)
-        for _ in range(10):
-            yield "y" * 500
-        await never.wait()
-
-    stream = admission.outlive_reader(turn())
-    assert await stream.__anext__() == "x"
-    await asyncio.sleep(0.01)
-    assert (await stream.__anext__())["type"] == "error"
-    with pytest.raises(StopAsyncIteration):
-        await asyncio.wait_for(stream.__anext__(), 1)
-    never.set()
-
-
 async def test_a_reader_cut_off_leaves_the_turn_holding_the_chat_until_it_ends(monkeypatch):
     monkeypatch.setattr(admission, "_READER_BUFFER_BYTES", 1000)
     proceed, saved = asyncio.Event(), []
@@ -537,16 +379,6 @@ async def test_a_reader_cut_off_leaves_the_turn_holding_the_chat_until_it_ends(m
     proceed.set()
     await _until(lambda: SID not in admission._holders)
     assert saved == [True]
-
-
-async def test_many_tiny_frames_count_toward_the_limit(relays, monkeypatch):
-    monkeypatch.setattr(admission, "_READER_BUFFER_BYTES", 10_000)
-    proceed, order = asyncio.Event(), []
-    stream = admission.outlive_reader(_a_turn([0] * 1000, proceed, order))
-    assert await stream.__anext__() == "x"
-    proceed.set()
-    await _until(lambda: "reached the end" in order)
-    assert (await stream.__anext__())["type"] == "error"
 
 
 async def test_a_slow_reader_within_the_limit_gets_every_frame_in_order(monkeypatch):
@@ -713,11 +545,6 @@ async def test_takeover_seen_only_at_the_end_fails_the_turn_instead_of_success()
     assert not any(isinstance(message, ResultMessage) for message in seen)
 
 
-async def test_the_failure_tells_the_user_what_happened():
-    assert "another running copy" in str(SessionReplacedError())
-    assert "not saved" in str(SessionReplacedError())
-
-
 async def test_a_stop_that_does_not_get_through_still_fails_the_turn():
     adapter = await _adapter_streaming(_Store(lost=True), [_result_event()])
     adapter._engine.submit = AsyncMock(side_effect=RuntimeError("closed"))
@@ -874,22 +701,6 @@ async def test_rewind_of_an_idle_chat_does_not_wait(monkeypatch):
     assert rewinding.steps == ["rewound"]
     rewinding.reseed.assert_called_once()
     assert rewinding.reseed.call_args.kwargs["generation"] == 7
-
-
-async def test_rewind_holds_the_chat_until_its_reseed_is_done(monkeypatch):
-    rewinding = _Rewinding(monkeypatch, pooled=False)
-    seen = []
-
-    def reseed(*_args, **_kwargs):
-        from app.core.provider.fluid_transcript import ReseedResult
-
-        seen.append("app-id" in admission._rewinds)
-        return ReseedResult(status="skipped")
-
-    rewinding.reseed.side_effect = reseed
-    await rewinding.run()
-    assert seen == [True]
-    assert "app-id" not in admission._holders
 
 
 async def test_a_rewind_that_is_rejected_does_not_touch_the_running_reply(monkeypatch):

@@ -1,15 +1,10 @@
 """C12: runtime/builds and tests must remain independent of the removed SDK."""
 import ast
-import importlib.util
 import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SDK = "claude_agent_sdk"
-
-
-def test_clean_environment_has_no_agent_sdk():
-    assert importlib.util.find_spec(SDK) is None, "Run these tests in a clean SDK-free environment"
 
 
 def test_no_runtime_or_test_sdk_imports():

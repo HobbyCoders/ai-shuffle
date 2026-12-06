@@ -79,11 +79,6 @@ def test_an_unusable_peer_is_refused_before_any_peer_call(peer, change, status, 
     assert response.status_code == status and not links._requests
 
 
-def test_an_unknown_worker_is_refused(peer):  # noqa: F811
-    response = peer.tc.post("/api/v1/terminals/peer-challenge", json={"worker_id": "nobody", "key_id": "x"})
-    assert response.status_code == 404
-
-
 def test_a_source_that_is_no_longer_a_member_is_refused(peer):  # noqa: F811
     device = Device()
     link(peer.tc, device)

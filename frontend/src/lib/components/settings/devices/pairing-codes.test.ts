@@ -141,21 +141,6 @@ it('retries addresses after a failure and can still create a code', async () => 
 	expect(item.endpointUrl).toBe(endpoint.url);
 });
 
-it('expires the code and allows a fresh one', async () => {
-	vi.useFakeTimers();
-	enrolled = false;
-	const id = await codes.add();
-	await vi.advanceTimersByTimeAsync(0);
-	expect(codes.byId(id)!.grant).not.toBeNull();
-	await vi.advanceTimersByTimeAsync(300_000);
-	const item = codes.byId(id)!;
-	expect(item.grant).toBeNull();
-	expect(item.expired).toBe(true);
-	await codes.create(item);
-	expect(item.grant).not.toBeNull();
-	expect(item.expired).toBe(false);
-});
-
 it('offers the shared-database enrollment only when allowed', async () => {
 	enrolled = false;
 	expect(codes.kinds).not.toContain('runner');

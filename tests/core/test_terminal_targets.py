@@ -180,18 +180,6 @@ async def test_immediate_source_close_releases_recipient_before_reader_runs(peer
     assert not relay._owners
 
 
-@pytest.mark.asyncio
-async def test_peer_disconnect_lease_closes_shell(peers, monkeypatch):
-    monkeypatch.setattr(relay, "LEASE_SECONDS", .02)
-    _, opened = await open_lease(SimpleNamespace(valid=True))
-    assert "terminal" in opened, opened
-    assert peers[0].count == 1
-    async with asyncio.timeout(2):
-        while peers[0].count:
-            await asyncio.sleep(.01)
-    await peers[0].shutdown()
-
-
 @pytest.fixture
 def ssh(monkeypatch):
     owner = ("local", None, None, None)

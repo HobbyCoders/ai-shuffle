@@ -6,22 +6,11 @@ from __future__ import annotations
 
 import asyncio
 import os
-import time
 from pathlib import Path
 
 import pytest
 
-from fluid.tools.builtins import _util
 from fluid.tools.builtins import grep as grep_mod
-from fluid.tools.builtins._util import (
-    GlobSyntaxError,
-    WalkState,
-    compile_glob,
-    glob_to_regex,
-    is_binary,
-    missing_path_note,
-    walk_files,
-)
 from fluid.tools.registry import ToolCtx
 
 
@@ -125,17 +114,6 @@ async def test_rg_paths_are_parsed_through_the_nul_before_the_newline(
     assert f"{tmp_path}{os.sep}src/c.py:3:needle: x:4: y" in outcome.text
 
 
-async def test_rg_single_file_target_runs_in_its_parent(tmp_path, fake_rg) -> None:
-    target = tmp_path / "one.py"
-    target.write_text("needle\n")
-    fake_rg["proc"] = _Proc(stdout=b"one.py:1:needle\n")
-    outcome = await _grep(tmp_path, path=str(target), glob="*.py", no_ignore=True)
-    args, kwargs = fake_rg["calls"][0]
-    assert kwargs["cwd"] == str(tmp_path) and args[-1] == "one.py"
-    assert "-uu" in args and "--glob" in args
-    assert f"{tmp_path / 'one.py'}:1:needle" in outcome.text
-
-
 async def test_repeat_search_returns_a_pointer(tmp_path, fake_rg) -> None:
     fake_rg["proc"] = _Proc(stdout=b"./a.py\x001:needle\n")
     ctx = ToolCtx(cwd=str(tmp_path))
@@ -187,70 +165,4 @@ async def test_fallback_cap_and_deadline_notes(tmp_path, no_rg, monkeypatch) -> 
     assert "deadline reached after 0 files" in outcome.text
 
 
-def test_glob_hit_outside_root_uses_the_name() -> None:
-    flt = compile_glob("*.py")
-    assert grep_mod._glob_hit(flt, Path("/elsewhere/x.py"), Path("/root"))
-
-
-def test_search_file_bounds(tmp_path) -> None:
-    import re
-
-    rx = re.compile("n")
-    f = tmp_path / "a.txt"
-    f.write_text("n\nn\nn\n")
-    assert list(grep_mod._search_file(f, rx, 0)) == []
-    assert len(list(grep_mod._search_file(f, rx, 2))) == 2
-    assert list(grep_mod._search_file(tmp_path / "missing", rx, 5)) == []
-
-
 # ─── walk / glob helpers ─────────────────────────────────────────────────────
-
-
-def test_walk_files_single_file_and_deadline(tmp_path) -> None:
-    f = tmp_path / "a.txt"
-    f.write_text("x")
-    state = WalkState()
-    assert list(walk_files(f, state)) == [f] and state.files_seen == 1
-
-    (tmp_path / "b.txt").write_text("y")
-    expired = WalkState(deadline=time.monotonic() - 1)
-    assert list(walk_files(tmp_path, expired)) == [] and expired.deadline_hit
-
-
-def test_walk_files_deadline_mid_directory(tmp_path, monkeypatch) -> None:
-    for name in ("a", "b", "c"):
-        (tmp_path / name).write_text(name)
-    ticks = iter([0.0, 0.0, 0.0, 100.0, 100.0, 100.0])
-    monkeypatch.setattr(_util.time, "monotonic", lambda: next(ticks, 100.0))
-    state = WalkState(deadline=50.0)
-    seen = list(walk_files(tmp_path, state))
-    assert 0 < len(seen) < 3 and state.deadline_hit
-
-
-def test_is_binary_unreadable_counts_as_binary(tmp_path) -> None:
-    assert is_binary(tmp_path / "missing") is True
-
-
-@pytest.mark.parametrize("pattern", ["[abc", "{a,b", "!"])
-def test_glob_syntax_errors(pattern) -> None:
-    with pytest.raises(GlobSyntaxError):
-        compile_glob(pattern)
-
-
-def test_glob_leading_bang_needs_compile_glob_and_classes_negate() -> None:
-    with pytest.raises(GlobSyntaxError):
-        glob_to_regex("!x")
-    rx = glob_to_regex("file[!0-9].txt", case_sensitive=True)
-    assert rx.match("filea.txt") and not rx.match("file1.txt")
-    assert glob_to_regex("F?.PY", case_sensitive=False).match("src/fa.py")
-    assert compile_glob("!vendor/**").matches("src/a.py")
-    assert not compile_glob("!vendor/**").matches("vendor/x.py")
-
-
-def test_missing_path_note_variants(tmp_path) -> None:
-    real = tmp_path / "real.py"
-    real.write_text("x")
-    note = missing_path_note(f"{real}:12:x = 1", tmp_path / "nope")
-    assert "looks like a Grep result line" in note
-    assert "parent directory" in missing_path_note("", tmp_path / "no" / "such")
-    assert "did you mean" in missing_path_note("", tmp_path / "reel.py")

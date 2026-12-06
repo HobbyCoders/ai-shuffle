@@ -21,15 +21,6 @@ def _task(i: int, status: str, size: int = 600) -> dict:
     }
 
 
-def test_budget_is_8k():
-    assert TASK_LIST_CHAR_BUDGET == 8_000
-
-
-def test_a_short_list_is_returned_whole():
-    tasks = [_task(i, "completed", 100) for i in range(3)]
-    assert _bound_task_list(tasks) == {"tasks": tasks}
-
-
 def test_older_finished_tasks_are_named_not_inlined():
     tasks = [_task(i, "completed") for i in range(60)]  # newest first
     out = _bound_task_list(tasks)

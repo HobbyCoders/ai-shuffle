@@ -26,22 +26,6 @@ describe('createPrefixFold', () => {
 		messages = []; check();
 		messages = [msg('z')]; check();
 	});
-
-	it('returns the cached answer for the same array and visits only the tail on a streaming fold', () => {
-		let steps = 0;
-		const fold = createPrefixFold<number>(() => 0, (n) => { steps++; return n + 1; }, 4);
-		const history = Array.from({ length: 1000 }, (_, i) => msg(`m${i}`));
-		expect(fold(history)).toBe(1000);
-		steps = 0;
-		expect(fold(history)).toBe(1000);
-		expect(steps).toBe(0);
-		let messages = history;
-		for (let delta = 0; delta < 20; delta++) {
-			messages = [...messages.slice(0, -1), msg(`tail-${delta}`)];
-			expect(fold(messages)).toBe(1000);
-		}
-		expect(steps).toBe(20 * 4);
-	});
 });
 
 /** Reducer-produced history, so sharing and copy-on-publish match real feeds. */

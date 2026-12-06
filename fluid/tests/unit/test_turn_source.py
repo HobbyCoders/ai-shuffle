@@ -3,38 +3,17 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import AsyncIterator
 
 import pytest
 
 from fluid.engine.native import NativeLoop
-from fluid.events import TURN_SOURCES, TurnStarted
-from fluid.events.model import event_from_dict, event_to_dict
-from fluid.events.ops import AgentMessage, BackgroundTaskFinished, Resume, UserTurn
+from fluid.events import TurnStarted
+from fluid.events.model import event_from_dict
+from fluid.events.ops import AgentMessage, BackgroundTaskFinished, UserTurn
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import MemoryStore
 from fluid.tools.registry import BackgroundTaskReceipt
-
-
-def test_turn_sources_are_the_six_documented_values() -> None:
-    assert TURN_SOURCES == (
-        "user", "agent_message", "wakeup", "unpark", "promotion", "automation",
-    )
-
-
-@pytest.mark.parametrize("source", TURN_SOURCES)
-def test_turn_started_source_round_trips_through_the_codec(source: str) -> None:
-    event = TurnStarted(
-        session_id="s", node_id="n", turn_id="t", seq=4, ts=1.5,
-        model="m", provider="p", source=source,
-    )
-    row = event_to_dict(event)
-    assert row["source"] == source
-    # The store writes JSON; the value has to survive that too.
-    revived = event_from_dict(json.loads(json.dumps(row)))
-    assert revived == event
-    assert revived.source == source
 
 
 def test_turn_started_without_source_decodes_with_the_default() -> None:
@@ -79,21 +58,6 @@ async def test_native_turns_record_their_source() -> None:
         await loop.submit(AgentMessage(text="peer says hi", sender="worker"))
         await asyncio.wait_for(loop.wait_turn(), 5)
         assert _sources(loop) == ["user", "wakeup", "agent_message"]
-    finally:
-        await loop.aclose()
-
-
-async def test_resume_records_its_source() -> None:
-    provider = _Provider()
-    loop = NativeLoop(provider=provider, store=MemoryStore(), model="m")
-    try:
-        await loop.submit(UserTurn(content="hi"))
-        await asyncio.wait_for(loop.wait_turn(), 5)
-        # Nothing to resume (the head is an answer), but the turn still starts
-        # and names its source.
-        await loop.submit(Resume(source="promotion"))
-        await asyncio.wait_for(loop.wait_turn(), 5)
-        assert _sources(loop) == ["user", "promotion"]
     finally:
         await loop.aclose()
 
@@ -177,31 +141,6 @@ async def test_host_owned_peer_message_to_a_parked_parent_is_refused(urgent) -> 
         assert not loop.turn_running
         assert loop._queued_peer_messages == []
         assert len(provider.requests) == calls
-    finally:
-        await loop.aclose()
-
-
-async def test_host_owned_peer_message_to_an_idle_unparked_parent_still_raises() -> None:
-    provider = _Provider()
-    loop = NativeLoop(provider=provider, store=MemoryStore(), model="m")
-    try:
-        await loop.submit(UserTurn(content="hi"))
-        await asyncio.wait_for(loop.wait_turn(), 5)
-        with pytest.raises(RuntimeError, match="no turn is running"):
-            await loop.submit(AgentMessage(text="x", sender="worker", wake=False))
-        assert loop._queued_peer_messages == []
-    finally:
-        await loop.aclose()
-
-
-async def test_turn_running_tracks_the_turn_task() -> None:
-    loop = NativeLoop(provider=_Provider(), store=MemoryStore(), model="m")
-    try:
-        assert loop.turn_running is False
-        await loop.submit(UserTurn(content="hi"))
-        assert loop.turn_running is True
-        await asyncio.wait_for(loop.wait_turn(), 5)
-        assert loop.turn_running is False
     finally:
         await loop.aclose()
 

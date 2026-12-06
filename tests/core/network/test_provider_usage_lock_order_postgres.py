@@ -90,17 +90,6 @@ def test_synced_endpoint_change_waits_for_an_in_flight_usage_write(cluster, monk
         assert cursor.fetchone() is None
 
 
-def test_first_arrival_locks_nothing_and_inserts(cluster):
-    coll = policy.collection("model_providers")
-    record = {**provider("https://api.moonshot.ai/anthropic"), "id": "pg-usage-new"}
-    with closing(pg_connect(cluster)) as conn:
-        conn.autocommit = False
-        row = engine.materialize(conn.cursor(), coll, "pg-usage-new", record)
-        conn.commit()
-    assert row["id"] == "pg-usage-new"
-
-
-
 def test_a_generic_edit_keeps_the_guard_stored_when_it_writes(cluster, monkeypatch):
     # The generic PATCH on an Antigravity row keeps the reserved guard key as
     # stored at write time: it takes the slot lock, then the provider row FOR

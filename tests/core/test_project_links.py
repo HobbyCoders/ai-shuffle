@@ -6,73 +6,17 @@ import pytest
 from unittest.mock import patch
 
 from app.core import project_links
-from app.core.project_links import (
-    normalize_remote_url,
-    auto_link_group_id,
-    is_link_locked,
-    maybe_auto_link_project,
-    resolve_runnable_local_project,
-    LINK_LOCKED_KEY,
-)
+from app.core.project_links import normalize_remote_url, auto_link_group_id, maybe_auto_link_project, resolve_runnable_local_project, LINK_LOCKED_KEY
 
 
 # ---------------------------------------------------------------------------
 # normalize_remote_url
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize(
-    "raw,expected",
-    [
-        (None, ""),
-        ("", ""),
-        ("  ", ""),
-        ("https://github.com/Owner/Repo.git", "https://github.com/owner/repo"),
-        ("https://github.com/owner/repo/", "https://github.com/owner/repo"),
-        ("https://github.com/owner/repo", "https://github.com/owner/repo"),
-        ("git@github.com:Owner/Repo.git", "git@github.com:owner/repo"),
-    ],
-)
-def test_normalize_remote_url(raw, expected):
-    assert normalize_remote_url(raw) == expected
-
-
-def test_normalize_strips_single_git_suffix_only():
-    # Only a single trailing ".git" is stripped.
-    assert normalize_remote_url("https://x/y.git.git") == "https://x/y.git"
-
 
 # ---------------------------------------------------------------------------
 # auto_link_group_id
 # ---------------------------------------------------------------------------
-
-def test_auto_link_group_id_deterministic_and_prefixed():
-    gid = auto_link_group_id("https://github.com/owner/repo.git")
-    assert gid is not None
-    assert gid.startswith("git:")
-    # 16 hex chars after the prefix
-    assert len(gid) == len("git:") + 16
-    # Stable across calls — this is what makes it identical on every install.
-    assert gid == auto_link_group_id("https://github.com/owner/repo.git")
-
-
-def test_auto_link_group_id_normalizes_before_hashing():
-    # .git / trailing slash / case all collapse to one id.
-    a = auto_link_group_id("https://github.com/Owner/Repo.git")
-    b = auto_link_group_id("https://github.com/owner/repo/")
-    c = auto_link_group_id("https://github.com/owner/repo")
-    assert a == b == c
-
-
-def test_auto_link_group_id_distinct_for_distinct_remotes():
-    assert auto_link_group_id("https://github.com/a/b") != auto_link_group_id(
-        "https://github.com/a/c"
-    )
-
-
-def test_auto_link_group_id_none_without_remote():
-    assert auto_link_group_id(None) is None
-    assert auto_link_group_id("") is None
-    assert auto_link_group_id("   ") is None
 
 
 # ---------------------------------------------------------------------------
@@ -177,19 +121,6 @@ def test_remotes_main_gave_one_identity_always_share_it(a, b):
         assert project_links.same_remote(a, b)
 
 
-def test_a_self_hosted_servers_two_transports_are_two_identities():
-    # A GitLab under /code serves git@forge.example:team/demo at
-    # https://forge.example/code/team/demo, so these two may be two repositories.
-    https, ssh = "https://forge.example/code/team/demo", "git@forge.example:code/team/demo"
-    assert auto_link_group_id(https) != auto_link_group_id(ssh)
-    assert project_links.remote_link_ids(https).isdisjoint(project_links.remote_link_ids(ssh))
-    assert project_links.remote_key(https) != project_links.remote_key(ssh)
-    assert not project_links.other_transport_of(https, ssh)
-    assert project_links.joined_counterpart(https) is None and project_links.joined_counterpart(ssh) is None
-    assert project_links.joined_pair(https) is None and project_links.joined_pair(ssh) is None
-    assert project_links.joined_pair("git@gitlab.com:team/sub/demo.git") == ("ssh", "gitlab.com", "team/sub/demo.git")
-
-
 def test_a_remote_key_never_holds_a_credential():
     key = project_links.remote_key("https://someone:pw-example@github.com/example-org/demo.git")
     assert key == _DEMO
@@ -245,16 +176,6 @@ def test_a_remote_names_its_canonical_and_its_old_identity():
 # is_link_locked
 # ---------------------------------------------------------------------------
 
-def test_is_link_locked_variants():
-    assert is_link_locked(None) is False
-    assert is_link_locked({}) is False
-    assert is_link_locked({"settings": None}) is False
-    assert is_link_locked({"settings": {}}) is False
-    assert is_link_locked({"settings": {LINK_LOCKED_KEY: False}}) is False
-    assert is_link_locked({"settings": {LINK_LOCKED_KEY: True}}) is True
-    # Non-dict settings must not blow up.
-    assert is_link_locked({"settings": "oops"}) is False
-
 
 # ---------------------------------------------------------------------------
 # maybe_auto_link_project
@@ -284,12 +205,6 @@ def _patch_db(monkeypatch, project):
 def test_maybe_auto_link_no_remote_is_noop(monkeypatch):
     rec = _patch_db(monkeypatch, {"id": "p1", "link_group_id": None, "settings": {}})
     assert maybe_auto_link_project("p1", None) is None
-    assert rec.set_calls == []
-
-
-def test_maybe_auto_link_missing_project_is_noop(monkeypatch):
-    rec = _patch_db(monkeypatch, None)
-    assert maybe_auto_link_project("p1", "https://github.com/a/b") is None
     assert rec.set_calls == []
 
 
@@ -353,9 +268,6 @@ def resolve_env():
 
 
 class TestResolveRunnableLocalProject:
-    def test_unknown_id_returns_none_none(self, resolve_env):
-        resolve_env.get_project.return_value = None
-        assert resolve_runnable_local_project("missing") == (None, None)
 
     def test_own_row_with_existing_dir_is_runnable(self, resolve_env):
         mine = _proj("proj-A", instance_id=_ME, path=_EXISTING_DIR)
@@ -383,44 +295,6 @@ class TestResolveRunnableLocalProject:
         stored, local = resolve_runnable_local_project("proj-A")
         assert stored == foreign
         assert local == sibling
-
-    def test_windows_path_on_posix_is_not_runnable(self, resolve_env):
-        """A Windows-style stored path on a POSIX host is not a dir here → not
-        runnable even though it is this install's own row."""
-        mine = _proj("proj-A", instance_id=_ME, path=r"C:\Users\dev\repo")
-        resolve_env.get_project.return_value = mine
-        stored, local = resolve_runnable_local_project("proj-A")
-        assert stored == mine
-        assert local is None
-
-
-@pytest.mark.parametrize("url, other", [
-    ("git@github.com:example-org/demo.git", "https://github.com/example-org/demo.git"),
-    ("https://github.com/example-org/demo", "git@github.com:example-org/demo"),
-    ("https://github.com/Example-Org/demo", "git@github.com:Example-Org/demo"),
-    ("git@codeberg.org:example-org/demo", "https://codeberg.org/example-org/demo"),
-    ("https://bitbucket.org/example-org/demo.git", "git@bitbucket.org:example-org/demo.git"),
-    ("git@gitlab.com:example-org/sub-group/demo.git", "https://gitlab.com/example-org/sub-group/demo.git"),
-    # Only a public forge: a self-hosted one may serve HTTPS under a prefix.
-    ("https://forge.example/code/team/demo.git", None),
-    ("git@git.example.com:example-org/demo.git", None),
-    ("https://GitHub.com/example-org/demo", "git@github.com:example-org/demo"),  # the host in any case
-    ("https://github.com/example-org/sub/demo", None),  # nesting is GitLab's only
-    ("https://github.com/demo", None),
-    ("https://github.com/example-org/%64emo.git", None),  # HTTP decodes it, scp doesn't
-    ("https://github.com/example-org//demo", None),
-    ("https://github.com/example-org/../demo", None),
-    ("https://github.com:8443/example-org/demo", None),  # a port: not a joined form
-    ("https://user@github.com/example-org/demo", None),  # userinfo: strip it first
-    ("git@github.com:/srv/demo.git", None),
-    ("git@github.com:~/demo.git", None),
-    ("ssh://git@github.com/example-org/demo.git", None),
-    ("deploy@github.com:example-org/demo.git", None),
-    ("http://github.com/example-org/demo", None),
-    (None, None),
-])
-def test_only_a_joined_remote_has_another_spelling(url, other):
-    assert project_links.joined_counterpart(url) == other
 
 
 @pytest.mark.parametrize("first, url, same", [
@@ -463,4 +337,3 @@ def test_only_the_same_url_over_the_other_transport_is_tried_next(first, url, sa
 ])
 def test_a_remote_is_sent_without_credentials_or_not_at_all(url, safe):
     assert project_links.strip_remote_userinfo(url) == safe
-

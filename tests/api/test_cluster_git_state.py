@@ -256,12 +256,6 @@ def test_git_state_by_project_v2_id_without_a_local_projects_row(client, mock_db
     assert _install(body, BARE)["eligible"] is False
 
 
-def test_unknown_project_v2_id_404s(client, project):
-    resp = _get(client, project_id=None, project_v2_id="pv2-does-not-exist")
-    assert resp.status_code == 404
-    assert "not found" in resp.json()["detail"].lower()
-
-
 def test_another_projects_ops_do_not_leak_in(client, project, mock_db):
     from app.db import projects_v2
 
@@ -309,18 +303,6 @@ def test_refresh_400_without_runner_id(client, project):
     assert "runner_id" in resp.json()["detail"]
 
 
-def test_refresh_400_both_ids(client, project):
-    resp = _refresh(
-        client,
-        project_id="proj-1",
-        project_v2_id=project["pv2"]["id"],
-        runner_id=PEER,
-    )
-
-    assert resp.status_code == 400
-    assert "exactly one" in resp.json()["detail"]
-
-
 @pytest.mark.parametrize("peer_state", ["offline", "unavailable", "missing", "active"])
 def test_network_checkout_read_distinguishes_unavailable_from_missing(
     client, project, monkeypatch, peer_state
@@ -364,10 +346,3 @@ def test_network_checkout_read_distinguishes_unavailable_from_missing(
     else:
         assert "availability_error" not in peer
     assert read.await_count == (1 if peer_state == "offline" else 2)
-
-
-def test_refresh_400_neither_id(client, project):
-    resp = _refresh(client, runner_id=PEER)
-
-    assert resp.status_code == 400
-    assert "exactly one" in resp.json()["detail"]

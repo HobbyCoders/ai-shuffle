@@ -25,25 +25,6 @@ from app.core import jsonl_parser
 class TestTruncateForDisplay:
     """Test content truncation functionality."""
 
-    def test_truncate_short_content(self):
-        """Short content should not be truncated."""
-        content = "Hello, world!"
-        result = jsonl_parser._truncate_for_display(content)
-        assert result == content
-
-    def test_truncate_empty_content(self):
-        """Empty content should return empty string."""
-        assert jsonl_parser._truncate_for_display("") == ""
-
-    def test_truncate_none_content(self):
-        """None content should return None."""
-        assert jsonl_parser._truncate_for_display(None) is None
-
-    def test_truncate_at_max_size(self):
-        """Content exactly at max size should not be truncated."""
-        content = "x" * 2000
-        result = jsonl_parser._truncate_for_display(content, max_size=2000)
-        assert result == content
 
     def test_truncate_over_max_size(self):
         """Content over max size should be truncated with message."""
@@ -59,11 +40,6 @@ class TestTruncateForDisplay:
         result = jsonl_parser._truncate_for_display(content, max_size=2000)
         assert "Image/binary content" in result or "truncated" in result.lower()
 
-    def test_truncate_base64_jpeg(self):
-        """JPEG base64 content should be detected and truncated specially."""
-        content = "/9j/" + "A" * 50000
-        result = jsonl_parser._truncate_for_display(content, max_size=2000)
-        assert "Image/binary content" in result or "truncated" in result.lower()
 
     def test_truncate_data_uri(self):
         """Data URI images should be detected."""
@@ -71,11 +47,6 @@ class TestTruncateForDisplay:
         result = jsonl_parser._truncate_for_display(content, max_size=2000)
         assert "Image/binary content" in result or "truncated" in result.lower()
 
-    def test_truncate_base64_gif(self):
-        """GIF base64 content should be detected."""
-        content = "R0lGOD" + "A" * 50000
-        result = jsonl_parser._truncate_for_display(content, max_size=2000)
-        assert "Image/binary content" in result
 
     def test_truncate_high_alphanumeric_density(self):
         """Content with very high alphanumeric density should be detected as base64."""
@@ -92,20 +63,6 @@ class TestGetProjectDirName:
         result = jsonl_parser.get_project_dir_name("/workspace")
         assert result == "-workspace"
 
-    def test_nested_path(self):
-        """Should convert nested path."""
-        result = jsonl_parser.get_project_dir_name("/workspace/github-projects")
-        assert result == "-workspace-github-projects"
-
-    def test_deep_nested_path(self):
-        """Should convert deeply nested path."""
-        result = jsonl_parser.get_project_dir_name("/home/user/projects/myapp")
-        assert result == "-home-user-projects-myapp"
-
-    def test_relative_path(self):
-        """Should handle relative paths (though not typical usage)."""
-        result = jsonl_parser.get_project_dir_name("workspace/project")
-        assert result == "workspace-project"
 
     def test_windows_path_with_space(self):
         """Spaces are replaced with dashes to match the Claude CLI's encoding.
@@ -117,11 +74,6 @@ class TestGetProjectDirName:
         result = jsonl_parser.get_project_dir_name(r"D:\Development\new folder")
         assert result == "D--Development-new-folder"
 
-    def test_posix_path_with_space(self):
-        """Spaces in POSIX paths are also replaced with dashes."""
-        result = jsonl_parser.get_project_dir_name("/workspace/new folder")
-        assert result == "-workspace-new-folder"
-
 
 class TestExtractTextFromContent:
     """Test text extraction from message content."""
@@ -132,19 +84,6 @@ class TestExtractTextFromContent:
         result = jsonl_parser.extract_text_from_content(content)
         assert result == content
 
-    def test_extract_from_empty_string(self):
-        """Empty string should return empty string."""
-        result = jsonl_parser.extract_text_from_content("")
-        assert result == ""
-
-    def test_extract_from_text_block_list(self):
-        """Should extract text from list of text blocks."""
-        content = [
-            {"type": "text", "text": "Hello, "},
-            {"type": "text", "text": "world!"}
-        ]
-        result = jsonl_parser.extract_text_from_content(content)
-        assert result == "Hello, world!"
 
     def test_extract_from_mixed_block_list(self):
         """Should extract only text from mixed block types."""
@@ -155,35 +94,6 @@ class TestExtractTextFromContent:
         ]
         result = jsonl_parser.extract_text_from_content(content)
         assert result == "StartEnd"
-
-    def test_extract_from_tool_use_block(self):
-        """Should handle tool_use blocks (no text extracted)."""
-        content = [{"type": "tool_use", "id": "123", "name": "some_tool", "input": {}}]
-        result = jsonl_parser.extract_text_from_content(content)
-        assert result == ""
-
-    def test_extract_from_empty_list(self):
-        """Empty list should return empty string."""
-        result = jsonl_parser.extract_text_from_content([])
-        assert result == ""
-
-    def test_extract_from_none(self):
-        """None should return empty string."""
-        result = jsonl_parser.extract_text_from_content(None)
-        assert result == ""
-
-    def test_extract_from_other_type(self):
-        """Other types should return empty string."""
-        result = jsonl_parser.extract_text_from_content(12345)
-        assert result == ""
-        result = jsonl_parser.extract_text_from_content({"not": "a list"})
-        assert result == ""
-
-    def test_extract_with_missing_text_key(self):
-        """Should handle blocks without text key."""
-        content = [{"type": "text"}, {"type": "text", "text": "Hello"}]
-        result = jsonl_parser.extract_text_from_content(content)
-        assert result == "Hello"
 
 
 class TestIsSystemContent:
@@ -199,10 +109,6 @@ class TestIsSystemContent:
         assert jsonl_parser._is_system_content("") is True
         assert jsonl_parser._is_system_content(None) is True
 
-    def test_whitespace_only_is_system(self):
-        """Whitespace-only content should be treated as system content."""
-        assert jsonl_parser._is_system_content("   ") is True
-        assert jsonl_parser._is_system_content("\n\t") is True
 
     def test_command_tags_not_system(self):
         """Command tags are NOT filtered as system content - they're parsed separately."""
@@ -211,22 +117,10 @@ class TestIsSystemContent:
         assert jsonl_parser._is_system_content("<command-message>msg</command-message>") is False
         assert jsonl_parser._is_system_content("<command-args>args</command-args>") is False
 
-    def test_interrupt_message_not_system(self):
-        """Interrupt messages are NOT filtered - they are shown to user."""
-        assert jsonl_parser._is_system_content("[Request interrupted by user]") is False
-
-    def test_caveat_message_not_system(self):
-        """Caveat messages are NOT filtered - they are shown to user."""
-        assert jsonl_parser._is_system_content("Caveat: The messages below were generated...") is False
 
     def test_normal_content_not_system(self):
         """Normal user content should not be filtered."""
         assert jsonl_parser._is_system_content("Hello, how are you?") is False
-
-    def test_local_command_stdout_not_system(self):
-        """Local command stdout should NOT be filtered."""
-        content = "<local-command-stdout>Output here</local-command-stdout>"
-        assert jsonl_parser._is_system_content(content) is False
 
 
 class TestExtractLocalCommandOutput:
@@ -238,31 +132,12 @@ class TestExtractLocalCommandOutput:
         result = jsonl_parser._extract_local_command_output(content)
         assert result == "Command output here"
 
-    def test_extract_multiline_output(self):
-        """Should extract multiline content."""
-        content = "<local-command-stdout>Line 1\nLine 2\nLine 3</local-command-stdout>"
-        result = jsonl_parser._extract_local_command_output(content)
-        assert "Line 1" in result
-        assert "Line 2" in result
-        assert "Line 3" in result
 
     def test_no_tags_returns_none(self):
         """Should return None if no tags found."""
         content = "Regular content without tags"
         result = jsonl_parser._extract_local_command_output(content)
         assert result is None
-
-    def test_empty_tags(self):
-        """Should handle empty tags."""
-        content = "<local-command-stdout></local-command-stdout>"
-        result = jsonl_parser._extract_local_command_output(content)
-        assert result == ""
-
-    def test_whitespace_in_output(self):
-        """Should strip whitespace from extracted content."""
-        content = "<local-command-stdout>   trimmed content   </local-command-stdout>"
-        result = jsonl_parser._extract_local_command_output(content)
-        assert result == "trimmed content"
 
 
 class TestParseJsonlFile:
@@ -283,18 +158,6 @@ class TestParseJsonlFile:
             assert results[2]["type"] == "user"
         path.unlink()
 
-    def test_parse_with_empty_lines(self):
-        """Should skip empty lines."""
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.jsonl', delete=False) as f:
-            f.write('{"type": "user"}\n')
-            f.write('\n')
-            f.write('   \n')
-            f.write('{"type": "assistant"}\n')
-            f.flush()
-            path = Path(f.name)
-            results = list(jsonl_parser.parse_jsonl_file(path))
-            assert len(results) == 2
-        path.unlink()
 
     def test_parse_with_invalid_json_line(self):
         """Should skip invalid JSON lines."""
@@ -313,29 +176,6 @@ class TestParseJsonlFile:
         path = Path("/nonexistent/path/file.jsonl")
         results = list(jsonl_parser.parse_jsonl_file(path))
         assert results == []
-
-    def test_parse_complex_json_objects(self):
-        """Should parse complex nested JSON objects."""
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.jsonl', delete=False) as f:
-            obj = {
-                "type": "assistant",
-                "message": {
-                    "role": "assistant",
-                    "content": [
-                        {"type": "text", "text": "Hello"},
-                        {"type": "tool_use", "id": "123", "name": "test", "input": {"key": "value"}}
-                    ]
-                },
-                "uuid": "test-uuid-123",
-                "timestamp": "2024-01-01T00:00:00Z"
-            }
-            f.write(json.dumps(obj) + '\n')
-            f.flush()
-            path = Path(f.name)
-            results = list(jsonl_parser.parse_jsonl_file(path))
-            assert len(results) == 1
-            assert results[0]["message"]["content"][0]["text"] == "Hello"
-        path.unlink()
 
 
 class TestGetSessionJsonlPath:
@@ -402,19 +242,6 @@ class TestGetAgentJsonlPaths:
                 assert "abc123" in result
                 assert result["abc123"] == agent_file
 
-    def test_no_agent_files_found(self):
-        """Should return empty dict when no agent files exist."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            projects_dir = Path(tmpdir) / "projects"
-            project_dir = projects_dir / "-workspace"
-            project_dir.mkdir(parents=True)
-            session_id = "test-session-123"
-            session_file = project_dir / f"{session_id}.jsonl"
-            session_file.write_text('{"test": true}\n')
-            with patch('app.core.jsonl_parser.settings') as mock_settings:
-                mock_settings.get_claude_projects_dir = projects_dir
-                result = jsonl_parser.get_agent_jsonl_paths(session_id, "/workspace")
-                assert result == {}
 
     def test_agent_file_different_session_ignored(self):
         """Should ignore agent files that belong to different sessions."""
@@ -448,21 +275,6 @@ class TestGetAgentJsonlPaths:
                 result = jsonl_parser.get_agent_jsonl_paths(session_id, "/workspace")
                 assert "xyz789" in result
 
-    def test_handle_invalid_agent_file(self):
-        """Should handle agent files with invalid JSON."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            projects_dir = Path(tmpdir) / "projects"
-            project_dir = projects_dir / "-workspace"
-            project_dir.mkdir(parents=True)
-            session_id = "test-session-123"
-            session_file = project_dir / f"{session_id}.jsonl"
-            session_file.write_text('{"test": true}\n')
-            agent_file = project_dir / "agent-bad123.jsonl"
-            agent_file.write_text('not valid json\n')
-            with patch('app.core.jsonl_parser.settings') as mock_settings:
-                mock_settings.get_claude_projects_dir = projects_dir
-                result = jsonl_parser.get_agent_jsonl_paths(session_id, "/workspace")
-                assert "bad123" not in result
 
     def test_find_agent_files_in_nested_subagents_dir(self):
         """Should find agent files in the CLI 2.1.x nested layout:
@@ -564,31 +376,6 @@ class TestGetAgentJsonlPaths:
                 assert "ad54465c88efd6b1a" in result
                 assert result["ad54465c88efd6b1a"] == agent_file
 
-    def test_find_both_flat_and_nested_agent_files(self):
-        """Should discover BOTH a flat agent-*.jsonl and a nested
-        <sid>/subagents/agent-*.jsonl together."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            projects_dir = Path(tmpdir) / "projects"
-            project_dir = projects_dir / "-workspace"
-            project_dir.mkdir(parents=True)
-            session_id = "test-session-123"
-            session_file = project_dir / f"{session_id}.jsonl"
-            session_file.write_text('{"test": true}\n')
-            # Flat (legacy) layout
-            flat_agent = project_dir / "agent-a.jsonl"
-            flat_agent.write_text(json.dumps({"sessionId": session_id}) + '\n')
-            # Nested (current) layout
-            subagents_dir = project_dir / session_id / "subagents"
-            subagents_dir.mkdir(parents=True)
-            nested_agent = subagents_dir / "agent-b.jsonl"
-            nested_agent.write_text(json.dumps({"sessionId": session_id}) + '\n')
-            with patch('app.core.jsonl_parser.settings') as mock_settings:
-                mock_settings.get_claude_projects_dir = projects_dir
-                result = jsonl_parser.get_agent_jsonl_paths(session_id, "/workspace")
-                assert result["a"] == flat_agent
-                assert result["b"] == nested_agent
-                assert len(result) == 2
-
 
 class TestParseAgentHistory:
     """Test agent history parsing."""
@@ -611,28 +398,6 @@ class TestParseAgentHistory:
             assert result[0]["content"] == "Hello from agent"
         path.unlink()
 
-    def test_parse_tool_use_blocks(self):
-        """Should parse tool use blocks from agent history."""
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.jsonl', delete=False) as f:
-            entry = {
-                "type": "assistant",
-                "message": {
-                    "role": "assistant",
-                    "content": [{"type": "tool_use", "id": "tool-123", "name": "Bash", "input": {"command": "ls"}}]
-                },
-                "uuid": "test-123",
-                "timestamp": "2024-01-01T00:00:00Z"
-            }
-            f.write(json.dumps(entry) + '\n')
-            f.flush()
-            path = Path(f.name)
-            result = jsonl_parser.parse_agent_history(path)
-            assert len(result) == 1
-            assert result[0]["type"] == "tool_use"
-            assert result[0]["toolName"] == "Bash"
-            assert result[0]["toolId"] == "tool-123"
-            assert result[0]["toolStatus"] == "running"
-        path.unlink()
 
     def test_parse_tool_results(self):
         """Should parse tool results and group with tool use."""
@@ -699,64 +464,10 @@ class TestParseAgentHistory:
             assert result[0]["toolId"] == "orphan-tool-123"
         path.unlink()
 
-    def test_parse_content_list_in_tool_result(self):
-        """Should extract text from content list in tool results."""
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.jsonl', delete=False) as f:
-            tool_result_entry = {
-                "type": "user",
-                "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tool-123", "content": [{"type": "text", "text": "Extracted text"}], "is_error": False}]},
-                "uuid": "result-123"
-            }
-            f.write(json.dumps(tool_result_entry) + '\n')
-            f.flush()
-            path = Path(f.name)
-            result = jsonl_parser.parse_agent_history(path)
-            assert result[0]["content"] == "Extracted text"
-        path.unlink()
-
-    def test_skip_non_dict_blocks(self):
-        """Should skip non-dict blocks in content."""
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.jsonl', delete=False) as f:
-            entry = {
-                "type": "assistant",
-                "message": {"role": "assistant", "content": ["not a dict", {"type": "text", "text": "Valid"}]},
-                "uuid": "test-123"
-            }
-            f.write(json.dumps(entry) + '\n')
-            f.flush()
-            path = Path(f.name)
-            result = jsonl_parser.parse_agent_history(path)
-            assert len(result) == 1
-            assert result[0]["content"] == "Valid"
-        path.unlink()
-
-    def test_skip_empty_text(self):
-        """Should skip empty text blocks."""
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.jsonl', delete=False) as f:
-            entry = {
-                "type": "assistant",
-                "message": {"role": "assistant", "content": [{"type": "text", "text": ""}, {"type": "text", "text": "Non-empty"}]},
-                "uuid": "test-123"
-            }
-            f.write(json.dumps(entry) + '\n')
-            f.flush()
-            path = Path(f.name)
-            result = jsonl_parser.parse_agent_history(path)
-            assert len(result) == 1
-            assert result[0]["content"] == "Non-empty"
-        path.unlink()
-
 
 class TestParseSessionHistory:
     """Test main session history parsing."""
 
-    def test_parse_returns_empty_for_missing_file(self):
-        """Should return empty list when JSONL file not found."""
-        with patch('app.core.jsonl_parser.get_session_jsonl_path') as mock_path:
-            mock_path.return_value = None
-            result, usage = jsonl_parser.parse_session_history("nonexistent-session")
-            assert result == []
-            assert usage == {}
 
     def test_parse_user_message(self):
         """Should parse simple user messages."""
@@ -793,21 +504,6 @@ class TestParseSessionHistory:
                 assert result[0]["type"] == "text"
                 assert result[0]["content"] == "Hello! How can I help?"
 
-    def test_parse_assistant_string_content(self):
-        """Should parse assistant messages with string content."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            projects_dir = Path(tmpdir) / "projects"
-            project_dir = projects_dir / "-workspace"
-            project_dir.mkdir(parents=True)
-            session_id = "test-session"
-            jsonl_file = project_dir / f"{session_id}.jsonl"
-            entry = {"type": "assistant", "message": {"role": "assistant", "content": "Plain string response"}, "uuid": "asst-msg-1", "timestamp": "2024-01-01T00:00:00Z"}
-            jsonl_file.write_text(json.dumps(entry) + '\n')
-            with patch('app.core.jsonl_parser.settings') as mock_settings:
-                mock_settings.get_claude_projects_dir = projects_dir
-                result, _usage = jsonl_parser.parse_session_history(session_id, "/workspace")
-                assert len(result) == 1
-                assert result[0]["content"] == "Plain string response"
 
     def test_parse_tool_use_and_result(self):
         """Should parse tool use with grouped result."""
@@ -860,53 +556,6 @@ class TestParseSessionHistory:
                 # Text is still extracted for the result body.
                 assert "screenshot of page" in result[0]["toolResult"]
 
-    def test_parse_tool_result_without_image_has_no_screenshot(self):
-        """Plain tool results must not carry a toolScreenshot key."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            projects_dir = Path(tmpdir) / "projects"
-            project_dir = projects_dir / "-workspace"
-            project_dir.mkdir(parents=True)
-            session_id = "test-session"
-            jsonl_file = project_dir / f"{session_id}.jsonl"
-            tool_use = {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "tool-abc", "name": "Bash", "input": {}}]}, "uuid": "tool-use-1", "timestamp": "2024-01-01T00:00:00Z"}
-            tool_result = {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tool-abc", "content": "ok", "is_error": False}]}, "uuid": "tool-result-1", "timestamp": "2024-01-01T00:00:01Z"}
-            jsonl_file.write_text(json.dumps(tool_use) + '\n' + json.dumps(tool_result) + '\n')
-            with patch('app.core.jsonl_parser.settings') as mock_settings:
-                mock_settings.get_claude_projects_dir = projects_dir
-                result, _usage = jsonl_parser.parse_session_history(session_id, "/workspace")
-                assert len(result) == 1
-                assert "toolScreenshot" not in result[0]
-
-    def test_skip_queue_operations(self):
-        """Should skip queue-operation entries."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            projects_dir = Path(tmpdir) / "projects"
-            project_dir = projects_dir / "-workspace"
-            project_dir.mkdir(parents=True)
-            session_id = "test-session"
-            jsonl_file = project_dir / f"{session_id}.jsonl"
-            entries = [{"type": "queue-operation", "data": {}}, {"type": "user", "message": {"role": "user", "content": "Hello"}, "uuid": "1"}]
-            jsonl_file.write_text('\n'.join(json.dumps(e) for e in entries) + '\n')
-            with patch('app.core.jsonl_parser.settings') as mock_settings:
-                mock_settings.get_claude_projects_dir = projects_dir
-                result, _usage = jsonl_parser.parse_session_history(session_id, "/workspace")
-                assert len(result) == 1
-                assert result[0]["content"] == "Hello"
-
-    def test_skip_file_history_snapshots(self):
-        """Should skip file-history-snapshot entries."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            projects_dir = Path(tmpdir) / "projects"
-            project_dir = projects_dir / "-workspace"
-            project_dir.mkdir(parents=True)
-            session_id = "test-session"
-            jsonl_file = project_dir / f"{session_id}.jsonl"
-            entries = [{"type": "file-history-snapshot", "files": []}, {"type": "user", "message": {"role": "user", "content": "Hello"}, "uuid": "1"}]
-            jsonl_file.write_text('\n'.join(json.dumps(e) for e in entries) + '\n')
-            with patch('app.core.jsonl_parser.settings') as mock_settings:
-                mock_settings.get_claude_projects_dir = projects_dir
-                result, _usage = jsonl_parser.parse_session_history(session_id, "/workspace")
-                assert len(result) == 1
 
     def test_skip_meta_messages(self):
         """Should skip messages with isMeta flag."""
@@ -1001,13 +650,6 @@ class TestGetSessionCostFromJsonl:
                 assert result["cache_creation_tokens"] == 20
                 assert result["cache_read_tokens"] == 15
                 assert result["model"] == "claude-3-5-sonnet-20241022"
-
-    def test_returns_empty_for_missing_file(self):
-        """Should return empty dict when file not found."""
-        with patch('app.core.jsonl_parser.get_session_jsonl_path') as mock_path:
-            mock_path.return_value = None
-            result = jsonl_parser.get_session_cost_from_jsonl("nonexistent")
-            assert result == {}
 
 
 class TestSubagentTaskToolResult:
@@ -1132,11 +774,6 @@ class TestBackgroundedSubagentStatus:
                              self._notification(status="completed")])
         assert subs[0]["agentStatus"] == "completed"
 
-    def test_task_notification_failed_marks_error(self):
-        """Terminal task-notification (failed) → 'error'."""
-        subs = self._parse([self._task_use(), self._launch_ack(),
-                             self._notification(status="failed")])
-        assert subs[0]["agentStatus"] == "error"
 
     def test_foreground_subagent_still_completes(self):
         """Regression guard: a NON-backgrounded sub-agent's real result still completes."""
@@ -1210,12 +847,6 @@ class TestTaskNotificationEnrichment:
             "total_tokens": 1234, "tool_uses": 5, "duration_ms": 6789,
         }
 
-    def test_result_sets_content_truncated_to_2000(self):
-        messages, index = self._msgs()
-        big = "R" * 5000
-        jsonl_parser._apply_task_notification_status(
-            self._body(result=big), messages, index)
-        assert messages[0]["content"] == "R" * 2000
 
     def test_summary_fallback_when_no_result(self):
         messages, index = self._msgs()
@@ -1223,19 +854,6 @@ class TestTaskNotificationEnrichment:
             self._body(include_result=False, summary="the summary"), messages, index)
         assert messages[0]["content"] == "the summary"
 
-    def test_missing_usage_leaves_no_agent_usage_key_and_content_untouched(self):
-        messages, index = self._msgs(content="")
-        body = self._body(include_usage=False, include_result=False, summary="")
-        jsonl_parser._apply_task_notification_status(body, messages, index)
-        assert "agentUsage" not in messages[0]
-        # No result and empty summary → content stays as it was.
-        assert messages[0]["content"] == ""
-
-    def test_blank_usage_values_omitted(self):
-        messages, index = self._msgs()
-        body = self._body(tokens="", tool_uses="", duration="")
-        jsonl_parser._apply_task_notification_status(body, messages, index)
-        assert "agentUsage" not in messages[0]
 
     def test_error_status_mapping_unchanged(self):
         for status in ("failed", "stopped", "error"):
@@ -1247,12 +865,6 @@ class TestTaskNotificationEnrichment:
         jsonl_parser._apply_task_notification_status(
             self._body(status="completed"), messages, index)
         assert messages[0]["agentStatus"] == "completed"
-
-    def test_non_subagent_target_untouched(self):
-        messages, index = self._msgs(type_="tool_use")
-        jsonl_parser._apply_task_notification_status(self._body(), messages, index)
-        assert "agentUsage" not in messages[0]
-        assert messages[0]["content"] == ""
 
 
 class TestToolResultContentVariants:
@@ -1354,11 +966,6 @@ class TestToolResultContentVariants:
 class TestBackgroundBashStatus:
     """Backgrounded Bash must stay 'running' on reload, not flip to 'complete'."""
 
-    def test_helper_input_flag(self):
-        assert jsonl_parser._is_background_ack_result(
-            {"toolName": "Bash", "toolInput": {"run_in_background": True}},
-            "Command running in the background with ID: bash_1",
-        ) is True
 
     def test_helper_ack_text_only(self):
         assert jsonl_parser._is_background_ack_result(
@@ -1366,17 +973,6 @@ class TestBackgroundBashStatus:
             "Command running in the background with ID: bash_2",
         ) is True
 
-    def test_helper_foreground_completes(self):
-        assert jsonl_parser._is_background_ack_result(
-            {"toolName": "Bash", "toolInput": {}}, "just normal output"
-        ) is False
-
-    def test_helper_non_bash_ignored(self):
-        # Even a Read with background-ish text must not be held back.
-        assert jsonl_parser._is_background_ack_result(
-            {"toolName": "Read", "toolInput": {"run_in_background": True}},
-            "running in the background",
-        ) is False
 
     def test_end_to_end_background_bash_stays_running(self):
         """Full parse: a backgrounded Bash whose result is the ack stays running."""

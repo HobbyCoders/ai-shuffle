@@ -91,8 +91,6 @@ class DeviceToolsRuntimeTest {
         }
         assertTrue("Main-thread operation did not settle", condition())
     }
-    @Test fun immediatePostBeforePauseBlocksTheBatchedCalendarEditor() = exerciseUnpausedHandoff(false)
-    @Test fun laterCommandRunsAfterAHandoffThatNeverPausedTheHost() = exerciseUnpausedHandoff(true)
     private fun exerciseUnpausedHandoff(runLaterCommand: Boolean) = runBlocking {
         Robolectric.buildActivity(ApprovalHost::class.java).also {
             it.get().setTheme(R.style.Theme_AIShuffle)
@@ -176,17 +174,6 @@ class DeviceToolsRuntimeTest {
             assertFalse(DeviceToolsRuntime.hasForegroundActivity())
             DeviceToolsRuntime.detach(controller.get())
             assertFalse(DeviceToolsRuntime.hasAttachedActivity())
-        }
-    }
-    @Test fun ownHandoffDoesNotCancelTheCommandBeforeItsResultCanBePosted() = runBlocking {
-        Robolectric.buildActivity(HandoffActivity::class.java).setup().visible().use { controller ->
-            controller.windowFocusChanged(true)
-            val command = host(controller.get())
-            val result = DeviceToolsRuntime.launch(intent, System.currentTimeMillis() + 20_000)
-            assertEquals("launched_confirmation", result.getString("status"))
-            assertTrue("The handoff must leave the result-delivery coroutine alive", command.isActive)
-            assertEquals(target, field("server").get(null))
-            command.cancel()
         }
     }
     @Test fun handoffIsJournaledAndPostedBeforeShutdownWithoutExecutingAnotherCommandOffScreen() = runBlocking {

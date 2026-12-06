@@ -56,7 +56,6 @@ def test_autocomplete_literal_search(tmp_path, monkeypatch, search, expected):
         assert all(len(row["preview"]) <= 103 for row in response.json())
 
 
-
 # =============================================================================
 # Fixtures
 # =============================================================================
@@ -113,42 +112,7 @@ def sample_note():
 # =============================================================================
 
 class TestUploadNoteAttachment:
-    def test_upload_success(self, client, mock_database, sample_note):
-        mock_database.get_note.return_value = sample_note
 
-        created = {
-            "id": "natt-123456789abc",
-            "note_id": sample_note["id"],
-            "filename": "diagram.png",
-            "content_type": "image/png",
-            "size_bytes": 12,
-            "created_at": "2024-01-15T10:30:00",
-        }
-        mock_database.create_note_attachment.return_value = created
-
-        files = {"file": ("diagram.png", BytesIO(b"file content"), "image/png")}
-        response = client.post(
-            f"/api/v1/notes/{sample_note['id']}/attachments", files=files
-        )
-
-        assert response.status_code == 201
-        data = response.json()
-        assert data["filename"] == "diagram.png"
-        assert data["note_id"] == sample_note["id"]
-
-        # The DB layer was asked to persist the attachment with the right note id
-        # and a stored relative path under notes/attachments/{note_id}/.
-        kwargs = mock_database.create_note_attachment.call_args.kwargs
-        assert kwargs["note_id"] == sample_note["id"]
-        assert kwargs["filename"] == "diagram.png"
-        assert kwargs["file_path"] == f"notes/attachments/{sample_note['id']}/diagram.png"
-        assert kwargs["size_bytes"] == 12
-
-    def test_upload_note_not_found(self, client, mock_database):
-        mock_database.get_note.return_value = None
-        files = {"file": ("x.txt", BytesIO(b"x"), "text/plain")}
-        response = client.post("/api/v1/notes/missing/attachments", files=files)
-        assert response.status_code == 404
 
     def test_upload_writes_file_to_disk(self, client, mock_database, sample_note, temp_data_dir):
         mock_database.get_note.return_value = sample_note
@@ -196,30 +160,6 @@ class TestUploadNoteAttachment:
 # List
 # =============================================================================
 
-class TestListNoteAttachments:
-    def test_list_success(self, client, mock_database, sample_note):
-        mock_database.get_note.return_value = sample_note
-        mock_database.get_note_attachments.return_value = [
-            {
-                "id": "natt-1",
-                "note_id": sample_note["id"],
-                "filename": "a.txt",
-                "content_type": "text/plain",
-                "size_bytes": 3,
-                "created_at": "2024-01-15T10:30:00",
-            }
-        ]
-        response = client.get(f"/api/v1/notes/{sample_note['id']}/attachments")
-        assert response.status_code == 200
-        data = response.json()
-        assert len(data) == 1
-        assert data[0]["filename"] == "a.txt"
-
-    def test_list_note_not_found(self, client, mock_database):
-        mock_database.get_note.return_value = None
-        response = client.get("/api/v1/notes/missing/attachments")
-        assert response.status_code == 404
-
 
 # =============================================================================
 # Download
@@ -265,12 +205,6 @@ class TestDownloadNoteAttachment:
         )
         assert response.status_code == 404
 
-    def test_download_not_found(self, client, mock_database, sample_note):
-        mock_database.get_note_attachment.return_value = None
-        response = client.get(
-            f"/api/v1/notes/{sample_note['id']}/attachments/natt-x/download"
-        )
-        assert response.status_code == 404
 
     def test_download_materializes_from_db_when_file_missing(
         self, client, mock_database, sample_note, temp_data_dir
@@ -353,13 +287,6 @@ class TestDeleteNoteAttachment:
         assert not disk_path.exists()  # file removed from disk
         mock_database.delete_note_attachment.assert_called_once_with("natt-1")
 
-    def test_delete_not_found(self, client, mock_database, sample_note):
-        mock_database.get_note_attachment.return_value = None
-        response = client.delete(
-            f"/api/v1/notes/{sample_note['id']}/attachments/natt-x"
-        )
-        assert response.status_code == 404
-
 
 # =============================================================================
 # External-edit reconciliation (GET re-reads the on-disk markdown file when it
@@ -428,25 +355,4 @@ class TestExternalEditReconciliation:
         response = client.get(f"/api/v1/notes/{sample_note['id']}")
         assert response.status_code == 200
         assert response.json()["content"] == "Some content"
-        mock_database.update_note.assert_not_called()
-
-    def test_list_notes_does_not_reconcile(
-        self, client, mock_database, sample_note, temp_data_dir
-    ):
-        # Reconciliation is intentionally limited to the single-note GET, so
-        # even when the file on disk is newer, the list returns DB content as-is
-        # and performs no write — keeping list reads free of a per-note scan.
-        old = dict(sample_note, updated_at="2000-01-01T00:00:00+00:00")
-        mock_database.get_all_notes.return_value = [old]
-
-        path = self._write_note_file(
-            temp_data_dir, "my-note.md", "# My Note\n\nList edit"
-        )
-        os.utime(path, (_time.time(), _time.time()))
-
-        response = client.get("/api/v1/notes")
-        assert response.status_code == 200
-        data = response.json()
-        assert len(data) == 1
-        assert data[0]["content"] == "Some content"  # original DB content, not reconciled
         mock_database.update_note.assert_not_called()

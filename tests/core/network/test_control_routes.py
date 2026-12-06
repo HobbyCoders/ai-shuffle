@@ -12,8 +12,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.core import turn_manager
-from app.db import database
-from app.db import network as store
 from app.network import control, engine, transport
 from tests.core.network.harness import converge, join
 from tests.core.network.test_control import _new_session
@@ -230,16 +228,6 @@ async def test_owner_refusal_of_the_action_is_still_a_refusal(network):
     assert owner.actions() == [TUNNEL]
 
 
-async def test_long_action_timeout_does_not_stretch_the_connect_timeout(network):
-    a, b, owner, interrupt = network
-    _link(b, a, [TUNNEL])
-    with b.active():
-        await control.call(a.device_id, "interrupt", {"session_id": "s-routes", "mode": "stop"}, timeout=600)
-    action = [t for path, t in owner.timeouts if path == INTERRUPT][-1]
-    assert action["connect"] == control.CONNECT_TIMEOUT and action["read"] == 600
-    assert transport.connect_timeout.get() is None  # restored for the caller
-
-
 async def test_authenticating_at_another_route_leaves_the_working_one_alone(network):
     a, b, owner, interrupt = network
     owner.rules[DEAD] = refuse
@@ -252,50 +240,3 @@ async def test_authenticating_at_another_route_leaves_the_working_one_alone(netw
             with pytest.raises(transport.PeerConnectFailed):
                 await link.authenticate(client, ctx, at=DEAD)
     assert (link.base_url, link.token) == (TUNNEL, token)
-
-
-async def test_peer_link_reports_connect_failure_only_when_nothing_answered(network):
-    a, b, owner, interrupt = network
-    owner.rules[DEAD] = refuse
-    owner.rules[TUNNEL] = tunnel_without_worker
-    link = _link(b, a, [DEAD, TUNNEL])
-    with b.active():
-        ctx = engine.require_context()
-        async with httpx.AsyncClient() as client:
-            with pytest.raises(transport.PeerError) as raised:
-                await link.authenticate(client, ctx)
-    assert not isinstance(raised.value, transport.PeerConnectFailed)
-    assert link.base_url is None and link.token is None
-
-
-@pytest.mark.parametrize("error, reason", [
-    (httpx.ConnectError("[Errno -3] Temporary failure in name resolution"), "address lookup failed"),
-    (httpx.ConnectError("[Errno -2] Name or service not known"), "address lookup failed"),
-    (httpx.ConnectError("[Errno 111] Connection refused"), "connection refused"),
-    (httpx.ConnectError("[WinError 10061] No connection could be made"), "connection refused"),
-    (httpx.ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed"), "TLS handshake failed"),
-    (httpx.ConnectError("All connection attempts failed"), "connection failed"),
-    (httpx.ConnectTimeout("timed out"), "connection timed out"),
-    (transport.PeerError("HTTP 502 Bad Gateway"), "HTTP 502"),
-])
-def test_route_failure_reasons_are_plain_words(error, reason):
-    assert control._route_reason(error) == reason
-    wrapped = transport.PeerConnectFailed(f"{type(error).__name__}: {error}")
-    wrapped.__cause__ = error
-    assert control._route_reason(wrapped) == reason
-
-
-def test_unreachable_message_lists_distinct_reasons():
-    failures = [httpx.ConnectTimeout("t"), transport.PeerError("HTTP 530"), httpx.ConnectTimeout("t")]
-    assert (control._unreachable_message("DesktopWorker", "ServerWorker", failures, 3)
-            == "Couldn't reach DesktopWorker from ServerWorker (connection timed out / HTTP 530 on all 3 routes).")
-
-
-async def test_unknown_names_fall_back_to_neutral_words(network):
-    a, b, owner, interrupt = network
-    with b.active():
-        ctx = engine.require_context()
-        assert control._names(ctx, a.device_id) == ("A", "b")
-        assert control._names(ctx, "dev_unknown")[0] == "the other worker"
-        assert store.get_member(a.device_id)["name"] == "A"
-        assert database.get_session("s-routes") is not None

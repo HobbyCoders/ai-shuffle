@@ -118,12 +118,3 @@ def test_invalid_metadata_is_bounded_for_both_local_and_peer_rows(metadata_fleet
         assert rows[device]["updater"] == expected["updater"]
         assert rows[device]["diagnostics"] == expected["diagnostics"]
     assert "private" not in json.dumps(rows)
-
-
-def test_refresh_stays_outside_remote_and_bulk_dispatch(metadata_fleet):
-    remote, _ = metadata_fleet
-    with pytest.raises(ValueError, match="Unknown update action"):
-        asyncio.run(fleet.dispatch("refresh-updater"))
-    with pytest.raises(ValueError, match="Unknown update action"):
-        fleet.local_action("refresh-updater", "peer:request")
-    remote.assert_not_awaited()

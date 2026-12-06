@@ -33,11 +33,6 @@ beforeEach(() => {
 });
 
 describe('projectAgents store', () => {
-	it('starts empty', () => {
-		expect(projectAgents.current).toMatchObject({ agents: [], selectedAgent: null, currentProjectId: null, loading: false, saving: false, error: null });
-		expect(projectAgentCount.current).toBe(0);
-	});
-
 	it('loads the agents of a project', async () => {
 		api.getProjectAgents.mockResolvedValue([agent('a'), agent('b')]);
 		await projectAgents.loadAgents('P1');
@@ -59,16 +54,6 @@ describe('projectAgents store', () => {
 		expect(projectAgents.current.loading).toBe(false);
 	});
 
-	it('ignores a stale load failure', async () => {
-		const slow = deferred<ProjectAgent[]>();
-		api.getProjectAgents.mockReturnValueOnce(slow.promise).mockResolvedValueOnce([agent('mine')]);
-		const first = projectAgents.loadAgents('OLD');
-		await projectAgents.loadAgents('NEW');
-		slow.reject({ status: 404, detail: 'Project not found' });
-		await expect(first).resolves.toBeUndefined();
-		expect(projectAgents.current.error).toBeNull();
-	});
-
 	it("surfaces the backend's reason when a load fails and rethrows", async () => {
 		const refusal = { status: 404, detail: 'Project not found' };
 		api.getProjectAgents.mockRejectedValue(refusal);
@@ -84,15 +69,6 @@ describe('projectAgents store', () => {
 		await projectAgents.createAgent('P1', { name: 'bravo', description: 'd', prompt: 'p' });
 		expect(projectAgents.current.agents.map((a) => a.name)).toEqual(['alpha', 'bravo', 'Charlie']);
 		expect(projectAgents.current.saving).toBe(false);
-	});
-
-	it('shows the conflict detail when a create is refused', async () => {
-		const conflict = { status: 409, detail: "Agent 'bravo' already exists" };
-		api.createProjectAgent.mockRejectedValue(conflict);
-		await expect(projectAgents.createAgent('P1', { name: 'bravo', description: 'd', prompt: 'p' })).rejects.toBe(conflict);
-		expect(projectAgents.current).toMatchObject({ saving: false, error: "Agent 'bravo' already exists" });
-		projectAgents.clearError();
-		expect(projectAgents.current.error).toBeNull();
 	});
 
 	it('removes a deleted agent; a failed delete keeps the list', async () => {

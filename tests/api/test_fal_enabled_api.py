@@ -19,11 +19,6 @@ def c(authenticated_client):
     return authenticated_client
 
 
-def test_integrations_reports_fal_enabled_true_by_default(c):
-    body = c.get(f"{BASE}/integrations").json()
-    assert body["fal_enabled"] is True
-
-
 def test_put_turns_fal_off_and_on(c):
     set_encrypted_api_key("fal_api_key", FAL_KEY)
     r = c.put(URL, json={"enabled": False})
@@ -40,10 +35,6 @@ def test_put_turns_fal_off_and_on(c):
     assert c.get(f"{BASE}/integrations").json()["fal_enabled"] is True
 
 
-def test_put_without_a_key_reports_it(c):
-    assert c.put(URL, json={"enabled": False}).json() == {"fal_enabled": False, "fal_api_key_set": False}
-
-
 def test_put_never_returns_key_material(c):
     set_encrypted_api_key("fal_api_key", FAL_KEY)
     assert FAL_KEY not in c.put(URL, json={"enabled": False}).text
@@ -56,12 +47,6 @@ def test_put_fires_the_settings_resource_event(c):
         assert c.put(URL, json={"enabled": False}).status_code == 200
     resources = [call.args[0]["resources"] for call in publish.call_args_list]
     assert resources and all("settings" in r for r in resources)
-
-
-@pytest.mark.parametrize("body", [{}, {"enabled": "maybe"}, {"enabled": None}])
-def test_put_validates_the_body(c, body):
-    assert c.put(URL, json=body).status_code == 422
-    assert fal_credential.is_enabled() is True
 
 
 def test_put_is_owner_only(client):

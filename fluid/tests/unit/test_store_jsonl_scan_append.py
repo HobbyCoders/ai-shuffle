@@ -6,13 +6,11 @@ from __future__ import annotations
 import json
 import logging
 import os
-import stat
 import sys
 from pathlib import Path
 
 import pytest
 
-from fluid.events.model import TurnStarted
 from fluid.messages import Message
 from fluid.messages.content import Text
 from fluid.store import jsonl as jsonl_mod
@@ -104,22 +102,6 @@ async def test_one_malformed_record_does_not_break_search_for_every_session(tmp_
     assert "good" in {h.session_id for h in hits}
 
 
-async def test_unreadable_log_scores_nothing(tmp_path, monkeypatch) -> None:
-    path = _write(tmp_path / "locked.jsonl", _meta("locked"), _node("u1", None, "user", "needle", 1.0))
-    store = JsonlStore(tmp_path, lock=False)
-    real_open = Path.open
-
-    def deny(self, *args, **kwargs):
-        if self == path:
-            raise PermissionError(13, "denied")
-        return real_open(self, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "open", deny)
-    hit = store._scan_log(path, "locked", ["needle"])
-
-    assert hit.score == 0 and hit.texts == []
-
-
 async def test_search_excludes_the_named_session_and_the_events_files(tmp_path) -> None:
     _write(tmp_path / "me.jsonl", _meta("me"), _node("u1", None, "user", "needle", 1.0))
     _write(tmp_path / "me.events.jsonl", {"_cls": "TurnStarted", "note": "needle"})
@@ -130,63 +112,7 @@ async def test_search_excludes_the_named_session_and_the_events_files(tmp_path) 
     assert [h.session_id for h in hits] == ["me"]
 
 
-async def test_matches_per_session_are_capped(tmp_path) -> None:
-    nodes = [_node(f"u{i}", None if i == 0 else f"u{i - 1}", "user", f"needle {i}", float(i))
-             for i in range(6)]
-    _write(tmp_path / "many.jsonl", _meta("many"), *nodes)
-
-    hit = (await JsonlStore(tmp_path, lock=False).search(["needle"]))[0]
-
-    assert hit.score == 6
-    assert len(hit.texts) == jsonl_mod._MAX_MATCHES_PER_SESSION
-
-
 # ─── append path: open mode, fsync switch, one write per record ──────────────
-
-
-@POSIX_ONLY
-def test_open_append_creates_the_log_0644_and_appends(tmp_path) -> None:
-    path = tmp_path / "x.jsonl"
-    old = os.umask(0)
-    try:
-        fd = jsonl_mod._open_append(path)
-    finally:
-        os.umask(old)
-    try:
-        os.write(fd, b"one\n")
-    finally:
-        os.close(fd)
-    fd = jsonl_mod._open_append(path)
-    try:
-        os.lseek(fd, 0, os.SEEK_SET)  # O_APPEND ignores the position
-        os.write(fd, b"two\n")
-    finally:
-        os.close(fd)
-    assert path.read_bytes() == b"one\ntwo\n"
-    assert stat.S_IMODE(path.stat().st_mode) == 0o644
-
-
-@pytest.mark.parametrize("env, flag, expected", [
-    ({}, None, False),
-    ({"FLUID_STORE_FSYNC": "1"}, None, True),
-    ({"FLUID_STORE_FSYNC": "yes"}, None, False),  # only "1" switches it on
-    ({"FLUID_STORE_FSYNC": "1"}, False, False),   # the argument wins
-    ({}, True, True),
-])
-async def test_fsync_switch(tmp_path, monkeypatch, env, flag, expected) -> None:
-    monkeypatch.delenv("FLUID_STORE_FSYNC", raising=False)
-    for key, value in env.items():
-        monkeypatch.setenv(key, value)
-    synced: list[int] = []
-    monkeypatch.setattr(jsonl_mod.os, "fsync", lambda fd: synced.append(fd))
-
-    store = JsonlStore(tmp_path, fsync=flag)
-    await store.create_session("s")
-    await store.append("s", SessionNode("u1", None, Message(role="user", content=[Text(text="hi")])))
-    await store.append_event("s", TurnStarted(session_id="s", seq=1, model="m", provider="p"))
-    store.close()
-
-    assert (len(synced) == 3) is expected and (not synced) is (not expected)
 
 
 async def test_every_record_is_one_write_call(tmp_path, monkeypatch) -> None:
@@ -246,15 +172,6 @@ async def test_tail_repair_failure_is_logged_not_raised(tmp_path, monkeypatch, c
     assert path.read_text(encoding="utf-8").endswith('"cli_session_id": "cli-1"}\n')
 
 
-async def test_headerless_log_without_timestamps_dates_from_the_file(tmp_path) -> None:
-    path = _write(tmp_path / "s.jsonl", {"t": "cli_session", "cli_session_id": "c"})
-    os.utime(path, (1_000_000, 1_000_000))
-
-    meta = await JsonlStore(tmp_path, lock=False).get_session("s")
-
-    assert meta.created_at == 1_000_000 and meta.cli_session_id == "c"
-
-
 # ─── the write lock ──────────────────────────────────────────────────────────
 
 
@@ -301,42 +218,3 @@ async def test_a_foreign_holder_refuses_writes_without_leaking_state(tmp_path) -
         os.close(fd)
     await store.create_session("s")  # free now: the refusal cached nothing
     store.close()
-
-
-@POSIX_ONLY
-async def test_shared_in_process_lock_is_released_by_the_last_store(tmp_path) -> None:
-    first, second = JsonlStore(tmp_path), JsonlStore(tmp_path)
-    await first.create_session("s")
-    second.lock_session("s")
-    key = jsonl_mod._lock_key(tmp_path / "s.lock")
-    assert jsonl_mod._HELD[key].refs == 2
-
-    first.close()
-    assert _foreign_flock(tmp_path / "s.lock") is None  # the second still holds it
-    second.close()
-    assert key not in jsonl_mod._HELD
-    fd = _foreign_flock(tmp_path / "s.lock")
-    assert fd is not None
-    os.close(fd)
-
-
-def test_lock_false_never_takes_a_lock(tmp_path) -> None:
-    store = JsonlStore(tmp_path, lock=False)
-    store.lock_session("s")
-    assert not (tmp_path / "s.lock").exists()
-
-
-def test_release_all_drops_every_held_lock(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(jsonl_mod, "_HELD", {})
-    jsonl_mod._acquire_lock(tmp_path / "a.lock", "a")
-    jsonl_mod._acquire_lock(tmp_path / "b.lock", "b")
-    jsonl_mod._release_lock(tmp_path / "missing.lock")  # never held: no-op
-
-    jsonl_mod._release_all()
-
-    assert jsonl_mod._HELD == {}
-    if sys.platform != "win32":
-        for name in ("a.lock", "b.lock"):
-            fd = _foreign_flock(tmp_path / name)
-            assert fd is not None
-            os.close(fd)

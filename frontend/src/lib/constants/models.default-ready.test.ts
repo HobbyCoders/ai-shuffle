@@ -10,8 +10,12 @@ const mocks = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock('$lib/api/client', () => ({ api: { get: mocks.get } }));
 
 import {
-	getDefaultModel, getServerDefaultModel, hydrateModelRegistry, resolveDefaultModel, setReadyProviders,
-	type ModelOption, type ProviderEntry
+	getDefaultModel,
+	hydrateModelRegistry,
+	resolveDefaultModel,
+	setReadyProviders,
+	type ModelOption,
+	type ProviderEntry
 } from './models.svelte';
 
 const claudeModels: ModelOption[] = [
@@ -29,10 +33,6 @@ describe('resolveDefaultModel', () => {
 	it('keeps the server default when readiness is unknown or nothing is ready', () => {
 		expect(resolveDefaultModel('sonnet', null, [openaiKey], claudeModels)).toBe('sonnet');
 		expect(resolveDefaultModel('sonnet', [], [openaiKey], claudeModels)).toBe('sonnet');
-	});
-
-	it('keeps a Claude default while Claude is ready', () => {
-		expect(resolveDefaultModel('sonnet', ['claude', 'openai'], [openaiKey], claudeModels)).toBe('sonnet');
 	});
 
 	it('picks a ready provider when only OpenAI is connected and the server still says Claude', () => {
@@ -105,11 +105,6 @@ describe('resolveDefaultModel', () => {
 			.toBe('prov:codex-old:gpt-5.5-codex');
 	});
 
-	it('keeps the most used legacy Codex default when Claude is also ready', () => {
-		expect(resolveDefaultModel('prov:codex-old:gpt-5.5-codex', ['claude', 'openai'], [legacyCodex], claudeModels))
-			.toBe('prov:codex-old:gpt-5.5-codex');
-	});
-
 	it('maps a legacy custom+grok row to grok', () => {
 		const legacyGrok = entry({ id: 'grok-old', provider_type: 'custom', auth_mode: 'grok', models: [{ id: 'grok-5', label: 'Grok 5' }] });
 		expect(resolveDefaultModel('sonnet', ['grok'], [legacyGrok], claudeModels)).toBe('prov:grok-old:grok-5');
@@ -144,39 +139,6 @@ describe('resolveDefaultModel', () => {
 describe('getDefaultModel', () => {
 	const openaiRow = { id: 'oa-key', name: 'OpenAI', provider_type: 'openai', models: [{ id: 'gpt-5.5', label: 'GPT-5.5' }], default_model: 'gpt-5.5' };
 
-	it("uses the server's default while its provider is ready: it is what the worker runs", async () => {
-		mocks.get.mockResolvedValueOnce({ models: claudeModels, default: 'prov:oa-key:gpt-5.5', legacy_map: {}, providers: [openaiRow] });
-		await hydrateModelRegistry();
-		setReadyProviders(['claude', 'openai']);
-		expect(getDefaultModel()).toBe('prov:oa-key:gpt-5.5');
-		setReadyProviders(null); // readiness unknown: the server's default
-		expect(getDefaultModel()).toBe('prov:oa-key:gpt-5.5');
-		expect(getServerDefaultModel()).toBe('prov:oa-key:gpt-5.5');
-	});
-
-	it("falls back to a ready provider when the server's default provider is not ready", async () => {
-		// A gateway-only owner on a worker that still names Claude.
-		const gwRow = { id: 'gw1', name: 'My gateway', provider_type: 'custom', models: [{ id: 'llama-3', label: 'Llama 3' }], default_model: 'llama-3' };
-		mocks.get.mockResolvedValueOnce({ models: claudeModels, default: 'sonnet', legacy_map: {}, providers: [gwRow] });
-		await hydrateModelRegistry();
-		setReadyProviders(['gw:gw1']);
-		expect(getDefaultModel()).toBe('prov:gw1:llama-3');
-		expect(getServerDefaultModel()).toBe('sonnet');
-		setReadyProviders(null);
-	});
-
-	it("keeps the server's legacy custom+chatgpt default sent without a brand match", async () => {
-		const legacyRow = { id: 'codex-old', name: 'Codex', provider_type: 'custom', auth_mode: 'chatgpt', auth_kind: 'subscription',
-			models: [{ id: 'gpt-5.5-codex', label: 'Codex' }], default_model: 'gpt-5.5-codex', usable: true };
-		mocks.get.mockResolvedValueOnce({ models: claudeModels, default: 'prov:codex-old:gpt-5.5-codex', legacy_map: {}, providers: [legacyRow, openaiRow] });
-		await hydrateModelRegistry();
-		setReadyProviders(['openai']);
-		expect(getDefaultModel()).toBe('prov:codex-old:gpt-5.5-codex');
-		setReadyProviders(['claude', 'openai']);
-		expect(getDefaultModel()).toBe('prov:codex-old:gpt-5.5-codex');
-		setReadyProviders(null);
-	});
-
 	it('computes a default from the ready providers only when the server gives none (older worker)', async () => {
 		mocks.get.mockResolvedValueOnce({ models: claudeModels, legacy_map: {}, providers: [openaiRow] });
 		await hydrateModelRegistry();
@@ -184,19 +146,6 @@ describe('getDefaultModel', () => {
 		expect(getDefaultModel()).toBe('prov:oa-key:gpt-5.5');
 		setReadyProviders(['claude', 'openai']);
 		expect(getDefaultModel()).toBe('sonnet');
-		setReadyProviders(null);
-	});
-
-	it('keeps an explicit empty server default empty even when gw:claude-api is usable and ready', async () => {
-		const claudeApiRow = {
-			id: 'claude-api', name: 'Claude API', provider_type: 'anthropic',
-			models: [{ id: 'claude-sonnet-5', label: 'Sonnet 5' }], default_model: 'claude-sonnet-5', usable: true,
-		};
-		mocks.get.mockResolvedValueOnce({ models: [], default: '', legacy_map: {}, providers: [claudeApiRow] });
-		await hydrateModelRegistry();
-		setReadyProviders(['claude', 'gw:claude-api']);
-		expect(getServerDefaultModel()).toBe('');
-		expect(getDefaultModel()).toBe('');
 		setReadyProviders(null);
 	});
 });

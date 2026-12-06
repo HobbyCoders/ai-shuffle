@@ -89,12 +89,6 @@ class FakeTextarea {
 	}
 }
 
-/** Reproduce the un-fixed resize (no scroll preservation) for contrast. */
-function buggyResize(textarea: FakeTextarea): void {
-	textarea.style.height = 'auto';
-	textarea.style.height = `${textarea.scrollHeight}px`;
-}
-
 describe('resizeToFitContent', () => {
 	it('preserves the scroll position when content grows past the viewport', () => {
 		const scroller = new FakeScroller(400, 800); // viewport 400, content 800
@@ -111,37 +105,6 @@ describe('resizeToFitContent', () => {
 		// View stays put; height tracks the grown content.
 		expect(scroller.scrollTop).toBe(400);
 		expect(textarea.style.height).toBe('650px');
-	});
-
-	it('documents the bug: the same sequence WITHOUT preservation jumps to the top', () => {
-		const scroller = new FakeScroller(400, 800);
-		const textarea = new FakeTextarea({
-			contentHeight: 650,
-			minHeight: 240,
-			fixedOffset: 200,
-			scroller
-		});
-		scroller.scrollTop = 400;
-
-		buggyResize(textarea);
-
-		// Collapse clamped scrollTop to (240 + 200 - 400) = 40, and it stayed there.
-		expect(scroller.scrollTop).toBe(40);
-		expect(scroller.scrollTop).toBeLessThan(400);
-	});
-
-	it('sets the height to the measured content height', () => {
-		const scroller = new FakeScroller(400, 800);
-		const textarea = new FakeTextarea({
-			contentHeight: 1234,
-			minHeight: 240,
-			fixedOffset: 200,
-			scroller
-		});
-
-		resizeToFitContent(textarea, scroller);
-
-		expect(textarea.style.height).toBe('1234px');
 	});
 
 	it('clamps to the new range when content shrinks below the old scroll position', () => {

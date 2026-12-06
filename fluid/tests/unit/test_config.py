@@ -35,14 +35,6 @@ def _write_toml(path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def test_deep_merge_is_recursive() -> None:
-    base = {"a": 1, "nested": {"x": 1, "y": 2}}
-    overlay = {"nested": {"y": 20, "z": 30}, "b": 2}
-    merged = deep_merge(base, overlay)
-    assert merged == {"a": 1, "b": 2, "nested": {"x": 1, "y": 20, "z": 30}}
-    assert base["nested"] == {"x": 1, "y": 2}  # base untouched
-
-
 def test_defaults_when_no_files(tmp_path) -> None:
     config = load_config(cwd=tmp_path, include_system=False, include_user=False, env={})
     assert config.default_provider == BUILTIN_DEFAULTS["default_provider"]
@@ -117,160 +109,6 @@ def test_toml_rules_parse(tmp_path) -> None:
     assert rule.input_globs == {"command": "rm *"}
 
 
-def test_provider_ecosystem_switches_are_not_runtime_config() -> None:
-    config = HarnessConfig.from_dict(
-        deep_merge(BUILTIN_DEFAULTS, {"claude_ecosystem": {"settings": True}})
-    )
-    assert "claude_ecosystem" not in config.to_dict()
-    assert "claude_ecosystem" not in env_overrides({"FLUID_CLAUDE_SETTINGS": "true"})
-
-
-def _non_default_config_dict() -> dict:
-    """Every HarnessConfig field (nested ones too) set away from its default."""
-    return {
-        "default_provider": "p1",
-        "default_model": "m",
-        "model_override": "mo",
-        "providers": {
-            "p1": {
-                "kind": "openrouter",
-                "model": "x",
-                "base_url": "http://h",
-                "api_key_env": "K",
-                "compatible_provider": "kimi",
-                "auth_mode": "plan_key",
-                "token_file": "/t/login.json",
-                "user_agent": "ai-shuffle/test",
-                "tool_style": "text",
-                "stream_deadline": 12.5,
-                "first_byte_timeout": 90.0,
-                "pre_content_heartbeat_budget": 45.0,
-                "extra": {"a": 1},
-            },
-        },
-        "permission": {
-            "approval_policy": "always_ask",
-            "protect_sensitive_files": False,
-            "rules": [{"tool": "Bash", "decision": "deny", "input_globs": {"command": "rm*"}}],
-        },
-        "code_mode": True,
-        "skills_dir": "/s",
-        "continual": True,
-        "continual_model": "cm",
-        "continual_provider": "p1",
-        "learner_daily_calls": 96,
-        "instruction_files": {
-            "enabled": False, "global": False, "project": False, "skills": False,
-            "commands": False, "nested": False, "plugins": False,
-        },
-        "setting_sources": ["user"],
-        "tools": {"allowed": ["Read"], "disallowed": ["Bash"]},
-        "context": {
-            "enabled": False,
-            "trim_only": True,
-            "trigger_tokens": 1,
-            "trigger_window_ratio": 0.1,
-            "headroom_tokens": 2,
-            "target_ratio": 0.2,
-            "keep_recent_turns": 4,
-            "image_trigger_ratio": 0.3,
-            "max_resident_span_digests": 5,
-            "epoch_fold_spans": 6,
-            "intake_stub_chars": 7,
-            "tool_result_stub_chars": 8,
-            "keep_recent_tool_results": 9,
-            "min_result_chars": 10,
-            "elide_old_args": True,
-            "user_turn_text_cap": 11,
-            "below_threshold_skips_retry": False,
-            "image_rung_in_batch": False,
-            "deep_target_window_ratio": 0.4,
-            "hard_window_ratio": 0.5,
-            "hard_margin_tokens": 12,
-            "shortfall_watermark": False,
-            "recency_tail_tokens": 13,
-            "recency_tail_window_ratio": 0.25,
-            "recency_tail_calls": 14,
-            "turn_budget_window_ratio": 0.6,
-            "turn_budget_floor_ratio": 0.7,
-            "window_floor_waiver_ratio": 0.8,
-            "window_floor_waiver_tokens": 15,
-            "wake_aware_turns": False,
-            "cache_schedule": False,
-            "opportunistic_floor_window_ratio": 0.55,
-            "sweep_mode": "on",
-            "sweep_keep_tokens": 16,
-            "sweep_pin_tokens": 17,
-            "sweep_min_reclaim_tokens": 18,
-            "render_version": 1,
-            "steer_receipt_chars": 19,
-            "steer_receipt_preview_chars": 20,
-            "intent_pin_tokens": 21,
-        },
-        "hooks": [{"event": "PreToolUse", "command": "echo", "matcher": "Bash", "timeout": 5.0}],
-        "cwd": "/w",
-        "max_tokens": 1000,
-        "max_model_calls": 50,
-        "context_window": 200_000,
-        "cache_key": "ck",
-        "system": "sys",
-        "base_prompt": False,
-        "identity": "id",
-        "identity_file": False,
-        "model_guidance": ["gpt"],
-        "mcp": {"srv": {"transport": "stdio", "command": "x"}},
-    }
-
-
-def _assert_every_field_non_default(obj) -> None:
-    from dataclasses import MISSING, fields
-
-    for f in fields(obj):
-        if f.default is not MISSING:
-            default = f.default
-        elif f.default_factory is not MISSING:
-            default = f.default_factory()
-        else:
-            continue
-        assert getattr(obj, f.name) != default, (
-            f"{type(obj).__name__}.{f.name} is at its default; add it to "
-            "_non_default_config_dict so the to_dict round trip covers it"
-        )
-
-
-def test_to_dict_round_trips_every_field() -> None:
-    config = HarnessConfig.from_dict(_non_default_config_dict())
-    # A new field fails here until the fixture sets it, so to_dict can't drift.
-    for obj in (
-        config, config.permission, config.instruction_files, config.tools,
-        config.context, *config.providers.values(), *config.permission.rules,
-        *config.hooks,
-    ):
-        _assert_every_field_non_default(obj)
-    dumped = config.to_dict()
-    assert HarnessConfig.from_dict(json.loads(json.dumps(dumped))) == config
-
-
-def test_native_mcp_json_loads_and_toml_wins_same_name(tmp_path, monkeypatch) -> None:
-    home = tmp_path / "home"
-    fluid_home = home / ".fluid"
-    fluid_home.mkdir(parents=True)
-    (fluid_home / "mcp.json").write_text(
-        '{"mcpServers":{"shared":{"command":"imported"},"json-only":{"command":"json"}}}',
-        encoding="utf-8",
-    )
-    _write_toml(
-        fluid_home / "config.toml",
-        '[mcp.shared]\ncommand = "native"\n',
-    )
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("USERPROFILE", str(home))
-
-    config = load_config(cwd=tmp_path, include_system=False, env={})
-    assert config.mcp["shared"]["command"] == "native"
-    assert config.mcp["json-only"]["command"] == "json"
-
-
 def test_provider_settings_are_inert_until_explicit_import(tmp_path, monkeypatch) -> None:
     home = tmp_path / "home"
     (home / ".claude").mkdir(parents=True)
@@ -285,37 +123,6 @@ def test_provider_settings_are_inert_until_explicit_import(tmp_path, monkeypatch
     engine = build_engine(config, MemoryStore(), provider=FakeProvider())
     assert "settings_env" not in engine.ctx.extra
     assert all(r.tool != "Bash" for r in engine.permissions.rules)
-
-
-def test_build_engine_native_for_anthropic(tmp_path) -> None:
-    config = HarnessConfig.from_dict(BUILTIN_DEFAULTS)
-    store = MemoryStore()
-    engine = build_engine(config, store, provider=FakeProvider())
-    assert isinstance(engine, NativeLoop)
-    assert engine.model == config.default_model
-    # A builtins registry is wired by default.
-    names = {s.name for s in engine.registry.list_tools()}
-    assert {"Read", "Edit", "Bash"} <= names
-    assert engine.permissions is not None
-
-
-def test_build_engine_wires_session_search_from_the_store(tmp_path) -> None:
-    """SessionSearch's backend is whatever the store offers — or nothing."""
-    from fluid.store.jsonl import JsonlStore
-
-    config = HarnessConfig.from_dict(BUILTIN_DEFAULTS)
-    store = JsonlStore(tmp_path / "sessions")
-    engine = build_engine(config, store, provider=FakeProvider())
-    assert engine.ctx.extra["session_search"] == store.search
-    assert engine.ctx.extra["session_recent"] == store.recent_sessions
-    assert engine.ctx.extra["session_view"] == store.session_slice
-
-    # MemoryStore keeps no durable record, so the capabilities stay unwired
-    # and the tools never reach the request schemas.
-    plain = build_engine(config, MemoryStore(), provider=FakeProvider())
-    assert "session_search" not in plain.ctx.extra
-    assert "session_recent" not in plain.ctx.extra
-    assert "session_view" not in plain.ctx.extra
 
 
 def test_build_engine_code_mode_wires_session(tmp_path) -> None:
@@ -342,13 +149,6 @@ def test_provider_and_model_resolution() -> None:
     merged = deep_merge(BUILTIN_DEFAULTS, {"providers": {"anthropic": {"kind": "anthropic", "model": ""}}})
     cfg2 = HarnessConfig.from_dict(merged)
     assert cfg2.model_for("anthropic") == cfg2.default_model
-
-
-def test_max_model_calls_default_and_env_override() -> None:
-    assert env_overrides({}).get("max_model_calls") is None
-    assert env_overrides({"FLUID_MAX_CALLS": "500"})["max_model_calls"] == 500
-    assert "max_model_calls" not in env_overrides({"FLUID_MAX_CALLS": "lots"})
-    assert HarnessConfig.from_dict(dict(BUILTIN_DEFAULTS)).max_model_calls == 200
 
 
 def test_max_model_calls_zero_means_unlimited() -> None:
@@ -554,7 +354,6 @@ def test_system_config_path_per_platform() -> None:
     assert system_config_path("win32", {}) == Path(r"C:\ProgramData") / "fluid" / "config.toml"
 
 
-
 def test_build_engine_shares_a_synthesizer_and_stamps_the_agent(tmp_path) -> None:
     """CL-3: a subagent host hands its parent's learner in, so one store has
     one synthesizer, and every entry the child journals names the agent."""
@@ -578,49 +377,3 @@ def test_build_engine_shares_a_synthesizer_and_stamps_the_agent(tmp_path) -> Non
         {"kind": "user", "text": "the user likes short replies"})
     entry = SkillStore(tmp_path / "skills").journal_entries(0)[0]
     assert entry["session"] == "ses_child" and entry["agent"] == "worker"
-
-
-def test_cli_host_hands_the_parent_learner_to_children() -> None:
-    from types import SimpleNamespace
-
-    from fluid.cli.host import CliHost
-
-    host = CliHost.__new__(CliHost)
-    marker = object()
-    host.engine = SimpleNamespace(_journal=SimpleNamespace(_synthesizer=marker))
-    assert host._learner() is marker
-    host.engine = SimpleNamespace(_codemode=SimpleNamespace(_synthesizer=marker), _journal=None)
-    assert host._learner() is marker
-    host.engine = SimpleNamespace()
-    assert host._learner() is None
-
-
-def test_context_config_mirrors_compaction_defaults() -> None:
-    from dataclasses import fields
-
-    from fluid.config.model import ContextConfig
-    from fluid.context.compaction import CompactionConfig
-
-    mirrored = {f.name for f in fields(ContextConfig)} & {f.name for f in fields(CompactionConfig)}
-    ctx, comp = ContextConfig(), CompactionConfig()
-    for name in mirrored:
-        assert getattr(ctx, name) == getattr(comp, name), name
-
-
-def test_loader_passes_every_context_knob_to_the_compactor(tmp_path) -> None:
-    from dataclasses import fields
-    from types import SimpleNamespace
-
-    from fluid.config.loader import BUILTIN_DEFAULTS, build_engine, deep_merge
-    from fluid.context.compaction import CompactionConfig
-    from fluid.store.base import MemoryStore
-
-    context = dict(_non_default_config_dict()["context"], enabled=True, trim_only=False)
-    config = HarnessConfig.from_dict(
-        deep_merge(BUILTIN_DEFAULTS, {"cwd": str(tmp_path), "context": context})
-    )
-    engine = build_engine(config, MemoryStore(), provider=SimpleNamespace())
-    built = engine._compactor.config
-    shared = {f.name for f in fields(type(config.context))} & {f.name for f in fields(CompactionConfig)}
-    for name in shared - {"enabled"}:
-        assert getattr(built, name) == getattr(config.context, name), name

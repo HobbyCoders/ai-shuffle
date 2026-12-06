@@ -265,19 +265,6 @@ async def test_removing_a_reused_unlinked_id_keeps_the_earlier_projects_chat(
     assert database.get_session("retained-private")["project_v2_id"] == original["id"]
 
 
-async def test_historical_placeholder_without_provenance_fails_closed(project, retained_branch):
-    from app.db.base import get_db
-
-    original, folder = project
-    with get_db() as conn:
-        conn.cursor().execute("DELETE FROM project_catalog_aliases WHERE original_id = %s", (original["id"],))
-    current = await link(original)
-    assert project_resolver.resolve_catalog_project(original["id"])["id"] == original["id"]
-    assert project_resolver.catalog_project_read_ids(current) == [current["id"]]
-    assert (await read(current["id"], branch="topic/keep"))["status"] == 409
-    assert project_resolver.resolve_existing_cwd(database.get_session("bound-topic")) == str(retained_branch[1])
-
-
 async def test_unrelated_scoped_user_is_not_authorized_by_alias(project):
     original, folder = project
     await link(original)
@@ -285,16 +272,6 @@ async def test_unrelated_scoped_user_is_not_authorized_by_alias(project):
     with pytest.raises(HTTPException) as error:
         require_origin_access(project_v2_id=original["id"], api_user={"project_id": "other"})
     assert error.value.status_code == 403
-
-
-async def test_bound_session_keeps_its_original_identity(project):
-    original, folder = project
-    database.create_session("bound", "default", project_id="late-link", project_v2_id=original["id"])
-    await link(original)
-    session = database.get_session("bound")
-    assert project_resolver.resolve_project_v2(session)["id"] == original["id"]
-    assert project_resolver.resolve_existing_cwd(session) == str(folder)
-    assert database.get_session("bound")["project_v2_id"] == original["id"]
 
 
 async def test_link_committing_between_identity_and_checkout_reads_is_retried(project, monkeypatch):

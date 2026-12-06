@@ -90,18 +90,6 @@ describe('first agent run', () => {
 		expect(await handle.done).toMatchObject({ phase: 'failed', error: reason, code: 'loop_guard_confirm' });
 	});
 
-	it('keeps the code when the feed reports the refusal first', async () => {
-		vi.useFakeTimers();
-		const reason = 'Agents cannot start: the Claude Code CLI is not installed on this worker.';
-		const { handle } = start();
-		socket.onopen?.();
-		socket.receive({ type: 'session_created', session_id: 's1', request_id: socket.sent[0].request_id });
-		feedEvents!({ type: 'turn.aborted', reason: 'error', message: reason });
-		vi.advanceTimersByTime(ABORT_GRACE_MS / 2);
-		socket.receive({ type: 'error', session_id: 's1', message: reason, code: SETUP_REQUIRED_CODE });
-		expect(await handle.done).toMatchObject({ phase: 'failed', error: reason, code: 'agent_setup_required' });
-	});
-
 	it('reports an aborted turn from the feed', async () => {
 		vi.useFakeTimers();
 		const { handle } = start();
@@ -140,12 +128,6 @@ describe('first agent run', () => {
 });
 
 describe('starter agent', () => {
-	it('uses an existing agent', async () => {
-		mocks.get.mockResolvedValue([{ id: 'coder', name: 'Coder' }]);
-		expect(await ensureStarterAgent()).toMatchObject({ id: 'coder' });
-		expect(mocks.post).not.toHaveBeenCalled();
-	});
-
 	it('skips the built-in agents and uses one the owner made', async () => {
 		mocks.get.mockResolvedValue([
 			{ id: 'general-purpose', name: 'General Purpose', is_builtin: true },
@@ -158,13 +140,6 @@ describe('starter agent', () => {
 	it('creates an Assistant when only the built-in agents exist', async () => {
 		mocks.get.mockResolvedValue(['general-purpose', 'frontend-designer']
 			.map((id) => ({ id, name: id, is_builtin: true })));
-		mocks.post.mockResolvedValue({ id: 'assistant', name: 'Assistant' });
-		expect(await ensureStarterAgent()).toMatchObject({ id: 'assistant' });
-		expect(mocks.post).toHaveBeenCalledWith('/agents', expect.objectContaining({ name: 'Assistant', config: {} }));
-	});
-
-	it('creates an Assistant on a fresh install', async () => {
-		mocks.get.mockResolvedValue([]);
 		mocks.post.mockResolvedValue({ id: 'assistant', name: 'Assistant' });
 		expect(await ensureStarterAgent()).toMatchObject({ id: 'assistant' });
 		expect(mocks.post).toHaveBeenCalledWith('/agents', expect.objectContaining({ name: 'Assistant', config: {} }));

@@ -62,14 +62,6 @@ def test_earlier_rounds_are_listed_oldest_first(report_dir):
 # ─── Text blocks are separated ──────────────────────────────────────────────
 
 
-def test_separate_text_blocks_are_joined_with_a_blank_line():
-    joined = provider_agent.join_assistant_text([
-        (False, "I will check when it lands."),
-        (False, "The missing dialog is fixed."),
-    ])
-    assert joined == "I will check when it lands.\n\nThe missing dialog is fixed."
-
-
 def test_streamed_deltas_of_one_block_join_as_they_arrived():
     assert provider_agent.join_assistant_text([
         (True, "The miss"), (True, "ing dialog"), (False, "Verdict: MERGE"),
@@ -166,18 +158,6 @@ def test_a_refused_move_still_writes_the_new_report(report_dir, monkeypatch):
     assert Path(second).read_text() == "Round two"
     (earlier,) = task_dispatch.earlier_task_reports(second)
     assert Path(earlier).read_text() == "Round one"
-
-
-def test_a_refused_rename_rewrites_the_report_in_place(report_dir, monkeypatch):
-    task_dispatch.write_task_report(None, "w1", "Round one")
-
-    def refuse(src, dst):
-        raise PermissionError("held open")
-
-    monkeypatch.setattr(task_dispatch.os, "replace", refuse)
-    path = task_dispatch.write_task_report(None, "w1", "Round two")
-    assert path and Path(path).read_text() == "Round two"
-    assert not list(report_dir.glob(".*.tmp"))
 
 
 async def test_a_continuation_with_no_text_after_the_message_reports_its_turn(

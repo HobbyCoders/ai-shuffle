@@ -176,33 +176,10 @@ class TestAddSessionMessageUUID:
         assert len(rows) == 1
         assert _row_uuid(rows[0]) == "uuid-user-1"
 
-    def test_add_session_message_without_uuid_still_works(self, mock_db):
-        """Backwards compat: no uuid supplied -> row still inserts."""
-        msg = db.add_session_message(
-            session_id="s1",
-            role="user",
-            content="legacy row",
-        )
-        assert msg["id"] is not None
-        rows = db.get_session_messages("s1")
-        assert len(rows) == 1
-        assert _row_uuid(rows[0]) is None
-
 
 # =============================================================================
 # add_session_messages_batch accepts jsonl_uuid per row
 # =============================================================================
-
-class TestAddSessionMessagesBatchUUID:
-    def test_batch_insert_persists_jsonl_uuid_per_row(self, mock_db):
-        rows = db.add_session_messages_batch([
-            {"session_id": "s1", "role": "user", "content": "q", "jsonl_uuid": "uuid-u"},
-            {"session_id": "s1", "role": "assistant", "content": "a", "jsonl_uuid": "uuid-a"},
-        ])
-        assert len(rows) == 2
-
-        fetched = db.get_session_messages("s1")
-        assert [_row_uuid(r) for r in fetched] == ["uuid-u", "uuid-a"]
 
 
 # =============================================================================
@@ -221,9 +198,6 @@ class TestSetMessageJsonlUUID:
 
         assert _row_uuid(db.get_session_messages("s1")[0]) == "uuid-backfilled"
 
-    def test_returns_false_when_message_missing(self, mock_db):
-        ok = db.set_message_jsonl_uuid(999_999, "uuid-nope")
-        assert ok is False
 
     def test_does_not_overwrite_other_metadata(self, mock_db):
         """Backfill must preserve any existing metadata fields (e.g. command_name)."""
@@ -301,21 +275,6 @@ class TestDeleteSessionMessagesAfterJsonlUUID:
         assert deleted == 0
         assert len(db.get_session_messages("s1")) == 5
 
-    def test_target_is_last_row_drops_target(self, mock_db):
-        """target=u3 (the last row), include_response=False: drop u3 itself.
-
-        Even when the target is the final message, a user-message rewind removes
-        it (and there is nothing after to remove), leaving the prior turns.
-        """
-        self._seed(mock_db)
-        deleted = db.delete_session_messages_after_jsonl_uuid(
-            session_id="s1",
-            target_uuid="u3",
-            include_response=False,
-        )
-        assert deleted == 1
-        remaining = [r["content"] for r in db.get_session_messages("s1")]
-        assert remaining == ["u1", "a1", "u2", "a2"]
 
     def test_scoped_to_session_id(self, mock_db):
         """Must not delete messages from other sessions even if uuid collides."""

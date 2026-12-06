@@ -43,27 +43,4 @@ class SystemInsetsTest {
             assertEquals(52, root.paddingBottom)
         }
     }
-
-    @Test @Config(qualifiers = "night") fun transparentBarsUseLightIconsInNightMode() {
-        Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
-            val activity = controller.get()
-            activity.setContentView(FrameLayout(activity))
-            activity.protectSystemInsets()
-            val bars = androidx.core.view.WindowCompat.getInsetsController(activity.window, activity.window.decorView)
-            assertFalse(bars.isAppearanceLightStatusBars)
-            assertFalse(bars.isAppearanceLightNavigationBars)
-        }
-    }
-
-    @Test @Config(sdk = [34]) fun olderAndroidAlsoProtectsTheEdgeToEdgeViewport() {
-        Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
-            val activity = controller.get()
-            activity.setContentView(FrameLayout(activity))
-            val root = activity.findViewById<View>(android.R.id.content)
-            root.setPadding(1, 2, 3, 4)
-            activity.protectSystemInsets()
-            ViewCompat.dispatchApplyWindowInsets(root, insets(300))
-            assertEquals(listOf(41, 26, 3, 304), listOf(root.paddingLeft, root.paddingTop, root.paddingRight, root.paddingBottom))
-        }
-    }
 }

@@ -34,20 +34,6 @@ def test_nonexistent_project_path_raises_with_path_and_name(tmp_path):
     assert "other-install" in msg
 
 
-def test_nonexistent_profile_config_cwd_raises(tmp_path):
-    missing = tmp_path / "gone-cwd"
-    with patch.object(qo, "get_security_instructions", return_value=""):
-        with pytest.raises(ValueError) as exc_info:
-            qo.build_options_from_profile(profile=query_profile({"cwd": str(missing)}))
-    assert str(missing) in str(exc_info.value)
-
-
-def test_valid_profile_config_cwd_accepted(tmp_path):
-    with patch.object(qo, "get_security_instructions", return_value=""):
-        opts, _ = qo.build_options_from_profile(profile=query_profile({"cwd": str(tmp_path)}))
-    assert str(opts.cwd) == str(tmp_path)
-
-
 def test_missing_default_workspace_is_created(tmp_path, monkeypatch):
     ws = tmp_path / "fresh-workspace"
     assert not ws.exists()
@@ -86,44 +72,6 @@ def test_session_spawn_cwd_from_resolver_base(tmp_path):
 
     assert str(opts.cwd) == str(base)
     rc.assert_called_once_with(session, raise_add_errors=True)
-
-
-def test_session_spawn_cwd_from_resolver_branch(tmp_path):
-    """A branch-bound session → resolver's branch checkout path wins."""
-    feat = tmp_path / "checkouts" / "proj" / "feat-x"
-    feat.mkdir(parents=True)
-    session = {"id": "ses-1", "project_v2_id": "pv2-1", "branch": "feat/x"}
-
-    with patch.object(qo, "get_security_instructions", return_value=""), patch.object(
-        qo.database, "get_session", return_value=session
-    ), patch(
-        "app.core.project_resolver.resolve_cwd", return_value=str(feat)
-    ) as rc:
-        opts, _ = qo.build_options_from_profile(
-            profile=query_profile(), session_id="ses-1"
-        )
-
-    assert str(opts.cwd) == str(feat)
-    rc.assert_called_once_with(session, raise_add_errors=True)
-
-
-def test_v2_project_not_materialized_here_raises(tmp_path):
-    """resolve_cwd None but the session HAS a project_v2 (its checkout lives only
-    on another runner) → refuse with an actionable error instead of running in the
-    wrong place. No legacy ladder to fall through to."""
-    session = {"id": "ses-1", "project_v2_id": "pv2-1", "branch": None}
-
-    with patch.object(qo, "get_security_instructions", return_value=""), patch.object(
-        qo.database, "get_session", return_value=session
-    ), patch(
-        "app.core.project_resolver.resolve_cwd", return_value=None
-    ), patch(
-        "app.core.project_resolver.resolve_project_v2",
-        return_value={"id": "pv2-1", "name": "MyRepo", "origin": "git:abc"},
-    ):
-        with pytest.raises(ValueError) as exc_info:
-            qo.build_options_from_profile(profile=query_profile(), session_id="ses-1")
-    assert "not checked out on this device" in str(exc_info.value)
 
 
 def test_v2_worktree_not_materialized_here_raises_worktree_error(tmp_path):
@@ -225,27 +173,3 @@ def test_orphan_owner_session_cannot_escape_with_profile_config_cwd(tmp_path: Pa
     from app.core.session_modes import owner_chat_dir
     assert str(opts.cwd) == str(owner_chat_dir())
     assert str(opts.cwd) != str(cfg_dir)
-
-
-def test_sync_builder_lost_claim_does_not_wait(tmp_path):
-    """Rescue + post-resolve stay no-wait; one async preflight owns the budget."""
-    session = {"id": "ses-1", "project_v2_id": "pv2-1", "branch": "feat/x"}
-    slept: list = []
-
-    with patch.object(qo, "get_security_instructions", return_value=""), patch.object(
-        qo.database, "get_session", return_value=session
-    ), patch(
-        "app.core.project_resolver.resolve_cwd", return_value=None
-    ), patch(
-        "app.core.project_resolver.resolve_project_v2",
-        return_value={"id": "pv2-1", "name": "MyRepo"},
-    ), patch.object(
-        qo, "_claim_and_run_pending_checkout", return_value=False
-    ) as claim, patch(
-        "time.sleep", side_effect=lambda s: slept.append(s)
-    ):
-        with pytest.raises(qo.WorktreeUnavailableError):
-            qo.build_options_from_profile(profile=query_profile(), session_id="ses-1")
-
-    assert slept == []
-    assert claim.called

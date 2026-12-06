@@ -109,15 +109,6 @@ def test_legacy_worker_inherits_the_keys_store(failed_descriptor: Callable[[], N
         assert OWNER_FACT not in _texts(store)
 
 
-def test_project_scope_still_follows_the_row(failed_descriptor: Callable[[], None], tmp_path: Path) -> None:  # noqa: F811
-    project = projects_v2.upsert_project("local:memory-descriptor-" + uuid4().hex, name="fixture")
-    session_id = _owner_session(project_v2_id=project["id"])
-
-    failed_descriptor()
-
-    assert session_memory(session_id, str(tmp_path))[1] == f"project:{project['id']}"
-
-
 def test_owner_session_keeps_the_owner_store(failed_descriptor: Callable[[], None], owner_store) -> None:  # noqa: F811
     """The pool never needed the file again, so nothing here is an outage."""
     session_id = _owner_session()

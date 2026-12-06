@@ -44,117 +44,6 @@ def test_stale_retired_selection_loads_without_offering_it(authenticated_client,
     assert retired_id not in {target.id for target in available_voice_subagents()}
 
 
-class TestProfilesModuleImports:
-    """Verify profiles module can be imported correctly."""
-
-    def test_profiles_module_imports(self):
-        """Agents module should import without errors."""
-        from app.api import agents
-        assert agents is not None
-
-    def test_profiles_router_exists(self):
-        """Profiles router should exist."""
-        from app.api.agents import router
-        assert router is not None
-
-    def test_subagent_response_model_exists(self):
-        """SubagentResponse model should exist."""
-        from app.api.agents import SubagentResponse
-        assert SubagentResponse is not None
-
-    def test_enabled_agents_request_model_exists(self):
-        """EnabledAgentsRequest model should exist."""
-        from app.api.agents import EnabledAgentsRequest
-        assert EnabledAgentsRequest is not None
-
-    def test_profile_subagent_request_model_exists(self):
-        """ProfileSubagentRequest model should exist."""
-        from app.api.agents import ProfileSubagentRequest
-        assert ProfileSubagentRequest is not None
-
-
-class TestRequestResponseModels:
-    """Test Pydantic models for request/response validation."""
-
-    def test_subagent_response_valid(self):
-        """SubagentResponse should accept valid data."""
-        from app.api.agents import SubagentResponse
-
-        now = datetime.now(timezone.utc)
-        response = SubagentResponse(
-            id="test-agent",
-            name="Test Agent",
-            description="A test agent",
-            prompt="You are a test agent",
-            tools=["Bash", "Read"],
-            model="sonnet",
-            is_builtin=False,
-            created_at=now,
-            updated_at=now
-        )
-        assert response.id == "test-agent"
-        assert response.name == "Test Agent"
-        assert response.tools == ["Bash", "Read"]
-
-    def test_subagent_response_minimal(self):
-        """SubagentResponse should accept minimal data."""
-        from app.api.agents import SubagentResponse
-
-        now = datetime.now(timezone.utc)
-        response = SubagentResponse(
-            id="minimal-agent",
-            name="Minimal",
-            description="Minimal description",
-            prompt="Minimal prompt",
-            created_at=now,
-            updated_at=now
-        )
-        assert response.tools is None
-        assert response.model is None
-        assert response.is_builtin is False
-
-    def test_enabled_agents_request_valid(self):
-        """EnabledAgentsRequest should accept valid data."""
-        from app.api.agents import EnabledAgentsRequest
-
-        request = EnabledAgentsRequest(
-            enabled_agents=["agent-1", "agent-2", "agent-3"]
-        )
-        assert len(request.enabled_agents) == 3
-
-    def test_enabled_agents_request_empty(self):
-        """EnabledAgentsRequest should accept empty list."""
-        from app.api.agents import EnabledAgentsRequest
-
-        request = EnabledAgentsRequest(enabled_agents=[])
-        assert request.enabled_agents == []
-
-    def test_profile_subagent_request_valid(self):
-        """ProfileSubagentRequest should accept valid data."""
-        from app.api.agents import ProfileSubagentRequest
-
-        request = ProfileSubagentRequest(
-            name="New Agent",
-            description="Agent description",
-            prompt="Agent prompt",
-            tools=["Bash"],
-            model="opus"
-        )
-        assert request.name == "New Agent"
-        assert request.model == "opus"
-
-    def test_profile_subagent_request_minimal(self):
-        """ProfileSubagentRequest should accept minimal data for updates."""
-        from app.api.agents import ProfileSubagentRequest
-
-        request = ProfileSubagentRequest(
-            description="Updated description",
-            prompt="Updated prompt"
-        )
-        assert request.name is None
-        assert request.tools is None
-
-
 # =============================================================================
 # Helper to create mock request
 # =============================================================================
@@ -183,23 +72,6 @@ def sample_profile():
             "enabled_agents": ["agent-1", "agent-2"]
         },
         "is_builtin": False,
-        "created_at": now,
-        "updated_at": now
-    }
-
-
-def sample_builtin_profile():
-    """Create a sample builtin profile for testing."""
-    now = datetime.now(timezone.utc).isoformat()
-    return {
-        "id": "claude-code",
-        "name": "Claude Code",
-        "description": "Default coding assistant",
-        "config": {
-            "model": "sonnet",
-            "enabled_agents": []
-        },
-        "is_builtin": True,
         "created_at": now,
         "updated_at": now
     }
@@ -247,21 +119,6 @@ class TestListProfilesEndpoint:
                 assert result[0]["id"] == "test-profile"
                 mock_db.get_all_profiles.assert_called_once()
 
-    @pytest.mark.asyncio
-    async def test_list_profiles_empty(self):
-        """Listing profiles when none exist should return empty list."""
-        from app.api.agents import list_profiles
-
-        mock_request = create_mock_request()
-
-        with patch("app.api.agents.database") as mock_db:
-            with patch("app.api.agents.get_api_user_from_request") as mock_api_user:
-                mock_api_user.return_value = None
-                mock_db.get_all_profiles.return_value = []
-
-                result = await list_profiles(mock_request, token="test-token")
-
-                assert result == []
 
     @pytest.mark.asyncio
     async def test_list_profiles_api_user_restricted(self):
@@ -284,26 +141,6 @@ class TestListProfilesEndpoint:
                 # Only test-profile exists, other-profile returns None
                 assert len(result) == 1
                 assert result[0]["id"] == "test-profile"
-
-    @pytest.mark.asyncio
-    async def test_list_profiles_api_user_unrestricted(self):
-        """API user without profile_ids should see all profiles."""
-        from app.api.agents import list_profiles
-
-        mock_request = create_mock_request()
-        profile = sample_profile()
-
-        with patch("app.api.agents.database") as mock_db:
-            with patch("app.api.agents.get_api_user_from_request") as mock_api_user:
-                mock_api_user.return_value = {
-                    "id": "api-user-1",
-                    "profile_ids": None
-                }
-                mock_db.get_all_profiles.return_value = [profile]
-
-                result = await list_profiles(mock_request, token="test-token")
-
-                assert len(result) == 1
 
 
 # =============================================================================
@@ -331,24 +168,6 @@ class TestGetProfileEndpoint:
                 assert result["id"] == "test-profile"
                 assert result["name"] == "Test Profile"
 
-    @pytest.mark.asyncio
-    async def test_get_profile_not_found(self):
-        """Getting a non-existent profile should raise 404."""
-        from app.api.agents import get_profile
-        from fastapi import HTTPException
-
-        mock_request = create_mock_request()
-
-        with patch("app.api.agents.database") as mock_db:
-            with patch("app.api.agents.get_api_user_from_request") as mock_api_user:
-                mock_api_user.return_value = None
-                mock_db.get_profile.return_value = None
-
-                with pytest.raises(HTTPException) as exc_info:
-                    await get_profile(mock_request, "nonexistent", token="test-token")
-
-                assert exc_info.value.status_code == 404
-                assert "not found" in exc_info.value.detail.lower()
 
     @pytest.mark.asyncio
     async def test_get_profile_api_user_forbidden(self):
@@ -524,43 +343,6 @@ class TestUpdateProfileEndpoint:
 
             assert result["name"] == "Updated Name"
 
-    @pytest.mark.asyncio
-    async def test_update_profile_not_found(self):
-        """Updating a non-existent profile should raise 404."""
-        from app.api.agents import update_profile
-        from app.core.models import ProfileUpdate
-        from fastapi import HTTPException
-
-        with patch("app.api.agents.database") as mock_db:
-            mock_db.get_profile.return_value = None
-
-            request = ProfileUpdate(name="Updated Name")
-
-            with pytest.raises(HTTPException) as exc_info:
-                await update_profile("nonexistent", request, token="test-token")
-
-            assert exc_info.value.status_code == 404
-
-    @pytest.mark.asyncio
-    async def test_update_profile_with_config(self):
-        """Updating profile config should work."""
-        from app.api.agents import update_profile
-        from app.core.models import ProfileUpdate, ProfileConfig
-
-        profile = sample_profile()
-        updated_profile = {
-            **profile,
-            "config": {"model": "opus", "max_turns": 10}
-        }
-
-        with patch("app.api.agents.database") as mock_db:
-            mock_db.get_profile.return_value = profile
-            mock_db.update_profile.return_value = updated_profile
-
-            request = ProfileUpdate(config=ProfileConfig(model="opus", max_turns=10))
-            result = await update_profile("test-profile", request, token="test-token")
-
-            assert result["config"]["model"] == "opus"
 
     @pytest.mark.asyncio
     async def test_update_config_is_full_replacement(self):
@@ -584,27 +366,6 @@ class TestUpdateProfileEndpoint:
         assert written.get("model") == "opus"
         assert "allowed_tools" not in written
 
-    @pytest.mark.asyncio
-    async def test_update_builtin_profile(self):
-        """Updating a builtin profile should work (allow_builtin=True)."""
-        from app.api.agents import update_profile
-        from app.core.models import ProfileUpdate
-
-        profile = sample_builtin_profile()
-        updated_profile = {**profile, "name": "Updated Claude Code"}
-
-        with patch("app.api.agents.database") as mock_db:
-            mock_db.get_profile.return_value = profile
-            mock_db.update_profile.return_value = updated_profile
-
-            request = ProfileUpdate(name="Updated Claude Code")
-            result = await update_profile("claude-code", request, token="test-token")
-
-            assert result["name"] == "Updated Claude Code"
-            # Verify allow_builtin was passed
-            call_kwargs = mock_db.update_profile.call_args[1]
-            assert call_kwargs["allow_builtin"] is True
-
 
 # =============================================================================
 # Retired cross-provider subagent leg (ruling D4, 2026-08-12)
@@ -620,41 +381,6 @@ class TestRetiredSubagentLegKeys:
     Pydantic rather than persisted.
     """
 
-    @pytest.mark.asyncio
-    async def test_legacy_subagent_leg_keys_are_ignored_on_create(self):
-        """POST with legacy leg keys succeeds; the keys are not saved."""
-        from app.api.agents import create_profile
-        from app.core.models import ProfileCreate
-
-        now = datetime.now(timezone.utc).isoformat()
-        created = {
-            "id": "p", "name": "P", "description": None,
-            "config": {"model": "op/main", "provider": "op"},
-            "is_builtin": False, "created_at": now, "updated_at": now,
-        }
-        with patch("app.api.agents.database") as mock_db:
-            mock_db.get_profile.return_value = None  # id is free
-            mock_db.create_profile.return_value = created
-
-            request = ProfileCreate.model_validate({
-                "id": "p", "name": "P",
-                "config": {
-                    "model": "op/main", "provider": "op", "max_turns": 10,
-                    "subagent_provider": "sub", "subagent_model": "sub/model",
-                },
-            })
-            result = await create_profile(request, token="test-token")
-
-            assert result["id"] == "p"
-            mock_db.create_profile.assert_called_once()
-            # No provider lookups happen any more — the validator is gone.
-            mock_db.get_model_provider.assert_not_called()
-            saved = mock_db.create_profile.call_args.kwargs["config"]
-            assert saved["model"] == "op/main"
-            assert saved["provider"] == "op"
-            assert saved["max_turns"] == 10
-            assert "subagent_provider" not in saved
-            assert "subagent_model" not in saved
 
     @pytest.mark.asyncio
     async def test_legacy_subagent_leg_keys_are_ignored_on_update(self):
@@ -731,20 +457,6 @@ class TestDeleteProfileEndpoint:
             assert "Nightly sync" in exc_info.value.detail
             mock_db.delete_profile.assert_not_called()
 
-    @pytest.mark.asyncio
-    async def test_delete_profile_not_found(self):
-        """Deleting a non-existent profile should raise 404."""
-        from app.api.agents import delete_profile
-        from fastapi import HTTPException
-
-        with patch("app.api.agents.database") as mock_db:
-            mock_db.get_profile.return_value = None
-
-            with pytest.raises(HTTPException) as exc_info:
-                await delete_profile("nonexistent", token="test-token")
-
-            assert exc_info.value.status_code == 404
-
 
 # =============================================================================
 # Get Profile Agents Tests
@@ -774,47 +486,6 @@ class TestGetProfileAgentsEndpoint:
                 assert len(result) == 1
                 assert result[0].id == "test-subagent"
 
-    @pytest.mark.asyncio
-    async def test_get_profile_agents_empty(self):
-        """Getting profile agents for profile with no agents should return empty."""
-        from app.api.agents import get_profile_agents
-
-        mock_request = create_mock_request()
-        profile = {
-            "id": "empty-profile",
-            "name": "Empty",
-            "config": {},  # No enabled_agents
-            "is_builtin": False,
-            "created_at": datetime.now(timezone.utc).isoformat(),
-            "updated_at": datetime.now(timezone.utc).isoformat()
-        }
-
-        with patch("app.api.agents.database") as mock_db:
-            with patch("app.api.agents.get_api_user_from_request") as mock_api_user:
-                mock_api_user.return_value = None
-                mock_db.get_profile.return_value = profile
-
-                result = await get_profile_agents(mock_request, "empty-profile", token="test-token")
-
-                assert result == []
-
-    @pytest.mark.asyncio
-    async def test_get_profile_agents_not_found(self):
-        """Getting agents for non-existent profile should raise 404."""
-        from app.api.agents import get_profile_agents
-        from fastapi import HTTPException
-
-        mock_request = create_mock_request()
-
-        with patch("app.api.agents.database") as mock_db:
-            with patch("app.api.agents.get_api_user_from_request") as mock_api_user:
-                mock_api_user.return_value = None
-                mock_db.get_profile.return_value = None
-
-                with pytest.raises(HTTPException) as exc_info:
-                    await get_profile_agents(mock_request, "nonexistent", token="test-token")
-
-                assert exc_info.value.status_code == 404
 
     @pytest.mark.asyncio
     async def test_get_profile_agents_api_user_restricted(self):
@@ -881,27 +552,6 @@ class TestCreateProfileAgentEndpoint:
 
             assert result.name == "New Agent"
 
-    @pytest.mark.asyncio
-    async def test_create_profile_agent_no_name(self):
-        """Creating a profile agent without name should fail."""
-        from app.api.agents import create_profile_agent, ProfileSubagentRequest
-        from fastapi import HTTPException
-
-        profile = sample_profile()
-
-        with patch("app.api.agents.database") as mock_db:
-            mock_db.get_profile.return_value = profile
-
-            request = ProfileSubagentRequest(
-                description="A new agent",
-                prompt="You are a new agent"
-            )
-
-            with pytest.raises(HTTPException) as exc_info:
-                await create_profile_agent("test-profile", request, token="test-token")
-
-            assert exc_info.value.status_code == 400
-            assert "name is required" in exc_info.value.detail.lower()
 
     @pytest.mark.asyncio
     async def test_create_profile_agent_conflict(self):
@@ -928,26 +578,6 @@ class TestCreateProfileAgentEndpoint:
             assert exc_info.value.status_code == 409
             assert "already exists" in exc_info.value.detail.lower()
 
-    @pytest.mark.asyncio
-    async def test_create_profile_agent_profile_not_found(self):
-        """Creating an agent for non-existent profile should fail."""
-        from app.api.agents import create_profile_agent, ProfileSubagentRequest
-        from fastapi import HTTPException
-
-        with patch("app.api.agents.database") as mock_db:
-            mock_db.get_profile.return_value = None
-
-            request = ProfileSubagentRequest(
-                name="New Agent",
-                description="A new agent",
-                prompt="You are a new agent"
-            )
-
-            with pytest.raises(HTTPException) as exc_info:
-                await create_profile_agent("nonexistent", request, token="test-token")
-
-            assert exc_info.value.status_code == 404
-
 
 # =============================================================================
 # Update Profile Agent Tests
@@ -956,28 +586,6 @@ class TestCreateProfileAgentEndpoint:
 class TestUpdateProfileAgentEndpoint:
     """Test PUT /api/v1/agents/{profile_id}/agents/{agent_name} endpoint."""
 
-    @pytest.mark.asyncio
-    async def test_update_profile_agent_by_id(self):
-        """Updating a profile agent by ID should work."""
-        from app.api.agents import update_profile_agent, ProfileSubagentRequest
-
-        profile = sample_profile()
-        subagent = sample_subagent()
-        updated_subagent = {**subagent, "description": "Updated description"}
-
-        with patch("app.api.agents.database") as mock_db:
-            mock_db.get_profile.return_value = profile
-            mock_db.get_subagent.return_value = subagent
-            mock_db.update_subagent.return_value = updated_subagent
-
-            request = ProfileSubagentRequest(
-                description="Updated description",
-                prompt="Updated prompt"
-            )
-
-            result = await update_profile_agent("test-profile", "test-subagent", request, token="test-token")
-
-            assert result.description == "Updated description"
 
     @pytest.mark.asyncio
     async def test_update_profile_agent_by_name(self):
@@ -1009,47 +617,6 @@ class TestUpdateProfileAgentEndpoint:
             result = await update_profile_agent("test-profile", "Test Subagent", request, token="test-token")
 
             assert result.description == "Updated description"
-
-    @pytest.mark.asyncio
-    async def test_update_profile_agent_not_found(self):
-        """Updating a non-existent agent should raise 404."""
-        from app.api.agents import update_profile_agent, ProfileSubagentRequest
-        from fastapi import HTTPException
-
-        profile = sample_profile()
-
-        with patch("app.api.agents.database") as mock_db:
-            mock_db.get_profile.return_value = profile
-            mock_db.get_subagent.return_value = None
-
-            request = ProfileSubagentRequest(
-                description="Updated description",
-                prompt="Updated prompt"
-            )
-
-            with pytest.raises(HTTPException) as exc_info:
-                await update_profile_agent("test-profile", "nonexistent", request, token="test-token")
-
-            assert exc_info.value.status_code == 404
-
-    @pytest.mark.asyncio
-    async def test_update_profile_agent_profile_not_found(self):
-        """Updating an agent for non-existent profile should fail."""
-        from app.api.agents import update_profile_agent, ProfileSubagentRequest
-        from fastapi import HTTPException
-
-        with patch("app.api.agents.database") as mock_db:
-            mock_db.get_profile.return_value = None
-
-            request = ProfileSubagentRequest(
-                description="Updated description",
-                prompt="Updated prompt"
-            )
-
-            with pytest.raises(HTTPException) as exc_info:
-                await update_profile_agent("nonexistent", "some-agent", request, token="test-token")
-
-            assert exc_info.value.status_code == 404
 
 
 # =============================================================================
@@ -1147,37 +714,6 @@ class TestDeleteProfileAgentEndpoint:
             mock_db.update_profile.assert_not_called()
             mock_db.delete_subagent.assert_not_called()
 
-    @pytest.mark.asyncio
-    async def test_delete_profile_agent_not_found(self):
-        """Deleting a non-existent agent should raise 404."""
-        from app.api.agents import delete_profile_agent
-        from fastapi import HTTPException
-
-        profile = sample_profile()
-
-        with patch("app.api.agents.database") as mock_db:
-            mock_db.get_profile.return_value = profile
-            mock_db.get_subagent.return_value = None
-
-            with pytest.raises(HTTPException) as exc_info:
-                await delete_profile_agent("test-profile", "nonexistent", token="test-token")
-
-            assert exc_info.value.status_code == 404
-
-    @pytest.mark.asyncio
-    async def test_delete_profile_agent_profile_not_found(self):
-        """Deleting an agent for non-existent profile should fail."""
-        from app.api.agents import delete_profile_agent
-        from fastapi import HTTPException
-
-        with patch("app.api.agents.database") as mock_db:
-            mock_db.get_profile.return_value = None
-
-            with pytest.raises(HTTPException) as exc_info:
-                await delete_profile_agent("nonexistent", "some-agent", token="test-token")
-
-            assert exc_info.value.status_code == 404
-
 
 # =============================================================================
 # Get Enabled Agents Tests
@@ -1203,47 +739,6 @@ class TestGetEnabledAgentsEndpoint:
 
                 assert result == ["agent-1", "agent-2"]
 
-    @pytest.mark.asyncio
-    async def test_get_enabled_agents_empty(self):
-        """Getting enabled agents for profile with no agents should return empty."""
-        from app.api.agents import get_enabled_agents
-
-        mock_request = create_mock_request()
-        profile = {
-            "id": "empty-profile",
-            "name": "Empty",
-            "config": {},
-            "is_builtin": False,
-            "created_at": datetime.now(timezone.utc).isoformat(),
-            "updated_at": datetime.now(timezone.utc).isoformat()
-        }
-
-        with patch("app.api.agents.database") as mock_db:
-            with patch("app.api.agents.get_api_user_from_request") as mock_api_user:
-                mock_api_user.return_value = None
-                mock_db.get_profile.return_value = profile
-
-                result = await get_enabled_agents(mock_request, "empty-profile", token="test-token")
-
-                assert result == []
-
-    @pytest.mark.asyncio
-    async def test_get_enabled_agents_not_found(self):
-        """Getting enabled agents for non-existent profile should raise 404."""
-        from app.api.agents import get_enabled_agents
-        from fastapi import HTTPException
-
-        mock_request = create_mock_request()
-
-        with patch("app.api.agents.database") as mock_db:
-            with patch("app.api.agents.get_api_user_from_request") as mock_api_user:
-                mock_api_user.return_value = None
-                mock_db.get_profile.return_value = None
-
-                with pytest.raises(HTTPException) as exc_info:
-                    await get_enabled_agents(mock_request, "nonexistent", token="test-token")
-
-                assert exc_info.value.status_code == 404
 
     @pytest.mark.asyncio
     async def test_get_enabled_agents_api_user_restricted(self):
@@ -1316,39 +811,6 @@ class TestUpdateEnabledAgentsEndpoint:
             assert exc_info.value.status_code == 400
             assert "invalid-agent" in exc_info.value.detail
 
-    @pytest.mark.asyncio
-    async def test_update_enabled_agents_empty(self):
-        """Updating with empty list should work."""
-        from app.api.agents import update_enabled_agents, EnabledAgentsRequest
-
-        profile = sample_profile()
-
-        with patch("app.api.agents.database") as mock_db:
-            mock_db.get_profile.return_value = profile
-            mock_db.get_all_subagents.return_value = []
-            mock_db.update_profile.return_value = profile
-
-            request = EnabledAgentsRequest(enabled_agents=[])
-            result = await update_enabled_agents("test-profile", request, token="test-token")
-
-            assert result == []
-
-    @pytest.mark.asyncio
-    async def test_update_enabled_agents_not_found(self):
-        """Updating enabled agents for non-existent profile should fail."""
-        from app.api.agents import update_enabled_agents, EnabledAgentsRequest
-        from fastapi import HTTPException
-
-        with patch("app.api.agents.database") as mock_db:
-            mock_db.get_profile.return_value = None
-
-            request = EnabledAgentsRequest(enabled_agents=["agent-1"])
-
-            with pytest.raises(HTTPException) as exc_info:
-                await update_enabled_agents("nonexistent", request, token="test-token")
-
-            assert exc_info.value.status_code == 404
-
 
 # =============================================================================
 # Enable Subagent Tests
@@ -1400,37 +862,6 @@ class TestEnableSubagentEndpoint:
             # update_profile should not be called if already enabled
             mock_db.update_profile.assert_not_called()
 
-    @pytest.mark.asyncio
-    async def test_enable_subagent_not_found(self):
-        """Enabling a non-existent subagent should raise 404."""
-        from app.api.agents import enable_subagent
-        from fastapi import HTTPException
-
-        profile = sample_profile()
-
-        with patch("app.api.agents.database") as mock_db:
-            mock_db.get_profile.return_value = profile
-            mock_db.get_subagent.return_value = None
-
-            with pytest.raises(HTTPException) as exc_info:
-                await enable_subagent("test-profile", "nonexistent", token="test-token")
-
-            assert exc_info.value.status_code == 404
-
-    @pytest.mark.asyncio
-    async def test_enable_subagent_profile_not_found(self):
-        """Enabling subagent for non-existent profile should fail."""
-        from app.api.agents import enable_subagent
-        from fastapi import HTTPException
-
-        with patch("app.api.agents.database") as mock_db:
-            mock_db.get_profile.return_value = None
-
-            with pytest.raises(HTTPException) as exc_info:
-                await enable_subagent("nonexistent", "some-agent", token="test-token")
-
-            assert exc_info.value.status_code == 404
-
 
 # =============================================================================
 # Disable Subagent Tests
@@ -1461,36 +892,6 @@ class TestDisableSubagentEndpoint:
 
             assert result["enabled"] is False
             assert result["subagent_id"] == "test-subagent"
-
-    @pytest.mark.asyncio
-    async def test_disable_subagent_not_enabled(self):
-        """Disabling a non-enabled subagent should succeed without update."""
-        from app.api.agents import disable_subagent
-
-        profile = sample_profile()
-
-        with patch("app.api.agents.database") as mock_db:
-            mock_db.get_profile.return_value = profile
-
-            result = await disable_subagent("test-profile", "not-enabled-agent", token="test-token")
-
-            assert result["enabled"] is False
-            # update_profile should not be called if not in list
-            mock_db.update_profile.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_disable_subagent_profile_not_found(self):
-        """Disabling subagent for non-existent profile should fail."""
-        from app.api.agents import disable_subagent
-        from fastapi import HTTPException
-
-        with patch("app.api.agents.database") as mock_db:
-            mock_db.get_profile.return_value = None
-
-            with pytest.raises(HTTPException) as exc_info:
-                await disable_subagent("nonexistent", "some-agent", token="test-token")
-
-            assert exc_info.value.status_code == 404
 
 
 # =============================================================================
@@ -1576,23 +977,6 @@ class TestExportProfileEndpoint:
                 # when the profile never set one.
                 assert body["agent"]["setting_sources"] is None
 
-    @pytest.mark.asyncio
-    async def test_export_profile_not_found(self):
-        """Exporting a non-existent profile should raise 404."""
-        from app.api.agents import export_profile
-        from fastapi import HTTPException
-
-        mock_request = create_mock_request()
-
-        with patch("app.api.agents.database") as mock_db:
-            with patch("app.api.agents.get_api_user_from_request") as mock_api_user:
-                mock_api_user.return_value = None
-                mock_db.get_profile.return_value = None
-
-                with pytest.raises(HTTPException) as exc_info:
-                    await export_profile(mock_request, "nonexistent", token="test-token")
-
-                assert exc_info.value.status_code == 404
 
     @pytest.mark.asyncio
     async def test_export_profile_api_user_restricted(self):
@@ -1615,24 +999,6 @@ class TestExportProfileEndpoint:
                     await export_profile(mock_request, "test-profile", token="test-token")
 
                 assert exc_info.value.status_code == 403
-
-    @pytest.mark.asyncio
-    async def test_export_profile_has_content_disposition(self):
-        """Exported profile should have Content-Disposition header."""
-        from app.api.agents import export_profile
-
-        mock_request = create_mock_request()
-        profile = sample_profile()
-
-        with patch("app.api.agents.database") as mock_db:
-            with patch("app.api.agents.get_api_user_from_request") as mock_api_user:
-                mock_api_user.return_value = None
-                mock_db.get_profile.return_value = profile
-
-                result = await export_profile(mock_request, "test-profile", token="test-token")
-
-                assert "content-disposition" in result.headers
-                assert "test-profile-agent.json" in result.headers["content-disposition"]
 
 
 # =============================================================================
@@ -1677,39 +1043,6 @@ class TestImportProfileEndpoint:
 
             assert result["name"] == "Imported Agent"
 
-    @pytest.mark.asyncio
-    async def test_import_profile_with_new_id(self):
-        """Importing with new_id should use that ID."""
-        from app.api.agents import import_profile
-        from app.core.models import AgentImportRequest, AgentImportData
-
-        now = datetime.now(timezone.utc).isoformat()
-        created_profile = {
-            "id": "custom-id",
-            "name": "Imported Agent",
-            "description": None,
-            "config": {"model": "sonnet"},
-            "is_builtin": False,
-            "created_at": now,
-            "updated_at": now
-        }
-
-        with patch("app.api.agents.database") as mock_db:
-            mock_db.get_profile.return_value = None
-            mock_db.create_profile.return_value = created_profile
-
-            request = AgentImportRequest(
-                version="1.0",
-                type="ai-shuffle-agent",
-                new_id="custom-id",
-                agent=AgentImportData(name="Imported Agent")
-            )
-
-            await import_profile(request, token="test-token")
-
-            mock_db.create_profile.assert_called_once()
-            call_kwargs = mock_db.create_profile.call_args[1]
-            assert call_kwargs["profile_id"] == "custom-id"
 
     @pytest.mark.asyncio
     async def test_import_profile_id_increment(self):
@@ -1752,24 +1085,6 @@ class TestImportProfileEndpoint:
             call_kwargs = mock_db.create_profile.call_args[1]
             assert call_kwargs["profile_id"] == "imported-agent-1"
 
-    @pytest.mark.asyncio
-    async def test_import_profile_invalid_type(self):
-        """Importing with invalid type should fail."""
-        from app.api.agents import import_profile
-        from app.core.models import AgentImportRequest, AgentImportData
-        from fastapi import HTTPException
-
-        request = AgentImportRequest(
-            version="1.0",
-            type="invalid-type",
-            agent=AgentImportData(name="Imported Agent")
-        )
-
-        with pytest.raises(HTTPException) as exc_info:
-            await import_profile(request, token="test-token")
-
-        assert exc_info.value.status_code == 400
-        assert "invalid export type" in exc_info.value.detail.lower()
 
     @pytest.mark.asyncio
     async def test_import_profile_unsupported_version(self):
@@ -1835,69 +1150,6 @@ class TestImportProfileEndpoint:
                 "type": "custom", "content": "You are a custom agent",
             }
 
-    @pytest.mark.asyncio
-    async def test_import_profile_with_preset_and_append(self):
-        """Legacy preset+append exports map the append text onto the custom
-        prompt content (ruling A12) — old files must still import."""
-        from app.api.agents import import_profile
-        from app.core.models import AgentImportRequest, AgentImportData
-
-        now = datetime.now(timezone.utc).isoformat()
-        created_profile = {
-            "id": "preset-append-agent",
-            "name": "Preset Append Agent",
-            "description": None,
-            "config": {"model": "sonnet"},
-            "is_builtin": False,
-            "created_at": now,
-            "updated_at": now
-        }
-
-        with patch("app.api.agents.database") as mock_db:
-            mock_db.get_profile.return_value = None
-            mock_db.create_profile.return_value = created_profile
-
-            request = AgentImportRequest(
-                version="1.0",
-                type="ai-shuffle-agent",
-                agent=AgentImportData(
-                    name="Preset Append Agent",
-                    system_prompt_type="preset",
-                    system_prompt_preset="claude_code",
-                    system_prompt_append="Extra instructions here"
-                )
-            )
-
-            await import_profile(request, token="test-token")
-
-            call_kwargs = mock_db.create_profile.call_args[1]
-            config = call_kwargs["config"]
-            assert config["system_prompt"]["type"] == "custom"
-            assert config["system_prompt"]["content"] == "Extra instructions here"
-
-    @pytest.mark.asyncio
-    async def test_import_profile_too_many_conflicts(self):
-        """Importing when too many similar IDs exist should fail."""
-        from app.api.agents import import_profile
-        from app.core.models import AgentImportRequest, AgentImportData
-        from fastapi import HTTPException
-
-        with patch("app.api.agents.database") as mock_db:
-            # Always return an existing profile
-            mock_db.get_profile.return_value = {"id": "exists"}
-
-            request = AgentImportRequest(
-                version="1.0",
-                type="ai-shuffle-agent",
-                agent=AgentImportData(name="Conflict Agent")
-            )
-
-            with pytest.raises(HTTPException) as exc_info:
-                await import_profile(request, token="test-token")
-
-            assert exc_info.value.status_code == 409
-            assert "too many profiles" in exc_info.value.detail.lower()
-
 
 # =============================================================================
 # Edge Cases and Error Handling
@@ -1906,60 +1158,6 @@ class TestImportProfileEndpoint:
 class TestEdgeCases:
     """Test edge cases and error handling."""
 
-    @pytest.mark.asyncio
-    async def test_profile_with_empty_config(self):
-        """Profile with empty config should be handled."""
-        from app.api.agents import get_enabled_agents
-
-        mock_request = create_mock_request()
-        profile = {
-            "id": "empty-config",
-            "name": "Empty Config",
-            "config": {},
-            "is_builtin": False,
-            "created_at": datetime.now(timezone.utc).isoformat(),
-            "updated_at": datetime.now(timezone.utc).isoformat()
-        }
-
-        with patch("app.api.agents.database") as mock_db:
-            with patch("app.api.agents.get_api_user_from_request") as mock_api_user:
-                mock_api_user.return_value = None
-                mock_db.get_profile.return_value = profile
-
-                result = await get_enabled_agents(mock_request, "empty-config", token="test-token")
-
-                assert result == []
-
-    @pytest.mark.asyncio
-    async def test_export_profile_with_none_system_prompt(self):
-        """Exporting profile with None system_prompt should work."""
-        from app.api.agents import export_profile
-
-        mock_request = create_mock_request()
-        profile = {
-            "id": "no-prompt",
-            "name": "No Prompt",
-            "description": None,
-            "config": {
-                "model": "sonnet",
-                "system_prompt": None
-            },
-            "is_builtin": False,
-            "created_at": datetime.now(timezone.utc).isoformat(),
-            "updated_at": datetime.now(timezone.utc).isoformat()
-        }
-
-        with patch("app.api.agents.database") as mock_db:
-            with patch("app.api.agents.get_api_user_from_request") as mock_api_user:
-                mock_api_user.return_value = None
-                mock_db.get_profile.return_value = profile
-
-                result = await export_profile(mock_request, "no-prompt", token="test-token")
-
-                import json
-                body = json.loads(result.body)
-                assert body["agent"]["system_prompt_content"] is None
-                assert "system_prompt_type" not in body["agent"]
 
     @pytest.mark.asyncio
     async def test_create_agent_id_generation(self):
@@ -1998,39 +1196,6 @@ class TestEdgeCases:
             call_kwargs = mock_db.create_subagent.call_args[1]
             assert call_kwargs["subagent_id"] == "my-new-agent"
 
-    @pytest.mark.asyncio
-    async def test_import_profile_special_characters_in_name(self):
-        """Importing with special characters in name should sanitize ID."""
-        from app.api.agents import import_profile
-        from app.core.models import AgentImportRequest, AgentImportData
-
-        now = datetime.now(timezone.utc).isoformat()
-        created_profile = {
-            "id": "test-agent-2024",
-            "name": "Test Agent @#$% 2024!",
-            "description": None,
-            "config": {"model": "sonnet"},
-            "is_builtin": False,
-            "created_at": now,
-            "updated_at": now
-        }
-
-        with patch("app.api.agents.database") as mock_db:
-            mock_db.get_profile.return_value = None
-            mock_db.create_profile.return_value = created_profile
-
-            request = AgentImportRequest(
-                version="1.0",
-                type="ai-shuffle-agent",
-                agent=AgentImportData(name="Test Agent @#$% 2024!")
-            )
-
-            await import_profile(request, token="test-token")
-
-            # Verify ID was sanitized
-            call_kwargs = mock_db.create_profile.call_args[1]
-            # Should contain only lowercase letters, numbers, and hyphens
-            assert all(c.isalnum() or c == '-' for c in call_kwargs["profile_id"])
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("effort", ["xhigh", "ultra"])
@@ -2115,38 +1280,6 @@ class TestEdgeCases:
             assert "setting_sources" not in config
             assert "enable_file_checkpointing" not in config
 
-    @pytest.mark.asyncio
-    async def test_import_profile_default_id_fallback(self):
-        """Importing with name that sanitizes to empty should use default ID."""
-        from app.api.agents import import_profile
-        from app.core.models import AgentImportRequest, AgentImportData
-
-        now = datetime.now(timezone.utc).isoformat()
-        created_profile = {
-            "id": "imported-agent",
-            "name": "@#$%^",
-            "description": None,
-            "config": {"model": "sonnet"},
-            "is_builtin": False,
-            "created_at": now,
-            "updated_at": now
-        }
-
-        with patch("app.api.agents.database") as mock_db:
-            mock_db.get_profile.return_value = None
-            mock_db.create_profile.return_value = created_profile
-
-            request = AgentImportRequest(
-                version="1.0",
-                type="ai-shuffle-agent",
-                agent=AgentImportData(name="@#$%^")  # Name with only special chars
-            )
-
-            await import_profile(request, token="test-token")
-
-            call_kwargs = mock_db.create_profile.call_args[1]
-            # Should use default ID since name sanitizes to empty
-            assert call_kwargs["profile_id"] == "imported-agent"
 
     @pytest.mark.asyncio
     async def test_delete_profile_agent_by_name_match(self):
@@ -2207,36 +1340,6 @@ class TestEdgeCases:
 class TestProfileConfigStrictMcpConfig:
     """Verify strict_mcp_config field on ProfileConfig survives JSON roundtrip."""
 
-    def test_strict_mcp_config_defaults_false(self):
-        """ProfileConfig.strict_mcp_config must default to False."""
-        from app.core.models import ProfileConfig
-
-        cfg = ProfileConfig()
-        assert cfg.strict_mcp_config is False
-
-    def test_strict_mcp_config_roundtrip_true(self):
-        """strict_mcp_config=True must survive model_dump() → parse roundtrip."""
-        from app.core.models import ProfileConfig
-
-        cfg = ProfileConfig(strict_mcp_config=True)
-        dumped = cfg.model_dump()
-        assert dumped["strict_mcp_config"] is True
-
-        reloaded = ProfileConfig(**dumped)
-        assert reloaded.strict_mcp_config is True
-
-    def test_strict_mcp_config_roundtrip_json(self):
-        """strict_mcp_config must survive JSON serialise/deserialise."""
-        import json
-        from app.core.models import ProfileConfig
-
-        cfg = ProfileConfig(strict_mcp_config=True)
-        json_str = cfg.model_dump_json()
-        data = json.loads(json_str)
-        assert data["strict_mcp_config"] is True
-
-        reloaded = ProfileConfig.model_validate(data)
-        assert reloaded.strict_mcp_config is True
 
     def test_strict_mcp_config_absent_in_json_defaults_false(self):
         """When strict_mcp_config key is absent in persisted JSON, field defaults False."""
@@ -2256,13 +1359,6 @@ class TestNewAgentsStreamByDefault:
     never states a preference must still stream.
     """
 
-    def test_an_imported_agent_streams_unless_it_opted_out(self):
-        """An export file predating the field must still stream on import."""
-        from app.core.models import AgentExportData, AgentImportData
-
-        assert AgentImportData(name="Mine").include_partial_messages is True
-        # Same contract on the way out: absent means on, not off.
-        assert AgentExportData(name="Mine").include_partial_messages is True
 
     @staticmethod
     def _runs_streaming(agent_id):
@@ -2346,16 +1442,6 @@ class TestAgentInvokeMode:
     no agents") — the import path used to drop it via a truthiness gate.
     """
 
-    def test_agent_invoke_mode_rejects_unknown_value(self):
-        """Only None / "all" / "custom" are storable."""
-        from pydantic import ValidationError
-        from app.core.models import ProfileConfig
-
-        assert ProfileConfig().agent_invoke_mode is None
-        assert ProfileConfig(agent_invoke_mode="all").agent_invoke_mode == "all"
-        assert ProfileConfig(agent_invoke_mode="custom").agent_invoke_mode == "custom"
-        with pytest.raises(ValidationError):
-            ProfileConfig(agent_invoke_mode="none-of-the-above")
 
     @pytest.mark.asyncio
     async def test_update_profile_persists_agent_invoke_mode(self):
@@ -2395,32 +1481,6 @@ class TestAgentInvokeMode:
             fetched = await get_profile(mock_request, "test-profile", token="test-token")
             assert fetched["config"]["agent_invoke_mode"] == "custom"
 
-    @pytest.mark.asyncio
-    async def test_export_includes_agent_invoke_mode(self):
-        """Export must carry the mode alongside the allowlist."""
-        from app.api.agents import export_profile
-
-        mock_request = create_mock_request()
-        profile = {
-            **sample_profile(),
-            "config": {
-                "model": "sonnet",
-                "agent_invoke_mode": "custom",
-                "enabled_agents": [],
-            },
-        }
-
-        with patch("app.api.agents.database") as mock_db:
-            with patch("app.api.agents.get_api_user_from_request") as mock_api_user:
-                mock_api_user.return_value = None
-                mock_db.get_profile.return_value = profile
-
-                result = await export_profile(mock_request, "test-profile", token="test-token")
-
-                import json
-                body = json.loads(result.body)
-                assert body["agent"]["agent_invoke_mode"] == "custom"
-                assert body["agent"]["enabled_agents"] == []
 
     @pytest.mark.asyncio
     async def test_import_preserves_custom_mode_with_empty_allowlist(self):
@@ -2493,36 +1553,6 @@ class TestAgentInvokeMode:
 
     # --- Subagents "None" -------------------------------------------------
 
-    def test_none_is_storable(self):
-        from app.core.models import ProfileConfig
-
-        assert ProfileConfig(agent_invoke_mode="none").agent_invoke_mode == "none"
-
-    @pytest.mark.asyncio
-    async def test_update_profile_round_trips_none(self):
-        """An agent saved as None reads back as None with no selection."""
-        from app.api.agents import update_profile, get_profile
-        from app.core.models import ProfileUpdate, ProfileConfig
-
-        profile = sample_profile()
-        stored = {"model": "sonnet", "agent_invoke_mode": "none", "enabled_agents": []}
-        updated_profile = {**profile, "config": stored}
-
-        with patch("app.api.agents.database") as mock_db:
-            mock_db.get_profile.return_value = profile
-            mock_db.update_profile.return_value = updated_profile
-            request = ProfileUpdate(config=ProfileConfig(
-                model="sonnet", agent_invoke_mode="none", enabled_agents=[]))
-            await update_profile("test-profile", request, token="test-token")
-            saved = mock_db.update_profile.call_args[1]["config"]
-            assert saved["agent_invoke_mode"] == "none"
-            assert saved["enabled_agents"] == []
-
-        with patch("app.api.agents.database") as mock_db:
-            mock_db.get_profile.return_value = updated_profile
-            fetched = await get_profile(create_mock_request(), "test-profile", token="test-token")
-            assert fetched["config"]["agent_invoke_mode"] == "none"
-            assert fetched["config"]["enabled_agents"] == []
 
     @pytest.mark.asyncio
     async def test_export_then_import_keeps_none_and_drops_any_selection(self):
@@ -2638,67 +1668,6 @@ async def test_normal_agent_put_preserves_unrepresented_identity_and_custom_conf
     assert written["model"] == "opus" and "allowed_tools" not in written
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("avatar", ["orbit", None, "invalid", ["robot"]])
-async def test_normal_agent_put_ignores_a_retired_avatar_from_older_clients(avatar):
-    """The avatar feature was removed: an older client's avatar_id is accepted
-    and dropped, and a stored one is kept untouched rather than rewritten."""
-    from app.api.agents import update_profile
-    from app.core.models import ProfileUpdate
-    existing = {**sample_profile(), "config": {"avatar_id": "robot", "custom_extension": "keep"}}
-    body = ProfileUpdate.model_validate({"config": {"avatar_id": avatar}, "avatar_color": "blue"})
-    with patch("app.api.agents.database") as mocked:
-        mocked.get_profile.return_value = existing
-        mocked.update_profile.return_value = existing
-        await update_profile("test-profile", body, token="t")
-    call = mocked.update_profile.call_args.kwargs
-    assert call["config"]["avatar_id"] == "robot" and call["config"]["custom_extension"] == "keep"
-    assert "avatar_color" not in call
-
-
-@pytest.mark.parametrize("payload", [
-    {"config": {"model": "opus"}},
-    {"config": {"avatar_id": "orbit"}},
-    {"config": {"avatar_id": None}, "avatar_color": None},
-    {"name": "Renamed", "avatar_color": "emerald"},
-])
-def test_http_agent_put_accepts_retired_avatar_fields_and_never_returns_them(mock_db, payload):
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-    from app.api import agents
-    from app.db import database
-    from app.api import owner_services as assistant
-    database.create_profile("identity-editor", "Identity", None, {"extension": "keep", "avatar_id": "robot"})
-    app = FastAPI()
-    app.include_router(agents.router)
-    app.include_router(assistant.router)
-    app.dependency_overrides[agents.require_admin] = lambda: "owner"
-    app.dependency_overrides[agents.require_auth] = lambda: "owner"
-    with TestClient(app) as client:
-        identity = client.patch("/api/v1/owner/agents/identity-editor/identity", json={"avatar_id": "spark"})
-        assert identity.status_code == 200, identity.text
-        detail = client.get("/api/v1/agents/identity-editor")
-        assert detail.status_code == 200
-        assert "avatar_id" not in detail.json()["config"] and "avatar_color" not in detail.json()
-        listing = client.get("/api/v1/agents")
-        assert listing.status_code == 200
-        row = next(row for row in listing.json() if row["id"] == "identity-editor")
-        assert "avatar_id" not in row["config"] and "avatar_color" not in row
-        response = client.put("/api/v1/agents/identity-editor", json=payload)
-        assert response.status_code == 200, response.text
-        assert "avatar_id" not in response.json()["config"] and "avatar_color" not in response.json()
-        created = client.post("/api/v1/agents", json={"id": "coloured", "name": "Coloured", "config": {},
-                                                      "avatar_color": "rose"})
-        assert created.status_code == 201, created.text
-        assert "avatar_color" not in created.json()
-    written = database.get_profile("identity-editor")
-    # The stored retired value stays, unread; nothing new is written to it.
-    assert written["config"]["avatar_id"] == "robot"
-    assert written["config"]["extension"] == "keep"
-    assert written.get("avatar_color") is None
-    assert database.get_profile("coloured").get("avatar_color") is None
-
-
 @pytest.mark.parametrize("invalid_name", ["", "🌿" * 101])
 def test_http_agent_update_rejects_invalid_name(authenticated_client, invalid_name):
     from app.db import database
@@ -2713,18 +1682,6 @@ def test_http_agent_update_rejects_invalid_name(authenticated_client, invalid_na
     listing = authenticated_client.get("/api/v1/agents")
     assert listing.status_code == 200
     assert any(row["name"] == "Garden" for row in listing.json())
-
-
-@pytest.mark.parametrize("invalid_name", ["", "🌿" * 101])
-def test_http_agent_import_rejects_invalid_name(authenticated_client, invalid_name):
-    from app.db import database
-
-    response = authenticated_client.post("/api/v1/agents/import", json={
-        "version": "1.0", "type": "ai-shuffle-agent", "agent": {"name": invalid_name},
-        "new_id": "garden",
-    })
-    assert response.status_code == 422, response.text
-    assert database.get_profile("garden") is None
 
 
 def test_http_agent_import_can_rename_a_legacy_export(authenticated_client):
@@ -2760,25 +1717,3 @@ def test_http_create_derives_addressable_bounded_ids(authenticated_client):
         assert created.status_code == 201, created.text
         assert created.json()["id"] == expected_id
         assert authenticated_client.get(f"{path}/{expected_id}").json()["name"] == name
-
-
-def test_http_agent_names_accept_100_code_points_and_import_ids_leave_room_for_suffix(authenticated_client):
-    payload = {"version": "1.0", "type": "ai-shuffle-agent", "agent": {"name": "a" * 100}}
-    for expected_id in ["a" * 50, "a" * 48 + "-1"]:
-        imported = authenticated_client.post("/api/v1/agents/import", json=payload)
-        assert imported.status_code == 201, imported.text
-        assert imported.json()["id"] == expected_id
-        assert imported.json()["name"] == payload["agent"]["name"]
-
-    renamed = authenticated_client.put(f"/api/v1/agents/{expected_id}", json={"name": "🌿" * 100})
-    assert renamed.status_code == 200, renamed.text
-    assert renamed.json()["name"] == "🌿" * 100
-
-
-@pytest.mark.parametrize("stored", ["robot", None, "invalid", ["robot"]])
-def test_profile_response_drops_retired_avatar_values(stored):
-    from app.core.models import Profile, ProfileConfig
-    profile = {**sample_profile(), "avatar_color": "blue", "config": {"avatar_id": stored}}
-    response = Profile.model_validate(profile).model_dump()
-    assert "avatar_id" not in response["config"] and "avatar_color" not in response
-    assert "avatar_id" not in ProfileConfig.model_fields

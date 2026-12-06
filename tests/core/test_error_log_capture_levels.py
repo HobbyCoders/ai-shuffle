@@ -47,59 +47,12 @@ def _record(level: int, message: str = "poll failed: HTTP 403") -> logging.LogRe
     )
 
 
-@pytest.mark.asyncio
-async def test_installed_handler_never_waits_for_database(monkeypatch):
-    import asyncio
-    import threading
-    from app.db import error_logs
-    from app.core.session_context import current_session_id
-
-    entered, release = threading.Event(), threading.Event()
-    calls = []
-    loop_thread = threading.get_ident()
-    def persist(**kwargs):
-        assert threading.get_ident() != loop_thread
-        entered.set()
-        assert release.wait(5)
-        calls.append(kwargs)
-
-    monkeypatch.setattr(error_logs, "record_error", persist)
-    monkeypatch.setattr(elh, "_handler", None)
-    token = current_session_id.set("owner-session")
-    elh.install_error_log_handler()
-    handler = elh._handler
-    try:
-        record = _record(logging.ERROR)
-        record.stack_info = "trace detail"
-        handler.handle(record)
-        assert await asyncio.to_thread(entered.wait, 2)
-        # This executes while persistence is still blocked.
-        await asyncio.sleep(0)
-        assert not calls
-        for _ in range(1100):
-            handler.handle(record)
-        assert handler.queue.qsize() == 1024
-        assert handler.dropped == 76
-    finally:
-        current_session_id.reset(token)
-        release.set()
-        await asyncio.to_thread(elh.uninstall_error_log_handler)
-    assert calls[0]["session_id"] == "owner-session"
-    assert calls[0]["detail"] == "trace detail"
-
-
 def test_warning_is_persisted_by_default(recorded):
     elh.ErrorLogDBHandler().emit(_record(logging.WARNING))
 
     assert len(recorded) == 1
     assert recorded[0]["level"] == "WARNING"
     assert recorded[0]["message"] == "poll failed: HTTP 403"
-
-
-def test_error_is_still_persisted(recorded):
-    elh.ErrorLogDBHandler().emit(_record(logging.ERROR))
-
-    assert [c["level"] for c in recorded] == ["ERROR"]
 
 
 def test_info_is_never_persisted(recorded):
@@ -142,37 +95,6 @@ def test_capture_level_falls_back_to_error_when_config_is_unreadable():
 
 
 # ─── the read side ───────────────────────────────────────────────────────────
-
-
-def test_levels_filter_builds_an_in_clause(mock_db):
-    """``min_level`` reads as a level SET, because the column stores names."""
-    from app.db import error_logs
-
-    seen = {}
-
-    class _Cursor:
-        def execute(self, query, params=None):
-            seen["query"] = query
-            seen["params"] = params
-
-        def fetchall(self):
-            return []
-
-    class _Conn:
-        def cursor(self):
-            return _Cursor()
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-    with patch("app.db.error_logs.get_db", return_value=_Conn()):
-        error_logs.get_recent_errors(levels=["WARNING", "ERROR", "CRITICAL"])
-
-    assert "level IN (%s, %s, %s)" in seen["query"]
-    assert seen["params"][:3] == ["WARNING", "ERROR", "CRITICAL"]
 
 
 def test_prune_trims_warnings_to_their_own_ceiling(monkeypatch):

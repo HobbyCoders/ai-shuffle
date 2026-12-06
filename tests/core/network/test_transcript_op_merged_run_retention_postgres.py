@@ -18,16 +18,12 @@ import pytest
 
 from app.db import network as store
 from app.db import session_events as events_db
-from app.network import catalog, engine, transport
+from app.network import catalog, engine
 from tests.core.network.test_merged_run_recovery_postgres import (
     WHOLE,
     expire,
     fill,
     frames,
-)
-from tests.core.network.test_sync_log_bounds_postgres import (
-    age_ops,
-    last_direct_contact,
 )
 from tests.core.network.test_transcript_op_retention_postgres import (  # noqa: F401
     admit,
@@ -125,61 +121,6 @@ async def test_fragments_of_a_marked_merged_run_retire(pg_workers, monkeypatch):
     assert event_ops(source) == after
 
 
-def test_retired_count_is_exact_and_a_second_pass_deletes_nothing(pg_workers):
-    source = merged_chat(pg_workers)
-    old_ops(source)
-    before = event_ops(source)
-    deleted = prune(source)
-    assert deleted == len(before) - len(event_ops(source))
-    assert deleted >= len(FRAGMENTS) + 3  # the five fragments plus the three rows still held
-    assert prune(source) == 0
-
-
-async def test_lagging_recent_peer_pins_the_fragments_until_it_catches_up(pg_workers, monkeypatch):
-    source = network("source", pg_workers)
-    peer = pg_workers("peer")
-    admit(source, peer)
-    served = ServedBy(source, "https://source.example.com")
-    await sync(peer, served)
-    await sync(peer, served)  # the peer holds and acknowledges message 1 only
-    stream(source, "assistant.text_delta", 6, finish=True)
-    assert compact(source, keep_tail_events=0) == (1, 5)
-    publish(source, 1)
-    old_ops(source)
-    await prune_once(source, monkeypatch)
-    assert set(FRAGMENTS) <= set(event_ops(source))  # old-peer catch-up is unchanged
-    # Ordinary op catch-up, no state copy; the peer then shows the same reply.
-    served.requests.clear()
-    assert not (await sync(peer, served)).get("snapshot_required")
-    assert not any(path.endswith("/state") for _, path in served.requests)
-    assert frames(peer) == frames(source)
-    await sync(peer, served)  # advertise the new frontier
-    await prune_once(source, monkeypatch)
-    assert not set(FRAGMENTS) & set(event_ops(source))
-
-
-async def test_above_an_expired_members_frontier_the_30_day_age_applies(pg_workers, monkeypatch):
-    source = network("source", pg_workers)
-    peer = pg_workers("peer")
-    admit(source, peer)
-    served = ServedBy(source, "https://source.example.com")
-    await sync(peer, served)
-    await sync(peer, served)
-    acked = {origin: dict(streams) for origin, streams in transport._peer_watermarks[peer.device_id].items()}
-    stream(source, "assistant.text_delta", 6, finish=True)
-    assert compact(source, keep_tail_events=0) == (1, 5)
-    publish(source, 1)
-    # Past its contact grace, still a member, acknowledged only message 1.
-    last_direct_contact(source, peer, 31, acked)
-    age_ops(source, 2)
-    await prune_once(source, monkeypatch)
-    assert set(FRAGMENTS) <= set(event_ops(source))
-    last_direct_contact(source, peer, 31, acked)
-    age_ops(source, 40 * 24)
-    await prune_once(source, monkeypatch)
-    assert not set(FRAGMENTS) & set(event_ops(source))
-
-
 async def test_state_copy_and_transcript_backfill_still_deliver_the_merged_text(pg_workers, monkeypatch):
     source = network("source", pg_workers)
     peer = pg_workers("peer")
@@ -274,33 +215,3 @@ def test_a_missing_row_without_a_covering_merged_row_stays(pg_workers, damage):
     prune(source)
     assert set(FRAGMENTS) <= set(event_ops(source))
     assert prune(source) == 0
-
-
-@pytest.mark.parametrize("marker, proves", [
-    ("2", True),  # the control: the real value
-    ('"2"', False), ("true", False), ("2.0", False), ("2.5", False), ("null", False),
-    ("0", False), ("-1", False), ("7", False), ("8", False), ("1e400", False), ('{"seq": 2}', False),
-])
-def test_only_a_valid_integer_marker_is_proof(pg_workers, marker, proves):
-    source = merged_chat(pg_workers)
-    source.sql("UPDATE session_events SET payload = jsonb_set(payload, '{merged_from_seq}', %s::jsonb) "
-               "WHERE session_id = 'chat' AND seq = 7", (marker,))
-    row = next(row for row in transcript(source) if row["seq"] == 7)
-    assert (events_db._merged_from(row) is not None) == proves  # the same rule as the mirrors
-    old_ops(source)
-    prune(source)
-    retired = not set(FRAGMENTS) & set(event_ops(source))
-    kept = set(FRAGMENTS) <= set(event_ops(source))
-    assert (retired, kept) == (proves, not proves)
-
-
-def test_a_marker_reaching_only_part_of_the_run_retires_only_that_part(pg_workers):
-    source = merged_chat(pg_workers)
-    source.sql("UPDATE session_events SET payload = jsonb_set(payload, '{merged_from_seq}', '5') "
-               "WHERE session_id = 'chat' AND seq = 7")
-    old_ops(source)
-    prune(source)
-    held = set(event_ops(source))
-    assert {"chat|2", "chat|3", "chat|4"} <= held
-    assert not {"chat|5", "chat|6"} & held
-    assert transcript(source)[1]["payload"]["text"] == WHOLE

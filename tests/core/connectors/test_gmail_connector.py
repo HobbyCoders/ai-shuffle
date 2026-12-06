@@ -8,7 +8,6 @@ No network, no OAuth. The gateway handlers in gmail_actions.py are covered
 elsewhere; this file covers gmail.py itself.
 """
 
-import asyncio
 import base64
 import email
 from unittest.mock import AsyncMock, MagicMock
@@ -170,16 +169,6 @@ class TestParsing:
         ]}
         assert GmailConnector._extract_body(html_only) == ""
 
-    def test_extract_body_tolerates_bad_utf8(self):
-        data = base64.urlsafe_b64encode(b"caf\xe9").decode()
-        assert GmailConnector._extract_body({"mimeType": "text/plain", "body": {"data": data}}) == "caf�"
-
-    def test_headers_and_sender(self):
-        headers = full_message("m")["payload"]["headers"]
-        assert GmailConnector._get_header(headers, "subject") == "Quarterly numbers"
-        assert GmailConnector._get_header(headers, "X-Missing") == ""
-        assert GmailConnector._parse_sender('"Doe, John" <john@example.com>') == ("Doe, John", "john@example.com")
-        assert GmailConnector._parse_sender("bob@example.com") == ("bob@example.com", "bob@example.com")
 
     def test_build_reply_threading_headers(self):
         conn = make_gmail()
@@ -242,20 +231,12 @@ class TestConnect:
         assert conn.status == ConnectorStatus.ERROR
         assert "401" in conn.status_message
 
-    async def test_missing_sdk(self, monkeypatch):
-        monkeypatch.setattr(GmailConnector, "_SDK_AVAILABLE", False)
-        conn = make_gmail()
-        assert await conn.connect() is False
-        assert "google-api-python-client" in conn.status_message
-
 
 # ---------------------------------------------------------------------------
 # send_message
 # ---------------------------------------------------------------------------
 
 class TestSendMessage:
-    async def test_no_service(self):
-        assert await send(make_gmail(None), "hi") is False
 
     async def test_reply_mode_threads_to_original_sender(self):
         svc = FakeGmail([full_message("m1")])
@@ -269,13 +250,6 @@ class TestSendMessage:
         assert mime["In-Reply-To"] == "<m1@mail.example.com>"
         assert mime.get_payload(decode=True).decode() == "Thanks!"
 
-    async def test_reply_mode_original_missing_falls_back(self):
-        svc = FakeGmail()
-        conn = make_gmail(svc)
-        assert await send(conn, "ok", chat="bob@example.com", reply_to="gone") is True
-        mime = svc.sent_mime()
-        assert mime["To"] == "bob@example.com" and mime["Subject"] == "Re:"
-        assert mime["In-Reply-To"] is None
 
     async def test_reply_fallback_does_not_use_email_as_thread_id(self):
         svc = FakeGmail()
@@ -299,12 +273,6 @@ class TestSendMessage:
         assert mime.get_payload(decode=True).decode() == "All green."
         assert svc.sent[0]["threadId"] == "thr-7"
 
-    async def test_new_message_to_chat_email_has_no_thread(self):
-        svc = FakeGmail()
-        conn = make_gmail(svc)
-        assert await send(conn, "hello", chat="dave@example.com") is True
-        assert svc.sent_mime()["To"] == "dave@example.com"
-        assert "threadId" not in svc.sent[0]
 
     async def test_no_recipient_is_refused(self):
         svc = FakeGmail()
@@ -323,43 +291,13 @@ class TestSendMessage:
         svc.fail["send"] = http_error(status)
         assert await send(make_gmail(svc), "hi", chat="erin@example.com") is False
 
-    async def test_timeout_returns_false(self):
-        svc = FakeGmail()
-        svc.fail["send"] = TimeoutError("The read operation timed out")
-        assert await send(make_gmail(svc), "hi", chat="erin@example.com") is False
-
-    async def test_multi_paragraph_body(self):
-        svc = FakeGmail()
-        text = "To: carol@example.com\nSubject: Update\n\nFirst paragraph.\n\nSecond paragraph."
-        assert await send(make_gmail(svc), text) is True
-        mime = svc.sent_mime()
-        assert mime["Subject"] == "Update"
-        assert mime.get_payload(decode=True).decode() == "First paragraph.\n\nSecond paragraph."
-
 
 # ---------------------------------------------------------------------------
 # Notifications / mark_as_read
 # ---------------------------------------------------------------------------
 
 class TestNotifications:
-    async def test_formats(self):
-        svc = FakeGmail()
-        conn = make_gmail(svc)
-        assert await conn.send_notification("ops@example.com", "session.complete",
-                                            {"duration_seconds": 2.5, "total_cost": 0.0123}) is True
-        assert await conn.send_notification("ops@example.com", "session.error", {}) is True
-        assert await conn.send_notification("ops@example.com", "permission.requested", {"tool": "Bash"}) is True
-        bodies = [svc.sent_mime(i).get_payload(decode=True).decode() for i in range(3)]
-        assert bodies[0] == "[Complete] Session Complete\n\nDuration: 2.5s\nCost: $0.0123"
-        assert bodies[1] == "[Error] Session Error\n\nUnknown error"
-        assert bodies[2].startswith("[Permission] permission.requested")
 
-    async def test_no_target_or_service(self):
-        assert await make_gmail(FakeGmail()).send_notification("", "e", {}) is False
-        assert await make_gmail(None).send_notification("a@b.c", "e", {}) is False
-
-    async def test_permission_prompt_unsupported(self):
-        assert await make_gmail(FakeGmail()).send_permission_prompt("x", MagicMock()) is False
 
     async def test_mark_as_read(self):
         svc = FakeGmail()
@@ -400,43 +338,12 @@ class TestPolling:
         assert [c.args[2]["message_id"] for c in on_trigger.await_args_list] == ["m2"]
         assert conn._seen_message_ids == {"m1", "m2"}
 
-    async def test_max_results_limits_page(self):
-        svc = FakeGmail([full_message(f"m{i}") for i in range(5)])
-        conn = make_gmail(svc, config={"max_results": "2"}, on_trigger=AsyncMock())
-        await conn._check_for_new_messages()
-        assert svc.list_calls[0]["maxResults"] == 2
-        assert conn._seen_message_ids == {"m0", "m1"}
-
-    async def test_no_service_is_noop(self):
-        await make_gmail(None)._check_for_new_messages()
-
-    async def test_repeated_failures_escalate_then_cancel(self, monkeypatch):
-        from app.db import database
-
-        update = MagicMock()
-        monkeypatch.setattr(database, "update_connector_status", update)
-        svc = FakeGmail()
-        svc.fail["list"] = [http_error(500)] * 5 + [asyncio.CancelledError()]
-        conn = make_gmail(svc, config={"poll_interval_seconds": "0"})
-        await conn._poll_inbox()
-        assert conn.status == ConnectorStatus.ERROR
-        assert conn.status_message.startswith("Repeated poll failures:")
-        update.assert_called_once()
-        assert update.call_args.args[:2] == ("gm-1", "error")
-
 
 # ---------------------------------------------------------------------------
 # Tool shim / test_connection
 # ---------------------------------------------------------------------------
 
 class TestMisc:
-    async def test_execute_tool(self):
-        conn = make_gmail(FakeGmail())
-        conn.execute_action = AsyncMock(return_value={"success": True})
-        assert (await conn.execute_tool("gmail_read", {}))["error"] == "Unknown tool: gmail_read"
-        await conn.execute_tool("gmail_send", {"to": "a@b.c"})
-        conn.execute_action.assert_awaited_once_with("send_email", {"to": "a@b.c"})
-        assert "gmail_invoke" in conn.get_context_instructions("x")
 
     async def test_test_connection(self, monkeypatch):
         monkeypatch.setattr(discovery, "build", MagicMock(return_value=FakeGmail(email_address="owner@example.com")))

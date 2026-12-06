@@ -22,14 +22,9 @@ import time
 from pathlib import Path
 
 import fluid.engine.delegated as delegated_mod
-from fluid.engine.delegated import (
-    DelegatedLoop,
-    _is_compact_command,
-    compaction_summary_in_transcript,
-)
+from fluid.engine.delegated import DelegatedLoop, compaction_summary_in_transcript
 from fluid.events import ContextCompaction, TurnComplete, UserTurn
 from fluid.events.model import ContextCompacting, DelegatedDiagnostic
-from fluid.messages import Text
 from fluid.store.base import MemoryStore
 
 SCRIPTED = str(Path(__file__).parent.parent / "fixtures" / "fake_claude_script.py")
@@ -99,16 +94,6 @@ def test_without_a_uuid_only_a_recent_last_boundary_counts(tmp_path) -> None:
     assert compaction_summary_in_transcript(str(path), None, now=now) == ""
 
 
-def test_a_boundary_whose_summary_is_not_written_yet_reads_empty(tmp_path) -> None:
-    now = time.time()
-    path = tmp_path / "t.jsonl"
-    _transcript(path, [
-        _cli_boundary("old", now - 3), _cli_summary("old summary"),
-        _cli_boundary("a", now - 1),
-    ])
-    assert compaction_summary_in_transcript(str(path), "a", now=now) == ""
-
-
 async def test_summary_reader_retries_for_explicit_new_boundary(tmp_path, monkeypatch) -> None:
     path = tmp_path / "config" / "projects" / "p" / f"{CLI_SID}.jsonl"
     now = time.time()
@@ -137,15 +122,6 @@ async def test_summary_reader_retries_for_explicit_new_boundary(tmp_path, monkey
         assert reads == ["", "", "new summary"]
     finally:
         await loop.aclose()
-
-
-def test_a_compact_command_is_recognised_in_the_last_text_block() -> None:
-    assert _is_compact_command([Text("/compact")])
-    assert _is_compact_command([Text("  /compact focus on the tests")])
-    assert _is_compact_command(["/compact"])
-    assert not _is_compact_command([Text("/compaction is broken")])
-    assert not _is_compact_command([Text("please /compact")])
-    assert not _is_compact_command([Text("/compact"), Text("and then this")])
 
 
 # ─── the loop ────────────────────────────────────────────────────────────────
@@ -184,32 +160,6 @@ async def test_a_compaction_keeps_the_cli_summary_and_its_cut_node(tmp_path) -> 
     assert not any(isinstance(e, DelegatedDiagnostic) for e in events)
     stored = [e for e in await store.events_since(sid, 0) if isinstance(e, ContextCompaction)]
     assert stored[0].summary == "Summary of the work so far."
-
-
-async def test_a_compaction_with_no_transcript_still_reports_without_waiting(
-    tmp_path, monkeypatch,
-) -> None:
-    """No transcript on this machine: the card still comes, with no summary,
-    and the loop does not sit out the retry budget."""
-    monkeypatch.setattr(delegated_mod, "COMPACTION_SUMMARY_INTERVAL", 5.0)
-    loop = _loop(tmp_path, [[
-        {"op": "frame", "frame": _STATUS_ON},
-        {"op": "frame", "frame": _STATUS_OFF},
-        {"op": "frame", "frame": {"type": "system", "subtype": "compact_boundary",
-                                  "session_id": "nowhere", "uuid": "x",
-                                  "compact_metadata": {"trigger": "manual"}}},
-        {"op": "result"},
-    ]])
-    started = time.monotonic()
-    try:
-        await loop.submit(UserTurn(content="/compact"))
-        await loop.wait_turn()
-        events = loop.bus.log(loop.session_id)
-    finally:
-        await loop.aclose()
-    assert time.monotonic() - started < 4.0
-    compactions = [e for e in events if isinstance(e, ContextCompaction)]
-    assert len(compactions) == 1 and compactions[0].summary == ""
 
 
 async def test_a_compact_turn_without_a_boundary_reports_the_cli_reason(tmp_path) -> None:

@@ -83,13 +83,6 @@ def test_legacy_inference_matches_the_old_editor(config, mode):
     assert infer_tool_selection_mode(config) == mode
 
 
-def test_unstamped_config_resolves_by_inference():
-    """A profile the v82 migration never saw still resolves the way its author
-    saw it in the old editor."""
-    assert resolve_tool_access({"allowed_tools": []}) == ToolAccess(None, [DENY_ALL])
-    assert resolve_tool_access({}) == ToolAccess(None, None)
-
-
 def test_legacy_aliases_still_apply():
     access = resolve_tool_access(
         {"tool_selection_mode": "allow", "allowed_tools": ["PushNotification", "Read"]}

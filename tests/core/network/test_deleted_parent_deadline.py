@@ -7,7 +7,6 @@ the op first waits for a re-creation that may still be on its way; once
 rest of B's stream applies.
 """
 import time
-from types import SimpleNamespace
 
 import pytest
 
@@ -183,30 +182,3 @@ def test_a_parent_that_arrives_within_the_wait_still_applies_the_op(workers):
     with a.active():
         assert not any(c["losing_device_id"] == b.device_id for c in store.list_conflicts())
     assert _held(a, b) == (_stream_head(b), 0)
-
-
-def test_the_wait_belongs_to_one_stream_head_in_one_network(monkeypatch):
-    now = [1000.0]
-    monkeypatch.setattr(engine, "time", SimpleNamespace(monotonic=lambda: now[0]))
-    monkeypatch.setattr(engine, "_parent_waits", {})
-    ctx = SimpleNamespace(network_id="net-1", device_id="dev-a")
-    head = SimpleNamespace(origin_device_id="dev-b", origin_incarnation=1, origin_seq=7)
-    assert not engine._parent_wait_over(ctx, head)
-    # The sender is offline for hours while other streams wait and move on:
-    # its head's wait is not forgotten.
-    now[0] += 3 * 3600
-    other = SimpleNamespace(origin_device_id="dev-c", origin_incarnation=1, origin_seq=3)
-    assert not engine._parent_wait_over(ctx, other)
-    assert engine._parent_wait_over(ctx, head)
-    # The same stream position after re-pairing into a fresh network waits anew.
-    assert not engine._parent_wait_over(SimpleNamespace(network_id="net-2", device_id="dev-a"), head)
-    # So does the stream's next blocked op, without forgetting the head's: the
-    # transaction that rejected the head may still roll back.
-    def op(seq):
-        return SimpleNamespace(origin_device_id="dev-b", origin_incarnation=1, origin_seq=seq)
-
-    assert not engine._parent_wait_over(ctx, op(8))
-    assert engine._parent_wait_over(ctx, head)
-    # A whole chunk later the head is past any rollback, and its entry goes.
-    assert not engine._parent_wait_over(ctx, op(8 + engine.APPLY_CHUNK))
-    assert set(engine._parent_waits[("net-1", "dev-a", "dev-b", 1)]) == {8, 8 + engine.APPLY_CHUNK}

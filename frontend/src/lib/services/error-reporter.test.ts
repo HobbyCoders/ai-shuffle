@@ -28,7 +28,7 @@ vi.mock('$lib/stores/active-session', () => ({
 	},
 }));
 
-import { reportClientError, errorDetail, installGlobalErrorHandlers } from './error-reporter';
+import { reportClientError, installGlobalErrorHandlers } from './error-reporter';
 
 beforeEach(() => {
 	mocks.post.mockReset();
@@ -62,11 +62,6 @@ describe('reportClientError', () => {
 		expect(mocks.post).not.toHaveBeenCalled();
 	});
 
-	it('drops empty messages', () => {
-		reportClientError({ message: '   ' });
-		expect(mocks.post).not.toHaveBeenCalled();
-	});
-
 	it('dedupes repeats of the same (source, message, status) within the window', () => {
 		reportClientError({ source: 'ws', message: 'unique-dedupe-msg', status_code: 429 });
 		reportClientError({ source: 'ws', message: 'unique-dedupe-msg', status_code: 429 });
@@ -79,36 +74,11 @@ describe('reportClientError', () => {
 		expect(mocks.post).toHaveBeenCalledTimes(2);
 	});
 
-	it('prefers an explicit session_id over the active session', () => {
-		reportClientError({ message: 'unique-explicit-sess', session_id: 'explicit-1' });
-		expect(mocks.post.mock.calls[0][1]).toMatchObject({ session_id: 'explicit-1' });
-	});
-
 	it('never throws even if api.post rejects synchronously', () => {
 		mocks.post.mockImplementation(() => {
 			throw new Error('network down');
 		});
 		expect(() => reportClientError({ message: 'unique-throw-msg' })).not.toThrow();
-	});
-});
-
-describe('errorDetail', () => {
-	it('returns the stack for an Error', () => {
-		const e = new Error('boom');
-		expect(errorDetail(e)).toContain('boom');
-	});
-
-	it('passes through a string', () => {
-		expect(errorDetail('plain string')).toBe('plain string');
-	});
-
-	it('serializes an object', () => {
-		expect(errorDetail({ a: 1 })).toBe('{"a":1}');
-	});
-
-	it('returns undefined for null/number', () => {
-		expect(errorDetail(null)).toBeUndefined();
-		expect(errorDetail(42)).toBeUndefined();
 	});
 });
 

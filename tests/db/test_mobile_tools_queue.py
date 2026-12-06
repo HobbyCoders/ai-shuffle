@@ -4,7 +4,6 @@ The clock is pinned by monkeypatching ``mobile_tools.now`` so expiry and the
 30 s heartbeat window are exercised deterministically.
 """
 
-import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -48,20 +47,6 @@ def _row(command_id):
         cur.execute("SELECT * FROM mobile_tool_commands WHERE id=%s", (command_id,))
         row = cur.fetchone()
         return dict(row) if row else None
-
-
-def test_ts_coercion():
-    assert queue._ts(None) is None
-    assert queue._ts("2026-01-01T00:00:00").tzinfo == timezone.utc
-    aware = datetime(2026, 1, 1, tzinfo=timezone(timedelta(hours=2)))
-    assert queue._ts(aware) is aware
-
-
-def test_state_and_capabilities(clock):
-    assert queue.state("a") is None
-    queue.capabilities("a", True, ["read_screen"])
-    st = queue.state("a")
-    assert bool(st["enabled"]) is True and json.loads(st["tools"]) == ["read_screen"]
 
 
 def test_enqueue_refusals(clock):

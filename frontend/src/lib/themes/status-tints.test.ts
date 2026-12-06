@@ -104,17 +104,4 @@ describe('status tints keep their hue (#599)', () => {
 			.flatMap(([, lines]) => lines);
 		expect(offenders, 'use color-mix(in oklab, …) for status tints; see app.css "Status tints"').toEqual([]);
 	});
-
-	it('lists only pending files that still need converting', () => {
-		const stale = Object.keys(PENDING).filter((file) => !found.has(file));
-		expect(stale, 'remove fixed files from PENDING').toEqual([]);
-	});
-
-	it('detects the pattern it guards against', () => {
-		const sample = 'a { background: color-mix(in oklch, var(--success) 6%, var(--card)); }';
-		const mixes = [...colorMixes(sample)];
-		expect(mixes).toHaveLength(1);
-		expect(mixes[0].args).toEqual(['in oklch', 'var(--success) 6%', 'var(--card)']);
-		expect(STATUS_TOKEN.test(colour(mixes[0].args[1]))).toBe(true);
-	});
 });

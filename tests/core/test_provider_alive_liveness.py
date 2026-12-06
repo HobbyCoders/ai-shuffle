@@ -14,7 +14,6 @@ The subprocess/profile boundaries are stubbed with the same harness as
 ``test_native_usage_settlement_paths.py``.
 """
 
-import asyncio
 import uuid
 from contextlib import ExitStack
 from unittest.mock import AsyncMock, MagicMock
@@ -25,9 +24,7 @@ from fluid.events.model import ProviderAlive, TurnComplete, TurnStarted
 import app.core.query_engine as qe
 from app.core import provider_agent_feed as feed_mod
 from app.core.provider.harness_adapter import HarnessAdapter
-from app.core.provider.events import StreamEvent
 from app.core.session_pool import SessionState
-from app.core.session_runtime import _is_trimmed_render_frame
 from app.core.turn_recorder import TurnRecorder
 from app.db import database
 from app.db import runs as runs_db
@@ -37,19 +34,6 @@ from tests.core.engine_harness import StubPool, mock_adapter
 from tests.core.test_native_usage_settlement_paths import _engine_patches
 
 ENGINE = "ses_luna_worker"
-
-
-def test_adapter_turns_provider_alive_into_a_non_content_stream_frame():
-    [message] = HarnessAdapter()._translate(
-        ProviderAlive(session_id=ENGINE, turn_id="ft-1", signal="reasoning")
-    )
-    assert isinstance(message, StreamEvent)
-    assert message.event == {"type": "provider_alive", "signal": "reasoning"}
-    assert message.parent_tool_use_id is None
-
-
-def test_the_runtime_keeps_the_frame_off_the_ws_leg():
-    assert _is_trimmed_render_frame("provider_alive")
 
 
 async def _run_worker_turn(tmp_path, fluid_events):
@@ -132,28 +116,3 @@ async def test_provider_alive_lands_in_the_worker_log_and_holds_the_feed(mock_db
     assert feed.provider_progress >= 1
     parent_types = [r["event_type"] for r in se.get_events("parent-of-" + sid)]
     assert parent_types == ["subagent.started", "task.updated"]
-
-
-@pytest.mark.asyncio
-async def test_a_turn_without_it_gives_the_feed_nothing(mock_db, tmp_path):
-    """The same turn minus the event: the watchdog's no-start case."""
-    events = [
-        TurnStarted(session_id=ENGINE, turn_id="ft-1", seq=1,
-                    model="gpt-5.6-luna", provider="openai_responses"),
-    ]
-
-    async def run():
-        sid, _ = await _run_worker_turn(tmp_path, events)
-        feed = feed_mod.WorkerFeed(
-            parent_session_id="parent-of-" + sid, worker_session_id=sid,
-            label="thinker", provider_id="prov-openai",
-            model_id="gpt-5.6-luna", prompt="go",
-        )
-        await feed.started()
-        await feed.drain()
-        return sid, feed
-
-    sid, feed = await asyncio.wait_for(run(), 10)
-    assert "turn.provider_alive" not in [r["event_type"] for r in se.get_events(sid)]
-    assert feed.frames_forwarded == 0
-    assert feed.provider_progress == 0

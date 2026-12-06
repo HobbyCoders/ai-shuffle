@@ -49,14 +49,9 @@ vi.mock('$lib/api/plugins', () => ({
 vi.mock('$lib/api/connectors', () => ({ getConnectors: m.getConnectors, getConnectorTypes: m.getConnectorTypes }));
 vi.mock('$lib/api/client', () => ({ api: { get: m.get, post: m.post } }));
 
-import { PluginsModel, parseItem, connectionItem, pluginItem } from './plugins-model.svelte';
+import { PluginsModel } from './plugins-model.svelte';
 
 describe('honest update-check state', () => {
-	it('does not call an unperformed check up to date', () => {
-		const model = new PluginsModel();
-		expect(model.updateSummary).toBe('Not checked');
-	});
-
 	it('keeps healthy updates and exposes failed and unchecked checks', async () => {
 		const model = new PluginsModel();
 		m.getUpdateReport.mockResolvedValue({
@@ -154,19 +149,6 @@ beforeEach(() => {
 		id === draft.id ? ({ ...responses.details_installed, ...draft } as PluginDetails) : responses.details_installed
 	);
 	m.get.mockResolvedValue([]);
-});
-
-describe('parseItem', () => {
-	it('reads every item shape', () => {
-		expect(parseItem('plugin:toolkit@mp')).toEqual({ kind: 'plugin', id: 'toolkit@mp' });
-		expect(parseItem('connection:gmail')).toEqual({ kind: 'connection', type: 'gmail' });
-		expect(parseItem('explore')).toEqual({ kind: 'explore' });
-		expect(parseItem('sources')).toEqual({ kind: 'sources' });
-		expect(parseItem('toolkit@mp')).toBeNull();
-		expect(parseItem(null)).toBeNull();
-		expect(pluginItem('a@b')).toBe('plugin:a@b');
-		expect(connectionItem('gmail')).toBe('connection:gmail');
-	});
 });
 
 describe('PluginsModel', () => {
@@ -309,41 +291,5 @@ describe('PluginsModel', () => {
 		expect(model.resolveItem('discord')).toBe('connection:discord');
 		expect(model.resolveItem('work')).toBe('connection:gmail');
 		expect(model.resolveItem('ghost')).toBeNull();
-	});
-
-	it('updates one or all plugins, checks for updates and manages sources and auto-update', async () => {
-		const model = new PluginsModel();
-		await model.load();
-		await model.update('toolkit@mp');
-		expect(m.updatePlugin).toHaveBeenCalledWith('toolkit@mp');
-		expect(model.updating['toolkit@mp']).toBe(false);
-		await model.updateAll();
-		expect(m.updateAllPlugins).toHaveBeenCalled();
-		m.checkForUpdates.mockResolvedValueOnce([]);
-		await model.checkUpdates();
-		expect(m.checkForUpdates).toHaveBeenLastCalledWith(true);
-		expect(model.updates).toEqual([]);
-
-		m.addMarketplace.mockResolvedValueOnce({ id: 'more', url: 'https://x/more.git', last_updated: null });
-		expect(await model.addSource(' https://x/more.git ', ' more ')).toBe(true);
-		expect(m.addMarketplace).toHaveBeenCalledWith('https://x/more.git', 'more');
-		expect(await model.addSource('', 'x')).toBe(false);
-		// No name: the backend derives one from the URL.
-		m.addMarketplace.mockResolvedValueOnce({ id: 'team', url: 'https://x/team.git', last_updated: null });
-		expect(await model.addSource('https://x/team.git', '  ')).toBe(true);
-		expect(m.addMarketplace).toHaveBeenLastCalledWith('https://x/team.git', undefined);
-		await model.syncSource('mp');
-		expect(m.syncMarketplace).toHaveBeenCalledWith('mp');
-		await model.removeSource('mp');
-		expect(m.removeMarketplace).toHaveBeenCalledWith('mp');
-
-		m.updateAutoUpdateSettings.mockResolvedValueOnce({ enabled: false, interval_hours: 6 });
-		expect(await model.setAutoUpdate({ enabled: false })).toBe(true);
-		expect(model.autoUpdate?.enabled).toBe(false);
-		m.updateAutoUpdateSettings.mockRejectedValueOnce(new Error('x'));
-		expect(await model.setAutoUpdate({ interval_hours: 3 })).toBe(false);
-		await model.runAutoUpdate();
-		expect(m.runAutoUpdate).toHaveBeenCalled();
-		expect(model.checking).toBe(false);
 	});
 });

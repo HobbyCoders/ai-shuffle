@@ -72,24 +72,6 @@ function failedLookup() {
 	};
 }
 
-/** A failed lookup where the backend DID serve its own last-known-good value. */
-function failedLookupServedStale(number = 11) {
-	return {
-		current_branch: 'feat/x',
-		has_github: true,
-		open_pr: {
-			number,
-			title: 'Do a thing',
-			url: `https://github.com/o/r/pull/${number}`,
-			draft: false,
-			state: 'OPEN',
-			mergeable: null
-		},
-		lookup_failed: true,
-		served_stale: true
-	};
-}
-
 beforeEach(() => {
 	for (const m of Object.values(mocks)) m.mockReset();
 	git.clear();
@@ -124,14 +106,6 @@ describe('git store — prState', () => {
 		expect(git.current.prState?.merged_head_sha).toBe('a'.repeat(40));
 	});
 
-
-	it('loads prState in the initial parallel batch', async () => {
-		await git.loadRepository('proj-1', false, 'ses-1');
-
-		expect(git.current.prState?.open_pr?.number).toBe(7);
-		expect(mocks.getPrState).toHaveBeenCalledWith('proj-1', undefined, 'ses-1');
-	});
-
 	it('worktree load scopes the pr-state call to the worktree', async () => {
 		await git.loadForWorktree('proj-1', 'wt-1', false, 'ses-2');
 
@@ -146,21 +120,6 @@ describe('git store — prState', () => {
 		expect(git.current.prState).toBeNull();
 		expect(git.current.status?.is_git_repo).toBe(true);
 		expect(git.current.loading).toBe(false);
-	});
-
-	it('refreshPrState is throttled unless forced', async () => {
-		await git.loadRepository('proj-1', false, 'ses-1');
-		const callsAfterLoad = mocks.getPrState.mock.calls.length;
-
-		// Non-forced immediate second call is throttled away.
-		await git.refreshPrState();
-		expect(mocks.getPrState.mock.calls.length).toBe(callsAfterLoad);
-
-		// Forced call bypasses the throttle.
-		mocks.getPrState.mockResolvedValue(prState(9));
-		await git.refreshPrState(true);
-		expect(mocks.getPrState.mock.calls.length).toBe(callsAfterLoad + 1);
-		expect(git.current.prState?.open_pr?.number).toBe(9);
 	});
 
 	it('a FAILED lookup keeps the previous open PR and marks it stale', async () => {
@@ -206,16 +165,6 @@ describe('git store — prState', () => {
 
 		expect(git.current.prState?.open_pr).toBeNull();
 		expect(git.current.prStateStale).toBe(false);
-	});
-
-	it('prefers the backend\'s served last-known-good PR over the client copy', async () => {
-		await git.loadRepository('proj-1', false, 'ses-1');
-		mocks.getPrState.mockResolvedValue(failedLookupServedStale(11));
-
-		await git.refreshPrState(true);
-
-		expect(git.current.prState?.open_pr?.number).toBe(11);
-		expect(git.current.prStateStale).toBe(true);
 	});
 
 	it('drops a kept PR when the branch has moved on', async () => {

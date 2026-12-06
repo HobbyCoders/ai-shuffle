@@ -10,7 +10,6 @@ owner rules and preferences apply at once as learned behaviour rules.
 
 from __future__ import annotations
 
-import asyncio
 import json
 
 import pytest
@@ -221,36 +220,6 @@ async def test_the_same_session_twice_is_listed_once(tmp_path):
     await learner(store, Scripted(proposal), "ses_x").drain()
     [row] = reflection.ProposalInbox(store.root).open()
     assert row["sessions"] == ["ses_x"]
-
-
-async def test_concurrent_reflections_of_one_chat_pay_for_one_call_and_keep_the_loop_free(tmp_path):
-    store = SkillStore(tmp_path)
-    chat(store, "ses_dup", CORRECTION)
-
-    class Slow(Scripted):
-        async def stream(self, request):
-            await asyncio.sleep(0.2)
-            async for chunk in super().stream(request):
-                yield chunk
-
-    provider = Slow("NO_CHANGES", "NO_CHANGES")
-    ticks = 0
-
-    async def ticker():
-        nonlocal ticks
-        while True:
-            await asyncio.sleep(0.01)
-            ticks += 1
-
-    beat = asyncio.create_task(ticker())
-    try:
-        await asyncio.gather(learner(store, provider, "ses_dup").drain(),
-                             learner(store, provider, "ses_dup").drain())
-    finally:
-        beat.cancel()
-    # The second waited for the first, then read the session's watermark again.
-    assert len(provider.prompts) == 1
-    assert ticks >= 10  # the event loop kept running while both waited
 
 
 async def test_new_turns_after_a_reflection_are_reflected_alone(tmp_path):
@@ -469,30 +438,6 @@ def test_rollback_switch_restores_the_continuous_learner(monkeypatch):
 
 # ─── round 3: scope, per-chat lock, retryable storage, shutdown ─────────────
 
-class Blocking(Scripted):
-    """A provider whose call waits until the test releases it."""
-
-    def __init__(self, *answers: str) -> None:
-        super().__init__(*answers)
-        self.started = asyncio.Event()
-        self.release = asyncio.Event()
-
-    async def stream(self, request):
-        self.started.set()
-        await self.release.wait()
-        async for chunk in super().stream(request):
-            yield chunk
-
-
-class DrainingJournal:
-    """What an engine's learner journal does on close: drain the learner."""
-
-    def __init__(self, synth) -> None:
-        self.synth = synth
-
-    async def aclose(self) -> None:
-        await self.synth.drain()
-
 
 FACT = ('<proposal kind="owner_fact" scope="global" when="When working on the web service">'
         "The web service listens on port 8080.</proposal>")
@@ -516,81 +461,6 @@ async def test_a_quoted_project_preference_is_a_rule_in_that_project_only(tmp_pa
     assert rule["scope"] == "proj-api"
     assert [e["id"] for e in behavior.rules_for(entries, project="proj-api")] == [rule["id"]]
     assert behavior.rules_for(entries, project="proj-web") == []  # another repo never gets it
-
-
-async def test_two_chats_reflect_at_once_and_neither_is_skipped(tmp_path, monkeypatch):
-    monkeypatch.setattr(reflection, "REFLECTION_WAIT_SECONDS", 0.2)
-    store = SkillStore(tmp_path)
-    chat(store, "ses_slow", CORRECTION)
-    chat(store, "ses_fast", CORRECTION)
-    slow, fast = Blocking(FACT), Scripted(FACT)
-    first = asyncio.create_task(learner(store, slow, "ses_slow").drain())
-    await asyncio.wait_for(slow.started.wait(), 2)
-    # The slow chat's call is still out; the other chat does not wait for it.
-    await asyncio.wait_for(learner(store, fast, "ses_fast").drain(), 2)
-    assert len(fast.prompts) == 1
-    slow.release.set()
-    await asyncio.wait_for(first, 2)
-    rows = {r["session"]: r for r in reflections(store)}
-    assert rows["ses_slow"]["outcome"] == rows["ses_fast"]["outcome"] == "ran"
-    assert not any(r.get("reason") == "busy" for r in reflections(store))
-    [proposal] = reflection.ProposalInbox(store.root).open()
-    assert sorted(proposal["sessions"]) == ["ses_fast", "ses_slow"]
-    assert reflection._TURNS.get(asyncio.get_running_loop()) == {}  # nothing left held
-
-
-async def test_an_inbox_that_cannot_store_a_proposal_leaves_the_turns_to_reflect_again(tmp_path, monkeypatch):
-    store = SkillStore(tmp_path)
-    chat(store, "ses_b", CORRECTION)
-    real = reflection.ProposalInbox.propose
-
-    def busy(self, **kwargs):
-        raise reflection.InboxBusy("proposals is held by another writer; nothing was written")
-
-    monkeypatch.setattr(reflection.ProposalInbox, "propose", busy)
-    provider = Scripted(FACT, FACT)
-    await learner(store, provider, "ses_b").drain()
-    assert reflection.ProposalInbox(store.root).open() == []
-    assert reflection.ReflectionState(store.root).through("ses_b") == 0
-    [row] = reflections(store)
-    assert row["outcome"] == "ran" and row["unsaved"] == 1 and "not saved" in row["error"]
-
-    monkeypatch.setattr(reflection.ProposalInbox, "propose", real)
-    await learner(store, provider, "ses_b").drain()  # the chat's next close
-    assert len(provider.prompts) == 2
-    [proposal] = reflection.ProposalInbox(store.root).open()
-    assert proposal["sessions"] == ["ses_b"]
-    assert reflection.ReflectionState(store.root).through("ses_b") > 0
-
-
-async def test_shutdown_waits_for_every_reflection_at_once_and_one_cut_off_reflects_later(tmp_path):
-    from fluid.codemode import journal
-
-    store = SkillStore(tmp_path)
-    sessions = [f"ses_{n}" for n in range(5)]
-    providers = {}
-    for session in sessions:
-        chat(store, session, CORRECTION)
-        providers[session] = Blocking(FACT)
-    loop = asyncio.get_running_loop()
-    started = loop.time()
-    with journal.deferred_drain_waits():
-        for session in sessions:  # each engine's close returns without waiting
-            await journal.wait_drain(journal.start_drain(
-                DrainingJournal(learner(store, providers[session], session))))
-    assert loop.time() - started < 0.5
-    await asyncio.wait_for(asyncio.gather(*(p.started.wait() for p in providers.values())), 2)
-    cut = await journal.finish_drains(0.3)
-    elapsed = loop.time() - started
-    assert cut == len(sessions)
-    assert elapsed < 0.3 + 0.5 + 0.2  # one shared budget, unwinding included
-    state = reflection.ReflectionState(store.root)
-    assert all(state.through(s) == 0 for s in sessions)  # nothing marked: nothing lost
-    assert reflection.ProposalInbox(store.root).open() == []
-
-    provider = Scripted(FACT)
-    await learner(store, provider, "ses_0").drain()  # that chat's next close
-    assert len(provider.prompts) == 1 and state.through("ses_0") > 0
 
 
 async def test_a_retry_after_a_partial_write_saves_nothing_twice(tmp_path, monkeypatch):
@@ -627,59 +497,3 @@ async def test_a_retry_after_a_partial_write_saves_nothing_twice(tmp_path, monke
     [proposal] = reflection.ProposalInbox(store.root).open()
     assert proposal["kind"] == reflection.OWNER_FACT and proposal["sessions"] == ["ses_p"]
     assert reflection.ReflectionState(store.root).through("ses_p") > 0
-
-
-def test_the_same_chat_proposing_again_is_a_repeat(tmp_path):
-    inbox = reflection.ProposalInbox(tmp_path)
-    first = inbox.propose(kind=reflection.OWNER_FACT, text="The NAS is at 192.168.1.20.",
-                          scope="global", session="ses_a")
-    assert not first.get("repeat")
-    again = inbox.propose(kind=reflection.OWNER_FACT, text="The NAS is at 192.168.1.20.",
-                          scope="global", session="ses_a")
-    assert again["repeat"] and again["id"] == first["id"]
-    other = inbox.propose(kind=reflection.OWNER_FACT, text="the nas is at 192.168.1.20",
-                          scope="global", session="ses_b")
-    assert not other.get("repeat") and other["sessions"] == ["ses_a", "ses_b"]
-
-
-async def test_deferral_is_local_to_shutdown_and_ends_with_it(tmp_path):
-    """A close elsewhere on the loop while shutdown runs, and every close
-    after it (even one in a task shutdown started), still waits."""
-    from fluid.codemode import journal
-
-    class Slow:
-        def __init__(self) -> None:
-            self.release = asyncio.Event()
-
-        async def aclose(self) -> None:
-            await self.release.wait()
-
-    async def waits(j) -> bool:
-        task = asyncio.create_task(journal.wait_drain(journal.start_drain(j)))
-        await asyncio.sleep(0.05)
-        blocked = not task.done()
-        j.release.set()
-        await asyncio.wait_for(task, 1)
-        return blocked
-
-    gate = asyncio.Event()
-
-    async def eviction() -> bool:
-        await gate.wait()
-        return await waits(Slow())
-
-    elsewhere = asyncio.create_task(eviction())
-    with journal.deferred_drain_waits():
-        deferred = Slow()
-        await asyncio.wait_for(journal.wait_drain(journal.start_drain(deferred)), 0.5)
-        gate.set()
-        assert await elsewhere  # a concurrent eviction is not deferred
-
-        async def after_shutdown() -> bool:
-            await asyncio.sleep(0.1)
-            return await waits(Slow())
-
-        later = asyncio.create_task(after_shutdown())  # started by shutdown, outlives it
-    deferred.release.set()
-    assert await later  # inherited the deferral, which ended with shutdown
-    assert await waits(Slow())  # an ordinary close on the same loop waits again

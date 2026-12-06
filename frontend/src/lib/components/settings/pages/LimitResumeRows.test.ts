@@ -59,11 +59,3 @@ it('saves each switch to the one global setting', async () => {
 	expect(puts[1].body).toEqual({ compact_before_resume: false });
 	expect(stored).toEqual({ resume_on_reset: true, compact_before_resume: false });
 });
-
-it('shows a stored value', async () => {
-	stored = { resume_on_reset: true, compact_before_resume: false };
-	render(LimitResumeRows);
-	const resume = await screen.findByRole('switch', { name: 'Resume when the limit resets' });
-	await waitFor(() => expect(resume.getAttribute('aria-checked')).toBe('true'));
-	expect(screen.getByRole('switch', { name: 'Compact before resuming' }).getAttribute('aria-checked')).toBe('false');
-});

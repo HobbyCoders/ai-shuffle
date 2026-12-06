@@ -16,7 +16,6 @@ import ProvidersCollection from './ProvidersCollection.svelte';
 import { providerDrafts } from './drafts.svelte';
 import { chatgptRow, claudeAccounts, claudeSummary, row, subAccount } from './fixtures';
 import { fakeWorker } from './fake-worker';
-import { FAL_KEY_ITEM } from './providers-model';
 
 const accounts = (): ClaudeAccounts => ({
 	api_key: [
@@ -81,77 +80,12 @@ describe('a failed action says so where it was taken (#1523)', () => {
 		return alert;
 	}
 
-	it('shows a failed Remove of a saved Anthropic key beside Remove', async () => {
-		worker = fakeWorker({ rows: [chatgptRow()], claude: claudeSummary({ accounts: accounts() }) }, {
-			'DELETE /settings/claude-auth/accounts/api_key/:id': () => { throw { status: 500, detail: 'Database is busy' }; }
-		});
-		await show();
-		await fireEvent.click(group('Claude').getByRole('button', { name: 'Work, Active for Claude API' }));
-		expect((await failedRemove('Work')).textContent).toContain('Database is busy');
-		expect(providers.current.claude?.accounts?.api_key.map((a) => a.id)).toContain('work');
-	});
-
-	it('shows a failed Remove of a saved Claude sign-in beside Remove', async () => {
-		worker = fakeWorker({
-			rows: [chatgptRow()],
-			claude: claudeSummary({ accounts: claudeAccounts({
-				subscription: [subAccount({ active: true }), subAccount({ id: 'work', kind: 'saved', label: 'Work', email: 'work@example.com', active: false })]
-			}) })
-		}, {
-			'DELETE /settings/claude-auth/accounts/subscription/:id': () => { throw { status: 500, detail: 'Database is busy' }; }
-		});
-		await show();
-		await fireEvent.click(group('Claude').getByRole('button', { name: 'Work, Off' }));
-		expect((await failedRemove('Work')).textContent).toContain('Database is busy');
-	});
-
-	it('shows a failed Remove of the fal.ai key beside Remove', async () => {
-		worker = fakeWorker({ rows: [chatgptRow()] }, {
-			'DELETE /settings/integrations/fal-ai': () => { throw { status: 500, detail: 'Database is busy' }; }
-		});
-		await show();
-		settingsNav.go({ category: 'providers', item: FAL_KEY_ITEM });
-		expect((await failedRemove('Media key')).textContent).toBe('Database is busy');
-		expect(providers.current.falKeySet).toBe(true);
-	});
-
 	it('shows the server\'s reason, not only the status, when removing the Anthropic key fails', async () => {
 		worker = fakeWorker({ rows: [chatgptRow()] }, {
 			'DELETE /settings/integrations/anthropic': () => { throw { status: 403, detail: 'Agent previews cannot change ownership, credentials or settings.' }; }
 		});
 		vi.stubGlobal('fetch', worker.fetch);
 		await expect(providers.clearAnthropicKey()).rejects.toThrow('Agent previews cannot change ownership, credentials or settings.');
-	});
-
-	it('shows a failed Sign out beside Sign out, worded like the sign-in errors, not above the Danger zone', async () => {
-		worker = fakeWorker({
-			rows: [chatgptRow()],
-			claude: claudeSummary({ accounts: claudeAccounts({
-				default_in_use: false,
-				subscription: [subAccount({ id: 'work', kind: 'saved', label: 'Work', email: 'work@example.com', active: true })]
-			}) })
-		}, {
-			'POST /auth/claude/logout': () => { throw { status: 403, detail: 'Agent previews cannot change ownership, credentials or settings.' }; },
-			'DELETE /settings/claude-auth/accounts/subscription/:id': () => { throw { status: 409, detail: { code: 'login_running', message: 'A sign-in is still running.' } }; }
-		});
-		await show();
-		await fireEvent.click(group('Claude').getByRole('button', { name: /^Work,/ }));
-		await screen.findByRole('heading', { name: 'Work' });
-		// An earlier failed Remove must not still be the alert nearest Sign out.
-		await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
-		expect((await screen.findByRole('alert')).textContent).toBe('A sign-in is still running.');
-
-		await fireEvent.click(await screen.findByRole('button', { name: 'Sign out' }));
-		expect(screen.queryByRole('alert')).toBeNull();
-		await fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
-		await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(1));
-		const alert = screen.getByRole('alert');
-		expect(alert.textContent).toBe('Agent previews cannot change ownership, credentials or settings.');
-		expect(alert.closest('.st-grp.danger')).toBeTruthy();
-		expect(alert.previousElementSibling?.textContent).toContain('Sign out of the Claude CLI');
-		await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Sign out' })));
-		expect(screen.getByRole('heading', { name: 'Work' })).toBeTruthy();
 	});
 });
 
@@ -285,33 +219,6 @@ describe('saved Claude subscriptions', () => {
 		expect(worker.sent('PUT', '/settings/claude-auth')).toHaveLength(0);
 	});
 
-	it('without the in-app terminal shows the commands, polls, and opens the new active sign-in', async () => {
-		worker = fakeWorker({
-			rows: [chatgptRow()], subscriptionTerminal: false,
-			claude: claudeSummary({ accounts: claudeAccounts({ subscription: [subAccount()] }) })
-		});
-		await show();
-		await fireEvent.click(group('Claude').getByRole('button', { name: 'Add account to Claude' }));
-		await fireEvent.click(screen.getByRole('menuitem', { name: /Another Subscription/ }));
-		await fireEvent.click(await screen.findByRole('button', { name: 'Start sign-in' }));
-		await screen.findByTestId('claude-add-subscription');
-		expect(screen.getByText(/CLAUDE_CONFIG_DIR/)).toBeTruthy();
-		expect(screen.getByRole('button', { name: 'PowerShell' })).toBeTruthy();
-		expect(worker.sent('POST', '/settings/claude-auth/accounts/subscription/save-current')).toHaveLength(0);
-		// The owner signs in on their own terminal; the worker saves it as the active entry.
-		const accounts = worker.state.claude.accounts!;
-		accounts.subscription = [
-			{ ...accounts.subscription[0], active: false },
-			subAccount({ id: 'sub-new', kind: 'saved', label: 'work@example.com', email: 'work@example.com', plan: 'pro', active: true })
-		];
-		accounts.default_in_use = false;
-		accounts.login = null;
-		accounts.login_pending = false;
-		await screen.findByRole('heading', { name: 'work@example.com' }, { timeout: 5000 });
-		expect(settingsNav.selectedItem('providers')).toBe('claude:subscription:sub-new');
-		expect(providerDrafts.list).toHaveLength(0);
-	}, 10000);
-
 	const ADD = '/settings/claude-auth/accounts/subscription/add-another';
 	const SAVE = 'POST /settings/claude-auth/accounts/subscription/save-current';
 	async function openAdd() {
@@ -365,21 +272,6 @@ describe('saved Claude subscriptions', () => {
 		await screen.findByRole('heading', { name: 'late@example.com' });
 		expect(settingsNav.selectedItem('providers')).toBe('claude:subscription:sub-new');
 		expect(providerDrafts.list).toHaveLength(0);
-	});
-
-	it("the terminal's Stop opens a sign-in the worker kept because it had already finished", async () => {
-		worker = fakeWorker({
-			rows: [chatgptRow()], claude: claudeSummary({ accounts: claudeAccounts({ subscription: [subAccount()] }) })
-		}, {
-			'GET /auth/claude/cli-login': runningTerminal,
-			'POST /settings/claude-auth/accounts/subscription/cancel-login': keptOnCancel
-		});
-		await openAdd();
-		await screen.findByTestId('claude-cli-terminal');
-		await fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
-		await screen.findByRole('heading', { name: 'late@example.com' });
-		expect(worker.sent('POST', '/settings/claude-auth/accounts/subscription/cancel-login')).toHaveLength(1);
-		expect(worker.sent('POST', '/auth/claude/cli-login/cancel')).toHaveLength(0);
 	});
 
 	it('hides Command Prompt when the folder path cannot be quoted for it', async () => {

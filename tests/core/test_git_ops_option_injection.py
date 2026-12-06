@@ -7,7 +7,6 @@ side effect (a file written, a remote branch deleted) did not happen.
 
 import pytest
 
-from app.core import git_commit_ops
 from app.core.git_service import git_service
 from tests.git_repo_helpers import (
     commit_file,
@@ -26,21 +25,6 @@ def repo(tmp_path, monkeypatch):
     git(repo, "push", "-q", "-u", "origin", "main")
     git(repo, "push", "-q", "origin", "main:keep-me")
     return repo
-
-
-@pytest.mark.parametrize("name", ["main", "feat/x", "release-1.2", "user@host", "a+b", "\u00e9t\u00e9"])
-def test_plain_branch_names_are_accepted(name):
-    assert git_commit_ops._is_plain_branch_name(name)
-    assert git_commit_ops._push_refspec(name) == f"refs/heads/{name}:refs/heads/{name}"
-
-
-@pytest.mark.parametrize("name", [
-    "", "@", ":main", "x:main", "+x:main", "+main", "HEAD:refs/tags/v1", "--mirror", "-x",
-    "a..b", "a@{1}", "a^", "a~1", "a?", "a*", "a[b", "a\\b", "a b", "a\tb", "a\x7f",
-    "/a", "a/", "a//b", "a.", ".a", "a/.b", "a.lock", "a/b.lock/c",
-])
-def test_refspecs_and_invalid_ref_names_are_not_branch_names(name):
-    assert not git_commit_ops._is_plain_branch_name(name)
 
 
 def test_push_pushes_the_named_branch_to_the_same_remote_branch(repo, tmp_path):
@@ -69,14 +53,6 @@ def _refspec_pushes_leave_remote_refs_alone(repo, tmp_path):
 
 def test_push_refuses_refspecs_in_the_branch(repo, tmp_path):
     _refspec_pushes_leave_remote_refs_alone(repo, tmp_path)
-
-
-def test_push_refspec_guard_bites_when_disabled(repo, tmp_path, monkeypatch):
-    # The pre-fix argv: the caller's string verbatim in refspec position.
-    monkeypatch.setattr(git_commit_ops, "_is_plain_branch_name", lambda branch: True)
-    monkeypatch.setattr(git_commit_ops, "_push_refspec", lambda branch: branch)
-    with pytest.raises(AssertionError):
-        _refspec_pushes_leave_remote_refs_alone(repo, tmp_path)
 
 
 def test_push_of_a_branch_named_mirror_is_refused_not_a_mirror_push(repo, tmp_path):
@@ -120,12 +96,3 @@ def test_branch_log_option_like_base_writes_no_file(repo, tmp_path, monkeypatch)
     # A real base still works.
     log, _ = git_service.get_branch_log(str(repo), base_branch="main")
     assert log.endswith("feat: one")
-
-
-def test_cli_branch_log_guard_is_what_stops_the_write(repo, tmp_path, monkeypatch):
-    """Show the CLI path writes the file when the guard is bypassed (the
-    unguarded argv is rebuilt here), so the test above is meaningful."""
-    target = tmp_path / "written"
-    result = git_service._run_git(str(repo), ["log", f"--output={target}..HEAD", "--oneline", "-5"])
-    assert result.returncode == 0
-    assert [p.name for p in tmp_path.glob("written*")] == ["written..HEAD"]

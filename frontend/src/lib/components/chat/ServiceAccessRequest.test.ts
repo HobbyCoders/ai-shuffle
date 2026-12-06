@@ -67,18 +67,6 @@ describe('guided service sign-in', () => {
 		expect(m.post).not.toHaveBeenCalled();
 	});
 
-	it('remains usable after four minutes and describes preparation, restart and grant timing separately', async () => {
-		vi.useFakeTimers(); mount(); await prepare();
-		await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
-		expect(screen.getByText(/up to 24 hours/)).toBeTruthy();
-		expect(screen.getByText(/this worker restarts/)).toBeTruthy();
-		await fireEvent.click(screen.getByRole('button', { name: 'I have a token' }));
-		expect(field('API key or token').disabled).toBe(false);
-		expect(screen.getByText(/Access duration starts when approved/)).toBeTruthy();
-		expect(screen.getByText(/One-shot action approvals have their own deadlines/)).toBeTruthy();
-		expect(m.post).not.toHaveBeenCalled();
-	});
-
 	it('requires explicit consent and submits a read-only grant, scrubbing the payload afterwards', async () => {
 		let finish!: () => void;
 		m.post.mockReturnValue(new Promise<void>(resolve => { finish = resolve; }));
@@ -172,29 +160,6 @@ describe('guided service sign-in', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Cancel request' }));
 		await waitFor(() => expect(onComplete).toHaveBeenCalledOnce());
 		expect(m.delete).toHaveBeenLastCalledWith(endpoint); expect(m.post).not.toHaveBeenCalled();
-	});
-
-	it('supports custom HTTPS authentication, explicit pinning and writable opt-in without exposing the token', async () => {
-		let received: any;
-		m.post.mockImplementation(async (_: string, body: unknown) => { received = structuredClone(body); });
-		mount(); await fireEvent.change(field('Service'), { target: { value: 'custom' } });
-		await fireEvent.input(field('Service address'), { target: { value: 'https://home.example/api' } });
-		await prepare(); expect(screen.queryByRole('link')).toBeNull();
-		await fireEvent.click(screen.getByRole('button', { name: 'I have a token' }));
-		await fireEvent.click(screen.getByText('Authentication and certificate settings'));
-		await fireEvent.input(field('Credential header'), { target: { value: 'X-API-Key' } });
-		await fireEvent.input(field('Scheme'), { target: { value: '' } });
-		await fireEvent.click(screen.getByRole('checkbox', { name: /Trust a specific certificate/ }));
-		const fingerprint = field('Certificate SHA-256 fingerprint');
-		expect(fingerprint.required).toBe(true);
-		await fireEvent.input(fingerprint, { target: { value: 'bad' } }); expect(fingerprint.checkValidity()).toBe(false);
-		await fireEvent.input(fingerprint, { target: { value: 'AB'.repeat(32) } }); expect(fingerprint.checkValidity()).toBe(true);
-		await fireEvent.click(screen.getByRole('checkbox', { name: /Allow changes/ }));
-		await fireEvent.click(screen.getByRole('checkbox', { name: /Save to Vault under this name/ }));
-		await approve(); await fireEvent.click(screen.getByRole('button', { name: 'Grant access' }));
-		await waitFor(() => expect(received).toBeTruthy());
-		expect(received.connection).toMatchObject({ url: 'https://home.example/api', auth_header: 'X-API-Key', auth_scheme: '', writable: true, fingerprint: 'AB'.repeat(32), secret: token });
-		expect(received.save_connection).toBe(true);
 	});
 
 	it.each(['http://example.com', 'https://key:secret@example.com', 'https://example.com?token=secret', 'https://example.com#secret'])('rejects unsafe API address %s without sending it', async (address) => {

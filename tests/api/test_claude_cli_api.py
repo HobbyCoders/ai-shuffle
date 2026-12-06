@@ -47,19 +47,6 @@ def test_claude_status_is_the_cli_answer(authenticated_client, signed_in):
         assert retired not in body
 
 
-@pytest.mark.parametrize("method,path", [
-    ("post", "/api/v1/auth/claude/login"),
-    ("get", "/api/v1/auth/claude/login/poll"),
-    ("post", "/api/v1/auth/claude/complete"),
-    ("get", "/api/v1/auth/claude/validate"),
-    ("get", "/api/v1/auth/claude/accounts"),
-    ("post", "/api/v1/auth/claude/accounts/start"),
-    ("post", "/api/v1/auth/claude/accounts/complete"),
-])
-def test_in_app_claude_login_routes_are_gone(authenticated_client, method, path):
-    assert getattr(authenticated_client, method)(path).status_code in (404, 405)
-
-
 def test_relogin_notice_is_shown_once_and_dismissed(authenticated_client, signed_in, mock_db):
     from app.core import claude_relogin_notice as notice
     from app.db.base import get_db

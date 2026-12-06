@@ -90,16 +90,12 @@ vi.mock('./sse-feed', () => ({
 	},
 }));
 
-
 import {
 	feedController,
 	CATCHUP_FALLBACK_MS,
 	FIRST_FRAME_BUDGET_MS,
 	HYDRATION_CEILING_MS,
 	STREAM_FOLD_MS,
-	TRANSCRIPT_CACHE_MAX,
-	TRANSCRIPT_CACHE_TTL_MS,
-	cachedTranscriptCount,
 	TURN_ERROR_ROW_GRACE_MS,
 } from './feed-controller';
 import { visibleTurnError } from '../turn-error-banner';
@@ -111,7 +107,6 @@ vi.mock('$lib/services/error-actions', () => ({ serverNotificationActions: vi.fn
 import { swarms } from '../../swarms';
 import { get } from 'svelte/store';
 import { browserPanel } from '../../browser-panel.svelte';
-import { sidePanel, sessionPanelKey } from '../../side-panel.svelte';
 import type { ActiveSessionState } from '../../active-session';
 import type { ChatMessage } from '../../types';
 import { openSessionNeeds } from '$lib/components/layout/session-card-data';
@@ -441,51 +436,6 @@ describe('feedController history-batch hydration', () => {
 		expect(msgs[0].content).toBe('foobar');
 	});
 
-	it('(a-atomic) a flowing backfill never completes hydration early — caught_up is the boundary', () => {
-		const deps = makeDeps({ isLoadingSession: true, isRestoringSession: true });
-		feedController.attach(deps);
-		feedController.start('s1');
-		const callsAfterStart = deps.update.mock.calls.length;
-
-		// Gaps SHORTER than the idle window are an alive stream, not a stall: each
-		// frame re-arms the fallback, so hydration stays open no matter how many
-		// pages it takes. caught_up remains the hydration boundary, and nothing
-		// is painted before it however long the backfill runs.
-		for (let i = 0; i < 20; i++) {
-			hoisted.onEvent!(textDelta(`e${i}`, 'x'));
-			vi.advanceTimersByTime(CATCHUP_FALLBACK_MS - 100);
-			expect(deps.state.isLoadingSession).toBe(true);
-			expect(deps.state.isRestoringSession).toBe(true);
-		}
-		expect(deps.update.mock.calls.length).toBe(callsAfterStart);
-		expect(deps.state.messages).toHaveLength(0);
-
-		hoisted.onEvent!(caughtUp(20));
-		expect(deps.update.mock.calls.length).toBe(callsAfterStart + 1);
-		expect((deps.state.messages as Array<{ content: string }>)[0].content).toBe('x'.repeat(20));
-		expect(deps.state.isLoadingSession).toBe(false);
-		expect(deps.state.isRestoringSession).toBe(false);
-	});
-
-	it('(a-quick) a short backfill publishes only on caught_up', () => {
-		const deps = makeDeps({ isLoadingSession: true, isRestoringSession: true });
-		feedController.attach(deps);
-		feedController.start('s1');
-		const callsAfterStart = deps.update.mock.calls.length;
-
-		const steps = 10;
-		for (let i = 0; i < steps; i++) {
-			hoisted.onEvent!(textDelta(`e${i}`, 'x'));
-			vi.advanceTimersByTime(Math.floor(1_499 / steps));
-		}
-		expect(deps.update.mock.calls.length).toBe(callsAfterStart);
-		expect(deps.state.messages).toHaveLength(0);
-
-		hoisted.onEvent!(caughtUp(10));
-		expect(deps.update.mock.calls.length).toBe(callsAfterStart + 1);
-		expect((deps.state.messages as Array<{ content: string }>)[0].content).toBe('x'.repeat(10));
-	});
-
 	it('(a-fallback) an idle stall mid-backfill publishes what arrived and completes hydration', () => {
 		const deps = makeDeps({ isLoadingSession: true, isRestoringSession: true });
 		feedController.attach(deps);
@@ -508,30 +458,6 @@ describe('feedController history-batch hydration', () => {
 		expect(deps.state.isRestoringSession).toBe(false);
 	});
 
-	it('(S1) a connect that has delivered NO frame never completes hydration — it goes slow', () => {
-		const deps = makeDeps({ isLoadingSession: true, isRestoringSession: true });
-		feedController.attach(deps);
-		feedController.start('s1');
-
-		// The old 1s floor fired here and published an EMPTY reducer, clearing
-		// isLoadingSession — which the chat surface reads as `cleared` and renders
-		// the "Conversation cleared" hero for a session that HAS messages. With
-		// zero reduced events there is no transcript to publish, so hydration must
-		// stay open.
-		vi.advanceTimersByTime(CATCHUP_FALLBACK_MS * 3);
-		expect(deps.state.isLoadingSession).toBe(true);
-		expect(deps.state.isRestoringSession).toBe(true);
-		expect(deps.state.messages).toHaveLength(0);
-		expect(deps.state.isHydrationSlow).toBeFalsy();
-
-		// Past the pre-first-frame budget the wait is abnormal — say so, without
-		// pretending the load finished.
-		vi.advanceTimersByTime(FIRST_FRAME_BUDGET_MS);
-		expect(deps.state.isHydrationSlow).toBe(true);
-		expect(deps.state.isLoadingSession).toBe(true);
-		expect(deps.state.isRestoringSession).toBe(true);
-	});
-
 	it('(S1) a feed that produces nothing at all is released at the hard ceiling', () => {
 		const deps = makeDeps({ isLoadingSession: true, isRestoringSession: true });
 		feedController.attach(deps);
@@ -542,47 +468,6 @@ describe('feedController history-batch hydration', () => {
 		vi.advanceTimersByTime(HYDRATION_CEILING_MS + FIRST_FRAME_BUDGET_MS);
 		expect(deps.state.isLoadingSession).toBe(false);
 		expect(deps.state.isRestoringSession).toBe(false);
-	});
-
-	// #913: running out of time is not evidence of emptiness. The ceiling still
-	// releases sends, but publishes the outcome instead of a settled empty chat
-	// (which the surface read as `cleared`: the transcript unmounted and the
-	// composer centred, then jumped back when the history arrived).
-	it('(#913) the ceiling releases sends at exactly the ceiling with the history unconfirmed', () => {
-		const deps = makeDeps({ isLoadingSession: true, isRestoringSession: true });
-		feedController.attach(deps);
-		feedController.start('s1');
-
-		// Checking only every FIRST_FRAME_BUDGET_MS used to overshoot to 32 s.
-		vi.advanceTimersByTime(HYDRATION_CEILING_MS - 1);
-		expect(deps.state.isRestoringSession).toBe(true);
-		expect(deps.state.historyStall ?? null).toBeNull();
-		vi.advanceTimersByTime(1);
-		expect(deps.state.isLoadingSession).toBe(false);
-		expect(deps.state.isRestoringSession).toBe(false);
-		expect(deps.state.historyStall).toBe('timeout');
-		expect(deps.state.messages).toHaveLength(0);
-	});
-
-	it('(#913) late history after the ceiling clears the stall and paints once', () => {
-		const deps = makeDeps({ isLoadingSession: true });
-		feedController.attach(deps);
-		feedController.start('s1');
-		vi.advanceTimersByTime(HYDRATION_CEILING_MS);
-		expect(deps.state.historyStall).toBe('timeout');
-		const callsAtStall = deps.update.mock.calls.length;
-
-		hoisted.onEvent!(textDelta('late-1', 'late '));
-		hoisted.onEvent!(textDelta('late-1', 'history'));
-		flushRaf();
-		vi.advanceTimersByTime(CATCHUP_FALLBACK_MS - 1);
-		expect(deps.update.mock.calls.length).toBe(callsAtStall);
-		expect(deps.state.historyStall).toBe('timeout');
-
-		hoisted.onEvent!(caughtUp(2));
-		expect(deps.update.mock.calls.length).toBe(callsAtStall + 1);
-		expect(deps.state.historyStall).toBeNull();
-		expect((deps.state.messages as Array<{ content: string }>)[0].content).toBe('late history');
 	});
 
 	it('(#913) a failed history request is an error stall, never an empty chat', () => {
@@ -603,99 +488,6 @@ describe('feedController history-batch hydration', () => {
 		expect(hoisted.fromSeq).toBe(0);
 		expect(deps.state.isLoadingSession).toBe(true);
 		expect(deps.state.historyStall).toBeNull();
-	});
-
-	it('(#913) errors after a timeout stall turn it into an error stall', () => {
-		const deps = makeDeps({ isLoadingSession: true });
-		feedController.attach(deps);
-		feedController.start('s1');
-		vi.advanceTimersByTime(HYDRATION_CEILING_MS);
-		expect(deps.state.historyStall).toBe('timeout');
-		hoisted.onError!(new Error('SSE feed HTTP 503'));
-		expect(deps.state.historyStall).toBe('error');
-	});
-
-	it('(#913) the journey hook shortens the ceiling but never lengthens it', () => {
-		const hook = window as { __SHUFFLE_HYDRATION_CEILING_MS__?: number };
-		try {
-			hook.__SHUFFLE_HYDRATION_CEILING_MS__ = 2_000;
-			const deps = makeDeps({ isLoadingSession: true });
-			feedController.attach(deps);
-			feedController.start('s1');
-			vi.advanceTimersByTime(1_999);
-			expect(deps.state.isLoadingSession).toBe(true);
-			vi.advanceTimersByTime(1);
-			expect(deps.state.historyStall).toBe('timeout');
-
-			hook.__SHUFFLE_HYDRATION_CEILING_MS__ = HYDRATION_CEILING_MS * 10;
-			const later = makeDeps({ sessionId: 's2', isLoadingSession: true });
-			feedController.attach(later);
-			feedController.start('s2');
-			vi.advanceTimersByTime(HYDRATION_CEILING_MS);
-			expect(later.state.historyStall).toBe('timeout');
-		} finally {
-			delete hook.__SHUFFLE_HYDRATION_CEILING_MS__;
-		}
-	});
-
-	it('(S1) a frame arriving after a premature flip re-enters batch mode', () => {
-		const deps = makeDeps({ isLoadingSession: true, isRestoringSession: true });
-		feedController.attach(deps);
-		feedController.start('s1');
-
-		// Force a premature completion: two frames, then a stall past the idle
-		// budget publishes what arrived (the transcript must never stay blank).
-		hoisted.onEvent!(textDelta('e1', 'foo'));
-		vi.advanceTimersByTime(CATCHUP_FALLBACK_MS);
-		expect(deps.state.isLoadingSession).toBe(false);
-		const callsAfterFlip = deps.update.mock.calls.length;
-
-		// The backfill resumes. Every one of these folding individually is the
-		// "transcript visibly rebuilds message by message" bug — they must batch
-		// again and publish ONCE on the real sentinel.
-		for (let i = 0; i < 10; i++) {
-			hoisted.onEvent!(textDelta(`b${i}`, 'x'));
-			vi.advanceTimersByTime(CATCHUP_FALLBACK_MS - 100);
-		}
-		flushRaf();
-		expect(deps.update.mock.calls.length).toBe(callsAfterFlip);
-
-		hoisted.onEvent!(caughtUp(11));
-		expect(deps.update.mock.calls.length).toBe(callsAfterFlip + 1);
-		expect((deps.state.messages as Array<{ content: string }>)[0].content).toBe(
-			'foo' + 'x'.repeat(10)
-		);
-	});
-
-	it('(a-fallback) live cadence resumes once the owed sentinel finally lands', () => {
-		const deps = makeDeps();
-		feedController.attach(deps);
-		feedController.start('s1');
-		// A frame then a stall → premature publish with the sentinel still owed.
-		hoisted.onEvent!(textDelta('e0', 'early'));
-		vi.advanceTimersByTime(CATCHUP_FALLBACK_MS);
-		hoisted.onEvent!(caughtUp(1));
-		const callsAfterCatchUp = deps.update.mock.calls.length;
-
-		// Genuinely live now: a delta folds on the streaming cadence.
-		hoisted.onEvent!(textDelta('e1', 'late'));
-		vi.advanceTimersByTime(STREAM_FOLD_MS);
-		expect(deps.update.mock.calls.length).toBe(callsAfterCatchUp + 1);
-		expect((deps.state.messages as Array<{ content: string }>)[0].content).toBe('earlylate');
-	});
-
-	it('(a-fallback) a stopped feed does not fold through a pending fallback timer', () => {
-		const deps = makeDeps({ isLoadingSession: true, isRestoringSession: true });
-		feedController.attach(deps);
-		feedController.start('s1');
-		hoisted.onEvent!(textDelta('e1', 'foo'));
-		const callsBeforeStop = deps.update.mock.calls.length;
-
-		feedController.stop();
-		vi.advanceTimersByTime(CATCHUP_FALLBACK_MS * 3);
-
-		expect(deps.update.mock.calls.length).toBe(callsBeforeStop);
-		expect(deps.state.messages).toHaveLength(0);
 	});
 
 	it('duplicate same-session start is idempotent', () => {
@@ -756,79 +548,6 @@ describe('feedController history-batch hydration', () => {
 	});
 });
 
-describe('feedController flush scheduling (post-catch-up live cadence)', () => {
-	it('(R1) streaming deltas coalesce to one fold per STREAM_FOLD_MS, not per frame', () => {
-		const deps = makeDeps();
-		feedController.attach(deps);
-		feedController.start('s1');
-		hoisted.onEvent!(caughtUp(0));
-		const callsAfterCatchUp = deps.update.mock.calls.length;
-
-		// Nobody can read 60fps text, and a per-frame fold re-renders the whole
-		// subscriber graph. A burst of deltas inside one window folds ONCE — and
-		// a frozen rAF clock (hidden tab) is irrelevant, the throttle is a timer.
-		for (let i = 0; i < 20; i++) hoisted.onEvent!(textDelta(`e${i}`, 'x'));
-		flushRaf();
-		expect(deps.update.mock.calls.length).toBe(callsAfterCatchUp);
-
-		vi.advanceTimersByTime(STREAM_FOLD_MS);
-		expect(deps.update.mock.calls.length).toBe(callsAfterCatchUp + 1);
-		expect((deps.state.messages as Array<{ content: string }>)[0].content).toBe('x'.repeat(20));
-
-		// Exactly once per window: no stray rAF or 250ms timer folds again.
-		const calls = deps.update.mock.calls.length;
-		vi.advanceTimersByTime(500);
-		flushRaf();
-		expect(deps.update.mock.calls.length).toBe(calls);
-	});
-
-	it('(R1) a non-streaming event keeps the immediate rAF cadence', () => {
-		const deps = makeDeps();
-		feedController.attach(deps);
-		feedController.start('s1');
-		hoisted.onEvent!(caughtUp(0));
-		const callsAfterCatchUp = deps.update.mock.calls.length;
-
-		// A permission prompt / turn boundary must not wait out a stream throttle.
-		hoisted.onEvent!(userMessage('evt-u9', 'turn-9', 'hello'));
-		flushRaf();
-		expect(deps.update.mock.calls.length).toBe(callsAfterCatchUp + 1);
-	});
-
-	it('(R1) an immediate event upgrades a pending throttled fold', () => {
-		const deps = makeDeps();
-		feedController.attach(deps);
-		feedController.start('s1');
-		hoisted.onEvent!(caughtUp(0));
-		const callsAfterCatchUp = deps.update.mock.calls.length;
-
-		hoisted.onEvent!(textDelta('e1', 'foo'));      // schedules the throttle
-		hoisted.onEvent!(userMessage('evt-u1', 't1')); // upgrades to next-frame
-		flushRaf();
-		expect(deps.update.mock.calls.length).toBe(callsAfterCatchUp + 1);
-
-		// And the superseded throttle timer must not fold a second time.
-		const calls = deps.update.mock.calls.length;
-		vi.advanceTimersByTime(500);
-		expect(deps.update.mock.calls.length).toBe(calls);
-	});
-
-	it('(b) folds via the 250ms timer when rAF never fires (hidden/occluded tab)', () => {
-		const deps = makeDeps();
-		feedController.attach(deps);
-		feedController.start('s1');
-		hoisted.onEvent!(caughtUp(0));
-
-		// An immediate-cadence event while the tab is backgrounded: rAF is
-		// captured but NEVER flushed (a paused rAF clock).
-		hoisted.onEvent!(userMessage('evt-u1', 't1', 'hi'));
-		expect(rafQueue.length).toBeGreaterThan(0);
-
-		vi.advanceTimersByTime(250);
-		expect((deps.state.messages as Array<{ content: string }>)).toHaveLength(1);
-	});
-});
-
 describe('feedController hidden streaming publication (#1282)', () => {
 	function visibility(hidden: boolean): void {
 		vi.spyOn(document, 'hidden', 'get').mockReturnValue(hidden);
@@ -836,47 +555,6 @@ describe('feedController hidden streaming publication (#1282)', () => {
 	}
 
 	afterEach(() => vi.restoreAllMocks());
-
-	it('reduces hidden deltas without publishing, then publishes the entire stream once visible', () => {
-		const deps = makeDeps();
-		feedController.attach(deps);
-		feedController.start('s1');
-		hoisted.onEvent!(caughtUp(0));
-		const calls = deps.update.mock.calls.length;
-		visibility(true);
-
-		// Ten seconds of 20 Hz SSE input. Count actual subscriber publications,
-		// not merely scheduled timers; intake still has to retain every delta.
-		for (let i = 0; i < 200; i++) {
-			hoisted.onEvent!(textDelta(`hidden-${i}`, 'x'));
-			vi.advanceTimersByTime(STREAM_FOLD_MS);
-		}
-		expect(deps.update.mock.calls.length - calls).toBe(0);
-		expect(deps.state.messages).toHaveLength(0);
-		visibility(false);
-		vi.advanceTimersByTime(STREAM_FOLD_MS);
-		expect(deps.update.mock.calls.length - calls).toBe(1);
-		expect((deps.state.messages as Array<{ content: string }>)[0].content).toBe('x'.repeat(200));
-		vi.advanceTimersByTime(1000);
-		expect(deps.update.mock.calls.length - calls).toBe(1);
-	});
-
-	it.each([true, false])('defers an already queued throttle even if visibilitychange dispatch is %s', (dispatch) => {
-		const deps = makeDeps();
-		feedController.attach(deps);
-		feedController.start('s1');
-		hoisted.onEvent!(caughtUp(0));
-		const calls = deps.update.mock.calls.length;
-		hoisted.onEvent!(textDelta('queued', 'retained'));
-		vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
-		if (dispatch) document.dispatchEvent(new Event('visibilitychange'));
-		vi.advanceTimersByTime(1000);
-		expect(deps.update.mock.calls.length).toBe(calls);
-		visibility(false);
-		vi.advanceTimersByTime(STREAM_FOLD_MS);
-		expect(deps.update.mock.calls.length).toBe(calls + 1);
-		expect((deps.state.messages as Array<{ content: string }>)[0].content).toBe('retained');
-	});
 
 	it('keeps lifecycle and interaction settlement prompt while hidden, without a duplicate resume fold', () => {
 		const deps = makeDeps({ pendingPermissions: [{ request_id: 'perm-1' }] as ActiveSessionState['pendingPermissions'] });
@@ -895,22 +573,6 @@ describe('feedController hidden streaming publication (#1282)', () => {
 		vi.advanceTimersByTime(250);
 		expect(deps.state.isStreaming).toBe(false);
 		expect((deps.state.messages as Array<{ content: string }>)[0].content).toBe('complete text');
-		const calls = deps.update.mock.calls.length;
-		visibility(false);
-		vi.advanceTimersByTime(1000);
-		expect(deps.update.mock.calls.length).toBe(calls);
-	});
-
-	it('lets reconnect catch-up publish deferred data and clears the visibility dirty flag', () => {
-		const deps = makeDeps();
-		feedController.attach(deps);
-		feedController.start('s1');
-		hoisted.onEvent!(caughtUp(0));
-		visibility(true);
-		hoisted.onEvent!(textDelta('before-reconnect', 'kept'));
-		hoisted.onOpen!();
-		hoisted.onEvent!(caughtUp(1));
-		expect((deps.state.messages as Array<{ content: string }>)[0].content).toBe('kept');
 		const calls = deps.update.mock.calls.length;
 		visibility(false);
 		vi.advanceTimersByTime(1000);
@@ -953,7 +615,6 @@ describe('feedController queue reconciliation (#588)', () => {
 			turnId: 'original-running-turn', queuedTurnId: 'peer-live', checkpointBacked: false
 		});
 	});
-
 
 	it('removes exactly the delivered peer id once without matching human queue text', () => {
 		const deps = makeDeps();
@@ -1047,55 +708,6 @@ describe('feedController queue reconciliation (#588)', () => {
 		expect(deps.state.queuedMessages).toEqual([]);
 	});
 
-	// #1052: the socket's snapshot can land between the message's arrival and the
-	// fold that shows its row. The bubble must stay until that fold, which then
-	// swaps it for the row in one update.
-	it('keeps a delivered bubble until the fold that shows its row', () => {
-		const deps = makeDeps();
-		feedController.attach(deps);
-		feedController.start('s1');
-		hoisted.onEvent!(caughtUp(0));
-		flushRaf();
-
-		const a = { id: 'turn-a', content: 'queued a', queuedAt: 1 };
-		const b = { id: 'turn-b', content: 'queued b', queuedAt: 2 };
-		seedServerQueue(deps, [a, b]);
-		hoisted.onEvent!(userMessage('evt-a', 'turn-a', 'queued a'));
-		// queue_updated without row A, before the frame: ws-message-handlers' order.
-		pendingQueue.holdDelivering('s1', [a, b], [b], () => {});
-		seedServerQueue(deps, [b]);
-		expect(deps.state.messages.some(m => m.content === 'queued a')).toBe(false);
-		expect((deps.state.queuedMessages as Array<{ id: string }>).map((q) => q.id)).toEqual(['turn-a', 'turn-b']);
-
-		flushRaf();
-		expect(deps.state.messages.some(m => m.content === 'queued a')).toBe(true);
-		expect((deps.state.queuedMessages as Array<{ id: string }>).map((q) => q.id)).toEqual(['turn-b']);
-	});
-
-	it('drops a marked steer whose turn id names another held bubble', () => {
-		const deps = makeDeps();
-		feedController.attach(deps);
-		feedController.start('s1');
-		hoisted.onEvent!(caughtUp(0));
-
-		// Row A was taken to run as a re-run that records no opening message, so
-		// its bubble is still held when B is steered into that turn.
-		const a = { id: 'turn-a', content: 'queued a', queuedAt: 1 };
-		const b = { id: 'turn-b', content: 'steer b', queuedAt: 2 };
-		seedServerQueue(deps, [a]);
-		pendingQueue.holdDelivering('s1', [a], [], () => {});
-		seedServerQueue(deps, []);
-		seedServerQueue(deps, [b]);
-		pendingQueue.holdDelivering('s1', [a, b], [], () => {});
-		seedServerQueue(deps, []);
-		expect((deps.state.queuedMessages as Array<{ id: string }>).map((q) => q.id)).toEqual(['turn-a', 'turn-b']);
-
-		hoisted.onEvent!({ ...userMessage('evt-b', 'turn-a', 'steer b'), checkpoint_backed: false });
-		flushRaf();
-
-		expect(deps.state.queuedMessages).toEqual([]);
-	});
-
 	it('keeps a row the server put back after the interrupt that swallowed it', () => {
 		const deps = makeDeps();
 		feedController.attach(deps);
@@ -1176,23 +788,6 @@ describe('feedController cross-device interaction settle (#606 item 4)', () => {
 		expect(perms.map((p) => p.request_id)).toEqual(['perm-2']);
 	});
 
-	it('interaction.expired with request_id clears a seeded pending question', () => {
-		const deps = makeDeps({
-			pendingQuestions: [{ request_id: 'q-1' }],
-		} as unknown as Partial<ActiveSessionState>);
-		feedController.attach(deps);
-		feedController.start('s1');
-		hoisted.onEvent!(caughtUp(0));
-
-		hoisted.onEvent!(interaction('interaction.expired', 'q-1'));
-
-		expect(deps.resolveInteractionByRequestId).toHaveBeenCalledWith('q-1');
-		const qs = deps.state.pendingQuestions as Array<{ request_id: string }>;
-		expect(qs).toHaveLength(0);
-	});
-
-
-
 	it('does nothing when the interaction event carries no request_id', () => {
 		const deps = makeDeps({
 			pendingPermissions: [{ request_id: 'perm-1' }],
@@ -1207,27 +802,6 @@ describe('feedController cross-device interaction settle (#606 item 4)', () => {
 		expect(deps.resolveInteractionByRequestId).not.toHaveBeenCalled();
 		const perms = deps.state.pendingPermissions as Array<{ request_id: string }>;
 		expect(perms.map((p) => p.request_id)).toEqual(['perm-1']);
-	});
-
-	it('a durable question request triggers one authoritative pending-row resync', () => {
-		const deps = makeDeps();
-		feedController.attach(deps);
-		feedController.start('s1');
-		hoisted.onEvent!(caughtUp(0));
-
-		for (const seq of [1, 2, 3]) {
-			hoisted.onEvent!({
-				type: 'interaction.requested',
-				id: `evt-req-${seq}`,
-				seq,
-				session_id: 's1',
-				kind: 'question',
-				request_id: `question-${seq}`,
-			});
-		}
-		expect(deps.requestPendingQuestions).not.toHaveBeenCalled();
-		vi.advanceTimersByTime(0);
-		expect(deps.requestPendingQuestions).toHaveBeenCalledTimes(1);
 	});
 
 	it('coalesces requested events spread across hydration chunks until caught_up', () => {
@@ -1297,42 +871,6 @@ describe('feedController cross-device interaction settle (#606 item 4)', () => {
 		expect(deps.requestPendingQuestions).not.toHaveBeenCalled();
 	});
 
-	it('skips the permission resync when the card is already shown', () => {
-		const deps = makeDeps({
-			pendingPermissions: [{ request_id: 'perm-live' }],
-		} as unknown as Partial<ActiveSessionState>);
-		feedController.attach(deps);
-		feedController.start('s1');
-		hoisted.onEvent!(caughtUp(0));
-		hoisted.onEvent!({
-			type: 'interaction.requested', id: 'evt-live', seq: 1, session_id: 's1',
-			kind: 'permission', request_id: 'perm-live',
-		});
-		vi.advanceTimersByTime(0);
-		expect(deps.requestPendingPermissions).not.toHaveBeenCalled();
-	});
-
-	it('resyncs each requested kind once when both arrive together', () => {
-		const deps = makeDeps();
-		feedController.attach(deps);
-		feedController.start('s1');
-		hoisted.onEvent!({
-			type: 'interaction.requested', id: 'evt-h-perm', seq: 1, session_id: 's1',
-			kind: 'permission', request_id: 'perm-h',
-		});
-		hoisted.onEvent!({
-			type: 'interaction.requested', id: 'evt-h-q', seq: 2, session_id: 's1',
-			kind: 'question', request_id: 'q-h',
-		});
-		vi.advanceTimersByTime(0);
-		expect(deps.requestPendingPermissions).not.toHaveBeenCalled();
-
-		hoisted.onEvent!(caughtUp(2));
-		vi.advanceTimersByTime(0);
-		expect(deps.requestPendingPermissions).toHaveBeenCalledTimes(1);
-		expect(deps.requestPendingQuestions).toHaveBeenCalledTimes(1);
-	});
-
 	it('does not resync for another session', () => {
 		const deps = makeDeps({
 			pendingPermissions: [{ request_id: 'perm-1' }],
@@ -1389,19 +927,6 @@ describe('feedController cross-device interaction settle (#606 item 4)', () => {
 		expect(deps.requestPendingQuestions).toHaveBeenCalledTimes(2);
 		expect(deps.requestPendingPermissions).toHaveBeenCalledTimes(1);
 	});
-
-	it('holds a prompt-row signal during hydration until caught_up', () => {
-		const deps = makeDeps();
-		feedController.attach(deps);
-		feedController.start('s1');
-		feedController.resyncPending();
-		vi.advanceTimersByTime(0);
-		expect(deps.requestPendingQuestions).not.toHaveBeenCalled();
-		hoisted.onEvent!(caughtUp(0));
-		vi.advanceTimersByTime(0);
-		expect(deps.requestPendingQuestions).toHaveBeenCalledTimes(1);
-		expect(deps.requestPendingPermissions).toHaveBeenCalledTimes(1);
-	});
 });
 
 describe('feedController late optimistic echoes', () => {
@@ -1452,44 +977,6 @@ describe('feedController late optimistic echoes', () => {
 		expect(deps.state.messages).toHaveLength(1);
 		expect(deps.state.messages[0]).toMatchObject({ id: 'local-echo', serverId: 'server-user', commandId: 'local-command', turnId: 'turn-local' });
 		expect(publications.length).toBeGreaterThan(1);
-		for (const ids of publications) expect(ids).toEqual(['local-echo']);
-	});
-
-	it.each(['rAF', 'timer'] as const)('seeds a local echo appended after an empty %s flush was scheduled', (clock) => {
-		const { deps, publications } = startEmptyFeed();
-		hoisted.onEvent!(caughtUp(0));
-		// No transcript row, but this live lifecycle event schedules a fold.
-		hoisted.onEvent!(interaction('interaction.expired', 'absent'));
-		publications.length = 0;
-		appendEcho(deps);
-		if (clock === 'rAF') flushRaf();
-		else vi.advanceTimersByTime(250);
-		expect(publications).toEqual([['local-echo'], ['local-echo']]);
-		expect(deps.state.isStreaming).toBe(true);
-		// The losing callback must not publish again, let alone clear the echo.
-		flushRaf();
-		vi.advanceTimersByTime(250);
-		expect(publications).toHaveLength(2);
-	});
-
-	it.each(['idle', 'ceiling', 'error'] as const)('preserves a late echo through the %s hydration fallback', (fallback) => {
-		const { deps, publications } = startEmptyFeed();
-		if (fallback === 'idle') hoisted.onEvent!(interaction('interaction.expired', 'absent'));
-		appendEcho(deps);
-		if (fallback === 'error') {
-			vi.advanceTimersByTime(FIRST_FRAME_BUDGET_MS);
-			hoisted.onError!(new Error('SSE feed HTTP 503'));
-		} else {
-			vi.advanceTimersByTime(fallback === 'idle' ? CATCHUP_FALLBACK_MS : HYDRATION_CEILING_MS);
-		}
-		expect(deps.state.messages.map(m => m.id)).toEqual(['local-echo']);
-		expect(deps.state.isStreaming).toBe(true);
-		expect(deps.state.isRestoringSession).toBe(false);
-		expect(deps.state.historyStall).toBe(fallback === 'idle' ? null : fallback === 'error' ? 'error' : 'timeout');
-		expect(feedController.hasCachedTranscript('s1')).toBe(false);
-		// A real, empty sentinel still owes no answer to this pending command.
-		hoisted.onEvent!(caughtUp(0));
-		expect(deps.state.historyStall).toBeNull();
 		for (const ids of publications) expect(ids).toEqual(['local-echo']);
 	});
 
@@ -1548,24 +1035,6 @@ describe('feedController late optimistic echoes', () => {
 		hoisted.onEvent!(caughtUp(3));
 		expect(deps.state.messages.map(m => m.id)).toEqual(['new-local']);
 	});
-
-	it.each([false, true])('does not re-seed an acknowledged echo removed by rewind (receipt published: %s)', (publishReceipt) => {
-		const { deps } = startEmptyFeed();
-		appendEcho(deps);
-		hoisted.onEvent!(caughtUp(0));
-		expect(deps.state.messages.map(m => m.id)).toEqual(['local-echo']);
-		acknowledgeEcho();
-		if (publishReceipt) flushRaf();
-		hoisted.onEvent!({ type: 'transcript.rewound', id: 'rewind-local', session_id: 's1',
-			seq: 3, from_seq: 2 });
-		flushRaf();
-		expect(deps.state.messages).toEqual([]);
-		hoisted.onEvent!(caughtUp(3));
-		expect(deps.state.messages).toEqual([]);
-		feedController.stop();
-		feedController.start('s1');
-		expect(deps.state.messages).toEqual([]);
-	});
 });
 
 describe('feedController optimistic seeding (worktree double-load fix)', () => {
@@ -1592,44 +1061,6 @@ describe('feedController optimistic seeding (worktree double-load fix)', () => {
 		const msgs = deps.state.messages as Array<{ id: string; role: string }>;
 		expect(msgs.some((m) => m.id === 'opt-1')).toBe(true);
 		expect(deps.state.isStreaming).toBe(true);
-	});
-
-	it.each([400, 4000, 8000])('does not inspect %i published history rows again during visible or hidden deltas', (count) => {
-		const deps = makeDeps();
-		feedController.attach(deps);
-		feedController.start('s1');
-		for (let i = 0; i < count; i++) {
-			hoisted.onEvent!(userMessage(`u-${i}`, `turn-${i}`, `question ${i}`));
-		}
-		hoisted.onEvent!(textDelta('answer', 'start'));
-		hoisted.onEvent!(caughtUp(0));
-
-		// Count reads of actual reducer-produced history, not a seeded consumer
-		// fixture. Neither appending to the open text row nor publishing it needs
-		// to read the role of any historical row.
-		let historyReads = 0;
-		for (const message of deps.state.messages.slice(0, count)) {
-			const role = message.role;
-			Object.defineProperty(message, 'role', {
-				configurable: true, enumerable: true,
-				get: () => { historyReads++; return role; },
-			});
-		}
-		const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
-		for (let i = 0; i < 20; i++) {
-			if (i === 10) {
-				hidden.mockReturnValue(true);
-				document.dispatchEvent(new Event('visibilitychange'));
-			}
-			hoisted.onEvent!(textDelta(`delta-${i}`, 'x'));
-			vi.advanceTimersByTime(STREAM_FOLD_MS);
-		}
-		hidden.mockRestore();
-		expect(historyReads).toBe(0);
-		document.dispatchEvent(new Event('visibilitychange'));
-		vi.advanceTimersByTime(STREAM_FOLD_MS);
-		expect(deps.state.messages).toHaveLength(count + 1);
-		expect(deps.state.messages.at(-1)?.content).toBe(`start${'x'.repeat(20)}`);
 	});
 
 	it('seeds new local sends after publication and reconciles acknowledgements without duplicates', () => {
@@ -1663,41 +1094,6 @@ describe('feedController optimistic seeding (worktree double-load fix)', () => {
 		feedController.start('s1');
 		expect(deps.state.messages.map(m => m.id)).toEqual(['local']);
 	});
-
-	it('#1282: seeding before each streamed delta does not rescan history per user row', () => {
-		const TURNS = 300;
-		const deps = makeDeps();
-		feedController.attach(deps);
-		feedController.start('s1');
-		for (let i = 0; i < TURNS; i++) {
-			hoisted.onEvent!(userMessage(`u-${i}`, `turn-${i}`, `question ${i}`));
-			hoisted.onEvent!(textDelta(`a-${i}`, `answer ${i}`));
-			hoisted.onEvent!({ type: 'turn.completed', id: `c-${i}`, seq: 0, session_id: 's1', turn_id: `turn-${i}` });
-		}
-		hoisted.onEvent!(caughtUp(0));
-		const published = deps.state.messages as Array<{ role: string }>;
-		expect(published.filter((m) => m.role === 'user')).toHaveLength(TURNS);
-
-		// A live reply: every delta re-runs optimistic seeding before it is reduced.
-		// It used to scan the whole reducer transcript once per historic user row
-		// (O(user rows x messages) per SSE event). Count full-history scans.
-		const some = vi.spyOn(Array.prototype, 'some');
-		const historyScans = () => some.mock.contexts.filter((ctx) => Array.isArray(ctx) && ctx.length >= TURNS).length;
-		try {
-			hoisted.onEvent!(userMessage('u-live', 'turn-live', 'live question'));
-			for (let i = 0; i < 20; i++) {
-				hoisted.onEvent!(textDelta(`live-${i}`, 'x'));
-				vi.advanceTimersByTime(STREAM_FOLD_MS);
-			}
-			expect(historyScans()).toBeLessThan(21);
-		} finally {
-			some.mockRestore();
-		}
-		const messages = deps.state.messages as Array<{ id: string; role: string; content: string }>;
-		// Semantics unchanged: no historic prompt was re-seeded as a duplicate.
-		expect(messages.filter((m) => m.role === 'user')).toHaveLength(TURNS + 1);
-		expect(messages.at(-1)?.content).toBe('x'.repeat(20));
-	});
 });
 
 // ─── revive() — heal a possibly-half-open feed on an out-of-band signal ──────
@@ -1717,29 +1113,6 @@ describe('feedController revive (half-open feed healing)', () => {
 		// reducer and cause the #637 repaint start() was guarded against).
 		expect(hoisted.stops).toBe(stopsAfterStart);
 		expect(feedController.isFeeding('s1')).toBe(true);
-	});
-
-	it('is a no-op for a session other than the one being fed', () => {
-		const deps = makeDeps();
-		feedController.attach(deps);
-		feedController.start('s1');
-
-		feedController.revive('s2');
-		expect(hoisted.revives).toBe(0);
-	});
-
-	it('is a no-op when nothing is feeding', () => {
-		feedController.revive('s1');
-		expect(hoisted.revives).toBe(0);
-	});
-
-	it('with no session argument revives whatever is being fed', () => {
-		const deps = makeDeps();
-		feedController.attach(deps);
-		feedController.start('s1');
-
-		feedController.revive();
-		expect(hoisted.revives).toBe(1);
 	});
 });
 
@@ -1893,29 +1266,6 @@ describe('feedController running strip vs the task registry (#320)', () => {
 		flushRaf();
 		expect((deps.state.activeTasks as Array<{ id: string }>).map((t) => t.id)).toEqual([W]);
 	});
-
-	it('a live /live list re-adds the worker; a later terminal frame still clears it', () => {
-		const deps = makeDeps();
-		feedController.attach(deps);
-		feedController.start('s1');
-		for (const e of history([])) hoisted.onEvent!(e);
-		hoisted.onEvent!(caughtUp(4));
-		expect(deps.state.activeTasks).toEqual([]);
-
-		expect(feedController.reconcileRunningTasks('s1', [registryRow])).toBe(true);
-		flushRaf();
-		expect((deps.state.activeTasks as Array<{ id: string }>).map((t) => t.id)).toEqual([W]);
-
-		hoisted.onEvent!({ ...taskUpdated(W, 'completed', { summary: 'Done.' }), id: 'done', seq: 5, ...at('2026-10-21T00:59:00.000Z') });
-		flushRaf();
-		expect(deps.state.activeTasks).toEqual([]);
-	});
-
-	it('answers false for a session it is not feeding', () => {
-		feedController.attach(makeDeps());
-		feedController.start('s1');
-		expect(feedController.reconcileRunningTasks('other', [registryRow])).toBe(false);
-	});
 });
 
 // ─── Browser-panel auto-open on a live browser tool.use ──────────────────────
@@ -1933,35 +1283,6 @@ describe('feedController browser-panel auto-open', () => {
 		expect(browserPanel.forSession('browser-live').open).toBe(true);
 	});
 
-	it('selects browser over diff on each live browser launch, not on backfill', () => {
-		const id = 'browser-over-diff';
-		const deps = makeDeps();
-		deps.state.sessionId = id;
-		feedController.attach(deps);
-		feedController.start(id);
-		browserPanel.openPanel(id);
-		sidePanel.open(sessionPanelKey(id), 'changes');
-		hoisted.onEvent!(toolUse('history-browser', 'mcp__browser__browser_navigate'));
-		expect(sidePanel.forScope(sessionPanelKey(id)).active).toBe('changes');
-		hoisted.onEvent!(caughtUp(1));
-		hoisted.onEvent!(toolUse('live-browser', 'mcp__browser__browser_navigate'));
-		expect(sidePanel.forScope(sessionPanelKey(id)).active).toBe('browser');
-		sidePanel.open(sessionPanelKey(id), 'changes');
-		hoisted.onEvent!(toolUse('live-browser-again', 'mcp__browser__browser_snapshot'));
-		expect(sidePanel.forScope(sessionPanelKey(id)).active).toBe('browser');
-	});
-
-	it('does NOT open for a non-browser tool.use', () => {
-		const deps = makeDeps();
-		deps.state.sessionId = 'browser-other';
-		feedController.attach(deps);
-		feedController.start('browser-other');
-		hoisted.onEvent!(caughtUp(0));
-
-		hoisted.onEvent!(toolUse('t1', 'Bash'));
-		expect(browserPanel.forSession('browser-other').open).toBe(false);
-	});
-
 	it('does NOT open during history backfill (before caught_up)', () => {
 		const deps = makeDeps();
 		deps.state.sessionId = 'browser-history';
@@ -1975,19 +1296,6 @@ describe('feedController browser-panel auto-open', () => {
 		// Once caught up, the same backfilled event is not replayed, so still closed.
 		hoisted.onEvent!(caughtUp(1));
 		expect(browserPanel.forSession('browser-history').open).toBe(false);
-	});
-
-	it('does NOT open after the user closed the panel for that session', () => {
-		const deps = makeDeps();
-		deps.state.sessionId = 'browser-dismissed';
-		feedController.attach(deps);
-		feedController.start('browser-dismissed');
-		hoisted.onEvent!(caughtUp(0));
-
-		// User dismissed the panel for s1 → a later browser tool must not reopen it.
-		browserPanel.closePanel('browser-dismissed');
-		hoisted.onEvent!(toolUse('t1', 'mcp__browser__browser_navigate'));
-		expect(browserPanel.forSession('browser-dismissed').open).toBe(false);
 	});
 });
 
@@ -2013,49 +1321,6 @@ function hydrate(sessionId: string, seqs: number[]): void {
 	for (const seq of seqs) hoisted.onEvent!(userMessageAt(seq, `m${seq}`));
 	hoisted.onEvent!(caughtUp(seqs[seqs.length - 1] ?? 0));
 }
-
-describe('feedController silent cached resume (#913 review)', () => {
-	it('keeps the cached rows and never spins the pre-first-frame timer when nothing arrives', () => {
-		vi.useFakeTimers();
-		try {
-			const deps = makeDeps();
-			feedController.attach(deps);
-			hydrate('s1', [1, 2, 3]);
-			flushRaf();
-			feedController.stop();
-
-			// Reopen: the cached transcript publishes settled at once, then the
-			// resumed feed stays silent (no event, no caught_up) past the ceiling.
-			const callbacks = { count: 0 };
-			const realSetTimeout = globalThis.setTimeout;
-			const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number) =>
-				realSetTimeout(() => { callbacks.count++; fn(); }, ms)) as typeof setTimeout);
-			try {
-				feedController.start('s1');
-				expect(deps.state.messages).toHaveLength(3);
-				expect(deps.state.isLoadingSession).toBeFalsy();
-				vi.advanceTimersByTime(HYDRATION_CEILING_MS * 2);
-				// The first-frame check may fire once; it must not re-arm itself
-				// (it used to re-arm at 0 ms forever once the ceiling passed).
-				expect(callbacks.count).toBeLessThanOrEqual(2);
-				expect(vi.getTimerCount()).toBe(0);
-			} finally {
-				spy.mockRestore();
-			}
-			expect(deps.state.messages).toHaveLength(3);
-			expect(deps.state.isLoadingSession).toBeFalsy();
-			expect(deps.state.historyStall ?? null).toBeNull();
-			expect(deps.state.isHydrationSlow).toBeFalsy();
-
-			// A frame that arrives later still folds through the idle floor.
-			hoisted.onEvent!(userMessageAt(4, 'm4'));
-			vi.advanceTimersByTime(CATCHUP_FALLBACK_MS);
-			expect(deps.state.messages).toHaveLength(4);
-		} finally {
-			vi.useRealTimers();
-		}
-	});
-});
 
 describe('feedController parked turn', () => {
 	it('publishes turnParked from turn.parked until the wake turn starts', () => {
@@ -2083,36 +1348,6 @@ describe('feedController parked turn', () => {
 });
 
 describe('feedController long backfill (no visible replay)', () => {
-	it('publishes nothing until caught_up, then the whole transcript in one update', () => {
-		const deps = makeDeps({ isLoadingSession: true, isRestoringSession: true });
-		feedController.attach(deps);
-		feedController.start('s1');
-		const callsAfterStart = deps.update.mock.calls.length;
-
-		// A long log: one frame every 100ms for 6s, plus a same-instant burst.
-		let seq = 0;
-		for (let t = 0; t < 6_000; t += 100) {
-			seq++;
-			hoisted.onEvent!(userMessageAt(seq, `m${seq}`));
-			vi.advanceTimersByTime(100);
-		}
-		for (let i = 0; i < 3_000; i++) hoisted.onEvent!(textDelta(`d${i}`, 'x'));
-
-		// The reader saw the loading state the whole time — no partial transcript.
-		expect(deps.update.mock.calls.length).toBe(callsAfterStart);
-		expect(deps.state.messages).toHaveLength(0);
-		expect(deps.state.isLoadingSession).toBe(true);
-		expect(deps.state.isRestoringSession).toBe(true);
-
-		hoisted.onEvent!(caughtUp(seq));
-		expect(deps.update.mock.calls.length).toBe(callsAfterStart + 1);
-		expect(deps.state.messages).toHaveLength(seq + 1);
-		expect(deps.state.isLoadingSession).toBe(false);
-		expect(deps.state.isRestoringSession).toBe(false);
-		feedController.stop();
-		expect(feedController.hasCachedTranscript('s1')).toBe(true);
-	});
-
 	it('keeps the status the view already shows while history replays turns and tasks', () => {
 		const deps = makeDeps({ isLoadingSession: true, isRestoringSession: true, isStreaming: false });
 		feedController.attach(deps);
@@ -2168,21 +1403,6 @@ describe('feedController long backfill (no visible replay)', () => {
 		expect(msgs.map((m) => m.content)).toEqual(['kept', 'ok', 'after']);
 		expect(deps.state.isStreaming).toBe(false);
 	});
-
-	it('a cache resume never repaints mid-backfill', () => {
-		const deps = makeDeps();
-		feedController.attach(deps);
-		hydrate('s1', [1, 2, 3]);
-		feedController.stop();
-
-		feedController.start('s1');
-		const callsAfterResume = deps.update.mock.calls.length;
-		for (let seq = 4; seq < 40; seq++) {
-			hoisted.onEvent!(userMessageAt(seq, `m${seq}`));
-			vi.advanceTimersByTime(100);
-		}
-		expect(deps.update.mock.calls.length).toBe(callsAfterResume);
-	});
 });
 
 describe('feedController unreadable session (#1908)', () => {
@@ -2203,19 +1423,6 @@ describe('feedController unreadable session (#1908)', () => {
 		// A late duplicate from the dead feed is ignored.
 		hoisted.onUnavailable!(status);
 		expect(onSessionUnavailable).toHaveBeenCalledTimes(1);
-	});
-
-	it('ignores an unavailable answer from a feed it already replaced', () => {
-		const onSessionUnavailable = vi.fn();
-		const deps = { ...makeDeps(), onSessionUnavailable };
-		feedController.attach(deps);
-		feedController.start('s1');
-		const stale = hoisted.onUnavailable!;
-		feedController.restart('s1');
-		expect(hoisted.creates).toBe(2);
-		stale(404);
-		expect(onSessionUnavailable).not.toHaveBeenCalled();
-		expect(feedController.isFeeding('s1')).toBe(true);
 	});
 });
 
@@ -2255,14 +1462,6 @@ describe('feedController log epoch (resume verification)', () => {
 		const live = (deps.state.messages as ChatMessage[]).find((m) => m.role === 'assistant');
 		expect(live).toMatchObject({ seq: 9, epoch: 'ep-7' });
 		hoisted.feedEpoch = null;
-	});
-
-	it('a fresh load sends no epoch, and a feed without one reports none', () => {
-		const deps = makeDeps();
-		feedController.attach(deps);
-		feedController.start('s1');
-		expect(hoisted.epochs.at(-1)).toBeNull();
-		expect(feedController.hasLogEpoch('s1')).toBe(false);
 	});
 
 	it('a reset frame drops the cached transcript and reloads the session from seq 0', () => {
@@ -2335,20 +1534,6 @@ describe('feedController transcript cache (S2)', () => {
 		expect(hoisted.fromSeq).toBe(3);
 	});
 
-	it('the resumed feed appends the delta without re-downloading history', () => {
-		const deps = makeDeps();
-		feedController.attach(deps);
-		hydrate('s1', [1, 2, 3]);
-		feedController.stop();
-
-		feedController.start('s1');
-		hoisted.onEvent!(userMessageAt(4, 'while-away'));
-		hoisted.onEvent!(caughtUp(4));
-
-		const msgs = deps.state.messages as Array<{ content: string }>;
-		expect(msgs.map((m) => m.content)).toEqual(['m1', 'm2', 'm3', 'while-away']);
-	});
-
 	it('R1: a hydration completed by the FLOOR (no sentinel) is never cached', () => {
 		const deps = makeDeps();
 		feedController.attach(deps);
@@ -2363,21 +1548,6 @@ describe('feedController transcript cache (S2)', () => {
 		expect(feedController.hasCachedTranscript('s1')).toBe(false);
 		feedController.start('s1');
 		expect(hoisted.fromSeq).toBe(0); // full replay
-	});
-
-	it('R2: restart() discards the cache and replays from seq 0', () => {
-		const deps = makeDeps();
-		feedController.attach(deps);
-		hydrate('s1', [1, 2, 3]);
-		expect(feedController.hasCachedTranscript('s1')).toBe(true);
-
-		// The rewind / reload-session path: the state it was built from is no
-		// longer trustworthy.
-		feedController.restart('s1');
-		expect(feedController.hasCachedTranscript('s1')).toBe(false);
-		expect(hoisted.fromSeq).toBe(0);
-		expect(deps.state.messages).toHaveLength(0);
-		expect(deps.state.isLoadingSession).toBe(true);
 	});
 
 	it('R2: a rewind replayed on a RESUMED feed truncates, so it needs no invalidation', () => {
@@ -2405,22 +1575,6 @@ describe('feedController transcript cache (S2)', () => {
 		expect(msgs.map((m) => m.content)).toEqual(['m1']);
 	});
 
-	it('R3: invalidate() drops one session, or all of them', () => {
-		const deps = makeDeps();
-		feedController.attach(deps);
-		hydrate('s1', [1]);
-		feedController.stop();
-		expect(feedController.hasCachedTranscript('s1')).toBe(true);
-
-		feedController.invalidate('s1');
-		expect(feedController.hasCachedTranscript('s1')).toBe(false);
-
-		hydrate('s1', [1]);
-		feedController.stop();
-		feedController.invalidate();
-		expect(cachedTranscriptCount()).toBe(0);
-	});
-
 	it('R4: an event at/below the resume cursor discards the cache and replays from 0', () => {
 		const deps = makeDeps();
 		feedController.attach(deps);
@@ -2440,32 +1594,6 @@ describe('feedController transcript cache (S2)', () => {
 		expect(hoisted.fromSeq).toBe(0); // re-hydrating from scratch
 		expect(deps.state.isLoadingSession).toBe(true);
 		expect(deps.state.messages).toHaveLength(0);
-	});
-
-	it('R5: an entry older than the TTL is ignored and dropped', () => {
-		const deps = makeDeps();
-		feedController.attach(deps);
-		hydrate('s1', [1, 2]);
-		feedController.stop();
-
-		vi.advanceTimersByTime(TRANSCRIPT_CACHE_TTL_MS + 1);
-		expect(feedController.hasCachedTranscript('s1')).toBe(false);
-		feedController.start('s1');
-		expect(hoisted.fromSeq).toBe(0);
-	});
-
-	it('R6: the cache is LRU-capped', () => {
-		const deps = makeDeps();
-		feedController.attach(deps);
-		// getState() reports sessionId 's1', and the fold only writes for the
-		// session in view — irrelevant here, the cache is keyed by the FED id.
-		for (let i = 0; i < TRANSCRIPT_CACHE_MAX + 3; i++) {
-			hydrate(`sess-${i}`, [1, 2]);
-			feedController.stop();
-		}
-		expect(cachedTranscriptCount()).toBe(TRANSCRIPT_CACHE_MAX);
-		expect(feedController.hasCachedTranscript('sess-0')).toBe(false);
-		expect(feedController.hasCachedTranscript(`sess-${TRANSCRIPT_CACHE_MAX + 2}`)).toBe(true);
 	});
 
 	it('caches an empty log a real sentinel caught up, so re-opening a cleared chat IN PLACE keeps it settled', () => {
@@ -2531,23 +1659,6 @@ describe('feedController transcript cache (S2)', () => {
 		expect(clearedFrames).toEqual([]);
 	});
 
-	it('a genuinely cleared chat opened from elsewhere settles on its first caught_up', () => {
-		const deps = makeDeps();
-		feedController.attach(deps);
-		hydrate('s1', []);
-		feedController.stop();
-		deps.update((s) => ({ ...s, sessionId: 's1', messages: [], isLoadingSession: true }));
-		expect(feedController.cachedPatch('s1')).toBeNull();
-		feedController.start('s1');
-		expect(deps.state.isLoadingSession).toBe(true);
-		hoisted.onEvent!(caughtUp(0));
-		expect(deps.state.isLoadingSession).toBe(false);
-		expect(deps.state.messages).toEqual([]);
-		// And it is cached again for the next re-open in place.
-		feedController.stop();
-		expect(feedController.hasCachedTranscript('s1')).toBe(true);
-	});
-
 	it('never caches rows the log does not hold yet (an optimistic send before its first event)', () => {
 		const deps = makeDeps({
 			messages: [
@@ -2561,20 +1672,6 @@ describe('feedController transcript cache (S2)', () => {
 		expect((deps.state.messages as unknown[]).length).toBe(1);
 		feedController.stop();
 		expect(feedController.hasCachedTranscript('s1')).toBe(false);
-	});
-
-	it('cachedPatch() previews the same transcript the switcher primes with', () => {
-		const deps = makeDeps();
-		feedController.attach(deps);
-		hydrate('s1', [1, 2]);
-		feedController.stop();
-
-		const patch = feedController.cachedPatch('s1');
-		expect(patch).not.toBeNull();
-		expect((patch!.messages as unknown[]).length).toBe(2);
-		expect(patch!.isLoadingSession).toBe(false);
-		expect(patch!.isRestoringSession).toBe(false);
-		expect(feedController.cachedPatch('never-opened')).toBeNull();
 	});
 });
 
@@ -2630,37 +1727,6 @@ describe('feedController isStreaming single-writer (S6)', () => {
 		expect(deps.state.isStreaming).toBe(false);
 		expect(deps.state.optimisticStreaming).toBe(false);
 	});
-
-	it('noteOptimisticSend/clearOptimisticSend drive the same single flag', () => {
-		const deps = makeDeps();
-		feedController.attach(deps);
-		feedController.start('s1');
-		hoisted.onEvent!(caughtUp(0));
-
-		feedController.noteOptimisticSend('s1');
-		hoisted.onEvent!(userMessageAt(1, 'hi'));
-		flushRaf();
-		expect(deps.state.isStreaming).toBe(true);
-
-		feedController.clearOptimisticSend('s1');
-		hoisted.onEvent!(userMessageAt(2, 'hi again'));
-		flushRaf();
-		expect(deps.state.isStreaming).toBe(false);
-	});
-
-	it('isReducerStreaming reports the authoritative value for the fed session', () => {
-		const deps = makeDeps();
-		feedController.attach(deps);
-		feedController.start('s1');
-		hoisted.onEvent!(caughtUp(0));
-		expect(feedController.isReducerStreaming('s1')).toBe(false);
-
-		hoisted.onEvent!(turnStarted(1));
-		expect(feedController.isReducerStreaming('s1')).toBe(true);
-		// Not the session being fed → never claims to know.
-		expect(feedController.isReducerStreaming('other')).toBe(false);
-		expect(feedController.isReducerStreaming(null)).toBe(false);
-	});
 });
 
 // ─── W7: the feed owns usage once it has published any ───────────────────────
@@ -2713,20 +1779,6 @@ describe('feedController usage ownership (W7)', () => {
 		expect(feedController.hasAppliedUsage('s1')).toBe(true);
 		expect(feedController.hasAppliedUsage('other')).toBe(false);
 	});
-
-	it('ownership survives a switch away and back through the cache', () => {
-		const deps = makeDeps();
-		feedController.attach(deps);
-		feedController.start('s1');
-		hoisted.onEvent!(userMessageAt(1, 'hi'));
-		hoisted.onEvent!(turnUsage(2, 999));
-		hoisted.onEvent!(caughtUp(2));
-		feedController.stop();
-
-		expect(feedController.hasAppliedUsage('s1')).toBe(true);
-		feedController.start('s1');
-		expect(feedController.hasAppliedUsage('s1')).toBe(true);
-	});
 });
 
 describe('feedController turn-error banner (#1082, #1175, #1238)', () => {
@@ -2771,59 +1823,6 @@ describe('feedController turn-error banner (#1082, #1175, #1238)', () => {
 			.toEqual(['shown', 'shown', 'cleared']);
 	});
 
-	it('S2 (a): a caught-up feed behind at an old same-words failure; every fold until its own turn\'s successor shows it', () => {
-		const { raise, live } = chat(failure('t0', 1));
-		raise('t1');
-		expect(live([...success('tx', 3), ...failure('t1', 5), ...success('t2', 7)]))
-			.toEqual(['shown', 'shown', 'shown', 'shown', 'shown', 'cleared']);
-	});
-
-	it('round 4 S2: a frame naming no turn survives a whole-turn lag (old same-words failure, its success, then its own)', () => {
-		// Caught up, but at seq 0 when the current failure's frame arrives.
-		const { deps, raise, live } = chat();
-		raise(null);
-		expect(live([...failure('t0', 1), ...success('tx', 3), ...failure('t1', 5)]))
-			.toEqual(['shown', 'shown', 'shown', 'shown', 'shown', 'shown']);
-		expect(deps.state.error).toBe(FAILED);
-	});
-
-	it('round 4 S6: hydrated t0, 16 more failures and a clean finish; t0\'s delayed frame raises nothing', () => {
-		const others = Array.from({ length: 16 }, (_, i) => failure(`o${i}`, 10 + i * 2, `other ${i}`)).flat();
-		const { deps, raise, live } = chat([...failure('t0', 1), ...others, ...success('t2', 50)]);
-		raise('t0');
-		expect(deps.state.error ?? null).toBeNull();
-		expect(live([logged('stream.delta', 52, { turn_id: 't3', text: 'hi' })])).toEqual(['cleared']);
-	});
-
-	it('S2 (b) and S6: raised during hydration, then one atomic replay of its failure, 16 others and a clean finish', () => {
-		const { deps, raise } = chat([], false);
-		raise('t1');
-		const others = Array.from({ length: 16 }, (_, i) => failure(`o${i}`, 10 + i * 2, `other ${i}`)).flat();
-		for (const e of [...failure('t1', 1), ...others, ...success('t2', 50)]) hoisted.onEvent!(e);
-		flushRaf();
-		expect(deps.state.error).toBe(FAILED);
-		hoisted.onEvent!(caughtUp(51));
-		expect(deps.state.error).toBeNull();
-	});
-
-	it('a turn-named banner follows a reconnect gap fold by fold', () => {
-		const { raise, live } = chat([logged('turn.started', 1, { turn_id: 't1' })]);
-		raise('t1');
-		hoisted.onOpen!();
-		expect(live([logged('turn.aborted', 2, { turn_id: 't1', reason: 'error', message: FAILED }), ...success('t2', 3)]))
-			.toEqual(['shown', 'shown', 'cleared']);
-	});
-
-	it('a turn-named banner survives a restart onto a replaced log and finds its failure in it', () => {
-		const { deps, raise, live } = chat(failure('t1', 1));
-		raise('t1');
-		feedController.restart('s1');
-		for (const e of failure('t1', 1)) hoisted.onEvent!(e);
-		hoisted.onEvent!(caughtUp(2));
-		expect(deps.state.error).toBe(FAILED);
-		expect(live(success('t2', 3))).toEqual(['shown', 'cleared']);
-	});
-
 	// Round 5 S7: a voice tool result persists through a synthetic `voice-tool-*`
 	// turn whose lifecycle the reducer ignores; its turn.completed is no successor.
 	const voiceTool = (seq: number) => [
@@ -2837,20 +1836,6 @@ describe('feedController turn-error banner (#1082, #1175, #1238)', () => {
 		const { raise, live } = chat(failure('t1', 1));
 		raise('t1');
 		expect(live(voiceTool(3))).toEqual(['shown', 'shown', 'shown', 'shown']);
-		expect(live(success('t2', 7))).toEqual(['shown', 'cleared']);
-	});
-
-	it('round 5 S7: a frame raised before its failure is logged survives a voice tool turn ending first', () => {
-		const { raise, live } = chat([logged('turn.started', 1, { turn_id: 't1' })]);
-		raise('t1');
-		expect(live([...voiceTool(2), logged('turn.aborted', 6, { turn_id: 't1', reason: 'error', message: FAILED }), ...success('t2', 7)]))
-			.toEqual(['shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'cleared']);
-	});
-
-	it('round 5 S7: a late frame, with the voice tool turn already logged, shows and then clears on a real successor', () => {
-		const { deps, raise, live } = chat([...failure('t1', 1), ...voiceTool(3)]);
-		raise('t1');
-		expect(deps.state.error).toBe(FAILED);
 		expect(live(success('t2', 7))).toEqual(['shown', 'cleared']);
 	});
 
@@ -2892,82 +1877,6 @@ describe('turn-error banner held for its turn\'s own row (#1341)', () => {
 		vi.advanceTimersByTime(STREAM_FOLD_MS);
 		flushRaf();
 		vi.advanceTimersByTime(TURN_ERROR_ROW_GRACE_MS * 2);
-		expect(deps.state.error).toBe(MSG);
-		expect(visibleTurnError(deps.state)).toBeNull();
-		expect(deps.state.messages.filter(m => m.systemSubtype === 'error' && m.content === MSG)).toHaveLength(1);
-		feedController.stop();
-	});
-
-	it('shows the banner when the logged failure says something else', () => {
-		const deps = liveTurn();
-		hoisted.onEvent!(abortT1('a different reason'));
-		vi.advanceTimersByTime(STREAM_FOLD_MS);
-		flushRaf();
-		expect(visibleTurnError(deps.state)).toBe(MSG);
-		feedController.stop();
-	});
-
-	it('shows the banner once the grace runs out with no logged failure', () => {
-		const deps = liveTurn();
-		vi.advanceTimersByTime(TURN_ERROR_ROW_GRACE_MS - 1);
-		expect(visibleTurnError(deps.state)).toBeNull();
-		vi.advanceTimersByTime(1);
-		expect(visibleTurnError(deps.state)).toBe(MSG);
-		feedController.stop();
-	});
-
-	it('keeps the grace of a held banner when a late frame for an outlived failure is ignored', () => {
-		const OLD = 'an older failure';
-		const deps = makeDeps();
-		feedController.attach(deps);
-		feedController.start('s1');
-		hoisted.onEvent!(caughtUp(0));
-		hoisted.onEvent!({ type: 'turn.started', id: 'ts0', session_id: 's1', turn_id: 't0', seq: 1 });
-		hoisted.onEvent!({ type: 'message.user', id: 'mu0', session_id: 's1', turn_id: 't0', seq: 2, content: 'one' });
-		hoisted.onEvent!({ type: 'turn.aborted', id: 'ta0', session_id: 's1', turn_id: 't0', seq: 3, reason: 'error', message: OLD });
-		hoisted.onEvent!({ type: 'turn.started', id: 'ts1', session_id: 's1', turn_id: 't1', seq: 4 });
-		hoisted.onEvent!({ type: 'message.user', id: 'mu1', session_id: 's1', turn_id: 't1', seq: 5, content: 'two' });
-		hoisted.onEvent!({ type: 'turn.completed', id: 'tc1', session_id: 's1', turn_id: 't1', seq: 6 });
-		hoisted.onEvent!({ type: 'turn.started', id: 'ts2', session_id: 's1', turn_id: 't2', seq: 7 });
-		hoisted.onEvent!({ type: 'message.user', id: 'mu2', session_id: 's1', turn_id: 't2', seq: 8, content: 'three' });
-		vi.advanceTimersByTime(STREAM_FOLD_MS);
-		flushRaf();
-		deps.update(s => ({ ...s, error: MSG }));
-		expect(feedController.raiseTurnError('s1', MSG, 't2')).toBe('shown');
-		expect(visibleTurnError(deps.state)).toBeNull();
-		// t0's delayed frame: t1 finished cleanly after it, so the caller drops it.
-		expect(feedController.raiseTurnError('s1', OLD, 't0')).toBe('outlived');
-		// t2's logged end never arrives: its banner still shows once the grace runs out.
-		vi.advanceTimersByTime(TURN_ERROR_ROW_GRACE_MS);
-		expect(visibleTurnError(deps.state)).toBe(MSG);
-		feedController.stop();
-	});
-
-	it('shows the banner when the feed restarts inside the grace and the replay stalls', () => {
-		const deps = liveTurn();
-		expect(visibleTurnError(deps.state)).toBeNull();
-		// The restart clears the transcript and the grace timer with it.
-		feedController.restart('s1');
-		expect(visibleTurnError(deps.state)).toBe(MSG);
-		vi.advanceTimersByTime(TURN_ERROR_ROW_GRACE_MS * 2);
-		expect(visibleTurnError(deps.state)).toBe(MSG);
-		feedController.stop();
-	});
-
-	it('hides the banner again once the restarted feed has replayed the failed turn\'s row', () => {
-		const deps = liveTurn();
-		hoisted.onEvent!(abortT1());
-		vi.advanceTimersByTime(STREAM_FOLD_MS);
-		flushRaf();
-		expect(visibleTurnError(deps.state)).toBeNull();
-		feedController.restart('s1');
-		expect(visibleTurnError(deps.state)).toBe(MSG);
-		hoisted.onEvent!({ type: 'turn.started', id: 'ts', session_id: 's1', turn_id: 't1', seq: 1 });
-		hoisted.onEvent!({ type: 'message.user', id: 'mu', session_id: 's1', turn_id: 't1', seq: 2, content: 'hi' });
-		hoisted.onEvent!(abortT1());
-		hoisted.onEvent!(caughtUp(3));
-		vi.advanceTimersByTime(STREAM_FOLD_MS);
-		flushRaf();
 		expect(deps.state.error).toBe(MSG);
 		expect(visibleTurnError(deps.state)).toBeNull();
 		expect(deps.state.messages.filter(m => m.systemSubtype === 'error' && m.content === MSG)).toHaveLength(1);

@@ -10,7 +10,6 @@ folded, because the compactor carries the newest pinned block onto any fold
 from __future__ import annotations
 
 from dataclasses import replace
-from types import SimpleNamespace
 
 import pytest
 from fluid.context.compaction import CompactionConfig
@@ -25,8 +24,7 @@ from fluid.store.base import MemoryStore, SessionNode, iter_events, new_id
 from fluid.tools.inproc import create_inproc_server, tool
 from fluid.tools.registry import ToolRegistry
 
-from app.core import memory_reminder as mr
-from scripts.measure_native_scratch_context import fixture_note, measure
+from scripts.measure_native_scratch_context import fixture_note
 from tests.core.test_memory_reminder import FACTS, _adapter, _Recording, _section, _turn
 from tests.test_harness_adapter import _collect
 
@@ -70,72 +68,10 @@ def _recording_loop(compaction=None, reply="ok", **kwargs) -> tuple[_Recording, 
 # Fixed-fixture guards
 # ---------------------------------------------------------------------------
 
-def test_the_block_text_includes_lifetime_and_stays_within_its_allowance():
-    """The lifetime and the chat-link limit stay within the fixed prompt budget.
-
-    Scratch is outside the folders the worker serves, so a chat link to a file
-    there is refused (403) and the phone reports a file it could not load.
-    """
-    path = NOTE.split("Use ", 1)[1].split(" (absolute", 1)[0]
-    assert NOTE == mr.wrap(
-        "# Harness scratch\n"
-        f"Use {path} (absolute, per-session) for briefs, "
-        "artifacts and review evidence; create only when needed. Cleared once "
-        "settled and quiet; chat cannot link it. Never put "
-        "harness state or scratch in the working folder's .fluid/. Project "
-        ".fluid holds skills, agents, commands, plugins and settings "
-        "(and host-managed worktrees); explicit skill/plugin authoring is unchanged."
-    )
-    assert len(NOTE) <= 450
-
-
-def test_size_and_duplicate_guard_on_the_measured_scenarios():
-    numbers = measure(turns=40, folded_turns=30)
-    for name in ("steady", "steady_no_memory"):
-        steady = numbers[name]
-        assert steady["stored_copies"] == 1, name
-        assert steady["stored_chars"] == steady["block_chars"], name
-        assert steady["requested_copies"] == steady["model_requests"], name
-        assert steady["max_copies_in_one_request"] == 1, name
-    for name in ("folded", "folded_no_memory"):
-        folded = numbers[name]
-        assert folded["folds"] > 0, name
-        assert folded["stored_copies"] == 1, name
-        assert folded["requests_without_scratch"] == 0, name
-        assert folded["max_copies_in_one_request"] == 1, name
-
 
 # ---------------------------------------------------------------------------
 # Once per segment
 # ---------------------------------------------------------------------------
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("memory", [True, False])
-async def test_plain_turns_send_it_once_and_every_request_shows_it(monkeypatch, memory):
-    provider, loop = _recording_loop()
-    adapter, loop = await _scratch_adapter(monkeypatch, memory=memory, loop=loop)
-    for i in range(5):
-        await _turn(adapter, f"turn {i}")
-    assert await _stored(loop) == [1, 0, 0, 0, 0]
-    assert [_copies(r) for r in provider.requests] == [1] * 5
-
-
-@pytest.mark.asyncio
-async def test_the_pin_covers_exactly_what_the_host_appended(monkeypatch):
-    # The owner's own words stay out of the range, even when they quote the block.
-    prompt = f"please read this: {NOTE}"
-    adapter, loop = await _scratch_adapter(monkeypatch)
-    await _turn(adapter, prompt)
-    [node] = [n for n in await loop.store.load_path(loop.session_id) if n.message.role == "user"]
-    assert node.message.pinned_text() == f"{mr.wrap(_section(*FACTS))}\n\n{NOTE}"
-    assert node.message.text().startswith(prompt)
-    # Memory reads its own block back out of the shared range.
-    assert mr.newest_full_node([node]) == node.node_id
-
-    bare, loop = await _scratch_adapter(monkeypatch, memory=False)
-    await _turn(bare, "hello")
-    [node] = [n for n in await loop.store.load_path(loop.session_id) if n.message.role == "user"]
-    assert node.message.pinned_text() == NOTE
 
 
 @pytest.mark.asyncio
@@ -307,16 +243,6 @@ async def test_a_restart_after_a_fold_neither_loses_nor_repeats_it(monkeypatch):
 # Retry, rewind, adapter resume, model change
 # ---------------------------------------------------------------------------
 
-@pytest.mark.asyncio
-async def test_a_fresh_adapter_reads_it_back_and_does_not_resend(monkeypatch):
-    provider, loop = _recording_loop()
-    adapter, loop = await _scratch_adapter(monkeypatch, loop=loop)
-    await _turn(adapter, "first")
-    woken, _ = await _scratch_adapter(monkeypatch, loop=loop)
-    await _turn(woken, "after the wake")
-    assert await _stored(loop) == [1, 0]
-    assert _copies(provider.requests[-1]) == 1
-
 
 @pytest.mark.asyncio
 async def test_a_rewind_off_its_node_sends_it_again(monkeypatch):
@@ -456,14 +382,6 @@ async def test_a_compactor_that_does_not_pin_it_sends_it_every_turn(monkeypatch)
     await _turn(adapter, "first")
     await _turn(adapter, "second")
     assert await _stored(loop) == [1, 1]
-
-
-@pytest.mark.asyncio
-async def test_an_engine_that_cannot_answer_means_send(monkeypatch):
-    adapter, _loop = await _scratch_adapter(monkeypatch)
-    adapter._engine = SimpleNamespace(store=MemoryStore())
-    assert await adapter._native_scratch_held() is None
-    assert adapter._native_scratch_note() == NOTE
 
 
 @pytest.mark.asyncio

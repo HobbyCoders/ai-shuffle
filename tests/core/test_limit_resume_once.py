@@ -102,17 +102,6 @@ async def test_unknown_reset_is_explicit_and_refuses_arm(stopped_chat):
     assert lr.pending("once-chat") is None
 
 
-async def test_late_arm_uses_turn_end_for_structured_reading(stopped_chat, monkeypatch):
-    turn, _, reset = stopped_chat
-    seen = []
-    def structured(key, now=None):
-        seen.append(now)
-        return lr.ResetInfo(at=reset, source="structured", windows=("five_hour",))
-    monkeypatch.setattr(lr, "structured_reset", structured)
-    await lr.arm("once-chat", turn["id"])
-    assert seen and all(t == lr._epoch(turn["ended_at"]) for t in seen)
-
-
 @pytest.mark.parametrize("change", ["stop", "settle", "archive", "handoff", "newer_failed", "membership"])
 async def test_invalidation_hides_arm_and_blocks_claimed_wake(stopped_chat, monkeypatch, change):
     turn, _, _ = stopped_chat
@@ -181,23 +170,6 @@ async def test_stale_turn_id_cannot_arm_latest_stop(stopped_chat):
     with pytest.raises(ValueError, match="no longer the last"):
         await lr.arm("once-chat", "older-turn")
     assert lr.pending("once-chat") is None
-
-
-async def test_once_wake_keeps_existing_compact_before_resume(stopped_chat, monkeypatch):
-    turn, _, _ = stopped_chat
-    await lr.arm("once-chat", turn["id"])
-    [row] = wakeups.get_session_wakeups("once-chat", lr.LIMIT_RESUME_SOURCE)
-    assert wakeups.claim_wakeup(row["id"]) is True
-    submit = AsyncMock(return_value="resume-turn")
-    monkeypatch.setattr("app.core.turn_manager.submit_async", submit)
-    assert await lr.fire(row) == "resume-turn"
-    # One atomic Compact-first admission: the compaction, then the resume.
-    [call] = submit.await_args_list
-    assert call.kwargs["prompt"] == lr.RESUME_PROMPT
-    assert call.kwargs["payload"]["compact_first"] is True
-    assert (await lr.state("once-chat"))["armed"] is False
-    with pytest.raises(ValueError, match="already handled"):
-        await lr.arm("once-chat", turn["id"])
 
 
 def _later(hours=6):

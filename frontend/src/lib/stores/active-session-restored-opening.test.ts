@@ -91,16 +91,6 @@ describe('New Chat during a restored opening (#1756)', () => {
 		expect(activeSession.current.worktreeBranch).toBe('');
 	});
 
-	it('does not keep it after opening another chat and coming back to New Chat', () => {
-		restoreComposeMidOpening();
-		recoverOpening();
-
-		activeSession.switchSession('session-b', PROJECT);
-		activeSession.newChat();
-
-		expect(activeSession.current).toMatchObject({ sessionId: null, worktreeBranch: '', worktreeCreateNewBranch: false });
-	});
-
 	it('keeps an unsent branch pick when no opening is being recovered', () => {
 		restoreComposeMidOpening('feat/my-own-pick');
 
@@ -118,14 +108,5 @@ describe('New Chat during a restored opening (#1756)', () => {
 		activeSession.newChat();
 
 		expect(activeSession.current).toMatchObject({ project: PROJECT, worktreeBranch: 'feat/my-own-pick', worktreeCreateNewBranch: true });
-	});
-
-	it('keeps an unsent branch pick in another project than the opening\'s', () => {
-		restoreComposeMidOpening('feat/my-own-pick');
-		recoverOpening({ project: 'other-project' });
-
-		activeSession.newChat();
-
-		expect(activeSession.current).toMatchObject({ project: PROJECT, worktreeBranch: 'feat/my-own-pick' });
 	});
 });

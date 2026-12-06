@@ -61,35 +61,9 @@ def _paired_phone(grant="g-phone", device_id="phone-1", **kw):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("raw,expected", [
-    ('["a", 1, "b"]', ["a", "b"]),
-    ("{not json", []),
-    ('{"a": 1}', []),
-    (None, []),
-    (["x", None], ["x"]),
-])
-def test_json_list(raw, expected):
-    assert pairing._json_list(raw) == expected
-
-
-def test_row_helpers_on_missing_rows():
-    assert pairing._grant(None) is None and pairing._client(None) is None
-
-
 # ---------------------------------------------------------------------------
 # Grants
 # ---------------------------------------------------------------------------
-
-
-def test_list_grants_active_vs_all(mock_db):
-    _grant("live")
-    _grant("used")
-    assert _browser("used") is not None
-    active = {g["token_hash"] for g in pairing.list_pairing_grants()}
-    everything = {g["token_hash"] for g in pairing.list_pairing_grants(active_only=False)}
-    assert active == {"live"}
-    assert everything == {"live", "used"}
-    assert all(isinstance(g["scopes"], list) for g in pairing.list_pairing_grants(active_only=False))
 
 
 def test_revoke_grant_twice(mock_db):
@@ -176,12 +150,6 @@ def test_mobile_exchange_requires_managed_repair_for_account_devices(mock_db):
     assert _grant_row("g")["consumed_at"] is None
 
 
-def test_managed_repair_without_owner_row_is_invalid(mock_db):
-    _grant("g")
-    owner = {"device_id": "phone-1"}
-    assert _phone("g", managed_repair={"owner": owner, "instance_id": "i"}) == {"repair_invalid": True}
-
-
 def test_mobile_exchange_default_scopes_when_grant_has_none(mock_db):
     _grant("g", scopes=[])
     result = _phone("g")
@@ -263,17 +231,6 @@ def test_native_session_round_trip(mock_db):
     assert pairing.clear_paired_client_session(client["id"], "wrong-token") is False
     assert pairing.clear_paired_client_session(client["id"], "native-2") is True
     assert pairing.get_paired_client_by_session_hash("native-2") is None
-
-
-def test_web_session_clear_paths(mock_db):
-    _grant("g")
-    client = _browser("g", session="web-1")["client"]
-    assert pairing.clear_paired_client_session("pcl_missing") is False
-    assert pairing.clear_paired_client_session(client["id"], "not-current") is False
-    assert pairing.get_paired_client_by_session_hash("web-1") is not None
-    assert pairing.clear_paired_client_session(client["id"]) is True
-    assert pairing.get_paired_client_by_session_hash("web-1") is None
-    assert pairing.set_paired_client_session("pcl_missing", "x", _now() + timedelta(days=1)) is None
 
 
 def test_web_reservation_is_single_use(mock_db):

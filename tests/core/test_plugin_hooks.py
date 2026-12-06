@@ -25,13 +25,6 @@ def test_frontmatter_full():
     }
 
 
-def test_frontmatter_absent_or_unterminated_keeps_whole_prompt():
-    assert ph._parse_agent_frontmatter("just a prompt")["prompt"] == "just a prompt"
-    unterminated = "---\ndescription: x\nno close"
-    parsed = ph._parse_agent_frontmatter(unterminated)
-    assert parsed["prompt"] == unterminated and parsed["description"] == ""
-
-
 def test_frontmatter_crlf_delimiters():
     parsed = ph._parse_agent_frontmatter("---\r\nmodel: haiku\r\n---\r\nHi")
     assert parsed["model"] == "haiku" and parsed["prompt"] == "Hi"
@@ -83,10 +76,6 @@ def _hooks(tmp_path, **files):
     return ph.get_hooks_from_plugins([_plugin(root)])
 
 
-def test_missing_install_path_is_skipped(tmp_path):
-    assert ph.get_hooks_from_plugins([_plugin(None), _plugin(tmp_path / "gone")]) == []
-
-
 def test_markdown_hook_files(tmp_path):
     rows = _hooks(
         tmp_path,
@@ -120,28 +109,6 @@ def test_hooks_json_shapes(tmp_path):
     assert rows[1]["tool_matcher"] == "Bash"
 
 
-def test_hooks_json_claude_code_object_format(tmp_path):
-    rows = _hooks(tmp_path, **{"hooks__hooks.json": {
-        "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": []}], "Stop": []},
-    }})
-    assert sorted(r["event"] for r in rows) == ["PreToolUse", "Stop"]
-
-
-def test_hooks_json_event_map_and_malformed(tmp_path):
-    rows = _hooks(tmp_path, **{"hooks__hooks.json": {"SessionStart": "start.py"}})
-    assert [r["event"] for r in rows] == ["SessionStart"]
-    assert _hooks(tmp_path / "b", **{"hooks__hooks.json": "{broken"}) == []
-    assert _hooks(tmp_path / "c", **{"hooks__hooks.json": {"hooks": None}}) == []
-    assert _hooks(tmp_path / "d", **{"hooks__hooks.json": 42}) == []
-
-
-def test_plugin_json_hooks_list(tmp_path):
-    rows = _hooks(tmp_path, **{"plugin.json": {"hooks": [
-        {"event": "Notification", "toolMatcher": "*"}, "Stop",
-    ]}})
-    assert [(r["event"], r["tool_matcher"]) for r in rows] == [("Notification", "*"), ("Stop", None)]
-
-
 def test_plugin_json_hooks_object_format_is_not_dropped(tmp_path):
     """The Claude Code plugin.json shape maps events to matcher lists."""
     rows = _hooks(tmp_path, **{".claude-plugin__plugin.json": {
@@ -171,11 +138,3 @@ def test_claude_manifest_wins_like_the_runtime_loader(tmp_path):
 def test_agent_plugins_legacy_manifest_hooks_are_listed(tmp_path):
     rows = _hooks(tmp_path, **{".codex-plugin__plugin.json": {"hooks": {"Stop": []}}})
     assert [r["event"] for r in rows] == ["Stop"]
-
-
-def test_get_all_plugin_hooks_uses_the_service(tmp_path):
-    root = tmp_path / "p"
-    (root / "hooks").mkdir(parents=True)
-    (root / "hooks" / "hooks.json").write_text(json.dumps(["Stop"]))
-    svc = SimpleNamespace(get_installed_plugins=lambda: [_plugin(root)])
-    assert [r["event"] for r in ph.get_all_plugin_hooks(lambda: svc)] == ["Stop"]

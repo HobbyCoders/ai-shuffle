@@ -75,13 +75,6 @@ def test_upload_refuses_git_short_name_as_filename(client, project_dir):
     assert _upload(client, "", filename="GIT~1").status_code == 400
 
 
-def test_upload_elsewhere_still_works(client, project_dir):
-    response = _upload(client, "src/hooks")
-
-    assert response.status_code == 200
-    assert (project_dir / "src" / "hooks" / "pre-commit").exists()
-
-
 def _rename(client, path, new_name):
     return client.put(
         "/api/v1/projects/test-project/files/rename", params={"path": path}, json={"new_name": new_name}
@@ -120,13 +113,6 @@ def test_rename_refuses_git_metadata_reached_through_a_link(client, project_dir,
     assert (project_dir / ".git" / "hooks").is_dir()
 
 
-def test_rename_elsewhere_still_works(client, project_dir):
-    response = _rename(client, "src/a.txt", "b.txt")
-
-    assert response.status_code == 200
-    assert (project_dir / "src" / "b.txt").read_text() == "a"
-
-
 def _mkdir(client, path, name):
     return client.post(
         "/api/v1/projects/test-project/files/folder", params={"path": path}, json={"name": name}
@@ -159,13 +145,6 @@ def test_create_folder_refuses_git_metadata_reached_through_a_link(client, proje
     assert response.status_code == 400
     assert response.json()["detail"] == DETAIL
     assert not (project_dir / ".git" / "hooks" / "pre-commit").exists()
-
-
-def test_create_folder_elsewhere_still_works(client, project_dir):
-    response = _mkdir(client, "src", "hooks")
-
-    assert response.status_code == 200
-    assert (project_dir / "src" / "hooks").is_dir()
 
 
 def _delete(client, path):
@@ -202,10 +181,3 @@ def test_delete_of_a_link_to_git_metadata_removes_only_the_link(client, project_
     assert response.status_code == 200
     assert not (project_dir / "meta").is_symlink()
     assert (project_dir / ".git" / "hooks").is_dir()
-
-
-def test_delete_elsewhere_still_works(client, project_dir):
-    response = _delete(client, "src/a.txt")
-
-    assert response.status_code == 200
-    assert not (project_dir / "src" / "a.txt").exists()

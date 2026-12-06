@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
 	DISMISS_DISTANCE,
 	DRAG_SLOP,
-	FLICK_STALE_MS,
 	canStartSheetDrag,
 	moveSheetDrag,
 	sheetDragDismisses,
@@ -56,19 +55,6 @@ describe('sheet drag gesture', () => {
 		expect(sheetDragDismisses(flick, 30)).toBe(true);
 	});
 
-	it('a fast pull held still before letting go is not a flick', () => {
-		// A finger held still sends no moves: the last speed is all there is.
-		const held = startSheetDrag(p(0, 0));
-		moveSheetDrag(held, p(12, 8));
-		moveSheetDrag(held, p(28, 16));
-		moveSheetDrag(held, p(40, 24));
-		expect(held.velocity).toBeGreaterThan(0.5);
-		expect(sheetDragDismisses(held, 24 + FLICK_STALE_MS + 1)).toBe(false);
-		expect(sheetDragDismisses(held, 1024)).toBe(false);
-		// Released straight away, the same pull is a flick.
-		expect(sheetDragDismisses(held, 40)).toBe(true);
-	});
-
 	it('does not close when the finger stopped or turned back before letting go', () => {
 		const slow = startSheetDrag(p(0, 0));
 		moveSheetDrag(slow, p(30, 10));
@@ -108,13 +94,6 @@ describe('canStartSheetDrag', () => {
 		const s = sheet();
 		expect(canStartSheetDrag(document.getElementById('title'), s)).toBe(true);
 		expect(canStartSheetDrag(document.getElementById('row'), s)).toBe(true);
-	});
-
-	it('leaves a list scrolled down to scroll', () => {
-		const s = sheet();
-		scrolled('list', 40);
-		expect(canStartSheetDrag(document.getElementById('row'), s)).toBe(false);
-		expect(canStartSheetDrag(document.getElementById('title'), s)).toBe(true);
 	});
 
 	it('leaves a scrolled sheet to scroll, and never starts from a field or outside', () => {

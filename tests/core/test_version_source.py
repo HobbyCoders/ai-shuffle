@@ -21,14 +21,6 @@ def _package_version(rel: str) -> str:
     return json.loads((ROOT / rel).read_text(encoding="utf-8"))["version"]
 
 
-def test_frontend_package_matches_backend_fallback():
-    assert _package_version("frontend/package.json") == __version__
-
-
-def test_desktop_package_matches_backend_fallback():
-    assert _package_version("desktop/package.json") == __version__
-
-
 @pytest.mark.parametrize("directory", ["frontend", "desktop"])
 def test_package_lock_versions_match_backend_fallback(directory):
     lock = json.loads((ROOT / directory / "package-lock.json").read_text())

@@ -124,19 +124,6 @@ async def test_the_spawned_cli_gets_the_override_whatever_the_host_says(tmp_path
     assert settings["env"] == FORCED_CHILD_ENV
 
 
-async def test_the_spawn_log_names_the_forced_overrides(tmp_path, caplog) -> None:
-    caplog.set_level(logging.INFO, logger="fluid.engine.delegated")
-    loop, _record = _loop(tmp_path)
-    try:
-        await _turn(loop)
-    finally:
-        await loop.aclose()
-    [line] = [r.getMessage() for r in caplog.records if "claude CLI started" in r.getMessage()]
-    assert "CLAUDE_CODE_THRIFTY_SONIC=0" in line
-    assert "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1" in line
-    assert "settings_env=forced" in line
-
-
 # ─── The steer check reads the CLI's transcript ─────────────────────────────
 
 
@@ -230,17 +217,6 @@ def test_a_steer_after_the_last_boundary_counts(tmp_path) -> None:
     config = tmp_path / "c"
     _transcript(config, "x", [_STEER_ENTRY, _BOUNDARY, _STEER_ENTRY])
     assert _find_bash_first_steer(str(config), "x") == STEER
-
-
-def test_only_the_tail_of_a_huge_transcript_is_read(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(delegated_mod, "_STEER_SCAN_BYTES", 400)
-    config = tmp_path / "c"
-    filler = {"type": "user", "message": {"content": "x" * 300}}
-    # The steer sits beyond the window; the cut first line must not break parsing.
-    _transcript(config, "x", [_STEER_ENTRY, filler, filler, filler])
-    assert _find_bash_first_steer(str(config), "x") is None
-    _transcript(config, "y", [filler, filler, filler, _STEER_ENTRY])
-    assert _find_bash_first_steer(str(config), "y") == STEER
 
 
 async def test_a_failing_check_never_breaks_the_session(tmp_path, monkeypatch, caplog) -> None:

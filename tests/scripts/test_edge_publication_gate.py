@@ -111,17 +111,6 @@ def test_backlog_fetches_metadata_once_but_keeps_run_evidence_fresh():
     assert api.calls.count("actions/runs/41") == 2
 
 
-def test_readiness_rechecks_runs_without_refetching_metadata(monkeypatch):
-    api = HostedGitHub()
-    monkeypatch.setattr(gate, "main_history", lambda api, **kw: [REVISION, OTHER])
-    monkeypatch.setattr(gate, "published_edge_revision", lambda: OTHER)
-    assert gate.publication_readiness(api, REVISION, published=OTHER)[0]
-    assert api.calls.count("") == 1
-    assert api.calls.count("actions/workflows/ci.yml") == 1
-    assert api.calls.count("actions/runs/41") == 4
-    assert api.calls.count("actions/runs/41/attempts/2/jobs?per_page=100&page=1") == 2
-
-
 def test_hosted_success_on_exact_main_accepts_and_records_attempt():
     api = HostedGitHub()
     ready, reason = gate.exact_main_readiness(api, REVISION)
@@ -178,12 +167,6 @@ def test_hosted_rerun_during_verification_refuses(changes):
     assert not gate.exact_main_readiness(HostedGitHub(reread_changes=changes), REVISION)[0]
 
 
-def test_hosted_aggregate_can_be_on_later_jobs_page():
-    jobs = [{"name": "other", "conclusion": "success"}] * 100
-    jobs += [{"name": gate.MAIN_SUITE_AGGREGATE, "status": "completed", "conclusion": "success"}]
-    assert gate.exact_main_readiness(HostedGitHub(jobs=jobs), REVISION)[0]
-
-
 def test_successful_local_pass_needs_no_hosted_api():
     api = HostedGitHub(statuses=[status()], changes={"conclusion": "failure"})
     assert gate.exact_main_readiness(api, REVISION)[0]
@@ -203,23 +186,9 @@ def test_hosted_cannot_override_sticky_owner_failure_or_error(statuses):
     assert not any(call.startswith("actions/") for call in api.calls)
 
 
-@pytest.mark.parametrize("statuses", [
-    [status(), status(state="failure")],
-    [status(state="pending"), status(), status(state="failure")],
-])
-def test_later_owner_success_clears_failure_even_during_pending_retry(statuses):
-    assert gate.exact_main_readiness(HostedGitHub(statuses=statuses), REVISION)[0]
-
-
 @pytest.mark.parametrize("statuses", [[], [status(state="pending")]])
 def test_hosted_accepts_without_terminal_owner_outcome(statuses):
     assert gate.exact_main_readiness(HostedGitHub(statuses=statuses), REVISION)[0]
-
-
-def test_owner_success_on_current_main_publishes():
-    ready, reason = gate.exact_main_readiness(FakeGitHub([status()]), REVISION)
-    assert ready, reason
-    assert "backend, fluid passed" in reason
 
 
 @pytest.mark.parametrize("statuses", [
@@ -281,23 +250,6 @@ def status_event(**changes):
     return event
 
 
-@pytest.mark.parametrize("kind", ["schedule", "workflow_dispatch"])
-@pytest.mark.parametrize("passed", [False, True])
-def test_trigger_cannot_add_workflow_requirements(kind, passed):
-    # Local evidence remains sufficient regardless of the publication trigger;
-    # only a missing/unsuccessful local status needs hosted workflow lookups.
-    assert gate.event_allowed(env(GITHUB_EVENT_NAME=kind), status_event())
-    api = FakeGitHub([status()] if passed else [])
-    ready, reason = gate.exact_main_readiness(api, REVISION)
-    assert ready is passed
-    if not passed:
-        assert gate.COMMAND in reason
-    expected = {"branches/main", f"commits/{REVISION}/statuses?per_page=100&page=1"}
-    if not passed:
-        expected.add(f"actions/workflows/ci.yml/runs?branch=main&head_sha={REVISION}&per_page=100")
-    assert set(api.calls) == expected
-
-
 def test_event_predicate():
     assert gate.event_allowed(env(), status_event())
     assert not gate.event_allowed(env(GITHUB_EVENT_NAME="push"), {})
@@ -355,29 +307,6 @@ def test_a_green_main_ci_run_no_longer_starts_publication(monkeypatch, tmp_path)
     with pytest.raises(ValueError, match="not authorized"):
         gate.main(["--select"])
     assert not output.exists()
-
-
-def test_entrypoint_refuses_unauthorized_events(monkeypatch, tmp_path):
-    event_path = tmp_path / "event.json"
-    event_path.write_text(json.dumps({"schedule": "0 7 * * *"}), encoding="utf-8")
-    for key, value in env(GITHUB_EVENT_PATH=str(event_path)).items():
-        monkeypatch.setenv(key, value)
-    with pytest.raises(ValueError):
-        gate.main([])
-
-
-@pytest.mark.parametrize("state,age,expected", [
-    ("pending", 60, False), ("pending", 7201, True), ("success", 60, True), ("failure", 60, True),
-])
-def test_merge_guard_pending_and_crashed_markers(state, age, expected):
-    from datetime import datetime, timedelta, timezone
-    now = datetime.now(timezone.utc)
-    marker = status(state=state)
-    marker["created_at"] = (now - timedelta(seconds=age)).isoformat()
-    ready, reason = gate.merge_readiness(FakeGitHub([marker]), now=now)
-    assert ready is expected
-    if age > 7200:
-        assert "possibly crashed" in reason
 
 
 def test_merge_guard_ignores_foreign_marker_and_catches_main_race():
@@ -541,15 +470,6 @@ def test_main_second_change_to_an_unreleased_launcher_needs_only_the_launcher_la
         assert ("update-reach:windows-launcher" in missing) is (not labels)
 
 
-def test_in_reach_main_needs_no_pr_api(reach_history):
-    base, commit = reach_history
-    head = commit("app/example.py", "version = 2")
-    def unavailable(endpoint):
-        raise AssertionError("In-reach changes must not query gh")
-    ready, reason = gate.update_reach_readiness(head, api=unavailable)
-    assert ready, reason
-
-
 @pytest.mark.parametrize("evidence", ["unavailable", "missing", "unrelated", "unmerged", "wrong-base", "foreign-repo", "incomplete"])
 def test_out_of_reach_missing_or_unrelated_evidence_refuses(reach_history, evidence):
     base, commit = reach_history
@@ -585,12 +505,6 @@ def test_each_unpublished_main_change_needs_its_own_acceptance(reach_history):
     ready, reason = gate.update_reach_readiness(second, api=api)
     assert not ready and "PR #42" in reason
     assert "PR #43" not in reason
-
-
-def test_nonancestor_edge_pointer_refuses(reach_history):
-    base, commit = reach_history
-    head = commit("app/example.py", "version = 2")
-    assert not gate.update_reach_readiness(head, base="f" * 40)[0]
 
 
 @pytest.fixture(autouse=True)

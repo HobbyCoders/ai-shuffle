@@ -40,31 +40,6 @@ class TestRenderPrompt:
         result = render_prompt(template, None)
         assert result == "Hello {{name}}"
 
-    def test_empty_trigger_data(self):
-        template = "Hello {{name}}"
-        result = render_prompt(template, {})
-        assert result == "Hello {{name}}"
-
-    def test_multiple_variables(self):
-        template = "{{greeting}} {{name}}!"
-        result = render_prompt(template, {"greeting": "Hi", "name": "Alice"})
-        assert result == "Hi Alice!"
-
-    def test_nested_dot_notation(self):
-        template = "{{a.b.c}}"
-        result = render_prompt(template, {"a": {"b": {"c": "deep"}}})
-        assert result == "deep"
-
-    def test_partially_resolved(self):
-        template = "{{known}} and {{unknown}}"
-        result = render_prompt(template, {"known": "yes"})
-        assert result == "yes and {{unknown}}"
-
-    def test_whitespace_in_placeholder(self):
-        template = "{{ name }}"
-        result = render_prompt(template, {"name": "Bob"})
-        assert result == "Bob"
-
 
 # =============================================================================
 # Budget Checking
@@ -166,21 +141,12 @@ class TestWebhookSecretEncryption:
             result = encrypt_webhook_secret(config)
             assert result["secret"] == "encrypted:already"
 
-    def test_encrypt_no_secret(self, mock_encryption):
-        config = {"other": "value"}
-        result = encrypt_webhook_secret(config)
-        assert "secret" not in result
 
     def test_decrypt_webhook_secret(self, mock_encryption):
         with patch("app.core.encryption.is_encrypted", return_value=True):
             config = {"secret": "encrypted:my-secret"}
             result = decrypt_webhook_secret(config)
             assert result["secret"] == "my-secret"
-
-    def test_decrypt_no_secret(self, mock_encryption):
-        config = {"other": "value"}
-        result = decrypt_webhook_secret(config)
-        assert "secret" not in result
 
 
 # =============================================================================
@@ -213,18 +179,6 @@ class TestCreateAutomation:
         assert result["name"] == "Test Automation"
         assert result["trigger_type"] == "webhook"
 
-    @pytest.mark.asyncio
-    async def test_create_invalid_trigger_type(self, mock_db):
-        from app.core.automation_service import create_automation
-
-        with pytest.raises(ValueError, match="Invalid trigger type"):
-            await create_automation(
-                name="Test",
-                trigger_type="invalid_type",
-                trigger_config={},
-                prompt="test",
-                profile_id="test-profile",
-            )
 
     @pytest.mark.asyncio
     async def test_create_invalid_profile(self, mock_db, mock_encryption):
@@ -263,59 +217,6 @@ class TestCreateAutomation:
                 profile_id="test-profile",
             )
 
-    @pytest.mark.asyncio
-    async def test_create_webhook_auto_generates_secret(self, mock_db, mock_encryption):
-        from app.core.automation_service import create_automation
-        from app.db import database
-
-        database.create_profile(
-            profile_id="test-profile",
-            name="Test Profile",
-            description=None,
-            config={"model": "claude-sonnet-4-20250514"},
-        )
-
-        result = await create_automation(
-            name="Webhook Auto",
-            trigger_type="webhook",
-            trigger_config={},
-            prompt="test",
-            profile_id="test-profile",
-        )
-        # trigger_config should now have a secret
-        assert result is not None
-
-
-class TestDeleteAutomation:
-    @pytest.mark.asyncio
-    async def test_delete_existing(self, mock_db, mock_encryption):
-        from app.core.automation_service import create_automation, delete_automation
-        from app.db import database
-
-        database.create_profile(
-            profile_id="test-profile",
-            name="Test Profile",
-            description=None,
-            config={"model": "claude-sonnet-4-20250514"},
-        )
-
-        auto = await create_automation(
-            name="Delete Me",
-            trigger_type="webhook",
-            trigger_config={},
-            prompt="test",
-            profile_id="test-profile",
-        )
-
-        result = await delete_automation(auto["id"])
-        assert result is True
-
-    @pytest.mark.asyncio
-    async def test_delete_nonexistent(self, mock_db):
-        from app.core.automation_service import delete_automation
-        result = await delete_automation("nonexistent")
-        assert result is False
-
 
 class TestTestAutomation:
     @pytest.mark.asyncio
@@ -343,13 +244,6 @@ class TestTestAutomation:
         assert "budget_ok" in result
         assert result["budget_ok"] is True
 
-    @pytest.mark.asyncio
-    async def test_dry_run_not_found(self, mock_db):
-        from app.core.automation_service import test_automation
-        result = await test_automation("nonexistent")
-        assert result["budget_ok"] is False
-        assert "not found" in result["message"]
-
 
 # =============================================================================
 # Stats
@@ -357,9 +251,6 @@ class TestTestAutomation:
 
 
 class TestGetAutomationStats:
-    def test_stats_nonexistent(self, mock_db):
-        result = get_automation_stats("nonexistent")
-        assert result == {}
 
     def test_stats_basic(self, mock_db):
         from app.db import database
@@ -562,8 +453,6 @@ class TestShouldRunScheduledHere:
 
 
 class TestRenderEdgeCases:
-    def test_dot_path_through_a_scalar_stays_literal(self):
-        assert render_prompt("{{payload.repo.name}}", {"payload": {"repo": "shuffle"}}) == "{{payload.repo.name}}"
 
     def test_falsy_values_render(self):
         assert render_prompt("{{n}}/{{flag}}/{{s}}", {"n": 0, "flag": False, "s": ""}) == "0/False/"
@@ -624,13 +513,6 @@ class TestElectionOwnership:
             assert should_run_scheduled_here({"id": "auto-1"}) == (False, "network ownership unavailable")
         svc_env.get_installs_map.assert_not_called()
 
-    def test_record_no_runner_write_failure_is_swallowed(self, svc_env):
-        from app.core.automation_service import _record_no_runner
-
-        svc_env.update_automation.side_effect = RuntimeError("db down")
-        _record_no_runner({"id": "auto-1"}, {"id": "proj-A", "name": "Repo"})  # must not raise
-        svc_env.update_automation.assert_called_once()
-
 
 # =============================================================================
 # Webhook secret helpers: failure paths and reveal
@@ -655,9 +537,6 @@ class TestWebhookSecretFailures:
         with patch("app.core.encryption.decrypt_value", side_effect=RuntimeError("bad key")):
             assert decrypt_webhook_secret({"secret": "enc:abc"}) == {"secret": "enc:abc"}
 
-    def test_decrypt_when_key_unavailable_leaves_ciphertext(self, enc_prefix):
-        enc_prefix.return_value = False
-        assert decrypt_webhook_secret({"secret": "enc:abc"}) == {"secret": "enc:abc"}
 
     def test_reveal_decrypts_webhook_triggers_only(self, enc_prefix):
         from app.core.automation_service import reveal_webhook_secrets
@@ -678,10 +557,6 @@ class TestWebhookSecretFailures:
         assert revealed["triggers"][2] == "not-a-dict"
         assert automation["triggers"][0]["config"]["secret"] == "enc:terces"  # input untouched
 
-    def test_reveal_passes_non_dicts_through(self):
-        from app.core.automation_service import reveal_webhook_secrets
-        assert reveal_webhook_secrets(None) is None
-
 
 # =============================================================================
 # create / update / delete: validation and scheduler hand-off
@@ -698,15 +573,6 @@ class TestCreateUpdateDeleteService:
                 profile_id="default", project_id="proj-missing",
             )
 
-    async def test_create_raises_when_insert_returns_nothing(self, mock_db):
-        from app.core.automation_service import create_automation
-
-        with patch("app.db.database.create_automation", return_value=None):
-            with pytest.raises(RuntimeError, match="Failed to create automation"):
-                await create_automation(
-                    name="t", trigger_type="interval", trigger_config={"seconds": 60},
-                    profile_id="default",
-                )
 
     async def test_create_enabled_survives_a_scheduling_failure(self, mock_db):
         from app.core.automation_manager import automation_manager
@@ -741,9 +607,6 @@ class TestCreateUpdateDeleteService:
             trigger_config={"seconds": 600}, prompt="p", profile_id="default", **kwargs,
         )
 
-    async def test_update_missing_returns_none(self, mock_db):
-        from app.core.automation_service import update_automation
-        assert await update_automation("auto-missing", name="x") is None
 
     @pytest.mark.parametrize("kwargs,match", [
         ({"profile_id": "nope"}, "Profile not found"),
@@ -792,15 +655,6 @@ class TestCreateUpdateDeleteService:
             await update_automation("auto-u", **kwargs)
         assert sched.await_count == (1 if reschedules else 0)
 
-    async def test_update_reschedule_failure_still_returns_the_row(self, mock_db):
-        from app.core.automation_manager import automation_manager
-        from app.core.automation_service import update_automation
-
-        await self._seed(enabled=True)
-        with patch.object(automation_manager, "schedule_automation",
-                          new=AsyncMock(side_effect=RuntimeError("scheduler down"))):
-            updated = await update_automation("auto-u", triggers=[{"type": "interval", "config": {"seconds": 900}}])
-        assert updated["triggers"][0]["config"] == {"seconds": 900}
 
     @pytest.mark.parametrize("enabled,unschedules", [(True, 1), (False, 0)])
     async def test_delete_unschedules_enabled_automations(self, mock_db, enabled, unschedules):

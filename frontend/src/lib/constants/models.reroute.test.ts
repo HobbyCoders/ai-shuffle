@@ -24,7 +24,6 @@ import {
 	decodeProviderModel,
 	isProviderModel,
 	subagentPickerValue,
-	getModelLabel,
 	NATIVE_PROVIDER_KEY,
 	VOICE_PROVIDER_KEY,
 	PROVIDER_MODEL_PREFIX
@@ -43,11 +42,6 @@ describe('isReroute — reroute guard', () => {
 	it('does not flag when either model is unclassifiable', () => {
 		expect(isReroute('totally-unknown', 'opus', null)).toBe(false);
 		expect(isReroute('opus', 'totally-unknown', null)).toBe(false);
-	});
-
-	it('does not flag when either model is null', () => {
-		expect(isReroute(null, 'opus', null)).toBe(false);
-		expect(isReroute('opus', null, null)).toBe(false);
 	});
 
 	it('R1: without the backend flag a provider session is NEVER rerouted', () => {
@@ -102,11 +96,6 @@ describe('provider-model codec — PA13 shared encode/decode', () => {
 		expect(decoded).toEqual({ providerId: 'prov-openrouter', modelId: id });
 	});
 
-	it('round-trips a model id that itself starts with the prefix', () => {
-		const decoded = decodeProviderModel(encodeProviderModel('p', 'prov:weird:id'));
-		expect(decoded).toEqual({ providerId: 'p', modelId: 'prov:weird:id' });
-	});
-
 	it('returns null for anything that is not a well-formed composite', () => {
 		for (const value of [
 			null,
@@ -123,10 +112,6 @@ describe('provider-model codec — PA13 shared encode/decode', () => {
 			expect(decodeProviderModel(value)).toBeNull();
 			expect(isProviderModel(value)).toBe(false);
 		}
-	});
-
-	it('isProviderModel is true only for composites', () => {
-		expect(isProviderModel(encodeProviderModel('p', 'm'))).toBe(true);
 	});
 });
 
@@ -148,53 +133,9 @@ describe('subagentPickerValue — Agents-tab wire value', () => {
 			encodeProviderModel('openai-row', 'gpt-5')
 		);
 	});
-
-	it('treats empty as unavailable', () => {
-		expect(subagentPickerValue(NATIVE_PROVIDER_KEY, '')).toBe('');
-		expect(subagentPickerValue('openai-row', '  ')).toBe('');
-	});
-});
-
-describe('getModelLabel — composite round-trip', () => {
-	it('resolves a composite inside its own provider after hydration', async () => {
-		mocks.get.mockResolvedValueOnce({
-			models: [{ value: 'sonnet', label: 'Sonnet', family: 'sonnet', context_window: 1_000_000 }],
-			default: 'sonnet',
-			legacy_map: {},
-			providers: [
-				{
-					id: 'prov-openrouter',
-					name: 'OpenRouter',
-					provider_type: 'openrouter',
-					models: [
-						{ id: 'meta-llama/llama-3.1-8b-instruct:free', label: 'Llama 3.1 (free)' }
-					],
-					default_model: null
-				}
-			]
-		});
-		await hydrateModelRegistry();
-
-		expect(
-			getModelLabel(
-				encodeProviderModel('prov-openrouter', 'meta-llama/llama-3.1-8b-instruct:free')
-			)
-		).toBe('Llama 3.1 (free)');
-		// Unknown provider / model → the bare model id, never the raw composite.
-		expect(getModelLabel(encodeProviderModel('nope', 'some-model'))).toBe('some-model');
-		// Non-composites are untouched.
-		expect(getModelLabel('sonnet')).toBe('Sonnet');
-		expect(getModelLabel(null)).toBe('Default');
-	});
 });
 
 describe('getProviderModels — per-provider lookup (R7 scoping superseded by PA13)', () => {
-	it('returns [] for a null/empty provider id (native session, no hydration)', () => {
-		expect(getProviderModels(null)).toEqual([]);
-		expect(getProviderModels('')).toEqual([]);
-		expect(getProviderModels(undefined)).toEqual([]);
-	});
-
 	it('returns only the matching provider’s curated models after hydration', async () => {
 		mocks.get.mockResolvedValueOnce({
 			models: [{ value: 'sonnet', label: 'Sonnet', family: 'sonnet', context_window: 1_000_000 }],

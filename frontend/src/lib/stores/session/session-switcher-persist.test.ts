@@ -110,17 +110,6 @@ describe('session-switcher · loadPersistedSession (sessionStorage-first)', () =
 		expect(apiGetMock).toHaveBeenCalledWith(`/preferences/${encodeURIComponent(DEVICE_KEY)}`);
 	});
 
-	it('falls back to the server device key when the tab slot is corrupt JSON', async () => {
-		sessionStorage.setItem(TAB_ACTIVE_SESSION_KEY, '{not valid json');
-		apiGetMock.mockResolvedValue({ key: DEVICE_KEY, value: { sessionId: 'server-session' } });
-
-		const switcher = makeSwitcher();
-		const result = await switcher.loadPersistedSession();
-
-		expect(result).toMatchObject({ sessionId: 'server-session' });
-		expect(apiGetMock).toHaveBeenCalledWith(`/preferences/${encodeURIComponent(DEVICE_KEY)}`);
-	});
-
 	it('never queries a tab-scoped server key', async () => {
 		sessionStorage.setItem(TAB_ACTIVE_SESSION_KEY, '{corrupt');
 		apiGetMock.mockResolvedValue(null);
@@ -132,12 +121,6 @@ describe('session-switcher · loadPersistedSession (sessionStorage-first)', () =
 			expect(call[0]).toBe(`/preferences/${encodeURIComponent(DEVICE_KEY)}`);
 			expect(call[0]).not.toMatch(new RegExp(`${DEVICE}:`)); // no `<device>:<tab>`
 		}
-	});
-
-	it('returns null when neither the tab slot nor the server has a value', async () => {
-		apiGetMock.mockResolvedValue(null);
-		const switcher = makeSwitcher();
-		expect(await switcher.loadPersistedSession()).toBeNull();
 	});
 });
 

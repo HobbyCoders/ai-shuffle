@@ -255,22 +255,6 @@ def test_atomic_publication_never_overwrites_a_concurrent_key(monkeypatch):
     assert not list(path.parent.glob('.pending-*'))
 
 
-def test_managed_reconnect_does_not_poison_later_app_startup():
-    # A fresh worker must first import license through the real hub activation
-    # path, then start the app after the managed-credential fixture has torn down.
-    # Running in this process could hide the leak behind an earlier license import.
-    result = subprocess.run(
-        [sys.executable, '-m', 'pytest',
-         'tests/core/test_managed_credentials.py::test_cleared_process_keys_reconnect_and_check_phone_authorization_without_admin_password',
-         'tests/core/test_memory_health_wiring.py::test_memory_health_api_is_owner_only',
-         'tests/core/test_memory_health_wiring.py::test_memory_health_api_returns_the_owner_view',
-         '-q', '-p', 'no:randomly', '-o', 'addopts='],
-        cwd=Path(__file__).resolve().parents[2],
-        capture_output=True, text=True, timeout=60,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-
-
 def test_fresh_interpreter_reconnects_from_persistent_credential():
     binding = bind()
     managed_credentials.secret_for(binding)

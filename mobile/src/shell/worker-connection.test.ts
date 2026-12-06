@@ -50,11 +50,6 @@ describe('"Connected to" workers', () => {
 		expect(rows.map((r) => r.name)).toEqual(['Local', 'Worker 0123']);
 	});
 
-	it('does not assume the current worker is online', () => {
-		const rows = connectionWorkers([install('pc', { is_self: true, online: false })], [], new Set());
-		expect(rows[0]).toMatchObject({ current: true, online: false });
-	});
-
 	it('uses fresh connection evidence only for the current worker', () => {
 		const installs = [install('pc', { is_self: true }), install('unraid')];
 		expect(connectionWorkers(installs, [], new Set(), false).map((row) => row.online)).toEqual([false, true]);

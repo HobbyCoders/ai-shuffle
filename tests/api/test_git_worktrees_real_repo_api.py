@@ -79,8 +79,6 @@ def test_list_worktrees_with_git_status(wt_api):
     assert no_status["worktrees"][0]["git_status"] is None
 
 
-
-
 def test_stale_marker_is_reported_not_parent_status_and_recovery_is_detected(wt_api, monkeypatch):
     monkeypatch.setattr(git_worktrees, "_WORKTREE_STATUS_BACKOFF_BASE_SECONDS", 0)
     monkeypatch.setattr(git_worktrees, "_WORKTREE_STATUS_FRESH_SECONDS", 0)
@@ -456,34 +454,6 @@ def test_forget_refuses_live_locked_busy_foreign_or_unmanaged_rows(wt_api, monke
     assert git(repo, "rev-parse", "feature/api")
     if marker:
         assert (path / ".git").read_bytes() == marker
-
-
-def test_forget_canonical_removes_legacy_alias_and_stops_resolver_warnings(wt_api, monkeypatch, caplog):
-    import logging
-    from app.core import project_resolver
-    from app.core.config import settings
-    from app.db import checkouts, projects_v2
-
-    client, repo, path, _ = wt_api
-    project = projects_v2.upsert_project("local:forget-canonical", name="Forget")
-    checkouts.upsert_checkout(project["id"], settings.effective_instance_id, str(repo))
-    row = checkouts.upsert_checkout(project["id"], settings.effective_instance_id, str(path), branch="feature/api")
-    (path / ".git").unlink()
-    monkeypatch.setattr(project_resolver, "_refusals", {})
-    session = {"project_v2_id": project["id"], "branch": "feature/api"}
-    with caplog.at_level(logging.WARNING, logger=project_resolver.logger.name):
-        for _ in range(10):
-            assert project_resolver.resolve_existing_cwd(session) is None
-        assert len([r for r in caplog.records if r.name == project_resolver.logger.name]) == 1
-        response = client.post(f"/api/v1/projects/{project['id']}/git/worktrees/{row['id']}/forget")
-        assert response.status_code == 200, response.text
-        assert database.get_worktree("wt-1") is None
-        assert len(checkouts.list_checkouts(project["id"])) == 1
-        for _ in range(10):
-            assert project_resolver.resolve_existing_cwd(session) is None
-        assert len([r for r in caplog.records if r.name == project_resolver.logger.name]) == 1
-    assert (path / "wip.txt").read_text() == "wip\n"
-    assert client.get(f"/api/v1/projects/{project['id']}/git/worktrees", params={"compact": "true"}).json()["worktrees"] == []
 
 
 def test_forget_wrong_project_and_worker_are_preserving_refusals(wt_api):

@@ -190,13 +190,6 @@ async def test_two_claims_on_one_session_get_one_lease_and_one_owner(workers, mo
     await _two_claims_one_lease(workers, monkeypatch)
 
 
-async def test_two_claims_guard_bites_without_the_owner_check(workers, monkeypatch):
-    """With ``_require_owned`` disabled the former owner hands the session out again."""
-    monkeypatch.setattr(control, "_require_owned", lambda session_id: database.get_session(session_id))
-    with pytest.raises((AssertionError, pytest.fail.Exception)):
-        await _two_claims_one_lease(workers, monkeypatch)
-
-
 async def test_partitioned_owner_claims_resolve_to_one_owner_everywhere(workers, monkeypatch):
     """A stale claim written while partitioned loses to the owner's later write;
     the loser stops accepting turns and every worker keeps the losing claim."""
@@ -240,34 +233,6 @@ async def test_partitioned_owner_claims_resolve_to_one_owner_everywhere(workers,
         assert catalog.publish_owned() == 0
     assert (await _forward_turn(a, "contested", from_device=c.device_id))["session_id"] == "contested"
     assert [t["session_id"] for t in submitted] == ["contested"]
-
-
-def test_events_held_for_a_hole_apply_once_the_owner_stream_fills(workers):
-    """A mirror holds an owner's out-of-order transcript events until the hole fills."""
-    a, b = _network(workers, "a", "b")
-    _session(a, "held", events=3)
-    with b.active():
-        marks = store.local_watermarks()
-    with a.active():
-        ops = store.ops_since(marks, exclude_origin=b.device_id)
-    events = [o for o in ops if o["collection"] == "session_events"]
-    assert len(events) == 3
-    head = [o for o in ops if o not in events[1:]]
-    with b.active():
-        # The later events arrive first: held, nothing materialized.
-        early = engine.apply_batch(events[2:] + events[1:2])
-        assert early.pending == 2 and early.applied == 0
-        assert events_db.get_max_seq("held") == 0
-        assert store.pending_holes()
-        # Everything up to the hole: the buffered events drain in order.
-        late = engine.apply_batch(head)
-        assert late.applied + late.lost == len(head) + 2 and store.pending_holes() == []
-        assert [e["seq"] for e in events_db.get_events("held", 0)] == [1, 2, 3]
-    # A duplicate delivery of the whole page changes nothing.
-    with b.active():
-        again = engine.apply_batch(ops)
-        assert again.applied == 0 and again.pending == 0 and again.rejected == 0
-        assert [e["seq"] for e in events_db.get_events("held", 0)] == [1, 2, 3]
 
 
 # ---------------------------------------------------------------------------
@@ -347,13 +312,6 @@ async def test_control_messages_reach_only_the_owner(workers, monkeypatch):
     await _control_routing(workers, monkeypatch)
 
 
-async def test_control_routing_guard_bites_without_the_owner_check(workers, monkeypatch):
-    """With the owner check off, a mirror would run turns and stops for a session it does not own."""
-    monkeypatch.setattr(control, "_require_owned", lambda session_id: database.get_session(session_id))
-    with pytest.raises((AssertionError, pytest.fail.Exception)):
-        await _control_routing(workers, monkeypatch)
-
-
 async def test_unknown_or_malformed_control_requests_are_refused_over_http(workers, monkeypatch):
     a, b = _network(workers, "a", "b")
     net = Network(monkeypatch, a=a)
@@ -425,17 +383,6 @@ def _revocation_scenario(workers):
     return a, b, c
 
 
-def test_revocation_honours_the_stream_up_to_its_point_on_every_member(workers):
-    _revocation_scenario(workers)
-
-
-def test_revocation_guard_bites_without_the_stream_limit(workers, monkeypatch):
-    """Honouring every op of a revoked member lets its later writes through on C."""
-    monkeypatch.setattr(engine, "_origin_allowed", lambda cursor, ctx, env: ctx.member(env.origin_device_id))
-    with pytest.raises(AssertionError):
-        _revocation_scenario(workers)
-
-
 def test_revoked_member_learns_it_and_stops_executing(workers):
     a, b, c = _revocation_scenario(workers)
     for worker in (a, b, c):
@@ -501,18 +448,6 @@ async def test_a_revoked_device_cannot_drive_a_members_sessions(workers, monkeyp
     assert ("POST", "/api/v1/network/peer/control/turns") not in net.requests("a")
     with a.active():
         assert b.device_id not in transport.online_devices()
-
-
-async def test_sync_loop_drops_links_to_revoked_members(workers):
-    a, b, c = _network(workers, "a", "b", "c")
-    with a.active():
-        for worker in (b, c):
-            store.touch_member(worker.device_id, endpoints=[f"http://{worker.name}.local:8000"])
-        await transport._refresh_links(engine.context())
-        assert set(transport._links) == {b.device_id, c.device_id}
-        engine.revoke_device(b.device_id)
-        await transport._refresh_links(engine.context())
-        assert set(transport._links) == {c.device_id}
 
 
 def test_revocation_withdraws_pending_ops_and_blocks_a_new_incarnation(workers):

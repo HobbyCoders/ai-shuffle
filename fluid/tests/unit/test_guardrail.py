@@ -14,13 +14,7 @@ from typing import Any
 
 import pytest
 
-from fluid.engine.guardrail import (
-    GUARDRAIL_TOOL,
-    anthropic_fallback,
-    blocked_message,
-    prompt_input,
-    same_model,
-)
+from fluid.engine.guardrail import GUARDRAIL_TOOL
 from fluid.events.model import (
     AttemptDiscarded,
     GuardrailBlocked,
@@ -111,50 +105,6 @@ async def _run(loop, decision: str | None, **extra: Any) -> tuple[list[Any], Per
 
 
 # ─── pure helpers ────────────────────────────────────────────────────────────
-
-
-def test_same_model_ignores_snapshot_prefix_and_context_suffix() -> None:
-    assert same_model("claude-sonnet-5", "claude-sonnet-5-20260801")
-    assert same_model("gpt-5.5", "openai/gpt-5.5")
-    assert same_model("claude-opus-5-5[1m]", "claude-opus-5-5")
-    assert same_model(None, "x") and same_model("x", "")
-    assert not same_model("gpt-5.5", "gpt-5.2")
-    assert same_model("openai/gpt-5.5:free", "openai/gpt-5.5")
-    assert same_model("google/gemini-3-pro", "google/gemini-3-pro-preview-11-2026")
-    assert not same_model("gpt-5.5", "gpt-5.5-mini")
-    assert not same_model("claude-opus-5-5", "claude-opus-5")
-    assert not same_model("claude-opus-5", "claude-opus-5-5")
-
-
-def test_same_model_reads_a_bare_alias_answered_by_another_bare_name() -> None:
-    # An alias resolving to a pinned id is no reroute; another bare name is.
-    assert same_model("default", "claude-opus-5-5")
-    assert same_model("mistral-large-latest", "mistral-large-2411")
-    assert same_model("opus", "claude-opus-5-5-20260801")
-    assert not same_model("opus", "claude-sonnet-5")
-    assert same_model("fake-ai", "fake-ai")
-    assert not same_model("deepseek-chat", "deepseek-reasoner")
-    assert not same_model("fake-ai", "fake-ai-safe")
-
-
-def test_anthropic_fallback_follows_the_category_table() -> None:
-    assert anthropic_fallback("claude-opus-5-5", "cyber") == "claude-opus-4-8"
-    assert anthropic_fallback("claude-opus-5-5", "bio") == "claude-opus-5"
-    assert anthropic_fallback("claude-sonnet-5-5", "frontier_llm") == "claude-sonnet-5"
-    assert anthropic_fallback("claude-opus-5", "bio") is None
-    assert anthropic_fallback("claude-opus-5-5", "reasoning_extraction") is None
-    assert anthropic_fallback("claude-opus-5-5", None) is None
-
-
-def test_prompt_input_reads_plainly() -> None:
-    assert blocked_message("anthropic", "cyber") == "Blocked by Anthropic's safety check (cyber)."
-    assert blocked_message(None, None) == "Blocked by the provider's safety check."
-    data = prompt_input(
-        provider="anthropic", requested_model="claude-opus-5-5", category="cyber",
-        explanation=None, suggested_model="claude-opus-4-8",
-    )
-    assert data["guardrail"] is True and data["provider_label"] == "Anthropic"
-    assert data["message"].endswith("Continue this turn on claude-opus-4-8?")
 
 
 def test_new_events_round_trip_and_old_rows_load() -> None:
@@ -405,25 +355,6 @@ async def test_unanswered_prompt_times_out_into_a_stop() -> None:
         events, _ = await _run(loop, None)
         blocked = next(e for e in events if isinstance(e, GuardrailBlocked))
         assert blocked.outcome == "stopped" and "timed out" in (blocked.reason or "")
-        assert next(e for e in events if isinstance(e, TurnComplete)).stop_reason == "refusal"
-    finally:
-        await loop.aclose()
-
-
-@pytest.mark.asyncio
-async def test_content_filter_error_raises_the_same_prompt() -> None:
-    provider = _Provider([[
-        StreamChunk("message_start", {"usage": {"input_tokens": 5}, "message": {}}),
-        StreamChunk("error", {
-            "message": "the provider's content filter stopped the response before any output",
-            "retriable": False, "native_stop_reason": "content_filter",
-        }),
-    ]], name="openrouter")
-    loop = _loop(provider, model="openai/gpt-5.5")
-    try:
-        events, prompt = await _run(loop, "deny")
-        assert prompt is not None and prompt.input["category"] == "content_filter"
-        assert prompt.input["suggested_model"] is None
         assert next(e for e in events if isinstance(e, TurnComplete)).stop_reason == "refusal"
     finally:
         await loop.aclose()

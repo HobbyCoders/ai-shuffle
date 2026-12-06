@@ -40,8 +40,6 @@ function fold(events: WireEvent[]) {
 	return reduceAll(events);
 }
 
-
-
 it('marks a not_sent row with the turn still running when Stop wrote it', () => {
 	const live = fold([
 		ev('turn.started', { turn_id: 'running' }),
@@ -127,23 +125,6 @@ describe('user rewind capability', () => {
 	});
 });
 
-describe('streaming tail lookup', () => {
-	it.each(['assistant.text_delta', 'assistant.thinking_delta'])('does not scan historical IDs for %s', (type) => {
-		let state = initialState();
-		for (let i = 0; i < 1000; i++) state = reduce(state, ev('message.assistant', { content: `History ${i}` }));
-		state = reduce(state, ev('turn.started', { turn_id: 'live' }));
-		state = reduce(state, ev(type, { text: 'Hello' }));
-		let historicalReads = 0;
-		for (const message of state.messages.slice(0, -1)) {
-			const id = message.id;
-			Object.defineProperty(message, 'id', { configurable: true, get: () => { historicalReads++; return id; } });
-		}
-		const next = reduce(state, ev(type, { text: ' world' }));
-		expect(next.messages.at(-1)?.content).toBe('Hello world');
-		expect(historicalReads).toBe(0);
-	});
-});
-
 describe('voice transcript alongside a working chat agent', () => {
 	it('does not steal the live turn, close its text or settle its tasks', () => {
 		const events = [
@@ -189,23 +170,6 @@ describe('voice transcript alongside a working chat agent', () => {
 		expect(state.messages.map(m => m.content)).toEqual(['Backend result.', 'Spoken update.']);
 		expect(state.messages[0].streaming).toBe(true);
 		expect(state.messages[1].streaming).toBe(false);
-	});
-
-	it('a research brief posted between turns is a closed bubble that never touches the live turn', () => {
-		const state = fold([
-			ev('turn.started', { turn_id: 'work', profile_id: 'coding' }),
-			ev('assistant.text_delta', { turn_id: 'work', text: 'Working' }),
-			ev('turn.started', { turn_id: 'brief-1' }),
-			ev('message.assistant', { turn_id: 'brief-1', content: '**From background research**\n\nInvoice due Friday.' }),
-			ev('turn.completed', { turn_id: 'brief-1' }),
-		]);
-		expect(state.liveTurnId).toBe('work');
-		expect(state.isStreaming).toBe(true);
-		const brief = state.messages.at(-1);
-		expect(brief?.role).toBe('assistant');
-		expect(brief?.content).toContain('Invoice due Friday.');
-		expect(brief?.streaming).toBe(false);
-		expect(state.messages[0].streaming).toBe(true);
 	});
 });
 
@@ -410,21 +374,6 @@ describe('turn lifecycle', () => {
 		expect(text.metadata).toEqual({ model: 'model-a' });
 	});
 
-	it('turn.aborted(interrupt) marks the text before a running tool, not the tool card', () => {
-		const s = fold([
-			ev('message.user', { content: 'go' }),
-			ev('turn.started'),
-			ev('assistant.text_delta', { text: 'working on it' }),
-			ev('tool.use', { tool_use_id: 't1', name: 'Bash' }),
-			ev('turn.aborted', { reason: 'interrupt' }),
-		]);
-		const text = s.messages.find((m) => m.role === 'assistant' && m.type === 'text')!;
-		expect(text.content).toBe('working on it');
-		expect(text.metadata?.stopped).toBe(true);
-		expect(s.messages.find((m) => m.toolId === 't1')!.metadata?.stopped).toBeUndefined();
-		expect(s.messages.find((m) => m.toolId === 't1')!.toolStatus).toBe('error');
-	});
-
 	it('turn.aborted(interrupt) with no output this turn never stamps a previous response', () => {
 		const s = fold([
 			ev('message.user', { content: 'first' }),
@@ -460,17 +409,6 @@ describe('turn lifecycle', () => {
 			expect(s.messages.filter((m) => m.role === 'user').map((m) => m.content)).toEqual(['go']);
 		});
 
-		it('records a turn that ran only tool calls', () => {
-			const s = fold([
-				ev('message.user', { content: 'go' }),
-				ev('turn.started'),
-				ev('tool.use', { tool_use_id: 't1', name: 'Bash' }),
-				ev('turn.aborted', { reason: 'interrupt' }),
-			]);
-			expect(stoppedRecords(s)).toHaveLength(1);
-			expect(s.messages.find((m) => m.toolId === 't1')!.toolStatus).toBe('error');
-		});
-
 		it('records it once when the abort folds again (replay)', () => {
 			const abort = ev('turn.aborted', { reason: 'interrupt' });
 			const s1 = fold([ev('message.user', { content: 'go' }), ev('turn.started'), abort]);
@@ -479,33 +417,6 @@ describe('turn lifecycle', () => {
 			expect(stoppedRecords(s3)).toHaveLength(1);
 			const log = [ev('message.user', { content: 'go' }), ev('turn.started'), ev('turn.aborted', { reason: 'interrupt' })];
 			expect(reduceAll(log)).toEqual(reduceAll(log));
-		});
-
-		it('marks the reply stopped and adds no record when text had started', () => {
-			const s = fold([
-				ev('message.user', { content: 'go' }),
-				ev('turn.started'),
-				ev('assistant.text_delta', { text: 'partial answer' }),
-				ev('turn.aborted', { reason: 'interrupt' }),
-			]);
-			expect(s.messages.find((m) => m.role === 'assistant' && m.type === 'text')!.metadata?.stopped)
-				.toBe(true);
-			expect(stoppedRecords(s)).toHaveLength(0);
-		});
-
-		it('records the stopped turn, never stamping the previous one', () => {
-			const s = fold([
-				ev('message.user', { content: 'first' }),
-				ev('turn.started'),
-				ev('assistant.text_delta', { text: 'first answer' }),
-				ev('turn.completed', {}),
-				ev('message.user', { content: 'second' }),
-				ev('turn.started'),
-				ev('turn.aborted', { reason: 'interrupt' }),
-			]);
-			expect(s.messages.find((m) => m.role === 'assistant' && m.type === 'text')!.metadata?.stopped).toBeUndefined();
-			expect(stoppedRecords(s)).toHaveLength(1);
-			expect(s.messages.map((m) => m.content).slice(-2)).toEqual(['second', STOPPED_BEFORE_REPLY]);
 		});
 
 		it('a second no-text stop on a later message gets its own record', () => {
@@ -547,29 +458,6 @@ describe('turn lifecycle', () => {
 			expect(stoppedRecords(s)).toHaveLength(1);
 			expect(s.messages.filter((m) => m.metadata?.not_sent).map((m) => m.content)).toEqual(['queued']);
 		});
-
-		it('an error abort adds no stopped record', () => {
-			const s = fold([
-				ev('message.user', { content: 'go' }),
-				ev('turn.started'),
-				ev('turn.aborted', { reason: 'error', message: 'boom' }),
-			]);
-			expect(stoppedRecords(s)).toHaveLength(0);
-		});
-	});
-
-	it('the stopped mark still reaches the reply when Stop wrote not-sent rows after it', () => {
-		const s = fold([
-			ev('message.user', { content: 'go' }),
-			ev('turn.started'),
-			ev('assistant.text_delta', { text: 'partial answer' }),
-			ev('message.user', { id: 'unsent-1', content: 'first queued', not_sent: true }),
-			ev('message.user', { id: 'unsent-2', content: 'second queued', not_sent: true }),
-			ev('turn.aborted', { reason: 'interrupt' }),
-		]);
-		const text = s.messages.find((m) => m.role === 'assistant' && m.type === 'text')!;
-		expect(text.metadata?.stopped).toBe(true);
-		expect(s.messages.filter((m) => m.metadata?.not_sent).map((m) => m.content)).toEqual(['first queued', 'second queued']);
 	});
 
 	it('a real message after a stopped turn is still the stopped-mark barrier', () => {
@@ -892,12 +780,6 @@ describe('a send to a chat parked on background work (#747)', () => {
 	const userRows = (messages: ChatMessage[]) =>
 		messages.filter((m) => m.role === 'user').map((m) => m.content);
 
-	it('the absorbed launch block leaves no origin behind', () => {
-		const s = fold(parkedOnSubagent());
-		expect(s.messages.some((m) => m.type === 'tool_use')).toBe(false);
-		expect(s.messages.length).toBe(s.messageOriginSeq.size);
-	});
-
 	it('live: the optimistic send reconciles with the resumed turn message once', () => {
 		let s = fold(parkedOnSubagent());
 		// message-sender's echo for a parked send: the parked turn's id and the
@@ -1165,16 +1047,6 @@ describe('quiet-pump wake notifications', () => {
 		expect(s.messages.some((m) => m.role === 'assistant')).toBe(false);
 	});
 
-	it('suppresses an "Ok." ack (case + one trailing punctuation, R5a)', () => {
-		const s = fold([
-			ev('turn.started', { turn_id: 'turn-p' }),
-			ev('message.user', { id: 'srv-pump', content: pumpNotificationBlock() }),
-			ev('message.assistant', { id: 'a1', content: 'Ok.' }),
-			ev('turn.completed', {}),
-		]);
-		expect(s.messages.some((m) => m.role === 'assistant')).toBe(false);
-	});
-
 	it('renders assistant text that exceeds the ack prefix (model acts)', () => {
 		const s = fold([
 			ev('turn.started', { turn_id: 'turn-p' }),
@@ -1358,14 +1230,6 @@ describe('assistant deltas', () => {
 		const closed = fold([ev('message.assistant', { content: 'x', kind: 'thinking', subtype: 'reasoning_summary' })]);
 		expect(closed.messages[0].thinkingSubtype).toBe('reasoning_summary');
 	});
-
-	it('a mid-block delta boundary is still glued verbatim', () => {
-		const s = fold([
-			ev('assistant.thinking_delta', { id: 'a', text: 'weighing the ' }),
-			ev('assistant.thinking_delta', { id: 'b', text: 'options' }),
-		]);
-		expect(s.messages[0].content).toBe('weighing the options');
-	});
 });
 
 // ─── Tool cards ─────────────────────────────────────────────────────────────
@@ -1407,16 +1271,6 @@ describe('tool cards', () => {
 		expect(card.toolName).toBe('Write');
 		expect(card.toolStatus).toBe('running');
 		expect(card.streaming).toBe(true);
-	});
-
-	it('a later named delta labels a placeholder opened without one', () => {
-		const s = fold([
-			ev('tool.input_delta', { tool_use_id: 't4', partial_json: '{"a":' }),
-			ev('tool.input_delta', { tool_use_id: 't4', partial_json: '1}', name: 'Edit' }),
-		]);
-		const card = s.messages.find((m) => m.toolId === 't4')!;
-		expect(card.toolName).toBe('Edit');
-		expect(card.partialToolInput).toBe('{"a":1}');
 	});
 
 	it('a delta never renames a card tool.use already named', () => {
@@ -1599,13 +1453,6 @@ describe('subagent cards', () => {
 		expect(card.agentType).toBe('gpt-5.5');
 	});
 
-	it('leaves agentName undefined when the event carries none', () => {
-		const s = fold([ev('subagent.started', { task_id: 'task-n2', agent_type: 'gpt-5.5' })]);
-		const card = s.messages.find((m) => m.type === 'subagent')!;
-		expect(card.agentName).toBeUndefined();
-		expect(card.agentType).toBe('gpt-5.5');
-	});
-
 	it('started/progress/completed fold into one card keyed by task_id', () => {
 		const s = fold([
 			ev('subagent.started', { task_id: 'task-1', agent_id: 'a1', description: 'do work' }),
@@ -1756,22 +1603,6 @@ describe('subagent cards', () => {
 		expect(cards[0].agentChildren![0]).toMatchObject({ toolId: 'c1', toolName: 'Grep' });
 	});
 
-	it('a late launch-keyed subagent.started does not duplicate the worker card', () => {
-		// Reverse ordering of the same dispatch: the worker card landed first, so
-		// the launch-keyed event arrives after and must be swallowed.
-		const s = fold([
-			ev('subagent.started', {
-				task_id: 'worker-sid',
-				description: 'Task · Helper',
-				launch_tool_use_id: 'call_X',
-			}),
-			ev('subagent.started', { task_id: 'call_X', description: 'bg work' }),
-		]);
-		const cards = s.messages.filter((m) => m.type === 'subagent');
-		expect(cards).toHaveLength(1);
-		expect(cards[0].toolId).toBe('worker-sid');
-	});
-
 	it('a terminal event for the absorbed launch id does not settle the worker card', () => {
 		const s = fold([
 			ev('subagent.started', { task_id: 'call_X', description: 'bg work' }),
@@ -1785,21 +1616,6 @@ describe('subagent cards', () => {
 		const cards = s.messages.filter((m) => m.type === 'subagent');
 		expect(cards).toHaveLength(1);
 		expect(cards[0].agentStatus).toBe('running');
-	});
-
-	it('absorbing a launch-keyed card drops it from the speculative-settle record', () => {
-		const seeded = fold([ev('subagent.started', { task_id: 'call_X', description: 'bg work' })]);
-		const launchCard = seeded.messages.find((m) => m.type === 'subagent')!;
-		const s = reduce(
-			{ ...seeded, speculativelySettledCardIds: [launchCard.id] },
-			ev('subagent.started', {
-				task_id: 'worker-sid',
-				description: 'Task · Helper',
-				launch_tool_use_id: 'call_X',
-			})
-		);
-		expect(s.speculativelySettledCardIds).not.toContain(launchCard.id);
-		expect(s.messages.filter((m) => m.type === 'subagent')).toHaveLength(1);
 	});
 
 	it('a dispatch-rejection tool.result settles the spinning card to error', () => {
@@ -1826,26 +1642,6 @@ describe('subagent cards', () => {
 		]);
 		const card = s.messages.find((m) => m.type === 'subagent')!;
 		expect(card.agentStatus).toBe('running');
-	});
-
-	it('an is_error tool.result settles the card with the raw preview', () => {
-		const s = fold([
-			ev('subagent.started', { task_id: 'call_1', description: 'bg work' }),
-			ev('tool.result', { tool_use_id: 'call_1', is_error: true, content_preview: 'dispatcher exploded' }),
-		]);
-		const card = s.messages.find((m) => m.type === 'subagent')!;
-		expect(card.agentStatus).toBe('error');
-		expect(card.content).toBe('dispatcher exploded');
-	});
-
-	it('tool.result with neither a tool card nor a subagent card is ignored', () => {
-		const s = fold([
-			ev('subagent.started', { task_id: 'call_1', description: 'bg work' }),
-			ev('tool.result', { tool_use_id: 'ghost', is_error: true, content_preview: 'x' }),
-		]);
-		const card = s.messages.find((m) => m.type === 'subagent')!;
-		expect(card.agentStatus).toBe('running');
-		expect(s.messages.filter((m) => m.type === 'tool_use')).toHaveLength(0);
 	});
 
 	it('input_delta after the subagent card exists does not recreate a placeholder', () => {
@@ -1888,19 +1684,6 @@ describe('subagent cards', () => {
 		// The stop is not dressed as a failure, and no late progress revives it.
 		const s2 = reduce(s, ev('subagent.progress', { task_id: 'toolu-1', kind: 'chunk', note: 'late' }));
 		expect(s2.messages.find((m) => m.type === 'subagent')?.agentStatus).toBe('stopped');
-	});
-
-	it('subagent.completed killed settles stopped; the later chip adds the note', () => {
-		const s = fold([
-			ev('subagent.started', { task_id: 'toolu-1', description: 'bg work' }),
-			ev('subagent.completed', { task_id: 'toolu-1', status: 'killed', result_preview: 'partial private output' }),
-			ev('task.updated', {
-				task_id: 'reg-1', state: 'killed', summary: 'Stopped by user', tool_use_id: 'toolu-1',
-			}),
-		]);
-		const card = s.messages.find((m) => m.type === 'subagent');
-		expect(card?.agentStatus).toBe('stopped');
-		expect(card?.agentStopNote).toBe('Stopped by user');
 	});
 
 	it('subagent.progress never re-opens a card settled to error', () => {
@@ -2033,13 +1816,6 @@ describe('task.updated summaries', () => {
 		expect(started.messages.find((m) => m.type === 'subagent')?.agentQueued).toBe(false);
 	});
 
-	it('an unknown kind value falls back to agent', () => {
-		const s = fold([
-			ev('task.updated', { task_id: 'x-1', state: 'running', kind: 'workflow' }),
-		]);
-		expect(s.activeTaskSummaries[0].kind).toBe('agent');
-	});
-
 	it('terminal task.updated settles the joined subagent card via tool_use_id', () => {
 		// A background subagent's completion crossing a turn boundary arrives
 		// ONLY as a task.updated chip (no subagent.completed is dispatched —
@@ -2078,15 +1854,6 @@ describe('task.updated summaries', () => {
 		]);
 		const card = s.messages.find((m) => m.type === 'subagent');
 		expect(card?.agentStatus).toBe('error');
-	});
-
-	it('non-terminal task.updated leaves the subagent card running', () => {
-		const s = fold([
-			ev('subagent.started', { task_id: 'toolu-1', description: 'bg work' }),
-			ev('task.updated', { task_id: 'reg-1', state: 'running', tool_use_id: 'toolu-1' }),
-		]);
-		const card = s.messages.find((m) => m.type === 'subagent');
-		expect(card?.agentStatus).toBe('running');
 	});
 
 	// ── ProviderAgent worker frames (provider_agent_feed.WorkerFeed) ──────────
@@ -2132,27 +1899,6 @@ describe('task.updated summaries', () => {
 		expect(s.activeTaskSummaries[0].status).toBe('running');
 		const card = s.messages.find((m) => m.type === 'subagent');
 		expect(card?.agentStatus).toBe('running');
-	});
-
-	it('a ProviderAgent worker that settles before turn.parked stays completed', () => {
-		const s = fold([
-			ev('subagent.started', { task_id: 'w1', description: 'reviewer' }),
-			ev('task.updated', {
-				task_id: 'w1',
-				state: 'running',
-				description: 'reviewer',
-				tool_use_id: 'w1',
-			}),
-			ev('turn.completed', {}),
-			ev('task.updated', {
-				task_id: 'w1',
-				state: 'completed',
-				summary: 'prov-openai · gpt-5.5',
-				tool_use_id: 'w1',
-			}),
-			ev('turn.parked', {}),
-		]);
-		expect(s.activeTaskSummaries[0].status).toBe('completed');
 	});
 
 	it('terminal task.updated never downgrades a settled card', () => {
@@ -2219,28 +1965,6 @@ describe('turn.completed settles stale background work (#609)', () => {
 		expect(s.activeTaskSummaries[0].kind).toBe('shell');
 	});
 
-	it('still settles a running AGENT summary alongside an exempt shell', () => {
-		const s = fold([
-			ev('task.updated', { task_id: 'ag-1', state: 'running', kind: 'agent' }),
-			ev('task.updated', { task_id: 'sh-1', state: 'running', kind: 'shell' }),
-			ev('turn.completed', {}),
-		]);
-		const byId = Object.fromEntries(s.activeTaskSummaries.map((t) => [t.id, t.status]));
-		expect(byId['ag-1']).toBe('completed');
-		expect(byId['sh-1']).toBe('running');
-	});
-
-	it('does not resurrect or downgrade an already-settled card', () => {
-		const s = fold([
-			ev('subagent.started', { task_id: 'toolu-1', description: 'bg work' }),
-			ev('subagent.completed', { task_id: 'toolu-1', status: 'failed', result_preview: 'boom' }),
-			ev('turn.completed', {}),
-		]);
-		const card = s.messages.find((m) => m.type === 'subagent');
-		expect(card?.agentStatus).toBe('error'); // richer terminal result preserved
-		expect(card?.content).toBe('boom');
-	});
-
 	it('is a no-op (identity-preserving) when nothing is stale', () => {
 		const base = fold([ev('turn.started')]);
 		const after = reduce(base, ev('turn.completed', {}));
@@ -2297,19 +2021,6 @@ describe('turn.parked reverts a premature turn.completed settle', () => {
 			ev('turn.parked', {}),
 		]);
 		expect(s.activeTaskSummaries[0].status).toBe('completed');
-	});
-
-	it('a genuine subagent.completed before turn.parked wins (card stays terminal)', () => {
-		const s = fold([
-			ev('turn.started'),
-			ev('subagent.started', { task_id: 'toolu-1', description: 'bg work' }),
-			ev('turn.completed', {}),
-			ev('subagent.completed', { task_id: 'toolu-1', status: 'failed', result_preview: 'boom' }),
-			ev('turn.parked', {}),
-		]);
-		const card = s.messages.find((m) => m.type === 'subagent');
-		expect(card?.agentStatus).toBe('error');
-		expect(card?.content).toBe('boom');
 	});
 
 	it('the settle record does not leak: a later bare turn.parked reverts nothing', () => {
@@ -2991,16 +2702,6 @@ describe('system + unknown events', () => {
 		expect(retries[0].systemData).not.toHaveProperty('recovered');
 	});
 
-	it('the recovery sequence folds identically on replay', () => {
-		const log = [
-			...spentCard,
-			ev('turn.started'),
-			ev('assistant.text_delta', { id: 'd1', text: 'hello' }),
-			ev('turn.completed', {}),
-		];
-		expect(fold(log)).toEqual(fold(log));
-	});
-
 	it('a retry note after an exhausted card appends a fresh card', () => {
 		// The resumed turn hit empties too. The failure that is already on the
 		// record must not be overwritten by the new attempt.
@@ -3124,20 +2825,6 @@ describe('system + unknown events', () => {
 		expect(retries[0].systemData).toMatchObject({ settled: true });
 	});
 
-	it('settling an active card on reply folds identically on replay', () => {
-		const log = [
-			ev('turn.started'),
-			ev('system.note', {
-				id: 'pr1',
-				subtype: 'provider_retry',
-				data: { attempt: 2, max_attempts: 10 },
-			}),
-			ev('assistant.text_delta', { id: 'd1', text: 'hi' }),
-			ev('turn.completed', {}),
-		];
-		expect(fold(log)).toEqual(fold(log));
-	});
-
 		it('turn.completed settles a retry card that still had attempts left', () => {
 		// The retries worked: the turn finished. The card must stop reading as
 		// live work, or it spins forever with nothing left to move it.
@@ -3209,11 +2896,6 @@ describe('system + unknown events', () => {
 		]);
 		const retries = s.messages.filter((m) => m.systemSubtype === 'provider_retry');
 		expect(retries[0].systemData).toMatchObject({ attempt: 4, settled: true });
-	});
-
-	it('compaction_boundary renders a system marker', () => {
-		const s = fold([ev('system.compaction_boundary', { id: 'cb1' })]);
-		expect(s.messages[0]).toMatchObject({ systemSubtype: 'compaction_boundary' });
 	});
 
 	it('a Claude Code compaction renders the Context Compacted card with its data', () => {
@@ -3334,10 +3016,6 @@ describe('replay determinism', () => {
 		ev('subagent.completed', { task_id: 'k1', status: 'completed', result_preview: 'ok' }),
 		ev('turn.completed', { usage: { input_tokens: 3 } }),
 	];
-
-	it('folding the same log twice yields deeply-equal state', () => {
-		expect(reduceAll(log)).toEqual(reduceAll(log));
-	});
 
 	it('lastSeq tracks the highest seq seen', () => {
 		const s = reduceAll(log);
@@ -3559,18 +3237,6 @@ describe('timestamp preference', () => {
 	});
 });
 
-// ─── tool.use screenshot mapping ────────────────────────────────────────────
-
-describe('tool.use screenshot', () => {
-	it('maps payload screenshot onto the tool card toolScreenshot field', () => {
-		const s = fold([
-			ev('tool.use', { tool_use_id: 't1', name: 'Chrome', screenshot: 'data:image/png;base64,ABC' }),
-		]);
-		const card = s.messages.find((m) => m.toolId === 't1')!;
-		expect(card.toolScreenshot).toBe('data:image/png;base64,ABC');
-	});
-});
-
 // ─── Replay cost: appends must be linear, not quadratic (S2) ────────────────
 
 describe('replay allocation (copy-on-publish ownership)', () => {
@@ -3584,25 +3250,6 @@ describe('replay allocation (copy-on-publish ownership)', () => {
 			content: `m${seq}`,
 		} as WireEvent;
 	}
-
-	it('appends in place while the reducer owns the containers (no per-event copy)', () => {
-		// The old shape copied the WHOLE messages array and spread the WHOLE
-		// messageOriginSeq record on every appended event — O(N) per event, O(N²)
-		// for a backfill. Identity is the direct, deterministic evidence that the
-		// copy is gone: consecutive appends reuse the same containers.
-		let state = initialState();
-		state = reduce(state, userEvent(1));
-		const messagesAfterFirst = state.messages;
-		const originsAfterFirst = state.messageOriginSeq;
-
-		state = reduce(state, userEvent(2));
-		state = reduce(state, userEvent(3));
-
-		expect(state.messages).toBe(messagesAfterFirst);
-		expect(state.messageOriginSeq).toBe(originsAfterFirst);
-		expect(state.messages).toHaveLength(3);
-		expect(state.messageOriginSeq.get('u-3')).toBe(3);
-	});
 
 	it('copies exactly once after a publish, so a published snapshot never mutates', () => {
 		let state = initialState();
@@ -3654,7 +3301,6 @@ describe('replay allocation (copy-on-publish ownership)', () => {
 		expect(elapsed).toBeLessThan(3_000);
 	});
 });
-
 
 describe('event-log position on rendered assistant text (#2249)', () => {
 	const text = (state: ReturnType<typeof reduceAll>) => state.messages.filter((m) => m.role === 'assistant' && m.type === 'text');

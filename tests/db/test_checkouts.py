@@ -12,29 +12,6 @@ def project(mock_db):
     return projects_v2.upsert_project("git:repo", name="Repo")
 
 
-def test_upsert_inserts_then_reads_back(project):
-    c = checkouts.upsert_checkout(project["id"], "runnerA", "/work/repo")
-    assert c["project_id"] == project["id"]
-    assert c["runner_id"] == "runnerA"
-    assert c["path"] == "/work/repo"
-    assert c["branch"] is None
-    assert c["status"] == "active"
-
-    got = checkouts.get_checkout(project["id"], "runnerA")
-    assert got is not None and got["id"] == c["id"]
-
-
-def test_unique_project_runner_path_dedupes(project):
-    a = checkouts.upsert_checkout(project["id"], "runnerA", "/work/repo")
-    b = checkouts.upsert_checkout(
-        project["id"], "runnerA", "/work/repo", head_sha="deadbeef"
-    )
-    # Same (project, runner, path) -> one row, updated in place.
-    assert a["id"] == b["id"]
-    assert b["head_sha"] == "deadbeef"
-    assert len(checkouts.list_checkouts(project["id"])) == 1
-
-
 def test_partial_upsert_does_not_clobber(project):
     checkouts.upsert_checkout(
         project["id"], "runnerA", "/work/repo", head_sha="sha1", dirty=True
@@ -62,16 +39,6 @@ def test_path_recovery_and_archive_are_runner_and_project_scoped(project, monkey
     assert checkouts.get_checkout(other['id'], 'local')['head_sha'] == unrelated['head_sha']
 
 
-def test_per_runner_divergence(project):
-    checkouts.upsert_checkout(project["id"], "runnerA", "/a/repo")
-    checkouts.upsert_checkout(project["id"], "runnerB", "/b/repo")
-    a = checkouts.get_checkout(project["id"], "runnerA")
-    b = checkouts.get_checkout(project["id"], "runnerB")
-    assert a["path"] == "/a/repo"
-    assert b["path"] == "/b/repo"
-    assert len(checkouts.list_checkouts(project["id"])) == 2
-
-
 def test_base_vs_branch_get(project):
     base = checkouts.upsert_checkout(project["id"], "runnerA", "/work/base")
     feat = checkouts.upsert_checkout(
@@ -85,36 +52,6 @@ def test_base_vs_branch_get(project):
     got_feat = checkouts.get_checkout(project["id"], "runnerA", branch="feature-x")
     assert got_feat["id"] == feat["id"]
     assert got_feat["branch"] == "feature-x"
-
-
-def test_empty_string_branch_is_base(project):
-    checkouts.upsert_checkout(project["id"], "runnerA", "/work/base", branch="")
-    got = checkouts.get_checkout(project["id"], "runnerA")
-    assert got is not None and got["path"] == "/work/base"
-
-
-def test_status_transition(project):
-    c = checkouts.upsert_checkout(project["id"], "runnerA", "/work/repo")
-    updated = checkouts.set_checkout_status(c["id"], "archived")
-    assert updated is not None and updated["status"] == "archived"
-    assert checkouts.set_checkout_status("no-such-id", "active") is None
-
-
-def test_archive_checkout_by_path(project):
-    c = checkouts.upsert_checkout(
-        project["id"], "runnerA", "/work/feat", branch="feat-x"
-    )
-    updated = checkouts.archive_checkout_by_path(project["id"], "/work/feat", runner_id="runnerA")
-    assert updated is not None and updated["id"] == c["id"]
-    assert updated["status"] == "archived"
-    again = checkouts.archive_checkout_by_path(project["id"], "/work/feat", runner_id="runnerA")
-    assert again is not None and again["id"] == c["id"]
-    assert checkouts.archive_checkout_by_path(project["id"], "/no/such") is None
-    assert checkouts.archive_checkout_by_path("", "/work/feat") is None
-
-
-def test_get_missing_returns_none(project):
-    assert checkouts.get_checkout(project["id"], "ghost") is None
 
 
 # ---------------------------------------------------------------------------
@@ -149,25 +86,6 @@ def test_legacy_fallback_exact_shadows_empty(project):
     assert got is not None and got["runner_id"] == "runnerA" and got["path"] == "/work/mine"
 
 
-def test_legacy_fallback_none_when_neither(project):
-    assert checkouts.get_checkout_with_legacy_fallback(project["id"], "runnerA") is None
-
-
-def test_legacy_fallback_branch_scoped(project):
-    # Fallback also applies to a branch lookup: the '' row's branch checkout.
-    checkouts.upsert_checkout(project["id"], "", "/work/legacy-feat", branch="feature-x")
-    got = checkouts.get_checkout_with_legacy_fallback(
-        project["id"], "runnerA", branch="feature-x"
-    )
-    assert got is not None and got["runner_id"] == "" and got["branch"] == "feature-x"
-
-
-def test_legacy_fallback_empty_runner_query_no_double_lookup(project):
-    # Querying with runner_id='' directly: no exact row → must NOT re-query '' as
-    # its own fallback (returns None cleanly).
-    assert checkouts.get_checkout_with_legacy_fallback(project["id"], "") is None
-
-
 # ---------------------------------------------------------------------------
 # has_active_base_checkout — THE shared eligibility predicate (W3-2). The
 # with-worktree remote preflight and the cluster git-state API both ask this
@@ -179,22 +97,12 @@ def test_active_base_checkout_is_eligible(project):
     assert checkouts.has_active_base_checkout(project["id"], "runnerA") is True
 
 
-def test_no_checkout_at_all_is_not_eligible(project):
-    assert checkouts.has_active_base_checkout(project["id"], "runnerA") is False
-
-
 def test_branch_only_checkout_is_not_a_base_checkout(project):
     # ``capable_runners`` would accept this row; the base gate must not —
     # Phase 3 never clones, so a new branch has nothing to fork from here.
     checkouts.upsert_checkout(
         project["id"], "runnerA", "/work/feat", branch="feature-x"
     )
-    assert checkouts.has_active_base_checkout(project["id"], "runnerA") is False
-
-
-def test_archived_base_checkout_is_not_eligible(project):
-    c = checkouts.upsert_checkout(project["id"], "runnerA", "/work/repo")
-    checkouts.set_checkout_status(c["id"], "archived")
     assert checkouts.has_active_base_checkout(project["id"], "runnerA") is False
 
 

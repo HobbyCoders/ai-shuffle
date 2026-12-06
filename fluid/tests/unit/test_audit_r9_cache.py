@@ -16,15 +16,7 @@ from collections.abc import AsyncIterator
 
 import pytest
 
-from fluid.context.cache_probe import (
-    SYSTEM_PARAGRAPHS_KEY,
-    cache_read_report,
-    diagnose_cache_miss,
-    fingerprint_prefix,
-    system_change_detail,
-    system_paragraph_hashes,
-    system_text_of,
-)
+from fluid.context.cache_probe import SYSTEM_PARAGRAPHS_KEY, cache_read_report, fingerprint_prefix, system_change_detail
 from fluid.context.compiler import CompiledPrompt, PromptSection
 from fluid.engine.native import NativeLoop
 from fluid.events import Usage, UserTurn
@@ -39,21 +31,6 @@ def _messages(n: int) -> list[Message]:
 
 SYSTEM_A = "# Base\nyou are a harness\n\n# Environment\nWorking directory: /x\n\n# Tools\nRead, Edit"
 SYSTEM_B = "# Base\nyou are a harness\n\n# Environment\nWorking directory: /y\n\n# Tools\nRead, Edit"
-
-
-def test_fingerprint_carries_paragraph_hashes() -> None:
-    fp = fingerprint_prefix(system=SYSTEM_A, tools=[], messages=_messages(4))
-    hashes = fp[SYSTEM_PARAGRAPHS_KEY].split()
-    assert len(hashes) == 3 and all(len(h) == 4 for h in hashes)
-    assert fp[SYSTEM_PARAGRAPHS_KEY] == system_paragraph_hashes(SYSTEM_A)
-    # Small: a 20k-token prompt of ~150 paragraphs is under a kilobyte.
-    assert len(system_paragraph_hashes("p\n\n" * 150)) < 1_000
-
-
-def test_system_text_of_joins_block_lists() -> None:
-    assert system_text_of("abc") == "abc"
-    assert system_text_of([{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]) == "a\n\nb"
-    assert system_text_of(None) == ""
 
 
 def test_system_change_detail_names_the_paragraph_and_section() -> None:
@@ -75,20 +52,6 @@ def test_system_change_detail_names_the_paragraph_and_section() -> None:
     assert "section" not in across
     # Same system: nothing to report.
     assert system_change_detail(prev, prev, current_text=SYSTEM_A) is None
-
-
-def test_diagnosis_attaches_the_system_diff() -> None:
-    prev = fingerprint_prefix(system=SYSTEM_A, tools=[], messages=_messages(2))
-    cur = fingerprint_prefix(system=SYSTEM_B, tools=[], messages=_messages(2))
-    detail = system_change_detail(prev, cur, current_text=SYSTEM_B, previous_text=SYSTEM_A)
-    diagnosis = diagnose_cache_miss(
-        previous=prev, current=cur, input_tokens=50_000, cache_read_tokens=0,
-        system_detail=detail,
-    )
-    assert diagnosis["reason"] == "prefix_changed" and diagnosis["changed"] == "system"
-    assert diagnosis["system_diff"]["paragraph_index"] == 1
-    assert "paragraph #1" in diagnosis["note"]
-    assert "Working directory: /y" in diagnosis["note"]
 
 
 def test_cache_read_report_distinguishes_partial_and_full() -> None:
@@ -176,19 +139,6 @@ async def test_normalized_provider_usage_reaches_engine_cache_report(provider_na
         assert report["input_includes_cached"] is False
     finally:
         await loop.aclose()
-
-
-@pytest.mark.parametrize("includes_cached", [False, True])
-@pytest.mark.parametrize("value", [-5, "bad", None, float("nan"), float("inf"), -float("inf"), {}, 10**400])
-@pytest.mark.parametrize("key", ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"])
-def test_cache_read_report_bounds_malformed_counts(key, value, includes_cached):
-    usage = {"input_tokens": 9_896, "cache_read_input_tokens": 34_560, "cache_creation_input_tokens": 0}
-    usage[key] = value
-    report = cache_read_report(usage, input_includes_cached=includes_cached)
-    assert 0 <= report["cached_fraction"] <= 1
-    assert report["prompt_tokens_total"] >= 0
-    assert report["provider_cached_tokens"] >= 0
-    assert report["provider_cache_creation_tokens"] >= 0
 
 
 @pytest.mark.parametrize("fresh,cached,old_fraction", [

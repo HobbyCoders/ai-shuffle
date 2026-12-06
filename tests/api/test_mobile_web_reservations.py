@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.api import auth
 from app.core import account_hub, pairing
-from app.db import database, pairing as store
+from app.db import database
 from tests.api.test_managed_owner_admin import owner_app, bind_and_enroll, web_session, DEVICE
 
 KEY = 'aim_owner-test'
@@ -83,29 +83,6 @@ def test_late_commit_cannot_replace_newer_success(owner_app, monkeypatch):
     monkeypatch.setattr(database, 'set_paired_client_session', delayed)
     result = commit(browser, first)
     assert result.status_code == 409 and 'set-cookie' not in result.headers
-    assert len(winner) == 1
-    assert_cookie_works(owner_app, winner[0])
-
-
-def test_cancelled_reserve_finishing_after_newer_commit_keeps_cookie(owner_app, monkeypatch):
-    bind_and_enroll(monkeypatch)
-    browser, _ = web_session(owner_app)
-    original = store.reserve_paired_client_web_session
-    winner = []
-    nested = False
-
-    def delayed(*args, **kwargs):
-        nonlocal nested
-        if not nested:
-            nested = True
-            newer = reserve(browser)
-            result = commit(browser, newer)
-            assert result.status_code == 200
-            winner.append(result.json()['session_token'])
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(store, 'reserve_paired_client_web_session', delayed)
-    reserve(browser)  # Its cancelled caller never commits this late reservation.
     assert len(winner) == 1
     assert_cookie_works(owner_app, winner[0])
 

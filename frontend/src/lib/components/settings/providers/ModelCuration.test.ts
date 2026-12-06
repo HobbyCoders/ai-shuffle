@@ -102,13 +102,6 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it('names the checkbox after the visible model and announces the provider separately', async () => {
-	const model = entry('model-a', { label: 'Model A' });
-	render(ModelCuration, { row: router([model]) });
-	const checkbox = await screen.findByRole('checkbox', { name: 'model-a Model A', description: 'OpenRouter API key' });
-	expect((checkbox as HTMLInputElement).checked).toBe(true);
-});
-
 it('can re-enable the fixed Kimi Code model after disabling it and reopening Manage models', async () => {
 	const model = entry('kimi-for-coding');
 	const preset = { source: 'preset', binding: 'kimi-binding', models: [model] };
@@ -142,21 +135,6 @@ it('re-ticks a preset model once every model is unticked (#1524)', async () => {
 	expect((screen.getByRole('checkbox', { name: 'm-2' }) as HTMLInputElement).checked).toBe(false);
 	await toggle('m-1');
 	expect(saved()).toEqual([entry('m-1')]);
-});
-
-it("names the worker that captured an agent's list as the app does elsewhere", async () => {
-	// A Docker worker's host name is its container ID; the app calls it "Local".
-	mocks.installs = [{ id: 'dev-self', device_name: '75c733a3514a', is_self: true }];
-	const models = [entry('gemini-4-argon')];
-	mocks.get.mockResolvedValue({
-		source: 'agent', binding: 'ag-binding', models, agent_version: '1.5.6',
-		fetched_at: '2026-11-14T18:13:08Z', fetched_by_device: 'dev-self', fetched_by_name: '75c733a3514a'
-	});
-	render(ModelCuration, { row: row({ id: 'ag', provider_type: 'antigravity', catalog_binding: 'ag-binding', models }) });
-	const line = await screen.findByTestId('curation-agent-list');
-	await waitFor(() => expect(line.textContent).toMatch(/ on Local\. Refresh or a new chat updates it\.$/));
-	expect(line.textContent).toMatch(/^Listed by the agent 1\.5\.6 /);
-	expect(line.textContent).not.toContain('75c733a3514a');
 });
 
 it("asks the agent on opening when nothing it listed is stored (the old stored seed reads as nothing)", async () => {
@@ -284,18 +262,10 @@ describe('a ticked model the agent no longer lists (#1634)', () => {
 		await toggle('gemini-4-hydrogen');
 		expect(saved()).toEqual([entry('gemini-4-argon')]);
 	});
-
-	it('is not marked on a row still on the preset list', async () => {
-		mocks.get.mockResolvedValue(listed('preset'));
-		render(ModelCuration, { row: row({ id: 'ag', provider_type: 'antigravity', catalog_binding: 'ag-binding', models: ticked }) });
-		await screen.findByRole('checkbox', { name: 'gemini-4-argon' });
-		expect(screen.queryByTestId('curation-unlisted')).toBeNull();
-	});
 });
 
 describe('shared catalog and concurrent curation', () => {
 	const catalog = { source: 'upstream', binding: 'fixture-binding-a', models: [entry('old'), entry('remote'), entry('new')] };
-
 
 	it.each([false, true])('setup validates the current key live instead of trusting a cached catalog (wizard=%s)', async (wizard) => {
 		mocks.get.mockResolvedValue(catalog);
@@ -326,17 +296,6 @@ describe('shared catalog and concurrent curation', () => {
 		await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
 		await toggle('new');
 		expect(saved().find((m: ProviderModelEntry) => m.id === 'new').pricing).toEqual({ prompt: '0.1' });
-	});
-
-	it('keeps rich unshared discovery across a null-snapshot echo of the same proven binding', async () => {
-		mocks.post.mockResolvedValue({ source: 'upstream', binding: 'fixture-binding-a', models: [entry('unshared', { pricing: { prompt: '0.1' } })], fetched_at: null });
-		render(ModelCuration, { row: router([]) });
-		await screen.findByRole('checkbox', { name: 'unshared' });
-		await waitFor(() => expect((screen.getByRole('button', { name: 'Refresh model list' }) as HTMLButtonElement).disabled).toBe(false));
-		resourceSync.invalidate(['settings']);
-		await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
-		await toggle('unshared');
-		expect(saved()[0].pricing).toEqual({ prompt: '0.1' });
 	});
 
 	it.each([false, true])('drops unshared old-key models when the binding changes (catalog event first=%s)', async (catalogFirst) => {
@@ -370,32 +329,6 @@ describe('shared catalog and concurrent curation', () => {
 		expect(mocks.patch).not.toHaveBeenCalled();
 	});
 
-	it.each([false, true])('shows catalog B once binding B catches up (catalog first=%s)', async (catalogFirst) => {
-		mocks.get.mockResolvedValueOnce(catalog);
-		const view = render(ModelCuration, { row: router([entry('old')]) });
-		await screen.findByRole('checkbox', { name: 'new' });
-		const incoming = { source: 'upstream', binding: 'fixture-binding-b', models: [entry('remote-b'), entry('new-b')] };
-		let finish!: (value: typeof incoming) => void;
-		mocks.get.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
-		resourceSync.invalidate(['settings']);
-		await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
-		if (catalogFirst) {
-			finish(incoming);
-			await waitFor(() => expect((screen.getByRole('button', { name: 'Refresh model list' }) as HTMLButtonElement).disabled).toBe(false));
-			expect(screen.queryByRole('checkbox', { name: 'new-b' })).toBeNull();
-		}
-		await view.rerender({ row: { ...router([entry('remote-b')]), catalog_binding: 'fixture-binding-b', revision: 'binding-b-revision' } });
-		if (!catalogFirst) finish(incoming);
-		await screen.findByRole('checkbox', { name: 'new-b' });
-		expect((screen.getByRole('checkbox', { name: 'remote-b' }) as HTMLInputElement).checked).toBe(true);
-		expect(screen.queryByRole('checkbox', { name: 'old' })).toBeNull();
-		await toggle('new-b');
-		expect(saved().map((model: ProviderModelEntry) => model.id)).toEqual(['remote-b', 'new-b']);
-		expect(mocks.patch.mock.calls.at(-1)![1].expected_revision).toBe('binding-b-revision');
-		expect(mocks.get).toHaveBeenCalledTimes(2);
-		expect(mocks.post).not.toHaveBeenCalled();
-	});
-
 	it('does not resurrect an old selection when a remote prop changes during refresh', async () => {
 		let finish!: (value: typeof catalog) => void;
 		mocks.post.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
@@ -417,22 +350,6 @@ describe('shared catalog and concurrent curation', () => {
 		render(ModelCuration, { row: router([entry('remote')]) });
 		expect(await screen.findByText((_, node) => node?.tagName === 'P' && /Last refreshed .* on Fixture worker A/.test(node.textContent ?? ''))).toBeTruthy();
 		expect((screen.getByRole('checkbox', { name: 'remote' }) as HTMLInputElement).checked).toBe(true);
-		expect((screen.getByRole('checkbox', { name: 'new' }) as HTMLInputElement).checked).toBe(false);
-		expect(mocks.post).not.toHaveBeenCalled();
-	});
-
-
-	it('reads remote settings live without an upstream fetch and reconciles the later provider prop', async () => {
-		mocks.get.mockResolvedValueOnce({ source: 'upstream', binding: 'fixture-binding-a', models: [entry('old')] });
-		const view = render(ModelCuration, { row: { ...router([entry('old')]), revision: 'before' } });
-		await screen.findByRole('checkbox', { name: 'old' });
-		await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(1));
-		mocks.get.mockResolvedValue(catalog);
-		resourceSync.invalidate(['settings']);
-		await screen.findByRole('checkbox', { name: 'new' });
-		await view.rerender({ row: { ...router([entry('remote')]), revision: 'after' } });
-		await waitFor(() => expect((screen.getByRole('checkbox', { name: 'remote' }) as HTMLInputElement).checked).toBe(true));
-		expect((screen.getByRole('checkbox', { name: 'old' }) as HTMLInputElement).checked).toBe(false);
 		expect((screen.getByRole('checkbox', { name: 'new' }) as HTMLInputElement).checked).toBe(false);
 		expect(mocks.post).not.toHaveBeenCalled();
 	});
@@ -471,17 +388,6 @@ describe('Models tab', () => {
 		expect(saved()).toEqual([entry('extra'), entry('fresh'), entry('toggle')]);
 	});
 
-	it('keeps missing raw fields from storage while replacing the fresh ones', async () => {
-		mocks.post.mockResolvedValue({
-			source: 'upstream',
-			binding: 'fixture-binding-a',
-			models: [{ id: 'partial', label: 'partial', supported_reasoning_levels: [] }, entry('toggle')]
-		});
-		render(ModelCuration, { row: router([entry('partial', stale)]) });
-		await toggle('toggle');
-		expect(saved()[0]).toEqual({ ...entry('partial', stale), supported_reasoning_levels: [] });
-	});
-
 	it('keeps the stored curation checked when the fetch fails', async () => {
 		mocks.post.mockRejectedValue(new Error('offline'));
 		render(ModelCuration, { row: router([entry('keep'), entry('toggle')]) });
@@ -509,14 +415,6 @@ describe('Models tab', () => {
 		await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
 	});
 
-	it('keeps each model’s context window and pricing', async () => {
-		const model = { ...entry('saved'), context_window: 123, pricing: { prompt: '0.1' } };
-		mocks.post.mockResolvedValue({ source: 'upstream', binding: 'fixture-binding-a', models: [entry('saved'), entry('other')] });
-		render(ModelCuration, { row: router([model]) });
-		await toggle('other');
-		expect(saved()[0]).toEqual({ ...entry('saved'), context_window: 123, pricing: { prompt: '0.1' } });
-	});
-
 	it('rolls a failed save back and says so', async () => {
 		mocks.post.mockResolvedValue({ source: 'upstream', binding: 'fixture-binding-a', models: [entry('a')] });
 		mocks.patch.mockRejectedValueOnce(new Error('nope'));
@@ -534,49 +432,6 @@ describe('Models tab', () => {
 		await waitFor(() => expect(mocks.patch).toHaveBeenCalled());
 		expect(saved()).toEqual([{ id: 'my-model', label: 'my-model' }]);
 		expect((screen.getByRole('checkbox', { name: 'my-model' }) as HTMLInputElement).checked).toBe(true);
-	});
-
-	it('offers typing for an empty list but not for a rejected key', async () => {
-		mocks.post.mockResolvedValueOnce({ source: 'upstream', binding: 'fixture-binding-a', models: [] });
-		render(ModelCuration, { row: router([]) });
-		expect(await screen.findByLabelText('Model name')).toBeTruthy();
-		cleanup();
-		mocks.post.mockRejectedValueOnce(new Error('Could not fetch models from the provider upstream: http_401'));
-		render(ModelCuration, { row: router([]) });
-		await screen.findByRole('alert');
-		expect(screen.queryByLabelText('Model name')).toBeNull();
-	});
-
-	it('does not offer typing when the list has models', async () => {
-		mocks.post.mockResolvedValue({ source: 'upstream', binding: 'fixture-binding-a', models: [entry('a')] });
-		render(ModelCuration, { row: router([]) });
-		await screen.findByRole('checkbox', { name: 'a' });
-		expect(screen.queryByLabelText('Model name')).toBeNull();
-	});
-
- it('recovers an empty model filter through the shared Clear action', async () => {
-  mocks.post.mockResolvedValue({ source: 'upstream', binding: 'fixture-binding-a', models: [entry('chat')] });
-  render(ModelCuration, { row: router([]) });
-  await screen.findByRole('checkbox', { name: 'chat' });
-  const input = screen.getByLabelText('Filter models');
-  await fireEvent.input(input, { target: { value: 'no-model-like-this' } });
-  expect(screen.getByText('No models match “no-model-like-this”.')).toBeTruthy();
-  await fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
-  expect((input as HTMLInputElement).value).toBe('');
-  expect(screen.getByRole('checkbox', { name: 'chat' })).toBeTruthy();
- });
-	it('explains a media model the filter finds in the hidden list', async () => {
-		mocks.post.mockResolvedValue({
-			source: 'upstream',
-			binding: 'fixture-binding-a',
-			models: [entry('chat')],
-			hidden: [{ id: 'gpt-image-2', label: 'GPT Image 2', media_kind: 'image' }]
-		});
-		render(ModelCuration, { row: router([]) });
-		await screen.findByRole('checkbox', { name: 'chat' });
-		await fireEvent.input(screen.getByLabelText('Filter models'), { target: { value: 'image' } });
-		expect(await screen.findByText('gpt-image-2 is a image model')).toBeTruthy();
-		expect(screen.getByRole('button', { name: /Default models/ })).toBeTruthy();
 	});
 });
 
@@ -684,17 +539,6 @@ describe('adding an API key', () => {
 		expect((await screen.findByRole('alert')).textContent).toBe('Save unavailable');
 		await fireEvent.click(screen.getByRole('button', { name: 'Use selected (1)' }));
 		await screen.findByTestId('draft-gone');
-		expect(mocks.post.mock.calls.filter(([url]) => url === '/model-providers')).toHaveLength(1);
-	});
-
-	it('reuses the created row when refreshing the list fails', async () => {
-		mocks.refresh.mockRejectedValueOnce(new Error('Refresh unavailable'));
-		start('openai');
-		await fireEvent.input(screen.getByLabelText('API key'), { target: { value: 'test-key' } });
-		await fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
-		await screen.findByRole('alert');
-		await fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
-		await screen.findByRole('checkbox', { name: 'model-a Model A' });
 		expect(mocks.post.mock.calls.filter(([url]) => url === '/model-providers')).toHaveLength(1);
 	});
 

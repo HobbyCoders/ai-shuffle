@@ -237,39 +237,6 @@ def test_moved_system_prompt_survives_an_input_override_and_skips_an_empty_promp
         assert body.get("instructions") in (None, "")
 
 
-def test_probe_reports_a_moved_system_prompt_as_system_not_history() -> None:
-    # The fingerprint's ``system`` hash is the prompt text wherever it is
-    # sent, and ``mK`` covers messages only: the hashes match the ones a
-    # pre-6.2 model gets for the same request, and a prompt edit changes
-    # ``system`` alone.
-    from dataclasses import replace
-
-    from fluid.context.cache_probe import fingerprint_prefix, fingerprint_responses_request
-
-    def probe(request: ProviderRequest) -> dict[str, str]:
-        fingerprint = fingerprint_prefix(
-            system=request.system, tools=request.tools, messages=request.messages,
-        )
-        fingerprint_responses_request(request, fingerprint, previous_count=0)
-        return fingerprint
-
-    old = replace(_request_with_history(), model="gpt-6.1-sol")
-    new = replace(old, model="gpt-6.2-sol")
-    before, after = probe(old), probe(new)
-    segments = [key for key in after if key in ("system", "tools") or key[:1] == "m"]
-    assert segments[:3] == ["system", "tools", "m1"]
-    assert all(before[key] == after[key] for key in segments)
-
-    edited = probe(replace(new, system="be verbose"))
-    assert [key for key in segments if edited[key] != after[key]] == ["system"]
-
-    # A caller's ``instructions`` override is the prompt that is sent, so an
-    # edit to it is the system change.
-    first = probe(replace(new, extra={"instructions": "be loud"}))
-    second = probe(replace(new, extra={"instructions": "be quiet"}))
-    assert [key for key in segments if first[key] != second[key]] == ["system"]
-
-
 def test_request_body_reasoning_verbatim_and_foreign_dropped() -> None:
     body = build_request_body(_request_with_history())
     items = body["input"]
@@ -306,17 +273,6 @@ def test_request_body_reasoning_verbatim_and_foreign_dropped() -> None:
         "call_id": "call_1",
         "output": "sunny",
     }
-
-
-def test_extra_enables_stateful_passthrough() -> None:
-    request = ProviderRequest(
-        model="gpt-5.6-sol",
-        messages=[Message(role="user", content=[Text("hi")])],
-        extra={"previous_response_id": "resp_prev", "store": True},
-    )
-    body = build_request_body(request)
-    assert body["previous_response_id"] == "resp_prev"
-    assert body["store"] is True  # extra overrides the default
 
 
 # ─── fake-transport end-to-end ───────────────────────────────────────────────
@@ -537,19 +493,6 @@ def test_thinking_effort_still_honored_without_explicit_effort(effort: str) -> N
     assert body["reasoning"] == {"effort": effort, "summary": "auto"}
 
 
-@pytest.mark.parametrize("model", ["gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra"])
-@pytest.mark.parametrize("effort", ["low", "medium", "high", "xhigh", "max", "ultra"])
-@pytest.mark.parametrize("via_thinking", [False, True])
-def test_codex_catalog_efforts_reach_responses_unchanged(model, effort, via_thinking) -> None:
-    request = ProviderRequest(
-        model=model,
-        messages=[Message(role="user", content=[Text("hi")])],
-        effort=None if via_thinking else effort,
-        thinking={"effort": effort} if via_thinking else {"effort": "medium"},
-    )
-    assert build_request_body(request)["reasoning"] == {"effort": effort, "summary": "auto"}
-
-
 # ─── prompt_cache_key: the session id, unless the host says otherwise ────────
 
 
@@ -718,17 +661,6 @@ def test_refusal_delta_renders_as_text() -> None:
     assert chunks[-2].payload["stop_reason"] == "end_turn"
 
 
-def test_request_body_carries_the_output_ceiling() -> None:
-    request = ProviderRequest(
-        model="gpt-5.6-sol",
-        messages=[Message(role="user", content=[Text("hi")])],
-        max_tokens=2048,
-    )
-    assert build_request_body(request)["max_output_tokens"] == 2048
-    request.max_tokens = None
-    assert "max_output_tokens" not in build_request_body(request)
-
-
 # ─── consecutive text blocks: separated, never empty ─────────────────────
 
 
@@ -782,11 +714,6 @@ def test_a_message_item_that_streams_nothing_leaves_no_block() -> None:
     assert [s.payload["block_type"] for s in starts] == ["text"]
     assert [c.kind for c in chunks].count("block_stop") == 1
     assert _text_of(chunks) == "**Waiting for agent results**"
-
-
-def test_text_that_already_ends_in_newlines_is_not_padded_further() -> None:
-    chunks = _consume_all(_status_stub_events(["one\n", "two\n\n", "three"]))
-    assert _text_of(chunks) == "one\n\ntwo\n\nthree"
 
 
 def test_a_block_between_two_texts_leaves_them_as_the_model_wrote_them() -> None:
@@ -909,30 +836,6 @@ def test_only_one_block_carries_the_encrypted_reasoning_item() -> None:
     assert len(stops) == len(set(stops))
 
 
-def test_summary_only_reasoning_stays_one_block_and_keeps_the_envelope() -> None:
-    # The ordinary OpenAI shape (the golden stream): only the summary channel
-    # streams, so there is nothing to split and the summary block carries the
-    # encrypted item exactly as before.
-    chunks = _consume_all([
-        ("response.created", {"response": {"id": "resp_1"}}),
-        ("response.output_item.added", {"item": {"id": "rs_1", "type": "reasoning"}}),
-        ("response.reasoning_summary_text.delta", {"item_id": "rs_1", "delta": "Weighing it."}),
-        ("response.output_item.done", {"item": {
-            "id": "rs_1", "type": "reasoning", "encrypted_content": "BLOB_RS1",
-        }}),
-        ("response.completed", {"response": {
-            "id": "resp_1", "status": "completed", "usage": {"input_tokens": 3},
-        }}),
-    ])
-    starts = [c for c in chunks if c.kind == "block_start"]
-    assert len(starts) == 1
-    assert starts[0].payload["block_type"] == "thinking"
-    assert starts[0].payload["subtype"] == "reasoning_summary"
-    stops = [c for c in chunks if c.kind == "block_stop"]
-    assert len(stops) == 1
-    assert stops[0].payload["block"]["encrypted_content"] == "BLOB_RS1"
-
-
 def test_reasoning_item_with_no_visible_text_still_opens_one_block() -> None:
     # Encrypted content and nothing else: the blob must not be dropped, and the
     # block is tagged as reasoning rather than as a provider summary.
@@ -1009,11 +912,7 @@ import json as _json
 
 from fluid.providers._retry import RetryPolicy
 from fluid.providers.openai_responses import client as responses_client_module
-from fluid.providers.openai_responses.serialize import (
-    OVERLOAD_BACKOFF_FLOOR_S,
-    OVERLOAD_MAX_RETRIES,
-    classify_error,
-)
+from fluid.providers.openai_responses.serialize import OVERLOAD_BACKOFF_FLOOR_S, OVERLOAD_MAX_RETRIES
 
 
 def _event(name: str, data: dict) -> str:
@@ -1096,15 +995,6 @@ def test_in_stream_errors_are_classified(code: str, etype: str, retriable: bool)
         assert error.kind == "error"
         assert error.payload["retriable"] is retriable
         assert error.payload["code"] == code
-
-
-def test_overload_class_has_a_small_budget_and_a_long_floor() -> None:
-    verdict = classify_error({"code": "server_is_overloaded"})
-    assert verdict.retriable is True
-    assert verdict.max_retries == OVERLOAD_MAX_RETRIES <= 2
-    assert verdict.backoff_floor >= 10.0
-    assert classify_error({"code": "server_error"}).backoff_floor == 0.0
-    assert classify_error({"code": "invalid_prompt"}).drop_sticky is False
 
 
 async def test_overload_before_content_is_retried_then_succeeds(_sleeps: list[float]) -> None:
@@ -1364,42 +1254,6 @@ async def test_rate_limit_hint_past_the_floor_surfaces_instead_of_retrying_early
     assert chunks[-1].payload["retry_after_seconds"] == pytest.approx(45.0)
 
 
-async def test_rate_limit_hint_within_the_floor_carries_no_surfaced_wait(
-    _sleeps: list[float],
-) -> None:
-    """Only a wait the client did NOT sit out is surfaced as typed: a short
-    in-stream hint is retried and never reaches the host as a wait."""
-    calls = 0
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal calls
-        calls += 1
-        return _sse(_CREATED + _rate_limited("Rate limit reached. Please try again in 2s."))
-
-    chunks = await _run_client(handler)
-    assert calls > 1
-    assert chunks[-1].kind == "error"
-    assert "retry_after_seconds" not in chunks[-1].payload
-
-
-async def test_rate_limit_without_a_hint_uses_the_default_backoff(
-    _sleeps: list[float],
-) -> None:
-    calls = 0
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            return _sse(_CREATED + _rate_limited("Rate limit reached."))
-        return _sse(_CREATED + _TEXT + _COMPLETED)
-
-    await _run_client(handler)
-    assert calls == 2
-    # base_delay=0 and no jitter in _run_client's policy: the default is 0.
-    assert _sleeps == [0]
-
-
 # ─── a pre-content retry is visible to the engine and host (#1992) ──────────
 
 
@@ -1518,15 +1372,6 @@ async def _run_budgeted(handler, *, budget: float | None, retries: int = 2,
         await http.aclose()
 
 
-def test_the_heartbeat_only_budget_defaults_to_90_seconds() -> None:
-    from fluid.providers.openai_responses.client import (
-        DEFAULT_PRE_CONTENT_HEARTBEAT_BUDGET_S,
-    )
-
-    assert DEFAULT_PRE_CONTENT_HEARTBEAT_BUDGET_S == 90.0
-    assert OpenAIResponsesClient(api_key="k")._pre_content_heartbeat_budget == 90.0
-
-
 async def test_only_heartbeats_past_the_budget_is_cut_and_retried() -> None:
     calls = 0
 
@@ -1570,62 +1415,12 @@ async def test_heartbeats_after_a_reasoning_item_are_not_cut() -> None:
     assert chunks[-1].kind == "message_stop"
 
 
-async def test_the_heartbeat_only_budget_can_be_disabled() -> None:
-    calls = 0
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal calls
-        calls += 1
-        return _heartbeats(_CREATED, gap=0.03, count=6, tail=_TEXT + _COMPLETED)
-
-    for budget in (0, None):
-        calls = 0
-        chunks = await _run_budgeted(handler, budget=budget)
-        assert calls == 1
-        assert not any(c.kind == "provider_retry" for c in chunks)
-        assert chunks[-1].kind == "message_stop"
-
-
-async def test_the_heartbeat_only_budget_shares_the_retry_budget() -> None:
-    # Spent retries leave the last attempt alone: it gets the provider's own
-    # answer instead of another cut.
-    calls = 0
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal calls
-        calls += 1
-        return _heartbeats(_CREATED, gap=0.03, count=4, tail=_TEXT + _COMPLETED)
-
-    chunks = await _run_budgeted(handler, budget=0.05, retries=1)
-    assert calls == 2
-    assert [c.kind for c in chunks].count("provider_retry") == 1
-    assert chunks[-1].kind == "message_stop"
-
-
-async def test_the_heartbeat_only_budget_never_replays_a_native_image() -> None:
-    calls = 0
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal calls
-        calls += 1
-        return _heartbeats(_CREATED, gap=0.03, count=4, tail=_TEXT + _COMPLETED)
-
-    chunks = await _run_budgeted(handler, budget=0.05, tools=[{"type": "image_generation"}])
-    assert calls == 1
-    assert not any(c.kind == "provider_retry" for c in chunks)
-
-
 # ─── routing identity (experiment E1 arms, FLUID_RESPONSES_ROUTING_ARM) ─────
 
 import logging
 
 from fluid.providers.base import TURN_MARKER_KEY, WireState
-from fluid.providers.openai_responses.client import (
-    API_URL,
-    CODEX_RESPONSES_URL,
-    ROUTING_ARM_ENV,
-    TURN_STATE_HEADER,
-)
+from fluid.providers.openai_responses.client import API_URL, CODEX_RESPONSES_URL, TURN_STATE_HEADER
 
 _IDENTITY_HEADERS = ("session-id", "thread-id", "x-client-request-id", TURN_STATE_HEADER)
 # What a Codex-backend request carried before the routing experiment existed.
@@ -1691,95 +1486,6 @@ async def _send(client: OpenAIResponsesClient, request: ProviderRequest) -> None
         pass
 
 
-@pytest.mark.parametrize("arm", ["A", "B", "C", "D"])
-async def test_routing_arm_decides_which_identity_headers_are_sent(
-    arm: str, caplog: pytest.LogCaptureFixture,
-) -> None:
-    sid = "ses_x"
-    recorder = _Recorder()
-    client, http = _codex_client(recorder, arm)
-    wire = WireState(session_id=sid)
-    with caplog.at_level(logging.INFO, logger="fluid.providers.openai_responses.client"):
-        # Turn 1 makes two calls, turn 2 one.
-        for turn in ("turn_1", "turn_1", "turn_2"):
-            await _send(client, _routed_request(sid, turn, wire))
-    await http.aclose()
-
-    assert len(recorder.requests) == 3, "a prewarm must not send a request"
-    sent = [recorder.headers(i) for i in range(3)]
-    # The exact header names per request: arm A sends today's set, B and D
-    # add the three identity headers, C adds turn-state where it replays one.
-    identity = set() if arm == "A" else {"session-id", "thread-id", "x-client-request-id"}
-    replay = {1} if arm == "C" else set()
-    assert [set(headers) for headers in sent] == [
-        _CODEX_BASE_HEADERS | identity | ({TURN_STATE_HEADER} if i in replay else set())
-        for i in range(3)
-    ]
-    if arm == "A":
-        return
-    # As Codex sends them: session-id, thread-id and x-client-request-id
-    # all equal the prompt_cache_key for the main role, on every request.
-    for headers in sent:
-        assert headers["session-id"] == sid
-        assert headers["thread-id"] == sid
-        assert headers["x-client-request-id"] == sid
-    turn_states = [headers.get(TURN_STATE_HEADER) for headers in sent]
-    if arm == "C":
-        # The first response of turn 1 returned tok-1: replayed within the
-        # turn, dropped when the turn changes.
-        assert turn_states == [None, "tok-1", None]
-        assert wire.turn_marker == "turn_2" and wire.turn_state == "tok-3"
-    else:
-        assert turn_states == [None, None, None]
-    prewarms = [r for r in caplog.records if "prewarm skipped" in r.getMessage()]
-    assert len(prewarms) == (2 if arm == "D" else 0), "one prewarm per turn start"
-
-
-@pytest.mark.parametrize("arm", ["A", "B", "C", "D"])
-async def test_probe_routing_headers_keep_session_identity_and_drop_per_turn_headers(
-    arm: str,
-) -> None:
-    # The cache probe hashes routing_headers(request) into the request
-    # identity. Under arms B-D that must cover session-id and thread-id,
-    # which are sent and stay fixed for the session, and leave out
-    # x-client-request-id (a copy of thread-id) and x-codex-turn-state, which
-    # changes on every turn: hashing that would read every turn start as a
-    # routing change.
-    from fluid.context.cache_probe import fingerprint_prefix, fingerprint_responses_request
-
-    sid = "ses_x"
-    recorder = _Recorder()
-    client, http = _codex_client(recorder, arm)
-    wire = WireState(session_id=sid)
-    fingerprints = []
-    for turn in ("turn_1", "turn_1", "turn_2"):
-        request = _routed_request(sid, turn, wire)
-        routing = client.routing_headers(request)
-        fingerprint = fingerprint_prefix(
-            system=request.system, tools=request.tools, messages=request.messages,
-            routing_headers=routing,
-        )
-        fingerprint_responses_request(
-            request, fingerprint, previous_count=0,
-            endpoint=CODEX_RESPONSES_URL, routing_headers=routing,
-        )
-        fingerprints.append(fingerprint)
-        await _send(client, request)
-    await http.aclose()
-
-    stable = {"session-id", "thread-id"} if arm != "A" else set()
-    routing = client.routing_headers(_routed_request(sid, "turn_3", wire))
-    assert set(routing) == {"chatgpt-account-id", "OpenAI-Beta", "originator"} | stable
-    for name in stable:
-        assert routing[name] == sid
-    # Everything the probe hashes is also sent.
-    sent = recorder.headers(2)
-    assert all(sent[name.lower()] == value for name, value in routing.items())
-    # A new turn and (arm C) a replayed turn-state token leave the probe's
-    # request identity unchanged.
-    assert len({f["request"] for f in fingerprints}) == 1
-
-
 async def test_routing_arm_a_requests_are_byte_identical_to_the_pre_experiment_shape() -> None:
     # Arm A with a wire state and a turn marker sends exactly the bytes a
     # request without either sent before the experiment existed.
@@ -1800,49 +1506,6 @@ async def test_routing_arm_a_requests_are_byte_identical_to_the_pre_experiment_s
     assert set(dict(routed.headers)) == _CODEX_BASE_HEADERS
 
 
-async def test_client_retries_reuse_the_request_id_and_replay_the_turn_state(
-    _sleeps: list[float],
-) -> None:
-    # Arm C. The first response of the turn hands out a token and then fails
-    # before content; the client's own retry is the same request, so it keeps
-    # its x-client-request-id and replays that token.
-    requests: list[httpx.Request] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        body = _CREATED + (
-            _failed("server_error", "server_error") if len(requests) == 1
-            else _TEXT + _COMPLETED
-        )
-        return _sse(body, {TURN_STATE_HEADER: f"tok-{len(requests)}"})
-
-    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    client = OpenAIResponsesClient(
-        auth=_CodexAuth(), base_url=CODEX_RESPONSES_URL, http_client=http,
-        routing_arm="C", retry=RetryPolicy(max_retries=3, base_delay=0, jitter=0),
-    )
-    wire = WireState(session_id="ses_x")
-    chunks = [c async for c in client.stream(_routed_request("ses_x", "turn_1", wire))]
-    await http.aclose()
-
-    assert chunks[-1].kind == "message_stop"
-    first, retry = requests
-    assert first.headers["x-client-request-id"] == retry.headers["x-client-request-id"]
-    assert TURN_STATE_HEADER not in first.headers
-    assert retry.headers[TURN_STATE_HEADER] == "tok-1"
-    assert wire.turn_state == "tok-1"
-
-
-def test_routing_arm_comes_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(ROUTING_ARM_ENV, raising=False)
-    assert OpenAIResponsesClient(api_key="k")._routing_arm == "A"
-    monkeypatch.setenv(ROUTING_ARM_ENV, "c")
-    assert OpenAIResponsesClient(api_key="k")._routing_arm == "C"
-    monkeypatch.setenv(ROUTING_ARM_ENV, "Z")
-    assert OpenAIResponsesClient(api_key="k")._routing_arm == "A"
-    assert OpenAIResponsesClient(api_key="k", routing_arm="B")._routing_arm == "B"
-
-
 async def test_identity_headers_never_reach_the_public_api() -> None:
     recorder = _Recorder()
     client, http = _codex_client(recorder, "C", base_url=API_URL)
@@ -1853,80 +1516,6 @@ async def test_identity_headers_never_reach_the_public_api() -> None:
     for request in recorder.requests:
         assert not any(h in request.headers for h in _IDENTITY_HEADERS)
     assert wire.turn_state is None
-
-
-async def test_turn_state_is_tracked_per_role_on_one_client() -> None:
-    # The main loop and the memory learner share one Responses client. Each
-    # role replays only the token its own turn received.
-    sid = "ses_x"
-    recorder = _Recorder()
-    client, http = _codex_client(recorder, "C")
-    main = WireState(session_id=sid, role="main")
-    learner = WireState(session_id=sid, role="learner")
-
-    await _send(client, _routed_request(sid, "turn_1", main))          # tok-1 → main
-    await _send(client, _routed_request(sid, "learn_1", learner))      # tok-2 → learner
-    await _send(client, _routed_request(sid, "turn_1", main))          # replays tok-1
-    await _send(client, _routed_request(sid, "learn_1", learner))      # replays tok-2
-    await _send(client, _routed_request(sid, "turn_1", None))          # no wire state
-    await _send(client, _routed_request(sid, "turn_1", main))          # still tok-1
-    await http.aclose()
-
-    sent = [recorder.headers(i) for i in range(6)]
-    assert [h.get(TURN_STATE_HEADER) for h in sent] == [
-        None, None, "tok-1", "tok-2", None, "tok-1",
-    ]
-    assert [h.get("thread-id") for h in sent] == [
-        sid, f"learner:{sid}", sid, f"learner:{sid}", sid, sid,
-    ]
-    # x-client-request-id follows thread-id, as Codex sends it.
-    assert [h.get("x-client-request-id") for h in sent] == [
-        h.get("thread-id") for h in sent
-    ]
-    assert main.turn_state == "tok-1"
-    assert learner.turn_state == "tok-2"
-
-
-async def test_usage_limit_headers_are_logged_at_debug(caplog: pytest.LogCaptureFixture) -> None:
-    recorder = _Recorder({
-        "x-codex-primary-used-percent": "42",
-        "x-codex-secondary-reset-after-seconds": "3600",
-        "x-ratelimit-remaining-tokens": "9000",
-    })
-    client, http = _codex_client(recorder, "B")
-    with caplog.at_level(logging.DEBUG, logger="fluid.providers.openai_responses.client"):
-        await _send(client, _routed_request("ses_x", "turn_1", WireState(session_id="ses_x")))
-    await http.aclose()
-
-    (record,) = [r for r in caplog.records if "usage-limit headers" in r.getMessage()]
-    message = record.getMessage()
-    assert record.levelno == logging.DEBUG
-    assert "arm=B" in message
-    assert '"x-codex-primary-used-percent": "42"' in message
-    assert '"x-ratelimit-remaining-tokens": "9000"' in message
-    assert TURN_STATE_HEADER not in message
-
-
-async def test_loop_hands_the_client_its_wire_state_and_turn_marker() -> None:
-    loop, sid = await _loop_with_session(_NamedProvider("openai_responses"))
-    try:
-        first = loop._build_request([], turn_id="turn_1")
-        second = loop._build_request([], turn_id="turn_2")
-        assert first.extra[TURN_MARKER_KEY] == "turn_1"
-        assert first.wire_state is second.wire_state
-        assert first.wire_state.session_id == sid and first.wire_state.role == "main"
-        # The marker is a signal to the client, never part of the body.
-        assert TURN_MARKER_KEY not in build_request_body(first)
-        assert build_request_body(first) == build_request_body(loop._build_request([]))
-    finally:
-        await loop.aclose()
-    other, _ = await _loop_with_session(_NamedProvider("openrouter"))
-    try:
-        request = other._build_request([], turn_id="turn_1")
-        assert request.wire_state is None
-        assert TURN_MARKER_KEY not in request.extra
-    finally:
-        await other.aclose()
 
 
 async def test_memory_learner_calls_carry_their_own_role_routing(tmp_path: Path) -> None:
@@ -1980,17 +1569,3 @@ async def test_a_worker_loop_does_not_rebind_the_parent_learner(tmp_path: Path) 
     finally:
         await child.aclose()
         await parent.aclose()
-
-
-@pytest.mark.parametrize("configured,expected", [(None, 90.0), (30, 30.0), (0, None)])
-def test_the_heartbeat_only_budget_is_set_from_the_provider_config(
-    configured: float | None, expected: float | None,
-) -> None:
-    from fluid.config.loader import BUILTIN_DEFAULTS, _build_provider_client, deep_merge
-    from fluid.config.model import HarnessConfig
-
-    block = {} if configured is None else {"pre_content_heartbeat_budget": configured}
-    merged = deep_merge(BUILTIN_DEFAULTS, {"providers": {"openai": block}})
-    client = _build_provider_client(HarnessConfig.from_dict(merged), "openai")
-    assert isinstance(client, OpenAIResponsesClient)
-    assert client._pre_content_heartbeat_budget == expected

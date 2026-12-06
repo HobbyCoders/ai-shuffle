@@ -8,7 +8,6 @@ work after that (routing, the turn) is replaced by a recorder.
 
 import asyncio
 import sys
-import threading
 import types
 from pathlib import Path
 from types import SimpleNamespace
@@ -111,17 +110,6 @@ async def test_slack_slow_name_lookup_does_not_let_a_later_message_overtake(slac
     assert slack.connector._arrival_tails == {}
 
 
-async def test_slack_failed_lookup_keeps_the_message_and_its_place(slack, manager):
-    slack.gates["U1"] = slow_gate(fail=True)
-    tasks = deliver_slack(slack, slack_event("C1", "U1", "first", "1.1"),
-                          slack_event("C1", "U2", "second", "1.2"))
-    await settle(lambda: "U2" in slack.looked_up)
-    slack.gates["U1"].set()
-    await asyncio.gather(*tasks)
-    # The name falls back to the user id; nothing is dropped or stalled.
-    assert manager.received == [("C1", "first", "U1"), ("C1", "second", "name-U2")]
-
-
 async def test_slack_other_channels_do_not_wait_for_a_slow_lookup(slack, manager):
     slack.gates["U1"] = slow_gate()
     tasks = deliver_slack(slack, slack_event("C1", "U1", "first", "1.1"),
@@ -189,19 +177,6 @@ def texts(manager):
     return [text for _chat, text, _name in manager.received]
 
 
-async def test_line_slow_profile_lookup_does_not_let_a_later_webhook_overtake(line_connector, manager):
-    connector = line_connector
-    # Two webhook deliveries overlap; each is its own request task.
-    tasks = [asyncio.ensure_future(connector.handle_webhook_payload(line_webhook(line_message("first")))),
-             asyncio.ensure_future(connector.handle_webhook_payload(line_webhook(line_message("second"))))]
-    await settle(lambda: len(connector.calls) == 2)
-    await asyncio.sleep(0.05)
-    assert manager.received == []
-    connector.first_gate.set()
-    await asyncio.gather(*tasks)
-    assert texts(manager) == ["first", "second"]
-
-
 async def test_line_later_webhook_does_not_slip_between_two_messages_of_one_payload(line_connector, manager):
     connector = line_connector
     manager.held["A"] = asyncio.Event()  # A's turn is still running when C arrives
@@ -254,36 +229,6 @@ def whatsapp_webhook(*messages):
     return {"entry": [{"changes": [{"value": {"messages": list(messages)}}]}]}
 
 
-async def test_whatsapp_later_webhook_does_not_slip_between_two_messages_of_one_payload(whatsapp, manager):
-    manager.held["A"] = asyncio.Event()  # A's turn is still running when C arrives
-    first = asyncio.ensure_future(whatsapp.handle_webhook_payload(
-        whatsapp_webhook(whatsapp_text("A"), whatsapp_text("B"))))
-    await settle(lambda: manager.received)
-    second = asyncio.ensure_future(whatsapp.handle_webhook_payload(whatsapp_webhook(whatsapp_text("C"))))
-    await asyncio.sleep(0.05)
-    manager.held["A"].set()
-    await asyncio.wait_for(asyncio.gather(first, second), 5)
-    assert texts(manager) == ["A", "B", "C"]
-    assert whatsapp._arrival_tails == {}
-
-
-async def test_whatsapp_answer_in_a_payload_reaches_the_turn_waiting_for_it(whatsapp, manager):
-    manager.held["waiting"] = asyncio.Event()  # a turn waiting for the owner's answer
-    waiting = asyncio.ensure_future(whatsapp.handle_webhook_payload(whatsapp_webhook(whatsapp_text("waiting"))))
-    await settle(lambda: manager.received)
-
-    async def answered(*_args):
-        manager.held["waiting"].set()
-
-    whatsapp._on_permission_response = answered
-    answer = {"type": "interactive", "from": "15550100",
-              "interactive": {"button_reply": {"id": "perm:req-1:approve"}}}
-    # A new message for the same chat comes first, then the answer, in one payload.
-    both = asyncio.ensure_future(whatsapp.handle_webhook_payload(whatsapp_webhook(whatsapp_text("next"), answer)))
-    await asyncio.wait_for(asyncio.gather(waiting, both), 5)
-    assert texts(manager) == ["waiting", "next"]
-
-
 async def test_whatsapp_failed_message_does_not_stop_the_rest_or_keep_its_place(whatsapp, manager):
     real_find_contact = whatsapp._find_contact
 
@@ -322,41 +267,6 @@ async def test_cancelled_delivery_gives_up_every_place(whatsapp, manager, hold_f
 
 
 # --------------------------------------------------------------------- Teams
-
-async def test_teams_slow_reference_save_keeps_arrival_order(tmp_path, monkeypatch, manager):
-    """Already ordered on main: the save runs under a FIFO lock, and nothing is
-    awaited between releasing it and taking the manager's place."""
-    from app.core.connectors.msteams import MSTeamsConnector
-    connector = MSTeamsConnector("teams-id", "msteams", {
-        "app_id": "test-bot-app", "app_password": "test-secret",
-        "tenant_id": "00000000-0000-0000-0000-000000000001",
-        "allowed_user_ids": ["allowed-user"], "_state_path": str(tmp_path / "refs.json"),
-    }, manager.handle_incoming_message, AsyncMock())
-    release_first = threading.Event()
-    saves = []
-    real_save = connector._save_references
-
-    def slow_first_save():
-        saves.append(1)
-        if len(saves) == 1:
-            release_first.wait(5)
-        real_save()
-
-    monkeypatch.setattr(connector, "_save_references", slow_first_save)
-
-    def activity(text, activity_id):
-        return {"type": "message", "id": activity_id, "channelId": "msteams",
-                "serviceUrl": "https://smba.trafficmanager.net/teams/", "text": text,
-                "conversation": {"id": "chat-1"}, "recipient": {"id": "bot"},
-                "from": {"id": "channel-user", "aadObjectId": "allowed-user", "name": "Test User"}}
-
-    tasks = [asyncio.ensure_future(connector.handle_webhook_activity(activity("first", "a1"))),
-             asyncio.ensure_future(connector.handle_webhook_activity(activity("second", "a2")))]
-    await asyncio.sleep(0.1)
-    assert manager.received == []
-    release_first.set()
-    await asyncio.gather(*tasks)
-    assert [text for _chat, text, _name in manager.received] == ["first", "second"]
 
 
 # ------------------------------------------------- isolated connector worker

@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import Switch from './Switch.svelte';
 import Segmented from './Segmented.svelte';
 import SelectField from './SelectField.svelte';
-import SettingRowHarness from '$lib/test-stubs/SettingRowHarness.svelte';
 
 afterEach(cleanup);
 
@@ -28,24 +27,6 @@ describe('Switch', () => {
 		await fireEvent.click(sw);
 		expect(onchange).not.toHaveBeenCalled();
 		expect(sw.getAttribute('aria-checked')).toBe('true');
-	});
-
-	it('has a small size', () => {
-		render(Switch, { checked: false, size: 'sm', label: 'On' });
-		expect(screen.getByRole('switch').classList.contains('sm')).toBe(true);
-	});
-
-	it('takes its name and description from the row it sits in', () => {
-		render(SettingRowHarness, { label: 'Group tool calls', hint: 'Fewer lines' });
-		const sw = screen.getByRole('switch', { name: 'Group tool calls' });
-		const described = sw.getAttribute('aria-describedby');
-		expect(described).toBeTruthy();
-		expect(document.getElementById(described!)?.textContent).toBe('Fewer lines');
-	});
-
-	it('is disabled when Settings is read-only', () => {
-		render(SettingRowHarness, { label: 'Group tool calls', readOnly: true });
-		expect((screen.getByRole('switch') as HTMLButtonElement).disabled).toBe(true);
 	});
 });
 

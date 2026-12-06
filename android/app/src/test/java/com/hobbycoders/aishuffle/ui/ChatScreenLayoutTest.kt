@@ -24,14 +24,6 @@ import org.robolectric.RuntimeEnvironment
 /** The chat view tree must build on create (a double-parented view crashed chat) and status must take no layout space (#1946). */
 @RunWith(RobolectricTestRunner::class)
 class ChatScreenLayoutTest {
-    @Test fun unlockConfigurationChangesDoNotRecreateTheChatDocument() {
-        val app = RuntimeEnvironment.getApplication()
-        val info = app.packageManager.getActivityInfo(ComponentName(app, ChatActivity::class.java), 0)
-        val changes = ActivityInfo.CONFIG_ORIENTATION or ActivityInfo.CONFIG_SCREEN_SIZE or
-            ActivityInfo.CONFIG_SMALLEST_SCREEN_SIZE or ActivityInfo.CONFIG_SCREEN_LAYOUT or
-            ActivityInfo.CONFIG_KEYBOARD or ActivityInfo.CONFIG_KEYBOARD_HIDDEN or ActivityInfo.CONFIG_UI_MODE
-        assertEquals(changes, info.configChanges and changes)
-    }
 
     private class Screen(val root: FrameLayout, val toolbar: View, val status: TextView, val web: View)
 

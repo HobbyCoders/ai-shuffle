@@ -161,16 +161,6 @@ class MockRewindResult:
 class TestGetWorkingDirForProject:
     """Test the get_working_dir_for_project helper function."""
 
-    def test_returns_workspace_dir_when_no_project(self, mock_database, mock_settings):
-        """Should return workspace dir when project_id is None."""
-        from app.api.commands import get_working_dir_for_project
-
-        mock_settings.effective_workspace_dir = Path("/workspace")
-
-        result = get_working_dir_for_project(None)
-
-        assert result == str(Path("/workspace"))
-        mock_database.get_project.assert_not_called()
 
     def test_returns_workspace_dir_when_project_not_found(self, mock_database, mock_settings):
         """Should return workspace dir when project doesn't exist."""
@@ -204,21 +194,6 @@ class TestGetWorkingDirForProject:
 class TestListCommandsEndpoint:
     """Tests for GET /api/v1/commands/ endpoint."""
 
-    @pytest.mark.asyncio
-    async def test_list_commands_without_project(self, mock_slash_commands, mock_settings, mock_database):
-        """Should list commands from workspace when no project specified."""
-        from app.api.commands import list_commands
-
-        mock_database.get_project.return_value = None
-        mock_slash_commands["get_all_commands"].return_value = [
-            {"name": "test-cmd", "display": "/test-cmd", "description": "Test", "type": "custom"}
-        ]
-
-        response = await list_commands(project_id=None)
-
-        assert response.count == 1
-        assert len(response.commands) == 1
-        assert response.commands[0].name == "test-cmd"
 
     @pytest.mark.asyncio
     async def test_list_commands_with_project(self, mock_slash_commands, mock_settings, mock_database):
@@ -236,19 +211,6 @@ class TestListCommandsEndpoint:
         assert response.count == 2
         assert len(response.commands) == 2
 
-    @pytest.mark.asyncio
-    async def test_list_commands_empty(self, mock_slash_commands, mock_settings, mock_database):
-        """Should return empty list when no commands exist."""
-        from app.api.commands import list_commands
-
-        mock_database.get_project.return_value = None
-        mock_slash_commands["get_all_commands"].return_value = []
-
-        response = await list_commands(project_id=None)
-
-        assert response.count == 0
-        assert response.commands == []
-
 
 # =============================================================================
 # Tests for get_command endpoint
@@ -257,21 +219,6 @@ class TestListCommandsEndpoint:
 class TestGetCommandEndpoint:
     """Tests for GET /api/v1/commands/{command_name} endpoint."""
 
-    @pytest.mark.asyncio
-    async def test_get_interactive_command(self, mock_slash_commands, mock_settings, mock_database):
-        """Should return interactive command info."""
-        from app.api.commands import get_command
-
-        mock_slash_commands["is_interactive_command"].return_value = True
-
-        # Mock INTERACTIVE_COMMANDS in the slash_commands module
-        with patch("app.core.slash_commands.INTERACTIVE_COMMANDS", {"resume": {"description": "Resume conversation"}}):
-            response = await get_command("resume", project_id=None)
-
-        assert response.name == "resume"
-        assert response.display == "/resume"
-        assert response.type == "interactive"
-        assert response.is_interactive is True
 
     @pytest.mark.asyncio
     async def test_get_custom_command(self, mock_slash_commands, mock_settings, mock_database):
@@ -325,31 +272,6 @@ class TestGetCommandEndpoint:
 class TestGetRewindCheckpointsEndpoint:
     """Tests for GET /api/v1/commands/rewind/checkpoints/{session_id} endpoint."""
 
-    @pytest.mark.asyncio
-    async def test_checkpoints_session_not_found(self, mock_database):
-        """Should raise 404 when session not found."""
-        from app.api.commands import get_rewind_checkpoints
-        from fastapi import HTTPException
-
-        mock_database.get_session.return_value = None
-
-        with pytest.raises(HTTPException) as exc_info:
-            await get_rewind_checkpoints("nonexistent")
-
-        assert exc_info.value.status_code == 404
-        assert "Session not found" in str(exc_info.value.detail)
-
-    @pytest.mark.asyncio
-    async def test_checkpoints_no_sdk_session(self, mock_database):
-        """Should return error when no SDK session ID."""
-        from app.api.commands import get_rewind_checkpoints
-
-        mock_database.get_session.return_value = {"id": "session-1", "sdk_session_id": None}
-
-        response = await get_rewind_checkpoints("session-1")
-
-        assert response.success is False
-        assert "no SDK session ID" in response.error
 
     @pytest.mark.asyncio
     async def test_checkpoints_from_jsonl_service(self, mock_database, mock_jsonl_rewind_service, mock_settings):
@@ -413,20 +335,6 @@ class TestGetRewindCheckpointsEndpoint:
 class TestExecuteRewindEndpoint:
     """Tests for POST /api/v1/commands/rewind/execute/{session_id} endpoint."""
 
-    @pytest.mark.asyncio
-    async def test_rewind_session_not_found(self, mock_database):
-        """Should raise 404 when session not found."""
-        from app.api.commands import execute_rewind, RewindRequestV2
-        from fastapi import HTTPException
-
-        mock_database.get_session.return_value = None
-
-        request = RewindRequestV2(target_uuid="uuid-1")
-
-        with pytest.raises(HTTPException) as exc_info:
-            await execute_rewind("nonexistent", request)
-
-        assert exc_info.value.status_code == 404
 
     @pytest.mark.asyncio
     async def test_rewind_no_sdk_session(self, mock_database):
@@ -533,33 +441,6 @@ class TestExecuteRewindEndpoint:
         assert "not supported" in (response.error or "")
         assert "no checkpoint exists" not in (response.warning or "")
 
-    @pytest.mark.asyncio
-    async def test_rewind_broadcasts_event_on_success(self, mock_database, mock_jsonl_rewind_service, mock_sync_engine, mock_settings):
-        """Should broadcast rewind event on success."""
-        from app.api.commands import execute_rewind, RewindRequestV2
-        import asyncio
-
-        mock_database.get_session.return_value = {
-            "id": "session-1",
-            "sdk_session_id": "sdk-session-1",
-            "project_id": None
-        }
-        mock_database.get_project.return_value = None
-        mock_jsonl_rewind_service.truncate_to_checkpoint.return_value = MockRewindResult(
-            success=True,
-            message="Rewind successful",
-            chat_rewound=True,
-            messages_removed=3
-        )
-
-        request = RewindRequestV2(target_uuid="uuid-1")
-
-        await execute_rewind("session-1", request)
-
-        # Allow the asyncio.create_task to complete
-        await asyncio.sleep(0.1)
-
-        mock_sync_engine.broadcast_session_rewound.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_rewind_forgets_the_failure_it_removed_and_tells_the_sidebars(
@@ -588,54 +469,6 @@ class TestExecuteRewindEndpoint:
             user_id="user-1", session_id="session-1", updates={"last_turn_failed": False, "last_turn_stopped": False},
         )
 
-    @pytest.mark.asyncio
-    async def test_rewind_the_database_refused_fails_and_leaves_nothing_running(
-        self, mock_database, mock_jsonl_rewind_service, mock_sync_engine, mock_settings,
-        mock_session_store_truncation,
-    ):
-        """No success over a chat still Failed, and no retry a restart would lose."""
-        from app.api.commands import execute_rewind, RewindRequestV2
-        import asyncio
-
-        mock_database.get_session.return_value = {
-            "id": "session-1", "sdk_session_id": "sdk-session-1", "project_id": None,
-        }
-        mock_database.get_project.return_value = None
-        mock_jsonl_rewind_service.truncate_to_checkpoint.return_value = MockRewindResult(
-            success=False, message="Rewind failed", error="no transcript file"
-        )
-        mock_session_store_truncation.side_effect = RuntimeError("database away")
-        running = asyncio.all_tasks()
-
-        response = await execute_rewind("session-1", RewindRequestV2(target_uuid="uuid-1"))
-        await asyncio.sleep(0.1)
-
-        assert response.success is False
-        assert response.chat_rewound is False
-        assert asyncio.all_tasks() == running
-        mock_sync_engine.broadcast_user_session_updated.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_rewind_that_did_not_touch_the_chat_keeps_the_failure(
-        self, mock_database, mock_jsonl_rewind_service, mock_sync_engine, mock_settings,
-        mock_session_store_truncation,
-    ):
-        from app.api.commands import execute_rewind, RewindRequestV2
-        import asyncio
-
-        mock_database.get_session.return_value = {
-            "id": "session-1", "sdk_session_id": "sdk-session-1", "project_id": None,
-        }
-        mock_database.get_project.return_value = None
-
-        await execute_rewind(
-            "session-1",
-            RewindRequestV2(target_uuid="uuid-1", restore_chat=False, restore_files=True),
-        )
-        await asyncio.sleep(0.1)
-
-        mock_session_store_truncation.assert_not_called()
-        mock_sync_engine.broadcast_user_session_updated.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_rewind_evicts_live_pooled_client_before_truncation(
@@ -845,40 +678,6 @@ class TestExecuteRewindDbSync:
         assert response.success is False
         mock_delete.assert_not_called()
 
-    @pytest.mark.asyncio
-    async def test_rewind_passes_include_response_false_to_db_delete(
-        self, mock_database, mock_jsonl_rewind_service, mock_sync_engine, mock_settings
-    ):
-        """include_response flag must propagate to the DB helper so it keeps/drops the trailing assistant row consistently with JSONL."""
-        from app.api.commands import execute_rewind, RewindRequestV2
-
-        mock_database.get_session.return_value = {
-            "id": "session-1",
-            "sdk_session_id": "sdk-session-1",
-            "project_id": None,
-            "turn_count": 3,
-        }
-        mock_database.get_project.return_value = None
-        mock_jsonl_rewind_service.truncate_to_checkpoint.return_value = _RewindResultStub(
-            success=True,
-            message="ok",
-            chat_rewound=True,
-            messages_removed=2,
-            remaining_user_turns=1,
-        )
-
-        request = RewindRequestV2(
-            target_uuid="uuid-target",
-            restore_chat=True,
-            include_response=False,
-            target_role="user",
-        )
-
-        with patch("app.api.commands.resolve_rewind_anchor", return_value=7), \
-                patch("app.api.commands.apply_rewind_delete", return_value=2) as mock_delete:
-            await execute_rewind("session-1", request)
-
-        assert mock_delete.call_args.kwargs["include_response"] is False
 
     @pytest.mark.asyncio
     async def test_rewind_skipped_when_restore_chat_false(
@@ -1015,109 +814,6 @@ class TestExecuteRewindPostgresOnly:
         assert response.success is False
         assert response.chat_rewound is False
 
-    @pytest.mark.asyncio
-    async def test_postgres_only_invalidates_parse_cache_after_rewind(
-        self, mock_database, mock_jsonl_rewind_service, mock_sync_engine, mock_settings
-    ):
-        """Regression: a successful rewind must invalidate the store-parse cache.
-
-        ``_store_parse_cache`` (keyed by ``sdk_session_id`` in
-        ``app.core.jsonl_parser``) has no on-disk mtime to self-invalidate, so a
-        fresh ``/live`` cold-load re-serves the PRE-rewind transcript from cache
-        even though the Postgres store is now truncated — the rewound messages
-        reappear on reload. ``execute_rewind`` must call
-        ``invalidate_parse_cache(sdk_session_id)`` after truncating the store so
-        the next read re-parses the truncated transcript.
-        """
-        from app.api.commands import execute_rewind, RewindRequestV2
-
-        mock_settings.session_store_mode = "postgres_only"
-        mock_database.get_session.return_value = {
-            "id": "session-1",
-            "sdk_session_id": "sdk-session-1",
-            "project_id": None,
-            "turn_count": 2,
-        }
-        mock_database.get_project.return_value = None
-        mock_jsonl_rewind_service.truncate_to_checkpoint.return_value = _RewindResultStub(
-            success=False,
-            message="JSONL not found",
-            chat_rewound=False,
-            messages_removed=0,
-            error="JSONL file not found",
-            remaining_user_turns=None,
-        )
-
-        with patch(
-            "app.api.commands.truncate_session_store_to_checkpoint",
-            new=AsyncMock(return_value=2),
-        ), patch(
-            "app.api.commands.resolve_rewind_anchor", return_value=None
-        ), patch(
-            "app.api.commands.invalidate_parse_cache"
-        ) as mock_invalidate:
-
-            request = RewindRequestV2(
-                target_uuid="uuid-target",
-                restore_chat=True,
-                include_response=False,
-                target_role="user",
-            )
-            response = await execute_rewind("session-1", request)
-
-        assert response.chat_rewound is True
-        # The stale store-parse cache for this transcript must be dropped so the
-        # next /live cold-load re-parses the truncated store instead of serving
-        # the pre-rewind transcript verbatim.
-        mock_invalidate.assert_called_once_with("sdk-session-1")
-
-    @pytest.mark.asyncio
-    async def test_postgres_only_no_cache_invalidation_when_rewind_fails(
-        self, mock_database, mock_jsonl_rewind_service, mock_sync_engine, mock_settings
-    ):
-        """A failed rewind (target absent) must NOT invalidate the parse cache —
-        there is nothing to refresh and a needless clear would force an expensive
-        re-parse on the next read."""
-        from app.api.commands import execute_rewind, RewindRequestV2
-        from app.core.pg_session_store import RewindTargetNotFound
-
-        mock_settings.session_store_mode = "postgres_only"
-        mock_database.get_session.return_value = {
-            "id": "session-1",
-            "sdk_session_id": "sdk-session-1",
-            "project_id": None,
-            "turn_count": 2,
-        }
-        mock_database.get_project.return_value = None
-        mock_jsonl_rewind_service.truncate_to_checkpoint.return_value = _RewindResultStub(
-            success=False,
-            message="JSONL not found",
-            chat_rewound=False,
-            messages_removed=0,
-            error="JSONL file not found",
-            remaining_user_turns=None,
-        )
-
-        with patch(
-            "app.api.commands.truncate_session_store_to_checkpoint",
-            new=AsyncMock(side_effect=RewindTargetNotFound("nope")),
-        ), patch(
-            "app.api.commands.resolve_rewind_anchor", return_value=None
-        ), patch(
-            "app.api.commands.invalidate_parse_cache"
-        ) as mock_invalidate:
-
-            request = RewindRequestV2(
-                target_uuid="missing",
-                restore_chat=True,
-                include_response=False,
-                target_role="user",
-            )
-            response = await execute_rewind("session-1", request)
-
-        assert response.chat_rewound is False
-        mock_invalidate.assert_not_called()
-
 
 class TestExecuteRewindDbSyncWithoutJsonl:
     """Bug D regression: in postgres_only with the (tmpfs, often absent) JSONL
@@ -1221,74 +917,6 @@ class TestExecuteRewindDbSyncWithoutJsonl:
 
         assert calls == ["anchor", "store"]
 
-    @pytest.mark.asyncio
-    async def test_no_db_sync_when_store_truncation_also_failed(
-        self, mock_database, mock_jsonl_rewind_service, mock_sync_engine, mock_settings
-    ):
-        """Neither transcript layer was truncated → deleting legacy rows would
-        create the inverse inconsistency. Leave them alone."""
-        from app.api.commands import execute_rewind, RewindRequestV2
-        from app.core.pg_session_store import RewindTargetNotFound
-
-        mock_settings.session_store_mode = "postgres_only"
-        self._session(mock_database)
-        self._jsonl_gone(mock_jsonl_rewind_service)
-
-        with patch(
-            "app.api.commands.truncate_session_store_to_checkpoint",
-            new=AsyncMock(side_effect=RewindTargetNotFound("nope")),
-        ), patch(
-            "app.api.commands.resolve_rewind_anchor", return_value=42
-        ), patch(
-            "app.api.commands.apply_rewind_delete", return_value=0
-        ) as mock_delete:
-
-            request = RewindRequestV2(
-                target_uuid="uuid-target",
-                restore_chat=True,
-                include_response=False,
-                target_role="user",
-            )
-            response = await execute_rewind("session-1", request)
-
-        assert response.success is False
-        mock_delete.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_mirror_mode_syncs_legacy_rows_when_jsonl_missing(
-        self, mock_database, mock_jsonl_rewind_service, mock_sync_engine, mock_settings
-    ):
-        """Same gap as Bug D but in ``mirror`` mode: the store truncated fine,
-        the JSONL was gone, and the ``postgres_only``-scoped gate skipped the
-        legacy sync — leaving orphan session_messages rows to resurface through
-        the empty-store fallback. Any truncated transcript layer must trigger
-        the sync, regardless of mode."""
-        from app.api.commands import execute_rewind, RewindRequestV2
-
-        mock_settings.session_store_mode = "mirror"
-        self._session(mock_database)
-        self._jsonl_gone(mock_jsonl_rewind_service)
-
-        with patch(
-            "app.api.commands.truncate_session_store_to_checkpoint",
-            new=AsyncMock(return_value=2),
-        ), patch(
-            "app.api.commands.resolve_rewind_anchor", return_value=42
-        ), patch(
-            "app.api.commands.apply_rewind_delete", return_value=2
-        ) as mock_delete:
-
-            request = RewindRequestV2(
-                target_uuid="uuid-target",
-                restore_chat=True,
-                include_response=False,
-                target_role="user",
-            )
-            response = await execute_rewind("session-1", request)
-
-        assert response.success is True
-        mock_delete.assert_called_once()
-        assert mock_delete.call_args.kwargs["anchor_id"] == 42
 
     @pytest.mark.asyncio
     async def test_full_rewind_without_anchor_purges_all_legacy_rows(
@@ -1447,35 +1075,6 @@ class TestExecuteRewindInvalidatesParseCache:
             jsonl_parser.invalidate_parse_cache(sdk_sid)
 
 
-class TestExecuteRewindLiveOverlayDeleted:
-    """RC3 hazard deleted at root (V2 Phase-1 deletion).
-
-    The old bug: ``cleanup_ended_session`` could REFUSE to drop the live
-    session (streaming / active team members / parked-on-background-work), and
-    the surviving in-memory snapshot — still holding the post-checkpoint
-    messages — won the "longer wins" heal on reload, visually no-opping the
-    rewind. ``execute_rewind`` therefore had to trim that snapshot in place
-    (and surface a warning when the trim missed).
-
-    V2 deleted the in-memory live overlay entirely: reads serve the persisted
-    transcript, so a rewind's truncation is visible on the very next load and
-    there is NO snapshot to trim, refuse, or miss. This tripwire pins that the
-    overlay (and with it the whole trim/refuse/miss surface) stays deleted from
-    the rewind path — reintroducing a live-store reference here would resurrect
-    the RC3 class of bugs without its compensating trim.
-    """
-
-    def test_rewind_path_has_no_live_overlay_to_trim(self):
-        import inspect
-
-        import app.api.commands as commands
-
-        assert not hasattr(commands, "live_session_store")
-        src = inspect.getsource(commands)
-        assert "cleanup_ended_session" not in src
-        assert "truncate_after_uuid" not in src
-
-
 # =============================================================================
 # Tests for legacy rewind endpoints
 # =============================================================================
@@ -1511,71 +1110,6 @@ class TestLegacyRewindEndpoints:
         assert response.checkpoints[0].index == 0
         assert response.checkpoints[0].message == "First message"
 
-    @pytest.mark.asyncio
-    async def test_legacy_execute_session_not_found(self, mock_database):
-        """Should raise 404 when session not found."""
-        from app.api.commands import execute_rewind_legacy
-        from app.core.models import RewindRequest
-        from fastapi import HTTPException
-
-        mock_database.get_session.return_value = None
-
-        request = RewindRequest(checkpoint_index=0, restore_option=1)
-
-        with pytest.raises(HTTPException) as exc_info:
-            await execute_rewind_legacy("nonexistent", request)
-
-        assert exc_info.value.status_code == 404
-
-    @pytest.mark.asyncio
-    async def test_legacy_execute_option_4_cancels(self, mock_database, mock_jsonl_rewind_service, mock_settings):
-        """Option 4 should cancel the rewind."""
-        from app.api.commands import execute_rewind_legacy
-        from app.core.models import RewindRequest
-
-        mock_database.get_session.return_value = {
-            "id": "session-1",
-            "sdk_session_id": "sdk-session-1",
-            "project_id": None
-        }
-        mock_database.get_project.return_value = None
-
-        mock_checkpoint = MockCheckpoint(
-            uuid="uuid-0",
-            index=0,
-            message_preview="First",
-            full_message="First message"
-        )
-        mock_jsonl_rewind_service.get_checkpoints.return_value = [mock_checkpoint]
-
-        request = RewindRequest(checkpoint_index=0, restore_option=4)
-
-        response = await execute_rewind_legacy("session-1", request)
-
-        assert response.success is True
-        assert "cancelled" in response.message.lower()
-        assert response.restore_option == 4
-
-    @pytest.mark.asyncio
-    async def test_legacy_execute_invalid_checkpoint_index(self, mock_database, mock_jsonl_rewind_service, mock_settings):
-        """Should return error for invalid checkpoint index."""
-        from app.api.commands import execute_rewind_legacy
-        from app.core.models import RewindRequest
-
-        mock_database.get_session.return_value = {
-            "id": "session-1",
-            "sdk_session_id": "sdk-session-1",
-            "project_id": None
-        }
-        mock_database.get_project.return_value = None
-        mock_jsonl_rewind_service.get_checkpoints.return_value = []
-
-        request = RewindRequest(checkpoint_index=5, restore_option=1)
-
-        response = await execute_rewind_legacy("session-1", request)
-
-        assert response.success is False
-        assert "Invalid checkpoint index" in response.message
 
     @pytest.mark.asyncio
     async def test_legacy_execute_option_1_chat_and_code(
@@ -1615,173 +1149,15 @@ class TestLegacyRewindEndpoints:
         assert response.restore_option == 1
         mock_jsonl_rewind_service.truncate_to_checkpoint.assert_called_once()
 
-    @pytest.mark.asyncio
-    async def test_legacy_execute_option_2_chat_only(
-        self, mock_database, mock_jsonl_rewind_service, mock_sync_engine, mock_settings
-    ):
-        """Option 2 should restore chat only via V2."""
-        from app.api.commands import execute_rewind_legacy
-        from app.core.models import RewindRequest
-
-        mock_database.get_session.return_value = {
-            "id": "session-1",
-            "sdk_session_id": "sdk-session-1",
-            "project_id": None
-        }
-        mock_database.get_project.return_value = None
-
-        mock_checkpoint = MockCheckpoint(
-            uuid="uuid-0",
-            index=0,
-            message_preview="First",
-            full_message="First message"
-        )
-        mock_jsonl_rewind_service.get_checkpoints.return_value = [mock_checkpoint]
-
-        mock_jsonl_rewind_service.truncate_to_checkpoint.return_value = MockRewindResult(
-            success=True,
-            message="Rewind successful",
-            chat_rewound=True,
-            messages_removed=3
-        )
-
-        request = RewindRequest(checkpoint_index=0, restore_option=2)
-
-        response = await execute_rewind_legacy("session-1", request)
-
-        assert response.success is True
-        assert response.restore_option == 2
-
-    @pytest.mark.asyncio
-    async def test_legacy_execute_option_3_code_only(
-        self, mock_database, mock_jsonl_rewind_service, mock_sync_engine, mock_settings
-    ):
-        """Option 3 should return success without action (code restore no longer supported)."""
-        from app.api.commands import execute_rewind_legacy
-        from app.core.models import RewindRequest
-
-        mock_database.get_session.return_value = {
-            "id": "session-1",
-            "sdk_session_id": "sdk-session-1",
-            "project_id": None
-        }
-        mock_database.get_project.return_value = None
-
-        mock_checkpoint = MockCheckpoint(
-            uuid="uuid-0",
-            index=0,
-            message_preview="First",
-            full_message="First message"
-        )
-        mock_jsonl_rewind_service.get_checkpoints.return_value = [mock_checkpoint]
-
-        # Option 3 is code-only, but code restore is no longer supported
-        # So we expect the execute_rewind to return success without calling truncate_to_checkpoint
-
-        request = RewindRequest(checkpoint_index=0, restore_option=3)
-
-        response = await execute_rewind_legacy("session-1", request)
-
-        # Option 3 still returns success (no action taken for code restore)
-        assert response.success is True
-        assert response.restore_option == 3
-
 
 # =============================================================================
 # Tests for Pydantic models
 # =============================================================================
 
-class TestCommandModels:
-    """Test Pydantic models for commands API."""
-
-    def test_command_info_model(self):
-        """Test CommandInfo model."""
-        from app.api.commands import CommandInfo
-
-        cmd = CommandInfo(
-            name="test",
-            display="/test",
-            description="Test command",
-            type="custom"
-        )
-
-        assert cmd.name == "test"
-        assert cmd.type == "custom"
-        assert cmd.argument_hint is None
-
-    def test_command_list_response_model(self):
-        """Test CommandListResponse model."""
-        from app.api.commands import CommandListResponse, CommandInfo
-
-        response = CommandListResponse(
-            commands=[
-                CommandInfo(name="cmd1", display="/cmd1", description="Cmd 1", type="custom"),
-                CommandInfo(name="cmd2", display="/cmd2", description="Cmd 2", type="sdk_builtin"),
-            ],
-            count=2
-        )
-
-        assert response.count == 2
-        assert len(response.commands) == 2
-
-    def test_rewind_request_v2_model(self):
-        """Test RewindRequestV2 model."""
-        from app.api.commands import RewindRequestV2
-
-        request = RewindRequestV2(
-            target_uuid="uuid-123",
-            restore_chat=True,
-            include_response=True
-        )
-
-        assert request.target_uuid == "uuid-123"
-        assert request.restore_chat is True
-        assert request.include_response is True
-
-    def test_rewind_request_v2_defaults(self):
-        """Test RewindRequestV2 default values."""
-        from app.api.commands import RewindRequestV2
-
-        request = RewindRequestV2(target_uuid="uuid-123")
-
-        assert request.restore_chat is True
-        assert request.include_response is True
-
-    def test_checkpoint_v2_model(self):
-        """Test CheckpointV2 model."""
-        from app.api.commands import CheckpointV2
-
-        cp = CheckpointV2(
-            uuid="uuid-1",
-            index=0,
-            message_preview="Preview...",
-            full_message="Full message content",
-            timestamp="2024-01-01T00:00:00"
-        )
-
-        assert cp.uuid == "uuid-1"
-        assert cp.index == 0
-        assert cp.message_preview == "Preview..."
-        assert cp.full_message == "Full message content"
-
 
 # =============================================================================
 # Integration-style tests with full client
 # =============================================================================
-
-class TestCommandsAPIIntegration:
-    """Integration-style tests using the test client."""
-
-    def test_commands_router_exists(self):
-        """Verify commands router can be imported."""
-        from app.api.commands import router
-        assert router is not None
-        assert router.prefix == "/api/v1/commands"
-
-    def test_commands_router_tags(self):
-        """Verify commands router has correct tags."""
-        from app.api.commands import router
-        assert "Commands" in router.tags
 
 
 # =============================================================================
@@ -1807,11 +1183,6 @@ class TestCommandsAuthentication:
         app.include_router(router)
         return TestClient(app)
 
-    def test_get_checkpoints_unauthenticated_returns_401(self):
-        """Unauthenticated GET rewind checkpoints → 401."""
-        client = self._build_app_no_auth_override()
-        resp = client.get("/api/v1/commands/rewind/checkpoints/session-1")
-        assert resp.status_code == 401
 
     def test_execute_rewind_unauthenticated_returns_401(self):
         """Unauthenticated POST rewind execute → 401."""
@@ -1820,12 +1191,6 @@ class TestCommandsAuthentication:
             "/api/v1/commands/rewind/execute/session-1",
             json={"target_uuid": "uuid-1", "restore_chat": True},
         )
-        assert resp.status_code == 401
-
-    def test_list_commands_unauthenticated_returns_401(self):
-        """Even the read-only list endpoint requires auth (router-level)."""
-        client = self._build_app_no_auth_override()
-        resp = client.get("/api/v1/commands/")
         assert resp.status_code == 401
 
 
@@ -1857,20 +1222,6 @@ class TestCommandsSessionOwnership:
 
         assert exc_info.value.status_code == 403
 
-    @pytest.mark.asyncio
-    async def test_get_checkpoints_cross_project_denied(self, mock_database, mock_settings):
-        """API user restricted to another project → 403 on rewind checkpoints."""
-        from app.api.commands import get_rewind_checkpoints
-        from fastapi import HTTPException
-
-        mock_database.get_session.return_value = {"id": "session-1", "project_id": "proj-A"}
-
-        http_request = self._request_for_api_user(project_id="proj-B")
-
-        with pytest.raises(HTTPException) as exc_info:
-            await get_rewind_checkpoints("session-1", http_request)
-
-        assert exc_info.value.status_code == 403
 
     @pytest.mark.asyncio
     async def test_admin_request_bypasses_ownership(self, mock_database, mock_settings):

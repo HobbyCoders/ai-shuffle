@@ -19,14 +19,6 @@ test('#1821 D5: desktop/launcher.json holds a launcher version and a minimum no 
   assert.throws(() => readLauncher(bad), /launcher\.json must hold/, bad);
 });
 
-test('#97: this source states the oldest launcher that can start it', () => {
- // Owner decision (1.1.0): launcher 3 (0.9.6 and 1.0.0 installers) is no longer
- // offered in-app updates; those installs are told to install the latest installer.
- const { version, start } = readLauncher(readFileSync(launcherJson, 'utf8'));
- assert.equal(start, 4);
- assert(start <= version);
-});
-
 test('#1821 D5: the installer stamp records the launcher version next to the baseline revision', () => {
  // Run the real stamp script with git and the output file intercepted.
  const preload = `

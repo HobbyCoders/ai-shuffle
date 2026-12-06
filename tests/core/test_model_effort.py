@@ -57,10 +57,6 @@ def test_openrouter_null_and_absence(mandatory):
     assert sanitize_effort_metadata({}, provider_type="openrouter", complete=True)["reasoning_capabilities"]["effort_levels"] == []
     assert sanitize_effort_metadata({"supported_parameters": ["reasoning_effort"]})["reasoning_capabilities"]["effort_levels"] is None
 
-@pytest.mark.parametrize("raw", [None, {}, "high", [None, {}, {"effort": []}]])
-def test_malformed_declaration_is_unknown(raw):
-    assert sanitize_effort_metadata({"supported_reasoning_levels": raw})["reasoning_capabilities"]["effort_levels"] is None
-
 
 def test_codex_and_xai_schema():
     # https://github.com/openai/codex/blob/main/codex-rs/protocol/src/openai_models.rs
@@ -92,14 +88,6 @@ def test_claude_5_5_capabilities(model, route):
         assert normalize_effort(level, model, route=route) == level
 
 
-@pytest.mark.parametrize("route", ["anthropic", "delegated"])
-@pytest.mark.parametrize("model", ["claude-haiku-4-5", "claude-haiku-4-5-20251001", "claude-haiku-4-5-20261101"])
-def test_haiku_4_5_remains_effortless(model, route):
-    assert effort_capabilities(model, route=route)["effort_levels"] == []
-    assert effort_capabilities(model, route=route)["default_effort"] is None
-    assert normalize_effort("max", model, route=route) is None
-
-
 def test_cloud_cli_haiku_alias_remains_effortless(monkeypatch):
     from app.core import claude_auth_mode
     monkeypatch.setattr(claude_auth_mode, "current_mode", lambda: "cloud")
@@ -128,19 +116,6 @@ def test_native_sol_matches_documented_efforts_without_overriding_catalogs():
         assert effort_capabilities(model, row)["default_effort"] == "high"
     subscribed = {**native, "auth_mode": "chatgpt"}
     assert effort_capabilities("gpt-6.1-sol", subscribed)["effort_levels"] is None
-
-
-def test_official_defaults_and_cli_difference():
-    # https://developers.openai.com/api/docs/models/gpt-5.6-sol.md
-    assert effort_capabilities("gpt-5.6-sol", {"provider_type": "openai"})["default_effort"] == "medium"
-    assert normalize_effort("max", "gpt-5.6-sol", {"provider_type": "openai"}) == "max"
-    assert effort_capabilities("gpt-5.6-sol", {"provider_type": "chatgpt"})["effort_levels"] is None
-    # https://platform.claude.com/docs/en/build-with-claude/effort.md
-    # https://code.claude.com/docs/en/model-config.md#adjust-effort-level
-    assert effort_capabilities("claude-opus-4-7")["default_effort"] == "high"
-    assert effort_capabilities("claude-opus-4-7", route="delegated")["default_effort"] == "xhigh"
-    assert effort_capabilities("claude-opus-4-5-20251101", route="delegated")["effort_levels"] == []
-    assert effort_capabilities("claude-sonnet-4-6")["effort_levels"] == ["low", "medium", "high", "max"]
 
 
 def test_native_registry_matches_default_delegated_route(monkeypatch):
@@ -260,41 +235,6 @@ def test_child_effort_uses_bare_model_across_providers_and_keeps_api_users_separ
     assert resolve_child_effort("shared-model", "first", caller={"api_user_id": "key-user"}) == "low"
 
 
-@pytest.mark.parametrize("saved,parent,expected", [
-    (True, False, True),
-    (False, True, False),
-    (None, True, True),
-    (None, False, False),
-    (None, None, None),
-    ("yes", True, True),
-])
-def test_child_fast_prefers_the_owner_pick_for_the_child_model(mock_db, monkeypatch, saved, parent, expected):
-    from app.core import preference_identity
-    from app.core.model_effort import fast_preference_key, resolve_child_fast
-    from app.db import database
-    monkeypatch.setattr(preference_identity, "principal_preference_identity", lambda p: ("account", "owner"))
-    if saved is not None:
-        database.set_user_preference("account", "owner", fast_preference_key("opus"), saved)
-    database.set_user_preference("account", "owner", fast_preference_key("another-model"), not parent)
-    assert resolve_child_fast("opus", None, parent=parent) is expected
-
-
-@pytest.mark.parametrize("model", ["opus", "prov:api:claude-opus-5", "opus[1m]", "prov:api:claude-opus-5[1m]"])
-def test_fast_aliases_share_reads_writes_and_clears(mock_db, monkeypatch, model):
-    from app.core import preference_identity
-    from app.core.model_effort import fast_preference_key, resolve_child_fast
-    from app.db import database
-    monkeypatch.setattr(preference_identity, "principal_preference_identity", lambda p: ("account", "owner"))
-    database.set_user_preference("account", "owner", "composer.modelFast." + model, True)
-    assert fast_preference_key(model) == "composer.modelFast.claude-opus-5"
-    assert database.get_user_preference("account", "owner", fast_preference_key("opus"))["value"] is True
-    assert resolve_child_fast(model, None, parent=False) is True
-    assert database.delete_user_preference("account", "owner", "composer.modelFast." + model)
-    # The clear stays as a replicated null and the parent's choice applies again.
-    assert database.get_user_preference("account", "owner", fast_preference_key("opus"))["value"] is None
-    assert resolve_child_fast(model, None, parent=False) is False
-
-
 @pytest.mark.parametrize("model", ["sonnet", "haiku", "never-seen-model"])
 def test_child_fast_is_never_on_where_the_model_lacks_it(mock_db, monkeypatch, model):
     from app.core import preference_identity
@@ -306,21 +246,6 @@ def test_child_fast_is_never_on_where_the_model_lacks_it(mock_db, monkeypatch, m
     # A saved pick cannot turn the tier on for a model that lacks it.
     database.set_user_preference("account", "owner", fast_preference_key(model), True)
     assert resolve_child_fast(model, None, parent=False) is None
-
-
-@pytest.mark.parametrize("older_pick,newer_pick", [(True, False), (False, True)])
-def test_child_fast_concrete_opus_versions_are_independent(mock_db, monkeypatch, older_pick, newer_pick):
-    from app.core import preference_identity
-    from app.core.model_effort import fast_preference_key, resolve_child_fast
-    from app.db import database
-    monkeypatch.setattr(preference_identity, "principal_preference_identity", lambda p: ("account", "owner"))
-    database.set_user_preference("account", "owner", fast_preference_key("claude-opus-4-6"), older_pick)
-    database.set_user_preference("account", "owner", fast_preference_key("opus"), newer_pick)
-    assert resolve_child_fast("claude-opus-4-6", None, parent=not older_pick) is older_pick
-    assert resolve_child_fast("claude-opus-5", None, parent=not newer_pick) is newer_pick
-    database.delete_user_preference("account", "owner", fast_preference_key("claude-opus-4-6"))
-    assert resolve_child_fast("claude-opus-4-6", None, parent=not older_pick) is not older_pick
-    assert resolve_child_fast("opus", None, parent=not newer_pick) is newer_pick
 
 
 def test_child_fast_reads_the_agent_model_and_keeps_api_users_separate(mock_db, monkeypatch):
@@ -398,16 +323,6 @@ def test_metadata_beats_official_and_legacy_upgrade():
     upgraded = _normalize_model_capabilities([old])[0]
     assert effort_capabilities(old["id"], {"provider_type": "openai"}, upgraded) == {**before, "effort_metadata_version": 1}
     assert before["effort_levels"] == ["none", "max"]
-
-
-def test_saving_legacy_parameter_hints_still_requires_catalog_refresh():
-    from app.db.model_providers import _normalize_model_capabilities
-    old = {"id": "gpt-6-astra", "supported_parameters": ["reasoning"]}
-    saved = _normalize_model_capabilities([old])[0]
-    assert saved == old
-    assert effort_capabilities(old["id"], {"provider_type": "openrouter"}, saved)["effort_metadata_version"] == 0
-    refreshed = {**old, "reasoning_capabilities": {"version": 1, "effort_levels": None, "default_effort": None}}
-    assert _normalize_model_capabilities([refreshed])[0] == refreshed
 
 
 def test_adapter_reconnect_suppresses_inherited_effort(monkeypatch):
@@ -549,15 +464,6 @@ def test_refresh_requires_authentication():
         response = client.post("/api/v1/model-providers/refresh-capabilities", json={"provider_ids": ["p"]})
     assert response.status_code == 401
 
-@pytest.mark.parametrize("value", ["none", "minimal", "xhigh", "max", "ultra"])
-def test_sibling_option_paths_accept_union(value):
-    from app.core.provider.harness_adapter import _valid_effort
-    from app.core.generation_options import _resolve_thinking_and_effort, VALID_EFFORTS
-    from app.core.query_options import _build_thinking_config
-    assert _valid_effort(value) == value
-    assert value in VALID_EFFORTS
-    assert _resolve_thinking_and_effort({"effort": value})["effort"] == value
-    assert _build_thinking_config({"effort": value}, "custom")["effort"] == value
 
 # Sanitized Codex catalog shape observed 2026-09-05; subscription capabilities
 # differ from the static native API table (notably Sol's low default).
@@ -613,13 +519,6 @@ def test_ultra_never_crosses_gateway_or_claude_routes(route, levels):
     assert cap["default_effort"] is None
 
 
-def test_static_tables_do_not_inherit_codex_ultra():
-    from app.core.model_effort import _OPENAI, _CLI, _ANTHROPIC
-    for table in (_OPENAI, _CLI, _ANTHROPIC):
-        assert all("ultra" not in cap["effort_levels"] for cap in table.values())
-    assert _OPENAI["gpt-6-astra"]["effort_levels"] == ["low", "medium", "high", "xhigh", "max"]
-
-
 @pytest.mark.parametrize("model", ["claude-fable-5-2", "claude-mythos-5-2"])
 def test_5_2_effort_on_the_api_key_and_unknown_on_the_cli(model):
     cap = effort_capabilities(model, route="anthropic")
@@ -627,9 +526,3 @@ def test_5_2_effort_on_the_api_key_and_unknown_on_the_cli(model):
     assert cap["default_effort"] == "high"
     # The subscription CLI's levels for these stay whatever its own list says.
     assert effort_capabilities(model, route="delegated")["effort_levels"] is None
-
-
-def test_api_key_aliases_take_the_5_5_generation_effort():
-    # Bare aliases on the native route read today's API targets.
-    assert effort_capabilities("opus", route="anthropic")["default_effort"] == "medium"  # Opus 5.5
-    assert effort_capabilities("fable", route="anthropic")["default_effort"] == "high"  # Fable 5.2

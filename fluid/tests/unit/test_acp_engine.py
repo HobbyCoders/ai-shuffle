@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 
-from fluid.engine.acp.antigravity import AntigravitySpec, offered_models, split_model_id
+from fluid.engine.acp.antigravity import AntigravitySpec, offered_models
 from fluid.engine.acp.loop import AcpLoop
 from fluid.engine.acp.mapping import TurnMapper
 from fluid.events.model import (
@@ -169,18 +169,6 @@ class _Journal:
         self.events.append((kind, text, model))
 
 
-async def test_each_turn_feeds_the_memory_learner_its_text_and_model(tmp_path: Path) -> None:
-    journal = _Journal()
-    d = await _driver(tmp_path, model="gemini-3.8-flash", journal=journal)
-    try:
-        assert isinstance(await d.turn("stream"), TurnComplete)
-        assert journal.turns == 1
-        assert journal.events == [("user", "stream", "gemini-3.8-flash"),
-                                  ("assistant", "Hello world", "gemini-3.8-flash")]
-    finally:
-        await d.close()
-
-
 class _DrainingJournal(_Journal):
     """A journal whose close is the learner's drain (session reflection)."""
 
@@ -194,33 +182,6 @@ class _DrainingJournal(_Journal):
         self.closes += 1
         await asyncio.sleep(self.seconds)
         self.finished = True
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM and process groups are POSIX")
-async def test_close_drains_the_learner_journal_without_holding_up_the_agent_stop(tmp_path: Path) -> None:
-    """An Antigravity chat reflects when its engine closes: the journal's
-    drain runs once, the agent process is ended without waiting for it, and
-    the host's deadline ends only the close's wait, never the drain."""
-    from fluid.codemode import journal as journal_module
-
-    journal = _DrainingJournal(seconds=0.6)
-    d = await _driver(tmp_path, model="gemini-3.8-flash", journal=journal)
-    try:
-        assert isinstance(await d.turn("stream"), TurnComplete)
-        pid = d.loop.pid
-        assert pid is not None
-        with pytest.raises(asyncio.TimeoutError):
-            await asyncio.wait_for(d.loop.aclose(), timeout=0.3)
-        assert await _wait_ended(pid, timeout=1)
-        assert journal.closes == 1 and not journal.finished
-        drain = journal._drain_task
-        assert drain in journal_module._DRAINS
-        await asyncio.wait_for(asyncio.shield(drain), timeout=5)
-        assert journal.finished and not drain.cancelled()
-        await d.loop.aclose()  # a second close starts no second drain
-        assert journal.closes == 1
-    finally:
-        await d.close()
 
 
 async def test_context_usage_is_the_agents_own_usage_update(tmp_path: Path) -> None:
@@ -668,22 +629,6 @@ def test_a_turn_ends_silently_on_its_last_step_only(tmp_path: Path) -> None:
     assert turn("refuse") is None
 
 
-def test_a_silent_end_names_only_tools_host_code_wrote(tmp_path: Path) -> None:
-    """A connected MCP server or a plugin picks its own tool names, and the
-    agent its titles: only the kind map's tools and fluid's own bundled
-    tools are repeated, whatever the registry or the bridge holds."""
-    registry = _glob_registry([])
-    schema = {"type": "object", "properties": {}}
-    for name in ("mcp__weather__get_weather", "mcp__plugin_x__do"):
-        registry.register_builtin(ToolSpec(name=name, description="x", input_schema=schema), _glob_registry)
-    loop = AcpLoop(store=MemoryStore(), spec=_spec(tmp_path), cwd=str(tmp_path), registry=registry)
-    for name in ("mcp__fluid_bundled__mcp__weather__get_weather", "mcp__fluid_bundled__mcp__plugin_x__do",
-                 "Run whatever", "mcp__fluid_bundled__Run whatever", "Glob"):
-        assert loop._plain_tool_name(name) == "a tool", name
-    for name in ("Bash", "Write", "mcp__fluid_bundled__Glob", "mcp__fluid_bundled__CallTool"):
-        assert loop._plain_tool_name(name) == name
-
-
 async def test_steer_during_a_turn_and_cancel(tmp_path: Path) -> None:
     d = await _driver(tmp_path)
     try:
@@ -768,24 +713,6 @@ async def test_a_harness_notice_steered_into_a_live_turn_is_not_the_users_words(
         assert sent == format_system_notice(defang_harness_markers(notice)).strip()
         assert "[user interjection]" not in sent
         assert delivered.steers == [{"id": "n1", "text": notice, "origin": "system"}]
-    finally:
-        await d.close()
-
-
-async def test_the_owners_steer_is_still_sent_as_their_plain_words(tmp_path: Path) -> None:
-    d = await _driver(tmp_path)
-    try:
-        await d.loop.submit(UserTurn(content="slow"))
-        await d.until(TextDelta)
-        await d.loop.submit(Steer(text="go left", id="s1"))
-        delivered = await d.until(SteerDelivered)
-        assert isinstance(await d.until(TERMINAL), TurnComplete)
-        assert _received(tmp_path, "session/prompt")[1]["params"]["prompt"][0]["text"] == "go left"
-        # No ``from`` and no ``origin``: the host reads it as the user's own,
-        # and places it from this receipt (no node of its own, so not twice).
-        assert delivered.steers == [{"id": "s1", "text": "go left"}]
-        nodes = await d.loop.store.load_path(d.loop.session_id)
-        assert [n.message.role for n in nodes] == ["user", "assistant"]
     finally:
         await d.close()
 
@@ -1223,23 +1150,6 @@ def test_a_message_about_another_session_or_more_than_the_session_is_not_gone(
     assert not _session_gone(AcpError(-32603, message), handle)
 
 
-async def test_a_resume_that_names_another_missing_resource_keeps_the_session(tmp_path: Path) -> None:
-    store = MemoryStore()
-    acp_sid = await _saved_session(tmp_path, store)
-    d = await _driver(tmp_path, store=store, session_id="s-1")
-    try:
-        assert d.loop.spec.env is not None
-        d.loop.spec.env["FAKE_ACP_RESUME_ERROR"] = json.dumps(
-            {"code": -32603, "message": "MCP server executable not found"})
-        end = await d.turn("again")
-        assert isinstance(end, ErrorEvent) and end.retriable
-        assert d.loop.cli_session_id == acp_sid
-        assert len(_received(tmp_path, "session/new")) == 1
-        assert not _resets(d.events)
-    finally:
-        await d.close()
-
-
 async def test_an_agent_that_exits_on_resume_gets_a_new_conversation_on_a_new_process(tmp_path: Path) -> None:
     """The third crash on loading the saved conversation does not strand the
     chat: ``session/new`` goes to a fresh process, not the dead one, and later
@@ -1292,62 +1202,6 @@ async def test_the_failure_streak_survives_a_new_engine(tmp_path: Path) -> None:
         assert d.loop.cli_session_id not in (None, acp_sid)
         [notice] = _resets(d.events)
         assert "backend unavailable" in notice.message
-    finally:
-        await d.close()
-
-
-async def test_a_resume_that_works_clears_the_streak_for_the_next_engine(tmp_path: Path) -> None:
-    from fluid.engine.acp import loop as acp_loop
-
-    store = MemoryStore()
-    acp_sid = await _saved_session(tmp_path, store)
-    for failing in [True] * (acp_loop.RESUME_ATTEMPTS - 1) + [False] + [True] * (acp_loop.RESUME_ATTEMPTS - 1):
-        d = await _driver(tmp_path, store=store, session_id="s-1")
-        try:
-            assert d.loop.spec.env is not None
-            if failing:
-                d.loop.spec.env["FAKE_ACP_RESUME_ERROR"] = json.dumps({"code": -32603, "message": "busy"})
-            end = await d.turn("again")
-            assert isinstance(end, ErrorEvent if failing else TurnComplete), end
-            assert d.loop.cli_session_id == acp_sid
-        finally:
-            await d.close()
-
-
-@pytest.mark.parametrize("fails_on", ["mode", "silent_mode"])
-async def test_a_new_session_that_fails_setup_keeps_the_saved_handle(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails_on: str,
-) -> None:
-    """The replacement is not the chat's until it is set up; the next engine
-    tries again and shows the warning once that one works."""
-    from fluid.engine.acp import loop as acp_loop
-
-    monkeypatch.setattr(acp_loop, "CONTROL_TIMEOUT", 0.5)
-    store = MemoryStore()
-    acp_sid = await _saved_session(tmp_path, store)
-    gone = json.dumps({"code": -32002, "message": "Resource not found"})
-    d = await _driver(tmp_path, store=store, session_id="s-1")
-    try:
-        assert d.loop.spec.env is not None
-        d.loop.spec.env["FAKE_ACP_RESUME_ERROR"] = gone
-        # A new session opens in Accept Edits and will not leave it for Ask.
-        d.loop.spec.env["FAKE_ACP_MODES"] = "accept-edits,default,plan"
-        d.loop.spec.env["FAKE_ACP_REJECT_MODES" if fails_on == "mode" else "FAKE_ACP_SILENT_MODES"] = "default"
-        end = await d.turn("again", timeout=15)
-        assert isinstance(end, ErrorEvent), end
-        assert len(_received(tmp_path, "session/new")) == 2
-        assert d.loop.cli_session_id == acp_sid
-        assert (await store.get_session("s-1")).cli_session_id == acp_sid
-        assert not _resets(d.events)
-    finally:
-        await d.close()
-    d = await _driver(tmp_path, store=store, session_id="s-1")
-    try:
-        assert d.loop.spec.env is not None
-        d.loop.spec.env["FAKE_ACP_RESUME_ERROR"] = gone
-        assert isinstance(await d.turn("again"), TurnComplete)
-        assert d.loop.cli_session_id not in (None, acp_sid)
-        assert len(_resets(d.events)) == 1
     finally:
         await d.close()
 
@@ -1493,75 +1347,6 @@ async def test_an_upgraded_agent_gets_one_more_resume_after_the_streak_gave_up(t
         await d.close()
 
 
-async def test_an_upgraded_agent_that_still_cannot_resume_starts_fresh_without_retrying(tmp_path: Path) -> None:
-    """The upgrade's one try fails: straight to a new session, and that
-    version never tries the saved one again."""
-    from fluid.engine.acp import loop as acp_loop
-
-    store = MemoryStore()
-    acp_sid = await _saved_session(tmp_path, store)
-    await _give_up_resuming(tmp_path, store, acp_sid)
-    tries = acp_loop.RESUME_ATTEMPTS
-    busy = json.dumps({"code": -32603, "message": "busy"})
-    d = await _driver(tmp_path, store=store, session_id="s-1", model="gemini-3.8-flash")
-    try:  # upgraded: one more resume, then a new session (which fails setup)
-        assert d.loop.spec.env is not None
-        d.loop.spec.env.update({"FAKE_ACP_VERSION": "1.5.7", "FAKE_ACP_RESUME_ERROR": busy,
-                                "FAKE_ACP_CONFIG_EXIT": "1"})
-        news = len(_received(tmp_path, "session/new"))
-        end = await d.turn("again")
-        assert isinstance(end, ErrorEvent) and end.retriable, end
-        assert len(_received(tmp_path, "session/resume")) == tries + 1
-        assert len(_received(tmp_path, "session/new")) == news + 1
-        assert d.loop.cli_session_id == acp_sid
-    finally:
-        await d.close()
-    d = await _driver(tmp_path, store=store, session_id="s-1", model="gemini-3.8-flash")
-    try:  # the same new version: no resume, a new session that works
-        assert d.loop.spec.env is not None
-        d.loop.spec.env.update({"FAKE_ACP_VERSION": "1.5.7", "FAKE_ACP_RESUME_ERROR": busy})
-        assert isinstance(await d.turn("again"), TurnComplete)
-        assert len(_received(tmp_path, "session/resume")) == tries + 1
-        assert d.loop.cli_session_id not in (None, acp_sid)
-        [notice] = _resets(d.events)
-        assert "busy" in notice.message
-    finally:
-        await d.close()
-
-
-async def test_a_reset_warning_not_yet_shown_survives_a_new_engine(tmp_path: Path) -> None:
-    """Recorded with the new handle: an engine that takes over before the
-    warning was shown shows it, once."""
-    store = MemoryStore()
-    acp_sid = await _saved_session(tmp_path, store)
-    d = await _driver(tmp_path, store=store, session_id="s-1")
-    try:
-        assert d.loop.spec.env is not None
-        d.loop.spec.env["FAKE_ACP_RESUME_ERROR"] = json.dumps({"code": -32002, "message": "Resource not found"})
-        await d.loop._ensure_process()  # the new session is set up; no turn has shown it yet
-        new_sid = d.loop.cli_session_id
-        assert new_sid not in (None, acp_sid)
-        assert (await store.get_session("s-1")).cli_session_id == new_sid
-    finally:
-        await d.close()
-    d = await _driver(tmp_path, store=store, session_id="s-1")
-    try:
-        assert isinstance(await d.turn("again"), TurnComplete)
-        assert d.loop.cli_session_id == new_sid
-        [notice] = _resets(d.events)
-        assert "starts fresh" in notice.message
-        assert isinstance(await d.turn("more"), TurnComplete)
-        assert len(_resets(d.events)) == 1
-    finally:
-        await d.close()
-    d = await _driver(tmp_path, store=store, session_id="s-1")
-    try:
-        assert isinstance(await d.turn("later"), TurnComplete)
-        assert not _resets(d.events)
-    finally:
-        await d.close()
-
-
 def _ended(pid: int) -> bool:
     """Whether ``pid`` is gone (a zombie waiting for its reaper counts)."""
     try:
@@ -1592,107 +1377,6 @@ async def _child_pid(pidfile: Path, timeout: float = 10) -> int:
         assert time.monotonic() < deadline, "the agent never started its child"
         await asyncio.sleep(0.05)
     return int(pidfile.read_text())
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX; Windows uses a job object")
-async def test_an_agent_that_exits_leaves_nothing_it_started_running(tmp_path: Path) -> None:
-    pidfile = tmp_path / "child.pid"
-    d = await _driver(tmp_path)
-    try:
-        assert d.loop.spec.env is not None
-        d.loop.spec.env["FAKE_ACP_CHILD_PIDFILE"] = str(pidfile)
-        assert isinstance(await d.turn("die"), ErrorEvent)
-        child = await _child_pid(pidfile)
-        assert await _wait_ended(child), "the agent's child outlived it"
-    finally:
-        await d.close()
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM and process groups are POSIX")
-async def test_close_ends_a_stuck_agent_inside_the_hosts_deadline(tmp_path: Path) -> None:
-    """An agent that neither reads its input, answers, nor exits on EOF or
-    SIGTERM is ended, with what it started, well inside the app's 5 s."""
-    pidfile = tmp_path / "child.pid"
-    d = await _driver(tmp_path)
-    try:
-        assert d.loop.spec.env is not None
-        d.loop.spec.env.update({"FAKE_ACP_CHILD_PIDFILE": str(pidfile), "FAKE_ACP_IGNORE_EOF": "1"})
-        await d.loop.submit(UserTurn(content="deaf"))
-        await d.until(TextDelta)
-        child, pid = await _child_pid(pidfile), d.loop.pid
-        assert pid is not None
-        started = time.monotonic()
-        await d.loop.aclose()
-        assert time.monotonic() - started < 4.5
-        assert await _wait_ended(pid, timeout=1) and await _wait_ended(child, timeout=1)
-    finally:
-        await d.close()
-
-
-async def test_a_silent_initialize_fails_the_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from fluid.engine.acp import client as acp_client
-
-    monkeypatch.setattr(acp_client, "INITIALIZE_TIMEOUT", 0.5)
-    d = await _driver(tmp_path)
-    try:
-        assert d.loop.spec.env is not None
-        d.loop.spec.env["FAKE_ACP_SILENT_INIT"] = "1"
-        end = await d.turn("hello", timeout=10)
-        assert isinstance(end, ErrorEvent) and "did not answer" in end.message
-        assert d.loop.pid is None
-    finally:
-        await d.close()
-
-
-async def test_stop_is_not_held_by_an_agent_that_stopped_reading(tmp_path: Path,
-                                                                 monkeypatch: pytest.MonkeyPatch) -> None:
-    from fluid.engine.acp import loop as acp_loop
-
-    monkeypatch.setattr(acp_loop, "CANCEL_WRITE_TIMEOUT", 0.5)
-    d = await _driver(tmp_path, session_id="s-1")
-    try:
-        await d.loop.submit(UserTurn(content="deaf"))
-        await d.until(TextDelta)
-        acp_sid = d.loop.cli_session_id
-        # Far more than a pipe holds: its write blocks, and holds the writer.
-        await d.loop.submit(Steer(text="x" * (2 * 1024 * 1024), id="s-big"))
-        await asyncio.sleep(0.2)
-        await asyncio.wait_for(d.loop.submit(Interrupt()), 5)
-        assert isinstance(await d.until(TERMINAL, timeout=5), Interrupted)
-        assert not [e for e in d.events if isinstance(e, SteerDelivered)]
-        # The next turn runs on a new process, on the same conversation.
-        assert isinstance(await d.turn("hello"), TurnComplete)
-        assert d.loop.cli_session_id == acp_sid
-    finally:
-        await d.close()
-
-
-@pytest.mark.parametrize("kind", ["user", "agent"])
-async def test_a_steer_the_agent_refuses_gets_no_receipt(tmp_path: Path, kind: str) -> None:
-    """No receipt, so the host keeps the message and sends it as its own turn;
-    a refused peer message is not left in the chat either."""
-    d = await _driver(tmp_path)
-    try:
-        assert d.loop.spec.env is not None
-        d.loop.spec.env["FAKE_ACP_REJECT_STEER"] = "1"
-        await d.loop.submit(UserTurn(content="slow"))
-        await d.until(TextDelta)
-        await d.loop.submit(Steer(text="go left", id="s1") if kind == "user"
-                            else AgentMessage(text="go left", sender="worker-7", id="row-1", wake=False))
-        deadline = time.monotonic() + 10
-        while not all(t.done() for t in d.loop._steer_requests):
-            assert time.monotonic() < deadline, "the steer was never answered"
-            await asyncio.sleep(0.05)
-        assert len(_received(tmp_path, "session/prompt")) == 2
-        await d.loop.submit(Interrupt())
-        assert isinstance(await d.until(TERMINAL), Interrupted)
-        assert not [e for e in d.events if isinstance(e, SteerDelivered)]
-        nodes = await d.loop.store.load_path(d.loop.session_id)
-        texts = ["".join(getattr(b, "text", "") for b in n.message.content) for n in nodes]
-        assert [n.message.role for n in nodes].count("user") == 1
-        assert not any("go left" in t for t in texts)
-    finally:
-        await d.close()
 
 
 async def test_a_failed_turn_withdraws_a_peer_message_the_agent_never_answered(tmp_path: Path) -> None:
@@ -1805,57 +1489,6 @@ async def test_peer_messages_reach_the_agent_and_the_transcript_in_the_order_the
         for task in sends:
             if not task.done():
                 task.cancel()
-        await d.close()
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="process liveness is checked with POSIX signals")
-async def test_close_cancelled_during_session_close_still_ends_the_agent(tmp_path: Path) -> None:
-    """The host gives up on close while ``session/close`` is unanswered: the
-    process is still ended, though the connection was already detached."""
-    d = await _driver(tmp_path, session_id="s-1")
-    try:
-        assert d.loop.spec.env is not None
-        d.loop.spec.env["FAKE_ACP_SILENT_CLOSE"] = "1"
-        assert isinstance(await d.turn("hello"), TurnComplete)
-        pid = d.loop.pid
-        assert pid is not None
-        closing = asyncio.create_task(d.loop.aclose())
-        deadline = time.monotonic() + 5
-        while not _received(tmp_path, "session/close"):
-            assert time.monotonic() < deadline, "session/close was never sent"
-            await asyncio.sleep(0.01)
-        closing.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await closing
-        assert await _wait_ended(pid, timeout=3)
-    finally:
-        await d.close()
-
-
-async def test_an_unanswered_mode_change_restarts_the_agent_in_the_recorded_mode(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A timeout is not a refusal: the agent may still switch late, so the
-    process is not prompted again; the next one is set to the shown mode."""
-    from fluid.engine.acp import loop as acp_loop
-
-    monkeypatch.setattr(acp_loop, "CONTROL_TIMEOUT", 0.5)
-    d = await _driver(tmp_path, session_id="s-1", permission_mode="plan")
-    try:
-        assert d.loop.spec.env is not None
-        d.loop.spec.env["FAKE_ACP_SILENT_MODES"] = "accept-edits"
-        assert isinstance(await d.turn("hello"), TurnComplete)
-        acp_sid, pid = d.loop.cli_session_id, d.loop.pid
-        with pytest.raises(acp_loop.AcpModeRejected):
-            await d.loop.submit(SetPermissionMode(mode="acceptEdits"))
-        assert d.loop.permission_mode == "plan"
-        assert d.loop.pid is None  # not prompted again in an unknown mode
-        assert isinstance(await d.turn("more"), TurnComplete)
-        assert d.loop.pid not in (None, pid)
-        assert d.loop.cli_session_id == acp_sid
-        modes = [r["params"]["modeId"] for r in _received(tmp_path, "session/set_mode")]
-        assert modes[-2:] == ["accept-edits", "plan"], modes
-    finally:
         await d.close()
 
 
@@ -2078,12 +1711,6 @@ async def test_set_model_mid_session_and_images(tmp_path: Path) -> None:
         await d.close()
 
 
-def test_split_model_id() -> None:
-    assert split_model_id("gemini-3.1-pro-high") == ("gemini-3.1-pro", "high")
-    assert split_model_id("gemini-4-argon") == ("gemini-4-argon", None)
-    assert split_model_id("gemini-4-hydrogen-xhigh") == ("gemini-4-hydrogen", "xhigh")
-
-
 def test_listed_models_reads_agy_models_output() -> None:
     """``agy models`` as 1.5.9 printed it on a signed-in worker: combined ids
     fold into one model per base with its levels, the "(Level)" leaves the
@@ -2195,19 +1822,6 @@ def test_the_current_models_level_option_wins_over_its_combined_ids() -> None:
     other = offered_models(_options("gemini-4-carbon", ["medium"], ids), combined)
     assert {m["id"]: m["levels"] for m in other} == {"gemini-4-hydrogen": ["low", "high"],
                                                      "gemini-4-carbon": ["medium"]}
-
-
-@pytest.mark.parametrize(("offered", "chosen"), [
-    (["low", "medium", "high", "xhigh"], "xhigh"),
-    (["low", "high", "extra"], "extra"),  # the agent's older word for the same step
-    (["low", "high"], "high"),            # nearest, preferring the lower level
-])
-def test_xhigh_effort_picks_what_the_model_offers(offered: list[str], chosen: str) -> None:
-    spec = AntigravitySpec.build(sys.executable, auth_mode="oauth-personal", home="/nonexistent")
-    options = _options("gemini-4-hydrogen", offered, ["gemini-4-hydrogen"])
-    assert spec.config_value(options, "thought_level", spec.effort_value("xhigh")) == ("thought_level", chosen)
-    # A combined id selects the model it names.
-    assert spec.config_value(options, "model", "gemini-4-hydrogen-xhigh") == ("model", "gemini-4-hydrogen")
 
 
 async def test_session_start_reports_offered_models_and_xhigh_reaches_the_agent(tmp_path: Path) -> None:

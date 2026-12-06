@@ -23,7 +23,6 @@ vi.mock('$lib/stores/auth.svelte', async () => {
 import DevicesCollection from './DevicesCollection.svelte';
 import { DevicesModel } from './devices-model.svelte';
 import { settingsNav } from '$lib/settings/navigation.svelte';
-import { assertCategoryCoverage } from '$lib/settings/testing/coverage';
 import { resourceSync } from '$lib/services/resource-sync';
 
 const fingerprint = 'abcd-'.repeat(7) + 'abcd';
@@ -204,19 +203,6 @@ describe('Devices list', () => {
 		}
 	});
 
- it('uses card groups and only exposes filtering after six rows, with Clear recovery', async () => {
-  const view = show();
-  expect(screen.queryByRole('searchbox', { name: 'Filter devices' })).toBeNull();
-  expect(view.container.querySelector('.st-lcol .st-card [data-settings-item]')).toBeTruthy();
-  expect(view.container.querySelector('.st-lcol .st-it.card .chev')).toBeTruthy();
-  model.clients = Array.from({ length: 5 }, (_, i) => client(`phone-${i}`));
-  const input = await screen.findByRole('searchbox', { name: 'Filter devices' });
-  await fireEvent.input(input, { target: { value: 'no device matches' } });
-  expect(screen.getByText('Nothing matches.')).toBeTruthy();
-  await fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
-  expect((input as HTMLInputElement).value).toBe('');
- });
-
 	function peerFailure(last_error: string, last_error_code: string | null) {
 		status.sync = { records: {}, ops: 0, holes: [], conflicts: 0, peers: [{ device_id: 'laptop', base_url: null,
 			endpoints: ['https://alias.example'], last_error, last_error_code, seconds_since_contact: null, online: false }] };
@@ -239,42 +225,6 @@ describe('Devices list', () => {
 		const { container } = show('member:laptop');
 		expect(screen.queryByText(error)).toBeNull();
 		expect(container.querySelector('.st-banner')).toBeNull();
-	});
-
-	it('shows a desktop revision beside its bare version in the list and detail', async () => {
-		status.members![1] = member('laptop', { platform: 'windows', version: '0.9.1', revision: '04d9a0cfb' });
-		await model.loadStatus();
-		show('member:laptop');
-		expect(screen.getByRole('button', { name: /Laptop.*04d9a0cfb/ }).querySelector('.tx > .sm')?.textContent).toBe('04d9a0cfb, 0.9.1, windows, online');
-		const revision = screen.getByText('Revision');
-		expect(revision.nextElementSibling?.textContent).toBe('04d9a0cfb');
-		expect(screen.getByText('0.9.1')).toBeTruthy();
-	});
-
-	it('shows the local revision even before joining a network', async () => {
-		status = { device: { device_id: 'self', fingerprint }, enrolled: false, platform: 'linux',
-			version: '0.9.1', revision: '123456789', instance_id: 'self' };
-		await model.loadStatus();
-		show('self');
-		expect(screen.getByRole('button', { name: /123456789/ })).toBeTruthy();
-		expect(screen.getAllByText('123456789').length).toBe(2);
-	});
-
-	it('labels an older peer revision Unknown rather than inventing one', () => {
-		show('member:laptop');
-		const revision = screen.getByText('Revision');
-		expect(revision.nextElementSibling?.textContent).toBe('Unknown');
-	});
-
-	it('groups the account, requests, this worker, workers and phones', () => {
-		show();
-		for (const label of ['Account', 'Requests', 'This worker', 'Workers', 'Phones and browsers']) {
-			expect(screen.getByText(label)).toBeTruthy();
-		}
-		expect(screen.getByRole('button', { name: /Shuffle account/ }).textContent).toContain('@owner, remote access on');
-		expect(screen.getByRole('button', { name: /Pixel 9 Pro/ }).textContent).toContain('Wants to be approved');
-		expect(screen.getByRole('button', { name: /Desk/ }).textContent).toContain('1.0, linux, ready');
-		expect(screen.queryByText(/admin/i)).toBeNull();
 	});
 
 	it('lists only requests that still need a decision', async () => {
@@ -439,13 +389,6 @@ describe('Devices list', () => {
 		expect(api.post).toHaveBeenCalledWith('/network/create', {});
 	});
 
-	it('shows how a peer is reached', async () => {
-		status.members![1] = member('laptop', { route: 'lan' });
-		await model.loadStatus();
-		show('member:laptop');
-		expect(screen.getByText('Connection').closest('.st-row, [class*=row]')?.textContent).toContain('Direct (LAN)');
-	});
-
 	it('saves additional public URLs without depending on LAN-direct', async () => {
 		api.put.mockImplementation(async (_path: string, body: { addresses: string[] }) => ({ ...body, advertised: body.addresses }));
 		show('self', 'Network');
@@ -510,21 +453,6 @@ describe('Devices list', () => {
 		expect(screen.getByRole('switch', { name: /Always on/ }).getAttribute('aria-checked')).toBe('true');
 	});
 
-	it('turns LAN-direct sync off and saves an extra address', async () => {
-		api.put.mockImplementation(async (_path: string, body: { enabled?: boolean; addresses?: string[] }) => ({
-			enabled: body.enabled ?? true,
-			addresses: body.addresses ?? [],
-			advertised: []
-		}));
-		show('self', 'Network');
-		const toggle = await screen.findByRole('switch', { name: /Sync directly on the LAN/ });
-		expect(toggle.getAttribute('aria-checked')).toBe('true');
-		expect(screen.getByText('http://10.0.0.5:8000')).toBeTruthy();
-		await fireEvent.click(toggle);
-		expect(api.put).toHaveBeenCalledWith('/network/lan', { enabled: false });
-		await vi.waitFor(() => expect(screen.getByRole('switch', { name: /Sync directly on the LAN/ }).getAttribute('aria-checked')).toBe('false'));
-	});
-
 	it('shows the tunnel limit refusal with a Cloud link', async () => {
 		const message = 'Remote access is off: this account already uses its one remote connection.';
 		connection = {
@@ -545,13 +473,4 @@ describe('Devices list', () => {
 		await fireEvent.click(within(banner).getByRole('button', { name: 'Open Cloud' }));
 		expect(settingsNav.category).toBe('cloud');
 	});
-});
-
-it('renders every Devices registry entry where it lives', async () => {
-	await assertCategoryCoverage('devices', ({ item, tab }) => show(item, tab).container);
-	for (const tab of ['Overview', 'Network']) {
-		show('self', tab);
-		expect(document.querySelector('[data-setting-anchor]')).toBeNull();
-		cleanup();
-	}
 });

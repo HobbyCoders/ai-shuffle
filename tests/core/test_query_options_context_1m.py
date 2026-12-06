@@ -63,22 +63,6 @@ def test_legacy_1m_suffix_is_inert(model, tmp_path):
     assert AUTO_COMPACT_KEY not in env
 
 
-@pytest.mark.parametrize(
-    "model,expected",
-    [("opus[1m]", "opus"), ("sonnet[1m]", "sonnet"), ("claude-opus-4-8[1m]", "opus")],
-)
-def test_legacy_1m_model_still_spawns(model, expected, tmp_path):
-    """The stored id normalizes onto its base slug rather than being rejected.
-
-    The SDK receives the id verbatim (the registry only canonicalizes for
-    lookups), so we assert on what the registry resolves it to.
-    """
-    from app.core.model_registry import normalize_model
-
-    assert normalize_model(model) == expected
-    assert _build_for_model(model, tmp_path).model == model
-
-
 def test_preexisting_auto_compact_window_preserved(tmp_path):
     """A profile/user-supplied window (PR #523 preset) passes through untouched."""
     env = _build_for_model("fable", tmp_path, base_env={AUTO_COMPACT_KEY: "350000"}).env

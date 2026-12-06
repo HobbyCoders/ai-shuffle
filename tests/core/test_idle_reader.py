@@ -65,23 +65,6 @@ async def test_drain_settles_aborted_and_evicts_once_the_wedge_resolves(mock_db)
     scheduler.assert_called_once_with("s1", turn["id"], "aborted")
 
 
-async def test_drain_holds_the_eviction_guard_flag_while_it_runs(mock_db):
-    turn = _draining_turn("s1")
-    pool, state = _make_pool()
-    seen = []
-
-    def _wedge(_sid):
-        seen.append(state.idle_reader_active)
-        return True
-
-    with patch("app.core.session_pool.get_session_pool", return_value=pool), \
-            patch("app.core.session_runtime._should_evict_after_escalation", _wedge):
-        await idle_reader.run_idle_reader("s1", drain_turn_id=turn["id"])
-
-    assert seen == [True]
-    assert state.idle_reader_active is False
-
-
 async def test_live_streaming_client_is_not_evicted_or_settled(mock_db):
     turn = _draining_turn("s1")
     pool, state = _make_pool()

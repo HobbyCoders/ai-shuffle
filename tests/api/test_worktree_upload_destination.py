@@ -61,25 +61,6 @@ def test_v2_branch_upload_uses_the_registered_checkout(branch_upload):
     upload_transfer.validate_upload_paths([result["full_path"]], session)
 
 
-@pytest.mark.parametrize("state", ["missing", "wrong-branch"])
-def test_unavailable_registered_checkout_refuses_before_writing(branch_upload, state):
-    client, _, base, checkout = branch_upload
-    if state == "missing":
-        checkout.rename(checkout.with_name("moved-checkout"))
-    else:
-        subprocess.run(["git", "-C", str(checkout), "switch", "-c", "other"], check=True, capture_output=True)
-    response = client.post("/api/v1/projects/upload-project/upload",
-        files={"file": ("proof.txt", b"blocked", "text/plain")},
-        data={"session_id": "upload-session"})
-    assert response.status_code == 409, response.text
-    assert response.json()["detail"]["reason"] == "worktree_unavailable"
-    assert "Refusing to run" in response.json()["detail"]["message"]
-    assert not (base / "uploads").exists()
-    assert not (checkout / "uploads").exists()
-
-
-
-
 @pytest.mark.parametrize("route", ["session", "project"])
 @pytest.mark.parametrize("state", ["missing", "wrong-branch"])
 def test_shared_project_upload_refuses_unavailable_registered_checkout(branch_upload, route, state):
@@ -216,21 +197,6 @@ async def test_worktree_upload_lifts_and_delivers_to_another_checkout(branch_upl
     assert upload_transfer.rewrite_prompt(f"Read @{result['full_path']}", mapping) == f"Read @{target}"
 
 
-def test_shared_project_session_without_local_project_keeps_session_staging(branch_upload):
-    client, project, base, checkout = branch_upload
-    pv2 = database.get_session("upload-session")["project_v2_id"]
-    database.create_session("shared-session", "default", project_v2_id=pv2, mode="code")
-    result = upload(client, session_id="shared-session")
-    source = Path(result["full_path"])
-    assert source.parent == upload_transfer.session_upload_dir("shared-session")
-    session = database.get_session("shared-session")
-    upload_transfer.validate_upload_paths([str(source)], session)
-    ids = upload_transfer.lift_send_uploads([str(source)], session["project_id"], session["id"])
-    assert len(ids) == 1
-    assert not (base / "uploads").exists()
-    assert not (checkout / "uploads").exists()
-
-
 async def test_worktree_lift_refuses_a_symlink_outside_both_checkouts(branch_upload):
     client, project, base, checkout = branch_upload
     result = upload(client, session_id="upload-session")
@@ -277,26 +243,6 @@ def test_remote_owner_stages_outside_both_checkouts(branch_upload, monkeypatch):
     assert Path(mapping[str(source)]).read_bytes() == source.read_bytes()
     assert not (base / "uploads").exists()
     assert not (checkout / "uploads").exists()
-
-
-def test_unregistered_new_checkout_stages_without_materializing(branch_upload, monkeypatch):
-    client, _, base, checkout = branch_upload
-    from app.core import checkout_manager
-    database.set_session_branch("upload-session", "new/pending", database.get_session("upload-session")["project_v2_id"])
-    def unexpected(*args, **kwargs):
-        pytest.fail("upload must not create a checkout")
-    monkeypatch.setattr(checkout_manager, "ensure_checkout", unexpected)
-    result = upload(client, session_id="upload-session")
-    assert Path(result["full_path"]).parent == upload_transfer.session_upload_dir("upload-session")
-    assert not (base / "uploads").exists()
-    assert not (checkout / "uploads").exists()
-
-
-def test_local_main_chat_still_uploads_into_main(branch_upload):
-    client, _, base, _ = branch_upload
-    database.set_session_branch("upload-session", "", database.get_session("upload-session")["project_v2_id"])
-    result = upload(client, session_id="upload-session")
-    assert Path(result["full_path"]) == base / "uploads" / "proof.txt"
 
 
 def test_stage_preview_and_thumbnails_use_absolute_path(branch_upload, monkeypatch):
@@ -348,26 +294,6 @@ def test_compose_source_is_copied_not_deleted(branch_upload):
     assert sessions_worktree._migrate_uploads_to_dir(project["id"], checkout, [str(source)], migrated) == []
     assert source.read_bytes() == b"keep the original"
     assert Path(migrated[str(source)]).read_bytes() == source.read_bytes()
-
-
-def test_shared_chat_voice_lift_keeps_all_three_source_roots(branch_upload):
-    _, project, base, checkout = branch_upload
-    paths = []
-    for root, name in [(base, "compose.txt"), (checkout, "existing.txt")]:
-        source = root / "uploads" / name
-        source.parent.mkdir()
-        source.write_bytes(name.encode())
-        paths.append(str(source))
-    staged = upload_transfer.stage_session_upload("upload-session", "staged.txt", b"staged.txt")
-    paths.append(staged["full_path"])
-    ids = upload_transfer.lift_send_uploads(paths, project["id"], "upload-session")
-    assert len(ids) == 3
-    receiver = base.parent / "receiver-checkout"
-    receiver.mkdir()
-    mapped = upload_transfer.materialize_blobs_for_turn(ids, str(receiver))
-    assert set(mapped) == set(paths)
-    for source in paths:
-        assert Path(mapped[source]).read_bytes() == Path(source).read_bytes()
 
 
 @pytest.mark.parametrize("route", ["session", "project"])

@@ -22,7 +22,7 @@ import pytest
 from fluid.engine.claude_mod_compaction import COMPACT_PATH
 from fluid.engine.delegated import DelegatedLoop
 from fluid.store.base import MemoryStore
-from fluid.tools.mcp.bundled_server import BridgeWork, JsonHttpRoute, serve_registry_socket
+from fluid.tools.mcp.bundled_server import BridgeWork, serve_registry_socket
 from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
 
 
@@ -66,33 +66,6 @@ def _blocking_registry(release: asyncio.Event, ran: list[str]) -> ToolRegistry:
         effect,
     )
     return reg
-
-
-async def test_a_compaction_post_counts_while_answered_and_clears_after(sock_dir):
-    release = asyncio.Event()
-    work = BridgeWork()
-
-    async def route(body: Any) -> dict[str, Any]:
-        await release.wait()
-        return {"skip": "x"}
-
-    path = os.path.join(sock_dir, "b.sock")
-    server = await serve_registry_socket(
-        ToolRegistry(), path, token="tool-token", http_token="mod-token",
-        http_routes={COMPACT_PATH: JsonHttpRoute(route, 1 << 20)}, work=work,
-    )
-    try:
-        reader, writer = await asyncio.open_unix_connection(path)
-        writer.write(_post({"v": 1}, "mod-token"))
-        await writer.drain()
-        await _until(lambda: work.oldest_age() is not None)
-        release.set()
-        assert b"200" in await reader.readline()
-        await _until(lambda: work.oldest_age() is None)
-        writer.close()
-    finally:
-        server.close()
-        await server.wait_closed()
 
 
 async def test_an_open_connection_between_calls_is_not_work(sock_dir):

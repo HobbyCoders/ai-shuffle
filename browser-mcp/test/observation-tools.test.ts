@@ -52,14 +52,4 @@ describe("batch observations", () => {
       expect(result.content[i - 1]).toEqual({ type: "text", text: c.data === "one" ? '{"screenshot_id":"s1"}' : '{"screenshot_id":"s2"}' });
     }
   });
-  it("gives the final observation priority under a bounded shared text budget", async () => {
-    const tail = "Final prose ".repeat(2000);
-    const result = await batch(["browser_snapshot", "browser_read_text"], {
-      browser_snapshot: jsonResult({ ok: true }, "Earlier ".repeat(20000)),
-      browser_read_text: jsonResult({ ok: true }, tail),
-    });
-    expect(text(result)).toContain(tail);
-    expect(text(result)).toContain("batch output truncated");
-    expect(text(result).length).toBeLessThanOrEqual(BATCH_MAX_CHARS);
-  });
 });

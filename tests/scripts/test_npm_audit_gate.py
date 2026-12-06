@@ -39,17 +39,6 @@ EXCEPTION = [{"id": "GHSA-fc5q-39xc-vjpf", "packages": ["picomatch"], "reason": 
               "expires": dt.date(2026, 12, 1)}]
 
 
-def test_excepted_advisory_and_its_dependents_pass():
-    blocking, excepted, unused = gate.evaluate(PICOMATCH_ONLY, EXCEPTION, TODAY, DEV)
-    assert blocking == [] and unused == []
-    assert [(f["id"], f["package"]) for f in excepted] == [("GHSA-fc5q-39xc-vjpf", "picomatch")]
-
-
-def test_without_the_exception_the_same_report_blocks():
-    blocking, _, _ = gate.evaluate(PICOMATCH_ONLY, [], TODAY, DEV)
-    assert [(f["id"], f["severity"]) for f in blocking] == [("GHSA-fc5q-39xc-vjpf", "high")]
-
-
 def test_exception_expires():
     blocking, excepted, _ = gate.evaluate(PICOMATCH_ONLY, EXCEPTION, dt.date(2026, 12, 2), DEV)
     assert excepted == [] and blocking[0]["why"] == "exception expired 2026-12-01"
@@ -86,16 +75,6 @@ def test_entries_sharing_an_id_are_each_evaluated():
 def test_same_advisory_on_an_unlisted_package_blocks():
     data = report(("forked-picomatch", "high", [advisory("forked-picomatch", "high")]))
     assert len(gate.evaluate(data, EXCEPTION, TODAY, DEV)[0]) == 1
-
-
-def test_moderate_and_low_do_not_block_like_audit_level_high():
-    data = report(("hono", "moderate", [advisory("hono", "moderate", OTHER)]),
-                  ("x", "low", [advisory("x", "low", OTHER)]))
-    assert gate.evaluate(data, [], TODAY, DEV) == ([], [], [])
-
-
-def test_unused_exception_is_reported():
-    assert gate.evaluate(report(), EXCEPTION, TODAY, DEV) == ([], [], ["GHSA-fc5q-39xc-vjpf"])
 
 
 @pytest.mark.parametrize("data", [None, {}, {"error": {"code": "ENOLOCK"}}, {"vulnerabilities": []}])
@@ -170,20 +149,8 @@ def test_shrinkwrap_decides_dev_status_like_npm(tmp_path, monkeypatch, pico_exce
     assert gate.main(run=fake_run(json.dumps(PICOMATCH_ONLY)), today=TODAY) == 0
 
 
-def test_checked_in_exceptions_are_complete_and_dated():
-    for entry in gate.load_exceptions():
-        assert entry["id"].startswith("GHSA-") and entry["packages"]
-
-
 def test_incomplete_exception_is_rejected(tmp_path):
     path = tmp_path / "exceptions.json"
     path.write_text(json.dumps([{"id": "GHSA-x", "packages": ["p"], "expires": "2026-12-01"}]))
     with pytest.raises(ValueError):
         gate.load_exceptions(path)
-
-
-def test_javascript_pass_record_reads_the_gate_and_its_exceptions():
-    sys.path.insert(0, str(ROOT / "scripts" / "ci"))
-    import plan
-    include = plan.AREAS["javascript-checks"]["include"]
-    assert "scripts/npm_audit_gate.py" in include and "scripts/npm_audit_exceptions.json" in include

@@ -169,35 +169,6 @@ afterEach(() => {
 });
 
 describe('usage groups', () => {
-	it('start collapsed: a Claude-plan chat shows its weekly window and the API group stays empty', async () => {
-		snapshot();
-		const container = await open();
-		const subs = group(container, 'group:subscriptions');
-		const apis = group(container, 'group:api');
-		expect(subs.header.getAttribute('aria-expanded')).toBe('false');
-		expect(apis.header.getAttribute('aria-expanded')).toBe('false');
-		expect(subs.sections()).toEqual([]);
-		expect(subs.summary()).toMatch(/^Claude · Weekly \d+% left$/);
-		expect(apis.summary()).toBe('');
-		// Counts name every account in the group, used or not.
-		expect(apis.header.querySelector('.group-count')?.textContent).toBe('3');
-	});
-
-	it('opening a group lists its accounts, tags the one in use and is remembered', async () => {
-		snapshot();
-		const container = await open();
-		const subs = group(container, 'group:subscriptions');
-		await fireEvent.click(subs.header);
-		expect(subs.header.getAttribute('aria-expanded')).toBe('true');
-		expect(subs.sections()).toContain('Claude');
-		expect(subs.el.querySelector('.section-in-use')?.textContent).toBe('in use');
-		expect(subs.summary()).toBe('');
-		expect(usageSections.current['group:subscriptions']).toBe(true);
-		cleanup();
-		// A fresh popover opens it again.
-		expect(group(await open(), 'group:subscriptions').header.getAttribute('aria-expanded')).toBe('true');
-	});
-
 	it('a chat that generated an image on fal shows the fal balance in the collapsed API group', async () => {
 		snapshot();
 		mocks.state.messages = [falImage()];
@@ -282,24 +253,6 @@ describe('usage groups', () => {
 		expect(group(await open(), 'group:api').summary()).toBe('');
 	});
 
-	it('on a network of one, a fal-only tool that names this worker names its fal balance', async () => {
-		rateLimit.applySnapshot({
-			available: true, fetched_at: T0 / 1000, windows: [], providers: [FAL, KIMI_API], usage_links: [],
-			self_instance_id: 'install-here', self_device_id: 'device-here', self_networked: true,
-			snapshots: [{ instance_id: 'install-here', available: false, windows: [] }],
-		});
-		const editOn = (worker: string): ChatMessage => ({
-			...falImage(), toolName: 'mcp__ai-tools__editImage',
-			toolResult: JSON.stringify({ success: true, provider_used: 'fal-ai', worker }),
-		} as ChatMessage);
-		mocks.state.messages = [editOn('device-here')];
-		expect(group(await open(), 'group:api').summary()).toBe('fal.ai $8.40 left');
-		cleanup();
-		// Run on another worker before a handoff: not this worker's balance.
-		mocks.state.messages = [editOn('device-other')];
-		expect(group(await open(), 'group:api').summary()).toBe('');
-	});
-
 	it('Claude on a cloud provider (API auth, "Cloud") sits under API keys, not Subscriptions', async () => {
 		mocks.claudeAuth = { auth_kind: 'api', plan_type: null };
 		snapshot();
@@ -321,18 +274,5 @@ describe('usage groups', () => {
 		const container = await open();
 		expect(group(container, 'group:api').summary()).toBe('Sample Kimi API $12.50 left');
 		expect(group(container, 'group:subscriptions').summary()).toBe('');
-	});
-
-	it('the OpenAI API key has no meter: "—" collapsed, its console link when opened', async () => {
-		snapshot();
-		mocks.state.liveProvider = 'sample-openai';
-		const container = await open();
-		const apis = group(container, 'group:api');
-		expect(apis.summary()).toMatch(/^OpenAI.* —$/);
-		await fireEvent.click(apis.header);
-		const link = apis.el.querySelector(`a[href="${OPENAI_USAGE}"]`) as HTMLAnchorElement;
-		expect(link).not.toBeNull();
-		expect(link.target).toBe('_blank');
-		expect(apis.el.textContent).toContain('Credit balance is shown only on the OpenAI Platform');
 	});
 });

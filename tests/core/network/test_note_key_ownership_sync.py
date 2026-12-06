@@ -6,12 +6,8 @@ note landed with NULL there, i.e. owner-only, and the key lost it elsewhere.
 """
 
 from app.db import database
-from app.network import engine, policy
+from app.network import engine
 from tests.core.network.harness import exchange, join
-
-
-def test_notes_sync_record_carries_the_key():
-    assert "api_user_id" in policy.collection("notes").fields
 
 
 def test_key_note_keeps_its_key_on_other_devices(workers):

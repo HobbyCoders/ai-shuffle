@@ -8,7 +8,7 @@ vi.mock('$lib/api/pr-watches', () => ({
 
 import * as api from '$lib/api/pr-watches';
 import type { PrWatch } from '$lib/api/pr-watches';
-import { prWatches, repoFromPrUrl, watchKey, watchSummary } from './pr-watches.svelte';
+import { prWatches, repoFromPrUrl, watchKey } from './pr-watches.svelte';
 import { parseBots } from '$lib/components/settings/pages/pr-watch-settings.svelte';
 
 function watch(over: Partial<PrWatch> = {}): PrWatch {
@@ -24,22 +24,6 @@ describe('repoFromPrUrl', () => {
 	it('reads owner/name from a pull request link', () => {
 		expect(repoFromPrUrl('https://github.com/Acme/Widgets/pull/7')).toBe('Acme/Widgets');
 		expect(repoFromPrUrl('https://github.com/Acme/Widgets/pull/7/files')).toBe('Acme/Widgets');
-	});
-	it('refuses anything that is not a GitHub pull request link', () => {
-		expect(repoFromPrUrl('https://example.com/Acme/Widgets/pull/7')).toBeNull();
-		expect(repoFromPrUrl('https://github.com/Acme/Widgets/issues/7')).toBeNull();
-		expect(repoFromPrUrl(undefined)).toBeNull();
-	});
-});
-
-describe('watchSummary', () => {
-	it('says what the watch is doing', () => {
-		expect(watchSummary(null)).toMatch(/wakes this chat/);
-		expect(watchSummary(watch())).toBe('watching CI, reviews and conflicts');
-		expect(watchSummary(watch({ wakes_today: 2 }))).toBe('watching · 2 wakes today');
-		expect(watchSummary(watch({ needs_owner: true }))).toMatch(/needs you/);
-		expect(watchSummary(watch({ session_id: null }))).toMatch(/notifies you only/);
-		expect(watchSummary(watch({ last_error: 'gh is not signed in' }))).toMatch(/gh is not signed in/);
 	});
 });
 

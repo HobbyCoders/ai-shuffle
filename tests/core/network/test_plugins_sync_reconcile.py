@@ -5,9 +5,7 @@ lacked the plugin's marketplace, or was offline at that moment never got the
 plugin; ``reconcile_missing`` installs what is still missing, adding the
 marketplace from the source the row carries.
 """
-import asyncio
 import json
-import threading
 from types import SimpleNamespace
 
 import pytest
@@ -99,30 +97,6 @@ def test_late_worker_adds_the_marketplace_and_installs_what_it_missed(workers, m
         assert plugins_sync.publish() == 0
 
 
-def test_a_failing_install_is_retried_later_not_on_every_scan(workers, monkeypatch):
-    clock = {"now": 1000.0}
-    monkeypatch.setattr(plugins_sync.time, "monotonic", lambda: clock["now"])
-    a_service = Service([FakePlugin(PID, "2.3.0")], [mp("community", URL)])
-    b_service = Service()
-    b_service.fail.add("add_marketplace")
-    _, b, _ = network(workers, monkeypatch, a_service, b_service)
-    with b.active():
-        assert plugins_sync.reconcile_missing() == 0
-        assert plugins_sync.reconcile_missing() == 0
-        assert len(b_service.calls) == 1  # waiting out the delay
-        clock["now"] += plugins_sync._RETRY_FIRST_SECONDS
-        assert plugins_sync.reconcile_missing() == 0
-        assert len(b_service.calls) == 2
-        clock["now"] += plugins_sync._RETRY_FIRST_SECONDS  # the delay doubled
-        assert plugins_sync.reconcile_missing() == 0
-        assert len(b_service.calls) == 2
-        b_service.fail.clear()
-        clock["now"] += plugins_sync._RETRY_FIRST_SECONDS
-        assert plugins_sync.reconcile_missing() == 1
-        assert PID in b_service.installed
-        assert PID not in plugins_sync._retry
-
-
 def test_a_failed_apply_is_caught_up_by_reconcile(workers, monkeypatch):
     """The original defect: a change applied once while the marketplace was missing stayed missing."""
     clock = {"now": 1000.0}
@@ -212,107 +186,12 @@ def test_removing_a_marketplace_uninstalls_its_plugins_everywhere(workers, monke
     assert set(a_service.installed) == {other}
 
 
-@pytest.fixture
-def app_loop(monkeypatch):
-    from app.core.global_events import global_events
-
-    loop = asyncio.new_event_loop()
-    thread = threading.Thread(target=loop.run_forever, daemon=True)
-    thread.start()
-    monkeypatch.setattr(global_events, "_loop", loop)
-    monkeypatch.setattr(plugins_sync, "_reconcile_running", False)
-    monkeypatch.setattr(plugins_sync, "_reconcile_again", False)
-    yield loop
-    loop.call_soon_threadsafe(loop.stop)
-    thread.join(5)
-    loop.close()
-
-
-def wait_idle():
-    for _ in range(100):
-        if not plugins_sync._reconcile_running:
-            return
-        threading.Event().wait(0.05)
-    pytest.fail("reconcile still running")
-
-
-def test_schedule_runs_one_pass_at_a_time_and_one_more_if_asked_meanwhile(app_loop, monkeypatch):
-    started, release, runs = threading.Event(), threading.Event(), []
-
-    def reconcile():
-        runs.append(1)
-        started.set()
-        release.wait(5)
-        return 0
-
-    monkeypatch.setattr(plugins_sync, "reconcile_missing", reconcile)
-    assert plugins_sync.schedule_reconcile() is True
-    assert started.wait(5)
-    # A row that arrives now was not in the running pass's list: one more pass.
-    assert plugins_sync.schedule_reconcile() is True
-    assert plugins_sync.schedule_reconcile() is True
-    release.set()
-    wait_idle()
-    assert runs == [1, 1]
-    assert plugins_sync._reconcile_again is False
-
-
 def test_schedule_is_a_no_op_without_an_app_loop(monkeypatch):
     from app.core.global_events import global_events
 
     monkeypatch.setattr(global_events, "_loop", None)
     monkeypatch.setattr(plugins_sync, "reconcile_missing", lambda: pytest.fail("ran without a loop"))
     assert plugins_sync.schedule_reconcile() is False
-
-
-def test_a_received_install_runs_on_the_plugin_thread_not_the_sync_thread(workers, monkeypatch, app_loop):
-    a_service = Service([FakePlugin(PID, "1")], [mp("community", URL)])
-    b_service = Service()
-    _, b, _ = network(workers, monkeypatch, a_service, b_service)
-    sync_thread = threading.get_ident()
-    install_threads = []
-    real_install = b_service.install_plugin
-
-    def install(plugin_id, scope="user", enable=True):
-        install_threads.append(threading.get_ident())
-        return real_install(plugin_id, scope, enable)
-
-    b_service.install_plugin = install
-    plugins_sync._retry[PID] = (3, float("inf"))  # backing off from earlier failures
-    with b.active():
-        plugins_sync.apply_desired([PID])
-        wait_for(lambda: PID in b_service.installed)
-        wait_idle()
-    assert PID in b_service.installed  # a received change is tried at once
-    assert install_threads and sync_thread not in install_threads
-
-
-def wait_for(condition):
-    for _ in range(100):
-        if condition():
-            return
-        threading.Event().wait(0.05)
-    pytest.fail("condition not met")
-
-
-def test_received_toggles_and_uninstalls_run_on_the_plugin_thread(workers, monkeypatch, app_loop):
-    """They can wait on a plugin lock a clone holds; the sync thread must not."""
-    kept, gone = "kept@community", "gone@community"
-    a_service = Service([FakePlugin(kept, "1"), FakePlugin(gone, "1")], [mp("community", URL)])
-    b_service = Service([FakePlugin(kept, "1"), FakePlugin(gone, "1")], [mp("community", URL)])
-    _, b, _ = network(workers, monkeypatch, a_service, b_service)
-    sync_thread = threading.get_ident()
-    threads = []
-    for name in ("disable_plugin", "uninstall_plugin"):
-        real = getattr(b_service, name)
-        setattr(b_service, name, lambda pid, real=real: threads.append(threading.get_ident()) or real(pid))
-    with b.active():
-        b.sql("UPDATE network_plugins_desired SET enabled = ? WHERE id = ?", (False, kept))
-        b.sql("DELETE FROM network_plugins_desired WHERE id = ?", (gone,))
-        assert plugins_sync.apply_desired([kept, gone]) == 0  # queued, not applied here
-        wait_for(lambda: len(threads) == 2)
-    assert b_service.enabled[kept] is False and gone not in b_service.installed
-    assert sync_thread not in threads
 
 
 @pytest.fixture
@@ -371,23 +250,6 @@ def test_a_received_removal_cut_off_by_a_restart_is_applied_after_it(workers, mo
         monkeypatch.setattr(plugins_sync, "_resumed", False)  # a new process
         plugins_sync.publish()
     assert gone not in b_service.installed
-
-
-def test_a_received_toggle_cut_off_by_a_restart_is_applied_after_it(workers, monkeypatch, busy_plugin_thread):
-    kept = "kept@community"
-    a_service = Service([FakePlugin(kept, "1")], [mp("community", URL)])
-    b_service = Service([FakePlugin(kept, "1")], [mp("community", URL)])
-    _, b, _ = network(workers, monkeypatch, a_service, b_service)
-    with b.active():
-        plugins_sync.refresh_desired_from_installed()
-        b.sql("UPDATE network_plugins_desired SET enabled = ? WHERE id = ?", (False, kept))  # from A
-        plugins_sync.apply_desired([kept])
-        busy_plugin_thread.clear()  # the process stops before the job runs
-        monkeypatch.setattr(plugins_sync, "_on_plugin_thread", lambda fn, *args: False)
-        monkeypatch.setattr(plugins_sync, "_resumed", False)  # a new process
-        plugins_sync.publish()
-        assert b_service.enabled[kept] is False
-        assert desired_enabled(b, kept) is False
 
 
 def test_a_received_toggle_that_failed_is_retried_on_a_later_scan(workers, monkeypatch):

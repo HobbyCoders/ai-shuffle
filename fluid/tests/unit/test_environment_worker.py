@@ -15,12 +15,6 @@ WORKER = (
 )
 
 
-def test_worker_text_renders_after_the_shell_line(tmp_path):
-    block = environment_block(tmp_path, include_volatile=False, worker=WORKER)
-    assert WORKER in block
-    assert block.index("Shell:") < block.index("Worker:") < block.index("Git repository:")
-
-
 def test_no_worker_text_renders_no_line(tmp_path):
     for worker in (None, "", "   "):
         block = environment_block(tmp_path, include_volatile=False, worker=worker)

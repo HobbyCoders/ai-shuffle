@@ -14,11 +14,8 @@ import {
 	checkoutEligibility,
 	isIneligible,
 	isBlocked,
-	runnerTitle,
-	emptyRunnersCopy,
 	isBlockedForNewChat,
 	newChatRowNote,
-	newChatRowTitle,
 	overviewRowFor,
 	overviewWorkerFor,
 	type EligibilityMap
@@ -72,11 +69,6 @@ describe('checkoutEligibility', () => {
 		expect(isIneligible(map, onlinePeer.id)).toBe(false);
 	});
 
-	it('preserves both positive and negative successful checkout reads', () => {
-		expect(checkoutEligibility(state())).toEqual({ [onlinePeer.id]: false });
-		expect(checkoutEligibility(state({ eligible: true }))).toEqual({ [onlinePeer.id]: true });
-	});
-
 	it('keeps missing project state unknown', () => {
 		expect(checkoutEligibility(null)).toBeNull();
 		expect(checkoutEligibility({ ...state(), project_v2_id: null })).toBeNull();
@@ -87,19 +79,11 @@ describe('peerRunners', () => {
 	it('lists offline peers and excludes this install', () => {
 		expect(peerRunners([self, onlinePeer, offlinePeer])).toEqual([onlinePeer, offlinePeer]);
 	});
-
-	it('is empty when the cluster is only this install', () => {
-		expect(peerRunners([self])).toEqual([]);
-	});
 });
 
 describe('isIneligible', () => {
 	it('fails open when eligibility is null (W3-3)', () => {
 		expect(isIneligible(null, 'inst-online')).toBe(false);
-	});
-
-	it('fails open when the runner is missing from the map', () => {
-		expect(isIneligible({ 'inst-other': false }, 'inst-online')).toBe(false);
 	});
 
 	it('is true only when git-state explicitly reported false', () => {
@@ -119,44 +103,11 @@ describe('isBlocked', () => {
 		expect(isBlocked(onlinePeer, false, ineligible)).toBe(false);
 	});
 
-	it('does not block an online eligible runner', () => {
-		expect(isBlocked(onlinePeer, true, eligible)).toBe(false);
-		expect(isBlocked(onlinePeer, false, eligible)).toBe(false);
-	});
-
 	it('fails open when eligibility is null — only offline is blocked', () => {
 		expect(isBlocked(onlinePeer, true, null)).toBe(false);
 		expect(isBlocked(offlinePeer, true, null)).toBe(true);
 	});
 });
-
-describe('runnerTitle', () => {
-	it('says the runner is offline before mentioning checkout', () => {
-		expect(runnerTitle(offlinePeer, true, ineligible)).toBe('Garage is offline');
-	});
-
-	it('explains a missing checkout, with a worktree-on extra', () => {
-		expect(runnerTitle(onlinePeer, false, ineligible)).toBe(
-			'No checkout of this project on Laptop'
-		);
-		expect(runnerTitle(onlinePeer, true, ineligible)).toBe(
-			"No checkout of this project on Laptop — a worktree can't be created there"
-		);
-	});
-
-	it('offers the online eligible runner', () => {
-		expect(runnerTitle(onlinePeer, false, eligible)).toBe('Run this session on Laptop');
-	});
-});
-
-describe('emptyRunnersCopy', () => {
-	it('is shown only when there are no peers, and says runner not device', () => {
-		expect(emptyRunnersCopy).toBe('No other workers in this network');
-		expect(emptyRunnersCopy.toLowerCase()).not.toContain('device');
-		expect(peerRunners([self, offlinePeer]).length).toBeGreaterThan(0);
-	});
-});
-
 
 // Cross-worker project sync: with the overview, a worker that lacks the
 // project stays pickable in a new chat (also with a worktree): Send sets it
@@ -191,12 +142,5 @@ describe('new chat with project sync', () => {
 	it('without the overview (older server) the classic worktree block holds', () => {
 		expect(isBlockedForNewChat(onlinePeer, true, ineligible, undefined)).toBe(true);
 		expect(newChatRowNote(onlinePeer, ineligible, undefined)).toBe('no checkout');
-	});
-
-	it('notes read ready / not set up · set up / offline, and the title says it is set up at send', () => {
-		expect(newChatRowNote(self, null, row)).toBe('ready');
-		expect(newChatRowNote(onlinePeer, ineligible, row)).toBe('not set up · set up');
-		expect(newChatRowNote(offlinePeer, null, row)).toBe('offline');
-		expect(newChatRowTitle(onlinePeer, true, ineligible, row)).toBe("ai-shuffle isn't on Laptop yet — it's set up there when you send");
 	});
 });

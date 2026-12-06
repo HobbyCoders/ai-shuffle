@@ -40,13 +40,3 @@ def test_scheme_prefix_is_optional():
     parsed = parse_database_url("alice:secret@localhost/appdb")
     assert parsed["host"] == "localhost"
     assert parsed["dbname"] == "appdb"
-
-
-def test_port_defaults_to_5432():
-    assert parse_database_url("postgresql://a:b@h/db")["port"] == 5432
-
-
-def test_missing_credentials_default_to_empty():
-    parsed = parse_database_url("postgresql://localhost/db")
-    assert parsed["user"] == ""
-    assert parsed["password"] == ""

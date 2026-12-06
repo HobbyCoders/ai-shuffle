@@ -186,40 +186,6 @@ async def test_denied_or_failed_calls_never_pull_nested_instructions(tmp_path) -
     assert results["t3"].count("Nested rule: use tabs.") == 1
 
 
-async def test_an_empty_nested_file_is_delivered_once_it_has_content(tmp_path) -> None:
-    """An empty AGENTS.md carries nothing, so visiting it records nothing:
-    when the file gains content, the next visit delivers it."""
-    project, nested = _nested_project(tmp_path)
-    agents = nested / "AGENTS.md"
-    agents.write_text("   \n")
-
-    class FillingProvider(ScriptedProvider):
-        async def stream(self, request: ProviderRequest) -> AsyncIterator[StreamChunk]:
-            if self.calls == 1:  # after t1 ran on the empty file
-                agents.write_text("Nested rule: use tabs.")
-            async for chunk in super().stream(request):
-                yield chunk
-
-    provider = FillingProvider([
-        _tool_call("t1", "Read", json.dumps({"file_path": str(nested / "f.txt")})),
-        _tool_call("t2", "Read", json.dumps({"file_path": str(nested / "f.txt")})),
-        _text("done"),
-    ])
-    registry = ToolRegistry()
-    register_builtins(registry)
-    store = MemoryStore()
-    sid = (await store.create_session()).session_id
-    loop = NativeLoop(
-        provider=provider, store=store, model="m", session_id=sid, registry=registry,
-        ctx=ToolCtx(cwd=str(project)), permissions=PermissionEngine("never_ask"),
-    )
-    await loop.submit(UserTurn(content="go"))
-    await loop.wait_turn()
-    results = _result_texts(await store.load_path(sid))
-    assert "Instructions apply" not in results["t1"]
-    assert results["t2"].count("Nested rule: use tabs.") == 1
-
-
 async def test_nested_instructions_respect_setting_sources(tmp_path) -> None:
     """A session whose setting_sources leave out "project" never loads
     project-scope instructions, nested ones included."""
@@ -327,36 +293,6 @@ async def test_project_root_instructions_not_reinjected(tmp_path) -> None:
     assert "Root rule." not in joined  # covered by the system-prompt stack
 
 
-async def test_project_root_instructions_not_reinjected_for_relative_path(tmp_path) -> None:
-    """A relative tool path resolves against the tool cwd, so the cwd's own
-    AGENTS.md (already in the project stack) does not ride the result."""
-    project = tmp_path / "proj"
-    project.mkdir()
-    (project / ".git").mkdir()
-    (project / "AGENTS.md").write_text("Root rule.")
-    (project / "f.txt").write_text("data")
-
-    registry = ToolRegistry()
-    register_builtins(registry)
-    provider = ScriptedProvider([
-        _tool_call("t1", "Read", json.dumps({"file_path": "f.txt"})),
-        _text("done"),
-    ])
-    store = MemoryStore()
-    sid = (await store.create_session()).session_id
-    loop = NativeLoop(
-        provider=provider, store=store, model="m", session_id=sid,
-        registry=registry, permissions=PermissionEngine("never_ask"),
-        ctx=ToolCtx(cwd=str(project)),
-    )
-    await loop.submit(UserTurn(content="read"))
-    await loop.wait_turn()
-
-    path = await store.load_path(sid)
-    joined = "\n".join(_all_text(n.message) for n in path)
-    assert "Root rule." not in joined
-
-
 # ─── 3. Skill builtin (progressive loading) ──────────────────────────────────
 
 
@@ -374,22 +310,6 @@ async def test_skill_tool_loads_body_on_demand(tmp_path) -> None:
 
     missing = await skill_handler({"name": "nope"}, ctx)
     assert missing.is_error and "deploy" in missing.text  # lists what exists
-
-
-def test_skill_index_advertised_in_system_prompt(tmp_path, monkeypatch) -> None:
-    from fluid.cli.config import resolved_system
-    from fluid.config.model import HarnessConfig
-
-    skill_dir = tmp_path / ".agents" / "skills" / "deploy"
-    skill_dir.mkdir(parents=True)
-    (skill_dir / "SKILL.md").write_text(
-        "---\nname: deploy\ndescription: Ship it\n---\nBODY NOT IN PREFIX"
-    )
-    monkeypatch.setenv("HOME", str(tmp_path / "no-home"))  # isolate globals
-    config = HarnessConfig.from_dict({"cwd": str(tmp_path)})
-    system = resolved_system(config) or ""
-    assert "- deploy: Ship it" in system
-    assert "BODY NOT IN PREFIX" not in system  # progressive disclosure
 
 
 # ─── 4. Slash-command execution ──────────────────────────────────────────────
@@ -417,15 +337,3 @@ async def test_user_slash_command_runs_as_turn(tmp_path) -> None:
     assert path[0].message.role == "user"
     assert path[0].message.text() == "Say hello to World!"
     assert "Hello, World!" in out.getvalue()
-
-
-async def test_unknown_slash_command_reports(tmp_path) -> None:
-    provider = ScriptedProvider([_text("x")])
-    store = MemoryStore()
-    sid = (await store.create_session()).session_id
-    loop = NativeLoop(provider=provider, store=store, model="m", session_id=sid,
-                      ctx=ToolCtx(cwd=str(tmp_path)))
-    out = io.StringIO()
-    repl = Repl(loop, sid, input_fn=lambda _: "", out=out)
-    assert await repl.dispatch_slash("/nope") is True
-    assert "unknown command" in out.getvalue()

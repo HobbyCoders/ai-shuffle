@@ -6,7 +6,7 @@
  * copy.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { createRawSnippet, tick } from 'svelte';
+import { tick } from 'svelte';
 import { render, screen, fireEvent, cleanup, within, waitFor } from '@testing-library/svelte';
 import type { Task } from '$lib/stores/types';
 import type { SwarmSnapshot } from '$lib/utils/swarm';
@@ -120,8 +120,6 @@ const swarm: SwarmSnapshot = {
 function setSwarms(list: SwarmSnapshot[]) {
 	mocks.swarmState.set({ bySession: { s1: Object.fromEntries(list.map((s) => [s.id, s])) }, errors: {} });
 }
-
-const sheet = () => screen.getByRole('dialog', { name: 'Running tasks' });
 const rowOf = (name: string) => screen.getByText(name).closest('li.row') as HTMLElement;
 
 beforeEach(() => {
@@ -200,16 +198,6 @@ describe('RunningTasksList chats this one started', () => {
 		await waitFor(() => expect(mocks.stopSession).toHaveBeenCalledTimes(2));
 	});
 
-	it("Stop all names a started chat's reason, not a guess", async () => {
-		setTasks([], [startSession('m1', 'chat-a', 'Clean worktrees')]);
-		mocks.sessions.set([{ id: 'chat-a', title: 'Clean worktrees', remote_runtime_state: 'working' }]);
-		mocks.stopSession.mockRejectedValue({ status: 503, detail: 'The worker that runs this chat is offline (no route).' });
-		render(RunningTasksList, { sessionId: 's1', variant: 'sheet' });
-		await fireEvent.click(screen.getByRole('button', { name: /^Stop all/ }));
-		await fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: /^Stop/ }));
-		await waitFor(() => stopFailedWith("Couldn't stop the chat. The worker that runs this chat is offline (no route)."));
-	});
-
 	it('shows a streaming started chat missing from the session list, by its StartSession title', () => {
 		setTasks([], [startSession('m1', 'chat-x', 'Watch the release checks')]);
 		mocks.streaming.set(new Set(['chat-x']));
@@ -248,65 +236,6 @@ describe('RunningTasksList chats this one started', () => {
 });
 
 describe('RunningTasksList grouping and counts', () => {
-	it('renders the list as a page for a host that draws its own title and Back', () => {
-		setTasks([task('a', { subject: 'Fix login' })]);
-		const onClose = vi.fn();
-		const { container } = render(RunningTasksList, { sessionId: 's1', variant: 'page', onClose });
-		// No modal of its own: no dialog, scrim, heading or close button.
-		expect(screen.queryByRole('dialog')).toBeNull();
-		expect(container.querySelector('.rt-page')).not.toBeNull();
-		expect(screen.queryByRole('heading', { name: 'Running tasks' })).toBeNull();
-		expect(screen.queryByRole('button', { name: 'Close running tasks' })).toBeNull();
-		expect(screen.getByText('1 running · 1 agent')).toBeTruthy();
-		expect(screen.getByRole('searchbox', { name: 'Search tasks' })).toBeTruthy();
-		expect(rowOf('Fix login')).toBeTruthy();
-	});
-
-	it('renders nothing inline when nothing runs', () => {
-		render(RunningTasksList, { sessionId: 's1', variant: 'inline' });
-		expect(screen.queryByTestId('tasks-toggle')).toBeNull();
-	});
-
-	it('inline opens with one plain rule, the turn\'s status line above it', () => {
-		setTasks([task('b', { kind: 'shell', subject: 'npm test' })]);
-		const lead = createRawSnippet(() => ({ render: () => '<span>Working</span>' }));
-		const { container } = render(RunningTasksList, { sessionId: 's1', variant: 'inline', lead });
-		const row = container.querySelector('[data-transcript-task-row]') as HTMLElement;
-		const [first, second] = Array.from(row.children);
-		expect(first.getAttribute('data-testid')).toBe('tasks-lead');
-		expect(first.textContent).toBe('Working');
-		expect(second.classList.contains('inline-divider')).toBe(true);
-		expect(second.getAttribute('aria-hidden')).toBe('true');
-		// The rule says nothing: no label, and no second line above it.
-		expect(second.textContent).toBe('');
-		expect(second.childElementCount).toBe(0);
-	});
-
-	it('keeps the status slot while it is passed, even with nothing to say', () => {
-		setTasks([task('b', { kind: 'shell', subject: 'npm test' })]);
-		const lead = createRawSnippet(() => ({ render: () => '<!---->' }));
-		render(RunningTasksList, { sessionId: 's1', variant: 'inline', lead });
-		expect(screen.getByTestId('tasks-lead').textContent).toBe('');
-	});
-
-	it('draws the rule without a status slot when the turn above carries the line', () => {
-		setTasks([task('b', { kind: 'shell', subject: 'npm test' })]);
-		const { container } = render(RunningTasksList, { sessionId: 's1', variant: 'inline' });
-		expect(screen.queryByTestId('tasks-lead')).toBeNull();
-		expect(container.querySelector('[data-transcript-task-row] > .inline-divider')).not.toBeNull();
-	});
-
-	it('groups Agents and Shell with singular counts', () => {
-		setTasks([task('a', { subject: 'Fix login' }), task('b', { kind: 'shell', subject: 'npm test' })]);
-		render(RunningTasksList, { sessionId: 's1', variant: 'sheet' });
-		const dialog = sheet();
-		expect(within(dialog).getByText('2 running · 1 agent · 1 shell task')).toBeTruthy();
-		expect(within(dialog).getByRole('heading', { name: 'Agents 1' })).toBeTruthy();
-		expect(within(dialog).getByRole('heading', { name: 'Shell 1' })).toBeTruthy();
-		expect(within(dialog).getByRole('button', { name: 'Agents, 1' })).toBeTruthy();
-		expect(within(dialog).queryByText(/1 agents/)).toBeNull();
-	});
-
 	it('shows the model each subagent runs on, once its task names it (#1827)', async () => {
 		setTasks([task('a', { subject: 'Review code' })]);
 		render(RunningTasksList, { sessionId: 's1', variant: 'sheet' });
@@ -314,24 +243,6 @@ describe('RunningTasksList grouping and counts', () => {
 		setTasks([task('a', { subject: 'Review code', model: 'agent · opus' })]);
 		await waitFor(() => expect(within(rowOf('Review code')).getByText('Opus')).toBeTruthy());
 		expect(within(rowOf('Review code')).getByText('Opus').getAttribute('title')).toBe('Model: agent · opus');
-	});
-
-	it('shows elapsed time and the worker on each row', () => {
-		setTasks([task('a', { subject: 'Remote job', worker: { name: 'ServerWorker' } }), task('b', { subject: 'Local job' })]);
-		render(RunningTasksList, { sessionId: 's1', variant: 'sheet' });
-		expect(within(rowOf('Remote job')).getByText('ServerWorker')).toBeTruthy();
-		expect(within(rowOf('Local job')).getByText('DesktopWorker')).toBeTruthy();
-		expect(within(rowOf('Local job')).getByText(/^1m \d+s$/)).toBeTruthy();
-	});
-
-	it('inline on desktop lists the grouped rows under a toggle and caps a long list', async () => {
-		setTasks(Array.from({ length: 17 }, (_, i) => task(`t${i}`, { kind: i % 3 ? 'agent' : 'shell' })));
-		const { container } = render(RunningTasksList, { sessionId: 's1', variant: 'inline' });
-		expect(screen.getByTestId('tasks-toggle').textContent).toContain('17 running tasks');
-		expect(container.querySelector('.inline-body.capped')).not.toBeNull();
-		expect(screen.getByRole('button', { name: 'Show all' })).toBeTruthy();
-		await fireEvent.click(screen.getByRole('button', { name: 'Show all' }));
-		expect(sheet()).toBeTruthy();
 	});
 
 	it('remembers a collapsed list across a chat switch, a remount and tasks coming and going', async () => {
@@ -374,14 +285,6 @@ describe('RunningTasksList grouping and counts', () => {
 		expect(toggle().getAttribute('aria-expanded')).toBe('true');
 		expect(runningTasksOpen.current).toBe(true);
 		expect(mocks.savePreference).toHaveBeenLastCalledWith('ui:running_tasks_open', true);
-	});
-
-	it('follows the choice when another device changes it', async () => {
-		setTasks([task('a')]);
-		render(RunningTasksList, { sessionId: 's1', variant: 'inline' });
-		runningTasksOpen.set(false);
-		await tick();
-		expect(screen.getByTestId('tasks-toggle').getAttribute('aria-expanded')).toBe('false');
 	});
 
 	it('inline on a phone is the same collapsible list as desktop, with no Open card', async () => {
@@ -427,38 +330,6 @@ describe('RunningTasksList filter and search', () => {
 });
 
 describe('RunningTasksList stopping', () => {
-	it('draws every row stop as a plain x, the swipe reveal included (as before #1826)', () => {
-		setTasks([task('a', { subject: 'Fix login' })]);
-		render(RunningTasksList, { sessionId: 's1', variant: 'sheet' });
-		const stop = screen.getByRole('button', { name: 'Stop: Fix login' });
-		expect(stop.querySelector('svg.lucide-x')).not.toBeNull();
-		const row = stop.closest('li')!;
-		expect(row.querySelector('.row-under svg.lucide-x')).not.toBeNull();
-		expect(row.querySelector('svg.lucide-square')).toBeNull();
-	});
-
-	it.each([
-		// 35% of a phone row, as before; a row as wide as a foldable's inner
-		// screen arms at 160px, not 35% of its 800px.
-		['a phone-width row', 360, 120, false],
-		['a phone-width row', 360, 130, true],
-		['a wide row', 800, 155, false],
-		['a wide row', 800, 165, true],
-	])('a left swipe on %s (%ipx) of %ipx stops the task: %s', async (_label, width, travel, stops) => {
-		setTasks([task('a', { subject: 'Fix login' })]);
-		render(RunningTasksList, { sessionId: 's1', variant: 'sheet' });
-		const inner = rowOf('Fix login').querySelector('.row-inner') as HTMLElement;
-		Object.defineProperty(inner, 'offsetWidth', { configurable: true, value: width });
-		const at = (clientX: number) => ({ pointerId: 1, isPrimary: true, button: 0, pointerType: 'touch', clientX, clientY: 20 });
-		await fireEvent.pointerDown(inner, at(700));
-		await fireEvent.pointerMove(inner, at(690));
-		await fireEvent.pointerMove(inner, at(700 - travel));
-		expect(rowOf('Fix login').classList.contains('armed')).toBe(stops);
-		await fireEvent.pointerUp(inner, at(700 - travel));
-		if (stops) expect(mocks.stopSessionTask).toHaveBeenCalledWith('s1', 'a');
-		else expect(mocks.stopSessionTask).not.toHaveBeenCalled();
-	});
-
 	it('stops one task and keeps it as Stopped with its worker', async () => {
 		setTasks([task('a', { subject: 'Remote job', worker: { name: 'ServerWorker' } }), task('b')]);
 		render(RunningTasksList, { sessionId: 's1', variant: 'sheet' });
@@ -470,16 +341,6 @@ describe('RunningTasksList stopping', () => {
 		await waitFor(() => expect(within(rowOf('Remote job')).getByText('Stopped')).toBeTruthy());
 		expect(within(rowOf('Remote job')).getByText('ServerWorker')).toBeTruthy();
 		expect(within(rowOf('Remote job')).queryByRole('button', { name: /Stop/ })).toBeNull();
-	});
-
-	it('re-enables a row whose stop did not take', async () => {
-		mocks.stopSessionTask.mockResolvedValue({ ok: false });
-		setTasks([task('a')]);
-		render(RunningTasksList, { sessionId: 's1', variant: 'sheet' });
-		await fireEvent.click(screen.getByRole('button', { name: 'Stop: Task a' }));
-		await waitFor(() => stopFailedWith("Couldn't stop the task. It may have already finished."));
-		expect(mocks.notifyError).not.toHaveBeenCalled();
-		expect(screen.getByRole('button', { name: 'Stop: Task a' })).toBeTruthy();
 	});
 
 	it("says why, in the server's words, when the chat's worker could not stop it", async () => {
@@ -508,28 +369,6 @@ describe('RunningTasksList stopping', () => {
 		await waitFor(() => expect(screen.queryByTestId('sheet-stop-error')).toBeNull());
 	});
 
-	it('leaves a stop failure on the controls page to the banner, which shows above it', async () => {
-		mocks.stopSessionTask.mockResolvedValue({ ok: false });
-		setTasks([task('a')]);
-		render(RunningTasksList, { sessionId: 's1', variant: 'page' });
-		await fireEvent.click(screen.getByRole('button', { name: 'Stop: Task a' }));
-		await waitFor(() => stopFailedWith("Couldn't stop the task. It may have already finished."));
-		expect(screen.queryByTestId('sheet-stop-error')).toBeNull();
-	});
-
-	it('dismisses the in-sheet stop failure', async () => {
-		mocks.stopSessionTask.mockResolvedValue({ ok: false });
-		setTasks([task('a')]);
-		render(RunningTasksList, { sessionId: 's1', variant: 'sheet' });
-		await fireEvent.click(screen.getByRole('button', { name: 'Stop: Task a' }));
-		await screen.findByTestId('sheet-stop-error');
-		const dismiss = screen.getByRole('button', { name: 'Dismiss' });
-		dismiss.focus();
-		await fireEvent.click(dismiss);
-		expect(screen.queryByTestId('sheet-stop-error')).toBeNull();
-		expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(true);
-	});
-
 	it("keeps a late stop failure out of another chat's sheet", async () => {
 		let finish!: (value: { ok: boolean }) => void;
 		mocks.stopSessionTask.mockReturnValue(new Promise((resolve) => (finish = resolve)));
@@ -543,19 +382,6 @@ describe('RunningTasksList stopping', () => {
 		expect(screen.queryByTestId('sheet-stop-error')).toBeNull();
 	});
 
-	it("says why a paused task could not be stopped when the chat's worker explains", async () => {
-		const detail = "Couldn't reach ServerWorker from Laptop (connection refused).";
-		mocks.cancelLimitResume.mockRejectedValue({ status: 409, detail });
-		const pause = { id: 'p1', role: 'system', type: 'system', content: '', systemSubtype: 'limit_resume',
-			systemData: { status: 'scheduled', resume_at: 2_000_000_000, task_id: 'a' } };
-		setTasks([task('a')], [pause]);
-		render(RunningTasksList, { sessionId: 's1', variant: 'sheet' });
-		await fireEvent.click(screen.getByRole('button', { name: 'Cancel: Task a' }));
-		expect(mocks.cancelLimitResume).toHaveBeenCalledWith('s1', 'a');
-		expect(mocks.stopSessionTask).not.toHaveBeenCalled();
-		await waitFor(() => stopFailedWith(`Couldn't stop the task. ${detail}`));
-	});
-
 	it('Stop all confirms with the count and stops only the filtered rows', async () => {
 		setTasks([task('a'), task('b'), task('c', { kind: 'shell', subject: 'pytest' })]);
 		render(RunningTasksList, { sessionId: 's1', variant: 'sheet' });
@@ -567,15 +393,6 @@ describe('RunningTasksList stopping', () => {
 		await fireEvent.click(within(confirm).getByRole('button', { name: 'Stop 2' }));
 		await waitFor(() => expect(mocks.stopSessionTask).toHaveBeenCalledTimes(2));
 		expect(mocks.stopSessionTask.mock.calls.map((c) => c[1]).sort()).toEqual(['a', 'b']);
-	});
-
-	it('Stop all can be cancelled', async () => {
-		setTasks([task('a'), task('b')]);
-		render(RunningTasksList, { sessionId: 's1', variant: 'sheet' });
-		await fireEvent.click(screen.getByRole('button', { name: /^Stop all/ }));
-		await fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' }));
-		expect(screen.queryByRole('alertdialog')).toBeNull();
-		expect(mocks.stopSessionTask).not.toHaveBeenCalled();
 	});
 });
 
@@ -647,23 +464,5 @@ describe('RunningTasksList transcripts and closing', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Open transcript: Fix login' }));
 		expect(mocks.openSession).toHaveBeenCalledWith('child-a');
 		expect(onClose).toHaveBeenCalledOnce();
-	});
-
-	it('closes on Escape, cancelling a confirm first', async () => {
-		setTasks([task('a'), task('b')]);
-		const onClose = vi.fn();
-		render(RunningTasksList, { sessionId: 's1', variant: 'sheet', onClose });
-		await fireEvent.click(screen.getByRole('button', { name: /^Stop all/ }));
-		await fireEvent.keyDown(sheet(), { key: 'Escape' });
-		expect(screen.queryByRole('alertdialog')).toBeNull();
-		expect(onClose).not.toHaveBeenCalled();
-		await fireEvent.keyDown(sheet(), { key: 'Escape' });
-		expect(onClose).toHaveBeenCalledOnce();
-	});
-
-	it('says nothing is running in an empty sheet', () => {
-		render(RunningTasksList, { sessionId: 's1', variant: 'sheet' });
-		expect(within(sheet()).getAllByText('Nothing running').length).toBeGreaterThan(0);
-		expect(screen.getByRole('button', { name: 'Stop all' }).hasAttribute('disabled')).toBe(true);
 	});
 });

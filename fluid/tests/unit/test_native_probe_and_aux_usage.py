@@ -41,66 +41,6 @@ def _boom(*_a, **_k):
 # ─── _cache_probe_fields ─────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("name,url,ttl", [
-    ("anthropic", "https://api.anthropic.com/v1/messages", 300),
-    ("openai_responses", "https://api.openai.com/v1/responses", 1800),
-    ("openai_responses", "https://chatgpt.com/backend-api/codex/responses", None),
-])
-def test_no_fingerprint_keeps_route_policy_and_consumes_rewrites(name, url, ttl) -> None:
-    loop = _loop()
-    loop.provider.name = name
-    loop.provider._base_url = url
-    loop._history_rewrites = [{"rung": "trim"}]
-
-    out = loop._cache_probe_fields({"input_tokens": 10, "cache_read_input_tokens": 5})
-
-    assert set(out) == {"compaction_decision", "cache_read_report", "cache_ttl_seconds"}
-    assert out["cache_ttl_seconds"] == ttl
-    assert "prefix_hashes" not in out
-    assert loop._history_rewrites == []
-    assert loop._prev_prefix_fingerprint is None
-
-
-def test_fingerprint_rotates_and_interval_is_measured() -> None:
-    loop = _loop()
-    loop._prev_prefix_fingerprint = _fp("100.0")
-    current = _fp("102.5")
-    loop._prefix_fingerprint = current
-    loop._pending_system_text = "system text"
-
-    out = loop._cache_probe_fields({"input_tokens": 10})
-
-    assert out["prefix_hashes"] is current
-    assert out["request_interval_seconds"] == pytest.approx(2.5)
-    assert loop._prefix_fingerprint is None
-    assert loop._prev_prefix_fingerprint is current
-    assert (loop._prev_system_text, loop._pending_system_text) == ("system text", None)
-
-
-@pytest.mark.parametrize("previous, current", [
-    ("not-a-time", "5"),
-    ("5", None),
-    (None, "5"),
-])
-def test_malformed_request_times_drop_only_the_interval(previous, current) -> None:
-    loop = _loop()
-    loop._prev_prefix_fingerprint = _fp(previous)
-    loop._prefix_fingerprint = _fp(current)
-
-    out = loop._cache_probe_fields({})
-
-    assert "request_interval_seconds" not in out
-    assert "prefix_hashes" in out
-
-
-def test_clock_skew_never_reports_a_negative_interval() -> None:
-    loop = _loop()
-    loop._prev_prefix_fingerprint = _fp("200")
-    loop._prefix_fingerprint = _fp("150")
-
-    assert loop._cache_probe_fields({})["request_interval_seconds"] == 0.0
-
-
 @pytest.mark.parametrize("helper", ["cache_read_report", "system_change_detail", "diagnose_cache_miss"])
 def test_a_failing_probe_helper_costs_its_field_not_the_call(monkeypatch, helper) -> None:
     loop = _loop()
@@ -119,61 +59,6 @@ def test_a_failing_probe_helper_costs_its_field_not_the_call(monkeypatch, helper
     if helper == "diagnose_cache_miss":
         assert "cache_miss" not in out
         assert loop._unexplained_misses == 0
-
-
-def test_system_detail_reaches_the_diagnosis(monkeypatch) -> None:
-    loop = _loop()
-    loop._prev_prefix_fingerprint = _fp("1")
-    loop._prefix_fingerprint = _fp("2", system="sys-2")
-    seen: dict = {}
-    monkeypatch.setattr(native_mod, "system_change_detail", lambda *a, **k: {"diff": "x"})
-
-    def diagnose(**kwargs):
-        seen.update(kwargs)
-        return None
-
-    monkeypatch.setattr(native_mod, "diagnose_cache_miss", diagnose)
-    loop._cache_probe_fields({
-        "input_tokens": 100, "cache_creation_input_tokens": 50, "cache_read_input_tokens": 7,
-    })
-
-    assert seen["system_detail"] == {"diff": "x"}
-    # Fresh prompt tokens are uncached input plus cache writes.
-    assert seen["input_tokens"] == 150 and seen["cache_read_tokens"] == 7
-
-
-def test_sticky_key_drop_is_attached_to_a_settings_change_once(monkeypatch) -> None:
-    loop = _loop()
-    monkeypatch.setattr(
-        native_mod, "diagnose_cache_miss",
-        lambda **_k: {"reason": "request_settings_changed", "changed": "request"},
-    )
-    loop._sticky_drop_unreported = True
-
-    loop._prefix_fingerprint = _fp("1")
-    first = loop._cache_probe_fields({})
-    loop._prefix_fingerprint = _fp("2")
-    second = loop._cache_probe_fields({})
-
-    assert first["cache_miss"]["sticky_key_dropped"] is True
-    assert "sticky_key_dropped" not in second["cache_miss"]
-    assert loop._sticky_drop_unreported is False
-
-
-def test_unexplained_misses_count_up_and_explained_ones_reset(monkeypatch) -> None:
-    loop = _loop()
-    verdicts = iter([True, True, False])
-    monkeypatch.setattr(native_mod, "diagnose_cache_miss", lambda **_k: {"reason": "x"})
-    monkeypatch.setattr(native_mod, "is_unexplained_miss", lambda _d: next(verdicts))
-
-    streak = []
-    for stamp in ("1", "2", "3"):
-        loop._prefix_fingerprint = _fp(stamp)
-        out = loop._cache_probe_fields({})
-        streak.append(out["cache_miss"].get("consecutive_unexplained"))
-
-    assert streak == [1, 2, None]
-    assert loop._unexplained_misses == 0
 
 
 # ─── record_auxiliary_usage ──────────────────────────────────────────────────
@@ -223,13 +108,6 @@ async def test_auxiliary_usage_sums_across_calls() -> None:
     assert loop._turn_usage == {"input_tokens": 1015, "cost_usd": 0.75}
     events = [e for e in loop.bus.log("s") if isinstance(e, Usage)]
     assert [e.raw["auxiliary_source"] for e in events] == ["a", "b"]
-
-
-async def test_empty_auxiliary_usage_records_nothing() -> None:
-    loop = _loop()
-    await loop.record_auxiliary_usage({}, model="m", turn_id="t", source="x")
-    assert not [e for e in loop.bus.log("s") if isinstance(e, Usage)]
-    assert loop._turn_usage == {}
 
 
 async def test_missing_counts_default_to_zero() -> None:

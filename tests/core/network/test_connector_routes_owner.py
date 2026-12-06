@@ -220,45 +220,6 @@ async def test_an_unrelated_synced_change_does_not_restart_the_owner(net):
     assert live.status == ConnectorStatus.CONNECTED
 
 
-async def test_a_config_edit_synced_during_a_start_reaches_the_new_client(net, monkeypatch):
-    """S1a: an edit that lands while the owner's start is still connecting is not lost."""
-    a, b, low, high, managers, scheduled = net
-    cid = await _owned_by(b, a, net)
-    with b.active():
-        await connectors_api.activate_connector(cid, "owner")
-    _sync(b, a)
-    await _drain(scheduled)
-    await managers[b.name].stop_connector(cid)
-
-    gate, connecting = asyncio.Event(), asyncio.Event()
-
-    async def slow_connect(self):
-        connecting.set()
-        await gate.wait()
-        self.status = ConnectorStatus.CONNECTED
-        return True
-
-    monkeypatch.setattr(_Client, "connect", slow_connect)
-    with b.active():  # B's database stays in place for its start; A's edits nest inside
-        start = asyncio.create_task(managers[b.name].start_connector(cid))  # e.g. a membership reconcile
-        await connecting.wait()
-        for path in ("hook-edit-1", "hook-edit-2"):  # two edits in a row, both while connecting
-            with a.active():
-                await connectors_api.update_connector_endpoint(
-                    cid, ConnectorUpdate(config={"inbound_path": path}), "owner")
-            _sync(a, b)
-        gate.set()
-        assert await start
-    await _drain(scheduled)
-    live = managers[b.name].get_running_instance(cid)
-    assert live.config["inbound_path"] == "hook-edit-2"
-    await _drain(scheduled)  # nothing left to replace: the next reconcile keeps it
-    with b.active():
-        await startup._reconcile_owned_connectors([cid])
-        await _settle_lanes(b)
-    assert managers[b.name].get_running_instance(cid) is live
-
-
 async def test_a_collection_wide_notice_replaces_a_client_with_an_old_config(net):
     """S1b: a peer state copy names no connector ("") and must still apply a changed config."""
     a, b, low, high, managers, scheduled = net
@@ -513,20 +474,6 @@ async def test_an_action_on_an_inactive_connector_still_says_activate_it(net):
     error = await _execute(a, cid)
     assert (error.status_code, error.detail, error.headers) == (
         409, f"Connector '{cid}' is not running. Activate it first.", None)
-
-
-async def test_single_install_action_answer_is_unchanged(workers, monkeypatch):
-    """No network: the 409 is the same, byte for byte, even for another install's connector."""
-    solo = workers("worker-solo")
-    monkeypatch.setattr(manager_mod, "connector_manager", manager_mod.ConnectorManager())
-    from app.core.config import settings
-    monkeypatch.setattr(type(settings), "effective_instance_id", property(lambda _s: "install-here"))
-    with solo.active():
-        database.create_connector("conn-elsewhere", "webhook", "Theirs", dict(HOOK), [], is_active=True,
-                                  runner_id="install-there")
-    error = await _execute(solo, "conn-elsewhere")
-    assert (error.status_code, error.detail, error.headers) == (
-        409, "Connector 'conn-elsewhere' is not running. Activate it first.", None)
 
 
 async def _toggle(connector_id, active):

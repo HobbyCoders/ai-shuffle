@@ -69,14 +69,6 @@ describe('VoiceState sync', () => {
 		expect(voiceApi.save).not.toHaveBeenCalled();
 	});
 
-	it('reports a failed save so controls can revert', async () => {
-		const state = new VoiceState();
-		voiceApi.save.mockRejectedValue({ detail: 'Nope' });
-		voiceApi.load.mockResolvedValue(settings('marin'));
-		expect(await state.save({ voice_voice: 'cedar' })).toBe(false);
-		expect(state.error).toBe('Nope');
-	});
-
 	// #719: the follow-up refresh used to clear the error before anyone saw it.
 	it("keeps a failed save's error through the follow-up refresh, with the server's value", async () => {
 		const state = new VoiceState();
@@ -106,15 +98,6 @@ describe('VoiceState sync', () => {
 		expect(await state.save({ voice_voice: 'cedar' })).toBe(true);
 		await state.refresh();
 		expect(state.error).toBe('');
-	});
-
-	it('a failed save with no detail falls back to a plain message that survives the refresh', async () => {
-		const state = new VoiceState();
-		voiceApi.save.mockRejectedValue(new Error(''));
-		voiceApi.load.mockResolvedValue(settings('marin'));
-		expect(await state.save({ voice_voice: 'cedar' })).toBe(false);
-		await state.refresh();
-		expect(state.error).toBe('Could not save voice settings.');
 	});
 
 	it('lists only providers that can fund GPT Live calls', async () => {

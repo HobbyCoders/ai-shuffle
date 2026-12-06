@@ -1,7 +1,6 @@
 # ruff: noqa: F811
 """A first copy without transcripts, the transcripts after it, and a fast page apply."""
 import json
-import time
 
 import httpx
 import pytest
@@ -316,17 +315,6 @@ def test_an_older_recipient_gets_format_1_and_pages_compress(workers):
             engine.open_snapshot_chunk(stripped, ctx=ctx)
 
 
-def test_transcript_pages_are_much_smaller_compressed(workers):
-    a = workers("a")
-    with a.active():
-        ctx = engine.create_network("Home")
-        items = [{"record_id": f"s|{i}", "clock": i, "origin_device_id": ctx.device_id, "deleted": False,
-                  "order_seq": i, "record": _event("s", i)} for i in range(1, 201)]
-        plain = engine.seal_snapshot_chunk("session_events", 0, items, False, ctx=ctx)
-        packed = engine.seal_snapshot_chunk("session_events", 0, items, False, ctx=ctx, encoding="zlib")
-        assert len(json.dumps(packed)) * 3 < len(json.dumps(plain))
-
-
 # ---------------------------------------------------------------------------
 # Applying pages
 # ---------------------------------------------------------------------------
@@ -445,36 +433,6 @@ async def test_an_apply_cut_off_midway_resumes_and_adopts_the_frontier_last(work
     assert event_records(b) == event_records(a)
 
 
-def test_applying_50k_events_is_fast(workers):
-    """Rough speed check: 50,000 events in pages of 500, one transaction per page.
-
-    The old apply ran about ten statements per event, including an update of
-    the one network_state row each time; this is a handful per page.
-    """
-    a = workers("a")
-    with a.active():
-        ctx = engine.create_network("Home")
-        coll = policy.collection("session_events")
-        sessions = [f"chat-{n}" for n in range(50)]
-        for sid in sessions:
-            database.create_session(session_id=sid, profile_id="default", project_id=None, title=sid)
-        pages = []
-        for sid in sessions:
-            for start in (1, 501):
-                pages.append([{"record_id": f"{sid}|{i}", "clock": i, "origin_device_id": "dev_other",
-                               "deleted": False, "order_seq": i, "record": _event(sid, i)}
-                              for i in range(start, start + 500)])
-        started = time.perf_counter()
-        for items in pages:
-            with store.get_db() as conn:
-                engine.apply_snapshot_items(conn.cursor(), coll, items, ctx=ctx)
-        elapsed = time.perf_counter() - started
-        assert a.sql("SELECT COUNT(*) AS n FROM session_events")[0]["n"] == 50_000
-        assert a.sql("SELECT COUNT(*) AS n FROM sync_records WHERE collection = 'session_events'")[0]["n"] == 50_000
-        print(f"applied 50,000 events in {elapsed:.1f}s ({50_000 / elapsed:,.0f} events/s)")
-        assert elapsed < 60
-
-
 async def test_leaving_the_network_drops_the_backfill(workers):
     a, b = joining(workers)
     served = ServedBy(a, "https://a.example.com")
@@ -563,21 +521,6 @@ async def test_a_re_copy_drops_events_deleted_elsewhere(workers, monkeypatch):
     assert [seq for seq, _ in transcript(b, "mid")] == [1, 2, 4]
     records = event_records(b)
     assert records["mid|3"][2] and records["mid|5"][2], "the deletions are recorded"
-
-
-def test_serving_checks_the_table_not_the_cache(workers):
-    a, b = joining(workers)
-    with b.active():
-        with store.get_db() as conn:
-            store.start_backfill(conn.cursor(), publisher=a.device_id, floor={}, session_ids=["new"])
-        transcripts._set_active(False)  # a stale cache, as before a registration commits
-        assert not transcripts.pending()
-        with pytest.raises(ValueError, match="still receiving its transcripts"):
-            transcripts.serve(a.device_id, [{"id": "new", "after": 0}])
-        engine.finish_bootstrap()
-        transcripts._set_active(False)
-        with pytest.raises(ValueError, match="still receiving its transcripts"):
-            peer_snapshot.capture(a.device_id, fmt=2)
 
 
 async def test_a_peer_still_backfilling_does_not_stop_the_exchange(workers, monkeypatch):

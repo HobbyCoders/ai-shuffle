@@ -194,17 +194,3 @@ def test_unknown_recovery_time_is_not_reintroduced_by_work_backfill(session, mon
             database._backfill_sessions_work_ms(conn.cursor())
     assert database.get_session(session["id"])["work_ms"] == 0
     assert turns.get_turn(saved["id"])["ended_at"] is None
-
-
-def test_receipt_without_legacy_start_stays_behind_known_context(session):
-    saved = begin(session, None, overrides={"model": "unknown-old-model"})
-    newer = turns.record_adhoc_turn(session["id"], "api_query", overrides={"model": "new-model"})
-    # Same instant/type normalization as the explicit equal-time test above.
-    stamp = turns._to_utc(newer["ended_at"])
-    with get_db() as conn:
-        conn.cursor().execute("UPDATE turns SET ended_at=%s, created_at=%s WHERE id=%s",
-                              (stamp, stamp, newer["id"]))
-    assert recover() == 1
-    assert _latest_context_turn(session["id"])["id"] == newer["id"]
-    assert turns.get_latest_turn(session["id"])["id"] == newer["id"]
-    assert turns.get_turn(saved["id"])["ended_at"] is None

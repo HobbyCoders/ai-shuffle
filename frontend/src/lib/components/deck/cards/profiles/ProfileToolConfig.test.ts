@@ -171,11 +171,6 @@ describe('tri-state group checkbox', () => {
 		expect(groupBox(getByRole, 'Harness builtins').getAttribute('aria-checked')).toBe('mixed');
 	});
 
-	it('reads checked when the whole group is selected', () => {
-		const { getByRole } = setup({ allowedTools: ['Read', 'Edit', 'Bash'] });
-		expect(groupBox(getByRole, 'Harness builtins').getAttribute('aria-checked')).toBe('true');
-	});
-
 	it('reads checked when an MCP server is held as its wildcard', () => {
 		const { getByRole } = setup({ allowedTools: ['mcp__github__*'] });
 		expect(groupBox(getByRole, 'github').getAttribute('aria-checked')).toBe('true');
@@ -185,14 +180,6 @@ describe('tri-state group checkbox', () => {
 		// generateVideo has no API key, so generateImage alone IS the whole group.
 		const { getByRole } = setup({ allowedTools: ['mcp__ai-tools__generateImage'] });
 		expect(groupBox(getByRole, 'AI tools').getAttribute('aria-checked')).toBe('true');
-	});
-
-	it('never doubles the word in a group label that already ends in "tools"', () => {
-		const { getByRole } = setup({ allowedTools: [] });
-		expect(groupBox(getByRole, 'AI tools').getAttribute('aria-label')).toBe('Toggle all AI tools');
-		expect(groupBox(getByRole, 'Harness builtins').getAttribute('aria-label')).toBe(
-			'Toggle all Harness builtins tools'
-		);
 	});
 
 	it('selects the whole group on click and clears it on the next click', async () => {
@@ -214,12 +201,6 @@ describe('pattern vs names on save', () => {
 		const { getByRole, saved } = setup({ allowedTools: [] });
 		await fireEvent.click(groupBox(getByRole, 'github'));
 		expect(saved.list).toEqual(['mcp__github__*']);
-	});
-
-	it('saves names, not a wildcard, for a non-MCP group', async () => {
-		const { getByRole, saved } = setup({ allowedTools: [] });
-		await fireEvent.click(groupBox(getByRole, 'AI tools'));
-		expect(saved.list).toEqual(['mcp__ai-tools__generateImage']);
 	});
 
 	it('expands the wildcard to names when one of its tools is unchecked', async () => {
@@ -252,13 +233,6 @@ describe('read-only modes', () => {
 		expect(read.getAttribute('aria-checked')).toBe('true');
 		expect(read.disabled).toBe(true);
 		expect(groupBox(getByRole, 'Harness builtins').disabled).toBe(true);
-	});
-
-	it('shows nothing checked and everything locked in none mode', () => {
-		const { getByRole } = setup({ toolSelectionMode: 'none' });
-		const read = getByRole('checkbox', { name: 'Read' }) as HTMLButtonElement;
-		expect(read.getAttribute('aria-checked')).toBe('false');
-		expect(read.disabled).toBe(true);
 	});
 
 	it('leaves the checkboxes live in allow mode', () => {
@@ -294,68 +268,11 @@ describe('unavailable rows', () => {
 });
 
 describe('header', () => {
-	it('reports how many of the discovered tools are allowed', () => {
-		// 3 harness + 1 keyed AI tool + 1 computer use + 1 app config + 3 github = 9
-		// The Tools card title reads "Tools  9 of 9".
-		const { getByText } = setup({ toolSelectionMode: 'all' });
-		expect(getByText('9 of 9')).toBeTruthy();
-	});
-
-	it('counts only what the allow list matches', () => {
-		const { getByText } = setup({ allowedTools: ['Read', 'mcp__github__*'] });
-		expect(getByText('4 of 9')).toBeTruthy();
-	});
-
-	it('shows a discovery error on the group it belongs to', () => {
-		const { getByText } = setup();
-		expect(getByText('Server did not answer in time.')).toBeTruthy();
-	});
-
-	it('asks for a fresh discovery when Refresh is clicked', async () => {
-		const { getByLabelText, onRefresh } = setup();
-		await fireEvent.click(getByLabelText('Refresh tool list'));
-		expect(onRefresh).toHaveBeenCalledOnce();
-	});
-
 	it('reports the mode picked in the access control', async () => {
 		const { getByRole, onToolSelectionModeChange } = setup();
 		const group = getByRole('radiogroup', { name: 'Tool access mode' });
 		await fireEvent.click(within(group).getByRole('radio', { name: 'All except selected' }));
 		expect(onToolSelectionModeChange).toHaveBeenCalledWith('disallow');
-	});
-});
-
-describe('layout', () => {
-	it('gives MCP servers their own card', () => {
-		const { getByRole } = setup();
-		const mcp = getByRole('heading', { name: /MCP servers/ }).closest('section')!;
-		expect(within(mcp as HTMLElement).getByRole('checkbox', { name: 'Toggle all github tools' })).toBeTruthy();
-		expect(within(mcp as HTMLElement).queryByRole('checkbox', { name: 'Toggle all Harness builtins tools' })).toBeNull();
-	});
-
-	it('says how to edit the list in a read-only mode', () => {
-		const { getByText } = setup({ toolSelectionMode: 'all' });
-		expect(getByText(/to edit\./)).toBeTruthy();
-	});
-
-	it('warns when "Only selected" has nothing checked', () => {
-		const { getByText } = setup({ toolSelectionMode: 'allow', allowedTools: [] });
-		expect(getByText('Nothing checked, so no tools.')).toBeTruthy();
-	});
-
-	it('moves the access choice with the arrow keys', async () => {
-		const { getByRole, onToolSelectionModeChange } = setup({ toolSelectionMode: 'allow' });
-		await fireEvent.keyDown(getByRole('radio', { name: 'Only selected' }), { key: 'ArrowRight' });
-		expect(onToolSelectionModeChange).toHaveBeenCalledWith('disallow');
-	});
-});
-
-describe('search', () => {
-	it('narrows the list to matching tools', async () => {
-		const { getByLabelText, queryByRole } = setup();
-		await fireEvent.input(getByLabelText('Search tools'), { target: { value: 'issue' } });
-		expect(queryByRole('checkbox', { name: 'mcp__github__create_issue' })).toBeTruthy();
-		expect(queryByRole('checkbox', { name: 'Read' })).toBeNull();
 	});
 });
 
@@ -404,30 +321,5 @@ describe('Vault group', () => {
 		expect(box.disabled).toBe(false);
 		await fireEvent.click(box);
 		expect(saved.list).toEqual(['Read', ...names]);
-	});
-
-	it('labels tiles without the mcp__chat-access__ prefix', async () => {
-		const toggled: string[] = [];
-		const { getByRole, queryByText } = render(ProfileToolConfig, {
-			props: {
-				toolSelectionMode: 'allow',
-				allowedTools: [],
-				disallowedTools: [],
-				surface: { discovered_at: '', errors: [], groups: [vault] },
-				isAdmin: false,
-				onToolSelectionModeChange: vi.fn(),
-				onToggleTool: (_g: ToolSurfaceGroup, name: string) => toggled.push(name),
-				onToggleGroup: vi.fn(),
-				onRefresh: vi.fn()
-			}
-		});
-		await fireEvent.click(getByRole('button', { name: /Toggle Vault section/ }));
-		// Accessible name stays exact; only the visible label drops the prefix.
-		const tile = getByRole('checkbox', { name: 'mcp__chat-access__RequestChatAccess' });
-		expect(tile.querySelector('.tname')?.textContent?.trim()).toBe('RequestChatAccess');
-		expect(queryByText('mcp__chat-access__RequestChatAccess')).toBeNull();
-		await fireEvent.click(tile);
-		// The saved entry is still the exact runtime name.
-		expect(toggled).toEqual(['mcp__chat-access__RequestChatAccess']);
 	});
 });

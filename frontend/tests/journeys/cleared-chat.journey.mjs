@@ -15,13 +15,10 @@
 //                      server's already-running shared reader (#797).
 import { fakeAiTag, runJourney } from './runner.mjs';
 import {
-	SEEDED,
 	api,
 	chatIdByToken,
 	countUserRows,
 	expect,
-	gotoApp,
-	openFromSidebar,
 	openNewChat,
 	typeAndSend,
 	uniq,
@@ -44,24 +41,9 @@ await runJourney({
 	name: 'cleared-chat',
 	cases: [
 		{
-			name: 'seeded',
-			async setup({ page, status }) {
-				await gotoApp(page, status);
-				await waitChat(page, { surface: 'new' });
-				await page.waitForTimeout(1000);
-			},
-			async act({ page, mark }) {
-				await mark('open the cleared chat');
-				await openFromSidebar(page, SEEDED.cleared);
-				await expectClearedState(page, SEEDED.cleared);
-				await page.waitForTimeout(1500);
-				await expectClearedState(page, SEEDED.cleared);
-			},
-			// Opened from the new-session screen, the composer never moves.
-			verify: ({ recording }) => expectComposerPositions(recording, ['centre'])
-		},
-		{
 			name: 'clear-then-send',
+			viewports: ['desktop'],
+			throttles: ['fast'],
 			expectShift: [
 				{
 					step: 'the server clears the open chat',

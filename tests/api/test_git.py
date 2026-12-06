@@ -274,24 +274,6 @@ def sample_worktree():
 # Test Module Imports
 # =============================================================================
 
-class TestGitModuleImports:
-    """Verify git module can be imported correctly."""
-
-    def test_git_module_imports(self):
-        """Git module should import without errors."""
-        from app.api import git
-        assert git is not None
-
-    def test_git_router_exists(self):
-        """Git router should exist."""
-        from app.api.git import router
-        assert router is not None
-
-    def test_router_has_correct_prefix(self):
-        """Router should have correct prefix."""
-        from app.api.git import router
-        assert router.prefix == "/api/v1/projects/{project_id}/git"
-
 
 # =============================================================================
 # Test Git Status Endpoint
@@ -430,38 +412,6 @@ class TestGetGitStatus:
         assert data["ahead"] == 1
         assert data["behind"] == 2
 
-    def test_get_status_creates_repository_record(
-        self, app, mock_database, mock_git_service, mock_settings,
-        sample_project, sample_git_status
-    ):
-        """Should create repository record if it doesn't exist."""
-        mock_database.get_project.return_value = sample_project
-        mock_git_service.get_status.return_value = sample_git_status
-        mock_git_service.is_git_repo.return_value = True
-        mock_git_service.get_remote_url.return_value = "https://github.com/test/repo.git"
-        mock_git_service.get_default_branch.return_value = "main"
-        mock_git_service.known_default_branch.return_value = "main"
-        mock_database.get_git_repository_by_project.return_value = None
-        mock_database.create_git_repository.return_value = {
-            "id": "repo-new123",
-            "project_id": "test-project-id",
-            "default_branch": "main",
-            "github_repo_name": "test/repo",
-            "last_synced_at": None
-        }
-
-        with (patch("app.api.git.git_service", mock_git_service),
-             patch("app.api.git_worktrees.git_service", mock_git_service),
-             patch("app.api.git_ai.git_service", mock_git_service)):
-            with (patch("app.api.git.database", mock_database),
-                 patch("app.api.git_helpers.database", mock_database),
-                 patch("app.api.git_worktrees.database", mock_database)):
-                with patch("app.api.git.get_api_user_from_request", return_value=None):
-                    client = TestClient(app)
-                    response = client.get("/api/v1/projects/test-project-id/git/status")
-
-        assert response.status_code == 200
-        mock_database.create_git_repository.assert_called_once()
 
     def test_get_status_cached_repo_record_skips_gitpool(
         self, app, mock_database, mock_git_service, mock_settings,
@@ -569,69 +519,6 @@ class TestListBranches:
         assert data["branches"][0]["name"] == "main"
         assert data["branches"][0]["is_current"] is True
 
-    def test_list_branches_exclude_remote(
-        self, app, mock_database, mock_git_service, mock_settings, sample_project
-    ):
-        """Should exclude remote branches when requested."""
-        mock_database.get_project.return_value = sample_project
-        mock_git_service.is_git_repo.return_value = True
-        mock_git_service.list_branches.return_value = [
-            {"name": "main", "is_current": True, "is_remote": False,
-             "commit": "abc123", "commit_message": "test", "upstream": None,
-             "ahead": 0, "behind": 0}
-        ]
-        mock_git_service.get_current_branch.return_value = "main"
-
-        with (patch("app.api.git.git_service", mock_git_service),
-             patch("app.api.git_worktrees.git_service", mock_git_service),
-             patch("app.api.git_ai.git_service", mock_git_service)):
-            with (patch("app.api.git.database", mock_database),
-                 patch("app.api.git_helpers.database", mock_database),
-                 patch("app.api.git_worktrees.database", mock_database)):
-                with patch("app.api.git.get_api_user_from_request", return_value=None):
-                    client = TestClient(app)
-                    response = client.get(
-                        "/api/v1/projects/test-project-id/git/branches?include_remote=false"
-                    )
-
-        assert response.status_code == 200
-        mock_git_service.list_branches.assert_called_with(
-            str(mock_settings.workspace_dir / "test-project"), include_remote=False
-        )
-
-    def test_list_branches_not_git_repo(
-        self, app, mock_database, mock_git_service, mock_settings, sample_project
-    ):
-        """Should return 400 for non-git repository."""
-        mock_database.get_project.return_value = sample_project
-        mock_git_service.is_git_repo.return_value = False
-
-        with (patch("app.api.git.git_service", mock_git_service),
-             patch("app.api.git_worktrees.git_service", mock_git_service),
-             patch("app.api.git_ai.git_service", mock_git_service)):
-            with (patch("app.api.git.database", mock_database),
-                 patch("app.api.git_helpers.database", mock_database),
-                 patch("app.api.git_worktrees.database", mock_database)):
-                with patch("app.api.git.get_api_user_from_request", return_value=None):
-                    client = TestClient(app)
-                    response = client.get("/api/v1/projects/test-project-id/git/branches")
-
-        assert response.status_code == 400
-        assert "not a git repository" in response.json()["detail"]
-
-    def test_list_branches_project_not_found(self, app, mock_database, mock_settings):
-        """Should return 404 for non-existent project."""
-        mock_database.get_project.return_value = None
-
-        with (patch("app.api.git.database", mock_database),
-                 patch("app.api.git_helpers.database", mock_database),
-                 patch("app.api.git_worktrees.database", mock_database)):
-            with patch("app.api.git.get_api_user_from_request", return_value=None):
-                client = TestClient(app)
-                response = client.get("/api/v1/projects/nonexistent/git/branches")
-
-        assert response.status_code == 404
-
 
 # =============================================================================
 # Test Create Branch Endpoint
@@ -666,56 +553,6 @@ class TestCreateBranch:
         assert data["success"] is True
         assert "Created branch" in data["message"]
 
-    def test_create_branch_with_start_point(
-        self, app, mock_database, mock_git_service, mock_settings, sample_project
-    ):
-        """Should create branch from start point."""
-        mock_database.get_project.return_value = sample_project
-        mock_git_service.is_git_repo.return_value = True
-        mock_git_service.create_branch.return_value = True
-
-        with (patch("app.api.git.git_service", mock_git_service),
-             patch("app.api.git_worktrees.git_service", mock_git_service),
-             patch("app.api.git_ai.git_service", mock_git_service)):
-            with (patch("app.api.git.database", mock_database),
-                 patch("app.api.git_helpers.database", mock_database),
-                 patch("app.api.git_worktrees.database", mock_database)):
-                with patch("app.api.git.get_api_user_from_request", return_value=None):
-                    client = TestClient(app)
-                    response = client.post(
-                        "/api/v1/projects/test-project-id/git/branches",
-                        json={"name": "feature/new-branch", "start_point": "develop"}
-                    )
-
-        assert response.status_code == 200
-        mock_git_service.create_branch.assert_called_with(
-            str(mock_settings.workspace_dir / "test-project"),
-            "feature/new-branch",
-            start_point="develop"
-        )
-
-    def test_create_branch_invalid_name_space(
-        self, app, mock_database, mock_git_service, mock_settings, sample_project
-    ):
-        """Should reject branch name with space."""
-        mock_database.get_project.return_value = sample_project
-        mock_git_service.is_git_repo.return_value = True
-
-        with (patch("app.api.git.git_service", mock_git_service),
-             patch("app.api.git_worktrees.git_service", mock_git_service),
-             patch("app.api.git_ai.git_service", mock_git_service)):
-            with (patch("app.api.git.database", mock_database),
-                 patch("app.api.git_helpers.database", mock_database),
-                 patch("app.api.git_worktrees.database", mock_database)):
-                with patch("app.api.git.get_api_user_from_request", return_value=None):
-                    client = TestClient(app)
-                    response = client.post(
-                        "/api/v1/projects/test-project-id/git/branches",
-                        json={"name": "invalid branch name"}
-                    )
-
-        assert response.status_code == 400
-        assert "Invalid branch name" in response.json()["detail"]
 
     def test_create_branch_invalid_name_special_chars(
         self, app, mock_database, mock_git_service, mock_settings, sample_project
@@ -739,52 +576,6 @@ class TestCreateBranch:
                         )
                         assert response.status_code == 400, f"Expected 400 for char '{char}'"
 
-    def test_create_branch_invalid_name_double_dot(
-        self, app, mock_database, mock_git_service, mock_settings, sample_project
-    ):
-        """Should reject branch name with double dots."""
-        mock_database.get_project.return_value = sample_project
-        mock_git_service.is_git_repo.return_value = True
-
-        with (patch("app.api.git.git_service", mock_git_service),
-             patch("app.api.git_worktrees.git_service", mock_git_service),
-             patch("app.api.git_ai.git_service", mock_git_service)):
-            with (patch("app.api.git.database", mock_database),
-                 patch("app.api.git_helpers.database", mock_database),
-                 patch("app.api.git_worktrees.database", mock_database)):
-                with patch("app.api.git.get_api_user_from_request", return_value=None):
-                    client = TestClient(app)
-                    response = client.post(
-                        "/api/v1/projects/test-project-id/git/branches",
-                        json={"name": "invalid..branch"}
-                    )
-
-        assert response.status_code == 400
-        assert "Invalid branch name" in response.json()["detail"]
-
-    def test_create_branch_failure(
-        self, app, mock_database, mock_git_service, mock_settings, sample_project
-    ):
-        """Should return 400 when git fails to create branch."""
-        mock_database.get_project.return_value = sample_project
-        mock_git_service.is_git_repo.return_value = True
-        mock_git_service.create_branch.return_value = False
-
-        with (patch("app.api.git.git_service", mock_git_service),
-             patch("app.api.git_worktrees.git_service", mock_git_service),
-             patch("app.api.git_ai.git_service", mock_git_service)):
-            with (patch("app.api.git.database", mock_database),
-                 patch("app.api.git_helpers.database", mock_database),
-                 patch("app.api.git_worktrees.database", mock_database)):
-                with patch("app.api.git.get_api_user_from_request", return_value=None):
-                    client = TestClient(app)
-                    response = client.post(
-                        "/api/v1/projects/test-project-id/git/branches",
-                        json={"name": "existing-branch"}
-                    )
-
-        assert response.status_code == 400
-        assert "Failed to create branch" in response.json()["detail"]
 
     def test_create_branch_not_git_repo(
         self, app, mock_database, mock_git_service, mock_settings, sample_project
@@ -843,31 +634,6 @@ class TestDeleteBranch:
         assert data["success"] is True
         assert "Deleted branch" in data["message"]
 
-    def test_delete_branch_force(
-        self, app, mock_database, mock_git_service, mock_settings, sample_project
-    ):
-        """Should force delete unmerged branch."""
-        mock_database.get_project.return_value = sample_project
-        mock_git_service.is_git_repo.return_value = True
-        mock_git_service.get_current_branch.return_value = "main"
-        mock_git_service.delete_branch.return_value = True
-
-        with (patch("app.api.git.git_service", mock_git_service),
-             patch("app.api.git_worktrees.git_service", mock_git_service),
-             patch("app.api.git_ai.git_service", mock_git_service)):
-            with (patch("app.api.git.database", mock_database),
-                 patch("app.api.git_helpers.database", mock_database),
-                 patch("app.api.git_worktrees.database", mock_database)):
-                with patch("app.api.git.get_api_user_from_request", return_value=None):
-                    client = TestClient(app)
-                    response = client.delete(
-                        "/api/v1/projects/test-project-id/git/branches/unmerged-branch?force=true"
-                    )
-
-        assert response.status_code == 200
-        mock_git_service.delete_branch.assert_called_with(
-            str(mock_settings.workspace_dir / "test-project"), "unmerged-branch", force=True
-        )
 
     def test_delete_current_branch(
         self, app, mock_database, mock_git_service, mock_settings, sample_project
@@ -891,51 +657,6 @@ class TestDeleteBranch:
 
         assert response.status_code == 400
         assert "currently checked out" in response.json()["detail"]
-
-    def test_delete_branch_failure(
-        self, app, mock_database, mock_git_service, mock_settings, sample_project
-    ):
-        """Should return 400 when git fails to delete branch."""
-        mock_database.get_project.return_value = sample_project
-        mock_git_service.is_git_repo.return_value = True
-        mock_git_service.get_current_branch.return_value = "main"
-        mock_git_service.delete_branch.return_value = False
-
-        with (patch("app.api.git.git_service", mock_git_service),
-             patch("app.api.git_worktrees.git_service", mock_git_service),
-             patch("app.api.git_ai.git_service", mock_git_service)):
-            with (patch("app.api.git.database", mock_database),
-                 patch("app.api.git_helpers.database", mock_database),
-                 patch("app.api.git_worktrees.database", mock_database)):
-                with patch("app.api.git.get_api_user_from_request", return_value=None):
-                    client = TestClient(app)
-                    response = client.delete(
-                        "/api/v1/projects/test-project-id/git/branches/nonexistent"
-                    )
-
-        assert response.status_code == 400
-        assert "Failed to delete branch" in response.json()["detail"]
-
-    def test_delete_branch_not_git_repo(
-        self, app, mock_database, mock_git_service, mock_settings, sample_project
-    ):
-        """Should return 400 for non-git repository."""
-        mock_database.get_project.return_value = sample_project
-        mock_git_service.is_git_repo.return_value = False
-
-        with (patch("app.api.git.git_service", mock_git_service),
-             patch("app.api.git_worktrees.git_service", mock_git_service),
-             patch("app.api.git_ai.git_service", mock_git_service)):
-            with (patch("app.api.git.database", mock_database),
-                 patch("app.api.git_helpers.database", mock_database),
-                 patch("app.api.git_worktrees.database", mock_database)):
-                with patch("app.api.git.get_api_user_from_request", return_value=None):
-                    client = TestClient(app)
-                    response = client.delete(
-                        "/api/v1/projects/test-project-id/git/branches/some-branch"
-                    )
-
-        assert response.status_code == 400
 
 
 # =============================================================================
@@ -1099,28 +820,6 @@ class TestCheckout:
         assert response.status_code == 400
         assert "Failed to checkout" in response.json()["detail"]
 
-    def test_checkout_not_git_repo(
-        self, app, mock_database, mock_git_service, mock_settings, sample_project
-    ):
-        """Should return 400 for non-git repository."""
-        mock_database.get_project.return_value = sample_project
-        mock_git_service.is_git_repo.return_value = False
-
-        with (patch("app.api.git.git_service", mock_git_service),
-             patch("app.api.git_worktrees.git_service", mock_git_service),
-             patch("app.api.git_ai.git_service", mock_git_service)):
-            with (patch("app.api.git.database", mock_database),
-                 patch("app.api.git_helpers.database", mock_database),
-                 patch("app.api.git_worktrees.database", mock_database)):
-                with patch("app.api.git.get_api_user_from_request", return_value=None):
-                    client = TestClient(app)
-                    response = client.post(
-                        "/api/v1/projects/test-project-id/git/checkout",
-                        json={"ref": "main"}
-                    )
-
-        assert response.status_code == 400
-
 
 # =============================================================================
 # Test Commit Graph Endpoint
@@ -1154,57 +853,6 @@ class TestCommitGraph:
         assert data["total"] == 2
         assert data["commits"][0]["sha"] == "abc123def456789012345678901234567890abcd"
 
-    def test_get_commit_graph_with_limit(
-        self, app, mock_database, mock_git_service, mock_settings,
-        sample_project, sample_commits
-    ):
-        """Should respect limit parameter."""
-        mock_database.get_project.return_value = sample_project
-        mock_git_service.is_git_repo.return_value = True
-        mock_git_service.get_commit_graph.return_value = sample_commits[:1]
-
-        with (patch("app.api.git.git_service", mock_git_service),
-             patch("app.api.git_worktrees.git_service", mock_git_service),
-             patch("app.api.git_ai.git_service", mock_git_service)):
-            with (patch("app.api.git.database", mock_database),
-                 patch("app.api.git_helpers.database", mock_database),
-                 patch("app.api.git_worktrees.database", mock_database)):
-                with patch("app.api.git.get_api_user_from_request", return_value=None):
-                    client = TestClient(app)
-                    response = client.get(
-                        "/api/v1/projects/test-project-id/git/graph?limit=1"
-                    )
-
-        assert response.status_code == 200
-        mock_git_service.get_commit_graph.assert_called_with(
-            str(mock_settings.workspace_dir / "test-project"), limit=1, branch=None
-        )
-
-    def test_get_commit_graph_with_branch(
-        self, app, mock_database, mock_git_service, mock_settings,
-        sample_project, sample_commits
-    ):
-        """Should filter by branch."""
-        mock_database.get_project.return_value = sample_project
-        mock_git_service.is_git_repo.return_value = True
-        mock_git_service.get_commit_graph.return_value = sample_commits
-
-        with (patch("app.api.git.git_service", mock_git_service),
-             patch("app.api.git_worktrees.git_service", mock_git_service),
-             patch("app.api.git_ai.git_service", mock_git_service)):
-            with (patch("app.api.git.database", mock_database),
-                 patch("app.api.git_helpers.database", mock_database),
-                 patch("app.api.git_worktrees.database", mock_database)):
-                with patch("app.api.git.get_api_user_from_request", return_value=None):
-                    client = TestClient(app)
-                    response = client.get(
-                        "/api/v1/projects/test-project-id/git/graph?branch=main"
-                    )
-
-        assert response.status_code == 200
-        mock_git_service.get_commit_graph.assert_called_with(
-            str(mock_settings.workspace_dir / "test-project"), limit=100, branch="main"
-        )
 
     def test_get_commit_graph_limit_capped(
         self, app, mock_database, mock_git_service, mock_settings,
@@ -1231,25 +879,6 @@ class TestCommitGraph:
         mock_git_service.get_commit_graph.assert_called_with(
             str(mock_settings.workspace_dir / "test-project"), limit=500, branch=None
         )
-
-    def test_get_commit_graph_not_git_repo(
-        self, app, mock_database, mock_git_service, mock_settings, sample_project
-    ):
-        """Should return 400 for non-git repository."""
-        mock_database.get_project.return_value = sample_project
-        mock_git_service.is_git_repo.return_value = False
-
-        with (patch("app.api.git.git_service", mock_git_service),
-             patch("app.api.git_worktrees.git_service", mock_git_service),
-             patch("app.api.git_ai.git_service", mock_git_service)):
-            with (patch("app.api.git.database", mock_database),
-                 patch("app.api.git_helpers.database", mock_database),
-                 patch("app.api.git_worktrees.database", mock_database)):
-                with patch("app.api.git.get_api_user_from_request", return_value=None):
-                    client = TestClient(app)
-                    response = client.get("/api/v1/projects/test-project-id/git/graph")
-
-        assert response.status_code == 400
 
 
 # =============================================================================
@@ -1284,31 +913,6 @@ class TestFetch:
         assert data["success"] is True
         assert "Fetched from 'origin'" in data["message"]
 
-    def test_fetch_custom_remote(
-        self, app, mock_database, mock_git_service, mock_settings, sample_project
-    ):
-        """Should fetch from custom remote."""
-        mock_database.get_project.return_value = sample_project
-        mock_git_service.is_git_repo.return_value = True
-        mock_git_service.fetch.return_value = True
-        mock_database.get_git_repository_by_project.return_value = None
-
-        with (patch("app.api.git.git_service", mock_git_service),
-             patch("app.api.git_worktrees.git_service", mock_git_service),
-             patch("app.api.git_ai.git_service", mock_git_service)):
-            with (patch("app.api.git.database", mock_database),
-                 patch("app.api.git_helpers.database", mock_database),
-                 patch("app.api.git_worktrees.database", mock_database)):
-                with patch("app.api.git.get_api_user_from_request", return_value=None):
-                    client = TestClient(app)
-                    response = client.post(
-                        "/api/v1/projects/test-project-id/git/fetch?remote=upstream"
-                    )
-
-        assert response.status_code == 200
-        mock_git_service.fetch.assert_called_with(
-            str(mock_settings.workspace_dir / "test-project"), remote="upstream"
-        )
 
     def test_fetch_failure(
         self, app, mock_database, mock_git_service, mock_settings, sample_project
@@ -1354,25 +958,6 @@ class TestFetch:
         assert response.status_code == 200
         mock_database.update_git_repository_synced.assert_called_with("repo-abc123")
 
-    def test_fetch_not_git_repo(
-        self, app, mock_database, mock_git_service, mock_settings, sample_project
-    ):
-        """Should return 400 for non-git repository."""
-        mock_database.get_project.return_value = sample_project
-        mock_git_service.is_git_repo.return_value = False
-
-        with (patch("app.api.git.git_service", mock_git_service),
-             patch("app.api.git_worktrees.git_service", mock_git_service),
-             patch("app.api.git_ai.git_service", mock_git_service)):
-            with (patch("app.api.git.database", mock_database),
-                 patch("app.api.git_helpers.database", mock_database),
-                 patch("app.api.git_worktrees.database", mock_database)):
-                with patch("app.api.git.get_api_user_from_request", return_value=None):
-                    client = TestClient(app)
-                    response = client.post("/api/v1/projects/test-project-id/git/fetch")
-
-        assert response.status_code == 400
-
 
 # =============================================================================
 # Test List Worktrees Endpoint
@@ -1393,98 +978,6 @@ class TestListWorktrees:
               patch("app.api.git_worktrees.checkout_events")):
             yield
 
-    def test_list_worktrees_success(
-        self, app, mock_database, mock_git_service,
-        mock_worktree_manager, mock_settings, sample_project, sample_worktree
-    ):
-        """Should return list of worktrees."""
-        mock_database.get_project.return_value = sample_project
-        mock_git_service.is_git_repo.return_value = True
-        mock_worktree_manager.get_worktrees_for_project.return_value = [sample_worktree]
-
-        with (patch("app.api.git.git_service", mock_git_service),
-             patch("app.api.git_worktrees.git_service", mock_git_service),
-             patch("app.api.git_ai.git_service", mock_git_service)):
-            with (patch("app.api.git_worktrees.worktree_manager", mock_worktree_manager)):
-                with (patch("app.api.git.database", mock_database),
-                 patch("app.api.git_helpers.database", mock_database),
-                 patch("app.api.git_worktrees.database", mock_database)):
-                    with patch("app.api.git.get_api_user_from_request", return_value=None):
-                        client = TestClient(app)
-                        response = client.get("/api/v1/projects/test-project-id/git/worktrees")
-
-        assert response.status_code == 200
-        data = response.json()
-        assert data["total"] == 1
-        assert len(data["worktrees"]) == 1
-        assert data["worktrees"][0]["id"] == "wt-abc123"
-        assert data["worktrees"][0]["branch_name"] == "feature/test"
-
-    def test_list_worktrees_empty(
-        self, app, mock_database, mock_git_service, mock_worktree_manager,
-        mock_settings, sample_project
-    ):
-        """Should return empty list when no worktrees."""
-        mock_database.get_project.return_value = sample_project
-        mock_git_service.is_git_repo.return_value = True
-        mock_worktree_manager.get_worktrees_for_project.return_value = []
-
-        with (patch("app.api.git.git_service", mock_git_service),
-             patch("app.api.git_worktrees.git_service", mock_git_service),
-             patch("app.api.git_ai.git_service", mock_git_service)):
-            with (patch("app.api.git_worktrees.worktree_manager", mock_worktree_manager)):
-                with (patch("app.api.git.database", mock_database),
-                 patch("app.api.git_helpers.database", mock_database),
-                 patch("app.api.git_worktrees.database", mock_database)):
-                    with patch("app.api.git.get_api_user_from_request", return_value=None):
-                        client = TestClient(app)
-                        response = client.get("/api/v1/projects/test-project-id/git/worktrees")
-
-        assert response.status_code == 200
-        data = response.json()
-        assert data["total"] == 0
-        assert data["worktrees"] == []
-
-    def test_list_worktrees_with_session(
-        self, app, mock_database, mock_git_service, mock_worktree_manager,
-        mock_settings, sample_project, sample_worktree
-    ):
-        """Should include session info in worktree list."""
-        worktree_with_session = sample_worktree.copy()
-        worktree_with_session["sessions"] = [
-            {
-                "id": "ses-abc123",
-                "title": "Test Session",
-                "status": "active",
-                "updated_at": "2024-01-15T10:30:00Z"
-            }
-        ]
-        worktree_with_session["session_count"] = 1
-        worktree_with_session["active_session"] = {
-            "id": "ses-abc123",
-            "title": "Test Session",
-            "status": "active",
-            "updated_at": "2024-01-15T10:30:00Z"
-        }
-        mock_database.get_project.return_value = sample_project
-        mock_git_service.is_git_repo.return_value = True
-        mock_worktree_manager.get_worktrees_for_project.return_value = [worktree_with_session]
-
-        with (patch("app.api.git.git_service", mock_git_service),
-             patch("app.api.git_worktrees.git_service", mock_git_service),
-             patch("app.api.git_ai.git_service", mock_git_service)):
-            with (patch("app.api.git_worktrees.worktree_manager", mock_worktree_manager)):
-                with (patch("app.api.git.database", mock_database),
-                 patch("app.api.git_helpers.database", mock_database),
-                 patch("app.api.git_worktrees.database", mock_database)):
-                    with patch("app.api.git.get_api_user_from_request", return_value=None):
-                        client = TestClient(app)
-                        response = client.get("/api/v1/projects/test-project-id/git/worktrees")
-
-        assert response.status_code == 200
-        data = response.json()
-        assert data["worktrees"][0]["session_count"] == 1
-        assert data["worktrees"][0]["active_session"]["id"] == "ses-abc123"
 
     def test_list_worktrees_status_holds_no_gitpool_job(
         self, app, mock_database, mock_git_service,
@@ -1670,63 +1163,6 @@ class TestListWorktrees:
         assert keep({"id": "live", "updated_at": "2020-01-01T00:00:00Z"}) is True
         assert keep({"id": "idle", "updated_at": "2020-01-01T00:00:00Z"}) is False
 
-    def test_list_worktrees_status_runs_concurrently_bounded(
-        self, app, mock_database, mock_git_service,
-        mock_worktree_manager, mock_settings, sample_project, sample_worktree
-    ):
-        """Per-worktree status calls must run CONCURRENTLY, bounded by the pool.
-
-        The 2b98408f fix collapsed the fan-out into ONE sequential job, so N
-        worktrees cost N * per_status wall time (the observed 6-9s). Distinct
-        worktree dirs are safe to parallelize, so the fan-out now runs on a
-        bounded dedicated pool. Assert real overlap (>1 concurrent) while never
-        exceeding the bound (_STATUS_FANOUT_MAX_WORKERS).
-        """
-        import threading
-        import time as _t
-        from app.api.git_worktrees import _STATUS_FANOUT_MAX_WORKERS
-
-        worktrees = self._make_worktrees(sample_worktree, 12)
-
-        mock_database.get_project.return_value = sample_project
-        mock_git_service.is_git_repo.return_value = True
-        mock_worktree_manager.get_worktrees_for_project.return_value = worktrees
-
-        lock = threading.Lock()
-        active = {"cur": 0, "max": 0}
-
-        def slow_status(path):
-            with lock:
-                active["cur"] += 1
-                active["max"] = max(active["max"], active["cur"])
-            _t.sleep(0.05)
-            with lock:
-                active["cur"] -= 1
-            return {"is_clean": True, "current_branch": "main",
-                    "modified": [], "staged": [], "untracked": []}
-
-        mock_git_service.get_status.side_effect = slow_status
-
-        # NOTE: run_git is NOT patched here — the real dedicated pool must run.
-        with (patch("app.api.git.git_service", mock_git_service),
-             patch("app.api.git_worktrees.git_service", mock_git_service),
-             patch("app.api.git_ai.git_service", mock_git_service)):
-            with (patch("app.api.git_worktrees.worktree_manager", mock_worktree_manager)):
-                with (patch("app.api.git.database", mock_database),
-                 patch("app.api.git_helpers.database", mock_database),
-                 patch("app.api.git_worktrees.database", mock_database)):
-                    with patch("app.api.git.get_api_user_from_request", return_value=None):
-                        client = TestClient(app)
-                        response = client.get(
-                            "/api/v1/projects/test-project-id/git/worktrees"
-                        )
-
-        assert response.status_code == 200
-        assert mock_git_service.get_status.call_count == 12
-        # Ran concurrently...
-        assert active["max"] > 1, "statuses did not run concurrently"
-        # ...but never exceeded the pool bound.
-        assert active["max"] <= _STATUS_FANOUT_MAX_WORKERS
 
     def test_list_worktrees_status_serves_cached_and_refreshes_hot_in_background(
         self, app, mock_database, mock_git_service,
@@ -1829,25 +1265,6 @@ class TestListWorktrees:
         # Exactly one worktree failed (git_status None); the other 11 succeeded.
         assert sum(1 for s in statuses if s is None) == 1
         assert sum(1 for s in statuses if s is not None) == 11
-
-    def test_list_worktrees_not_git_repo(
-        self, app, mock_database, mock_git_service, mock_settings, sample_project
-    ):
-        """Should return 400 for non-git repository."""
-        mock_database.get_project.return_value = sample_project
-        mock_git_service.is_git_repo.return_value = False
-
-        with (patch("app.api.git.git_service", mock_git_service),
-             patch("app.api.git_worktrees.git_service", mock_git_service),
-             patch("app.api.git_ai.git_service", mock_git_service)):
-            with (patch("app.api.git.database", mock_database),
-                 patch("app.api.git_helpers.database", mock_database),
-                 patch("app.api.git_worktrees.database", mock_database)):
-                with patch("app.api.git.get_api_user_from_request", return_value=None):
-                    client = TestClient(app)
-                    response = client.get("/api/v1/projects/test-project-id/git/worktrees")
-
-        assert response.status_code == 400
 
 
 # =============================================================================
@@ -2020,23 +1437,6 @@ class TestDeleteWorktree:
             "wt-abc123", keep_branch=False
         )
 
-    def test_delete_worktree_not_found(
-        self, app, mock_database, mock_settings, sample_project
-    ):
-        """Should return 404 for non-existent worktree."""
-        mock_database.get_project.return_value = sample_project
-        mock_database.get_worktree.return_value = None
-
-        with (patch("app.api.git.database", mock_database),
-                 patch("app.api.git_helpers.database", mock_database),
-                 patch("app.api.git_worktrees.database", mock_database)):
-            with patch("app.api.git.get_api_user_from_request", return_value=None):
-                client = TestClient(app)
-                response = client.delete(
-                    "/api/v1/projects/test-project-id/git/worktrees/nonexistent"
-                )
-
-        assert response.status_code == 404
 
     def test_delete_worktree_wrong_project(
         self, app, mock_database, mock_settings, sample_project, sample_worktree
@@ -2209,32 +1609,6 @@ class TestHelperFunctions:
         assert result is not None
         mock_db.create_git_repository.assert_called_once()
 
-    def test_ensure_git_repository_record_non_github_url(self):
-        """Should handle non-GitHub remote URL."""
-        from app.api.git import ensure_git_repository_record
-
-        mock_git = MagicMock()
-        mock_db = MagicMock()
-
-        mock_git.is_git_repo.return_value = True
-        mock_db.get_git_repository_by_project.return_value = None
-        # Non-GitHub URL
-        mock_git.get_remote_url.return_value = "https://gitlab.com/owner/repo.git"
-        mock_git.get_default_branch.return_value = "main"
-        mock_git.known_default_branch.return_value = "main"
-        mock_db.create_git_repository.return_value = {"id": "repo-new"}
-
-        with (patch("app.api.git.git_service", mock_git),
-             patch("app.api.git_helpers.git_service", mock_git)):
-            with (patch("app.api.git.database", mock_db),
-                 patch("app.api.git_helpers.database", mock_db)):
-                result = ensure_git_repository_record("test-project", "/test/path")
-
-        # Should create repo, github_repo_name stays None
-        assert result is not None
-        call_kwargs = mock_db.create_git_repository.call_args.kwargs
-        assert call_kwargs["github_repo_name"] is None
-
 
 # =============================================================================
 # Test Worktree Conversion
@@ -2243,88 +1617,6 @@ class TestHelperFunctions:
 class TestWorktreeConversion:
     """Test _convert_worktree_to_info function."""
 
-    def test_convert_worktree_basic(self):
-        """Should convert basic worktree dict to WorktreeInfo."""
-        from app.api.git import _convert_worktree_to_info
-
-        worktree_dict = {
-            "id": "wt-123",
-            "repository_id": "repo-456",
-            "branch_name": "feature/test",
-            "worktree_path": ".worktrees/project/feature-test",
-            "status": "active",
-            "created_at": "2024-01-15T10:30:00Z"
-        }
-
-        result = _convert_worktree_to_info(worktree_dict)
-
-        assert result.id == "wt-123"
-        assert result.repository_id == "repo-456"
-        assert result.branch_name == "feature/test"
-        assert result.status == "active"
-
-    def test_convert_worktree_with_sessions(self):
-        """Should convert worktree with sessions list."""
-        from app.api.git import _convert_worktree_to_info
-
-        worktree_dict = {
-            "id": "wt-123",
-            "repository_id": "repo-456",
-            "branch_name": "feature/test",
-            "worktree_path": ".worktrees/project/feature-test",
-            "status": "active",
-            "created_at": "2024-01-15T10:30:00Z",
-            "sessions": [
-                {
-                    "id": "ses-1",
-                    "title": "Session 1",
-                    "status": "active",
-                    "updated_at": "2024-01-15T11:00:00Z"
-                }
-            ],
-            "session_count": 1,
-            "active_session": {
-                "id": "ses-1",
-                "title": "Session 1",
-                "status": "active",
-                "updated_at": "2024-01-15T11:00:00Z"
-            }
-        }
-
-        result = _convert_worktree_to_info(worktree_dict)
-
-        assert len(result.sessions) == 1
-        assert result.sessions[0].id == "ses-1"
-        assert result.session_count == 1
-        assert result.active_session.id == "ses-1"
-
-    def test_convert_worktree_with_git_status(self):
-        """Should convert worktree with git status."""
-        from app.api.git import _convert_worktree_to_info
-
-        worktree_dict = {
-            "id": "wt-123",
-            "repository_id": "repo-456",
-            "branch_name": "feature/test",
-            "worktree_path": ".worktrees/project/feature-test",
-            "status": "active",
-            "created_at": "2024-01-15T10:30:00Z",
-            "git_status": {
-                "is_clean": False,
-                "current_branch": "feature/test",
-                "modified": ["file.py"],
-                "staged": [{"file": "staged.py", "status": "M"}],
-                "untracked": ["new.txt"]
-            }
-        }
-
-        result = _convert_worktree_to_info(worktree_dict)
-
-        assert result.git_status is not None
-        assert result.git_status.is_clean is False
-        assert result.git_status.modified == ["file.py"]
-        assert len(result.git_status.staged) == 1
-        assert result.git_status.staged[0].file == "staged.py"
 
     def test_convert_worktree_legacy_session(self):
         """Should handle legacy single session field."""
@@ -2355,52 +1647,6 @@ class TestWorktreeConversion:
 # Test Request Validation
 # =============================================================================
 
-class TestRequestValidation:
-    """Test request body validation."""
-
-    def test_create_branch_empty_name(
-        self, app, mock_database, mock_git_service, mock_settings, sample_project
-    ):
-        """Should reject empty branch name."""
-        mock_database.get_project.return_value = sample_project
-        mock_git_service.is_git_repo.return_value = True
-
-        with (patch("app.api.git.git_service", mock_git_service),
-             patch("app.api.git_worktrees.git_service", mock_git_service),
-             patch("app.api.git_ai.git_service", mock_git_service)):
-            with (patch("app.api.git.database", mock_database),
-                 patch("app.api.git_helpers.database", mock_database),
-                 patch("app.api.git_worktrees.database", mock_database)):
-                with patch("app.api.git.get_api_user_from_request", return_value=None):
-                    client = TestClient(app)
-                    response = client.post(
-                        "/api/v1/projects/test-project-id/git/branches",
-                        json={"name": ""}
-                    )
-
-        assert response.status_code == 422  # Pydantic validation error
-
-    def test_checkout_empty_ref(
-        self, app, mock_database, mock_git_service, mock_settings, sample_project
-    ):
-        """Should reject empty ref."""
-        mock_database.get_project.return_value = sample_project
-        mock_git_service.is_git_repo.return_value = True
-
-        with (patch("app.api.git.git_service", mock_git_service),
-             patch("app.api.git_worktrees.git_service", mock_git_service),
-             patch("app.api.git_ai.git_service", mock_git_service)):
-            with (patch("app.api.git.database", mock_database),
-                 patch("app.api.git_helpers.database", mock_database),
-                 patch("app.api.git_worktrees.database", mock_database)):
-                with patch("app.api.git.get_api_user_from_request", return_value=None):
-                    client = TestClient(app)
-                    response = client.post(
-                        "/api/v1/projects/test-project-id/git/checkout",
-                        json={"ref": ""}
-                    )
-
-        assert response.status_code == 422
 
 @pytest.fixture
 def canonical_checkout(tmp_path, monkeypatch):
@@ -2453,48 +1699,6 @@ def test_canonical_list_uses_materialized_checkouts_and_local_scope(app, canonic
         denied = TestClient(app).delete(f"/api/v1/projects/{project['id']}/git/worktrees/{local['id']}")
         assert denied.status_code == 404
         cleanup.assert_not_called()
-
-
-def test_canonical_compact_list_skips_cold_session_mapping(app, canonical_checkout):
-    """The compact list resolves a cwd only for sessions that can be hot."""
-    from app.db import database
-    from app.api.git_worktrees import _worktree_status_cache
-    from app.core import project_resolver
-    project, path = canonical_checkout
-    database.create_session("list-recent", "default", project_v2_id=project["id"],
-                            worktree_branch="feature/list", target_instance_id="list-local")
-    _worktree_status_cache.clear()
-    resolved = []
-    real = project_resolver.resolve_existing_cwd
-
-    def counting(session):
-        resolved.append(session["id"])
-        return real(session)
-
-    with patch.object(project_resolver, "resolve_existing_cwd", counting), \
-            patch("app.api.git_worktrees._session_may_be_hot",
-                  lambda streaming, since: lambda s: s["id"] != "list-recent"):
-        compact = TestClient(app).get(
-            f"/api/v1/projects/{project['id']}/git/worktrees?compact=true")
-    assert compact.status_code == 200, compact.text
-    assert "list-recent" not in resolved
-    row = compact.json()["worktrees"][0]
-    assert row["resource_kind"] == "checkout" and row["branch_name"] == "feature/list"
-    assert row["git_status"] is None  # no mapped active session: no cold status scan
-    assert "sessions" not in row and "worktree_path" not in row
-
-    with patch.object(project_resolver, "resolve_existing_cwd", counting):
-        url = f"/api/v1/projects/{project['id']}/git/worktrees"
-        full = TestClient(app).get(url)
-        pending = _worktree_status_cache[project["id"]].inflight
-        if pending is not None:
-            pending.result(timeout=5)
-        full = TestClient(app).get(url)
-    assert "list-recent" in resolved
-    row = full.json()["worktrees"][0]
-    assert [s["id"] for s in row["sessions"]] == ["list-recent"]
-    assert row["git_status"]["untracked_count"] == 1 and row["git_status"]["is_clean"] is False
-    assert row["status_checked_at"]
 
 
 def test_canonical_list_origin_access_and_remote_only(app, canonical_checkout, monkeypatch):

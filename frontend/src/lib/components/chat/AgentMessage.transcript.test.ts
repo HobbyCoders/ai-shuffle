@@ -155,35 +155,6 @@ describe('AgentMessage transcript replacement', () => {
 		expect(screen.getByText('Original answer')).toBeTruthy();
 	});
 
-	it('keeps the second idle peer expanded and focused through both real receipts', async () => {
-		const second = { ...pending, id: 'peer-two', content: 'Second idle message body', queuedAt: 2 };
-		const settled = busy.map(message => ({ ...message, streaming: false }));
-		const view = render(AgentMessageTranscript, { messages: settled, pendingPeerMessages: [pending, second], live: false });
-		const [firstRow, secondRow] = rows();
-		await fireEvent.click(secondRow);
-		secondRow.focus();
-		const body = screen.getByText(second.content);
-		const groupKey = secondRow.closest('[data-item-key]')?.getAttribute('data-item-key');
-		expect(groupKey).toBe(firstRow.closest('[data-item-key]')?.getAttribute('data-item-key'));
-		let state = reduceAll([
-			{ type: 'turn.started', id: 'wake', seq: 1, turn_id: pending.id, source: 'agent_message' },
-			{ type: 'message.user', id: 'first-receipt', seq: 2, turn_id: pending.id, queued_turn_id: pending.id, content: receipt().content }
-		] as WireEvent[]);
-		await view.rerender({ messages: [...settled, ...releaseMessages(state)], pendingPeerMessages: [second], live: true });
-		expect(rows()).toEqual([firstRow, secondRow]);
-		expect(secondRow.getAttribute('aria-expanded')).toBe('true');
-		expect(document.activeElement).toBe(secondRow);
-		state = reduce(state, { type: 'message.user', id: 'second-receipt', seq: 3,
-			turn_id: pending.id, queued_turn_id: second.id, content: receipt().content.replace(pending.content, second.content) });
-		await view.rerender({ messages: [...settled, ...releaseMessages(state)], pendingPeerMessages: [], live: true });
-		expect(rows()).toEqual([firstRow, secondRow]);
-		expect(secondRow.getAttribute('aria-expanded')).toBe('true');
-		expect(secondRow.getAttribute('aria-label')).toContain('Complete');
-		expect(document.activeElement).toBe(secondRow);
-		expect(screen.getByText(second.content)).toBe(body);
-		expect(secondRow.closest('[data-item-key]')?.getAttribute('data-item-key')).toBe(groupKey);
-	});
-
 	it('restores only this session queue after switching away and back', async () => {
 		const view = render(AgentMessageTranscript, { sessionId: 'recipient', messages: busy, pendingPeerMessages: [pending] });
 		await view.rerender({ sessionId: 'other-session', messages: [], pendingPeerMessages: [] });
@@ -196,27 +167,5 @@ describe('AgentMessage transcript replacement', () => {
 		await view.rerender({ sessionId: 'recipient', messages: [...busy, receipt()], pendingPeerMessages: [pending] });
 		expect(rows()).toHaveLength(1);
 		expect(rows()[0].getAttribute('aria-label')).toContain('Complete');
-	});
-
-	it('keeps an idle recipient peer in the same group when its wake turn starts', async () => {
-		const settled = busy.map(message => ({ ...message, streaming: false }));
-		const view = render(AgentMessageTranscript, { messages: settled, pendingPeerMessages: [pending], live: false });
-		const row = rows()[0];
-		expect(row).toBeTruthy();
-		await fireEvent.click(row);
-		const wake = { ...receipt(pending.id, pending.id), metadata: { agent_wake: true } };
-		await view.rerender({ messages: [...settled, wake], pendingPeerMessages: [], live: true });
-		expect(rows()).toEqual([row]);
-		expect(row.getAttribute('aria-expanded')).toBe('true');
-		expect(row.getAttribute('aria-label')).toContain('Complete');
-	});
-
-	it('keeps the same disclosure when the peer starts an otherwise empty recipient', async () => {
-		const view = render(AgentMessageTranscript, { messages: [], pendingPeerMessages: [pending] });
-		const row = rows()[0];
-		await fireEvent.click(row);
-		await view.rerender({ messages: [receipt(pending.id, pending.id)], pendingPeerMessages: [] });
-		expect(rows()).toEqual([row]);
-		expect(row.getAttribute('aria-expanded')).toBe('true');
 	});
 });

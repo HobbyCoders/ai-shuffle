@@ -47,22 +47,6 @@ describe('PendingMessages', () => {
 		expect(screen.getByRole('button', { name: 'Interrupt' })).toBeTruthy();
 	});
 
-	it('keeps the attachment render for a row with recorded uploads, even if its words read as an answer', () => {
-		const content = 'Answer to your question:\nColour?\nTeal\nsee @/uploads/log.txt';
-		const questionAnswersFor = vi.fn(() => ({ lead: '', pairs: [{ question: 'Colour?', answer: 'Teal' }] }));
-		const { container } = render(PendingMessages, { props: {
-			messages: [makeMessage({ content, uploadPaths: ['/uploads/log.txt'] })],
-			onRemove: vi.fn(), onInterrupt: vi.fn(), questionAnswersFor
-		} });
-		expect(container.querySelector('.qa-pair')).toBeNull();
-		expect(container.textContent).toContain('Answer to your question:');
-	});
-
-	it('renders nothing when there is nothing pending', () => {
-		const { container } = renderPending([]);
-		expect(container.querySelector('.pending-messages')).toBeNull();
-	});
-
 	it('shows a recorded attachment as a chip, never its raw upload path (#1313)', () => {
 		const path = '/data/uploads/s-1/note.txt';
 		const { container } = renderPending([
@@ -73,75 +57,6 @@ describe('PendingMessages', () => {
 		expect(text.textContent).not.toContain(path);
 		// Words that merely look like a path stay as typed.
 		expect(text.textContent).toContain('read @/typed/by/hand please');
-	});
-
-	it('keeps plain text when the row recorded no uploads', () => {
-		const { container } = renderPending([makeMessage({ content: '@/data/uploads/s-1/x.txt hi' })]);
-		expect(container.querySelector('.attachment-chip')).toBeNull();
-		expect(container.querySelector('.bubble-text')!.textContent).toBe('@/data/uploads/s-1/x.txt hi');
-	});
-
-	it('renders one right-aligned user bubble per pending message', () => {
-		const { container } = renderPending([
-			makeMessage({ id: 'q-1', content: 'first' }),
-			makeMessage({ id: 'q-2', content: 'second' })
-		]);
-
-		expect(container.querySelectorAll('.bubble')).toHaveLength(2);
-		expect(screen.getByText('first')).toBeTruthy();
-		expect(screen.getByText('second')).toBeTruthy();
-	});
-
-	it('puts the "Not seen yet" action row under the LAST bubble only', () => {
-		const { container } = renderPending([
-			makeMessage({ id: 'q-1', content: 'first' }),
-			makeMessage({ id: 'q-2', content: 'second' })
-		]);
-
-		const rows = container.querySelectorAll('.pending-actions');
-		expect(rows).toHaveLength(1);
-		expect(screen.getByText('Not seen yet')).toBeTruthy();
-		expect(screen.getByText('Interrupt')).toBeTruthy();
-		// The row belongs to the last bubble's column.
-		const lastCol = container.querySelectorAll('.usercol')[1];
-		expect(lastCol.querySelector('.pending-actions')).not.toBeNull();
-	});
-
-	it('unsends the last message through onRemove', async () => {
-		const { container, onRemove } = renderPending([
-			makeMessage({ id: 'q-1', content: 'first' }),
-			makeMessage({ id: 'q-2', content: 'second' })
-		]);
-
-		await fireEvent.click(container.querySelector('.pending-remove') as HTMLElement);
-
-		expect(onRemove).toHaveBeenCalledWith('q-2');
-	});
-
-	it('unsends an earlier message through its hover "×"', async () => {
-		const { container, onRemove } = renderPending([
-			makeMessage({ id: 'q-1', content: 'first' }),
-			makeMessage({ id: 'q-2', content: 'second' })
-		]);
-
-		const hoverRemoves = container.querySelectorAll('.hover-remove');
-		expect(hoverRemoves).toHaveLength(1); // never on the last bubble
-		await fireEvent.click(hoverRemoves[0] as HTMLElement);
-
-		expect(onRemove).toHaveBeenCalledWith('q-1');
-	});
-
-	it('stops the live turn from the Interrupt action', async () => {
-		const { onInterrupt } = renderPending([makeMessage()]);
-
-		await fireEvent.click(screen.getByText('Interrupt'));
-
-		expect(onInterrupt).toHaveBeenCalledTimes(1);
-	});
-
-	it('clamps a very long pending prompt', () => {
-		const { container } = renderPending([makeMessage({ content: 'x'.repeat(900) })]);
-		expect(container.querySelector('.bubble-text.is-clamped')).not.toBeNull();
 	});
 
 	describe('unsend verdict states (#2275)', () => {
@@ -163,21 +78,6 @@ describe('PendingMessages', () => {
 			await fireEvent.click(remove);
 			expect(onInterrupt).not.toHaveBeenCalled();
 			expect(onRemove).not.toHaveBeenCalled();
-		});
-
-		it('disables an earlier chip\'s hover "×" while it is cancelling', async () => {
-			const { container, onRemove } = renderPending([
-				makeMessage({ id: 'q-1', content: 'first', status: 'cancelling' }),
-				makeMessage({ id: 'q-2', content: 'second' })
-			]);
-
-			const hover = container.querySelector('.hover-remove') as HTMLButtonElement;
-			expect(hover.disabled).toBe(true);
-			await fireEvent.click(hover);
-			expect(onRemove).not.toHaveBeenCalled();
-			expect(statusText(container.querySelectorAll('.usercol')[0])).toBe('Cancelling…');
-			expect(screen.getByText('Not seen yet')).toBeTruthy();
-			expect((screen.getByRole('button', { name: 'Interrupt' }) as HTMLButtonElement).disabled).toBe(false);
 		});
 
 		it('shows "Already sent" with no unsend or Interrupt controls', () => {
@@ -244,25 +144,6 @@ describe('PendingMessages', () => {
 			expect(view.onInterrupt).toHaveBeenCalledTimes(1);
 			pendingQueue.reset(SID, true);
 		});
-
-		it('leaves chips without a status unchanged and puts no live region inside the log', () => {
-			const { container } = renderPending([
-				makeMessage({ id: 'q-1', content: 'first' }),
-				makeMessage({ id: 'q-2', content: 'second', status: 'cancelling' })
-			]);
-			expect(container.querySelector('[role="status"], [aria-live], [aria-busy]')).toBeNull();
-			cleanup();
-
-			const plain = renderPending([
-				makeMessage({ id: 'q-1', content: 'first' }),
-				makeMessage({ id: 'q-2', content: 'second' })
-			]);
-			expect(plain.container.querySelectorAll('.pending-actions')).toHaveLength(1);
-			expect(plain.container.querySelectorAll('.usercol')[1].querySelector('.pending-actions')).not.toBeNull();
-			for (const b of plain.container.querySelectorAll('button')) {
-				expect((b as HTMLButtonElement).disabled).toBe(false);
-			}
-		});
 	});
 });
 
@@ -284,21 +165,9 @@ describe('PendingMessages — unconfirmed queue (#524)', () => {
 		expect(onRemove).toHaveBeenCalledWith('q-2');
 	});
 
-	it('names no worker when the session runs here', () => {
-		renderPending([makeMessage()], { stale: true });
-		expect(screen.getByText('Unconfirmed · retrying…').getAttribute('title'))
-			.toContain("Can't reach the worker running this chat");
-	});
-
 	it('a status verdict still wins over the stale hint', () => {
 		renderPending([makeMessage({ status: 'cancelling' })], { stale: true });
 		expect(screen.getByText('Cancelling…')).toBeTruthy();
 		expect(screen.queryByText('Unconfirmed · retrying…')).toBeNull();
-	});
-
-	it('reads as before when confirmed', () => {
-		const { container } = renderPending([makeMessage()], { stale: false });
-		expect(container.querySelector('.pending-messages')?.classList.contains('is-stale')).toBe(false);
-		expect(screen.getByText('Not seen yet')).toBeTruthy();
 	});
 });

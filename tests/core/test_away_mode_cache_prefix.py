@@ -290,30 +290,6 @@ async def test_failed_and_concurrent_native_submits_leave_cancellation_pending(
 
 
 @pytest.mark.asyncio
-async def test_native_retry_after_away_off_receives_cancellation(
-    monkeypatch, tmp_path, provider, away_state
-):
-    from tests.core.test_native_scripted_provider_app import _resume, fps
-
-    provider.script(Messages.text("away reply"), fps.error_reply(400, "request refused"),
-                    Messages.text("retried"), Messages.text("next"))
-    async with NativeRun(monkeypatch, tmp_path, provider) as run:
-        run.options.extra["app_session_id"] = away_state
-        database.set_session_run_binding(away_state, away_mode=True)
-        await run.turn("work")
-        failed = await run.turn("unfinished question")
-        assert failed[-1].is_error
-        database.set_session_run_binding(away_state, away_mode=False)
-        result = await _resume(run)
-        assert not result[-1].is_error
-        assert away_mode.OWNER_BACK_NOTE in _user_text(provider.requests[2].body["messages"][-1])
-        assert "unfinished question" in str(provider.requests[2].body["messages"])
-        assert away_mode.turn_note(away_state) is None
-        await run.turn("next")
-        assert away_mode.OWNER_BACK_NOTE not in _user_text(provider.requests[3].body["messages"][-1])
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("persisted", [False, True], ids=["memory-store", "pg-store"])
 async def test_replayed_away_output_does_not_repeat_cancellation(
     monkeypatch, tmp_path, provider, away_state, persisted

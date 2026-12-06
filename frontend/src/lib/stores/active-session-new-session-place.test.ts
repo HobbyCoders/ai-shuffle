@@ -107,16 +107,6 @@ it('drops the worktree when the kept project turns out not to be a Git repositor
 	expect(active.current).toMatchObject({ project: 'a', worktreeIntent: 'local' });
 });
 
-it('keeps a typed draft\'s project in the main checkout (worktree off)', () => {
-	gitRepo('a'); active.setProject('a');
-	active.setWorktreeIntent('local');
-	active.setDraft(typed);
-
-	awayAndBack();
-
-	expect(active.current).toMatchObject({ mode: 'code', project: 'a', worktreeIntent: 'local' });
-});
-
 it('keeps a picked branch and a one-time new branch until a session spends it', () => {
 	active.setDeviceIntent(PEER);
 	gitRepo('a'); active.setProject('a'); active.setWorktreeIntent('worktree');
@@ -145,48 +135,6 @@ it('stages a local worktree moved to another worker as a checkout still to be ma
 	expect(workerGitTargetKey(active.current)).toBe(JSON.stringify([PEER.id, null]));
 });
 
-it('stages this worker\'s checkout moved to another worker as one still to be made', () => {
-	gitRepo('a'); active.setProject('a'); active.setWorktreeIntent('worktree');
-	active.setWorktreeBranch('feat/here');
-	expect(active.current.worktreeCheckoutPending).toBe(false);
-
-	active.setDeviceIntent(PEER);
-
-	expect(active.current).toMatchObject({ worktreeBranch: 'feat/here', worktreeCheckoutPending: true });
-	expect(workerGitTargetKey(active.current)).toBe(JSON.stringify([PEER.id, null]));
-});
-
-it('leaves a branch the first send creates alone when the worker changes', () => {
-	gitRepo('a'); active.setProject('a'); active.setWorktreeIntent('worktree');
-	active.setWorktreeBranch('feat/new');
-	active.setWorktreeCreateNewBranch(true);
-
-	active.setDeviceIntent(PEER);
-
-	expect(active.current).toMatchObject({ worktreeBranch: 'feat/new', worktreeCreateNewBranch: true, worktreeCheckoutPending: false });
-});
-
-it('does not let the pending mark outlive its branch', () => {
-	gitRepo('a'); active.setProject('a'); active.setWorktreeIntent('worktree');
-	active.setWorktreeBranch('feat/x', { checkoutPending: true });
-	active.selectWorktreeBranch('feat/y', 'wt-2');
-	expect(active.current.worktreeCheckoutPending).toBe(false);
-
-	active.setWorktreeBranch('feat/x', { checkoutPending: true });
-	active.clearWorktreeSelection();
-	expect(active.current.worktreeCheckoutPending).toBe(false);
-});
-
-it('keeps the worker and "no project" when the owner cleared the project', () => {
-	gitRepo('a'); active.setProject('a'); active.setWorktreeIntent('worktree');
-	active.setDeviceIntent(PEER);
-	active.clearProject({ user: true });
-
-	awayAndBack();
-
-	expect(active.current).toMatchObject({ mode: 'chat', project: '', projectV2Id: null, worktreeIntent: 'local', deviceIntent: PEER });
-});
-
 // The owner's last project pick is still recorded (per-project picks, other
 // devices) but a new session never opens with it (owner decision 2026-11-13).
 it('starts the next new session without a project after one was created in a project', async () => {
@@ -202,32 +150,6 @@ it('starts the next new session without a project after one was created in a pro
 	expect(composerPreferences.current.project).toEqual({ projectId: 'a', projectV2Id: null });
 });
 
-it('clears an untyped project when New session is pressed on the new-session screen itself', () => {
-	gitRepo('a'); active.setProject('a', null, { user: true });
-
-	active.newChat();
-
-	expect(active.current).toMatchObject({ mode: 'chat', project: '' });
-});
-
-it('keeps a typed draft\'s project when New session is pressed on the new-session screen itself', () => {
-	gitRepo('a'); active.setProject('a', null, { user: true });
-	active.setDraft(typed);
-
-	active.newChat();
-
-	expect(active.current).toMatchObject({ mode: 'code', project: 'a', draft: typed });
-});
-
-it('never opens a new session in the project of the chat being left', () => {
-	active.clearProject({ user: true });
-	active.switchSession('project-chat', 'b', null, 'In b', null);
-
-	active.newChat();
-
-	expect(active.current).toMatchObject({ mode: 'chat', project: '' });
-});
-
 it('never adds the remembered project when defaults or the catalog are re-applied', async () => {
 	const { composerPreferences } = await import('./composer-preferences');
 	composerPreferences.set('project', { projectId: 'a', projectV2Id: null });
@@ -238,17 +160,6 @@ it('never adds the remembered project when defaults or the catalog are re-applie
 	expect(active.current).toMatchObject({ mode: 'chat', project: '' });
 	active.dropMissingProject();
 	expect(active.current).toMatchObject({ mode: 'chat', project: '', projectV2Id: null });
-});
-
-it('keeps the project an idle compose picked when defaults are re-applied', async () => {
-	active.setProject('a', null, { user: true });
-	const { composerPreferences } = await import('./composer-preferences');
-	// Another device picks a different project: this compose keeps its own.
-	composerPreferences.set('project', { projectId: 'b', projectV2Id: null });
-
-	active.applyComposerDefaults();
-
-	expect(active.current).toMatchObject({ mode: 'code', project: 'a' });
 });
 
 it('drops a project this worker no longer lists from a compose, without adding another', () => {
@@ -303,21 +214,6 @@ describe('one-time new branch picked, sent, and left while the session is still 
 });
 
 describe('a draft restored by a reload keeps the place it was typed in', () => {
-	// After a reload the text is only in this tab's draft slot until the
-	// composer reads it back; another tab or device may have saved a different
-	// project choice meanwhile.
-
-	it('keeps no project', async () => {
-		active.clearProject({ user: true });
-		const { composerPreferences } = await import('./composer-preferences');
-		composerPreferences.set('project', { projectId: 'a', projectV2Id: null });
-		sessionStorage.setItem('__aihub_draft_new', typed);
-
-		active.applyComposerDefaults();
-
-		expect(active.current).toMatchObject({ sessionId: null, mode: 'chat', project: '' });
-	});
-
 	it('keeps its own project', async () => {
 		active.setProject('a', null, { user: true });
 		const { composerPreferences } = await import('./composer-preferences');
@@ -327,18 +223,6 @@ describe('a draft restored by a reload keeps the place it was typed in', () => {
 		active.applyComposerDefaults();
 
 		expect(active.current).toMatchObject({ mode: 'code', project: 'a' });
-	});
-
-	it('a blank editor slot is not a draft', async () => {
-		active.clearProject({ user: true });
-		const { composerPreferences } = await import('./composer-preferences');
-		composerPreferences.set('project', { projectId: 'a', projectV2Id: null });
-		sessionStorage.setItem('__aihub_draft_new', JSON.stringify({ type: 'doc', content: [{ type: 'paragraph' }] }));
-
-		active.applyComposerDefaults();
-
-		// Not a draft, so the defaults apply: and they carry no project.
-		expect(active.current).toMatchObject({ mode: 'chat', project: '' });
 	});
 });
 

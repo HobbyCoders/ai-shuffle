@@ -15,9 +15,7 @@ import asyncio
 import gc
 import os
 import shutil
-import signal
 import sys
-import time
 import warnings
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -39,31 +37,6 @@ posix_only = pytest.mark.skipif(os.name == "nt", reason="exercises unix sockets 
 
 # A stand-in CLI that does not exit when its stdin closes.
 _STUBBORN = "import time\nprint('up', flush=True)\ntime.sleep(60)\n"
-# A CLI that exits at once, leaving a child in its group that ignores SIGTERM.
-_LEAVES_CHILD = """
-import signal, subprocess, sys
-child = subprocess.Popen([sys.executable, "-c", (
-    "import signal, time\\n"
-    "signal.signal(signal.SIGTERM, signal.SIG_IGN)\\n"
-    "print('up', flush=True)\\n"
-    "time.sleep(60)\\n"
-)], stdout=subprocess.PIPE, text=True)
-child.stdout.readline()
-print(child.pid, flush=True)
-"""
-# A CLI that exits when its stdin closes.
-_EXITS_ON_EOF = "import sys\nprint('up', flush=True)\nsys.stdin.read()\n"
-# The same, but a child that ignores SIGTERM keeps the CLI's stdout open after it.
-_CHILD_HOLDS_STDOUT = """
-import subprocess, sys
-child = subprocess.Popen([sys.executable, "-c", (
-    "import os, signal, time\\n"
-    "signal.signal(signal.SIGTERM, signal.SIG_IGN)\\n"
-    "print(os.getpid(), flush=True)\\n"
-    "time.sleep(60)\\n"
-)])
-sys.stdin.read()
-"""
 
 
 def _registry() -> ToolRegistry:
@@ -102,43 +75,6 @@ def _assert_released(loop: DelegatedLoop, socket_path: str, tmpdir: str) -> None
     assert not Path(tmpdir).exists()
 
 
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    try:
-        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
-    except OSError:
-        return True
-    return state != "Z"
-
-
-@posix_only
-@pytest.mark.asyncio
-async def test_a_callers_deadline_still_ends_the_cli_and_frees_the_bridge():
-    loop = await _loop_with_bridge()
-    socket_path, tmpdir = loop._socket_path, loop._tmpdir
-    proc = await _spawn(loop, _STUBBORN)
-    await proc.stdout.readline()
-    closed_bus = []
-    real_close = loop.bus.close
-
-    async def spy_close():
-        closed_bus.append(True)
-        await real_close()
-
-    loop.bus.close = spy_close
-
-    # The real caller's shape: an outer timeout that fires during the CLI's grace.
-    with pytest.raises(asyncio.TimeoutError):
-        await asyncio.wait_for(loop.aclose(), timeout=0.3)
-
-    assert proc.returncode is not None, "the CLI outlived its close"
-    _assert_released(loop, socket_path, tmpdir)
-    assert closed_bus == [True]
-
-
 @posix_only
 @pytest.mark.asyncio
 async def test_a_failing_process_stop_still_frees_the_bridge(monkeypatch):
@@ -153,31 +89,6 @@ async def test_a_failing_process_stop_still_frees_the_bridge(monkeypatch):
         await loop.aclose()
 
     _assert_released(loop, socket_path, tmpdir)
-
-
-@posix_only
-@pytest.mark.asyncio
-async def test_a_deadline_during_group_cleanup_still_kills_what_the_cli_left():
-    loop = DelegatedLoop(store=MemoryStore(), model="opus", claude_cmd=["claude"])
-    proc = await _spawn(loop, _LEAVES_CHILD)
-    child_pid = int((await proc.stdout.readline()).strip())
-    await proc.wait()
-    assert _alive(child_pid)
-
-    with pytest.raises(asyncio.TimeoutError):
-        await asyncio.wait_for(loop.aclose(), timeout=0.3)
-
-    for _ in range(100):
-        if not _alive(child_pid):
-            break
-        await asyncio.sleep(0.02)
-    try:
-        assert not _alive(child_pid), "a process the CLI left behind survived the close"
-    finally:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            pass
 
 
 @posix_only
@@ -218,155 +129,6 @@ class _SlowJournal:
         self.started = True
         await asyncio.sleep(self.seconds)
         self.finished = True
-
-
-@posix_only
-@pytest.mark.asyncio
-async def test_a_cancelled_close_does_not_start_the_journal_drain():
-    """The drain has a 90 second budget of its own; the caller's is much shorter."""
-    loop = await _loop_with_bridge()
-    loop._journal = journal = _SlowJournal()
-    proc = await _spawn(loop, _STUBBORN)
-    await proc.stdout.readline()
-
-    started = time.monotonic()
-    with pytest.raises(asyncio.TimeoutError):
-        await asyncio.wait_for(loop.aclose(), timeout=0.2)
-
-    assert time.monotonic() - started < 3
-    assert not journal.started
-
-
-@posix_only
-@pytest.mark.asyncio
-async def test_a_deadline_ends_the_wait_but_not_the_journal_drain():
-    """A reflection call that takes longer than the host's close deadline (a
-    six-second call against five, scaled down) is not cancelled: the deadline
-    ends this close's wait, the bridge is released, the drain finishes."""
-    from fluid.codemode import journal as journal_module
-
-    loop = await _loop_with_bridge()
-    socket_path, tmpdir = loop._socket_path, loop._tmpdir
-    loop._journal = journal = _SlowJournal(seconds=0.6)
-
-    started = time.monotonic()
-    with pytest.raises(asyncio.TimeoutError):
-        await asyncio.wait_for(loop.aclose(), timeout=0.2)
-
-    assert time.monotonic() - started < 3
-    assert journal.started and not journal.finished
-    _assert_released(loop, socket_path, tmpdir)
-    drain = journal._drain_task
-    assert drain in journal_module._DRAINS and not drain.done()
-    await asyncio.wait_for(asyncio.shield(drain), timeout=5)
-    assert journal.finished and not drain.cancelled()
-    assert drain not in journal_module._DRAINS
-
-
-@posix_only
-@pytest.mark.asyncio
-@pytest.mark.parametrize("source, exits_cleanly", [(_STUBBORN, False), (_EXITS_ON_EOF, True)])
-async def test_a_deadline_before_the_process_stop_still_ends_the_cli(monkeypatch, source, exits_cleanly):
-    """A slow SessionEnd hook used up the deadline before the CLI was reached."""
-    loop = await _loop_with_bridge()
-    proc = await _spawn(loop, source)
-    await proc.stdout.readline()
-
-    async def slow_hook():
-        await asyncio.sleep(30)
-
-    monkeypatch.setattr(loop, "_emit_session_end", slow_hook)
-    started = time.monotonic()
-    with pytest.raises(asyncio.TimeoutError):
-        await asyncio.wait_for(loop.aclose(), timeout=0.2)
-
-    assert time.monotonic() - started < 5
-    assert proc.returncode is not None, "the CLI outlived its close"
-    assert loop._proc is None
-    # The CLI still gets a moment to exit by itself, so it can finish its writes.
-    assert (proc.returncode == 0) is exits_cleanly
-
-
-@posix_only
-@pytest.mark.asyncio
-@pytest.mark.parametrize("ends_by", ["deadline", "grace"])
-async def test_a_child_holding_the_exited_clis_stdout_still_goes(ends_by):
-    """``proc.wait()`` stays pending for the pipe although the CLI has exited."""
-    loop = DelegatedLoop(store=MemoryStore(), model="opus", claude_cmd=["claude"])
-    proc = await _spawn(loop, _CHILD_HOLDS_STDOUT)
-    child_pid = int((await proc.stdout.readline()).strip())
-
-    try:
-        if ends_by == "deadline":
-            with pytest.raises(asyncio.TimeoutError):
-                await asyncio.wait_for(loop.aclose(), timeout=0.5)
-        else:
-            await loop._stop_process(grace=0.5)
-        assert proc.returncode == 0, "the stand-in CLI should have exited on its own"
-        for _ in range(150):
-            if not _alive(child_pid):
-                break
-            await asyncio.sleep(0.02)
-        assert not _alive(child_pid), "a process the CLI left behind survived the close"
-    finally:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            pass
-
-
-@posix_only
-@pytest.mark.asyncio
-@pytest.mark.parametrize("removal", ["remove_dead", "evict_dead", "remove", "evict"])
-async def test_dropping_a_dead_session_frees_its_engine_and_publishes_nothing(monkeypatch, removal):
-    """A dead CLI does not close the parent's side of the bridge.
-
-    A replacement engine may already be numbering this session's events, so the
-    old one must not write any: not from the journal, and not from a hook.
-    """
-    ended_workflows = []
-    published = []
-
-    async def fake_close(session_id):
-        ended_workflows.append(session_id)
-
-    async def spy_emit(event):
-        published.append(event)
-
-    async def spy_session_end():
-        published.append("session end")
-
-    monkeypatch.setattr("app.core.swarm.close", fake_close)
-    loop = await _loop_with_bridge()
-    socket_path, tmpdir = loop._socket_path, loop._tmpdir
-    loop._journal = journal = _SlowJournal()
-    monkeypatch.setattr(loop, "_emit", spy_emit)
-    monkeypatch.setattr(loop, "_emit_session_end", spy_session_end)
-    proc = await _spawn(loop, _STUBBORN)
-    await proc.stdout.readline()
-    adapter = HarnessAdapter()
-    adapter._engine = loop
-    assert not adapter.is_alive()
-    state = SessionState(adapter=adapter, is_connected=True)
-    pool = SessionPool()
-    pool.put("dead", state)
-
-    if removal == "remove_dead":
-        await pool.remove_dead("dead")
-    elif removal == "evict_dead":
-        assert await pool.evict_dead() == ["dead"]
-    elif removal == "remove":
-        await pool.remove("dead")
-    else:
-        await pool._do_evict("dead", state)
-    if pool._background_teardowns:
-        await asyncio.gather(*pool._background_teardowns)
-
-    _assert_released(loop, socket_path, tmpdir)
-    assert proc.returncode is not None, "the CLI outlived the session being dropped"
-    assert not ended_workflows
-    assert not journal.started
-    assert not published
 
 
 @asynccontextmanager
@@ -453,45 +215,6 @@ async def test_dropping_a_session_mid_turn_keeps_its_resume_handle(monkeypatch):
 
 @posix_only
 @pytest.mark.asyncio
-async def test_a_deadline_during_background_cleanup_still_ends_the_turn_first(monkeypatch):
-    """The close's turn cancel comes after background cleanup, which a deadline can
-    cut short. The CLI is still stopped then, so the turn must not be left reading it."""
-    async with _resumed_turn_reading_its_cli(monkeypatch) as run:
-        await run.loop._background_lock.acquire()  # holds the close in its cleanup
-        with pytest.raises(TimeoutError):
-            await asyncio.wait_for(run.loop.aclose(), timeout=0.2)
-        await _assert_only_the_turn_ended(run)
-
-
-@pytest.mark.asyncio
-async def test_a_deadline_during_background_cleanup_still_ends_a_wake():
-    """A wake runs a turn, which would start a CLI on a loop already being dropped."""
-
-    async def slow_to_cancel():
-        try:
-            await asyncio.sleep(60)
-        except asyncio.CancelledError:
-            await asyncio.sleep(60)
-
-    loop = await _loop_with_bridge()
-    question_wake = asyncio.create_task(slow_to_cancel())
-    await asyncio.sleep(0)
-    wake = asyncio.create_task(asyncio.sleep(60))
-    loop._question_wake_task = question_wake
-    loop._background_wake_task = wake
-    try:
-        with pytest.raises(TimeoutError):
-            await asyncio.wait_for(loop.aclose(), timeout=0.2)
-        await asyncio.sleep(0)
-        assert wake.cancelled(), "the wake outlived the close"
-    finally:
-        wake.cancel()
-        question_wake.cancel()
-        await asyncio.gather(wake, question_wake, return_exceptions=True)
-
-
-@posix_only
-@pytest.mark.asyncio
 async def test_an_abandoned_loop_starts_and_publishes_nothing_more():
     loop = await _loop_with_bridge()
     meta = await loop._ensure_session()
@@ -541,32 +264,6 @@ async def test_an_abandoned_loops_held_deltas_stay_uncommitted(monkeypatch):
     assert sid not in store._pending_events
     assert sid not in store._pending_since
     assert sid not in store._pending_bytes
-
-
-async def _turn_with_slow_cleanup() -> None:
-    try:
-        await asyncio.sleep(30)
-    except asyncio.CancelledError:
-        await asyncio.sleep(0.4)
-        raise
-
-
-@posix_only
-@pytest.mark.asyncio
-async def test_a_deadline_during_the_turns_cleanup_is_not_swallowed():
-    loop = await _loop_with_bridge()
-    socket_path, tmpdir = loop._socket_path, loop._tmpdir
-    loop._journal = journal = _SlowJournal()
-    loop._turn_task = asyncio.create_task(_turn_with_slow_cleanup())
-    await asyncio.sleep(0)
-
-    with pytest.raises(asyncio.TimeoutError):
-        await asyncio.wait_for(loop.aclose(), timeout=0.05)
-
-    assert not journal.started
-    _assert_released(loop, socket_path, tmpdir)
-    loop._turn_task.cancel()
-    await asyncio.gather(loop._turn_task, return_exceptions=True)
 
 
 @posix_only

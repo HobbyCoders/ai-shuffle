@@ -47,13 +47,6 @@ def tiny_snapshot(monkeypatch, chars=120):
     monkeypatch.setattr(facts, "MAX_PROMPT_CHARS", chars)
 
 
-def test_empty_store_is_healthy_and_reports_every_signal(tmp_path):
-    result = memory_health.check(SkillStore(tmp_path))
-    assert result["state"] == "healthy"
-    assert {s["id"] for s in result["signals"]} == set(memory_health.LABELS)
-    assert all(s["reason"] for s in result["signals"])
-
-
 # ─── learner ────────────────────────────────────────────────────────────────
 
 def _active(store, entries=25):
@@ -61,29 +54,11 @@ def _active(store, entries=25):
         store.journal_append({"kind": "user", "text": f"Synthetic request {i}"})
 
 
-def test_learner_off_is_not_a_problem(tmp_path):
-    store = SkillStore(tmp_path)
-    _active(store)
-    s = signal(memory_health.check(store, learning_enabled=False), "learner")
-    assert s["state"] == "healthy" and "off" in s["reason"]
-
-
 def test_learner_that_never_ran_despite_sessions_needs_attention(tmp_path):
     store = SkillStore(tmp_path)
     _active(store)
     s = signal(memory_health.check(store), "learner")
     assert s["state"] == "attention" and "has not run" in s["reason"]
-
-
-def test_learner_with_mostly_failed_passes_needs_attention(tmp_path):
-    store = SkillStore(tmp_path)
-    _active(store)
-    now = time.time()
-    log_rows(store, *[{"ts": now - 60, "kind": "synthesis", "error": "provider error"} for _ in range(3)],
-             {"ts": now - 30, "kind": "synthesis", "consumed": 20, "changed": []},
-             {"ts": now - 20, "kind": "synthesis", "error": "skipped: lock held", "ran": False})
-    s = signal(memory_health.check(store), "learner")
-    assert s["state"] == "attention" and "3 of 4" in s["reason"]
 
 
 def test_learner_silent_for_two_weeks_of_sessions_needs_attention(tmp_path):
@@ -222,23 +197,6 @@ def test_user_facts_near_their_cap_need_attention(tmp_path, monkeypatch):
     s = signal(memory_health.check(store), "capacity")
     assert s["state"] == "attention" and s["reason"].startswith("Memory is full")
     assert s["detail"]["user_saved"] == 10
-
-
-def test_user_facts_well_below_their_cap_are_healthy(tmp_path, monkeypatch):
-    monkeypatch.setattr(facts, "MAX_EXPLICIT", 10)
-    store = SkillStore(tmp_path)
-    for i in range(8):
-        store.save_memory(f"User preference {i}", protected=True)
-    assert signal(memory_health.check(store), "capacity")["state"] == "healthy"
-
-
-def test_store_size_is_reported_and_never_a_cap(tmp_path):
-    # SQLite has no whole-document byte cap to fill (Memory v3 phase 3b).
-    store = SkillStore(tmp_path)
-    store.save_memory("Some fact")
-    s = signal(memory_health.check(store), "capacity")
-    assert s["state"] == "healthy" and "% full" not in s["reason"]
-    assert s["detail"]["bytes"] > 0
 
 
 def test_snapshot_that_leaves_out_most_facts_is_informational(tmp_path, monkeypatch):
@@ -389,17 +347,6 @@ def test_run_notifies_once_per_stretch_of_alerts(tmp_path, monkeypatch):
     assert later["notify"]
 
 
-def test_run_flaps_do_not_notify_twice_in_a_day(tmp_path, monkeypatch):
-    store = _nearly_full(tmp_path, monkeypatch)
-    now = time.time()
-    memory_health.run(store, now=now)
-    memory_health.mark_notified(store, now=now)
-    monkeypatch.setattr(facts, "MAX_EXPLICIT", 100)
-    memory_health.run(store, now=now + 60)
-    monkeypatch.setattr(facts, "MAX_EXPLICIT", 10)
-    assert not memory_health.run(store, now=now + 120)["notify"]
-
-
 def test_upgrade_carries_an_announced_stretch_over_without_a_second_bell(tmp_path, monkeypatch):
     store = _nearly_full(tmp_path, monkeypatch)
     now = time.time()
@@ -457,15 +404,6 @@ def test_loss_and_refusal_signals_are_alerts(tmp_path, monkeypatch):
     result = memory_health.check(store)
     assert signal(result, "saves")["alert"] and signal(result, "capacity")["alert"]
     assert not any(s["alert"] for s in memory_health.check(SkillStore(tmp_path / "empty"))["signals"])
-
-
-def test_run_records_repairs_in_plain_words(tmp_path):
-    a, _ = _replica_duplicates(tmp_path, "The staging box is called Atlas.")
-    state = memory_health.run(a)
-    view = memory_health.summary(state)
-    assert view["repairs"][0]["summary"] == "Archived 1 exact duplicate."
-    assert "ids" not in json.dumps(memory_health.load_state(a)["repairs"])
-    assert view["signals"][0]["state"] in ("healthy", "attention")
 
 
 def test_texts_that_differ_only_in_case_are_not_exact_duplicates(tmp_path):

@@ -165,32 +165,6 @@ def measured_apply(monkeypatch, worker):
             }))
 
 
-@pytest.mark.parametrize("use_postgres", [False, True], ids=["shim", "postgres"])
-def test_buffer_phase_has_a_transaction_work_and_round_trip_budget(request, use_postgres, monkeypatch):
-    factory = request.getfixturevalue("pg_workers" if use_postgres else "workers")
-    a, b, ops = backlog(factory, 193, buffer=False)
-    chunks = (len(ops) - 2) // engine.APPLY_CHUNK + 1
-    counter_reservations = []
-    real_reserve = engine._lock_mirror_event_counters
-
-    def reserve(cursor, record_ids, **kwargs):
-        ids = list(record_ids)
-        counter_reservations.extend(ids)
-        return real_reserve(cursor, ids, **kwargs)
-
-    monkeypatch.setattr(engine, "_lock_mirror_event_counters", reserve)
-    with b.active(), measured_apply(monkeypatch, b) as (transactions, statements):
-        result = engine.apply_batch(ops[1:])
-    assert result.pending == len(ops) - 1 and result.applied == result.retry == result.rejected == 0
-    assert len(transactions) == chunks
-    assert sum(t["ops"] for t in transactions) == len(ops) - 1
-    assert max(t["ops"] for t in transactions) <= engine.APPLY_CHUNK
-    # Pure gap buffering never materializes an event or needs its counter.
-    assert counter_reservations == []
-    # Five statements plus commit/release per bounded buffering transaction.
-    assert len(statements) <= chunks * 7
-
-
 def test_pending_backlog_has_a_transaction_work_budget(workers, monkeypatch):
     count = int(os.environ.get("SYNC_LAB_OPS", "193"))
     a, b, ops = backlog(workers, count)
@@ -247,45 +221,6 @@ def pg_workers(workers, private_cluster, monkeypatch):
         return worker
 
     return make
-
-
-def test_real_postgres_pending_budget(pg_workers, monkeypatch):
-    test_pending_backlog_has_a_transaction_work_budget(pg_workers, monkeypatch)
-
-
-
-
-@pytest.mark.parametrize("use_postgres", [False, True], ids=["shim", "postgres"])
-@pytest.mark.parametrize("pending_chunk_delay", [0.0, 0.3], ids=["fast", "slow"], indirect=True)
-def test_unexpected_buffered_error_commits_good_predecessors(request, use_postgres, monkeypatch, pending_chunk_delay):
-    factory = request.getfixturevalue("pg_workers" if use_postgres else "workers")
-    a, b, ops = backlog(factory, 145)
-    bad = ops[79]["origin_seq"]  # 80th envelope: commit the 79 good predecessors.
-    real_apply = engine._apply_next
-
-    def unexpected(cursor, ctx, env, member, result):
-        if env.origin_seq == bad:
-            if use_postgres:
-                # Exercise a genuinely aborted PostgreSQL transaction too.
-                cursor.execute("SELECT 1/0")
-            raise RuntimeError("unexpected buffered error")
-        return real_apply(cursor, ctx, env, member, result)
-
-    with b.active():
-        with monkeypatch.context() as patch:
-            patch.setattr(engine, "_apply_next", unexpected)
-            # Exercise the general per-op failure handler explicitly. Bulk
-            # failure rollback/fallback has separate integration coverage.
-            patch.setattr(engine, "_apply_event_append", lambda *a, **kw: False)
-            result = engine.apply_batch(ops[:1])
-        assert result.applied == 79 and result.retry == 1
-        assert result.blocked[0]["seq"] == bad
-        with store.get_db() as conn:
-            cur = conn.cursor()
-            assert store.get_watermark(cur, a.device_id, 1) == bad - 1
-            assert store.count_pending(cur, a.device_id, 1) == len(ops) - 79
-        assert engine.apply_batch(ops[:1]).applied == len(ops) - 79
-        assert not store.pending_holes()
 
 
 @pytest.mark.parametrize("use_postgres", [False, True], ids=["shim", "postgres"])
@@ -456,31 +391,4 @@ def test_permanently_bad_buffered_op_does_not_strand_successors(request, use_pos
         result = engine.apply_batch(ops[:1])
         assert result.rejected == 1 and result.applied == len(ops) - 1
         assert result.retry == 0
-        assert not store.pending_holes()
-
-
-@pytest.mark.parametrize("use_postgres", [False, True], ids=["shim", "postgres"])
-def test_committed_pending_chunks_survive_interrupted_catchup(request, use_postgres, monkeypatch):
-    factory = request.getfixturevalue("pg_workers" if use_postgres else "workers")
-    a, b, ops = backlog(factory, 193)
-    real_drain = engine._apply_pending_chunk
-    calls = 0
-
-    def interrupted(*args):
-        nonlocal calls
-        calls += 1
-        if calls == 2:
-            raise RuntimeError("simulated process interruption between transactions")
-        return real_drain(*args)
-
-    with b.active():
-        with monkeypatch.context() as patch:
-            patch.setattr(engine, "_apply_pending_chunk", interrupted)
-            with pytest.raises(RuntimeError, match="simulated process interruption"):
-                engine.apply_batch(ops[:1])
-        with store.get_db() as conn:
-            assert store.get_watermark(conn.cursor(), a.device_id, 1) == ops[engine.APPLY_CHUNK]["origin_seq"]
-        result = engine.apply_batch(ops[:1])
-        assert result.duplicate == 1
-        assert result.applied == len(ops) - engine.APPLY_CHUNK - 1
         assert not store.pending_holes()

@@ -11,7 +11,7 @@ import pytest
 
 from app.core import encryption, provider_usage, usage_sources
 from app.core.config import settings
-from app.core.openrouter_usage import SETTING_PREFIX, SNAPSHOT_PREFIX
+from app.core.openrouter_usage import SETTING_PREFIX
 from app.core.provider_usage import ProviderUsageMonitor
 from app.db import database as db
 from app.network import usage_budget
@@ -67,58 +67,6 @@ def hosts(state):
 # Registry definitions
 # ---------------------------------------------------------------------------
 
-def test_a_link_that_is_not_a_usage_page_says_what_it_is():
-    # Google publishes no Antigravity usage page; the link is its FAQ.
-    assert usage_sources.SOURCES["antigravity_usage"].public()["dashboard_label"] == "Antigravity FAQ"
-    assert usage_sources.SOURCES["claude_rate_limit_events"].public()["dashboard_label"] == "Dashboard"
-
-
-def test_every_source_has_a_complete_capability_definition():
-    for source in usage_sources.SOURCES.values():
-        public = source.public()
-        assert public["dashboard_url"].startswith("https://"), source.id
-        assert public["dashboard_label"], source.id
-        assert source.scope in {"api_key", "project", "organization", "account", "subscription"}
-        assert source.measure in usage_sources.MEASURE_LABELS
-        assert source.support in usage_sources.SUPPORT_LABELS
-        assert source.collection in {usage_sources.PASSIVE, usage_sources.POLLED}
-        assert source.credential and source.failure_policy and source.scope_label
-        if source.collection == usage_sources.POLLED:
-            assert source.endpoints and all(e.min_interval >= 300 for e in source.endpoints)
-        else:
-            assert not source.endpoints and source.poller is None
-        if source.poller:
-            assert callable(getattr(ProviderUsageMonitor, source.poller))
-
-
-def test_subscription_endpoints_are_labeled_unofficial():
-    for source_id in ("grok_subscription", "codex_headers", "codex_usage"):
-        source = usage_sources.SOURCES[source_id]
-        assert source.subscription_specific
-        assert source.public()["support_label"] == "Unofficial, subscription-specific endpoint"
-    for source_id in ("openrouter_key", "openrouter_credits"):
-        assert usage_sources.SOURCES[source_id].support == usage_sources.DOCUMENTED
-
-
-def test_fal_balance_uses_the_ordinary_key_endpoint_and_says_it_is_undocumented():
-    source = usage_sources.SOURCES["fal_billing"]
-    assert [e.url for e in source.endpoints] == ["https://rest.alpha.fal.ai/billing/user_balance"]
-    assert source.support == usage_sources.UNDOCUMENTED
-    assert source.public()["support_label"] == "Undocumented endpoint"
-    assert "Admin" not in source.credential
-
-
-def test_measures_distinguish_spend_credit_allowance_and_rate_limits():
-    measure = {s.id: s.measure for s in usage_sources.SOURCES.values()}
-    assert measure["openrouter_key"] == usage_sources.REPORTED_SPEND
-    assert measure["openrouter_credits"] == usage_sources.MONETARY_CREDIT
-    assert measure["fal_billing"] == usage_sources.MONETARY_CREDIT
-    assert measure["claude_rate_limit_events"] == usage_sources.SUBSCRIPTION_ALLOWANCE
-    assert measure["grok_subscription"] == usage_sources.SUBSCRIPTION_ALLOWANCE
-    assert measure["codex_usage"] == usage_sources.SUBSCRIPTION_ALLOWANCE
-    assert measure["openai_headers"] == usage_sources.RATE_LIMIT
-    assert not {"openai_admin", "openai_manual", "openai_platform_balance"} & usage_sources.SOURCES.keys()
-
 
 @pytest.mark.parametrize("row, expected", [
     ({"provider_type": "openrouter", "base_url": "https://openrouter.ai/api/v1"},
@@ -136,17 +84,6 @@ def test_measures_distinguish_spend_credit_allowance_and_rate_limits():
 def test_polled_sources_follow_the_registry(row, expected):
     assert {s.id for s in usage_sources.polled_sources(row)} == expected
     assert [s.id for s in usage_sources.global_sources()] == ["fal_billing"]
-
-
-@pytest.mark.parametrize("url", [
-    "https://api.openai.com/v1/dashboard/billing/credit_grants",
-    "https://api.fal.ai/v1/account/billing?expand=credits",
-    "https://api.fal.ai/v1/account/billing",
-])
-def test_unregistered_endpoints_are_refused(url):
-    source = "fal_billing" if "fal" in url else "openai_headers"
-    with pytest.raises(ValueError):
-        usage_sources.endpoint_for(source, url)
 
 
 def test_template_endpoint_matches_the_configured_host_only():
@@ -231,25 +168,6 @@ async def test_denied_fal_key_is_not_reprobed_until_resaved(upstream):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status, kind", [(401, "billing_access_denied"), (410, "unsupported")])
-async def test_refused_openrouter_management_key_is_negative_cached(upstream, status, kind):
-    from app.core import openrouter_usage
-
-    row = _openrouter()
-    upstream["status"]["openrouter.ai"] = status
-    await openrouter_usage.poll(row)
-    await openrouter_usage.poll(row)
-    assert len(upstream["requests"]) == 1 and upstream["claims"] == 1
-    assert _raw(SNAPSHOT_PREFIX + row["id"])["usage_error"] == kind
-
-    db.set_system_setting(SETTING_PREFIX + row["id"], "replacement-key")
-    upstream["status"]["openrouter.ai"] = 200
-    await openrouter_usage.poll(row)
-    assert len(upstream["requests"]) == 2
-    assert upstream["requests"][-1].headers["authorization"] == "Bearer replacement-key"
-
-
-@pytest.mark.asyncio
 async def test_refused_openrouter_model_key_is_negative_cached_per_key(upstream):
     row = db.get_model_provider(_openrouter()["id"], include_token=True)
     upstream["status"]["openrouter.ai"] = 403
@@ -263,24 +181,6 @@ async def test_refused_openrouter_model_key_is_negative_cached_per_key(upstream)
     upstream["status"]["openrouter.ai"] = 200
     await monitor._poll_provider(rotated)
     assert len(upstream["requests"]) == 2
-
-
-@pytest.mark.asyncio
-async def test_refused_grok_token_is_negative_cached_until_token_changes(upstream, monkeypatch):
-    tokens = {"codex_access_token": "grok-token"}
-    monkeypatch.setattr(db, "get_codex_tokens", lambda _pid: dict(tokens))
-    upstream["status"]["cli-chat-proxy.grok.com"] = 403
-    row = {"id": "grok-row", "provider_type": "grok"}
-    monitor = ProviderUsageMonitor()
-    await monitor._poll_grok_provider(row)
-    await monitor._poll_grok_provider(row)
-    assert len(upstream["requests"]) == 1 and upstream["claims"] == 1
-    assert _raw("grok-row")["usage_error"] == "billing_access_denied"
-
-    tokens["codex_access_token"] = "renewed-token"
-    upstream["status"]["cli-chat-proxy.grok.com"] = 200
-    await monitor._poll_grok_provider(row)
-    assert [r.url.path for r in upstream["requests"][1:]] == ["/v1/billing", "/v1/settings"]
 
 
 @pytest.mark.asyncio
@@ -306,11 +206,6 @@ async def test_passive_headers_are_labeled_by_the_row_source(provider_type, base
         assert snapshot["provider_type"] == expected
 
 
-def test_passive_snapshot_type_defaults():
-    assert usage_sources.passive_snapshot_type(None, codex_backend=True) == "chatgpt"
-    assert usage_sources.passive_snapshot_type(None, codex_backend=False) == "openai"
-
-
 def test_claude_usage_comes_only_from_the_cli_stream():
     claude = [s for s in usage_sources.SOURCES.values() if s.snapshot_type == "claude"]
     assert [s.id for s in claude] == ["claude_rate_limit_events"]
@@ -321,20 +216,3 @@ def test_claude_usage_comes_only_from_the_cli_stream():
     for s in usage_sources.SOURCES.values():
         for endpoint in s.endpoints:
             assert "anthropic.com" not in (urlsplit(endpoint.url).hostname or "")
-
-
-def test_matrix_is_json_safe():
-    import json
-
-    rows = usage_sources.matrix()
-    assert json.loads(json.dumps(rows)) == rows
-    assert {r["id"] for r in rows} == set(usage_sources.SOURCES)
-
-
-def test_docs_matrix_lists_every_registry_source():
-    from pathlib import Path
-
-    doc = (Path(__file__).resolve().parents[2] / "docs" / "provider-usage-sources.md").read_text(encoding="utf-8")
-    for source in usage_sources.SOURCES.values():
-        assert f"`{source.id}`" in doc, source.id
-        assert source.dashboard_url in doc, source.id

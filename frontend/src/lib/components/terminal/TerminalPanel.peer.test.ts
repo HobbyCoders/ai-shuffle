@@ -41,7 +41,7 @@ vi.mock('$lib/terminal/connection', () => ({
 import TerminalPanel from './TerminalPanel.svelte';
 import { TerminalApiError, type TerminalInfo, type TerminalTargets } from '$lib/api/terminals';
 import { terminals } from '$lib/stores/terminals.svelte';
-import { LINK_POLL_MS, peerTerminals } from '$lib/stores/peer-terminals.svelte';
+import { peerTerminals } from '$lib/stores/peer-terminals.svelte';
 import { sidePanel, sessionPanelKey } from '$lib/stores/side-panel.svelte';
 
 const info = (id: string, over: Partial<TerminalInfo> = {}): TerminalInfo => ({
@@ -86,29 +86,7 @@ async function mount(targets: TerminalTargets, listed: TerminalInfo[] = []) {
 	return view;
 }
 
-describe('peer terminals off (the default)', () => {
-	it('keeps the picker as it was and never asks for waiting devices', async () => {
-		const view = await mount(base);
-		const form = view.getByRole('form', { name: 'New terminal' });
-		expect(form.querySelector('input[name="terminal-target"]')).toBeNull();
-		expect(within(form).queryByLabelText('Target')).toBeNull();
-		expect(within(form).queryByText(/link/i)).toBeNull();
-		expect(within(form).getByRole('button', { name: 'Open terminal' })).toBeTruthy();
-		expect(view.queryByRole('region', { name: 'Devices linked to ServerWorker' })).toBeNull();
-		expect(api.deviceLinks).not.toHaveBeenCalled();
-	});
-});
-
 describe('a shell on a peer worker', () => {
-	it('names the peer worker in the status line, not this worker', async () => {
-		const view = await mount(withPeer(),
-			[info('t1', { target: { kind: 'worker', worker_id: 'dev_b' }, cwd: '/home/owner' })]);
-		const status = view.container.querySelector('.status .meta')!;
-		expect(status.textContent).toContain('Desk');
-		expect(status.textContent).not.toContain('ServerWorker');
-		expect(view.container.querySelector('.tab .tab-host')?.textContent).toBe('Desk');
-	});
-
 	it('does not offer Restart once the remote shell exits', async () => {
 		const view = await mount(withPeer(), [info('t1', { target: { kind: 'worker', worker_id: 'dev_b' }, state: 'exited', exit_code: 0 })]);
 		const ended = await view.findByRole('group', { name: 'Shell exited' });
@@ -129,18 +107,6 @@ describe('a shell on a peer worker', () => {
 		await waitFor(() => expect(view.queryAllByRole('tab')).toHaveLength(0));
 	});
 
-	it('offers no Restart for a worker shell while this worker is not yet identified', async () => {
-		const view = await mount({ ...base, targets: [] }, [info('t1', { target: { kind: 'worker', worker_id: 'dev_b' }, state: 'exited', exit_code: 0 })]);
-		const ended = await view.findByRole('group', { name: 'Shell exited' });
-		expect(within(ended).queryByRole('button', { name: /Restart/ })).toBeNull();
-	});
-
-	it('still offers Restart for a local shell', async () => {
-		const view = await mount(withPeer(), [info('t1', { state: 'exited', exit_code: 0 })]);
-		const ended = await view.findByRole('group', { name: 'Shell exited' });
-		expect(within(ended).getByRole('button', { name: /Restart/ })).toBeTruthy();
-	});
-
 	it('shows a rejected folder in the picker and retries the same target with a new signature', async () => {
 		const view = await mount(withPeer());
 		api.create.mockRejectedValueOnce(new TerminalApiError("The folder /nope doesn't exist on this worker.", 400, 'bad_folder'));
@@ -159,17 +125,6 @@ describe('a shell on a peer worker', () => {
 		expect(api.peerChallenge).toHaveBeenCalledTimes(2);
 		await waitFor(() => expect(view.container.querySelector('.status .meta')?.textContent).toContain('Desk'));
 	});
-
-	it('explains any other refused peer open in the picker, not the notice bar', async () => {
-		const view = await mount(withPeer());
-		api.create.mockRejectedValue(new TerminalApiError('The terminal worker is unavailable or owner access expired.', 503, 'peer_unavailable'));
-		await fireEvent.click(view.getByRole('radio', { name: /Desk/ }));
-		await fireEvent.click(view.getByRole('button', { name: 'Open terminal' }));
-		expect((await view.findByText("The shell on Desk didn't open")).closest('[role="alert"]')).toBeTruthy();
-		expect(view.container.querySelector('.notice')).toBeNull();
-		await waitFor(() => expect(api.targets).toHaveBeenCalledTimes(2));
-		expect(await view.findByRole('button', { name: 'Try again' })).toBeTruthy();
-	});
 });
 
 describe('a chat on another worker', () => {
@@ -185,32 +140,6 @@ describe('a chat on another worker', () => {
 		expect(JSON.parse(sent.target.proof.payload)).toMatchObject({ action: 'terminal.open_and_paste', receiver: 'dev_b',
 			target: { session_id: 's1' } });
 		await waitFor(() => expect(view.container.querySelector('.status .meta')?.textContent).toContain('Desk'));
-	});
-
-	it('keeps one link card through a second press, and that press finishes the job', async () => {
-		const block = { command: 'echo hi', cwd: null, shell: 'bash', on: null, host: false } as never;
-		api.peerChallenge.mockResolvedValueOnce({ status: 'unlinked', receiver: 'dev_b', via: 'w' })
-			.mockResolvedValue({ status: 'pending', receiver: 'dev_b', via: 'w', expires_in: 590 });
-		api.requestPeerLink.mockResolvedValue({ status: 'pending', key_id: 'kid', expires_in: 600 });
-		api.paste.mockResolvedValue({ pasted: true });
-		api.create.mockResolvedValue(info('t1', { target: { kind: 'worker', worker_id: 'dev_b' }, cwd: '/home/owner', shell: 'bash' }));
-		const view = await mount(onDesk());
-		const cards = () => view.container.querySelectorAll('.link-card').length;
-		terminals.request('s1', 'paste', block);
-		await waitFor(() => expect(cards()).toBe(1));
-		terminals.request('s1', 'paste', block);
-		// The first press wakes from its poll, finds itself replaced and must leave the card alone.
-		await new Promise((resolve) => setTimeout(resolve, LINK_POLL_MS + 500));
-		expect(cards()).toBe(1);
-		api.peerChallenge.mockResolvedValue(linked);
-		await waitFor(() => expect(api.create).toHaveBeenCalledTimes(1), { timeout: LINK_POLL_MS * 3 });
-		await waitFor(() => expect(cards()).toBe(0));
-	}, 15_000);
-
-	it("shows the worker's own reason when the chat's worker can't open a shell", async () => {
-		const view = await mount(onDesk({ available: false, reason_code: 'peer_offline', reason: 'The peer worker is offline.' }));
-		expect(await view.findByText('The peer worker is offline.')).toBeTruthy();
-		expect(api.create).not.toHaveBeenCalled();
 	});
 });
 

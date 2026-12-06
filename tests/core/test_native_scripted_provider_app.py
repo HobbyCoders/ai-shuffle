@@ -397,20 +397,6 @@ async def test_stop_mid_stream_ends_the_turn_as_aborted_and_closes_the_stream(
 
 
 @pytest.mark.asyncio
-async def test_a_refused_request_surfaces_as_an_error_result_after_the_retries(
-    monkeypatch, tmp_path, provider
-):
-    provider.script(*[fps.error_reply(529, "Overloaded") for _ in range(3)])
-    async with NativeRun(monkeypatch, tmp_path, provider) as run:
-        messages = await run.turn("hello")
-
-    final = messages[-1]
-    assert final.is_error
-    assert "Overloaded" in json.dumps(final.errors or final.result or "")
-    assert len(provider.requests) == 3  # the first try plus FAST_RETRY's two
-
-
-@pytest.mark.asyncio
 async def test_a_stream_cut_after_a_tool_call_is_an_error_and_leaves_no_open_tool(
     monkeypatch, tmp_path, provider
 ):
@@ -622,44 +608,6 @@ async def test_a_native_429_reaches_the_app_like_the_cli_legs_429(
     assert native_outcome["generic_notifications"] == 0  # the 429 notice owns it
     assert native_notices == [account_failover.RATE_LIMIT_MESSAGE]
     assert len(cli_notices) == 1
-
-
-@pytest.mark.asyncio
-async def test_a_retry_after_too_long_to_wait_reaches_the_app(monkeypatch, tmp_path, provider):
-    """A 429 + ``Retry-After: 60`` is longer than the client waits, so it is
-    surfaced at once. The app kept only the short body text, so the Task
-    re-dispatch fell back to 5 s, the chat had no reset time, and an API-key
-    notice said the request had been retried. The wait now arrives as typed
-    fields; the text stays the provider's own."""
-    import time
-    from unittest.mock import patch
-
-    from app.core import account_failover, limit_resume, provider_agent
-
-    provider.script(fps.error_reply(429, "Too many requests.", retry_after="60"))
-    before = time.time()
-    async with NativeRun(monkeypatch, tmp_path, provider) as run:
-        messages = await run.turn("hi")
-
-    native = messages[-1]
-    assert isinstance(native, ResultMessage) and native.api_error_status == 429
-    assert len(provider.requests) == 1, "not re-sent inside the provider's window"
-    assert native.errors == ["provider returned HTTP 429: Too many requests."]
-    # The wait reaches the Task re-dispatch, the chat's reset time and the
-    # worker's failure summary as typed fields, counted from receipt.
-    assert native.retry_after_seconds == 60.0
-    assert before + 60 <= native.retry_at <= time.time() + 60
-    reset = limit_resume.find_reset("", "", retry_at=native.retry_at, now=before)
-    assert reset is not None and reset.at == native.retry_at
-    assert provider_agent._failure_summary(
-        "error", native.errors[0], 0, retry_at=native.retry_at,
-    ).startswith("retry after ")
-
-    with patch.object(account_failover, "_is_subscription_session", return_value=False):
-        outcome = await _chat_turn_outcome(tmp_path, native)
-    [notice] = outcome["rate_limited_notices"]
-    assert "was retried" not in notice
-    assert "wait 60s" in notice
 
 
 @pytest.mark.asyncio

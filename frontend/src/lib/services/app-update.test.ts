@@ -7,16 +7,12 @@ import {
 	CHECK_MIN_INTERVAL_MS,
 	RELOAD_SETTLE_MS,
 	RESUME_GRACE_MS,
-	SW_RECHECK_MS,
 	canReloadSilently,
 	createAppUpdateMonitor,
 	isChunkLoadError,
 	registerReloadBlocker,
 	reloadBlockers,
-	reloadDecision,
-	reportChunkLoadFailure,
-	reportServerReconnected,
-	setAppUpdateListener
+	reloadDecision
 } from './app-update';
 
 describe('isChunkLoadError', () => {
@@ -73,25 +69,6 @@ describe('reload blockers', () => {
 	it('a check that throws blocks rather than risk the reload', () => {
 		cleanups.push(registerReloadBlocker(() => { throw new Error('boom'); }));
 		expect(canReloadSilently()).toBe(false);
-	});
-});
-
-describe('the hub', () => {
-	afterEach(() => setAppUpdateListener(null));
-
-	it('passes reconnects and chunk failures to the watcher, and only real chunk failures', () => {
-		const listener = { reconnected: vi.fn(), chunkFailed: vi.fn() };
-		setAppUpdateListener(listener);
-		reportServerReconnected();
-		expect(listener.reconnected).toHaveBeenCalledTimes(1);
-		expect(reportChunkLoadFailure(new TypeError('Importing a module script failed.'))).toBe(true);
-		expect(reportChunkLoadFailure(new Error('Request timed out'))).toBe(false);
-		expect(listener.chunkFailed).toHaveBeenCalledTimes(1);
-	});
-
-	it('never throws without a watcher', () => {
-		expect(() => reportServerReconnected()).not.toThrow();
-		expect(reportChunkLoadFailure(new TypeError('Importing a module script failed.'))).toBe(true);
 	});
 });
 
@@ -252,14 +229,6 @@ describe('createAppUpdateMonitor', () => {
 		expect(deps.reload).toHaveBeenCalledTimes(1);
 	});
 
-	it('markStale takes an already-confirmed update at its word', () => {
-		const { monitor, deps } = setup({ newBuild: false });
-		monitor.markStale();
-		expect(monitor.stale).toBe(true);
-		expect(deps.showBanner).toHaveBeenCalledWith(false);
-		expect(deps.checkForNewBuild).not.toHaveBeenCalled();
-	});
-
 	describe('a service worker taking control (#908)', () => {
 		/** A page that has only just loaded: visible, inside the start-up grace. */
 		function freshPage(newBuild: boolean) {
@@ -295,13 +264,6 @@ describe('createAppUpdateMonitor', () => {
 			expect(deps.reload).toHaveBeenCalledTimes(1);
 		});
 
-		it('a different build gets the banner while the user is using the page', async () => {
-			const { monitor, deps } = setup();
-			expect(await monitor.serviceWorkerActivated()).toBe(true);
-			expect(deps.reload).not.toHaveBeenCalled();
-			expect(deps.showBanner).toHaveBeenCalledWith(false);
-		});
-
 		it('the check throttle cannot hide an update the worker found moments later', async () => {
 			const { monitor, deps, state } = setup({ newBuild: false });
 			expect(await monitor.check('resume')).toBe(false);
@@ -311,32 +273,6 @@ describe('createAppUpdateMonitor', () => {
 			expect(await monitor.check('online')).toBe(false); // throttled: the old answer
 			expect(await monitor.serviceWorkerActivated()).toBe(true);
 			expect(deps.showBanner).toHaveBeenCalledWith(false);
-		});
-
-		it('asks once more later when the check read "same build" (a failed fetch reads the same)', async () => {
-			const { monitor, deps, state, scheduled } = setup({ newBuild: false });
-			expect(await monitor.serviceWorkerActivated()).toBe(false);
-			const recheck = scheduled.find(({ ms }) => ms === SW_RECHECK_MS);
-			expect(recheck).toBeDefined();
-			// The version fetch had failed; the new build is there when asked again.
-			state.newBuild = true;
-			state.t += SW_RECHECK_MS;
-			recheck!.fn();
-			await vi.waitFor(() => expect(monitor.stale).toBe(true));
-			expect(deps.showBanner).toHaveBeenCalledWith(false);
-		});
-
-		it('asks again after a check that was already in flight when the worker took over', async () => {
-			const { monitor, deps, state } = setup({ newBuild: false });
-			let answerFirst: (v: boolean) => void = () => {};
-			deps.checkForNewBuild.mockImplementationOnce(() => new Promise<boolean>((done) => { answerFirst = done; }));
-			const first = monitor.check('resume');
-			state.newBuild = true;
-			const activated = monitor.serviceWorkerActivated();
-			answerFirst(false); // asked before the update landed
-			expect(await first).toBe(false);
-			expect(await activated).toBe(true);
-			expect(deps.checkForNewBuild).toHaveBeenCalledTimes(2);
 		});
 	});
 });

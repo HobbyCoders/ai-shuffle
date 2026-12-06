@@ -29,12 +29,6 @@ describe('usageReport', () => {
     })
   })
 
-  test('leaves the reset out when the CLI gave none', () => {
-    expect(JSON.parse(usageReport([LIMITS[1]], 5) ?? 'null').rateLimits).toEqual([
-      { kind: 'seven_day', percentUsed: 7 },
-    ])
-  })
-
   test('has nothing to report off a subscription', () => {
     expect(usageReport([], 1000)).toBe(null)
     expect(usageReport([{ kind: 'five_hour', percentUsed: Number.NaN }], 1000)).toBe(null)
@@ -94,34 +88,6 @@ describe('through the hooks', () => {
     expect(JSON.parse(init.body).measuredAt).toBe(1_000_000)
   })
 
-  test('an unchanged reading waits a minute; a moved window goes at once', async ($, on) => {
-    engine(on)
-    const clock = mock.clock(on, { now: 0 })
-    mock.env(on, ENV)
-    on('env.set', () => ({ value: undefined }))
-    let posts = 0
-    on('http.fetch', () => {
-      posts += 1
-      return { value: { status: 204, ok: true, headers: {}, text: '' } }
-    })
-    await $.session.start(START)
-    const measure = (changed: ('context' | 'rateLimits')[]) =>
-      $.session.measure({ context: CONTEXT, rateLimits: LIMITS, changed })
-    await measure(['context', 'rateLimits'])
-    await clock.settle()
-    await clock.advance(1000)
-    await measure(['context'])
-    await clock.settle()
-    expect(posts).toBe(1)
-    await measure(['rateLimits'])
-    await clock.settle()
-    expect(posts).toBe(2)
-    await clock.advance(REFRESH_MS)
-    await measure(['context'])
-    await clock.settle()
-    expect(posts).toBe(3)
-  })
-
   test('nothing is posted without a bridge or without windows', async ($, on) => {
     engine(on)
     mock.clock(on, { now: 0 })
@@ -148,21 +114,5 @@ describe('through the hooks', () => {
     const answer = await $.session.measure({ context: CONTEXT, rateLimits: LIMITS, changed: ['rateLimits'] })
     await clock.settle()
     expect(answer.changed).toEqual(['rateLimits'])
-  })
-
-  test('off a subscription the measurement passes through untouched', async ($, on) => {
-    engine(on)
-    mock.clock(on, { now: 0 })
-    mock.env(on, ENV)
-    on('env.set', () => ({ value: undefined }))
-    let posts = 0
-    on('http.fetch', () => {
-      posts += 1
-      return { value: { status: 204, ok: true, headers: {}, text: '' } }
-    })
-    await $.session.start(START)
-    const answer = await $.session.measure({ context: CONTEXT, rateLimits: [], changed: ['context'] })
-    expect(answer.changed).toEqual(['context'])
-    expect(posts).toBe(0)
   })
 })

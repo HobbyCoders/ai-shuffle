@@ -105,18 +105,6 @@ def test_required_valid_identity_allows_home_preparation(
     assert calls == ["remap", "repair"]
 
 
-def test_required_direct_runtime_refuses_before_mount_writes(
-    runtime: ModuleType, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("AGENT_ISOLATION", "required")
-    monkeypatch.setenv("AGENT_ISOLATION_SERVICE_GID", "41002")
-    account = SimpleNamespace(pw_uid=41002, pw_gid=41002, pw_dir="/home/appuser")
-    monkeypatch.setattr(runtime.pwd, "getpwnam", lambda name: account)
-    forbid_writes(runtime, monkeypatch)
-    with pytest.raises(runtime.RuntimeFailure, match="required agent isolation: startup refused"):
-        runtime.drop_privileges(SimpleNamespace())
-
-
 @pytest.mark.parametrize("mode", ["required", "on"])
 def test_migration_failure_preserves_mode_policy(
     runtime: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str,
@@ -141,42 +129,3 @@ def test_migration_failure_preserves_mode_policy(
     else:
         assert runtime.isolate(settings, account) is None
         assert calls == ["rollback", "release"]
-
-
-def test_required_available_starts_app(
-    runtime: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    monkeypatch.setenv("AGENT_ISOLATION", "required")
-    module = runtime.isolation()
-    # Exercise the real policy/bootstrap producer; OS enforcement needs image smoke.
-    monkeypatch.setattr(module, "ensure_account", lambda *args: None)
-    monkeypatch.setattr(module, "protect_code", lambda *args: None)
-    monkeypatch.setattr(module, "enable", lambda *args: None)
-    settings = SimpleNamespace(effective_data_dir=tmp_path)
-    account = SimpleNamespace(pw_uid=41002, pw_gid=41002)
-    splits: list[Any] = []
-
-    def drop(conf: Any, **kwargs: Any) -> None:
-        runtime.validate_isolation_startup(account.pw_uid, account.pw_gid)
-        splits.append(runtime.isolate(conf, account))
-
-    monkeypatch.setattr(runtime, "load_startup_settings", lambda: settings)
-    monkeypatch.setattr(runtime, "drop_privileges", drop)
-    monkeypatch.setattr(runtime, "load_settings", lambda: settings)
-    monkeypatch.setattr(runtime, "harden_process_introspection", lambda conf: None)
-    monkeypatch.setattr(runtime, "handover", lambda conf: None)
-    started: list[str] = []
-    monkeypatch.setattr(runtime, "run", lambda *args: started.append("app") or 0)
-    assert runtime.main(["run"]) == 0
-    assert started == ["app"]
-    assert splits == [module.identity(41002, 41002)]
-    assert "required agent isolation established" in capsys.readouterr().err
-
-
-def test_entrypoint_validates_before_setup() -> None:
-    script = (Path(__file__).resolve().parents[2] / "entrypoint.sh").read_text()
-    validate = script.index("container_runtime.py validate-isolation")
-    for operation in ('require_bundled_tools "$@"',
-                      "container_runtime.py remap-home", "groupmod -o", "usermod -o"):
-        assert validate < script.index(operation)

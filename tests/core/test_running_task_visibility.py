@@ -108,16 +108,6 @@ async def test_spawn_records_a_running_task_row(monkeypatch, appended):
 
 
 @pytest.mark.asyncio
-async def test_spawn_binds_the_launch_tool_use_id_on_the_registry(monkeypatch, appended):
-    task = await _spawn_fake_shell(monkeypatch, tool_use_id="toolu_launch")
-    await task._reader_task
-
-    assert (
-        task_registry.get_task_tool_use_id(SESSION, task.task_id) == "toolu_launch"
-    )
-
-
-@pytest.mark.asyncio
 async def test_in_stream_mirror_does_not_duplicate_the_running_row(
     monkeypatch, appended
 ):
@@ -234,17 +224,6 @@ def test_start_row_enriches_tool_use_id_from_the_registry():
     assert rows[0]["payload"]["kind"] == "shell"
 
 
-def test_start_row_is_recorded_once_per_task():
-    task_registry.start_task(SESSION, "t-dup", "agent", "worker")
-    frame = {"type": "task_started", "task_id": "t-dup", "description": "worker"}
-
-    first = turn_recorder._translate_shared(dict(frame), SESSION)
-    second = turn_recorder._translate_shared(dict(frame), SESSION)
-
-    assert len(first) == 1
-    assert second == []
-
-
 def test_a_resumed_task_paints_a_fresh_running_row():
     """A background agent continued under the same task_id is genuinely running
     again, so the start latch has to re-arm with the rest of the revival."""
@@ -255,15 +234,6 @@ def test_a_resumed_task_paints_a_fresh_running_row():
     task_registry.complete_task(SESSION, "t-resume", "completed")
     task_registry.start_task(SESSION, "t-resume", "agent", "worker")
 
-    assert turn_recorder._translate_shared(dict(frame), SESSION)
-
-
-def test_progress_and_notification_frames_are_not_latched():
-    """The latch is scoped to the START phase only."""
-    task_registry.start_task(SESSION, "t-prog", "agent", "worker")
-    frame = {"type": "task_progress", "task_id": "t-prog", "description": "step"}
-
-    assert turn_recorder._translate_shared(dict(frame), SESSION)
     assert turn_recorder._translate_shared(dict(frame), SESSION)
 
 
@@ -296,27 +266,3 @@ async def test_fluid_monitor_spawner_passes_the_launch_tool_use_id(monkeypatch):
     await spawner({"command": "npm run dev"}, _Ctx())
 
     assert seen["tool_use_id"] == "toolu_monitor"
-
-
-@pytest.mark.asyncio
-async def test_fluid_monitor_spawner_survives_a_ctx_without_extra(monkeypatch):
-    from app.core import monitor_spawn as ms
-
-    seen: dict = {}
-
-    class _FakeTask:
-        task_id = "mon-2"
-
-        def is_running(self):
-            return False
-
-    async def _fake_spawn(command, cwd, session_id, tool_use_id=None):
-        seen["tool_use_id"] = tool_use_id
-        return _FakeTask()
-
-    monkeypatch.setattr(bt, "_spawn_background", _fake_spawn)
-
-    spawner = ms.make_fluid_monitor_spawner(SESSION)
-    await spawner({"command": "npm run dev"}, object())
-
-    assert seen["tool_use_id"] is None

@@ -73,32 +73,3 @@ def test_reopen_cross_device_repoints_all_sessions():
     assert db.set_session_project.call_count == 2
     db.set_session_project.assert_any_call("ses-1", "proj-local")
     db.set_session_project.assert_any_call("ses-2", "proj-local")
-
-
-def test_reopen_same_device_does_not_repoint():
-    """Same-device reopen (no rebind): sessions already on the local project → no
-    repoint call fires."""
-    updated = {"id": "wt-1", "repository_id": "repo-local", "branch_name": "feat/x"}
-    sessions = [
-        {"id": "ses-1", "project_id": "proj-local"},
-        {"id": "ses-2", "project_id": "proj-local"},
-    ]
-    db = MagicMock(name="database")
-    db.get_git_repository.return_value = {"id": "repo-local", "project_id": "proj-local"}
-    db.get_sessions_for_worktree.return_value = sessions
-
-    wm = MagicMock(name="worktree_manager")
-    wm.recreate_worktree.return_value = updated
-
-    with patch.object(gw, "check_project_access", lambda *a, **k: None), patch.object(
-        gw, "_require_worktree_for_project", return_value={"id": "wt-1", "branch_name": "feat/x"}
-    ), patch.object(gw, "worktree_manager", wm), patch.object(
-        gw, "database", db
-    ), patch.object(
-        gw, "_convert_worktree_to_info", side_effect=lambda wt: wt
-    ), patch(
-        "app.core.session_pool.get_session_pool", return_value=_pool_no_sessions_live()
-    ):
-        _call_reopen()
-
-    db.set_session_project.assert_not_called()

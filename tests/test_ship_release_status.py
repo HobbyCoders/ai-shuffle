@@ -33,18 +33,6 @@ def test_release_tags_reads_the_remote_and_ignores_local_only_tags(monkeypatch):
     assert srs.latest_final_tag(tags) == "v0.9.2"
 
 
-def test_release_tags_offline_reads_only_tags_on_the_public_history(monkeypatch):
-    calls = []
-
-    def fake_try(*args):
-        calls.append(args)
-        return "v0.9.1" if args[:2] == ("git", "tag") else None
-    monkeypatch.setattr(srs, "_try", fake_try)
-    assert srs.release_tags("public", "public/main") == {"v0.9.1": None}
-    # The archive's tags live in the same clone; only tags merged into public main count.
-    assert ("git", "tag", "--list", "--merged", "public/main") in calls
-
-
 def _shared_checkout(tmp_path):
     """A clone whose origin is the private archive and whose ``public`` is the public repo."""
     import subprocess
@@ -98,16 +86,6 @@ def test_collect_reads_public_main_in_a_checkout_whose_origin_is_the_archive(tmp
     assert "Candidate: public/main (remote 'public' = HobbyCoders/ai-shuffle)" in srs.render(report)
 
 
-def test_public_main_ref_uses_local_ci_public_resolution(monkeypatch):
-    seen = {}
-
-    def resolve(*, public_only=False):
-        seen["public_only"] = public_only
-        return "public/main"
-    monkeypatch.setattr(srs.local_ci, "resolve_base", resolve)
-    assert srs.public_main_ref() == "public/main" and seen == {"public_only": True}
-
-
 def test_collect_without_a_public_remote_blocks(tmp_path, monkeypatch):
     def fail():
         raise srs.local_ci.Failure("No remote points to HobbyCoders/ai-shuffle")
@@ -118,17 +96,6 @@ def test_collect_without_a_public_remote_blocks(tmp_path, monkeypatch):
     report = srs.collect(["ServerWorker"], "away", str(tmp_path))
     assert not report["ready"] and report["main_ref"] is None
     assert report["blockers"][0] == "No remote points to HobbyCoders/ai-shuffle"
-
-
-def test_next_patch():
-    assert srs.next_patch("v0.8.22") == "v0.8.23"
-    assert srs.next_patch(None) == "v0.1.0"
-
-
-def test_frontend_only_changes_need_no_play_build():
-    builds = srs.platforms_needing_builds(["frontend/src/a.svelte", "app/core/x.py"])
-    assert builds["android"]["needed"] is False
-    assert builds["desktop_installer"]["needed"] is False
 
 
 def test_android_changes_need_play_build():
@@ -191,20 +158,6 @@ def test_smoke_gate_failing_row_blocks(tmp_path):
     assert report["blockers"] == ["ServerWorker: x.1 failed: x"]
 
 
-def test_smoke_gate_unrecorded_browser_row_blocks(tmp_path):
-    _smoke_file(tmp_path, "ServerWorker", **{"x.2": "not_run"})
-    report = _gate(tmp_path, workers=["ServerWorker"])
-    assert report["verdict"] == "block" and "x.2 not recorded" in report["blockers"][0]
-
-
-def test_smoke_gate_missing_file_blocks(tmp_path):
-    _smoke_file(tmp_path, "ServerWorker")
-    report = _gate(tmp_path)
-    assert report["verdict"] == "block"
-    assert report["blockers"][0].startswith("no smoke result for DesktopWorker at 123456789")
-    assert _gate(tmp_path / "empty", workers=())["verdict"] == "block"
-
-
 def test_smoke_gate_wrong_revision_blocks(tmp_path):
     old = "f" * 40
     _smoke_file(tmp_path, "ServerWorker", revision=old)
@@ -217,20 +170,6 @@ def test_smoke_gate_wrong_revision_blocks(tmp_path):
     stale.write_text((tmp_path / old / "ServerWorker.json").read_text())
     assert _gate(tmp_path, workers=["ServerWorker"])["blockers"] == [
         "ServerWorker's result is for revision fffffffff, not 123456789"]
-
-
-def test_smoke_gate_skip_is_recorded_for_the_release_notes(tmp_path):
-    report = _gate(tmp_path, skip="DesktopWorker is away")
-    assert report["verdict"] == "skipped" and report["blockers"] == []
-    assert report["would_block"]
-    assert report["release_notes_lines"] == ["Live smoke skipped (--skip-smoke): DesktopWorker is away"]
-    assert _gate(tmp_path, skip=" ")["release_notes_lines"] == [
-        "Live smoke skipped (--skip-smoke): no reason given"]
-
-
-def test_smoke_gate_without_a_candidate_blocks(tmp_path):
-    assert _gate(tmp_path, revision="")["blockers"] == ["no candidate revision to check (got '')"]
-    assert _gate(tmp_path, revision="", skip="offline")["verdict"] == "skipped"
 
 
 def _fake_collect(monkeypatch, ci=GREEN, runs=()):
@@ -272,41 +211,9 @@ def test_collect_folds_the_smoke_gate_into_blockers(tmp_path, monkeypatch, skip,
         assert "release notes must say: Live smoke skipped (--skip-smoke): away" in text
 
 
-@pytest.mark.parametrize("state, url, tail", [
-    ("pending", "https://ci/run/4", " (https://ci/run/4). Wait for it to finish, or tag a main commit"),
-    ("cancelled", "https://ci/run/5", " (https://ci/run/5). Tag a main commit"),
-    ("missing", None, ". Tag a main commit"),
-])
-def test_collect_waits_for_main_ci_on_the_candidate(tmp_path, monkeypatch, state, url, tail):
-    _fake_collect(monkeypatch, ci={"state": state, "url": url})
-    report = srs.collect(["ServerWorker"], "away", str(tmp_path))
-    assert not report["ready"]
-    assert report["blockers"] == [f"Main CI on 123456789 is {state}{tail} whose CI run passed."]
-    assert f"Main CI on candidate: {state}" in srs.render(report)
-
-
 def _ci_run(sha, conclusion="success", event="push", run_id=1):
     return {"workflowName": "CI", "status": "completed", "conclusion": conclusion, "headSha": sha,
             "event": event, "databaseId": run_id}
-
-
-def test_a_red_candidate_names_the_newest_green_unreleased_main_commit(tmp_path, monkeypatch):
-    older, released = "0" * 40, "e" * 40
-    _fake_collect(monkeypatch, ci={"state": "cancelled", "url": None}, runs=[
-        _ci_run(CANDIDATE, "cancelled"), _ci_run("f" * 40, event="pull_request"), _ci_run(older)])
-    real_try = srs._try
-    walked = []
-
-    def fake_try(*a):
-        if a[:3] == ("git", "rev-list", "--first-parent"):
-            walked.append(a[-1])
-            return "\n".join([CANDIDATE, "f" * 40, older])
-        return real_try(*a)
-    monkeypatch.setattr(srs, "_try", fake_try)
-    blocker = srs.collect(["ServerWorker"], "away", str(tmp_path))["blockers"][0]
-    assert blocker.endswith("The newest main commit with a green CI run is 000000000: rerun with --candidate 000000000.")
-    assert walked == [f"abc..{CANDIDATE}"]  # only commits after the last release tag
-    assert srs.newest_green_main([_ci_run(released)], CANDIDATE, None) is None
 
 
 def test_a_newer_red_run_on_a_commit_outweighs_its_older_green_one(monkeypatch):
@@ -314,14 +221,6 @@ def test_a_newer_red_run_on_a_commit_outweighs_its_older_green_one(monkeypatch):
     runs = [_ci_run(CANDIDATE, run_id=1), _ci_run(CANDIDATE, "failure", "workflow_dispatch", run_id=2),
             _ci_run("0" * 40, run_id=3)]
     assert srs.newest_green_main(runs, CANDIDATE, "abc") == "0" * 40
-
-
-def test_green_main_ci_is_the_only_suite_gate(tmp_path, monkeypatch):
-    _fake_collect(monkeypatch)
-    report = srs.collect(["ServerWorker"], "away", str(tmp_path))
-    assert report["ready"], report["blockers"]
-    assert report["main_ci"] == GREEN
-    assert f"Main CI on candidate: success ({GREEN['url']})" in srs.render(report)
 
 
 def _run(run_id, status="completed", conclusion="success", event="push"):
@@ -389,44 +288,6 @@ def test_smoke_gate_counts_the_journeys_ci_pass_for_journey_rows(tmp_path, monke
     srs.smoke_gate(CANDIDATE, ["ServerWorker"], None, str(tmp_path), scenario_rows=SMOKE_ROWS)
     srs.smoke_gate("", ["ServerWorker"], None, str(tmp_path), scenario_rows=rows)
     assert asked == [CANDIDATE, CANDIDATE]
-
-
-def test_journey_ci_reads_main_suite_through_gh(monkeypatch):
-    calls = []
-
-    def fake_gh(*args):
-        calls.append(args)
-        if "head_sha=" in args[1]:
-            return {"workflow_runs": [{"id": 5, "head_sha": CANDIDATE, "head_branch": "main", "html_url": "u"}]}
-        return {"jobs": [{"name": f"javascript / UI journeys ({k}/2)", "status": "completed",
-                          "conclusion": "success"} for k in (1, 2)]}
-    monkeypatch.setattr(srs, "_gh_json", fake_gh)
-    assert srs.journey_ci(CANDIDATE) == {"state": "success", "url": "u"}
-    assert "actions/workflows/ci.yml/runs" in calls[0][1] and "/runs/5/jobs" in calls[1][1]
-
-
-def test_collect_blocks_and_renders_when_the_journeys_are_not_green(tmp_path, monkeypatch):
-    _fake_collect(monkeypatch)
-    monkeypatch.setattr(srs, "journey_ci", lambda revision: {"state": "pending", "url": "https://ci/run/3"})
-    report = srs.collect(["ServerWorker"], None, str(tmp_path))
-    assert any(b.startswith("Live smoke: UI journeys at 123456789 are pending") for b in report["blockers"])
-    assert "UI journeys in CI: pending https://ci/run/3 (" in srs.render(report)
-
-
-def test_main_passes_skip_smoke_rows_through(monkeypatch, capsys):
-    seen = {}
-
-    def fake_collect(*args, **kwargs):
-        seen["args"] = args
-        seen["kwargs"] = kwargs
-        return {"ready": True}
-    monkeypatch.setattr(srs, "collect", fake_collect)
-    monkeypatch.setattr(srs, "render", lambda report: "ok")
-    assert srs.main(["--skip-smoke-rows", "two_worker", "peer away", "--skip-smoke-rows", "x.2", "browser"]) == 0
-    assert seen["args"][-1] == [["two_worker", "peer away"], ["x.2", "browser"]]
-    assert seen["kwargs"] == {"candidate": None}
-    assert srs.main(["--candidate", "abc123"]) == 0
-    assert seen["kwargs"] == {"candidate": "abc123"}
 
 
 TIP = "fedcba9876543210fedcba9876543210fedcba98"

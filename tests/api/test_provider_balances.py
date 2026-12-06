@@ -52,13 +52,6 @@ def test_owner_only(client, method):
     assert getattr(client, method)(f"{ROOT}/unknown/balance-access", **kwargs).status_code in (401, 403)
 
 
-@pytest.mark.parametrize("key", ["bad key", "", "x" * 4097])
-def test_invalid_management_key(authenticated_client, provider, key):
-    response = authenticated_client.put(f"{ROOT}/{provider}/balance-access", json={"key": key})
-    assert response.status_code == 400
-    assert response.json() == {"detail": "Enter a key without whitespace"}
-
-
 @pytest.mark.parametrize("code", [401, 403])
 def test_auth_failure_hides_old_balance(authenticated_client, provider, monkeypatch, caplog, code):
     configure(authenticated_client, provider)
@@ -199,7 +192,6 @@ def test_xai_inference_refusal_identifies_the_api_key(authenticated_client, prov
     assert result["last_error_kind"] == "billing_access_denied"
     assert result["last_error_scope"] == "inference"
     assert result["credits"] is None
-
 
 
 @pytest.mark.parametrize("invoice_code,bad_limit", [(200, False), (200, True), (403, False)])

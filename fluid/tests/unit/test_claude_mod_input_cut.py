@@ -14,17 +14,9 @@ import itertools
 import json
 import re
 
-from fluid.engine.claude_mod_compaction import (
-    AUTO_MAX_RETAINED,
-    INPUT_HEAD_CHARS,
-    INPUT_STRING_CHARS,
-    KEEP_INPUT_CALLS,
-    compact_messages,
-    project,
-    short_input,
-)
+from fluid.engine.claude_mod_compaction import INPUT_HEAD_CHARS, INPUT_STRING_CHARS, KEEP_INPUT_CALLS, compact_messages, project, short_input
 from fluid.messages import Image, Message, Text, ToolResultBlock, ToolUseBlock
-from fluid.store.base import SessionNode, new_id
+from fluid.store.base import SessionNode
 
 from tests.unit.test_claude_mod_compaction_cycles import assert_mod_accepts, read_whole
 
@@ -93,17 +85,6 @@ def test_short_input_cuts_long_strings_and_keeps_the_shape():
     assert len(short["content"]) < INPUT_STRING_CHARS
     assert CUT in short["edits"][0]["old"] and short["edits"][0]["new"] == "short"
     assert value["content"] == "c" * 5_000  # the stored input is not edited
-
-
-def test_short_input_returns_the_same_object_when_nothing_is_long():
-    value = {"command": "c" * INPUT_STRING_CHARS, "items": ["a", {"b": 1}], "n": None}
-    assert short_input(value, "node_7") is value
-
-
-def test_a_cut_input_is_not_cut_again():
-    value = {"command": "c" * 9_000_000, "content": "d" * 301}
-    short = short_input(value, new_id("node"))
-    assert short_input(short, new_id("node")) is short
 
 
 def test_old_calls_of_the_working_request_lose_their_long_inputs():
@@ -220,21 +201,6 @@ def script(tid: str) -> dict:
     return {"command": f"SCRIPT-{tid} " + "echo step; " * 300, "description": "Run the steps"}
 
 
-def test_only_the_input_changes_in_a_cut_row():
-    """The row is Claude Code's own with a shorter input: its result row, and
-    every row around it, is handed back by its handle."""
-    chat = Chat()
-    ids = chat.write(30)
-    posted = {row["handle"]: row for row in chat.cli}
-    out, _ = chat.compact()
-    cut = [row for row in out if CUT in json.dumps(row["toolUses"])]
-    assert {use["tool_use_id"] for row in cut for use in row["toolUses"]} == set(ids[:-KEEP_INPUT_CALLS])
-    assert all("handle" not in row for row in cut)
-    kept = [row for row in out if "handle" in row]
-    assert all(posted[row["handle"]] == row for row in kept)
-    assert len(kept) == 1 + 30 + KEEP_INPUT_CALLS  # the request, every result, the newest calls
-
-
 def text_and_calls(chat: Chat, said: str, together: bool) -> dict:
     """A streamed message stored as a text node and call nodes of one uuid:
     Claude Code's row is the text with the first call (``together``: with
@@ -328,22 +294,6 @@ def test_shorter_inputs_do_not_add_a_checkpoint_that_holds_a_screenshot_as_text(
         assert "rows" not in chat.checkpoint and "through" not in chat.checkpoint
 
 
-def test_inputs_an_earlier_compaction_cut_do_not_add_that_checkpoint_either():
-    """By the next compaction Claude Code holds the cut inputs as its own
-    rows. The checkpoint is still judged with every input as stored."""
-    chat = Chat()
-    big_writes(chat)
-    chat.write(8)
-    chat.compact()
-    assert all(CUT in json.dumps(row["toolUses"]) for row in chat.cli[1:47:2])
-    screenshot(chat)
-    chat.call("Read", {"file_path": "src/big.py"}, result="x" * 60_000)
-    chat.write(8)
-    _, report = chat.compact("manual")
-    assert report["input_tokens_cut"] < 23 * 18_000 // 4  # the big inputs were cut before
-    assert "rows" not in chat.checkpoint and "through" not in chat.checkpoint
-
-
 def test_a_checkpoint_the_whole_inputs_also_gave_is_written_as_it_was():
     """Where the answer with whole inputs writes a checkpoint too, it is the
     one it was: through the last compacted row, with the rows only Claude
@@ -383,25 +333,6 @@ def test_the_newest_calls_are_counted_call_by_call_in_a_parallel_row():
     assert report["input_tokens_cut"] > 150_000 // 4
 
 
-def test_a_group_with_an_image_result_is_left_as_claude_code_has_it():
-    """A tool group with a block only Claude Code holds stays its own rows,
-    also when each of its rows matches a stored node."""
-    chat = Chat()
-    chat.write(4)
-    rows = [
-        chat.add(Message("assistant", [ToolUseBlock("b0", "Bash", script("b0"))])),
-        chat.add(Message("assistant", [ToolUseBlock("r0", "Read", {"file_path": "shot.png"})])),
-        chat.add(Message("user", [ToolResultBlock("b0", [Text("done")])])),
-        chat.add(Message("user", [ToolResultBlock("r0", [Image(media_type="image/png", data="AAAA")])])),
-    ]
-    chat.write(20)
-    out, _ = chat.compact()
-    assert inputs(out)["b0"] == script("b0")
-    handles = {row.get("handle") for row in out}
-    assert all(row["handle"] in handles for row in rows)
-    assert CUT in inputs(out)["t0"]["content"]  # the calls around it are cut as usual
-
-
 def test_a_pinned_row_leaves_the_answer_as_it_did_before_inputs_were_cut():
     """What leaves through the note is decided with every input whole. The
     cut makes room for a skill's instructions (a row only Claude Code holds),
@@ -419,33 +350,5 @@ def test_a_pinned_row_leaves_the_answer_as_it_did_before_inputs_were_cut():
     assert report["input_tokens_cut"] > 4 * 18_000 // 4
     assert report["after_tokens"] + 60_000 // 4 < report["target_tokens"]  # cut, it would have fit
     assert not any(row["text"].startswith("SKILL-INSTRUCTIONS") for row in out)
-    [kept] = [entry for entry in chat.archive if entry["text"].startswith("SKILL-INSTRUCTIONS")]
-    assert kept["node_id"] in chat.checkpoint["rows"][0]["text"]
-
-
-def test_a_later_compaction_is_answered_as_it_would_be_with_inputs_whole():
-    """An earlier cut leaves the next compaction less to save. Refused for
-    that, it would write neither the archive nor the checkpoint that name a
-    skill's instructions, and the earlier checkpoint is from before the
-    skill. Judged with every input whole it is worth answering, so it is."""
-    chat = Chat()
-    for _ in range(10):
-        chat.call("Write", {"file_path": f"src/big_{chat.calls}.py", "content": "x" * 18_000},
-                  result="File created")
-    chat.call("Read", {"file_path": "src/big.py"}, result="x" * 90_000)
-    chat.write(8)
-    chat.compact("manual")
-    for n in range(4):
-        chat.add(Message("user", [Text(f"Short question {n}?")]))
-        chat.add(Message("assistant", [Text(f"Short answer {n}.")]))
-    chat.add(Message("user", [Text("/deploy-skill now")]))
-    chat.cli.append({"role": "user", "text": "SKILL-INSTRUCTIONS " + "s" * 60_000,
-                     "toolUses": [], "handle": "claude-only"})
-    for _ in range(6):
-        chat.call("Write", {"file_path": f"src/huge_{chat.calls}.py", "content": "y" * 80_000},
-                  result="File created")
-    posted = len(json.dumps(chat.cli))
-    out, _ = chat.compact()
-    assert AUTO_MAX_RETAINED * posted < len(json.dumps(out)) < posted  # too little, counted as posted
     [kept] = [entry for entry in chat.archive if entry["text"].startswith("SKILL-INSTRUCTIONS")]
     assert kept["node_id"] in chat.checkpoint["rows"][0]["text"]

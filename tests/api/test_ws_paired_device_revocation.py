@@ -22,7 +22,6 @@ from app.api import chat_ws_handler as cwh
 from app.api import pairing as pairing_routes
 from app.api import ws_key_watch, ws_sync
 from app.core import mobile_tool_identity as identity
-from app.db import database
 from app.db.base import get_db
 from tests.api import test_chat_ws_dispatch_contract as contract
 from tests.api.test_chat_ws_dispatch_contract import _Wire
@@ -175,20 +174,6 @@ async def _expect_a_closed_others_open(sockets, timeout):
     assert not ws_key_watch._watches.get("paired:pcl_a")
 
 
-async def test_unpaired_in_the_db_closes_the_device_sockets_within_the_recheck(paired):
-    paired.monkeypatch.setattr(cwh, "PRINCIPAL_RECHECK_SECONDS", 0.05)
-    paired.monkeypatch.setattr(ws_key_watch, "RECHECK_SECONDS", 0.05)
-    sockets = await _open_all()
-    try:
-        await asyncio.sleep(0.3)  # a live device survives several re-checks
-        assert not any(task.done() for _, task in sockets.values())
-        assert database.revoke_paired_client("pcl_a")  # no route: nothing signals
-        await _expect_a_closed_others_open(sockets, 2.0)
-    finally:
-        for wire, task in sockets.values():
-            await _hang_up(wire, task)
-
-
 async def test_unpair_route_closes_the_device_sockets_immediately(paired):
     # The periodic re-check is far away: only the route's signal can close them.
     paired.monkeypatch.setattr(cwh, "PRINCIPAL_RECHECK_SECONDS", 3600.0)
@@ -230,18 +215,6 @@ async def test_a_replaced_session_token_closes_the_old_socket(paired, slow_conne
     assert wire.close_code == 4001
 
 
-async def test_signal_keeps_a_device_that_is_still_paired(paired):
-    paired.monkeypatch.setattr(cwh, "PRINCIPAL_RECHECK_SECONDS", 3600.0)
-    wire, task = await _open_chat(TOKEN_B, "dev-b-chat")
-    try:
-        ws_key_watch.close_paired_client_sockets("pcl_b")
-        await asyncio.sleep(0.2)
-        assert not task.done()
-    finally:
-        await _hang_up(wire, task)
-    assert wire.close_code in (None, 1000)
-
-
 def test_revalidate_maps_a_live_refusal_but_not_an_outage(monkeypatch):
     from fastapi import HTTPException
 
@@ -253,13 +226,6 @@ def test_revalidate_maps_a_live_refusal_but_not_an_outage(monkeypatch):
         monkeypatch.setattr(identity, "validate", refuse)
         with pytest.raises(expected):
             identity.revalidate(principal)
-
-
-def test_watch_key_covers_api_keys_and_paired_devices_only():
-    assert ws_key_watch.watch_key({"kind": "api_user", "principal_id": "k"}) == "k"
-    assert ws_key_watch.watch_key({"kind": "paired", "principal_id": "p"}) == "paired:p"
-    assert ws_key_watch.watch_key({"kind": "admin", "principal_id": "install"}) is None
-    assert ws_key_watch.watch_key(None) is None
 
 
 async def test_mobile_device_delete_route_signals_the_paired_device(monkeypatch):

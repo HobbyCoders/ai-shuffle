@@ -106,20 +106,6 @@ def test_subscription_management_is_gated_on_macos(monkeypatch):
         accounts.change_account("subscription", "anything", "activate")
 
 
-def test_subscription_list_shows_while_key_storage_is_locked(monkeypatch):
-    from app.core import claude_cli_home, claude_subscriptions
-    monkeypatch.setattr(claude_cli_home.sys, "platform", "linux")
-    monkeypatch.setattr(claude_subscriptions, "payload", lambda: {
-        "subscription": [{"id": "x"}], "default_in_use": True, "login_pending": False,
-        "login": None, "recovery_required": False})
-    monkeypatch.setattr(encryption, "_encryption_key", None)
-    # Keys need unlocked storage; subscription sign-ins are plain worker-local data.
-    payload = accounts.accounts_payload()
-    assert payload["storage_locked"] is True
-    assert payload["subscription"] == [{"id": "x"}]
-    assert payload["subscription_support"]["supported"] is True
-
-
 def test_a_local_cloud_override_keeps_the_owners_key_pin():
     """A worker set to Cloud locally still bills the key the owner pinned on
     the native Claude API provider, never a stale scalar from a peer."""

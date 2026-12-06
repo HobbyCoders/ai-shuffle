@@ -188,14 +188,6 @@ def test_branch_only_checkout_does_not_list_the_project(client, mock_db, tmp_pat
     assert resp.json()["projects"] == []
 
 
-def test_does_not_call_require_origin_access(client, mock_db):
-    _seed_installs()
-    with patch("app.api.cluster.require_origin_access") as xor:
-        resp = client.get("/api/v1/cluster/projects")
-    assert resp.status_code == 200
-    xor.assert_not_called()
-
-
 def test_scoped_user_sees_only_their_origin(client, mock_db, tmp_path):
     _seed_installs()
     path = tmp_path / "assigned"

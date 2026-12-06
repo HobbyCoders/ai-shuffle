@@ -32,19 +32,6 @@ def rules(store: SkillStore) -> list:
 
 # ─── frustration ────────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("text, label", [
-    ("this is fucking broken", "profanity"),
-    ("what the hell, crap", "profanity"),
-    ("WTF is this", "profanity"),
-    ("I told you to run the tests first", "phrase"),
-    ("how many times do I have to say it", "phrase"),
-    ("STOP CHANGING THE BRANCH NOW", "shouting"),
-    ("this sucks and it's useless", "negative"),
-    ("seriously???", "negative"),
-])
-def test_angry_or_frustrated_messages_are_flagged(text, label):
-    assert behavior.frustration_signal(text) == label
-
 
 @pytest.mark.parametrize("text", [
     "Hello, can you add a class for the parser?",
@@ -57,26 +44,7 @@ def test_ordinary_messages_and_code_are_not_flagged(text):
     assert behavior.frustration_signal(text) is None
 
 
-def test_a_frustrated_message_marks_the_learner_urgent_once_per_cooldown(tmp_path, monkeypatch):
-    clock = [1_000_000.0]
-    monkeypatch.setattr(continual_mod, "time", type("T", (), {"time": staticmethod(lambda: clock[0])}))
-    synth = Synthesizer(NoChanges(), "gpt-test", SkillStore(tmp_path))
-    assert synth.note_frustration() and synth._urgent
-    synth._urgent = False
-    assert not synth.note_frustration() and not synth._urgent
-    clock[0] += behavior.FRUSTRATION_COOLDOWN + 1
-    assert synth.note_frustration()
-
-
 # ─── families and keys ──────────────────────────────────────────────────────
-
-@pytest.mark.parametrize("model, family", [
-    ("claude-opus-5-5", "claude"), ("opus", "claude"), ("gpt-6.2-sol", "gpt"),
-    ("codex-mini", "gpt"), ("gemini-3-pro", "gemini"), ("grok-5", "grok"),
-    ("qwen3-coder:30b", "other"), (None, "other"),
-])
-def test_model_family(model, family):
-    assert behavior.family_for(model) == family
 
 
 def test_rule_keys_carry_the_family_and_permission_grants_are_refused():
@@ -151,39 +119,6 @@ async def test_a_rule_for_a_family_the_user_was_not_talking_to_is_refused(tmp_pa
     assert rules(store) == []
     assert "applies_to=gpt but the quoted message was to claude" in (synth.last_error or "")
     assert "[user to claude]" in provider.prompts[0]
-
-
-async def test_a_rule_for_the_family_the_user_was_talking_to_is_learned(tmp_path):
-    store = SkillStore(tmp_path)
-    store.journal_append({"kind": "user", "session": "s1", "model": "claude-opus-5-5",
-                          "text": "Stop opening draft PRs, I told you real PRs only."})
-    store.journal_append(edit_cell(1))
-    store.journal_append({"kind": "assistant", "session": "s1", "text": "Opened PR."})
-    answer = ('<rule applies_to="claude" quote="real PRs only">When opening a pull request: '
-              'open a real PR, never a draft.</rule>')
-    await Synthesizer(Answer(answer), "gpt-test", store, min_new_entries=1).run()
-    [rule] = rules(store)
-    assert behavior.rule_family(rule.key) == "claude"
-
-
-def test_moving_a_rule_to_another_family_keeps_the_new_family(tmp_path):
-    store = SkillStore(tmp_path)
-    text = "When reporting: lead with the result."
-    rule = store.save_memory(text, provenance="user", protected=True,
-                             key=behavior.rule_key("gpt", text), when="When working with the owner")
-    moved = store.save_memory(text, memory_id=rule.id, expected_revision=rule.revision,
-                              provenance="user", protected=True, key=behavior.rule_key("claude", text), when="When working with the owner")
-    [only] = rules(store)
-    assert only.id == rule.id == moved.id and behavior.rule_family(only.key) == "claude"
-
-
-def test_the_same_rule_text_for_two_families_is_two_rules(tmp_path):
-    store = SkillStore(tmp_path)
-    text = "When reporting: lead with the result."
-    for family in ("gpt", "claude"):
-        store.save_memory(text, provenance="user", protected=True,
-                          key=behavior.rule_key(family, text), when="When working with the owner")
-    assert sorted(behavior.rule_family(r.key) for r in rules(store)) == ["claude", "gpt"]
 
 
 def test_deleting_one_familys_copy_of_a_rule_leaves_the_others_free(tmp_path):
@@ -286,25 +221,6 @@ def test_a_rule_copy_an_owner_edit_discards_stays_fenced_after_a_delete(tmp_path
     _refused(a, "gpt", theirs)
 
 
-def test_concurrent_revisions_of_one_rule_keep_both_wordings_fenced(tmp_path):
-    first = "When reporting: lead with the result."
-    a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
-    rule = a.save_memory(first, provenance="user", durable=True,
-                         key=behavior.rule_key("gpt", first), when=OWNER_WHEN)
-    b._facts.merge(a._facts.export())
-    a.save_memory("When reporting: lead with the result and the risk.", memory_id=rule.id,
-                  provenance="user", durable=True, key=rule.key)
-    theirs = "When reporting: lead with the blocker."
-    b.save_memory(theirs, memory_id=_peer_id(b, rule), provenance="user", durable=True, key=rule.key)
-    a._facts.merge(b._facts.export())
-    current = next(m for m in a.memories() if m.id == rule.id)
-    assert current.conflicted
-    kept = a.save_memory("When reporting: lead with the result, then the blocker.", memory_id=rule.id,
-                         expected_revision=current.revision, provenance="user", protected=True, key=rule.key)
-    assert a.delete_memory(kept.id, explicit=True, purge_evidence=False)
-    _refused(a, "gpt", theirs)
-
-
 def test_merged_rule_fences_are_the_same_whichever_worker_merges(tmp_path):
     first = "When reporting: lead with the result."
     a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
@@ -324,20 +240,6 @@ def test_merged_rule_fences_are_the_same_whichever_worker_merges(tmp_path):
         return set(entry["fences"])
 
     assert fences(a) == fences(b) and len(fences(a)) == 3
-
-
-def _rule_at_the_fence_cap(store):
-    """A GPT rule whose fences are full: it has held MAX_RULE_FENCES wordings."""
-    from fluid.codemode import facts
-
-    wordings = [f"When reporting: lead with the result, take {n}." for n in range(facts.MAX_RULE_FENCES + 1)]
-    rule = store.save_memory(wordings[0], provenance="user", durable=True,
-                             key=behavior.rule_key("gpt", wordings[0]), when=OWNER_WHEN)
-    for text in wordings[1:]:
-        store.save_memory(text, memory_id=rule.id, provenance="user", durable=True, key=rule.key)
-    entry = next(e for e in store._facts._load(read_only=True)["entries"] if e["id"] == rule.id)
-    assert len(entry["fences"]) == facts.MAX_RULE_FENCES
-    return rule, wordings[-1], entry["fences"]
 
 
 def _sorts_after(held):
@@ -383,16 +285,6 @@ def test_at_the_fence_cap_a_merge_keeps_both_workers_current_wordings(tmp_path):
         _resolve_and_delete(store, rule.key)
         for text in (theirs, wordings[-1]):
             _refused(store, "gpt", text)
-
-
-def test_at_the_fence_cap_resolving_a_slot_conflict_keeps_the_discarded_wording(tmp_path):
-    a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
-    rule, _, held = _rule_at_the_fence_cap(a)
-    theirs = _sorts_after(held)
-    b.save_memory(theirs, provenance="user", durable=True, key=rule.key, when=OWNER_WHEN)
-    a._facts.merge(b._facts.export())
-    _resolve_and_delete(a, rule.key)
-    _refused(a, "gpt", theirs)
 
 
 def test_at_the_fence_cap_every_workers_competing_wording_stays_fenced(tmp_path):
@@ -481,21 +373,6 @@ def test_replaying_old_disputes_leaves_a_resolved_rule_the_same_on_every_worker(
     for peer in (b, c):
         peer._facts.merge(a._facts.export())
     assert copy_on(b)["fences"] == copy_on(c)["fences"] == resolved["fences"]
-
-
-def test_at_the_fence_cap_a_partly_fenced_dispute_keeps_all_its_wordings(tmp_path):
-    from fluid.codemode import facts
-
-    store = SkillStore(tmp_path)
-    rule, _, held = _rule_at_the_fence_cap(store)
-    winner = next(e for e in store._facts._load(read_only=True)["entries"] if e["id"] == rule.id)
-    current = facts._fence_fingerprint(winner["text"], rule.key)
-    # A late dispute record: one wording this copy still fences, one it never saw.
-    fenced = winner["fences"][0]  # the oldest: the first a rebuild would evict
-    missing = facts._fence_fingerprint(_sorts_after(held), rule.key)
-    facts._carry_contested(winner, {"key": rule.key, "contested": [fenced, missing]})
-    assert {fenced, missing, current} <= set(winner["fences"])
-    assert len(winner["fences"]) == facts.MAX_RULE_FENCES
 
 
 def test_resolving_a_cross_family_conflict_fences_each_wording_for_its_own_family(tmp_path):

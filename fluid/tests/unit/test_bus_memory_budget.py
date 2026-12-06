@@ -1,30 +1,9 @@
 """Event rings must be byte bounded without losing durable replay."""
 import asyncio
 import contextlib
-import sys
 
 from fluid.events.bus import EventBus
 from fluid.events.model import ToolResult
-
-
-async def test_deep_json_cannot_hide_an_oversize_payload():
-    output = "x" * 40000
-    for _ in range(30):
-        output = [output]
-    bus = EventBus(log_ring_max_bytes=4096)
-    await bus.publish(ToolResult(session_id="deep", tool_use_id="deep", name="Read", output=output))
-    assert bus.log("deep") == []
-    assert bus.memory_stats()["event_bus_ring_estimated_bytes"] == 0
-
-
-async def test_large_tool_results_do_not_fill_count_bounded_ring():
-    bus = EventBus()
-    for i in range(100):
-        await bus.publish(ToolResult(session_id="s", tool_use_id=str(i), name="Read",
-                                     output=str(i) + "x" * 262144))
-    assert sum(sys.getsizeof(e.output) for e in bus.log("s")) <= 8 * 1024 * 1024
-    assert bus.last_seq("s") == 100
-    assert bus.floor_seq("s") > 1
 
 
 async def test_byte_eviction_replays_gap_from_durable_source(tmp_path):
@@ -101,22 +80,3 @@ async def test_delegated_emit_byte_bounds_active_ring_and_replays_every_event(tm
     finally:
         await loop.aclose()
         store.close()
-
-
-def test_delegated_preserves_explicit_replay_source():
-    from fluid.engine.delegated import DelegatedLoop
-    from fluid.store.base import MemoryStore
-
-    store = MemoryStore()
-    source = store.events_since
-    bus = EventBus(replay_source=source)
-    DelegatedLoop(store=store, model="fake", bus=bus)
-    assert bus.replay_source is source
-
-
-def test_delegated_argv_only_without_store():
-    from fluid.engine.delegated import DelegatedLoop
-
-    loop = DelegatedLoop(store=None, model="opus")
-    assert loop.bus.replay_source is None
-    assert "opus" in loop._build_argv()

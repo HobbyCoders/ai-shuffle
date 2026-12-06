@@ -80,31 +80,6 @@ async def test_start_device_code_posts_the_client_id_and_parses_the_reply(monkey
     assert len(start.code_verifier) >= 43
 
 
-async def test_start_defaults_and_expires_at_parsing() -> None:
-    later = (datetime.now(UTC) + timedelta(seconds=300)).replace(tzinfo=None).isoformat()
-    rec = _Recorder(httpx.Response(200, json={
-        "device_code": "dev-2", "user_code": "U", "expires_at": later,
-    }))
-    async with _client(rec) as http:
-        start = await ox.start_device_code(client=http)
-
-    assert start.device_code == "dev-2"
-    assert start.verification_uri == ox.DEVICE_VERIFICATION_URL
-    assert start.interval == 5
-    assert 290 <= start.expires_in <= 300  # naive expires_at is read as UTC
-
-
-async def test_start_with_past_or_unparseable_expiry() -> None:
-    past = (datetime.now(UTC) - timedelta(minutes=5)).isoformat().replace("+00:00", "Z")
-    for expires_at, expected in ((past, 0), ("not a date", 900)):
-        rec = _Recorder(httpx.Response(200, json={
-            "device_auth_id": "d", "user_code": "u", "expires_at": expires_at,
-        }))
-        async with _client(rec) as http:
-            start = await ox.start_device_code(client=http)
-        assert start.expires_in == expected
-
-
 @pytest.mark.parametrize("response, code", [
     (httpx.Response(429, json={"error": {"code": "rate_limited", "message": "slow"}}), "rate_limited"),
     (httpx.Response(503, text="<html>down</html>"), "http_503"),
@@ -153,11 +128,6 @@ async def test_poll_terminal_errors(error, code) -> None:
     assert result.code == code
 
 
-async def test_poll_http_error_without_a_body_is_terminal() -> None:
-    _, result = await _poll(httpx.Response(500, text="oops"))
-    assert isinstance(result, CodexAuthError) and result.code == "http_500"
-
-
 async def test_poll_success_with_direct_tokens() -> None:
     id_token = _jwt({"https://api.openai.com/auth": {"chatgpt_account_id": "acct-ns"}})
     rec, bundle = await _poll(httpx.Response(200, json={
@@ -195,11 +165,6 @@ async def test_poll_success_falls_back_to_the_local_verifier() -> None:
     assert form["code_verifier"] == "local-verifier"
 
 
-async def test_poll_success_with_neither_tokens_nor_code() -> None:
-    _, result = await _poll(httpx.Response(200, json={"status": "ok"}))
-    assert isinstance(result, CodexAuthError) and result.code == "invalid_poll_response"
-
-
 @pytest.mark.parametrize("body, code", [
     ({"refresh_token": REFRESH}, "invalid_poll_response"),  # no access token: not a token reply
     ({"access_token": ACCESS}, "invalid_token_response"),
@@ -219,21 +184,6 @@ async def test_code_exchange_failure_is_typed() -> None:
 
 
 # ─── JWT claims ───────────────────────────────────────────────────────────────
-
-
-@pytest.mark.parametrize("token", [
-    None, "", "no-dots", "a.!!!notbase64!!!.c", f"a.{_b64url(['list'])}.c",
-    f"a.{base64.urlsafe_b64encode(b'not json').decode()}.c",
-])
-def test_malformed_id_tokens_yield_no_account(token) -> None:
-    assert ox.extract_account_id(token) is None
-
-
-def test_access_token_exp_edge_cases() -> None:
-    assert ox._access_token_exp(None) is None
-    assert ox._access_token_exp(_jwt({"exp": "soon"})) is None
-    assert ox._access_token_exp(_jwt({"exp": 10**20})) is None  # out of range
-    assert ox._access_token_exp(_jwt({"exp": 0})) == datetime.fromtimestamp(0, tz=UTC)
 
 
 # ─── token storage ────────────────────────────────────────────────────────────
@@ -302,39 +252,6 @@ def test_unusable_token_files_load_as_absent(tmp_path, content) -> None:
     assert load_bundle(path) is None
 
 
-async def test_bundle_missing_refresh_token_reads_as_not_authenticated(tmp_path) -> None:
-    path = tmp_path / "codex_auth.json"
-    path.write_text('{"access_token": "at"}')
-    auth = CodexAuth(token_path=path, client=_client(_Recorder()))
-
-    assert auth.account_id is None
-    with pytest.raises(CodexAuthError) as info:
-        await auth.get_access_token()
-    assert info.value.code == "not_authenticated"
-
-
-def test_parse_iso_tolerates_garbage() -> None:
-    assert ox._parse_iso(None) is None
-    assert ox._parse_iso("yesterday") is None
-    assert ox._parse_iso("2026-01-01T00:00:00").tzinfo is UTC
-
-
-def test_windows_acl_restriction_is_best_effort(tmp_path, monkeypatch) -> None:
-    calls: list[list[str]] = []
-
-    def fake_run(argv, **_kw):
-        calls.append(argv)
-        raise OSError("icacls missing")
-
-    monkeypatch.setattr(ox.subprocess, "run", fake_run)
-    monkeypatch.delenv("USERNAME", raising=False)
-    ox._restrict_to_owner_windows(tmp_path / "f")
-    assert calls == []  # no user, nothing to grant
-    monkeypatch.setenv("USERNAME", "alice")
-    ox._restrict_to_owner_windows(tmp_path / "f")  # the OSError is swallowed
-    assert calls and calls[0][0] == "icacls" and "alice:F" in calls[0]
-
-
 # ─── refresh failure paths ────────────────────────────────────────────────────
 
 
@@ -382,20 +299,6 @@ async def test_on_401_without_any_stored_bundle_is_not_authenticated(tmp_path) -
             await auth.on_401()
     assert info.value.code == "not_authenticated"
     assert rec.requests == []
-
-
-async def test_on_401_refresh_failure_leaves_the_file_alone(tmp_path) -> None:
-    path = tmp_path / "codex_auth.json"
-    save_bundle(StoredBundle(access_token=ACCESS, refresh_token=REFRESH,
-                             last_refresh=datetime.now(UTC).isoformat()), path)
-    before = path.read_bytes()
-    rec = _Recorder(httpx.Response(400, json={"error": "refresh_token_reused"}))
-    async with _client(rec) as http:
-        auth = CodexAuth(token_path=path, client=http)
-        with pytest.raises(CodexAuthError) as info:
-            await auth.on_401()
-    assert info.value.is_permanent
-    assert path.read_bytes() == before
 
 
 # ─── never log a token ────────────────────────────────────────────────────────

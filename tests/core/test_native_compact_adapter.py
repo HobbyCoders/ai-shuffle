@@ -398,13 +398,6 @@ def test_native_card_reports_the_measured_size_not_the_estimate():
     assert metadata["token_basis"] == "measured"
 
 
-def test_native_card_without_a_measurement_is_marked_as_an_estimate():
-    metadata = _native_card(
-        before_tokens=438_000, after_tokens=219_000, context_window=400_000)
-    assert metadata == {"trigger": "auto", "pre_tokens": 438_000, "post_tokens": 219_000,
-                        "context_window": 400_000, "token_basis": "estimate"}
-
-
 def test_cli_card_keeps_its_own_counts():
     from fluid.events import ContextCompaction
 

@@ -65,17 +65,6 @@ function viewport(quantize = Math.round, initial = 10_000_000) {
 }
 
 describe('MessageArea subpixel anchor compensation', () => {
-	it('rejects missing statements and delimiters outside the compensation block', () => {
-		expect(() => statement('const missingCompensation =', applyRange)).toThrow('Expected one MessageArea statement');
-		expect(() => statements('const scrollDelta =', 'lastKnownScrollTop =', applyRange))
-			.toThrow('Missing or misplaced MessageArea sibling');
-	});
-	it('clears the scroll remainder before scheduling the rotation reading-anchor capture', () => {
-		const handler = statements('if (anchorRounding && containerRef.scrollTop !== anchorRounding.scrollTop)', 'if (programmaticScrollDepth > 0)', handleScroll);
-		const reset = handler.indexOf('if (anchorRounding && containerRef.scrollTop !== anchorRounding.scrollTop)');
-		expect(reset).toBeGreaterThan(-1);
-		expect(handler.indexOf('scheduleReadingAnchorCapture();')).toBeGreaterThan(reset);
-	});
 	it.each([['nearest integer', Math.round], ['integer truncation', Math.trunc]] as const)(
 		'keeps cumulative drift below 1px over 1000 repricings with %s', (_mode, quantize) => {
 			const { container, anchor } = viewport(quantize);

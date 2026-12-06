@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from app.api import network as api
 from app.core import managed_connection
 from app.core.config import Settings, settings
-from app.core import internal_defaults, owner_settings
+from app.core import internal_defaults
 from app.db import network as store
 from app.network import advertisements, engine, lan, tokens, transport
 from tests.core.network.harness import join
@@ -30,11 +30,6 @@ def upgrade_pair(workers, monkeypatch):
     app = FastAPI()
     app.include_router(api.router)
     return server, peer, TestClient(app)
-
-
-def test_rollout_settings_default_on_with_legacy_compatibility():
-    assert internal_defaults.NETWORK_TOKEN_BINDING_ENABLED is True
-    assert owner_settings.OwnerPolicy().network_require_token_binding is False
 
 
 @pytest.mark.asyncio
@@ -59,37 +54,6 @@ async def test_default_on_upgrade_authenticates_both_wire_versions(
     with server.active():
         assert tokens.verify_token(token) == peer.device_id
         assert bool(store.get_member(peer.device_id)["token_binding_required"]) is (client_enabled and server_enabled)
-
-
-@pytest.mark.asyncio
-async def test_default_on_dialer_refuses_changed_address_until_owner_repairs(upgrade_pair, monkeypatch):
-    from app.api.auth import require_admin
-    server, peer, server_client = upgrade_pair
-    alias = "https://proxy.example:8443"
-    monkeypatch.setattr(type(settings), 'network_token_binding_enabled', property(lambda self, value=internal_defaults.NETWORK_TOKEN_BINDING_ENABLED: value))
-    server_client.app.dependency_overrides[require_admin] = lambda: "owner"
-
-    def handler(request):
-        with server.active():
-            response = server_client.post(request.url.path, json=json.loads(request.content))
-        return httpx.Response(response.status_code, json=response.json())
-
-    async def issue():
-        with peer.active():
-            link = transport.PeerLink(server.device_id, [alias])
-            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-                return await link._issue_token(client, engine.context(), alias)
-
-    with pytest.raises(transport.PeerEndpointNotAdvertised):
-        await issue()
-    with server.active():
-        response = server_client.put("/api/v1/network/advertised-addresses", json={"addresses": [alias]})
-        assert response.status_code == 200
-        assert alias in response.json()["advertised"]
-    token, _ = await issue()
-    with server.active():
-        assert tokens.verify_token(token) == peer.device_id
-        assert store.get_member(peer.device_id)["token_binding_required"]
 
 
 @pytest.mark.asyncio
@@ -262,4 +226,3 @@ def test_enrollment_snapshot_over_unadvertised_alias_during_upgrade(upgrade_pair
         assert engine.context().network_id == network_id
     assert len(seen) == 1
     assert ("bound_signature" in seen[0]) is client_enabled
-

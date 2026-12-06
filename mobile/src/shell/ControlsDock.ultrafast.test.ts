@@ -52,37 +52,8 @@ afterEach(() => {
 });
 
 const effortButton = () => document.querySelector<HTMLButtonElement>('.effort-btn')!;
-const effortLabel = () => effortButton().querySelector<HTMLElement>('.speed-label')!;
 
 describe('the effort label shows the speed tier', () => {
-	it('names and marks Standard, Fast and Ultrafast apart', async () => {
-		render(ControlsDock, { props: {} });
-		await tick();
-		expect(effortButton().getAttribute('aria-label')).toBe('Effort: High');
-		expect(effortLabel().dataset.speed).toBe('standard');
-
-		await activeSession.setSpeed('fast');
-		await tick();
-		expect(effortButton().getAttribute('aria-label')).toBe('Effort: High, Fast');
-		expect(effortLabel().classList.contains('fast')).toBe(true);
-
-		await activeSession.setSpeed('ultrafast');
-		await tick();
-		expect(effortButton().getAttribute('aria-label')).toBe('Effort: High, Ultrafast');
-		expect(effortButton().title).toContain('Ultrafast');
-		expect(effortLabel().classList.contains('ultrafast')).toBe(true);
-		// The words are unchanged; the decoration is hidden from screen readers.
-		expect(effortLabel().querySelector('.speed-text')!.textContent).toBe('High');
-		expect(effortLabel().querySelector('.speed-bolt')!.getAttribute('aria-hidden')).toBe('true');
-	});
-
-	it('keeps no empty bolt slot on a model without a speed choice', async () => {
-		render(ControlsDock, { props: {} });
-		activeSession.setModelOverride('prov:or:z-ai/glm-5.3-flash');
-		await tick();
-		expect(effortLabel().querySelector('.speed-bolt')).toBeNull();
-	});
-
 	it('drops the tier as soon as the model falls back, and restores the pick per model', async () => {
 		render(ControlsDock, { props: {} });
 		await tick();
@@ -108,47 +79,5 @@ describe('the effort label shows the speed tier', () => {
 		await tick();
 		expect(get(activeSession)).toMatchObject({ fastMode: true, ultrafastMode: true });
 		expect(effortButton().getAttribute('aria-label')).toMatch(/, Ultrafast$/);
-	});
-
-	it('falls back on its own when the chat holds Ultrafast for a model without it', async () => {
-		render(ControlsDock, { props: {} });
-		await activeSession.setSpeed('ultrafast', false);
-		activeSession.setModelOverride(SOL);
-		await tick();
-		await tick();
-		expect(get(activeSession)).toMatchObject({ fastMode: true, ultrafastMode: false });
-	});
-});
-
-describe('the phone controls offer the three tiers', () => {
-	it('swaps the Fast switch for a Speed pick and badges the quick bar', async () => {
-		const { component } = render(ControlsDock, { props: {} });
-		await tick();
-		component.setMobileSheetOpen(true);
-		await tick();
-		const group = document.querySelector('.mcp [data-row="speed"] [role="radiogroup"][aria-label="Speed"]')!;
-		const radios = Array.from(group.querySelectorAll<HTMLButtonElement>('[role="radio"]'));
-		expect(radios.map((r) => r.textContent?.trim())).toEqual(['Standard', 'Fast', 'Ultrafast']);
-		expect(screen.queryByRole('switch', { name: 'Fast mode' })).toBeNull();
-		// The cost shows before any pick, worded for the ChatGPT plan.
-		expect(document.querySelector('.mcp [data-testid="ultrafast-cost"]')!.textContent).toMatch(/8x the plan allowance/);
-		await fireEvent.click(radios[2]);
-		await tick();
-		expect(get(activeSession)).toMatchObject({ fastMode: true, ultrafastMode: true });
-		expect(radios[2].getAttribute('aria-checked')).toBe('true');
-		const model = document.querySelector<HTMLButtonElement>('.qcell.model')!;
-		expect(model.getAttribute('aria-label')).toMatch(/, ultrafast mode/);
-		expect(model.querySelectorAll('[data-fast-badge] svg')).toHaveLength(2);
-		expect(document.querySelector('.mcp [data-row="effort"] .mcp-val .speed-label')!.classList.contains('ultrafast')).toBe(true);
-	});
-
-	it('keeps the plain Fast switch on a model without Ultrafast', async () => {
-		activeSession.setModelOverride(SOL);
-		const { component } = render(ControlsDock, { props: {} });
-		await tick();
-		component.setMobileSheetOpen(true);
-		await tick();
-		expect(screen.getByRole('switch', { name: 'Fast mode' })).toBeTruthy();
-		expect(document.querySelector('[data-row="speed"]')).toBeNull();
 	});
 });

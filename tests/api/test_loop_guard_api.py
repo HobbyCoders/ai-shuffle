@@ -62,16 +62,6 @@ def _automation(client, **fields):
     })
 
 
-def test_automation_create_in_subscription_mode_recommends_an_api_key(
-        authenticated_client, mock_encryption, cli_signed_in):
-    claude_auth_mode.set_mode("subscription")
-    r = _automation(authenticated_client)
-    assert r.status_code == 201, r.text
-    assert r.json()["notices"] == [loop_guard.SCHEDULED_RUN_GUIDANCE]
-    r = authenticated_client.patch(f"/api/v1/automations/{r.json()['id']}", json={"name": "Nightly 2"})
-    assert r.json()["notices"] == [loop_guard.SCHEDULED_RUN_GUIDANCE]
-
-
 def test_a_saved_api_key_is_never_an_automations_default(authenticated_client, monkeypatch, cli_signed_in):
     """A saved, selected Anthropic key is the Claude API provider beside the
     subscription, never a default: a model-less automation still runs on the

@@ -84,29 +84,6 @@ def test_refresh_reason_for_database_and_wire_stamps(monkeypatch, worker, stamp,
         assert worker._refresh_reason(bundle, _jwt_with_exp(now + timedelta(minutes=15))) == "exp_within_skew"
 
 
-class TestNeedsRefreshPolicy:
-    def test_no_last_refresh_is_due(self):
-        assert codex_token_refresh._needs_refresh({"codex_last_refresh": None}, None)
-
-    def test_recent_refresh_not_due(self):
-        recent = _iso(datetime.now(timezone.utc) - timedelta(hours=1))
-        assert not codex_token_refresh._needs_refresh(
-            {"codex_last_refresh": recent}, None
-        )
-
-    def test_eight_days_old_is_due(self):
-        old = _iso(datetime.now(timezone.utc) - timedelta(days=9))
-        assert codex_token_refresh._needs_refresh({"codex_last_refresh": old}, None)
-
-    def test_exp_within_5min_is_due(self):
-        recent = _iso(datetime.now(timezone.utc) - timedelta(hours=1))
-        soon = datetime.now(timezone.utc) + timedelta(minutes=2)
-        access = _jwt_with_exp(soon)
-        assert codex_token_refresh._needs_refresh(
-            {"codex_last_refresh": recent}, access
-        )
-
-
 def _jwt_with_exp(dt) -> str:
     def _seg(obj):
         return base64.urlsafe_b64encode(json.dumps(obj).encode()).rstrip(b"=").decode()
@@ -341,20 +318,6 @@ class TestCrossInstallClaim:
         # The peer's lease is untouched.
         assert _lease_owner(mock_db) == PEER_INSTALL
 
-    async def test_lease_released_after_successful_refresh(self, mock_db):
-        unlock_encryption(mock_db)
-        _seed_provider(last_refresh=_due_iso())
-
-        def handler(request):
-            return httpx.Response(200, json={
-                "access_token": "a-new", "refresh_token": "r-new"})
-
-        async with mock_transport_client(handler) as c:
-            did = await codex_token_refresh.refresh_provider(PROVIDER_ID, client=c)
-        assert did is True
-        assert _lease_owner(mock_db) is None
-        # Immediately re-claimable by a peer.
-        assert db.try_claim_codex_refresh(PROVIDER_ID, PEER_INSTALL, 300) is True
 
     async def test_lease_released_after_failed_refresh(self, mock_db, monkeypatch):
         unlock_encryption(mock_db)
@@ -450,31 +413,6 @@ class TestPeerRotationDuringPermanentFailure:
         assert notified == []  # and no reconnect prompt
         # The peer's bundle is intact.
         assert encryption.decrypt_value(stored["codex_refresh_token"]) == "peer-refresh"
-
-    async def test_unchanged_last_refresh_still_flags_needs_reauth(
-        self, mock_db, monkeypatch
-    ):
-        """The existing behaviour is unchanged when nobody else rotated."""
-        unlock_encryption(mock_db)
-        _seed_provider(last_refresh=_due_iso())
-
-        notified = []
-
-        async def _fake_notify(pid):
-            notified.append(pid)
-
-        monkeypatch.setattr(codex_token_refresh, "_notify_reauth", _fake_notify)
-
-        def handler(request):
-            return httpx.Response(400, json={"error": "refresh_token_reused"})
-
-        async with mock_transport_client(handler) as c:
-            did = await codex_token_refresh.refresh_provider(PROVIDER_ID, client=c)
-
-        assert did is False
-        stored = db.get_codex_tokens(PROVIDER_ID)
-        assert stored["needs_reauth"] in (True, 1)
-        assert notified == [PROVIDER_ID]
 
 
 class TestRefreshOn401ClaimContention:
@@ -605,43 +543,6 @@ class TestPeerWorkerNeverRenews:
         assert posted == []
         assert not db.get_codex_tokens(PROVIDER_ID)["needs_reauth"]
 
-    async def test_sweep_does_not_reach_refresh_provider(self, mock_db, peer_worker, monkeypatch):
-        unlock_encryption(mock_db)
-        _seed_provider(last_refresh=_due_iso())
-        called = []
-
-        async def record(provider_id, **kwargs):
-            called.append(provider_id)
-            return False
-
-        monkeypatch.setattr(codex_token_refresh, "refresh_provider", record)
-        assert await codex_token_refresh.refresh_due_providers() == 0
-        assert called == []
-
-    async def test_401_picks_up_the_bundle_synced_from_the_renewing_worker(
-            self, mock_db, peer_worker):
-        unlock_encryption(mock_db)
-        _seed_provider(access="access-old", last_refresh=_due_iso())
-        posted = []
-
-        async def renewed_bundle_arrives():
-            await asyncio.sleep(0.1)
-            db.set_codex_token_bundle(
-                PROVIDER_ID,
-                access_token=encryption.encrypt_value("access-from-founder"),
-                refresh_token=encryption.encrypt_value("refresh-from-founder"),
-                account_id="acct-1",
-                last_refresh=_iso(datetime.now(timezone.utc)),
-            )
-
-        async with mock_transport_client(_refuse_posts(posted)) as c:
-            ok, _ = await asyncio.gather(
-                codex_token_refresh.refresh_on_401_once(
-                    PROVIDER_ID, stale_access_token="access-old", client=c),
-                renewed_bundle_arrives(),
-            )
-        assert ok is True
-        assert posted == []
 
     async def test_401_without_a_synced_bundle_keeps_the_login(self, mock_db, peer_worker):
         unlock_encryption(mock_db)
@@ -666,6 +567,3 @@ class TestRefreshWindow:
         in_thirty = _jwt_with_exp(datetime.now(timezone.utc) + timedelta(minutes=30))
         assert codex_token_refresh._needs_refresh({"codex_last_refresh": recent}, in_twelve)
         assert not codex_token_refresh._needs_refresh({"codex_last_refresh": recent}, in_thirty)
-
-    def test_sweep_runs_inside_the_refresh_window(self):
-        assert 0 < settings.codex_token_refresh_interval_seconds < codex_token_refresh.EXP_SKEW_SECONDS

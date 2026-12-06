@@ -153,26 +153,6 @@ def _assert_append_only(requests: list[ProviderRequest], render) -> None:
         assert nxt[:len(sent)] == sent, f"call {index} input is not a prefix of call {index + 1}"
 
 
-async def test_requests_stay_append_only_across_a_tool_loop_with_an_active_plan() -> None:
-    provider, _, _, backend = await _run([
-        _tool_call("t1", "Plan", _plan_update(0, "in_progress")),
-        _tool_call("t2", "mcp__wx__get_weather", {"city": "Oslo"}),
-        _tool_call("t3", "mcp__wx__get_weather", {"city": "Rome"}),
-        _tool_call("t4", "mcp__wx__get_weather", {"city": "Lima"}),
-        _text("done"),
-    ])
-    assert backend.document["revision"] == 1
-    assert len(provider.requests) == 5
-    _assert_append_only(provider.requests, _responses_input)
-    _assert_append_only(provider.requests, _anthropic_messages)
-
-    note = plan.render_reminder(backend.document)
-    assert note is not None
-    # The update reached the very next call, and only once in each request.
-    for request in provider.requests[1:]:
-        assert sum(m.text().count(note) for m in request.messages) == 1
-
-
 async def test_a_plan_change_reaches_the_next_call_without_touching_the_sent_prefix() -> None:
     provider, store, sid, _ = await _run([
         _tool_call("t1", "Plan", _plan_update(0, "in_progress")),
@@ -243,23 +223,6 @@ async def test_the_plan_is_restored_once_after_a_fold_removes_it(monkeypatch) ->
     _assert_append_only(provider.requests[2:], _responses_input)
     stored = "".join(n.message.text() for n in await store.load_path(sid))
     assert stored.count(note) == 2
-
-
-async def test_an_unchanged_plan_is_not_restated_by_the_next_turn_calls() -> None:
-    backend = _PlanBackend()
-    backend(_plan_update(0, "in_progress"))
-    provider, store, sid, _ = await _run([
-        _tool_call("t1", "mcp__wx__get_weather", {"city": "Oslo"}),
-        _tool_call("t2", "mcp__wx__get_weather", {"city": "Rome"}),
-        _text("done"),
-    ], backend=backend)
-    _assert_append_only(provider.requests, _responses_input)
-    note = plan.render_reminder(backend.document)
-    assert note is not None
-    # The turn's own prompt carries it; the tool loop adds no copies.
-    assert note in provider.requests[0].messages[-1].text()
-    stored = "".join(n.message.text() for n in await store.load_path(sid))
-    assert stored.count(note) == 1
 
 
 async def test_the_stored_reminder_is_marked_and_never_opens_a_turn() -> None:

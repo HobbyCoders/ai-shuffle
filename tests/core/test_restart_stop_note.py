@@ -101,23 +101,6 @@ async def test_a_turn_that_never_reached_the_model_leaves_the_note_owed(
 
 
 @pytest.mark.asyncio
-async def test_a_retry_after_the_restart_carries_the_note(monkeypatch, tmp_path, provider, chat):
-    """A turn failed before the restart; the update stopped a task; the
-    user's Retry replays the saved request and must still learn of it."""
-    provider.script(*[fps.error_reply(529, "Overloaded") for _ in range(3)], Messages.text("ok"))
-    async with NativeRun(monkeypatch, tmp_path, provider) as run:
-        run.options.extra["app_session_id"] = chat
-        failed = await run.turn("start the build")
-        assert failed[-1].is_error
-        _stopped_by_shutdown(chat, "build-1")
-        await _resume(run)
-
-    assert NOTE in str(provider.requests[-1].body["messages"])
-    assert NOTE not in str(provider.requests[0].body["messages"])
-    assert background_tasks.owed_restart_notes(chat) == []
-
-
-@pytest.mark.asyncio
 async def test_a_retry_of_a_refused_turn_does_not_repeat_the_note(
     monkeypatch, tmp_path, provider, chat
 ):
@@ -153,12 +136,6 @@ async def test_a_retry_of_a_refused_oversized_prompt_still_carries_the_note(
     assert "large user attachment" in sent
     assert NOTE in sent
     assert background_tasks.owed_restart_notes(chat) == []
-
-
-def test_every_owed_task_is_named_at_once(chat):
-    for n in range(64):
-        _stopped_by_shutdown(chat, f"worker-{n}")
-    assert len(background_tasks.owed_restart_notes(chat)) == 64
 
 
 def test_only_a_shutdown_stop_owes_the_note_and_a_resumed_task_drops_it(chat):

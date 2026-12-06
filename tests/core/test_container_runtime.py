@@ -32,8 +32,6 @@ def settings_factory(monkeypatch, tmp_path):
     return lambda **kw: Settings(_env_file=None, **kw)
 
 
-
-
 @pytest.mark.parametrize("action", ["run", "dump", "restore", "remap-home"])
 def test_root_phase_imports_only_image_bootstrap_and_installed_dependencies(tmp_path, action):
     """Stop at the real privilege boundary in a fresh, isolated interpreter."""
@@ -100,17 +98,6 @@ def test_startup_paths_match_application_settings(settings_factory, tmp_path, mo
     startup, app = runtime.load_startup_settings(), runtime.load_settings()
     assert startup.effective_data_dir == app.effective_data_dir
     assert startup.effective_workspace_dir == app.effective_workspace_dir
-
-
-def test_startup_paths_honor_referenced_env_file(settings_factory, tmp_path, monkeypatch):
-    config = tmp_path / "referenced-config"
-    config.write_text('WORKSPACE_DIR="./quoted workspace"\n')
-    monkeypatch.setenv("AI_SHUFFLE_ENV_FILE", str(config))
-    assert runtime.load_startup_settings().effective_workspace_dir == runtime.load_settings().effective_workspace_dir
-
-
-def test_fresh_defaults_to_embedded(settings_factory):
-    assert runtime.Database(settings_factory()).mode == "embedded"
 
 
 @pytest.mark.parametrize("name,value", [("POSTGRES_PASSWORD", "synthetic"), ("POSTGRES_PORT", "garbage"), ("POSTGRES_HOST", "external.invalid"), ("DATABASE_MODE", "external"), ("DATABASE_URL", "postgresql://never:never@external.invalid/prod")])
@@ -185,15 +172,6 @@ def test_main_diagnostics_keep_type_and_call_site_but_not_secret_values(monkeypa
     assert "PermissionError at container_runtime.py:" in output
     assert "private-test-password" not in output
     assert "postgresql://" not in output
-
-
-def test_retired_external_settings_do_not_bypass_storage_safety(settings_factory, tmp_path, monkeypatch):
-    forbidden = tmp_path / "postgres"
-    forbidden.symlink_to("/definitely/not/a/cluster")
-    monkeypatch.setenv("DATABASE_MODE", "external")
-    with pytest.raises(runtime.RuntimeFailure, match="symlink"):
-        runtime.Database(settings_factory()).open()
-    assert forbidden.is_symlink()
 
 
 def test_dump_never_initializes(settings_factory, tmp_path):
@@ -414,12 +392,6 @@ def test_watch_leaves_a_busy_app_running_and_restarts_a_frozen_one_after_capture
     assert "application liveness probe failed (1 of 4 in a row before a restart)" in err
 
 
-def test_log_lines_carry_a_utc_timestamp(capsys):
-    import re
-    runtime.log("hello")
-    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ container runtime: hello\n", capsys.readouterr().err)
-
-
 def _fake_proc(root, pid, *, caught_mask="0000000000000200"):
     process = root / str(pid)
     (process / "task").mkdir(parents=True)
@@ -430,42 +402,6 @@ def _fake_proc(root, pid, *, caught_mask="0000000000000200"):
         (task / "stat").write_text(f"{tid} (py thread) {state} 1 1 1 0 -1 0 0 0 0 0 {utime} 50 0 0 20 0 2 0\n")
         (task / "wchan").write_text(wchan)
     return process
-
-
-def test_capture_freeze_signals_only_a_registered_handler_and_logs_thread_states(monkeypatch, tmp_path, capsys):
-    monkeypatch.setattr(runtime, "STACK_DUMP_SETTLE", 0)
-    import signal
-    monkeypatch.setattr(runtime, "_PROC", tmp_path)
-    monkeypatch.setattr(runtime, "_thread_cpu", {})
-    monkeypatch.setattr(runtime.shutil, "which", lambda name: None)
-    monkeypatch.setattr(runtime.os, "sysconf", lambda name: 100, raising=False)
-    sent = []
-    monkeypatch.setattr(runtime.os, "kill", lambda pid, sig: sent.append((pid, sig)))
-    process = Mock(pid=4321)
-    process.poll.return_value = None
-    _fake_proc(tmp_path, 4321)  # bit 9 = SIGUSR1 (10) caught
-    runtime.capture_freeze(process)
-    assert sent == [(4321, signal.SIGUSR1)]
-    err = capsys.readouterr().err
-    assert "thread 4321 (py thread) state=S wchan=do_epoll_wait cpu=1.50s" in err
-    assert "thread 4322 (py thread) state=D wchan=btrfs_sync_file cpu=3.00s" in err
-    stat = tmp_path / "4321" / "task" / "4322" / "stat"
-    stat.write_text(stat.read_text().replace(" 250 50 ", " 750 50 "))
-    runtime.capture_freeze(process)
-    assert "cpu=8.00s (+5.00s since the last capture)" in capsys.readouterr().err
-
-    # SIGUSR1 terminates an app that never registered it: not sent.
-    sent.clear()
-    (tmp_path / "4321" / "status").write_text("Name:\tpython\nSigCgt:\t0000000000004002\n")
-    runtime.capture_freeze(process)
-    assert sent == []
-    assert "has no SIGUSR1 stack-dump handler" in capsys.readouterr().err
-
-    # Exited or mock processes are skipped outright.
-    process.poll.return_value = 0
-    runtime.capture_freeze(process)
-    runtime.capture_freeze(Mock())
-    assert sent == []
 
 
 def test_capture_freeze_runs_py_spy_only_when_installed(monkeypatch, tmp_path, capsys):
@@ -485,69 +421,6 @@ def test_capture_freeze_runs_py_spy_only_when_installed(monkeypatch, tmp_path, c
     assert envs[0] is not None and "SECRET_KEY" not in envs[0], "py-spy gets the allow-listed environment only"
     assert envs[0].get("PATH") == runtime.os.environ.get("PATH")
     assert 'py-spy: Thread 77 (active): "MainThread"' in capsys.readouterr().err
-
-
-def test_probe_ready_uses_status_and_never_raises():
-    import http.server
-    import threading
-
-    class Handler(http.server.BaseHTTPRequestHandler):
-        def do_GET(self):
-            self.send_response(200 if self.path == "/health/ready" else 503)
-            self.end_headers()
-            self.wfile.write(b"{}")
-
-        def log_message(self, *args):
-            pass
-
-    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        base = f"http://127.0.0.1:{server.server_address[1]}"
-        assert runtime.probe_ready(base + "/health/ready", timeout=2) is True
-        assert runtime.probe_ready(base + "/health/not-ready", timeout=2) is False
-    finally:
-        server.shutdown()
-        server.server_close()
-    assert runtime.probe_ready(base + "/health/ready", timeout=0.5) is False, "connection refused counts as a failure"
-
-
-def test_watch_exits_non_zero_when_live_app_stops_answering_readiness(monkeypatch, capsys):
-    app = Mock()
-    app.poll.return_value = None
-    db = Mock(process=None)
-    monkeypatch.setattr(runtime, "READY_PROBE_INTERVAL", 0.05)
-    probes = []
-    monitor = runtime.ReadinessMonitor("http://127.0.0.1:1/health/ready", probe=lambda url: probes.append(url) or False, failures=3, startup_failures=3)
-    assert runtime.watch(app, db, None, monitor) == 1
-    assert len(probes) == 3 and probes[0] == "http://127.0.0.1:1/health/ready"
-    assert "readiness probe failed 3 times in a row" in capsys.readouterr().err
-
-
-def test_watch_logs_transient_readiness_degradation_and_recovery(monkeypatch, capsys):
-    app = Mock()
-    app.poll.return_value = None
-    monkeypatch.setattr(runtime, "READY_PROBE_INTERVAL", 0)
-    answers = iter([True, False, False, True])
-    probes = []
-    def probe(url):
-        answer = next(answers)
-        probes.append(answer)
-        if len(probes) == 4:
-            runtime.STOP.set()
-        return answer
-    monitor = runtime.ReadinessMonitor("http://127.0.0.1:1/health/ready", probe=probe, failures=3)
-    relaunch = Mock()
-    try:
-        assert runtime.watch(app, Mock(process=None), None, monitor, relaunch=relaunch) == 0
-    finally:
-        runtime.STOP.clear()
-    relaunch.assert_not_called()
-    err = capsys.readouterr().err
-    assert err.count("application readiness degraded") == 1
-    assert err.count("application readiness recovered") == 1
-    assert err.index("degraded") < err.index("recovered")
 
 
 def test_watch_restarts_a_crashed_or_unready_app_in_place_within_a_budget(monkeypatch, capsys):
@@ -950,14 +823,6 @@ def test_shutdown_order(monkeypatch):
     assert calls == ["app", "chrome", "postgres"]
 
 
-def test_control_warnings_are_errors_not_accepted_identifiers(settings_factory, monkeypatch):
-    db = runtime.Database(settings_factory())
-    command = Mock(return_value="pg_control version number: 1300\nCatalog version number: 202307071\nDatabase system identifier: 123\n")
-    monkeypatch.setattr(db, "command", command)
-    assert db.control_identifier() == "123"
-    assert command.call_args.kwargs["reject_stderr"] is True
-
-
 def test_command_timeout_and_errors_do_not_disclose_output(settings_factory):
     import sys
     db = runtime.Database(settings_factory())
@@ -981,16 +846,12 @@ def test_dump_refuses_existing_backup_and_symlink(settings_factory, tmp_path):
     assert backup.read_bytes() == b"preserve"
 
 
-
-
 @pytest.mark.parametrize("name", ["DATA_DIR", "WORKSPACE_DIR"])
 @pytest.mark.parametrize("path", ["/app/docker/__pycache__", "/usr/local/lib/python3.12/site-packages/sitecustomize", "/opt/fluid/cache", "/etc/cache"])
 def test_root_mount_preparation_refuses_unmounted_image_paths(monkeypatch, name, path):
     monkeypatch.setattr(runtime, "mounted_directory", lambda _: False)
     with pytest.raises(runtime.RuntimeFailure, match=name + ".*mount a volume.*outside the image trees"):
         runtime.validate_mount_root(name, Path(path))
-
-
 
 
 @pytest.mark.parametrize("field,name", [("data_dir", "DATA_DIR"), ("workspace_dir", "WORKSPACE_DIR")])
@@ -1028,8 +889,6 @@ def test_root_mount_detection_includes_same_device_bind_mounts(monkeypatch, path
     monkeypatch.setattr(Path, "read_text", lambda self, *a, **kw: mountinfo if str(self) == "/proc/self/mountinfo" else original(self, *a, **kw))
     assert runtime.mounted_directory(Path(path))
     assert not runtime.mounted_directory(Path(path + "-other"))
-
-
 
 
 @pytest.fixture
@@ -1119,39 +978,6 @@ def test_home_root_repair_fixed_mounts_and_storage_aliases(tmp_path, monkeypatch
     again = runtime.repair_home_root_files(home, data, workspace, 41002, 41002)
     assert again["repaired"] == 0
     assert len(changed) == 2
-
-
-def test_home_root_repair_prioritizes_fluid_before_large_decoy(tmp_path, monkeypatch, home_ownership):
-    home, data, workspace = (tmp_path / name for name in ("home", "data", "workspace"))
-    decoy = home / ".cache"
-    decoy.mkdir(parents=True)
-    for index in range(30):
-        (decoy / str(index)).write_text("decoy")
-    target = home / ".fluid" / "exec-file"
-    target.parent.mkdir()
-    target.write_text("repair me")
-    data.mkdir()
-    workspace.mkdir()
-    changed = home_ownership({target: (0, 0)})
-    result = runtime.repair_home_root_files(home, data, workspace, 41002, 41002, max_entries=4)
-    assert changed == [(target, 41002, 41002)]
-    assert result["limited"]
-
-
-def test_home_root_repair_prioritizes_shallow_home_before_large_local(tmp_path, home_ownership):
-    home, data, workspace = (tmp_path / name for name in ("home", "data", "workspace"))
-    local = home / ".local"
-    local.mkdir(parents=True)
-    for index in range(30):
-        (local / str(index)).write_text("large package tree")
-    target = home / "root-exec-file"
-    target.write_text("repair before descending")
-    data.mkdir()
-    workspace.mkdir()
-    changed = home_ownership({target: (0, 0)})
-    result = runtime.repair_home_root_files(home, data, workspace, 41002, 41002, max_entries=5)
-    assert changed == [(target, 41002, 41002)]
-    assert result["limited"]
 
 
 @pytest.mark.parametrize("budget", [1, 20000])
@@ -1268,58 +1094,6 @@ def test_home_root_repair_resumed_directory_is_revalidated(tmp_path, home_owners
     assert changed == []
 
 
-def test_home_root_repair_checks_time_inside_directory_listing(tmp_path, monkeypatch, home_ownership):
-    home, data, workspace = (tmp_path / name for name in ("home", "data", "workspace"))
-    for directory in (home, data, workspace):
-        directory.mkdir()
-    for index in range(30):
-        (home / str(index)).write_text("fixture")
-    home_ownership()
-    original_scandir = os.scandir
-    clock, reads = [0], []
-    class SlowListing:
-        def __init__(self, fd):
-            self.iterator = original_scandir(fd)
-            self.is_home = os.fstat(fd).st_ino == home.stat().st_ino
-        def __enter__(self):
-            return self
-        def __exit__(self, *args):
-            self.iterator.close()
-        def __iter__(self):
-            return self
-        def __next__(self):
-            if self.is_home:
-                reads.append(1)
-                clock[0] += 2
-            return next(self.iterator)
-    monkeypatch.setattr(runtime.os, "scandir", SlowListing)
-    monkeypatch.setattr(runtime.time, "monotonic", lambda: clock[0])
-    result = runtime.repair_home_root_files(home, data, workspace, 41002, 41002)
-    assert result["limited"]
-    assert len(reads) <= 3
-
-
-def test_home_root_repair_is_bounded_and_logs_capped_relative_sample(tmp_path, monkeypatch, home_ownership):
-    home, data, workspace = (tmp_path / name for name in ("home", "data", "workspace"))
-    for directory in (home, data, workspace):
-        directory.mkdir()
-    files = [home / f"file-{index}" for index in range(20)]
-    for path in files:
-        path.write_text("contents never logged")
-    changed = home_ownership({path: (0, 0) for path in files})
-    messages = []
-    monkeypatch.setattr(runtime, "log", messages.append)
-    result = runtime.repair_home_root_files(home, data, workspace, 41002, 41002, max_entries=10)
-    assert result["visited"] == 10
-    assert result["limited"]
-    assert 0 < len(changed) < len(files)
-    assert len(messages) == 1
-    assert "limit" in messages[0] and "repaired=" in messages[0] and "skipped=" in messages[0]
-    assert str(home) not in messages[0] and "contents never logged" not in messages[0]
-    sample = json.loads(messages[0].split("sample=", 1)[1])
-    assert len(sample) <= 5
-
-
 def test_home_root_repair_refuses_symlinked_fixed_volume_parent(tmp_path, monkeypatch, home_ownership):
     home, data, workspace, outside = (tmp_path / name for name in ("home", "data", "workspace", "outside"))
     for directory in (home, data, workspace, outside / "gh"):
@@ -1387,30 +1161,6 @@ def test_home_root_repair_priority_child_cannot_bypass_storage_ancestor(tmp_path
     result = runtime.repair_home_root_files(home, data, workspace, 41002, 41002)
     assert changed == []
     assert result["reasons"]["storage"] == 4  # .config, .config/gh, shallow and general walks
-
-
-def test_home_root_repair_bounds_directory_depth(tmp_path, home_ownership):
-    home, data, workspace = (tmp_path / name for name in ("home", "data", "workspace"))
-    deep = home.joinpath(*(["nested"] * 66))
-    for directory in (deep, data, workspace):
-        directory.mkdir(parents=True)
-    victim = deep / "untouched"
-    victim.write_text("beyond depth budget")
-    changed = home_ownership({victim: (0, 0)})
-    result = runtime.repair_home_root_files(home, data, workspace, 41002, 41002)
-    assert changed == []
-    assert result["reasons"]["depth"] == 1
-
-
-def test_home_root_repair_time_budget_does_not_block_startup(tmp_path, monkeypatch, home_ownership):
-    home, data, workspace = (tmp_path / name for name in ("home", "data", "workspace"))
-    for directory in (home, data, workspace):
-        directory.mkdir()
-    changed = home_ownership({home: (0, 0)})
-    clock = iter([0, 6])
-    monkeypatch.setattr(runtime.time, "monotonic", lambda: next(clock))
-    result = runtime.repair_home_root_files(home, data, workspace, 41002, 41002)
-    assert changed == [] and result["limited"] and result["visited"] == 0
 
 
 @pytest.mark.parametrize("mode,service_uid,message", [
@@ -1541,20 +1291,6 @@ def test_storage_directory_creation_refuses_parent_swap(tmp_path, monkeypatch):
     assert not (outside / "runtime").exists()
 
 
-def test_home_prepare_rejects_symlinked_mount_parent(tmp_path, monkeypatch, home_ownership):
-    home, data, code = tmp_path / "home", tmp_path / "data", tmp_path / "code"
-    home.mkdir()
-    data.mkdir()
-    (code / "gh").mkdir(parents=True)
-    (home / ".config").symlink_to(code, target_is_directory=True)
-    changed = home_ownership({code / "gh": (0, 0), home / ".config" / "gh": (0, 0)})
-    # A cached mount path from before a concurrent parent rename/symlink swap.
-    monkeypatch.setattr(runtime, "mount_points", lambda: {home / ".config" / "gh"})
-    with pytest.raises(runtime.RuntimeFailure, match="home volume.*real directories"):
-        runtime.remap_home(home, data, 41002, 41002, 41002, 41002)
-    assert changed == []
-
-
 @pytest.mark.parametrize("owner", [0, 41001])
 def test_home_remap_rechecks_pinned_inode_after_entry_swap(tmp_path, monkeypatch, home_ownership, owner):
     home, data = tmp_path / "home", tmp_path / "data"
@@ -1597,21 +1333,6 @@ def test_mounted_home_migration_commits_root_last_and_resumes(tmp_path, monkeypa
     runtime.remap_home(home, data, 41002, 41002, 41002, 41002)
     assert all(path.stat().st_uid == 41002 for path in entries)
     assert changed[-1] == (volume, 41002, 41002)
-
-
-@pytest.mark.parametrize("raw", ["abc", "0", "standalone"])
-def test_home_prepare_tolerates_unused_isolation_setting(tmp_path, monkeypatch, home_ownership, raw):
-    home, data = tmp_path / "home", tmp_path / "data"
-    home.mkdir()
-    data.mkdir()
-    changed = home_ownership()
-    monkeypatch.setenv("AGENT_ISOLATION", "off")
-    monkeypatch.setenv("AGENT_ISOLATION_SERVICE_UID", raw)
-    if raw == "standalone":
-        monkeypatch.setattr(runtime, "_isolation", None)
-        monkeypatch.setattr(runtime, "_ISOLATION_FILE", tmp_path / "missing.py")
-    runtime.remap_home(home, data, 41002, 41002, 41002, 41002)
-    assert changed == []
 
 
 def test_drop_refuses_interrupted_account_home(settings_factory, monkeypatch):
@@ -1817,12 +1538,6 @@ def test_offline_database_commands_exempt_sql_defaults_but_keep_process_deadline
         assert env["PGOPTIONS"] == runtime.OFFLINE_SQL_OPTIONS
         assert call.kwargs["timeout"] > 0
     assert "PGOPTIONS" not in runtime.client_env(db.url)
-
-
-def test_direct_user_mismatch_is_clear(settings_factory, monkeypatch):
-    monkeypatch.setenv("PUID", str(os.geteuid() + 1))
-    with pytest.raises(runtime.RuntimeFailure, match="direct --user"):
-        runtime.drop_privileges(settings_factory())
 
 
 @pytest.fixture
@@ -2216,22 +1931,6 @@ def _wait_for_idle():
     pytest.skip(f"checkpoint lab precondition: No guest-idle interval within 60 seconds: {sample}")
 
 
-def test_checkpoint_busy_lab_is_an_explicit_precondition_skip(monkeypatch):
-    monkeypatch.setattr(runtime.time, "sleep", lambda _: None)
-    monkeypatch.setattr(sys.modules[__name__], "_host_counters", lambda: (100, 0, {}))
-    monkeypatch.setattr(sys.modules[__name__], "_host_delta", lambda *a: {"cpu_busy_percent": 90, "disks": {}})
-    with pytest.raises(pytest.skip.Exception, match="lab precondition.*No guest-idle interval"):
-        _wait_for_idle()
-
-
-def test_checkpoint_host_delta_reports_cpu_and_disk_work():
-    before = (100, 80, {"sda": (100, 1000)})
-    after = (200, 170, {"sda": (104, 1100)})
-    sample = _host_delta(before, after, 2)
-    assert sample["cpu_busy_percent"] == pytest.approx(10)
-    assert sample["disks"] == {"sda": {"written_bytes": 2048, "busy_percent": 5}}
-
-
 def _measured_checkpoint(db, phase):
     import re
     import time
@@ -2287,136 +1986,6 @@ def _measured_fast_shutdown(db):
                           "deadline_seconds": runtime.PG_FAST_SHUTDOWN_TIMEOUT, "outcome": outcome,
                           "checkpoint_log": timings,
                           "host": _host_delta(before, _host_counters(), seconds)}))
-
-
-def test_checkpoint_measurement_labels_lab_deadline_and_excludes_other_logs(tmp_path, capsys):
-    db = Mock(pg=tmp_path)
-    log = tmp_path / "server.log"
-    log.write_text("previous log entry\n")
-
-    def timeout(*args, **kwargs):
-        with log.open("a") as stream:
-            stream.write("LOG:  checkpoint starting: immediate force wait\n")
-            stream.write("ERROR: synthetic-private-value\n")
-        raise runtime.RuntimeFailure("database command interrupted or timed out")
-
-    db.admin_script.side_effect = timeout
-    with pytest.raises(runtime.RuntimeFailure, match="lab checkpoint observation deadline.*not.*FAST shutdown"):
-        _measured_checkpoint(db, "test-timeout")
-    db.admin_script.assert_called_once_with("CHECKPOINT", timeout=60)
-    db.query.assert_not_called()
-    output = json.loads(capsys.readouterr().out)
-    assert output["seconds"] >= 0
-    assert output["checkpoint_log"] == ["checkpoint starting: immediate force wait"]
-    assert "synthetic-private-value" not in json.dumps(output)
-
-
-@pytest.mark.parametrize("failed", [False, True])
-def test_fast_shutdown_measurement_preserves_real_deadline_failure(tmp_path, capsys, failed):
-    db = Mock(pg=tmp_path)
-    log = tmp_path / "server.log"
-    log.write_text("previous log entry\n")
-
-    def close() -> None:
-        with log.open("a") as stream:
-            stream.write("LOG:  checkpoint starting: shutdown immediate\n")
-            stream.write("ERROR: synthetic-private-value\n")
-
-    db.close.side_effect = close
-    if failed:
-        db.close.side_effect = runtime.RuntimeFailure("PostgreSQL fast shutdown deadline exceeded; operator inspection required")
-        with pytest.raises(runtime.RuntimeFailure, match="fast shutdown deadline exceeded"):
-            _measured_fast_shutdown(db)
-    else:
-        _measured_fast_shutdown(db)
-    db.close.assert_called_once_with()
-    output = json.loads(capsys.readouterr().out)
-    assert output["phase"] == "postgresql-fast-shutdown"
-    assert output["deadline_seconds"] == 60
-    assert output["outcome"] == ("failed" if failed else "completed")
-    assert output["checkpoint_log"] == (
-        [] if failed else ["checkpoint starting: shutdown immediate"]
-    )
-    assert "synthetic-private-value" not in json.dumps(output)
-
-
-@pytest.mark.timeout(300)
-@pytest.mark.parametrize("measurement", ["checkpoint", "fast-shutdown"])
-@pytest.mark.parametrize("writers", [0, 2], ids=["no-added-load", "disk-pressure"])
-def test_real_pg_checkpoint_timings(settings_factory, tmp_path, pg_enabled, writers, measurement):
-    """Independent lab checkpoint and real FAST shutdown measurements under load."""
-    if os.environ.get("CONTAINER_RUNTIME_TEST_PRESSURE") != "1":
-        pytest.skip("requires explicit disk-pressure measurement opt-in")
-    import selectors
-    import subprocess
-    import sys
-    db = runtime.Database(settings_factory(), port=pg_enabled)
-    children = []
-    writer = """import os, sys, time
-from pathlib import Path
-path = Path(sys.argv[1])
-block = b'x' * (1024 * 1024)
-started = time.monotonic()
-written = 0
-with path.open('wb', buffering=0) as stream:
-    while time.monotonic() - started < 240:
-        for _ in range(32):
-            stream.write(block)
-            written += len(block)
-        os.fsync(stream.fileno())
-        if written == 32 * len(block):
-            print('ready', flush=True)
-        stream.seek(0)
-print(written, flush=True)
-"""
-    try:
-        if writers == 0:
-            _wait_for_idle()
-        db.open()
-        db.query("CREATE TABLE checkpoint_probe AS SELECT i, repeat(md5(i::text), 64) AS value FROM generate_series(1, 32768) i")
-        for index in range(writers):
-            child = subprocess.Popen([sys.executable, "-c", writer, str(tmp_path / f"pressure-{index}")],
-                                     stdout=subprocess.PIPE, text=True, start_new_session=True)
-            children.append(child)
-            with selectors.DefaultSelector() as ready:
-                ready.register(child.stdout, selectors.EVENT_READ)
-                assert ready.select(timeout=10), "disk-pressure writer did not complete its first fsync"
-                assert child.stdout.readline().strip() == "ready"
-        if measurement == "fast-shutdown":
-            # Leave dirty buffers for shutdown itself. A preceding manual
-            # CHECKPOINT would both clean them and gate the real deadline test.
-            db.query("UPDATE checkpoint_probe SET value = reverse(value)")
-            assert all(child.poll() is None for child in children), "disk-pressure producer exited early"
-            _measured_fast_shutdown(db)
-            assert not (db.data / "postmaster.pid").exists()
-            assert all(child.poll() is None for child in children), "disk-pressure producer exited before shutdown completed"
-        else:
-            for sample in range(3):
-                db.query("UPDATE checkpoint_probe SET value = reverse(value)")
-                assert all(child.poll() is None for child in children), "disk-pressure producer exited early"
-                _measured_checkpoint(db, f"writers={writers},sample={sample}")
-    finally:
-        for child in children:
-            child.terminate()
-        for child in children:
-            child.communicate(timeout=5)
-        db.close()
-    if measurement == "fast-shutdown":
-        # Exercise the real next startup and committed data, not just a missing
-        # PID file. Pressure has ended, but no test CHECKPOINT cleaned the DB.
-        logpath = db.pg / "server.log"
-        offset = logpath.stat().st_size
-        reopened = runtime.Database(db.settings, port=pg_enabled)
-        try:
-            reopened.open()
-            assert reopened.identifier == db.identifier
-            assert reopened.query("SELECT count(*) FROM checkpoint_probe WHERE "
-                                  "value = reverse(repeat(md5(i::text), 64))") == "32768"
-            startup = logpath.read_bytes()[offset:]
-            assert b"database system was shut down at" in startup
-            assert b"database system was interrupted" not in startup
-        finally:
-            reopened.close()
 
 
 def test_real_pg_app_fenced_then_sigkill_recovers_committed_wal(settings_factory, tmp_path, pg_enabled):

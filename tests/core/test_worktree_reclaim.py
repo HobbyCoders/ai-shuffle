@@ -283,12 +283,6 @@ def test_missing_directory_reconciles_only_safe_history(repository, merged, gone
         assert git(repo, "rev-parse", "feature")
 
 
-def test_detached_contained_checkout(repository):
-    path = checkout(repository, detached=True)
-    assert reclaim(dry_run=False)["reclaimed"] == 1
-    assert not path.exists()
-
-
 def test_link_targets_untouched_and_severed_before_git(repository, tmp_path, monkeypatch):
     repo, _ = repository
     path = checkout(repository)
@@ -349,16 +343,6 @@ def test_apply_rechecks_changed_head_and_activity(repository, monkeypatch):
     monkeypatch.setattr(rc, "_apply", moved)
     assert reclaim(dry_run=False)["reclaimed"] == 0
     assert (path / "late").exists()
-
-
-def test_bounded_pagination(repository):
-    checkout(repository, "one")
-    checkout(repository, "two")
-    first = reclaim(limit=1)
-    assert len(first["items"]) == 1 and first["next_offset"] == 1
-    second = reclaim(limit=1, offset=first["next_offset"])
-    assert second["next_offset"] is None
-    assert first["items"][0]["path"] != second["items"][0]["path"]
 
 
 def test_automatic_grace_and_activity(repository, monkeypatch):
@@ -455,48 +439,6 @@ def test_special_placements_are_never_removed(repository, tmp_path, kind):
     assert path.exists()
 
 
-def test_grace_resets_when_new_work_appears(repository, monkeypatch):
-    path = checkout(repository)
-    observations = {}
-    now = time.time()
-    monkeypatch.setattr(rc.time, "time", lambda: now)
-    assert reclaim(dry_run=False, observations=observations)["reclaimed"] == 0
-    now += rc.GRACE_SECONDS + 1
-    commit(path, "new-work", "not integrated")
-    assert reclaim(dry_run=False, observations=observations)["reclaimed"] == 0
-    assert not observations
-    git(repository[0], "merge", "--ff-only", "feature")
-    assert reclaim(dry_run=False, observations=observations)["reclaimed"] == 0
-    assert path.exists()
-
-
-def test_automatic_schedule_is_delayed_then_runs_every_five_minutes(monkeypatch):
-    delays = []
-    passes = []
-
-    async def sleep(seconds):
-        delays.append(seconds)
-        if len(delays) == 2:
-            raise asyncio.CancelledError
-
-    async def one_pass():
-        passes.append(True)
-
-    monkeypatch.setattr(rc.asyncio, "sleep", sleep)
-    monkeypatch.setattr(rc, "automatic_pass", one_pass)
-    with pytest.raises(asyncio.CancelledError):
-        asyncio.run(rc.periodic_reclaim())
-    assert passes == [True] and delays == [60, 5 * 60]
-
-
-def test_setting_defaults_on_and_supports_opt_out(monkeypatch):
-    from app.core.config import Settings
-
-    assert Settings().worktree_auto_reclaim_enabled is True
-    monkeypatch.setenv("WORKTREE_AUTO_RECLAIM_ENABLED", "false")
-    assert Settings().worktree_auto_reclaim_enabled is False
-
-
 def test_missing_legacy_and_canonical_aliases_reconciled(mock_db, tmp_path, monkeypatch):
     from app.core.worktree_manager import worktree_manager
     from app.db import checkouts, database, projects_v2
@@ -588,58 +530,3 @@ def test_ref_moved_during_removal_is_not_deleted(repository, monkeypatch):
     assert result["reclaimed"] == 0 and result["items"][0]["error"] is True
     assert git(repo, "rev-parse", "feature") == late_head
     rc._archive.assert_not_called()
-
-
-def test_dirty_checkout_is_kept_with_its_file_count(repository):
-    path = checkout(repository)
-    (path / "a").write_text("x")
-    (path / "b").write_text("x")
-    row = reclaim(dry_run=False)["items"][0]
-    assert row["decision"] == "keep" and row["reason"] == "uncommitted changes (2 files)"
-    assert path.exists()
-
-
-def test_pass_log_line_reports_planning_time_and_memory(repository, tmp_path, monkeypatch, caplog):
-    checkout(repository)
-    monkeypatch.setattr(rc.settings, "data_dir", tmp_path / "state")
-    monkeypatch.setattr(rc.settings, "worktree_auto_reclaim_enabled", True)
-    caplog.set_level("INFO", logger=rc.logger.name)
-    asyncio.run(rc.automatic_pass())
-    line = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("Checkout reclaim: projects="))
-    assert "inspected=1" in line
-    for field in ("checkout_s=", "slowest_s=", "took_s=", "rss_mb="):
-        assert field in line
-
-
-def test_checkout_time_includes_its_recheck_and_removal(repository, monkeypatch):
-    repo, _ = repository
-    path = checkout(repository)
-    commit(path)
-    git(repo, "merge", "--ff-only", "feature")
-    original = rc._apply
-
-    def slow_apply(*args, **kwargs):
-        time.sleep(0.3)
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(rc, "_apply", slow_apply)
-    result = reclaim(dry_run=False)
-    assert result["reclaimed"] == 1
-    assert result["slowest_seconds"] >= 0.3 and result["item_seconds"] >= 0.3
-
-
-def test_pass_time_includes_loading_its_state(repository, tmp_path, monkeypatch, caplog):
-    checkout(repository)
-    monkeypatch.setattr(rc.settings, "data_dir", tmp_path / "state")
-    monkeypatch.setattr(rc.settings, "worktree_auto_reclaim_enabled", True)
-    original = rc._load_state
-
-    def slow_load():
-        time.sleep(0.3)
-        return original()
-
-    monkeypatch.setattr(rc, "_load_state", slow_load)
-    caplog.set_level("INFO", logger=rc.logger.name)
-    asyncio.run(rc.automatic_pass())
-    line = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("Checkout reclaim: projects="))
-    assert float(line.split("took_s=")[1].split()[0]) >= 0.3

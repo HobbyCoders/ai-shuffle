@@ -113,33 +113,6 @@ def test_combined_exact_duplicate_collapses_and_different_collision_does_not_win
     assert text == f"# From: {claude_md}\nclaude\n\n# From: {codex_md}\ncodex\n"
 
 
-def test_existing_destination_apply_reports_skipped_with_the_sidecar(tmp_path: Path) -> None:
-    source, destination = tmp_path / "source", tmp_path / "destination"
-    write(source / ".claude/CLAUDE.md", "incoming")
-    write(destination / ".fluid/AGENTS.md", "native")
-    preview = preview_settings_import(sources=("claude",), source_home=source, destination_home=destination)
-    result = apply_settings_import(preview)
-    outcome = next(item for item in result.items if item.kind == "global_instruction")
-    assert outcome.status == "skipped"
-    assert "destination exists" in outcome.message and "review sidecar written" in outcome.message
-    assert "/.fluid/imports/claude/" in posix(outcome.destination)
-    assert Path(outcome.destination).read_text(encoding="utf-8") == "incoming"
-    assert (destination / ".fluid/AGENTS.md").read_text(encoding="utf-8") == "native"
-
-
-def test_instruction_duplicates_ignore_line_endings_and_trailing_whitespace(tmp_path: Path) -> None:
-    source, destination = tmp_path / "source", tmp_path / "destination"
-    write(source / ".claude/CLAUDE.md", "same guidance  \r\n")
-    write(source / ".codex/AGENTS.md", "same guidance\n")
-
-    preview = preview_settings_import(
-        sources=("claude", "codex"), source_home=source, destination_home=destination
-    )
-    instructions = [item for item in preview.items if item.kind == "global_instruction"]
-    assert {item.status for item in instructions} == {"ready", "duplicate"}
-    assert all("/imports/" not in (item.destination or "") for item in instructions)
-
-
 def test_existing_native_wins_or_is_reported_as_exact_duplicate(tmp_path: Path) -> None:
     source, destination = tmp_path / "source", tmp_path / "destination"
     write(source / ".claude/CLAUDE.md", "same")

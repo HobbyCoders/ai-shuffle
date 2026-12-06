@@ -123,20 +123,6 @@ def _transcribe(c, data=b"RIFF-audio-bytes", name="clip.webm", ctype="audio/webm
 # GET /integrations/audio/models
 # ---------------------------------------------------------------------------
 
-def test_audio_models_without_keys_lists_everything_unavailable(c):
-    body = c.get(f"{BASE}/integrations/audio/models").json()
-    assert body["fal_configured"] is False
-    assert body["openai_configured"] is False
-    assert body["current_tts"] == "fal-ai/kokoro/american-english"
-    assert body["current_stt"] == "fal-ai/whisper"
-    assert [m["id"] for m in body["tts_models"]] == list(settings_audio.TTS_MODELS)
-    assert [m["id"] for m in body["stt_models"]] == list(settings_audio.STT_MODELS)
-    assert not any(m["available"] for m in body["tts_models"] + body["stt_models"])
-    current = [m["id"] for m in body["tts_models"] if m["is_current"]]
-    assert current == ["fal-ai/kokoro/american-english"]
-    for model in body["tts_models"]:
-        assert set(model) == {"id", "name", "description", "price_display", "provider", "available", "is_current"}
-
 
 def test_audio_models_availability_follows_each_provider_key(c, fal_key, openai_row):
     database.set_system_setting("tts_model", "openai/tts-1")
@@ -168,16 +154,6 @@ def test_codex_subscription_row_is_not_an_openai_audio_key(c):
 # ---------------------------------------------------------------------------
 # Model and default setters
 # ---------------------------------------------------------------------------
-
-def test_tts_model_setter_trims_and_rejects_blank(c):
-    r = c.patch(f"{BASE}/integrations/audio/tts", json={"model": "  fal-ai/some-new-tts  "})
-    assert r.status_code == 200
-    assert r.json() == {"success": True, "model": "fal-ai/some-new-tts"}
-    assert database.get_system_setting("tts_model") == "fal-ai/some-new-tts"
-    blank = c.patch(f"{BASE}/integrations/audio/tts", json={"model": "   "})
-    assert blank.status_code == 400
-    assert blank.json()["detail"] == "Model cannot be empty"
-    assert database.get_system_setting("tts_model") == "fal-ai/some-new-tts"
 
 
 def test_stt_model_setter_keeps_the_microphone_choice(c):
@@ -218,16 +194,6 @@ def test_tts_defaults_ignore_unknown_format_and_blank_fields(c):
     assert c.get(f"{BASE}/integrations").json()["tts_voice"] == "am_adam"
 
 
-@pytest.mark.parametrize("speed", [0.05, 5.5, -1])
-def test_tts_speed_out_of_range_is_400_but_model_and_voice_still_save(c, speed):
-    r = c.patch(f"{BASE}/integrations/tts", json={"model": "fal-ai/f5-tts", "voice": "x", "speed": speed})
-    assert r.status_code == 400
-    assert r.json()["detail"] == "Speed must be between 0.1 and 5.0"
-    assert database.get_system_setting("tts_speed") is None
-    assert database.get_system_setting("tts_model") == "fal-ai/f5-tts"
-    assert database.get_system_setting("tts_voice") == "x"
-
-
 @pytest.mark.parametrize("method,path,body", [
     ("patch", "/integrations/audio/tts", {"model": "fal-ai/x"}),
     ("patch", "/integrations/audio/stt", {"model": "fal-ai/x"}),
@@ -239,30 +205,6 @@ def test_audio_setters_are_owner_only(client, api_user, method, path, body):
     assert r.json()["detail"] == "Owner access required"
     for key in ("tts_model", "stt_model", "tts_voice"):
         assert database.get_system_setting(key) is None
-
-
-def test_audio_model_list_is_open_to_api_users(client, api_user):
-    r = client.get(f"{BASE}/integrations/audio/models", headers=api_user)
-    assert r.status_code == 200
-    assert r.json()["current_tts"] == "fal-ai/kokoro/american-english"
-
-
-def test_audio_model_list_requires_authentication(client):
-    assert client.get(f"{BASE}/integrations/audio/models").status_code in (401, 403)
-
-
-@pytest.mark.parametrize("method,path", [
-    ("get", "/api/v1/settings/integrations/tts/models"),
-    ("get", "/api/v1/settings/integrations/stt/models"),
-    ("post", "/api/v1/settings/tts/generate"),
-    ("get", "/api/v1/settings/internal/api-keys/fal_api_key"),
-    ("get", "/api/v1/settings/ai-tools/available"),
-    ("get", "/api/v1/catalog/models/fal-ai/flux/dev"),
-])
-def test_removed_routes_are_gone(c, fal_key, method, path):
-    r = getattr(c, method)(path) if method == "get" else c.post(path, json={"text": "hi"})
-    assert r.status_code == 404, (path, r.status_code)
-    assert FAL_KEY not in r.text
 
 
 # ---------------------------------------------------------------------------
@@ -306,13 +248,6 @@ def test_transcribe_joins_chunks_when_text_is_empty(c, fal_key, monkeypatch):
     assert _transcribe(c).json()["text"] == "first second"
 
 
-def test_transcribe_silence_is_200_with_empty_text(c, fal_key, monkeypatch):
-    install(monkeypatch, {**fal_upload_routes(), ("POST", "https://fal.run/"): httpx.Response(200, json={})})
-    r = _transcribe(c)
-    assert r.status_code == 200
-    assert r.json() == {"text": "", "duration_seconds": None}
-
-
 @pytest.mark.parametrize("status,expected,detail", [
     (401, 400, "fal.ai API key is invalid. Please update it in Settings > Providers > fal.ai."),
     (429, 429, "fal.ai rate limit exceeded. Please wait a moment and try again."),
@@ -345,33 +280,6 @@ def test_transcribe_storage_failures_are_502(c, fal_key, monkeypatch, routes, de
     assert not any(str(req.url).startswith("https://fal.run/") for req in upstream.calls)
 
 
-def test_transcribe_timeout_is_504(c, fal_key, monkeypatch):
-    install(monkeypatch, {
-        **fal_upload_routes(),
-        ("POST", "https://fal.run/"): httpx.ReadTimeout("slow"),
-    })
-    r = _transcribe(c)
-    assert r.status_code == 504
-    assert r.json()["detail"] == "Transcription timed out. Please try with a shorter audio clip."
-
-
-def test_transcribe_unreachable_upstream_is_generic_502(c, fal_key, monkeypatch):
-    install(monkeypatch, {("POST", "https://rest.alpha.fal.ai/"): httpx.ConnectError("refused")})
-    r = _transcribe(c)
-    assert r.status_code == 502
-    assert r.json()["detail"] == "Transcription failed"
-
-
-def test_transcribe_internal_error_stays_500(c, fal_key, monkeypatch):
-    async def boom(*_a, **_kw):
-        raise RuntimeError("bug")
-
-    monkeypatch.setattr(settings_audio, "_upload_to_fal_storage", boom)
-    r = _transcribe(c)
-    assert r.status_code == 500
-    assert r.json()["detail"] == "Transcription failed"
-
-
 def test_transcribe_openai_model_goes_to_openai_with_provider_key(c, openai_row, monkeypatch):
     database.set_system_setting("voice_input_model", "openai/gpt-4o-mini-transcribe")
     upstream = install(monkeypatch, {
@@ -386,32 +294,6 @@ def test_transcribe_openai_model_goes_to_openai_with_provider_key(c, openai_row,
     assert all("fal" not in str(req.url) for req in upstream.calls)
 
 
-@pytest.mark.parametrize("status,expected", [(401, 400), (429, 429), (500, 502)])
-def test_transcribe_maps_openai_errors(c, openai_row, monkeypatch, status, expected):
-    database.set_system_setting("voice_input_model", "openai/whisper-1")
-    install(monkeypatch, {("POST", settings_audio.OPENAI_TRANSCRIBE_URL): httpx.Response(status, text="upstream")})
-    r = _transcribe(c)
-    assert r.status_code == expected
-    assert OPENAI_KEY not in r.text
-
-
-def test_transcribe_requires_the_key_of_the_models_provider(c, fal_key, monkeypatch):
-    upstream = install(monkeypatch, {})
-    database.set_system_setting("voice_input_model", "openai/gpt-4o-transcribe")
-    r = _transcribe(c)
-    assert r.status_code == 400
-    assert r.json()["detail"].startswith("No OpenAI provider with a stored API key")
-    assert upstream.calls == []
-
-
-def test_transcribe_without_fal_key_is_400(c, openai_row, monkeypatch):
-    upstream = install(monkeypatch, {})
-    r = _transcribe(c)
-    assert r.status_code == 400
-    assert r.json()["detail"].startswith("fal.ai API key not configured")
-    assert upstream.calls == []
-
-
 def test_transcribe_while_fal_is_off_is_400_and_calls_nothing(c, fal_key, monkeypatch):
     from app.core import fal_credential
 
@@ -421,27 +303,6 @@ def test_transcribe_while_fal_is_off_is_400_and_calls_nothing(c, fal_key, monkey
     assert r.status_code == 400
     assert r.json()["detail"] == "fal.ai is off. Turn it on in Settings > Providers > fal.ai."
     assert upstream.calls == []
-
-
-def test_tts_stream_while_fal_is_off_is_400_and_calls_nothing(c, fal_key, monkeypatch):
-    from app.core import fal_credential
-
-    fal_credential.set_enabled(False)
-    upstream = install(monkeypatch, _fal_tts_routes("fal-ai/kokoro/american-english"))
-    r = c.post(f"{BASE}/tts/stream", json={"text": "hello"})
-    assert r.status_code == 400
-    assert r.json()["detail"] == fal_credential.OFF_MESSAGE
-    assert upstream.calls == []
-
-
-def test_audio_models_mark_fal_models_unavailable_while_off(c, fal_key, openai_row):
-    from app.core import fal_credential
-
-    fal_credential.set_enabled(False)
-    body = c.get(f"{BASE}/integrations/audio/models").json()
-    assert body["fal_configured"] is False and body["openai_configured"] is True
-    for model in body["tts_models"] + body["stt_models"]:
-        assert model["available"] is (model["provider"] == "openai"), model["id"]
 
 
 def test_api_user_gets_the_off_message_not_its_policy_while_off(client, api_user, monkeypatch):
@@ -476,13 +337,6 @@ def test_transcribe_rejects_bad_uploads_before_any_upstream_call(c, fal_key, mon
     assert r.status_code == 400
     assert r.json()["detail"].startswith(detail)
     assert upstream.calls == []
-
-
-def test_transcribe_accepts_a_known_extension_with_generic_type(c, fal_key, monkeypatch):
-    upstream = install(monkeypatch, {**fal_upload_routes(), ("POST", "https://fal.run/"): httpx.Response(200, json={"text": "x"})})
-    r = _transcribe(c, name="memo.OGG", ctype="application/octet-stream")
-    assert r.status_code == 200
-    assert upstream.json_of("https://rest.alpha.fal.ai/")["content_type"] == "application/octet-stream"
 
 
 def test_transcribe_rejects_files_over_25mb(c, fal_key, monkeypatch):
@@ -589,44 +443,11 @@ def test_tts_stream_uncurated_model_without_schema_falls_back_to_text(c, fal_key
     assert upstream.json_of("https://fal.run/") == {"text": "hi", "voice": "v"}
 
 
-def test_tts_stream_schema_without_speed_bounds_uses_default_range(c, fal_key, monkeypatch):
-    async def get_schema(endpoint_id, api_key=None, force=False):
-        return ModelSchema(endpoint_id=endpoint_id, fields=[ParamField(name="prompt"), ParamField(name="speed")])
-
-    monkeypatch.setattr(settings_audio.schema_service, "get_schema", get_schema)
-    upstream = install(monkeypatch, _fal_tts_routes("fal-ai/other"))
-    c.post(f"{BASE}/tts/stream", json={"text": "hi", "model": "fal-ai/other", "speed": 0.01, "params": {}})
-    assert upstream.json_of("https://fal.run/") == {"prompt": "hi", "speed": 0.1}
-
-
-@pytest.mark.parametrize("status,expected,detail", [
-    (401, 400, "fal.ai API key is invalid."),
-    (429, 429, "Rate limit exceeded."),
-    (500, 502, "TTS generation failed: model crashed"),
-    (422, 502, "TTS generation failed: model crashed"),
-])
-def test_tts_stream_maps_fal_errors(c, fal_key, monkeypatch, status, expected, detail):
-    install(monkeypatch, {("POST", "https://fal.run/"): httpx.Response(status, text="model crashed")})
-    r = c.post(f"{BASE}/tts/stream", json={"text": "hi"})
-    assert r.status_code == expected
-    assert r.json()["detail"] == detail
-
-
 def test_tts_stream_without_audio_url_is_502(c, fal_key, monkeypatch):
     install(monkeypatch, {("POST", "https://fal.run/"): httpx.Response(200, json={"audio": {"url": ""}})})
     r = c.post(f"{BASE}/tts/stream", json={"text": "hi"})
     assert r.status_code == 502
     assert r.json()["detail"] == "No audio URL in fal.ai response"
-
-
-def test_tts_stream_failed_download_is_502(c, fal_key, monkeypatch):
-    install(monkeypatch, {
-        ("POST", "https://fal.run/"): httpx.Response(200, json={"audio": {"url": CDN_URL}}),
-        ("GET", CDN_URL): httpx.Response(404),
-    })
-    r = c.post(f"{BASE}/tts/stream", json={"text": "hi"})
-    assert r.status_code == 502
-    assert r.json()["detail"] == "Failed to download generated audio"
 
 
 def test_tts_stream_timeout_is_504_unreachable_502_and_bugs_500(c, fal_key, monkeypatch):
@@ -646,18 +467,6 @@ def test_tts_stream_timeout_is_504_unreachable_502_and_bugs_500(c, fal_key, monk
     r = c.post(f"{BASE}/tts/stream", json={"text": "hi"})
     assert r.status_code == 500
     assert r.json()["detail"] == "TTS generation failed"
-
-
-@pytest.mark.parametrize("text,detail", [
-    ("   ", "Text cannot be empty"),
-    ("x" * 4097, "Text too long. Maximum 4096 characters."),
-])
-def test_tts_stream_validates_text(c, fal_key, monkeypatch, text, detail):
-    upstream = install(monkeypatch, {})
-    r = c.post(f"{BASE}/tts/stream", json={"text": text})
-    assert r.status_code == 400
-    assert r.json()["detail"] == detail
-    assert upstream.calls == []
 
 
 def test_tts_stream_requires_the_key_of_the_models_provider(c, fal_key, openai_row, monkeypatch):

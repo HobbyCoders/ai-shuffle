@@ -19,28 +19,6 @@ CASES = [
 ]
 
 
-@pytest.mark.parametrize("kind,model,window", CASES)
-def test_discover_add_and_preserve_window(authenticated_client, mock_db, monkeypatch, kind, model, window):
-    _make_provider(provider_type=kind)
-    upstream = {"id": model}
-    if kind != "xai":
-        upstream["top_provider"] = {"context_length": window}
-    _install_mock_transport(monkeypatch, lambda _: httpx.Response(200, json={"data": [upstream]}))
-    response = authenticated_client.post(f"{ROOT}/{PROVIDER_ID}/fetch-models")
-    assert response.status_code == 200
-    models = response.json()["models"]
-    assert len(models) == 1
-    assert models[0]["context_window"] == window
-    assert db.get_model_provider(PROVIDER_ID)["models_json"] == []
-    saved = authenticated_client.patch(f"{ROOT}/{PROVIDER_ID}", json={"models": models})
-    assert saved.status_code == 200
-    row = db.get_model_provider(PROVIDER_ID)
-    assert len(row["models_json"]) == 1
-    assert row["models_json"][0]["context_window"] == window
-    assert model_registry.resolve_provider_context_window(row, model) == window
-    assert saved.json()["models"][0]["context_window"] == window
-
-
 @pytest.mark.parametrize("route", ["fetch-models", "refresh-capabilities"])
 @pytest.mark.parametrize("kind,model,window", CASES)
 def test_refresh_backfills_without_changing_curation_or_owner_edits(

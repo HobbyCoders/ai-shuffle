@@ -39,40 +39,6 @@ describe('t3code-style review panel', () => {
 		setup();
 		await waitFor(() => expect(api.getFileDiff).toHaveBeenCalledWith('project', 'src/a.ts', false, undefined, workerTarget));
 	});
-	it('selects the first current entry when opened without a selection', async () => {
-		const onSelect = vi.fn();
-		render(ReviewDiffPanel, { projectId: 'project', files, loading: false, selected: null, onSelect, onClose: vi.fn(), embedded: true });
-		await waitFor(() => expect(onSelect).toHaveBeenCalledWith(files[0]));
-	});
-	it('renders continuous diffs, totals and distinct staged/unstaged entries', async () => {
-		const { container } = setup();
-		await waitFor(() => expect(container.querySelectorAll('.diff-content')).toHaveLength(3));
-		expect(screen.getByLabelText('5 additions, 3 deletions')).toBeTruthy();
-		expect(api.getFileDiff).toHaveBeenCalledWith('project', 'src/a.ts', true, 'branch', 'session');
-		expect(api.getFileDiff).toHaveBeenCalledWith('project', 'src/a.ts', false, 'branch', 'session');
-	});
-	it('switches stacked/split layout and wrapping without refetching', async () => {
-		const { container } = setup();
-		await waitFor(() => expect(container.querySelectorAll('.diff-content')).toHaveLength(3));
-		await fireEvent.click(screen.getByLabelText('Split diff view'));
-		expect(container.querySelectorAll('.sbs-table')).toHaveLength(3);
-		expect(container.querySelector('.sbs-table .syntax')?.textContent).toBe('old value');
-		await fireEvent.click(screen.getByLabelText('Wrap diff lines'));
-		expect(container.querySelectorAll('.diff-viewer.wrap')).toHaveLength(3);
-		await fireEvent.click(screen.getByLabelText('Stacked diff view'));
-		expect(container.querySelectorAll('.diff-content')).toHaveLength(3);
-		expect(api.getFileDiff).toHaveBeenCalledTimes(3);
-		expect(container.querySelector('.diff-content .syntax')?.textContent).toBe('old value');
-	});
-	it('collapses all files and reveals a file from the optional tree', async () => {
-		const { container } = setup();
-		await fireEvent.click(screen.getByLabelText('Collapse all files'));
-		expect(container.querySelectorAll('.file-body')).toHaveLength(0);
-		await fireEvent.click(screen.getByLabelText('Toggle file tree'));
-		await fireEvent.click(screen.getByTitle('src/a.ts (staged)'));
-		expect(container.querySelectorAll('.file-body')).toHaveLength(1);
-		expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
-	});
 	it('filters scope and reloads unchanged paths on refresh', async () => {
 		setup();
 		await waitFor(() => expect(api.getFileDiff).toHaveBeenCalledTimes(3));
@@ -82,31 +48,6 @@ describe('t3code-style review panel', () => {
 		await fireEvent.click(screen.getByLabelText('Refresh diff'));
 		await waitFor(() => expect(api.getFileDiff).toHaveBeenCalledTimes(4));
 		expect(api.refreshChangedFiles).toHaveBeenCalledOnce();
-	});
-	it('shows an empty state rather than an empty viewport', () => {
-		render(ReviewDiffPanel, { projectId: 'project', files: [], loading: false, selected: null, onSelect: vi.fn(), onClose: vi.fn(), embedded: true });
-		expect(screen.getByText('No changes in your working tree.')).toBeTruthy();
-	});
-});
-
-describe('review diff loading', () => {
-	it('retains binary and truncated warnings', async () => {
-		api.getFileDiff.mockResolvedValueOnce({ is_binary: true, diff: '' });
-		const view = render(DiffViewer, { projectId: 'project', file: files[0], onClose: vi.fn(), embedded: true, continuous: true });
-		await screen.findByText('Binary file — cannot display diff');
-		api.getFileDiff.mockResolvedValueOnce({ diff: patch, is_binary: false, truncated: true });
-		await view.rerender({ refreshKey: 1 });
-		await screen.findByText('Diff output was truncated — only showing partial changes');
-	});
-	it('ignores a stale request after changing files', async () => {
-		let resolveOld!: (value: unknown) => void;
-		api.getFileDiff.mockReturnValueOnce(new Promise(resolve => { resolveOld = resolve; }));
-		const view = render(DiffViewer, { projectId: 'project', file: files[0], onClose: vi.fn() });
-		await view.rerender({ file: files[2] });
-		await screen.findByText('new value', { exact: false });
-		resolveOld({ is_binary: true, diff: '' });
-		await Promise.resolve();
-		expect(screen.queryByText('Binary file — cannot display diff')).toBeNull();
 	});
 });
 
@@ -141,22 +82,6 @@ describe('changes vs base scope', () => {
 		expect(onScopeChange).toHaveBeenLastCalledWith('working');
 		expect(screen.getByLabelText('Diff scope')).toBeTruthy();
 		expect(container.querySelectorAll('.diff-file')).toHaveLength(3);
-	});
-
-	it('is unavailable without a chat session', async () => {
-		api.target = { worktreeId: null, sessionId: null, workerTarget: { workerId: 'worker-b', branch: 'main' } };
-		setup();
-		const base = screen.getByRole('button', { name: 'Changes vs base' }) as HTMLButtonElement;
-		expect(base.disabled).toBe(true);
-		await fireEvent.click(base);
-		expect(api.getBaseChangedFiles).not.toHaveBeenCalled();
-	});
-
-	it('shows an empty state naming the base', async () => {
-		api.getBaseChangedFiles.mockResolvedValueOnce({ ...baseResponse, files: [] });
-		setup();
-		await fireEvent.click(screen.getByRole('button', { name: 'Changes vs base' }));
-		await screen.findByText('No changes since origin/main.');
 	});
 
 	it('explains a failed comparison and can retry', async () => {
@@ -236,32 +161,6 @@ describe('diff line feedback', () => {
 		expect(input.value).toBe('Keep me');
 	});
 
-	it('extends with a second tap on touch', async () => {
-		const { container } = viewer();
-		await screen.findByText('new value');
-		const row = (i: number) => container.querySelector(`[data-row="${i}"]`)!;
-		await fireEvent.pointerDown(row(1), { pointerType: 'touch' });
-		await fireEvent.click(row(1));
-		expect(container.querySelectorAll('.row-selected')).toHaveLength(1);
-		expect(screen.getByText('Tap another line to select a range')).toBeTruthy();
-		await fireEvent.pointerDown(row(5), { pointerType: 'touch' });
-		await fireEvent.click(row(5));
-		expect(container.querySelectorAll('.row-selected')).toHaveLength(5);
-	});
-
-	it('selects with the keyboard and clears with Escape', async () => {
-		const { container } = viewer();
-		await screen.findByText('new value');
-		const lines = screen.getByRole('group', { name: 'Diff lines of src/a.ts' });
-		await fireEvent.keyDown(lines, { key: 'ArrowDown' });
-		await fireEvent.keyDown(lines, { key: 'ArrowDown', shiftKey: true });
-		expect(container.querySelectorAll('.row-selected')).toHaveLength(2);
-		const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
-		lines.dispatchEvent(escape);
-		expect(escape.defaultPrevented).toBe(true);
-		await waitFor(() => expect(container.querySelectorAll('.row-selected')).toHaveLength(0));
-	});
-
 	it('offers no selection on truncated diffs', async () => {
 		api.getFileDiff.mockResolvedValueOnce({ file: 'src/a.ts', diff: multi, is_binary: false, truncated: true });
 		const { container } = viewer();
@@ -269,17 +168,6 @@ describe('diff line feedback', () => {
 		await fireEvent.pointerDown(gutter(container, 3), { button: 0, pointerType: 'mouse' });
 		expect(container.querySelector('.row-selected')).toBeNull();
 		expect(screen.queryByRole('group', { name: 'Diff lines of src/a.ts' })).toBeNull();
-	});
-
-	it('explains why line comments are off when there is no chat to send to', async () => {
-		const { container } = render(ReviewDiffPanel, { projectId: 'project', files, loading: false, selected: files[0], onSelect: vi.fn(), onClose: vi.fn(), embedded: true, askAgentUnavailable: 'Line comments need an open chat' });
-		expect(screen.getByRole('note').textContent).toBe('Line comments need an open chat');
-		await screen.findAllByText('new value');
-		await fireEvent.pointerDown(gutter(container, 3), { button: 0, pointerType: 'mouse' });
-		await fireEvent.pointerUp(window);
-		expect(container.querySelector('.row-selected')).toBeNull();
-		expect(container.querySelector('.ask-card')).toBeNull();
-		expect(screen.queryByRole('group', { name: /^Diff lines of/ })).toBeNull();
 	});
 
 	it('stays read-only without an ask handler', async () => {

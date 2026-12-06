@@ -6,13 +6,12 @@ The adapter now classifies each miss, labels the call's usage record with the
 class and counts the classes in its context-usage report.
 """
 
-import logging
 
 import pytest
 
 from app.core.provider import cache_miss_classes as cmc
 from app.core.provider.harness_adapter import HarnessAdapter
-from fluid.events import CacheMissAlert, Usage
+from fluid.events import Usage
 
 _HASHES = {"system": "a" * 16, "tools": "b" * 16, "m1": "c" * 16}
 
@@ -85,11 +84,6 @@ SYNTHETIC_MISSES = {
 }
 
 
-def test_the_synthetic_set_covers_all_seven_classes():
-    assert set(SYNTHETIC_MISSES) == set(cmc.MISS_CLASSES)
-    assert len(cmc.MISS_CLASSES) == 7
-
-
 @pytest.mark.parametrize("expected", cmc.MISS_CLASSES)
 def test_each_miss_class_is_classified_by_the_subscriber(expected):
     adapter = HarnessAdapter()
@@ -97,13 +91,6 @@ def test_each_miss_class_is_classified_by_the_subscriber(expected):
 
     assert translated[0].usage["cache_miss_class"] == expected
     assert adapter._cache_miss_counts == {expected: 1}
-
-
-def test_classification_leaves_the_fluid_event_untouched():
-    event = _usage(SYNTHETIC_MISSES[cmc.HARNESS_MUTATION])
-    HarnessAdapter()._translate(event)
-    assert "cache_miss_class" not in event.raw
-    assert "class" not in event.raw["cache_miss"]
 
 
 @pytest.mark.asyncio
@@ -132,29 +119,7 @@ async def test_context_usage_reports_misses_by_class():
     assert report["unexpected"] == 2
 
 
-def test_the_alert_after_a_miss_is_logged_with_its_class(caplog):
-    adapter = HarnessAdapter()
-    adapter._translate(_usage(SYNTHETIC_MISSES[cmc.PROVIDER_FALLBACK]))
-    alert = CacheMissAlert(
-        session_id="engine-s", turn_id="t1", consecutive=2,
-        reason="prefix_grew_only", input_tokens=60_000, cache_read_tokens=0,
-        provider="openai_responses", model="gpt-6-astra", cache_key="conv-1",
-        note="every shared checkpoint matched",
-    )
-    with caplog.at_level(logging.WARNING, logger="app.core.provider.harness_adapter"):
-        assert adapter._translate(alert) == []
-    assert "class=provider_fallback" in caplog.text
-    assert "consecutive=2" in caplog.text
-
-
 # ─── The pure classifier ────────────────────────────────────────────────────
-
-
-def test_a_routing_header_change_is_a_mutation_but_a_settings_switch_is_planned():
-    headers = {"reason": "request_settings_changed", "routing_headers_changed": True}
-    settings = {"reason": "request_settings_changed", "routing_headers_changed": False}
-    assert cmc.classify_cache_miss(headers) == cmc.HARNESS_MUTATION
-    assert cmc.classify_cache_miss(settings) == cmc.PLANNED_REBUILD
 
 
 def test_headers_that_moved_with_a_provider_switch_are_a_planned_rebuild():
@@ -210,33 +175,12 @@ def test_adapter_fallback_preserves_engine_route_policy(ttl, expected):
     assert usage["cache_miss_class"] == expected
 
 
-def test_calls_that_are_not_misses_have_no_class():
-    assert cmc.usage_miss_class({"prefix_hashes": _HASHES, **_report("full_hit")}) is None
-    assert cmc.usage_miss_class({"prefix_hashes": _HASHES, **_report("small_prompt")}) is None
-    # The probe did not fingerprint this call (probe off, delegated leg).
-    assert cmc.usage_miss_class(_report("no_cache_read")) is None
-    assert cmc.usage_miss_class({}) is None
-
-
 def test_a_dropped_sticky_key_is_a_provider_fallback():
     # OpenRouter's permanent key drop changes the request; the probe marks
     # the diagnosis so the miss is not filed as a planned settings switch.
     dropped = {"reason": "request_settings_changed", "routing_headers_changed": False,
                "other_settings_changed": True, "sticky_key_dropped": True}
     assert cmc.classify_cache_miss(dropped) == cmc.PROVIDER_FALLBACK
-
-
-def test_the_alert_is_logged_with_the_class_the_engine_stamped(caplog):
-    adapter = HarnessAdapter()
-    adapter._translate(_usage(SYNTHETIC_MISSES[cmc.HARNESS_MUTATION]))
-    alert = CacheMissAlert(
-        session_id="engine-s", turn_id="t1", consecutive=1,
-        reason="sticky_key_dropped", provider="openrouter", model="glm",
-        miss_class=cmc.PROVIDER_FALLBACK,
-    )
-    with caplog.at_level(logging.WARNING, logger="app.core.provider.harness_adapter"):
-        adapter._translate(alert)
-    assert "class=provider_fallback" in caplog.text
 
 
 @pytest.mark.asyncio

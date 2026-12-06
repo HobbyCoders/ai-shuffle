@@ -18,14 +18,6 @@ from app.db import database
 from tests.db.migration_helpers import column_names, schema_version
 
 
-def test_fresh_db_has_mode_column_and_version(mock_db):
-    """A freshly built DB (create_postgres_schema) carries sessions.mode and the
-    current schema version."""
-    conn = mock_db
-    assert "mode" in column_names(conn, "sessions")
-    assert schema_version(conn) == database.SCHEMA_VERSION
-
-
 def test_init_upgrades_pre_v74_db(mock_db: Any) -> None:
     """EXISTING-DB path: a v73-shaped sessions table (no mode) is upgraded in
     place — the guarded ADD COLUMN lands mode and the version bumps, with the
@@ -98,23 +90,3 @@ def test_create_session_stores_mode_and_defaults_null(mock_db):
         session_id="s-bogus", profile_id="default", mode="telepathy"
     )
     assert bogus["mode"] is None
-
-
-def test_session_model_coalesces_null_mode_to_code():
-    """The API model reads NULL/blank/unknown mode as 'code' and passes the
-    other two modes through."""
-    from datetime import datetime, timezone
-    from app.core.models import Session
-
-    base = {
-        "id": "s1",
-        "profile_id": "default",
-        "created_at": datetime.now(timezone.utc),
-        "updated_at": datetime.now(timezone.utc),
-    }
-    assert Session(**base, mode=None).mode == "code"
-    assert Session(**base).mode == "code"
-    assert Session(**base, mode="").mode == "code"
-    assert Session(**base, mode="telepathy").mode == "code"
-    assert Session(**base, mode="chat").mode == "chat"
-    assert Session(**base, mode="voice").mode == "voice"

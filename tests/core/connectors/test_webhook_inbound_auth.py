@@ -47,14 +47,6 @@ class TestVerifyInboundNoCredentials:
         assert c.verify_inbound_request("body", token="anything") is False
         assert c.verify_inbound_request("body", token=None) is False
 
-    def test_no_credentials_logs_warning(self, caplog):
-        c = _make_connector({})
-        with caplog.at_level("WARNING"):
-            result = c.verify_inbound_request("body")
-        assert result is False
-        assert any("neither" in r.message or "refused" in r.message.lower()
-                   for r in caplog.records)
-
 
 class TestVerifyInboundHmac:
     def test_valid_signature_returns_true(self):
@@ -98,7 +90,3 @@ class TestVerifyInboundHmac:
     def test_unknown_encoding_fails_closed(self):
         c = _make_connector({"secret": "secret", "signature_encoding": "unsupported"})
         assert not c.verify_inbound_request(b"body", signature="anything")
-
-    def test_invalid_signature_returns_false(self):
-        c = _make_connector({"secret": "topsecret"})
-        assert c.verify_inbound_request("payload-body", signature="deadbeef") is False

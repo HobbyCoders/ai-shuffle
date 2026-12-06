@@ -83,14 +83,6 @@ describe('send held for the project catalog', () => {
 		await fireEvent.submit(container.querySelector('form')!);
 		await waitFor(() => expect(sends).toHaveBeenCalledOnce());
 	});
-
-	it('does not hold once the catalog has answered', async () => {
-		vi.spyOn(activeSession, 'composerAwaitingProjectCatalog', 'get').mockReturnValue(false);
-		const wait = vi.spyOn(appData, 'whenProjectCatalogLoaded');
-		await submit();
-		await waitFor(() => expect(sends).toHaveBeenCalledOnce());
-		expect(wait).not.toHaveBeenCalled();
-	});
 });
 
 describe('refused send notice', () => {

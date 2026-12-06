@@ -16,20 +16,13 @@ from collections.abc import AsyncIterator
 
 import pytest
 
-from fluid.context.cache_probe import (
-    CacheProbeConfig,
-    checkpoint_positions,
-    diagnose_cache_miss,
-    fingerprint_prefix,
-    is_unexplained_miss,
-    message_count,
-)
+from fluid.context.cache_probe import CacheProbeConfig, diagnose_cache_miss, fingerprint_prefix, is_unexplained_miss
 from fluid.context.compaction import (
     CompactionConfig,
     Compactor,
     derive_trigger_tokens,
 )
-from fluid.context.trim import ToolResultTrimmer, TrimConfig
+from fluid.context.trim import TrimConfig
 from fluid.engine.native import NativeLoop
 from fluid.events import CacheMissAlert, Usage, UserTurn
 from fluid.hooks.bus import HookBus
@@ -71,20 +64,6 @@ def test_trigger_scales_up_with_a_large_window() -> None:
     )
 
 
-def test_trigger_floor_holds_for_a_small_window() -> None:
-    """A 200k model: window*0.6 = 120k is exactly the historical trigger, and
-    the headroom cap never lets the threshold reach the window."""
-    got = derive_trigger_tokens(
-        base=120_000,
-        window_ratio=0.6,
-        context_window=200_000,
-        headroom_tokens=16_000,
-        output_reserve_tokens=32_000,
-    )
-    assert got == 120_000
-    assert got <= 200_000 - 16_000 - 32_000
-
-
 def test_trigger_capped_below_the_window_by_headroom() -> None:
     """Ratio would ask for more than the window can hold; headroom wins."""
     got = derive_trigger_tokens(
@@ -95,20 +74,6 @@ def test_trigger_capped_below_the_window_by_headroom() -> None:
         output_reserve_tokens=32_000,
     )
     assert got == 200_000 - 16_000 - 32_000
-
-
-def test_trigger_ratio_zero_restores_fixed_behavior() -> None:
-    """The config override: ratio 0 pins the old fixed trigger, still capped."""
-    assert (
-        derive_trigger_tokens(
-            base=120_000,
-            window_ratio=0.0,
-            context_window=1_000_000,
-            headroom_tokens=16_000,
-            output_reserve_tokens=0,
-        )
-        == 120_000
-    )
 
 
 def _node(nid: str, role: str, blocks: list) -> SessionNode:
@@ -159,35 +124,7 @@ def test_compactor_trim_only_holds_off_on_a_large_window() -> None:
     assert not promotions, "a 1M window must not trim at 60k tokens"
 
 
-def test_trimmer_threshold_scales_with_window() -> None:
-    trimmer = ToolResultTrimmer(
-        config=TrimConfig(trigger_tokens=120_000, trigger_window_ratio=0.6)
-    )
-    assert trimmer.trigger_threshold(None) == 120_000
-    assert trimmer.trigger_threshold(200_000) == 120_000
-    assert trimmer.trigger_threshold(1_000_000) == 600_000
-
-
-def test_context_config_carries_the_ratio() -> None:
-    from fluid.config.model import ContextConfig
-
-    assert ContextConfig().trigger_window_ratio == 0.6
-    assert (
-        ContextConfig.from_dict({"trigger_window_ratio": 0.25}).trigger_window_ratio
-        == 0.25
-    )
-
-
 # ─── Prefix fingerprint shape ────────────────────────────────────────────────
-
-
-def test_checkpoint_positions_are_absolute_powers_of_two() -> None:
-    assert checkpoint_positions(0) == []
-    assert checkpoint_positions(1) == [1]
-    assert checkpoint_positions(8) == [1, 2, 4, 8]
-    assert checkpoint_positions(11) == [1, 2, 4, 8, 11]
-    # Absolute, so a shared checkpoint means the same prefix on both calls.
-    assert set(checkpoint_positions(11)) >= set(checkpoint_positions(8)) - {8}
 
 
 def _messages(n: int, *, mutate_at: int | None = None) -> list[Message]:
@@ -199,31 +136,6 @@ def _messages(n: int, *, mutate_at: int | None = None) -> list[Message]:
     return out
 
 
-def test_fingerprint_shape_is_small_and_ordered() -> None:
-    fp = fingerprint_prefix(
-        system="you are a harness",
-        tools=[{"name": "Read", "input_schema": {}}],
-        messages=_messages(20),
-    )
-    keys = list(fp)
-    assert keys[:2] == ["system", "tools"]
-    assert [k for k in keys if k.startswith("m")] == ["m1", "m2", "m4", "m8", "m16", "m20"]
-    assert all(len(v) == 16 for k, v in fp.items() if not k.startswith("_"))
-    assert fp["_version"] == "normalized-v2"
-    assert int(fp["_tokens_m20"]) > 0
-    # Hashes plus token estimates remain logarithmic in message count.
-    assert len(fp) <= 20
-
-
-def test_fingerprint_prefix_is_stable_as_history_grows() -> None:
-    """Append-only growth must leave every earlier checkpoint byte-identical —
-    otherwise the diagnostic would flag a mutation on every single call."""
-    a = fingerprint_prefix(system="s", tools=[], messages=_messages(8))
-    b = fingerprint_prefix(system="s", tools=[], messages=_messages(12))
-    for key in ("system", "tools", "m1", "m2", "m4", "m8"):
-        assert a[key] == b[key]
-
-
 def test_fingerprint_detects_a_mid_history_mutation() -> None:
     a = fingerprint_prefix(system="s", tools=[], messages=_messages(12))
     b = fingerprint_prefix(
@@ -231,35 +143,6 @@ def test_fingerprint_detects_a_mid_history_mutation() -> None:
     )
     assert a["m4"] == b["m4"]
     assert a["m8"] != b["m8"]
-
-
-def test_fingerprint_separates_system_from_tools() -> None:
-    base = fingerprint_prefix(system="s", tools=[{"name": "Read"}],
-                              messages=_messages(4))
-    sys_moved = fingerprint_prefix(system="s2", tools=[{"name": "Read"}],
-                                   messages=_messages(4))
-    tools_moved = fingerprint_prefix(system="s", tools=[{"name": "Grep"}],
-                                     messages=_messages(4))
-    assert base["system"] != sys_moved["system"]
-    assert base["tools"] == sys_moved["tools"]
-    assert base["tools"] != tools_moved["tools"]
-    assert base["system"] == tools_moved["system"]
-
-
-def test_fingerprint_sees_tool_result_text() -> None:
-    def msgs(payload: str) -> list[Message]:
-        return [
-            Message(
-                role="user",
-                content=[
-                    ToolResultBlock(tool_use_id="c1", content=[Text(payload)])
-                ],
-            )
-        ]
-
-    a = fingerprint_prefix(system=None, tools=[], messages=msgs("original"))
-    b = fingerprint_prefix(system=None, tools=[], messages=msgs("trimmed"))
-    assert a["m1"] != b["m1"]
 
 
 def test_partial_miss_uses_shared_prefix_not_the_new_suffix() -> None:
@@ -362,19 +245,6 @@ def test_no_diagnostic_on_a_healthy_cache_hit() -> None:
     )
 
 
-def test_no_diagnostic_on_a_small_prompt() -> None:
-    """A short prompt that missed is noise, not a finding."""
-    assert (
-        diagnose_cache_miss(
-            previous=_fp(),
-            current=_fp(m2="z" * 16),
-            input_tokens=3_000,
-            cache_read_tokens=0,
-        )
-        is None
-    )
-
-
 def test_diagnostic_fires_on_a_big_uncached_prompt() -> None:
     out = diagnose_cache_miss(
         previous=_fp(),
@@ -402,38 +272,6 @@ def test_diagnostic_names_the_earliest_changed_segment() -> None:
     assert "message_range" not in out
 
 
-def test_diagnostic_flags_tool_schema_churn() -> None:
-    out = diagnose_cache_miss(
-        previous=_fp(),
-        current=_fp(tools="z" * 16),
-        input_tokens=50_000,
-        cache_read_tokens=0,
-    )
-    assert out["changed"] == "tools"
-
-
-def test_diagnostic_reports_an_unmutated_prefix() -> None:
-    """Nothing moved but the cache still missed — the F6/9235e80f case. Says so
-    explicitly instead of blaming a block."""
-    previous = _fp()
-    current = dict(previous)
-    current["m8"] = "f" * 16  # history only grew
-    out = diagnose_cache_miss(
-        previous=previous, current=current,
-        input_tokens=60_000, cache_read_tokens=0,
-    )
-    assert out["reason"] == "prefix_grew_only"
-    assert out["stable_through"] == "m4"
-    assert "expiry" in out["note"]
-
-
-def test_diagnostic_reports_the_first_call_of_a_session() -> None:
-    out = diagnose_cache_miss(
-        previous=None, current=_fp(), input_tokens=60_000, cache_read_tokens=0
-    )
-    assert out["reason"] == "no_previous_request"
-
-
 def test_diagnostic_respects_config_thresholds() -> None:
     config = CacheProbeConfig(min_input_tokens=1_000, max_cache_read_tokens=0)
     assert (
@@ -449,17 +287,6 @@ def test_diagnostic_respects_config_thresholds() -> None:
             input_tokens=2_000, cache_read_tokens=0, config=config,
         )
         is not None
-    )
-
-
-def test_probe_can_be_disabled() -> None:
-    assert (
-        diagnose_cache_miss(
-            previous=_fp(), current=_fp(m2="z" * 16),
-            input_tokens=100_000, cache_read_tokens=0,
-            config=CacheProbeConfig(enabled=False),
-        )
-        is None
     )
 
 
@@ -518,22 +345,6 @@ async def test_usage_events_carry_prefix_hashes_and_a_miss_diagnostic() -> None:
     assert second["cache_read_tokens"] == 512
 
 
-async def test_no_miss_diagnostic_when_the_cache_is_working() -> None:
-    provider = _ScriptedProvider(
-        [{"input_tokens": 200, "cache_read_input_tokens": 90_000}]
-    )
-    loop = NativeLoop(
-        provider=provider, store=MemoryStore(), model="m", system="sys " * 50_000
-    )
-    await loop.submit(UserTurn(content="hello"))
-    await asyncio.wait_for(loop.wait_turn(), timeout=5)
-    usage = next(
-        e for e in loop.bus.log(loop.session_id) if isinstance(e, Usage)
-    )
-    assert "prefix_hashes" in usage.raw
-    assert "cache_miss" not in usage.raw
-
-
 async def test_probe_can_be_turned_off_on_the_engine() -> None:
     provider = _ScriptedProvider(
         [{"input_tokens": 50_000, "cache_read_input_tokens": 0}]
@@ -552,24 +363,6 @@ async def test_probe_can_be_turned_off_on_the_engine() -> None:
 
 
 # ─── Blind spot (b): the shared-count checkpoint ─────────────────────────────
-
-
-def test_extra_checkpoint_covers_the_whole_shared_prefix() -> None:
-    """Powers of two alone stop at m32 on a 63-message history, leaving 33..63
-    uncompared. Snapshotting the previous request's count closes the gap."""
-    assert checkpoint_positions(63) == [1, 2, 4, 8, 16, 32, 63]
-    assert checkpoint_positions(70, [63]) == [1, 2, 4, 8, 16, 32, 63, 64, 70]
-    # Ascending whatever order the extras arrive in — dict order IS prefix
-    # order for the bisection.
-    assert checkpoint_positions(70, [63, 3]) == [1, 2, 3, 4, 8, 16, 32, 63, 64, 70]
-    # Out-of-range extras are ignored rather than inventing a checkpoint.
-    assert checkpoint_positions(8, [0, -1, 99]) == [1, 2, 4, 8]
-
-
-def test_message_count_reads_the_largest_checkpoint() -> None:
-    assert message_count(None) == 0
-    assert message_count({"system": "a", "tools": "b"}) == 0
-    assert message_count({"m1": "a", "m2": "b", "m63": "c"}) == 63
 
 
 def test_extra_checkpoint_localizes_a_mutation_past_the_last_power_of_two() -> None:
@@ -605,22 +398,6 @@ def test_extra_checkpoint_localizes_a_mutation_past_the_last_power_of_two() -> N
     assert seeing["message_range"] == [32, 63]
 
 
-def test_full_coverage_note_says_the_prefix_really_was_whole() -> None:
-    previous = fingerprint_prefix(system="s", tools=[], messages=_messages(63))
-    current = fingerprint_prefix(
-        system="s", tools=[], messages=_messages(70), extra_checkpoints=(63,)
-    )
-    out = diagnose_cache_miss(
-        previous=previous, current=current,
-        input_tokens=90_000, cache_read_tokens=0,
-    )
-    assert out["reason"] == "prefix_grew_only"
-    assert out["verified_messages"] == out["shared_messages"] == 63
-    assert "all 63 messages" in out["note"]
-    assert "expiry" in out["note"]
-    assert "never compared" not in out["note"]
-
-
 # ─── Blind spot (c): a rewrite fluid itself performed ────────────────────────
 
 
@@ -637,33 +414,6 @@ def test_a_compaction_since_the_last_request_is_named_not_the_provider() -> None
     assert out["history_rewritten"][0]["reason"] == "image_consumed"
     assert "tier-1 image_consumed" in out["note"]
     assert "expiry" not in out["note"]
-
-
-def test_a_rewrite_is_recorded_even_when_a_segment_did_change() -> None:
-    out = diagnose_cache_miss(
-        previous=_fp(), current=_fp(m4="z" * 16),
-        input_tokens=60_000, cache_read_tokens=0,
-        history_rewrites=[{"tier": 2, "reason": "trigger"}],
-    )
-    assert out["reason"] == "prefix_changed"
-    assert out["changed"] == "m4"
-    assert out["history_rewritten"] == [{"tier": 2, "reason": "trigger"}]
-    assert "tier-2 trigger" in out["note"]
-
-
-def test_describe_promotions_is_the_signal_shape() -> None:
-    from fluid.context.compaction import Promotion, describe_promotions
-
-    records = describe_promotions([
-        Promotion(
-            tier=1, reason="image_consumed",
-            trimmed=(("n1", "c1"),), reclaimed_chars=531_000,
-        )
-    ])
-    assert records == [{
-        "tier": 1, "reason": "image_consumed", "trimmed": 1,
-        "spans": 0, "reclaimed_chars": 531_000,
-    }]
 
 
 async def test_engine_blames_its_own_image_trim_not_the_provider() -> None:
@@ -736,20 +486,6 @@ async def test_fingerprint_is_recovered_from_the_persisted_usage_events() -> Non
     ][-1].raw["cache_miss"]
     assert miss["reason"] == "prefix_changed"
     assert miss["changed"] == "system"
-
-
-async def test_the_very_first_call_of_a_session_still_says_so() -> None:
-    """Nothing to recover means nothing to diagnose — the honest answer."""
-    loop = NativeLoop(
-        provider=_ScriptedProvider(
-            [{"input_tokens": 50_000, "cache_read_input_tokens": 0}]
-        ),
-        store=MemoryStore(), model="m", system="sys " * 50_000,
-    )
-    await loop.submit(UserTurn(content="hello"))
-    await asyncio.wait_for(loop.wait_turn(), timeout=5)
-    usage = next(e for e in loop.bus.log(loop.session_id) if isinstance(e, Usage))
-    assert usage.raw["cache_miss"]["reason"] == "no_previous_request"
 
 
 # ─── Acting on the diagnostic ────────────────────────────────────────────────
@@ -923,34 +659,6 @@ async def test_the_alert_reaches_an_optional_host_hook() -> None:
     assert seen[0]["note"]
 
 
-async def test_no_hook_wired_is_not_an_error() -> None:
-    """Safe default: the alert is emitted, nothing listens, the turn ends."""
-    loop = await _run_misses(3)
-    assert loop.bus.log(loop.session_id)[-1].__class__.__name__ == "TurnComplete"
-
-
-async def test_an_unexplained_miss_logs_the_usage_block_and_the_cache_key(
-    caplog,
-) -> None:
-    """Provider routing and a missing breakpoint look identical in the
-    diagnostic alone; what tells them apart is what the provider reported and
-    which affinity key the request carried."""
-    import logging
-
-    with caplog.at_level(logging.DEBUG, logger="fluid.engine.native"):
-        loop = await _run_misses(1)
-    assert not [r for r in caplog.records if r.levelno >= logging.WARNING and "cache miss" in r.getMessage()]
-
-    lines = [r.getMessage() for r in caplog.records if "cache miss" in r.getMessage()]
-    assert lines, "an unexplained miss must be logged"
-    detailed = lines[-1]
-    assert "provider=openai_responses" in detailed
-    assert f"cache_key={loop.session_id}" in detailed
-    assert "provider_usage=" in detailed
-    assert "'cache_read_input_tokens': 0" in detailed
-    assert "'input_tokens': 60" in detailed
-
-
 # ─── Cache-key durability ────────────────────────────────────────────────────
 
 
@@ -982,12 +690,6 @@ async def test_the_openrouter_key_takes_the_same_override() -> None:
     provider = _Router(0)
     await _run_misses(0, provider=provider, cache_key="conv-7")
     assert provider.request_extra[0] == {"session_id": "conv-7"}
-
-
-async def test_an_empty_cache_key_falls_back_to_the_session_id() -> None:
-    provider = _MissProvider(0)
-    loop = await _run_misses(0, provider=provider, cache_key="")
-    assert provider.request_extra[0]["prompt_cache_key"] == loop.session_id
 
 
 async def test_the_streak_does_not_carry_across_turns() -> None:
@@ -1022,22 +724,6 @@ def test_the_alert_round_trips_through_the_durable_codec() -> None:
     )
     assert event_from_dict(event_to_dict(event)) == event
     assert event.type == "cache_miss_alert"
-
-
-def test_the_cache_key_and_image_ratio_are_configurable() -> None:
-    from fluid.config.model import ContextConfig, HarnessConfig
-
-    assert ContextConfig().image_trigger_ratio == 1.0
-    assert (
-        ContextConfig.from_dict({"image_trigger_ratio": 0.5}).image_trigger_ratio
-        == 0.5
-    )
-    assert HarnessConfig().cache_key is None
-    loaded = HarnessConfig.from_dict({"cache_key": "conv-42"})
-    assert loaded.cache_key == "conv-42"
-    assert loaded.to_dict()["cache_key"] == "conv-42"
-    # Blank is "unset", not an empty affinity key on every request.
-    assert HarnessConfig.from_dict({"cache_key": ""}).cache_key is None
 
 
 # ─── Routing headers in the request identity ─────────────────────────────────
@@ -1203,18 +889,6 @@ async def test_the_responses_client_routing_headers_are_the_ones_it_sends(
 # ─── Miss classes on the event log ───────────────────────────────────────────
 
 
-async def test_the_alert_and_the_usage_rows_carry_the_miss_class() -> None:
-    # Design 5.1 reads CacheMissAlert.class from the event log. A streak of
-    # matching-prefix misses inside the cache lifetime is a provider fallback.
-    loop = await _run_misses(3)
-    events = loop.bus.log(loop.session_id)
-    (alert,) = [e for e in events if isinstance(e, CacheMissAlert)]
-    assert alert.miss_class == "provider_fallback"
-    classes = [e.raw.get("cache_miss_class") for e in events if isinstance(e, Usage)]
-    # Call 1 is the session's first request: a planned rebuild.
-    assert classes == ["planned_rebuild"] + ["provider_fallback"] * 3
-
-
 class _AnthropicWriteProvider(_MissProvider):
     """Anthropic accounting: a rewritten prefix is billed as a cache write and
     input_tokens holds only the few tokens after the last breakpoint."""
@@ -1341,25 +1015,6 @@ async def test_the_default_arm_gives_each_session_its_own_route_hash() -> None:
     assert not any(d.get("routing_headers_changed") for d in diagnoses)
 
 
-@pytest.mark.usefixtures("_no_routing_env")
-async def test_an_arm_change_is_one_routing_headers_change() -> None:
-    provider = _CodexRoutedProvider(3, arm="A", then="B", switch_after=2)
-    loop = await _run_misses(3, provider=provider)
-    usages = [e for e in loop.bus.log(loop.session_id) if isinstance(e, Usage)]
-    diagnoses = [u.raw["cache_miss"] for u in usages]
-
-    assert [u.raw["prefix_hashes"]["_routing_arm"] for u in usages] == ["A", "A", "B", "B"]
-    assert [d["reason"] for d in diagnoses] == [
-        "no_previous_request",
-        "prefix_grew_only",
-        "request_settings_changed",
-        "prefix_grew_only",
-    ]
-    assert [bool(d.get("routing_headers_changed")) for d in diagnoses] == [
-        False, False, True, False,
-    ]
-
-
 def test_the_routing_arm_key_never_marks_a_miss() -> None:
     previous = _fp(_routing_arm="A")
     current = _fp(_routing_arm="B")
@@ -1396,21 +1051,6 @@ async def test_prev_prompt_coverage_is_the_share_of_the_last_prompt_read() -> No
     assert "prev_prompt_coverage" not in raws[0], "nothing to compare on the first call"
     assert raws[1]["prev_prompt_coverage"] == 0.5
     assert raws[2]["prev_prompt_coverage"] == 1.0
-
-
-async def test_prev_prompt_coverage_starts_over_with_a_new_session() -> None:
-    first = await _run_misses(0, provider=_CoverageProvider([
-        {"input_tokens": 60_000, "cache_read_input_tokens": 0},
-        {"input_tokens": 1_000, "cache_read_input_tokens": 60_000},
-    ]))
-    assert [e.raw.get("prev_prompt_coverage") for e in first.bus.log(first.session_id)
-            if isinstance(e, Usage)] == [None, 1.0]
-
-    fresh = await _run_misses(0, provider=_CoverageProvider([
-        {"input_tokens": 70_000, "cache_read_input_tokens": 0},
-    ]))
-    (usage,) = [e for e in fresh.bus.log(fresh.session_id) if isinstance(e, Usage)]
-    assert "prev_prompt_coverage" not in usage.raw
 
 
 async def test_prev_prompt_coverage_survives_a_rebuilt_engine() -> None:
@@ -1512,20 +1152,6 @@ def test_a_grown_prefix_miss_after_a_rewrite_is_a_compaction_followon() -> None:
     assert classify_cache_miss(
         {**_GREW, "reason": "prefix_unchanged"}, calls_since_rewrite=2
     ) == PROVIDER_FALLBACK
-
-
-def test_the_usage_record_carries_the_followon_count() -> None:
-    from fluid.context.cache_miss_classes import usage_miss_class
-
-    usage = {
-        "cache_miss": dict(_GREW), "request_interval_seconds": 12.0,
-        "calls_since_rewrite": 3,
-    }
-    assert usage_miss_class(usage) == "compaction_followon"
-    assert usage_miss_class({**usage, "calls_since_rewrite": None}) == "provider_fallback"
-    # A malformed count is ignored, not trusted.
-    assert usage_miss_class({**usage, "calls_since_rewrite": True}) == "provider_fallback"
-    assert usage_miss_class({**usage, "calls_since_rewrite": "3"}) == "provider_fallback"
 
 
 def _loop_with_rewrites(

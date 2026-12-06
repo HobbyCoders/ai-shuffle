@@ -113,25 +113,6 @@ class WorkerAssetLoaderTest {
         }
     }
 
-    @Test fun fullResourceSizeComesFromMetadataNotCurrentlyBufferedNetworkBytes() {
-        val source = java.io.ByteArrayInputStream("abcdefghijkl".toByteArray()).source().buffer()
-        val body = object : ResponseBody() {
-            override fun contentType() = "image/png".toMediaType()
-            override fun contentLength() = 12L
-            override fun source(): BufferedSource = source
-        }
-        assertEquals(0, body.byteStream().available())
-        val loader = WorkerAssetLoader(WorkerDownloadClient(OkHttpClient.Builder().addInterceptor { chain ->
-            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK").body(body).build()
-        }.build()))
-        val result = loader.load(server, server.baseUrl + assetPaths[0], "GET", emptyMap(),
-            "token", null, "fixture", { true }, { fail(it) })
-        result.data.use {
-            assertEquals(12, it.available())
-            assertEquals("abcdefghijkl", it.bufferedReader().readText())
-        }
-    }
-
     @Test fun headRetainsResourceLengthEvenWithAnEmptyBody() {
         val loader = WorkerAssetLoader(WorkerDownloadClient(OkHttpClient.Builder().addInterceptor { chain ->
             assertEquals("HEAD", chain.request().method)

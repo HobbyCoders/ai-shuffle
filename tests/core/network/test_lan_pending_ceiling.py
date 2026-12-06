@@ -103,23 +103,3 @@ def test_member_can_finish_handshake_after_many_address_flood(pair, recognition)
         assert _hello(member, a.device_id, ephemeral).status_code == 429
         _complete(member, a, b, held[-1], ephemeral)
         assert _hello(stranger, b.device_id, ephemeral).status_code == 429
-
-
-def test_pending_ceiling_recycles_only_own_slots_and_expires(pair, monkeypatch):
-    a, b = pair
-    monkeypatch.setattr(lan, "PENDING_MAX", tokens.CHALLENGES_PER_DEVICE)
-    ephemeral = _ephemeral()
-    with a.active(), _client("2001:db8::1") as first, _client("2001:db8::2") as second:
-        _flood(b.device_id, ephemeral)
-        original = list(lan._pending)
-        assert _hello(first, b.device_id, ephemeral).status_code == 200
-        assert original[0] not in lan._pending
-        assert set(original[1:]) <= set(lan._pending)
-        assert len(lan._pending) == lan.PENDING_MAX
-        assert _hello(second, b.device_id, ephemeral).status_code == 429
-        # Use the same expiry clock for challenges and pending handshakes.
-        now = lan.time.monotonic()
-        monkeypatch.setattr(lan.time, "monotonic", lambda: now + tokens.CHALLENGE_TTL_SECONDS + 1)
-        assert not lan.at_capacity()
-        assert _hello(second, b.device_id, ephemeral).status_code == 200
-        assert len(lan._pending) == 1

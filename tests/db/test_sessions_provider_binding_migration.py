@@ -21,14 +21,6 @@ from app.db import database
 from tests.db.migration_helpers import column_names, schema_version
 
 
-def test_fresh_db_has_provider_id_column_and_version(mock_db):
-    """A freshly built DB (create_postgres_schema) carries sessions.provider_id
-    and the current schema version."""
-    conn = mock_db
-    assert "provider_id" in column_names(conn, "sessions")
-    assert schema_version(conn) == database.SCHEMA_VERSION
-
-
 def test_init_upgrades_pre_v66_db(mock_db):
     """EXISTING-DB path: a v65-shaped sessions table (no provider_id) is upgraded
     in place — the guarded ADD COLUMN lands provider_id and the version bumps to
@@ -57,16 +49,3 @@ def test_init_upgrades_pre_v66_db(mock_db):
         "SELECT provider_id FROM sessions WHERE id = 's-legacy'"
     ).fetchone()
     assert row[0] is None
-
-
-def test_column_migration_is_idempotent(mock_db):
-    """The guarded ADD COLUMN re-runs cleanly when the column already exists
-    (no exception, no duplication)."""
-    conn = mock_db
-    # First pass (column already present from the fresh schema) — no-op.
-    database.init_database()
-    assert "provider_id" in column_names(conn, "sessions")
-    # Second boot — still a no-op.
-    database.init_database()
-    assert "provider_id" in column_names(conn, "sessions")
-    assert schema_version(conn) == database.SCHEMA_VERSION

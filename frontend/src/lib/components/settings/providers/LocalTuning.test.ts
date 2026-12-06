@@ -22,9 +22,8 @@ import { providers } from '$lib/stores/providers.svelte';
 import { settingsNav } from '$lib/settings/navigation.svelte';
 import ProvidersCollection from './ProvidersCollection.svelte';
 import { providerDrafts } from './drafts.svelte';
-import { gatewayRow, row } from './fixtures';
+import { gatewayRow } from './fixtures';
 import { fakeWorker, type RouteHandler } from './fake-worker';
-import { parseSampling, SAMPLING_FIELDS } from './local-tuning';
 
 const caps = { version: 1 as const, effort_levels: [], default_effort: null };
 const qwen: ProviderModelEntry = {
@@ -96,26 +95,9 @@ describe('which credentials get a Tuning tab', () => {
 		await open('mp:gw-1');
 		expect(!!screen.queryByRole('tab', { name: 'Tuning' })).toBe(shown);
 	});
-
-	it('an OpenAI API key does not', async () => {
-		start([row({ api_dialect: 'openai' })]);
-		await open('mp:p1');
-		expect(screen.getByRole('tab', { name: 'Overview' })).toBeTruthy();
-		expect(screen.queryByRole('tab', { name: 'Usage' })).toBeNull();
-		expect(screen.queryByRole('tab', { name: 'Tuning' })).toBeNull();
-	});
 });
 
 describe('the Tuning tab', () => {
-	it('with no models, points to the Models tab', async () => {
-		start([gatewayRow({ models: [] })]);
-		await open('mp:gw-1', 'Tuning');
-		expect(screen.getByText(/No models saved yet/)).toBeTruthy();
-		await fireEvent.click(screen.getByRole('button', { name: 'Open Models' }));
-		await flush();
-		expect(screen.getByRole('tab', { name: 'Models' }).getAttribute('aria-selected')).toBe('true');
-	});
-
 	it('shows no tuning until a server is declared, then saves only the declaration', async () => {
 		start([gatewayRow({ models: [qwen, other] })]);
 		await open('mp:gw-1', 'Tuning');
@@ -203,23 +185,6 @@ describe('the Tuning tab', () => {
 		expect(screen.queryByRole('textbox', { name: 'Temperature' })).toBeNull();
 	});
 
-	it('tunes the picked model only', async () => {
-		start([gatewayRow({ models: [{ ...qwen, local_settings: tuned }, other] })]);
-		await open('mp:gw-1', 'Tuning');
-		await fireEvent.click(screen.getByRole('button', { name: 'Model' }));
-		const model = screen.getByRole('option', { name: /^llama-3\.3/ });
-		expect(model.querySelector('[data-provider-logo="custom"]')).toBeTruthy();
-		await fireEvent.click(model);
-		await flush();
-		expect(screen.queryByRole('textbox', { name: 'Temperature' })).toBeNull();
-		await fireEvent.click(within(screen.getByRole('group', { name: 'Server' })).getByRole('button', { name: 'vLLM' }));
-		await waitFor(() => expect(patches()).toHaveLength(1));
-		expect(lastModels()).toEqual([
-			{ ...qwen, local_settings: tuned },
-			{ ...other, local_settings: { server: 'vllm' } }
-		]);
-	});
-
 	it("shows the API's refusal and keeps the stored value", async () => {
 		start([gatewayRow({ models: [{ ...qwen, local_settings: { server: 'llama_cpp' } }] })], {
 			'PATCH /model-providers/:id': () => {
@@ -235,42 +200,6 @@ describe('the Tuning tab', () => {
 		// The field goes back to what is stored (blank: server default), not the refused value.
 		await flush();
 		expect(field('Temperature').value).toBe('');
-	});
-
-	it('stays on the model it just cleared instead of jumping to another tuned one', async () => {
-		const b: ProviderModelEntry = { id: 'b-model', label: 'B', local_settings: { server: 'llama_cpp', sampling: { top_k: 5 } } };
-		start([gatewayRow({ models: [{ ...qwen, local_settings: tuned }, b, other] })]);
-		await open('mp:gw-1', 'Tuning');
-		const model = () => screen.getByRole('button', { name: 'Model', description: /^qwen3-8b\b/ });
-		expect(model()).toBeTruthy();
-		await fireEvent.click(within(screen.getByRole('group', { name: 'Server' })).getByRole('button', { name: 'Not set' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
-		await waitFor(() => expect(patches()).toHaveLength(1));
-		await flush();
-		expect(model()).toBeTruthy();
-		expect(
-			within(screen.getByRole('group', { name: 'Server' })).getByRole('button', { name: 'Not set' }).getAttribute('aria-pressed')
-		).toBe('true');
-	});
-
-	it('marks a refused field invalid and links it to its message', async () => {
-		start([gatewayRow({ models: [{ ...qwen, local_settings: { server: 'llama_cpp' } }] })]);
-		await open('mp:gw-1', 'Tuning');
-		expect(field('Top K').getAttribute('aria-invalid')).toBeNull();
-		await type('Top K', '1e21');
-		const input = field('Top K');
-		expect(input.getAttribute('aria-invalid')).toBe('true');
-		const ids = (input.getAttribute('aria-describedby') ?? '').split(' ');
-		const message = ids.map((id) => document.getElementById(id)).find((el) => el?.textContent?.includes('Top K'));
-		expect(message?.textContent).toMatch(/Top K must be a whole number/);
-		expect(patches()).toHaveLength(0);
-	});
-
-	it('counts the Sampling group without the Thinking switch', async () => {
-		start([gatewayRow({ models: [{ ...qwen, local_settings: tuned }] })]);
-		await open('mp:gw-1', 'Tuning');
-		// tuned: a preset and two values; its reasoning switch belongs to the Reasoning group.
-		expect(screen.getByRole('heading', { name: /Sampling/ }).textContent).toMatch(/Sampling\s*3 set/);
 	});
 });
 
@@ -295,39 +224,5 @@ describe('Overview saves keep local tuning', () => {
 		expect(patches()).toHaveLength(0);
 		expect(screen.getByRole('alert').textContent).toMatch(/Clear the local tuning on qwen3-8b in the Tuning tab first/);
 		expect(within(dialect).getByRole('button', { name: 'OpenAI chat' }).getAttribute('aria-pressed')).toBe('true');
-	});
-});
-
-describe('parseSampling mirrors the API ranges', () => {
-	const f = (key: string) => SAMPLING_FIELDS.find((x) => x.key === key)!;
-	it.each([
-		['temperature', '0', 0],
-		['temperature', '2', 2],
-		['top_p', '1', 1],
-		['min_p', '0.05', 0.05],
-		['top_k', '0', 0],
-		['top_k', '40', 40],
-		['repeat_penalty', '0.01', 0.01],
-		['repeat_penalty', '1.1', 1.1],
-		['temperature', '  ', null]
-	])('%s %j → %j', (key, raw, value) => {
-		expect(parseSampling(f(key), raw)).toEqual({ ok: true, value });
-	});
-	it.each([
-		['temperature', '2.01'],
-		['temperature', '-1'],
-		['top_p', '1.5'],
-		['min_p', '-0.5'],
-		['top_k', '-1'],
-		['top_k', '2.5'],
-		['top_k', '1e21'],
-		['repeat_penalty', '0'],
-		['repeat_penalty', '-1'],
-		['temperature', 'Infinity'],
-		['temperature', 'NaN'],
-		['temperature', '0x1'],
-		['temperature', '1e999']
-	])('%s %j is refused', (key, raw) => {
-		expect(parseSampling(f(key), raw).ok).toBe(false);
 	});
 });

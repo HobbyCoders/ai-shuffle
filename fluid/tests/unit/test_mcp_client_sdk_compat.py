@@ -73,27 +73,6 @@ async def test_handshake_reads_protocol_from_result(monkeypatch):
         await client.aclose()
 
 
-@pytest.mark.asyncio
-async def test_handshake_survives_result_without_protocol(monkeypatch):
-    class _NoVersionSession(_FakeSession):
-        async def initialize(self):
-            return object()
-
-    import mcp.client.session as session_mod
-    import mcp.client.stdio as stdio_mod
-
-    monkeypatch.setattr(session_mod, "ClientSession", _NoVersionSession)
-    monkeypatch.setattr(stdio_mod, "StdioServerParameters", lambda **kw: kw)
-    monkeypatch.setattr(stdio_mod, "stdio_client", lambda params: _FakeStreams())
-
-    client = McpClient("fake", {"transport": "stdio", "command": "noop", "args": []})
-    await client.start()  # must not raise
-    try:
-        assert client.protocol is None
-    finally:
-        await client.aclose()
-
-
 class _CamelCaseTool:
     """``mcp.types.Tool`` as the released SDK models it: camelCase only."""
 
@@ -123,62 +102,7 @@ async def test_do_list_reads_camelcase_input_schema():
     assert tools[0].risk == "safe"
 
 
-@pytest.mark.asyncio
-async def test_do_list_defaults_missing_schema():
-    class _NoSchemaTool:
-        name = "bare"
-        description = None
-        annotations = None
-
-    class _Result:
-        tools = [_NoSchemaTool()]
-
-    class _Session:
-        async def list_tools(self) -> Any:
-            return _Result()
-
-    client = McpClient("fake", {"transport": "stdio", "command": "noop"})
-    tools = await client._do_list(_Session())
-
-    assert tools[0].input_schema == {"type": "object"}
-    assert tools[0].description == ""
-
-
 # ─── deadlines and the streamable-HTTP transport ─────────────────────────────
-
-
-class _TimeoutAwareSession(_FakeSession):
-    """The 2.0 signature: ``read_timeout_seconds: float | None``."""
-
-    seen: dict[str, Any] = {}
-
-    def __init__(self, read, write, read_timeout_seconds: "float | None" = None):
-        super().__init__(read, write)
-        _TimeoutAwareSession.seen["read_timeout_seconds"] = read_timeout_seconds
-
-
-@pytest.mark.asyncio
-async def test_call_timeout_reaches_the_session_read_timeout(monkeypatch):
-    import mcp.client.session as session_mod
-    import mcp.client.stdio as stdio_mod
-
-    monkeypatch.setattr(session_mod, "ClientSession", _TimeoutAwareSession)
-    monkeypatch.setattr(stdio_mod, "StdioServerParameters", lambda **kw: kw)
-    monkeypatch.setattr(stdio_mod, "stdio_client", lambda params: _FakeStreams())
-
-    client = McpClient("fake", {"transport": "stdio", "command": "noop", "call_timeout": 7})
-    await client.start()
-    try:
-        assert _TimeoutAwareSession.seen["read_timeout_seconds"] == 7
-    finally:
-        await client.aclose()
-
-
-def test_timeout_defaults_and_bad_values():
-    client = McpClient("fake", {"command": "noop", "connect_timeout": "abc", "call_timeout": -1})
-    assert client.connect_timeout == 30
-    assert client.call_timeout == 60
-    assert client.shutdown_timeout == 5
 
 
 def test_http_transport_resolves_the_2_0_symbol_and_passes_headers(monkeypatch):

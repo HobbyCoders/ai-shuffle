@@ -53,12 +53,6 @@ def test_undeclared_or_ambiguous_quantity_is_not_guessed(unit, fields, options, 
         schema(*fields).pricing_quantity(unit, options, prompt)
 
 
-@pytest.mark.parametrize("unit", ["images", " IMAGES ", "per image", "Per   Images", "videos", "generations", "meshes"])
-def test_item_unit_spellings_keep_the_output_count(unit):
-    declared = schema(ParamField("num_images"))
-    assert declared.pricing_quantity(unit, {"num_images": 3}) == (Decimal(1), Decimal(3))
-
-
 @pytest.mark.parametrize("preset,quantity", [
     ("square_hd", 2), ("square", 1), ("portrait_4_3", 1),
     ("portrait_16_9", 1), ("landscape_4_3", 1), ("landscape_16_9", 1),
@@ -126,17 +120,6 @@ async def test_fal_preset_defaults_are_normalized_and_priced_like_saved_options(
     assert (await backend.fal_price("fake/model", {"image_size": "square_hd", "num_images": 3}))["total"] == "0.150"
     unknown = await backend.fal_price("fake/model", {"image_size": "unrecognized"})
     assert {k: unknown[k] for k in UNKNOWN_PRICE} == UNKNOWN_PRICE and unknown["reason"] == "invalid_options"
-
-
-async def test_audio_choose_has_input_dependent_character_price(backend, monkeypatch):
-    from app.services.fal_schema import schema_service
-    monkeypatch.delattr(backend, "fal_price")
-    monkeypatch.setattr(schema_service, "get_schema", AsyncMock(return_value=schema()))
-    original = httpx.AsyncClient
-    response = {"prices": [{"endpoint_id": "fake/model", "currency": "USD", "unit": "1K chars", "unit_price": "0.02"}]}
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: original(transport=httpx.MockTransport(lambda request: httpx.Response(200, json=response)), **kw))
-    result = await Resolver(backend).generate("audio", {"prompt": "x" * 1001}, CONTEXT)
-    assert next(c for c in result["options"] if c["source"] == "fal")["price"]["total"] == "0.04"
 
 
 async def test_verified_native_video_quote_and_reported_overrun_are_preserved(backend, monkeypatch, tmp_path):

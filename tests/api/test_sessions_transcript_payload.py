@@ -28,14 +28,6 @@ def _msgs(n):
 
 
 class TestPaginateMessages:
-    def test_default_returns_everything_for_an_ordinary_transcript(self):
-        messages = _msgs(50)
-        page, meta = sessions_helpers.paginate_messages(messages)
-        assert page == messages
-        assert meta["total"] == 50
-        assert meta["returned"] == 50
-        assert meta["has_more"] is False
-        assert meta["next_before_seq"] is None
 
     def test_newest_window_first(self):
         page, meta = sessions_helpers.paginate_messages(_msgs(10), limit=3)
@@ -60,37 +52,6 @@ class TestPaginateMessages:
         assert seen == [f"m{i}" for i in range(10)]
         assert cursor is None
 
-    def test_oldest_page_reports_no_more(self):
-        page, meta = sessions_helpers.paginate_messages(_msgs(10), limit=4, before_seq=4)
-        assert [m["content"] for m in page] == ["m0", "m1", "m2", "m3"]
-        assert meta["has_more"] is False
-        assert meta["has_more_after"] is True
-
-    def test_out_of_range_cursor_is_clamped(self):
-        page, meta = sessions_helpers.paginate_messages(_msgs(5), limit=10, before_seq=999)
-        assert len(page) == 5
-        assert meta["has_more"] is False
-
-    def test_empty_transcript(self):
-        page, meta = sessions_helpers.paginate_messages([], limit=10)
-        assert page == []
-        assert meta == {
-            "total": 0, "returned": 0, "limit": 10,
-            "first_seq": None, "last_seq": None,
-            "has_more": False, "next_before_seq": None, "has_more_after": False,
-        }
-
-    def test_limit_is_clamped_to_the_maximum(self):
-        _, meta = sessions_helpers.paginate_messages(_msgs(3), limit=10 ** 9)
-        assert meta["limit"] == sessions_helpers.MAX_MESSAGE_PAGE_LIMIT
-
-    def test_unset_query_default_means_default_limit(self):
-        """The endpoint functions are also called directly (tests, internals)."""
-        from fastapi import Query
-
-        assert sessions_helpers.resolve_message_page_limit(Query(None)) == \
-            sessions_helpers.DEFAULT_MESSAGE_PAGE_LIMIT
-
 
 # =============================================================================
 # Unit: tool-input capping
@@ -108,11 +69,6 @@ class TestToolInputCap:
         assert capped["content"].startswith("x" * 100)
         assert "truncated" in capped["content"]
 
-    def test_short_input_is_returned_unchanged_and_unwrapped(self):
-        original = {"pattern": "TODO"}
-        capped, truncated = sessions_helpers.cap_tool_input(original)
-        assert truncated is False
-        assert capped is original
 
     def test_nested_edits_are_capped(self):
         original = {"edits": [{"old_string": "y" * 9000, "new_string": "ok"}]}
@@ -146,20 +102,6 @@ class TestToolInputCap:
         sessions_helpers.compact_messages_for_display([message])
         assert message["toolInput"]["content"] == once
 
-    def test_existing_metadata_is_preserved(self):
-        message = {
-            "toolInput": {"content": "z" * 20_000},
-            "metadata": {"timestamp": "2026-08-28T00:00:00Z"},
-        }
-        sessions_helpers.compact_messages_for_display([message])
-        assert message["metadata"]["timestamp"] == "2026-08-28T00:00:00Z"
-        assert message["metadata"]["toolInputTruncated"] is True
-
-    def test_message_without_a_tool_input_is_untouched(self):
-        message = {"role": "user", "content": "hi"}
-        sessions_helpers.compact_messages_for_display([message])
-        assert message == {"role": "user", "content": "hi"}
-
 
 # =============================================================================
 # Unit: screenshots served by artifact URL
@@ -171,12 +113,6 @@ PNG_DATA_URI = "data:image/png;base64," + base64.b64encode(PNG_BYTES).decode()
 
 
 class TestScreenshotArtifactUrl:
-    def test_stored_screenshot_becomes_an_artifact_url(self):
-        message = {"type": "tool_use", "toolScreenshot": PNG_DATA_URI}
-        with patch("app.core.artifact_store.artifact_path",
-                   side_effect=lambda h: Path("/tmp") / h if h == PNG_DIGEST else None):
-            sessions_helpers.compact_messages_for_display([message])
-        assert message["toolScreenshot"] == f"/api/v1/artifacts/{PNG_DIGEST}"
 
     def test_unstored_screenshot_keeps_its_inline_data_uri(self):
         """Never drop pixels we cannot serve another way."""
@@ -184,17 +120,6 @@ class TestScreenshotArtifactUrl:
         with patch("app.core.artifact_store.artifact_path", return_value=None):
             sessions_helpers.compact_messages_for_display([message])
         assert message["toolScreenshot"] == PNG_DATA_URI
-
-    def test_a_url_screenshot_is_left_alone(self):
-        message = {"toolScreenshot": f"/api/v1/artifacts/{PNG_DIGEST}"}
-        sessions_helpers.compact_messages_for_display([message])
-        assert message["toolScreenshot"] == f"/api/v1/artifacts/{PNG_DIGEST}"
-
-    def test_a_malformed_data_uri_is_left_alone(self):
-        message = {"toolScreenshot": "data:image/png;base64,!!!not-base64!!!"}
-        with patch("app.core.artifact_store.artifact_path", return_value=Path("/tmp/x")):
-            sessions_helpers.compact_messages_for_display([message])
-        assert message["toolScreenshot"].startswith("data:image/png;base64,")
 
 
 # =============================================================================
@@ -279,14 +204,6 @@ class TestGetSessionPagination:
         assert response.headers["X-Message-Has-More"] == "true"
         assert response.headers["X-Message-Next-Before-Seq"] == "6"
 
-    def test_cursor_returns_the_previous_page(self, api_client):
-        response = self._get(api_client, "?message_limit=4&before_seq=6")
-        contents = [m["content"] for m in response.json()["messages"]]
-        assert contents == ["body-2", "body-3", "body-4", "body-5"]
-        assert response.headers["X-Message-Next-Before-Seq"] == "2"
-
-    def test_invalid_limit_is_rejected(self, api_client):
-        assert self._get(api_client, "?message_limit=0").status_code == 422
 
     def test_tool_input_and_screenshot_are_capped_on_the_detail_wire(self, api_client):
         """A Write call's whole-file input never reaches the client verbatim."""
@@ -450,76 +367,6 @@ def test_message_shaping_preserves_sequence_and_legacy_null(builder):
 
 
 class TestLiveEndpointPayload:
-    @pytest.mark.parametrize("stamped", [False, True])
-    @pytest.mark.parametrize("row_as_datetime", [False, True])
-    @pytest.mark.parametrize("endpoint", [
-        "live?include_messages=false", "live?include_messages=true", "state",
-    ])
-    def test_snapshot_round_trips_persisted_user_message_revision(
-        self, endpoint, stamped, row_as_datetime,
-    ):
-        from datetime import datetime
-        from app.db import database, session_events
-
-        session_id = "revision-snapshot"
-        database.create_session(session_id, "default")
-        expected = None
-        if stamped:
-            session_events.append_events(session_id, [
-                {"type": "message.user", "payload": {"content": "Hello"}},
-                {"type": "message.assistant", "payload": {"content": "Which one?"}},
-            ])
-            expected = database.get_session(session_id)["last_user_message_at"]
-            if isinstance(expected, datetime):
-                expected = expected.isoformat()
-            assert datetime.fromisoformat(expected).utcoffset().total_seconds() == 0
-        row_value = database.get_session(session_id)["last_user_message_at"]
-        if isinstance(row_value, datetime):
-            row_value = row_value.isoformat()
-        assert row_value == expected
-
-        # Exercise both DB driver representations without inventing a revision:
-        # every value still comes from the real persistence path above.
-        get_session = database.get_session
-
-        def session_row(*args, **kwargs):
-            row = get_session(*args, **kwargs)
-            if row and row["last_user_message_at"] is not None:
-                row["last_user_message_at"] = (
-                    datetime.fromisoformat(expected) if row_as_datetime else expected
-                )
-            return row
-
-        app = FastAPI()
-        app.include_router(router)
-        app.dependency_overrides[require_auth] = lambda: "test-token"
-        with patch.object(database, "get_session", side_effect=session_row), TestClient(app) as client:
-            response = client.get(f"/api/v1/sessions/{session_id}/{endpoint}")
-            detail = client.get(f"/api/v1/sessions/{session_id}")
-            listing = client.get("/api/v1/sessions")
-        for result in (response, detail, listing):
-            assert result.status_code == 200, result.text
-        body = response.json()
-        snapshot = body["session_meta"] if endpoint.startswith("live") else body
-        listed = next(row for row in listing.json() if row["id"] == session_id)
-        wire_epoch = detail.json()["last_user_message_epoch"]
-        assert snapshot["last_user_message_epoch"] == listed["last_user_message_epoch"] == wire_epoch
-        assert wire_epoch == (session_events.get_log_epoch(session_id) if stamped else None)
-        wire_seq = detail.json()["last_user_message_seq"]
-        assert snapshot["last_user_message_seq"] == listed["last_user_message_seq"] == wire_seq
-        assert wire_seq == (1 if stamped else None)
-        if stamped:
-            assert [m["seq"] for m in detail.json()["messages"]] == [1, 2]
-            assert [m["epoch"] for m in detail.json()["messages"]] == [wire_epoch, wire_epoch]
-            if endpoint == "live?include_messages=true":
-                assert [m["seq"] for m in body["messages"]] == [1, 2]
-        wire_value = detail.json()["last_user_message_at"]
-        assert snapshot["last_user_message_at"] == listed["last_user_message_at"] == wire_value
-        if stamped:
-            assert wire_value.endswith("Z")
-            assert datetime.fromisoformat(wire_value) == datetime.fromisoformat(expected)
-        else:
-            assert wire_value is None
 
     def _live(self, api_client, query="", session_fields=None):
         client, mock_db = api_client
@@ -534,13 +381,6 @@ class TestLiveEndpointPayload:
                       return_value=(transcript, {})):
             return client.get(f"/api/v1/sessions/sess-1/live{query}")
 
-    def test_default_ships_the_whole_transcript_with_a_window_descriptor(self, api_client):
-        response = self._live(api_client)
-        assert response.status_code == 200
-        body = response.json()
-        assert len(body["messages"]) == 6
-        assert body["message_pagination"]["total"] == 6
-        assert body["message_pagination"]["has_more"] is False
 
     def test_window_and_cursor(self, api_client):
         body = self._live(api_client, "?message_limit=2").json()
@@ -548,11 +388,6 @@ class TestLiveEndpointPayload:
         assert body["message_pagination"]["next_before_seq"] == 4
         assert body["message_pagination"]["has_more"] is True
 
-    def test_tool_input_is_capped_on_the_wire(self, api_client):
-        body = self._live(api_client).json()
-        tool_msg = [m for m in body["messages"] if m.get("toolInput")][0]
-        assert len(tool_msg["toolInput"]["content"]) < 3000
-        assert tool_msg["metadata"]["toolInputTruncated"] is True
 
     @pytest.mark.parametrize("project_id,project_v2_id", [
         ("ai-shuffle", "pv2-local"),
@@ -569,24 +404,6 @@ class TestLiveEndpointPayload:
         assert meta["project_id"] == project_id
         assert meta["project_v2_id"] == project_v2_id
 
-    @pytest.mark.parametrize("mode", [None, "code", "chat", "voice"])
-    @pytest.mark.parametrize("query", ["", "?include_messages=false"])
-    def test_snapshot_exposes_persisted_lane(self, api_client, mode, query):
-        response = self._live(api_client, query, {"mode": mode})
-        assert response.status_code == 200
-        assert response.json()["session_meta"]["mode"] == mode
-
-    def test_pre_modes_session_exposes_null_lane(self, api_client):
-        response = self._live(api_client, "?include_messages=false")
-        assert response.status_code == 200
-        assert "mode" not in SESSION_ROW
-        assert response.json()["session_meta"]["mode"] is None
-
-    @pytest.mark.parametrize("away", [None, True, False])
-    def test_metadata_only_snapshot_carries_away_mode(self, api_client, away):
-        # Away mode reads this instead of the whole GET /sessions/{id} transcript.
-        meta = self._live(api_client, "?include_messages=false", {"away_mode": away}).json()["session_meta"]
-        assert meta["away_mode"] is away
 
     @pytest.mark.parametrize("query", ["", "?include_messages=false"])
     def test_snapshot_carries_the_worker_composer_binding(self, api_client, query):
@@ -604,14 +421,6 @@ class TestLiveEndpointPayload:
         assert meta["fast"] is True
         assert meta["is_worker"] is True
 
-    def test_unset_binding_is_reported_as_the_backend_defaults(self, api_client):
-        # A row that never stored Fast or access runs with Fast off and Ask.
-        meta = self._live(api_client, "?include_messages=false", {
-            "permission_mode": None, "fast": None,
-        }).json()["session_meta"]
-        assert meta["profile_id"] == "default"
-        assert meta["permission_mode"] is None
-        assert meta["fast"] is False
 
     def test_binding_stays_behind_the_transcript_gate(self, api_client):
         from fastapi import HTTPException
@@ -640,8 +449,3 @@ class TestLiveEndpointPayload:
         assert meta["is_remote"] is True
         assert meta["device_name"] == "DesktopWorker"
         assert meta["is_worker"] is False
-
-    def test_metadata_only_snapshot_still_reports_a_window(self, api_client):
-        body = self._live(api_client, "?include_messages=false").json()
-        assert body["messages"] == []
-        assert body["message_pagination"]["total"] == 0

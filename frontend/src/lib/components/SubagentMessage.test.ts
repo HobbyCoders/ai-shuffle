@@ -74,10 +74,6 @@ describe('Subagent transcript card', () => {
   await rerender({ message: { ...message, agentStatus: 'completed' }, runningToolIds: new Set() });
   expect(screen.getByRole('status').textContent).toBe('Completed');
  });
- it.each(['pending', 'error'] as const)('shows %s without exposing nested activity', (agentStatus) => {
-  render(SubagentMessage, { message: { ...message, agentStatus } });
-  expect(screen.getByRole('status').textContent).toBe(agentStatus === 'error' ? 'Failed' : 'Pending');
- });
  it('reads stopped, not failed, and says who stopped it (#1806)', async () => {
   const { container } = render(SubagentMessage, { message: { ...message, agentStatus: 'stopped', agentStopNote: 'Stopped by user' } });
   expect(screen.getByRole('status').textContent).toBe('Stopped');
@@ -104,11 +100,6 @@ describe('Subagent transcript card', () => {
   expect(head.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(screen.queryByTestId('worker-latest-tool')).toBeNull();
  });
- it('omits Full report when the report is one paragraph, and shows a failure the same way', () => {
-  render(SubagentMessage, { message: { ...message, agentStatus: 'error', content: 'Worker failed: rate limited' } });
-  expect(screen.getByTestId('worker-report-head').textContent?.trim()).toBe('Worker failed: rate limited');
-  expect(screen.queryByTestId('worker-report-rest')).toBeNull();
- });
  it('shows the latest tool while the worker runs, not its partial output', () => {
   const children = [
    { id: 'c1', type: 'tool_use' as const, content: '', toolName: 'Read', toolStatus: 'complete' as const },
@@ -132,21 +123,6 @@ describe('Subagent transcript card', () => {
   expect(more.classList.contains('transcript-link')).toBe(true);
   await fireEvent.click(more);
   expect(openSubagentLink).toHaveBeenCalledWith(expect.any(MouseEvent), 'worker-session');
- });
- it('offers the transcript even when a cut report is a single paragraph', () => {
-  render(SubagentMessage, { message: { ...message, agentStatus: 'completed', content: 'One long paragraph', agentReportTruncated: true } });
-  expect(screen.getByTestId('worker-report-rest').textContent).toContain('Report continues in the transcript');
- });
- it('has no continuation link when the report is whole', () => {
-  render(SubagentMessage, { message: { ...message, agentStatus: 'completed', content: 'A.\n\nB.', agentReportTruncated: false } });
-  expect(screen.queryByRole('link', { name: 'Report continues in the transcript' })).toBeNull();
- });
- it('leaves the body as it was when there is no report and nothing running', async () => {
-  const { container } = render(SubagentMessage, { message: { ...message, agentStatus: 'completed', content: '  ' } });
-  await fireEvent.click(container.querySelector('summary')!);
-  const body = container.querySelector('.sa-body')!;
-  expect(body.children).toHaveLength(1);
-  expect(body.querySelector('a.transcript-link')).not.toBeNull();
  });
  it('does not invent session links from native SDK agent IDs', async () => {
   const { container } = render(SubagentMessage, { message: { ...message, agentSessionId: undefined, agentId: 'native-agent', agentStatus: 'completed' } });

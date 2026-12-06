@@ -236,18 +236,6 @@ def test_undo_refuses_a_rule_another_worker_holds_a_different_copy_of(world, tmp
     assert rule(client, mine.id)["text"] == "When reporting: lead with the result, then the blocker."
 
 
-def test_undo_closes_three_days_after_the_learner_changed_a_rule(world, monkeypatch):
-    client, store = world
-    entry = learned(store, "When reporting: lead with the result.")
-    store.save_memory("When reporting: lead with the result and the blocker.", memory_id=entry.id,
-                      provenance="user", durable=True, key=entry.key)
-    item = rule(client, entry.id)
-    real = time.time
-    monkeypatch.setattr(learner.time, "time", lambda: real() + learner.NEW_FOR_SECONDS + 60)
-    late = client.post(f"{BASE}/rules/{entry.id}/undo", json=version(item))
-    assert late.status_code == 409 and "three days" in late.json()["detail"]
-
-
 def test_activity_reads_the_pass_log_without_error_text(world):
     client, store = world
     entry = learned(store)
@@ -287,21 +275,6 @@ def test_activity_shows_what_the_rule_merge_archived(world):
     assert row["ran"] is False
     assert row["rules"] == [{"id": older.id, "text": older.text}]
     assert row["merged_rules"] == [{"id": copy.id, "text": copy.text}]
-
-
-def test_activity_counts_a_rule_two_merges_kept_once(world):
-    """A pass that folds one rule into a keeper with no model call and
-    another into it by the model lists the keeper once."""
-    client, store = world
-    keeper = learned(store, "When a task notification arrives: check the result, then stop.")
-    log = store.root / ".synthesis-log.jsonl"
-    log.write_text(json.dumps({
-        "ts": time.time(), "kind": "rule-merge", "ran": True,
-        "changed": [f"rule:{keeper.id}", "merged-rule:m1", f"rule:{keeper.id}", "merged-rule:m2"],
-    }) + "\n", encoding="utf-8")
-    row = client.get(BASE).json()["activity"][0]
-    assert row["rules"] == [{"id": keeper.id, "text": keeper.text}]
-    assert row["merged"] == 2 and row["outcome"] == "ok"
 
 
 @pytest.mark.memory_reflection

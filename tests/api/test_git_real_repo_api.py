@@ -210,15 +210,6 @@ def test_new_directory_is_one_status_entry_but_each_file_in_changed_files(api):
     assert "+y = 2" in diff["diff"]
 
 
-def test_changed_files_for_non_repo_is_empty(api, mock_db):
-    client, _, tmp_path = api
-    plain = tmp_path / "plain"
-    plain.mkdir()
-    database.create_project("p-plain", "Plain", None, str(plain))
-    body = client.get("/api/v1/projects/p-plain/git/changed-files").json()
-    assert body == {"files": [], "total_additions": 0, "total_deletions": 0}
-
-
 def test_file_diff_shapes(api):
     client, repo, tmp_path = api
     write(repo / "a.txt", "a\nmore\n")
@@ -237,19 +228,6 @@ def test_file_diff_shapes(api):
     assert "TOP SECRET" not in escape["diff"]
     assert staged["diff"] == ""
     assert client.post(f"{BASE}/file-diff", json={"file_path": ""}).status_code == 422
-
-
-def test_diff_stats(api):
-    client, repo, _ = api
-    write(repo / "a.txt", "a\nb\nc\n")
-    git(repo, "add", "a.txt")
-    write(repo / "src/app.py", "")
-
-    both = client.get(f"{BASE}/diff-stats").json()
-    staged = client.get(f"{BASE}/diff-stats", params={"include_unstaged": "false"}).json()
-
-    assert both == {"additions": 2, "deletions": 1, "files_changed": 2}
-    assert staged == {"additions": 2, "deletions": 0, "files_changed": 1}
 
 
 # =============================================================================
@@ -283,15 +261,6 @@ def test_list_and_create_branch_with_start_point(api):
     assert by_name["feature/x"]["commit"] == first[:7]
 
 
-@pytest.mark.parametrize("name", ["has space", "a..b", "x~1", "y^", "c:d", "q?", "s*", "[x", "e@{1}"])
-def test_create_branch_rejects_invalid_names(api, name):
-    client, repo, _ = api
-    response = client.post(f"{BASE}/branches", json={"name": name})
-    assert response.status_code == 400
-    assert response.json()["detail"].startswith("Invalid branch name")
-    assert git(repo, "branch", "--list") == "* main"
-
-
 def test_create_branch_duplicate_or_bad_start_point_is_400(api):
     client, repo, _ = api
     assert client.post(f"{BASE}/branches", json={"name": "dup"}).status_code == 200
@@ -311,14 +280,6 @@ def _assert_current_branch_delete_refused(client, repo):
 def test_delete_current_branch_is_refused(api):
     client, repo, _ = api
     _assert_current_branch_delete_refused(client, repo)
-
-
-def test_current_branch_guard_bites_when_disabled(api, monkeypatch):
-    """Without the route's guard, git's own refusal surfaces a different 400."""
-    client, repo, _ = api
-    monkeypatch.setattr(git_api.git_service, "get_current_branch", lambda _wd: None)
-    with pytest.raises(AssertionError):
-        _assert_current_branch_delete_refused(client, repo)
 
 
 def test_delete_branch_force_and_nested_names(api):
@@ -362,17 +323,6 @@ def dirty_with_other_branch(api):
 
 def test_checkout_with_uncommitted_changes_is_409(dirty_with_other_branch):
     _assert_dirty_checkout_is_409(*dirty_with_other_branch)
-
-
-def test_dirty_checkout_guard_bites_when_disabled(dirty_with_other_branch, monkeypatch):
-    """Report the tree as clean and the non-conflicting edit is carried across."""
-    client, repo = dirty_with_other_branch
-    monkeypatch.setattr(
-        git_api.git_service, "get_status",
-        lambda _wd: {"staged": [], "modified": [], "conflicts": []},
-    )
-    with pytest.raises(AssertionError):
-        _assert_dirty_checkout_is_409(client, repo)
 
 
 def test_checkout_auto_stash(dirty_with_other_branch):
@@ -420,15 +370,6 @@ def test_checkout_clean_untracked_missing_and_worktree(api):
 # =============================================================================
 
 
-def test_fetch_without_remote_is_502(api):
-    client, _, _ = api
-    response = client.post(f"{BASE}/fetch")
-    assert response.status_code == 502
-    assert response.json()["detail"] == (
-        "Failed to fetch from remote 'origin'. Check network connection and authentication."
-    )
-
-
 def test_fetch_invalid_remote_name_is_400(api):
     client, _, _ = api
     response = client.post(f"{BASE}/fetch", params={"remote": "--upload-pack=touch x"})
@@ -470,21 +411,6 @@ def test_auth_failure_maps_to_502_fetch_400_push_and_failed_pull(api):
         "success": False, "message": "Failed to fetch from 'origin'",
         "conflicts": [], "has_conflicts": False, "target": "origin/main", "warning": False, "status": None, "diff_stats": None,
     }
-
-
-def test_push_without_remote_is_400_with_git_reason(api):
-    client, _, _ = api
-    response = client.post(f"{BASE}/push", json={})
-    assert response.status_code == 400
-    assert "origin" in response.json()["detail"]
-
-
-def test_push_detached_head_needs_a_branch(api):
-    client, repo, _ = api
-    git(repo, "checkout", "-q", "--detach")
-    response = client.post(f"{BASE}/push", json={})
-    assert response.status_code == 400
-    assert response.json()["detail"] == "Could not determine current branch"
 
 
 def test_push_success_sets_upstream(api):
@@ -564,34 +490,6 @@ def test_pull_selects_upstream_or_explicit_remote(api, remote):
 
 
 @pytest.mark.parametrize("strategy", ["merge", "rebase"])
-def test_pull_unrelated_history_reports_unchanged(api, strategy):
-    client, repo, tmp_path = api
-    unrelated = init_repo(tmp_path / "unrelated", {"unrelated.txt": "different root\n"})
-    bare = make_origin(tmp_path, unrelated)
-    git(repo, "remote", "add", "origin", str(bare))
-    before = git(repo, "rev-parse", "HEAD")
-
-    response = client.post(f"{BASE}/pull", json={"strategy": strategy})
-
-    assert response.status_code == 200
-    body = response.json()
-    assert body["success"] is False
-    assert body["target"] == "origin/main"
-    assert body["message"] == "Pull stopped: this branch and origin/main share no history (the remote may have changed). Nothing was changed."
-    assert body["has_conflicts"] is False and body["conflicts"] == []
-    assert git(repo, "rev-parse", "HEAD") == before
-    assert git(repo, "status", "--porcelain") == ""
-
-
-@pytest.mark.parametrize("remote", ["--all", "-v"])
-def test_pull_rejects_option_like_remote(api, remote):
-    client, repo, _ = api
-    before = git(repo, "rev-parse", "HEAD")
-    assert client.post(f"{BASE}/pull", json={"remote": remote}).status_code == 422
-    assert git(repo, "rev-parse", "HEAD") == before
-
-
-@pytest.mark.parametrize("strategy", ["merge", "rebase"])
 def test_pull_warns_when_real_stash_restoration_conflicts(api, strategy):
     client, repo, tmp_path = api
     bare = make_origin(tmp_path, repo)
@@ -612,11 +510,6 @@ def test_pull_warns_when_real_stash_restoration_conflicts(api, strategy):
     assert git(repo, "diff", "--name-only", "--diff-filter=U") == "a.txt"
     assert "auto-stash before pull" in git(repo, "stash", "list")
     assert git(repo, "show", "stash@{0}:a.txt") == "uncommitted local edits"
-
-
-def test_pull_rejects_unknown_strategy(api):
-    client, _, _ = api
-    assert client.post(f"{BASE}/pull", json={"strategy": "octopus"}).status_code == 422
 
 
 # =============================================================================

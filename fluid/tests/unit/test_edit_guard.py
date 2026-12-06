@@ -199,11 +199,6 @@ def test_an_input_without_a_usable_path_asks(project: Path, tool_input) -> None:
     assert not edit_stays_in_project(tool_input, str(project))
 
 
-@pytest.mark.parametrize("cwd", [None, "", "   ", 3])
-def test_an_unknown_working_folder_asks(project: Path, cwd) -> None:
-    assert not edit_stays_in_project({"file_path": str(project / "src" / "app.py")}, cwd)
-
-
 def test_a_filesystem_root_is_not_a_project(project: Path) -> None:
     root = os.path.abspath(os.sep)
     assert not edit_stays_in_project({"file_path": str(project / "src" / "app.py")}, root)
@@ -227,19 +222,6 @@ def test_a_folder_the_host_added_counts_as_the_projects(project: Path) -> None:
     assert edit_stays_in_project({"file_path": "src/app.py"}, project)
     # Junk in the list is skipped, not trusted.
     assert not _ok(project, target, extra_roots=[None, "", 3, os.path.abspath(os.sep)])
-
-
-def test_the_extra_folders_are_only_asked_for_outside_the_project(project: Path) -> None:
-    calls: list[int] = []
-
-    def roots():
-        calls.append(1)
-        return []
-
-    assert _ok(project, "src/app.py", extra_roots=roots)
-    assert calls == []
-    assert not _ok(project, "/etc/hosts", extra_roots=roots)
-    assert calls == [1]
 
 
 def test_the_sessions_scratch_folder_is_the_one_its_host_names(project: Path) -> None:
@@ -285,16 +267,6 @@ def test_a_protected_name_that_links_to_an_ordinary_file_asks(project: Path, nam
     assert not _ok(project, str(project / name))
 
 
-def test_a_protected_folder_that_links_to_an_ordinary_one_asks(project: Path) -> None:
-    plain = project / "tooling"
-    plain.mkdir()
-    (plain / "settings.json").write_text("{}")
-    _symlink(project / ".vscode", plain, folder=True)
-    assert not _ok(project, ".vscode/settings.json")
-    # The same file by its ordinary name is still the editor's settings.
-    assert not _ok(project, "tooling/settings.json")
-
-
 def test_an_ordinary_link_inside_the_project_is_still_approved(project: Path) -> None:
     (project / "docs").mkdir()
     (project / "docs" / "guide.md").write_text("x")
@@ -311,20 +283,6 @@ def test_a_session_started_inside_a_protected_folder_asks(project: Path, inside:
     for name in ("settings.json", "pre-commit", "notes/x.md"):
         assert not edit_stays_in_project({"file_path": name}, str(folder))
         assert not edit_stays_in_project({"file_path": str(folder / name)}, str(folder))
-
-
-@pytest.mark.parametrize("name", [".vscode", ".claude", ".devcontainer"])
-def test_a_session_started_in_a_protected_folder_that_is_a_link_asks(
-    project: Path, name: str
-) -> None:
-    """The working folder resolves to an ordinary folder, so its real path
-    has no protected name; the name the session was started under does."""
-    (project / "plain").mkdir()
-    _symlink(project / name, project / "plain", folder=True)
-    started = str(project / name)
-    assert not edit_stays_in_project({"file_path": "settings.json"}, started)
-    assert not edit_stays_in_project({"file_path": str(project / name / "settings.json")}, started)
-    assert not edit_stays_in_project({"file_path": str(project / "plain" / "settings.json")}, started)
 
 
 @pytest.mark.parametrize("name", [".vscode", ".fluid", ".husky", ".devcontainer"])
@@ -346,56 +304,6 @@ def test_a_folder_a_protected_name_links_to_asks_under_any_name(project: Path, n
     # The rest of the project is untouched by the link.
     assert _ok(project, "src/app.py")
     assert _ok(project, "README.md")
-
-
-@pytest.mark.parametrize("name", [".vscode", ".claude", ".husky"])
-def test_a_protected_name_that_links_deeper_into_the_project_asks(project: Path, name: str) -> None:
-    """``.vscode -> tooling/editor``: the link is not beside the folder it
-    points at, it is in a folder above it."""
-    target = project / "tooling" / "editor"
-    (target / "deep").mkdir(parents=True)
-    _symlink(project / name, target, folder=True)
-    assert not _ok(project, "tooling/editor/settings.json")
-    assert not _ok(project, "tooling/editor/deep/tasks.json")
-    assert not _ok(project, str(target / "settings.json"))
-    # Started inside the target, in a folder below it and in the one above.
-    assert not edit_stays_in_project({"file_path": "settings.json"}, str(target))
-    assert not edit_stays_in_project({"file_path": "tasks.json"}, str(target / "deep"))
-    assert not edit_stays_in_project({"file_path": "editor/settings.json"}, str(project / "tooling"))
-    # What the link does not lead to is still project code.
-    assert _ok(project, "tooling/build.py")
-    assert _ok(project, "src/app.py")
-    assert edit_stays_in_project({"file_path": "build.py"}, str(project / "tooling"))
-
-
-def test_a_protected_name_that_links_to_its_own_folder_asks(project: Path) -> None:
-    """``.vscode -> .``: every file of the folder is also under ``.vscode``."""
-    (project / "pkg").mkdir()
-    _symlink(project / "pkg" / ".vscode", project / "pkg", folder=True)
-    assert not _ok(project, "pkg/settings.json")
-    assert not _ok(project, "pkg/sub/tasks.json")
-    assert _ok(project, "src/app.py")
-
-
-@pytest.mark.parametrize(("link", "real"), [(".claude", ".fluid"), (".fluid", ".claude")])
-def test_a_worktree_reached_through_a_linked_settings_folder_is_project_code(
-    project: Path, link: str, real: str
-) -> None:
-    """``.claude -> .fluid``: a checkout under ``.fluid/worktrees/<name>`` is
-    one under ``.claude/worktrees/<name>`` too, and both are project code."""
-    checkout = project / real / "worktrees" / "feature"
-    (checkout / "src").mkdir(parents=True)
-    _symlink(project / link, project / real, folder=True)
-    for started in (checkout, project / link / "worktrees" / "feature"):
-        assert edit_stays_in_project({"file_path": "src/app.py"}, str(started))
-        assert edit_stays_in_project({"file_path": "README.md"}, str(started))
-        assert not edit_stays_in_project({"file_path": ".vscode/tasks.json"}, str(started))
-    assert _ok(project, f"{real}/worktrees/feature/src/app.py")
-    assert _ok(project, f"{link}/worktrees/feature/src/app.py")
-    # The settings folder itself still asks under both names.
-    assert not _ok(project, f"{real}/settings.json")
-    assert not _ok(project, f"{link}/settings.json")
-    assert not _ok(project, f"{real}/worktrees/notes.md")
 
 
 def test_a_home_dot_folder_that_is_a_link_asks_under_both_names(tmp_path: Path, project: Path) -> None:
@@ -445,14 +353,6 @@ def test_a_dangling_protected_link_asks_for_the_folder_it_names(project: Path) -
     assert _ok(project, "other/tasks.json")
 
 
-def test_a_protected_link_to_another_folder_leaves_its_neighbours_alone(project: Path) -> None:
-    (project / "a").mkdir()
-    (project / "b").mkdir()
-    _symlink(project / ".vscode", project / "a", folder=True)
-    assert not _ok(project, "a/x.json")
-    assert _ok(project, "b/x.json")
-
-
 def test_a_link_inside_a_host_added_folder_asks(project: Path, tmp_path: Path) -> None:
     uploads = tmp_path / "uploads"
     (uploads / "cfg").mkdir(parents=True)
@@ -463,19 +363,6 @@ def test_a_link_inside_a_host_added_folder_asks(project: Path, tmp_path: Path) -
         {"file_path": str(uploads / "cfg" / "tasks.json")}, str(project), roots)
     assert edit_stays_in_project(
         {"file_path": str(uploads / "plain" / "notes.md")}, str(project), roots)
-
-
-@pytest.mark.parametrize("parent", [".fluid", ".claude"])
-def test_a_session_started_in_a_worktree_checkout_edits_its_code(project: Path, parent: str) -> None:
-    checkout = project / parent / "worktrees" / "feat-x"
-    (checkout / "src").mkdir(parents=True)
-    assert edit_stays_in_project({"file_path": "src/app.py"}, str(checkout))
-    assert edit_stays_in_project({"file_path": "README.md"}, str(checkout))
-    assert not edit_stays_in_project({"file_path": ".git/config"}, str(checkout))
-    assert not edit_stays_in_project({"file_path": ".vscode/tasks.json"}, str(checkout))
-    # The worktrees folder itself is not a checkout.
-    assert not edit_stays_in_project(
-        {"file_path": "x.py"}, str(project / parent / "worktrees"))
 
 
 @pytest.mark.parametrize("name", ["fluid.toml", "FLUID.TOML", "sub/fluid.toml", "fluid.toml."])

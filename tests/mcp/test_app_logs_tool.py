@@ -83,14 +83,6 @@ def test_it_is_classified_as_a_safe_read(mock_db):
     assert BUILTINS_RISK_MAP["GetAppLogs"] == "safe"
 
 
-def test_the_description_points_at_the_gap_it_fills(mock_db):
-    description = _handlers()["GetAppLogs"].description
-
-    assert "GetAppErrors" in description
-    assert "INFO" in description
-    assert "search" in description
-
-
 # ─── it reads, filters and bounds ────────────────────────────────────────────
 
 

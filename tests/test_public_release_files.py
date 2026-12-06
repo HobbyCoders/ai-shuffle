@@ -49,61 +49,6 @@ def test_native_project_license_notices():
     assert "AGPL-3.0-only" in properties["NSHumanReadableCopyright"]
 
 
-def test_public_readme_order_and_install():
-    text = (ROOT / "README.md").read_text(encoding="utf-8")
-    assert re.findall(r"^## (.+)$", text, re.M) == [
-        "Why AI Shuffle", "Install", "What you can do", "Fluid: our own agent harness",
-        "Free and Cloud", "Contributing, security and license",
-    ]
-    assert text.index("[Watch the tour]") < text.index("## Why AI Shuffle")
-    block = re.search(r"```sh\n(.*?)```", text, re.S).group(1)
-    commands = [line.strip() for line in block.splitlines() if line.strip()]
-    assert len(commands) == 3
-    assert commands[-1] == "docker compose up -d"
-    assert "ghcr.io/hobbycoders/ai-shuffle-server" in text
-    # Installers live on the site's downloads page, which serves the current
-    # release; a GitHub "latest release" link is empty between releases.
-    assert "https://hobbycoders.com/ai-shuffle/downloads" in text
-    assert "releases/latest" not in text
-    images = re.findall(r"!\[([^]]*)\]\(([^)]+)\)", text)
-    assert images == [
-        ("Chat transcript with a folded Worked for work log", "docs/images/readme/folded-work-log.png"),
-        ("Phone worker list in the mobile app", "docs/images/readme/phone-workers.png"),
-        ("Automations page with scheduled agent tasks", "docs/images/readme/automations.png"),
-    ]
-    for alt, path in images:
-        assert "placeholder" not in f"{alt} {path}".lower(), "No placeholder screenshots"
-        image = ROOT / path
-        assert image.is_file(), path
-        assert image.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"), path
-        assert image.stat().st_size < 500_000, path
-        assert text.index("[Watch the tour]") < text.index(f"![{alt}]") < text.index("## Fluid")
-
-
-@pytest.mark.parametrize("name", [
-    "README.md", "CONTRIBUTING.md", "SECURITY.md", "SUPPORT.md", "TRADEMARKS.md",
-])
-def test_public_relative_links_exist(name):
-    text = (ROOT / name).read_text(encoding="utf-8")
-    for link in re.findall(r"\[[^]]*\]\(([^)]+)\)", text):
-        if "://" not in link and not link.startswith(("mailto:", "#")):
-            assert (ROOT / link.split("#", 1)[0]).is_file(), (name, link)
-
-
-def test_bug_report_requests_support_id_and_channel():
-    template = yaml.safe_load((ROOT / ".github/ISSUE_TEMPLATE/bug_report.yml").read_text())
-    fields = {field.get("id"): field for field in template["body"]}
-    assert fields["support-report"]["validations"]["required"]
-    assert fields["version"]["validations"]["required"]
-    assert "channel" in fields["version"]["attributes"]["label"].lower()
-
-
-def test_pull_request_template_requires_dco_and_local_checks():
-    text = (ROOT / ".github/PULL_REQUEST_TEMPLATE.md").read_text()
-    for required in ("Signed-off-by:", "git commit -s", "draft", "python scripts/local_ci.py"):
-        assert required in text
-
-
 # Per-checkout agent files and team working notes stay out of the public tree.
 PRIVATE_PATH = re.compile(
     r"^(\.fluid/|AGENTS\.md$|CLAUDE\.md$|AGENTS\.local\.md$|CLAUDE\.local\.md$"

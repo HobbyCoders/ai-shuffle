@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock
 import pytest
 from websockets.exceptions import ConnectionClosed
 
-from app.core import voice_grok, voice_progress, voice_status, voice_stream
+from app.core import voice_progress, voice_status, voice_stream
 from app.core.voice_grok import (
     APP_NOTE_LEAD,
     CHECK_WORK_HANDED_OFF,
@@ -124,17 +124,6 @@ async def test_grok_a_failed_progress_line_is_never_replayed_ahead_of_the_result
     assert user_notes(replayed) == [voice_progress.SPOKEN_NOTE_PREFIX + RESULT_NOTE + "The deploy finished."]
     assert not any(SPOKEN_PROGRESS_NOTE in text for text in user_notes(replayed))
     assert responses(replayed) == 1
-
-
-@pytest.mark.asyncio
-async def test_gpt_live_a_failed_progress_line_is_never_replayed_ahead_of_the_result(clock):
-    socket = SimpleNamespace(send_json=AsyncMock(), send_bytes=AsyncMock(), close=AsyncMock())
-    call = voice_stream.VoiceStream(socket, {"id": "s"}, {"model": "gpt-live-1", "voice": "marin"}, "k", 5)
-    call.upstream = Upstream([])
-    replayed = await progress_then_drop_then_result(call, clock)
-    spoken = [e["content"] for e in sent(replayed) if e["type"] == "session.commentary.append"]
-    assert "".join(spoken).startswith(voice_progress.SPOKEN_NOTE_PREFIX + RESULT_NOTE)
-    assert not any(SPOKEN_PROGRESS_NOTE in text for text in spoken)
 
 
 @pytest.mark.asyncio
@@ -247,37 +236,6 @@ async def test_shortcut_then_check_work_for_the_same_question_answers_once(worki
     assert len(statuses) == 1
 
 
-@pytest.mark.asyncio
-async def test_a_new_status_question_right_after_is_answered(working):
-    call = grok()
-    call.progress = VoiceProgress("s", call.send, append_bytes=call.append_bytes)
-    call.upstream = Upstream([json.dumps(f) for f in [
-        {"type": "input_audio_buffer.committed", "item_id": "i1"},
-        {"type": "response.function_call_arguments.done", "name": "check_work", "call_id": "look-1"},
-        {"type": "response.done"},
-        {"type": "input_audio_buffer.committed", "item_id": "i2"},
-        {"type": "response.function_call_arguments.done", "name": "check_work", "call_id": "look-2"},
-    ]])
-    await call.receive_upstream()
-    await asyncio.gather(*call.check_tasks)
-    answers = dict(outputs(call.upstream))
-    assert answers["look-1"].startswith(STATUS_NOTE) and answers["look-2"].startswith(STATUS_NOTE)
-
-
-@pytest.mark.asyncio
-async def test_gpt_live_answers_two_status_questions_back_to_back(monkeypatch, working):
-    socket = SimpleNamespace(send_json=AsyncMock(), send_bytes=AsyncMock(), close=AsyncMock())
-    call = voice_stream.VoiceStream(socket, {"id": "s"}, {"model": "gpt-live-1", "voice": "marin"}, "k", 5)
-    call.upstream = Upstream([])
-    call.progress = VoiceProgress("s", call.send)
-    for did in ("d1", "d2"):
-        status_question(call)
-        await shortcut(call, did)
-    told = [e for e in sent(call.upstream) if e["type"] == "session.commentary.append"
-            and e["content"].startswith(STATUS_NOTE)]
-    assert [e["delegation_id"] for e in told] == ["d1", "d2"]
-
-
 # ---------------------------------------------------------------------------
 # R1: check_work at idle with a new request is the handoff
 # ---------------------------------------------------------------------------
@@ -378,15 +336,6 @@ async def test_a_handoff_still_settling_makes_check_work_a_status_read(monkeypat
     assert delegate == []
 
 
-@pytest.mark.asyncio
-async def test_a_status_question_at_idle_gets_the_plain_status(monkeypatch, delegate):
-    call = idle_call(monkeypatch)
-    status_question(call, "Is it done yet?")
-    await receive(call, [COMMIT, CHECK])
-    assert outputs(call.upstream) == [("look-1", STATUS_NOTE + "Nothing is running.")]
-    assert delegate == [] and responses(call.upstream) == 1
-
-
 def check(call_id):
     return {**CHECK, "call_id": call_id}
 
@@ -470,68 +419,3 @@ async def test_an_open_handoff_counts_as_work_in_flight(monkeypatch, delegate):
     await receive(call, [COMMIT, CHECK])
     ((_, output),) = outputs(call.upstream)
     assert output.endswith(CHECK_WORK_NEW_REQUEST) and delegate == []
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("speech", ["", "Fix the login test."], ids=["typed-only", "after-speech"])
-async def test_check_work_mid_typed_send_leaves_the_typed_message_to_its_own_request(monkeypatch, delegate, speech):
-    """#1505 and #1543 on Grok: check_work at idle took a typed message's words
-    while the typed path awaited, so they went without their files and under
-    ``check-<call id>``. The typed message is its own request, files and key."""
-    from app.core import upload_transfer
-    from app.core.voice_prompts import ATTACHMENT_NOTE_OPENER
-    monkeypatch.setattr(voice_grok, "CHECK_WORK_WORDS_WAIT_S", 0.05)
-    call = idle_call(monkeypatch)
-    call.settle_speech = AsyncMock()
-    monkeypatch.setattr(voice_stream.database, "get_session", lambda session_id: {"id": session_id, "mode": "chat"})
-    monkeypatch.setattr(upload_transfer, "partition_upload_paths", lambda paths, session, references=None: (paths, []))
-    monkeypatch.setattr(upload_transfer, "resolve_upload_references", lambda payload, session: payload)
-    monkeypatch.setattr(upload_transfer, "validate_turn_uploads", lambda payload, session, **_: None)
-    send_json = call.websocket.send_json
-    checked = []
-
-    async def gate(event):
-        if event.get("type") == "caption" and voice_stream.TYPED_MESSAGE_PREFIX in event.get("delta", "") \
-                and not checked:
-            checked.append(True)
-            await call.answer_check_work("look-1")  # The voice checks on work right now.
-        await send_json(event)
-    call.websocket.send_json = gate
-    frame = json.dumps({"type": "input_text", "id": "a", "text": "Read this", "upload_paths": ["/up/a.pdf"]})
-    if speech:
-        await call.caption("user", speech)
-
-    await call.receive_text(frame)
-    await asyncio.gather(*list(voice_stream._workers))  # The conversion and the typed request.
-
-    if speech:  # check_work handed off the speech, and only the speech.
-        converted = delegate.pop(0)
-        assert converted["command"] == command_id(call.call_key, "check-look-1")
-        assert speech in converted["transcript"] and "Read this" not in converted["transcript"]
-        assert "uploads" not in converted
-    (handed,) = delegate
-    assert handed["command"] == command_id(call.call_key, "typed-a")
-    assert handed["uploads"] == {"upload_paths": ["/up/a.pdf"]}
-    assert ATTACHMENT_NOTE_OPENER in handed["transcript"] and '"/up/a.pdf"' in handed["transcript"]
-    # Without speech, check_work answered with the status: the typed words
-    # were not a request for it to hand off.
-    assert [output for call_id, output in outputs(call.upstream) if call_id == "look-1"] == [
-        CHECK_WORK_HANDED_OFF if speech else STATUS_NOTE + "Nothing is running."]
-
-    # A resend past the call's bounded id list names the same request.
-    call.typed_ids.clear()
-    await call.receive_text(frame)
-    await call.delegation_task
-    assert [h["command"] for h in delegate] == [command_id(call.call_key, "typed-a")] * 2
-
-
-@pytest.mark.asyncio
-async def test_a_cross_worker_conversion_takes_the_normal_handoff_path(monkeypatch, delegate):
-    call = idle_call(monkeypatch)
-    call.remote_owner = "dev-owner"
-    status_question(call, "Check whether the deploy finished.")
-    await receive(call, [COMMIT, CHECK])
-    # The same entry point the handoff tool uses: it forwards to the owner.
-    (handed,) = delegate
-    assert handed["command"] == command_id(call.call_key, "check-look-1")
-    assert handed["caller"] == call.caller

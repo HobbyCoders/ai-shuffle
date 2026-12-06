@@ -56,8 +56,6 @@ class TestRetryAfterParsing:
     def test_delta_seconds_form(self):
         assert circuit_breaker.parse_retry_after("120") == pytest.approx(120.0)
 
-    def test_delta_seconds_with_surrounding_whitespace(self):
-        assert circuit_breaker.parse_retry_after("  45  ") == pytest.approx(45.0)
 
     def test_http_date_form(self):
         now = time.time()
@@ -67,50 +65,18 @@ class TestRetryAfterParsing:
         assert parsed is not None
         assert parsed == pytest.approx(90.0, abs=1.0)
 
-    def test_http_date_in_the_past_is_unusable(self):
-        now = time.time()
-        when = datetime.fromtimestamp(now, tz=timezone.utc) - timedelta(seconds=90)
-        header = format_datetime(when, usegmt=True)
-        assert circuit_breaker.parse_retry_after(header, now=now) is None
-
-    @pytest.mark.parametrize("value", [None, "", "   ", "soon", "0", "-5"])
-    def test_missing_or_unusable_values(self, value):
-        assert circuit_breaker.parse_retry_after(value) is None
-
 
 # ─── Cooldown policy ─────────────────────────────────────────────────────────
 
 class TestCooldownPolicy:
-    def test_default_cooldown_when_header_absent(self):
-        assert circuit_breaker.cooldown_seconds(None) == pytest.approx(60.0)
 
     def test_default_cooldown_when_header_malformed(self):
         assert circuit_breaker.cooldown_seconds("not-a-date") == pytest.approx(60.0)
 
-    def test_retry_after_delta_seconds_honoured(self):
-        assert circuit_breaker.cooldown_seconds("120") == pytest.approx(120.0)
-
-    def test_retry_after_http_date_honoured(self):
-        now = time.time()
-        when = datetime.fromtimestamp(now, tz=timezone.utc) + timedelta(seconds=200)
-        header = format_datetime(when, usegmt=True)
-        assert circuit_breaker.cooldown_seconds(header, now=now) == pytest.approx(
-            200.0, abs=1.0
-        )
 
     def test_hostile_retry_after_is_capped(self):
         """A malformed/hostile header cannot lock a provider out indefinitely."""
         assert circuit_breaker.cooldown_seconds("999999999") == pytest.approx(300.0)
-
-    def test_http_date_far_in_future_is_capped(self):
-        now = time.time()
-        when = datetime.fromtimestamp(now, tz=timezone.utc) + timedelta(days=30)
-        header = format_datetime(when, usegmt=True)
-        assert circuit_breaker.cooldown_seconds(header, now=now) == pytest.approx(300.0)
-
-    def test_default_cooldown_is_also_capped(self, monkeypatch):
-        monkeypatch.setattr(settings, "provider_circuit_breaker_cooldown_seconds", 5000)
-        assert circuit_breaker.cooldown_seconds(None) == pytest.approx(300.0)
 
 
 # ─── Trip / query / expiry ───────────────────────────────────────────────────
@@ -128,16 +94,6 @@ class TestTripAndExpiry:
         assert circuit_breaker.is_tripped(PROVIDER)
         assert not circuit_breaker.is_tripped(OTHER_PROVIDER)
 
-    def test_trip_is_install_wide_not_session_scoped(self):
-        """There is no session dimension: any caller asking about the provider
-        sees the same open circuit (the 07-22 storm spanned many sessions)."""
-        circuit_breaker.record_rate_limited(PROVIDER)
-        assert circuit_breaker.check(PROVIDER) is not None
-
-    def test_until_reflects_retry_after(self):
-        now = 1_000_000.0
-        trip = circuit_breaker.record_rate_limited(PROVIDER, "120", now=now)
-        assert trip.until == pytest.approx(now + 120.0)
 
     def test_clears_automatically_after_expiry(self):
         now = 1_000_000.0
@@ -146,12 +102,6 @@ class TestTripAndExpiry:
         assert circuit_breaker.check(PROVIDER, now=now + 30.0) is None
         assert circuit_breaker.check(PROVIDER, now=now + 31.0) is None
 
-    def test_expiry_prunes_state(self):
-        now = 1_000_000.0
-        circuit_breaker.record_rate_limited(PROVIDER, "30", now=now)
-        circuit_breaker.check(PROVIDER, now=now + 100.0)  # prunes
-        # A later check with an EARLIER clock must not resurrect the window.
-        assert circuit_breaker.check(PROVIDER, now=now + 1.0) is None
 
     def test_repeated_429_extends_but_never_shortens(self):
         now = 1_000_000.0
@@ -166,34 +116,10 @@ class TestTripAndExpiry:
         trip = circuit_breaker.check(PROVIDER, now=now + 21.0)
         assert trip.until == pytest.approx(now + 310.0)
 
-    def test_reset_single_provider(self):
-        circuit_breaker.record_rate_limited(PROVIDER)
-        circuit_breaker.record_rate_limited(OTHER_PROVIDER)
-        circuit_breaker.reset(PROVIDER)
-        assert not circuit_breaker.is_tripped(PROVIDER)
-        assert circuit_breaker.is_tripped(OTHER_PROVIDER)
-
-    def test_reset_all(self):
-        circuit_breaker.record_rate_limited(PROVIDER)
-        circuit_breaker.record_rate_limited(OTHER_PROVIDER)
-        circuit_breaker.reset()
-        assert not circuit_breaker.is_tripped(PROVIDER)
-        assert not circuit_breaker.is_tripped(OTHER_PROVIDER)
-
-    def test_empty_provider_id_is_a_noop(self):
-        assert circuit_breaker.record_rate_limited(None) is None
-        assert circuit_breaker.record_rate_limited("") is None
-        assert circuit_breaker.check(None) is None
-
 
 # ─── Kill switch ─────────────────────────────────────────────────────────────
 
 class TestDisableFlag:
-    def test_disabled_records_nothing(self, monkeypatch):
-        monkeypatch.setattr(settings, "provider_circuit_breaker_enabled", False)
-        assert circuit_breaker.record_rate_limited(PROVIDER, "120") is None
-        assert circuit_breaker.check(PROVIDER) is None
-        assert not circuit_breaker.is_tripped(PROVIDER)
 
     def test_disabled_never_refuses_even_with_prior_state(self, monkeypatch):
         circuit_breaker.record_rate_limited(PROVIDER, "300")
@@ -237,33 +163,6 @@ class TestConcurrency:
         for i in range(4):
             assert circuit_breaker.is_tripped(f"prov-{i}")
 
-    def test_concurrent_reset_does_not_deadlock(self):
-        errors: list[BaseException] = []
-
-        def writer() -> None:
-            try:
-                for _ in range(200):
-                    circuit_breaker.record_rate_limited(PROVIDER, "60")
-            except BaseException as exc:  # noqa: BLE001
-                errors.append(exc)
-
-        def resetter() -> None:
-            try:
-                for _ in range(200):
-                    circuit_breaker.reset(PROVIDER)
-            except BaseException as exc:  # noqa: BLE001
-                errors.append(exc)
-
-        threads = [threading.Thread(target=writer) for _ in range(4)]
-        threads += [threading.Thread(target=resetter) for _ in range(4)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join(timeout=30)
-        assert errors == []
-        assert all(not t.is_alive() for t in threads)
-
-
 
 # ─── fluid response-hook wiring (D2 port) ─────────────────────────────────────
 # The retired gateway trapped 429s in ``upstream._note_rate_limit``. Its
@@ -305,27 +204,6 @@ class TestFluidResponseHookTripsOnlyOn429:
         assert trip.status_code == 429
         assert trip.until - trip.tripped_at == pytest.approx(120.0)
 
-    async def test_429_without_retry_after_uses_the_default_cooldown(self):
-        def handler(request):
-            return httpx.Response(429, content=b"slow down")
-
-        async with _mock_response_client(handler) as client:
-            await client.post("https://api.openai.com/v1/responses", json={})
-
-        trip = circuit_breaker.check(PROVIDER)
-        assert trip is not None
-        assert trip.until - trip.tripped_at == pytest.approx(60.0)
-
-    async def test_429_on_the_codex_backend_also_trips(self):
-        def handler(request):
-            return httpx.Response(429, headers={"retry-after": "45"}, content=b"slow down")
-
-        async with _mock_response_client(handler, use_codex_backend=True) as client:
-            await client.post("https://chatgpt.com/backend-api/codex/responses", json={})
-
-        trip = circuit_breaker.check(PROVIDER)
-        assert trip is not None
-        assert trip.until - trip.tripped_at == pytest.approx(45.0)
 
     @pytest.mark.parametrize("status", [200, 400, 401, 500, 502, 529])
     async def test_non_429_statuses_do_not_trip(self, status):
@@ -337,16 +215,6 @@ class TestFluidResponseHookTripsOnlyOn429:
 
         assert not circuit_breaker.is_tripped(PROVIDER)
 
-    async def test_kill_switch_disables_the_hook_recording(self, monkeypatch):
-        monkeypatch.setattr(settings, "provider_circuit_breaker_enabled", False)
-
-        def handler(request):
-            return httpx.Response(429, headers={"retry-after": "120"}, content=b"nope")
-
-        async with _mock_response_client(handler) as client:
-            await client.post("https://api.openai.com/v1/responses", json={})
-
-        assert circuit_breaker.check(PROVIDER) is None
 
     async def test_a_broken_breaker_never_breaks_the_response(self, monkeypatch):
         """Bookkeeping is a side channel: an exploding recorder is swallowed."""

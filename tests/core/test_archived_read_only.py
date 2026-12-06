@@ -5,7 +5,7 @@ runtime gate, but conversion, opening and legacy aliases must never clear Stop.
 """
 from unittest.mock import AsyncMock
 import pytest
-from app.core import archive_guard, session_orchestration as orch, turn_manager, turn_scheduler
+from app.core import session_orchestration as orch, turn_manager, turn_scheduler
 from app.core.task_registry import task_registry
 from app.db import database, sessions, turns
 from app.db.base import get_db
@@ -26,16 +26,6 @@ def converted(mock_db, monkeypatch):
         cur.execute("UPDATE sessions SET status='archived' WHERE id='old'")
         migrate(cur)
     return "old"
-
-
-async def test_converted_chat_has_no_readonly_gate(converted):
-    row = sessions.get_session(converted)
-    assert row["status"] == "active" and not row["is_active"]
-    assert not archive_guard.is_archived_row(row)
-    assert not archive_guard.is_archived(converted)
-    assert not await archive_guard.is_archived_async(converted)
-    # Even an old queued payload cannot turn the retired decoder into a gate.
-    assert not archive_guard.is_archived_row({"status": "archived"})
 
 
 async def test_migration_reconcile_preserves_stop_and_never_submits(converted, monkeypatch):

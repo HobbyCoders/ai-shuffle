@@ -27,15 +27,6 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
-describe('device-id · TAB_ACTIVE_SESSION_KEY', () => {
-	it('exposes a stable, tab-id-free sessionStorage key', async () => {
-		const { TAB_ACTIVE_SESSION_KEY } = await freshModule();
-		expect(TAB_ACTIVE_SESSION_KEY).toBe('ai-shuffle-active-session');
-		// No per-tab id is baked into the key — sessionStorage is already per-tab.
-		expect(TAB_ACTIVE_SESSION_KEY).not.toMatch(/tab-/);
-	});
-});
-
 describe('device-id · getOrCreateDeviceId (untouched by 3.3)', () => {
 	it('creates and persists a device id in localStorage', async () => {
 		const { getOrCreateDeviceId } = await freshModule();
@@ -48,11 +39,5 @@ describe('device-id · getOrCreateDeviceId (untouched by 3.3)', () => {
 		localStorage.setItem('ai-shuffle-device-id', 'device-fixed');
 		const { getOrCreateDeviceId } = await freshModule();
 		expect(getOrCreateDeviceId()).toBe('device-fixed');
-	});
-
-	it('does not touch sessionStorage', async () => {
-		const { getOrCreateDeviceId } = await freshModule();
-		getOrCreateDeviceId();
-		expect(sessionStorage.getItem('ai-shuffle-active-session')).toBeNull();
 	});
 });

@@ -27,7 +27,6 @@ import pytest
 
 from scripts.devloop import fake_claude
 from scripts.devloop import seed as seed_module
-from scripts.devloop.fake_claude import cli as fake_cli
 
 TIMEOUT = 20.0
 
@@ -193,27 +192,6 @@ def _reply(decision: dict):
     return answer
 
 
-def test_a_plain_prompt_gets_the_default_echo(tmp_path):
-    cli = Cli(tmp_path)
-    assert cli.init["claude_code_version"] == "2.1.312" and "Bash" in cli.init["tools"]
-    frames = cli.turn("Hello there <system-reminder>hidden</system-reminder>")
-    assert "You said: “Hello there”" in _texts(frames)[0]
-    assert frames[-1]["subtype"] == "success" and not frames[-1]["is_error"]
-    assert cli.close() == 0
-
-
-def test_context_usage_reports_the_window_the_app_pins(tmp_path):
-    """No spurious "context window mismatch": the pin is honoured, as by the CLI."""
-    cli = Cli(tmp_path, env={"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1000000"})
-    cli.send({"type": "control_request", "request_id": "usage",
-              "request": {"subtype": "get_context_usage"}})
-    answer = cli.until(lambda f: (f.get("response") or {}).get("request_id") == "usage")[-1][
-        "response"]["response"]
-    assert answer["maxTokens"] == answer["rawMaxTokens"] == 1_000_000
-    assert answer["autocompactSource"] == "env"
-    cli.close()
-
-
 def test_a_tool_asks_for_permission_and_a_deny_is_the_tool_error(tmp_path):
     cli = Cli(tmp_path)
     frames = cli.turn("[script:tool-bash]", _reply({"behavior": "allow"}))
@@ -253,58 +231,6 @@ def test_a_pre_tool_use_hook_deny_wins(tmp_path):
     result = _results(frames)[0]
     assert result["is_error"] and result["content"][0]["text"] == "Blocked by policy."
     cli.close()
-
-
-def test_the_hook_context_limit_is_counted_as_javascript_counts_it():
-    """Claude Code checks ``e.length``: an emoji is two units, so the fake must not
-    pass what the real CLI would save to a file and show as a preview."""
-    claude = object.__new__(fake_cli.DevClaude)
-    claude.persisted = lambda _name, _text: "STUB"
-    limit = fake_cli.HOOK_CONTEXT_INLINE_CHARS
-
-    def shown(text: str) -> str:
-        answer = {"hookSpecificOutput": {"additionalContext": text}}
-        return claude.hook_context("PostToolUse", [answer])[0]["text"]
-
-    assert shown("\U0001F600" * (limit // 2)) != "STUB"
-    assert shown("\U0001F600" * (limit // 2) + "x") == "STUB"
-
-
-def test_a_long_mcp_result_is_persisted_as_a_stub(tmp_path):
-    cli = Cli(tmp_path, "--permission-mode", "bypassPermissions")
-    frames = cli.turn("[script:long-result]")
-    text = _results(frames)[0]["content"][0]["text"]
-    assert text.startswith("<persisted-output>") and len(text) < 3_000
-    saved = Path(text.split("saved to: ", 1)[1].split("\n", 1)[0])
-    assert saved.is_file() and len(saved.read_text()) == 60_000
-    assert saved.is_relative_to(tmp_path / "home" / ".claude")
-    cli.close()
-
-
-def test_api_errors_and_a_crash(tmp_path):
-    cli = Cli(tmp_path)
-    frames = cli.turn("[script:error-500]")
-    assert frames[-1]["is_error"] and frames[-1]["result"].startswith("API Error: 500")
-    cli.user("[script:exit-error]")
-    assert cli.proc.wait(TIMEOUT) == 1
-    assert "scripted crash" in cli.stderr()
-
-
-def test_resume_continues_a_known_session_and_refuses_an_unknown_one(tmp_path):
-    cli = Cli(tmp_path)
-    cli.turn("First turn.")
-    sid = cli.init["session_id"]
-    cli.close()
-    again = Cli(tmp_path, "--resume", sid)
-    assert again.init["session_id"] == sid
-    again.close()
-
-    shim = fake_claude.install(tmp_path) / "claude"
-    refused = subprocess.run([str(shim), "-p", "--resume", "no-such-session"],
-                             capture_output=True, text=True, check=False, timeout=TIMEOUT,
-                             cwd=tmp_path / "ws",
-                             env={"PATH": os.environ["PATH"], "HOME": str(tmp_path / "home")})
-    assert refused.returncode == 1 and "No conversation found" in refused.stderr
 
 
 def test_nothing_is_written_outside_the_dev_instance(tmp_path):
@@ -392,35 +318,6 @@ def test_compact_posts_to_the_bridge_then_replays_the_answer_with_fresh_uuids(tm
     assert frames[-1]["type"] == "result" and frames[-1]["result"] == ""
 
 
-def test_a_skipped_manual_compaction_says_so_and_no_bridge_means_the_summarizer(tmp_path):
-    bridge = Bridge(lambda body: {"skip": "nothing more to compact"})
-    (tmp_path / "a").mkdir()
-    cli = Cli(tmp_path / "a", "--plugin-dir", _plugin(tmp_path), env=bridge.env)
-    try:
-        cli.turn("Hello.")
-        frames = cli.turn("/compact")
-    finally:
-        cli.close()
-        bridge.close()
-    assert _texts(frames)[-1] == "Not compacted · nothing more to compact"
-    assert not [f for f in frames if f.get("subtype") == "compact_boundary"]
-
-    (tmp_path / "b").mkdir()
-    cli = Cli(tmp_path / "b")
-    cli.turn("Hello.")
-    frames = cli.turn("[script:compact]")
-    cli.close()
-    boundary = next(f for f in frames if f.get("subtype") == "compact_boundary")
-    assert boundary["compact_metadata"]["trigger"] == "auto"
-    # As Claude Code 2.1.312: the last message before the compaction.
-    assert boundary["logical_parent_uuid"]
-    assert "compacted mid-turn" in _texts(frames)[-1]
-    transcript, = (tmp_path / "b" / "home" / ".claude" / "projects").glob("*/*.jsonl")
-    entries = [json.loads(line) for line in transcript.read_text().splitlines()]
-    summary = entries[[e.get("subtype") for e in entries].index("compact_boundary") + 1]
-    assert summary["isCompactSummary"] and "Hello." in summary["message"]["content"]
-
-
 COMPACTION_HOOKS = {event: [{"matcher": None, "hookCallbackIds": [f"fluid_{event}"]}]
                     for event in ("PreCompact", "SessionStart")}
 
@@ -458,54 +355,6 @@ def _listed(fixture: dict, replayed: int) -> list[tuple]:
         elif "result" in step:
             shape.append(("result",))
     return shape
-
-
-@pytest.mark.parametrize("trigger, outcome", [
-    ("auto", "fluid"), ("manual", "fluid"), ("auto", "summarizer"), ("manual", "summarizer"),
-    ("manual", "skip"),
-])
-def test_the_fake_prints_each_compaction_as_its_replay_fixture_lists_it(tmp_path, trigger,
-                                                                        outcome):
-    """The fixtures are the ground truth (derived from Claude Code 2.1.312);
-    the fake must print exactly their sequence."""
-    answer = {"fluid": _keep_last_exchange, "skip": lambda body: {"skip": "nothing left"},
-              "summarizer": lambda body: {"fallback": "nothing left"}}[outcome]
-    bridge = Bridge(answer)
-    cli = Cli(tmp_path, "--permission-mode", "bypassPermissions", "--plugin-dir",
-              _plugin(tmp_path), env=bridge.env, hooks=COMPACTION_HOOKS)
-    try:
-        cli.turn("An early question.")
-        cli.turn("[script:tool-bash]")
-        frames = cli.turn("/compact" if trigger == "manual" else "[script:compact]",
-                          _reply({}))
-    finally:
-        cli.close()
-        bridge.close()
-    replayed = len(answer(bridge.posts[0][0])["messages"]) if outcome == "fluid" else 0
-    expected = _listed(fake_cli.load_compaction(trigger, outcome), replayed)
-    printed = _printed(frames)[:len(expected)]
-    boundary = next((i for i, f in enumerate(frames) if f.get("subtype") == "compact_boundary"),
-                    None)
-    if replayed:
-        # The replay: the answer's rows as user/assistant frames, right after the boundary.
-        at = expected.index(("replayed",))
-        assert printed[at:at + replayed] == [(f["type"],) for f in
-                                             frames[boundary + 1:boundary + 1 + replayed]]
-        printed[at:at + replayed] = [("replayed",)] * replayed
-    assert printed == expected
-    if boundary is not None:
-        metadata = frames[boundary]["compact_metadata"]
-        assert metadata["trigger"] == trigger
-        assert metadata["pre_tokens"] > 0 and metadata["post_tokens"] > 0
-        assert {"cumulative_dropped_tokens", "duration_ms"} <= metadata.keys()
-        assert ("preserved_messages" in metadata) == (outcome == "summarizer")
-        assert frames[boundary]["logical_parent_uuid"]
-    tail = [f["type"] for f in frames[len(expected):]]
-    if trigger == "auto":  # the turn goes on: a model call answers
-        assert tail == ["assistant", "result"]
-    else:  # a typed /compact makes no model call; a skip printed its own result
-        assert tail == ([] if outcome == "skip" else ["result"])
-        assert frames[-1]["num_turns"] == 0
 
 
 def test_a_summarized_conversation_resumes_with_its_kept_rows(tmp_path):

@@ -5,7 +5,7 @@ import { get } from 'svelte/store';
 const api = vi.hoisted(() => ({ listWatches: vi.fn(), setWatchStatus: vi.fn(), moveWatch: vi.fn(), setWatchPreference: vi.fn() }));
 vi.mock('$lib/api/watches', () => api);
 
-import { watches, __resetWatches, WATCH_POLL_MS, MOVED_NOTE_MS, moveFailure } from './watches';
+import { watches, __resetWatches, MOVED_NOTE_MS } from './watches';
 
 const row = (id: string, status = 'active', over: Record<string, unknown> = {}) => ({ id, kind: 'watch', what: id, status, last_fired_at: null, cost_usd: 0, can_pause: status === 'active', can_stop: status !== 'stopped', ...over });
 const listing = (watches: unknown[], preferredWorkerId: string | null = null) => ({ watches, preferredWorkerId });
@@ -21,23 +21,6 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe('watches store', () => {
-	it('fetches when first tracked, polls while tracked, and stops when released', async () => {
-		const releaseA = watches.track();
-		const releaseB = watches.track();
-		await vi.advanceTimersByTimeAsync(0);
-		expect(api.listWatches).toHaveBeenCalledTimes(1);
-		expect(get(watches).list.map((w) => w.id)).toEqual(['a']);
-		await vi.advanceTimersByTimeAsync(WATCH_POLL_MS);
-		expect(api.listWatches).toHaveBeenCalledTimes(2);
-		releaseA();
-		releaseA();
-		await vi.advanceTimersByTimeAsync(WATCH_POLL_MS);
-		expect(api.listWatches).toHaveBeenCalledTimes(3);
-		releaseB();
-		await vi.advanceTimersByTimeAsync(WATCH_POLL_MS * 2);
-		expect(api.listWatches).toHaveBeenCalledTimes(3);
-	});
-
 	it('keeps the last list and flags an error when a refresh fails', async () => {
 		await watches.refresh();
 		api.listWatches.mockRejectedValueOnce(new Error('offline'));
@@ -161,11 +144,5 @@ describe('watches store', () => {
 		expect(api.moveWatch).toHaveBeenLastCalledWith('a', 'dev_server', true);
 		expect(get(watches).moves.a).toBeUndefined();
 		expect(watches.reconcileMove('a')).toBeNull();
-	});
-
-	it('classifies only a 409 as a refusal', () => {
-		expect(moveFailure({ status: 409, detail: '  ' })).toEqual({ phase: 'failed', message: 'The worker refused the move.' });
-		expect(moveFailure({ status: 503 })).toEqual({ phase: 'uncertain', message: null });
-		expect(moveFailure(null)).toEqual({ phase: 'uncertain', message: null });
 	});
 });

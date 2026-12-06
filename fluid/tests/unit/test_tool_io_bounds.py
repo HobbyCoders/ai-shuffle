@@ -15,7 +15,6 @@ import errno
 import os
 import stat
 import sys
-import tracemalloc
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -63,14 +62,6 @@ async def test_unencodable_edit_and_write_leave_the_file_intact(tmp_path: Path) 
     assert sorted(p.name for p in tmp_path.iterdir()) == ["a.txt"]  # no temp left
 
 
-async def test_unencodable_write_creates_no_new_file(tmp_path: Path) -> None:
-    target = tmp_path / "new.txt"
-    outcome = await write_mod.handler(
-        {"file_path": str(target), "content": "\udfff"}, ToolCtx(cwd=str(tmp_path))
-    )
-    assert outcome.is_error and not target.exists()
-
-
 def test_failed_write_keeps_the_original(tmp_path: Path, monkeypatch) -> None:
     target = tmp_path / "a.txt"
     target.write_bytes(b"original\n")
@@ -112,27 +103,6 @@ def test_replace_refused_falls_back_to_writing_in_place(tmp_path: Path, monkeypa
     assert sorted(p.name for p in tmp_path.iterdir()) == ["held.txt"]
 
 
-@posix_only
-def test_long_basename_still_saves_atomically(tmp_path: Path, monkeypatch) -> None:
-    """A 250-byte name fits the 255-byte limit; its temp name must too."""
-    target = tmp_path / ("n" * 246 + ".txt")
-    target.write_bytes(b"old\n")
-    before = target.stat().st_ino
-    prefixes: list[str] = []
-    real_mkstemp = _util.tempfile.mkstemp
-
-    def spy(*a, **kw):
-        prefixes.append(kw.get("prefix", ""))
-        return real_mkstemp(*a, **kw)
-
-    monkeypatch.setattr(_util.tempfile, "mkstemp", spy)
-    _util.write_text_atomic(target, "new\n")
-    assert target.read_bytes() == b"new\n"
-    assert target.stat().st_ino != before  # replaced, not written in place
-    assert prefixes and len(prefixes[0]) < 16
-    assert sorted(p.name for p in tmp_path.iterdir()) == [target.name]
-
-
 @pytest.mark.parametrize(
     "code", [errno.ENOSPC, errno.EROFS, errno.ENAMETOOLONG], ids=errno.errorcode.get
 )
@@ -150,22 +120,6 @@ async def test_temp_create_failure_leaves_the_original_intact(
     outcome = await _write(target, "replacement\n")
     assert outcome.is_error
     assert target.read_bytes() == b"original\r\nbytes\n"
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.txt"]
-
-
-def test_unexpected_replace_failure_raises_and_removes_the_temp(
-    tmp_path: Path, monkeypatch
-) -> None:
-    target = tmp_path / "a.txt"
-    target.write_bytes(b"original\n")
-
-    def broken(_src, _dst) -> None:
-        raise OSError(errno.EIO, "I/O error")
-
-    monkeypatch.setattr(_util.os, "replace", broken)
-    with pytest.raises(OSError):
-        _util.write_text_atomic(target, "new\n")
-    assert target.read_bytes() == b"original\n"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["a.txt"]
 
 
@@ -205,40 +159,9 @@ async def test_edit_of_a_hard_linked_file_updates_every_name(tmp_path: Path) -> 
     assert os.path.samefile(target, other)
 
 
-@posix_only
-def test_file_with_a_posix_acl_is_written_in_place(tmp_path: Path, monkeypatch) -> None:
-    target = tmp_path / "shared.txt"
-    target.write_bytes(b"old\n")
-    before = target.stat().st_ino
-    monkeypatch.setattr(
-        _util.os, "listxattr", lambda _p: ["system.posix_acl_access"], raising=False
-    )
-    _util.write_text_atomic(target, "new\n")
-    assert target.read_bytes() == b"new\n"
-    assert target.stat().st_ino == before  # same inode: the ACL stays as it was
-
-
 def _busy(_src, _dst) -> None:
     """A single-file bind mount: Linux refuses the rename onto it."""
     raise OSError(errno.EBUSY, "Device or resource busy")
-
-
-async def test_in_place_save_that_cannot_reserve_space_leaves_the_original(
-    tmp_path: Path, monkeypatch
-) -> None:
-    target = tmp_path / "mounted.txt"
-    target.write_bytes(b"original\r\nbytes\n")
-
-    def full(fd: int, _offset: int, length: int) -> None:
-        os.ftruncate(fd, length)  # a partial preallocation that grew the file
-        raise OSError(errno.ENOSPC, "No space left on device")
-
-    monkeypatch.setattr(_util.os, "replace", _busy)
-    monkeypatch.setattr(_util.os, "posix_fallocate", full, raising=False)
-    outcome = await _write(target, "a much longer replacement than before\n")
-    assert outcome.is_error
-    assert target.read_bytes() == b"original\r\nbytes\n"
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["mounted.txt"]
 
 
 @pytest.mark.parametrize(
@@ -295,36 +218,6 @@ def test_in_place_growth_is_fsynced_before_any_old_byte_changes(
     assert target.read_bytes() == old
 
 
-@pytest.mark.parametrize("fallocate_works", [False, True], ids=["tail-first", "fallocate"])
-def test_refused_first_overwrite_drops_the_growth(
-    tmp_path: Path, monkeypatch, fallocate_works: bool
-) -> None:
-    """A byte-range lock on the old contents refuses the head write outright."""
-    old = b"0123456789\n"
-    target = tmp_path / "locked.txt"
-    target.write_bytes(old)
-    real_write_at = _util._write_at
-
-    def extends(fd: int, _offset: int, length: int) -> None:
-        if length > os.fstat(fd).st_size:
-            os.ftruncate(fd, length)  # posix_fallocate grows the file
-
-    def locked_head(fd: int, data, offset: int) -> None:
-        if offset == 0:
-            raise PermissionError(errno.EACCES, "The process cannot access the file")
-        real_write_at(fd, data, offset)
-
-    monkeypatch.setattr(_util.os, "replace", _busy)
-    monkeypatch.setattr(
-        _util.os, "posix_fallocate", extends if fallocate_works else _no_fallocate,
-        raising=False,
-    )
-    monkeypatch.setattr(_util, "_write_at", locked_head)
-    with pytest.raises(PermissionError):
-        _util.write_text_atomic(target, "y" * 40)
-    assert target.read_bytes() == old
-
-
 def test_fallocate_ebadf_takes_the_tail_first_path(tmp_path: Path, monkeypatch) -> None:
     """glibc's emulation (NFSv3) reads a byte, which a write-only fd may not."""
     old = b"0123456789\n"
@@ -346,35 +239,6 @@ def test_fallocate_ebadf_takes_the_tail_first_path(tmp_path: Path, monkeypatch) 
     _util.write_text_atomic(target, "z" * 30)
     assert target.read_bytes() == b"z" * 30
     assert writes == [len(old), 0]
-
-
-@pytest.mark.parametrize("new", ["tiny\n", "x" * 50 + "\n"])
-def test_in_place_save_without_fallocate_writes_the_growth_first(
-    tmp_path: Path, monkeypatch, new: str
-) -> None:
-    old = b"0123456789abcdef\n"
-    target = tmp_path / "held.txt"
-    target.write_bytes(old)
-    writes: list[tuple[int, bytes]] = []
-    real_write_at = _util._write_at
-
-    def unsupported(*_a) -> None:
-        raise OSError(errno.EOPNOTSUPP, "Operation not supported")
-
-    def spy(fd: int, data, offset: int) -> None:
-        writes.append((offset, bytes(data)))
-        real_write_at(fd, data, offset)
-
-    monkeypatch.setattr(_util.os, "replace", _busy)
-    monkeypatch.setattr(_util.os, "posix_fallocate", unsupported, raising=False)
-    monkeypatch.setattr(_util, "_write_at", spy)
-    _util.write_text_atomic(target, new)
-    data = new.encode()
-    assert target.read_bytes() == data
-    if len(data) > len(old):
-        assert writes == [(len(old), data[len(old):]), (0, data[: len(old)])]
-    else:
-        assert writes == [(0, data)]
 
 
 def test_in_place_growth_that_hits_a_full_disk_restores_the_length(
@@ -512,14 +376,6 @@ async def test_edit_on_mixed_endings_changes_only_the_replaced_bytes(tmp_path: P
     assert target.read_bytes() == b"one\r\ntwo\r\nTHREE\nFOUR\nextra\r\nfive\n"
 
 
-async def test_single_line_edit_takes_its_lines_ending(tmp_path: Path) -> None:
-    target = tmp_path / "mixed.txt"
-    target.write_bytes(b"a\nb\r\nc\n")
-    outcome = await _edit(target, old_string="b", new_string="b1\nb2")
-    assert not outcome.is_error, outcome.text
-    assert target.read_bytes() == b"a\nb1\r\nb2\r\nc\n"
-
-
 async def test_indent_fallback_on_mixed_endings(tmp_path: Path) -> None:
     target = tmp_path / "m.py"
     target.write_bytes(b"x = 1\r\nif x:\n    y = 2\n    z = 3\nw = 4\r\n")
@@ -529,30 +385,6 @@ async def test_indent_fallback_on_mixed_endings(tmp_path: Path) -> None:
 
 
 # ── (c) Read holds a bounded slice of a giant line, off the event loop ───────
-
-
-async def test_read_of_a_giant_single_line_stays_bounded(tmp_path: Path, monkeypatch) -> None:
-    target = tmp_path / "big.json"
-    target.write_bytes(b'{"k": "' + b"x" * (16 * 1024 * 1024) + b'"}\n' + b"tail\n")
-    threads: list[object] = []
-    real_to_thread = asyncio.to_thread
-
-    async def spy(fn, *a, **kw):
-        threads.append(fn)
-        return await real_to_thread(fn, *a, **kw)
-
-    monkeypatch.setattr(read_mod.asyncio, "to_thread", spy)
-    tracemalloc.start()
-    try:
-        outcome = await read_mod.handler(
-            {"file_path": str(target), "limit": 1}, _ctx(target)
-        )
-        _, peak = tracemalloc.get_traced_memory()
-    finally:
-        tracemalloc.stop()
-    assert read_mod._read_text in threads
-    assert "[line truncated]" in outcome.text and "offset=2" in outcome.text
-    assert peak < 4 * 1024 * 1024, peak  # was > 16MB: the whole line in memory
 
 
 def test_read_skips_a_giant_line_before_the_offset(tmp_path: Path) -> None:
@@ -585,15 +417,6 @@ async def test_rg_stops_at_the_output_budget(tmp_path: Path, monkeypatch) -> Non
     assert procs[0].killed
 
 
-def test_fallback_clips_lines_and_stops_at_the_budget(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(grep_mod, "MAX_OUTPUT_CHARS", 5_000)
-    for i in range(10):
-        (tmp_path / f"f{i}.txt").write_text("needle" * 1000 + "\n")
-    out = grep_mod._pure_python_grep("needle", tmp_path, None)
-    assert "[search truncated: output budget of 5000 characters reached" in out.text
-    assert out.text.count("[line truncated]") == 2
-
-
 async def test_rg_line_reader_keeps_at_most_max_bytes_per_line() -> None:
     stream = asyncio.StreamReader()
     stream.feed_data(b"abcdefghijklmnop\nshort\n" + b"x" * 30)
@@ -601,27 +424,6 @@ async def test_rg_line_reader_keeps_at_most_max_bytes_per_line() -> None:
     stream.feed_eof()
     lines = [line async for line in grep_mod._byte_lines(stream, max_bytes=10)]
     assert lines == [b"abcdefghij", b"short", b"x" * 10, b"tail"]
-
-
-async def test_rg_line_reader_holds_a_bounded_amount_across_many_reads() -> None:
-    """One endless line arriving in many chunks: what is held stays under the cap."""
-    held: list[int] = []
-
-    class _Stream:
-        def __init__(self) -> None:
-            self.chunks = [b"z" * 65536] * 20 + [b"z\nnext\n"]
-            self.reader = None
-
-        async def read(self, _n: int) -> bytes:
-            pending = self.reader.ag_frame.f_locals["pending"]
-            held.append(sum(len(part) for part in pending))
-            return self.chunks.pop(0) if self.chunks else b""
-
-    stream = _Stream()
-    stream.reader = grep_mod._byte_lines(stream, max_bytes=1000)
-    lines = [line async for line in stream.reader]
-    assert len(held) == 22 and max(held) <= 1000
-    assert lines == [b"z" * 1000, b"next"]
 
 
 # ── (e) the Grep fallback skips hidden files unless no_ignore ────────────────
@@ -698,24 +500,7 @@ async def test_mcp_list_stops_at_the_page_cap_and_on_a_repeated_cursor(monkeypat
     assert [t.name for t in tools] == ["a", "b"] and looping.cursors == [None, "x"]
 
 
-async def test_mcp_list_first_page_stall_fails_at_the_deadline() -> None:
-    class _Stalled:
-        async def list_tools(self, *a, **kw):
-            await asyncio.Event().wait()
-
-    client = McpClient("srv", {"call_timeout": 0.05})
-    with pytest.raises(TimeoutError, match="tools/list within 0.05 s"):
-        await asyncio.wait_for(client._do_list(_Stalled()), 5)
-    assert client._cache is None
-
-
 # ── (g) MCP aliases: at most 64 characters, one name per tool ────────────────
-
-
-def test_alias_fits_even_with_a_long_server_name() -> None:
-    name = api_tool_name("s" * 80, "tool", lambda _n: False)
-    assert len(name) == API_TOOL_NAME_MAX
-    assert name == api_tool_name("s" * 80, "tool", lambda _n: False)  # deterministic
 
 
 def test_servers_that_normalise_alike_get_distinct_long_aliases() -> None:

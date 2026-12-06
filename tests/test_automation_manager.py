@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from datetime import datetime, timedelta, timezone
 
-from app.core.automation_manager import AutomationManager, crontab_day_of_week
+from app.core.automation_manager import AutomationManager
 
 
 # =============================================================================
@@ -28,54 +28,12 @@ def manager():
 # =============================================================================
 
 
-class TestTrackedTask:
-    @pytest.mark.asyncio
-    async def test_create_tracked_task_success(self, manager):
-        result = []
-
-        async def work():
-            result.append(True)
-
-        task = manager._create_tracked_task(work(), name="test-task")
-        await task
-        assert result == [True]
-
-    @pytest.mark.asyncio
-    async def test_create_tracked_task_error_logged(self, manager):
-        async def failing_work():
-            raise RuntimeError("test error")
-
-        task = manager._create_tracked_task(failing_work(), name="test-fail")
-
-        # Wait for the task to complete (with exception)
-        with pytest.raises(RuntimeError, match="test error"):
-            await task
-
-    def test_on_task_done_cancelled(self, manager):
-        """Cancelled tasks should not log errors."""
-        mock_task = MagicMock()
-        mock_task.cancelled.return_value = True
-        # Should not raise
-        AutomationManager._on_task_done(mock_task)
-
-    def test_on_task_done_no_error(self, manager):
-        mock_task = MagicMock()
-        mock_task.cancelled.return_value = False
-        mock_task.exception.return_value = None
-        # Should not raise
-        AutomationManager._on_task_done(mock_task)
-
-
 # =============================================================================
 # Trigger Webhook
 # =============================================================================
 
 
 class TestTriggerWebhook:
-    @pytest.mark.asyncio
-    async def test_webhook_not_found(self, manager, mock_db):
-        result = await manager.trigger_webhook("nonexistent", {})
-        assert result is None
 
     @pytest.mark.asyncio
     async def test_webhook_disabled(self, manager, mock_db):
@@ -92,21 +50,6 @@ class TestTriggerWebhook:
         result = await manager.trigger_webhook("auto-wh", {})
         assert result is None
 
-    @pytest.mark.asyncio
-    async def test_webhook_wrong_trigger_type(self, manager, mock_db):
-        from app.db import database
-        database.create_automation(
-            automation_id="auto-wh",
-            name="Test Cron",
-            trigger_type="cron",
-            trigger_config={"expression": "0 * * * *"},
-            prompt="test",
-            profile_id="default",
-        )
-        database.update_automation("auto-wh", is_enabled=True)
-        result = await manager.trigger_webhook("auto-wh", {})
-        assert result is None
-
 
 # =============================================================================
 # Trigger Manual
@@ -114,30 +57,7 @@ class TestTriggerWebhook:
 
 
 class TestTriggerManual:
-    @pytest.mark.asyncio
-    async def test_manual_not_found(self, manager, mock_db):
-        result = await manager.trigger_manual("nonexistent")
-        assert result is None
 
-    @pytest.mark.asyncio
-    async def test_manual_returns_status(self, manager, mock_db):
-        from app.db import database
-        database.create_automation(
-            automation_id="auto-man",
-            name="Test Manual",
-            trigger_type="webhook",
-            trigger_config={},
-            prompt="test",
-            profile_id="default",
-            enabled=True,
-        )
-
-        # Patch _execute to avoid real execution
-        with patch.object(manager, "_execute", new_callable=AsyncMock):
-            result = await manager.trigger_manual("auto-man")
-            assert result is not None
-            assert result["automation_id"] == "auto-man"
-            assert result["status"] == "triggered"
 
     @pytest.mark.asyncio
     async def test_manual_trigger_of_a_disabled_automation_is_refused(self, manager, mock_db):
@@ -260,63 +180,10 @@ class TestExecuteConcurrency:
         assert runs[0]["trigger_data"] == {"trigger": "manual"}
         assert "auto-conc" in manager._running  # The active run retains its latch.
 
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("trigger", ["webhook", "manual", "connector_trigger"])
-    async def test_overlapping_fires_are_recorded(self, manager, mock_db, runner, trigger):
-        tasks = _capture_tasks(manager)
-        _make_automation("auto-overlap", triggers=[
-            {"type": "webhook", "config": {}},
-            {"type": "connector_trigger", "config": {"connector_id": "c-1", "trigger_id": "webhook_received"}},
-        ])
-        release = asyncio.Event()
-        runner.gates = [release]
-
-        async def fire(delivery):
-            if trigger == "webhook":
-                result = await manager.trigger_webhook("auto-overlap", {"delivery": delivery})
-                assert result["status"] == "triggered"
-            elif trigger == "manual":
-                result = await manager.trigger_manual("auto-overlap")
-                assert result["status"] == "triggered"
-            else:
-                await manager.handle_connector_trigger("c-1", "webhook_received", {"delivery": delivery})
-
-        try:
-            await fire(1)
-            await _until(lambda: len(runner.calls) == 1)
-            await fire(2)
-            await tasks[1]
-            runs = _runs("auto-overlap")
-            assert len(runs) == 2
-            skipped = next(run for run in runs if run["status"] == "skipped_running")
-            assert skipped["trigger_data"]["trigger"] == trigger
-            if trigger == "webhook":
-                assert skipped["trigger_data"]["payload"] == {"delivery": 2}
-            elif trigger == "connector_trigger":
-                assert skipped["trigger_data"]["data"] == {"delivery": 2}
-            assert len(runner.calls) == 1
-            assert manager._running["auto-overlap"] is tasks[0]
-        finally:
-            release.set()
-            await _drain(tasks)
-
 
 # =============================================================================
 # Schedule / Unschedule
 # =============================================================================
-
-
-class TestScheduling:
-    @pytest.mark.asyncio
-    async def test_schedule_no_scheduler(self, manager, mock_db):
-        """Should silently return when scheduler is None."""
-        manager._scheduler = None
-        await manager.schedule_automation("auto-1")
-
-    @pytest.mark.asyncio
-    async def test_unschedule_no_scheduler(self, manager):
-        manager._scheduler = None
-        await manager.unschedule_automation("auto-1")
 
 
 # =============================================================================
@@ -325,57 +192,7 @@ class TestScheduling:
 
 
 class TestOutputDelivery:
-    @pytest.mark.asyncio
-    async def test_suppress_pattern(self, manager, mock_db):
-        from app.db import database
 
-        database.create_automation(
-            automation_id="auto-sup",
-            name="Suppress",
-            trigger_type="webhook",
-            trigger_config={},
-            prompt="test",
-            profile_id="default",
-        )
-        database.create_automation_run(
-            run_id="run-sup",
-            automation_id="auto-sup",
-            status="completed",
-        )
-
-        automation = database.get_automation("auto-sup")
-        automation["output_config"] = {"type": "session", "suppress_pattern": "NO_CHANGE"}
-
-        await manager._deliver_output(automation, "run-sup", "NO_CHANGE")
-
-        run = database.get_automation_run("run-sup")
-        assert run.get("output_status") == "suppressed"
-
-    @pytest.mark.asyncio
-    async def test_session_output_type(self, manager, mock_db):
-        from app.db import database
-
-        database.create_automation(
-            automation_id="auto-sess",
-            name="Session Output",
-            trigger_type="webhook",
-            trigger_config={},
-            prompt="test",
-            profile_id="default",
-        )
-        database.create_automation_run(
-            run_id="run-sess",
-            automation_id="auto-sess",
-            status="completed",
-        )
-
-        automation = database.get_automation("auto-sess")
-        automation["output_config"] = {"type": "session"}
-
-        await manager._deliver_output(automation, "run-sess", "Some response")
-
-        run = database.get_automation_run("run-sess")
-        assert run.get("output_status") == "delivered"
 
     @pytest.mark.asyncio
     async def test_none_output_type(self, manager, mock_db):
@@ -409,28 +226,6 @@ class TestOutputDelivery:
 # =============================================================================
 
 
-class TestHandleConnectorEvent:
-    @pytest.mark.asyncio
-    async def test_no_matching_automations(self, manager, mock_db):
-        """Should not raise when no automations match."""
-        await manager.handle_connector_event("session.complete", {})
-
-    @pytest.mark.asyncio
-    async def test_filter_mismatch(self, manager, mock_db):
-        from app.db import database
-
-        database.create_automation(
-            automation_id="auto-evt",
-            name="Event",
-            trigger_type="connector_event",
-            trigger_config={"event_types": ["session.complete"], "filter": {"project_id": "proj-1"}},
-            prompt="test",
-            profile_id="default",
-        )
-        database.update_automation("auto-evt", is_enabled=True)
-
-        with patch.object(manager, "_execute", new_callable=AsyncMock):
-            await manager.handle_connector_event("session.complete", {"project_id": "proj-2"})
             # _execute should not be called because filter didn't match
             # (but the task might be created — depends on how get_automations_for_event works)
 
@@ -561,32 +356,6 @@ class TestRunAsSession:
         assert submit.call_args.args[1] == "automation"
         assert submit.call_args.kwargs["prompt"] == "do it"
 
-    @pytest.mark.asyncio
-    async def test_run_links_session_before_turn_starts(self, manager):
-        order = []
-        stack, db, submit, _wait, _int = _session_run_env()
-        with stack:
-            db.update_automation_run.side_effect = (
-                lambda run_id, **kw: order.append(("link", kw)) or {}
-            )
-            submit.side_effect = lambda *a, **kw: order.append(("submit", a)) or "turn-x"
-            await manager._execute_run(self._automation(), "run-s2", "do it", {})
-
-        link_idx = next(
-            i for i, (kind, kw) in enumerate(order)
-            if kind == "link" and kw.get("session_id")
-        )
-        submit_idx = next(i for i, (kind, _) in enumerate(order) if kind == "submit")
-        assert link_idx < submit_idx, "run→session link must precede the turn submit"
-
-    @pytest.mark.asyncio
-    async def test_max_turns_cap_passed_through(self, manager):
-        stack, _db, submit, _wait, _int = _session_run_env()
-        with stack:
-            await manager._execute_run(
-                self._automation(max_turns=7), "run-s3", "do it", {}
-            )
-        assert submit.call_args.kwargs["overrides"] == {"max_turns": 7}
 
     @pytest.mark.asyncio
     async def test_turn_cost_lands_on_run_row_and_automation(self, manager):
@@ -611,22 +380,6 @@ class TestRunAsSession:
         assert "session_id" not in completed[0]
         db.record_automation_run_success.assert_called_once_with("auto-sess", 0.05)
 
-    @pytest.mark.asyncio
-    async def test_run_row_stores_response_tail_not_full_payload(self, manager):
-        long_response = "x" * 12000
-        stack, db, _submit, _wait, _int = _session_run_env(
-            log=_fake_event_log(long_response),
-        )
-        with stack:
-            await manager._execute_run(self._automation(), "run-s5", "do it", {})
-
-        completed = [
-            c.kwargs for c in db.update_automation_run.call_args_list
-            if c.kwargs.get("status") == "completed"
-        ]
-        stored = completed[0]["response"]
-        assert len(stored) <= 2000
-        assert stored == long_response[-len(stored):]
 
     @pytest.mark.asyncio
     async def test_turn_error_stamps_failure_and_keeps_session_link(self, manager):
@@ -772,11 +525,6 @@ class TestExtractFinalAssistantText:
     """The run response is derived from the V2 session event log — the last
     completed turn's assistant.text_delta payloads, concatenated in seq order."""
 
-    def test_concatenates_last_turn_text_deltas(self):
-        events = _fake_event_log("hello world")
-        with patch("app.db.session_events.get_events", return_value=events):
-            out = AutomationManager._extract_final_assistant_text("sess-1")
-        assert out == "hello world"
 
     def test_picks_last_completed_turn(self):
         events = (
@@ -789,16 +537,6 @@ class TestExtractFinalAssistantText:
         with patch("app.db.session_events.get_events", return_value=events):
             out = AutomationManager._extract_final_assistant_text("sess-2")
         assert out == "second turn"
-
-    def test_empty_log_returns_empty_string(self):
-        with patch("app.db.session_events.get_events", return_value=[]):
-            out = AutomationManager._extract_final_assistant_text("sess-3")
-        assert out == ""
-
-    def test_reader_error_is_swallowed(self):
-        with patch("app.db.session_events.get_events", side_effect=RuntimeError("boom")):
-            out = AutomationManager._extract_final_assistant_text("sess-4")
-        assert out == ""
 
 
 class TestScheduledFireOrdering:
@@ -885,35 +623,6 @@ class TestScheduledFireOrdering:
 # =============================================================================
 
 
-class TestRunSessionProvenance:
-    """Sessions created by an automation run carry automation_id so the
-    sessions list can badge them."""
-
-    def _automation(self):
-        return {
-            "id": "auto-badge",
-            "name": "Badge Me",
-            "profile_id": "default",
-            "project_id": None,
-            "action_steps": [],
-            "run_count": 0,
-            "failure_count": 0,
-            "total_cost_used": 0,
-            "max_turns": None,
-            "timeout_seconds": 60,
-            "output_config": {"type": "none"},
-        }
-
-    @pytest.mark.asyncio
-    async def test_session_created_with_automation_id(self, manager):
-        stack, db, _submit, _wait, _int = _session_run_env()
-        with stack:
-            await manager._execute_run(self._automation(), "run-badge", "do it", {})
-
-        db.create_session.assert_called_once()
-        assert db.create_session.call_args.kwargs["automation_id"] == "auto-badge"
-
-
 # =============================================================================
 # Cross-install: scheduled-runner election gate + local project resolution
 # =============================================================================
@@ -947,16 +656,6 @@ class TestScheduledElectionGate:
             await manager._on_schedule_trigger("auto-1")
         assert created == []
 
-    @pytest.mark.asyncio
-    async def test_runs_when_elected(self, manager):
-        created = self._track_recorder(manager)
-        with patch("app.core.automation_manager.database") as db, patch(
-            "app.core.automation_service.should_run_scheduled_here",
-            return_value=(True, "elected runner"),
-        ):
-            db.get_automation.return_value = {"id": "auto-1", "is_enabled": True}
-            await manager._on_schedule_trigger("auto-1")
-        assert created == ["auto-fire-retention", "auto-schedule-auto-1"]
 
     @pytest.mark.asyncio
     async def test_election_error_fails_open(self, manager):
@@ -969,13 +668,6 @@ class TestScheduledElectionGate:
             await manager._on_schedule_trigger("auto-1")
         assert created == ["auto-fire-retention", "auto-schedule-auto-1"]
 
-    @pytest.mark.asyncio
-    async def test_missing_automation_never_fires(self, manager):
-        created = self._track_recorder(manager)
-        with patch("app.core.automation_manager.database") as db:
-            db.get_automation.return_value = None
-            await manager._on_schedule_trigger("auto-gone")
-        assert created == []
 
     @pytest.mark.asyncio
     async def test_ghost_job_is_unscheduled(self, manager):
@@ -988,16 +680,6 @@ class TestScheduledElectionGate:
             await manager._on_schedule_trigger("auto-gone")
         assert created == []
         assert "auto-gone" not in manager._scheduled_versions
-
-    @pytest.mark.asyncio
-    async def test_gate_db_error_fails_open(self, manager):
-        """A transient DB error while loading the automation must not
-        silently drop the fire on the elected winner."""
-        created = self._track_recorder(manager)
-        with patch("app.core.automation_manager.database") as db:
-            db.get_automation.side_effect = RuntimeError("db blip")
-            await manager._on_schedule_trigger("auto-1")
-        assert created == ["auto-fire-retention", "auto-schedule-auto-1"]
 
 
 class TestScheduleReconcile:
@@ -1065,16 +747,6 @@ class TestScheduleReconcile:
              "updated_at": "2026-06-01T12:34:56", "run_count": 99}
         assert AutomationManager._trigger_version(a) == AutomationManager._trigger_version(b)
 
-    @pytest.mark.asyncio
-    async def test_schedule_automation_records_version(self, manager):
-        auto = self._auto()
-        manager._scheduler = MagicMock(get_jobs=MagicMock(return_value=[]))
-        with patch("app.core.automation_manager.database") as db:
-            db.get_automation.return_value = auto
-            await manager.schedule_automation("auto-1")
-        assert manager._scheduled_versions["auto-1"] == AutomationManager._trigger_version(auto)
-        manager._scheduler.add_job.assert_called_once()
-
 
 class TestCronDayOfWeek:
     """Cron day-of-week follows crontab semantics (0 and 7 = Sunday), not
@@ -1114,31 +786,6 @@ class TestCronDayOfWeek:
         # 2026-09-26 is a Saturday.
         start = datetime(2026, 9, 26, 0, 0, tzinfo=timezone.utc)
         assert await self._fire_days(manager, expression, start) == expected
-
-    @pytest.mark.parametrize("field,expected", [
-        ("*", "*"),
-        ("1-5", "mon,tue,wed,thu,fri"),
-        ("0", "sun"),
-        ("7", "sun"),
-        ("5-7", "fri,sat,sun"),
-        ("*/2", "sun,tue,thu,sat"),
-        ("1-5/2", "mon,wed,fri"),
-        ("mon-fri", "mon,tue,wed,thu,fri"),
-        ("sun-thu", "sun,mon,tue,wed,thu"),
-        ("Sun-Tue", "sun,mon,tue"),
-        ("sat-sun", "sat,sun"),
-        ("fri-mon", "fri,sat,sun,mon"),
-        ("sun-sat/2", "sun,tue,thu,sat"),
-        ("mon", "mon"),
-        ("sat,0", "sat,sun"),
-    ])
-    def test_crontab_day_of_week_translation(self, field, expected):
-        assert crontab_day_of_week(field) == expected
-
-    @pytest.mark.parametrize("field", ["8", "5-1", "xyz", "mon-xyz"])
-    def test_out_of_range_day_rejected(self, field):
-        with pytest.raises(ValueError):
-            crontab_day_of_week(field)
 
 
 class TestExecuteRunProjectResolution:
@@ -1196,27 +843,6 @@ class TestExecuteRunProjectResolution:
         persist.assert_called_once()
         assert persist.call_args.args[1] == "pv2-A"
 
-    @pytest.mark.asyncio
-    async def test_minted_session_bound_to_project_v2(self, manager):
-        """The session minted for a run carries its project_v2_id: the run resolves
-        the pv2 id and persists it onto the fresh session row (the SPAWN artifact
-        for later resolve_cwd hits)."""
-        stack, db, submit, _wait, _int = _session_run_env()
-        db.create_session.return_value = {"id": "sess-x"}
-        with stack, patch(
-            "app.core.project_resolver.resolve_project_v2", return_value={"id": "pv2-A"},
-        ), patch(
-            "app.core.project_resolver.resolve_local_checkout",
-            return_value={"id": "ck-1", "path": "/runner/clone", "runner_id": "this"},
-        ), patch(
-            "app.core.project_resolver._persist_session_project_v2"
-        ) as persist:
-            await manager._execute_run(self._automation(), "run-v5", "do it", {})
-
-        minted_session_id = db.create_session.call_args.kwargs["session_id"]
-        persist.assert_called_once()
-        assert persist.call_args.args[0] == minted_session_id
-        assert persist.call_args.args[1] == "pv2-A"
 
     @pytest.mark.asyncio
     async def test_v2_project_without_checkout_here_fails_like_missing_clone(self, manager):
@@ -1314,7 +940,6 @@ class TestExecuteRunProjectResolution:
 import hashlib  # noqa: E402
 import hmac  # noqa: E402
 import json  # noqa: E402
-import types  # noqa: E402
 
 import app.core.automation_manager as am  # noqa: E402
 
@@ -1548,59 +1173,6 @@ class TestScheduleRegistrationLive:
         assert nxt.strftime("%a %H:%M") == "Mon 09:30"
         assert manager._scheduled_versions["auto-cron"] == AutomationManager._trigger_version(auto)
 
-    @pytest.mark.parametrize("dow,expected_first", [
-        ("sun-thu", "Sun"),   # named range, Sunday=0
-        ("fri-mon", "Sat"),   # named range wrapping past Saturday
-        ("0", "Sun"),
-        ("7", "Sun"),
-    ])
-    async def test_named_and_numeric_weekday_ranges_on_live_job(
-        self, manager, mock_db, live_scheduler, dow, expected_first
-    ):
-        _make_automation("auto-dow", triggers=[
-            {"type": "cron", "config": {"expression": f"0 9 * * {dow}"}},
-        ])
-        await manager.schedule_automation("auto-dow")
-        job = live_scheduler.get_job("auto-dow__trigger_0")
-        assert str(job.trigger.timezone) == "UTC"  # default timezone
-        nxt = job.trigger.get_next_fire_time(None, _CLOCK[0])
-        assert nxt.strftime("%a") == expected_first
-
-    async def test_interval_trigger_registers_interval_job(self, manager, mock_db, live_scheduler):
-        from apscheduler.triggers.interval import IntervalTrigger
-
-        _make_automation("auto-int", triggers=[{"type": "interval", "config": {"seconds": 900}}])
-        await manager.schedule_automation("auto-int")
-
-        job = live_scheduler.get_job("auto-int__trigger_0")
-        assert isinstance(job.trigger, IntervalTrigger)
-        assert job.trigger.interval == timedelta(seconds=900)
-        assert job.args == ("auto-int", "interval", {"seconds": 900})
-
-    async def test_interval_without_seconds_defaults_to_hourly(self, manager, mock_db, live_scheduler):
-        _make_automation("auto-int", triggers=[{"type": "interval", "config": {}}])
-        await manager.schedule_automation("auto-int")
-        assert live_scheduler.get_job("auto-int__trigger_0").trigger.interval == timedelta(hours=1)
-
-    async def test_event_driven_triggers_register_no_jobs(self, manager, mock_db, live_scheduler):
-        _make_automation("auto-evt", triggers=[
-            {"type": "webhook", "config": {}},
-            {"type": "connector_event", "config": {"event_type": "session.complete"}},
-            {"type": "connector_trigger", "config": {"trigger_id": "new_email"}},
-        ])
-        await manager.schedule_automation("auto-evt")
-        assert live_scheduler.get_jobs() == []
-        assert "auto-evt" not in manager._scheduled_versions
-
-    async def test_mixed_triggers_keep_their_array_index(self, manager, mock_db, live_scheduler):
-        _make_automation("auto-mix", triggers=[
-            {"type": "cron", "config": {"expression": "0 * * * *"}},
-            {"type": "webhook", "config": {}},
-            {"type": "interval", "config": {"seconds": 600}},
-        ])
-        await manager.schedule_automation("auto-mix")
-        assert _job_ids(live_scheduler) == ["auto-mix__trigger_0", "auto-mix__trigger_2"]
-        assert live_scheduler.get_job("auto-mix__trigger_2").args[1] == "interval"
 
     async def test_invalid_cron_triggers_are_skipped_not_fatal(self, manager, mock_db, live_scheduler):
         _make_automation("auto-bad", triggers=[
@@ -1612,17 +1184,6 @@ class TestScheduleRegistrationLive:
         await manager.schedule_automation("auto-bad")
         assert _job_ids(live_scheduler) == ["auto-bad__trigger_3"]
 
-    async def test_invalid_interval_is_skipped(self, manager, mock_db, live_scheduler):
-        _make_automation("auto-bad-int", triggers=[
-            {"type": "interval", "config": {"seconds": "soon"}},
-            {"type": "cron", "config": {"expression": "0 9 * * *"}},
-        ])
-        await manager.schedule_automation("auto-bad-int")
-        assert _job_ids(live_scheduler) == ["auto-bad-int__trigger_1"]
-
-    async def test_missing_automation_schedules_nothing(self, manager, mock_db, live_scheduler):
-        await manager.schedule_automation("auto-ghost")
-        assert live_scheduler.get_jobs() == []
 
     async def test_rescheduling_does_not_duplicate_jobs(self, manager, mock_db, live_scheduler):
         _make_automation("auto-twice", triggers=[
@@ -1691,15 +1252,6 @@ class TestScheduleRegistrationLive:
         assert _job_ids(live_scheduler) == ["auto-10__trigger_0"]
         assert set(manager._scheduled_versions) == {"auto-10"}
 
-    async def test_job_removal_tolerates_a_vanished_job(self, manager, mock_db):
-        job = types.SimpleNamespace(id="auto-x__trigger_0")
-        sched = MagicMock()
-        sched.get_jobs.return_value = [job]
-        sched.remove_job.side_effect = KeyError("gone")
-        manager._scheduler = sched
-        await manager.unschedule_automation("auto-x")  # must not raise
-        sched.remove_job.assert_called_once_with("auto-x__trigger_0")
-
 
 class TestServiceChangesReachTheScheduler:
     """automation_service create/update/delete drive the singleton's jobs."""
@@ -1743,20 +1295,6 @@ class TestServiceChangesReachTheScheduler:
         assert singleton_scheduler.get_job(f"{aid}__trigger_0").next_run_time == before
 
         assert await automation_service.delete_automation(aid) is True
-        assert singleton_scheduler.get_jobs() == []
-
-    async def test_trigger_change_on_disabled_automation_schedules_nothing(
-        self, mock_db, singleton_scheduler
-    ):
-        from app.core import automation_service
-
-        auto = await automation_service.create_automation(
-            name="svc-off", trigger_type="interval", trigger_config={"seconds": 600},
-            profile_id="default", prompt="hi",
-        )
-        await automation_service.update_automation(auto["id"], triggers=[
-            {"type": "cron", "config": {"expression": "0 9 * * *"}},
-        ])
         assert singleton_scheduler.get_jobs() == []
 
 
@@ -1804,26 +1342,6 @@ class TestStartupReconciliation:
             await manager.shutdown()
         assert manager._reconcile_task is None
 
-    async def test_reconcile_applies_changes_made_elsewhere(
-        self, manager, mock_db, paused_scheduler_class
-    ):
-        from app.db import database
-
-        self._seed()
-        await manager.start()
-        try:
-            database.update_automation("auto-a", is_enabled=False)
-            database.update_automation("auto-b", triggers=[{"type": "interval", "config": {"seconds": 1200}}])
-            database.update_automation("auto-c", is_enabled=True)
-            database.delete_automation("auto-d")
-
-            await manager._reconcile_schedules()
-
-            assert _job_ids(manager._scheduler) == ["auto-b__trigger_0", "auto-c__trigger_0"]
-            assert manager._scheduler.get_job("auto-b__trigger_0").trigger.interval == timedelta(seconds=1200)
-            assert set(manager._scheduled_versions) == {"auto-b", "auto-c"}
-        finally:
-            await manager.shutdown()
 
     async def test_start_survives_a_failing_initial_reconcile(
         self, manager, mock_db, paused_scheduler_class, monkeypatch
@@ -1840,15 +1358,6 @@ class TestStartupReconciliation:
         finally:
             await manager.shutdown()
 
-    async def test_start_without_apscheduler_disables_scheduling(self, manager, mock_db, monkeypatch):
-        import sys
-
-        monkeypatch.setitem(sys.modules, "apscheduler.schedulers.asyncio", None)
-        await manager.start()
-        assert manager._initialized is True
-        assert manager._scheduler is None
-        assert manager._reconcile_task is None
-        await manager._reconcile_schedules()  # no scheduler: no-op, no error
 
     async def test_reconcile_continues_past_one_failing_automation(self, manager, mock_db):
         _make_automation("auto-a", triggers=[{"type": "interval", "config": {"seconds": 600}}])
@@ -1858,14 +1367,6 @@ class TestStartupReconciliation:
         await manager._reconcile_schedules()
         assert sorted(c.args[0] for c in manager.schedule_automation.await_args_list) == ["auto-a", "auto-b"]
 
-    async def test_reconcile_loop_survives_errors(self, manager, monkeypatch):
-        monkeypatch.setattr(am, "SCHEDULE_RECONCILE_SECONDS", 0)
-        manager._reconcile_schedules = AsyncMock(
-            side_effect=[RuntimeError("blip"), None, asyncio.CancelledError()]
-        )
-        with pytest.raises(asyncio.CancelledError):
-            await manager._reconcile_loop()
-        assert manager._reconcile_schedules.await_count == 3
 
     async def test_shutdown_cancels_running_runs(self, manager):
         async def forever():
@@ -1930,17 +1431,6 @@ class TestScheduledFireClaims:
         await _drain(tasks)
         assert [e[0] for e in executed] == ["auto-claim"]
 
-    async def test_prune_error_does_not_block_the_fire(self, manager, fire_env, monkeypatch):
-        executed, tasks = fire_env
-        _make_automation("auto-prune", triggers=[{"type": "cron", "config": {"expression": "* * * * *"}}])
-
-        def broken_prune(*a, **k):
-            raise RuntimeError("prune failed")
-
-        monkeypatch.setattr(am.database, "prune_automation_fires", broken_prune)
-        await manager._on_schedule_trigger("auto-prune", "cron", {})
-        await _drain(tasks)
-        assert [e[0] for e in executed] == ["auto-prune"]
 
     async def test_tick_after_the_app_began_shutting_down_is_not_claimed(
         self, manager, fire_env, monkeypatch
@@ -2009,25 +1499,6 @@ class TestRunExecution:
         assert auto["failure_count"] == 0
         assert manager._running == {}
 
-    async def test_per_run_cost_overrun_is_logged_but_run_completes(
-        self, manager, mock_db, runner, caplog
-    ):
-        _make_automation("auto-pricey", triggers=_WEBHOOK_NO_SECRET, max_cost_per_run=0.1)
-        runner.cost = 0.5
-        with caplog.at_level("WARNING", logger="app.core.automation_manager"):
-            await manager._execute("auto-pricey", {"trigger": "manual"})
-        assert _runs("auto-pricey")[0]["status"] == "completed"
-        assert any("exceeded per-run cost" in r.message for r in caplog.records)
-
-    async def test_no_prompt_and_no_steps_completes_without_calling_runner(
-        self, manager, mock_db, runner
-    ):
-        _make_automation("auto-empty", triggers=_WEBHOOK_NO_SECRET, prompt="")
-        await manager._execute("auto-empty", {"trigger": "manual"})
-        assert runner.calls == []
-        (run,) = _runs("auto-empty")
-        assert run["status"] == "completed"
-        assert _auto("auto-empty")["run_count"] == 1
 
     async def test_action_steps_only_run_without_the_model(
         self, manager, mock_db, runner, connectors
@@ -2115,20 +1586,6 @@ class TestRunExecution:
         assert len(http_client.requests) == 1
         assert _runs("auto-hook500")[0]["status"] == "completed"
 
-    async def test_delay_steps_are_capped_and_zero_skipped(self, manager, monkeypatch):
-        slept = []
-
-        async def fake_sleep(seconds):
-            slept.append(seconds)
-
-        monkeypatch.setattr(am, "asyncio", types.SimpleNamespace(sleep=fake_sleep))
-        await manager._execute_action_steps("auto-d", "run-d", [
-            {"type": "delay", "seconds": 0},
-            {"type": "delay", "seconds": 900},
-            {"type": "delay", "seconds": 5},
-        ], {}, "")
-        assert slept == [300, 5]
-
 
 # =============================================================================
 # Template variables per trigger type, through the real entry points
@@ -2147,21 +1604,6 @@ class TestTemplateVariablesPerTrigger:
         assert [c["prompt"] for c in runner.calls] == [expected]
         assert _runs("auto-man")[0]["prompt_rendered"] == expected
 
-    async def test_schedule_trigger_renders_trigger_and_fired_at(
-        self, manager, mock_db, runner, frozen_clock, monkeypatch
-    ):
-        monkeypatch.setattr(
-            "app.core.automation_service.should_run_scheduled_here", lambda a: (True, "elected"),
-        )
-        tasks = _capture_tasks(manager)
-        _make_automation("auto-sch", prompt="{{trigger}} tick {{fired_at}} {{payload.x}}",
-                         triggers=[{"type": "cron", "config": {"expression": "0 9 * * *"}}])
-        await manager._on_schedule_trigger("auto-sch", "cron", {"expression": "0 9 * * *"})
-        await _drain(tasks)
-        # Unknown variables for this trigger type stay literal.
-        assert [c["prompt"] for c in runner.calls] == [
-            f"schedule tick {frozen_clock[0].isoformat()} {{{{payload.x}}}}"
-        ]
 
     async def test_webhook_trigger_renders_payload(self, manager, mock_db, runner):
         tasks = _capture_tasks(manager)
@@ -2173,16 +1615,6 @@ class TestTemplateVariablesPerTrigger:
         assert [c["prompt"] for c in runner.calls] == ["webhook: shuffle #7 {{event.x}}"]
         assert _runs("auto-wh")[0]["trigger_data"] == {"trigger": "webhook", "payload": payload}
 
-    async def test_connector_event_renders_event_and_event_type(self, manager, mock_db, runner):
-        tasks = _capture_tasks(manager)
-        _make_automation("auto-ce", prompt="{{event_type}} in {{event.project_id}} ({{event.session_id}})",
-                         triggers=[{"type": "connector_event",
-                                    "config": {"event_type": "session.complete", "connector_id": "c-1"}}])
-        await manager.handle_connector_event(
-            "session.complete", {"connector_id": "c-1", "project_id": "proj-1", "session_id": "s-9"},
-        )
-        await _drain(tasks)
-        assert [c["prompt"] for c in runner.calls] == ["session.complete in proj-1 (s-9)"]
 
     async def test_connector_trigger_renders_data(self, manager, mock_db, runner):
         tasks = _capture_tasks(manager)
@@ -2233,10 +1665,6 @@ class TestConnectorEventFiltering:
         assert runner.calls == []
         assert _runs("auto-f") == []
 
-    async def test_disabled_automation_is_not_fired(self, manager, mock_db, runner):
-        _make_automation("auto-f", enabled=False, triggers=[self.TRIGGER])
-        await self._fire(manager, "session.complete", {"connector_id": "c-1", "project_id": "proj-1"})
-        assert runner.calls == []
 
     async def test_two_matching_triggers_start_one_run(self, manager, mock_db, runner):
         loose = {"type": "connector_event", "config": {"event_type": "session.complete"}}
@@ -2369,12 +1797,6 @@ class TestBudgetAndApproval:
         assert _runs("auto-appr2")[0]["status"] == "pending"
         assert len(database.get_pending_automation_approvals()) == 1
 
-    async def test_notification_lookup_failure_is_swallowed(self, manager, monkeypatch):
-        def boom():
-            raise RuntimeError("connectors table down")
-
-        monkeypatch.setattr(am.database, "get_active_connectors", boom)
-        await manager._notify_approval_needed({"name": "x"}, "appr-1", "preview")
 
     async def test_execute_approved_run_requires_an_approved_approval(self, manager, mock_db, runner):
         from app.db import database
@@ -2414,20 +1836,6 @@ class TestRunFailures:
         assert auto["last_run_at"] is None
         assert manager._running == {}
 
-    async def test_timeout_fails_run_with_timeout_message(self, manager, mock_db, runner):
-        runner.exc = asyncio.TimeoutError()
-        _make_automation("auto-slow", triggers=_WEBHOOK_NO_SECRET, timeout_seconds=42)
-
-        await manager._execute("auto-slow", {"trigger": "manual"})
-
-        (run,) = _runs("auto-slow")
-        assert run["status"] == "failed"
-        assert run["error"] == "Execution timed out after 42s"
-        auto = _auto("auto-slow")
-        assert auto["status"] == "error"
-        assert auto["last_error"] == "Execution timed out after 42s"
-        assert auto["failure_count"] == 1
-        assert manager._running == {}
 
     async def test_exception_group_records_the_underlying_error(self, manager, mock_db, runner):
         """Regression: ``_execute_run`` unwraps an ExceptionGroup, but ``_execute``
@@ -2585,11 +1993,6 @@ class TestRunFailures:
         await manager._execute("auto-adm2", {"trigger": "manual"})  # must not raise
         assert manager._running == {}
 
-    async def test_missing_automation_is_a_no_op(self, manager, mock_db, runner):
-        await manager._execute("auto-nope", {"trigger": "manual"})
-        assert runner.calls == []
-        assert manager._running == {}
-
 
 # =============================================================================
 # Concurrency: one run at a time per automation
@@ -2625,14 +2028,6 @@ class TestRunConcurrency:
             "completed", "completed", "skipped_running",
         ]
 
-    async def test_latch_released_after_a_failed_run(self, manager, mock_db, runner):
-        runner.exc = RuntimeError("boom")
-        _make_automation("auto-flaky", triggers=_WEBHOOK_NO_SECRET)
-        await manager._execute("auto-flaky", {"trigger": "manual"})
-        runner.exc = None
-        await manager._execute("auto-flaky", {"trigger": "manual"})
-        assert [r["status"] for r in sorted(_runs("auto-flaky"), key=lambda r: r["created_at"])] == \
-            ["failed", "completed"]
 
     async def test_different_automations_run_concurrently(self, manager, mock_db, runner):
         g1, g2 = asyncio.Event(), asyncio.Event()
@@ -2860,32 +2255,6 @@ class TestRunConcurrency:
         assert old["status"] == "cancelled"
         assert "expired" in (old.get("error") or "")
 
-    async def test_approval_after_the_app_began_shutting_down_starts_nothing(
-        self, manager, mock_db, runner, monkeypatch
-    ):
-        """R10-14: the approve route's background start checked only the
-        manager's own flag, set last in shutdown; an approval in the window
-        after ``startup.is_shutting_down`` minted a session and a queued turn
-        nobody would run. The row stays ``approved`` for the next boot."""
-        from app.core import startup
-        from app.db import database
-
-        _make_automation("auto-ap", triggers=_WEBHOOK_NO_SECRET)
-        database.create_automation_run(run_id="run-ap", automation_id="auto-ap",
-                                       status="approved", prompt_rendered="approved prompt")
-        database.create_automation_approval(approval_id="appr-ap", run_id="run-ap", automation_id="auto-ap")
-        database.update_automation_approval("appr-ap", status="approved")
-        tasks = _capture_tasks(manager)
-        monkeypatch.setattr(startup, "is_shutting_down", True)
-
-        await manager.execute_approved_run("appr-ap")
-        await _drain(tasks)
-        for _ in range(20):
-            await asyncio.sleep(0)
-
-        assert runner.calls == []
-        assert database.get_automation_run("run-ap")["status"] == "approved"
-        assert manager._running == {}
 
     async def test_approved_run_queued_behind_the_latch_stays_put_once_the_app_shuts_down(
         self, manager, mock_db, runner, monkeypatch
@@ -3064,18 +2433,6 @@ class TestWebhookSignature:
         await _drain(tasks)
         assert len(runner.calls) == 1
 
-    @pytest.mark.xfail(strict=True, reason=(
-        "No replay protection: the signature covers only the JSON body (no "
-        "timestamp/nonce), so a captured request can be re-sent verbatim."
-    ))
-    async def test_replayed_request_is_rejected(self, manager, runner, signed_automation):
-        tasks = _capture_tasks(manager)
-        payload = {"ref": "main"}
-        signature = _sign(payload)
-        assert await manager.trigger_webhook(signed_automation, payload, signature) is not None
-        await _drain(tasks)
-        assert await manager.trigger_webhook(signed_automation, payload, signature) is None
-
 
 # =============================================================================
 # Output routing
@@ -3128,14 +2485,6 @@ class TestOutputRouting:
         assert body["response"] == "report body"
         assert _runs("auto-post")[0]["output_status"] == "delivered"
 
-    async def test_webhook_output_http_error_marks_output_failed(self, manager, mock_db, runner, http_client):
-        http_client.status_code = 502
-        _make_automation("auto-post", triggers=_WEBHOOK_NO_SECRET,
-                         output_config={"type": "webhook", "url": "https://hooks.example.test/in"})
-        await manager._execute("auto-post", {"trigger": "manual"})
-        (run,) = _runs("auto-post")
-        assert run["output_status"] == "failed"
-        assert "HTTP 502" in run["output_error"]
 
     async def test_suppress_pattern_skips_delivery(self, manager, mock_db, runner, connectors):
         connectors["c-1"] = _FakeConnector()

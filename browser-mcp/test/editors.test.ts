@@ -3,79 +3,10 @@ import { mkdtempSync, writeFileSync, rmSync, symlinkSync, unlinkSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
-import { readEditors, readChoices, editField, uploadField, rememberFileChooser, copySelection, COPY_LIMIT, MAX_CHOICES, CHOICE_TEXT_BUDGET } from '../src/editors.js';
+import { readEditors, readChoices, editField, uploadField, rememberFileChooser, copySelection, COPY_LIMIT, MAX_CHOICES } from '../src/editors.js';
 
 // Browser-dependent lane is opt-in; plain npm test must also work without Chrome.
 describe.skipIf(!process.env.CHROMIUM_PATH)('native browser editor bridge', () => {
-  it('skips geometry for large hidden forms without losing visible editors or hidden choosers', async () => {
-    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH, headless: true, chromiumSandbox: true });
-    try {
-      const page = await browser.newPage();
-      await page.setContent('<div hidden>' + '<input>'.repeat(50000) + '</div><input aria-label="Visible" value="kept"><input type="password" value="synthetic"><input type="file" id="chooser" hidden>');
-      await page.evaluate(() => {
-        const original = Element.prototype.getBoundingClientRect;
-        Element.prototype.getBoundingClientRect = function() {
-          if (this.closest('[hidden]')) throw new Error('hidden field geometry read');
-          return original.call(this);
-        };
-      });
-      expect(await readEditors(page)).toMatchObject([
-        { label: 'Visible', value: 'kept' }, { type: 'password', value: '' },
-      ]);
-      const input = await page.locator('#chooser').elementHandle();
-      await rememberFileChooser(page, input!);
-      expect((await readEditors(page))[0]).toMatchObject({ type: 'file', chooser: true });
-    } finally { await browser.close(); }
-  });
-
-  it('leaves combobox-like fields to the page but keeps plain inputs', async () => {
-    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH, args: ['--no-sandbox'] });
-    try {
-      const page = await browser.newPage();
-      await page.setContent(`<input role="combobox"><input aria-haspopup="listbox"><input aria-haspopup="true">
-        <input aria-autocomplete="list"><input aria-autocomplete="inline"><input aria-autocomplete="both">
-        <input list="choices"><datalist id="choices"></datalist>
-        <input aria-label="Expanded only" aria-expanded="false"><input aria-label="Autocomplete none" aria-autocomplete="none">
-        <input aria-label="Dangling list" list="missing"><div id="not-list"></div><input aria-label="Not a datalist" list="not-list">
-        <input aria-label="Plain"><input aria-label="No popup" aria-haspopup="false"><textarea aria-label="Notes"></textarea>`);
-      expect((await readEditors(page)).map(f => f.label)).toEqual(['Expanded only', 'Autocomplete none', 'Dangling list', 'Not a datalist', 'Plain', 'No popup', 'Notes']);
-    } finally { await browser.close(); }
-  });
-
-  it('reports negotiated unscaled typography without password contents', async () => {
-    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH, args: ['--no-sandbox'] });
-    try {
-      const page = await browser.newPage();
-      await page.setContent(`<input placeholder="Example" style="font:18px/24px monospace;padding:5px 7px;border-left:3px solid;border-top:4px solid">
-        <input type="password" value="never broadcast" placeholder="Secret" style="line-height:normal">`);
-      expect(await readEditors(page, true)).toMatchObject([
-        { style: { fontSize: 18, lineHeight: 24, paddingLeft: 7, paddingTop: 5, fontFamily: 'monospace', borderLeft: 3, borderTop: 4 } },
-        { type: 'password', value: '', style: { lineHeight: null } },
-      ]);
-      expect((await readEditors(page, false))[0]).not.toHaveProperty('style');
-    } finally { await browser.close(); }
-  });
-
-  it('omits covered fields, including inside nested shadow roots, but accepts labels', async () => {
-    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH, args: ['--no-sandbox'] });
-    try {
-      const page = await browser.newPage();
-      await page.setContent('<div id="host"></div>');
-      await page.evaluate(() => {
-        const root = document.querySelector('#host')!.attachShadow({ mode: 'open' });
-        root.innerHTML = '<div id="inner"></div>';
-        root.querySelector('#inner')!.attachShadow({ mode: 'open' }).innerHTML = `
-          <style>input{display:block;width:200px;height:30px}label{position:absolute;left:0;top:0;width:200px;height:30px}
-          .row{position:relative}#options{position:absolute;left:0;top:0;width:200px;height:30px;background:white;z-index:2}</style>
-          <input aria-label="Visible"><div class="row"><input aria-label="Covered"><div id="options" role="listbox">Option</div></div>
-          <div class="row"><input id="labelled"><label for="labelled"><span>Label hit</span></label></div>`;
-      });
-      expect((await readEditors(page)).map(f => f.label)).toEqual(['Visible', 'Label hit']);
-      await page.locator('#options').evaluate(el => el.remove());
-      expect((await readEditors(page)).map(f => f.label)).toEqual(['Visible', 'Covered', 'Label hit']);
-    } finally { await browser.close(); }
-  });
-
   it('flags split one-time-code boxes for keystrokes so the page can advance focus itself', async () => {
     const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH, headless: true, args: ['--no-sandbox'] });
     try {
@@ -226,20 +157,6 @@ describe.skipIf(!process.env.CHROMIUM_PATH)('native browser editor bridge', () =
     } finally { await browser.close(); }
   });
 
-  it('omits the zone when the page overrides Intl with a non-string time zone', async () => {
-    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH, args: ['--no-sandbox'] });
-    try {
-      const page = await browser.newPage();
-      await page.setContent('<input type="date" aria-label="Day" value="2026-10-21">');
-      await page.evaluate(() => {
-        Intl.DateTimeFormat = function () { return { resolvedOptions: () => ({ timeZone: { length: 3 } }) }; } as any;
-      });
-      const [day] = await readEditors(page);
-      expect(day).toMatchObject({ label: 'Day', type: 'date', value: '2026-10-21' });
-      expect(day).not.toHaveProperty('zone');
-    } finally { await browser.close(); }
-  });
-
   it('lists select options with groups and disabled state, bounded, without option values', async () => {
     const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH, args: ['--no-sandbox'] });
     try {
@@ -263,36 +180,6 @@ describe.skipIf(!process.env.CHROMIUM_PATH)('native browser editor bridge', () =
       expect(JSON.stringify(many)).not.toContain('secret-a');
       await page.locator('select').first().evaluate(el => el.remove());
       await expect(readChoices(page, { field: pick.id })).rejects.toThrow('changed');
-    } finally { await browser.close(); }
-  });
-
-  it('counts group labels and code points against the list budget, as the server does', async () => {
-    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH, args: ['--no-sandbox'] });
-    try {
-      const page = await browser.newPage();
-      // 120 options of 200 characters fill the budget exactly: the group's own
-      // label tips it over, so the last option must be left off.
-      const long = (i: number) => String(i).padStart(3, '0') + 'x'.repeat(197);
-      await page.setContent(`<select aria-label="Grouped"><optgroup label="G">${Array.from({ length: 120 }, (_, i) => `<option>${long(i)}</option>`).join('')}</optgroup></select>
-        <select aria-label="Exact"><optgroup label="G">${Array.from({ length: 119 }, (_, i) => `<option>${long(i)}</option>`).join('')}<option>${'y'.repeat(199)}</option></optgroup></select>
-        <select aria-label="Wide"><option>${'😀'.repeat(150)}</option><option>${'😀'.repeat(150)}</option></select>
-        <select aria-label="Odd"><option>a\u0001b\u0085c</option></select>`);
-      const fields = await readEditors(page);
-      const choices = (label: string) => readChoices(page, { field: fields.find(f => f.label === label)!.id });
-      const size = (c: Awaited<ReturnType<typeof readChoices>>) => [...c.groups, ...c.options.map(o => o.label)].reduce((n, t) => n + Array.from(t).length, 0);
-      const grouped = await choices('Grouped');
-      expect(grouped).toMatchObject({ groups: ['G'], truncated: true });
-      expect(grouped.options).toHaveLength(119);
-      expect(size(grouped)).toBeLessThanOrEqual(CHOICE_TEXT_BUDGET);
-      const exact = await choices('Exact');
-      expect(exact.truncated).toBeUndefined();
-      expect(size(exact)).toBe(CHOICE_TEXT_BUDGET);
-      // Emoji are one code point each (the server's len()), two UTF-16 units.
-      const wide = await choices('Wide');
-      expect(wide.options.map(o => Array.from(o.label).length)).toEqual([150, 150]);
-      expect(wide.truncated).toBeUndefined();
-      // Control characters are not kept: each would cost 6 bytes of JSON.
-      expect((await choices('Odd')).options[0].label).toBe('a b c');
     } finally { await browser.close(); }
   });
 

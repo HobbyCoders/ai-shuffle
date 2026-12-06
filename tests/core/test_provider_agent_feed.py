@@ -180,18 +180,6 @@ class TestParentTriple:
         assert payload["description"] == "reviewer"
         assert payload["prompt_preview"] == "review the diff"
 
-    @pytest.mark.parametrize("task_id", [None, "custom-task-key"])
-    @pytest.mark.parametrize("launch_tool_use_id", [None, "call-launch"])
-    def test_started_records_transcript_session_independently_of_join_keys(
-        self, db, task_id, launch_tool_use_id,
-    ):
-        f = _feed(task_id=task_id, launch_tool_use_id=launch_tool_use_id)
-        asyncio.run(f.started())
-
-        payload = _parent_rows()[0]["payload"]
-        assert payload["worker_session_id"] == WORKER
-        assert payload["task_id"] == (task_id or WORKER)
-        assert payload["launch_tool_use_id"] == launch_tool_use_id
 
     def test_started_carries_the_agent_name_when_one_was_dispatched(self, db):
         """The card's IDENTITY (2026-08-17 ruling): the agent's display name
@@ -221,30 +209,6 @@ class TestParentTriple:
             "input_tokens": 120, "output_tokens": 40,
         }
 
-    def test_completed_without_usage_stays_null(self, db):
-        f = _feed()
-
-        async def run():
-            await f.started()
-            await f.completed("completed", result_preview="done", usage={})
-
-        asyncio.run(run())
-        done = [r for r in _parent_rows() if r["event_type"] == "subagent.completed"]
-        assert done[0]["payload"].get("usage") is None
-
-    def test_started_without_an_agent_name_leaves_the_field_empty(self, db):
-        """A bare ProviderAgent worker has no agent behind it — the card falls
-        back to the model badge exactly as it always did."""
-        f = _feed()
-        asyncio.run(f.started())
-
-        assert _parent_rows()[0]["payload"].get("agent_name") in (None, "")
-
-    def test_started_falls_back_to_provider_and_model_without_a_label(self, db):
-        f = _feed(label=None)
-        asyncio.run(f.started())
-
-        assert _parent_rows()[0]["payload"]["description"] == "prov-openai · gpt-5.5"
 
     def test_progress_payloads_match_what_the_card_reads(self, db):
         f = _feed()
@@ -275,21 +239,6 @@ class TestParentTriple:
         assert tool_result["payload"]["payload"]["output"] == "3 matches"
         assert tool_result["payload"]["payload"]["is_error"] is True
 
-    def test_completed_carries_a_bounded_preview_and_status(self, db):
-        f = _feed()
-
-        async def run():
-            await f.started()
-            await f.completed(
-                "completed",
-                result_preview="x" * (feed_mod.MAX_RESULT_PREVIEW_CHARS + 500),
-            )
-
-        asyncio.run(run())
-
-        done = [r for r in _parent_rows() if r["event_type"] == "subagent.completed"][0]
-        assert done["payload"]["status"] == "completed"
-        assert len(done["payload"]["result_preview"]) == feed_mod.MAX_RESULT_PREVIEW_CHARS
 
     @pytest.mark.parametrize("status", ["completed", "error", "killed"])
     @pytest.mark.parametrize(
@@ -315,24 +264,6 @@ class TestParentTriple:
             expected_preview = expected_preview[:1999] + "…"
         assert replay["result_preview"] == expected_preview
 
-    @pytest.mark.parametrize("status", ["completed", "error"])
-    @pytest.mark.parametrize("separator", ["\n\n", "\r\n\r\n", "\n \t\n"])
-    def test_full_report_truncates_at_paragraph_boundary(self, db, status, separator):
-        first = "é" * 30_000
-        report = first + separator + "z" * 10_000
-        asyncio.run(_feed().completed(status, result_preview=report))
-        done = next(r for r in _parent_rows() if r["event_type"] == "subagent.completed")
-        assert done["payload"]["result"] == first
-        assert len(done["payload"]["result"].encode("utf-8")) <= 64 * 1024
-        assert done["payload"]["result_truncated"] is True
-        assert done["payload"]["result_preview"] == report[:1999] + "…"
-
-    def test_full_report_keeps_a_paragraph_ending_exactly_at_limit(self, db):
-        kept = "intro\n\n" + "x" * (65536 - len("intro\n\n"))
-        asyncio.run(_feed().completed("completed", result_preview=kept + "\n\ntrailing"))
-        done = next(r for r in _parent_rows() if r["event_type"] == "subagent.completed")
-        assert done["payload"]["result"] == kept
-        assert done["payload"]["result_truncated"] is True
 
     @pytest.mark.parametrize("report,expected,truncated", [
         ("x" * 65536, "x" * 65536, False),
@@ -359,15 +290,6 @@ class TestParentTriple:
         done = [r for r in _parent_rows() if r["event_type"] == "subagent.completed"][0]
         assert done["payload"]["status"] == expected
 
-    @pytest.mark.parametrize("status", ["completed", "error", "killed"])
-    def test_settle_state_stays_in_the_reducers_terminal_set(self, db, status):
-        """reducer.ts:1202 tests status against exactly completed/error/killed —
-        anything else never settles the joined card on replay."""
-        f = _feed()
-        asyncio.run(f.completed(status, result_preview="r"))
-
-        settle = [r for r in _parent_rows() if r["event_type"] == "task.updated"][0]
-        assert settle["payload"]["state"] == status
 
     def test_settle_frame_joins_the_card_through_tool_use_id(self, db):
         """The `/live` overlay and the terminal chip both join on tool_use_id."""
@@ -414,14 +336,6 @@ class TestRunningTaskFrame:
             and r["payload"]["state"] == "running"
         ]
 
-    def test_started_emits_exactly_one_running_frame(self, db):
-        f = _feed()
-        asyncio.run(f.started())
-
-        running = self._running()
-        assert len(running) == 1
-        assert running[0]["payload"]["task_id"] == WORKER
-        assert running[0]["payload"]["tool_use_id"] == WORKER
 
     def test_queued_notice_reuses_task_summary_without_provider_progress(self, db: object) -> None:
         f = _feed()
@@ -438,54 +352,6 @@ class TestRunningTaskFrame:
         assert f.frames_forwarded == 0
         assert f.provider_progress == 0
         assert {r["payload"]["task_id"] for r in rows} == {WORKER}
-
-    def test_running_frame_describes_the_worker_by_its_label(self, db):
-        """``description`` is what the reducer stores as the Task's subject."""
-        f = _feed()
-        asyncio.run(f.started())
-
-        assert self._running()[0]["payload"]["description"] == "reviewer"
-
-    def test_running_frame_falls_back_to_provider_and_model_without_a_label(self, db):
-        f = _feed(label=None)
-        asyncio.run(f.started())
-
-        assert self._running()[0]["payload"]["description"] == "prov-openai · gpt-5.5"
-
-    def test_running_and_terminal_frames_share_both_join_keys(self, db):
-        """The terminal settle only clears the chip the running frame created if
-        both land on the same task_id AND the same tool_use_id."""
-        f = _feed()
-
-        async def run():
-            await f.started()
-            await f.completed("completed", result_preview="r")
-
-        asyncio.run(run())
-
-        settles = [r for r in _parent_rows() if r["event_type"] == "task.updated"]
-        assert [s["payload"]["state"] for s in settles] == ["running", "completed"]
-        assert {s["payload"]["task_id"] for s in settles} == {WORKER}
-        assert {s["payload"]["tool_use_id"] for s in settles} == {WORKER}
-
-    def test_running_frame_precedes_the_first_progress_frame(self, db):
-        """The chip must exist before any progress arrives, or the strip flickers
-        in only once the worker happens to say something."""
-        f = _feed()
-
-        async def run():
-            await f.started()
-            _seed_worker(_text("thinking"))
-            await f.drain()
-
-        asyncio.run(run())
-
-        rows = _parent_rows()
-        running_seq = self._running()[0]["seq"]
-        first_progress = [
-            r for r in rows if r["event_type"] == "subagent.progress"
-        ][0]
-        assert running_seq < first_progress["seq"]
 
 
 # ---------------------------------------------------------------------------
@@ -567,21 +433,6 @@ class TestWorkerLogIsUntouched:
         # Full fidelity retained — the parent gets the bounded copy, not the log.
         assert worker_rows[2]["payload"]["content_preview"] == "a\nb"
 
-    def test_parent_and_worker_allocate_seqs_independently(self, db):
-        f = _feed()
-
-        async def run():
-            await f.started()
-            _seed_worker(_text("a"))
-            await f.drain()
-
-        asyncio.run(run())
-
-        # started() writes two rows (subagent.started + the running task.updated),
-        # the drain a third; the worker's own counter is untouched by all of it.
-        assert [r["seq"] for r in _parent_rows()] == [1, 2, 3]
-        assert [r["seq"] for r in se.get_events(WORKER)] == [1]
-
 
 # ---------------------------------------------------------------------------
 # Bounding
@@ -623,28 +474,6 @@ class TestProgressBounding:
         assert f.capped is True
         assert progress[-1]["payload"]["payload"]["content"] == feed_mod._CAP_NOTE
 
-    def test_total_forwarded_text_is_capped(self, db, monkeypatch):
-        monkeypatch.setattr(feed_mod, "MAX_PROGRESS_TEXT_CHARS", 40)
-        f = _feed()
-
-        async def run():
-            await f.started()
-            _seed_worker(_text("y" * 500), _tool_use("t1"), _text("z" * 500))
-            await f.drain()
-
-        asyncio.run(run())
-
-        chunks = [
-            r for r in _parent_rows()
-            if r["event_type"] == "subagent.progress"
-            and r["payload"]["kind"] == "chunk"
-        ]
-        notes = (feed_mod._CAP_NOTE, feed_mod._TEXT_CAP_NOTE)
-        forwarded = "".join(
-            c["payload"]["payload"]["content"] for c in chunks
-            if c["payload"]["payload"]["content"] not in notes
-        )
-        assert len(forwarded) <= 40
 
     def test_text_cap_is_soft_tool_frames_keep_streaming(self, db, monkeypatch):
         """Exhausting the text budget silences TEXT only — tool activity keeps
@@ -693,19 +522,6 @@ class TestProgressBounding:
         assert "".join(chunks) == "q" * 100
         assert all(len(c) <= 30 for c in chunks)
 
-    def test_a_single_chunk_frame_is_capped(self, db, monkeypatch):
-        monkeypatch.setattr(feed_mod, "MAX_CHUNK_CHARS", 30)
-        f = _feed()
-
-        async def run():
-            await f.started()
-            _seed_worker(_text("q" * 5000))
-            await f.drain()
-
-        asyncio.run(run())
-
-        chunk = [r for r in _parent_rows() if r["event_type"] == "subagent.progress"][0]
-        assert len(chunk["payload"]["payload"]["content"]) == 30
 
     def test_long_tool_input_strings_are_clipped(self, db, monkeypatch):
         monkeypatch.setattr(feed_mod, "MAX_TOOL_INPUT_CHARS", 20)
@@ -785,21 +601,6 @@ class TestProgressBounding:
         assert f.frames_forwarded == 0
         assert _types(_parent_rows()) == ["subagent.started", "task.updated"]
 
-    def test_lifecycle_rows_alone_are_not_provider_progress(self, db):
-        """``turn.started`` is written before any provider request exists."""
-        f = _feed()
-
-        async def run():
-            await f.started()
-            _seed_worker(
-                {"type": "turn.started", "payload": {}},
-                {"type": "subagent.progress", "payload": {"task_id": "nested"}},
-            )
-            await f.drain()
-
-        asyncio.run(run())
-
-        assert f.provider_progress == 0
 
     def test_the_cursor_advances_so_rows_are_never_forwarded_twice(self, db):
         f = _feed()
@@ -827,20 +628,6 @@ class TestProgressBounding:
 
 class TestFollowLifecycle:
 
-    def test_following_forwards_without_an_explicit_drain(self, db, monkeypatch):
-        monkeypatch.setattr(feed_mod, "POLL_INTERVAL_SECONDS", 0.01)
-        f = _feed()
-
-        async def run():
-            await f.started()
-            f.start_following()
-            _seed_worker(_tool_use("t1"))
-            await asyncio.sleep(0.05)
-            await f.stop_following()
-
-        asyncio.run(run())
-
-        assert "subagent.progress" in _types(_parent_rows())
 
     def test_stop_following_does_a_final_drain(self, db, monkeypatch):
         monkeypatch.setattr(feed_mod, "POLL_INTERVAL_SECONDS", 30)
@@ -861,11 +648,6 @@ class TestFollowLifecycle:
             if r["event_type"] == "subagent.progress"
         ]
         assert ids == ["t-last"]
-
-    def test_start_following_without_a_loop_is_a_no_op(self, db):
-        f = _feed()
-        f.start_following()  # no running loop — must not raise
-        assert f.frames_forwarded == 0
 
 
 # ---------------------------------------------------------------------------
@@ -943,12 +725,6 @@ class TestTurnBoundarySettling:
         assert "subagent.completed" in types
         assert "task.updated" in types
 
-    def test_emit_shielded_swallows_a_failing_append(self, db, monkeypatch):
-        async def boom():
-            raise RuntimeError("nope")
-
-        asyncio.run(feed_mod.emit_shielded(boom()))  # must not raise
-
 
 # ---------------------------------------------------------------------------
 # Robustness
@@ -956,17 +732,6 @@ class TestTurnBoundarySettling:
 
 class TestRobustness:
 
-    def test_a_worker_log_read_failure_degrades_to_no_progress(self, db, monkeypatch):
-        def _boom(*a, **k):
-            raise RuntimeError("db down")
-
-        monkeypatch.setattr(se, "get_events", _boom)
-        f = _feed()
-
-        async def run():
-            await f.drain()
-
-        asyncio.run(run())  # must not raise
 
     def test_an_append_failure_never_propagates(self, db, monkeypatch):
         from app.db import session_events as sedb

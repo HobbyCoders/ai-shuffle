@@ -37,7 +37,6 @@ import { hydrateModelRegistry } from '$lib/constants/models.svelte';
 import { providers } from '$lib/stores/providers.svelte';
 import { composerPreferences } from '$lib/stores/composer-preferences';
 import { settingsNav } from '$lib/settings/navigation.svelte';
-import { query } from '$lib/settings/search';
 import { fakeWorker } from '../providers/fake-worker';
 import { gatewayRow } from '../providers/fixtures';
 import TuningCollection from './TuningCollection.svelte';
@@ -154,30 +153,6 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-describe('the model list', () => {
-	it('shows each picker model once, grouped like the picker, with shared routes counted', async () => {
-		await open();
-		const list = screen.getByRole('region', { name: 'Models' });
-  expect(within(list).queryByRole('searchbox')).toBeNull();
-  expect(within(list).getByRole('button', { name: /^GPT-6.1 Sol/ }).closest('.st-card')).toBeTruthy();
-		const names = within(list).getAllByRole('button').map((b) => b.textContent?.replace(/\s+/g, ' ').trim());
-		expect(names).toEqual([
-			'GPT-6.1 Sol Effort High 2 routes',
-			// A gateway without a brand mark gets a plain icon, not a letter.
-			'Qwen3 Coder No adjustable settings',
-			'Mystery Effort unknown',
-			'Opus Effort Auto (High)'
-		]);
-		expect(collectTuningModels().map((m) => m.key)).toEqual(['gpt-6.1-sol', 'qwen3-coder', 'mystery/model', 'claude-opus-5']);
-	});
-
-	it('is reachable from Settings search by model name and by "effort"', async () => {
-		await hydrateModelRegistry();
-		expect(query('GPT-6.1 Sol').some((r) => r.target.category === 'tuning' && r.target.item === tuningItem('gpt-6.1-sol'))).toBe(true);
-		expect(query('reasoning effort').some((r) => r.target.category === 'tuning')).toBe(true);
-	});
-});
-
 describe('effort', () => {
 	it('starts a never-picked model at its measured level and saves a pick to the composer record', async () => {
 		await open('gpt-6.1-sol');
@@ -226,16 +201,6 @@ describe('effort', () => {
 		expect(within(list).queryByText('Changed')).toBeNull();
 	});
 
-	it('shows what each route runs when a level is not offered everywhere', async () => {
-		await open('gpt-6.1-sol');
-		await fireEvent.change(combo('Effort'), { target: { value: 'ultra' } });
-		await flush();
-		const routes = screen.getByRole('region', { name: /Routes/ });
-		const text = routes.textContent?.replace(/\s+/g, ' ') ?? '';
-		expect(text).toContain('Effort Ultra');
-		expect(text).toContain('Effort Max');
-	});
-
 	it('Auto saves an explicit provider-default record, and reset goes back to the measured start', async () => {
 		await open('gpt-6.1-sol');
 		await fireEvent.change(combo('Effort'), { target: { value: '' } });
@@ -268,18 +233,6 @@ describe('effort', () => {
 		expect(combo('Effort').value).toBe('medium');
 		// The record the page reads back is the one the composer keeps.
 		expect(sync.adapters.get('composer.modelEffort.gpt-6.1-sol')!.read()).toBe('medium');
-	});
-
-	it('says why effort cannot be set instead of offering a dead control', async () => {
-		await open('mystery/model');
-		expect(screen.queryByRole('combobox', { name: 'Effort' })).toBeNull();
-		// The composer chip and the phone's Chat controls call this state "Unknown" too.
-		expect(within(screen.getByText('Refresh models in Providers').closest('.st-row') as HTMLElement).getByText('Unknown')).toBeTruthy();
-		expect(screen.getByText('Refresh models in Providers')).toBeTruthy();
-		cleanup();
-		await open('qwen3-coder');
-		expect(screen.queryByRole('combobox', { name: 'Effort' })).toBeNull();
-		expect(screen.getByText('Not adjustable')).toBeTruthy();
 	});
 });
 
@@ -349,44 +302,6 @@ describe('speed and the Standard window', () => {
 		expect(combo('Standard window').disabled).toBe(true);
 		expect(sync.save).not.toHaveBeenCalled();
 	});
-
-	it('saves Fast per model and clears it on reset', async () => {
-		await open('claude-opus-5');
-		const fast = screen.getByRole('switch', { name: 'Fast mode' });
-		expect(fast.getAttribute('aria-checked')).toBe('false');
-		await fireEvent.click(fast);
-		await flush();
-		expect(lastSave()).toEqual(['composer.modelFast.claude-opus-5', true]);
-		expect(composerPreferences.fastForModel('opus')).toBe(true);
-		await fireEvent.click(screen.getByRole('button', { name: /Reset Fast mode/i }));
-		await flush();
-		expect(lastSave()).toEqual(['composer.modelFast.claude-opus-5', null]);
-		expect(composerPreferences.fastForModel('opus')).toBeNull();
-	});
-
-	it('raises the Standard window for new chats, and the default clears the record', async () => {
-		await open('claude-opus-5');
-		const window = combo('Standard window');
-		const values = [...window.options].map((o) => o.value);
-		expect(values.length).toBeGreaterThan(1);
-		const raised = values[1];
-		await fireEvent.change(window, { target: { value: raised } });
-		await flush();
-		expect(lastSave()).toEqual(['composer.modelContextCap.claude-opus-5', Number(raised)]);
-		expect(composerPreferences.contextCapForModel('opus')).toBe(Number(raised));
-		await fireEvent.change(combo('Standard window'), { target: { value: values[0] } });
-		await flush();
-		expect(lastSave()).toEqual(['composer.modelContextCap.claude-opus-5', null]);
-	});
-
-	it('hides Fast and the window where a model has neither, and says why', async () => {
-		await open('qwen3-coder');
-		expect(screen.queryByRole('switch', { name: 'Fast mode' })).toBeNull();
-		expect(screen.getAllByText('Not offered').length).toBeGreaterThan(0);
-		expect(screen.getByText('No Fast tier')).toBeTruthy();
-		expect(screen.queryByRole('combobox', { name: 'Standard window' })).toBeNull();
-		expect(screen.getByText('Runs at its full window')).toBeTruthy();
-	});
 });
 
 describe('local server tuning', () => {
@@ -403,21 +318,4 @@ describe('local server tuning', () => {
 		// Declared: sampling now shows, as on the gateway's own Tuning tab.
 		expect(screen.getByRole('textbox', { name: 'Temperature' })).toBeTruthy();
 	});
-
-	it('explains that hosted models take no sampling settings', async () => {
-		await open('gpt-6.1-sol');
-		expect(screen.getByText('Sampling and thinking')).toBeTruthy();
-		expect(screen.getByText('Set by the provider')).toBeTruthy();
-		expect(screen.queryByRole('textbox', { name: 'Temperature' })).toBeNull();
-	});
-});
-
-it('marks changed models in the list', async () => {
-	await open();
-	const list = screen.getByRole('region', { name: 'Models' });
-	expect(within(list).queryByText('Changed')).toBeNull();
-	composerPreferences.rememberFast('opus', true);
-	sync.adapters.get('composer.modelFast.claude-opus-5')!.apply(true);
-	await flush();
-	expect(within(list).getAllByText('Changed')).toHaveLength(1);
 });

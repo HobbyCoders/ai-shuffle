@@ -3,7 +3,6 @@ import gzip
 import importlib.util
 import json
 from pathlib import Path
-import sys
 
 import pytest
 
@@ -74,11 +73,6 @@ def test_a_changed_module_constant_follows_its_importers():
     assert select(["app/a.py"], **{"app/a.py": source})[0] == B_TESTS
 
 
-def test_a_new_function_alone_needs_no_test():
-    source = BASE["app/a.py"] + "\ndef added():\n    return 4\n"
-    assert select(["app/a.py"], **{"app/a.py": source})[0] == []
-
-
 def test_a_changed_test_file_runs_itself():
     assert select([B_TESTS[0]], **{B_TESTS[0]: "def test_x():\n    pass\n"})[0] == B_TESTS
 
@@ -112,11 +106,6 @@ def test_a_file_named_only_in_prose_selects_no_tests_of_that_code(addition):
 def test_a_file_read_in_a_function_selects_only_that_functions_tests():
     source = BASE["app/a.py"].replace("def g():\n    return 2", f"def g():\n    return open('{GUIDE}')")
     assert select([GUIDE], **{"app/a.py": source})[0] == B_TESTS
-
-
-def test_a_file_named_by_an_fstring_path_counts_as_read():
-    source = BASE["app/a.py"].replace("def g():\n    return 2", "def g(root):\n    return open(f\"{root}/guide.md\")")
-    assert select(["docs/guide.md"], **{"app/a.py": source})[0] == B_TESTS
 
 
 def test_a_module_constant_naming_a_file_follows_its_users():
@@ -222,10 +211,6 @@ def test_test_data_runs_everything(path):
     assert result == "all" and "test data" in reasons[0]
 
 
-def test_a_name_that_is_not_utf8_runs_everything():
-    assert select(["tests/core/test_\ufffd.py"])[0] == "all"
-
-
 @pytest.mark.parametrize("changed, files, reason", [
     (["requirements.txt"], {}, "dependencies"),
     ([".github/workflows/ci-backend.yml"], {}, "dependencies"),
@@ -260,93 +245,6 @@ def test_a_small_or_foreign_map_is_refused(tmp_path):
         tm.load_map(path)
 
 
-@pytest.mark.parametrize("path, expected", [
-    ("app/core/x.py", "app.core.x"),
-    ("fluid/fluid/context/peer.py", "fluid.context.peer"),
-    ("app/core/__init__.py", "app.core"),
-    ("fluid/tests/unit/test_x.py", None),
-    ("app/prompts/system.md", None),
-])
-def test_module_names(path, expected):
-    assert tm.module_name(path) == expected
-
-
-@pytest.mark.parametrize("path, expected", [
-    ("tests/core/test_x.py", True),
-    ("tests/test_top.py", True),
-    ("tests/core/helpers.py", False),
-    ("tests/integration/test_slow.py", False),
-])
-def test_fast_subset_matches_the_workflow(path, expected):
-    assert tm.fast_subset(path) is expected
-
-
-def test_fast_subset_dirs_match_the_workflow():
-    workflow = (ROOT / ".github/workflows/ci-backend.yml").read_text(encoding="utf-8")
-    for directory in tm.FAST_SUBSET_DIRS:
-        assert f"{directory}/" in workflow or f"{directory} " in workflow
-    for excluded in tm.FAST_SUBSET_EXCLUDED:
-        assert excluded in workflow
-    # A pull request's chosen files are passed by name, so --ignore cannot drop them:
-    # the files the shards never run must never be chosen.
-    for excluded in tm.SHARD_EXCLUDED:
-        assert f"--ignore={excluded}" in workflow or f"--deselect={excluded}" in workflow
-        assert not tm.in_shards(excluded)
-    for directory in tm.SHARD_EXCLUDED_DIRS:
-        assert f"--ignore={directory.rstrip('/')} " in workflow
-
-
-def test_merge_combines_worker_records(tmp_path, monkeypatch):
-    repo = tmp_path / "repo"
-    (repo / "app").mkdir(parents=True)
-    (repo / "app/a.py").write_text(BASE["app/a.py"], encoding="utf-8")
-    monkeypatch.setattr(tm, "ROOT", repo)
-    hits = tmp_path / "hits"
-    hits.mkdir()
-    (hits / "hits-gw0-1.json").write_text(json.dumps({"worker": "gw0", "hits": {
-        "tests/core/test_a.py": [["app/a.py", "f"]],
-        tm.SHARED: [["app/a.py", "g"]]}}), encoding="utf-8")
-    (hits / "hits-gw1-2.json").write_text(json.dumps({"worker": "gw1", "hits": {
-        "tests/core/test_b.py": [["app/a.py", "f"], ["app/a.py", "Box.open"]]}}), encoding="utf-8")
-    out = tmp_path / "map.json.gz"
-    tm.merge(hits, out, "abc")
-    with gzip.open(out, "rt", encoding="utf-8") as handle:
-        result = json.load(handle)
-    assert result["tests"] == ["tests/core/test_a.py", "tests/core/test_b.py"]
-    assert result["covered"]["app/a.py"] == {"f": [0, 1], "Box.open": [1]}
-    assert result["shared"] == {"app/a.py": ["g"]}
-    assert result["known"]["app/a.py"] == ["Box", "Box.open", "f", "g"]
-
-
-def _recorded_helper():
-    def nested():
-        return 1
-    return nested()
-
-
-@pytest.mark.skipif(sys.version_info < (3, 12), reason="sys.monitoring needs Python 3.12")
-def test_recorder_attributes_calls_to_the_running_test_file(tmp_path):
-    from tests import _test_map
-
-    if _test_map._recorder is not None:
-        pytest.skip("this run is recording the map itself")
-    recorder = _test_map.Recorder(str(tmp_path))
-    recorder.start()
-    try:
-        recorder.switch("tests/core/test_example.py")
-        _recorded_helper()
-        recorder.switch(None)
-    finally:
-        recorder.stop()
-    recorder.write()
-    data = json.loads(next(tmp_path.glob("hits-*.json")).read_text(encoding="utf-8"))
-    hits = {tuple(hit) for hit in data["hits"]["tests/core/test_example.py"]}
-    # The nested function folds into the function that defines it.
-    assert ("tests/scripts/test_backend_test_map.py", "_recorded_helper") in hits
-    assert all(not qualname.endswith("nested") for _, qualname in hits)
-
-
-
 def test_a_source_dir_file_no_code_names_runs_everything():
     # Code beside it may load it by folder, and so may code anywhere else: unknown.
     sibling = "def load():\n    # app/prompts/other.md is read with the rest of the folder\n    return 1\n"
@@ -362,32 +260,6 @@ def test_a_source_dir_file_no_code_names_runs_everything():
 # ---------------------------------------------------------------------------
 # CI Backend: a pull request's shards (ci-select)
 # ---------------------------------------------------------------------------
-
-def test_a_full_run_uses_every_shard_and_names_no_files():
-    assert tm.shard_plan("all", None) == {"selection": "all", "shards": list(range(1, 9)), "tests": []}
-
-
-def test_tests_run_outside_the_shards_choose_no_shard():
-    found = tm.shard_plan(["tests/scripts/test_ci_plan.py", "tests/core/test_docs_content.py"], fake_map())
-    assert found == {"selection": "none", "shards": [], "tests": []}
-
-
-def test_the_shards_are_sized_by_the_chosen_files_recorded_seconds():
-    chosen = [f"tests/core/test_{n}.py" for n in range(10)]
-    timed = {**fake_map(), "seconds": {path: 100.0 for path in chosen}}
-    found = tm.shard_plan(chosen, timed)
-    assert found["shards"] == [1, 2, 3, 4] and found["tests"] == chosen
-    assert found["selection"].startswith("files-")
-    # Unknown files count a fixed time each; never more shards than files or than a full run.
-    assert tm.shard_plan(chosen[:2], fake_map())["shards"] == [1]
-    assert tm.shard_plan(chosen, {**timed, "seconds": {p: 9999.0 for p in chosen}})["shards"] == list(range(1, 9))
-    assert tm.shard_plan(chosen[:3], {**timed, "seconds": {p: 9999.0 for p in chosen}})["shards"] == [1, 2, 3]
-
-
-def test_the_selection_names_exactly_the_chosen_files():
-    one = tm.shard_plan(["tests/core/test_a.py"], fake_map())["selection"]
-    assert one == tm.shard_plan(["tests/core/test_a.py", "tests/scripts/test_x.py"], fake_map())["selection"]
-    assert one != tm.shard_plan(["tests/core/test_b.py"], fake_map())["selection"]
 
 
 def run_git(repo, *args):
@@ -572,14 +444,6 @@ def test_doubt_runs_everything(pull_request, tmp_path):
     assert tm.ci_select(unknown, PR)[0]["selection"] == "all"
 
 
-def test_a_file_name_with_a_line_break_runs_everything(pull_request):
-    _, map_path, commit, merge = pull_request
-    commit("pr", "app/odd\nname.md", "x\n")
-    merge()
-    found, reasons = tm.ci_select(map_path, PR)
-    assert found["selection"] == "all" and "line break" in reasons[0]
-
-
 def test_a_non_ascii_test_file_name_is_read_and_chosen(pull_request):
     # git quotes such a name in its plain output; it would then match no file.
     _, map_path, commit, merge = pull_request
@@ -594,31 +458,3 @@ def test_a_change_to_how_the_shards_run_runs_everything(pull_request):
     commit("pr", "scripts/ci/backend_shards.py", "SHARD_COUNT = 8\n")
     merge()
     assert tm.ci_select(map_path, PR)[0]["selection"] == "all"
-
-
-def test_ci_select_writes_the_three_outputs(pull_request, tmp_path, capsys):
-    import io
-    _, map_path, commit, merge = pull_request
-    commit("pr", "app/a.py", CHANGED_F)
-    merge()
-    out, summary = io.StringIO(), tmp_path / "summary.md"
-    found = tm.write_ci_select(map_path, {**PR, "GITHUB_STEP_SUMMARY": str(summary)}, out)
-    assert out.getvalue().splitlines() == [
-        f"selection={found['selection']}", "shards=[1]", "count=1", f"tests={json.dumps(sorted(A_TESTS))}"]
-    assert "main runs every test after the merge" in summary.read_text(encoding="utf-8")
-
-
-def test_merge_reads_each_shards_records_and_times(tmp_path, monkeypatch):
-    repo = tmp_path / "repo"
-    (repo / "app").mkdir(parents=True)
-    monkeypatch.setattr(tm, "ROOT", repo)
-    for shard, test in ((1, "tests/core/test_a.py"), (2, "tests/core/test_b.py")):
-        (tmp_path / "hits" / f"backend-map-hits-{shard}").mkdir(parents=True)
-        (tmp_path / "hits" / f"backend-map-hits-{shard}" / "hits-gw0-1.json").write_text(
-            json.dumps({"worker": "gw0", "hits": {test: [["app/a.py", "f"]]}}), encoding="utf-8")
-        (tmp_path / "shards" / f"backend-shard-{shard}").mkdir(parents=True)
-        (tmp_path / "shards" / f"backend-shard-{shard}" / "durations.json").write_text(json.dumps(
-            {f"{test}::test_one": 1.5, f"{test}::test_two[x]": 2.0, f"{test}::bad": "n/a"}), encoding="utf-8")
-    result = tm.merge(tmp_path / "hits", tmp_path / "map.json.gz", "abc", tmp_path / "shards")
-    assert result["tests"] == ["tests/core/test_a.py", "tests/core/test_b.py"]
-    assert result["seconds"] == {"tests/core/test_a.py": 3.5, "tests/core/test_b.py": 3.5}

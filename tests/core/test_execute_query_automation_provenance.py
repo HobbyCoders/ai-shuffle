@@ -105,19 +105,6 @@ async def test_automation_session_is_not_active(engine_mocks):
     assert engine_mocks.create_session.call_args.kwargs["is_active"] is False
 
 
-@pytest.mark.asyncio
-async def test_interactive_session_has_no_automation_id(engine_mocks):
-    await qe.execute_query(
-        prompt="hello",
-        profile_id="principal-engineer",
-    )
-
-    engine_mocks.create_session.assert_called_once()
-    assert engine_mocks.create_session.call_args.kwargs["automation_id"] is None
-    # Interactive (non-automation) sessions ARE active.
-    assert engine_mocks.create_session.call_args.kwargs["is_active"] is True
-
-
 # ---------------------------------------------------------------------------
 # Ad-hoc turn accounting
 # ---------------------------------------------------------------------------

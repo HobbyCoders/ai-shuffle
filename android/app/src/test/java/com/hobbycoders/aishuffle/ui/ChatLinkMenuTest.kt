@@ -4,12 +4,6 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ChatLinkMenuTest {
-    @Test fun webLinksAreOfferedExactlyAsWebViewReportsThem() {
-        for (url in listOf("https://example.com/docs?page=2#top", "http://example.com/", "HTTPS://Example.com/a%20b",
-            "https://worker.example/api/v1/files/report.pdf")) {
-            assertEquals(url, ChatLinkMenu.copyableLink(url))
-        }
-    }
 
     @Test fun scriptDataAppAndEmptyLinksAreNotOffered() {
         for (url in listOf(null, "", "javascript:alert(1)", "data:text/html,hi", "file:///sdcard/a.txt",

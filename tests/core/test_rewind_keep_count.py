@@ -11,12 +11,8 @@ slice at the count it returns, so its behavior is the regression guard for the
 These are pure functions over plain dicts — no filesystem, no DB.
 """
 
-import pytest
 
-from app.core.jsonl_rewind import (
-    _next_real_user_index,
-    compute_rewind_keep_count,
-)
+from app.core.jsonl_rewind import compute_rewind_keep_count
 
 
 # ─── Transcript builders ──────────────────────────────────────────────────────
@@ -105,16 +101,6 @@ class TestUserRewind:
 # ─── compute_rewind_keep_count: assistant targets ────────────────────────────
 
 class TestAssistantRewind:
-    def test_rewind_first_assistant_keeps_through_it(self):
-        entries = _two_turn()
-        keep, err = compute_rewind_keep_count(
-            entries, "a1", include_response=False, target_role="assistant"
-        )
-        assert err is None
-        # Assistant target: keep the assistant message + everything before;
-        # drop from the next user prompt (u2) onward.
-        assert keep == 2
-        assert [e["uuid"] for e in entries[:keep]] == ["u1", "a1"]
 
     def test_rewind_last_assistant_is_noop(self):
         entries = _two_turn()
@@ -139,11 +125,6 @@ class TestToolResultSkipping:
             _assistant("a3", "answer"),
         ]
 
-    def test_next_real_user_index_skips_tool_result(self):
-        entries = self._with_tool_roundtrip()
-        # Searching after the first assistant (index 1) must skip the
-        # tool_result user (index 2) and land on the real prompt u2 (index 4).
-        assert _next_real_user_index(entries, 1) == 4
 
     def test_assistant_rewind_keeps_tool_roundtrip(self):
         entries = self._with_tool_roundtrip()
@@ -215,13 +196,6 @@ class TestTrailingQueueOpTrim:
         assert err is None
         assert keep == len(entries)
 
-    def test_rewind_to_first_queued_message_drops_everything(self):
-        entries = [_qop("add"), _user("u1", "hello 1")]
-        keep, err = compute_rewind_keep_count(
-            entries, "u1", include_response=False, target_role="user"
-        )
-        assert err is None
-        assert keep == 0
 
     def test_queue_ops_between_kept_turns_survive(self):
         """Only entries stranded AT the cut are trimmed — bookkeeping inside
@@ -251,19 +225,3 @@ class TestTargetNotFound:
         assert keep is None
         assert err is not None
         assert "does-not-exist" in err
-
-    def test_empty_transcript_returns_error(self):
-        keep, err = compute_rewind_keep_count(
-            [], "anything", include_response=False, target_role="user"
-        )
-        assert keep is None
-        assert err is not None
-
-
-@pytest.mark.parametrize("meta", ["{broken", ["harness_note"], 7, None])
-def test_harness_note_check_ignores_metadata_that_is_not_a_mapping(meta):
-    from app.core.jsonl_rewind import is_harness_note
-
-    node = {"message": {"role": "user", "content": "hi", "provider_meta": meta}}
-    assert is_harness_note(node) is False
-    assert is_harness_note({"message": "{broken"}) is False

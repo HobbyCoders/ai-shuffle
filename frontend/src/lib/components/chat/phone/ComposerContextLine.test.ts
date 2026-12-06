@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, render, screen } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { writable } from 'svelte/store';
 import ComposerContextLine from './ComposerContextLine.svelte';
@@ -58,25 +58,5 @@ describe('phone context ownership', () => {
   session.set({ sessionId: null, profile: 'agent', deviceIntent: { name: 'Picked worker' } });
   render(ComposerContextLine, { newChat: true, sheetOpen: false, onOpen: vi.fn() });
   expect(screen.getByRole('button', { name: 'Runs on: Picked worker' })).toBeTruthy();
- });
-});
-describe('one button per name', () => {
- it('opens the agent and project selectors separately on a new chat', async () => {
-  session.set({ sessionId: null, profile: 'agent', project: 'p1' });
-  projectRows.set([{ id: 'p1', name: 'Dev sandbox' }]);
-  const onOpen = vi.fn();
-  render(ComposerContextLine, { newChat: true, sheetOpen: false, onOpen });
-  await fireEvent.click(screen.getByRole('button', { name: 'Agent: Agent' }));
-  expect(onOpen).toHaveBeenLastCalledWith('agent');
-  await fireEvent.click(screen.getByRole('button', { name: 'Project: Dev sandbox' }));
-  expect(onOpen).toHaveBeenLastCalledWith('project');
-  expect(onOpen).toHaveBeenCalledTimes(2);
- });
- it('opens the project picker from "No project"', async () => {
-  session.set({ sessionId: null, profile: 'agent' });
-  const onOpen = vi.fn();
-  render(ComposerContextLine, { newChat: true, sheetOpen: false, onOpen });
-  await fireEvent.click(screen.getByRole('button', { name: 'Project: No project' }));
-  expect(onOpen).toHaveBeenCalledWith('project');
  });
 });

@@ -49,7 +49,7 @@ draft skips. Which of them a run starts depends on the files the change touches
 - `ci-frontend.yml`: four full frontend Vitest shards, production build (including
   mobile postbuild), frontend/mobile typechecks, mobile tests, contracts/docs/audit,
   tools/WebCrypto vectors, Browser MCP, `Select UI journeys` with the
-  `UI journeys (N/19)` shards it starts, and `Visual regression (4 viewports)`
+  `UI journeys (N/4)` shards it starts, and `Visual regression (4 viewports)`
   run in parallel. The stable `JavaScript package checks` aggregate requires
   every branch to succeed (the journeys may be skipped only when the selection
   succeeded and chose none), so the selected journeys and the visual comparison
@@ -1361,7 +1361,7 @@ and shell overrides on this check, and keeps `contracts` in both the aggregate's
 `needs` and its expected-results list.
 This validates the selection metadata the pull request selection below relies on.
 
-`Select UI journeys` (`python3 -m scripts.devloop.ci matrix --shards 19`) decides
+`Select UI journeys` (`python3 -m scripts.devloop.ci matrix --shards 4`) decides
 what a run needs and prints three outputs: `only` (`*` for every journey, else
 the journey names), `shards` (the shard numbers that got a file) and `key`
 (`all`, or a hash of the selected names, which names the selection in a pass
@@ -1409,18 +1409,18 @@ each repeats the same split with `--only`. With an empty selection the
 success in every other case. A regression in a journey the pull request did
 not select is caught by the run on main before the nightly is published.
 
-`UI journeys (N/19)`: each shard installs the Python and JavaScript
+`UI journeys (N/4)`: each shard installs the Python and JavaScript
 dependencies (pip/npm caches) and Chromium (browser-mcp's pinned
 playwright-core build and its OS packages, both cached), builds and stamps the
 desktop UI, then runs
-`python -m scripts.devloop.ci journeys --shard N/19 --only <selection> --retry-failures`. That starts a fresh dev
+`python -m scripts.devloop.ci journeys --shard N/4 --only <selection> --retry-failures`. That starts a fresh dev
 instance (`python -m scripts.devloop up --ci`: real app, its own throwaway
 PostgreSQL 16 from the runner's `/usr/lib/postgresql/16/bin`, seed data, the
 scripted fake AI, loopback only), waits for its ready line and `status`, runs
 the shard's `frontend/tests/journeys/*.journey.mjs` files in Chromium, then
-`down`. The plan step splits the selected journey files across the nineteen shards by
+`down`. The plan step splits the selected journey files across the four shards by
 measured hosted runtime, longest first, each file exactly once
-(`python -m scripts.devloop.ci plan --shards 19 --only <selection>`). On a pull
+(`python -m scripts.devloop.ci plan --shards 4 --only <selection>`). On a pull
 request only, the plan job also splits a heavy file into parts of about 2.5
 minutes (`name.journey.mjs#k/n`, every n-th case from k) while that shortens the
 longest shard and no shard holds two parts of one file. It lists each split
@@ -1443,66 +1443,20 @@ job log and step summary (excluding instance setup/teardown); stdout remains
 the JSON partition consumed by the workflow. A shard with no file stops after
 the plan, and a plan with no journey file at all fails.
 
-Eighteen free standard-runner shards preserve the original 1110-second journey
-bound and all operational allowances: 30 seconds of setup, the full 180-second
-retry phase, and 180 seconds of teardown inside the unchanged 1500-second step.
-The planning budget additionally reserves the 120-second prediction error allowed
-by the independent hosted calibration. That uncertainty is not borrowed from
-retry or teardown: the stronger headroom regression limits point-estimated
-journey runtime to 990 seconds. Job logs and summaries include this error reserve.
-The Nov 9 refresh from clean matched main run `42664620034` covers 64 files and
-1064 cases, totaling 11822.90 measured seconds. Thirteen shards averaged about
-910 seconds against the 990-second planning limit, so nearly every pull request
-that added journey cases failed the headroom regression until its author
-rebalanced the suite: 15 of 22 failed backend runs on Nov 8–9, across nine
-branches. Sixteen shards then still peaked at 944.27 seconds, because one file
-(`chat-position-stability`, with `stop-with-queued-messages` next at 907.59)
-filled a shard by itself. Those two and `sidebar-truth` now run as two journey
-files each: the cases live in `<name>.cases.mjs`, `<name>.journey.mjs` runs the
-cases its `FIRST_HALF` names and `<name>-2.journey.mjs` runs every other one
-(`lib/split.mjs`). A regression test refuses any file estimated above 600
-seconds: split it the same way. `queue-while-busy` was split like that when
-three cases joined it: its first half keeps the seven cases the hosted
-measurement timed, so that measurement still applies, and the new cases run in
-`queue-while-busy-2`. The one-percent-refresh regression also
-preserves the uncertainty reserve when it adds two new journeys.
-
-The Nov 10 refresh from green main runs `42759196182` and `42761789009` gave the
-six halves measured medians (2742 seconds in total, against 3030 seconds of
-guessed budgets) and caught journeys that had grown well past their old weights:
-`open-unloaded-chat` 482 → 554 seconds, `stop-holds-the-reader` 425 → 501 and
-`shell-geometry` 75 → 124. On those runs the slowest of sixteen shards ran 76–117
-seconds over its plan, and about 12,570 seconds of journeys over sixteen shards
-is at least 786 seconds each before about 150 seconds of setup, so the slowest
-job took about 19.5 minutes. Eighteen shards plan at about 13.1 step minutes
-(about 756 seconds of journeys at most) with about 234 seconds of headroom; that
-includes `queue-while-busy-2` and the grown `new-worktree-session` and
-`stop-holds-the-reader`, which use the case-count fallback until refreshed.
-Runner minutes stay about flat: 16 jobs of about 17.4 minutes before, 18 of
-about 15.2 after, since the journey work is the same and setup is a small share
-of each job. Those two runs' shared runtime differs slightly (one backend module
-and the terminal panel), so the stricter per-file workload rule below would
-accept only one of them from either revision, and neither from later trees. The
-checked-in medians stay as measured and reviewed; the next refresh should use
-runs on one revision.
-
-The Dec 5 nineteenth shard came with `settings-address` (27 cases on the
-case-count fallback, about 285 seconds). With it, eighteen shards still planned
-inside both reserves (fullest shard 976.8 seconds), but a one-percent refresh
-plus two new journeys came to 1502.6 planned seconds against the 1500-second
-step. Nineteen shards plan that case at 1451.5 seconds. A refresh from the
-newest green full main run at that revision raised the fullest shard rather than
-lowering it, so a refresh alone could not fix it.
-
-The earlier 9/10/11-shard changes guarded point estimates but not their allowed
-error. Across eleven main runs on Nov 7–8, the slowest measured steps took
-1168–1251 seconds, exceeding the 1140-second first-pass ceiling needed to keep
-both full reserves. The matching-workload run `42519656415` measured 1213.41
-seconds of journeys on shard 4 against a 1058.97-second point estimate. Increasing
-only the shard count or scaling changed case counts did not keep calibration
-current or reserve prediction uncertainty. Refreshed matched measurements and
-the stronger planning bound address both causes; the frozen historical
-calibration remains unchanged. Continued hosted headroom is tracked in #1197.
+Four free standard-runner shards run the whole suite: 69 journey files, 115
+cases and 123 case runs (most cases run once, on desktop at full speed; a case
+adds a phone or throttled run only when the bug it guards needs one). The
+planner keeps its bounds: 30 seconds of setup, the full 180-second retry phase
+and 180 seconds of teardown inside the unchanged 1500-second step, plus the
+120-second prediction error allowed by the hosted calibration. The Dec 5 cut
+removed 42 journey files and 454 cases that repeated a unit test, measured
+layout geometry or frame timing, or ran one flow at every viewport and
+throttle. The suite had been 111 files and 1,659 case runs over nineteen shards
+of about 20 minutes each. The weights of the journeys that stayed were scaled
+by their remaining case runs, so they are estimates until the next refresh from
+a green main run: about 1,150 seconds of journeys in total, about 6 step
+minutes on the fullest shard. No file is split any more; a regression test
+still refuses any file estimated above 600 seconds.
 
 Refresh after journey runtime changes, using one or more recent green
 `ci.yml` run IDs of pushes to main with authenticated `gh`, in a checkout of the runs'

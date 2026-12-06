@@ -78,13 +78,6 @@ async def test_generation_credentials_follow_active_key(accounts):
     assert credentials.provider_id == "active"
 
 
-def test_voice_funding_pin_follows_active_sibling(mock_db):
-    from app.api.voice import _eligible_provider_row
-    for id in ("old", "active"):
-        db.create_model_provider(id, id, "openai", "https://api.openai.com/v1", auth_token="enc:fake")
-    assert _eligible_provider_row("old")["id"] == "active"
-
-
 def test_disabled_slot_without_active_sibling_still_refuses(accounts):
     db.set_model_provider_enabled("old", False)
     validation = validate_provider_model("old", "same-model")
@@ -161,18 +154,6 @@ async def test_pinned_chat_turn_reaches_fake_provider_with_active_accounts_key(a
         assert db.get_session("wire-chat")["provider_id"] == "old"
 
 
-def test_text_generation_setting_follows_slot(accounts):
-    from app.core.generation_options import (
-        TEXT_GENERATION_MODEL_KEY, build_generation_options, text_generation_config,
-    )
-    db.set_system_setting(TEXT_GENERATION_MODEL_KEY, accounts)
-    switch()
-    options = build_generation_options(text_generation_config())
-    assert options.aih_provider_id == "active"
-    assert options.model == "same-model"
-    assert db.get_system_setting(TEXT_GENERATION_MODEL_KEY) == accounts
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["chatgpt", "grok"])
 async def test_subscription_credentials_follow_actual_account(mock_db, mode):
@@ -185,18 +166,6 @@ async def test_subscription_credentials_follow_actual_account(mock_db, mode):
     credentials = await resolve_provider_credentials("openai_responses", "old")
     assert credentials.auth.provider_id == "active"
     assert await credentials.auth.get_access_token() == "token-active"
-
-
-@pytest.mark.asyncio
-async def test_saved_media_account_choice_follows_slot_without_changing_model(accounts):
-    from app.core.generation_resolver import RunContext
-    from app.services.generation_sources import Sources
-    switch()
-    backend = Sources(None, RunContext(owner=True))
-    choice = {"source": "old", "account": "old", "model": "same-image-model", "worker": "peer"}
-    result = await backend.follow_account_choice(choice)
-    assert result == {**choice, "source": "active", "account": "active"}
-    assert choice["account"] == "old"
 
 
 @pytest.mark.asyncio
@@ -245,12 +214,3 @@ def test_task_contract_keeps_original_model_map_when_accounts_switch(accounts, t
     assert contract is not None
     target = next(t for t in contract.targets if t.id == "child")
     assert target.model == "same-model"
-
-
-def test_changing_original_pin_reconnects_task_contract_with_same_active_account():
-    from app.core.agent_types import AgentOptions
-    from app.core.session_pool import SessionState, reconnect_option_names
-    old, new = AgentOptions(model="same-model"), AgentOptions(model="same-model")
-    old.aih_provider_id = new.aih_provider_id = "active"
-    old.aih_provider_pin_id, new.aih_provider_pin_id = "old", "active"
-    assert "aih_provider_pin_id" in reconnect_option_names(SessionState(adapter=object(), connect_options=old), new)

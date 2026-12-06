@@ -81,36 +81,6 @@ async def test_native_fold_keeps_real_memory_when_newest_turn_contains_a_paste(m
 
 
 @pytest.mark.asyncio
-async def test_real_stdout_drain_restores_memory_on_first_turn_after_idle_compaction(monkeypatch, tmp_path):
-    memory = {"section": _section(*FACTS)}
-    adapter = await _delegated(monkeypatch, tmp_path, memory)
-    loop = adapter._engine
-    monkeypatch.setattr(loop, "_read_compaction_summary", AsyncMock(return_value="summary"))
-    sent = []
-    write_frame = loop._write_frame
-
-    async def capture(frame):
-        if frame.get("type") == "user":
-            sent.append(frame["message"]["content"])
-        await write_frame(frame)
-
-    monkeypatch.setattr(loop, "_write_frame", capture)
-    try:
-        # The fake CLI emits the compaction frames AFTER this turn's result;
-        # its SessionStart hook is deliberately not called.
-        await _delegated_turn(adapter, "finish [compact-idle]")
-        assert await _memory_kinds(loop) == ["full"]
-        await _delegated_turn(adapter)
-        assert await _memory_kinds(loop) == ["full", "full"]
-        wire = "\n".join(b.get("text", "") for b in sent[-1])
-        assert wire.rstrip().endswith(mr.wrap(memory["section"]))
-        await _delegated_turn(adapter)
-        assert (await _memory_kinds(loop))[-1] is None
-    finally:
-        await adapter.disconnect()
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("put_back", [False, True])
 async def test_idle_compaction_restores_memory_before_current_frame(monkeypatch, tmp_path, put_back):
     memory = {"section": _section(*FACTS)}

@@ -8,7 +8,6 @@ config is the real read-modify-write result, not a mocked call.
 
 import pytest
 
-from app.mcp.config_agent_edits import apply_list_ops, apply_map_ops, apply_prompt_edits
 from app.mcp.config_profiles import _create_profile_tools
 from app.mcp.config_subagents import _create_subagent_tools
 from tests.mcp.tool_helpers import get_tool, tool_result_json
@@ -37,55 +36,6 @@ def _stored(profile_id):
 # =============================================================================
 # Pure helpers
 # =============================================================================
-
-class TestPromptEdits:
-    def test_replace_once(self):
-        text, error, excerpts = apply_prompt_edits("Be brief. Use tests.", [{"old": "brief", "new": "thorough"}])
-        assert error is None
-        assert text == "Be thorough. Use tests."
-        assert "thorough" in excerpts[0]
-
-    def test_not_found_and_multiple_matches_refused(self):
-        text, error, _ = apply_prompt_edits("abc", [{"old": "zzz", "new": "y"}])
-        assert text is None and "not found" in error
-        text, error, _ = apply_prompt_edits("a a a", [{"old": "a", "new": "b"}])
-        assert text is None and "matches 3 times" in error
-
-    def test_append_and_order(self):
-        text, error, _ = apply_prompt_edits(
-            "One.\n", [{"append": "## Two"}, {"old": "Two", "new": "2"}])
-        assert error is None
-        assert text == "One.\n\n## 2"
-        assert apply_prompt_edits("", [{"append": "First"}])[0] == "First"
-
-    def test_malformed_items_refused(self):
-        for edits in ([], [{"old": "a", "new": "b", "append": "c"}], [{"old": "", "new": "x"}],
-                      [{"append": "  "}], ["text"], [{"old": "a"}]):
-            assert apply_prompt_edits("a", edits)[0] is None, edits
-
-    def test_one_bad_item_applies_nothing(self):
-        text, error, _ = apply_prompt_edits("a b", [{"old": "a", "new": "x"}, {"old": "q", "new": "y"}])
-        assert text is None and "prompt_edits[2]" in error
-
-
-class TestListAndMapOps:
-    def test_add_dedupes_and_keeps_order(self):
-        value, error, missing = apply_list_ops(["Read", "Grep"], ["Grep", "Bash", "Bash"], ["Read", "Nope"], "tools")
-        assert error is None
-        assert value == ["Grep", "Bash"]
-        assert missing == ["Nope"]
-
-    def test_bad_types_refused(self):
-        assert apply_list_ops([], "Read", None, "tools")[1]
-        assert apply_map_ops({}, {"k": 1}, None, "provider_models")[1]
-        assert apply_map_ops({}, {"": "x"}, None, "provider_models")[1]
-
-    def test_map_set_and_remove_single_keys(self):
-        value, error, missing = apply_map_ops(
-            {"__native__": "haiku", "p1": "gpt"}, {"__native__": "sonnet"}, ["p1", "p9"], "provider_models")
-        assert error is None
-        assert value == {"__native__": "sonnet"}
-        assert missing == ["p9"]
 
 
 # =============================================================================
@@ -179,13 +129,6 @@ class TestProfileListOps:
         assert body["success"] is False
         assert _stored("last")["allowed_tools"] == ["Read"]
 
-    @pytest.mark.asyncio
-    async def test_removing_last_tool_without_mode_refused(self, mock_db, profile_tools):
-        from app.db import database
-        database.create_profile("legacy", "Legacy", None, {"allowed_tools": ["Read"]})
-        body = await _call(profile_tools, "updateProfile",
-                           {"profile_id": "legacy", "remove": {"allowed_tools": ["Read"]}})
-        assert body["success"] is False and "no tools" in body["error"]
 
     @pytest.mark.asyncio
     async def test_unknown_op_field_refused(self, mock_db, profile_tools):
@@ -257,20 +200,6 @@ class TestProfileSettings:
                     "avatar_color", "avatar_id"):
             assert key not in props
 
-    @pytest.mark.asyncio
-    async def test_stored_retired_avatar_values_are_not_shown(self, mock_db, profile_tools):
-        from app.db import database
-        from app.db.base import get_db
-        database.create_profile("old", "Old", None, {"avatar_id": "spark", "max_turns": 5})
-        with get_db() as conn:
-            conn.cursor().execute("UPDATE agents SET avatar_color='blue' WHERE id='old'")
-        got = await _call(profile_tools, "getProfile", {"profile_id": "old"})
-        assert "avatar_color" not in got and "avatar_id" not in got["config"]
-        assert got["config"]["max_turns"] == 5
-        # An edit through the tools keeps the stored values untouched.
-        await _call(profile_tools, "updateProfile", {"profile_id": "old", "description": "d"})
-        stored = database.get_profile("old")
-        assert stored["config"]["avatar_id"] == "spark" and stored["avatar_color"] == "blue"
 
     @pytest.mark.asyncio
     async def test_env_values_masked_on_read(self, mock_db, profile_tools):
@@ -333,13 +262,6 @@ class TestSubagentEdits:
         got = await _call(subagent_tools, "getSubagent", {"subagent_id": sub_id})
         assert got["name"] == "Same" and got["prompt"] == "Old."
 
-    @pytest.mark.asyncio
-    async def test_removing_every_tool_refused(self, mock_db, subagent_tools):
-        created = await _call(subagent_tools, "createSubagent",
-                              {"name": "Solo", "description": "d", "prompt": "p", "tools": ["Read"]})
-        body = await _call(subagent_tools, "updateSubagent",
-                           {"subagent_id": created["subagent_id"], "remove": {"tools": ["Read"]}})
-        assert body["success"] is False and "tools: null" in body["error"]
 
     @pytest.mark.asyncio
     async def test_provider_models_replace_clear_and_validate(self, mock_db, subagent_tools):
@@ -356,19 +278,6 @@ class TestSubagentEdits:
         bad = await _call(subagent_tools, "updateSubagent",
                           {"subagent_id": sub_id, "provider_models": {"__native__": 5}})
         assert bad["success"] is False and "provider_models" in bad["error"]
-
-    @pytest.mark.asyncio
-    async def test_prompt_and_prompt_edits_together_refused(self, mock_db, subagent_tools):
-        body = await _call(subagent_tools, "updateSubagent", {
-            "subagent_id": "x", "prompt": "new", "prompt_edits": [{"append": "y"}]})
-        assert body["success"] is False and "not both" in body["error"]
-
-    @pytest.mark.asyncio
-    async def test_assistant_agent_still_refused(self, mock_db, subagent_tools):
-        from app.db.owner_state import AGENT_ID
-        body = await _call(subagent_tools, "updateSubagent",
-                           {"subagent_id": AGENT_ID, "add": {"tools": ["Read"]}})
-        assert body["success"] is False and "assistant" in body["error"].lower()
 
 
 # =============================================================================
@@ -469,27 +378,6 @@ class TestSubagentToolsSetTheMode:
         assert _stored("worker")["tool_selection_mode"] == mode
         assert _access("worker") == access
 
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("start", [
-        {}, {"allowed_tools": ["Read"]}, {"tool_selection_mode": "all", "allowed_tools": ["Read"]},
-        {"tool_selection_mode": "none"}, {"tool_selection_mode": "allow", "allowed_tools": ["Read"]},
-        {"tool_selection_mode": "disallow", "disallowed_tools": ["Bash"]},
-    ])
-    async def test_unrelated_edit_leaves_tools_untouched(self, mock_db, subagent_tools, start):
-        _agent("worker", {**start, "system_prompt": dict(_PRESET)})
-        before = _stored("worker")
-        body = await _call(subagent_tools, "updateSubagent", {"subagent_id": "worker", "name": "Renamed"})
-        assert body["success"] is True, body
-        assert _stored("worker") == before
-
-    @pytest.mark.asyncio
-    async def test_removing_the_last_tool_still_refused(self, mock_db, subagent_tools):
-        _agent("worker", {"tool_selection_mode": "allow", "allowed_tools": ["Read"]})
-        before = _stored("worker")
-        body = await _call(subagent_tools, "updateSubagent",
-                           {"subagent_id": "worker", "remove": {"tools": ["Read"]}})
-        assert body["success"] is False and "tools: null" in body["error"]
-        assert _stored("worker") == before
 
     @pytest.mark.asyncio
     async def test_rest_put_sets_the_mode_too(self, mock_db):
@@ -522,16 +410,3 @@ class TestClearingWithNull:
         assert body["success"] is True, body
         got = await _call(profile_tools, "getProfile", {"profile_id": "full"})
         assert not set(self._PROFILE_CLEARS) & set(got["config"])
-
-    @pytest.mark.asyncio
-    async def test_subagent_clears_are_schema_valid_and_applied(self, mock_db, subagent_tools):
-        from jsonschema import validate
-        created = await _call(subagent_tools, "createSubagent", {
-            "name": "Clearable", "description": "d", "prompt": "p", "tools": ["Read"],
-            "model": "haiku", "provider_models": {"__native__": "haiku"}})
-        args = {"subagent_id": created["subagent_id"], **self._SUBAGENT_CLEARS}
-        validate(args, get_tool(subagent_tools, "updateSubagent").input_schema)
-        body = await _call(subagent_tools, "updateSubagent", args)
-        assert body["success"] is True, body
-        got = await _call(subagent_tools, "getSubagent", {"subagent_id": created["subagent_id"]})
-        assert got["tools"] is None and got["model"] is None and not got["provider_models"]

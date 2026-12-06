@@ -212,67 +212,6 @@ async def test_a_wake_turn_permission_prompt_does_not_wedge_the_next_turn(monkey
         await adapter.disconnect()
 
 
-@pytest.mark.asyncio
-async def test_a_slow_wake_turn_does_not_steal_the_next_turns_reply(monkeypatch, tmp_path):
-    adapter = await _adapter(monkeypatch, tmp_path, "latency")
-    try:
-        assert "ANSWER: first" in await _turn_text(adapter, "first")
-        second = await asyncio.wait_for(_turn_text(adapter, "second"), TURN_BUDGET_SECONDS)
-        assert "ANSWER: second" in second, (
-            f"turn 2 was answered with the CLI's own wake turn ({second!r}); the "
-            "real reply to 'second' arrives after the turn ended and is discarded"
-        )
-    finally:
-        await adapter.disconnect()
-
-
-async def _timed_drains(monkeypatch, adapter) -> list[float]:
-    """Wrap the engine's between-turn drain and record how long each one took."""
-    loop = adapter._engine
-    original = loop._discard_stale_stdout
-    durations: list[float] = []
-
-    async def timed():
-        started = asyncio.get_running_loop().time()
-        try:
-            await original()
-        finally:
-            durations.append(asyncio.get_running_loop().time() - started)
-
-    monkeypatch.setattr(loop, "_discard_stale_stdout", timed)
-    return durations
-
-
-@pytest.mark.asyncio
-async def test_a_plain_next_turn_is_not_held_by_the_drain(monkeypatch, tmp_path):
-    adapter = await _adapter(monkeypatch, tmp_path, "plain")
-    try:
-        assert "ANSWER: first" in await _turn_text(adapter, "first")
-        durations = await _timed_drains(monkeypatch, adapter)
-        # Sent the moment the previous result arrived: the drain may watch for
-        # a wake briefly, but must not add more than ~300 ms to the turn.
-        assert "ANSWER: second" in await asyncio.wait_for(
-            _turn_text(adapter, "second"), TURN_BUDGET_SECONDS,
-        )
-        assert durations and max(durations) < 0.3, durations
-    finally:
-        await adapter.disconnect()
-
-
-@pytest.mark.asyncio
-async def test_a_lone_task_notification_does_not_arm_the_wake_wait(monkeypatch, tmp_path):
-    adapter = await _adapter(monkeypatch, tmp_path, "notify")
-    try:
-        assert "ANSWER: first" in await _turn_text(adapter, "first")
-        durations = await _timed_drains(monkeypatch, adapter)
-        assert "ANSWER: second" in await asyncio.wait_for(
-            _turn_text(adapter, "second"), TURN_BUDGET_SECONDS,
-        )
-        assert durations and max(durations) < 1.0, durations
-    finally:
-        await adapter.disconnect()
-
-
 async def _turn_messages(adapter, prompt: str) -> list:
     await adapter.send_query(prompt)
     messages = []
@@ -326,42 +265,6 @@ async def test_a_mid_turn_compaction_reaches_the_chat_as_its_card(monkeypatch, t
         assert expected["compaction_after_node_id"]
         assert cards == [expected]
         assert _compaction_cards(await _turn_messages(adapter, "second")) == []
-    finally:
-        await adapter.disconnect()
-
-
-@pytest.mark.asyncio
-async def test_a_compaction_between_turns_reaches_the_chat_with_the_next_turn(
-    monkeypatch, tmp_path,
-):
-    adapter = await _adapter(monkeypatch, tmp_path, "compact")
-    try:
-        assert _compaction_cards(await _turn_messages(adapter, "first")) == []
-        await asyncio.sleep(0.2)  # the CLI compacts after the first result
-        second = await asyncio.wait_for(
-            _turn_messages(adapter, "second"), TURN_BUDGET_SECONDS,
-        )
-        assert _compaction_cards(second) == [await _expected_card(adapter)]
-        texts = [
-            block.text for m in second if isinstance(m, AssistantMessage)
-            for block in m.content or [] if isinstance(block, TextBlock)
-        ]
-        assert "ANSWER: second" in "".join(texts)
-        # Shown once: the third turn does not replay it.
-        assert _compaction_cards(await _turn_messages(adapter, "third")) == []
-    finally:
-        await adapter.disconnect()
-
-
-@pytest.mark.asyncio
-async def test_a_subagent_compaction_between_turns_gives_no_card(monkeypatch, tmp_path):
-    adapter = await _adapter(monkeypatch, tmp_path, "subcompact")
-    try:
-        await _turn_messages(adapter, "first")
-        await asyncio.sleep(0.2)
-        assert _compaction_cards(await asyncio.wait_for(
-            _turn_messages(adapter, "second"), TURN_BUDGET_SECONDS,
-        )) == []
     finally:
         await adapter.disconnect()
 

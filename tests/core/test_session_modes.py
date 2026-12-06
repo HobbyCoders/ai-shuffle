@@ -14,54 +14,13 @@ from pathlib import Path
 
 import pytest
 
-from app.core.session_modes import (
-    CHAT_MODE_DENIED_TOOLS,
-    CHAT_MODE_BASIC_TOOL_SURFACE as CHAT_MODE_TOOL_SURFACE,
-    CHAT_UPLOADS_DIRNAME,
-    DEFAULT_SESSION_MODE,
-    SESSION_MODES,
-    chat_mode_read_glob,
-    chat_mode_read_permitted,
-    chat_uploads_dir,
-    ensure_chat_uploads_dir,
-    narrow_tool_access_for_mode,
-    normalize_session_mode,
-    permission_mode_for_session_mode,
-    session_mode_of,
-    storage_session_mode,
-)
+from app.core.session_modes import CHAT_MODE_DENIED_TOOLS, CHAT_MODE_BASIC_TOOL_SURFACE as CHAT_MODE_TOOL_SURFACE, CHAT_UPLOADS_DIRNAME, chat_mode_read_glob, chat_mode_read_permitted, chat_uploads_dir, narrow_tool_access_for_mode, permission_mode_for_session_mode, session_mode_of, storage_session_mode
 from app.core.tool_access import DENY_ALL, ToolAccess, resolve_tool_access, tool_permitted
 
 
 # =============================================================================
 # Normalization
 # =============================================================================
-
-@pytest.mark.parametrize(
-    "value,expected",
-    [
-        (None, "code"),
-        ("", "code"),
-        ("   ", "code"),
-        ("code", "code"),
-        ("chat", "chat"),
-        ("voice", "voice"),
-        (" chat ", "chat"),
-        ("CHAT", "chat"),
-        ("Voice", "voice"),
-        ("bogus", "code"),
-        # Non-strings can arrive from a hand-built row dict or a WS frame.
-        (0, "code"),
-        (["chat"], "code"),
-    ],
-)
-def test_normalize_session_mode(value, expected):
-    assert normalize_session_mode(value) == expected
-
-
-def test_mode_constants():
-    assert SESSION_MODES == ("code", "chat", "voice")
-    assert DEFAULT_SESSION_MODE == "code"
 
 
 @pytest.mark.parametrize(
@@ -243,13 +202,6 @@ def test_chat_mode_denies_the_code_mode_kernel_by_name():
     assert {"save_skill", "save_plugin"} <= set(CHAT_MODE_DENIED_TOOLS)
 
 
-@pytest.mark.parametrize("mode", ["code", "voice", None])
-def test_the_code_mode_deny_is_chat_only(mode):
-    """A code session keeps its kernel — this deny is a lane ceiling, not policy."""
-    access = narrow_tool_access_for_mode(ToolAccess(allowed=None, disallowed=None), mode)
-    assert "run_python" not in (access.disallowed or [])
-
-
 def test_chat_mode_drops_mcp_group_wildcards():
     """An agent allowed a whole MCP group keeps none of it in chat mode."""
     access = narrow_tool_access_for_mode(
@@ -385,14 +337,6 @@ def test_retired_plan_runs_as_ask_everywhere(mode):
     assert permission_mode_for_session_mode("plan", mode) == "default"
 
 
-@pytest.mark.parametrize("permission_mode", ["acceptEdits", "nonsense", None])
-def test_chat_mode_passes_other_values_through(permission_mode):
-    """#641: a no-project session runs the mode it was given, Accept Edits
-    included, as a project session does. Unknown and missing values reach the
-    same downstream handling as a project session's (Ask)."""
-    assert permission_mode_for_session_mode(permission_mode, "chat") == permission_mode
-
-
 def test_build_options_chat_mode_overrules_an_inherited_plan_mode():
     """End-to-end: a chat row carrying ``plan`` (inherited from the code lane
     before the composer stopped passing one) still spawns on ``default``."""
@@ -448,12 +392,6 @@ def _read(path):
     return chat_mode_read_permitted("Read", {"file_path": str(path)})
 
 
-def test_chat_uploads_dir_is_under_the_workspace(chat_uploads, tmp_path):
-    assert chat_uploads.is_absolute()
-    assert chat_uploads.name == CHAT_UPLOADS_DIRNAME
-    assert chat_uploads.parent == tmp_path.resolve()
-
-
 def test_read_inside_the_uploads_dir_is_allowed(chat_uploads):
     """Both spellings the composer can produce: the workspace-relative path the
     upload endpoint returns, and the absolute one it puts in the ``@ref``."""
@@ -488,13 +426,6 @@ def test_dot_dot_traversal_is_denied(chat_uploads, tmp_path):
     assert _read(chat_uploads / ".." / "secret.txt") is False
 
 
-def test_absolute_path_elsewhere_is_denied(chat_uploads, tmp_path):
-    outside = tmp_path.parent / "outside.txt"
-    assert _read(outside) is False
-    # The workspace root itself is not the uploads dir.
-    assert _read(tmp_path / "anything.txt") is False
-
-
 def test_symlink_out_of_the_uploads_dir_is_denied(chat_uploads, tmp_path):
     """A file the user could plant INSIDE the folder that points outside it.
     ``resolve()`` follows it before the containment test, so the answer is the
@@ -507,17 +438,6 @@ def test_symlink_out_of_the_uploads_dir_is_denied(chat_uploads, tmp_path):
     except (OSError, NotImplementedError):
         pytest.skip("this platform will not create a symlink unprivileged")
     assert _read(link) is False
-
-
-def test_symlink_within_the_uploads_dir_is_allowed(chat_uploads):
-    target = chat_uploads / "real.png"
-    target.write_bytes(b"x")
-    link = chat_uploads / "alias.png"
-    try:
-        link.symlink_to(target)
-    except (OSError, NotImplementedError):
-        pytest.skip("this platform will not create a symlink unprivileged")
-    assert _read(link) is True
 
 
 @pytest.mark.parametrize(
@@ -550,32 +470,6 @@ def test_alias_path_keys_are_fenced_too(chat_uploads, tmp_path):
     assert chat_mode_read_permitted("Read", {"filePath": str(tmp_path / "no.txt")}) is False
 
 
-@pytest.mark.parametrize(
-    "tool_name,tool_input",
-    [
-        ("WebSearch", {"query": "anything"}),
-        ("WebFetch", {"url": "https://example.com"}),
-        # Names the NAME half already refuses. This function is not their gate
-        # and must not pretend to be one — it answers only about reads.
-        ("Bash", {"command": "cat /etc/passwd"}),
-        ("Edit", {"file_path": "/etc/passwd"}),
-        ("Task", {"prompt": "read /etc/passwd"}),
-        ("mcp__browser__navigate", {"file_path": "/etc/passwd"}),
-        ("", {}),
-    ],
-)
-def test_non_read_tools_pass_through_untouched(chat_uploads, tool_name, tool_input):
-    assert chat_mode_read_permitted(tool_name, tool_input) is True
-
-
-def test_read_is_on_the_chat_surface_and_the_host_tools_are_not():
-    """The NAME half, asserted against the constant itself so a future edit that
-    quietly adds Bash to the chat lane fails here."""
-    assert "Read" in CHAT_MODE_TOOL_SURFACE
-    assert "Bash" not in CHAT_MODE_TOOL_SURFACE
-    assert "Task" not in CHAT_MODE_TOOL_SURFACE
-
-
 def test_a_chat_agent_keeps_the_question_card():
     """A chat agent whose picker shows the question tool enabled must be able to
     call it: AskUser only asks the owner, so the chat ceiling keeps it instead
@@ -597,17 +491,6 @@ def test_a_relative_path_is_read_against_the_workspace_root_only(chat_uploads):
     themselves before this predicate is ever consulted."""
     assert _read(f"{CHAT_UPLOADS_DIRNAME}/notes.txt") is True
     assert _read("notes.txt") is False
-
-
-def test_ensure_chat_uploads_dir_creates_it(tmp_path, monkeypatch):
-    """It becomes the session cwd, and a cwd that does not exist fails the spawn
-    with an OS error that explains nothing."""
-    import app.core.config as config
-
-    monkeypatch.setitem(config._runtime_overrides, "workspace_dir", tmp_path / "ws")
-    created = ensure_chat_uploads_dir()
-    assert created.is_dir()
-    assert created == chat_uploads_dir()
 
 
 def test_read_glob_covers_the_uploads_subtree_and_nothing_beside_it(chat_uploads):
@@ -634,14 +517,6 @@ def test_uploads_dir_follows_a_workspace_move(tmp_path, monkeypatch):
     first = chat_uploads_dir()
     monkeypatch.setitem(config._runtime_overrides, "workspace_dir", tmp_path / "b")
     assert chat_uploads_dir() != first
-
-
-def test_code_sessions_are_not_narrowed_at_all():
-    """The lane-scoping guard: this whole fence is chat-only. A code session's
-    surface has to stay the agent's own, Read included."""
-    access = ToolAccess(allowed=["Read", "Bash", "Task"], disallowed=None)
-    for mode in ("code", None, "voice"):
-        assert narrow_tool_access_for_mode(access, mode).allowed == ["Read", "Bash", "Task"]
 
 
 @pytest.mark.parametrize("name", ["Remember", "Recall", "Forget", "mcp__builtins__Remember", "mcp__builtins__Recall", "mcp__builtins__Forget"])

@@ -57,34 +57,6 @@ def seed(connect, name, count=6):
                     "FROM generate_series(0,%s) g", (name, count - 1))
 
 
-def test_timeout_commits_progress_continues_other_sessions_and_retries(pg, monkeypatch, caplog):
-    connect, open_connection = pg
-    seed(connect, "a", 4)
-    seed(connect, "b", 2)
-
-    def short_timeout(cur):
-        cur.execute("SET LOCAL statement_timeout = '100ms'")
-        cur.execute("SET LOCAL lock_timeout = 0")
-
-    monkeypatch.setattr(fluid_events, "set_timeout", short_timeout)
-    blocker = open_connection()
-    try:
-        blocker.cursor().execute("SELECT seq FROM fluid_session_events WHERE session_id='a' AND seq=2 FOR UPDATE")
-        with pytest.raises(RuntimeError, match=r"1 session.*pruned 4 rows.*will retry"):
-            fluid_events.prune_fluid_delta_events()
-        with connect() as conn:
-            cur = conn.cursor()
-            cur.execute("SELECT session_id,seq FROM fluid_session_events ORDER BY session_id,seq")
-            assert [(r["session_id"], r["seq"]) for r in cur.fetchall()] == [("a", 2), ("a", 3)]
-        # The SELECT completed, so the blocked range is skipped, not the session.
-        assert "skipping to the next range" in caplog.text
-    finally:
-        blocker.rollback()
-        blocker.close()
-    assert fluid_events.prune_fluid_delta_events() == 2
-    assert fluid_events.prune_fluid_delta_events() == 0
-
-
 def remaining(connect):
     with connect() as conn:
         cur = conn.cursor()

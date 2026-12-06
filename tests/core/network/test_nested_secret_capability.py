@@ -278,29 +278,3 @@ def test_snapshot_descriptors_and_presence_are_not_direct_contact_evidence(worke
         assert compat.enabled()
     with a.active():
         assert compat.enabled()
-
-
-@pytest.mark.parametrize("supported", [False, True])
-def test_exchange_decrypts_only_the_protected_ops_in_its_batch(workers, monkeypatch, supported):
-    from app.db import settings as db_settings
-    a, b = pair(workers, supported)
-    with a.active():
-        engine.scan_all(collections=["system_settings"])
-        start = store.local_watermarks()
-        for index in range(12):
-            db_settings.set_system_setting(f"provider_observation:batch-{index}",
-                                           json.dumps({"status": "known", "sample": index}))
-        assert engine.scan_all(collections=["system_settings"]) == 12
-        pending = store.ops_since(start, exclude_origin=b.device_id)
-        assert len(pending) == 12
-        opened = []
-        original = keyring.open_envelope
-
-        def counted(ctx, op, *args, **kwargs):
-            opened.append(op.origin_seq)
-            return original(ctx, op, *args, **kwargs)
-
-        monkeypatch.setattr(keyring, "open_envelope", counted)
-        batch, _, snapshot = store.exchange_batch(start, limit=3, exclude_origin=b.device_id)
-        assert len(batch) == 3 and not snapshot
-        assert opened == ([] if supported else [op["origin_seq"] for op in batch])

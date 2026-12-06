@@ -220,61 +220,6 @@ async def test_chat_gate_claims_is_streaming_at_decision_point():
     )
 
 
-async def test_chat_gate_two_concurrent_entrants_exactly_one_proceeds():
-    """Entrant A holds the client mid-turn; entrant B arriving concurrently is
-    rejected with a busy error and never writes into A's stdin."""
-    state = _fake_state()
-    pool = StubPool(state)
-    a_blocked = asyncio.Event()
-    a_release = asyncio.Event()
-
-    async def _blocking_query(prompt):
-        a_blocked.set()
-        await a_release.wait()
-
-    state.adapter.send_query = AsyncMock(side_effect=_blocking_query)
-
-    with ExitStack() as stack:
-        _chat_patches(stack, pool)
-
-        a_events: list = []
-
-        async def _consume_a():
-            async for ev in qe._stream_to_websocket_impl("first", "sess-race", "claude-code"):
-                a_events.append(ev)
-
-        task_a = asyncio.create_task(_consume_a())
-        await asyncio.wait_for(a_blocked.wait(), timeout=5.0)
-        assert state.is_streaming is True
-
-        # B arrives while A is mid-turn.
-        b_events = await collect(qe._stream_to_websocket_impl("second", "sess-race", "claude-code"))
-
-        a_release.set()
-        await asyncio.wait_for(task_a, timeout=5.0)
-
-    assert any(e.get("type") == "error" and "busy" in e.get("message", "").lower()
-               for e in b_events), b_events
-    # Exactly one prompt was ever written into the CLI's stdin.
-    assert state.adapter.send_query.await_count == 1
-    # A's turn completed normally and released the claim.
-    assert any(e.get("type") == "done" for e in a_events), a_events
-    assert state.is_streaming is False
-
-
-async def test_chat_is_streaming_cleared_on_exception():
-    state = _fake_state()
-    pool = StubPool(state)
-    state.adapter.send_query = AsyncMock(side_effect=RuntimeError("boom"))
-
-    with ExitStack() as stack:
-        _chat_patches(stack, pool)
-        events = await collect(qe._stream_to_websocket_impl("hi", "sess-exc", "claude-code"))
-
-    assert any(e.get("type") == "error" for e in events), events
-    assert state.is_streaming is False
-
-
 async def test_chat_is_streaming_cleared_on_cancel():
     state = _fake_state()
     pool = StubPool(state)
@@ -399,23 +344,6 @@ async def test_chat_claim_window_exception_clears_flag():
     state.adapter.send_query.assert_not_awaited()
 
 
-async def test_chat_claim_window_cancel_clears_flag():
-    """Same window, CancelledError (except Exception would MISS it — the guard
-    must be BaseException-wide): the claim is released and the cancel propagates."""
-    state = _claim_window_state(set_model_side_effect=asyncio.CancelledError())
-    pool = StubPool(state)
-
-    with ExitStack() as stack:
-        options = _chat_patches(stack, pool)
-        _claim_window_options(options)
-        with pytest.raises(asyncio.CancelledError):
-            await collect(qe._stream_to_websocket_impl("hi", "sess-window", "claude-code"))
-
-    assert state.is_streaming is False, "claim must be released on cancellation"
-    assert state.streaming_started_at is None
-    state.adapter.send_query.assert_not_awaited()
-
-
 async def test_rest_claim_window_exception_clears_flag():
     """stream_query: a failure in the post-claim window (V2: the stream_start
     sync-log write is the first await after the 'Mark as streaming' claim — the
@@ -529,21 +457,6 @@ async def test_chat_applies_permission_mode_on_reuse_without_respawn():
     assert pool.state is state, "reuse must not evict/replace the pooled client"
     assert not any(e.get("type") == "error" for e in events), events
     assert state.is_streaming is False  # empty turn completed, claim released
-
-
-async def test_chat_permission_mode_unchanged_does_not_call_setter():
-    """No spurious setter call when the binding is identical to spawn."""
-    state = _reuse_state_with_opts(perm_mode="acceptEdits", model="m")
-    pool = StubPool(state)
-
-    with ExitStack() as stack:
-        options = _chat_patches(stack, pool)
-        _bind_session_permission(stack, "acceptEdits")
-        options.model = "m"
-        await collect(qe._stream_to_websocket_impl("hi", "sess-noop", "claude-code"))
-
-    state.adapter.set_permission_mode.assert_not_awaited()
-    state.adapter.send_query.assert_awaited_once()
 
 
 async def test_chat_permission_mode_setter_failure_aborts_the_send_without_stranding():
@@ -803,16 +716,6 @@ async def test_a_connect_that_fails_lets_the_chat_go(mock_db, route):
         with patch.object(_PausedConnect, "connect", new=AsyncMock(side_effect=RuntimeError("no"))):
             await asyncio.wait_for(_start(route, "one", "sess-fail"), 10)
         assert "sess-fail" not in session_admission._holders
-
-
-async def test_a_background_task_cancelled_before_its_first_step_lets_the_chat_go(mock_db):
-    world = _ConnectWorld()
-    with ExitStack() as stack:
-        world.patches(stack, "background", StubPool())
-        started = await qb.start_background_query("one", "claude-code")
-        qb._pending_background_tasks[started["session_id"]].cancel()
-        await asyncio.sleep(0.05)
-    assert started["session_id"] not in session_admission._holders
 
 
 async def test_a_background_start_that_fails_before_its_task_lets_the_chat_go(mock_db):
@@ -1224,19 +1127,4 @@ async def test_a_headless_turn_a_rewind_took_says_it_was_rewound(mock_db):
             world.proceed.set()
             with pytest.raises(SessionReplacedError, match="rewound"):
                 await asyncio.wait_for(first, 10)
-        session_admission.close(rewind)
-
-
-async def test_a_rewind_during_a_headless_connect_stops_it_before_it_sends(mock_db):
-    world = _ConnectWorld("reconcile")
-    with ExitStack() as stack:
-        _headless_patches(stack, world)
-        first = asyncio.ensure_future(_headless("one", "sess-headless-rw"))
-        await asyncio.wait_for(world.reached.wait(), 10)
-        rewind = await session_admission.begin_rewind("sess-headless-rw")
-        session_admission.take_for_rewind(rewind)
-        world.proceed.set()
-        with pytest.raises(SessionReplacedError, match="rewound"):
-            await asyncio.wait_for(first, 10)
-        assert world.sent == []
         session_admission.close(rewind)

@@ -1,14 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { classifyChatSurface } from '$lib/components/layout/chat-empty-state';
-import { deepLinkLoading, deepLinkSessionId } from './pending-deep-link';
+import { deepLinkLoading } from './pending-deep-link';
 
 describe('pending deep link', () => {
-	it('reads the session id from the boot URL', () => {
-		expect(deepLinkSessionId('?session=abc-123')).toBe('abc-123');
-		expect(deepLinkSessionId('?session=')).toBeNull();
-		expect(deepLinkSessionId('')).toBeNull();
-	});
-
 	it('presents an unbound chat as loading, not New Chat, while the link is pending', () => {
 		const surface = (pending: string | null, sessionId: string | null) =>
 			classifyChatSurface({

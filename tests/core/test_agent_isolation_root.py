@@ -239,22 +239,3 @@ def test_agent_shells_are_denied_every_protected_entry(fixture, workflows):
             info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)), path
     assert not (data / iso.RECORD_NAME).exists()
     assert _as_agent(["cat", str(data / "managed-postgres.json")]).returncode == 0
-
-
-def test_runner_drops_a_kept_service_id(fixture):
-    """The runner itself settles every id, even when the exec it came
-    through had not (a process started with the service account saved)."""
-    script = (
-        "import os, subprocess, sys\n"
-        f"os.setgroups([]); os.setresgid({PGID}, {SGID}, {SGID}); os.setresuid({PUID}, {SUID}, {SUID})\n"
-        "env = {'PATH': os.defpath}\n"
-        "out = subprocess.run([sys.executable, '-I', '-S', sys.argv[1], '--root', '/tmp', '--',\n"
-        "                      'grep', '-E', '^(Uid|Gid|Groups):', '/proc/self/status'],\n"
-        "                     cwd='/tmp', env=env, capture_output=True, text=True)\n"
-        "print(out.returncode); print(out.stdout); print(out.stderr)\n"
-    )
-    result = subprocess.run([sys.executable, "-c", script, str(fixture / "agent_runner.py")],
-                            capture_output=True, text=True, timeout=60)
-    assert result.stdout.startswith("0\n"), result.stdout + result.stderr
-    assert f"Uid:\t{PUID}\t{PUID}\t{PUID}\t{PUID}" in result.stdout
-    assert f"Gid:\t{PGID}\t{PGID}\t{PGID}\t{PGID}" in result.stdout

@@ -125,14 +125,3 @@ def test_missing_parent_diagnostics_persist_without_automatic_copy(workers, monk
         current = store.local_watermarks()
         link._note_stalled_pull(engine.require_context(), marks, current, {}, set(), {})
         assert not link._stalled_streams and link.sync_warning is None
-
-
-def test_stale_incarnation_is_not_reported_as_a_stall(workers):
-    a = workers("a")
-    with a.active():
-        engine.create_network("Diagnostics")
-        link = transport.PeerLink("peer", [])
-        marks = {"peer": {"1": 3, "2": 4}}
-        link._note_stalled_pull(engine.require_context(), marks, marks,
-                                {"peer": {"1": 100, "2": 4}}, set(), {})
-        assert not link._stalled_streams

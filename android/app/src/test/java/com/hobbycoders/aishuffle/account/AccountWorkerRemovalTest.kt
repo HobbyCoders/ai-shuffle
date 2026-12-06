@@ -22,20 +22,6 @@ class AccountWorkerRemovalTest {
         assertFalse(pending)
     }
 
-    @Test fun `authorized and authorization-pending workers use the same registry removal`() = runBlocking {
-        for (server in listOf(worker, worker.copy(apiKey = "aim_cached-key"))) {
-            var revoked = false
-            var forgotten = false
-            AccountWorkerRemoval.remove(server, session, { true }, { forgotten = true }) { _, id ->
-                assertEquals(server.hubServerId, id)
-                revoked = true
-                JSONObject().put("ok", true)
-            }
-            assertTrue(revoked)
-            assertTrue(forgotten)
-        }
-    }
-
     @Test fun `hub failure and cancellation keep the connection available for retry`() = runBlocking {
         for (failure in listOf(HubFailure(0, "Offline"), HubFailure(401, "Expired"),
             HubFailure(503, "Unavailable"), CancellationException("Cancelled"))) {

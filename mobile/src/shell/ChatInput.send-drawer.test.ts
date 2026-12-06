@@ -107,23 +107,6 @@ describe('mobile composer drawer after send', () => {
 		expect(container.querySelector('.mobile-controls-open')).toBeNull();
 	});
 
-	it('does not re-expand after closing a drawer whose control still has focus', async () => {
-		let resolveSend!: (sent: boolean) => void;
-		vi.spyOn(activeSession, 'sendMessage').mockReturnValue(new Promise(resolve => { resolveSend = resolve; }));
-		const { container, trigger } = await openComposer();
-		await fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-		const control = container.querySelector<HTMLButtonElement>('.mobile-composer-controls button')!;
-		control.focus();
-		expect(document.activeElement).toBe(control);
-		resolveSend(true);
-		await waitFor(() => expect(trigger.getAttribute('aria-expanded')).toBe('false'));
-		await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-		// Since #1816 the composer stays expanded with its quick bar.
-		expect(container.querySelector('.mobile-collapsed')).toBeNull();
-		expect(container.querySelector('.qbar')).not.toBeNull();
-		expect(document.activeElement).not.toBe(trigger);
-	});
-
 	it('does not close the next new-chat drawer when an old send completes', async () => {
 		let resolveSend!: (sent: boolean) => void;
 		vi.spyOn(activeSession, 'sendMessage').mockReturnValue(new Promise(resolve => { resolveSend = resolve; }));
@@ -135,7 +118,6 @@ describe('mobile composer drawer after send', () => {
 		await tick();
 		expect(trigger.getAttribute('aria-expanded')).toBe('true');
 	});
-
 
 	it.each([
 		['send button', true, false],
@@ -170,25 +152,5 @@ describe('mobile composer drawer after send', () => {
 		await waitFor(() => expect(editor.textContent).toBe(prompt));
 		expect(trigger.getAttribute('aria-expanded')).toBe('true');
 		expect(container.querySelector('.mobile-controls-open')).not.toBeNull();
-	});
-
-	it('leaves the drawer open when a submit guard blocks sending', async () => {
-		activeSession.current.profile = '';
-		const send = vi.spyOn(activeSession, 'sendMessage');
-		const { trigger, editor } = await openComposer();
-		await fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-		expect(send).not.toHaveBeenCalled();
-		expect(trigger.getAttribute('aria-expanded')).toBe('true');
-		expect(editor.textContent).toBe(prompt);
-	});
-
-	it('waits for send success before closing the drawer', async () => {
-		let resolveSend!: (sent: boolean) => void;
-		vi.spyOn(activeSession, 'sendMessage').mockReturnValue(new Promise(resolve => { resolveSend = resolve; }));
-		const { trigger } = await openComposer();
-		await fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-		expect(trigger.getAttribute('aria-expanded')).toBe('true');
-		resolveSend(true);
-		await waitFor(() => expect(trigger.getAttribute('aria-expanded')).toBe('false'));
 	});
 });

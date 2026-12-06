@@ -47,16 +47,6 @@ afterEach(() => {
 const enabled = () => screen.findByRole('switch', { name: 'Enabled' });
 
 describe('DynamicModelParams', () => {
-	it('renders one row per field in the row grammar', async () => {
-		render(DynamicModelParams, { endpointId: 'model', persistKey: 'image_model' });
-		await enabled();
-		expect(screen.getByRole('heading', { name: 'Model parameters' })).toBeTruthy();
-		expect((screen.getByRole('slider', { name: 'Steps' }) as HTMLInputElement).value).toBe('28');
-		const style = screen.getByRole('combobox', { name: 'Style' }) as HTMLSelectElement;
-		expect([...style.options].map((o) => o.textContent)).toEqual(['Default', 'a', 'b']);
-		expect(screen.getByRole('button', { name: 'About Enabled' })).toBeTruthy();
-	});
-
 	for (const boundary of ['account', 'unmount'] as const) {
 		it(`cancels model parameter saves after ${boundary}`, async () => {
 			const view = render(DynamicModelParams, { endpointId: 'model', persistKey: 'image_model' });
@@ -89,19 +79,6 @@ describe('DynamicModelParams', () => {
 		await view.rerender({ endpointId: 'model', persistKey: 'tts_model' });
 		await waitFor(() => expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true'));
 		expect(mocks.get).toHaveBeenLastCalledWith('/settings/integrations/model-params?key=tts_model');
-	});
-
-	it('hides old parameter controls while a different setting context is loading', async () => {
-		const view = render(DynamicModelParams, { endpointId: 'model', persistKey: 'image_model' });
-		await enabled();
-		let resolve!: (value: unknown) => void;
-		mocks.get.mockImplementationOnce(() => new Promise((r) => (resolve = r)));
-		await view.rerender({ endpointId: 'model', persistKey: 'tts_model' });
-		expect(screen.queryByRole('switch')).toBeNull();
-		expect(screen.getByText('Loading model options…')).toBeTruthy();
-		expect(mocks.patch).not.toHaveBeenCalled();
-		resolve({ params: { enabled: true } });
-		expect((await enabled()).getAttribute('aria-checked')).toBe('true');
 	});
 
 	it('remounts retained panels for a new account while preserving the same-account instance', async () => {

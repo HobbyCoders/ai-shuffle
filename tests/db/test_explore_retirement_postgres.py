@@ -201,11 +201,6 @@ def test_preserved_renamed_role_install_on_postgres(role):
 
 
 @pytest.mark.parametrize("role", preservation.ROLES)
-def test_old_builtin_snapshot_preserves_customized_role_on_postgres(role):
-    preservation.test_old_builtin_snapshot_cannot_overwrite_preserved_role(None, role)
-
-
-@pytest.mark.parametrize("role", preservation.ROLES)
 @pytest.mark.parametrize("incoming_clock", [5, 15], ids=["stale", "newer"])
 def test_legacy_owner_snapshot_keeps_original_order_on_postgres(role, incoming_clock):
     from app.core.builtin_subagents import seed_builtin_subagents

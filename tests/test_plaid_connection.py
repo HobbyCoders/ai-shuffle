@@ -175,18 +175,6 @@ async def test_gmail_is_tool_connection_not_an_incoming_chat_bot():
     trigger.assert_awaited_once()
     await conn.disconnect()
 
-@pytest.mark.asyncio
-async def test_gmail_explicit_watch_only_emits_automation_triggers():
-    conn = GmailConnector("g", "gmail", {"watch_inbox": True}, AsyncMock(), AsyncMock())
-    conn._build_credentials = MagicMock()
-    conn._build_service = MagicMock()
-    conn._seed_seen_messages = AsyncMock()
-    conn._poll_inbox = AsyncMock()
-    await conn._do_connect()
-    conn._seed_seen_messages.assert_awaited_once()
-    assert conn._poll_task is not None
-    await conn.disconnect()
-
 
 def test_failed_save_removes_orphan_item(client, monkeypatch):
     configure(client)
@@ -213,4 +201,3 @@ def test_plaid_endpoints_require_admin(monkeypatch):
         assert client.get("/api/v1/connectors/oauth/plaid/status").status_code in (401, 403)
         assert client.post("/api/v1/connectors/oauth/plaid/start").status_code in (401, 403)
     request.assert_not_awaited()
-

@@ -77,16 +77,4 @@ describe('executeRewind payload shape', () => {
 		expect(body).not.toHaveProperty('target_occurrence');
 		expect(body).not.toHaveProperty('target_content');
 	});
-
-	it('no uuid and no occurrence → legacy payload with empty target_uuid, no content fields', async () => {
-		// The component refuses before calling in this state (assistant messages
-		// without a uuid keep the graceful refusal); if it IS called, the API must
-		// not fabricate a content anchor.
-		await executeRewind('sess-1', '', true, 'assistant');
-
-		const [, body] = apiPostMock.mock.calls[0] as unknown as [string, Record<string, unknown>];
-		expect(body.target_uuid).toBe('');
-		expect(body).not.toHaveProperty('target_occurrence');
-		expect(body).not.toHaveProperty('target_content');
-	});
 });

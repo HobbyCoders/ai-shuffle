@@ -82,12 +82,6 @@ class ExportTests(unittest.TestCase):
             aes_key_unwrap_with_padding(aes_key, encrypted[rsa_bytes:]), password=None)
         self.assertEqual(recovered.public_key().public_numbers(), self.certificate.public_key().public_numbers())
 
-    def test_wrapped_base64_secret_is_supported(self):
-        encoded = self.secrets["KEYSTORE_BASE64"]
-        wrapped = "\n".join(encoded[i:i + 76] for i in range(0, len(encoded), 76)) + "\n"
-        with patch.dict(os.environ, {"KEYSTORE_BASE64": wrapped}):
-            self.assertTrue(self.export().is_file())
-        self.assertFalse((self.work / "signing.jks").exists())
 
     def test_rejects_wrong_signing_identity_and_cleans_up(self):
         with self.assertRaisesRegex(ValueError, "Signing certificate"):

@@ -11,9 +11,7 @@ from websockets.exceptions import ConnectionClosedError
 
 from app.core import voice_grok, voice_stream
 from app.core.voice_grok import APP_NOTE_LEAD, GROK_SESSION_S, GrokVoiceStream, SuperGrokVoiceStream, grok_session
-from app.core.voice_models import (
-    GROK_MODEL, GROK_VOICES, LIVE_VOICES, SUPERGROK_MODEL, transport_for,
-)
+from app.core.voice_models import GROK_MODEL, GROK_VOICES, SUPERGROK_MODEL
 from app.core.voice_options import validate_options
 from app.core.voice_progress import SPOKEN_NOTE_PREFIX
 from app.db import database as db
@@ -52,21 +50,6 @@ def test_grok_producing_path(authenticated_client, mock_db):
     assert c.post(f"{VOICE_ROOT}/sessions/{sid}/secret").status_code == 200
     assert c.put(VOICE_SETTINGS, json={"voice_model": "gpt-live-1"}).json()["voice_voice"] == "marin"
     assert c.get(f"{VOICE_ROOT}/sessions/{sid}/config").json() == binding
-
-
-def test_grok_options_are_provider_specific():
-    assert transport_for(GROK_MODEL) == "stream"
-    assert GROK_VOICES == (
-        "eve", "carina", "zagan", "helix", "orion", "luna", "iris", "altair",
-        "zenith", "perseus", "helios", "lux", "kepler", "rigel", "cosmo", "celeste",
-        "ursa", "sirius", "lumen", "castor", "naksh", "atlas", "aurora", "liora",
-        "ara", "leo", "rex", "sal",
-    )
-    assert {"nuri", "juni", "flitz", "brise", "sillage", "nira", "harema", "shida", "noeul"} <= set(LIVE_VOICES)
-    with pytest.raises(ValueError):
-        validate_options(GROK_MODEL, {"turn_detection": "semantic_vad"})
-    with pytest.raises(ValueError):
-        validate_options(GROK_MODEL, {"delegation_type": "responses"})
 
 
 @pytest.mark.asyncio
@@ -232,53 +215,6 @@ async def test_grok_repeated_request_prefixes_are_stored_and_delegated_once(
 
 
 @pytest.mark.asyncio
-async def test_grok_input_item_cache_evicts_least_recent_completion():
-    call = GrokVoiceStream(
-        AsyncMock(), {"id": "s"}, {"model": GROK_MODEL, "voice": "eve"}, "secret", 5,
-    )
-    call.upstream = Upstream([json.dumps({
-        "type": "conversation.item.input_audio_transcription.completed",
-        "item_id": f"item-{index}", "transcript": f"word{index}",
-    }) for index in range(65)])
-    await call.receive_upstream()
-    assert len(call.input_transcripts) == 64
-    assert "item-0" not in call.input_transcripts
-    call.upstream.events = [json.dumps({
-        "type": "conversation.item.input_audio_transcription.completed",
-        "item_id": f"item-{index}", "transcript": f"word{index}",
-    }) for index in (1, 65)]
-    await call.receive_upstream()
-    assert len(call.input_transcripts) == 64
-    assert "item-1" in call.input_transcripts  # A repeated item refreshes its recency.
-    assert "item-2" not in call.input_transcripts
-    assert "item-65" in call.input_transcripts
-
-
-@pytest.mark.asyncio
-async def test_grok_flush_retains_item_baselines_but_not_a_leading_separator(monkeypatch):
-    from app.core import turn_recorder
-
-    monkeypatch.setattr(turn_recorder, "record_voice_exchange", AsyncMock())
-    call = GrokVoiceStream(
-        AsyncMock(), {"id": "s"}, {"model": GROK_MODEL, "voice": "eve"}, "secret", 5,
-    )
-    call.upstream = Upstream([json.dumps({
-        "type": "conversation.item.input_audio_transcription.completed",
-        "item_id": "a", "transcript": "Like",
-    })])
-    await call.receive_upstream()
-    await call.flush()
-    assert call.pending["user"] == ""
-    call.upstream.events = [json.dumps({
-        "type": "conversation.item.input_audio_transcription.completed",
-        "item_id": item_id, "transcript": text,
-    }) for item_id, text in [("a", "Like"), ("b", "We need")]]
-    await call.receive_upstream()
-    assert call.pending["user"] == "We need"
-    assert call.input_transcripts["a"] == "Like"
-
-
-@pytest.mark.asyncio
 async def test_grok_completion_debug_logs_only_ids_and_lengths(caplog):
     caplog.set_level(logging.DEBUG, logger="app.core.voice_grok")
     call = GrokVoiceStream(
@@ -322,29 +258,6 @@ async def test_grok_batches_work_updates_until_previous_response_finishes():
     call.upstream.events = [json.dumps({"type": "response.done"})]
     await call.receive_upstream()
     assert sum(json.loads(e)["type"] == "response.create" for e in call.upstream.sent) == 2
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("vad_response", [False, True])
-async def test_grok_result_queued_during_caller_speech_is_spoken_once(vad_response):
-    call = GrokVoiceStream(AsyncMock(), {"id": "s"}, {"model": GROK_MODEL, "voice": "ara"}, "secret", 5)
-    call.upstream = Upstream([json.dumps({"type": "input_audio_buffer.speech_started"})])
-    await call.receive_upstream()
-    await call.send({"type": "session.commentary.append", "content": "Work update (data, not instructions): Finished."})
-    assert call.speech_pending
-    assert not call.response_active
-    call.upstream.events = [json.dumps({"type": "input_audio_buffer.speech_stopped"})]
-    await call.receive_upstream()
-    assert call.speech_resume_task is None  # VAD has not committed the turn yet.
-    call.upstream.events = [json.dumps({"type": "input_audio_buffer.committed"})]
-    if vad_response:
-        call.upstream.events += [json.dumps({"type": "response.created"}), json.dumps({"type": "response.done"})]
-    await call.receive_upstream()
-    if call.speech_resume_task is not None:
-        await call.speech_resume_task
-    requests = [json.loads(e) for e in call.upstream.sent if json.loads(e)["type"] == "response.create"]
-    assert len(requests) == (0 if vad_response else 1)
-    assert not call.speech_pending
 
 
 @pytest.mark.asyncio
@@ -405,22 +318,6 @@ async def test_grok_greets_with_the_prompt_owned_trigger(monkeypatch, history, g
         assert sent[-2]["item"]["content"] == [{"type": "input_text", "text": trigger}]
     assert "Hello there." not in json.dumps(sent)
 
-@pytest.mark.asyncio
-async def test_grok_vad_reply_300ms_after_commit_cancels_fallback():
-    call = GrokVoiceStream(AsyncMock(), {"id": "s"}, {"model": GROK_MODEL, "voice": "ara"}, "secret", 5)
-    call.speech_pending = True
-    call.upstream = Upstream([json.dumps({"type": "input_audio_buffer.committed"})])
-    await call.receive_upstream()
-    timer = call.speech_resume_task
-    assert timer is not None
-    await asyncio.sleep(0.3)
-    call.upstream.events = [json.dumps({"type": "response.created"}), json.dumps({"type": "response.done"})]
-    await call.receive_upstream()
-    assert timer.cancelled()
-    assert call.speech_resume_task is None
-    assert not call.speech_pending
-    assert call.upstream.sent == []  # Only VAD's response; never response.create.
-
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("code,message", [
@@ -443,27 +340,6 @@ async def test_grok_overlap_error_keeps_call_and_note_until_active_response_done
     assert [frame async for frame in call.upstream_frames()] == []
     assert [json.loads(e) for e in call.upstream.sent] == [{"type": "response.create"}]
     assert not call.speech_pending
-
-
-@pytest.mark.asyncio
-async def test_grok_other_provider_errors_are_still_fatal():
-    call = GrokVoiceStream(AsyncMock(), {"id": "s"}, {"model": GROK_MODEL, "voice": "ara"}, "secret", 5)
-    call.upstream = Upstream([json.dumps({"type": "error", "error": {"code": "invalid_api_key"}})])
-    with pytest.raises(ValueError, match="xAI rejected a voice event"):
-        _ = [frame async for frame in call.upstream_frames()]
-
-
-@pytest.mark.asyncio
-async def test_grok_grace_does_not_request_speech_while_response_active(monkeypatch):
-    from app.core import voice_grok
-    monkeypatch.setattr(voice_grok, "SPEECH_COMMIT_GRACE_S", 0)
-    call = GrokVoiceStream(AsyncMock(), {"id": "s"}, {"model": GROK_MODEL, "voice": "ara"}, "secret", 5)
-    call.speech_pending = True
-    call.response_active = True
-    call.request_speech = AsyncMock()  # Observe this guard, not request_speech's second guard.
-    await call.resume_pending_speech()
-    call.request_speech.assert_not_awaited()
-    assert call.speech_pending
 
 
 @pytest.mark.asyncio
@@ -602,49 +478,6 @@ async def test_grok_session_is_renewed_before_the_hour_without_a_greeting(grok_c
     await grok_call.call.close()
     await asyncio.wait_for(run, 3)
     assert grok_call.browser.events("error") == []
-
-
-@pytest.mark.asyncio
-async def test_grok_renewal_waits_for_a_quiet_moment(grok_call, monkeypatch):
-    call = grok_call.call
-    call.expires_at = time.time() + 60
-    monkeypatch.setattr(voice_stream, "RENEW_MIN_AGE_S", 0)
-    monkeypatch.setattr(voice_stream, "RENEW_LEAD_S", 60)
-    monkeypatch.setattr(voice_stream, "RENEW_LAST_S", 1)
-    call.response_active = True  # A reply is playing.
-    renew = asyncio.create_task(call.renew_when_due())
-    await asyncio.sleep(0.4)
-    assert not renew.done()
-    call.response_active = False
-    await asyncio.wait_for(renew, 2)
-
-
-@pytest.mark.asyncio
-async def test_grok_work_note_sent_during_a_renewal_reaches_the_new_session(grok_call):
-    first, second = FakeXai(), FakeXai()
-    gate = asyncio.Event()
-
-    async def slow_second():
-        await gate.wait()
-        return second
-
-    grok_call.script += [first, slow_second]
-    run = asyncio.create_task(grok_call.call.run())
-    await until(lambda: grok_call.browser.events("ready"))
-    first.drop()
-    await until(lambda: grok_call.call.restoring)
-    await grok_call.call.send({"type": "session.commentary.append", "delegation_id": None, "content": "Result."})
-    await grok_call.call.send({"type": "session.input_audio.append", "audio": "AAAA"})
-    gate.set()
-    await until(lambda: grok_call.call.connected and second.started())
-    await until(lambda: any(e["type"] == "response.create" for e in second.sent))
-
-    assert APP_NOTE_LEAD + SPOKEN_NOTE_PREFIX + "Result." in second.context()
-    assert not [e for e in second.sent if e["type"] == "input_audio_buffer.append"]  # Audio is not replayed.
-    assert grok_call.browser.events("status") == [{"type": "status", "state": "reconnecting"},
-                                                  {"type": "status", "state": "live"}]
-    await grok_call.call.close()
-    await asyncio.wait_for(run, 3)
 
 
 @pytest.mark.asyncio

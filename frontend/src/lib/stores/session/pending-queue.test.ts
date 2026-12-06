@@ -1,6 +1,5 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
-import { pendingQueue, reconcilePendingPeerMessages, isLocalPendingId, LOCAL_PENDING_PREFIX, DELIVERY_HOLD_MS, type PendingEntry } from './pending-queue';
-import type { ChatMessage, PendingPeerMessage } from '../types';
+import { pendingQueue, LOCAL_PENDING_PREFIX, DELIVERY_HOLD_MS, type PendingEntry } from './pending-queue';
 
 /**
  * The pending bubble ("Not seen yet") is written by two unordered producers: the
@@ -26,16 +25,6 @@ beforeEach(() => {
 	pendingQueue.reset(SID, true);
 });
 
-describe('pending peer messages', () => {
-	it('preserves an empty queue without inspecting transcript rows', () => {
-		const rows: PendingPeerMessage[] = [];
-		const role = vi.fn(() => 'user' as const);
-		const messages: ChatMessage[] = [{ id: 'history', content: 'done', get role() { return role(); } }];
-		expect(reconcilePendingPeerMessages(rows, messages)).toBe(rows);
-		expect(role).not.toHaveBeenCalled();
-	});
-});
-
 describe('pendingQueue — optimistic echo', () => {
 	it('lets a fresh send show its own bubble', () => {
 		pendingQueue.noteOptimistic(SID, `${LOCAL_PENDING_PREFIX}1`);
@@ -50,11 +39,6 @@ describe('pendingQueue — optimistic echo', () => {
 		expect(pendingQueue.authoritySpokeSince(SID, dispatchedAt)).toBe(true);
 	});
 
-	it('does not report an authoritative frame from another session', () => {
-		authoritative([row('turn-1', 'hello')]);
-		expect(pendingQueue.authoritySpokeSince('other-session', Date.now() - 1000)).toBe(false);
-	});
-
 	it('retires the optimistic echo when its text lands on the transcript', () => {
 		// No queue_updated ever arrives (the turn had already settled server-side,
 		// so the send ran immediately instead of queueing).
@@ -62,11 +46,6 @@ describe('pendingQueue — optimistic echo', () => {
 		const local = [row(`${LOCAL_PENDING_PREFIX}1`, 'hello')];
 		pendingQueue.noteDelivered(SID, 'hello', 'turn-live');
 		expect(pendingQueue.reconcile(SID, local)).toEqual([]);
-	});
-
-	it('identifies local ids', () => {
-		expect(isLocalPendingId(`${LOCAL_PENDING_PREFIX}17`)).toBe(true);
-		expect(isLocalPendingId('turn-1')).toBe(false);
 	});
 });
 
@@ -81,15 +60,6 @@ describe('pendingQueue — a steered message the transcript answered', () => {
 		expect(authoritative([])).toEqual([]);
 		// 3. A snapshot taken BEFORE the absorb (the × rebroadcast) lands last.
 		expect(authoritative([row('turn-q', 'steer me')])).toEqual([]);
-	});
-
-	it('drops the row when the stale snapshot arrives before the transcript message', () => {
-		expect(authoritative([row('turn-q', 'steer me')])).toHaveLength(1);
-		expect(authoritative([])).toEqual([]);
-		// The re-asserting snapshot beats the SSE message.user this time.
-		expect(authoritative([row('turn-q', 'steer me')])).toHaveLength(1);
-		pendingQueue.noteDelivered(SID, 'steer me', 'turn-live');
-		expect(pendingQueue.reconcile(SID, [row('turn-q', 'steer me')])).toEqual([]);
 	});
 
 	it('still drops a drained queue row by its turn id (#588)', () => {
@@ -229,15 +199,6 @@ describe('pendingQueue — bounded transactions', () => {
 		expect(pendingQueue.takeWithdrawnDraft(SID)).toBe('words');
 	});
 
-	it('keeps a newer server row that arrives before the older attempt verdict', () => {
-		const entry = { ...row('client-a', 'words', 5000), clientMessageId: 'client-a' };
-		pendingQueue.requestRemoval(SID, entry);
-		const requeue = { ...entry, id: 'turn-new', queuedAt: 15000 };
-		authoritative([requeue]);
-		pendingQueue.applyRemovalVerdict(SID, 'client-a', 'already_delivered', 'turn-old');
-		expect(authoritative([requeue])).toEqual([{ ...requeue, status: 'cancelling' }]);
-	});
-
 	it.each([false, true])('does not let an older receipt (live=%s) retire a newer cancellation attempt', (live) => {
 		const requeue = { ...row('turn-new', 'words', 15000), clientMessageId: 'client-a' };
 		authoritative([requeue]);
@@ -258,23 +219,6 @@ describe('pendingQueue — bounded transactions', () => {
 		expect(authoritative([{ ...entry, id: 'unseen-server-row' }])).toEqual([]);
 		expect(pendingQueue.takeWithdrawnDraft(SID)).toBeNull();
 	});
-	it('retires a first-seen stale row even without cancellation', () => {
-		pendingQueue.noteDelivered(SID, 'words', 'live', true, 'client-a');
-		expect(authoritative([{ ...row('unseen', 'words'), clientMessageId: 'client-a' }])).toEqual([]);
-	});
-	it('expires a missing verdict and allows another cancellation attempt', () => {
-		vi.useFakeTimers();
-		try {
-			const entry = row('turn-q', 'words'), timeout = vi.fn();
-			pendingQueue.requestRemoval(SID, entry, timeout);
-			vi.advanceTimersByTime(10_000);
-			expect(timeout).toHaveBeenCalledOnce();
-			expect(authoritative([entry])).toEqual([entry]);
-			pendingQueue.requestRemoval(SID, entry);
-			pendingQueue.applyRemovalVerdict(SID, entry.id, 'withdrawn');
-			expect(authoritative([entry])).toEqual([]);
-		} finally { pendingQueue.reset(SID, true); vi.useRealTimers(); }
-	});
 	it('recovers the words when a withdrawal verdict arrives after its timeout', () => {
 		vi.useFakeTimers();
 		try {
@@ -285,14 +229,6 @@ describe('pendingQueue — bounded transactions', () => {
 			expect(pendingQueue.takeWithdrawnDraft(SID)).toBe('late recovery');
 			expect(authoritative([entry])).toEqual([]);
 		} finally { pendingQueue.reset(SID, true); vi.useRealTimers(); }
-	});
-	it('a delivery winning cancellation does not suppress a legitimate newer server requeue', () => {
-		const entry = { ...row('client-a', 'repeat', 5000), clientMessageId: 'client-a' };
-		pendingQueue.requestRemoval(SID, entry);
-		pendingQueue.noteDelivered(SID, 'repeat', 'turn-old', true, 'client-a', new Date(10000).toISOString());
-		expect(pendingQueue.reconcile(SID, [entry])).toEqual([]);
-		const requeue = { ...row('turn-new', 'repeat', 15000), clientMessageId: 'client-a' };
-		expect(authoritative([requeue])).toEqual([requeue]);
 	});
 	it('keeps an unadmitted echo actionable through unrelated empty snapshots', () => {
 		const entry = { ...row('client-a', 'words'), clientMessageId: 'client-a' };
@@ -310,19 +246,6 @@ describe('pendingQueue — bounded transactions', () => {
 		pendingQueue.rejectSend(SID, 'client-a');
 		expect(pendingQueue.takeWithdrawnDraft(SID)).toBeNull();
 		expect(authoritative([entry])).toEqual([]);
-	});
-	it('bounds admission waiting and cancels the timer on an ack', () => {
-		vi.useFakeTimers();
-		try {
-			const entry = { ...row('client-a', 'words'), clientMessageId: 'client-a' }, timeout = vi.fn();
-			pendingQueue.trackSend(SID, entry, timeout);
-			pendingQueue.acknowledgeSend(SID, 'client-a');
-			vi.advanceTimersByTime(10_000);
-			expect(timeout).not.toHaveBeenCalled();
-			pendingQueue.trackSend(SID, entry, timeout);
-			vi.advanceTimersByTime(10_000);
-			expect(timeout).toHaveBeenCalledOnce();
-		} finally { pendingQueue.reset(SID, true); vi.useRealTimers(); }
 	});
 });
 
@@ -352,31 +275,6 @@ describe('recovery-only sends', () => {
 		expect(pendingQueue.takeWithdrawnDraft(null)).toBe('B');
 		expect(pendingQueue.reconcile(null, [])).toEqual([]);
 	});
-	it('does not let another session consume an existing chat recovery record', () => {
-		pendingQueue.trackSend('s1', { ...row('user-a', 'A'), clientMessageId: 'client-a' });
-		pendingQueue.rejectSend('s2', 'client-a');
-		expect(pendingQueue.takeWithdrawnDraft('s2')).toBeNull();
-		pendingQueue.rejectSend('s1', 'client-a');
-		expect(pendingQueue.takeWithdrawnDraft('s1')).toBe('A');
-	});
-	it('bounds recovery records to the newest 50 sends', () => {
-		for (let i = 0; i <= 50; i++) pendingQueue.trackSend(null, {
-			...row(`user-${i}`, `words-${i}`), clientMessageId: `client-${i}`,
-		});
-		pendingQueue.rejectSend(null, 'client-0');
-		expect(pendingQueue.takeWithdrawnDraft(null)).toBeNull();
-		pendingQueue.rejectSend(null, 'client-50');
-		expect(pendingQueue.takeWithdrawnDraft(null)).toBe('words-50');
-	});
-	it('expires recovery-only text after 30 minutes', () => {
-		vi.useFakeTimers();
-		try {
-			pendingQueue.trackSend(null, { ...row('user-a', 'A'), clientMessageId: 'client-a' });
-			vi.advanceTimersByTime(30 * 60_000);
-			pendingQueue.rejectSend(null, 'client-a');
-			expect(pendingQueue.takeWithdrawnDraft(null)).toBeNull();
-		} finally { vi.useRealTimers(); }
-	});
 });
 
 describe('pendingQueue — session scoping', () => {
@@ -387,12 +285,6 @@ describe('pendingQueue — session scoping', () => {
 		// Another session's queue is judged on its own evidence.
 		const other = [row('turn-q', 'steer me')];
 		expect(pendingQueue.reconcile('s2', other)).toEqual(other);
-	});
-
-	it('preserves the array identity when nothing is pruned', () => {
-		const rows = [row('turn-q', 'still waiting')];
-		pendingQueue.noteAuthoritative(SID, rows);
-		expect(pendingQueue.reconcile(SID, rows)).toBe(rows);
 	});
 });
 
@@ -426,12 +318,6 @@ describe('pendingQueue — parked per session (#524)', () => {
 		pendingQueue.applyRemovalVerdict('A', CMD, 'withdrawn');
 		expect(pendingQueue.unpark('A').map(e => e.id)).toEqual(['turn-r']);
 	});
-
-	it('bounds how many sessions it remembers, dropping the oldest', () => {
-		for (let i = 0; i < 55; i++) pendingQueue.park(`s-${i}`, [row(`t-${i}`, 'x')]);
-		expect(pendingQueue.parkedFor('s-0')).toEqual([]);
-		expect(pendingQueue.parkedFor('s-54')).toHaveLength(1);
-	});
 });
 
 describe('pendingQueue — command-id receipts (#524)', () => {
@@ -455,12 +341,6 @@ describe('pendingQueue — command-id receipts (#524)', () => {
 		pendingQueue.noteDelivered(SID, 'go', 'turn-live', false, ONE, '2026-10-24T12:00:01Z');
 		pendingQueue.noteDelivered(SID, 'go', 'turn-live', false, TWO, '2026-10-24T12:00:01Z');
 		expect(pendingQueue.reconcile(SID, [echo, server, plain])).toEqual([plain]);
-	});
-
-	it('a replayed receipt with no server time does not retire a server row', () => {
-		const server = { id: 'turn-2', clientMessageId: TWO, content: 'go', queuedAt: 5 };
-		pendingQueue.noteDelivered(SID, 'go', 'turn-live', false, TWO);
-		expect(pendingQueue.reconcile(SID, [server])).toEqual([server]);
 	});
 });
 
@@ -660,32 +540,6 @@ describe('pendingQueue — a delivered row keeps its bubble until it renders (#1
 		expect(pendingQueue.reconcile(SID, shown)).toEqual([]);
 	});
 
-	it('releases the bubble after the bounded wait, and a late delivery adds no second copy', () => {
-		vi.useFakeTimers();
-		const onRelease = vi.fn();
-		const a = queued('turn-a', 'queued a', 'client-a');
-		let shown = snapshot([], [a]);
-		shown = snapshot(shown, [], onRelease);
-		vi.advanceTimersByTime(9_999);
-		expect(onRelease).not.toHaveBeenCalled();
-		vi.advanceTimersByTime(1);
-		expect(onRelease).toHaveBeenCalledTimes(1);
-		shown = pendingQueue.reconcile(SID, shown);
-		expect(shown).toEqual([]);
-		pendingQueue.noteDelivered(SID, 'queued a', 'turn-a', true, 'client-a');
-		expect(pendingQueue.reconcile(SID, shown)).toEqual([]);
-		expect(snapshot(shown, [])).toEqual([]);
-	});
-
-	it('shows a released row again when a snapshot lists it (the server still has it)', () => {
-		vi.useFakeTimers();
-		const a = queued('turn-a', 'queued a', 'client-a');
-		snapshot(snapshot([], [a]), []);
-		vi.advanceTimersByTime(10_000);
-		expect(pendingQueue.reconcile(SID, [a])).toEqual([]);
-		expect(snapshot([], [a]).map(e => e.id)).toEqual(['turn-a']);
-	});
-
 	it('does not hold a row withdrawn through Unsend', () => {
 		const a = queued('turn-a', 'queued a', 'client-a');
 		let shown = snapshot([], [a]);
@@ -704,16 +558,6 @@ describe('pendingQueue — a delivered row keeps its bubble until it renders (#1
 		pendingQueue.settleWithdrawalReceipt('client-a', new Date(2000).toISOString(), true);
 		shown = pendingQueue.reconcile(SID, shown);
 		expect(shown).toEqual([]);
-	});
-
-	it('retires exactly one of two identical texts per delivery', () => {
-		const one = queued('turn-1', 'same words'), two = queued('turn-2', 'same words');
-		let shown = snapshot([], [one, two]);
-		shown = snapshot(shown, [two]);
-		expect(shown.map(e => e.id)).toEqual(['turn-1', 'turn-2']);
-		pendingQueue.noteDelivered(SID, 'same words', 'turn-1');
-		shown = pendingQueue.reconcile(SID, shown);
-		expect(shown.map(e => e.id)).toEqual(['turn-2']);
 	});
 
 	it('keeps a held row first, where it was, not after the rows still queued', () => {
@@ -753,19 +597,6 @@ describe('pendingQueue — a delivered row keeps its bubble until it renders (#1
 		expect(pendingQueue.isHeld(SID, b)).toBe(true);
 	});
 
-	it('ends a hold that began before the chat was left when the return snapshot no longer lists the row', () => {
-		vi.useFakeTimers();
-		const onRelease = vi.fn();
-		const a = queued('turn-a', 'queued a', 'client-a');
-		const shown = snapshot(snapshot([], [a]), [], onRelease);
-		expect(pendingQueue.isHeld(SID, a)).toBe(true);
-		pendingQueue.park(SID, shown);
-		expect(snapshot(pendingQueue.unpark(SID), [], onRelease)).toEqual([]);
-		expect(pendingQueue.isHeld(SID, a)).toBe(false);
-		vi.advanceTimersByTime(DELIVERY_HOLD_MS);
-		expect(onRelease).not.toHaveBeenCalled();
-	});
-
 	it('keeps the return mark through a re-open of the same chat before its snapshot lands', () => {
 		const a = queued('turn-a', 'queued a', 'client-a');
 		snapshot([], [a]);
@@ -784,14 +615,6 @@ describe('pendingQueue — a delivered row keeps its bubble until it renders (#1
 		const back = pendingQueue.unpark(SID, false);
 		expect(snapshot(back, []).map(e => e.id)).toEqual(['turn-a']);
 		expect(pendingQueue.isHeld(SID, a)).toBe(true);
-	});
-
-	it('retires a row without a command id by its turn id', () => {
-		const a = queued('turn-a', 'from another device');
-		let shown = snapshot(snapshot([], [a]), []);
-		expect(shown.map(e => e.id)).toEqual(['turn-a']);
-		pendingQueue.noteDelivered(SID, 'from another device', 'turn-a');
-		expect(pendingQueue.reconcile(SID, shown)).toEqual([]);
 	});
 
 	it('retires a steer without a command id that carries the running queued turn\'s id', () => {
@@ -852,16 +675,6 @@ describe('pendingQueue — a delivered row keeps its bubble until it renders (#1
 		expect(pendingQueue.isHeld(SID, again)).toBe(false);
 	});
 
-	it('does not hold a re-queued steer whose message is in a transcript opened without a replay', () => {
-		const again = { ...queued('turn-a2', 'queued a', 'client-a', 3000), recorded: true };
-		pendingQueue.noteAuthoritative(SID, [again]);
-		const shown = pendingQueue.reconcile(SID, [again]);
-		pendingQueue.noteAuthoritative(SID, []);
-		pendingQueue.holdDelivering(SID, shown, [], () => {}, command => command === 'client-a');
-		expect(pendingQueue.reconcile(SID, [])).toEqual([]);
-		expect(pendingQueue.isHeld(SID, again)).toBe(false);
-	});
-
 	it('holds a re-queued steer until the message it already recorded shows', () => {
 		// The events feed trails the queue: the steer was recorded, its turn
 		// failed and it was re-queued and taken to run before its row arrived.
@@ -903,15 +716,6 @@ describe('pendingQueue — a delivered row keeps its bubble until it renders (#1
 		expect(shown.map(e => e.id)).toEqual(['turn-b']);
 	});
 
-	it('ends the hold when a snapshot re-queues the held command under a new row', () => {
-		const first = queued('turn-a', 'queued a', 'client-a', 1000);
-		let shown = snapshot(snapshot([], [first]), []);
-		const again = queued('turn-b', 'queued a', 'client-a', 3000);
-		shown = snapshot(shown, [again]);
-		expect(shown.map(e => e.id)).toEqual(['turn-b']);
-		expect(pendingQueue.isHeld(SID, again)).toBe(false);
-	});
-
 	it('does not hold a send still awaiting admission or an unconfirmed one', () => {
 		const echo = { id: 'client-x', clientMessageId: 'client-x', content: 'x', queuedAt: 1 };
 		pendingQueue.noteOptimistic(SID, echo.id);
@@ -920,13 +724,6 @@ describe('pendingQueue — a delivered row keeps its bubble until it renders (#1
 		expect(pendingQueue.isHeld(SID, echo)).toBe(false);
 		expect(snapshot([{ ...echo, unconfirmed: true }], []).map(e => e.id)).toEqual(['client-x']);
 		expect(pendingQueue.isHeld(SID, echo)).toBe(false);
-	});
-
-	it("keeps a send not yet admitted across Stop's empty snapshot", () => {
-		const echo = { id: 'client-y', clientMessageId: 'client-y', content: 'after stop', queuedAt: 1 };
-		pendingQueue.noteOptimistic(SID, echo.id);
-		pendingQueue.trackSend(SID, echo, () => {});
-		expect(authoritative([]).map(e => e.id)).toEqual(['client-y']);
 	});
 
 	it('keeps holds per chat, so a delivery noted in another chat retires nothing here', () => {

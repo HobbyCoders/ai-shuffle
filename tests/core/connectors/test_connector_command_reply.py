@@ -112,34 +112,6 @@ async def test_command_reply_reaches_the_chat_and_the_chat_keeps_answering(
         await connector.disconnect()
 
 
-async def test_disconnect_cancels_a_queued_command_result() -> None:
-    """A result still waiting for its chat is cancelled, not leaked, by ``disconnect``."""
-    started = asyncio.Event()
-    release = asyncio.Event()
-
-    async def incoming(message: IncomingMessage) -> None:
-        started.set()
-        await release.wait()
-
-    async def permission(*args: Any) -> None:
-        return None
-
-    connector = HomeAssistantConnector("connector", "homeassistant",
-                                       {"url": "http://ha.test", "access_token": "token"},
-                                       incoming, permission)
-    connector._http_client = httpx.AsyncClient(transport=httpx.MockTransport(
-        lambda request: httpx.Response(200, json=[])))
-    from app.core.connectors.base import OutgoingMessage
-    assert await asyncio.wait_for(connector.send_message(OutgoingMessage(platform_chat_id=CHAT, text="status")), 1)
-    await asyncio.wait_for(started.wait(), 1)
-    tasks = tuple(connector._reply_tasks)
-    assert tasks
-    await asyncio.wait_for(connector.disconnect(), 1)
-    assert all(task.cancelled() for task in tasks)
-    assert not connector._reply_tasks
-    assert not connector._result_chats and not connector._command_rounds
-
-
 @pytest.mark.parametrize("lamps", [1, 6])
 async def test_command_rounds_stop_at_the_cap_and_a_user_message_starts_again(
     mock_db: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,

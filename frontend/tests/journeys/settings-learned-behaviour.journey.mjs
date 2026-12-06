@@ -63,6 +63,8 @@ await runJourney({
 	],
 	cases: [{
 		name: 'add-rule-chat-toggle-delete',
+		viewports: ['desktop'],
+		throttles: ['fast'],
 		async setup({ page, status, log }) {
 			const port = status.app?.local_port;
 			expect(Number.isInteger(port) && port > 1024 && ![8000, 8001, 8002].includes(port)

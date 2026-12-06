@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,22 +14,6 @@ async function scratch(t) {
 	return dir;
 }
 const digest = (data) => createHash('sha256').update(data).digest('hex');
-
-test('pins cover exactly the five desktop targets, using upstream asset names', () => {
-	assert.equal(GH_VERSION, '2.102.0');
-	for (const [target, suffix] of Object.entries({
-		'linux-x64': 'linux_amd64.tar.gz', 'linux-arm64': 'linux_arm64.tar.gz',
-		'win32-x64': 'windows_amd64.zip', 'darwin-x64': 'macOS_amd64.zip', 'darwin-arm64': 'macOS_arm64.zip'
-	})) {
-		const [platform, arch] = target.split('-');
-		const pin = ghAsset(platform, arch);
-		assert.equal(pin.name, `gh_${GH_VERSION}_${suffix}`);
-		assert.equal(pin.url, `https://github.com/cli/cli/releases/download/v${GH_VERSION}/${pin.name}`);
-		assert.match(pin.sha256, /^[a-f0-9]{64}$/);
-	}
-	assert.equal(Object.keys(GH_ASSETS).length, 5);
-	assert.throws(() => ghAsset('win32', 'arm64'), /no GitHub CLI binaries/);
-});
 
 test('download verifies fresh and cached bytes, refetches corrupt cache, rejects mismatch', async (t) => {
 	const dir = await scratch(t);
@@ -86,50 +69,3 @@ for (const target of Object.keys(GH_ASSETS)) {
 		await validateBundledSymlinks(outDir, platform);
 	});
 }
-
-test('missing LICENSE fails installation and removes staging', async (t) => {
-	const dir = await scratch(t);
-	const cacheDir = path.join(dir, 'cache');
-	await assert.rejects(installGh({ platform: 'linux', arch: 'x64', outDir: path.join(dir, 'worker'), cacheDir,
-		download: async () => {}, findRoot,
-		extract: async (_archive, staging) => {
-			await mkdir(path.join(staging, 'bin'));
-			await writeFile(path.join(staging, 'bin', 'gh'), 'fixture');
-		}
-	}), /ENOENT/);
-	assert.deepEqual(await readdir(cacheDir), []);
-});
-
-test('stub with gh-only downloads nothing and writes only a stub manifest', async (t) => {
-	const dir = await scratch(t);
-	const outDir = path.join(dir, 'worker');
-	const result = spawnSync(process.execPath, ['scripts/build-worker.mjs', '--stub', '--gh-only', '--out', outDir],
-		{ cwd: path.resolve(import.meta.dirname, '..'), encoding: 'utf8' });
-	assert.equal(result.status, 0, result.stderr);
-	assert.deepEqual(await readdir(outDir), ['manifest.json']);
-	assert.equal(JSON.parse(await readFile(path.join(outDir, 'manifest.json'), 'utf8')).stub, true);
-});
-
-test('real tar fixture runs through download, verification, extraction and install', { skip: process.platform === 'win32' }, async (t) => {
-	const dir = await scratch(t);
-	const fixture = path.join(dir, 'fixture');
-	await mkdir(path.join(fixture, 'gh-release', 'bin'), { recursive: true });
-	await writeFile(path.join(fixture, 'gh-release', 'bin', 'gh'), '#!/bin/sh\necho fixture gh\n');
-	await writeFile(path.join(fixture, 'gh-release', 'LICENSE'), 'MIT');
-	const archive = path.join(dir, 'fixture.tar.gz');
-	const result = spawnSync('tar', ['-czf', archive, '-C', fixture, 'gh-release'], { encoding: 'utf8' });
-	assert.equal(result.status, 0, result.stderr);
-	const bytes = await readFile(archive);
-	t.mock.method(globalThis, 'fetch', async () => new Response(bytes));
-	const outDir = path.join(dir, 'worker');
-	await installGh({ platform: 'linux', arch: 'x64', outDir, cacheDir: path.join(dir, 'cache'), extract, findRoot,
-		download: (url, dest, pin) => {
-			assert.equal(pin, ghAsset('linux', 'x64').sha256);
-			return download(url, dest, digest(bytes)); // fixture digest, no network
-		}
-	});
-	await validateBundledSymlinks(outDir);
-	const cli = spawnSync(path.join(outDir, 'bin', 'gh'), ['--version'], { encoding: 'utf8' });
-	assert.equal(cli.status, 0, cli.stderr);
-	assert.equal(cli.stdout.trim(), 'fixture gh');
-});

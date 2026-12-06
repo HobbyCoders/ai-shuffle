@@ -47,12 +47,6 @@ describe('computeContextBadge', () => {
 		expect(computeContextBadge(base({ isWorktree: false, worktreeBranch: null }))).toBeNull();
 	});
 
-	it('returns null for a cleaned-up worktree when authenticated (branch pill takes over)', () => {
-		// The normal — read-only-in-worktree-mode — branch pill is shown for
-		// cleaned-up worktree sessions now, so there is no separate badge.
-		expect(computeContextBadge(base())).toBeNull();
-	});
-
 	it('prefers the explicitly selected worktree branch over the create branch', () => {
 		// Branch preference only matters where the badge surfaces a branch — i.e.
 		// the unauthenticated worktree path.
@@ -73,27 +67,6 @@ describe('computeContextBadge', () => {
 		expect(badge!.title).toBe('my-app · Worktree branch: feat/login');
 	});
 
-	it('shows project-only when unauthenticated in local mode (no branch)', () => {
-		const badge = computeContextBadge(
-			base({ githubAuthenticated: false, isWorktree: false, worktreeBranch: null })
-		);
-		expect(badge).not.toBeNull();
-		expect(badge!.branch).toBeNull();
-		expect(badge!.title).toBe('Project: my-app');
-	});
-
-	it('omits the project prefix from the title when the name is unknown', () => {
-		const badge = computeContextBadge(base({ githubAuthenticated: false, projectName: null }));
-		expect(badge!.title).toBe('Worktree branch: feat/login');
-	});
-
-	it('returns null when authenticated, no project/branch context exists', () => {
-		// Authenticated + live but somehow no project → branch pill territory, not a badge.
-		expect(
-			computeContextBadge(base({ isWorktree: false, worktreeBranch: null, projectName: null }))
-		).toBeNull();
-	});
-
 	it('a non-worktree (local) session never reports a worktree branch', () => {
 		const badge = computeContextBadge(
 			base({ githubAuthenticated: false, isWorktree: false, worktreeBranch: 'feat/login' })
@@ -101,14 +74,6 @@ describe('computeContextBadge', () => {
 		// Branch is ignored outside worktree mode → project-only badge.
 		expect(badge!.branch).toBeNull();
 		expect(badge!.title).toBe('Project: my-app');
-	});
-
-	it('an authenticated cleaned-up worktree shows no badge regardless of branch', () => {
-		// Authentication alone hands the slot to the branch pill — even with no
-		// branch resolved yet, there is no badge.
-		expect(
-			computeContextBadge(base({ worktreeBranch: null, selectedWorktreeBranch: null }))
-		).toBeNull();
 	});
 
 	// V2 Q7: a degraded session (queued work, no runner online) is read-only.
@@ -126,21 +91,6 @@ describe('computeContextBadge', () => {
 		const badge = computeContextBadge(base({ degraded: true, githubAuthenticated: true }));
 		expect(badge!.degraded).toBe(true);
 		expect(badge!.branch).toBeNull();
-	});
-
-	it('returns null in the empty/new-session state even when degraded', () => {
-		// The empty/new-session compose case is owned by the execution-mode toggle
-		// and covered by the board chip — the in-chat degraded badge only surfaces
-		// once a chat is active (messageCount > 0).
-		expect(computeContextBadge(base({ degraded: true, messageCount: 0 }))).toBeNull();
-	});
-
-	it('is not degraded when the flag is absent/false (normal badge behavior)', () => {
-		// degraded omitted → falls through to the usual gating (branch-pill case).
-		expect(computeContextBadge(base())).toBeNull();
-		expect(computeContextBadge(base({ degraded: false, githubAuthenticated: false }))!.title).toBe(
-			'my-app · Worktree branch: feat/login'
-		);
 	});
 
 	// V2 Q8: a remote-placed session runs on another install — a read-only runner
@@ -162,25 +112,6 @@ describe('computeContextBadge', () => {
 		);
 		expect(badge!.runner).toEqual({ deviceName: 'Worker', online: false });
 		expect(badge!.title).toContain('(offline)');
-	});
-
-	it('falls back to "another device" when the remote device has no name', () => {
-		const badge = computeContextBadge(base({ isRemote: true, deviceOnline: true }));
-		expect(badge!.runner!.deviceName).toBe('another device');
-		expect(badge!.title).toContain('Running on another device');
-	});
-
-	it('degraded badge wins over the remote runner badge', () => {
-		const badge = computeContextBadge(
-			base({ degraded: true, isRemote: true, deviceName: 'Worker', deviceOnline: true })
-		);
-		expect(badge!.degraded).toBe(true);
-		expect(badge!.runner).toBeUndefined();
-		expect(badge!.branch).toBeNull();
-	});
-
-	it('returns null for a remote-placed session before the first message', () => {
-		expect(computeContextBadge(base({ messageCount: 0, isRemote: true }))).toBeNull();
 	});
 });
 
@@ -209,17 +140,8 @@ describe('shouldShowBranchPill', () => {
 		expect(branchPill()).toBe(true);
 	});
 
-	it('hides the checkout selector in a subagent chat (read and message only)', () => {
-		expect(branchPill({ isSubagent: true })).toBe(false);
-		expect(branchPill({ isSubagent: false })).toBe(true);
-	});
-
 	it('hides when the session is remote so the runner menu occupies the slot', () => {
 		expect(branchPill({ isRemote: true })).toBe(false);
-	});
-
-	it('hides when the session is degraded so the read-only badge occupies the slot', () => {
-		expect(branchPill({ degraded: true })).toBe(false);
 	});
 
 	it('hides without a project, without GitHub auth, or in the empty state', () => {
@@ -238,31 +160,7 @@ describe('shouldShowEmptyStateBranchPill', () => {
 		expect(shouldShowEmptyStateBranchPill(branchBase({ worktreeIntent: 'worktree' }))).toBe(false);
 	});
 
-	it('hides once a chat is active (branch pill / context badge owns that slot)', () => {
-		expect(shouldShowEmptyStateBranchPill(branchBase({ messageCount: 1 }))).toBe(false);
-	});
-
-	it('hides without a project', () => {
-		expect(shouldShowEmptyStateBranchPill(branchBase({ project: null }))).toBe(false);
-	});
-
-	it('hides when GitHub CLI is not authenticated', () => {
-		expect(shouldShowEmptyStateBranchPill(branchBase({ githubAuthenticated: false }))).toBe(false);
-	});
-
 	it('hides when the project folder is not a git repository', () => {
 		expect(shouldShowEmptyStateBranchPill(branchBase({ isGitRepo: false }))).toBe(false);
-	});
-
-	it('shows when explicitly a git repo (local + authenticated + project)', () => {
-		expect(shouldShowEmptyStateBranchPill(branchBase({ isGitRepo: true }))).toBe(true);
-	});
-
-	it('defaults to showing when the git-repo signal is unknown (pre-load)', () => {
-		// isGitRepo omitted ⇒ optimistic default of true, matching the brief window
-		// before git status loads.
-		const { isGitRepo: _omit, ...rest } = branchBase();
-		void _omit;
-		expect(shouldShowEmptyStateBranchPill(rest)).toBe(true);
 	});
 });

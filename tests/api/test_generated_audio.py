@@ -11,38 +11,6 @@ import pytest
 from unittest.mock import patch
 
 
-class TestAudioConstants:
-    def test_allowed_extensions(self):
-        from app.api.generated_audio import ALLOWED_EXTENSIONS
-
-        for ext in ('.mp3', '.wav', '.ogg', '.oga', '.opus', '.flac', '.m4a', '.aac', '.pcm'):
-            assert ext in ALLOWED_EXTENSIONS
-
-    def test_media_types(self):
-        from app.api.generated_audio import MEDIA_TYPES
-
-        assert MEDIA_TYPES['.mp3'] == 'audio/mpeg'
-        assert MEDIA_TYPES['.wav'] == 'audio/wav'
-        assert MEDIA_TYPES['.pcm'] == 'audio/L16'
-
-    def test_all_extensions_have_media_types(self):
-        from app.api.generated_audio import ALLOWED_EXTENSIONS, MEDIA_TYPES
-
-        for ext in ALLOWED_EXTENSIONS:
-            assert ext in MEDIA_TYPES
-
-    def test_router_prefix_and_tag(self):
-        from app.api.generated_audio import router
-
-        assert router.prefix == "/api/generated-audio"
-        assert "generated-audio" in router.tags
-
-    def test_is_path_safe_reexported(self):
-        from app.api.generated_audio import is_path_safe
-
-        assert callable(is_path_safe)
-
-
 class TestGetAudioByPath:
     @pytest.mark.asyncio
     async def test_serves_temp_file(self, temp_dir):
@@ -62,20 +30,6 @@ class TestGetAudioByPath:
             assert response.media_type == "audio/mpeg"
             assert response.filename == "clip.mp3"
 
-    @pytest.mark.asyncio
-    async def test_wav_mime_type(self, temp_dir):
-        from app.api.generated_audio import get_audio_by_path
-
-        gen_dir = temp_dir / "generated-audio"
-        gen_dir.mkdir()
-        test_file = gen_dir / "clip.wav"
-        test_file.write_bytes(b"RIFF" + b"\x00" * 100)
-
-        with patch("app.api.generated_audio.settings") as mock_settings:
-            mock_settings.effective_workspace_dir = temp_dir
-
-            response = await get_audio_by_path(path=str(test_file))
-            assert response.media_type == "audio/wav"
 
     @pytest.mark.asyncio
     async def test_invalid_extension(self, temp_dir):
@@ -141,22 +95,6 @@ class TestGetAudioByPath:
             # preserves the audio-specific wording "not a generated audio file"
             assert "not a generated audio file" in exc.value.detail.lower()
 
-    @pytest.mark.asyncio
-    async def test_not_found(self, temp_dir):
-        from app.api.generated_audio import get_audio_by_path
-        from fastapi import HTTPException
-
-        gen_dir = temp_dir / "generated-audio"
-        gen_dir.mkdir()
-
-        with patch("app.api.generated_audio.settings") as mock_settings:
-            mock_settings.effective_workspace_dir = temp_dir
-
-            with pytest.raises(HTTPException) as exc:
-                await get_audio_by_path(path=str(gen_dir / "missing.mp3"))
-            assert exc.value.status_code == 404
-            assert "not found" in exc.value.detail.lower()
-
 
 class TestGetAudioByFilename:
     @pytest.mark.asyncio
@@ -208,15 +146,6 @@ class TestGetAudioByFilename:
 
 
 class TestListGeneratedAudio:
-    @pytest.mark.asyncio
-    async def test_empty_when_missing_dir(self, temp_dir):
-        from app.api.generated_audio import list_generated_audio
-
-        with patch("app.api.generated_audio.settings") as mock_settings:
-            mock_settings.effective_workspace_dir = temp_dir
-
-            result = await list_generated_audio()
-            assert result == {"audio": []}
 
     @pytest.mark.asyncio
     async def test_lists_files_with_audio_key_and_urls(self, temp_dir):

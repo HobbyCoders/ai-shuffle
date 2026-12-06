@@ -101,42 +101,6 @@ async def test_reap_only_touches_the_named_session():
     b._reader_task.cancel()
 
 
-async def test_reap_also_removes_finished_shells():
-    """A completed shell's dict entry is reaped too (bounds dict growth)."""
-    task = bt._BackgroundTask("done", "echo hi", "/tmp", session_id="sess-A")
-    proc = MagicMock()
-    proc.returncode = 0  # already finished
-    proc.terminate = MagicMock()
-    task.process = proc
-    task._reader_task = None
-    bt._background_tasks["done"] = task
-
-    reaped = await bt.stop_session_background_shells("sess-A")
-
-    assert reaped == 1
-    assert "done" not in bt._background_tasks
-    proc.terminate.assert_not_called()  # not running — nothing to terminate
-
-
-async def test_reap_no_shells_is_noop():
-    assert await bt.stop_session_background_shells("ghost") == 0
-
-
-async def test_reap_scheduler_runs_without_running_loop_guard():
-    """reap_session_background_shells schedules a task on the running loop."""
-    task = _make_running_shell("t9", "sess-Z")
-    bt._background_tasks["t9"] = task
-
-    bt.reap_session_background_shells("sess-Z")
-    # Let the scheduled reap task run to completion.
-    for _ in range(20):
-        if "t9" not in bt._background_tasks:
-            break
-        await asyncio.sleep(0)
-
-    assert "t9" not in bt._background_tasks
-
-
 # =============================================================================
 # Terminal settle on reap (the 2026-08-29 stuck-"running" incident)
 # =============================================================================

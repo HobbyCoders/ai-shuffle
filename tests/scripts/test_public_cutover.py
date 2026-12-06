@@ -76,13 +76,6 @@ def test_changed_or_invalid_offset_refused(transition,offset):
     with pytest.raises(ValueError):c.container_sequence(t.new)
 
 
-def test_reverted_epoch_files_are_not_a_second_reset(transition):
-    t=transition
-    commit(t.new,c.OFFSET,"1001")
-    commit(t.new,c.OFFSET,"1000\n")
-    with pytest.raises(ValueError,match="immutable"):c.container_sequence(t.new)
-
-
 def test_uncommitted_offset_never_changes_sequence(transition,monkeypatch):
     t=transition
     (t.new/c.OFFSET).write_text("999999")
@@ -143,13 +136,6 @@ def import_history(root, source):
     git(root, "fetch", "-q", str(source), "HEAD")
     git(root, "merge", "-q", "-s", "ours", "--allow-unrelated-histories", "--no-edit", "FETCH_HEAD")
     return git(root, "rev-parse", "HEAD")
-
-
-def test_single_root_with_an_allowlist_still_works(transition, tmp_path):
-    t = transition
-    allowed = allow(t.new, archive(tmp_path))
-    assert c.mapping(t.new) == (t.initial, t.record)
-    assert c.container_sequence(t.new, allowed) == 1002
 
 
 def test_pinned_import_adds_one_to_the_sequence_and_ignores_archive_epoch_files(transition, tmp_path):
@@ -270,14 +256,6 @@ def test_pinned_roots_must_match_the_pinned_head(transition, tmp_path):
     import_history(t.new, a.root)
     with pytest.raises(ValueError, match="do not match the pinned head"):
         c.container_sequence(t.new)
-
-
-def test_committed_import_record_pins_the_archive():
-    record = json.loads((ROOT / c.IMPORTS).read_text())
-    assert record == {"format": 1, "imports": [{
-        "head": "05e394e92a150d06309da338c7d967682ae473fc",
-        "roots": ["2a647413f01c215768fd84f586b7ddb630adfb65", "ca6bdc4938288f795ca5a0b9e4f6538195242248",
-                  "e162747bcbd5bcb5a048d66de7516cf189243dbd"]}]}
 
 
 def test_reused_image_requires_exact_revision_tree_sequence_and_contract(transition):

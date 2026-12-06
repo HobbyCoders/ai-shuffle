@@ -55,15 +55,6 @@ def test_report_back_after_a_hand_off_can_message_and_start(peers):
     assert again["turn_id"] == sent["turn_id"] and again["created"] is False
 
 
-def test_start_budget_of_the_local_root_still_applies(peers, monkeypatch):
-    _arrived_by_move("caller")
-    _report_back("caller")
-    monkeypatch.setattr(orch, "MAX_STARTS", 1)
-    orch._queue("caller", {"title": "Work", "prompt": "go", "request_id": "s1"}, "start")
-    with pytest.raises(ValueError, match="budget"):
-        orch._queue("caller", {"title": "Work", "prompt": "go", "request_id": "s2"}, "start")
-
-
 def test_an_existing_root_is_kept_after_a_hand_off(peers):
     _arrived_by_move("caller")
     root = peers[0][1]

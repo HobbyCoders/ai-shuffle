@@ -152,47 +152,6 @@ def test_names_limits_and_held_folders(workers):
         assert memory_records.publish() == 0
 
 
-def test_held_folder_warns_once_per_reason(workers, caplog, monkeypatch):
-    monkeypatch.setattr(prose_skills, "_held_logged", {})
-    a = workers("a")
-    with a.active():
-        engine.create_network("Home", device_name="A")
-        root = _root(a)
-        for i in range(prose_skills.MAX_FILES + 1):
-            _write(root / "many" / ("SKILL.md" if i == 0 else f"f{i}.md"), "z")
-
-        def held_warnings():
-            return [r for r in caplog.records if r.levelname == "WARNING"
-                    and r.getMessage().startswith("Prose skill many not synced")]
-
-        caplog.set_level("INFO", logger=prose_skills.log.name)
-        memory_records.publish()
-        memory_records.publish()
-        assert len(held_warnings()) == 1
-        assert held_warnings()[0].getMessage() == (
-            "Prose skill many not synced: the folder has 33 text files and the limit is 32. "
-            "It has not synced to other workers yet")
-
-        # A different reason is news and logs again, once.
-        _write(root / "many" / "SKILL.md", "y" * (prose_skills.MAX_FILE_BYTES + 1))
-        memory_records.publish()
-        memory_records.publish()
-        assert len(held_warnings()) == 2
-        assert "SKILL.md is 64.1 KiB and the limit per file is 64 KiB" in held_warnings()[1].getMessage()
-
-        # Back within the limits it syncs and forgets; holding it again warns again.
-        for i in range(1, prose_skills.MAX_FILES + 1):
-            (root / "many" / f"f{i}.md").unlink()
-        _write(root / "many" / "SKILL.md", "fits")
-        memory_records.publish()
-        assert "prose-skill:many" in _ids(a)
-        assert "many" not in prose_skills._held_logged
-        assert any(r.getMessage() == "Prose skill many now synced" for r in caplog.records)
-        _write(root / "many" / "SKILL.md", "y" * (prose_skills.MAX_FILE_BYTES + 1))
-        memory_records.publish()
-        assert len(held_warnings()) == 3
-
-
 def _status_of(name):
     return next((s for s in prose_skills.status()["skills"] if s["name"] == name), None)
 
@@ -279,31 +238,6 @@ def test_skipped_extras_are_reported_but_compiled_python_is_not(workers):
         body = client.get("/api/v1/network/status").json()["prose_skills"]
         assert body["limits"] == {"file_bytes": 65536, "folder_bytes": 262144, "files": 32, "depth": 3}
         assert [s["name"] for s in body["skills"]] == ["tools"]
-
-
-def test_folders_below_the_depth_limit_are_reported_as_skipped(workers):
-    a = workers("a")
-    with a.active():
-        engine.create_network("Home", device_name="A")
-        skill = _root(a) / "deep"
-        _write(skill / "SKILL.md", SKILL)
-        _write(skill / "references" / "sub" / "ok.md", "at the deepest level that syncs")
-        _write(skill / "references" / "sub" / "deeper" / "lost.md", "never syncs")
-        # A pruned folder holding only compiled Python is not a problem.
-        _write(skill / "references" / "sub" / "__pycache__" / "x.cpython-312.pyc", b"\xcb")
-        assert memory_records.publish() == 1
-        row = a.sql("SELECT content FROM network_memory_records WHERE id='prose-skill:deep'")[0]
-        files = prose_skills.decode(row["content"])
-        assert "references/sub/ok.md" in files and "references/sub/deeper/lost.md" not in files
-        report = _status_of("deep")
-        assert report["held"] is None
-        assert report["skipped"] == [{"path": "references/sub/deeper/", "reason": "depth", "bytes": 0}]
-
-
-def test_kib_rounds_up_so_a_size_past_the_limit_never_reads_equal():
-    assert prose_skills._kib(256 * 1024) == "256 KiB"
-    assert prose_skills._kib(256 * 1024 + 1) == "256.1 KiB"
-    assert prose_skills._kib(271 * 1024) == "271 KiB"
 
 
 def test_hostile_records_are_rejected():

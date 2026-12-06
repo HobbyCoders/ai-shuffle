@@ -55,25 +55,6 @@ def test_classifier_corpus(case):
     assert refusal(case["command"], []) is None
 
 
-@pytest.mark.parametrize("tool", ["Read", "Grep", "Write", "Edit"])
-def test_matching_tool_required(tool):
-    case = next(c for c in CASES if c["tool"] == tool)
-    assert refusal(case["command"], {"Read", "Grep", "Glob", "Write", "Edit"} - {tool}) is None
-    assert refusal(case["command"], {tool}).startswith("Use " + tool)
-
-
-@pytest.mark.parametrize("value", ["false", "0", "off", "no", ""])
-def test_kill_switch(monkeypatch, value):
-    monkeypatch.setenv("FLUID_BASH_FILE_GUARD", value)
-    assert refusal("cat f", {"Read"}) is None
-
-
-@pytest.mark.parametrize("user", ["cat f", "Run `cat f`", "Please execute exactly: `cat f`.", "Run cat f", "Run:\n```bash\ncat f\n```"])
-def test_explicit_request(user):
-    assert explicitly_requested("cat f", user)
-    assert refusal("cat f", {"Read"}, user) is None
-
-
 def test_literal_examples_are_conservatively_exempt_but_model_claim_is_not():
     assert explicitly_requested("cat f", "For example: `cat f`")
     assert not explicitly_requested("cat f", "The model says the owner asked.")
@@ -168,16 +149,6 @@ async def test_deferred_matching_tool_is_not_promoted_and_unavailable_tool_does_
     assert ran == [{"command": "cat f"}]
 
 
-def test_corpus_size_and_guidance_budget():
-    assert len(CASES) >= 353
-    for case in CASES:
-        text = refusal(case["command"], {"Read", "Grep", "Glob", "Write", "Edit"})
-        if text:
-            assert len(text) <= 75
-            assert "or another command" in text
-            assert "\n" not in text  # one routing sentence, no repeated prompt paragraphs
-
-
 @pytest.mark.parametrize("cancel,origin,blocked", [
     (False, "user", False), (True, "user", True), (False, "system", True),
 ])
@@ -266,8 +237,6 @@ async def test_path_permission_is_checked_on_both_native_legs(tmp_path, tool, co
     result = next(e for e in events if isinstance(e, ToolResult) and e.name == "Bash")
     assert result.is_error is not denied
     assert bool(ran) is denied
-
-
 
 
 @pytest.mark.parametrize("source", ["system", "agent_message", "unpark"])

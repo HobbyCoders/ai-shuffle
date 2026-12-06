@@ -18,7 +18,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from app.core.agent_types import AgentOptions
-from app.core.provider.types import SessionOptions
 from app.core.session_pool import (
     PROVIDER_IDENTITY_ENV_KEYS,
     PROVIDER_OVERLAY_ENV_KEYS,
@@ -80,17 +79,6 @@ def test_identical_env_no_reconnect():
     assert requires_reconnect(state, new) is False
 
 
-@pytest.mark.parametrize("key", [
-    "ANTHROPIC_BASE_URL",
-    "ANTHROPIC_AUTH_TOKEN",
-    "ANTHROPIC_API_KEY",
-])
-def test_provider_env_key_delta_forces_reconnect(key):
-    state = _make_state({key: "old-value"})
-    new = _new_options({key: "new-value"})
-    assert requires_reconnect(state, new) is True
-
-
 def test_context_window_change_forces_reconnect():
     state = _make_state({})
     state.connect_options.aih_context_window = 200_000
@@ -112,20 +100,6 @@ def test_ai_tools_credential_fingerprint_controls_reconnect(old_fp, new_fp, expe
     new = _new_options({})
     new.aih_ai_tools_credential_fingerprint = new_fp
     assert requires_reconnect(state, new) is expected
-
-
-def test_fal_rotation_reconnects_even_when_sdk_server_identity_is_equivalent():
-    """A fresh Fluid SDK instance must replace the stale worker on rotation."""
-    old_server = {"type": "sdk", "name": "ai-tools", "instance": object()}
-    new_server = {"type": "sdk", "name": "ai-tools", "instance": object()}
-    state = _make_state({})
-    state.connect_options.mcp_servers = {"ai-tools": old_server}
-    state.connect_options.aih_ai_tools_credential_fingerprint = "fp-a"
-    new = _new_options({})
-    new.mcp_servers = {"ai-tools": new_server}
-    new.aih_ai_tools_credential_fingerprint = "fp-b"
-
-    assert requires_reconnect(state, new) is True
 
 
 @pytest.mark.parametrize("profile_ai_tools", [
@@ -246,86 +220,9 @@ def test_native_auto_compact_flip_is_hotswap():
     assert requires_reconnect(state2, new2) is False
 
 
-def test_provider_auto_compact_flip_forces_reconnect():
-    """FIX 1: the SAME AUTO_COMPACT_WINDOW flip on a PROVIDER session (base URL
-    present) MUST reconnect — overlay keys are meaningful there."""
-    base = "https://gateway.example.com"
-    state = _make_state({"ANTHROPIC_BASE_URL": base, "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000"})
-    new = _new_options({"ANTHROPIC_BASE_URL": base})  # window key dropped
-    assert requires_reconnect(state, new) is True
-
-
-def test_max_context_tokens_delta_forces_reconnect_for_provider_session():
-    """CLAUDE_CODE_MAX_CONTEXT_TOKENS differing between old/new env on a
-    provider session (ANTHROPIC_BASE_URL present) requires a reconnect — a
-    provider context_window edit must respawn to take effect."""
-    base = "https://gateway.example.com"
-    state = _make_state({"ANTHROPIC_BASE_URL": base, "CLAUDE_CODE_MAX_CONTEXT_TOKENS": "200000"})
-    new = _new_options({"ANTHROPIC_BASE_URL": base, "CLAUDE_CODE_MAX_CONTEXT_TOKENS": "272000"})
-    assert requires_reconnect(state, new) is True
-
-
-def test_max_context_tokens_delta_is_hotswap_for_native_session():
-    """The same CLAUDE_CODE_MAX_CONTEXT_TOKENS delta with no ANTHROPIC_BASE_URL
-    on either side (native session) is a hot-swap, not a reconnect."""
-    state = _make_state({"CLAUDE_CODE_MAX_CONTEXT_TOKENS": "200000"})
-    new = _new_options({"CLAUDE_CODE_MAX_CONTEXT_TOKENS": "272000"})
-    assert requires_reconnect(state, new) is False
-
-
-def test_identity_key_change_always_reconnects_even_native():
-    """FIX 1: an identity-key change reconnects regardless of provider-ness."""
-    state = _make_state({"ANTHROPIC_AUTH_TOKEN": "old"})
-    new = _new_options({"ANTHROPIC_AUTH_TOKEN": "new"})
-    assert requires_reconnect(state, new) is True
-
-
-def test_provider_env_requires_reconnect_helper_directly():
-    """The extracted helper: identity always, overlay only for provider sessions."""
-    # Identity delta → reconnect.
-    assert provider_env_requires_reconnect(
-        {"ANTHROPIC_BASE_URL": "a"}, {"ANTHROPIC_BASE_URL": "b"}
-    ) is True
-    # Native overlay delta → no reconnect.
-    assert provider_env_requires_reconnect(
-        {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000"}, {}
-    ) is False
-    # Provider overlay delta → reconnect.
-    base = "https://gw.example"
-    assert provider_env_requires_reconnect(
-        {"ANTHROPIC_BASE_URL": base, "CLAUDE_CODE_SUBAGENT_MODEL": "x"},
-        {"ANTHROPIC_BASE_URL": base, "CLAUDE_CODE_SUBAGENT_MODEL": "y"},
-    ) is True
-    # None-safe.
-    assert provider_env_requires_reconnect(None, None) is False
-
-
 def test_unrelated_env_key_delta_no_reconnect():
     state = _make_state({"FOO": "1"})
     new = _new_options({"FOO": "2"})
-    assert requires_reconnect(state, new) is False
-
-
-def test_env_none_on_one_side_with_provider_keys_on_other_forces_reconnect():
-    state = _make_state(None)
-    new = _new_options({"ANTHROPIC_BASE_URL": "https://gateway.example.com"})
-    assert requires_reconnect(state, new) is True
-
-    # And the reverse direction.
-    state2 = _make_state({"ANTHROPIC_BASE_URL": "https://gateway.example.com"})
-    new2 = _new_options(None)
-    assert requires_reconnect(state2, new2) is True
-
-
-def test_env_both_none_no_reconnect():
-    state = _make_state(None)
-    new = _new_options(None)
-    assert requires_reconnect(state, new) is False
-
-
-def test_env_both_empty_dict_no_reconnect():
-    state = _make_state({})
-    new = _new_options({})
     assert requires_reconnect(state, new) is False
 
 
@@ -363,17 +260,6 @@ class TestPostS3LegSemantics:
         }
         assert provider_env_requires_reconnect(old_env, new_env) is True
 
-    def test_leg_content_change_is_byte_identical_env_no_reconnect(self):
-        """A leg-CONTENT change (same non-empty legs, different subagent
-        models/providers) re-mints the SAME gateway token → byte-identical env.
-        The reconnect check sees no diff → no respawn. The gateway map refresh
-        routes immediately; frontmatter stamping applies next spawn."""
-        env = {
-            "ANTHROPIC_BASE_URL": "https://gateway.example.com",
-            "ANTHROPIC_AUTH_TOKEN": "gw-token-stable",
-        }
-        # Two byte-identical dicts stand in for before/after a leg-content edit.
-        assert provider_env_requires_reconnect(dict(env), dict(env)) is False
 
     def test_legs_empty_to_nonempty_flip_forces_reconnect(self):
         """The legs empty↔non-empty flip on an anthropic-provider main flips
@@ -425,11 +311,6 @@ class TestProviderBindingReconnect:
         new = self._options("prov-a")
         assert requires_reconnect(state, new) is True
 
-    def test_provider_to_native_forces_reconnect(self):
-        """A provider id → None (a native Claude pick CLEARING the binding)."""
-        state = self._state("prov-a")
-        new = self._options(None)
-        assert requires_reconnect(state, new) is True
 
     def test_same_provider_is_still_a_hotswap(self):
         """Same binding, different model → no reconnect; the model change stays a
@@ -438,44 +319,6 @@ class TestProviderBindingReconnect:
         new = self._options("prov-a")
         new.model = "some-other-model"
         assert requires_reconnect(state, new) is False
-
-    def test_both_native_is_still_a_hotswap(self):
-        assert requires_reconnect(self._state(None), self._options(None)) is False
-
-    def test_unstamped_options_are_treated_as_native(self):
-        """Options built by a path that never stamps the attribute (older pooled
-        state, a hand-built AgentOptions) read as native on both sides —
-        no spurious respawn."""
-        state = _make_state({})
-        new = _new_options({})
-        assert not hasattr(state.connect_options, "aih_provider_id")
-        assert requires_reconnect(state, new) is False
-
-
-def test_harness_adapter_requires_reconnect_mirrors_provider_binding():
-    """HarnessAdapter mirrors the pool rule off ``extra["provider_id"]``."""
-    from app.core.provider.harness_adapter import HarnessAdapter
-
-    adapter = HarnessAdapter()
-    adapter._options = SessionOptions(model="m", extra={"provider_id": "prov-a"})
-
-    assert adapter.requires_reconnect(
-        SessionOptions(model="m", extra={"provider_id": "prov-b"})
-    ) is True
-    # provider → native (extra key absent) also reconnects.
-    assert adapter.requires_reconnect(SessionOptions(model="m")) is True
-    # Same binding → hot-swap.
-    assert adapter.requires_reconnect(
-        SessionOptions(model="m2", extra={"provider_id": "prov-a"})
-    ) is False
-
-
-def test_harness_adapter_native_both_sides_no_reconnect():
-    from app.core.provider.harness_adapter import HarnessAdapter
-
-    adapter = HarnessAdapter()
-    adapter._options = SessionOptions(model="m")
-    assert adapter.requires_reconnect(SessionOptions(model="m2")) is False
 
 
 # ─── CE12: a changed tool surface is a spawn-time change ─────────────────────

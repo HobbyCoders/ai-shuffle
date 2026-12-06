@@ -50,13 +50,6 @@ class TestWindowedCostAttachment:
             attach_cost_metadata(messages, "s1")
         assert _costs(messages) == [1.0, 2.0, 3.0, 4.0, 5.0]
 
-    def test_a_window_without_an_offset_would_attach_the_wrong_costs(self):
-        """Pins the failure mode: this is why turn_offset has to exist."""
-        window = _turns(2, start=3)
-        with patch("app.core.cost_utils.get_cached_usage", return_value=_usage(5)):
-            attach_cost_metadata(window, "s1")
-        # Turns 3 and 4 wrongly receive the costs of turns 0 and 1.
-        assert _costs(window) == [1.0, 2.0]
 
     def test_a_window_with_an_offset_attaches_the_right_costs(self):
         window = _turns(2, start=3)

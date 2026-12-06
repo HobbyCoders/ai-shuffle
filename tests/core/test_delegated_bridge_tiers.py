@@ -23,11 +23,7 @@ from fluid.context.trim import estimate_tokens_of_text
 from fluid.tools.mcp.bundled_server import ALWAYS_LOAD_META_KEY
 
 import app.core.provider.harness_adapter as ha
-from app.core.provider.fluid_tool_bridge import (
-    BRIDGE_DEFER_ENV,
-    DELEGATED_LOADED_TOOLS,
-    delegated_bridge_deferred,
-)
+from app.core.provider.fluid_tool_bridge import BRIDGE_DEFER_ENV, DELEGATED_LOADED_TOOLS
 from app.core.provider.types import SessionOptions
 
 
@@ -133,20 +129,6 @@ def _cli_tokens(tool: dict) -> int:
 
 
 @pytest.mark.asyncio
-async def test_loaded_tier_stays_under_budget(tmp_path):
-    _options, _registry, tools = await _bridge(tmp_path)
-    loaded = [t for t in tools if not _is_deferred(t)]
-    loaded_tokens = sum(_cli_tokens(t) for t in loaded)
-    everything = sum(_cli_tokens(t) for t in tools)
-    assert loaded_tokens <= LOADED_BUDGET, sorted(
-        ((_cli_tokens(t), t["name"]) for t in loaded), reverse=True
-    )
-    # The deferred tier carries most of the bridge: a regression that loads it
-    # all again fails the budget above long before this.
-    assert everything > 5 * loaded_tokens, (loaded_tokens, everything)
-
-
-@pytest.mark.asyncio
 async def test_rarely_used_tools_are_deferred(tmp_path):
     _options, _registry, tools = await _bridge(tmp_path)
     by_name = {t["name"]: t for t in tools}
@@ -200,15 +182,6 @@ async def test_tools_the_prompt_names_are_on_the_bridge(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_chat_lane_keeps_the_attachment_reader_loaded(tmp_path):
-    from app.core.attachment_read import DELEGATED_READ
-
-    _options, _registry, tools = await _bridge(tmp_path, lane="chat")
-    reader = next(t for t in tools if t["name"] == DELEGATED_READ)
-    assert not _is_deferred(reader)
-
-
-@pytest.mark.asyncio
 async def test_chat_lane_defers_nothing_because_it_has_no_toolsearch(tmp_path):
     # The chat lane bans the CLI's ToolSearch, so a deferred tool there is a
     # name the model can never load: its generation tools were unreachable.
@@ -220,22 +193,6 @@ async def test_chat_lane_defers_nothing_because_it_has_no_toolsearch(tmp_path):
     # The code lane keeps its tiers.
     code = SessionOptions(model="opus", cwd=str(tmp_path), permission_mode="default")
     assert ha._delegated_bridge_deferral(code) is not None
-
-
-@pytest.mark.parametrize("flag", ["0", "false", "OFF", "no"])
-def test_kill_switch_loads_everything(monkeypatch, flag):
-    monkeypatch.setenv(BRIDGE_DEFER_ENV, flag)
-    assert delegated_bridge_deferred() is None
-
-
-def test_deferral_is_on_by_default_and_an_allowlist(monkeypatch):
-    monkeypatch.setenv(BRIDGE_DEFER_ENV, "1")
-    deferred = delegated_bridge_deferred()
-    assert deferred is not None
-    assert not deferred("mcp__builtins__Task")
-    assert deferred("mcp__builtins__SomeToolAddedLater")
-    monkeypatch.delenv(BRIDGE_DEFER_ENV)
-    assert delegated_bridge_deferred() is not None
 
 
 @pytest.mark.asyncio

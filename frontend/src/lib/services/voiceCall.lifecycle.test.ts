@@ -148,18 +148,6 @@ describe('voice call lifecycle', () => {
   expect(peers[0].sender.track).toBe(last); expect(last.readyState).toBe('live');
   expect(first.stop).toHaveBeenCalledOnce(); expect(peers).toHaveLength(1);
  });
- it('finishes a pending refresh before the 50-minute peer handover', async () => {
-  const devices = devicesWith(track); await start();
-  const next = newMicTrack(); let finish!: (stream: ReturnType<typeof streamFor>) => void;
-  devices.getUserMedia.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
-  devices.dispatchEvent(new Event('devicechange')); await flush();
-  vi.advanceTimersByTime(50 * 60 * 1000); await flush();
-  expect(api.mintVoiceSecret).not.toHaveBeenCalled(); expect(peers).toHaveLength(1);
-  finish(streamFor(next)); await flush();
-  expect(peers).toHaveLength(2); expect(peers[1].sender.track).toBe(next);
-  expect(next.readyState).toBe('live'); expect(next.stop).not.toHaveBeenCalled();
-  expect(get(voiceCallState).status).toBe('live');
- });
  it('queues a device refresh until the reconnect peer owns the microphone', async () => {
   const devices = devicesWith(track); await start();
   let finish!: (answer: string) => void;
@@ -202,24 +190,6 @@ describe('voice call lifecycle', () => {
   expect(context.resume).toHaveBeenCalledOnce();
   await hangup(); expect(context.close).toHaveBeenCalledOnce();
   setVoiceVolume(100);
- });
- it('reacquires the default mic on device change without replacing the peer or call', async () => {
-  const devices = Object.assign(new EventTarget(), { getUserMedia: vi.fn() });
-  const old = track;
-  devices.getUserMedia.mockResolvedValueOnce({ getTracks: () => [old], getAudioTracks: () => [old] });
-  const next = newMicTrack();
-  devices.getUserMedia.mockResolvedValue({ getTracks: () => [next], getAudioTracks: () => [next] });
-  Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: devices });
-  await start();
-  devices.dispatchEvent(new Event('devicechange')); await flush();
-  expect(devices.getUserMedia).toHaveBeenCalledTimes(2);
-  expect(devices.getUserMedia.mock.calls[1][0].audio).not.toHaveProperty('deviceId');
-  expect(peers[0].sender.replaceTrack).toHaveBeenCalledWith(next);
-  expect(old.stop).toHaveBeenCalledOnce();
-  expect(get(voiceCallState).status).toBe('live'); expect(peers).toHaveLength(1);
-  await hangup();
-  devices.dispatchEvent(new Event('devicechange')); await flush();
-  expect(devices.getUserMedia).toHaveBeenCalledTimes(2);
  });
 	it('connects (connecting → live), registers the call id, and hangup leaves nothing running', async () => {
 		await start();

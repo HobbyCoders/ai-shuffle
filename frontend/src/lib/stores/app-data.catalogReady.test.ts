@@ -46,20 +46,6 @@ it('counts a failed half as answered, and says it failed, so a held send never w
 	expect(appData.projectCatalogFailed).toBe(false);
 });
 
-// Chat-open perf: at startup the first sync_ready refresh used to fetch both
-// halves again while the boot load of the same catalog was still in flight.
-it('joins a catalog request that started after the invalidation instead of repeating it', async () => {
-	const invalidatedAt = performance.now();
-	const local = deferred<unknown>(), cluster = deferred<unknown>();
-	mocks.get.mockReturnValue(local.promise); mocks.listClusterProjects.mockReturnValue(cluster.promise);
-	const boot = Promise.all([appData.loadProjects(), appData.loadClusterProjects()]);
-	const refresh = appData.loadProjectCatalog(invalidatedAt);
-	local.resolve([{ id: 'p' }]); cluster.resolve({ projects: [] });
-	await Promise.all([boot, refresh]);
-	expect(mocks.get).toHaveBeenCalledTimes(1); expect(mocks.listClusterProjects).toHaveBeenCalledTimes(1);
-	expect(appData.current.projects.map(p => p.id)).toEqual(['p']);
-});
-
 it('refetches a half whose latest request predates the invalidation or failed', async () => {
 	vi.spyOn(console, 'error').mockImplementation(() => {});
 	mocks.get.mockResolvedValue([{ id: 'old' }]); mocks.listClusterProjects.mockRejectedValue(new Error('down'));

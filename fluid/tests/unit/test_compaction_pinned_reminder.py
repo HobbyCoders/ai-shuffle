@@ -72,28 +72,6 @@ def test_a_snapshot_superseded_before_the_fold_is_not_carried():
     assert FULL2 in text and FULL not in text
 
 
-def test_a_session_with_a_snapshot_on_every_turn_carries_none_onto_its_folds():
-    # Sessions from before send-once carry a full snapshot on every message.
-    # Each was superseded by the time its turn folded: no fold grows by one.
-    snapshots = [FULL.replace("8001", str(9000 + k)) for k in range(6)]
-    compactor, nodes = _digested(*(f"turn {k}\n\n{snap}" for k, snap in enumerate(snapshots)))
-    assert compactor._digest_by_start, "nothing was folded"
-    view = compactor.view(nodes)
-    live = [n for n in nodes if n.node_id not in compactor._digest_by_start]
-    text = "\n".join(m.text() or "" for m in view)
-    assert sum(text.count(snap) for snap in snapshots) < len(snapshots)
-    assert snapshots[-1] in text
-    folded_text = "\n".join(
-        m.text() or "" for m, n in zip(view, nodes) if n.node_id in compactor._digest_by_start
-    )
-    assert "# Memory" not in folded_text and live
-
-
-def test_a_live_snapshot_is_not_duplicated():
-    compactor, nodes = _digested("one", "two", "three", f"four\n\n{FULL}")
-    assert _view_text(compactor, nodes).count(FULL) == 1
-
-
 def test_the_view_is_byte_identical_on_every_render():
     compactor, nodes = _digested(f"first\n\n{FULL}", "second", "third", "fourth")
     assert [m.to_dict() for m in compactor.view(nodes)] == [m.to_dict() for m in compactor.view(nodes)]
@@ -130,21 +108,6 @@ def test_a_fold_spanning_two_snapshots_carries_only_the_newer_one():
     text = _view_text(compactor, nodes)
     assert "Summary." in text
     assert FULL2 in text and FULL not in text and text.count(CHANGES) == 1
-
-
-def test_a_fold_after_the_snapshot_carries_its_change_lists():
-    from fluid.context.compaction import _PinScan
-
-    headers = CompactionConfig().pinned_reminder
-    nodes = _path(f"a\n\n{FULL}", f"b\n\n{CHANGES}", "c", f"d\n\n{FULL2}")
-    scan = _PinScan(nodes, headers)
-    assert scan.chain(2, 5) == {2: [CHANGES]}
-    assert scan.chain(0, 1) == {0: [FULL]}
-    # As of the path end, FULL2 supersedes both: nothing before it is carried.
-    assert scan.chain(0, 5, as_of=7) == {}
-    assert scan.chain(6, 7, as_of=7) == {6: [FULL2]}
-    # Change lists with no snapshot before them belong to no chain.
-    assert _PinScan(_path(f"b\n\n{CHANGES}"), headers).chain(0, 1) == {}
 
 
 def test_a_resumed_compactor_renders_the_same_pins():
@@ -197,14 +160,6 @@ def test_a_digest_carries_the_block_on_its_own_and_beside_the_chain():
     off = replace(compactor.config, pinned_blocks=None)
     compactor.config = off
     assert _view_text(compactor, nodes).count(SCRATCH) == 0
-
-
-def test_a_fold_spanning_two_blocks_carries_only_the_newer_one():
-    compactor, nodes = _digested(f"a\n\n{SCRATCH}", f"b\n\n{SCRATCH2}", "c", "d")
-    assert compactor._digest_by_start or compactor._epoch_by_start
-    view = _view_text(compactor, nodes)
-    assert view.count(SCRATCH2) == 1
-    assert view.count(SCRATCH) == 0
 
 
 def test_a_live_block_is_not_duplicated():

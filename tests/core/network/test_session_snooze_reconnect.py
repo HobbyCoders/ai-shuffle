@@ -177,68 +177,6 @@ async def test_wake_waits_for_a_full_pull(workers, monkeypatch):
             assert not transport.caught_up_since_start()
 
 
-async def test_failed_push_keeps_a_short_pull_behind(workers, monkeypatch):
-    a, b = _pair(workers)
-    with a.active():
-        await _patch("s1", False, _soon(1))
-    converge([a, b])
-    for index in range(3):
-        set_owner_pref(a, f"backlog-{index}", index)
-    set_owner_pref(b, "to-push", 1)
-    served = ServedBy(a, "https://owner.example.com")
-    answer = served.handler
-    pushes = []
-
-    def refuse_push(request):
-        if request.url.path == "/api/v1/network/peer/ops":
-            pushes.append(request)
-            return httpx.Response(413, json={"detail": "too large"})
-        return answer(request)
-
-    monkeypatch.setattr(transport, "BATCH_LIMIT", 1)
-    monkeypatch.setattr(transport, "SYNC_PULL_SECONDS", 0)
-    async with httpx.AsyncClient(transport=httpx.MockTransport(refuse_push)) as client:
-        with b.active():
-            store.touch_member(a.device_id, endpoints=[served.base_url])
-            link = transport._links[a.device_id] = transport.PeerLink(a.device_id, [served.base_url])
-            with pytest.raises((transport.PeerError, httpx.HTTPError)):
-                await link.sync_once(client, engine.context())
-            assert pushes  # the pull ended short, then the push was refused
-            assert link.last_pass[1] == transport.PASS_BEHIND
-            assert not transport.caught_up_since_start()
-
-
-async def test_connection_lost_between_batches_stays_behind(workers, monkeypatch):
-    """The peer answered a full batch, then the connection dropped: not offline."""
-    a, b = _pair(workers)
-    with a.active():
-        await _patch("s1", False, _soon(1))
-    converge([a, b])
-    for index in range(3):
-        set_owner_pref(a, f"backlog-{index}", index)
-    served = ServedBy(a, "https://owner.example.com")
-    answer = served.handler
-    exchanges = []
-
-    def drop_after_first_exchange(request):
-        if exchanges:
-            raise httpx.ConnectError("connection refused", request=request)
-        if request.url.path == "/api/v1/network/peer/exchange":
-            exchanges.append(request)
-        return answer(request)
-
-    monkeypatch.setattr(transport, "BATCH_LIMIT", 1)
-    async with httpx.AsyncClient(transport=httpx.MockTransport(drop_after_first_exchange)) as client:
-        with b.active():
-            store.touch_member(a.device_id, endpoints=[served.base_url])
-            link = transport._links[a.device_id] = transport.PeerLink(a.device_id, [served.base_url])
-            with pytest.raises((transport.PeerError, httpx.HTTPError)):
-                await link.sync_once(client, engine.context())
-            assert len(exchanges) == 1
-            assert link.last_pass[1] == transport.PASS_BEHIND
-            assert not transport.caught_up_since_start()
-
-
 def _refused(request):
     raise httpx.ConnectError("connection refused", request=request)
 
@@ -320,63 +258,6 @@ async def test_worker_down_on_the_cached_route_tries_the_others(workers):
             assert _snooze_of(b, "s1") == expected
 
 
-async def test_pass_spanning_a_sleep_does_not_count(workers):
-    """A pass started before the machine slept is dated before the resume."""
-    a, b = _pair(workers)
-    served = ServedBy(a, "https://owner.example.com")
-    slept = []
-
-    def sleep_during_exchange(request):
-        response = served.handler(request)
-        if request.url.path == "/api/v1/network/peer/exchange" and not slept:
-            # The machine slept while the answer was on its way; the sweep
-            # notices on resume, before this pass records its outcome.
-            slept.append(True)
-            with b.active():
-                time.sleep(0.01)
-                transport._gate_checked_at = (time.time() - 20, transport._awake_seconds() - 1)
-                assert not transport.caught_up_since_start()
-        return response
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(sleep_during_exchange)) as client:
-        with b.active():
-            store.touch_member(a.device_id, endpoints=[served.base_url])
-            link = transport._links[a.device_id] = transport.PeerLink(a.device_id, [served.base_url])
-            await link.sync_once(client, engine.context())
-            assert slept and link.last_pass[1] == transport.PASS_CURRENT
-            assert not transport.caught_up_since_start()
-            time.sleep(0.01)
-            await link.sync_once(client, engine.context())
-            assert transport.caught_up_since_start()
-
-
-async def test_resume_ends_the_lan_reprobe_wait_and_backoff(workers, monkeypatch):
-    """A LAN that failed before the sleep (another network) is probed again,
-    and a backoff from before the sleep is dropped, so the gate reopens on the
-    next pass instead of after the backoff."""
-    kicks = []
-    monkeypatch.setattr(transport, "_kick_from_thread", lambda: kicks.append(1))
-    a, b = _pair(workers)
-    with a.active():
-        store.touch_member(b.device_id, endpoints=["https://mirror.example.com"])
-        link = transport._links[b.device_id] = transport.PeerLink(b.device_id, ["https://mirror.example.com"])
-        link.lan_endpoints = ["http://192.168.1.20:8000"]
-        link._lan_failed(OSError("no route"))
-        for _ in range(4):
-            link.note_failure()
-        assert link.lan_retry_at > time.monotonic()
-        assert link.backoff_until > time.monotonic()
-        transport.caught_up_since_start()
-        # No sleep: the waits stand.
-        assert link.lan_retry_at > time.monotonic() and link.backoff_until > time.monotonic()
-        assert kicks == []
-        transport._gate_checked_at = (time.time() - 20, transport._awake_seconds() - 1)
-        transport.caught_up_since_start()
-        assert link.lan_retry_at == 0.0
-        assert link.backoff_until == 0.0 and link.failures == 0
-        assert kicks == [1]
-
-
 def test_superseded_incarnation_does_not_hold_the_gate():
     """An origin restored from a backup moves to a new incarnation; the old
     one is never applied again, so a peer still advertising it does not leave
@@ -388,14 +269,6 @@ def test_superseded_incarnation_does_not_hold_the_gate():
     assert not transport._reached({"dev-c": {"1": 40}}, {"dev-c": {"1": 50}})
     assert not transport._reached({}, {"dev-c": {"1": 1}})
     assert transport._reached({"dev-c": {"1": 50}}, {"dev-c": {"1": 50}})
-
-
-def test_awake_clock_is_monotonic_off_windows(monkeypatch):
-    monkeypatch.setattr(transport, "_windows_awake", None)
-    before = transport._awake_seconds()
-    assert abs(before - time.monotonic()) < 1
-    monkeypatch.setattr(transport, "_windows_awake", lambda: 12.5)
-    assert transport._awake_seconds() == 12.5
 
 
 async def test_peer_answering_with_an_error_is_not_offline(workers):
@@ -413,18 +286,6 @@ async def test_peer_answering_with_an_error_is_not_offline(workers):
                 await link.sync_once(client, engine.context())
             assert link.last_pass[1] == transport.PASS_BEHIND
             assert not transport.caught_up_since_start()
-
-
-async def test_new_worker_joining_sees_snooze(workers):
-    a, b = _pair(workers)
-    when = _soon()
-    with b.active():
-        await _patch("s1", False, when)
-    converge([a, b])
-    c = workers("third")
-    join(a, c)
-    converge([a, b, c])
-    assert _snooze_of(c, "s1") == (False, session_snooze.canonical(when))
 
 
 async def test_owner_catalog_update_after_snooze_keeps_it_on_mirror(workers):

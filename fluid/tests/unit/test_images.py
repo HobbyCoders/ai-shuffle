@@ -24,25 +24,11 @@ def _png(width: int, height: int, color=(120, 40, 200)) -> str:
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
-def test_pillow_is_a_runtime_dependency():
-    import tomllib
-    from pathlib import Path
-
-    manifest = Path(__file__).parents[2] / "pyproject.toml"
-    dependencies = tomllib.loads(manifest.read_text())["project"]["dependencies"]
-    assert any(dep.lower().startswith("pillow>=") for dep in dependencies)
-
-
 def test_oversized_image_downscaled_to_cap() -> None:
     mt, b64 = condition_image("image/png", _png(3000, 1600))
     assert mt == "image/png"
     img = PILImage.open(__import__("io").BytesIO(base64.b64decode(b64)))
     assert max(img.size) == MAX_IMAGE_EDGE
-
-
-def test_small_image_passthrough() -> None:
-    original = _png(400, 300)
-    assert condition_image("image/png", original) == ("image/png", original)
 
 
 def test_bloated_within_edge_png_stays_png() -> None:

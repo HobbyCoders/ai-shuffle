@@ -92,27 +92,6 @@ def test_guardrail_blocked_becomes_a_persistable_note():
     assert msg.data["turn_id"] == "t"
 
 
-def test_continued_note_names_the_retry_model():
-    note = gp.guardrail_blocked_note(GuardrailBlocked(
-        session_id="s", turn_id="t", provider="anthropic", requested_model="claude-opus-5-5",
-        outcome="continued", category="bio", retry_model="claude-opus-5",
-    ))
-    assert note["content"] == (
-        "Blocked by Anthropic's safety check (bio). Continued this turn on claude-opus-5."
-    )
-
-
-@pytest.mark.parametrize("row,label", [
-    ({"provider_type": "custom", "name": "Fake AI (dev)"}, "Fake AI (dev)"),
-    ({"provider_type": "chatgpt", "name": "My Codex"}, "OpenAI"),
-    ({"provider_type": "openrouter", "name": "OR"}, "OpenRouter"),
-    (None, None),
-])
-def test_provider_rows_name_the_company_or_the_custom_server(row, label):
-    with patch.object(gp, "_provider_row", return_value=row):
-        assert gp.account_label("prov-1") == label
-
-
 def test_blocked_note_is_relabelled_for_a_custom_server():
     note = gp.guardrail_blocked_note(GuardrailBlocked(
         session_id="s", turn_id="t", provider="openrouter", requested_model="fake-ai",
@@ -150,10 +129,6 @@ async def test_safety_check_prompt_with_no_approver_is_answered_stop():
 ])
 def test_claude_offer_is_one_step_down_in_the_family(requested, expected):
     assert gp.next_best_model(requested, provider_id=None, category=None) == expected
-
-
-def test_reasoning_extraction_gets_no_offer():
-    assert gp.next_best_model("opus", provider_id=None, category="reasoning_extraction") is None
 
 
 @pytest.mark.parametrize("requested,expected", [

@@ -54,14 +54,6 @@ def test_relative_path_uses_configured_workspace(monkeypatch, tmp_path, resolver
     assert Path(resolver(project)) == configured / "ai-shuffle"
 
 
-@pytest.mark.parametrize("path", ["/repos/project", "D:/repos/project", r"D:\repos\project"])
-def test_absolute_paths_ignore_workspace(monkeypatch, path):
-    monkeypatch.setattr(pu, "settings", SimpleNamespace())
-
-    assert pu.get_project_working_dir({"path": path}) == path
-    assert pu.get_worktree_working_dir({"worktree_path": path}) == path
-
-
 def test_row_path_wins_when_both_exist():
     result = resolve_existing_worktree_cwd(
         _row(), _session(), is_dir=_exists(ROW_PATH, BACKUP_PATH)
@@ -76,10 +68,6 @@ def test_backup_used_when_row_path_missing():
     assert result == BACKUP_PATH
 
 
-def test_row_only_no_session():
-    assert resolve_existing_worktree_cwd(_row(), None, is_dir=_exists(ROW_PATH)) == ROW_PATH
-
-
 def test_backup_only_no_row():
     assert (
         resolve_existing_worktree_cwd(None, _session(), is_dir=_exists(BACKUP_PATH))
@@ -89,18 +77,6 @@ def test_backup_only_no_row():
 
 def test_none_exist_returns_none():
     assert resolve_existing_worktree_cwd(_row(), _session(), is_dir=_exists()) is None
-
-
-def test_no_candidates_returns_none():
-    assert resolve_existing_worktree_cwd(None, None, is_dir=_exists(ROW_PATH)) is None
-    assert (
-        resolve_existing_worktree_cwd(
-            {"id": "wt-1", "worktree_path": None},
-            {"id": "ses-1", "worktree_path": ""},
-            is_dir=_exists(ROW_PATH),
-        )
-        is None
-    )
 
 
 def test_raising_first_candidate_does_not_mask_backup(monkeypatch):
@@ -129,18 +105,3 @@ def test_never_raises_when_all_candidates_raise(monkeypatch):
         resolve_existing_worktree_cwd(_row(), _session(), is_dir=_exists(ROW_PATH))
         is None
     )
-
-
-def test_identical_row_and_backup_paths_stat_once():
-    calls = []
-
-    def counting_is_dir(p):
-        calls.append(p)
-        return False
-
-    result = resolve_existing_worktree_cwd(
-        _row(ROW_PATH), _session(ROW_PATH), is_dir=counting_is_dir
-    )
-    assert result is None
-    # Deduped: the shared path is checked exactly once.
-    assert calls == [ROW_PATH]

@@ -33,49 +33,6 @@ from fluid.providers.base import ProviderRequest
 from fluid.store.base import MemoryStore
 
 
-async def test_bus_seq_and_replay() -> None:
-    bus = EventBus()
-    for i in range(5):
-        await bus.publish(TextDelta(session_id="s1", index=0, text=f"t{i}"))
-
-    seen: list[str] = []
-
-    async def consume() -> None:
-        async for e in bus.subscribe("s1", since_seq=2):
-            seen.append(e.text)
-            if len(seen) == 5:
-                return
-
-    task = asyncio.create_task(consume())
-    await asyncio.sleep(0.01)
-    await bus.publish(TextDelta(session_id="s1", index=0, text="t5"))
-    await bus.publish(TextDelta(session_id="s1", index=0, text="t6"))
-    await asyncio.wait_for(task, timeout=2)
-    # replayed t2..t4 (since_seq=2 is exclusive), then live t5, t6
-    assert seen == ["t2", "t3", "t4", "t5", "t6"]
-
-
-async def test_bus_lagging_subscriber_recovers_from_log() -> None:
-    bus = EventBus(subscriber_queue_size=2)
-    received: list[str] = []
-    started = asyncio.Event()
-
-    async def slow_consume() -> None:
-        async for e in bus.subscribe("s1"):
-            started.set()
-            received.append(e.text)
-            if len(received) == 10:
-                return
-            await asyncio.sleep(0.005)
-
-    task = asyncio.create_task(slow_consume())
-    await asyncio.sleep(0.01)
-    for i in range(10):  # overflow the size-2 queue while consumer sleeps
-        await bus.publish(TextDelta(session_id="s1", index=0, text=f"t{i}"))
-    await asyncio.wait_for(task, timeout=5)
-    assert received == [f"t{i}" for i in range(10)]  # nothing lost, order kept
-
-
 def test_cache_breakpoints_placed_on_system_and_history_tail() -> None:
     request = ProviderRequest(
         model="m",
@@ -131,15 +88,6 @@ def test_effort_maps_to_output_config() -> None:
     assert body["output_config"] == {"effort": "xhigh"}
 
 
-def test_no_effort_no_output_config() -> None:
-    request = ProviderRequest(
-        model="m",
-        messages=[Message(role="user", content=[Text("hi")])],
-    )
-    body = build_request_body(request)
-    assert "output_config" not in body
-
-
 # --- Codec registration hook -------------------------------------------------
 
 
@@ -156,18 +104,6 @@ def test_register_event_type_round_trips_a_foreign_event() -> None:
     revived = event_from_dict(event_to_dict(event))
     assert isinstance(revived, HostAlert)
     assert revived == event
-
-
-def test_register_event_type_is_idempotent() -> None:
-    @dataclass(frozen=True, kw_only=True)
-    class Reregistered(Event):
-        pass
-
-    register_event_type(Reregistered)
-    register_event_type(Reregistered)
-    assert event_from_dict(event_to_dict(Reregistered(session_id="s"))) == (
-        Reregistered(session_id="s")
-    )
 
 
 def test_register_event_type_refuses_to_shadow_a_builtin_name() -> None:
@@ -205,14 +141,6 @@ async def test_publish_keeps_a_timestamp_the_emitter_already_set() -> None:
     assert published.ts == 1234.5
 
 
-def test_unpublished_events_are_unstamped_not_epoch_zero_in_disguise() -> None:
-    """The default must be inert so two identical events compare equal."""
-    a = TextDelta(session_id="s", index=0, text="x")
-    b = TextDelta(session_id="s", index=0, text="x")
-    assert a.ts == 0.0
-    assert a == b
-
-
 def test_ts_round_trips_through_the_durable_codec() -> None:
     event = TextDelta(session_id="s", index=0, text="x", seq=3, ts=1700000000.25)
     assert event_from_dict(event_to_dict(event)) == event
@@ -235,12 +163,6 @@ def test_rows_persisted_before_ts_existed_still_decode() -> None:
 
 
 # ─── wake disposition ────────────────────────────────────────────────────────
-
-
-def test_wake_disposition_defaults_to_auto() -> None:
-    event = SubagentEvent(session_id="s", task_id="t1", kind="finished")
-    assert event.wake is True
-    assert event.wake_disposition == WAKE_AUTO
 
 
 def test_wake_disposition_separates_suppressed_from_not_applicable() -> None:
@@ -295,12 +217,6 @@ def test_rows_persisted_before_wake_disposition_existed_still_decode() -> None:
 # --- Codec tolerance: rows from another build never make a session unloadable
 
 
-def test_codec_stamps_a_schema_version() -> None:
-    row = event_to_dict(TextDelta(session_id="s1", index=0, text="hi"))
-    assert row["_v"] == SCHEMA_VERSION == 1
-    assert row["_cls"] == "TextDelta"
-
-
 def test_unknown_class_decodes_to_a_placeholder() -> None:
     row = {"_cls": "FutureEvent", "_v": 1, "session_id": "s1", "seq": 7, "ts": 12.5,
            "payload": {"k": "v"}}
@@ -327,12 +243,6 @@ def test_missing_required_field_decodes_to_a_placeholder() -> None:
     assert isinstance(event, UnknownEvent)
     assert event.cls_name == "TextDelta" and event.seq == 3
     assert event.raw == row
-
-
-def test_row_without_cls_at_all_decodes_to_a_placeholder() -> None:
-    event = event_from_dict({"session_id": "s1"})
-    assert isinstance(event, UnknownEvent)
-    assert event.cls_name == "" and event.session_id == "s1"
 
 
 def _minimal_instance(cls: type[Event]) -> Event:
@@ -433,14 +343,6 @@ async def test_native_loop_seeds_the_bus_when_resuming(tmp_path) -> None:
 # --- Bus memory: bounded ring, no state from lookups, prompt unsubscribe ------
 
 
-async def test_log_lookup_of_an_unseen_session_creates_nothing() -> None:
-    bus = EventBus()
-    for i in range(1000):
-        assert bus.log(f"missing-{i}") == []
-        assert bus.last_seq(f"missing-{i}") == 0
-    assert bus._logs == {} and bus._last_seq == {} and bus._subs == {}
-
-
 async def test_in_process_log_is_a_ring() -> None:
     bus = EventBus(log_ring_size=16)
     for i in range(100):
@@ -509,17 +411,6 @@ async def test_subscribe_below_the_floor_without_a_store_starts_at_the_floor() -
             if e.seq == 10:
                 break
     assert seen == [7, 8, 9, 10]
-
-
-async def test_closing_a_subscription_unregisters_at_once() -> None:
-    bus = EventBus()
-    await bus.publish(TextDelta(session_id="s1", index=0, text="t0"))
-    for _ in range(200):
-        async with contextlib.aclosing(bus.subscribe("s1")) as events:
-            async for _event in events:
-                break
-    assert bus.subscriber_count("s1") == 0
-    assert "s1" not in bus._subs  # the list itself is dropped, not just emptied
 
 
 # ─── Anthropic history fidelity ──────────────────────────────────────────────

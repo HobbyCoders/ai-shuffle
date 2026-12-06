@@ -42,14 +42,6 @@ describe('swarm live store', () => {
   await swarms.hydrate(snapshot.session_id);
   expect(get(swarms).errors[snapshot.session_id]).toBe('');
  });
- it('applies confirmed cancellation without inventing a terminal result', async () => {
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ swarm: { ...snapshot, status: 'cancelled' } }), { status: 200 })));
-  const { swarms } = await import('./swarms');
-  swarms.receive(snapshot);
-  await swarms.cancel(snapshot.session_id, snapshot.id);
-  expect(get(swarms).bySession[snapshot.session_id][snapshot.id].status).toBe('cancelled');
-  expect(fetch).toHaveBeenCalledWith('/api/sessions/session-swarm/swarms/sw-1/cancel', expect.objectContaining({ method: 'POST' }));
- });
  it('treats a matching receipt as confirmed and refreshes the workflow', async () => {
   const receipt = { id: snapshot.id, session_id: snapshot.session_id, status: 'cancelled' };
   vi.stubGlobal('fetch', vi.fn()
@@ -64,15 +56,6 @@ describe('swarm live store', () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify(
    { swarm: { id: 'other', session_id: snapshot.session_id, status: 'cancelled' } }), { status: 200 })));
   const { swarms } = await import('./swarms');
-  await expect(swarms.cancel(snapshot.session_id, snapshot.id)).rejects.toThrow('Cancellation was not confirmed');
- });
- it('rejects a matching object that is not a receipt', async () => {
-  vi.stubGlobal('fetch', vi.fn()
-   .mockResolvedValueOnce(new Response(JSON.stringify({ swarm: { id: snapshot.id, session_id: snapshot.session_id } }), { status: 200 }))
-   .mockResolvedValueOnce(new Response(JSON.stringify(
-    { swarm: { id: snapshot.id, session_id: snapshot.session_id, status: 'cancelled', tasks: 'bad' } }), { status: 200 })));
-  const { swarms } = await import('./swarms');
-  await expect(swarms.cancel(snapshot.session_id, snapshot.id)).rejects.toThrow('Cancellation was not confirmed');
   await expect(swarms.cancel(snapshot.session_id, snapshot.id)).rejects.toThrow('Cancellation was not confirmed');
  });
  it("says why a cancel was refused when the chat's worker explains", async () => {

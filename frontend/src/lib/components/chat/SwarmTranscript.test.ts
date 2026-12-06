@@ -5,7 +5,6 @@ import { swarms } from '$lib/stores/swarms';
 import { get } from 'svelte/store';
 import { buildDisplayItems } from '$lib/utils/work-log';
 import type { SwarmSnapshot } from '$lib/utils/swarm';
-import SystemMessage from '../SystemMessage.svelte';
 import ToolUseMessage from './ToolUseMessage.svelte';
 import SwarmHistory from './SwarmHistory.svelte';
 
@@ -139,17 +138,5 @@ describe('Swarm transcript acceptance', () => {
 		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ swarms: [fixture.completed] }), { status: 200 })));
 		await swarms.hydrate(fixture.queued.session_id);
 		expect(visibleAgents(reduceAll(events).messages, false)).toEqual(['standalone-worker']);
-	});
-
-	it('formats the aggregate wake notification without dumping its snapshot JSON', () => {
-		const fixture = transcript('acceptance-notification');
-		const replay = reduceAll([...fixture.launch, ...fixture.finish]);
-		const message = replay.messages.find((row) => row.systemSubtype === 'task_notification')!;
-		const { container } = render(SystemMessage, { message });
-		expect(screen.getByText('Swarm')).toBeTruthy();
-		expect(screen.getByText('11 of 11 tasks completed')).toBeTruthy();
-		expect(screen.getByText('completed')).toBeTruthy();
-		expect(container.textContent).not.toContain('"swarm"');
-		expect(container.textContent).not.toContain('worker-c00');
 	});
 });

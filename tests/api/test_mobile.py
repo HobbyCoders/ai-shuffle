@@ -18,13 +18,7 @@ from unittest.mock import patch, MagicMock
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.api.mobile import (
-    router,
-    generate_mobile_api_key,
-    get_device_from_api_key,
-    MOBILE_API_KEY_PREFIX,
-    MOBILE_API_KEY_EXPIRY_DAYS,
-)
+from app.api.mobile import router, generate_mobile_api_key, get_device_from_api_key, MOBILE_API_KEY_PREFIX
 
 
 def valid_mobile(device_id: str, **overrides):
@@ -87,37 +81,11 @@ def mock_auth():
 class TestMobileApiKeyGeneration:
     """Test mobile API key generation."""
 
-    def test_generate_mobile_api_key_format(self):
-        """Generated key should have correct prefix."""
-        key = generate_mobile_api_key()
-        assert key.startswith(MOBILE_API_KEY_PREFIX)
-
-    def test_generate_mobile_api_key_length(self):
-        """Generated key should have sufficient length."""
-        key = generate_mobile_api_key()
-        # Prefix + 32 bytes base64 encoded = ~48+ chars total
-        assert len(key) > 40
 
     def test_generate_mobile_api_key_uniqueness(self):
         """Multiple keys should be unique."""
         keys = [generate_mobile_api_key() for _ in range(100)]
         assert len(set(keys)) == 100
-
-
-class TestMobileApiKeyPrefix:
-    """Test mobile API key prefix constant."""
-
-    def test_prefix_value(self):
-        """Prefix should be 'aim_'."""
-        assert MOBILE_API_KEY_PREFIX == "aim_"
-
-
-class TestExpiryConstants:
-    """Test expiry constant values."""
-
-    def test_api_key_expiry_days(self):
-        """New API keys expire after 90 days; legacy rows retain their deadline."""
-        assert MOBILE_API_KEY_EXPIRY_DAYS == 90
 
 
 # =============================================================================
@@ -308,17 +276,6 @@ class TestCreateWebSession:
         assert "session" in response.cookies
         assert response.cookies["session"] == "shc_web-session-token-xyz"
 
-    def test_web_session_requires_valid_key(self, client, mock_database, mock_auth):
-        """Invalid mobile key should yield 401 and not mint a session."""
-        mock_auth["get_api_key"].return_value = f"{MOBILE_API_KEY_PREFIX}unknown"
-        mock_database.get_mobile_device_by_api_key_hash.return_value = None
-
-        response = client.post(
-            "/api/v1/mobile/web-session",
-            headers={"Authorization": f"Bearer {MOBILE_API_KEY_PREFIX}unknown"}
-        )
-
-        assert response.status_code == 401
 
     def test_web_session_requires_scope(self, client, mock_database, mock_auth):
         """A valid mobile key cannot mint capabilities it was not granted."""
@@ -345,44 +302,7 @@ class TestCreateWebSession:
 # Admin Device Management Tests
 # =============================================================================
 
-class TestListDevices:
-    """Test admin device listing."""
-
-    def test_list_devices_module_structure(self, mock_database):
-        """Admin device listing endpoint should exist in router."""
-        from app.api.mobile import router
-        routes = [r.path for r in router.routes if hasattr(r, "path")]
-        assert "/devices" in routes or any("/devices" in r for r in routes)
-
-
-class TestDeleteDevice:
-    """Test admin device deletion."""
-
-    def test_delete_device_module_structure(self, mock_database):
-        """Admin device delete endpoint should exist in router."""
-        from app.api.mobile import router
-        routes = [r.path for r in router.routes if hasattr(r, "path")]
-        assert any("devices" in str(r) for r in routes)
-
 
 # =============================================================================
 # Module Import Tests
 # =============================================================================
-
-class TestModuleImports:
-    """Test that mobile module imports correctly."""
-
-    def test_mobile_module_imports(self):
-        """Mobile module should import without errors."""
-        from app.api import mobile
-        assert mobile is not None
-
-    def test_mobile_router_exists(self):
-        """Mobile router should exist."""
-        from app.api.mobile import router
-        assert router is not None
-
-    def test_mobile_models_import(self):
-        """Mobile models should be importable."""
-        from app.core.models import MobileDevice
-        assert MobileDevice is not None

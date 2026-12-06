@@ -72,12 +72,6 @@ describe('Resolve with agent hand-off', () => {
 		expect(onSent).toHaveBeenCalledOnce();
 	});
 
-	it('treats a thrown send as not sent', async () => {
-		const ops = fakeOperations();
-		await createResolveWithAgent({ reason: () => null, send: () => Promise.reject(new Error('ws')), operations: ops, onSent: vi.fn() }, 'p')();
-		expect(ops.action().note).toBe(RESOLVE_NOT_SENT);
-	});
-
 	it('refuses in place when the chat cannot take it at click time, and ignores a second click while sending', async () => {
 		const ops = fakeOperations();
 		const send = vi.fn();

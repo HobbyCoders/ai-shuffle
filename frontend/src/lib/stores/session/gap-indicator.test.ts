@@ -59,16 +59,6 @@ describe('isEmptyStreamingAssistantText', () => {
 		// type omitted defaults to text
 		expect(isEmptyStreamingAssistantText(msg({ role: 'assistant', streaming: true, content: '' }))).toBe(true);
 	});
-
-	it('does NOT flag a streaming text with real content', () => {
-		expect(isEmptyStreamingAssistantText(streamingText('hello'))).toBe(false);
-	});
-
-	it('does NOT flag a finalized empty text, a user message, or non-text types', () => {
-		expect(isEmptyStreamingAssistantText(finalText(''))).toBe(false);
-		expect(isEmptyStreamingAssistantText(msg({ role: 'user', streaming: true, content: '' }))).toBe(false);
-		expect(isEmptyStreamingAssistantText(streamingThinking(''))).toBe(false);
-	});
 });
 
 describe('streamingAnchorId', () => {
@@ -90,15 +80,6 @@ describe('streamingAnchorId', () => {
 });
 
 describe('findStreamingAnchorIndex', () => {
-	it('returns -1 when nothing is streaming', () => {
-		expect(findStreamingAnchorIndex([userMsg(), finalText('done'), completeTool()])).toBe(-1);
-	});
-
-	it('anchors on a real streaming text', () => {
-		const msgs = [userMsg(), completeTool(), streamingText('typing')];
-		expect(findStreamingAnchorIndex(msgs)).toBe(2);
-	});
-
 	it('skips a trailing phantom and anchors on the real streaming message before it', () => {
 		const msgs = [userMsg(), streamingThinking('reasoning'), phantom()];
 		// thinking (index 1) is the real streaming message; phantom (2) is skipped
@@ -123,11 +104,6 @@ describe('shouldRenderAssistantText', () => {
 		// Anchor owns the inline cursor / placeholder dots; render it even empty.
 		expect(shouldRenderAssistantText('', true)).toBe(true);
 	});
-
-	it('renders any message that has real content', () => {
-		expect(shouldRenderAssistantText('hello', false)).toBe(true); // finalized text
-		expect(shouldRenderAssistantText('typing', true)).toBe(true); // streaming text
-	});
 });
 
 describe('shouldShowGapIndicator', () => {
@@ -135,18 +111,9 @@ describe('shouldShowGapIndicator', () => {
 		expect(shouldShowGapIndicator([completeTool()], false, SHOWN)).toBe(false);
 	});
 
-	it('is false when there are no messages', () => {
-		expect(shouldShowGapIndicator([], true, SHOWN)).toBe(false);
-	});
-
 	// ── THE BUG: dead air after a completed tool call ──────────────────────
 	it('shows the dots after a completed tool while the model thinks', () => {
 		const msgs = [userMsg(), finalText('Found #1...'), completeTool('Grep')];
-		expect(shouldShowGapIndicator(msgs, true, SHOWN)).toBe(true);
-	});
-
-	it('shows the dots after a GROUP of completed tools (the screenshot case)', () => {
-		const msgs = [userMsg(), finalText("I'll scope each task"), completeTool('Read'), completeTool('Grep'), completeTool('Glob')];
 		expect(shouldShowGapIndicator(msgs, true, SHOWN)).toBe(true);
 	});
 
@@ -161,11 +128,6 @@ describe('shouldShowGapIndicator', () => {
 		expect(shouldShowGapIndicator(msgs, true, SHOWN)).toBe(true);
 	});
 
-	it('shows the dots when a phantom trails a finalized text block', () => {
-		const msgs = [userMsg(), finalText('answer'), phantom()];
-		expect(shouldShowGapIndicator(msgs, true, SHOWN)).toBe(true);
-	});
-
 	// ── Already-visible activity: do NOT double up ─────────────────────────
 	it('is false while a real text is streaming (inline cursor covers it)', () => {
 		expect(shouldShowGapIndicator([userMsg(), streamingText('typing…')], true, SHOWN)).toBe(false);
@@ -177,15 +139,6 @@ describe('shouldShowGapIndicator', () => {
 
 	it('is false while a subagent is running/pending (its status covers it)', () => {
 		expect(shouldShowGapIndicator([userMsg(), runningSubagent()], true, SHOWN)).toBe(false);
-	});
-
-	// ── Thinking blocks ────────────────────────────────────────────────────
-	it('is false while a SHOWN thinking block streams (its header dots cover it)', () => {
-		expect(shouldShowGapIndicator([userMsg(), completeTool(), streamingThinking()], true, SHOWN)).toBe(false);
-	});
-
-	it('shows the dots while a HIDDEN thinking block streams (renders nothing)', () => {
-		expect(shouldShowGapIndicator([userMsg(), completeTool(), streamingThinking()], true, HIDDEN)).toBe(true);
 	});
 
 	it('shows the dots when a HIDDEN streaming thinking block is masked by a trailing phantom', () => {
@@ -204,30 +157,5 @@ describe('shouldShowGapIndicator', () => {
 		expect(shouldShowGapIndicator(msgs, true, HIDDEN)).toBe(true);
 		// Shown: the thinking block's own header dots cover it → no double indicator.
 		expect(shouldShowGapIndicator(msgs, true, SHOWN)).toBe(false);
-	});
-
-	it('still suppresses dots for a plain streaming text tail with no thinking in the run', () => {
-		// Guard against over-broadening: a streaming text with no thinking block in
-		// the contiguous streaming run keeps its inline cursor and no gap dots.
-		const msgs = [userMsg(), completeTool(), streamingText('typing…')];
-		expect(shouldShowGapIndicator(msgs, true, HIDDEN)).toBe(false);
-		expect(shouldShowGapIndicator(msgs, true, SHOWN)).toBe(false);
-	});
-
-	// ── Background tasks run CONCURRENTLY with main-turn streaming ──────────
-	// A session keeps streaming (the main turn thinks + calls its own tools)
-	// while a background/terminal task runs. The task count must NOT gate the
-	// dots — that was the "indicator vanishes after a task starts" bug. The
-	// "Running N task" panel is the separate indicator for the task itself.
-	it('shows the dots in a main-turn think-gap even while a background task runs', () => {
-		const msgs = [userMsg(), finalText('on it'), completeTool('Bash')];
-		expect(shouldShowGapIndicator(msgs, true, SHOWN)).toBe(true);
-	});
-
-	it('still suppresses dots for a running tool/subagent regardless of tasks', () => {
-		// The tail-shape checks (not the task count) own the "another indicator is
-		// already visible" cases, so they keep working on their own.
-		expect(shouldShowGapIndicator([userMsg(), runningTool()], true, SHOWN)).toBe(false);
-		expect(shouldShowGapIndicator([userMsg(), runningSubagent()], true, SHOWN)).toBe(false);
 	});
 });

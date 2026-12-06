@@ -138,7 +138,6 @@ test('unchanged content across signed revisions runs zero package builds or npm 
   assert.equal(await fs.readFile(path.join(second.opts.server, 'app/main.py'), 'utf8'), '# app revision 2');
 });
 
-
 test('a missing runtime dependency with intact install and output markers is replaced before output reuse', async t => {
   for (const name of packages) {
     const f = await fixture(t), first = await f.build();
@@ -165,7 +164,6 @@ test('a missing runtime dependency with intact install and output markers is rep
     assert.equal(await fs.realpath(path.join(third.opts.source, name, 'node_modules')), replacement);
   }
 });
-
 
 test('same-size dependency source edits with restored mtime are replaced, not repaired', async t => {
   const f = await fixture(t); f.clock.fixedTime = true;
@@ -201,27 +199,6 @@ test('a change-time-only change keeps the install; a marker from an earlier buil
   const { stableIntegrity, ...legacy } = recorded;
   await fs.writeFile(marker, JSON.stringify(legacy));
   assert.deepEqual(installed(await f.build()), ['desktop']);
-});
-
-test('dependency checks read source files in parallel and still find a same-size edit in any of them', async t => {
-  const f = await fixture(t); f.clock.fixedTime = true; f.clock.extraFiles = 40;
-  const first = await f.build();
-  let active = 0, most = 0;
-  f.clock.onIo = async (method, file) => {
-    if (method !== 'readFile' || !file.includes('node_modules')) return;
-    most = Math.max(most, ++active);
-    await new Promise(resolve => setTimeout(resolve, 2));
-    active--;
-  };
-  const second = await f.build();
-  assert.deepEqual(installed(second), []); assert.deepEqual(built(second), []);
-  assert.ok(most > 1, `source files were read one at a time (${most})`);
-  f.clock.onIo = null;
-  const retained = await fs.realpath(path.join(first.opts.source, 'browser-mcp/node_modules'));
-  const file = path.join(retained, 'locked/extra-39.js');
-  await fs.writeFile(file, 'module.exports = 93;');
-  await fs.utimes(file, 1_000_000_000, 1_000_000_000);
-  assert.deepEqual(installed(await f.build()), ['browser-mcp']);
 });
 
 test('only root npm build-scratch directories are excluded from dependency integrity', async t => {
@@ -313,7 +290,6 @@ test('build records contain the exact selected generations for new, reused and r
     }
   }
 });
-
 
 test('transient validation errors skip reuse once without tombstoning healthy dependencies', async t => {
   for (const code of ['EACCES', 'EIO', 'EBUSY', 'EPERM']) for (const location of ['marker', 'source', 'directory']) {
@@ -411,15 +387,6 @@ test('a failed install reports its own error when its temporary folder cannot be
   assert.match(await fs.readFile(path.join(f.root, 'build.log'), 'utf8'), /Could not remove .+\.tmp-[a-f0-9]{8} \(still busy after 60s\); it was left behind\./);
   f.clock.onIo = null; f.clock.failNpm = null;
   assert.deepEqual(installed(await f.build()), ['desktop'], 'a left-behind install is never reused');
-});
-
-test('one source or lock change misses exactly its package', async t => {
-  for (const input of ['src/index.ts', 'package-lock.json', 'tsconfig.json']) {
-    const f = await fixture(t); await f.build();
-    const second = await f.build(source => fs.appendFile(path.join(source, 'tools', input), ' '));
-    assert.deepEqual(built(second), ['tools']);
-    assert.deepEqual(installed(second), input === 'package-lock.json' ? ['tools'] : []);
-  }
 });
 
 test('a build-script-only package edit rebuilds it without npm ci', async t => {

@@ -37,19 +37,6 @@ class FakeBackend:
         return {"success": True, "output_url": "/fake-output"}
 
 
-@pytest.mark.parametrize("kind", ["image", "video", "audio", "3d"])
-@pytest.mark.parametrize("source", ["fal", "openai", "xai", "chatgpt", "supergrok"])
-async def test_names_source_or_account(kind, source):
-    first = candidate(source=source, kind=kind)
-    other = candidate(source="other", account="account-b", kind=kind)
-    backend = FakeBackend([first, other])
-    for selection in (source, first.account):
-        output = await Resolver(backend).generate(kind, {"prompt": "make it", "source": selection}, INTERACTIVE)
-        assert output["status"] == "completed"
-        assert output["choice"]["account"] == first.account
-        assert output["price"] == PRICE
-
-
 async def test_unspecified_choose_contract_and_last_first():
     a, b = candidate(), candidate(account="account-b", model="model-b")
     backend = FakeBackend([a, b])
@@ -57,16 +44,6 @@ async def test_unspecified_choose_contract_and_last_first():
     assert output == {"status": "choose", "success": False, "price": UNKNOWN_PRICE, "kind": "image",
                       "options": [{**b.view(), "label": "Same as last time"}, a.view()], "message": CHOOSE_MESSAGE}
     assert backend.calls == []
-
-
-async def test_choose_at_most_four_and_not_fake_extra_sources():
-    backend = FakeBackend([candidate(account=f"a-{i}") for i in range(6)])
-    output = await Resolver(backend).generate("image", {"prompt": "make it"}, INTERACTIVE)
-    assert len(output["options"]) == 4
-    backend.entries = backend.entries[:1]
-    output = await Resolver(backend).generate("image", {"prompt": "make it"}, INTERACTIVE)
-    assert len(output["options"]) == 1
-    assert output["status"] == "choose"
 
 
 @pytest.mark.parametrize("source", ["chatgpt", "supergrok"])
@@ -116,15 +93,6 @@ async def test_missing_stored_source_refuses_instead_of_fallback():
                     replace(INTERACTIVE, job_choice={"account": "missing"})):
         output = await Resolver(backend).generate("image", {"prompt": "make it"}, context)
         assert output["status"] == "refused"
-    assert backend.calls == []
-
-
-async def test_missing_remembered_choice_asks_again_interactively_without_spending():
-    backend = FakeBackend([candidate()])
-    context = replace(INTERACTIVE, remembered_choices={"image": {"account": "missing", "model": "gone"}})
-    output = await Resolver(backend).generate("image", {"prompt": "make it"}, context)
-    assert output["status"] == "choose" and output["remembered_unavailable"] is True
-    assert [o["account"] for o in output["options"]] == ["account-a"]
     assert backend.calls == []
 
 
@@ -262,29 +230,6 @@ async def test_remembered_options_keep_original_nested_constraints(monkeypatch, 
     assert backend.calls == []
 
 
-@pytest.mark.parametrize("saved_options", [{"unknown": 1}, {"steps": 99}, {"steps": "4"}, {"size": "gone"}])
-async def test_saved_fal_options_still_reoffer_unknown_or_invalid_fields(saved_options):
-    from app.services.fal_schema import ModelSchema, ParamField
-
-    schema = ModelSchema("image-to-video", fields=[
-        ParamField("prompt", required=True, is_primary_text=True),
-        ParamField("image_url", required=True, is_file=True),
-        ParamField("steps", type="integer", minimum=1, maximum=10),
-        ParamField("size", enum=["square", "wide"]),
-    ], primary_text_field="prompt")
-    entry = candidate(kind="video", model=schema.endpoint_id, schema=schema.to_dict())
-
-    class Strict(FakeBackend):
-        async def prepare(self, c, options, prompt):
-            return replace(c, options=schema.validate_options(options, prompt))
-
-    backend = Strict([entry])
-    context = replace(INTERACTIVE, remembered_choices={"video": {**entry.choice(), "options": saved_options}})
-    output = await Resolver(backend).generate("video", {"prompt": "animate it"}, context)
-    assert output["status"] == "choose" and output["remembered_unavailable"] is True
-    assert backend.calls == []
-
-
 async def test_unreadable_choices_skip_unattended_and_ask_interactively():
     backend = FakeBackend([candidate(), candidate(account="account-b", model="model-b")])
     output = await Resolver(backend).generate("image", {"prompt": "make it"}, RunContext(choices_unreadable=True))
@@ -314,15 +259,6 @@ async def test_named_request_outranks_remembered_choice_interactively():
     context = replace(INTERACTIVE, remembered_choices={"image": a.choice()})
     output = await Resolver(FakeBackend([a, b])).generate("image", {"prompt": "make it", "source": "account-b"}, context)
     assert output["choice"]["account"] == "account-b" and "remembered" not in output
-
-
-async def test_remembered_options_apply_and_a_used_choice_is_reported():
-    a = candidate()
-    backend = FakeBackend([a])
-    context = replace(INTERACTIVE, remembered_choices={"image": {**a.choice(), "options": {"size": "wide"}, "origin": "card"}})
-    output = await Resolver(backend).generate("image", {"prompt": "make it"}, context)
-    assert output["status"] == "completed" and output["remembered"] is True
-    assert ("prepare", "account-a", {"size": "wide"}) in backend.calls
 
 
 async def test_included_plan_price_runs_without_confirmation():

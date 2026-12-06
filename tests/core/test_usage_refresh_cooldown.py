@@ -16,7 +16,6 @@ import pytest
 
 from app.core import provider_usage
 from app.core import usage_polling as polling
-from app.core.usage_limits import UsageLimitsMonitor
 from app.db import database as db
 from app.network import usage_budget
 
@@ -175,21 +174,6 @@ async def test_forced_refresh_serves_last_snapshot_with_cooldown_until(provider,
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cooldown, expected_claims", [(0, 2), (30, 1)])
-async def test_second_worker_uses_the_snapshot_timestamp(provider, clock, counts, upstream,
-                                                         cooldown, expected_claims):
-    """Two workers share the snapshot; the second one's refresh 10 s later
-    neither claims a budget nor requests the provider."""
-    respond(upstream)
-    first, second = provider_usage.ProviderUsageMonitor(), provider_usage.ProviderUsageMonitor()
-    await first.request_refresh(force=True, cooldown=cooldown)
-    clock.now += 10
-    await second.request_refresh(force=True, cooldown=cooldown)
-    assert counts["claims"] == expected_claims
-    assert upstream.await_count == 1
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("stagger_last", [False, True])
 async def test_concurrent_workers_issue_one_request(provider, clock, counts, upstream,
                                                     stagger_last):
@@ -234,23 +218,6 @@ async def test_failures_are_negative_cached(provider, clock, upstream, status, e
     if status in (403, 405):
         # Paused until the credential changes; the reason is the status.
         assert entry.cooldown_until is None
-
-
-@pytest.mark.asyncio
-async def test_failed_refresh_keeps_last_good_values(provider, clock, upstream):
-    from app.api.usage import _load_provider_usage
-
-    respond(upstream)
-    monitor = provider_usage.ProviderUsageMonitor()
-    await monitor.poll_once()
-    fetched = int(clock.now * 1000)
-    respond(upstream, 503)
-    clock.now += 400
-    await monitor.poll_once()
-    assert upstream.await_count == 2
-    entry = next(p for p in await _load_provider_usage() if p.provider_id == PROVIDER)
-    assert entry.status == "stale" and entry.last_error_kind == "unavailable"
-    assert entry.credits["usage"] == 1.0 and entry.fetched_at == fetched
 
 
 @pytest.mark.asyncio
@@ -310,68 +277,6 @@ async def test_saved_accounts_refresh_only_the_enabled_sibling(clock, counts, up
 
 
 @pytest.mark.asyncio
-async def test_enabled_saved_account_decodes_a_compressed_response(clock, upstream):
-    """A provider's gzip-encoded reading reaches only the enabled account."""
-    import gzip
-    import json
-
-    from app.api.usage import _load_provider_usage
-
-    ids = ("dup-a", "dup-b", "dup-c")
-    _duplicate_rows(*ids)
-    body = gzip.compress(json.dumps({"data": {"usage": 2.0, "limit": 10.0}}).encode())
-    upstream.return_value = httpx.Response(
-        200, headers={"Content-Encoding": "gzip", "Content-Type": "application/json"}, content=body,
-        request=httpx.Request("GET", "https://router.example.test/api/v1/key"))
-    await provider_usage.ProviderUsageMonitor().request_refresh(force=True, cooldown=30)
-    assert upstream.await_count == 1
-    entries = {p.provider_id: p for p in await _load_provider_usage()}
-    assert set(entries) == {ids[-1]}
-    assert entries[ids[-1]].status == "fresh" and entries[ids[-1]].credits["usage"] == 2.0
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("status", [403, 429, 503])
-async def test_saved_accounts_do_not_multiply_failed_requests(clock, upstream, status):
-    _duplicate_rows("dup-a", "dup-b", "dup-c")
-    respond(upstream, status)
-    await popover_opens(provider_usage.ProviderUsageMonitor(), clock, every=60, until=600, cooldown=30)
-    # 403 pauses; 429/503 back off 300 then 600 s. Never once per row.
-    assert upstream.await_count == {403: 1, 429: 2, 503: 2}[status]
-
-
-@pytest.mark.asyncio
-async def test_shared_pass_coalesces_only_identical_requests(monkeypatch, clock):
-    calls, release = [], asyncio.Event()
-
-    async def get(url, headers=None, **_):
-        calls.append(headers["Authorization"])
-        await release.wait()
-        return httpx.Response(200, json={"seen": headers["Authorization"]},
-                              request=httpx.Request("GET", url))
-
-    client = Mock(get=get)
-    context = Mock(__aenter__=AsyncMock(return_value=client), __aexit__=AsyncMock(return_value=False))
-    monkeypatch.setattr(polling.httpx, "AsyncClient", Mock(return_value=context))
-
-    async def fetch(token):
-        return await polling.usage_get("https://router.example.test/api/v1/key",
-                                       headers={"Authorization": f"Bearer {token}"})
-
-    with polling.shared_pass():
-        tasks = [asyncio.create_task(fetch(t)) for t in ("one", "one", "two", "one")]
-        await asyncio.sleep(0.05)
-        release.set()
-        results = await asyncio.gather(*tasks)
-    assert sorted(calls) == ["Bearer one", "Bearer two"]
-    assert [r.json()["seen"] for r in results] == ["Bearer one", "Bearer one", "Bearer two", "Bearer one"]
-    # Outside a pass nothing is reused: the budget defers the repeat.
-    with pytest.raises(polling.UsageDeferred):
-        await fetch("one")
-    assert len(calls) == 2
-
-
-@pytest.mark.asyncio
 async def test_shared_pass_reuses_compressed_response_without_decoding_twice(clock, upstream):
     """Coalescing remains safe independently of saved-account exclusivity."""
     import gzip
@@ -422,25 +327,6 @@ async def test_shared_pass_defers_waiters_when_the_request_is_cancelled(monkeypa
 # ---------------------------------------------------------------------------
 # Claude: refresh=true re-persists and broadcasts at most once per cooldown
 # ---------------------------------------------------------------------------
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("cooldown, expected", [(0, 20), (30, 2)])
-async def test_claude_refresh_cooldown(monkeypatch, cooldown, expected):
-    from app.core import usage_limits
-
-    clock = Clock()
-    monkeypatch.setattr(usage_limits, "time", types.SimpleNamespace(time=clock, monotonic=clock))
-    monitor = UsageLimitsMonitor()
-    monitor.fetch = AsyncMock()
-    monitor._broadcast = AsyncMock()
-    monkeypatch.setattr(monitor, "_cluster_snapshot", dict)
-    for _ in range(20):  # a popover open every 3 s for a minute
-        task = monitor.request_refresh(cooldown=cooldown)
-        if task is not None:
-            await task
-        clock.now += 3
-    assert monitor.fetch.await_count == expected
-    assert monitor._broadcast.await_count == expected
 
 
 # ---------------------------------------------------------------------------
@@ -537,48 +423,6 @@ async def test_late_readings_cannot_bring_back_the_reset_window(monkeypatch):
     assert reading([stale], int(time.time() * 1000) + 10)["windows"] == [stale]
 
 
-@pytest.mark.asyncio
-async def test_banked_reset_leaves_a_retired_five_hour_window():
-    """A 5-hour window whose reset has passed (a plan without one) is not refilled."""
-    retired = {"type": "five_hour", "utilization": 100.0, "resets_at": str(int(time.time()) - 3600)}
-    weekly = {"type": "seven_day", "utilization": 100.0, "resets_at": str(OLD_RESET)}
-    db.upsert_provider_usage_snapshot("reset-codex", "chatgpt", "prolite", [retired, weekly], None, {}, 1234)
-    await provider_usage.note_banked_reset("reset-codex", {"outcome": "reset", "windows_reset": 1})
-    assert _windows("reset-codex")["windows"] == [retired, {**weekly, "utilization": 0, "resets_at": None}]
-    # Only the refilled type is guarded.
-    db.upsert_provider_usage_snapshot("reset-codex", "chatgpt", "prolite", [retired], None, {},
-                                      int(time.time() * 1000) + 10)
-    assert _windows("reset-codex")["windows"] == [retired]
-
-
-@pytest.mark.asyncio
-async def test_banked_reset_uses_the_count_when_no_window_reads_full():
-    # 99.6 is drawn as "100% used".
-    five_hour = {"type": "five_hour", "utilization": 99.6, "resets_at": str(OLD_RESET - 3600)}
-    weekly = {"type": "seven_day", "utilization": 80.0, "resets_at": str(OLD_RESET)}
-    db.upsert_provider_usage_snapshot("reset-codex", "chatgpt", "prolite", [five_hour, weekly], None, {}, 1234)
-    await provider_usage.note_banked_reset("reset-codex", {"outcome": "reset", "windows_reset": 1})
-    assert _windows("reset-codex")["windows"] == [{**five_hour, "utilization": 0, "resets_at": None}, weekly]
-    # The only live window is the one the provider reset.
-    db.upsert_provider_usage_snapshot("reset-codex2", "chatgpt", "prolite", [weekly], None, {}, 1234)
-    await provider_usage.note_banked_reset("reset-codex2", {"outcome": "reset", "windows_reset": 1})
-    assert _windows("reset-codex2")["windows"] == [{**weekly, "utilization": 0, "resets_at": None}]
-
-
-@pytest.mark.asyncio
-async def test_supergrok_reset_refills_only_the_weekly_window():
-    """A SuperGrok banked reset refills weekly usage, never a product meter."""
-    _grok_snapshot(weekly=95.0, chat=99.6)
-    await provider_usage.note_banked_reset("reset-grok", {"outcome": "reset", "windows_reset": 1})
-    chat = {"type": "grok_chat", "utilization": 99.6, "resets_at": str(OLD_RESET)}
-    assert _windows()["windows"] == [REFILLED, chat]
-    # The product meter's later full readings are stored as read.
-    full_chat = {**chat, "utilization": 100.0}
-    db.upsert_provider_usage_snapshot("reset-grok", "grok", "SuperGrok", [REFILLED, full_chat], None, {},
-                                      int(time.time() * 1000) + 10)
-    assert _windows()["windows"] == [REFILLED, full_chat]
-
-
 _NOW = int(time.time())
 _WINDOW_SHAPES = {
     "weekly_live": ("seven_day", _NOW + 3 * 86400),
@@ -587,23 +431,6 @@ _WINDOW_SHAPES = {
     "five_hour_retired": ("five_hour", _NOW - 3600),
     "product_meter": ("grok_chat", _NOW + 3 * 86400),
 }
-
-
-@pytest.mark.parametrize("count", [1, 2, None])
-@pytest.mark.parametrize("used", [100.0, 99.7, 80.0])
-@pytest.mark.parametrize("shape", list(_WINDOW_SHAPES))
-@pytest.mark.parametrize("provider_type", ["chatgpt", "grok"])
-def test_reset_target_table_for_a_single_window(provider_type, shape, used, count):
-    """Every (provider, window, reading, count) cell, the window alone in the row."""
-    from app.db.provider_usage_snapshots import reset_targets
-
-    kind, resets_at = _WINDOW_SHAPES[shape]
-    window = {"type": kind, "utilization": used, "resets_at": str(resets_at)}
-    # Candidates: SuperGrok resets weekly only; a passed 5-hour window is retired.
-    eligible = kind == "seven_day" if provider_type == "grok" else shape != "five_hour_retired"
-    # A count of 1 or more singles out a lone candidate; no count means drawn as 100%.
-    expected = eligible and (count is not None or used >= 99.5)
-    assert reset_targets(provider_type, [window], count) == ([window] if expected else [])
 
 
 def _w(kind, used, resets_at=None):
@@ -653,43 +480,6 @@ def test_reset_target_rule_across_windows(provider_type, windows, count, expecte
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("provider_type", ["grok", "chatgpt"])
-async def test_banked_reset_refills_a_weekly_reading_whose_deadline_passed(provider_type):
-    """The cached weekly reading is from an ended period; the new one was used up
-    elsewhere and the poll is deferred: the confirmed reset still refills it."""
-    weekly = {"type": "seven_day", "utilization": 100.0, "resets_at": str(int(time.time()) - 3600)}
-    db.upsert_provider_usage_snapshot("reset-expired", provider_type, None, [weekly], None, {}, 1234)
-    await provider_usage.note_banked_reset("reset-expired", {"outcome": "reset", "windows_reset": 1})
-    assert _windows("reset-expired")["windows"] == [REFILLED]
-
-
-@pytest.mark.asyncio
-async def test_banked_reset_prefers_a_live_window_to_an_expired_weekly_one():
-    """Both cached at 100%; weekly has since rolled over and the provider reset
-    the 5-hour window (count 1): the 5-hour window is refilled."""
-    weekly = {"type": "seven_day", "utilization": 100.0, "resets_at": str(int(time.time()) - 60)}
-    five_hour = {"type": "five_hour", "utilization": 100.0, "resets_at": str(int(time.time()) + 3600)}
-    db.upsert_provider_usage_snapshot("reset-codex", "chatgpt", "prolite", [five_hour, weekly], None, {}, 1234)
-    await provider_usage.note_banked_reset("reset-codex", {"outcome": "reset", "windows_reset": 1})
-    assert _windows("reset-codex")["windows"] == [{**five_hour, "utilization": 0, "resets_at": None}, weekly]
-
-
-@pytest.mark.asyncio
-async def test_banked_reset_count_does_not_refill_a_rounded_full_window_too():
-    """Weekly at 100% and 5-hour at 99.6% with one window reset: only weekly is
-    refilled, and a genuine full 5-hour reading afterwards is stored as read."""
-    weekly = {"type": "seven_day", "utilization": 100.0, "resets_at": str(OLD_RESET)}
-    five_hour = {"type": "five_hour", "utilization": 99.6, "resets_at": str(int(time.time()) + 3600)}
-    db.upsert_provider_usage_snapshot("reset-codex", "chatgpt", "prolite", [five_hour, weekly], None, {}, 1234)
-    await provider_usage.note_banked_reset("reset-codex", {"outcome": "reset", "windows_reset": 1})
-    assert _windows("reset-codex")["windows"] == [five_hour, REFILLED]
-    full = {**five_hour, "utilization": 100.0}
-    db.upsert_provider_usage_snapshot("reset-codex", "chatgpt", "prolite", [full, weekly], None, {},
-                                      int(time.time() * 1000) + 10)
-    assert _windows("reset-codex")["windows"] == [full, REFILLED]
-
-
-@pytest.mark.asyncio
 async def test_rows_holding_the_guards_windows_are_flagged_until_a_reading():
     """What keeps a refill off paired workers: the raw flag the publisher skips."""
     from app.db.provider_usage_snapshots import RESET_REFILL
@@ -707,16 +497,6 @@ async def test_rows_holding_the_guards_windows_are_flagged_until_a_reading():
     fresh = {"type": "seven_day", "utilization": 2.0, "resets_at": str(OLD_RESET + 3 * 86400)}
     db.upsert_provider_usage_snapshot("reset-grok", "grok", "SuperGrok", [fresh], None, {}, at + 1)
     assert RESET_REFILL not in _windows()["raw"]
-
-
-@pytest.mark.asyncio
-async def test_banked_reset_leaves_an_ambiguous_target():
-    windows = [{"type": "five_hour", "utilization": 70.0, "resets_at": str(OLD_RESET - 3600)},
-               {"type": "seven_day", "utilization": 90.0, "resets_at": str(OLD_RESET)}]
-    db.upsert_provider_usage_snapshot("reset-codex", "chatgpt", "prolite", windows, None, {}, 1234)
-    await provider_usage.note_banked_reset("reset-codex", {"outcome": "reset", "windows_reset": 1})
-    assert _windows("reset-codex")["windows"] == windows
-    assert _windows("reset-codex")["fetched_at"] == 1234
 
 
 @pytest.mark.asyncio

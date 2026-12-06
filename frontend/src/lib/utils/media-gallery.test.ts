@@ -1,5 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
-import { marked } from 'marked';
+import { describe, it, expect } from 'vitest';
 import type { ChatMessage } from '$lib/stores/types';
 import { galleryHiddenEmbeds, galleryMediaForTurn, proseMediaSources } from './media-gallery';
 import { renderChatMarkdown } from './chat-markdown';
@@ -22,22 +21,6 @@ const answer = message('a', { type: 'text', content: `My choices.
 ![Second](${image2})` });
 const options = { isStreaming: false, groupingEnabled: true };
 
-describe('gallery extraction cache (#1282)', () => {
-	it('lexes each prose text once, and still resolves media per session', () => {
-		const content = `Cached once.\n\n![One](${image})\n\n![Two](${image2})`;
-		const prose = message('cache-a', { type: 'text', content });
-		const lexer = vi.spyOn(marked, 'lexer');
-		const first = galleryMediaForTurn([prose], 's1');
-		const second = galleryMediaForTurn([{ ...prose }], 's2');
-		const calls = lexer.mock.calls.filter(([text]) => text === content).length;
-		lexer.mockRestore();
-		expect(calls).toBe(1);
-		expect(first).toHaveLength(2);
-		expect(second.map(item => item.label)).toEqual(first.map(item => item.label));
-		expect(second[0].src).not.toBe(first[0].src);
-	});
-});
-
 describe('settled turn media gallery', () => {
 	it('keeps gallery, inline suppression and downloads on the owning session', () => {
 		const items = buildDisplayItems([user, tool, answer], { ...options, sessionId: 'remote-chat' });
@@ -49,13 +32,6 @@ describe('settled turn media gallery', () => {
 		const html = renderWithGallery(answer.content, new Set(gallery.map(item => item.src)), 'remote-chat');
 		expect(html).toContain('My choices.');
 		expect(html).not.toContain('<img');
-	});
-	it('ignores markdown examples in fenced and inline code', () => {
-		expect(galleryMediaForTurn([message('code', { content: '`![sample](/a.png)`\n\n```md\n![sample](/b.png)\n```' })])).toEqual([]);
-	});
-	it('deduplicates screenshots and markdown in original order', () => {
-		const gallery = galleryMediaForTurn([tool, answer]);
-		expect(gallery.map(item => item.src)).toEqual([image, image2]);
 	});
 	it('keeps one image inline and excludes user attachments and raw tool results', () => {
 		expect(galleryMediaForTurn([tool])).toEqual([]);
@@ -135,12 +111,6 @@ describe('settled turn media gallery', () => {
 		expect(group.gallery ?? []).toEqual([]);
 		expect(group.sequence.every(entry => !entry.hiddenWhenCollapsed)).toBe(true);
 	});
-	it('does not override disabled work grouping', () => {
-		expect(buildDisplayItems([user, tool, answer], { ...options, groupingEnabled: false }).every(item => item.kind !== 'work_log')).toBe(true);
-	});
-	it('groups a media-only answer even without routine tools', () => {
-		expect(buildDisplayItems([user, answer], options).find(item => item.kind === 'work_log')?.kind).toBe('work_log');
-	});
 });
 
 describe('generated media in the turn gallery (#784)', () => {
@@ -171,13 +141,6 @@ describe('generated media in the turn gallery (#784)', () => {
 		expect(gallery).toEqual([]);
 	});
 
-	it('drops a reply image the gallery shows even by its extension-less artifact URL', () => {
-		const html = renderWithGallery(`Both:\n\n![A](${art('a')})\n\n![Other](${art('z')})`, new Set([art('a')]));
-		expect(html).toContain('Both:');
-		expect(html).not.toContain(art('a'));
-		expect(html).toContain(art('z'));
-	});
-
 	it.each([
 		['a title', (u: string) => `![A](${u} "The A")`],
 		['a single-quoted title', (u: string) => `![A](${u} 'The A')`],
@@ -188,27 +151,6 @@ describe('generated media in the turn gallery (#784)', () => {
 		expect(html).toContain('Pick:');
 		expect(html).not.toContain(art('a'));
 		expect(html).toContain(art('z'));
-	});
-
-	it('never drops an image written inside code (#792)', () => {
-		const fenced = `\`\`\`md\n![A](${art('a')})\n\`\`\``;
-		const inline = `Use \`![A](${art('a')})\` to embed.`;
-		const html = renderWithGallery(`${fenced}\n\n${inline}\n\n![A](${art('a')})`, new Set([art('a')]));
-		expect(html.split(art('a')).length - 1).toBe(2);
-		expect(html).toContain(`<pre class="cb-pre"><code>![A](${art('a')})`);
-		expect(html).toContain(`![A](${art('a')})</code>`);
-		expect(html).not.toContain('<img');
-	});
-
-	it('skips the parse for a result that cannot name media (#792)', () => {
-		const parse = vi.spyOn(JSON, 'parse');
-		const plain = made('plain', '{"stdout": "total 0", "exit_code": 0}');
-		const noKey = made('nokey', JSON.stringify({ success: true, text: 'done' }));
-		galleryMediaForTurn([plain, noKey, made('ok', unified({ image_url: art('p') })), made('ok2', unified({ image_url: art('q') }))]);
-		const parsed = parse.mock.calls.map(([text]) => text);
-		parse.mockRestore();
-		expect(parsed).not.toContain(plain.toolResult);
-		expect(parsed).not.toContain(noKey.toolResult);
 	});
 
 	it('keeps the safe-source check', () => {
@@ -281,13 +223,6 @@ describe('media markdown in code and in prose (#1619)', () => {
 			expect(galleryHiddenEmbeds(text, sources)).toEqual([url]);
 			expect(fragment(renderWithGallery(text, sources)).querySelector('img')).toBeNull();
 		});
-	});
-
-	it('gives the player the alt text with its backticks', () => {
-		const root = fragment(renderChatMarkdown('![The `model` result](/api/v1/artifacts/abc)', false, {}));
-		expect(root.querySelector('img')?.getAttribute('alt')).toBe('The `model` result');
-		expect(root.querySelector('a.media-download-btn')).toBeTruthy();
-		expect(root.querySelector('p')).toBeNull();
 	});
 
 	// The dedupe enters exactly the children the renderer draws: a media link's

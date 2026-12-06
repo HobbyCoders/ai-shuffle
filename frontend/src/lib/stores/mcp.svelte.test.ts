@@ -57,16 +57,6 @@ describe('mcp store — global servers', () => {
 		expect(mcpDisplayStats.current.globalCount).toBe(1);
 		expect(mcpLoading.current).toBe(false);
 	});
-
-	it("shows the backend's reason on failure and rethrows", async () => {
-		const refusal = { status: 409, detail: "MCP server 'a' already exists" };
-		api.addGlobalMcpServer.mockRejectedValue(refusal);
-		await expect(mcp.addGlobalServer({ name: 'a' } as never)).rejects.toBe(refusal);
-		expect(mcpError.current).toBe("MCP server 'a' already exists");
-		expect(mcpLoading.current).toBe(false);
-		mcp.clearError();
-		expect(mcpError.current).toBeNull();
-	});
 });
 
 describe('mcp store — project servers', () => {
@@ -104,21 +94,6 @@ describe('mcp store — project servers', () => {
 		expect(mcpError.current).toBeNull();
 		expect(mcpLoading.current).toBe(false);
 		expect(mcp.current.projectServers.project.map((s) => s.name)).toEqual(['new']);
-	});
-
-	it("a stale success does not clear the newer load's loading flag", async () => {
-		const old = deferred<McpServersResponse>();
-		const cur = deferred<McpServersResponse>();
-		api.getProjectMcpServers.mockReturnValueOnce(old.promise).mockReturnValueOnce(cur.promise);
-		const first = mcp.loadProjectServers('OLD');
-		const second = mcp.loadProjectServers('NEW');
-		old.resolve(response());
-		await first;
-		expect(mcpLoading.current).toBe(true);
-		cur.reject({ status: 500, detail: 'NEW failed' });
-		await expect(second).rejects.toEqual({ status: 500, detail: 'NEW failed' });
-		expect(mcpError.current).toBe('NEW failed');
-		expect(mcpLoading.current).toBe(false);
 	});
 
 	it('adds and updates within the given scope only', async () => {

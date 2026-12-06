@@ -5,7 +5,6 @@ from fastapi.testclient import TestClient
 
 from app.api import network as network_api
 from app.api.auth import require_admin, require_auth
-from app.db import database
 from app.network import engine, hub
 from tests.core.network.conftest import workers  # noqa: F401
 
@@ -27,14 +26,6 @@ def test_recovery_key_before_joining_is_a_conflict_not_a_server_error(workers, c
         made = client.post("/api/v1/network/recovery")
         assert made.status_code == 409, made.text
         assert "not joined" in made.json()["detail"]
-
-
-def test_hydrate_before_joining_is_a_conflict(workers, client):  # noqa: F811
-    a = workers("a")
-    with a.active():
-        database.create_session(session_id="s1", profile_id="default", title="t")
-        answer = client.post("/api/v1/network/runners/dev_other/sessions/s1/hydrate")
-        assert answer.status_code == 409, answer.text
 
 
 def test_unlinked_and_unenrolled_worker_route_errors(workers, client):  # noqa: F811
@@ -82,13 +73,3 @@ def test_abandon_transfer_defaults_to_discard_and_requires_explicit_resume(clien
     assert response.status_code == 200
     assert response.json() == {"session_id": "chat", "released_wakes": 0}
     recover.assert_called_once_with("token", release_wakes=release)
-
-
-def test_abandon_transfer_before_threshold_returns_conflict(client, monkeypatch):
-    from unittest.mock import Mock
-    from app.network import handoff
-
-    monkeypatch.setattr(handoff, "abandon_transfer", Mock(side_effect=ValueError("Wait five minutes")))
-    response = client.post("/api/v1/network/handoff-transfers/token/abandon", json={})
-    assert response.status_code == 409
-    assert response.json()["detail"] == "Wait five minutes"

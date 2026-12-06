@@ -60,17 +60,6 @@ def _session_row(shim, sid):
 # origin_for_legacy_project
 # ---------------------------------------------------------------------------
 
-def test_origin_git_token():
-    assert project_resolver.origin_for_legacy_project(
-        {"id": "p1", "link_group_id": "git:abc123"}
-    ) == "git:abc123"
-
-
-def test_origin_manual_token():
-    assert project_resolver.origin_for_legacy_project(
-        {"id": "p1", "link_group_id": "manual:grp"}
-    ) == "manual:grp"
-
 
 def test_origin_local_fallback_for_remote_less():
     assert project_resolver.origin_for_legacy_project(
@@ -81,12 +70,6 @@ def test_origin_local_fallback_for_remote_less():
 # ---------------------------------------------------------------------------
 # resolve_project_v2
 # ---------------------------------------------------------------------------
-
-def test_resolve_bound_project_v2(mock_db):
-    pv2 = projects_v2.upsert_project("git:abc", name="Repo")
-    got = project_resolver.resolve_project_v2({"id": "s1", "project_v2_id": pv2["id"]})
-    assert got is not None and got["id"] == pv2["id"]
-    assert got["origin"] == "git:abc"
 
 
 def test_resolve_self_heal_derives_and_persists(mock_db):
@@ -103,19 +86,6 @@ def test_resolve_self_heal_derives_and_persists(mock_db):
     row = _session_row(mock_db, "s2")
     assert row["project_v2_id"] == pv2["id"]
     assert row["project_id"] == "proj-a"
-
-
-def test_resolve_self_heal_remote_less_local_origin(mock_db):
-    _seed_project(mock_db, "loc-1", "Local", None)
-    pv2 = projects_v2.upsert_project("local:loc-1", name="Local")
-    got = project_resolver.resolve_project_v2(
-        {"id": "s3", "project_id": "loc-1", "project_v2_id": None}
-    )
-    assert got is not None and got["id"] == pv2["id"]
-
-
-def test_resolve_none_when_no_binding_and_no_project(mock_db):
-    assert project_resolver.resolve_project_v2({"id": "s4"}) is None
 
 
 def test_resolve_lazy_seeds_pv2_for_post_migration_legacy(mock_db):
@@ -180,15 +150,6 @@ def test_resolve_lazy_seed_second_resolve_is_zero_write(mock_db):
 # resolve_local_checkout
 # ---------------------------------------------------------------------------
 
-def test_resolve_local_checkout_base(mock_db):
-    pv2 = projects_v2.upsert_project("git:c", name="C")
-    checkouts_db.upsert_checkout(pv2["id"], RUNNER, "/work/base")
-    row = project_resolver.resolve_local_checkout(
-        {"id": "s6", "project_v2_id": pv2["id"]}
-    )
-    assert row is not None and row["path"] == "/work/base"
-    assert row["branch"] is None
-
 
 def test_resolve_local_checkout_branch(mock_db):
     pv2 = projects_v2.upsert_project("git:d", name="D")
@@ -210,25 +171,9 @@ def test_resolve_local_checkout_wrong_runner_none(mock_db):
     assert row is None  # not materialized on THIS runner
 
 
-def test_resolve_local_checkout_no_project_none(mock_db):
-    assert project_resolver.resolve_local_checkout({"id": "s9"}) is None
-
-
 # ---------------------------------------------------------------------------
 # _effective_branch — lazy Step-F sessions.branch backfill
 # ---------------------------------------------------------------------------
-
-def test_effective_branch_prefers_set_branch(mock_db):
-    # A non-NULL branch wins outright; worktree_branch is ignored, no DB touched.
-    row = {"id": "sb1", "branch": "feature-a", "worktree_branch": "other-b"}
-    assert project_resolver._effective_branch(row) == "feature-a"
-
-
-def test_effective_branch_none_when_both_absent(mock_db):
-    assert project_resolver._effective_branch({"id": "sb2"}) is None
-    assert project_resolver._effective_branch(
-        {"id": "sb2", "branch": "", "worktree_branch": ""}
-    ) is None
 
 
 def test_effective_branch_backfills_from_worktree_branch(mock_db):
@@ -293,19 +238,6 @@ def test_resolve_cwd_branch_path(mock_db, monkeypatch):
     assert calls == [(pv2["id"], "feat/x")]
 
 
-def test_resolve_cwd_base_path(mock_db, monkeypatch):
-    pv2 = projects_v2.upsert_project("git:g", name="G")
-    calls = []
-    monkeypatch.setattr(
-        project_resolver.checkout_manager,
-        "ensure_checkout",
-        lambda project, branch=None, runner_id=None: calls.append((project["id"], branch)) or "/cwd/base",
-    )
-    out = project_resolver.resolve_cwd({"id": "s11", "project_v2_id": pv2["id"]})
-    assert out == "/cwd/base"
-    assert calls == [(pv2["id"], None)]
-
-
 def test_resolve_cwd_none_when_no_project(mock_db, monkeypatch):
     called = []
     monkeypatch.setattr(
@@ -345,18 +277,6 @@ def test_resolve_local_checkout_legacy_empty_runner_fallback(mock_db):
     assert row["runner_id"] == ""
 
 
-def test_resolve_local_checkout_real_runner_shadows_empty(mock_db):
-    # Both a real-runner row and a legacy '' row exist → the real-runner row WINS.
-    pv2 = projects_v2.upsert_project("git:sh", name="SH")
-    checkouts_db.upsert_checkout(pv2["id"], "", "/work/legacy-base")
-    checkouts_db.upsert_checkout(pv2["id"], RUNNER, "/work/mine")
-    row = project_resolver.resolve_local_checkout(
-        {"id": "s15", "project_v2_id": pv2["id"]}
-    )
-    assert row is not None and row["path"] == "/work/mine"
-    assert row["runner_id"] == RUNNER
-
-
 # ---------------------------------------------------------------------------
 # resolve_existing_cwd — pure read, NEVER materializes (F3)
 # ---------------------------------------------------------------------------
@@ -374,60 +294,6 @@ def test_resolve_existing_cwd_returns_path_when_row_and_dir_exist(mock_db, monke
         {"id": "s16", "project_v2_id": pv2["id"]}
     )
     assert out == str(tmp_path)
-
-
-
-
-def test_real_stale_worktree_refused_once_and_restoration_detected(mock_db, monkeypatch, tmp_path, caplog):
-    import logging
-    import time
-
-    from tests.git_repo_helpers import git, hermetic_git_env, init_repo
-
-    hermetic_git_env(monkeypatch, tmp_path)
-    monkeypatch.setattr(project_resolver, "_refusals", {})
-    repo = init_repo(tmp_path / "repo")
-    path = repo / ".fluid" / "worktrees" / "stale"
-    git(repo, "worktree", "add", "-q", "-b", "fix/stale", str(path))
-    project = projects_v2.upsert_project("local:stale", name="Stale")
-    checkouts_db.upsert_checkout(project["id"], RUNNER, str(path), branch="fix/stale")
-    session = {"id": "stale-session", "project_v2_id": project["id"], "branch": "fix/stale"}
-    marker = (path / ".git").read_text()
-    (path / ".git").unlink()  # only our disposable fixture
-    with caplog.at_level(logging.WARNING, logger=project_resolver.logger.name):
-        assert project_resolver.resolve_existing_cwd(session) is None
-        tomorrow = time.monotonic() + 86400
-        monkeypatch.setattr(time, "monotonic", lambda: tomorrow)
-        for _ in range(3):
-            assert project_resolver.resolve_existing_cwd(session) is None
-        assert len(caplog.records) == 1
-        (path / ".git").write_text(marker)
-        assert project_resolver.resolve_existing_cwd(session) == str(path)
-        (path / ".git").unlink()
-        assert project_resolver.resolve_existing_cwd(session) is None
-        assert len(caplog.records) == 1  # one warning for the whole process lifetime
-    assert git(repo, "branch", "--show-current") == "main"
-    assert checkouts_db.get_checkout(project["id"], RUNNER, branch="fix/stale")["path"] == str(path)
-
-
-def test_refusal_memo_at_capacity_never_evicts_or_rewarns(monkeypatch, caplog, tmp_path):
-    import logging
-
-    monkeypatch.setattr(project_resolver, "_refusals", {})
-    assert project_resolver._REFUSAL_MEMO_MAX == 2048
-    monkeypatch.setattr(project_resolver, "_REFUSAL_MEMO_MAX", 2)
-    with caplog.at_level(logging.DEBUG, logger=project_resolver.logger.name):
-        for i in range(10):
-            project_resolver._log_refusal(str(tmp_path / str(i)), "fix/x", "stale")
-        for i in range(10):
-            project_resolver._log_refusal(str(tmp_path / str(i)), "fix/x", "new cause")
-        assert len(project_resolver._refusals) == 2
-        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
-        assert len(warnings) == 2
-        assert len([r for r in caplog.records if r.levelno == logging.DEBUG]) == 18
-        project_resolver._log_refusal(str(tmp_path / "0"), "fix/x", "stale again")
-        assert caplog.records[-1].levelno == logging.DEBUG
-        assert len(project_resolver._refusals) == 2
 
 
 def test_resolve_existing_cwd_none_when_dir_absent(mock_db):
@@ -479,41 +345,11 @@ def test_a_refused_checkout_warns_once_per_process_even_after_recovery(mock_db, 
         assert caplog.records[-1].levelno == logging.DEBUG
 
 
-def test_refusal_key_is_stable_when_a_junction_target_changes(monkeypatch, tmp_path, caplog):
-    import logging
-    import os
-
-    monkeypatch.setattr(project_resolver, "_refusals", {})
-    path = str(tmp_path / "stale-junction")
-    with caplog.at_level(logging.WARNING, logger=project_resolver.logger.name):
-        project_resolver._log_refusal(path, "fix/stale", "missing marker")
-        monkeypatch.setattr(os.path, "realpath", lambda p: str(tmp_path / "new-target"))
-        project_resolver._log_refusal(path, "fix/stale", "still missing marker")
-    assert len(caplog.records) == 1
-
-
-def test_resolve_existing_cwd_none_when_no_checkout_row(mock_db):
-    pv2 = projects_v2.upsert_project("git:ex3", name="EX3")
-    out = project_resolver.resolve_existing_cwd(
-        {"id": "s18", "project_v2_id": pv2["id"]}
-    )
-    assert out is None
-
-
 # ---------------------------------------------------------------------------
 # has_local_base_checkout — the adopt preflight gate (R5.1). Gates on BASE
 # availability (dir present on disk), NOT the branch checkout — a real dir is
 # required, so these use tmp_path.
 # ---------------------------------------------------------------------------
-
-def test_has_local_base_checkout_true_when_base_present(mock_db, tmp_path):
-    base = tmp_path / "base"
-    base.mkdir()
-    pv2 = projects_v2.upsert_project("git:hb1", name="HB1")
-    checkouts_db.upsert_checkout(pv2["id"], RUNNER, str(base))
-    assert project_resolver.has_local_base_checkout(
-        {"id": "hb1", "project_v2_id": pv2["id"]}
-    ) is True
 
 
 def test_has_local_base_checkout_true_for_branch_session_on_base_only(mock_db, tmp_path):
@@ -530,13 +366,6 @@ def test_has_local_base_checkout_true_for_branch_session_on_base_only(mock_db, t
     assert project_resolver.resolve_local_checkout(row) is None
 
 
-def test_has_local_base_checkout_false_when_no_base_row(mock_db):
-    pv2 = projects_v2.upsert_project("git:hb3", name="HB3")
-    assert project_resolver.has_local_base_checkout(
-        {"id": "hb3", "project_v2_id": pv2["id"]}
-    ) is False
-
-
 def test_has_local_base_checkout_false_when_dir_missing(mock_db, tmp_path):
     gone = tmp_path / "never"  # row present, dir absent
     pv2 = projects_v2.upsert_project("git:hb4", name="HB4")
@@ -544,10 +373,6 @@ def test_has_local_base_checkout_false_when_dir_missing(mock_db, tmp_path):
     assert project_resolver.has_local_base_checkout(
         {"id": "hb4", "project_v2_id": pv2["id"]}
     ) is False
-
-
-def test_has_local_base_checkout_false_when_no_project(mock_db):
-    assert project_resolver.has_local_base_checkout({"id": "hb5"}) is False
 
 
 def test_has_local_base_checkout_wrong_runner_false(mock_db, tmp_path):

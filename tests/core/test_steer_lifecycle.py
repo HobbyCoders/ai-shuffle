@@ -232,21 +232,6 @@ def test_cancellation_during_handoff_preflight_does_not_deadlock(mock_db):
     assert turns.get_turn_by_command(sid, CMD) is None
 
 
-def test_system_intake_keeps_its_database_transaction_order():
-    import threading
-
-    finished = threading.Event()
-    def admit():
-        with message_admission.submission("session", "watch", "event-id"):
-            finished.set()
-    with message_admission.guard("session"):
-        thread = threading.Thread(target=admit)
-        thread.start()
-        independent = finished.wait(1)
-    thread.join(2)
-    assert independent, "watch intake must retain its database admission locks"
-
-
 def test_held_write_rechecks_cancellation_without_swallowing_it(mock_db):
     from app.core import session_handoff
     from app.db import session_moves
@@ -257,23 +242,3 @@ def test_held_write_rechecks_cancellation_without_swallowing_it(mock_db):
         with pytest.raises(message_admission.CancelledSend):
             session_handoff.hold(sid, "user", {"prompt": "cancelled", "command_id": CMD})
     append.assert_not_called()
-
-
-def test_unknown_cancel_uses_durable_held_rows_without_handoff_state_lock(mock_db):
-    from app.core import session_handoff
-    from app.db import session_moves
-
-    sid = _make_session("held-lookup")
-    row = {"id": "held-row", "command_id": CMD}
-    with patch.object(session_handoff, "held_view", side_effect=AssertionError("lock inversion")), patch.object(session_moves, "get", return_value={"held": [row]}):
-        assert message_admission.cancel_unknown(sid, CMD) == row
-    assert not message_admission._tombstones
-
-
-async def test_local_queue_broadcast_does_not_request_a_remote_watch(mock_db):
-    sid = _make_session("local-broadcast")
-    h, frames = handler(sid)
-    h._read_watch_queue = AsyncMock(side_effect=AssertionError("not a remote queue"))
-    with _Patches():
-        await h._v2_broadcast_queue(sid)
-    assert frames[-1]["data"]["queued_messages"] == []

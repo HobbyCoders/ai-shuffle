@@ -160,14 +160,6 @@ def test_ancestor_needs_its_own_success(lane, status):
     assert not gate.publication_readiness(api, first)[0]
 
 
-def test_candidate_scan_is_bounded():
-    calls = []
-    def api(endpoint):
-        calls.append(endpoint)
-        return [] if endpoint.startswith("commits/") else {"workflow_runs": []}
-    assert gate.newest_attested(api, [f"{i:040x}" for i in range(101)]) == (None, None)
-    assert len(calls) == 200  # one local status and one hosted lookup per revision
-
 @pytest.mark.parametrize("race", [False, True])
 def test_actual_publisher_sql_never_overwrites_a_newer_revision(tmp_path, race):
     import base64

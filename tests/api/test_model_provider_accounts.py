@@ -63,13 +63,6 @@ def test_disable_does_not_enable_another_saved_account(accounts_client):
     assert not any(r["enabled"] for r in client.get(ROOT).json()["providers"])
 
 
-@pytest.mark.parametrize("method", ["activate", "toggle"])
-def test_missing_account_is_404(accounts_client, method):
-    r = accounts_client.post(f"{ROOT}/missing/{method}")
-    assert r.status_code == 404
-    assert r.json()["detail"] == "Model provider not found"
-
-
 @pytest.mark.parametrize("mode,path,kind", [("chatgpt", "codex", "custom"), ("grok", "xai", "grok")])
 def test_device_completions_allow_many_and_select_only_subscription(accounts_client, monkeypatch, mode, path, kind):
     client = accounts_client

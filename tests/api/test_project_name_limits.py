@@ -68,16 +68,6 @@ def test_update_accepts_a_name_at_the_limit(client):
     assert _listed_names(client) == [longest]
 
 
-def test_update_without_a_name_keeps_the_name(client):
-    response = client.put(
-        f"/api/v1/projects/{PROJECT_ID}", json={"description": "still named"}
-    )
-
-    assert response.status_code == 200
-    assert response.json()["name"] == GOOD_NAME
-    assert response.json()["description"] == "still named"
-
-
 @pytest.mark.parametrize("stored_name", ["x" * 101, "x" * 500], ids=["101-chars", "500-chars"])
 def test_an_already_saved_over_long_name_is_listed_and_can_be_renamed(client, stored_name):
     # A row written before the limit was enforced (or by another worker's

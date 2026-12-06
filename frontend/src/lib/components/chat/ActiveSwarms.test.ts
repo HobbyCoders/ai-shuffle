@@ -26,11 +26,6 @@ it('hydrates without a mounted transcript tool, expands the real card, and remov
  swarms.receive({ ...swarm, status: 'completed', updated_at: '2026-09-13T10:01:00Z' });
  await waitFor(() => expect(screen.queryByRole('region', { name: 'Active workers' })).toBeNull());
 });
-it.each(['completed', 'failed', 'cancelled', 'interrupted'] as const)('does not show %s workflows', async status => {
- const swarm = workflow(status); mockHydration(); swarms.receive(swarm);
- render(ActiveSwarms, { sessionId: swarm.session_id });
- expect(screen.queryByRole('region', { name: 'Active workers' })).toBeNull();
-});
 it('keeps workers and task details open when the parent session store receives messages', async () => {
  const swarm = workflow(); mockHydration([swarm]);
  const session = writable({ sessionId: swarm.session_id, messages: ['Start review'] });

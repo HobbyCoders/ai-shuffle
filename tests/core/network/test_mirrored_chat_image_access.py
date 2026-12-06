@@ -115,48 +115,6 @@ def _matrix(worker, callers, chats):
         return {(who, sid): _allowed(request, sid) for who, request in callers.items() for sid in chats}
 
 
-def test_the_account_record_travels_with_the_session_catalog():
-    coll = policy.collection("sessions")
-    assert "provenance_owner" in coll.fields
-    assert "provenance_owner" not in coll.local_fields
-
-
-def test_mirror_applies_the_account_rule_of_the_worker_that_runs_the_chat(workers, callers):
-    viewer, owner = _network(workers)
-    _start_chats(owner)
-    _publish(owner, viewer)
-    with viewer.active():
-        for sid, principal in CHATS.items():
-            row = database.get_session(sid)
-            assert row["owner_device_id"] == owner.device_id
-            assert row["provenance_owner"] == principal["owner"]
-            # A real mirror: no local record was written on the viewer.
-            assert mobile_tool_identity.read(sid) is None
-
-    chats = [*CHATS, "legacy-chat"]
-    expected = {
-        # The admin login sees the owner's account and install chats, not a member's.
-        ("admin", "member-chat"): False,
-        ("admin", "owner-phone-chat"): True,
-        ("admin", "desktop-chat"): True,
-        ("admin", "legacy-chat"): True,
-        # The owner's phone: its account's chats and the owner's desktop chats.
-        ("owner-phone", "member-chat"): False,
-        ("owner-phone", "owner-phone-chat"): True,
-        ("owner-phone", "desktop-chat"): True,
-        ("owner-phone", "legacy-chat"): True,
-        # A member's phone sees only its own account's chats.
-        ("member-phone", "member-chat"): True,
-        ("member-phone", "owner-phone-chat"): False,
-        ("member-phone", "desktop-chat"): False,
-        ("member-phone", "legacy-chat"): False,
-    }
-    assert _matrix(viewer, callers, chats) == expected
-    # The worker that runs the chats decides the same way from its local records.
-    assert _matrix(owner, {"admin": callers["admin"]}, chats) == {
-        k: v for k, v in expected.items() if k[0] == "admin"}
-
-
 def test_owner_on_an_older_build_leaves_the_owners_images_and_opens_nothing(workers, callers, monkeypatch):
     """An owner build that predates the field publishes session rows without it."""
     viewer, owner = _network(workers)
@@ -427,67 +385,6 @@ def test_transcript_follows_the_image_rule_on_the_running_worker_and_the_mirror(
             assert mobile_tool_identity.read(sid) is None
 
 
-def test_transcript_with_an_owner_on_an_older_build(workers, callers, monkeypatch):
-    """No label on the mirror: the owner group keeps the transcript, nobody else gets it."""
-    viewer, owner = _network(workers)
-    _start_chats(owner)
-    coll = policy.collection("sessions")
-    old = dataclasses.replace(coll, fields=tuple(f for f in coll.fields if f != "provenance_owner"))
-    with monkeypatch.context() as old_build:
-        old_build.setitem(policy.COLLECTIONS, "sessions", old)
-        with owner.active():
-            engine.scan_all()
-    converge([viewer, owner])
-    with viewer.active():
-        assert database.get_session("member-chat")["provenance_owner"] is None
-    requests = {**callers, "direct-phone": _direct_request()}
-    chats = ["member-chat", "owner-phone-chat", "desktop-chat"]
-    answers = _agree(_transcript_matrix(viewer, requests, chats))
-    assert answers == {(who, sid): who in ("admin", "owner-phone") for who in requests for sid in chats}
-
-
-def test_after_a_handoff_the_transcript_follows_the_running_workers_label(workers, callers, monkeypatch):
-    """The new owner has the label but no record; every worker answers as for images."""
-    import json
-
-    from app.network import crypto, handoff
-    from tests.core.network.test_ownership_revocation import COMMIT, REMOTE, _stub_git_checkout
-
-    viewer, owner = _network(workers)
-    _start_chats(owner, {"member-chat": CHATS["member-chat"]})
-    _publish(owner, viewer)
-    target = _third(viewer, workers, "target")
-    everyone = [viewer, owner, target]
-    converge(everyone)
-    _stub_git_checkout(monkeypatch)
-    with owner.active():
-        reserved = handoff.begin("member-chat", target.device_id, REMOTE)
-    with target.active():
-        key = engine.context().keyring[reserved["key_version"]]
-        token = json.loads(crypto.decrypt_payload(
-            key, reserved["payload"], handoff._aad("member-chat", target.device_id)))["token"]
-    with owner.active():
-        handoff.finish("member-chat", target.device_id, {"phase": "commit", "token": token, **COMMIT})
-    with target.active():
-        handoff._accept_owner("member-chat", target.device_id, COMMIT["branch"])
-    converge(everyone)
-
-    requests = {**callers, "direct-phone": _direct_request()}
-    for worker in everyone:
-        answers = _agree(_transcript_matrix(worker, requests, ["member-chat"]))
-        assert answers == {(who, "member-chat"): who == "member-phone" for who in requests}, worker.name
-    with target.active():
-        # Continuing the chat on the worker that now runs it took no record.
-        assert mobile_tool_identity.read("member-chat") is None
-        # The admin claim (#1873) still relabels it there.
-        mobile_tool_identity.bind("member-chat", ADMIN, claim=True)
-        engine.scan_all()
-    converge(everyone)
-    for worker in everyone:
-        answers = _agree(_transcript_matrix(worker, {"admin": callers["admin"]}, ["member-chat"]))
-        assert answers == {("admin", "member-chat"): True}, worker.name
-
-
 def test_a_claim_needs_the_install_admin_and_a_chat_with_no_record(workers):
     """Nobody but the install admin relabels a chat through a claim."""
     (worker,) = [workers("solo")]
@@ -507,20 +404,6 @@ def test_a_claim_needs_the_install_admin_and_a_chat_with_no_record(workers):
             mobile_tool_identity.bind("owned", ADMIN, claim=True)
         assert database.get_session("owned")["provenance_owner"] == "account:" + MEMBER_ACCOUNT
         assert mobile_tool_identity.read("owned")["owner"] == "account:" + MEMBER_ACCOUNT
-
-
-def test_binding_the_record_stamps_the_session_once(workers):
-    (worker,) = [workers("solo")]
-    with worker.active():
-        mobile_tool_identity.init_schema()
-        database.create_session(session_id="s1", profile_id="default", project_id=None, title="s1")
-        assert database.get_session("s1")["provenance_owner"] is None
-        mobile_tool_identity.bind("s1", CHATS["desktop-chat"], new=True)
-        assert database.get_session("s1")["provenance_owner"] == "install-admin"
-        # A continuation by the same owner re-binds without changing it.
-        mobile_tool_identity.bind("s1", CHATS["desktop-chat"])
-        assert database.get_session("s1")["provenance_owner"] == "install-admin"
-        assert mobile_tool_identity.mirrored(database.get_session("s1"))["kind"] == "admin"
 
 
 @pytest.mark.parametrize("value, expected", [

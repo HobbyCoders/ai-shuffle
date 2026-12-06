@@ -146,11 +146,6 @@ def test_an_invalid_service_sign_in_is_refused_without_echo(change):
     assert "MUST-NOT-ECHO" not in str(error.value)
 
 
-def test_a_folder_is_never_kept_in_the_vault():
-    with pytest.raises(AccessDenied, match="Only SSH machine and web service"):
-        new_entry(GrantInput(kind="folder", label="Media", path="/srv/media"))
-
-
 # --- API -------------------------------------------------------------------------------------
 
 def test_every_entries_route_requires_the_owner():

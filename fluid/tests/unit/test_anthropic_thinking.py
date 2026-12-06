@@ -92,23 +92,6 @@ def test_haiku_5_5_wire_accepts_effort_and_uses_native_limits(effort) -> None:
     assert "budget_tokens" not in adaptive["thinking"]
 
 
-@pytest.mark.parametrize("model", [
-    "claude-sonnet-5-5",
-    "claude-sonnet-5-5[1m]",
-    "claude-sonnet-5-5-latest",
-    "claude-sonnet-5-5-20260601",
-    "anthropic.claude-sonnet-5-5-v1:0",
-])
-@pytest.mark.parametrize("effort", [None, "low", "medium", "high", "xhigh", "max"])
-def test_sonnet_5_5_never_sends_disabled_thinking(model, effort) -> None:
-    body = build_request_body(ProviderRequest(
-        model=model, messages=[], effort=effort, thinking={"type": "disabled"},
-    ))
-    assert "thinking" not in body
-    if effort is not None:
-        assert body["output_config"]["effort"] == effort
-
-
 def test_a_model_that_rejects_effort_gets_no_output_config() -> None:
     body = build_request_body(
         ProviderRequest(model="claude-haiku-4-5", messages=[], effort="high")

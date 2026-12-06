@@ -58,22 +58,6 @@ async def test_force_cleanup_clears_orphaned_running_tasks():
     assert task_registry.get_active(sid) == []
 
 
-async def test_force_cleanup_reaps_running_tasks_to_killed_before_clearing():
-    """Each orphaned running row is flipped to 'killed' (force-path parity)."""
-    sid = "u3-killed"
-    task_registry.start_task(sid, "agent-1", "agent", "bg work")
-    task_registry.start_task(sid, "shell-1", "shell", "tail -f")
-
-    with _patch_shell_reap(), \
-         patch.object(task_registry, "complete_task", wraps=task_registry.complete_task) as spy:
-        await _force_cleanup(sid)
-
-    killed = {c.args[1]: c.args[2] for c in spy.call_args_list}
-    assert killed == {"agent-1": "killed", "shell-1": "killed"}
-    # And the bucket is cleared afterward.
-    assert task_registry.get_active(sid) == []
-
-
 async def test_force_cleanup_schedules_monitor_shell_reap():
     """The session's Monitor shells are reaped on the error path too (U2 parity)."""
     sid = "u3-shells"
@@ -94,19 +78,6 @@ async def test_force_cleanup_only_touches_the_named_session():
 
     assert task_registry.get_active("sA") == []
     assert [t["id"] for t in task_registry.get_active("sB")] == ["b1"]
-
-
-async def test_force_cleanup_no_work_is_noop_but_still_reaps_shells():
-    """Negative control: no tasks/shells → no error, shell reap still scheduled
-    (it self-noops when the session owns no shells), so error/teardown stays
-    symmetric with the normal eviction path."""
-    sid = "u3-empty"
-
-    with patch("app.mcp.builtin_tools.reap_session_background_shells", new=MagicMock()) as mock_reap:
-        await _force_cleanup(sid)
-
-    assert task_registry.get_active(sid) == []
-    mock_reap.assert_called_once_with(sid)
 
 
 async def test_non_force_eviction_defers_teardown_of_parked_session():

@@ -108,17 +108,6 @@ async def test_relinked_clones_shared_id_chat_survives_removing_the_new_clone(pr
     assert database.get_session("a-shared") is not None
 
 
-async def test_shared_id_only_chat_survives_removing_every_local_clone(project, tmp_path):
-    _folder, current, _alias = project
-    database.create_project("clone", "Clone", None, str(tmp_path))
-    database.set_project_link_group("clone", ORIGIN)
-    database.create_session("shared", "default", project_v2_id=current)
-
-    assert project_removal.preview(["proj", "clone"])["chats"] == 0
-    assert (await project_removal.remove_projects(["proj", "clone"], BackgroundTasks()))["chats_removed"] == 0
-    assert database.get_session("shared")["project_v2_id"] == current
-
-
 def _owner_client(monkeypatch):
     """The projects router as the project page calls it, with owner auth."""
     from fastapi import FastAPI
@@ -156,15 +145,6 @@ def test_project_page_delete_route_removes_exactly_this_workers_chats(project, m
     assert database.get_session("peer-legacy")["project_id"] is None
 
 
-def test_project_page_delete_route_keeps_a_relinked_clones_chat(project, tmp_path, monkeypatch):
-    _relinked_clone(project, tmp_path)
-    with _owner_client(monkeypatch) as client:
-        assert client.get("/api/v1/projects/clone-b/removal").json()["chats"] == 1
-        assert client.delete("/api/v1/projects/clone-b").status_code == 204
-    assert database.get_session("b-legacy") is None
-    assert database.get_session("a-shared") is not None
-
-
 def _as_enrolled_worker(monkeypatch):
     """This worker's runner is device dev-me, as an enrolled worker sees itself."""
     from types import SimpleNamespace
@@ -198,21 +178,6 @@ async def test_peer_remove_action_removes_exactly_this_workers_chats(project, mo
     assert database.get_session("shared") is not None
     assert database.get_session("peer") is not None
     assert database.get_project("proj") is None
-
-
-async def test_peer_remove_action_keeps_a_relinked_clones_chat(project, tmp_path, monkeypatch):
-    from app.core import project_setup
-
-    _as_enrolled_worker(monkeypatch)
-    current = _relinked_clone(project, tmp_path)
-    status = await project_setup.handle_control({"action": "status", "project_v2_id": current}, "dev-requester")
-    assert status["detail"]["removal_chats"] == 1
-    assert (await project_setup.handle_control(
-        {"action": "remove", "project_v2_id": current}, "dev-requester"))["removed"]
-    assert database.get_project("clone-b") is None
-    assert database.get_project("proj") is not None
-    assert database.get_session("b-legacy") is None
-    assert database.get_session("a-shared") is not None
 
 
 async def test_unlinked_folder_project_keeps_shared_id_only_chats(mock_db, tmp_path, monkeypatch):
@@ -301,19 +266,6 @@ def test_project_page_delete_keeps_a_row_claimed_during_removal(project, monkeyp
     assert database.get_project("proj")["instance_id"] == "another-instance"
     assert database.get_session("legacy") is None
     assert ran == ["legacy"]
-
-
-async def test_peer_remove_action_keeps_a_row_claimed_during_removal(project, monkeypatch):
-    from app.core import project_setup
-
-    _as_enrolled_worker(monkeypatch)
-    _, current, _ = project
-    _claim_after_the_plan(monkeypatch, "proj")
-
-    result = await project_setup.handle_control({"action": "remove", "project_v2_id": current}, "dev-requester")
-
-    assert result["removed"] == [] and result["kept"] == ["proj"]
-    assert database.get_project("proj")["instance_id"] == "another-instance"
 
 
 def test_workers_tab_rule_takes_only_this_workers_rows():

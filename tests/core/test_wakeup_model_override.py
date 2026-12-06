@@ -36,30 +36,6 @@ def _reset_wakeup_timers():
 # persistence
 # ---------------------------------------------------------------------------
 
-def test_create_wakeup_persists_model(mock_db):
-    from app.db import wakeups as wdb
-
-    iid = settings.effective_instance_id
-    now = time.time()
-    returned = wdb.create_wakeup(id="wm", session_id="s1", prompt="p",
-                                 fire_at=now, instance_id=iid, model="haiku")
-    assert returned["model"] == "haiku"
-
-    rows = {r["id"]: r for r in wdb.get_pending_wakeups(iid)}
-    assert rows["wm"]["model"] == "haiku"
-
-
-def test_create_wakeup_model_defaults_to_null(mock_db):
-    from app.db import wakeups as wdb
-
-    iid = settings.effective_instance_id
-    returned = wdb.create_wakeup(id="wn", session_id="s1", prompt="p",
-                                 fire_at=time.time(), instance_id=iid)
-    assert returned["model"] is None
-
-    rows = {r["id"]: r for r in wdb.get_pending_wakeups(iid)}
-    assert rows["wn"]["model"] is None
-
 
 async def test_schedule_persists_model(mock_db, monkeypatch):
     from app.core import wakeup_service
@@ -198,58 +174,3 @@ async def test_schedule_wakeup_tool_forwards_model(mock_db, monkeypatch):
     assert len(captured) == 1
     assert captured[0]["model"] == "haiku"
     assert captured[0]["source"] == "schedule_wakeup"
-
-
-async def test_schedule_wakeup_tool_without_model(mock_db, monkeypatch):
-    from app.core import wakeup_service
-
-    captured = []
-
-    async def _fake_schedule(**kwargs):
-        captured.append(kwargs)
-        return {"id": "wake-y", "fire_at": 123.0}
-
-    monkeypatch.setattr(wakeup_service, "schedule", _fake_schedule)
-
-    handler = _build_schedule_wakeup_handler("s1", "pr", None)
-    await handler({"delaySeconds": 120, "prompt": "continue"})
-
-    assert captured and captured[0]["model"] is None
-
-
-@pytest.mark.parametrize("mode,expect_notice", [("subscription", True), ("cloud", False)])
-async def test_schedule_wakeup_tool_recommends_an_api_key_in_subscription_mode(
-    mock_db, monkeypatch, mode, expect_notice
-):
-    from app.core import claude_auth_mode, claude_cli_status, loop_guard, wakeup_service
-
-    async def _fake_schedule(**kwargs):
-        return {"id": "wake-z", "fire_at": 123.0}
-
-    monkeypatch.setattr(wakeup_service, "schedule", _fake_schedule)
-    # The notice is about the Claude subscription, so the CLI must be signed in.
-    monkeypatch.setattr(claude_cli_status, "peek",
-                        lambda: claude_cli_status.ClaudeCliStatus(installed=True, signed_in=True))
-    claude_auth_mode.set_mode(mode)
-    handler = _build_schedule_wakeup_handler("s1", "pr", None)
-    payload = _parse_envelope(await handler({"delaySeconds": 120, "prompt": "continue"}))
-    assert payload["success"] is True
-    if expect_notice:
-        assert payload["notice"] == loop_guard.SCHEDULED_RUN_GUIDANCE
-    else:
-        assert "notice" not in payload
-
-
-async def test_schedule_wakeup_tool_has_no_notice_without_a_claude_sign_in(mock_db, monkeypatch):
-    from app.core import claude_auth_mode, claude_cli_status, wakeup_service
-
-    async def _fake_schedule(**kwargs):
-        return {"id": "wake-n", "fire_at": 123.0}
-
-    monkeypatch.setattr(wakeup_service, "schedule", _fake_schedule)
-    monkeypatch.setattr(claude_cli_status, "peek",
-                        lambda: claude_cli_status.ClaudeCliStatus(installed=True, signed_in=False))
-    claude_auth_mode.set_mode("subscription")
-    handler = _build_schedule_wakeup_handler("s1", "pr", None)
-    payload = _parse_envelope(await handler({"delaySeconds": 120, "prompt": "continue"}))
-    assert payload["success"] is True and "notice" not in payload

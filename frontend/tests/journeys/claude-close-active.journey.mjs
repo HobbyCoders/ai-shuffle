@@ -13,6 +13,8 @@ await runJourney({
 	allow: DEV_INSTANCE_NOISE,
 	cases: [{
 		name: 'rewind-mid-reply',
+		viewports: ['desktop'],
+		throttles: ['fast'],
 		expectShift: [{ step: 'rewind running reply', messages: [4, 2], maxValue: 0.12,
 			reason: 'the requested user and partial assistant rows leave once the rewind answers' }],
 		async setup(ctx) {

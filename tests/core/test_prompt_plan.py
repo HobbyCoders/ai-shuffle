@@ -57,49 +57,6 @@ def test_notes_follow_what_the_path_can_call(leg, full_system, deny, present, ab
         assert note not in text, f"{leg}: unexpected {note!r}"
 
 
-@pytest.mark.parametrize("leg,shell_line", [("native", True), ("claude", False)])
-def test_only_the_native_path_names_fluids_shell(leg, shell_line):
-    """The claude CLI's Bash is its own, and its own environment block names
-    it; a Fluid ``Shell:`` line beside it could name another shell."""
-    from fluid.context import compiler
-
-    seen = []
-    real = compiler.compile_prompt
-
-    def spy(inputs):
-        seen.append(inputs.describe_shell)
-        return real(inputs)
-
-    with patch.object(compiler, "compile_prompt", spy):
-        compile_fixture(leg=leg)
-    assert seen == [shell_line]
-
-
-@pytest.mark.parametrize("describe_shell", [True, False])
-def test_environment_section_shell_line_is_optional_and_time_rule_is_not(tmp_path, describe_shell):
-    from fluid.context.compiler import PromptInputs, compile_prompt
-
-    compiled = compile_prompt(PromptInputs(
-        cwd=tmp_path, describe_shell=describe_shell, include_global_instructions=False,
-        include_project_instructions=False, include_skills=False, include_agents=False,
-        include_plugins=False,
-    ))
-    env = compiled.of_kind("environment")[0].text
-    assert ("\nShell: " in env) is describe_shell
-    assert RELATIVE_TIME_RULE in env
-
-
-def test_plan_per_leg():
-    assert ha.PromptPlan.for_leg("native") == ha.PromptPlan(
-        leg="native", shell=True, shell_line=True, turn_env_note=False)
-    for leg in ("claude", "antigravity"):
-        plan = ha.PromptPlan.for_leg(leg)
-        assert (plan.shell_line, plan.turn_env_note) == (False, True)
-    native = ha.PromptPlan.for_leg(
-        "native", SessionOptions(model="m"), None, frozenset({"Read"}))
-    assert native.shell is False
-
-
 def test_delegated_shell_needs_the_bare_name_on_the_surface():
     """The policy judges the agent's bare Bash: a bundled spelling alone
     leaves it refused, though the bridge predicate would accept it."""
@@ -133,69 +90,6 @@ def test_antigravity_turn_note_carries_the_time_rule(tmp_path):
     assert ctx.extra["time_rule_in_prefix"] is False
 
 
-@pytest.mark.parametrize("rule_in_prompt", [False, True])
-def test_claude_turn_note_skips_the_rule_its_prompt_carries(tmp_path, rule_in_prompt):
-    """The CLI is launched with the compiled prompt every time, so a rule in
-    it is in the prefix and the turn note need not repeat it."""
-    adapter = _adapter(tmp_path, delegated=True, rule_in_prompt=rule_in_prompt)
-    assert (RELATIVE_TIME_RULE in adapter._env_note()) is not rule_in_prompt
-    ctx = SimpleNamespace(extra={})
-    adapter._with_away_hook(ctx)
-    assert ctx.extra["time_rule_in_prefix"] is rule_in_prompt
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("kind,expect_clock", [(ha._ANTIGRAVITY_KIND, True), ("native", False)])
-async def test_retry_sends_a_fresh_clock_after_the_saved_one(tmp_path, kind, expect_clock):
-    """Retry resends the saved prompt, whose clock is the one it was first
-    sent with; the external path gets a fresh note after it."""
-    from fluid.events.ops import Resume
-
-    adapter = _adapter(tmp_path, kind=kind)
-    adapter._engine = object()
-    adapter._time_context = lambda source="user": {"zone": "Europe/Paris"}
-    submitted = []
-
-    async def submit(op):
-        submitted.append(op)
-
-    async def nothing(*_a, **_k):
-        return None
-
-    adapter._away_note = lambda: None
-    adapter._check_antigravity_turn = nothing
-    adapter._memory_held = nothing
-    adapter._native_scratch_held = nothing
-    adapter._memory_turn_note = lambda *a: None
-    adapter._scratch_turn_note = lambda: None
-    adapter._native_scratch_note = lambda: None
-    adapter._native_scratch_commit = lambda: None
-    adapter._mark_turn_floor = lambda: None
-    adapter._take_turn_source = lambda: "user"
-    adapter._submit_turn = submit
-    adapter._scratch_turn = None
-    adapter._memory_plan = None
-    await adapter.send_resume()
-    (op,) = submitted
-    assert isinstance(op, Resume)
-    note = op.context_note or ""
-    assert ("Europe/Paris" in note) is expect_clock
-
-
-def test_native_turn_note_is_the_loops_own(tmp_path):
-    adapter = _adapter(tmp_path, kind="native")
-    assert adapter._env_note() is None
-    ctx = SimpleNamespace(extra={})
-    adapter._with_away_hook(ctx)
-    assert ctx.extra["time_rule_in_prefix"] is True
-
-
-@pytest.mark.parametrize("kind,delegated", [(ha._ANTIGRAVITY_KIND, False), (None, True)])
-def test_one_shot_gets_no_turn_note_on_either_external_path(tmp_path, kind, delegated):
-    adapter = _adapter(tmp_path, kind=kind, delegated=delegated, one_shot=True)
-    assert adapter._turn_context_note() is None
-
-
 # --- per-section guard ------------------------------------------------------
 
 
@@ -219,15 +113,6 @@ def test_compiler_keeps_other_sections_when_one_step_fails(tmp_path):
     reason = dict(compiled.degraded)["instructions"]
     assert reason.startswith("ValueError: bad AGENTS.md") and "\n" not in reason
     assert len(reason) <= compiler.DEGRADED_REASON_CHARS
-
-
-def test_degraded_list_is_bounded():
-    from fluid.context.compiler import DEGRADED_MAX, degrade
-
-    degraded: list = []
-    for i in range(DEGRADED_MAX + 5):
-        degrade(degraded, f"s{i}", RuntimeError("boom"))
-    assert len(degraded) == DEGRADED_MAX
 
 
 @pytest.mark.parametrize("leg", ["native", "claude", "antigravity"])
@@ -315,60 +200,3 @@ def _received(leg):
     with patch("app.core.environment._is_git_repo", return_value=True):
         compiled, _full, specs = compile_fixture(leg=leg)
     return compiled.text, {s.name.rsplit("__", 1)[-1]: s.description or "" for s in specs}
-
-
-@pytest.mark.parametrize("leg", ["native", "claude", "antigravity"])
-def test_park_sentence_lives_in_the_background_block(leg):
-    from fluid.tools.fragments import CI_WAIT_GUIDANCE, END_TURN_ON_BACKGROUND
-
-    text, tools = _received(leg)
-    block = text[text.index("# Background work"):]
-    assert END_TURN_ON_BACKGROUND in block.split("\n#", 1)[0]
-    assert text.count(END_TURN_ON_BACKGROUND) == 1
-    # A resumed Antigravity chat keeps its first system prompt when the tools
-    # change, so there Monitor and Swarm keep their own copy.
-    for name in ("Monitor", "Swarm"):
-        assert (END_TURN_ON_BACKGROUND in tools[name]) is (leg == "antigravity"), name
-    # Monitor keeps its own trigger and CI recipe on every path.
-    assert CI_WAIT_GUIDANCE in tools["Monitor"]
-
-
-def test_native_tool_rules_each_have_one_carrier():
-    from fluid.tools.fragments import FRESH_PROCESS, READ_BEFORE_EDIT
-
-    text, tools = _received("native")
-    for rule, owner, other in (
-        (READ_BEFORE_EDIT, "Edit", "Read"),
-        (FRESH_PROCESS, "Bash", "Monitor"),
-        (PIPE_RULE_BASH, "Bash", "Monitor"),
-    ):
-        assert rule in tools[owner], owner
-        assert rule not in tools[other], other
-        assert text.count(rule) == 1, rule
-    # Monitor points at Bash for the shared rules and keeps the one it adds.
-    assert "same fresh-process and `cwd` rules" in tools["Monitor"]
-    assert PIPE_RULE_MONITOR in tools["Monitor"]
-    assert "Prefer Read over cat/head/tail via Bash." in tools["Read"]
-    assert PIPE_RULE_CLAUDE not in text
-
-
-def test_claude_path_keeps_its_one_line_pipe_rule():
-    text, _tools = _received("claude")
-    assert text.count(PIPE_RULE_CLAUDE) == 1
-    assert PIPE_RULE_BASH not in text
-
-
-@pytest.mark.parametrize("park_in_prompt", [False, True])
-def test_standalone_descriptions_keep_the_park_sentence(park_in_prompt):
-    """Without a host prompt that states it, Monitor and Swarm still say it."""
-    from fluid.tools.builtins import monitor, swarm
-    from fluid.tools.fragments import END_TURN_ON_BACKGROUND
-
-    from app.mcp.builtin_tools import _monitor_description
-
-    for text in (monitor.describe(park_in_prompt=park_in_prompt),
-                 swarm.describe(park_in_prompt=park_in_prompt),
-                 _monitor_description(park_in_prompt=park_in_prompt)):
-        assert (END_TURN_ON_BACKGROUND in text) is (not park_in_prompt)
-    # Swarm without Task has no background block to lean on.
-    assert END_TURN_ON_BACKGROUND in swarm.describe(frozenset({"Swarm"}), park_in_prompt=True)

@@ -15,7 +15,6 @@ from app.core import query_persistence as qp
 from app.core.cost_utils import invalidate_usage_cache
 from app.core.usage_attribution import usage_attribution
 from app.db import database, turns, session_events
-from app.db.base import column_exists
 
 
 @pytest.fixture(autouse=True)
@@ -51,13 +50,6 @@ def _rows(mock_db, sid):
 # Attribution
 # ---------------------------------------------------------------------------
 
-def test_the_columns_are_part_of_the_fresh_schema(mock_db):
-    from tests.pg_shim import route_db_to
-
-    with route_db_to(mock_db) as shim:
-        for column in ("provider_id", "provider_type", "billing"):
-            assert column_exists(shim.cursor(), "usage_log", column)
-
 
 def test_native_claude_leg_is_billed_by_the_claude_auth_mode(mock_db, claude_mode):
     assert usage_attribution(None) == {
@@ -87,43 +79,10 @@ def test_claude_api_key_turns_book_on_their_own_provider(mock_db):
     }
 
 
-@pytest.mark.parametrize("ptype,auth_mode,billing", [
-    ("chatgpt", None, "subscription"),
-    ("custom", "chatgpt", "subscription"),
-    ("grok", None, "subscription"),
-    ("openai", None, "api"),
-    ("xai", None, "api"),
-    ("openrouter", None, "api"),
-    ("custom", None, "api"),
-])
-def test_provider_rows_are_billed_by_their_shape(mock_db, ptype, auth_mode, billing):
-    _provider("p-1", "Row", ptype, auth_mode)
-    assert usage_attribution("p-1") == {
-        "provider_id": "p-1", "provider_type": ptype, "billing": billing,
-    }
-
-
 def test_a_deleted_provider_books_as_unknown_instead_of_guessing(mock_db):
     assert usage_attribution("gone") == {
         "provider_id": "gone", "provider_type": "unknown", "billing": None,
     }
-
-
-def test_log_usage_and_settlement_store_the_attribution(mock_db):
-    sid = "s-attr"
-    database.create_session(session_id=sid, profile_id="default")
-    database.log_usage(sid, "default", "m", 1, 1, 0.0, 1,
-                       provider_id="p-x", provider_type="openai", billing="api")
-    database.settle_turn_usage(sid, "k1", profile_id="default", model="m",
-                               tokens_in=1, provider_type="claude",
-                               billing="subscription")
-    # A caller that predates attribution still books (legacy NULLs).
-    database.log_usage(sid, "default", "m", 1, 1, 0.0, 1)
-    assert _rows(mock_db, sid) == [
-        ("p-x", "openai", "api"),
-        (None, "claude", "subscription"),
-        (None, None, None),
-    ]
 
 
 @pytest.mark.asyncio

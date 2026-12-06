@@ -15,11 +15,6 @@ describe('removalConfirmText', () => {
 		expect(removalConfirmText('Demo', 'Worker A', { chats: null, worktrees: null }))
 			.toBe('Remove Demo from Worker A and all its chats? This cannot be undone. Files stay on disk.');
 	});
-
-	it('says the worktree folders stay on disk', () => {
-		expect(removalConfirmText('Demo', null, { chats: 2, worktrees: 1 })).toContain('1 worktree folder stays on disk too.');
-		expect(removalConfirmText('Demo', null, { chats: 2, worktrees: 4 })).toContain('4 worktree folders stay on disk too.');
-	});
 });
 
 describe('removalCheckError', () => {

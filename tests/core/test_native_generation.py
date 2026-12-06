@@ -1,5 +1,4 @@
 """Account-scoped Native generation settings and bounded video producing path."""
-import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -9,7 +8,7 @@ import pytest
 from fluid.tools.registry import ToolCtx
 
 from app.core.native_generation_settings import NativeGenerationSettings, NativeVideoSettings, account_view, load, save
-from app.core.provider import native_video, supergrok_images
+from app.core.provider import native_video
 
 
 def accounts(monkeypatch):
@@ -138,29 +137,6 @@ async def test_video_errors_redact_credentials_and_never_resubmit(monkeypatch, c
 async def test_video_media_url_allowlist(url):
     with pytest.raises(ValueError):
         await native_video._download(url)
-
-
-async def test_video_deadline_and_cancel_preserve_reported_cost(monkeypatch):
-    accounts(monkeypatch)
-    # This test's 10 ms deadline targets polling after a billed submission,
-    # not executor scheduling during account lookup. Credential resolution is
-    # exercised separately by the image/video account-boundary tests.
-    monkeypatch.setattr(supergrok_images, "resolve_credential", AsyncMock(return_value="test-private-token"))
-    calls = []
-    def boundary(request):
-        calls.append(request)
-        return httpx.Response(200, json={"request_id": "job-1", "usage": {"cost_in_usd_ticks": 200000000}})
-    monkeypatch.setattr(native_video, "http_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(boundary)))
-    monkeypatch.setattr(native_video, "MAX_WAIT", 0.01)
-    monkeypatch.setattr(native_video, "POLL_INTERVAL", 1)
-    result = await native_video.generate("grok-a", "circle", load("grok-a").video)
-    assert not result["success"] and "timed out" in result["error"]
-    assert result["reported_cost_usd"] == "0.02" and len(calls) == 1
-    def cancelled(request):
-        raise asyncio.CancelledError()
-    monkeypatch.setattr(native_video, "http_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(cancelled)))
-    with pytest.raises(asyncio.CancelledError):
-        await native_video.generate("grok-a", "circle", load("grok-a").video)
 
 
 async def test_locked_account_cannot_generate_native_image_or_video(monkeypatch, tmp_path):

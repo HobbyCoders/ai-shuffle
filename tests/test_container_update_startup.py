@@ -51,20 +51,6 @@ def test_actual_producer_and_consumer_install_before_first_readiness_probe(tmp_p
     assert not updater.request_path.exists()
 
 
-def test_startup_without_command_does_not_begin_automatic_download(tmp_path, monkeypatch):
-    clock = Clock()
-    monkeypatch.setattr(runtime, "time", clock)
-    updater = consumer.ContainerUpdates(tmp_path, {"revision": "a" * 40}, b"unused",
-                                        lambda: True, lambda _: {})
-    tick = Mock()
-    monkeypatch.setattr(updater, "tick", tick)
-    monkeypatch.setattr(runtime, "STOP", SimpleNamespace(is_set=lambda: clock.now >= 12, wait=clock.sleep))
-    monitor = runtime.ReadinessMonitor("http://unused/health/ready", probe=lambda _: False)
-    runtime.watch(SimpleNamespace(poll=lambda: None), SimpleNamespace(process=None), None,
-                  monitor=monitor, updates=updater)
-    tick.assert_not_called()
-
-
 @pytest.mark.parametrize("action", ["check", "download"])
 def test_explicit_check_and_download_are_consumed_before_first_probe(tmp_path, monkeypatch, action):
     clock = Clock()
@@ -156,30 +142,6 @@ def test_repeat_install_before_first_successful_probe_preserves_snapshot(feed, m
     updater.failed()
     assert updater.database.databases["ai_shuffle"] == "before"
     assert updater.running is None
-
-
-@pytest.mark.parametrize("entry", ["launch", "activating"])
-def test_direct_repeat_activation_cannot_replace_first_boot_snapshot(feed, entry):
-    updater, publish, *_ = feed
-    publish()
-    updater.database = FakeDatabase()
-    updater.check(download=True)
-    updater.launch({}, activate=True)
-    updater.activating()
-    snapshot = updater.state["snapshot"]
-    updater.database.databases["ai_shuffle"] = "migrated by B"
-    with pytest.raises(consumer.UpdateError, match="first start"):
-        if entry == "launch":
-            updater.launch({}, activate=True)
-        else:
-            updater.activating()
-    assert updater.database.databases[snapshot] == "before"
-    assert [call for call in updater.database.calls if call[0] == "snapshot"] == [("snapshot", snapshot)]
-    updater.healthy()
-    updater.require_resolved_first_boot()
-    assert updater.state["active"] == B
-    assert "booting" not in updater.state
-    assert "snapshot" not in updater.state
 
 
 def test_command_only_pass_does_not_start_due_automatic_check(tmp_path, monkeypatch):

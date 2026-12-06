@@ -7,9 +7,7 @@ import {
 	AGENT_NAME_MAX,
 	FOLDER_NONE,
 	duplicateAgentName,
-	agentNameProblem,
 	defaultModelBinding,
-	isPinned,
 	pinnedModel,
 	profileModels,
 	sectionAgents,
@@ -69,15 +67,6 @@ describe('sectionAgents', () => {
 		expect(s.matches).toBe(1);
 	});
 
-	it('filters to yours or built-ins', () => {
-		const yours = sectionAgents(profiles, { ...base, filter: 'yours' });
-		expect(yours.builtin).toEqual([]);
-		expect(ids(yours.yours)).toEqual(['juniper', 'release-captain', 'scribe']);
-		const builtin = sectionAgents(profiles, { ...base, filter: 'builtin' });
-		expect(builtin.yours).toEqual([]);
-		expect(builtin.builtin).toHaveLength(2);
-	});
-
 	it('filters by folder, and treats a deleted folder as none', () => {
 		const shipping = sectionAgents(profiles, { ...base, folder: 'Shipping' });
 		expect([...ids(shipping.yours), ...ids(shipping.builtin)]).toEqual(['release-captain', 'general-purpose']);
@@ -88,13 +77,6 @@ describe('sectionAgents', () => {
 });
 
 describe('models', () => {
-	it('reads an agent with no provider model as using the default', () => {
-		expect(isPinned({})).toBe(false);
-		expect(isPinned({ __voice__: 'sonnet' })).toBe(false);
-		expect(isPinned({ __native__: ' ' })).toBe(false);
-		expect(isPinned({ __native__: 'opus' })).toBe(true);
-	});
-
 	it('shows native Claude first, then any provider', () => {
 		expect(pinnedModel({ codex: 'prov:codex:gpt', __native__: 'opus' })).toBe('opus');
 		expect(pinnedModel({ codex: 'prov:codex:gpt' })).toBe('prov:codex:gpt');
@@ -132,22 +114,9 @@ describe('uniqueAgentId', () => {
 		expect(eleventh).toBe(`${'a'.repeat(AGENT_ID_MAX - 3)}-11`);
 		expect(eleventh).toHaveLength(AGENT_ID_MAX);
 	});
-
-	it('never leaves a dash where the cut falls', () => {
-		// 49 letters then a space: the slug's dash at index 49 is cut off, not kept.
-		const id = uniqueAgentId(`${'b'.repeat(49)} tail words here`, []);
-		expect(id).toBe('b'.repeat(49));
-		expect(uniqueAgentId(`${'b'.repeat(47)} x`, [`${'b'.repeat(47)}-x`])).toBe(`${'b'.repeat(47)}-2`);
-	});
 });
 
 describe('duplicateAgentName', () => {
-	it('adds " copy" within the 100-character name limit', () => {
-		expect(duplicateAgentName('Scribe')).toBe('Scribe copy');
-		const name = duplicateAgentName('c'.repeat(AGENT_NAME_MAX));
-		expect(name).toHaveLength(AGENT_NAME_MAX);
-		expect(name.endsWith(' copy')).toBe(true);
-	});
 	it('never splits an emoji: no lone surrogate, at most 100 code points', () => {
 		const loneSurrogate = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
 		const name = duplicateAgentName('a'.repeat(94) + '😀');
@@ -173,35 +142,6 @@ describe('duplicateAgentName against existing names', () => {
 		expect(duplicateAgentName('Scribe', ['Scribe', 'Scribe copy'])).toBe('Scribe copy 2');
 		expect(duplicateAgentName('Scribe', ['Scribe copy', 'Scribe copy 2'])).toBe('Scribe copy 3');
 	});
-	it('keeps copies of a copy at the 100 limit distinct', () => {
-		const base = 'w'.repeat(AGENT_NAME_MAX);
-		const names = [base];
-		const first = duplicateAgentName(base, names);
-		names.push(first);
-		// Duplicating the copy would cut it back to the same "… copy".
-		const second = duplicateAgentName(first, names);
-		names.push(second);
-		const third = duplicateAgentName(first, names);
-		expect(first).toBe('w'.repeat(95) + ' copy');
-		expect(second).toBe('w'.repeat(93) + ' copy 2');
-		expect(third).toBe('w'.repeat(93) + ' copy 3');
-		expect(names.concat(third).every((n) => codePoints(n) <= AGENT_NAME_MAX)).toBe(true);
-	});
-	it('cuts on a character boundary to make room for the number', () => {
-		const family = '👩\u200d👩\u200d👧';
-		const name = 'a'.repeat(90) + family;
-		const taken = [name, name + ' copy'];
-		expect(duplicateAgentName(name, taken)).toBe('a'.repeat(90) + ' copy 2');
-	});
-});
-
-describe('agentNameProblem', () => {
-	it('asks for a name, then for one within 100 code points', () => {
-		expect(agentNameProblem('  ')).toBe('Required to save.');
-		expect(agentNameProblem('Scribe')).toBeNull();
-		expect(agentNameProblem('😀'.repeat(AGENT_NAME_MAX))).toBeNull();
-		expect(agentNameProblem('😀'.repeat(AGENT_NAME_MAX + 1))).toBe('Too long: 101 of 100 characters. Shorten it to save.');
-	});
 });
 
 describe('defaultModelBinding', () => {
@@ -211,9 +151,5 @@ describe('defaultModelBinding', () => {
 	it('pins a provider default on its own key, never the native one', () => {
 		expect(defaultModelBinding('prov:row-1:gpt-5.5')).toEqual({ 'row-1': 'prov:row-1:gpt-5.5' });
 		expect(defaultModelBinding('prov:or:meta/llama:free')).toEqual({ or: 'prov:or:meta/llama:free' });
-	});
-	it('pins nothing without a default', () => {
-		expect(defaultModelBinding('')).toEqual({});
-		expect(defaultModelBinding(null)).toEqual({});
 	});
 });

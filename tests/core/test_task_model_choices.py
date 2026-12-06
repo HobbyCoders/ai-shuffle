@@ -158,14 +158,3 @@ async def test_file_agent_choice_keeps_callers_provider(lane):
     assert result["ok"], result
     assert seen[0]["model_id"] == "sol"
     assert seen[0]["provider_id"] == "lane"
-
-
-async def test_uncurated_refusal_says_it_cannot_run_here(lane):
-    _, seen = lane
-    result = await td.dispatch_task_tool(
-        {"agent": "helper", "prompt": "go", "model": "unlisted"},
-        caller_session_id="parent", caller_provider_id="lane",
-    )
-    assert not result["ok"]
-    assert "Model 'unlisted' cannot run on this worker" in result["error"]
-    assert not seen

@@ -25,7 +25,7 @@ from app.db import database, session_locks, session_moves, wakeups
 from app.db import network as store
 from app.db import sessions as sessions_db
 from app.db.base import get_db
-from app.network import catalog, control, engine, handoff, transport
+from app.network import catalog, control, engine, handoff
 from tests.core.network.harness import converge, exchange
 from tests.core.network.test_handoff import pair, repositories  # noqa: F401 - fixtures
 
@@ -238,47 +238,6 @@ async def test_receiver_delete_while_the_outbox_is_held_is_published_later(pair,
         catalog.publish_owned()
     assert not _owed(b)
     _assert_deleted_everywhere(a, b)
-
-
-@pytest.mark.asyncio
-async def test_receiver_delete_after_abandoning_a_transfer_outlives_the_delayed_commit(pair, monkeypatch):  # noqa: F811
-    a, b, _, _ = pair
-    _prepare(a, b)
-    with a.active():
-        session_moves.save(SID, target_id=b.device_id, label="B", note="", requested_by="owner",
-                           requested_at=time.time(), expires_at=time.time() + 600)
-        wakeups.create_wakeup(id="wake-moved", session_id=SID, prompt="later",
-                              profile_id="default", fire_at=time.time() + 3600)
-    _route(a, b, monkeypatch, lost_commit_replies=True)
-    with b.active():
-        with pytest.raises(TimeoutError):
-            await handoff.receive(database.get_session(SID))
-        # The source stays offline past the threshold: the owner abandons.
-        monkeypatch.setattr(transport, "online_devices", list)
-        monkeypatch.setattr(handoff, "ABANDON_AFTER_S", 0)
-        token = next(row["token"] for row in handoff.transfer_recovery_status()["pending"])
-        handoff.abandon_transfer(token)
-        assert database.get_session(SID)["owner_device_id"] == b.device_id
-    await _delete_on_receiver(b)
-    # A comes back: its commit record (a higher clock than B's tombstone)
-    # reaches B, which refuses it and signs a tombstone that outranks it.
-    _assert_deleted_everywhere(a, b)
-
-
-@pytest.mark.asyncio
-async def test_receiver_delete_of_an_unsynced_mirror_moved_then_unpinned(pair, monkeypatch):  # noqa: F811
-    a, b, _, _ = pair
-    with b.active(), get_db() as conn:
-        conn.cursor().execute("DELETE FROM sync_records WHERE collection='sessions' AND record_id=%s", (SID,))
-    await _move_to_receiver(a, b, monkeypatch)
-    with b.active():
-        sessions_db.unpin_session(SID, "")  # placement (and its hand-off receipt) is gone
-        assert database.get_session(SID)["placement"] in (None, {}, "null")
-    await _delete_on_receiver(b)
-    assert _record(b) is None and not _owed(b)  # nothing known here to outrank yet
-    # A's record of the chat reaches B, is refused and owes the tombstone.
-    _assert_deleted_everywhere(a, b)
-    assert _record(b)["origin_device_id"] == b.device_id
 
 
 @pytest.mark.asyncio

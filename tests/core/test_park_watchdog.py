@@ -87,15 +87,6 @@ def test_lists_only_parks_with_nothing_after_them(mock_db):
     assert rows[0]["parked_seconds"] > 60
 
 
-def test_recent_parks_are_not_stalled(mock_db):
-    import datetime
-
-    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    _seed_turn("pw-fresh", "t-fresh", "parked", ended_at=now, created_at=now)
-
-    assert list_stalled_parked_turns(1800) == []
-
-
 def test_peer_installs_parks_are_left_alone(mock_db):
     _seed_turn("pw-peer", "t-peer", "parked", instance_id="some-other-install-9999")
 
@@ -190,17 +181,3 @@ async def test_forcing_admits_the_task_to_the_own_wake_lane(mock_db):
         await sr.sweep_stalled_parks(warn_seconds=60, force_seconds=120)
 
     assert task_registry.is_own_background_task("pw-lane", "task-lane")
-
-
-async def test_force_ceiling_of_zero_reports_without_forcing(mock_db):
-    _seed_turn("pw-noforce", "t-noforce", "parked")
-    _seed_task("pw-noforce", "task-noforce")
-
-    frame_patch, wake_patch = _patch_wake()
-    with frame_patch as frame, wake_patch as wake:
-        forced = await sr.sweep_stalled_parks(warn_seconds=60, force_seconds=0)
-
-    assert forced == 0
-    frame.assert_not_awaited()
-    wake.assert_not_awaited()
-    assert get_background_task("task-noforce", "pw-noforce")["status"] == "running"

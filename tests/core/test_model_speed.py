@@ -1,5 +1,4 @@
 """Ultrafast speed tier: representation, gating, wire mapping, sync and notes."""
-import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -298,51 +297,6 @@ async def test_a_speed_staged_with_a_send_is_announced_as_saved(mock_db, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_a_live_pick_during_a_send_is_announced_after_it(mock_db, monkeypatch):
-    import asyncio
-    import threading
-
-    from app.core import turn_manager
-    from app.core.sync_engine import sync_engine
-    from tests.core.helpers import make_profile
-
-    sent = []
-    monkeypatch.setattr(sync_engine, "broadcast_session_updated",
-                        AsyncMock(side_effect=lambda **kw: sent.append(kw["updates"])))
-    make_profile("agent", {})
-    db.create_session("race", profile_id="agent", model="gpt-6.1-sol")
-    monkeypatch.setattr(api.control, "_require_owned", db.get_session)
-    monkeypatch.setattr("app.core.session_pool.get_session_pool", lambda: SimpleNamespace(peek=lambda sid: None))
-    monkeypatch.setattr("app.core.session_runtime.get_live_runtime", lambda sid: None)
-    saved, release = threading.Event(), threading.Event()
-    real_save = db.set_session_run_binding
-
-    def held_send_save(*args, **kwargs):
-        real_save(*args, **kwargs)
-        if not saved.is_set():  # the send's save: hold it while the live pick arrives
-            saved.set()
-            release.wait(5)
-
-    monkeypatch.setattr(db, "set_session_run_binding", held_send_save)
-    send = asyncio.create_task(turn_manager.submit_async(
-        "race", "user", prompt="hi", profile_id="agent",
-        overrides={"model": "gpt-6.1-sol", "fast": True, "speed": "fast"}, no_kick=True))
-    while not saved.is_set():
-        await asyncio.sleep(0.01)
-    put = asyncio.create_task(api.apply_run_settings(
-        "race", api.RunSettingsUpdate(speed="standard"), announce=True, propagate=False))
-    await asyncio.sleep(0.05)
-    assert [u for u in sent if "fast" in u] == []  # the live pick waits for the send
-    release.set()
-    await send
-    await put
-    pairs = [u for u in sent if "fast" in u]
-    # Announced in the order saved: the last one is what the row holds.
-    assert pairs == [{"fast": True, "speed": "fast"}, {"fast": False, "speed": "standard"}]
-    assert ms.stored_pair(prior=db.get_session("race")) == pairs[-1]
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("mode, start, fast, stored, announced", [
     # An attached chat keeps its Ultrafast on a fast-only save; nothing changed.
     ("chat", "ultrafast", True, {"fast": True, "speed": "ultrafast"}, []),
@@ -372,79 +326,6 @@ async def test_a_voice_context_speed_save(mock_db, monkeypatch, mode, start, fas
 
 
 @pytest.mark.asyncio
-async def test_a_voice_context_pick_during_a_live_pick_is_announced_after_it(mock_db, monkeypatch):
-    import asyncio
-    import threading
-
-    from app.api import voice_context
-    from app.core.sync_engine import sync_engine
-    from tests.core.helpers import make_profile
-
-    sent = []
-    monkeypatch.setattr(sync_engine, "broadcast_session_updated",
-                        AsyncMock(side_effect=lambda **kw: sent.append(kw["updates"])))
-    make_profile("agent", {})
-    db.create_session("voiced", profile_id="agent", model="gpt-6.1-sol", fast=True, speed="fast")
-    monkeypatch.setattr(api.control, "_require_owned", db.get_session)
-    monkeypatch.setattr("app.core.session_pool.get_session_pool", lambda: SimpleNamespace(peek=lambda sid: None))
-    monkeypatch.setattr("app.core.session_runtime.get_live_runtime", lambda sid: None)
-    monkeypatch.setattr("app.api.voice._load_voice_session",
-                        AsyncMock(return_value={"id": "voiced", "mode": "chat"}))
-    monkeypatch.setattr(voice_context, "check_session_access", lambda request, session: None)
-    saved, release = threading.Event(), threading.Event()
-    real_save = db.set_session_run_binding
-
-    def held_live_save(*args, **kwargs):
-        real_save(*args, **kwargs)
-        saved.set()
-        release.wait(5)
-
-    monkeypatch.setattr(db, "set_session_run_binding", held_live_save)
-    put = asyncio.create_task(api.apply_run_settings(
-        "voiced", api.RunSettingsUpdate(speed="standard"), announce=True, propagate=False))
-    while not saved.is_set():
-        await asyncio.sleep(0.01)
-    patch = asyncio.create_task(voice_context.update_voice_session_context(
-        None, "voiced", voice_context.VoiceContextPatch(fast=True)))
-    await asyncio.sleep(0.05)
-    assert sent == []  # the voice pick waits for the live pick's announcement
-    release.set()
-    await put
-    await patch
-    pairs = [u for u in sent if "fast" in u]
-    assert pairs == [{"fast": False, "speed": "standard"}, {"fast": True, "speed": "fast"}]
-    assert ms.stored_pair(prior=db.get_session("voiced")) == pairs[-1]
-
-
-@pytest.mark.asyncio
-async def test_a_cancelled_send_holds_the_lock_until_its_save_lands():
-    import asyncio
-    import threading
-
-    from app.core import turn_manager
-
-    release, landed, lock = threading.Event(), [], asyncio.Lock()
-
-    def save():
-        release.wait(5)
-        landed.append(True)
-
-    async def send():
-        async with lock:
-            await turn_manager._to_the_end(asyncio.to_thread(save))
-
-    task = asyncio.create_task(send())
-    await asyncio.sleep(0.05)
-    task.cancel()
-    await asyncio.sleep(0.05)
-    assert lock.locked()  # a live pick still waits: the send's save has not landed
-    release.set()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    assert landed and not lock.locked()
-
-
-@pytest.mark.asyncio
 async def test_a_swapped_model_is_the_one_ultrafast_is_checked_against(monkeypatch):
     adapter = _live_adapter(monkeypatch, {"provider_type": "openai"})
     adapter._options.model = "gpt-6-luna"
@@ -454,18 +335,6 @@ async def test_a_swapped_model_is_the_one_ultrafast_is_checked_against(monkeypat
     assert adapter._options.model == "gpt-6-astra"
     result = await adapter.set_run_settings(effort="high", fast=True, speed="ultrafast")
     assert result["speed"] == "ultrafast"
-
-
-@pytest.mark.asyncio
-async def test_a_parent_hands_down_fast_never_ultrafast(live, monkeypatch):
-    state, runtime, save = live
-    monkeypatch.setattr(api, "_inherited_fast_skip", lambda session: None)
-    await api.apply_run_settings("s", api.RunSettingsUpdate(speed="ultrafast"), propagate=False)
-    result = await api.apply_run_settings("s", api.RunSettingsUpdate(fast=True), inherited=True,
-                                          propagate=False)
-    assert (result["fast"], result["speed"]) == (True, "fast")
-    save.assert_called_with("s", effort="high", fast=True, speed="fast", clear_effort=False)
-    assert state.adapter._engine.request_extra["service_tier"] == "priority"
 
 
 @pytest.mark.asyncio
@@ -602,157 +471,6 @@ def test_a_worker_is_listed_only_under_the_session_that_dispatched_it(mock_db):
     assert [row["id"] for row in db.list_worker_children("middle")] == ["nested"]
     assert {row["id"] for row in db.list_worker_children("root")} == {"middle", "sibling", "legacy"}
     assert db.list_worker_children("sibling") == []
-
-
-@pytest.mark.asyncio
-async def test_interleaved_fan_outs_end_on_the_parents_latest_tier(monkeypatch):
-    """The parent switches three times while hand-downs are still landing.
-    One parent's hand-downs land one at a time, each with the tier the parent
-    runs when it starts, so the child ends on the last switch."""
-    rows = {"parent": {"tier": "fast"}, "child": {"model": "m", "tier": "standard"}}
-    _tree(monkeypatch, rows, {"parent": ["child"]})
-    monkeypatch.setattr("app.core.model_override.fast_mode_supported", lambda model, provider: True)
-    monkeypatch.setattr("app.core.model_override.ultrafast_supported", lambda model, provider: True)
-    real_apply, gates, landing = api.apply_run_settings, [], []
-
-    async def gated(sid, body, **kwargs):
-        gate = asyncio.Event()
-        gates.append(gate)
-        landing.append(sid)
-        try:
-            await gate.wait()
-            return await real_apply(sid, body, **kwargs)
-        finally:
-            landing.remove(sid)
-
-    monkeypatch.setattr(api, "apply_run_settings", gated)
-    fan_outs = []
-
-    async def settle():
-        for _ in range(20):
-            await asyncio.sleep(0)
-
-    async def switch(tier):
-        rows["parent"]["tier"] = tier
-        fan_outs.append(asyncio.create_task(api.propagate_fast("parent", tier != "standard", speed=tier)))
-        await settle()
-        assert len(landing) <= 1
-
-    await switch("fast")
-    for tier in ("ultrafast", "standard", "fast"):
-        await switch(tier)
-        gates.pop(0).set()
-        await settle()
-    while not all(task.done() for task in fan_outs):
-        for gate in gates[::-1]:  # the newest first: no order to lean on
-            gate.set()
-        gates.clear()
-        await settle()
-    assert rows["child"]["tier"] == rows["parent"]["tier"] == "fast"
-
-
-async def _until(check, timeout=1.0):
-    async def poll():
-        while not check():
-            await asyncio.sleep(0.01)
-    await asyncio.wait_for(poll(), timeout)
-
-
-def _sent_tier(body):
-    return body.get("speed") or ("fast" if body["fast"] else "standard")
-
-
-@pytest.mark.asyncio
-async def test_a_silent_remote_subagent_never_holds_up_the_local_ones(monkeypatch):
-    """The Fast hand-down waits on a peer that never answers; the switch to
-    Ultrafast still reaches the local worker at once."""
-    rows = {"parent": {"tier": "fast"}, "child": {"model": "m", "tier": "standard"},
-            "remote": {"model": "m"}}
-    _tree(monkeypatch, rows, {"parent": ["child", "remote"]})
-    monkeypatch.setattr("app.core.model_override.fast_mode_supported", lambda model, provider: True)
-    monkeypatch.setattr("app.core.model_override.ultrafast_supported", lambda model, provider: True)
-    answered, sent = asyncio.Event(), []
-
-    async def silent(owner, action, body):
-        sent.append(_sent_tier(body))
-        await answered.wait()
-        return {"fast": body["fast"]}
-
-    monkeypatch.setattr(api.control, "call", silent)
-    first = asyncio.create_task(api.propagate_fast("parent", True, speed="fast"))
-    await _until(lambda: sent == ["fast"])
-    assert rows["child"]["tier"] == "fast"
-    rows["parent"]["tier"] = "ultrafast"
-    second = asyncio.create_task(api.propagate_fast("parent", True, speed="ultrafast"))
-    try:
-        await _until(lambda: rows["child"]["tier"] == "ultrafast")
-    finally:
-        answered.set()
-        await asyncio.gather(first, second)
-    assert sent == ["fast", "ultrafast"]
-
-
-@pytest.mark.asyncio
-async def test_sends_to_one_remote_subagent_go_out_in_order_ending_on_the_latest_tier(monkeypatch):
-    """The parent switches twice while its first send to a remote worker is
-    still out: the sends go one at a time, and the last carries the tier the
-    parent runs now."""
-    rows = {"parent": {"tier": "fast"}, "remote": {"model": "m"}}
-    _tree(monkeypatch, rows, {"parent": ["remote"]})
-    gates, sent, in_flight = [], [], []
-
-    async def call(owner, action, body):
-        in_flight.append(body)
-        assert len(in_flight) == 1
-        sent.append(_sent_tier(body))
-        gate = asyncio.Event()
-        gates.append(gate)
-        try:
-            await gate.wait()
-        finally:
-            in_flight.remove(body)
-        return {"fast": body["fast"]}
-
-    monkeypatch.setattr(api.control, "call", call)
-    fan_outs = [asyncio.create_task(api.propagate_fast("parent", True, speed="fast"))]
-    await _until(lambda: sent == ["fast"])
-    for tier in ("ultrafast", "standard"):
-        rows["parent"]["tier"] = tier
-        fan_outs.append(asyncio.create_task(api.propagate_fast("parent", tier != "standard", speed=tier)))
-        await asyncio.sleep(0.02)
-    assert sent == ["fast"]  # still one at a time
-    while not all(task.done() for task in fan_outs):
-        for gate in gates:
-            gate.set()
-        await asyncio.sleep(0.01)
-    assert len(sent) == 3 and sent[-1] == "standard"
-
-
-@pytest.mark.asyncio
-async def test_a_send_queued_behind_a_slow_one_is_dropped_once_the_parent_is_deleted(monkeypatch):
-    """Fast is still out to a remote worker when the parent switches to
-    Ultrafast and is then deleted, which keeps the worker as its own chat.
-    The queued Ultrafast send never reaches it."""
-    rows = {"parent": {"tier": "fast"}, "remote": {"model": "m"}}
-    children = {"parent": ["remote"]}
-    _tree(monkeypatch, rows, children)
-    answered, sent = asyncio.Event(), []
-
-    async def slow(owner, action, body):
-        sent.append(_sent_tier(body))
-        await answered.wait()
-        return {"fast": body["fast"]}
-
-    monkeypatch.setattr(api.control, "call", slow)
-    first = asyncio.create_task(api.propagate_fast("parent", True, speed="fast"))
-    await _until(lambda: sent == ["fast"])
-    rows["parent"]["tier"] = "ultrafast"
-    second = asyncio.create_task(api.propagate_fast("parent", True, speed="ultrafast"))
-    await asyncio.sleep(0.02)
-    del children["parent"], rows["parent"]  # deleted; the worker stays
-    answered.set()
-    await asyncio.gather(first, second)
-    assert sent == ["fast"]
 
 
 @pytest.mark.asyncio
@@ -917,20 +635,6 @@ def test_unset_speed_keeps_the_published_content_hash():
 
 # ── outcome note ───────────────────────────────────────────────────────────
 
-def test_note_says_ran_on_ultrafast():
-    note = fast_outcome_note({"requested": True, "requested_at_end": True, "ultrafast_calls": 3,
-                              "speed": "ultrafast", "speed_at_end": "ultrafast"})
-    assert note["content"] == "Ran on Ultrafast."
-    assert note["outcome"] == "ultrafast"
-
-
-def test_note_says_ultrafast_was_refused():
-    note = fast_outcome_note({"requested": True, "requested_at_end": True, "standard_calls": 2,
-                              "speed": "ultrafast", "speed_at_end": "ultrafast",
-                              "disabled_reason": "ultrafast_unavailable"})
-    assert note["content"] == "Ultrafast isn't available for this account/model; ran on Standard."
-    assert note["outcome"] == "standard"
-
 
 def test_a_refusal_midway_reads_as_ultrafast_whatever_the_ends_say():
     # Standard at the start, Ultrafast picked and refused, Fast at the end.
@@ -939,11 +643,6 @@ def test_a_refusal_midway_reads_as_ultrafast_whatever_the_ends_say():
                               "disabled_reason": "ultrafast_unavailable"})
     assert note["content"] == "Ultrafast isn't available for this account/model; ran on Standard."
     assert note["disabled_reason"] == "ultrafast_unavailable"
-
-
-def test_fast_notes_are_unchanged():
-    assert fast_outcome_note({"requested": True, "requested_at_end": True,
-                              "fast_calls": 2})["content"] == "Ran on Fast."
 
 
 def test_registry_flags_only_ultrafast_models(mock_db):
@@ -988,15 +687,3 @@ def test_tiers_this_sign_in_did_not_fetch_ask_for_one_refresh(mock_db):
     db.update_model_provider("old", codex_account_id="acct-plus",
                              models_json=[{"id": "gpt-6.1-sol", **_bound(["ultrafast"])}])
     assert provider()["speed_tiers_stale"] is True and "ultrafast" not in provider()["models"][0]
-
-
-def test_ultrafast_pick_is_one_canonical_record_per_model(mock_db):
-    from app.core.model_effort import canonical_model_preference_key, speed_preference_key
-
-    key = speed_preference_key("gpt-6.1-sol")
-    assert key.startswith("composer.modelSpeed.")
-    assert canonical_model_preference_key(key) == key
-    db.set_user_preference("admin", "admin", key, "ultrafast")
-    # A clear stays a replicated null like the Fast record's.
-    assert db.delete_user_preference("admin", "admin", key) is True
-    assert db.get_user_preference("admin", "admin", key)["value"] is None

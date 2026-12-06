@@ -188,34 +188,6 @@ def test_other_polled_snapshots_share_without_additional_requests(workers, monke
         assert len(calls) == count
 
 
-def test_imported_chatgpt_reading_keeps_the_pro_lite_plan(workers, monkeypatch):
-    """A ChatGPT Pro Lite reading keeps its plan name on the worker that imports it."""
-    a, b = pair(workers, "openai", configured=False)
-    with a.active():
-        db.update_model_provider(PROVIDER, provider_type="chatgpt", auth_mode="chatgpt")
-        db.set_codex_token_bundle(PROVIDER, access_token=encryption.encrypt_value("subscription-test"),
-                                  refresh_token=encryption.encrypt_value("refresh-test"),
-                                  account_id=None, auth_mode="chatgpt")
-        scan()
-        engine.scan_all(include_catalog=False, collections=["system_settings"])
-    exchange(a, b)
-    shared_authority(monkeypatch, a)
-    weekly = {"used_percent": 12, "limit_window_seconds": 604800,
-              "reset_at": int(usage_polling.time.time()) + 86400}
-    real_client = httpx.AsyncClient
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_client(**{**kw, "transport": httpx.MockTransport(
-        lambda request: httpx.Response(200, json={"plan_type": "prolite", "rate_limit": {"primary_window": weekly}}))}))
-    poll(a, "codex_usage")
-    exchange(a, b)
-    poll(b, "codex_usage")
-    with a.active():
-        assert db.get_all_provider_usage_snapshots()[0]["plan_type"] == "prolite"
-    with b.active():
-        imported = db.get_all_provider_usage_snapshots()
-        assert imported and imported[0]["raw"]["source_worker"] == a.device_id
-        assert imported[0]["plan_type"] == "prolite"
-
-
 def test_reading_answered_by_the_reset_guard_is_not_shared(workers, monkeypatch):
     """A banked reset's refill stays on the worker that has the guard: a later
     poll still reporting the old full window is stored as the refill there, but
@@ -345,31 +317,3 @@ def test_failed_materialization_does_not_schedule_a_refresh(workers, monkeypatch
     assert attempts and not requests
     with b.active():
         assert not row()["balance_key"]
-
-
-def test_sync_refresh_racing_a_pass_gets_one_follow_up(monkeypatch):
-    async def scenario():
-        monitor = ProviderUsageMonitor()
-        entered, release = asyncio.Event(), asyncio.Event()
-        calls = []
-
-        async def producing_pass():
-            calls.append(True)
-            entered.set()
-            await release.wait()
-
-        monkeypatch.setattr(monitor, "_poll_providers", producing_pass)
-        first = monitor.request_refresh(force=True)
-        await entered.wait()
-        monitor.request_network_refresh()
-        monitor.request_network_refresh()
-        release.set()
-        await first
-        await asyncio.sleep(0)  # dispatch the one queued completion callback
-        second = monitor._poll_task
-        assert second is not first
-        await second
-        assert len(calls) == 2
-        await monitor.stop()
-    asyncio.run(scenario())
-

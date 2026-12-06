@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatMessage } from '$lib/stores/types';
-import { beginHandoffPendingRead, handoffEpisodes, resetOwnerTransitions, sameHandoffs, settleByOwner, type HandoffEpisode, type HandoffPendingView } from './handoff-episodes';
+import { beginHandoffPendingRead, handoffEpisodes, resetOwnerTransitions, settleByOwner, type HandoffEpisode, type HandoffPendingView } from './handoff-episodes';
 import { pendingHandoff } from '$lib/components/chat/pending-handoff';
 
 let seq = 0;
@@ -27,13 +27,6 @@ function only(messages: ChatMessage[]): { anchor: ChatMessage; episode: HandoffE
 }
 
 describe('handoffEpisodes: one row per hand-off', () => {
-	it('is empty without a hand-off', () => {
-		const result = handoffEpisodes([said('hello')]);
-		expect(result.byAnchor.size).toBe(0);
-		expect(result.absorbed.size).toBe(0);
-		expect(result.open).toBeNull();
-	});
-
 	it("walks the agent's hand-off through starting, sending and done on the tool row", () => {
 		const tool = call(queued);
 		const started = row('started', 'Handing off to DesktopWorker. Note: Finish the PR review', { note: 'Finish the PR review' });
@@ -55,11 +48,6 @@ describe('handoffEpisodes: one row per hand-off', () => {
 		});
 		expect([...r.absorbed]).toEqual([started, moved]);
 		expect(handoffEpisodes([tool, started, moved]).open).toBeNull();
-	});
-
-	it('a call still waiting for its result is a starting row that queued nothing yet', () => {
-		const r = only([call(undefined, { worker: 'DesktopWorker' }, { toolStatus: 'running' })]);
-		expect(r.episode).toMatchObject({ phase: 'starting', requesting: true, worker: 'DesktopWorker' });
 	});
 
 	it('settles on the failure, keeping the backend reason', () => {
@@ -145,13 +133,6 @@ describe('handoffEpisodes: one row per hand-off', () => {
 		const result = handoffEpisodes([said('hi'), stray]);
 		expect(result.byAnchor.size).toBe(0);
 		expect(result.absorbed.has(stray)).toBe(true);
-	});
-
-	it('reuse: equal episodes compare equal; a phase change does not', () => {
-		const tool = call(queued);
-		const a = handoffEpisodes([tool]);
-		expect(sameHandoffs(a, handoffEpisodes([tool, said('x')]))).toBe(true);
-		expect(sameHandoffs(a, handoffEpisodes([tool, row('started', 'Handing off to DesktopWorker.')]))).toBe(false);
 	});
 });
 

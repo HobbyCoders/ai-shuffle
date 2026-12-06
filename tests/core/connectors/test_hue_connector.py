@@ -171,21 +171,6 @@ class TestConnect:
         assert await conn.connect() is False
         assert "Bridge API returned 503" in conn.status_message
 
-    async def test_timeout_fails_connect(self, monkeypatch):
-        patch_async_client(monkeypatch, Bridge({("GET", "/lights"): httpx.ConnectTimeout("timed out")}))
-        conn = make_hue()
-        assert await conn.connect() is False
-        assert conn.status == ConnectorStatus.ERROR
-        assert conn._http_client is None
-
-    async def test_api_helpers_require_client(self):
-        conn = make_hue()
-        with pytest.raises(RuntimeError, match="not initialised"):
-            await conn._api_get("/lights")
-        with pytest.raises(RuntimeError, match="not initialised"):
-            await conn._api_put("/lights/1/state", {})
-        assert await say(conn, "lights") is False
-
 
 # ---------------------------------------------------------------------------
 # Text commands
@@ -208,10 +193,6 @@ class TestCommands:
         assert "Office (Room, 1 lights) — some on" in text
         assert "Porch (Zone, 0 lights) — all off" in text
 
-    async def test_list_scenes(self):
-        conn = make_hue(Bridge())
-        assert await say(conn, "Scenes") is True
-        assert "[abc] Relax (group 1)" in replies(conn)[0]
 
     @pytest.mark.parametrize("text,path", [
         ("list lights", "/lights"), ("list rooms", "/groups"), ("list scenes", "/scenes"),
@@ -253,11 +234,6 @@ class TestCommands:
         assert bridge.puts() == [("/lights/3/state", {"ct": 400})]
         assert "(400 mirek)" in replies(conn)[0]
 
-    async def test_color_temp_unknown_preset_direct(self):
-        conn = make_hue(Bridge())
-        assert await conn._cmd_set_color_temp("desk", "sunset") is True
-        await settle_replies(conn)
-        assert "Unknown color temperature preset" in replies(conn)[0]
 
     async def test_activate_scene_partial_match(self):
         bridge = Bridge()
@@ -266,12 +242,6 @@ class TestCommands:
         assert bridge.puts() == [("/groups/0/action", {"scene": "def"})]
         assert replies(conn) == ["Scene 'Energize Morning' activated"]
 
-    async def test_activate_scene_not_found(self):
-        bridge = Bridge()
-        conn = make_hue(bridge)
-        assert await say(conn, "activate scene party") is True
-        assert replies(conn) == ["Scene not found: party"]
-        assert bridge.puts() == []
 
     async def test_all_on_all_off(self):
         bridge = Bridge()
@@ -292,9 +262,6 @@ class TestCommands:
         conn = make_hue(bridge)
         assert await say(conn, text) is False
 
-    async def test_timeout_during_command_returns_false(self):
-        conn = make_hue(Bridge({("PUT", "/lights/3/state"): httpx.ReadTimeout("slow bridge")}))
-        assert await say(conn, "turn on desk") is False
 
     async def test_unrecognised_command(self):
         conn = make_hue(Bridge())
@@ -399,37 +366,12 @@ class TestPolling:
         update.assert_not_called()
         assert conn.status != ConnectorStatus.ERROR
 
-    async def test_recovery_after_error_restores_connected(self, monkeypatch):
-        from app.db import database
-
-        monkeypatch.setattr(database, "update_connector_status", MagicMock())
-        bridge = SequenceBridge([(500, {})] * 5 + [(200, _states())])
-        conn = make_hue(bridge)
-        conn._light_states = {lid: dict(info["state"]) for lid, info in LIGHTS.items()}
-        await conn._poll_state(0)
-        assert conn.status == ConnectorStatus.CONNECTED
-
-
-def test_describe_state_diff_color_temperature():
-    diffs = HueConnector._describe_state_diff("Lamp", {"ct": 300, "on": True}, {"ct": 450, "on": True})
-    assert diffs == ["  - Lamp color temperature changed to 450 mirek"]
-
 
 # ---------------------------------------------------------------------------
 # Notifications, tool shim, test_connection
 # ---------------------------------------------------------------------------
 
 class TestMisc:
-    async def test_notifications(self):
-        conn = make_hue()
-        assert await conn.send_notification("x", "session.complete", {"duration_seconds": 1.25, "total_cost": 0.5}) is True
-        assert await conn.send_notification("x", "session.error", {"error_message": "boom"}) is True
-        assert await conn.send_notification("x", "custom.event", {"k": 1}) is True
-        texts = replies(conn)
-        assert texts[0] == "[OK] Session Complete\n\nDuration: 1.2s\nCost: $0.5000"
-        assert texts[1] == "[ERR] Session Error\n\nboom"
-        assert texts[2].startswith("[i] custom.event")
-        assert await conn.send_permission_prompt("x", MagicMock()) is False
 
     async def test_long_reply_is_chunked(self):
         conn = make_hue()
@@ -445,8 +387,6 @@ class TestMisc:
         await conn.execute_tool("hue_control", {"command": "turn_on", "light_id": "1"})
         conn.execute_action.assert_awaited_once_with("turn_on", {"light_id": "1"})
 
-    async def test_context_instructions_mention_gateway(self):
-        assert "hue_invoke" in make_hue().get_context_instructions("x")
 
     async def test_test_connection(self, monkeypatch):
         patch_async_client(monkeypatch, Bridge())

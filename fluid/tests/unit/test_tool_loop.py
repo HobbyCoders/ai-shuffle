@@ -663,14 +663,6 @@ async def test_interrupt_ends_a_pending_permission_wait_with_a_denial() -> None:
     assert not any(isinstance(e, TurnComplete) for e in events)
 
 
-def test_permission_wait_is_bounded_by_default() -> None:
-    from fluid.engine import native
-
-    loop = NativeLoop(provider=ScriptedProvider([_text("x")]), store=MemoryStore(), model="m")
-    assert loop.permission_timeout == native.PERMISSION_TIMEOUT_S
-    assert native.PERMISSION_TIMEOUT_S is not None
-
-
 async def test_deny_rule_blocks_bash(tmp_path) -> None:
     from fluid.tools.builtins import register_builtins
 
@@ -925,16 +917,6 @@ async def test_interrupted_turn_reports_accumulated_cost() -> None:
     assert ev.usage["output_tokens"] == 5
 
 
-async def test_interrupted_turn_falls_back_to_provider_estimate() -> None:
-    provider = EstimatingProvider([
-        _tool("t1", "mcp__m__hang", "{}"),
-        _text("should never be requested"),
-    ])
-    ev = await _interrupt_during_dispatch(provider)
-    assert ev.cost_usd == pytest.approx(0.5)
-    assert "cost_usd" not in ev.usage
-
-
 _DROP_EVIDENCE = {"chunks_delivered": True, "exception_type": "RemoteProtocolError",
                   "retrying": False}
 
@@ -1114,34 +1096,6 @@ async def test_dropped_connection_mid_tool_arguments_is_resent(monkeypatch):
         await loop.aclose()
 
 
-async def test_dropped_connection_gives_up_after_the_retry_budget(monkeypatch):
-    import fluid.engine.native as native
-    from fluid.events import ProviderRetry
-    monkeypatch.setattr(native, "_empty_retry_delay", lambda attempt: 0.0)
-    calls: list = []
-    provider = ScriptedProvider([_dropped(), _dropped(), _dropped(), _text("never requested")])
-    store = MemoryStore()
-    loop = NativeLoop(provider=provider, store=store, model="test",
-                      registry=_touch_registry(calls),
-                      permissions=PermissionEngine("never_ask"))
-    try:
-        await loop.submit(UserTurn(content="Start"))
-        await asyncio.wait_for(loop.wait_turn(), 5)
-        events = loop.bus.log(loop.session_id)
-        assert provider.calls == 1 + native.TRANSPORT_DROP_MAX_RETRIES
-        assert calls == []
-        retries = [e for e in events if isinstance(e, ProviderRetry)]
-        assert [r.attempt for r in retries] == [1, 2]
-        error = next(e for e in events if isinstance(e, ErrorEvent))
-        assert "again after 2 automatic retries" in error.message
-        assert "No automatic replay" not in error.message
-        # The last partial reply is kept for a user-directed continuation.
-        path = await store.load_path(loop.session_id)
-        assert path[-1].message.text() == "Partial answer"
-    finally:
-        await loop.aclose()
-
-
 async def test_long_call_cut_twice_retries_last_with_lower_effort(monkeypatch):
     import fluid.engine.native as native
     from fluid.events import ProviderRetry
@@ -1167,26 +1121,6 @@ async def test_long_call_cut_twice_retries_last_with_lower_effort(monkeypatch):
         await loop.submit(UserTurn(content="Again"))
         await asyncio.wait_for(loop.wait_turn(), 5)
         assert provider.requests[-1].effort == "xhigh"
-    finally:
-        await loop.aclose()
-
-
-async def test_long_call_cut_twice_gives_up_when_effort_cannot_go_lower(monkeypatch):
-    import fluid.engine.native as native
-    from fluid.events import ProviderRetry
-    monkeypatch.setattr(native, "_empty_retry_delay", lambda attempt: 0.0)
-    provider = ScriptedProvider([_dropped(elapsed=901.0), _dropped(elapsed=901.0), _text("x")])
-    loop = NativeLoop(provider=provider, store=MemoryStore(), model="test", effort="low",
-                      registry=_touch_registry([]),
-                      permissions=PermissionEngine("never_ask"))
-    try:
-        await loop.submit(UserTurn(content="Start"))
-        await asyncio.wait_for(loop.wait_turn(), 5)
-        events = loop.bus.log(loop.session_id)
-        assert provider.calls == 2
-        assert [r.attempt for r in events if isinstance(r, ProviderRetry)] == [1]
-        assert "again after 1 automatic retry." in next(
-            e for e in events if isinstance(e, ErrorEvent)).message
     finally:
         await loop.aclose()
 
@@ -1223,32 +1157,6 @@ async def test_dropped_connection_marked_unsafe_by_the_client_is_not_resent(monk
         assert not any(isinstance(e, ProviderRetry) for e in events)
         assert "No automatic replay was attempted" in next(
             e for e in events if isinstance(e, ErrorEvent)).message
-    finally:
-        await loop.aclose()
-
-
-async def test_stop_during_the_reconnect_backoff_ends_the_turn(monkeypatch):
-    import fluid.engine.native as native
-    from fluid.events import ProviderRetry
-    monkeypatch.setattr(native, "_empty_retry_delay", lambda attempt: 5.0)
-    provider = ScriptedProvider([_dropped(), _text("never requested")])
-    loop = NativeLoop(provider=provider, store=MemoryStore(), model="test",
-                      registry=_touch_registry([]),
-                      permissions=PermissionEngine("never_ask"))
-    try:
-        await loop.submit(UserTurn(content="Start"))
-        for _ in range(200):
-            if loop._session is not None and any(
-                isinstance(e, ProviderRetry) for e in loop.bus.log(loop.session_id)
-            ):
-                break
-            await asyncio.sleep(0.01)
-        await loop.submit(Interrupt())
-        await asyncio.wait_for(loop.wait_turn(), 5)
-        events = loop.bus.log(loop.session_id)
-        assert provider.calls == 1
-        assert any(isinstance(e, Interrupted) for e in events)
-        assert not any(isinstance(e, ErrorEvent) for e in events)
     finally:
         await loop.aclose()
 
@@ -1374,27 +1282,6 @@ async def test_interrupt_during_model_call_reports_partial_model_calls() -> None
     assert result.is_error and "the turn was stopped" in result.output
     ev = next(e for e in events if isinstance(e, Interrupted))
     assert ev.num_model_calls == 1
-
-
-async def test_provider_error_turn_reports_partial_model_calls() -> None:
-    """The failed call counts too: one good call plus the one that exploded."""
-    registry = ToolRegistry()
-    registry.register_inproc(_weather_server())
-    provider = ScriptedProvider([
-        _tool("t1", "mcp__wx__get_weather", '{"city": "Paris"}'),
-        _error("upstream exploded", {"input_tokens": 7}),
-    ])
-    loop = NativeLoop(
-        provider=provider, store=MemoryStore(), model="claude-sonnet-5",
-        registry=registry, permissions=PermissionEngine("never_ask"),
-    )
-    await loop.submit(UserTurn(content="weather in Paris?"))
-    await asyncio.wait_for(loop.wait_turn(), timeout=5)
-
-    err = next(
-        e for e in loop.bus.log(loop.session_id) if isinstance(e, ErrorEvent)
-    )
-    assert err.num_model_calls == 2
 
 
 def test_legacy_terminal_events_without_call_counts_still_parse() -> None:

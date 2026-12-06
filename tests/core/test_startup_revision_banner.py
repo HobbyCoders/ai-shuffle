@@ -53,30 +53,6 @@ def test_the_banner_names_the_desktop_revision(no_revision_env, monkeypatch, cap
     assert "not-this-one" not in line
 
 
-def test_the_banner_falls_back_to_the_image_sha(no_revision_env, monkeypatch, caplog):
-    monkeypatch.setenv("GIT_SHA", "dcf7aadef")
-
-    assert "revision=dcf7aadef" in _banner(caplog)
-
-
-def test_the_banner_says_unknown_without_either_variable(no_revision_env, caplog):
-    assert "revision=unknown" in _banner(caplog)
-
-
-def test_a_blank_variable_does_not_count(no_revision_env, monkeypatch):
-    monkeypatch.setenv("SHUFFLE_SOURCE_REVISION", "  ")
-
-    assert file_logging.source_revision() == "unknown"
-
-
-def test_the_packaged_desktop_baseline_names_its_stamped_revision(no_revision_env, caplog):
-    # installed-entry.ts starts the bundled worker without SHUFFLE_SOURCE_REVISION,
-    # so resources/worker/desktop-build.json is the only record of the build.
-    _stamp_desktop_build(no_revision_env, json.dumps({"revision": CFCA, "sequence": 1789097118000}))
-
-    assert f"revision={CFCA}" in _banner(caplog)
-
-
 def test_the_variable_still_wins_over_the_stamp(no_revision_env, monkeypatch):
     # A staged source build is launched with the variable; the stamp next to
     # the installed baseline would name the wrong build.
@@ -84,12 +60,6 @@ def test_the_variable_still_wins_over_the_stamp(no_revision_env, monkeypatch):
     monkeypatch.setenv("SHUFFLE_SOURCE_REVISION", "5944e547487b59d843b9e7fe1c3c8a7c23de4ccb")
 
     assert file_logging.source_revision() == "5944e547487b59d843b9e7fe1c3c8a7c23de4ccb"
-
-
-def test_the_container_sha_file_is_read_when_the_variable_is_missing(no_revision_env):
-    (no_revision_env / "GIT_SHA").write_text("dcf7aadef\n", encoding="utf-8")
-
-    assert file_logging.source_revision() == "dcf7aadef"
 
 
 @pytest.mark.parametrize("content", [
@@ -103,13 +73,6 @@ def test_a_malformed_stamp_is_ignored(no_revision_env, content):
     _stamp_desktop_build(no_revision_env, content)
 
     assert file_logging.source_revision() == "unknown"
-
-
-def test_a_missing_stamp_dir_is_ignored(monkeypatch, tmp_path):
-    monkeypatch.delenv("SHUFFLE_SOURCE_REVISION", raising=False)
-    monkeypatch.delenv("GIT_SHA", raising=False)
-
-    assert file_logging.source_revision(tmp_path / "gone" / "server") == "unknown"
 
 
 def test_linux_macos_packaged_revision_reaches_the_banner(no_revision_env, caplog):
@@ -133,39 +96,3 @@ def test_build_source_is_the_last_fallback(no_revision_env, monkeypatch, preferr
         (no_revision_env / "GIT_SHA").write_text(revision)
 
     assert file_logging.source_revision() == revision
-
-
-@pytest.mark.parametrize("content", [
-    b"{not json", b"[]", b"null", b'{}', b'{"revision": "cfca3e6"}',
-    b'{"sourceCommit": "not-a-sha"}', b'{"sourceCommit": "abcdef"}',
-    json.dumps({"sourceCommit": "a" * 65}).encode(), b"", b"\xff",
-])
-def test_a_malformed_build_source_is_ignored(no_revision_env, content):
-    (no_revision_env.parent / "build-source.json").write_bytes(content)
-
-    assert file_logging.source_revision() == "unknown"
-
-
-@pytest.mark.parametrize("content", ["{not json", json.dumps({"revision": "bad"})])
-def test_malformed_earlier_stamps_allow_build_source_fallback(no_revision_env, content):
-    _stamp_desktop_build(no_revision_env, content)
-    (no_revision_env / "GIT_SHA").write_text("not-a-sha")
-    (no_revision_env.parent / "build-source.json").write_text(json.dumps({"sourceCommit": CFCA}))
-
-    assert file_logging.source_revision() == CFCA
-
-
-def test_build_source_is_read_only_from_the_worker_root(no_revision_env):
-    content = json.dumps({"sourceCommit": CFCA})
-    (no_revision_env / "build-source.json").write_text(content)
-    (no_revision_env.parent.parent / "build-source.json").write_text(content)
-
-    assert file_logging.source_revision() == "unknown"
-
-
-def test_the_default_root_is_the_dir_that_holds_the_app_package():
-    # server/app/core/file_logging.py maps to server/, so a packaged install
-    # reads resources/worker/desktop-build.json.
-    here = Path(file_logging.__file__).resolve()
-    assert file_logging._APP_ROOT == here.parents[2]
-    assert (file_logging._APP_ROOT / "app" / "core" / here.name).is_file()

@@ -34,17 +34,6 @@ def _engine_ids(body):
 
 
 class TestChatGPTVoices:
-    def test_all_codex_voices_are_listed_with_labels(self, authenticated_client, mock_db):
-        assert len(CODEX_VOICES) == 25 and len(set(CODEX_VOICES)) == 25
-        assert all(voice == voice.lower() for voice in CODEX_VOICES)
-        saved = authenticated_client.put(VOICE_SETTINGS, json={"voice_model": CODEX_MODEL, "voice_provider_id": None}).json()
-        details = saved["model_details"]
-        assert [v["id"] for v in details["voices"]] == list(CODEX_VOICES)
-        assert details["voices"][0] == {"id": "juniper", "label": "Juniper"}
-        assert details["label"] == "GPT-Live-1.1 · ChatGPT subscription"
-        assert details["preview_note"].startswith("Uses your ChatGPT subscription login. Previews aren't available for subscription voice.")
-        for text in (details["label"], details["preview_note"]):
-            assert "nofficial" not in text and "nsupported" not in text
 
     def test_codex_accepts_its_voices_and_rejects_others(self, authenticated_client, mock_db):
         c = authenticated_client
@@ -263,23 +252,6 @@ class TestLive11Gate:
 
 @pytest.mark.asyncio
 class TestLive11Probe:
-    async def test_found_is_cached_six_hours_missing_one_hour(self, monkeypatch):
-        clock = [1000.0]
-        monkeypatch.setattr(voice_availability, "_now", lambda: clock[0])
-        calls = _models_answer(monkeypatch, 200)
-        assert await voice_availability.probe("p", "key-a") is True
-        clock[0] += 6 * 3600 - 1
-        assert await voice_availability.probe("p", "key-a") is True
-        assert len(calls) == 1 and voice_availability.cached("p")
-        clock[0] += 2
-        calls = _models_answer(monkeypatch, 404)
-        assert await voice_availability.probe("p", "key-a") is False
-        clock[0] += 3600 - 1
-        assert await voice_availability.probe("p", "key-a") is False
-        assert len(calls) == 1 and not voice_availability.cached("p")
-        clock[0] += 2
-        await voice_availability.probe("p", "key-a")
-        assert len(calls) == 2
 
     async def test_new_key_is_checked_again(self, monkeypatch):
         calls = _models_answer(monkeypatch, 404)

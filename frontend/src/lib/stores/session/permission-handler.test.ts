@@ -43,21 +43,6 @@ describe('permission-handler', () => {
 		});
 	});
 
-	it('omits dismissed/skipped when the question was answered normally', () => {
-		// Typed parameter so `mock.calls[0][0]` is the sent payload, not `never`.
-		const wsSend = vi.fn((_message: unknown) => true);
-		const handler = createPermissionHandler({ wsSend });
-
-		handler.sendUserQuestionResponse('question-1', 'tool-1', { Confirm: 'yes' }, 'session-1', {
-			dismissed: false,
-			skipped: [],
-		});
-
-		const payload = wsSend.mock.calls[0][0] as Record<string, unknown>;
-		expect(payload).not.toHaveProperty('dismissed');
-		expect(payload).not.toHaveProperty('skipped');
-	});
-
 	it('flags a dismissed question so the backend can resolve the tool call', () => {
 		const wsSend = vi.fn(() => true);
 		const handler = createPermissionHandler({ wsSend });

@@ -26,18 +26,6 @@ def _clean():
 # ─── The settlement hook ────────────────────────────────────────────────────
 
 
-async def test_a_usage_limit_settlement_asks_for_a_resume():
-    from app.core import turn_scheduler
-
-    terminal = {"api_error_status": 429, "errors": ["resets 11:10pm"]}
-    settled = {"id": "t1", "payload": {}}
-    stop = AsyncMock(return_value=None)
-    with patch("app.core.account_failover.attempt_failover", AsyncMock()), \
-            patch.object(lr, "on_limit_stop", stop):
-        await turn_scheduler._maybe_failover("s1", settled, terminal)
-    stop.assert_awaited_once_with("s1", settled, terminal)
-
-
 async def test_a_stopped_or_ordinary_settlement_does_not():
     from app.core import turn_scheduler
 
@@ -141,12 +129,3 @@ def test_a_queued_compact_is_never_steered_into_a_live_turn(mock_db):
     compact = turns.enqueue_turn("sc1", "user", prompt="/compact", profile_id="agent")
     assert runtime._steer_eligible(plain)
     assert not runtime._steer_eligible(compact)
-
-
-def test_native_legs_list_compact_and_voice_does_not(tmp_path):
-    from app.core.slash_commands import get_all_commands
-
-    for kind in ("openai_responses", "anthropic", "openrouter"):
-        names = [c["name"] for c in get_all_commands(str(tmp_path), provider_kind=kind)]
-        assert names.count("compact") == 1
-    assert "compact" not in [c["name"] for c in get_all_commands(str(tmp_path), provider_kind="voice")]

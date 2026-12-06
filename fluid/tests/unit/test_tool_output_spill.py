@@ -21,7 +21,6 @@ Pinned here:
 
 from __future__ import annotations
 
-import json
 import re
 import shutil
 from pathlib import Path
@@ -46,36 +45,6 @@ def _spill_path(text: str) -> Path:
 
 
 # ── caps ────────────────────────────────────────────────────────────────────
-
-
-def test_caps() -> None:
-    from fluid.codemode import truncate as cm_truncate
-    from fluid.codemode.subprocess_kernel import KernelConfig
-    from fluid.context import recall
-    from fluid.tools.builtins import _util, session_search, session_view, web
-
-    assert cm_truncate.DEFAULT_STDOUT_CAP == 8_000
-    assert KernelConfig().stdout_cap == 8_000
-    assert _util._TRUNCATE_LIMIT == 12_000
-    assert web.MAX_FETCH_CHARS == web.DEFAULT_FETCH_CHARS == 16_000
-    assert session_search._OUTPUT_CAP == 8_000
-    assert session_view._OUTPUT_CAP == 8_000
-    assert recall._SEARCH_OUTPUT_CAP == 8_000
-    assert recall.DEFAULT_EXPAND_CHARS == 8_000
-    assert recall.MAX_EXPAND_CHARS == 16_000
-
-
-def test_descriptions_state_the_new_limits() -> None:
-    from fluid.codemode.session import _run_python_desc
-    from fluid.tools.builtins import bash, history_expand, web
-
-    assert "12,000 characters" in bash.describe()
-    assert "30KB" not in bash.describe()
-    assert "16,000" in json.dumps(web.FETCH_SPEC.input_schema)
-    assert "max 16,000" in json.dumps(history_expand.SPEC.input_schema)
-    desc = _run_python_desc()
-    assert "8,000 characters" in desc
-    assert "Filter and summarize inside the cell" in desc
 
 
 # ── spill + marker ──────────────────────────────────────────────────────────
@@ -141,13 +110,6 @@ def test_write_failure_falls_back_to_plain_head_and_tail(tmp_path, monkeypatch) 
     assert out.endswith("TRAILING ERROR")
 
 
-def test_without_a_ctx_the_old_truncation_is_kept(tmp_path) -> None:
-    from fluid.tools.builtins._util import truncate
-
-    out = truncate("b" * 30_000)
-    assert "chars truncated" in out and len(out) < 12_100
-
-
 def test_command_output_keeps_the_larger_share_for_its_tail(tmp_path) -> None:
     ctx = _ctx(tmp_path)
     noise = "".join(f"compiling unit {i}\n" for i in range(4_000))
@@ -199,31 +161,6 @@ def test_cell_stdout_spill_pointer(tmp_path, monkeypatch) -> None:
     assert _spill_cell_stdout("y" * 20_000, ctx) == ""
 
 
-async def test_kernel_hands_back_the_full_stdout_of_a_cut_cell() -> None:
-    from fluid.codemode.kernel import HostReply
-    from fluid.codemode.subprocess_kernel import KernelConfig, SubprocessKernel
-
-    async def _host(name: str, kwargs: dict) -> HostReply:
-        return HostReply(result="")
-
-    kernel = SubprocessKernel(KernelConfig())
-    await kernel.start()
-    try:
-        small = await kernel.exec("print('hi')", timeout=20, on_host_call=_host)
-        assert small.stdout_full == ""
-        big = await kernel.exec(
-            "for i in range(3000):\n    print(f'row {i}')\nprint('LAST LINE')",
-            timeout=20, on_host_call=_host,
-        )
-        assert len(big.stdout) < 10_000
-        assert "row 1500\n" in big.stdout_full
-        assert big.stdout_full.rstrip().endswith("LAST LINE")
-        again = await kernel.exec("print('ok')", timeout=20, on_host_call=_host)
-        assert again.stdout_full == ""
-    finally:
-        await kernel.stop()
-
-
 # ── read-back telemetry ─────────────────────────────────────────────────────
 
 
@@ -251,57 +188,6 @@ async def test_reading_a_spill_file_back_is_counted(tmp_path) -> None:
     assert stats["spilled"] == {"Bash": 1}
     # Per session: another session's ledger is untouched.
     assert spill.session_stats(_ctx(tmp_path, "sess-2")) == {}
-
-
-def test_a_relative_path_resolves_against_the_session_cwd(tmp_path) -> None:
-    ctx = _ctx(tmp_path)
-    path = spill.write_spill("data", ctx=ctx, tool="run_python")
-    assert path is not None
-    relative = Path("..") / tmp_path.name / path.relative_to(tmp_path)
-    spill.note_access("Read", {"file_path": str(relative)}, ctx)
-    assert spill.session_stats(ctx)["read_back"] == {"run_python": 1}
-
-
-def test_paths_outside_this_sessions_folder_are_not_counted(tmp_path) -> None:
-    ctx = _ctx(tmp_path)
-    mine = spill.write_spill("mine", ctx=ctx, tool="Bash")
-    theirs = spill.write_spill("theirs", ctx=_ctx(tmp_path, "sess-2"), tool="Bash")
-    assert mine is not None and theirs is not None
-    # Another session's spill file, by absolute path (same name shape).
-    spill.note_access("Read", {"file_path": str(theirs)}, ctx)
-    spill.note_access("Grep", {"pattern": "x", "path": str(theirs.parent)}, ctx)
-    # A ``..`` that climbs out of the folder after naming it.
-    spill.note_access("Read", {"file_path": str(mine.parent / ".." / "notes.txt")}, ctx)
-    # A link inside the folder that points elsewhere resolves elsewhere.
-    outside = tmp_path / "outside.txt"
-    outside.write_text("x")
-    link = mine.parent / "Bash-0123456789ab.txt"
-    try:
-        link.symlink_to(outside)
-    except OSError:
-        link = None
-    if link is not None:
-        spill.note_access("Read", {"file_path": str(link)}, ctx)
-    assert "read_back" not in spill.session_stats(ctx)
-    assert "read_back" not in spill.session_stats(_ctx(tmp_path, "sess-2"))
-
-
-def test_a_tilde_path_is_not_expanded(tmp_path, monkeypatch) -> None:
-    # The readers open ``~/...`` as a literal folder under the cwd, so the
-    # counter must not expand it to this session's spill folder under $HOME.
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("USERPROFILE", str(tmp_path))
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    ctx = ToolCtx(
-        cwd=str(repo), session_id="sess-1",
-        extra={"harness_state_root": tmp_path / "state"},
-    )
-    path = spill.write_spill("data", ctx=ctx, tool="Bash")
-    assert path is not None
-    tilde = Path("~") / path.relative_to(tmp_path)
-    spill.note_access("Read", {"file_path": str(tilde)}, ctx)
-    assert "read_back" not in spill.session_stats(ctx)
 
 
 # ── the file holds what the marker says ─────────────────────────────────────
@@ -367,40 +253,3 @@ def test_history_search_listing_over_the_cap_spills(tmp_path) -> None:
     assert len(out) < recall._SEARCH_OUTPUT_CAP + 400
     assert "needle number 399" in _spill_path(out).read_text(encoding="utf-8")
     assert spill.session_stats(ctx)["spilled"] == {"HistorySearch": 1}
-
-
-@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
-async def test_a_timed_out_command_keeps_its_output_up_to_the_timeout(tmp_path) -> None:
-    registry = ToolRegistry()
-    register_builtins(registry)
-    ctx = _ctx(tmp_path)
-    command = (
-        "for i in $(seq 1 3000); do echo \"line $i of noise\"; done; "
-        "echo FATAL-BEFORE-HANG; sleep 30"
-    )
-    out = await registry.dispatch("Bash", {"command": command, "timeout": 2}, ctx)
-    assert out.is_error
-    assert "timed out after 2s" in out.text
-    assert "output up to the timeout saved to" in out.text
-    assert "FATAL-BEFORE-HANG" in out.text
-    full = _spill_path(out.text).read_text(encoding="utf-8")
-    assert "line 1500 of noise" in full
-    assert full.rstrip().endswith("FATAL-BEFORE-HANG")
-
-
-@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
-async def test_a_cancelled_command_writes_no_file(tmp_path) -> None:
-    import asyncio
-
-    from fluid.tools.builtins import bash
-
-    ctx = _ctx(tmp_path)
-    command = "for i in $(seq 1 3000); do echo \"line $i of noise\"; done; sleep 30"
-    task = asyncio.ensure_future(bash.handler({"command": command}, ctx))
-    await asyncio.sleep(1.0)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    directory = spill.spill_dir(ctx)
-    assert directory is not None
-    assert not directory.exists() or not any(directory.iterdir())

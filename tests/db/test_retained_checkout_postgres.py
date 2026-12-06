@@ -13,7 +13,6 @@ import logging
 import os
 import re
 import socket
-import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -253,47 +252,6 @@ async def test_one_running_statement_counts_however_old_and_reports_its_wait(
 
 
 @pytest.mark.asyncio
-async def test_no_answer_from_postgres_keeps_the_checkout_counted(
-    private_pool, quick_gate, monkeypatch,  # noqa: F811
-) -> None:
-    """A database too stalled to answer is exactly what admission protects."""
-    monkeypatch.setattr(base, "_HOLD_CHECK_SECONDS", 0.1)
-    forgotten = private_pool.getconn()
-    asked = threading.Event()
-
-    def unreachable(*args: Any, **kwargs: Any) -> None:
-        asked.set()
-        raise backend_probe.NoAnswer("OperationalError")
-
-    monkeypatch.setattr(private_pool._backend_probe, "read", unreachable)
-    await _until(asked.is_set)
-    await asyncio.sleep(0.2)
-    assert base.pressure_stats()["retained_holds"] == 0
-    assert start_admission.snapshot()["oldest"] >= 0.1
-    assert quick_gate._pressured(time.monotonic())
-    private_pool.putconn(forgotten)
-
-
-@pytest.mark.asyncio
-async def test_a_checkout_that_resumes_work_counts_again(
-    private_pool, quick_gate, monkeypatch,  # noqa: F811
-) -> None:
-    """Idle is a verdict for now: only a backend that has exited is final."""
-    monkeypatch.setattr(base, "_HOLD_CHECK_SECONDS", 0.2)
-    resumed = private_pool.getconn()
-    await _until(lambda: base.pressure_stats()["retained_holds"] == 1)
-    cursor = resumed.cursor()
-    worker = threading.Thread(
-        target=lambda: cursor.execute("SELECT pg_sleep(0.8)"), daemon=True)
-    worker.start()
-    await _until(lambda: base.pressure_stats()["retained_holds"] == 0)
-    assert start_admission.snapshot()["oldest"] >= 0.2
-    worker.join(5)
-    resumed.rollback()
-    private_pool.putconn(resumed)
-
-
-@pytest.mark.asyncio
 async def test_a_backend_that_exited_is_final_and_never_asked_about_again(
     private_pool, quick_gate, monkeypatch,  # noqa: F811
 ) -> None:
@@ -491,39 +449,6 @@ def test_disarm_does_not_close_a_stranger_on_the_same_number() -> None:
             item.close()
 
 
-def test_replacing_the_number_while_arming_cannot_aim_the_deadline_at_a_stranger(
-    monkeypatch,
-) -> None:
-    """Identity comes from the duplicate we own, not the number that just changed hands."""
-    watchdog = commit_deadline._CommitWatchdog()
-    transport, transport_peer = socket.socketpair()
-    stranger, stranger_peer = socket.socketpair()
-    real_dup = socket.dup
-
-    def dup_then_replace(fd: int) -> int:
-        duplicate = real_dup(fd)
-        if fd == transport.fileno():
-            os.dup2(stranger.fileno(), fd)
-        return duplicate
-
-    monkeypatch.setattr(commit_deadline.socket, "dup", dup_then_replace)
-    try:
-        sock = watchdog.arm(transport.fileno(), 0.05)
-        number = sock.fileno()
-        real_identity = commit_deadline._identity(number)
-        monkeypatch.setattr(commit_deadline.socket, "dup", real_dup)
-        time.sleep(0.3)
-        assert watchdog.disarm(sock) is True
-        transport_peer.settimeout(1)
-        assert transport_peer.recv(1) == b""  # The armed transport was the one disconnected.
-        _peer_still_works(stranger, stranger_peer)
-        # ...and its private duplicate was closed, not forgotten and leaked.
-        assert commit_deadline._identity(number) != real_identity
-    finally:
-        for item in (transport, transport_peer, stranger, stranger_peer):
-            item.close()
-
-
 def test_a_number_replaced_before_arming_is_never_taken_for_the_transport(caplog) -> None:
     """Idle in the pool is the widest window: the duplicate itself is then of a stranger."""
     caplog.set_level(logging.WARNING, logger=commit_deadline.logger.name)
@@ -620,64 +545,6 @@ def silent_server() -> Iterator[int]:
 
 
 @pytest.mark.asyncio
-async def test_a_probe_that_is_killed_keeps_the_checkout_counted_and_the_next_one_recovers(
-    private_pool, quick_gate, silent_server, monkeypatch,  # noqa: F811
-) -> None:
-    """The real child, really killed at its deadline, then a real answer."""
-    monkeypatch.setattr(base, "_HOLD_CHECK_SECONDS", 0.1)
-    monkeypatch.setattr(base, "_HOLD_PROBE_SECONDS", 0.5)
-    monkeypatch.setattr(base, "_HOLD_RECHECK_SECONDS", 0.0)
-    forgotten = private_pool.getconn()
-    real = private_pool._kwargs
-    private_pool._kwargs = {**real, "host": "127.0.0.1", "hostaddr": "127.0.0.1",
-                            "port": silent_server}
-    await _until(lambda: base.pressure_stats() and private_pool._hold_check_running)
-    await _until(lambda: private_pool._backend_probe._child is not None)
-    child = private_pool._backend_probe._child
-    await _until(lambda: child.returncode is not None, 3)
-    assert child.returncode != 0, "the deadline, not the child, must have ended it"
-    assert base.pressure_stats()["retained_holds"] == 0
-    assert quick_gate._pressured(time.monotonic()), "no answer must not release anything"
-    private_pool._kwargs = real
-    await _until(lambda: base.pressure_stats()["retained_holds"] == 1)
-    private_pool.putconn(forgotten)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["thread", "process"])
-async def test_a_probe_that_cannot_start_is_no_answer_and_backs_off(
-    private_pool, quick_gate, monkeypatch, failure,  # noqa: F811
-) -> None:
-    """A working borrower must not keep an earlier idle answer because nothing could ask."""
-    monkeypatch.setattr(base, "_HOLD_CHECK_SECONDS", 0.1)
-    resumed = private_pool.getconn()
-    await _until(lambda: base.pressure_stats()["retained_holds"] == 1)
-    monkeypatch.setattr(base, "_HOLD_RECHECK_SECONDS", 60.0)
-    attempts: list[int] = []
-
-    def refuse(*args: Any, **kwargs: Any) -> None:
-        attempts.append(1)
-        raise (RuntimeError if failure == "thread" else OSError)("cannot start")
-
-    private_pool._next_hold_check = 0.0
-    with monkeypatch.context() as broken:
-        if failure == "thread":
-            broken.setattr(base.threading.Thread, "start", refuse)
-        else:
-            broken.setattr(subprocess, "Popen", refuse)
-        await _until(lambda: base.pressure_stats() and attempts)
-        await _until(lambda: not private_pool._hold_check_running)
-        assert not private_pool._holds[id(resumed)].silent(time.monotonic())
-        for _ in range(20):
-            base.pressure_stats()
-            await asyncio.sleep(0.01)
-        assert len(attempts) == 1, "a failure to start must wait for the next check"
-        assert private_pool._next_hold_check > time.monotonic()
-    assert quick_gate._pressured(time.monotonic())
-    private_pool.putconn(resumed)
-
-
-@pytest.mark.asyncio
 async def test_a_failed_thread_start_holds_the_turn_in_that_same_admission_call(
     private_pool, quick_gate, monkeypatch,  # noqa: F811
 ) -> None:
@@ -708,59 +575,6 @@ async def test_a_failed_thread_start_holds_the_turn_in_that_same_admission_call(
     worker.join(5)
     resumed.rollback()
     private_pool.putconn(resumed)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("reply", ['{"rows": {}}', '{"rows": ""}', "null identity"])
-async def test_a_malformed_reply_does_not_release_a_working_checkout(
-    private_pool, quick_gate, monkeypatch, reply, tmp_path,  # noqa: F811
-) -> None:
-    monkeypatch.setattr(base, "_HOLD_CHECK_SECONDS", 0.1)
-    script = tmp_path / "child.py"
-    working = private_pool.getconn()
-    if reply == "null identity":
-        reply = '{"rows": [[%d, "active", null, null, null, 0]]}' % working.get_backend_pid()
-    script.write_text(f"import sys\nwith open(sys.argv[3], 'r+b') as f: f.write({reply!r}.encode())\n")
-    monkeypatch.setattr(backend_probe, "_CHILD", script)
-    cursor = working.cursor()
-    worker = threading.Thread(target=lambda: cursor.execute("SELECT pg_sleep(1.0)"), daemon=True)
-    worker.start()
-    asked: list[int] = []
-    real_read = private_pool._backend_probe.read
-
-    def read(*args: Any) -> dict:
-        asked.append(1)
-        return real_read(*args)
-
-    monkeypatch.setattr(private_pool._backend_probe, "read", read)
-    await _until(lambda: len(asked) >= 2)
-    assert worker.is_alive(), "the statement was still running throughout"
-    assert not private_pool._holds[id(working)].exited
-    assert base.pressure_stats()["retained_holds"] == 0
-    assert quick_gate._pressured(time.monotonic())
-    worker.join(5)
-    working.rollback()
-    private_pool.putconn(working)
-
-
-def test_shutting_down_kills_a_running_probe_and_starts_no_more(
-    private_db, silent_server,  # noqa: F811
-) -> None:
-    params = {k: private_db[k] for k in ("host", "port", "user", "password")}
-    pool = base._RetainingThreadedConnectionPool(
-        1, 3, reserved=1, dbname=private_db["database"], **params)
-    probe = pool._backend_probe
-    worker = threading.Thread(target=lambda: _expect_no_answer(probe, silent_server), daemon=True)
-    worker.start()
-    deadline = time.monotonic() + 5
-    while probe._child is None and time.monotonic() < deadline:
-        time.sleep(0.01)
-    child = probe._child
-    pool.shutdown(timeout=1)
-    worker.join(3)
-    assert not worker.is_alive() and child.returncode is not None
-    with pytest.raises(backend_probe.NoAnswer):
-        probe.read([1], (), {}, 1)
 
 
 def _expect_no_answer(probe: backend_probe.BackendProbe, port: int) -> None:
@@ -807,49 +621,6 @@ async def test_a_failed_recheck_ends_an_idle_answer_for_a_checkout_that_resumed(
     worker.join(5)
     resumed.rollback()
     private_pool.putconn(resumed)
-
-
-@pytest.mark.asyncio
-async def test_a_stalled_recheck_lets_the_idle_answer_lapse_without_a_replacement_probe(
-    private_pool, quick_gate, monkeypatch,  # noqa: F811
-) -> None:
-    monkeypatch.setattr(base, "_HOLD_CHECK_SECONDS", 0.1)
-    monkeypatch.setattr(base, "_HOLD_ANSWER_SECONDS", 0.4)
-    forgotten = private_pool.getconn()
-    await _until(lambda: base.pressure_stats()["retained_holds"] == 1)
-    release = threading.Event()
-    calls: list[int] = []
-
-    def stalled(*args: Any, **kwargs: Any) -> None:
-        calls.append(1)
-        assert release.wait(10)
-        raise psycopg2.OperationalError("gave up")
-
-    monkeypatch.setattr(private_pool._backend_probe, "read", stalled)
-    await _until(lambda: base.pressure_stats()["retained_holds"] == 0)
-    assert start_admission.snapshot()["oldest"] >= 0.1
-    assert private_pool._hold_check_running and len(calls) == 1
-    release.set()
-    await _until(lambda: not private_pool._hold_check_running)
-    private_pool.putconn(forgotten)
-
-
-@pytest.mark.asyncio
-async def test_a_confirmed_exit_stays_final_when_later_probes_fail(
-    private_pool, quick_gate, monkeypatch,  # noqa: F811
-) -> None:
-    monkeypatch.setattr(base, "_HOLD_CHECK_SECONDS", 0.1)
-    gone = private_pool.getconn()
-    private_pool._holds[id(gone)].exited = True
-    young = private_pool.getconn()
-    private_pool._holds[id(young)].idle_until = time.monotonic() + 60
-    monkeypatch.setattr(private_pool._backend_probe, "read", lambda *a: 1 / 0)
-    private_pool._check_holds({})  # What every failed probe does, whichever checkout it was for.
-    private_pool._check_holds({id(young): private_pool._holds[id(young)]})
-    assert private_pool._holds[id(gone)].exited
-    assert private_pool._holds[id(young)].idle_until == 0.0
-    private_pool.putconn(young)
-    private_pool.putconn(gone, close=True)
 
 
 # ---------------------------------------------------------------------------

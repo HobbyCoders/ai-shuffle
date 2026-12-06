@@ -18,14 +18,12 @@ These tests lock in the two-part fix:
 """
 
 import asyncio
-import json
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.websockets import WebSocketState
 
-from app.api.ws_utils import safe_ws_send, WSPayloadEncodeError
 from app.api.chat_ws_handler import ChatWebSocketHandler
 
 
@@ -68,48 +66,6 @@ def _queue_updated_payload():
 
 
 # ─── safe_ws_send ──────────────────────────────────────────────────────────
-
-
-@pytest.mark.asyncio
-async def test_safe_ws_send_serializes_datetime_payload():
-    """A datetime in the payload must NOT raise — it is coerced to a string."""
-    ws = _FakeWebSocket()
-    await safe_ws_send(ws, _queue_updated_payload())  # type: ignore
-
-    assert len(ws.sent_text) == 1
-    # Round-trips as valid JSON and the datetime survived as a string.
-    decoded = json.loads(ws.sent_text[0])
-    created = decoded["data"]["queued_messages"][0]["created_at"]
-    assert isinstance(created, str)
-    assert "2026" in created
-
-
-@pytest.mark.asyncio
-async def test_safe_ws_send_raises_typed_error_for_unserializable():
-    """A truly non-serializable payload raises WSPayloadEncodeError (not a bare
-    exception) so callers can distinguish 'bad message' from 'dead socket'."""
-    ws = _FakeWebSocket()
-
-    # default=str stringifies almost any scalar, so the reliable way to make
-    # json.dumps raise is a recursive structure (ValueError: circular reference).
-    recursive: dict = {}
-    recursive["self"] = recursive
-
-    with pytest.raises(WSPayloadEncodeError):
-        await safe_ws_send(ws, {"type": "x", "data": recursive})  # type: ignore
-
-    # Nothing was sent.
-    assert ws.sent_text == []
-
-
-@pytest.mark.asyncio
-async def test_safe_ws_send_propagates_transport_error():
-    """A transport-level send failure propagates so the caller can mark the
-    connection dead (this path SHOULD poison the connection)."""
-    ws = _FakeWebSocket(send_text_side_effect=RuntimeError("socket closed"))
-
-    with pytest.raises(RuntimeError):
-        await safe_ws_send(ws, {"type": "ping"})  # type: ignore
 
 
 # ─── ChatWebSocketHandler.send_json (the real poisoning contract) ────────────

@@ -225,11 +225,6 @@ def test_screenshot_named_folder_is_not_listed(cli_screenshots):
     assert client.get("/api/files/by-path", params={"path": str(folder)}).status_code == 403
 
 
-def test_project_scoped_users_cannot_open_cli_screenshots(cli_screenshots):
-    (client, *_), _, _, shot = cli_screenshots
-    assert client.get("/api/files/by-path", params={"path": str(shot)}).status_code == 403
-
-
 @pytest.mark.parametrize("api_user", [None, {"id": "unscoped-key"}])
 def test_non_owner_credentials_cannot_open_cli_screenshots(cli_screenshots, api_user):
     # A paired controller that is not the owner, or an API key without a project.

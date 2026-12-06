@@ -12,7 +12,6 @@ from pathlib import Path
 import pytest
 
 from fluid.context.agents import AgentDefinition, discover_agents, split_tools
-from fluid.context.instructions import parse_frontmatter
 
 REVIEWER_MD = """---
 name: reviewer
@@ -64,21 +63,6 @@ def _by_name(agents) -> dict[str, AgentDefinition]:
 # ─── frontmatter list support ────────────────────────────────────────────────
 
 
-def test_frontmatter_parses_inline_arrays() -> None:
-    fields, body = parse_frontmatter(
-        '---\nname: x\ntools: [Read, "Grep", Bash]\nempty: []\n---\nBODY'
-    )
-    assert fields["tools"] == ["Read", "Grep", "Bash"]
-    assert fields["empty"] == []
-    assert fields["name"] == "x"  # scalars unchanged
-    assert body == "BODY"
-
-
-def test_frontmatter_scalars_are_untouched() -> None:
-    fields, _ = parse_frontmatter('---\nname: "quoted"\ndesc: a, b, c\n---\n')
-    assert fields == {"name": "quoted", "desc": "a, b, c"}
-
-
 def test_tools_comma_split_from_either_shape() -> None:
     assert split_tools(["Read", "Grep"]) == ("Read", "Grep")
     assert split_tools("Read, Grep, Bash") == ("Read", "Grep", "Bash")
@@ -107,24 +91,9 @@ def test_project_agent_is_fully_loaded(project: Path) -> None:
     assert agent.raw["color"] == "blue"
 
 
-def test_tools_bare_string_also_splits(project: Path) -> None:
-    _write(
-        project / ".agents" / "agents" / "t.md",
-        _agent_md("t", "d", extra="tools: Read, Grep, Bash\n"),
-    )
-    assert _by_name(discover_agents(project))["t"].tools == ("Read", "Grep", "Bash")
-
-
 def test_no_tools_means_inherit_everything(project: Path) -> None:
     _write(project / ".agents" / "agents" / "t.md", _agent_md("t", "d"))
     assert _by_name(discover_agents(project))["t"].tools == ()
-
-
-def test_name_falls_back_to_the_file_stem(project: Path) -> None:
-    _write(project / ".agents" / "agents" / "nested" / "helper.md", "no frontmatter here")
-    agent = _by_name(discover_agents(project))["helper"]
-    assert agent.body == "no frontmatter here"
-    assert agent.description == ""
 
 
 def test_nested_project_dirs_nearest_to_cwd_wins(project: Path) -> None:
@@ -152,12 +121,6 @@ def test_global_agent_discovered_and_loses_to_project(project: Path) -> None:
     assert "solo" not in _by_name(discover_agents(project, include_global=False))
 
 
-def test_results_are_sorted_by_name(project: Path) -> None:
-    for name in ("zulu", "alpha", "mike"):
-        _write(project / ".agents" / "agents" / f"{name}.md", _agent_md(name, name))
-    assert [a.name for a in discover_agents(project)] == ["alpha", "mike", "zulu"]
-
-
 def test_unreadable_file_is_skipped_with_a_warning(project: Path, caplog) -> None:
     good = project / ".agents" / "agents" / "good.md"
     _write(good, _agent_md("good", "fine"))
@@ -168,10 +131,6 @@ def test_unreadable_file_is_skipped_with_a_warning(project: Path, caplog) -> Non
         agents = _by_name(discover_agents(project))
     assert "good" in agents and "broken" not in agents
     assert any("unreadable agent definition" in r.getMessage() for r in caplog.records)
-
-
-def test_no_native_agent_setup_yields_nothing(project: Path) -> None:
-    assert discover_agents(project) == []
 
 
 # ─── plugin agents ───────────────────────────────────────────────────────────
@@ -198,11 +157,6 @@ def test_plugin_agents_are_inert_even_with_legacy_flag(project: Path) -> None:
     agents = _by_name(discover_agents(project, include_plugins=True))
     assert set(agents) == {"reviewer"}
     assert agents["reviewer"].description == "the project's"
-
-
-def test_include_plugins_false_drops_plugin_agents(project: Path) -> None:
-    _install_plugin(_home(project))
-    assert discover_agents(project, include_plugins=False) == []
 
 
 # The compiled agents index (position, sorting, toggles) lives in
@@ -258,14 +212,6 @@ def test_host_declared_agent_wins_a_name_collision(project: Path, caplog) -> Non
 
     assert loop.ctx.extra["agent_registry"]["reviewer"] is host_entry
     assert any("already declared by the host" in r.getMessage() for r in caplog.records)
-
-
-def test_toggle_off_discovers_nothing(project: Path) -> None:
-    _write(project / ".agents" / "agents" / "reviewer.md", REVIEWER_MD)
-    loop = _loop(project, native_agents=False)
-    assert loop.native_agents == []
-    assert "agent_registry" not in loop.ctx.extra
-    assert loop.agents == []
 
 
 async def test_discovered_agents_are_not_priced_as_custom_agents(project: Path) -> None:

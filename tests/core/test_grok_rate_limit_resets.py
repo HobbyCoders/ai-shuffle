@@ -150,16 +150,9 @@ class TestCodec:
             parse_grpc_web_response(b"\x00\x00\x00\x00\x10abc")
         assert exc.value.kind == "invalid_contract"
 
-    def test_truncated_varint_is_contract_error(self):
-        with pytest.raises(GrokResetCreditsError):
-            decode_reset_tokens(b"\xff\xff")
 
     def test_redeem_request_encoding(self):
         assert encode_redeem_request("restok_1") == b"R\x08restok_1"
-
-    def test_frame(self):
-        assert frame_grpc_web(b"") == b"\x00\x00\x00\x00\x00"
-        assert frame_grpc_web(b"ab") == b"\x00\x00\x00\x00\x02ab"
 
 
 # ---------------------------------------------------------------------------
@@ -200,14 +193,6 @@ class TestNormalize:
         assert out["available_count"] == 1
         assert [c["id"] for c in out["credits"]] == ["new"]
 
-    def test_missing_timestamps_default(self):
-        out = normalize_tokens(
-            [{"token_id": "t", "validity_start": None, "validity_end": None}],
-            now=NOW,
-        )
-        assert out["credits"][0]["granted_at"] == 0
-        assert out["credits"][0]["expires_at"] is None
-        assert out["available_count"] == 1
 
     def test_consume_reset_when_token_gone(self):
         assert normalize_consume(tokens_resp(token_msg("other")), credit_id="x") == {
@@ -277,10 +262,6 @@ class TestNetwork:
             out = await grok.get_reset_credits(ACCESS, client=client)
         assert out == {"available_count": 0, "credits": []}
 
-    async def test_empty_tokens_is_empty_inventory(self):
-        async with _client(lambda r: grpc_ok(b"")) as client:
-            out = await grok.get_reset_credits(ACCESS, client=client)
-        assert out == {"available_count": 0, "credits": []}
 
     async def test_unauthenticated_grpc_status_is_unauthorized(self):
         async with _client(

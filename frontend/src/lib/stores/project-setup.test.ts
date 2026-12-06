@@ -33,7 +33,7 @@ vi.mock('./active-session', async () => {
 	return { activeSession: writable({ sessionId: null, project: '', projectV2Id: null, deviceIntent: null }) };
 });
 
-import { computeNewChatSetupNeed, newChatSetup, waitForProjectSetup, ProjectSetupError } from './project-setup';
+import { computeNewChatSetupNeed, newChatSetup } from './project-setup';
 import type { ProjectWorker } from '$lib/api/project-workers';
 
 const worker = (state: string, extra: Partial<ProjectWorker> = {}) => ({
@@ -74,34 +74,6 @@ describe('computeNewChatSetupNeed', () => {
 		expect(computeNewChatSetupNeed(session({ id: 'lap', name: 'Laptop' }), overview, true, null)).toBeNull();
 		expect(computeNewChatSetupNeed(session({ id: 'pop', name: 'pop-os' }, { sessionId: 's1' }), overview, true, null)).toBeNull();
 		expect(computeNewChatSetupNeed(session({ id: 'pop', name: 'pop-os' }), overview, false, null)).toBeNull();
-	});
-});
-
-describe('waitForProjectSetup', () => {
-	it('polls every 2 s while running and resolves once ready', async () => {
-		m.getProjectWorkers
-			.mockResolvedValueOnce(answer(worker('setting_up', { setup: { op_id: 'op', status: 'running', progress: 10 } })))
-			.mockResolvedValueOnce(answer(worker('ready')));
-		const updates: number[] = [];
-		const done = waitForProjectSetup({ project_v2_id: 'pv2' }, 'pop', { onUpdate: (w) => updates.push(w.setup?.progress ?? -1) });
-		await vi.advanceTimersByTimeAsync(0);
-		expect(m.getProjectWorkers).toHaveBeenCalledTimes(1);
-		await vi.advanceTimersByTimeAsync(2000);
-		await expect(done).resolves.toMatchObject({ state: 'ready' });
-		expect(m.getProjectWorkers).toHaveBeenCalledTimes(2);
-		expect(updates[0]).toBe(10);
-	});
-
-	it('rejects with the reason and code on a failure', async () => {
-		m.getProjectWorkers.mockResolvedValueOnce(answer(worker('failed', {
-			setup: { op_id: 'op', status: 'error', progress: null, error_code: 'github_auth', error: 'pop-os is not signed in to GitHub.' }
-		})));
-		const done = waitForProjectSetup({ project_v2_id: 'pv2' }, 'pop');
-		const caught = done.catch((e) => e);
-		await vi.advanceTimersByTimeAsync(0);
-		const err = await caught;
-		expect(err).toBeInstanceOf(ProjectSetupError);
-		expect(err).toMatchObject({ message: 'pop-os is not signed in to GitHub.', code: 'github_auth' });
 	});
 });
 

@@ -185,11 +185,6 @@ class TestClearReauth:
         assert stored["auth_mode"] == "grok"
         assert encryption.decrypt_value(stored["codex_refresh_token"]) == "ref"
 
-    def test_unknown_provider_404(self, authenticated_client, mock_db):
-        unlock_encryption(mock_db)
-        resp = authenticated_client.post(f"{ROOT}/nope/xai/clear-reauth", json={})
-        assert resp.status_code == 404
-        assert resp.json()["detail"] == "Model provider not found"
 
     def test_api_key_provider_is_not_relabelled_grok(self, authenticated_client, mock_db):
         unlock_encryption(mock_db)

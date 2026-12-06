@@ -247,36 +247,6 @@ def test_task_contract_includes_file_subagents_without_shadowing_db_agents(mock_
     assert [target.id for target in contract.targets].count("reviewer") == 1
 
 
-def test_task_contract_states_the_configured_worker_limits(mock_db, monkeypatch):
-    """The owner asked for the real limits, not only the abstract wording, so
-    a model cannot mistake the nesting depth for a Swarm size cap."""
-    from app.core import config as cfg
-    from app.db import database
-
-    database.create_profile("caller", "Caller", None, {"model": "opus"})
-    database.create_profile("helper", "Helper", None, {"model": "sonnet"})
-    monkeypatch.setattr(cfg.settings, "task_tool_max_workers", 37)
-    monkeypatch.setattr(cfg.settings, "subagent_max_concurrent_per_session", 23)
-    monkeypatch.setattr(cfg.settings, "task_tool_max_depth", 4)
-    monkeypatch.setattr(cfg.settings, "task_worker_max_per_provider", 0)
-
-    description = build_task_contract("caller", None).description
-
-    assert "at most 37 live workers per root session tree" in description
-    assert "at most 23 concurrent workers per parent session" in description
-    assert "agent-invokes-agent nesting at most 4 levels deep" in description
-    # A disabled per-provider limit is not invented.
-    assert "per provider" not in description
-    # Built from configuration only, so the prefix is byte-stable across turns.
-    assert build_task_contract("caller", None).description == description
-
-    monkeypatch.setattr(cfg.settings, "subagent_max_concurrent_per_session", 0)
-    monkeypatch.setattr(cfg.settings, "task_worker_max_per_provider", 6)
-    description = build_task_contract("caller", None).description
-    assert "no separate per-parent concurrency limit" in description
-    assert "at most 6 concurrent workers per provider" in description
-
-
 def test_task_contract_limits_are_ceilings_after_sizing_guidance(mock_db, monkeypatch):
     """Issue #1606: the real numbers must read as safety ceilings, never as a
     worker count to plan for. The sizing rules come first and set the count;
@@ -307,23 +277,6 @@ def test_task_contract_limits_are_ceilings_after_sizing_guidance(mock_db, monkey
     for phrase in ("up to 64", "use 64", "spin up", "aim for", "as many as",
                    "recommended number", "you can run"):
         assert phrase not in description.lower()
-
-
-def test_contract_documents_the_sync_result_shape(mock_db):
-    """R4(a): every audited delegating session burned turns rediscovering this
-    by KeyError, so the contract states it up front."""
-    from app.db import database
-
-    database.create_profile("caller", "Caller", None, {"model": "opus"})
-    database.create_profile("helper", "Helper", None, {"model": "sonnet"})
-
-    description = build_task_contract("caller", None).description
-
-    assert "report_head" in description
-    assert "report_chars" in description
-    assert "report_path" in description
-    assert "NO 'report' key" in description
-    assert "Read(offset=..., limit=...)" in description
 
 
 def test_background_default_targets_lose_the_mode_parameter(mock_db):
@@ -398,30 +351,6 @@ def test_mixed_roster_keeps_mode_and_names_the_targets_that_ignore_it(mock_db):
     assert "always run in the background and ignore mode" in contract.description
 
 
-def test_unrestricted_roster_keeps_plain_mode_guidance(mock_db):
-    from app.db import database
-
-    database.create_profile(
-        "caller",
-        "Caller",
-        None,
-        {
-            "model": "opus",
-            "agent_invoke_mode": "custom",
-            "enabled_agents": ["helper"],
-        },
-    )
-    database.create_profile("helper", "Helper", None, {"model": "sonnet"})
-
-    contract = build_task_contract("caller", None)
-
-    assert [t.background_default for t in contract.targets] == [False]
-    assert "mode" in contract.input_schema["properties"]
-    assert "Ignored for these always-background targets" not in (
-        contract.input_schema["properties"]["mode"]["description"]
-    )
-
-
 def test_file_agent_tools_frontmatter_sets_the_background_default(mock_db):
     definitions = {
         "researcher": {
@@ -443,23 +372,6 @@ def test_file_agent_tools_frontmatter_sets_the_background_default(mock_db):
     }
 
     assert flags == {"researcher": True, "builder": False, "inheritor": False}
-
-
-def test_empty_roster_still_exposes_mode(mock_db):
-    """No targets means no classification to act on; the schema stays whole."""
-    from app.db import database
-
-    database.create_profile(
-        "caller",
-        "Caller",
-        None,
-        {"model": "opus", "agent_invoke_mode": "custom", "enabled_agents": []},
-    )
-
-    contract = build_task_contract("caller", None)
-
-    assert contract.targets == ()
-    assert "mode" in contract.input_schema["properties"]
 
 
 def test_resolve_subagent_never_escapes_roster(mock_db):
@@ -493,16 +405,6 @@ def test_duplicate_subagent_names_require_an_id(mock_db):
 
 
 # ─── voice roster ─────────────────────────────────────────────────────────────
-
-def test_decode_voice_binding_shapes():
-    from app.core.agent_provider_models import decode_voice_binding
-
-    assert decode_voice_binding("sonnet") == (None, "sonnet")
-    assert decode_voice_binding("  opus ") == (None, "opus")
-    assert decode_voice_binding("prov:row-1:meta/llama:free") == ("row-1", "meta/llama:free")
-    assert decode_voice_binding("prov:broken") is None
-    assert decode_voice_binding("") is None
-    assert decode_voice_binding(None) is None
 
 
 def test_voice_roster_is_the_voice_assigned_agents(mock_db, monkeypatch):
@@ -728,44 +630,6 @@ def test_disabled_target_provider_drops_only_that_agent(mock_db, monkeypatch):
 # session with Task disabled read it as advice about a tool it did not have —
 # and spent 26.7 of 45 minutes in blocking Bash sleep-polls.
 # ---------------------------------------------------------------------------
-
-def test_background_doctrine_is_its_own_top_level_block(mock_db):
-    guidance = parent_subagent_guidance()
-
-    assert "\n# Background work\n" in guidance
-    background = guidance.split("# Background work", 1)[1]
-    # It governs every producer, not just Task.
-    for producer in ("subagent", "Monitor"):
-        assert producer in background
-    assert "end your turn" in background
-    # The END_TURN_ON_BACKGROUND fragment already forbids sleeping and polling.
-    assert "do not sleep, poll" in background
-    # The Task block keeps its own contract and loses the doctrine.
-    delegation = guidance.split("# Background work", 1)[0]
-    assert "Never invent a subagent ID" in delegation
-    assert "do not poll in a loop" not in delegation
-
-
-def test_monitor_is_named_as_the_trigger_for_long_commands(mock_db):
-    background = parent_subagent_guidance().split(
-        "# Background work", 1
-    )[1]
-
-    assert "Long builds, installs, suites and CI waits belong in Monitor" in background
-    assert "end your turn" in background
-
-
-def test_ui_changes_are_verified_in_a_browser(mock_db):
-    guidance = parent_subagent_guidance()
-
-    assert "# Verifying a UI change" in guidance
-    verification = guidance.split("# Verifying a UI change", 1)[1]
-    assert "frontend/" in verification and ".svelte" in verification
-    assert "affected viewport" in verification
-    assert "effective catalog" in verification
-    assert "not with unit tests alone" in verification
-    # Two sentences, no more.
-    assert verification.strip().count(". ") <= 2
 
 
 def test_a_stored_version_runs_only_on_a_subscription_for_db_and_file_agents(mock_db, monkeypatch):

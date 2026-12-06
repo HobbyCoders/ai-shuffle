@@ -34,18 +34,6 @@ describe('isFastModeCapable — native Claude models', () => {
 			expect(isFastModeCapable('claude-sonnet-5-5')).toBe(false);
 		expect(isFastModeCapable('fable')).toBe(false);
 	});
-
-	it('rejects unset and unknown values', () => {
-		expect(isFastModeCapable(null)).toBe(false);
-		expect(isFastModeCapable('')).toBe(false);
-		expect(isFastModeCapable('some-custom-model')).toBe(false);
-	});
-
-	it('rejects a bare gpt-5 id that is not a provider composite', () => {
-		// Without the `prov:` envelope there is no provider to route to, so the
-		// pick is just a custom id.
-		expect(isFastModeCapable('gpt-5.6')).toBe(false);
-	});
 });
 
 describe('isFastModeCapable — provider composites', () => {

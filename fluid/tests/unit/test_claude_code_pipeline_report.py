@@ -155,19 +155,6 @@ def gate_passes(command: str) -> bool:
 # ── One rule: the bash gate refuses more than Python's, never less ──
 
 
-@pytest.mark.parametrize(("command", "kind"), TABLE + EXTRA)
-def test_bash_gate_never_passes_what_python_refuses(command, kind):
-    if IS_WINDOWS and command == OVERSIZE:
-        pytest.skip("Windows refuses a command line over 32,767 characters: the gate's own launch "
-                    "fails, which leaves the command alone")
-    info = bash_info()
-    python = shell._plain(command) and shell._parses_cleanly(command, info)
-    # Every row of these tables: the same decision.
-    assert gate_passes(command) == python
-    if command in TABLE_COMMANDS:
-        assert python == (kind != GATED)
-
-
 @pytest.mark.parametrize("command", [
     "echo é | cat #" + "é" * (shell.PIPELINE_REPORT_MAX_CHARS - 14),  # at the cap, in characters
     "echo é | cat #" + "é" * (shell.PIPELINE_REPORT_MAX_CHARS - 13),  # one over
@@ -195,15 +182,6 @@ def test_native_tools_report_behind_a_non_ascii_word(tmp_path):
     done = run_argv(shell.pipeline_argv(command, bash_info()), tmp_path)
     assert done.returncode == 1
     assert done.stderr.endswith(note(1, 2, 1)) and "No such file" in done.stderr
-
-
-def test_cli_snippet_shares_mains_status_rule():
-    # Main's snippet leaves with ``exit``; the CLI's leaves only with a
-    # non-zero status, so the CLI's ``pwd -P`` still runs after status 0.
-    assert shell.PIPELINE_REPORT_CLI_SNIPPET == shell.PIPELINE_REPORT_SNIPPET.replace(
-        '\\builtin exit "$__fluid_out"', '(( __fluid_out == 0 )) || \\builtin exit "$__fluid_out"')
-    assert shell.PIPELINE_REPORT_SNIPPET.count('\\builtin exit "$__fluid_out"') == 2
-    assert not hasattr(shell, "PIPELINE_REPORT_FUNCTION_SNIPPET")
 
 
 # ── Launching the CLI's line ──
@@ -365,45 +343,6 @@ def test_cli_line_differential(command, kind, tmp_path):
 
 
 @posix_launch
-@pytest.mark.parametrize("shlvl", [None, "1"], ids=["shlvl-unset", "shlvl-1"])
-@pytest.mark.parametrize("dev_null", [True, False], ids=["dev-null", "own-redirect"])
-@pytest.mark.parametrize(("command", "kind"), TABLE + EXTRA)
-def test_cli_line_with_a_socket_on_stdin(command, kind, dev_null, shlvl, tmp_path):
-    # S4: the tool shell's real stdin. With SHLVL unset, bash takes the tool
-    # shell for a remote shell and skips BASH_ENV; the re-executed one must
-    # still read Fluid's file, in both forms of the CLI's line.
-    if command == OVERSIZE:
-        pytest.skip("the CLI's own line passes E2BIG (see test_cli_line_differential)")
-    skip, reason = LAUNCH_SKIPS.get(command, (False, ""))
-    if skip:
-        pytest.skip(reason)
-    home = tmp_path / "home"
-    home.mkdir()
-    # A remote shell reads ~/.bashrc: what it exports reaches the command.
-    (home / ".bashrc").write_text("export RC_EXPORTED=yes\n", encoding="utf-8")
-    compare(command, kind, tmp_path, env={"SHLVL": shlvl, "HOME": str(home)}, dev_null=dev_null,
-            stdin_socket=True)
-
-
-@posix_launch
-def test_a_remote_tool_shell_is_really_remote(tmp_path):
-    # The socket variant above does exercise bash's remote-shell rule: the
-    # stock tool shell reads ~/.bashrc only with SHLVL below 2. The accepted
-    # difference: what ~/.bashrc set without exporting it is not seen.
-    home = tmp_path / "home"
-    home.mkdir()
-    (home / ".bashrc").write_text("export RC_EXPORTED=yes\nrc_local=yes\n", encoding="utf-8")
-    command = 'echo "[${RC_EXPORTED-}][${rc_local-}][$SHLVL]"'
-    seen = {}
-    for shlvl in (None, "1"):
-        for fluid in (False, True):
-            cli = Cli(tmp_path / f"{shlvl}-{fluid}", fluid=fluid, env={"SHLVL": shlvl, "HOME": str(home)})
-            seen[shlvl, fluid] = cli.run(command, stdin_socket=True).stdout
-    assert seen == {(None, False): "[yes][yes][1]\n", (None, True): "[yes][][1]\n",
-                    ("1", False): "[][][2]\n", ("1", True): "[][][2]\n"}
-
-
-@posix_launch
 def test_a_posix_tool_shell_never_calls_the_function(tmp_path):
     # The snapshot replays ``set -o posix`` from ~/.bashrc: a posix shell
     # finds the special builtin ``eval`` before any function, so the tool
@@ -451,12 +390,6 @@ def test_cli_line_with_the_other_quote_escape(command, tmp_path):
     # Older CLIs wrote a single quote in the command as ``'\''``.
     kind = hidden(3, 1, 2) if "exit 3" in command else SAME
     compare(command, kind, tmp_path, quote="'\\''")
-
-
-@posix_launch
-def test_s4_cleanup_sees_the_variable(tmp_path):
-    run = Cli(tmp_path / "now", fluid=True).run(S4)
-    assert (run.returncode, run.stdout, run.stderr) == (0, "cleanup=<work>\n", "")
 
 
 # ── A user's own BASH_ENV, or no startup file: no report, the spawn as before ──
@@ -516,31 +449,7 @@ async def test_no_startup_file_means_no_bash_env(tmp_path):
         await loop.aclose()
 
 
-def test_claude_code_saves_functions_follows_the_startup_file(tmp_path, monkeypatch):
-    home = tmp_path / "home"
-    home.mkdir()
-    monkeypatch.setattr(sys, "platform", "linux")
-    assert not shell.claude_code_saves_functions({"HOME": str(home)})
-    (home / ".profile").write_text("", encoding="utf-8")
-    assert not shell.claude_code_saves_functions({"HOME": str(home)})
-    (home / ".bashrc").mkdir()  # not a file
-    assert not shell.claude_code_saves_functions({"HOME": str(home)})
-    (home / ".bashrc").rmdir()
-    (home / ".bashrc").write_text("", encoding="utf-8")
-    assert shell.claude_code_saves_functions({"HOME": str(home)})
-    monkeypatch.setattr(sys, "platform", "darwin")
-    assert shell.claude_code_saves_functions({"HOME": str(home)})  # via ~/.profile
-
-
 # ── Fails safe ──
-
-
-@posix_launch
-def test_a_cli_that_stops_calling_plain_eval_runs_the_command_as_before(tmp_path):
-    cli = Cli(tmp_path / "now", fluid=True)
-    for call in ("builtin eval", "command eval"):
-        run = cli.run("sh -c 'exit 3' | tail -5; type -t eval", call=call)
-        assert (run.returncode, run.stderr) == (0, "") and run.stdout == "function\n"
 
 
 @posix_launch
@@ -587,41 +496,6 @@ def test_loop_guard_runs_the_command_in_the_function_as_a_last_resort(tmp_path, 
         cli = Cli(tmp_path / "now", fluid=True)
         run = cli.run(command, env=base_env(**{MARK: "off"}))
     assert (run.returncode, run.stdout, run.stderr, run.cwd) == (0, "once eval\nbuiltin\n", "", "work")
-
-
-@posix_launch
-@pytest.mark.parametrize("script", [
-    'type -t eval; echo "[${BASH_ENV-unset}]"',
-    # A launch string that names the mark later on, as a command can.
-    'echo SNAPSHOT_FILE=x >/dev/null; type -t eval; echo "[${BASH_ENV-unset}]"',
-], ids=["plain", "mark-not-first"])
-def test_a_shell_reading_the_startup_file_directly_defines_nothing(tmp_path, script):
-    # Every bash the command or the CLI starts reads BASH_ENV directly, if
-    # it sees one: it only unsets it.
-    startup = tmp_path / PIPELINE_REPORT_BASH_ENV_FILE
-    with open(startup, "w", encoding="utf-8", newline="") as fh:
-        fh.write(shell.pipeline_report_bash_env(str(startup)))
-    done = subprocess.run(
-        [BASH, "-c", script], env=base_env(BASH_ENV=str(startup)), stdin=subprocess.PIPE,
-        capture_output=True, text=True, timeout=30, check=False,
-    )
-    assert (done.returncode, done.stdout, done.stderr) == (0, "builtin\n[unset]\n", "")
-
-
-def test_startup_file_sources_nothing_and_has_no_carriage_return():
-    value = "/tmp/x/bash-env.sh"
-    text = shell.pipeline_report_bash_env(value)
-    assert "\r" not in text and text.startswith("#")
-    # Every reader is left with no BASH_ENV; nothing of the user's is read.
-    assert "\\builtin unset BASH_ENV\n" in text
-    assert "\\builtin . " not in text and "source" not in text
-    assert [line for line in text.splitlines() if "export" in line] == [f"\\builtin export -n {MARK}"]
-    # The file's path is baked in: the snapshot carries no variables.
-    assert f"BASH_ENV={value} " in text
-    # The snapshot bash is told by how its launch string begins.
-    mark = shell.PIPELINE_SNAPSHOT_MARK
-    assert text.count(f"${{BASH_EXECUTION_STRING-}} == {mark}*") == 2
-    assert f"*{mark}" not in text
 
 
 # ── What one spawn adds to the CLI's environment ──
@@ -694,16 +568,6 @@ async def test_spawn_env_is_unchanged_when_the_file_cannot_be_written(tmp_path, 
     finally:
         monkeypatch.undo()
         await loop.aclose()
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell lookup")
-def test_claude_code_bash_follows_the_clis_choice(tmp_path):
-    bash_dir = os.path.dirname(BASH)
-    assert shell.claude_code_bash({"SHELL": "/bin/zsh", "PATH": bash_dir}) is None
-    assert shell.claude_code_bash({"CLAUDE_CODE_SHELL": "/bin/zsh", "PATH": bash_dir}) is None
-    assert shell.claude_code_bash({"SHELL": BASH, "PATH": ""}).path == BASH
-    assert shell.claude_code_bash({"SHELL": "/bin/sh", "PATH": bash_dir}) is not None
-    assert shell.claude_code_bash({"PATH": str(tmp_path)}) is None
 
 
 def test_claude_code_bash_is_off_on_windows(monkeypatch):

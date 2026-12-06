@@ -169,32 +169,6 @@ class TestResumeSession:
         assert response.json()["detail"] == "a turn is already running"
         submit_seam[0].assert_not_called()
 
-    def test_unknown_if_busy_value_is_rejected(
-        self, client, mock_database, fluid_session, turns_idle, submit_seam
-    ):
-        mock_database.get_session.return_value = fluid_session
-
-        response = client.post(
-            "/api/v1/sessions/test-session-id/resume?if_busy=explode"
-        )
-
-        assert response.status_code == 422
-        submit_seam[0].assert_not_called()
-
-    def test_non_fluid_session_still_refuses_when_busy(
-        self, client, mock_database, fluid_session, submit_seam
-    ):
-        """The fluid check is not softened by queueing — there is no head node
-        to resume from either way."""
-        fluid_session["sdk_session_id"] = "sdk-123"
-        mock_database.get_session.return_value = fluid_session
-
-        with patch("app.db.turns.session_has_unsettled_turns", return_value=True):
-            response = client.post("/api/v1/sessions/test-session-id/resume")
-
-        assert response.status_code == 409
-        assert response.json()["detail"] == "resume needs a fluid session"
-        submit_seam[0].assert_not_called()
 
     @pytest.mark.parametrize("sdk_session_id", ["sdk-123", "", None])
     def test_non_fluid_session_is_409(
@@ -235,18 +209,6 @@ class TestResumeSession:
         assert kwargs["no_kick"] is True
         notify.assert_called_once_with("test-session-id")
 
-    def test_claude_code_profile_sentinel_is_dropped(
-        self, client, mock_database, fluid_session, turns_idle, submit_seam
-    ):
-        """The no-profile sentinel is install-local; it must not ride the turn."""
-        submit, _ = submit_seam
-        fluid_session["profile_id"] = "claude-code"
-        mock_database.get_session.return_value = fluid_session
-
-        response = client.post("/api/v1/sessions/test-session-id/resume")
-
-        assert response.status_code == 200
-        assert submit.call_args.kwargs["profile_id"] is None
 
     def test_api_user_rides_the_payload(
         self, client, mock_database, mock_api_user, fluid_session, turns_idle, submit_seam

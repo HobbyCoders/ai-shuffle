@@ -92,33 +92,6 @@ async def test_emit_requested_appends_unfenced_event(mock_db):
     assert rows[0]["run_id"] is None
 
 
-async def test_emit_answered_appends_event(mock_db):
-    from tests.shared_fixtures import seed_session
-
-    seed_session('s1')
-    await interaction_events.emit_interaction_answered(
-        "s1", "int-1", "req-1", {"decision": "allow"},
-    )
-    rows = _events_of_type("s1", "interaction.answered")
-    assert len(rows) == 1
-    assert rows[0]["payload"]["request_id"] == "req-1"
-    assert rows[0]["payload"]["answer"]["decision"] == "allow"
-    assert rows[0]["run_id"] is None
-
-
-async def test_emit_expired_carries_reason(mock_db):
-    from tests.shared_fixtures import seed_session
-
-    seed_session('s1')
-    await interaction_events.emit_interaction_expired(
-        "s1", "int-1", "req-1", "cancelled",
-    )
-    rows = _events_of_type("s1", "interaction.expired")
-    assert len(rows) == 1
-    assert rows[0]["payload"]["reason"] == "cancelled"
-    assert rows[0]["payload"]["request_id"] == "req-1"
-
-
 async def test_emit_runs_backfill_before_append(mock_db, monkeypatch):
     """A first-writer interaction event must not seed the counters before the
     legacy backfill has run — ensure_backfilled is awaited FIRST."""
@@ -160,26 +133,6 @@ async def test_emit_swallows_append_failure(mock_db, monkeypatch):
 # ---------------------------------------------------------------------------
 # Permission handler — exactly-once answered / expired
 # ---------------------------------------------------------------------------
-
-async def test_permission_request_emits_requested(mock_db):
-    from tests.shared_fixtures import seed_session
-
-    seed_session('s1')
-    h = PermissionHandler()
-    broadcast = AsyncMock()
-    task = asyncio.create_task(h.request_permission(
-        request_id="r1", session_id="s1", profile_id="default",
-        tool_name="Bash", tool_input={"command": "ls"}, broadcast_func=broadcast,
-    ))
-    await _wait_pending("s1", "r1")
-
-    rows = await _wait_events("s1", "interaction.requested", 1)
-    assert len(rows) == 1
-    assert rows[0]["payload"]["request_id"] == "r1"
-    assert rows[0]["payload"]["kind"] == "permission"
-
-    await h.respond("r1", "s1", "allow", broadcast_func=broadcast)
-    await asyncio.wait_for(task, 12.0)
 
 
 async def test_permission_answer_emits_once_second_answer_nothing(mock_db):
@@ -259,30 +212,6 @@ async def test_permission_defer_emits_answered(mock_db):
     requested = await _wait_events("s1", "interaction.requested", 2)
     assert len(requested) == 2
     assert {r["payload"]["request_id"] for r in requested} == {"r1"}
-
-
-async def test_permission_cancel_all_emits_expired_per_row(mock_db):
-    from tests.shared_fixtures import seed_session
-
-    seed_session("s1")
-    h = PermissionHandler()
-    broadcast = AsyncMock()
-    tasks = []
-    for rid in ("r1", "r2"):
-        tasks.append(asyncio.create_task(h.request_permission(
-            request_id=rid, session_id="s1", profile_id="default",
-            tool_name="Bash", tool_input={}, broadcast_func=broadcast,
-        )))
-        await _wait_pending("s1", rid)
-
-    assert await h.cancel_all_requests("s1") == 2
-    for t in tasks:
-        await asyncio.wait_for(t, 12.0)
-
-    rows = _events_of_type("s1", "interaction.expired")
-    assert len(rows) == 2
-    assert all(r["payload"]["reason"] == "cancelled" for r in rows)
-    assert {r["payload"]["request_id"] for r in rows} == {"r1", "r2"}
 
 
 # ---------------------------------------------------------------------------

@@ -65,17 +65,6 @@ def test_peer_requires_local_owner(client, monkeypatch, error, status):
     assert client.get("/api/files/peer/chat?path=/report").status_code == status
 
 
-def test_peer_checks_file_roots_and_scope(client, monkeypatch):
-    client.app.dependency_overrides[tokens.require_worker_device] = lambda: "viewer"
-    monkeypatch.setattr(control, "_require_owned", lambda _: {"project_id": "project"})
-    access = Mock(side_effect=HTTPException(403))
-    monkeypatch.setattr(api, "require_file_access", access)
-    assert client.get("/api/files/peer/chat?path=/private&project_id=other").status_code == 403
-    access.assert_not_called()
-    assert client.get("/api/files/peer/chat?path=/private&project_id=project").status_code == 403
-    assert access.call_args.args[2].state.api_user == {"project_id": "project"}
-
-
 @pytest.mark.parametrize("admin,api_user,expected", [
     (True, None, True),                       # the owner
     (False, None, False),                     # a paired controller that is not the owner

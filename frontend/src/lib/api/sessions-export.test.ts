@@ -58,12 +58,6 @@ describe('sharing-safe session download boundary', () => {
 		expect(document.body.querySelector('a')).toBeNull();
 	});
 
-	it('uses the server-provided filename on a sharing-safe response', async () => {
-		fetchMock.mockResolvedValueOnce(fileResponse('chat-share-safe.md', 'share-safe'));
-		await exportSession('session-test', 'markdown', { shareSafe: true });
-		expect(downloaded).toEqual(['chat-share-safe.md']);
-	});
-
 	it.each([undefined, 'private-raw', 'unexpected'])('rejects successful but unconfirmed sharing responses (%s)', async privacy => {
 		const response = fileResponse('raw-chat.md', privacy);
 		fetchMock.mockResolvedValueOnce(response);

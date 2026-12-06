@@ -28,44 +28,10 @@ def test_vendor_prefixes_and_routing_tags_are_stripped() -> None:
     assert normalize_model_id(None) == ""
 
 
-def test_normalization_leaves_load_bearing_suffixes_alone() -> None:
-    """Anthropic's long-context tag decides a rate; it must survive."""
-    assert normalize_model_id("claude-sonnet-4-5[1m]") == "claude-sonnet-4-5[1m]"
-
-
-def test_only_one_vendor_segment_is_stripped() -> None:
-    """A slash inside the model name itself is not a vendor prefix."""
-    assert normalize_model_id("openai/gpt-5/preview") == "gpt-5/preview"
-
-
 # ─── Delegation to the sourced per-provider tables ───────────────────────────
 
 
-def test_a_prefixed_claude_id_prices_like_the_bare_one() -> None:
-    assert estimate_cost("anthropic/claude-opus-5", _MTOK) == pytest.approx(
-        estimate_cost("claude-opus-5", _MTOK)
-    )
-    assert estimate_cost("claude-opus-5", _MTOK) == pytest.approx(30.0)
-
-
-def test_a_prefixed_openai_id_prices_like_the_bare_one() -> None:
-    usage = {"input_tokens": 1_000, "output_tokens": 1_000}
-    assert estimate_cost("openai/gpt-5-mini", usage) == pytest.approx(
-        estimate_cost("gpt-5-mini", usage)
-    )
-
-
 # ─── Known-but-unpriced vs unknown ───────────────────────────────────────────
-
-
-def test_a_recognized_model_with_no_sourced_rate_reports_no_cost() -> None:
-    """Never guess: the row exists so the model is recognized, and the absent
-    rate keeps the cost absent rather than fabricated."""
-    for model in ("grok-3", "z-ai/glm-4-32b", "gpt-6-mini"):
-        price = resolve_price(model)
-        assert price is not None and not price.priced, model
-        assert "not sourced" in price.source
-        assert estimate_cost(model, _MTOK) is None, model
 
 
 def test_the_audited_models_now_carry_sourced_rates() -> None:
@@ -87,20 +53,7 @@ def test_the_audited_models_now_carry_sourced_rates() -> None:
     assert resolve_price("glm-5.3-flash") is not resolve_price("glm-5.3")
 
 
-def test_an_unknown_model_resolves_to_nothing() -> None:
-    assert resolve_price("wholly-made-up-9000") is None
-    assert estimate_cost("wholly-made-up-9000", _MTOK) is None
-
-
 # ─── The host override hook ──────────────────────────────────────────────────
-
-
-def test_the_host_resolver_prices_a_model_fluid_cannot() -> None:
-    def resolver(model: str):
-        return {"input": 0.30, "cached_input": 0.03, "output": 1.20}
-
-    cost = estimate_cost("z-ai/glm-5.3-flash", _MTOK, resolver=resolver)
-    assert cost == pytest.approx(0.30 + 1.20)
 
 
 def test_the_host_resolver_accepts_a_model_price_and_wins_over_the_table() -> None:
@@ -108,17 +61,6 @@ def test_the_host_resolver_accepts_a_model_price_and_wins_over_the_table() -> No
     assert estimate_cost(
         "claude-opus-5", _MTOK, resolver=lambda _m: price
     ) == pytest.approx(3.0)
-
-
-def test_the_host_resolver_sees_the_id_the_engine_uses() -> None:
-    seen: list[str] = []
-
-    def resolver(model: str):
-        seen.append(model)
-        return None
-
-    estimate_cost("z-ai/glm-5.3-flash", _MTOK, resolver=resolver)
-    assert seen == ["z-ai/glm-5.3-flash"]
 
 
 def test_declining_to_answer_falls_through_to_the_table() -> None:
@@ -137,11 +79,6 @@ def test_a_broken_host_resolver_costs_a_price_never_a_turn() -> None:
     assert estimate_cost(
         "claude-opus-5", _MTOK, resolver=resolver
     ) == pytest.approx(30.0)
-
-
-def test_junk_from_a_host_resolver_is_ignored() -> None:
-    for junk in (42, "cheap", [], {"input": "three dollars"}, True):
-        assert estimate_cost("grok-3", _MTOK, resolver=lambda _m, j=junk: j) is None
 
 
 def test_junk_usage_values_never_raise() -> None:

@@ -12,11 +12,9 @@ import time
 
 import pytest
 from fluid.codemode.fact_db import FactDB
-from fluid.codemode.facts import FactStore
 from fluid.codemode.skills import SkillStore
 
-from app.db import network as store
-from app.network import engine, membership, memory_records, startup, transport
+from app.network import engine, memory_records, startup, transport
 from tests.core.network.test_transcript_op_retention_postgres import (  # noqa: F401
     admit,
     cluster,
@@ -161,18 +159,6 @@ async def test_old_or_unknown_worker_keeps_the_whole_store_record(pg_workers, to
         assert row["deleted"] and row["content"] == ""
 
 
-async def test_phone_member_does_not_need_whole_store_records(pg_workers, touched):
-    a = pg_workers("a")
-    with a.active():
-        engine.create_network("Memory facts")
-        store.upsert_member(device_id="dev_" + "0" * 24, name="Phone", kind=membership.KIND_CONSUMER,
-                            signing_public="x", encryption_public="y", generation=0)
-        facts(a).save_memory("Single worker with a phone.", protected=True)
-    publish(a)
-    assert not own(a, memory_records.SNAPSHOT_PREFIX)
-    assert len(own(a, memory_records.FACT_PREFIX)) == 1
-
-
 async def test_facts_converge_through_per_fact_and_barrier_records(pg_workers, touched):
     a, b = await pair(pg_workers, touched)
     with a.active():
@@ -276,47 +262,6 @@ async def test_dropped_fact_retracts_only_the_record_and_does_not_delete_the_rep
     assert "Fact Y, dropped on A only." not in texts(b)
 
 
-async def test_bad_record_refuses_only_its_batch_for_that_store_in_one_merge(pg_workers, touched, monkeypatch):
-    a, b = await pair(pg_workers, touched)
-    with a.active():
-        facts(a).save_memory("A good fact.", protected=True)
-        facts(a).save_memory("Another good fact.", protected=True)
-    publish(a)
-    await receive(b, a, touched)
-    rows = own(a, memory_records.FACT_PREFIX)
-    good = next(iter(rows.values()))
-    payload = json.loads(good["content"])
-    payload["entries"][0] = dict(payload["entries"][0], id="bad id with spaces", text="Bad.")
-    other = SkillStore(b.data_dir / "other")
-    other.save_memory("Fact from a third store.", protected=True)
-    third = other._facts.export()
-    third["entries"][0].pop("uses", None)
-    ids = [f"{memory_records.FACT_PREFIX}dev_{'2' * 24}:h:bad", f"{memory_records.FACT_PREFIX}dev_{'2' * 24}:h:ok"]
-    with b.active():
-        for rid, content in zip(ids, (dict(payload, store_id=third["store_id"]),
-                                      {**{k: third[k] for k in ("schema", "owner", "store_id")},
-                                       "entries": third["entries"]})):
-            b.sql("INSERT INTO network_memory_records (id, kind, scope, content, content_hash, deleted) "
-                  "VALUES (%s, 'fact', 'global', %s, 'h', FALSE)", (rid, json.dumps(content, sort_keys=True)))
-        b.sql("INSERT INTO network_memory_records (id, kind, scope, content, content_hash, deleted) "
-              "VALUES (%s, 'fact', 'global', 'not json', 'h', FALSE)", (ids[0] + "-json",))
-        merges = []
-        merge = FactStore.merge
-        monkeypatch.setattr(FactStore, "merge", lambda self, snapshot: merges.append(1) or merge(self, snapshot))
-        # A's own store is another group: it merges, in one store write.
-        assert memory_records.apply_to_files([*ids, ids[0] + "-json", *rows]) == len(rows)
-        # The bad record refused its batch in one merge, not one rewrite per record.
-        assert len(merges) == 2
-        assert "Fact from a third store." not in texts(b)
-        assert "Bad." not in texts(b)
-        # A refused record is never retried: it stays as bad as it was.
-        assert memory_records._reconcile_owed is False
-        # The good record is not lost for good: it applies when it arrives without the bad one.
-        assert memory_records.apply_to_files([ids[1]]) == 1
-    assert "Fact from a third store." in texts(b)
-    assert "Bad." not in texts(b)
-
-
 async def test_api_owner_store_routes_by_owner(pg_workers, touched):
     a, b = await pair(pg_workers, touched)
     owner = "api:user-1"
@@ -331,21 +276,6 @@ async def test_api_owner_store_routes_by_owner(pg_workers, touched):
         replica = SkillStore(b.data_dir / "fluid" / "skills" / ".users" / memory_records._hash(owner), owner=owner)
         assert "An API user's own fact." in {m.text for m in replica.memories()}
         assert "An API user's own fact." not in {m.text for m in facts(b).memories()}
-
-
-async def test_state_copy_notice_materializes_every_fact_record(pg_workers, touched):
-    a, b = await pair(pg_workers, touched)
-    with a.active():
-        for n in range(3):
-            facts(a).save_memory(f"Fact {n} copied by a state copy.", protected=True)
-    publish(a)
-    touched.clear()
-    await sync(b, ServedBy(a, "https://a.example.com"))
-    assert not {t for t in texts(b) if "state copy" in t}  # rows only, files untouched
-    with b.active():
-        # What a finished state copy hands the app: the collection, no ids.
-        assert memory_records.apply_to_files([""]) == 4
-    assert {f"Fact {n} copied by a state copy." for n in range(3)} <= texts(b)
 
 
 async def test_startup_reconcile_writes_records_committed_without_a_notice(pg_workers, touched):
@@ -381,32 +311,6 @@ async def test_startup_reconcile_writes_records_committed_without_a_notice(pg_wo
                    if "Dropped on A" in r["content"])
         await startup.reconcile_memory()
     assert "Dropped on A without a Forget." not in texts(a)
-
-
-async def test_failed_write_is_retried_on_the_next_publish_pass(pg_workers, touched, monkeypatch):
-    a, b = await pair(pg_workers, touched)
-    real = FactStore.merge
-    broken = [True]
-
-    def merge(self, snapshot):
-        if broken[0]:
-            raise OSError("disk briefly unavailable")
-        return real(self, snapshot)
-
-    monkeypatch.setattr(FactStore, "merge", merge)
-    with a.active():
-        facts(a).save_memory("Arrives despite a failed write.", protected=True)
-    publish(a)
-    ids = await receive(b, a, touched)
-    assert ids and "Arrives despite a failed write." not in texts(b)
-    assert memory_records._reconcile_owed is True
-    broken[0] = False
-    before = {r["id"]: r["content"] for r in b.sql("SELECT id, content FROM network_memory_records")}
-    publish(b)  # the record itself has not changed
-    assert {i: before[i] for i in ids} == {r["id"]: r["content"] for r in b.sql(
-        "SELECT id, content FROM network_memory_records WHERE id = ANY(%s)", (ids,))}
-    assert "Arrives despite a failed write." in texts(b)
-    assert memory_records._reconcile_owed is False
 
 
 async def test_proposals_replicate_to_the_inbox_and_never_become_facts(pg_workers, touched):

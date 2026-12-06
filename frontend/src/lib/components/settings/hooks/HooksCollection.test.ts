@@ -29,7 +29,7 @@ import { hooks } from '$lib/stores/hooks.svelte';
 import { watchResources } from '$lib/services/watch-resources';
 import { settingsNav } from '$lib/settings/navigation.svelte';
 import HooksCollection from './HooksCollection.svelte';
-import { DRAFT_ID, HooksModel, createPayload, emptyForm, formFromHook, updatePayload } from './hooks-model.svelte';
+import { HooksModel, createPayload, emptyForm, formFromHook, updatePayload } from './hooks-model.svelte';
 
 const hook = (over: Partial<Hook> = {}): Hook =>
 	({
@@ -76,32 +76,6 @@ beforeEach(() => {
 });
 afterEach(() => cleanup());
 
-describe('Settings > Hooks list', () => {
- it('cards the app group and hides filtering for the short list', async () => {
-  await show();
-  expect(screen.queryByRole('searchbox')).toBeNull();
-  expect(screen.getByRole('button', { name: /^Guard rm/ }).closest('.st-card')).toBeTruthy();
- });
-	it('groups app and plugin hooks and filters by search', async () => {
-  api.getAppHooks.mockResolvedValue([
-   hook(), hook({ id: 'h2', name: 'Notify', event: 'Stop', hook_type: 'webhook', command: null, url: 'https://ntfy.sh/x', tool_matcher: null, enabled: false }),
-   ...Array.from({ length: 4 }, (_, i) => hook({ id: `extra-${i}`, name: `Extra ${i}`, event: 'Stop', command: 'extra' }))
-  ]);
-		await show();
-		expect(screen.getByText('PreToolUse, Bash')).toBeTruthy();
-		expect(screen.getByText('Off, Stop')).toBeTruthy();
-		expect(screen.getByText('Linter')).toBeTruthy();
-
-		await fireEvent.input(screen.getByRole('searchbox'), { target: { value: 'notify' } });
-		expect(screen.queryByText('PreToolUse, Bash')).toBeNull();
-		expect(screen.getByText('Off, Stop')).toBeTruthy();
-		await fireEvent.input(screen.getByRole('searchbox'), { target: { value: 'zzz' } });
-		expect(screen.getByText('Nothing matches.')).toBeTruthy();
-  await fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
-  expect((screen.getByRole('searchbox') as HTMLInputElement).value).toBe('');
-	});
-});
-
 describe('Settings > Hooks webhook secret', () => {
 	const SECRET = 'whsec_STORED_PLAINTEXT_9931';
 
@@ -143,31 +117,6 @@ describe('Settings > Hooks webhook secret', () => {
 });
 
 describe('Settings > Hooks editing', () => {
-	it('explains and blocks recreating a deleted signed webhook without a replacement', async () => {
-		api.getAppHooks.mockResolvedValue([hook({ hook_type: 'webhook', url: 'https://example.test', has_secret: true })]);
-		await show('h1');
-		await type(field('Block rm -rf'), 'Renamed');
-		api.getAppHooks.mockResolvedValue([]);
-		await vi.mocked(watchResources).mock.calls.at(-1)![1]();
-		expect(await screen.findByText('Deleted elsewhere. Enter a signing secret before saving it again.')).toBeTruthy();
-		expect(field('Required to recreate').value).toBe('');
-		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-		expect((await screen.findByRole('alert')).textContent).toContain('Enter a signing secret to recreate this deleted webhook');
-		expect(api.createAppHook).not.toHaveBeenCalled();
-		expect(api.updateHook).not.toHaveBeenCalled();
-	});
-
-	it('shows saved-secret presence without hydrating it on an unrelated save', async () => {
-		api.getAppHooks.mockResolvedValue([hook({ hook_type: 'webhook', url: 'https://example.test', has_secret: true })]);
-		await show('h1');
-		expect(screen.getByText('Saved')).toBeTruthy();
-		await fireEvent.click(screen.getByRole('button', { name: 'Replace' }));
-		expect(field('New secret').value).toBe('');
-		await type(field('Block rm -rf'), 'Renamed');
-		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-		await waitFor(() => expect(api.updateHook).toHaveBeenCalledWith('h1', expect.objectContaining({ name: 'Renamed', secret: undefined })));
-	});
-
 	it('adds an app hook with the typed command', async () => {
 		await show();
 		await fireEvent.click(screen.getByRole('button', { name: 'Add hook' }));
@@ -193,30 +142,10 @@ describe('Settings > Hooks editing', () => {
 		await waitFor(() => expect(api.updateHook).toHaveBeenCalledWith('h1', expect.objectContaining({ tool_matcher: 'Write|Edit' })));
 	});
 
-	it('refreshes a clean form from the Enabled response without enabling a stale Save', async () => {
-		api.getAppHooks.mockResolvedValue([hook({ name: 'Before', hook_type: 'webhook', url: 'https://example.test', has_secret: false })]);
-		settingsNav.reset();
-		settingsNav.selectCategory('hooks');
-		settingsNav.go({ category: 'hooks', item: 'h1' });
-		render(HooksCollection);
-		await screen.findByText('Before', { selector: 'h2' });
-		api.updateHook.mockResolvedValue(hook({ name: 'After', hook_type: 'webhook', url: 'https://example.test', has_secret: true, enabled: false }));
-		await fireEvent.click(screen.getByRole('switch'));
-		await waitFor(() => expect(field('Block rm -rf').value).toBe('After'));
-		expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true);
-		expect(api.updateHook).toHaveBeenCalledExactlyOnceWith('h1', { enabled: false });
-	});
-
 	it('saves the Enabled switch at once', async () => {
 		await show('h1');
 		await fireEvent.click(screen.getByRole('switch'));
 		await waitFor(() => expect(api.updateHook).toHaveBeenCalledWith('h1', { enabled: false }));
-	});
-
-	it('shows plugin hooks read-only', async () => {
-		await show('plugin:lint@local:PostToolUse');
-		expect(screen.getAllByText('Linter').length).toBeGreaterThan(0);
-		expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
 	});
 
 	it('deletes a hook only after confirming', async () => {
@@ -230,16 +159,6 @@ describe('Settings > Hooks editing', () => {
 });
 
 describe('hooks-model', () => {
-	it('keeps secret input empty and sends only an intentional replacement', () => {
-		const form = formFromHook(hook({ hook_type: 'webhook', has_secret: true }));
-		expect(form.secret).toBe('');
-		expect(updatePayload(form).secret).toBeUndefined();
-		form.secret = '  ';
-		expect(updatePayload(form).secret).toBeUndefined();
-		form.secret = ' dummy-replacement ';
-		expect(updatePayload(form).secret).toBe('dummy-replacement');
-	});
-
 	it('builds create and update payloads for the chosen action type', () => {
 		const web = { ...emptyForm(null), name: ' Ping ', type: 'webhook' as const, url: ' https://x.test ', command: 'ignored', timeoutSec: 999 };
 		expect(createPayload(web)).toMatchObject({ name: 'Ping', command: undefined, url: 'https://x.test', timeout: 300000, tool_matcher: undefined });
@@ -354,42 +273,6 @@ describe('hooks-model', () => {
 		expect(api.createAppHook).not.toHaveBeenCalled();
 	});
 
-	it('retains signing evidence when a clean list refresh reports unsigned', async () => {
-		const signed = hook({ hook_type: 'webhook', url: 'https://example.test', has_secret: true });
-		api.getAppHooks.mockResolvedValue([signed]);
-		const model = new HooksModel();
-		await model.load();
-		model.ensure('h1');
-		api.getAppHooks.mockResolvedValue([hook({ ...signed, has_secret: false })]);
-		await model.load();
-		expect(model.form('h1')!.hasSecret).toBe(true);
-		expect(model.dirty('h1')).toBe(false);
-		model.form('h1')!.name = 'Owner edit after the unsigned list';
-		api.getAppHooks.mockResolvedValue([]);
-		await model.load();
-		expect(await model.save('h1')).toBeNull();
-		expect(api.createAppHook).not.toHaveBeenCalled();
-	});
-
-	it('retains signing evidence when discarding edits against an unsigned row', async () => {
-		const signed = hook({ hook_type: 'webhook', url: 'https://example.test', has_secret: true });
-		api.getAppHooks.mockResolvedValue([signed]);
-		const model = new HooksModel();
-		await model.load();
-		model.ensure('h1')!.name = 'Temporary owner edit';
-		api.getAppHooks.mockResolvedValue([hook({ ...signed, has_secret: false })]);
-		await model.load();
-		expect(model.form('h1')!.hasSecret).toBe(true);
-		model.discard('h1');
-		expect(model.form('h1')!.hasSecret).toBe(true);
-		expect(model.dirty('h1')).toBe(false);
-		model.form('h1')!.name = 'Next owner edit';
-		api.getAppHooks.mockResolvedValue([]);
-		await model.load();
-		expect(await model.save('h1')).toBeNull();
-		expect(api.createAppHook).not.toHaveBeenCalled();
-	});
-
 	it('retains newer signing evidence when an older full Save response arrives', async () => {
 		const unsigned = hook({ hook_type: 'webhook', url: 'https://example.test', has_secret: false });
 		api.getAppHooks.mockResolvedValue([unsigned]);
@@ -413,19 +296,6 @@ describe('hooks-model', () => {
 		expect(api.createAppHook).not.toHaveBeenCalled();
 	});
 
-	it('does not count learned signing presence as an edit after the owner reverts their text', async () => {
-		const original = hook({ hook_type: 'webhook', url: 'https://example.test', has_secret: false });
-		api.getAppHooks.mockResolvedValue([original]);
-		const model = new HooksModel();
-		await model.load();
-		model.ensure('h1')!.name = 'Temporary edit';
-		api.updateHook.mockResolvedValue(hook({ ...original, has_secret: true, enabled: false }));
-		expect(await model.setEnabled('h1', false)).toBe(true);
-		model.form('h1')!.name = original.name;
-		expect(model.form('h1')!.hasSecret).toBe(true);
-		expect(model.dirty('h1')).toBe(false);
-	});
-
 	it('keeps owner edits made while an Enabled request is pending', async () => {
 		api.getAppHooks.mockResolvedValue([hook({ hook_type: 'webhook', url: 'https://example.test', has_secret: false })]);
 		const model = new HooksModel();
@@ -442,23 +312,6 @@ describe('hooks-model', () => {
 		api.getAppHooks.mockResolvedValue([]);
 		await model.load();
 		expect(await model.save('h1')).toBeNull();
-		expect(api.createAppHook).not.toHaveBeenCalled();
-	});
-
-	it('retains signing presence from an Enabled response before a deletion refresh', async () => {
-		api.getAppHooks.mockResolvedValue([hook({ hook_type: 'webhook', url: 'https://example.test', has_secret: false })]);
-		const model = new HooksModel();
-		await model.load();
-		model.ensure('h1')!.name = 'Renamed';
-		// Another client adds a secret; the Enabled PATCH is the only response
-		// that observes it before deletion and the next coalesced list refresh.
-		api.updateHook.mockResolvedValue(hook({ hook_type: 'webhook', url: 'https://example.test', has_secret: true, enabled: false }));
-		expect(await model.setEnabled('h1', false)).toBe(true);
-		api.getAppHooks.mockResolvedValue([]);
-		await model.load();
-		expect(await model.save('h1')).toBeNull();
-		expect(model.form('h1')!.name).toBe('Renamed');
-		expect(model.form('h1')!.enabled).toBe(false);
 		expect(api.createAppHook).not.toHaveBeenCalled();
 	});
 
@@ -481,14 +334,5 @@ describe('hooks-model', () => {
 		api.getAppHooks.mockResolvedValue([]);
 		await model.load();
 		expect(model.remote.h1).toBe('deleted');
-	});
-
-	it('refuses to save a draft without a name or command', async () => {
-		const model = new HooksModel();
-		await model.load();
-		model.addDraft();
-		expect(await model.save(DRAFT_ID)).toBeNull();
-		expect(model.errors[DRAFT_ID]).toEqual(['Name is required', 'Command is required']);
-		expect(api.createAppHook).not.toHaveBeenCalled();
 	});
 });

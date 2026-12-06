@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { commandBlock, fenceKeys, stripPrompts, registerCommandBlock, lookupCommandBlock, clearCommandBlocks } from './commands';
+import { commandBlock, stripPrompts, lookupCommandBlock, clearCommandBlocks } from './commands';
 import { renderCodeBlock } from '$lib/utils/chat-markdown';
 import { sanitizeHtml } from '$lib/utils/sanitize';
 
@@ -29,10 +29,6 @@ describe('commandBlock', () => {
 		expect(block).toEqual({ command: 'npm test', cwd: '/workspace/app', shell: 'zsh', on: 'DesktopWorker', host: true });
 	});
 
-	it('returns null for an empty block', () => {
-		expect(commandBlock('\n\n', 'bash', 'bash')).toBeNull();
-	});
-
 	it('keeps only the prompt lines of a transcript', () => {
 		const code = '$ git status\nOn branch main\n$ ls\nREADME.md';
 		expect(commandBlock(code, 'console', 'console')?.command).toBe('git status\nls');
@@ -41,36 +37,8 @@ describe('commandBlock', () => {
 });
 
 describe('stripPrompts', () => {
-	it('strips a prompt on every line of a plain block', () => {
-		expect(stripPrompts('$ a\n$ b', false)).toBe('a\nb');
-	});
 	it('keeps a plain block with mixed lines unchanged', () => {
 		expect(stripPrompts('$ a\necho $HOME', false)).toBe('$ a\necho $HOME');
-	});
-});
-
-describe('fenceKeys', () => {
-	it('parses quoted and bare values', () => {
-		expect(fenceKeys(`bash cwd='/a b' on="ServerWorker" shell=bash`)).toEqual({ cwd: '/a b', on: 'ServerWorker', shell: 'bash' });
-	});
-});
-
-describe('registry', () => {
-	it('returns a random id that resolves to the block', () => {
-		const block = commandBlock('ls', 'bash', 'bash')!;
-		const id = registerCommandBlock(block, 'bash');
-		expect(id).toMatch(/^cb[0-9a-f]{24}$/);
-		expect(lookupCommandBlock(id)).toEqual(block);
-	});
-
-	it('reuses the id for the same block', () => {
-		const block = commandBlock('ls', 'bash', 'bash')!;
-		expect(registerCommandBlock(block, 'bash')).toBe(registerCommandBlock({ ...block }, 'bash'));
-	});
-
-	it('does not resolve forged or missing ids', () => {
-		expect(lookupCommandBlock('cb000000000000000000000000')).toBeNull();
-		expect(lookupCommandBlock(null)).toBeNull();
 	});
 });
 

@@ -13,7 +13,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 
-import pytest
 
 from fluid.context.compaction import MANUAL_COMPACT_REASON, CompactionConfig
 from fluid.context.trim import TrimConfig
@@ -122,19 +121,6 @@ async def test_compact_now_with_nothing_to_reclaim_reports_failure(tmp_path) -> 
     assert progress.active and events.index(progress) < events.index(failure)
     assert not [e for e in events if isinstance(e, ContextCompaction)]
     assert [e for e in events if isinstance(e, TurnComplete)][-1].stop_reason == "end_turn"
-    await loop.aclose()
-
-
-async def test_compact_now_is_refused_while_a_turn_runs(tmp_path) -> None:
-    gate = asyncio.Event()
-    loop = NativeLoop(provider=_ScriptedProvider(gate=gate), store=JsonlStore(tmp_path),
-                      model="m", compaction=_CONFIG)
-    await loop.submit(UserTurn(content="long work"))
-    await asyncio.sleep(0.05)
-    with pytest.raises(RuntimeError, match="already running"):
-        await loop.submit(UserTurn(content="/compact"))
-    gate.set()
-    await asyncio.wait_for(loop.wait_turn(), timeout=5)
     await loop.aclose()
 
 

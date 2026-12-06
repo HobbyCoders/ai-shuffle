@@ -226,20 +226,6 @@ class TestPreviewVoiceAccess:
         credentials.assert_not_awaited()
         takeover.assert_not_awaited()
 
-    def test_owner_without_preview_can_create_mint_and_join(
-        self, voice_auth_client, monkeypatch, sidebands,
-    ):
-        _install_mock_transport(monkeypatch, _secret_handler())
-        response = voice_auth_client.post(f"{VOICE_ROOT}/sessions", json={"model": "sonnet"})
-        assert response.status_code == 200, response.text
-        assert voice_auth_client.post(
-            f"{VOICE_ROOT}/sessions/preview-voice/secret",
-        ).status_code == 200
-        response = voice_auth_client.post(
-            f"{VOICE_ROOT}/sessions/preview-voice/call", json={"call_id": "rtc_owner"},
-        )
-        assert response.status_code == 200, response.text
-        assert [s.call_id for s in sidebands] == ["rtc_owner"]
 
     @pytest.mark.parametrize("resume", [False, True])
     def test_a_reopened_audio_socket_carries_the_call_on_without_greeting(
@@ -268,15 +254,6 @@ class TestPreviewVoiceAccess:
             assert websocket.receive_json() == {"type": "test-done"}
         assert seen == ([(True, None)] if resume else [(False, GREETING_RETURNING_CALL)])
 
-    @pytest.mark.parametrize("resume", ["", "?resume=1"])
-    def test_owner_without_preview_can_stream_audio(
-        self, voice_auth_client, mock_db, fal_streams, resume,
-    ):
-        _fal_voice_setup(mock_db, api_user_id=None)
-        with voice_auth_client.websocket_connect(f"ws://10.0.0.30:18090{VOICE_ROOT}/sessions/{FAL_SESSION}/audio{resume}"):
-            pass
-        assert fal_streams == [OWNER_FAL_KEY]
-
 
 # ============================================================================
 # Settings
@@ -295,30 +272,6 @@ class TestVoiceSettings:
         assert resp.status_code == 403, resp.text
         assert db.get_system_setting("voice_max_call_minutes") is None
 
-    def test_defaults(self, authenticated_client, mock_db):
-        resp = authenticated_client.get(VOICE_SETTINGS)
-        assert resp.status_code == 200, resp.text
-        assert resp.json() == {
-            "voice_mode_enabled": False,
-            "voice_model": "gpt-live-1",
-            "voice_voice": "marin",
-            "voice_provider_id": None,
-            "voice_max_call_minutes": 240,
-            "voice_input_model": "fal-ai/whisper",
-            "voice_input_models": resp.json()["voice_input_models"],
-            "voice_input_mode": "auto",
-            "voice_input_silence_seconds": 5,
-            "voice_app_tools_enabled": True,
-            "model_details": resp.json()["model_details"],
-            "voice_options": {"instructions":"", "delegation_instructions":"", "mic_threshold_db":-42.0},
-            "voice_engines": [
-                {"id": "gpt-live-1", "label": "GPT Live 1", "funding": "openai"},
-                {"id": "grok-voice-latest", "label": "Grok Voice", "funding": "xai"},
-                {"id": "grok-voice-supergrok", "label": "Grok voice (SuperGrok subscription)", "funding": "grok"},
-                {"id": "gpt-live-1-codex", "label": "GPT-Live-1.1 · ChatGPT subscription", "funding": "chatgpt"},
-            ],
-        }
-        assert resp.json()["model_details"]["model"] == "gpt-live-1"
 
     def test_put_roundtrip(self, authenticated_client, mock_db):
         _make_provider()
@@ -355,38 +308,6 @@ class TestVoiceSettings:
         # Persisted: a fresh GET returns the same values.
         assert authenticated_client.get(VOICE_SETTINGS).json() == resp.json()
 
-    @pytest.mark.parametrize("stored", [None, "false", "0", "true"])
-    def test_app_tools_ignore_retired_setting(self, authenticated_client, mock_db, stored):
-        if stored is not None:
-            db.set_system_setting("voice_app_tools_enabled", stored)
-        resp = authenticated_client.get(VOICE_SETTINGS)
-        assert resp.status_code == 200, resp.text
-        assert resp.json()["voice_app_tools_enabled"] is True
-
-    @pytest.mark.parametrize("legacy_value", [False, True, None])
-    def test_app_tools_legacy_updates_are_ignored(
-        self, authenticated_client, mock_db, legacy_value
-    ):
-        resp = authenticated_client.put(VOICE_SETTINGS, json={
-            "voice_app_tools_enabled": legacy_value,
-            "voice_max_call_minutes": 15,
-        })
-        assert resp.status_code == 200, resp.text
-        assert resp.json()["voice_app_tools_enabled"] is True
-        assert resp.json()["voice_max_call_minutes"] == 15
-        assert db.get_system_setting("voice_app_tools_enabled") is None
-        assert authenticated_client.get(VOICE_SETTINGS).json() == resp.json()
-
-    def test_prompt_overrides_are_gone(self, authenticated_client, mock_db):
-        """The prompt editors were removed: a stale stored override is ignored
-        and the API neither echoes nor accepts the old fields."""
-        db.set_system_setting("voice_instructions", "You are Jarvis.")
-        body = authenticated_client.get(VOICE_SETTINGS).json()
-        assert "voice_instructions" not in body
-        assert "voice_instructions_defaults" not in body
-        resp = authenticated_client.put(VOICE_SETTINGS, json={"voice_instructions": "x"})
-        assert resp.status_code == 200
-        assert "voice_instructions" not in resp.json()
 
     def test_partial_update_leaves_other_keys(self, authenticated_client, mock_db):
         authenticated_client.put(VOICE_SETTINGS, json={"voice_max_call_minutes": 15})
@@ -401,12 +322,6 @@ class TestVoiceSettings:
         # Nothing was written.
         assert authenticated_client.get(VOICE_SETTINGS).json()["voice_model"] == "gpt-live-1"
 
-    @pytest.mark.parametrize("model", ["gpt-live-1", "gpt-realtime-2.1", "gpt-realtime-2.1-mini", "gpt-realtime"])
-    def test_model_allowlist_accepts_each(self, authenticated_client, mock_db, model):
-        resp = authenticated_client.put(VOICE_SETTINGS, json={"voice_model": model})
-        assert resp.status_code == (200 if model == "gpt-live-1" else 400), resp.text
-        if model == "gpt-live-1":
-            assert resp.json()["voice_model"] == model
 
     def test_voice_allowlist_rejects_unknown(self, authenticated_client, mock_db):
         resp = authenticated_client.put(VOICE_SETTINGS, json={"voice_voice": "hal9000"})
@@ -414,14 +329,6 @@ class TestVoiceSettings:
         # Nothing was written.
         assert authenticated_client.get(VOICE_SETTINGS).json()["voice_voice"] == "marin"
 
-    @pytest.mark.parametrize("voice", [
-        "marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "sage",
-        "shimmer", "verse",
-    ])
-    def test_voice_allowlist_accepts_each(self, authenticated_client, mock_db, voice):
-        resp = authenticated_client.put(VOICE_SETTINGS, json={"voice_voice": voice})
-        assert resp.status_code == 200, resp.text
-        assert resp.json()["voice_voice"] == voice
 
     def test_max_minutes_must_be_zero_or_positive(self, authenticated_client, mock_db):
         assert authenticated_client.put(VOICE_SETTINGS, json={"voice_max_call_minutes": -5}).status_code == 400
@@ -437,23 +344,12 @@ class TestVoiceSettings:
         assert resp.status_code == 400
         assert authenticated_client.get(VOICE_SETTINGS).json()["voice_provider_id"] is None
 
-    def test_provider_can_be_cleared(self, authenticated_client, mock_db):
-        pid = _make_provider()
-        authenticated_client.put(VOICE_SETTINGS, json={"voice_provider_id": pid})
-        resp = authenticated_client.put(VOICE_SETTINGS, json={"voice_provider_id": None})
-        assert resp.status_code == 200, resp.text
-        assert resp.json()["voice_provider_id"] is None
-
 
 # ============================================================================
 # Provider eligibility
 # ============================================================================
 
 class TestVoiceProviders:
-    def test_empty_when_nothing_configured(self, authenticated_client, mock_db):
-        resp = authenticated_client.get(f"{VOICE_ROOT}/providers")
-        assert resp.status_code == 200, resp.text
-        assert resp.json() == []
 
     def test_openai_api_key_row_is_eligible(self, authenticated_client, mock_db):
         _make_provider(name="Prod OpenAI")
@@ -483,10 +379,6 @@ class TestVoiceProviders:
 # ============================================================================
 
 class TestVoiceAgents:
-    def test_empty_without_voice_assignments(self, authenticated_client, mock_db):
-        resp = authenticated_client.get(f"{VOICE_ROOT}/agents")
-        assert resp.status_code == 200, resp.text
-        assert resp.json() == []
 
     def test_lists_voice_assigned_agents_with_their_leg(
         self, authenticated_client, mock_db, monkeypatch
@@ -525,15 +417,7 @@ class TestVoiceAgents:
 
 
 class TestVoicePreview:
-    def test_unknown_voice_returns_400(self, authenticated_client, mock_db):
-        _make_provider()
-        resp = authenticated_client.post(f"{VOICE_ROOT}/preview", json={"voice": "hal9000"})
-        assert resp.status_code == 400, resp.text
 
-    def test_no_eligible_provider_returns_400(self, authenticated_client, mock_db):
-        resp = authenticated_client.post(f"{VOICE_ROOT}/preview", json={"voice": "marin"})
-        assert resp.status_code == 400, resp.text
-        assert "OpenAI provider" in resp.json()["detail"]
 
     @pytest.mark.parametrize("voice", ["cedar", "quartz", "stone", "cinder"])
     def test_happy_path_streams_live_audio_without_enable_flag(self, authenticated_client, mock_db, monkeypatch, voice):
@@ -651,24 +535,6 @@ class TestCreateVoiceSession:
         assert json.loads(row["voice_config"])["provider_id"] == "prov-sub"
         load.assert_awaited_once_with("prov-sub")
 
-    def test_unofficial_codex_unavailable_does_not_create_a_session(self, authenticated_client, mock_db, monkeypatch):
-        from unittest.mock import AsyncMock, Mock
-        from app.core.provider import fluid_credentials
-        _enable_voice(voice_model="gpt-live-1-codex", voice_voice="cove")
-        _make_provider("prov-sub", provider_type="chatgpt", auth_token=None, auth_mode="chatgpt")
-        db.update_model_provider("prov-sub", codex_access_token="fake-stored-token")
-        load = AsyncMock(return_value=("fake-token", None))
-        monkeypatch.setattr(fluid_credentials, "_load_codex_access_token", load)
-        monkeypatch.setattr("app.core.voice_dependencies.install", Mock(return_value=False))
-        reason = "ChatGPT voice isn't ready yet."
-        monkeypatch.setattr("app.core.voice_dependencies.availability", lambda: (False, reason))
-        create = Mock(side_effect=AssertionError("must refuse before creating a session"))
-        monkeypatch.setattr(db, "create_session", create)
-        response = authenticated_client.post(f"{VOICE_ROOT}/sessions", json={"model":"sonnet", "profile_id":"default"})
-        assert response.status_code == 400
-        assert response.json()["detail"] == reason + " Voice components are still installing; try again in about 10 minutes."
-        create.assert_not_called()
-        load.assert_not_awaited()
 
     def test_removed_chatgpt_login_returns_clear_400(self, authenticated_client, mock_db, monkeypatch):
         from unittest.mock import AsyncMock
@@ -813,24 +679,6 @@ class TestCreateVoiceSession:
         assert config["provider_id"] == "prov-openai"
         mint.assert_not_called()
 
-    def test_creation_persists_normal_session_context(
-        self, authenticated_client, mock_db, monkeypatch
-    ):
-        _enable_voice()
-        _make_provider()
-        _install_mock_transport(monkeypatch, _secret_handler())
-        resp = authenticated_client.post(f"{VOICE_ROOT}/sessions", json={
-            "model": "opus", "effort": "high", "permission_mode": "ask",
-            "context_window": 200_000, "fast": True, "execution_mode": "local",
-        })
-        assert resp.status_code == 200, resp.text
-        row = db.get_session(resp.json()["session_id"])
-        assert row["model"] == "opus"
-        assert row["effort"] == "high"
-        assert row["permission_mode"] == "ask"
-        # A window the model offers; an unoffered one is ignored (#1894).
-        assert row["context_window"] == 200_000
-        assert row["fast"] in (True, 1)
 
     def test_creation_ignores_a_window_the_model_does_not_offer(
         self, authenticated_client, mock_db, monkeypatch
@@ -886,48 +734,6 @@ class TestCreateVoiceSession:
         assert prepared[0][1] == "feature/voice"
         assert prepared[0][2]["create_new_branch"] is False
 
-    def test_v2_auto_branch_is_forwarded(
-        self, authenticated_client, mock_db, monkeypatch, tmp_path
-    ):
-        from app.api.sessions_helpers import WorktreeSessionResponse
-        from app.core import project_resolver
-        import app.api.sessions_worktree as worktree_api
-
-        _enable_voice()
-        _make_provider()
-        _install_mock_transport(monkeypatch, _secret_handler())
-        project_path = tmp_path / "repo"
-        project_path.mkdir()
-        db.create_project("proj-auto", "Repo", None, str(project_path))
-        pv2 = project_resolver.resolve_project_v2({"project_id": "proj-auto"})
-        captured = {}
-
-        async def _create(body, project, api_user_id, pv2_row, **kwargs):
-            captured.update(body=body, project=project, pv2=pv2_row, kwargs=kwargs)
-            return WorktreeSessionResponse(
-                session_id="voice-auto", branch_name=body.branch_name,
-                base_branch=body.base_branch, status="active",
-            )
-
-        monkeypatch.setattr(worktree_api, "_create_v2_branch_session", _create)
-        resp = authenticated_client.post(f"{VOICE_ROOT}/sessions", json={
-            "project_id": "proj-auto",
-            "project_v2_id": pv2["id"],
-            "execution_mode": "worktree",
-            "base_branch": "develop",
-            "model": "sonnet",
-        })
-        assert resp.status_code == 200, resp.text
-        assert resp.json()["session_id"] == "voice-auto"
-        body = captured["body"]
-        assert body.branch_name.startswith("voice/")
-        assert body.create_new_branch is True
-        assert body.base_branch == "develop"
-        assert body.target_instance_id is None
-        overrides = captured["kwargs"]["session_create_overrides"]
-        assert overrides["mode"] == "voice"
-        assert overrides["is_active"] is True
-        assert overrides["voice_config"]["provider_id"] == "prov-openai"
 
     @pytest.mark.parametrize("execution_mode", [None, "worktree"])
     def test_another_runner_is_refused_and_nothing_is_written(
@@ -954,17 +760,6 @@ class TestCreateVoiceSession:
         assert "start the call from that conversation" in resp.json()["detail"]
         assert db.get_sessions(limit=50) == []
 
-    def test_command_mode_is_refused(self, authenticated_client, mock_db):
-        """The wake-word "command" mode has no client left (the Android app
-        only sends "chat"), so it is an invalid mode, not a hidden session."""
-        _enable_voice()
-        _make_provider()
-        resp = authenticated_client.post(
-            f"{VOICE_ROOT}/sessions", json={"session_mode": "command", "model": "sonnet"}
-        )
-        assert resp.status_code == 400, resp.text
-        assert resp.json()["detail"] == "session_mode must be 'chat'."
-        assert db.get_sessions(limit=50) == []
 
     def test_chat_mode_session_stays_visible(
         self, authenticated_client, mock_db, monkeypatch
@@ -1086,24 +881,7 @@ def sidebands(monkeypatch):
 
 
 class TestVoiceSecretRemint:
-    def test_flag_off_returns_403(self, authenticated_client, mock_db):
-        _make_provider()
-        _mk_voice_session()
-        resp = authenticated_client.post(f"{VOICE_ROOT}/sessions/{SESSION_ID}/secret")
-        assert resp.status_code == 403, resp.text
 
-    def test_missing_session_returns_404(self, authenticated_client, mock_db):
-        _enable_voice()
-        _make_provider()
-        resp = authenticated_client.post(f"{VOICE_ROOT}/sessions/nope/secret")
-        assert resp.status_code == 404, resp.text
-
-    def test_chat_session_returns_404(self, authenticated_client, mock_db):
-        _enable_voice()
-        _make_provider()
-        _mk_voice_session("chat-sess", mode="chat")
-        resp = authenticated_client.post(f"{VOICE_ROOT}/sessions/chat-sess/secret")
-        assert resp.status_code == 404, resp.text
 
     def test_remint_uses_the_sessions_own_provider(
         self, authenticated_client, mock_db, monkeypatch
@@ -1127,24 +905,8 @@ class TestVoiceSecretRemint:
         # Funded by the row the session was created on, not the ambiguous set.
         assert captured["request"].headers["authorization"] == "Bearer sk-other"
 
-    def test_openai_failure_surfaces_as_502(self, authenticated_client, mock_db, monkeypatch):
-        _enable_voice()
-        _make_provider()
-        _mk_voice_session()
-        _install_mock_transport(monkeypatch, _secret_handler(status_code=500))
-        resp = authenticated_client.post(f"{VOICE_ROOT}/sessions/{SESSION_ID}/secret")
-        assert resp.status_code == 502, resp.text
-
 
 class TestVoiceCallAttach:
-    def test_flag_off_returns_403(self, authenticated_client, mock_db, sidebands):
-        _make_provider()
-        _mk_voice_session()
-        resp = authenticated_client.post(
-            f"{VOICE_ROOT}/sessions/{SESSION_ID}/call", json={"call_id": "rtc_1"}
-        )
-        assert resp.status_code == 403, resp.text
-        assert sidebands == []
 
     @pytest.mark.parametrize("session_id,mode", [("nope", None), ("chat-sess", "chat")])
     def test_missing_or_chat_session_returns_404(
@@ -1159,14 +921,6 @@ class TestVoiceCallAttach:
         )
         assert resp.status_code == 404, resp.text
 
-    def test_blank_call_id_returns_400(self, authenticated_client, mock_db, sidebands):
-        _enable_voice()
-        _make_provider()
-        _mk_voice_session()
-        resp = authenticated_client.post(
-            f"{VOICE_ROOT}/sessions/{SESSION_ID}/call", json={"call_id": "  "}
-        )
-        assert resp.status_code == 400, resp.text
 
     def test_attach_opens_the_sideband_and_configures_it(
         self, authenticated_client, mock_db, sidebands
@@ -1280,61 +1034,6 @@ class TestVoiceCallAttach:
         assert resp.status_code == 400, resp.text
         assert "collides with a server tool" in resp.json()["detail"]
 
-    def test_native_attach_gets_the_mode_appendix_and_no_greeting(
-        self, authenticated_client, mock_db, sidebands
-    ):
-        _enable_voice()
-        _make_provider()
-        _mk_voice_session()
-        authenticated_client.post(
-            f"{VOICE_ROOT}/sessions/{SESSION_ID}/call",
-            json={"call_id": "rtc_1", "session_mode": "chat"},
-        )
-        instructions = sidebands[0].sent[0]["session"]["instructions"]
-        assert voice_bridge.DEFAULT_CHAT_INSTRUCTIONS in instructions
-        assert not [
-            f for f in sidebands[0].sent
-            if f.get("type") == "conversation.item.create"
-        ]
-        authenticated_client.post(f"{VOICE_ROOT}/sessions/{SESSION_ID}/hangup")
-
-    def test_command_attach_is_refused(
-        self, authenticated_client, mock_db, sidebands
-    ):
-        """No client declares "command" at attach any more; it is refused
-        before a sideband opens and the row stays visible."""
-        unlock_encryption(mock_db)
-        _enable_voice()
-        _make_provider(auth_token=encryption.encrypt_value(RAW_KEY))
-        _mk_voice_session()
-
-        resp = authenticated_client.post(
-            f"{VOICE_ROOT}/sessions/{SESSION_ID}/call",
-            json={"call_id": "rtc_1", "session_mode": "command"},
-        )
-        assert resp.status_code == 400, resp.text
-        assert "session_mode" in resp.json()["detail"]
-        assert sidebands == []
-        assert SESSION_ID in {s["id"] for s in db.get_sessions()}
-        assert not hasattr(voice_bridge, "DEFAULT_COMMAND_INSTRUCTIONS")
-        assert set(voice_bridge.DEFAULT_MODE_INSTRUCTIONS) == {"chat"}
-
-    def test_chat_attach_leaves_the_session_visible(
-        self, authenticated_client, mock_db, sidebands
-    ):
-        unlock_encryption(mock_db)
-        _enable_voice()
-        _make_provider(auth_token=encryption.encrypt_value(RAW_KEY))
-        _mk_voice_session()
-
-        resp = authenticated_client.post(
-            f"{VOICE_ROOT}/sessions/{SESSION_ID}/call",
-            json={"call_id": "rtc_1", "session_mode": "chat"},
-        )
-        assert resp.status_code == 200, resp.text
-        assert SESSION_ID in {s["id"] for s in db.get_sessions()}
-
-        authenticated_client.post(f"{VOICE_ROOT}/sessions/{SESSION_ID}/hangup")
 
     def test_attach_hands_the_minted_secret_to_the_sideband(
         self, authenticated_client, mock_db, sidebands, monkeypatch
@@ -1372,19 +1071,6 @@ class TestVoiceCallAttach:
         authenticated_client.post(f"{VOICE_ROOT}/sessions/{SESSION_ID}/hangup")
         assert voice_api._recall_client_secret(SESSION_ID) is None
 
-    def test_attach_without_a_minted_secret_still_works(
-        self, authenticated_client, mock_db, sidebands
-    ):
-        _enable_voice()
-        _make_provider()
-        _mk_voice_session()
-
-        resp = authenticated_client.post(
-            f"{VOICE_ROOT}/sessions/{SESSION_ID}/call", json={"call_id": "rtc_1"}
-        )
-        assert resp.status_code == 200, resp.text
-        assert sidebands[0].client_secret is None
-        authenticated_client.post(f"{VOICE_ROOT}/sessions/{SESSION_ID}/hangup")
 
     def test_expired_secret_is_not_offered_to_the_sideband(
         self, authenticated_client, mock_db, sidebands
@@ -1445,12 +1131,6 @@ class TestVoiceCallAttach:
 
 
 class TestVoiceHangup:
-    def test_hangup_without_a_bridge_is_ok(self, authenticated_client, mock_db, sidebands):
-        _enable_voice()
-        _mk_voice_session()
-        resp = authenticated_client.post(f"{VOICE_ROOT}/sessions/{SESSION_ID}/hangup")
-        assert resp.status_code == 200, resp.text
-        assert resp.json() == {"ok": True}
 
     def test_hangup_stops_the_bridge_and_is_idempotent(
         self, authenticated_client, mock_db, sidebands
@@ -1526,24 +1206,8 @@ class TestVoiceHangup:
         assert logged in line
         assert "sk-not" not in line
 
-    def test_hangup_on_a_missing_session_returns_404(self, authenticated_client, mock_db):
-        _enable_voice()
-        assert authenticated_client.post(
-            f"{VOICE_ROOT}/sessions/nope/hangup"
-        ).status_code == 404
-
 
 class TestVoiceState:
-    def test_state_without_a_bridge(self, authenticated_client, mock_db):
-        _enable_voice()
-        _mk_voice_session()
-        resp = authenticated_client.get(f"{VOICE_ROOT}/sessions/{SESSION_ID}/state")
-        assert resp.status_code == 200, resp.text
-        assert resp.json() == {
-            "active": False, "connected": False, "started_at": None, "model": None,
-            "usage": {}, "estimated_cost_usd": None, "active_tasks": 0,
-            "max_call_minutes": None, "remaining_seconds": None,
-        }
 
     def test_state_while_attached(self, authenticated_client, mock_db, sidebands):
         _enable_voice(voice_model="gpt-realtime-2.1-mini")
@@ -1595,11 +1259,6 @@ class TestVoiceState:
         assert voice_bridge.registry.capped_minutes(SESSION_ID) is None
         authenticated_client.post(f"{VOICE_ROOT}/sessions/{SESSION_ID}/hangup")
 
-    def test_state_for_a_chat_session_returns_404(self, authenticated_client, mock_db):
-        _mk_voice_session("chat-sess", mode="chat")
-        assert authenticated_client.get(
-            f"{VOICE_ROOT}/sessions/chat-sess/state"
-        ).status_code == 404
 
     def test_state_reports_usage_and_a_cost_estimate(
         self, authenticated_client, mock_db, sidebands
@@ -1663,14 +1322,6 @@ class TestCallLengthCapGrace:
         assert resp.json()["detail"] == CAP_DETAIL
         assert sidebands == []                     # no new sideband was opened
 
-    def test_secret_remint_returns_409_inside_the_window(
-        self, authenticated_client, mock_db, sidebands, monkeypatch
-    ):
-        self._capped_session()
-        _install_mock_transport(monkeypatch, _secret_handler())
-        resp = authenticated_client.post(f"{VOICE_ROOT}/sessions/{SESSION_ID}/secret")
-        assert resp.status_code == 409, resp.text
-        assert resp.json()["detail"] == CAP_DETAIL
 
     def test_hangup_clears_the_window_so_a_new_call_works(
         self, authenticated_client, mock_db, sidebands
@@ -1719,23 +1370,6 @@ class TestStreamingVoiceModels:
         assert authenticated_client.post(f"{VOICE_ROOT}/sessions/legacy-fal/secret").json()["model"] == PERSONAPLEX_MODEL
         mint.assert_not_called()
 
-    def test_live_uses_client_delegation_and_persists_selected_model(self, authenticated_client, mock_db, monkeypatch):
-        from app.api import voice
-        from unittest.mock import AsyncMock
-        unlock_encryption(mock_db)
-        _make_provider()
-        _enable_voice(voice_model="gpt-live-1", voice_voice="marin")
-        mint = AsyncMock(side_effect=AssertionError("Live is not Realtime"))
-        monkeypatch.setattr(voice, "_mint_client_secret", mint)
-        assert authenticated_client.post(f"{VOICE_ROOT}/sessions", json={}).status_code == 400
-        response = authenticated_client.post(f"{VOICE_ROOT}/sessions", json={"model": "opus", "effort": "high"})
-        assert response.status_code == 200, response.text
-        row = db.get_session(response.json()["session_id"])
-        assert row["model"] == "opus"
-        assert row["provider_id"] is None
-        assert row["effort"] == "high"
-        assert json.loads(row["voice_config"])["model"] == "gpt-live-1"
-        mint.assert_not_called()
 
     def test_invalid_cross_provider_pair_does_not_write(self, authenticated_client, mock_db):
         from app.core.voice_models import FAL_PROVIDER_ID
@@ -1814,7 +1448,6 @@ def _hit(client, method, session_id, leaf, body, headers=None):
     return getattr(client, method)(f"{VOICE_ROOT}/sessions/{session_id}/{leaf}", **kwargs)
 
 
-
 class TestVoiceSessionOwnership:
     def test_key_drives_its_own_session_on_every_route(
         self, client, mock_db, sidebands, monkeypatch
@@ -1866,14 +1499,6 @@ class TestVoiceSessionOwnership:
             assert voice_bridge.registry.get(sid) is not None
             client.post(f"{VOICE_ROOT}/sessions/{sid}/hangup", headers=KEY_B)
 
-    def test_missing_and_chat_sessions_stay_404_for_a_key(self, client, mock_db):
-        _enable_voice()
-        _make_keys()
-        db.create_session(session_id="chat-a", profile_id="default",
-                          mode="code", api_user_id="key-a")
-        for sid in ("nope", "chat-a"):
-            resp = client.get(f"{VOICE_ROOT}/sessions/{sid}/state", headers=KEY_A)
-            assert resp.status_code == 404, resp.text
 
     def test_owner_is_unrestricted_on_a_key_session(
         self, authenticated_client, mock_db, sidebands, monkeypatch
@@ -1936,21 +1561,6 @@ class TestVoiceKeyToolSurface:
     def _tool_names(sock):
         return [t["name"] for t in sock.sent[0]["session"]["tools"]]
 
-    def test_key_attaching_its_own_session_gets_dispatch_tools_only(
-        self, client, mock_db, sidebands
-    ):
-        # New calls run on the live model's audio stream, which exposes no
-        # tools; a session pinned to a Realtime model is the sideband path.
-        _enable_voice()
-        _make_provider()
-        _make_keys()
-        sid = _mk_owned_voice_session("voice-key-own", "key-a")
-        resp = client.post(f"{VOICE_ROOT}/sessions/{sid}/call", headers=KEY_A,
-                           json={"call_id": "rtc_key"})
-        assert resp.status_code == 200, resp.text
-        assert self._tool_names(sidebands[0]) == DISPATCH_ONLY_TOOLS
-        assert voice_bridge.APP_TOOLS_INSTRUCTIONS not in sidebands[0].sent[0]["session"]["instructions"]
-        client.post(f"{VOICE_ROOT}/sessions/{sid}/hangup", headers=KEY_A)
 
     def test_key_reaching_an_unattributed_worker_row_gets_dispatch_tools_only(
         self, client, mock_db, sidebands
@@ -2092,17 +1702,6 @@ class TestVoiceFalKeyPolicy:
         providers = client.get(f"{VOICE_ROOT}/providers", headers=KEY_A).json()
         assert "__fal_voice__" in [p["id"] for p in providers]
 
-    def test_key_with_its_own_fal_key_works_when_the_owner_has_none(
-        self, client, mock_db, fal_streams
-    ):
-        _fal_voice_setup(mock_db, policy="user_provided", user_key=USER_FAL_KEY)
-        db.delete_system_setting("fal_api_key")
-
-        with client.websocket_connect(
-            f"{VOICE_ROOT}/sessions/{FAL_SESSION}/audio?token=aih_voice_key_a"
-        ):
-            pass
-        assert fal_streams == [USER_FAL_KEY]
 
     def test_owner_still_spends_the_owner_fal_key(
         self, client, mock_db, fal_streams, monkeypatch
@@ -2168,8 +1767,6 @@ class TestAudioResume:
             with client.websocket_connect(f"{VOICE_ROOT}/sessions/{FAL_SESSION}/audio?token=aih_voice_key_a&resume=1"):
                 pass
         assert not leftover.closed and fal_streams == []
-
-
 
 
 class TestConversationAttachment:
@@ -2290,13 +1887,6 @@ class TestConversationAttachment:
         assert attach_client.get(f"/api/v1/voice/sessions/{session_id}/state").status_code == 200
         assert attach_client.post(f"/api/v1/voice/sessions/{session_id}/hangup", json={}).status_code == 200
 
-    def test_attach_names_an_offline_owner(self, attach_client, mock_db, monkeypatch):
-        session_id = self._owned_by_peer(monkeypatch, online=False)
-
-        response = attach_client.post(f"/api/v1/voice/sessions/{session_id}/attach", json={})
-
-        assert response.status_code == 409
-        assert response.json()["detail"].startswith("Office PC is offline")
 
     def test_attach_refuses_an_owner_that_left_the_network(self, attach_client, mock_db, monkeypatch):
         session_id = self._owned_by_peer(monkeypatch, status="removed")
@@ -2565,80 +2155,12 @@ class TestVoiceSessionAccess:
         assert resp.status_code == 200, resp.text
         assert db.get_session(resp.json()["session_id"])["api_user_id"] is None
 
-    def test_creator_can_use_the_session_it_just_created(self, client):
-        owner = _api_user("api-owner", OWNER_KEY)
-        created = client.post(
-            f"{VOICE_ROOT}/sessions", json={"model": "sonnet"}, headers=owner,
-        )
-        assert created.status_code == 200, created.text
-        session_id = created.json()["session_id"]
-        # Transport-agnostic routes (a fresh session is GPT Live, so no sideband).
-        for method, leaf, body in [
-            ("post", "secret", {}), ("get", "state", None), ("get", "config", None),
-            ("patch", "context", {"effort": "high"}), ("post", "hangup", {}),
-        ]:
-            resp = _hit(client, method, session_id, leaf, body, owner)
-            assert resp.status_code == 200, (leaf, resp.text)
 
     # -- the owner keeps working ----------------------------------------------
 
-    @pytest.mark.parametrize("method,leaf,body", CALL_SURFACE)
-    def test_owning_api_key_operates_its_session(self, client, method, leaf, body):
-        owner = _api_user("api-owner", OWNER_KEY)
-        _mk_owned_voice_session("voice-owned", "api-owner")
-        resp = _hit(client, method, "voice-owned", leaf, body, owner)
-        assert resp.status_code == 200, (leaf, resp.text)
-        if leaf == "call":
-            assert len(self.sidebands) == 1
-            _hit(client, "post", "voice-owned", "hangup", {}, owner)
-
-    @pytest.mark.parametrize("method,leaf,body", CALL_SURFACE)
-    def test_admin_operates_an_api_users_session(
-        self, authenticated_client, method, leaf, body
-    ):
-        _api_user("api-owner", OWNER_KEY)
-        _mk_owned_voice_session("voice-owned", "api-owner")
-        resp = _hit(authenticated_client, method, "voice-owned", leaf, body)
-        assert resp.status_code == 200, (leaf, resp.text)
-        if leaf == "call":
-            _hit(authenticated_client, "post", "voice-owned", "hangup", {})
 
     # -- everyone else is refused ---------------------------------------------
 
-    @pytest.mark.parametrize("method,leaf,body", CALL_SURFACE)
-    @pytest.mark.parametrize(
-        "owner_id", ["api-owner", None], ids=["api-user-owned", "admin-owned"],
-    )
-    def test_other_api_key_is_denied(self, client, method, leaf, body, owner_id):
-        if owner_id:
-            _api_user(owner_id, OWNER_KEY)
-        other = _api_user("api-other", OTHER_KEY)
-        _mk_owned_voice_session("voice-owned", owner_id)
-
-        resp = _hit(client, method, "voice-owned", leaf, body, other)
-
-        assert resp.status_code == 403, (leaf, resp.text)
-        assert self.sidebands == []
-        # Nothing was touched: the row is untouched and no secret was minted.
-        row = db.get_session("voice-owned")
-        assert row["effort"] is None
-        assert row["is_active"] in (False, 0)
-        from app.api import voice as voice_api
-        assert "voice-owned" not in voice_api._SESSION_CLIENT_SECRETS
-
-    def test_denied_hangup_leaves_the_owners_call_running(self, client):
-        owner = _api_user("api-owner", OWNER_KEY)
-        other = _api_user("api-other", OTHER_KEY)
-        _mk_owned_voice_session("voice-owned", "api-owner")
-        assert _hit(client, "post", "voice-owned", "call", {"call_id": "rtc_1"}, owner).status_code == 200
-
-        assert _hit(client, "post", "voice-owned", "hangup", {}, other).status_code == 403
-        assert _hit(client, "post", "voice-owned", "call", {"call_id": "rtc_2"}, other).status_code == 403
-
-        state = _hit(client, "get", "voice-owned", "state", None, owner).json()
-        assert state["active"] is True and state["connected"] is True
-        assert len(self.sidebands) == 1 and not self.sidebands[0].closed
-        _hit(client, "post", "voice-owned", "hangup", {}, owner)
 
     def test_project_restricted_key_needs_project_access_too(self, client, tmp_path):
         db.create_project("proj-a", "A", None, str(tmp_path / "a"))

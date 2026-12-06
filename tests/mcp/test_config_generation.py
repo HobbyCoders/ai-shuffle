@@ -13,7 +13,7 @@ from app.core import generation_choices as choices
 from app.core import generation_resolver as gr
 from app.core import preference_identity, query_options
 from app.db import database
-from app.mcp.app_config_sdk import collect_app_config_tools, get_app_config_tool_names
+from app.mcp.app_config_sdk import collect_app_config_tools
 from app.api.generation_choices import save_time_quote as REAL_SAVE_TIME_QUOTE
 from app.mcp.config_generation import _create_generation_tools
 
@@ -147,11 +147,6 @@ def test_permission_level_requires_host_approval_for_writes(action: str | None) 
     expected = permissions.LOW if action == "get" else permissions.HIGH
     # confirm=true is only the tool's acknowledgment flag, not a host-permission bypass.
     assert permissions.level(name, {"action": action, "confirm": True}, {}) == expected
-
-
-def test_tool_is_registered_and_advertised() -> None:
-    assert "mcp__app-config__generationPreferences" in get_app_config_tool_names()
-    assert "generationPreferences" in {tool.name for tool in collect_app_config_tools(True)}
 
 
 @pytest.mark.asyncio

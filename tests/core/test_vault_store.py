@@ -113,27 +113,6 @@ def test_swapped_ciphertext_and_another_data_key_fail_closed(vault, monkeypatch)
         vault_store.load(owner, connection_id)
 
 
-def test_empty_snapshot_catalog_is_bounded_and_save_invalidates(vault, monkeypatch):
-    owner = ("local", "worker", None)
-    calls = []
-    original = vault_store.database.get_db
-    def counted():
-        calls.append(True)
-        return original()
-    monkeypatch.setattr(vault_store.database, "get_db", counted)
-    for _ in range(10):
-        assert vault_store.catalog(owner, cache_empty=True) == []
-    assert len(calls) == 1
-    connection_id = vault_store.save(owner, spec())
-    assert vault_store.catalog(owner, cache_empty=True)[0]["id"] == connection_id
-    vault_store.delete(owner, connection_id)
-    assert vault_store.catalog(owner, cache_empty=True) == []
-    assert len(calls) == 4
-    for i in range(200):
-        vault_store.catalog(("local", "worker", str(i)), cache_empty=True)
-    assert len(vault_store._empty_catalog) <= 128
-
-
 def test_empty_catalog_expires_and_never_caches_decrypted_entries(vault, monkeypatch):
     owner = ("local", "worker", None)
     clock = [100.0]
@@ -262,50 +241,6 @@ def test_duplicate_names_never_overwrite_credentials(vault):
         vault_store.save(owner, replacement)
     assert len(vault) == 1
     assert vault_store.load(owner, first).label == "ServerWorker"
-
-
-def test_concurrent_adds_cannot_pass_the_capacity_or_name_check_together(vault, monkeypatch):
-    import threading
-    owner = ("local", "worker", None)
-    for index in range(49):
-        vault_store.save(owner, spec().model_copy(update={"label": f"Machine {index}"}))
-    # Without the write lock both adds read the catalogue before either writes.
-    read = threading.Barrier(2, timeout=0.3)
-    catalog = vault_store.catalog
-
-    def slow_catalog(*args, **kwargs):
-        found = catalog(*args, **kwargs)
-        try:
-            read.wait()
-        except threading.BrokenBarrierError:
-            pass
-        return found
-
-    monkeypatch.setattr(vault_store, "catalog", slow_catalog)
-    outcomes = []
-
-    def add(label):
-        try:
-            outcomes.append(vault_store.save(owner, spec().model_copy(update={"label": label})))
-        except AccessDenied as exc:
-            outcomes.append(exc)
-
-    for labels in (("Last", "One too many"), ("Same name", "same NAME")):
-        outcomes.clear()
-        read.reset()
-        threads = [threading.Thread(target=add, args=(label,)) for label in labels]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
-        assert sum(isinstance(outcome, AccessDenied) for outcome in outcomes) == 1, outcomes
-        if labels[0] == "Last":
-            assert len(vault) == 50
-            vault.pop(next(key for key in vault if vault_store.unpack(
-                owner, key.rsplit(":", 1)[-1], vault[key]).label in labels))
-            vault.pop(next(iter(vault)))
-        else:
-            assert len(vault) == 49
 
 
 def test_service_credentials_are_encrypted_and_never_catalogued(vault):

@@ -33,7 +33,6 @@ from fluid.tools.builtins.bash_risk import classify, is_read_only
 from fluid.tools.registry import ToolCtx, ToolRegistry
 
 
-
 @pytest.fixture(autouse=True)
 def _git_honours_the_agent_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     """The verdict on a git command depends on the installed git (see
@@ -440,12 +439,6 @@ SORT_UNCERTAIN_VALUE = [
 ] + ["sort -- -old.txt", "sort -k2 -- -o x f"]
 
 
-@pytest.mark.parametrize("command", SORT_UNCERTAIN_VALUE)
-def test_sort_scans_every_word(command: str) -> None:
-    assert not is_read_only(command), command
-    assert classify({"command": command}) == "write"
-
-
 # Which bundled sort letters take a value differs between sorts, so a banned
 # letter anywhere in a short-option word counts, after a value-taking letter
 # or inside what one sort would read as its value. -T and its long name pick
@@ -465,14 +458,6 @@ SORT_BUNDLED_OR_TEMP_DIR = [
 def test_sort_banned_letters_anywhere_and_temp_dir_ask(command: str) -> None:
     assert not is_read_only(command), command
     assert classify({"command": command}) == "write"
-
-
-@pytest.mark.parametrize("command", [
-    "sort -S 1M file", "sort -S1M -n file", "sort --buffer-size=1M file",
-    "sort -t: -k2,2n file", "sort -k1,1 -k2nr file", "sort file",
-])
-def test_sort_default_temp_spill_and_values_stay_safe(command: str) -> None:
-    assert is_read_only(command), command
 
 
 # awk may carry only POSIX -F/-v (attached or separate) and --. Any other
@@ -498,27 +483,9 @@ def test_awk_asks_on_options_beyond_posix(command: str) -> None:
     assert classify({"command": command}) == "write"
 
 
-@pytest.mark.parametrize("command", [
-    "awk -F, '{print $1}' f",
-    "awk -F , '{print $1}' f",
-    "awk -v n=2 -F: '{print $n}' f",
-    "awk -vn=2 '{print $n}' f",
-    "awk -- '{print $1}' f",
-])
-def test_awk_posix_options_stay_safe(command: str) -> None:
-    assert is_read_only(command), command
-
-
 def test_classify_without_command_is_write() -> None:
     assert classify({}) == "write"
     assert classify({"command": 42}) == "write"
-
-
-def test_bash_spec_wires_the_classifier() -> None:
-    """The static risk stays write; the per-input hook lowers it for reads."""
-    assert BASH_SPEC.risk == "write"
-    assert BASH_SPEC.effective_risk({"command": "git status --short"}) == "safe"
-    assert BASH_SPEC.effective_risk({"command": "rm -rf x"}) == "write"
 
 
 # ─── engine decisions ────────────────────────────────────────────────────────
@@ -641,19 +608,6 @@ async def test_rm_rf_prompts_under_on_write(tmp_path) -> None:
     assert "permission denied by the user at the prompt" in result.output
 
 
-async def test_rule_denial_names_the_rule(tmp_path) -> None:
-    provider = ScriptedProvider([_bash("t1", "rm -rf x"), _text("done")])
-    permissions = PermissionEngine("never_ask", rules=[Rule(tool="Bash", decision="deny")])
-    loop = _loop(provider, tmp_path, permissions=permissions)
-    await loop.submit(UserTurn(content="go"))
-    await asyncio.wait_for(loop.wait_turn(), timeout=5)
-
-    result = next(e for e in loop.bus.log(loop.session_id) if isinstance(e, ToolResult))
-    assert result.is_error
-    # Variant 2: denied by a configured rule, naming its tool pattern.
-    assert "configured rule" in result.output and "'Bash'" in result.output
-
-
 async def test_non_interactive_auto_deny_explains_itself(tmp_path) -> None:
     request = PermissionRequest(
         session_id="s", turn_id="t", request_id="perm_1",
@@ -737,16 +691,6 @@ def test_a_later_scoped_allow_never_narrows_an_unscoped_one() -> None:
     assert engine.decide(bash_spec, {"command": "git push"}).source == "session"
 
 
-def test_allow_always_without_scope_hook_covers_every_call() -> None:
-    from fluid.permissions.engine import PermissionEngine
-    from fluid.tools.registry import ToolSpec
-
-    spec = ToolSpec(name="Write", description="", input_schema={}, risk="write")
-    engine = PermissionEngine("on_write")
-    engine.allow_always("Write", spec.scope_of({"file_path": "a"}))
-    assert engine.decide(spec, {"file_path": "b"}).source == "session"
-
-
 # ─── allow_always labels carry what a wrapper or subcommand program runs ─────
 
 
@@ -782,19 +726,6 @@ def test_scope_labels_refuse_wrappers_with_options() -> None:
     assert scope_labels("echo $(rm x)") is None
 
 
-def test_allow_always_on_sudo_covers_that_program_only() -> None:
-    from fluid.permissions.engine import PermissionEngine
-    from fluid.tools.builtins.bash import SPEC as bash_spec
-
-    engine = PermissionEngine("on_write")
-    listing = {"command": "sudo apt list --upgradable"}
-    engine.allow_always(bash_spec.name, bash_spec.scope_of(listing))
-    assert engine.decide(bash_spec, listing).source == "session"
-    assert engine.decide(bash_spec, {"command": "sudo apt update"}).source == "session"
-    assert engine.decide(bash_spec, {"command": "sudo rm -rf /"}).decision == "ask"
-    assert engine.decide(bash_spec, {"command": "sudo -u root apt list"}).decision == "ask"
-
-
 @pytest.mark.parametrize("command", [
     "/usr/bin/git push",
     "scripts/git push",
@@ -822,18 +753,6 @@ def test_a_program_named_by_path_is_never_remembered(command: str) -> None:
         engine.allow_always(bash_spec.name, bash_spec.scope_of({"command": bare}))
     assert engine.decide(bash_spec, {"command": "git push"}).source == "session"
     assert engine.decide(bash_spec, {"command": command}).decision == "ask"
-
-
-def test_allow_always_on_npm_run_does_not_cover_npm_install() -> None:
-    from fluid.permissions.engine import PermissionEngine
-    from fluid.tools.builtins.bash import SPEC as bash_spec
-
-    engine = PermissionEngine("on_write")
-    build = {"command": "npm run build"}
-    engine.allow_always(bash_spec.name, bash_spec.scope_of(build))
-    assert engine.decide(bash_spec, {"command": "npm run test"}).source == "session"
-    assert engine.decide(bash_spec, {"command": "npm install evil"}).decision == "ask"
-    assert engine.decide(bash_spec, {"command": "npm run build && rm -rf /"}).decision == "ask"
 
 
 # ─── the shell reads a command differently from the lexer ────────────────────

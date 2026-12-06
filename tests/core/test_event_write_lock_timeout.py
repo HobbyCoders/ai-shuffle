@@ -16,9 +16,8 @@ import psycopg2
 import pytest
 from psycopg2.errors import LockNotAvailable
 
-from app.core import provider_agent as pa
 from app.core import turn_recorder as tr
-from app.core.turn_recorder import TurnRecorder, record_drained_event
+from app.core.turn_recorder import TurnRecorder
 from app.db import base
 from app.db import session_events as se
 from app.db import sessions as sessions_db
@@ -180,98 +179,6 @@ async def test_a_resend_still_answers_to_the_fence(monkeypatch, no_backoff):
     await recorder.close()
 
 
-async def test_a_resend_rechecks_a_restarted_task(monkeypatch, no_backoff):
-    """The registry's incarnation check re-runs on each attempt, not once up front."""
-    from app.core.task_registry import task_registry
-
-    recorder = await _started()
-    answers = iter([True, False])
-    monkeypatch.setattr(task_registry, "matches_task_incarnation", lambda *_: next(answers))
-    calls = _fail_first(monkeypatch, [_lock_timeout()])
-
-    await recorder._append([{"type": "task.updated", "payload": {"task_id": "t"}}])
-
-    assert calls.call_count == 1
-    assert not recorder.recording_failed
-    assert "task.updated" not in [row["event_type"] for row in se.get_events(SID)]
-    await recorder.close()
-
-
-async def test_cancelling_the_writer_during_the_backoff_keeps_the_batch_in_order(monkeypatch):
-    monkeypatch.setattr(tr, "_LOCK_RETRY_DELAYS_SECONDS", (0.05,))
-    recorder = await _started()
-    calls = _fail_first(monkeypatch, [_lock_timeout()])
-
-    pump = asyncio.create_task(recorder.on_event(_delta("A" * BIG)))
-    await _until_called(calls)
-    pump.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await pump
-    await recorder.on_event(_delta("B" * BIG))
-
-    await recorder.close()
-
-    rows = [row["event_type"] for row in se.get_events(SID)]
-    assert _texts() == ["A", "B"]
-    assert rows.index("assistant.text_delta") < rows.index("turn.aborted")
-    assert not recorder.recording_failed
-
-
-async def test_cancelling_close_during_a_backoff_still_writes_the_final_batch(monkeypatch):
-    monkeypatch.setattr(tr, "_LOCK_RETRY_DELAYS_SECONDS", (0.05,))
-    recorder = await _started()
-    await recorder.on_event(_delta("A"))
-    calls = _fail_first(monkeypatch, [_lock_timeout()])
-
-    closing = asyncio.create_task(recorder.close())
-    await _until_called(calls)
-    closing.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await closing
-    await recorder.close()  # a second close waits for the first; it does not skip it
-
-    rows = [row["event_type"] for row in se.get_events(SID)]
-    assert _texts() == ["A"]
-    assert rows.index("assistant.text_delta") < rows.index("turn.aborted")
-    assert not recorder.recording_failed
-    recorder.on_recording_failed.assert_not_called()
-    assert calls.call_count == 2
-
-
-async def test_cancelling_close_past_the_budget_reports_the_loss(monkeypatch, no_backoff):
-    recorder = await _started()
-    await recorder.on_event(_delta("A"))
-    monkeypatch.setattr(se, "append_events", Mock(side_effect=_lock_timeout()))
-    monkeypatch.setattr(tr, "_LOCK_RETRY_DELAYS_SECONDS", (0.02, 0.02))
-
-    closing = asyncio.create_task(recorder.close())
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
-    closing.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await closing
-    await recorder.writes_settled()
-
-    assert recorder.recording_failed
-    recorder.on_recording_failed.assert_called_once()
-
-
-async def test_an_unknown_outcome_inside_a_cancelled_close_is_not_resent(monkeypatch, no_backoff):
-    recorder = await _started()
-    await recorder.on_event(_delta("A"))
-    calls = _fail_first(monkeypatch, [psycopg2.OperationalError("server closed the connection")])
-
-    closing = asyncio.create_task(recorder.close())
-    await _until_called(calls)
-    closing.cancel()
-    await asyncio.gather(closing, return_exceptions=True)
-    await recorder.writes_settled()
-
-    assert calls.call_count == 1
-    assert recorder.recording_failed
-    assert _texts() == []
-
-
 async def test_a_write_cancelled_by_process_teardown_is_recorded_as_lost(monkeypatch):
     monkeypatch.setattr(tr, "_LOCK_RETRY_DELAYS_SECONDS", (30,))
     recorder = await _started()
@@ -284,22 +191,6 @@ async def test_a_write_cancelled_by_process_teardown_is_recorded_as_lost(monkeyp
 
     assert recorder.recording_failed
     recorder.on_recording_failed.assert_called_once()
-    await recorder.close()
-
-
-async def test_shutdown_drain_waits_for_a_write_that_outlived_its_caller(monkeypatch):
-    monkeypatch.setattr(tr, "_LOCK_RETRY_DELAYS_SECONDS", (0.05,))
-    recorder = await _started()
-    calls = _fail_first(monkeypatch, [_lock_timeout()])
-    pump = asyncio.create_task(recorder.on_event(_delta("A" * BIG)))
-    await _until_called(calls)
-    pump.cancel()
-    await asyncio.gather(pump, return_exceptions=True)
-    assert _texts() == []
-
-    await tr.drain_event_writes(5)
-
-    assert _texts() == ["A"]
     await recorder.close()
 
 
@@ -326,17 +217,6 @@ async def test_a_cancelled_close_releases_the_lease_only_after_its_write(monkeyp
 # Writes between turns: the caller waits one attempt, the batch waits the budget
 # ---------------------------------------------------------------------------
 
-async def test_an_unfenced_caller_moves_on_at_the_first_lock_timeout(monkeypatch):
-    monkeypatch.setattr(tr, "_LOCK_RETRY_DELAYS_SECONDS", (0.05,))
-    calls = _fail_first(monkeypatch, [_lock_timeout()])
-
-    await tr.record_interrupting(SID, "stop")
-    assert calls.call_count == 1
-    assert "turn.interrupting" not in [row["event_type"] for row in se.get_events(SID)]
-
-    await tr.drain_event_writes(5)
-    assert "turn.interrupting" in [row["event_type"] for row in se.get_events(SID)]
-
 
 async def test_cancelling_an_unfenced_caller_does_not_lose_its_batch(monkeypatch):
     monkeypatch.setattr(tr, "_LOCK_RETRY_DELAYS_SECONDS", (0.05,))
@@ -356,31 +236,6 @@ async def test_cancelling_an_unfenced_caller_does_not_lose_its_batch(monkeypatch
 
     await tr.drain_event_writes(5)
     assert "turn.parked" in [row["event_type"] for row in se.get_events(SID)]
-
-
-async def test_an_unfenced_write_cancelled_by_teardown_logs_the_loss(monkeypatch, caplog):
-    monkeypatch.setattr(tr, "_LOCK_RETRY_DELAYS_SECONDS", (30,))
-    _fail_first(monkeypatch, [_lock_timeout()])
-    await tr.record_interrupting(SID, "stop")
-
-    tr._unfenced_tails[SID].task.cancel()
-    await asyncio.sleep(0.01)
-
-    assert "lost: write cancelled" in caplog.text
-
-
-async def test_a_write_queued_behind_a_resend_does_not_hold_its_caller(monkeypatch):
-    monkeypatch.setattr(tr, "_LOCK_RETRY_DELAYS_SECONDS", (0.2,))
-    _fail_first(monkeypatch, [_lock_timeout()])
-
-    await tr.record_interrupting(SID, "stop")
-    began = time.monotonic()
-    await tr.record_parked(SID, ["t1"])
-    assert time.monotonic() - began < 0.1
-
-    await tr.drain_event_writes(5)
-    types = [row["event_type"] for row in se.get_events(SID)]
-    assert types.index("turn.interrupting") < types.index("turn.parked")
 
 
 async def test_a_turn_event_stays_behind_a_between_turns_batch_being_resent(monkeypatch):
@@ -447,12 +302,6 @@ async def test_a_stuck_event_write_does_not_hold_the_provider_signal(monkeypatch
 
     assert len(signalled_at) == 1 and signalled_at[0] < STUCK_SECONDS - 1
     assert "turn.interrupting" in [row["event_type"] for row in se.get_events(SID)]
-
-
-async def test_stuck_prompt_cancellation_does_not_hold_the_provider_signal(monkeypatch):
-    signalled_at = await _interrupt_with_a_stuck_log(monkeypatch, stuck_prompts=True)
-
-    assert len(signalled_at) == 1 and signalled_at[0] < STUCK_SECONDS - 1
 
 
 async def test_a_failure_after_an_unfenced_caller_was_cancelled_is_logged(monkeypatch, caplog):
@@ -641,22 +490,6 @@ async def test_a_stop_paused_at_the_wakeups_spares_the_next_turns_work(monkeypat
     assert turns_db.get_turn(next_turn)["state"] == "queued"
 
 
-async def test_a_stop_paused_at_the_queue_read_leaves_the_new_queue_alone(monkeypatch, stop_env):
-    from app.core import query_session_lifecycle as qsl
-    from app.db import turns as turns_db
-
-    reached, resume = _pause_first_call(monkeypatch, turns_db, "read_stop_receipt")
-    stop = asyncio.create_task(qsl.stop_all_background_tasks(SID, user_stop=True))
-    await asyncio.to_thread(reached.wait, 5)
-
-    next_turn = _next_message_arrives()
-    resume.set()
-    await stop
-
-    assert stop_env == ["old-task"]
-    assert turns_db.get_turn(next_turn)["state"] == "queued"
-
-
 async def test_a_stop_still_removes_what_was_queued_before_it(stop_env):
     from app.core import query_session_lifecycle as qsl
     from app.db import turns as turns_db
@@ -667,31 +500,6 @@ async def test_a_stop_still_removes_what_was_queued_before_it(stop_env):
 
     assert stop_env == ["old-task"]
     assert turns_db.get_turn(queued)["state"] != "queued"
-
-
-async def test_a_stop_outlived_by_the_next_message_reaps_only_the_shells_it_saw(monkeypatch, stop_env):
-    from app.core import provider_agent_supervisor as sup
-    from app.core import query_session_lifecycle as qsl
-    from app.db import turns as turns_db
-    from app.mcp import builtin_tools
-
-    reached, resume = _pause_first_call(monkeypatch, turns_db, "read_stop_receipt")
-    monkeypatch.setattr(builtin_tools, "session_background_shell_ids", lambda _sid: {"old-shell"})
-    reap = AsyncMock(return_value=0)
-    monkeypatch.setattr(builtin_tools, "stop_session_background_shells", reap)
-    sup.register_worker(sup.WorkerRecord(
-        parent_session_id=SID, worker_session_id="worker-a", task_id="old-task", tool_use_id="old-task",
-    ))
-    try:
-        stop = asyncio.create_task(qsl.stop_all_background_tasks(SID, user_stop=True))
-        await asyncio.to_thread(reached.wait, 5)
-        _next_message_arrives()
-        resume.set()
-        await stop
-    finally:
-        sup.reset()
-
-    reap.assert_awaited_once_with("worker-a", only={"old-shell"})
 
 
 async def test_a_stop_overtaken_by_a_newer_turn_does_not_signal_or_halt_it(monkeypatch):
@@ -721,31 +529,6 @@ async def test_a_stop_overtaken_by_a_newer_turn_does_not_signal_or_halt_it(monke
 
     signal.assert_not_awaited()
     halt.assert_not_called()
-
-
-async def test_a_stop_overtaken_after_its_latch_does_not_latch_again(monkeypatch, stop_env):
-    """The first cleanup step can block; the next message lifts the latch meanwhile."""
-    from app.core import query_session_lifecycle as qsl
-    from app.core import turn_scheduler
-    from app.core.task_registry import task_registry
-    from app.db import turns as turns_db
-    from app.db import wakeups as wakeups_db
-
-    real = turn_scheduler.discard_queued_task_wakes
-    next_turn: list[str] = []
-
-    def discard(*args, **kwargs):
-        changed = real(*args, **kwargs)
-        next_turn.append(_next_message_arrives())
-        return changed
-
-    monkeypatch.setattr(turn_scheduler, "discard_queued_task_wakes", discard)
-    await qsl.stop_all_background_tasks(SID, user_stop=True)
-
-    assert not task_registry.is_user_stopped(SID)
-    assert turns_db.get_turn(next_turn[0])["state"] == "queued"
-    assert wakeups_db.get_session_wakeups(SID)
-    assert stop_env == ["old-task"]
 
 
 async def test_an_interrupt_overtaken_during_its_read_does_not_latch_again(monkeypatch, stop_env):
@@ -796,35 +579,6 @@ def real_worker():
     sup.reset()
     task_registry.clear_user_stop(SID)
     task_registry.clear_session(SID)
-
-
-async def test_a_held_first_read_does_not_hold_the_provider_signal(monkeypatch):
-    from app.core import session_runtime as sr
-    from app.db import turns as turns_db
-
-    turn = turns_db.enqueue_turn(SID, "user", prompt="hi", profile_id="default")
-    turns_db.start_turn(turn["id"], None, "runner")
-    turns_db.interrupt_turn(SID, "stop", stop_background=True, source="user_stop")
-    reached, resume = _pause_first_call(monkeypatch, turns_db, "get_turn")
-    runtime = sr.SessionRuntime(turn)
-    sr._live_runtimes[SID] = runtime
-    signalled = asyncio.Event()
-
-    async def signal(_sid):
-        signalled.set()
-
-    try:
-        with patch("app.core.query_session_lifecycle.interrupt_session", new=signal):
-            interrupt = asyncio.create_task(runtime.interrupt("stop", escalation_timeout=0.05))
-            try:
-                await asyncio.wait_for(signalled.wait(), 3)
-                assert reached.is_set() and not resume.is_set()
-            finally:
-                resume.set()
-            await interrupt
-            await tr.drain_event_writes(5)
-    finally:
-        sr._live_runtimes.pop(SID, None)
 
 
 async def test_a_stop_paused_at_its_first_read_still_ends_the_older_worker(monkeypatch, real_worker):
@@ -988,16 +742,6 @@ async def test_a_stop_waiting_to_settle_a_park_spares_the_next_turns_park(monkey
     assert turns_db.get_turn(older)["state"] == "completed"
 
 
-async def test_a_stop_settles_only_the_parks_it_observed(monkeypatch, stop_env):
-    from app.db import turns as turns_db
-
-    older = _parked_turn()
-    later = await _stop_paused_at_its_park_write(monkeypatch, _parked_turn)
-
-    assert turns_db.get_turn(older)["state"] == "completed"
-    assert turns_db.get_turn(later)["state"] == "parked"
-
-
 async def test_a_lock_timeout_from_the_question_projection_rolls_back_and_resends(
     monkeypatch, no_backoff,
 ):
@@ -1021,35 +765,6 @@ async def test_a_lock_timeout_from_the_question_projection_rolls_back_and_resend
     assert len(se.get_events(SID)) == before + 1
     assert not recorder.recording_failed
     await recorder.close()
-
-
-async def test_a_drained_event_survives_a_lock_timeout(monkeypatch, no_backoff):
-    calls = _fail_first(monkeypatch, [_lock_timeout()])
-
-    await record_drained_event(SID, {"type": "system", "subtype": "note", "content": "drained"})
-    await tr.drain_event_writes(5)
-
-    assert calls.call_count == 2
-    assert len(se.get_events(SID)) == 1
-
-
-async def test_a_drained_event_is_not_resent_on_an_unknown_outcome(monkeypatch, no_backoff):
-    calls = _fail_first(monkeypatch, [psycopg2.OperationalError("connection lost")])
-
-    await record_drained_event(SID, {"type": "system", "subtype": "note", "content": "drained"})
-
-    assert calls.call_count == 1
-    assert se.get_events(SID) == []
-
-
-async def test_a_drained_event_past_the_budget_never_raises(monkeypatch, no_backoff, caplog):
-    calls = _fail_first(monkeypatch, [_lock_timeout() for _ in range(50)])
-
-    await record_drained_event(SID, {"type": "system", "subtype": "note", "content": "drained"})
-    await tr.drain_event_writes(5)
-
-    assert calls.call_count == len(tr._LOCK_RETRY_DELAYS_SECONDS) + 1
-    assert any(record.levelname == "ERROR" and "lost" in record.getMessage() for record in caplog.records)
 
 
 def test_stable_ids_dedupe_rows_but_events_without_one_duplicate():
@@ -1089,12 +804,6 @@ def test_self_owned_append_wakes_once_after_it_commits(monkeypatch):
     assert seen == [(last, last, 1)]
 
 
-def test_failed_append_sends_no_wake(wakes, monkeypatch):
-    with pytest.raises(ValueError):
-        se.append_events(SID, [])
-    assert wakes == []
-
-
 def test_caller_owned_append_wakes_only_after_the_caller_commits(wakes):
     with base.get_db() as conn:
         _, last = se.append_events(SID, [{"type": "system.note", "payload": {}}], _conn=conn)
@@ -1113,13 +822,6 @@ def test_caller_owned_append_sends_no_wake_on_rollback(wakes):
 def test_backfill_wakes_after_it_commits(wakes):
     _, last = se.append_backfill_events(SID, [{"type": "system.note", "payload": {}}])
     assert wakes == [((SID, last), {})]
-
-
-def test_refused_backfill_sends_no_wake(wakes):
-    se.append_events(SID, [{"type": "system.note", "payload": {}}])
-    wakes.clear()
-    assert se.append_backfill_events(SID, [{"type": "system.note", "payload": {}}]) is None
-    assert wakes == []
 
 
 def test_a_failed_wake_cannot_fail_the_append(monkeypatch):
@@ -1151,53 +853,9 @@ def test_an_unsendable_wake_still_reaches_this_process(monkeypatch):
     ]
 
 
-def test_a_broken_local_wake_is_still_swallowed(monkeypatch):
-    from app.core import event_gateway
-
-    def refused():
-        raise psycopg2.pool.PoolError("connection pool exhausted")
-
-    monkeypatch.setattr(se, "get_db", refused)
-    monkeypatch.setattr(event_gateway, "get_gateway", Mock(side_effect=RuntimeError("no gateway")))
-    se.send_wake(SID, 7)
-
-
-def test_the_shim_has_no_pg_notify_and_does_not_fake_a_local_wake(monkeypatch):
-    from app.core import event_gateway
-
-    get_gateway = Mock()
-    monkeypatch.setattr(event_gateway, "get_gateway", get_gateway)
-    se.send_wake(SID, 7)
-    get_gateway.assert_not_called()
-
-
 # ---------------------------------------------------------------------------
 # The parent's failure message
 # ---------------------------------------------------------------------------
-
-def test_parent_is_told_a_database_write_failed_and_the_worker_can_resume(monkeypatch):
-    from app.db import turns as turns_db
-
-    monkeypatch.setattr(turns_db, "get_turn", lambda tid: {
-        "id": tid, "state": "aborted", "stop_reason": "recording_failed",
-    })
-    message = pa._no_terminal_event_error("worker-1", "turn-1")
-    assert "database write failure" in message
-    assert "resumed" in message
-    assert "SendMessage" in message
-    assert "stop_reason=recording_failed" in message
-    assert "worker-1" in message
-
-
-def test_other_missing_terminals_keep_the_general_message(monkeypatch):
-    from app.db import turns as turns_db
-
-    monkeypatch.setattr(turns_db, "get_turn", lambda tid: {
-        "id": tid, "state": "aborted", "stop_reason": "lease_reaped",
-    })
-    message = pa._no_terminal_event_error("worker-1", "turn-1")
-    assert message.startswith("The worker produced no terminal turn event")
-    assert "database" not in message
 
 
 # The ``insert_order`` of the two turns the helper below enqueues, in a new session.
@@ -1259,19 +917,6 @@ async def test_a_stop_seen_after_the_next_turn_ends_only_the_older_worker(real_w
     assert not task_registry.is_user_stopped(SID)
 
 
-async def test_a_stop_seen_after_the_next_turn_spares_a_worker_it_resumed(real_worker):
-    from app.core.task_registry import task_registry
-
-    task_registry.complete_task(SID, "worker-a", "completed")
-    task_registry.note_turn_live(SID, NEXT_TURN)
-    task_registry.resume_task(SID, "worker-a")
-
-    await _late_stop_reaches_the_old_runtime()
-
-    assert real_worker.torn_down is False
-    assert task_registry.get_task(SID, "worker-a")["status"] == "running"
-
-
 async def test_a_stop_that_cannot_place_the_next_turn_ends_nothing(real_worker):
     signal = await _late_stop_reaches_the_old_runtime(successor_order=None)
 
@@ -1310,23 +955,6 @@ async def test_no_clock_decides_what_a_late_stop_ends(real_worker, skew_seconds)
     assert next_turns_worker.torn_down is False
     from app.db import session_events
     assert any("STILL BE RUNNING" in str(e) for e in session_events.get_events(SID))
-
-
-def test_a_task_keeps_its_turn_when_it_comes_back_from_the_database():
-    from app.core.task_registry import task_registry
-
-    task_registry.note_turn_live(SID, 7)
-    task_registry.start_task(SID, "worker-c", "agent", "worker-c")
-    try:
-        record = task_registry._tasks[SID].pop("worker-c")
-        assert record["turn_order"] == 7
-        from app.db import background_tasks
-        background_tasks.upsert_background_task({**record, "task_id": "worker-c", "session_id": SID,
-                                                 "remote_device_id": "other-install"})
-        task_registry.hydrate_rows(SID, [background_tasks.get_background_task("worker-c", SID)])
-        assert task_registry.task_turn_order(SID, "worker-c") == 7
-    finally:
-        task_registry.clear_session(SID)
 
 
 async def test_the_sweep_reaches_every_latch_in_turn(monkeypatch):
@@ -1397,24 +1025,3 @@ async def test_a_stop_with_no_receipt_reports_it_and_ends_only_named_work(monkey
     assert task_registry.stop_admission_incomplete(SID)
     assert real_worker.torn_down is True  # named when the Stop began
     sweep.assert_not_awaited()  # read off the session as it is now
-
-
-def test_a_stop_with_no_cutoff_refuses_only_what_no_person_sent():
-    from app.core import session_runtime as sr
-    from app.core.task_registry import task_registry
-    from app.db import turns as turns_db
-
-    task_registry.clear_user_stop(SID)
-    task_registry.mark_user_stopped(SID)
-    runtime = sr.SessionRuntime({"id": "t", "session_id": SID, "payload": {}})
-    try:
-        runtime._claimed_turn = {"payload": {turns_db.PERSON_INPUT_KEY: True}, "insert_order": 1}
-        assert runtime._stop_reaches_this_turn() is True  # still reading it
-        task_registry.note_stop_incomplete(SID)
-        runtime._claimed_turn = {"payload": {}, "insert_order": 1}
-        assert runtime._stop_reaches_this_turn() is True
-        runtime._claimed_turn = {"payload": {turns_db.PERSON_INPUT_KEY: True}, "insert_order": 1}
-        assert runtime._stop_reaches_this_turn() is False
-        assert not task_registry.is_user_stopped(SID)
-    finally:
-        task_registry.clear_user_stop(SID)

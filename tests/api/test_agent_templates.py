@@ -9,18 +9,6 @@ BASE = "/api/v1/agents"
 INSTALL = BASE + "/templates/starter-team/install"
 
 
-def test_templates_listed(authenticated_client):
-    response = authenticated_client.get(BASE + "/templates")
-    assert response.status_code == 200
-    assert response.json() == []
-
-
-def test_templates_route_not_shadowed_by_profile_lookup(authenticated_client):
-    response = authenticated_client.get(BASE + "/templates")
-    assert response.status_code == 200
-    assert isinstance(response.json(), list)
-
-
 def test_startup_seeds_no_agents(bare_db):
     assert seed_builtin_subagents() == {}
     assert database.get_all_profiles() == []

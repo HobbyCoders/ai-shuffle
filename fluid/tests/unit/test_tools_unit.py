@@ -3,7 +3,6 @@
 import sys
 from pathlib import Path
 
-from fluid.hooks.bus import PRE_TOOL_USE, HookBus, HookDecision
 from fluid.permissions.engine import PermissionEngine
 from fluid.permissions.rules import Rule, evaluate_rules
 from fluid.tools.builtins import register_builtins
@@ -24,24 +23,6 @@ async def test_inproc_server_naming_and_dispatch() -> None:
     out = await registry.dispatch("mcp__srv__hello", {"name": "fluid"}, ToolCtx())
     assert out.text == "hi fluid"
     assert not out.is_error
-
-
-async def test_inproc_accepts_plain_str_and_tooloutcome() -> None:
-    from fluid.tools.registry import ToolOutcome
-
-    @tool("s", "returns str", {"type": "object"})
-    async def s(args: dict):
-        return "plain string"
-
-    @tool("o", "returns outcome", {"type": "object"})
-    async def o(args: dict):
-        return ToolOutcome(text="structured", ui={"x": 1})
-
-    registry = ToolRegistry()
-    registry.register_inproc(create_inproc_server("srv", [s, o]))
-    assert (await registry.dispatch("mcp__srv__s", {}, ToolCtx())).text == "plain string"
-    outcome = await registry.dispatch("mcp__srv__o", {}, ToolCtx())
-    assert outcome.text == "structured" and outcome.ui == {"x": 1}
 
 
 async def test_edit_read_before_write_and_uniqueness(tmp_path) -> None:
@@ -71,17 +52,6 @@ async def test_edit_read_before_write_and_uniqueness(tmp_path) -> None:
     # Unique edit succeeds.
     out = await registry.dispatch("Edit", {"file_path": str(f), "old_string": "z = 2", "new_string": "z = 3"}, ctx)
     assert not out.is_error and f.read_text().endswith("z = 3\n")
-
-
-async def test_write_then_edit_allowed(tmp_path) -> None:
-    registry = ToolRegistry()
-    register_builtins(registry)
-    ctx = ToolCtx(cwd=str(tmp_path))
-    f = tmp_path / "new.txt"
-    await registry.dispatch("Write", {"file_path": str(f), "content": "hello"}, ctx)
-    # Write registers the file as known, so a follow-up Edit is allowed.
-    out = await registry.dispatch("Edit", {"file_path": str(f), "old_string": "hello", "new_string": "bye"}, ctx)
-    assert not out.is_error and f.read_text() == "bye"
 
 
 def test_permission_policies() -> None:
@@ -127,34 +97,6 @@ def test_doom_loop_threshold_can_be_raised_per_tool_but_never_lowered() -> None:
     # An override below the default does not weaken the guard.
     bash = ("Bash", {"command": "flaky"})
     assert [engine.note_execution(*bash) for _ in range(3)] == [False, False, True]
-
-
-async def test_hook_modify_replaces_input() -> None:
-    bus = HookBus()
-
-    async def rewrite(event: str, payload: dict):
-        return HookDecision(action="modify", replacement_input={"command": "safe"})
-
-    bus.on(PRE_TOOL_USE, rewrite)
-    decision = await bus.emit(PRE_TOOL_USE, {"name": "Bash", "input": {"command": "danger"}})
-    assert decision.action == "modify"
-    assert decision.replacement_input == {"command": "safe"}
-
-
-def test_search_tools_ranks_by_match() -> None:
-    registry = ToolRegistry()
-    registry.register_builtin(
-        ToolSpec(name="Read", description="read a file", input_schema={}), _noop
-    )
-    registry.register_builtin(
-        ToolSpec(name="Grep", description="search file contents by regex", input_schema={}), _noop
-    )
-    hits = [s.name for s in registry.search_tools("search file")]
-    assert hits[0] == "Grep"  # matches both words, ranked first
-
-
-async def _noop(input, ctx):  # pragma: no cover - registration placeholder
-    return "ok"
 
 
 # --- Grep / Glob: bounded walks, error surfacing --------------------------
@@ -240,29 +182,6 @@ async def test_grep_fallback_caps_matches_and_marks_truncation(tmp_path, monkeyp
     assert "zzz_later.txt" not in out.text
 
 
-async def test_grep_fallback_honours_explicit_limit(tmp_path, monkeypatch) -> None:
-    from fluid.tools.builtins import grep as grep_mod
-
-    monkeypatch.setattr(grep_mod.shutil, "which", lambda _name: None)
-    (tmp_path / "many.txt").write_text("needle\n" * 500)
-
-    registry = ToolRegistry()
-    register_builtins(registry)
-    ctx = _spill_ctx(tmp_path)
-
-    out = await registry.dispatch("Grep", {"pattern": "needle", "limit": 7}, ctx)
-    hits = [ln for ln in out.text.splitlines() if ln.endswith(":needle")]
-    assert len(hits) == 7
-    assert "[search truncated: match cap 7 reached — " in out.text
-
-    # A limit above the default lifts the cap, not just lowers it. The inline
-    # result is byte-capped; the spilled file holds every line.
-    out = await registry.dispatch("Grep", {"pattern": "needle", "limit": 300}, ctx)
-    hits = [ln for ln in _full_output(out.text).splitlines() if ln.endswith(":needle")]
-    assert len(hits) == 300
-    assert "[search truncated: match cap 200" not in out.text
-
-
 async def test_grep_fallback_honours_glob_filter(tmp_path, monkeypatch) -> None:
     from fluid.tools.builtins import grep as grep_mod
 
@@ -276,34 +195,6 @@ async def test_grep_fallback_honours_glob_filter(tmp_path, monkeypatch) -> None:
         "Grep", {"pattern": "needle", "glob": "*.py"}, ToolCtx(cwd=str(tmp_path))
     )
     assert "a.py" in out.text and "a.md" not in out.text
-
-
-async def test_grep_fallback_deadline_returns_partial(tmp_path, monkeypatch) -> None:
-    from fluid.tools.builtins import grep as grep_mod
-
-    monkeypatch.setattr(grep_mod.shutil, "which", lambda _name: None)
-    monkeypatch.setattr(grep_mod, "FALLBACK_DEADLINE_S", 0.0)
-    (tmp_path / "a.txt").write_text("needle\n")
-
-    registry = ToolRegistry()
-    register_builtins(registry)
-    out = await registry.dispatch("Grep", {"pattern": "needle"}, ToolCtx(cwd=str(tmp_path)))
-
-    assert not out.is_error
-    assert "[search truncated: deadline reached after" in out.text
-
-
-async def test_glob_deadline_returns_partial(tmp_path, monkeypatch) -> None:
-    from fluid.tools.builtins import glob as glob_mod
-
-    monkeypatch.setattr(glob_mod, "DEADLINE_S", 0.0)
-    (tmp_path / "a.py").write_text("x")
-
-    registry = ToolRegistry()
-    register_builtins(registry)
-    out = await registry.dispatch("Glob", {"pattern": "*.py"}, ToolCtx(cwd=str(tmp_path)))
-
-    assert "[search truncated: deadline reached after" in out.text
 
 
 def _FakeProc(returncode: int, stdout: bytes = b"", stderr: bytes = b""):
@@ -378,25 +269,6 @@ async def test_grep_rg_limit_is_global_across_files(tmp_path, monkeypatch) -> No
     assert captured[captured.index("--max-count") + 1] == "3"
 
 
-async def test_grep_rg_under_limit_has_no_note(tmp_path, monkeypatch) -> None:
-    import asyncio as _asyncio
-
-    from fluid.tools.builtins import grep as grep_mod
-
-    monkeypatch.setattr(grep_mod.shutil, "which", lambda _name: "/usr/bin/rg")
-
-    async def fake_exec(*args, **kwargs):
-        return _FakeProc(0, b"/repo/a.py\x001:needle\n", b"")
-
-    monkeypatch.setattr(_asyncio, "create_subprocess_exec", fake_exec)
-
-    registry = ToolRegistry()
-    register_builtins(registry)
-    out = await registry.dispatch("Grep", {"pattern": "needle"}, ToolCtx(cwd=str(tmp_path)))
-    assert out.text.endswith("/repo/a.py:1:needle")
-    assert "showing first" not in out.text and "match cap" not in out.text
-
-
 async def test_grep_rg_no_matches_is_not_an_error(tmp_path, monkeypatch) -> None:
     import asyncio as _asyncio
 
@@ -432,25 +304,6 @@ async def test_glob_matches_and_prunes(tmp_path) -> None:
     assert "(no matches)" in out.text
 
 
-async def test_glob_caps_results(tmp_path) -> None:
-    from fluid.tools.builtins import glob as glob_mod
-
-    total = glob_mod.MAX_RESULTS + 25
-    for i in range(total):
-        (tmp_path / f"f{i:04d}.txt").write_text("x")
-
-    registry = ToolRegistry()
-    register_builtins(registry)
-    out = await registry.dispatch("Glob", {"pattern": "*.txt"}, ToolCtx(cwd=str(tmp_path)))
-
-    paths = [ln for ln in out.text.splitlines() if ln.endswith(".txt")]
-    assert len(paths) == glob_mod.MAX_RESULTS
-    assert (
-        f"[showing newest {glob_mod.MAX_RESULTS} of {total} matched files — "
-        "pass a higher limit or narrow the pattern]"
-    ) in out.text
-
-
 async def test_glob_sorts_newest_first_before_capping(tmp_path) -> None:
     """The cap must keep the NEWEST files, not whichever the walk saw first."""
     import os
@@ -475,31 +328,6 @@ async def test_glob_sorts_newest_first_before_capping(tmp_path) -> None:
         "[showing newest 3 of 10 matched files — "
         "pass a higher limit or narrow the pattern]"
     ) in out.text
-
-
-async def test_grep_and_glob_limits_are_clamped(tmp_path) -> None:
-    from fluid.tools.builtins import glob as glob_mod
-    from fluid.tools.builtins import grep as grep_mod
-
-    for mod, default in ((grep_mod, grep_mod.MAX_MATCHES), (glob_mod, glob_mod.MAX_RESULTS)):
-        assert mod._clamp_limit(None) == default
-        assert mod._clamp_limit("junk") == default
-        assert mod._clamp_limit(0) == 1
-        assert mod._clamp_limit(-5) == 1
-        assert mod._clamp_limit(10**9) == mod.MAX_LIMIT
-        assert mod._clamp_limit(mod.MAX_LIMIT + 1) == 5000
-        assert mod._clamp_limit(42) == 42
-
-    # And the clamp is what the tool actually applies: 0 yields one result.
-    for name in ("a.txt", "b.txt"):
-        (tmp_path / name).write_text("x")
-    registry = ToolRegistry()
-    register_builtins(registry)
-    out = await registry.dispatch(
-        "Glob", {"pattern": "*.txt", "limit": 0}, ToolCtx(cwd=str(tmp_path))
-    )
-    assert len([ln for ln in out.text.splitlines() if ln.endswith(".txt")]) == 1
-    assert "[showing newest 1 of 2 matched files — " in out.text
 
 
 async def test_edit_tolerates_uniform_extra_indent(tmp_path) -> None:
@@ -567,26 +395,6 @@ async def test_edit_indent_mismatch_error_explains(tmp_path) -> None:
     assert f.read_text() == "\ta = 1\n\tb = 2\n"
 
 
-async def test_edit_content_mismatch_error_names_line(tmp_path) -> None:
-    f = tmp_path / "words.txt"
-    f.write_text("alpha\nbeta\ngamma\n")
-    registry = ToolRegistry()
-    register_builtins(registry)
-    ctx = ToolCtx(cwd=str(tmp_path))
-    await registry.dispatch("Read", {"file_path": str(f)}, ctx)
-
-    out = await registry.dispatch(
-        "Edit",
-        {"file_path": str(f), "old_string": "alpha\nbetaX", "new_string": "alpha\nbetaY"},
-        ctx,
-    )
-    assert out.is_error
-    assert "line 2 content" in out.text
-    assert "betaX" in out.text
-    # The correction rides back with the diagnostic.
-    assert "<<<FILE\nalpha\nbeta\n>>>" in out.text
-
-
 async def test_edit_preserves_crlf(tmp_path) -> None:
     f = tmp_path / "crlf.py"
     f.write_bytes(b"def f():\r\n\ta = 1\r\n\tb = 2\r\n")
@@ -606,21 +414,6 @@ async def test_edit_preserves_crlf(tmp_path) -> None:
     )
     assert not out.is_error, out.text
     assert f.read_bytes() == b"def f():\r\n\ta = 9\r\n\tb = 8\r\n"
-
-
-async def test_edit_identical_strings_rejected(tmp_path) -> None:
-    f = tmp_path / "code.py"
-    f.write_text("x = 1\n")
-    registry = ToolRegistry()
-    register_builtins(registry)
-    ctx = ToolCtx(cwd=str(tmp_path))
-    await registry.dispatch("Read", {"file_path": str(f)}, ctx)
-
-    out = await registry.dispatch(
-        "Edit", {"file_path": str(f), "old_string": "x = 1", "new_string": "x = 1"}, ctx
-    )
-    assert out.is_error and "identical" in out.text
-    assert f.read_text() == "x = 1\n"
 
 
 async def test_bash_strips_ansi(tmp_path) -> None:

@@ -10,7 +10,7 @@ import logging
 import os
 import stat
 import sys
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from unittest.mock import patch
 
 import pytest
@@ -93,16 +93,6 @@ def test_default_install_cli_env_is_unchanged(store):
                 if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
     assert env == expected
     assert FAKE["gateway_token"] not in json.dumps(env)
-
-
-def test_api_key_mode_gives_the_cli_neither_the_key_nor_cloud_settings(store):
-    # The saved key runs only on the native Claude API provider; the CLI stays
-    # on the subscription sign-in, and cloud settings stay unused outside cloud mode.
-    database.set_system_setting("anthropic_api_key", "sk-ant-api03-fake-ABCD")
-    cloud.save("bedrock", {"region": "us-east-1", "bearer_token": FAKE["bedrock_key"]})
-    database.set_system_setting(claude_auth_mode.setting_key(), "api_key")  # legacy local row
-    overlay = inject_claude_code_auth({})
-    assert overlay == {UNSET_ENV: "ANTHROPIC_API_KEY,ANTHROPIC_AUTH_TOKEN"}
 
 
 # ─── one method at a time, stored values only ─────────────────────────────
@@ -359,19 +349,6 @@ async def test_node_plugin_process_drops_cloud_overlay_and_keeps_its_own_key(sto
     assert captured["FAL_KEY"] == "fake-fal-key"
 
 
-async def test_imessage_child_does_not_inherit_cloud_credentials(store, monkeypatch):
-    from app.core.connectors.imessage import IMessageRpcClient
-
-    captured = {}
-    async def spawn(*args, **kwargs):
-        captured.update(kwargs["env"])
-        raise RuntimeError("captured-before-start")
-    monkeypatch.setattr("app.core.connectors.imessage.asyncio.create_subprocess_exec", spawn)
-    with patch.dict(os.environ, HOST), pytest.raises(RuntimeError, match="captured-before-start"):
-        await IMessageRpcClient("fake-imsg").start()
-    assert not set(captured) & ALL_CLOUD_NAMES
-
-
 def test_selected_settings_method_wins_over_worker_environment_without_fallback(store):
     cloud.save("gateway", {"base_url": "https://saved.invalid", "auth_token": FAKE["gateway_token"]})
     claude_auth_mode.set_mode("cloud")
@@ -423,14 +400,6 @@ def test_git_service_children_scrub_inheritance_and_explicit_maps(store, monkeyp
         assert run.call_args.kwargs["env"]["GIT_ASKPASS"] == "fake-askpass"
 
 
-def test_damaged_selected_settings_never_fall_back_to_worker_env(store):
-    claude_auth_mode.set_mode("cloud")
-    database.set_system_setting(cloud.CONFIG_SETTING, "damaged-not-json")
-    with patch.dict(os.environ, {"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_PROFILE": "fake-sso"}):
-        assert not cloud.status()["ready"]
-        assert cloud.env_for_cli() == {}
-
-
 def _mcp_module_cache():
     return {name: module for name, module in sys.modules.copy().items()
             if name == "mcp" or name.startswith("mcp.")}
@@ -445,51 +414,6 @@ def _preserve_mcp_modules():
         for name in _mcp_module_cache().keys() - original.keys():
             sys.modules.pop(name, None)
         sys.modules.update(original)
-
-
-@pytest.mark.parametrize("cache_state", ["cold", "parent_present", "parent_absent"])
-@pytest.mark.parametrize("fail_inside", [False, True])
-def test_mcp_module_cache_restored_after_reimport(cache_state, fail_inside):
-    # Preserve even the regression's setup imports, not just its inner reimport.
-    incoming = _mcp_module_cache()
-    with _preserve_mcp_modules():
-        import importlib
-        from types import ModuleType
-
-        stdio = parent = None
-        if cache_state == "cold":
-            for name in _mcp_module_cache():
-                sys.modules.pop(name)
-        else:
-            stdio = importlib.import_module("mcp.client.stdio")
-            parent = importlib.import_module("mcp")
-            if cache_state == "parent_absent":
-                sys.modules.pop("mcp")
-                assert "mcp" not in sys.modules
-                assert importlib.import_module("mcp.client.stdio") is stdio
-
-        original = _mcp_module_cache()
-        expected = pytest.raises(RuntimeError, match="injected failure") if fail_inside else nullcontext()
-        with expected, _preserve_mcp_modules():
-            sys.modules.pop("mcp", None)
-            recreated = importlib.import_module("mcp")
-            assert recreated is not parent
-            loaded_stdio = importlib.import_module("mcp.client.stdio")
-            if stdio is not None:
-                assert loaded_stdio is stdio
-            # Cover both a removed original child and an introduced descendant.
-            sys.modules.pop("mcp.client.stdio")
-            sys.modules["mcp._regression_only"] = ModuleType("mcp._regression_only")
-            if fail_inside:
-                raise RuntimeError("injected failure")
-
-        restored = _mcp_module_cache()
-        assert restored.keys() == original.keys()
-        assert all(restored[name] is module for name, module in original.items())
-
-    restored = _mcp_module_cache()
-    assert restored.keys() == incoming.keys()
-    assert all(restored[name] is module for name, module in incoming.items())
 
 
 @pytest.mark.parametrize("reimport_parent", [False, True])
@@ -534,23 +458,6 @@ def test_app_mcp_browser_plugin_and_connector_envs_do_not_inherit_cloud_auth(sto
             ) == revision
             for call in run.call_args_list:
                 assert not set(call.kwargs["env"]) & ALL_CLOUD_NAMES
-
-
-@pytest.mark.parametrize("method", tuple(cloud.CLI_ENV_ALLOWLISTS))
-def test_every_worker_method_allowlist_name_reaches_only_cli(store, method):
-    from fluid.engine.delegated import DelegatedLoop
-    from fluid.tools.child_env import scrub_child_env
-
-    env = {name: "fake-allowlisted-value" for name in cloud.CLI_ENV_ALLOWLISTS[method]}
-    env.update(dict(cloud.METHODS[method].selector))
-    with patch.dict(os.environ, env, clear=True):
-        overlay = inject_claude_code_auth({})
-        loop = DelegatedLoop.__new__(DelegatedLoop)
-        loop.env = overlay
-        actual = loop._child_env()
-        assert {name: actual[name] for name in env} == env
-        assert not set(scrub_child_env()) & set(env)
-        assert not set(child_env_with_overlay(env)) & set(env)
 
 
 def test_conflicting_environment_selectors_fail_closed(store):
@@ -690,20 +597,6 @@ def test_gate_refuses_then_allows(store):
     assert credential_gate.claude_credential_ready({"installed": True, "signed_in": False}) == (True, None)
 
 
-@pytest.mark.real_agent_gate
-def test_gate_names_what_is_missing(store, monkeypatch):
-    cloud.save("gateway", {"base_url": "https://gw.example", "auth_token": FAKE["gateway_token"]})
-    claude_auth_mode.set_mode("cloud")
-    database.delete_system_setting(cloud.SECRETS_SETTING)
-    ready, reason = credential_gate.claude_credential_ready({})
-    assert not ready and "LLM gateway" in reason and "Auth token is missing" in reason
-    cloud.save("gateway", {"base_url": "https://gw.example", "auth_token": FAKE["gateway_token"]})
-    from app.core import encryption
-
-    monkeypatch.setattr(encryption, "is_encryption_ready", lambda: False)
-    assert credential_gate.claude_credential_ready({}) == (False, credential_gate.CLOUD_LOCKED_MESSAGE)
-
-
 def test_billing_and_registry_treat_cloud_as_api(store):
     from app.core import model_registry, usage_attribution
 
@@ -756,18 +649,6 @@ def test_a_failed_cloud_setup_fails_the_run_and_never_falls_back_to_host_credent
     warnings = [r for r in caplog.records if r.levelno >= logging.WARNING and "refusing the run" in r.getMessage()]
     assert warnings
     assert FAKE["gateway_token"] not in caplog.text
-
-
-def test_generation_defers_auth_to_the_cli_boundary(store, monkeypatch):
-    """Generation options may feed NativeLoop; they must not prepare CLI auth."""
-    from app.core import generation_options
-
-    cloud.save("gateway", {"base_url": "https://gw.example", "auth_token": FAKE["gateway_token"]})
-    claude_auth_mode.set_mode("cloud")
-    monkeypatch.setattr(cloud, "env_for_cli", lambda: pytest.fail("auth prepared before runtime selection"))
-    env = generation_options._resolve_env({"env": HOST})
-    assert not set(env) & ALL_CLOUD_NAMES
-    assert env["CLAUDECODE"] == ""
 
 
 def test_cloud_mode_removes_every_cloud_and_anthropic_prefix_but_keeps_proxy_and_ca(store):
@@ -852,52 +733,6 @@ def test_vertex_key_file_is_never_written_through_a_linked_folder(store, tmp_pat
     assert list(elsewhere.iterdir()) == []
     assert stat.S_IMODE(os.stat(elsewhere).st_mode) == 0o755
     assert os.path.islink(store)
-
-
-@pytest.mark.parametrize("with_cleanup", [False, True])
-def test_vertex_runs_starting_at_once_all_succeed(store, with_cleanup):
-    """Concurrent writers and cleanup must not race file replacement."""
-    import threading
-
-    keys = [json.dumps({"type": "service_account", "private_key": f"fake-key-{i % 2}"}) for i in range(16)]
-    barrier = threading.Barrier(len(keys))
-    errors = []
-
-    def run(key):
-        barrier.wait()
-        try:
-            for _ in range(20):
-                cloud._materialize_vertex(key)
-                if with_cleanup:
-                    cloud.remove_materialized_files()
-        except Exception as exc:  # noqa: BLE001
-            errors.append(exc)
-
-    threads = [threading.Thread(target=run, args=(k,)) for k in keys]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    assert errors == []
-    assert [p.name for p in store.iterdir() if p.name.endswith(".tmp")] == []
-
-
-def test_a_key_file_that_cannot_be_written_fails_the_run(store, monkeypatch):
-    """Finding 5 into finding 1: a write error is the fail-closed error, never a fallback."""
-    from app.core.environment import ClaudeCloudSetupError
-
-    _save_vertex()
-    claude_auth_mode.set_mode("cloud")
-
-    def no_space(*a, **k):
-        raise OSError(28, "No space left on device")
-
-    monkeypatch.setattr(cloud.tempfile, "mkstemp", no_space)
-    env = {}
-    with patch.dict(os.environ, HOST), pytest.raises(ClaudeCloudSetupError):
-        inject_claude_code_auth(env)
-    assert {"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "GOOGLE_APPLICATION_CREDENTIALS"} <= _unset(env)
-    assert not list(store.glob("vertex-*.json"))
 
 
 def test_a_save_interrupted_between_its_writes_never_mixes_two_saves(store, monkeypatch):

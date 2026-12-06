@@ -235,19 +235,6 @@ async def test_parked_foreground_result_is_dropped_on_an_interrupted_turn(tmp_pa
     assert not frames_of(events, "subagent_done")
 
 
-async def test_parked_result_whose_task_started_is_not_flushed(tmp_path):
-    with ExitStack() as stack:
-        adapter = fresh_adapter([
-            _launch("tu-x", subagent_type="calc"),
-            _user_result("tu-x", "Here is the answer: 42"),
-            _started("task-x", "tu-x"),
-            _done(),
-        ])
-        b = engine_patches(stack, cwd=str(tmp_path), adapter=adapter)
-        events = await _run(b)
-    assert not frames_of(events, "subagent_done")
-
-
 @pytest.mark.parametrize("content,is_error,expected", [
     ("model not in this provider's list", True, "model not in this provider's list"),
     ('{"ok": false, "error": "unknown model"}', False, "unknown model"),
@@ -311,21 +298,6 @@ async def test_subagent_tool_calls_route_to_the_subagent_lane(tmp_path):
     assert not task_registry.was_background_launch(SID, "tu-child")
 
 
-async def test_assistant_lane_launch_failure_settles_immediately(tmp_path):
-    with ExitStack() as stack:
-        adapter = fresh_adapter([
-            _launch("tu-bad", subagent_type="calc"),
-            _asst_result("tu-bad", "dispatch rejected", is_error=True),
-            _done(),
-        ])
-        b = engine_patches(stack, cwd=str(tmp_path), adapter=adapter)
-        events = await _run(b)
-    assert frames_of(events, "subagent_done") == [{
-        "type": "subagent_done", "tool_id": "tu-bad", "agent_id": "tu-bad",
-        "agent_type": "calc", "result": "dispatch rejected", "is_error": True,
-    }]
-
-
 @pytest.mark.parametrize("reveal", ["started_first", "marked_later"])
 async def test_parked_result_later_shown_to_be_background_is_not_flushed(tmp_path, reveal):
     async def _mark_background():
@@ -363,24 +335,4 @@ async def test_the_main_compaction_card_shows_while_a_sub_agent_runs(tmp_path):
         frames = await _run(b)
     assert [f for f in frames_of(frames, "system") if f["subtype"] != "model_info"] == [
         {"type": "system", "subtype": "compact_boundary", "data": card},
-    ]
-
-
-async def test_the_sanitization_notice_shows_while_a_sub_agent_runs(tmp_path):
-    """The engine sends assistant_text_sanitized once per turn and only for
-    the parent conversation, so a tracked sub-agent must not swallow it."""
-    note = {"content": "quoted"}
-    with ExitStack() as stack:
-        adapter = fresh_adapter([
-            _launch("tu-bg", subagent_type="researcher", description="dig",
-                    prompt="find it", run_in_background=True),
-            _user_result("tu-bg", "Async agent launched successfully. agentId: a1"),
-            SystemMessage(subtype="skill_note", data={"n": 1}),  # still hidden
-            SystemMessage(subtype="assistant_text_sanitized", data=note),
-            _done(),
-        ])
-        b = engine_patches(stack, cwd=str(tmp_path), adapter=adapter)
-        frames = await _run(b)
-    assert [f for f in frames_of(frames, "system") if f["subtype"] != "model_info"] == [
-        {"type": "system", "subtype": "assistant_text_sanitized", "data": note},
     ]

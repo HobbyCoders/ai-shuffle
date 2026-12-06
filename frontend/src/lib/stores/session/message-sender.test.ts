@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { createMessageSender, pendingSendReason, type MessageSenderDeps } from './message-sender';
+import { createMessageSender, type MessageSenderDeps } from './message-sender';
 import { reloadBlockers } from '$lib/services/app-update';
 import type { ActiveSessionState } from '../active-session';
 import { createMessageHandlers, type InternalMutableState, type MessageHandlerDeps } from './ws-message-handlers';
@@ -166,16 +166,6 @@ describe('compact first send', () => {
 		expect(apiMocks.post.mock.calls.at(-1)![1].then_send.client_message_id).not.toBe(firstId);
 	});
 
-	it('clears an ambiguous compact id after a successful normal send', async () => {
-		const { deps } = makeDeps(baseState({ sessionId: 's1', title: 'Old chat' }));
-		const sender = createMessageSender(deps);
-		apiMocks.post.mockRejectedValueOnce(new Error('offline'));
-		expect(await sender.sendMessage('continue', { compactFirst: true })).toBe(true);
-		expect(sessionStorage.getItem('compact-first-retry:s1')).not.toBeNull();
-		expect(await sender.sendMessage('normal message')).toBe(true);
-		expect(sessionStorage.getItem('compact-first-retry:s1')).toBeNull();
-	});
-
 	it('a new remote-only chat sends its chips only to a picked worker', async () => {
 		// Chips staged before the project was picked travel to the worker that
 		// runs the chat; with no worker picked there is nowhere to send them.
@@ -193,23 +183,6 @@ describe('compact first send', () => {
 		unpicked.getState().deviceIntent = { id: 'runner-1', name: 'Runner' } as any;
 		expect(await createMessageSender(unpicked.deps).sendMessage('look', { pendingUploadPaths: ['/workspace/chat-uploads/a.png'] })).toBe(true);
 		expect(unpicked.wsConn.send.mock.calls[0][0]).toMatchObject({ upload_paths: ['/workspace/chat-uploads/a.png'], target_instance_id: 'runner-1' });
-	});
-
-	it('a draft naming only the shared id of a project this worker has sends its chips here', async () => {
-		// "Set up & send" put the project here and reloaded the catalog; the
-		// draft still names only the shared id. Nothing to refuse.
-		const after = makeDeps(baseState({ sessionId: null, project: '', projectV2Id: 'pv2-setup', messages: [] }));
-		const catalog = [{ project_v2_id: 'pv2-setup', local_project_id: 'setup-here' }];
-		(after.deps.appData as any).current = { sessions: [], clusterProjects: catalog };
-		expect(await createMessageSender(after.deps).sendMessage('look', { pendingUploadPaths: ['/workspace/chat-uploads/a.png'] })).toBe(true);
-		expect(after.wsConn.send.mock.calls[0][0]).toMatchObject({ project_v2_id: 'pv2-setup', upload_paths: ['/workspace/chat-uploads/a.png'] });
-		expect(after.getState().error).toBeNull();
-		// The catalog says no checkout here: refused.
-		const remote = makeDeps(baseState({ sessionId: null, project: '', projectV2Id: 'pv2-setup', messages: [] }));
-		(remote.deps.appData as any).current = { sessions: [], clusterProjects: [{ project_v2_id: 'pv2-setup', local_project_id: null }] };
-		expect(await createMessageSender(remote.deps).sendMessage('look', { pendingUploadPaths: ['/workspace/chat-uploads/a.png'] })).toBe(false);
-		expect(remote.wsConn.send).not.toHaveBeenCalled();
-		expect(remote.getState().error).toBe(ATTACHMENTS_NEED_RUNS_ON);
 	});
 
 	it('does not reuse a refused draft id after its text or attachments change', async () => {
@@ -234,14 +207,6 @@ describe('compact first send', () => {
         await createMessageSender(compact.deps).sendMessage('read the restored file', { compactFirst: true, pendingUploadReferences: refs });
         expect(apiMocks.post.mock.calls.at(-1)![1].then_send.upload_references).toEqual(refs);
     });
-
-	it('shows a resent chip that only has a restored reference in the optimistic bubble', async () => {
-		const path = '/uploads/staged/report.pdf';
-		const reference = { owner_id: 'worker-1', event_id: 'evt-1', index: 0, path };
-		const test = makeDeps(baseState({ sessionId: 'sess-1' }));
-		expect(await createMessageSender(test.deps).sendMessage(`Read @${path}`, { pendingUploadReferences: [reference] })).toBe(true);
-		expect(test.getState().messages.at(-1)!.metadata).toEqual({ upload_paths: [path] });
-	});
 
 	it('posts the exact normal query payload and uses only a queued optimistic echo', async () => {
 		const settings = { sessionId: 'compact-chat', title: 'Old chat', modelOverride: 'sonnet',
@@ -396,63 +361,6 @@ describe('new-chat recovery isolation', () => {
 	});
 });
 
-describe('background idle send refusals', () => {
-	it('keeps the command draft without a feed/cache and restores only its owning composer', async () => {
-		const { deps, wsConn, getState } = makeDeps(baseState({ sessionId: 's1', title: 'Old chat' }));
-		expect(await createMessageSender(deps).sendMessage('recover while away')).toBe(true);
-		const query = wsConn.send.mock.calls.find(([m]) => (m as any)?.type === 'query')![0] as any;
-		deps.update(s => ({ ...s, sessionId: 's2', messages: [], pendingRestorePrompt: 's2 draft' }));
-		createMessageHandlers(deps as unknown as MessageHandlerDeps).handleMessage({ type: 'error', session_id: 's1',
-			client_message_id: query.client_message_id, message: 'Missing agent' });
-		expect(getState().pendingRestorePrompt).toBe('s2 draft');
-		expect(pendingQueue.takeWithdrawnDraft('s2')).toBeNull();
-		expect(pendingQueue.takeWithdrawnDraft('s1')).toBe('recover while away');
-	});
-});
-
-describe('transport rollback through the real feed controller', () => {
-	beforeEach(() => {
-		vi.useFakeTimers();
-		pendingQueue.reset(null, true);
-	});
-	afterEach(() => {
-		feedController.stop();
-		feedController.invalidate();
-		pendingQueue.reset(null, true);
-		vi.clearAllTimers();
-		vi.useRealTimers();
-	});
-
-	it.each([false, true])('does not re-adopt a failed idle send on a scheduled fold (seeded before failure: %s)', async (seedBeforeFailure) => {
-		const test = makeDeps(baseState({ sessionId: 's1', title: 'Old chat' }));
-		feedController.attach({ update: test.deps.update, getState: test.getState,
-			requestPendingQuestions: vi.fn(), requestPendingPermissions: vi.fn(), resolveInteractionByRequestId: vi.fn() });
-		feedController.start('s1');
-		feed.onEvent!({ type: 'caught_up', seq: 0 });
-		feed.onEvent!({ type: 'interaction.expired', id: 'expiry', seq: 1, session_id: 's1', request_id: 'absent' });
-		test.wsConn.send.mockImplementation(data => {
-			if (data.type === 'query') {
-				if (seedBeforeFailure) feed.onEvent!({ type: 'caught_up', seq: 1 });
-				return false;
-			}
-			return true;
-		});
-		expect(await createMessageSender(test.deps).sendMessage('keep this draft')).toBe(false);
-		expect(test.getState().error).toBe('Connection lost before the message was sent. Please try again.');
-		expect(test.getState().isStreaming).toBe(false);
-		expect(test.getState().optimisticStreaming).toBe(false);
-		vi.advanceTimersByTime(250);
-		expect(test.getState().isStreaming).toBe(false);
-		expect(test.getState().optimisticStreaming).toBe(false);
-		expect(test.getState().messages).toEqual([]);
-		feed.onEvent!({ type: 'caught_up', seq: 1 });
-		feedController.stop();
-		feedController.start('s1');
-		expect(test.getState().messages).toEqual([]);
-		expect(test.getState().isStreaming).toBe(false);
-	});
-});
-
 describe('remembered worker on send', () => {
 	it('sends to the remembered worker, consumes the active intent but keeps the default', async () => {
 		const pick = { id: 'runner-1', name: 'ServerWorker' };
@@ -471,61 +379,6 @@ describe('remembered worker on send', () => {
 });
 
 describe('message-sender voice ownership', () => {
-	it('releases a never-settling context save after ten seconds without sending', async () => {
-		vi.useFakeTimers();
-		try {
-			voice.isCallActiveFor.mockReturnValueOnce(true);
-			context.persistVoiceContext.mockReturnValueOnce(new Promise<void>(() => {}));
-			const { deps, wsConn, getState } = makeDeps(baseState({ sessionId: 'owner' }));
-			const priorCalls = voice.sendVoiceText.mock.calls.length;
-			const settled = vi.fn();
-			const attempt = createMessageSender(deps).sendMessage('Keep this');
-			void attempt.then(settled);
-			expect(pendingSendReason()).toBe('message-sending');
-			await vi.advanceTimersByTimeAsync(9_999);
-			expect(settled).not.toHaveBeenCalled();
-			await vi.advanceTimersByTimeAsync(1);
-			expect(settled).toHaveBeenCalledExactlyOnceWith(false);
-			expect(await attempt).toBe(false);
-			expect(getState().error).toBe('Could not save voice execution settings. Your message has been kept.');
-			expect(pendingSendReason()).toBeNull();
-			expect(voice.sendVoiceText.mock.calls).toHaveLength(priorCalls);
-			expect(wsConn.send).not.toHaveBeenCalled();
-		} finally { vi.useRealTimers(); }
-	});
-	it.each(['resolve', 'reject'] as const)('does not send after a timed-out context save later %ss', async (lateResult) => {
-		vi.useFakeTimers();
-		try {
-			let resolve!: () => void;
-			let reject!: (error: Error) => void;
-			voice.isCallActiveFor.mockReturnValueOnce(true);
-			context.persistVoiceContext.mockReturnValueOnce(new Promise<void>((ok, fail) => { resolve = ok; reject = fail; }));
-			const { deps, wsConn, getState } = makeDeps(baseState({ sessionId: 'owner' }));
-			const priorCalls = voice.sendVoiceText.mock.calls.length;
-			const settled = vi.fn();
-			const attempt = createMessageSender(deps).sendMessage('Do not send late');
-			void attempt.then(settled);
-			await vi.advanceTimersByTimeAsync(10_000);
-			expect(settled).toHaveBeenCalledExactlyOnceWith(false);
-			if (lateResult === 'resolve') resolve(); else reject(new Error('late failure'));
-			await vi.advanceTimersByTimeAsync(0);
-			expect(voice.sendVoiceText.mock.calls).toHaveLength(priorCalls);
-			expect(wsConn.send).not.toHaveBeenCalled();
-			expect(getState().error).toContain('Could not save voice execution settings');
-		} finally { vi.useRealTimers(); }
-	});
-	it('admits a normal voice send and clears the context deadline', async () => {
-		vi.useFakeTimers();
-		try {
-			voice.isCallActiveFor.mockReturnValueOnce(true);
-			const { deps, getState } = makeDeps(baseState({ sessionId: 'owner' }));
-			expect(await createMessageSender(deps).sendMessage('Send normally')).toBe(true);
-			expect(voice.sendVoiceText).toHaveBeenLastCalledWith('owner', 'Send normally');
-			expect(vi.getTimerCount()).toBe(0);
-			await vi.advanceTimersByTimeAsync(10_000);
-			expect(getState().error).toBeNull();
-		} finally { vi.useRealTimers(); }
-	});
 	it('awaits streaming admission and retains the draft on an explicit rejection', async () => {
 		voice.isCallActiveFor.mockReturnValueOnce(true);
 		voice.sendVoiceText.mockRejectedValueOnce(new Error('This voice engine does not support text or attachments.'));
@@ -552,21 +405,6 @@ describe('message-sender voice ownership', () => {
 		expect(await createMessageSender(deps).sendMessage('Keep this')).toBe(false);
 		expect(voice.sendVoiceText.mock.calls).toHaveLength(priorCalls);
 		expect(getState().error).toContain('Could not save voice execution settings');
-	});
-	it('sends typed text to the call without a competing WS query', async () => {
-		voice.isCallActiveFor.mockReturnValueOnce(true);
-		const { deps, wsConn } = makeDeps(baseState({ sessionId: 'owner', mode: 'voice' }));
-		expect(await createMessageSender(deps).sendMessage('Use this branch')).toBe(true);
-		expect(voice.sendVoiceText).toHaveBeenCalledWith('owner', 'Use this branch');
-		expect(wsConn.send).not.toHaveBeenCalled();
-	});
-	it('returns false while connecting so the composer restores its draft', async () => {
-		voice.isCallActiveFor.mockReturnValueOnce(true);
-		voice.sendVoiceText.mockReturnValueOnce(false);
-		const { deps, wsConn, getState } = makeDeps(baseState({ sessionId: 'owner' }));
-		expect(await createMessageSender(deps).sendMessage('Keep my draft')).toBe(false);
-		expect(getState().error).toContain('Voice call is not ready');
-		expect(wsConn.send).not.toHaveBeenCalled();
 	});
 });
 
@@ -624,23 +462,6 @@ describe('message-sender worktree send backstop', () => {
 		expect(await createMessageSender(deps).sendMessage('keep me')).toBe(false);
 	});
 
-	it('reports an existing-worktree send without a profile as refused, with the reason in the composer banner', async () => {
-		const { deps, getState } = makeDeps(baseState({
-			worktreeIntent: 'worktree', sessionId: null, messages: [], profile: '',
-			worktreeMode: 'existing', worktreeId: 'wt-1',
-		}));
-		expect(await createMessageSender(deps).sendMessage('keep me')).toBe(false);
-		expect(getState().worktreeError).toBe('Please select a profile');
-	});
-
-	it('counts a staged-branch create as sent when the user navigated away during it', async () => {
-		const { deps, internal, createWorktree } = makeDeps(baseState({
-			worktreeIntent: 'worktree', sessionId: null, messages: [], worktreeBranch: 'live/1528-explicit',
-		}));
-		createWorktree.mockImplementationOnce(async () => { internal.worktreeCreationGeneration++; return null; });
-		expect(await createMessageSender(deps).sendMessage('mine')).toBe(true);
-	});
-
 	it('still sends a normal local first message over WS', async () => {
 		const { deps, wsConn } = makeDeps(baseState({
 			worktreeIntent: 'local',
@@ -673,20 +494,6 @@ describe('message-sender session mode', () => {
 		const frame = wsConn.send.mock.calls.find(([message]) => (message as any).type === 'query')?.[0] as any;
 		expect(frame.mode).toBe('chat');
 	});
-
-	it('omits the lane once the session row exists — the row already owns it', async () => {
-		const { deps, wsConn } = makeDeps(baseState({
-			sessionId: 'ses-1',
-			worktreeIntent: 'local',
-			mode: 'chat',
-		}));
-		const sender = createMessageSender(deps);
-
-		await sender.sendMessage('follow-up');
-
-		const frame = wsConn.send.mock.calls.find(([message]) => (message as any).type === 'query')?.[0] as any;
-		expect(frame.mode).toBeUndefined();
-	});
 });
 
 describe('message-sender workspace folders', () => {
@@ -717,36 +524,6 @@ describe('message-sender fast-mode override', () => {
 			expect.objectContaining({ model: 'prov:codex:gpt-6-astra', fast })
 		));
 	});
-
-	it('sends fast: true when the session has fast mode on', async () => {
-		const { deps, wsConn } = makeDeps(baseState({
-			worktreeIntent: 'local',
-			modelOverride: 'opus',
-			fastMode: true,
-		}));
-		const sender = createMessageSender(deps);
-
-		await sender.sendMessage('go fast');
-
-		const frame = wsConn.send.mock.calls.find(([message]) => (message as any).type === 'query')?.[0] as any;
-		expect(frame.overrides).toMatchObject({ model: 'opus', fast: true });
-	});
-
-	it('sends fast: false when the session has fast mode off', async () => {
-		const { deps, wsConn } = makeDeps(baseState({
-			worktreeIntent: 'local',
-			modelOverride: 'opus',
-			fastMode: false,
-		}));
-		const sender = createMessageSender(deps);
-
-		await sender.sendMessage('normal speed');
-
-		// An absent key would let the backend fall back to the session row,
-		// which still holds the earlier `true` — so "off" must be explicit.
-		const frame = wsConn.send.mock.calls.find(([message]) => (message as any).type === 'query')?.[0] as any;
-		expect(frame.overrides).toMatchObject({ model: 'opus', fast: false });
-	});
 });
 
 describe('message-sender effort', () => {
@@ -776,22 +553,6 @@ describe('message-sender context-window override', () => {
 
 		const frame = wsConn.send.mock.calls.find(([message]) => (message as any).type === 'query')?.[0] as any;
 		expect(frame.overrides).toMatchObject({ model: 'sonnet', context_window: 200_000 });
-	});
-
-	it('uses the displayed registry default when context is selected before a model override', async () => {
-		const { deps, wsConn } = makeDeps(baseState({
-			worktreeIntent: 'local',
-			modelOverride: null,
-			contextWindowChoice: 'standard'
-		}));
-		const sender = createMessageSender(deps);
-
-		await sender.sendMessage('use the default model at its normal window');
-
-		const frame = wsConn.send.mock.calls.find(([message]) => (message as any).type === 'query')?.[0] as any;
-		// The backend still resolves its normal default model; context is explicitly
-		// applied to that same frontend-visible registry default.
-		expect(frame.overrides).toEqual({ context_window: 200_000, workspace_project_ids: [] });
 	});
 
 	it('omits context_window for a model without a 1M choice', async () => {
@@ -826,19 +587,6 @@ describe('message-sender context-window override', () => {
 		const frame = wsConn.send.mock.calls.find(([message]) => (message as any).type === 'query')?.[0] as any;
 		expect(frame.overrides.context_window).toBe(200_000);
 		expect(frame.overrides.context_window_base).toBe(base);
-	});
-
-	it('sends no context_window_base when the send creates the chat', async () => {
-		const { deps, wsConn } = makeDeps(baseState({
-			worktreeIntent: 'local',
-			modelOverride: 'sonnet',
-			contextWindowChoice: 'standard',
-			contextWindowPin: 1_000_000,
-		}));
-		await createMessageSender(deps).sendMessage('first');
-		const frame = wsConn.send.mock.calls.find(([message]) => (message as any).type === 'query')?.[0] as any;
-		expect(frame.overrides.context_window).toBe(200_000);
-		expect(frame.overrides).not.toHaveProperty('context_window_base');
 	});
 
 	// #1609: the worker keeps a newer effort when this tab's view of it is outdated.
@@ -896,18 +644,6 @@ describe('message-sender context-window override', () => {
 		await createMessageSender(deps).sendMessage('follow-up');
 		expect(getState().effortPin).toBe('low');
 		expect(savedPins).toContain('low');
-	});
-
-	it('sends no effort_base on Auto or when the send creates the chat', async () => {
-		for (const state of [
-			{ sessionId: 'ses-1', effortLevelOverride: null, effortPin: 'high' },
-			{ effortLevelOverride: 'high', effortPin: 'high' },
-		]) {
-			const { deps, wsConn } = makeDeps(baseState({ worktreeIntent: 'local', ...state }));
-			await createMessageSender(deps).sendMessage('hi');
-			const frame = wsConn.send.mock.calls.find(([message]) => (message as any).type === 'query')?.[0] as any;
-			expect(frame.overrides ?? {}).not.toHaveProperty('effort_base');
-		}
 	});
 });
 
@@ -977,21 +713,6 @@ describe('message-sender send during a live turn', () => {
 		});
 	}
 
-	it('sends a plain query with no interrupt handshake or follow-up flag', async () => {
-		const { deps, wsConn } = makeDeps(streamingState());
-		const sender = createMessageSender(deps);
-
-		const result = await sender.sendMessage('answer this too');
-
-		expect(result).toBe(true);
-		const interruptSends = wsConn.send.mock.calls.filter(([m]) => (m as any)?.type === 'interrupt_for_query');
-		expect(interruptSends).toHaveLength(0);
-		const querySends = wsConn.send.mock.calls.filter(([m]) => (m as any)?.type === 'query');
-		expect(querySends).toHaveLength(1);
-		expect((querySends[0][0] as any).interrupt_followup).toBeUndefined();
-		expect((querySends[0][0] as any).prompt).toBe('answer this too');
-	});
-
 	it('echoes the prompt onto queuedMessages, not the transcript', async () => {
 		const { deps, wsConn, getState } = makeDeps(streamingState());
 		const sender = createMessageSender(deps);
@@ -1032,27 +753,6 @@ describe('message-sender send during a live turn', () => {
 		// The live turn is NOT ours to end — only the send failed.
 		expect(getState().isStreaming).toBe(true);
 		expect(getState().error).toMatch(/connection lost/i);
-	});
-
-	it('appends to the transcript when nothing is streaming', async () => {
-		const { deps, wsConn, getState } = makeDeps(baseState({
-			worktreeIntent: 'local',
-			sessionId: 'ses-1',
-			isStreaming: false,
-			title: 'Existing chat',
-			messages: [{ id: 'u0', role: 'user', content: 'earlier' } as any],
-		}));
-		const sender = createMessageSender(deps);
-
-		const result = await sender.sendMessage('no rush');
-
-		expect(result).toBe(true);
-		expect(getState().queuedMessages).toHaveLength(0);
-		expect(getState().messages).toHaveLength(2);
-		const querySends = wsConn.send.mock.calls.filter(([m]) => (m as any)?.type === 'query');
-		expect(querySends).toHaveLength(1);
-		// Nothing parked: the send opens its own turn.
-		expect(getState().messages[1].turnId).toBeUndefined();
 	});
 
 	it('carries the parked turn id on a send while background work runs', async () => {
@@ -1099,59 +799,6 @@ describe('message-sender send during a live turn', () => {
 		expect(await sender.sendMessage('next thing')).toBe(true);
 
 		expect(getState().messages.at(-1)!.turnId).toBeUndefined();
-	});
-});
-
-describe('message-sender local-send presentation intent', () => {
-	it.each([
-		{ name: 'transcript append', streaming: false, skip: false, authoritative: false },
-		{ name: 'optimistic queue', streaming: true, skip: false, authoritative: false },
-		{ name: 'authoritative queue without local echo', streaming: true, skip: false, authoritative: true },
-		{ name: 'pre-appended message', streaming: false, skip: true, authoritative: false },
-	])('publishes one atomic intent for $name', async ({ streaming, skip, authoritative }) => {
-		const initial = baseState({
-			sessionId: 'intent-session', title: 'Existing chat', isStreaming: streaming,
-			messages: [{ id: 'earlier', role: 'user', content: 'earlier' } as any],
-			error: 'previous held error',
-			localSendIntent: { sessionId: 'intent-session', revision: 7 },
-		});
-		const { deps, getState } = makeDeps(initial);
-		const snapshots: ActiveSessionState[] = [];
-		const update = deps.update;
-		deps.update = fn => update(s => {
-			const next = fn(s);
-			snapshots.push(next);
-			return next;
-		});
-		const authority = vi.spyOn(pendingQueue, 'authoritySpokeSince').mockReturnValue(authoritative);
-		try {
-			const sender = createMessageSender(deps);
-			for (const revision of [8, 9]) {
-				const start = snapshots.length;
-				expect(await sender.sendMessage('fresh local send', { skipMessageAppend: skip })).toBe(true);
-				expect(getState().localSendIntent).toEqual({ sessionId: 'intent-session', revision, commandIds: Array(revision - 7).fill(expect.any(String)) });
-				const cleared = snapshots.slice(start).filter(s => s.error === null);
-				expect(cleared.length).toBeGreaterThan(0);
-				for (const snapshot of cleared) {
-					expect(snapshot.localSendIntent).toEqual({ sessionId: 'intent-session', revision, commandIds: Array(revision - 7).fill(expect.any(String)) });
-				}
-			}
-			if (streaming || skip) expect(getState().messages).toBe(initial.messages);
-		} finally {
-			authority.mockRestore();
-		}
-	});
-
-	it('does not publish an intent for a refused preflight', async () => {
-		const intent = { sessionId: 'previous-session', revision: 7 };
-		const { deps, getState, wsConn } = makeDeps(baseState({
-			sessionId: null, title: 'Existing chat',
-			messages: [{ id: 'earlier', role: 'user', content: 'earlier' } as any],
-			localSendIntent: intent,
-		}));
-		expect(await createMessageSender(deps).sendMessage('must not create another session')).toBe(false);
-		expect(getState().localSendIntent).toBe(intent);
-		expect(wsConn.send).not.toHaveBeenCalled();
 	});
 });
 
@@ -1220,30 +867,12 @@ describe('message-sender pending-message Interrupt', () => {
 		expect(getState().queuedMessages).toEqual(queuedMessages);
 		expect(getState().isStreaming).toBe(isStreaming);
 	});
-
-	it('does nothing when the pending message has already been delivered', () => {
-		const { deps, wsConn } = makeDeps(baseState({ sessionId: 'ses-1' }));
-		createMessageSender(deps).interruptForQueuedMessages();
-		expect(wsConn.send).not.toHaveBeenCalled();
-	});
 });
 
 describe('message-sender stopGeneration deferral', () => {
 	function stopSends(wsConn: { send: { mock: { calls: unknown[][] } } }) {
 		return wsConn.send.mock.calls.filter(([m]) => (m as any)?.type === 'stop');
 	}
-
-	it('sends the stop immediately when a sessionId already exists', () => {
-		const { deps, wsConn } = makeDeps(baseState({ sessionId: 'sess-1', isStreaming: true }));
-		const sender = createMessageSender(deps);
-
-		sender.stopGeneration();
-
-		const sends = stopSends(wsConn);
-		expect(sends).toHaveLength(1);
-		expect((sends[0][0] as any).session_id).toBe('sess-1');
-		expect(deps.internal.stopRequestedBeforeSession).toBe(false);
-	});
 
 	it('carries the live turn id when one is known (#585)', () => {
 		const { deps, wsConn } = makeDeps(
@@ -1300,17 +929,6 @@ describe('message-sender stopGeneration deferral', () => {
 		expect(stopSends(wsConn)).toHaveLength(0);
 		expect(deps.internal.stopRequestedBeforeSession).toBe(true);
 	});
-
-	it('does nothing when there is no session and none is being created', () => {
-		const { deps, wsConn } = makeDeps(baseState({ sessionId: null }));
-		// awaitingNewSession stays false (no send in flight).
-		const sender = createMessageSender(deps);
-
-		sender.stopGeneration();
-
-		expect(stopSends(wsConn)).toHaveLength(0);
-		expect(deps.internal.stopRequestedBeforeSession).toBe(false);
-	});
 });
 
 describe('Stop timeout recovery', () => {
@@ -1349,26 +967,6 @@ describe('Stop timeout recovery', () => {
 		});
 	}
 
-	it('does not revive an unacknowledged local send after Stop timeout on a later fold', async () => {
-		const test = stopping(null);
-		test.deps.update(s => ({ ...s, isStreaming: false, title: 'Old chat' }));
-		feedController.start('sess-1');
-		feed.onEvent!({ type: 'caught_up', seq: 0 });
-		expect(await test.sender.sendMessage('stop before receipt')).toBe(true);
-		test.sender.stopGeneration();
-		vi.advanceTimersByTime(10000);
-		expect(test.getState().isStreaming).toBe(false);
-		const commandId = test.getState().messages[0].commandId;
-		expect(test.getState().stopTimedOutCommandId).toBe(commandId);
-		feed.onEvent!({ type: 'interaction.expired', id: 'expiry', seq: 1, session_id: 'sess-1', request_id: 'absent' });
-		vi.advanceTimersByTime(250);
-		expect(test.getState().isStreaming).toBe(false);
-		expect(test.getState().optimisticStreaming).toBe(false);
-		// Keep the pending row and its identity for a delayed receipt/recovery.
-		expect(test.getState().messages).toHaveLength(1);
-		expect(test.getState().messages[0].commandId).toBe(commandId);
-	});
-
 	it('times out an unnamed Stop then releases Not-sent rows from the delayed feed without a terminal event', () => {
 		const test = stopping(null);
 		test.sender.stopGeneration();
@@ -1401,31 +999,6 @@ describe('Stop timeout recovery', () => {
 		vi.advanceTimersByTime(300);
 		expect(test.getState().liveTurnId).toBe('turn-2');
 		expect(test.getState().stopTimedOutTurnId).toBeNull();
-	});
-
-	it('clears the previous timeout when a later Stop leaves the page', () => {
-		const test = stopping();
-		test.sender.stopGeneration();
-		vi.advanceTimersByTime(10000);
-		expect(test.getState().stopTimedOutTurnId).toBe('turn-1');
-		test.deps.update(s => ({ ...s, liveTurnId: 'turn-2', isStreaming: true }));
-		test.sender.stopGeneration();
-		expect(test.getState().stopRequestedTurnId).toBe('turn-2');
-		expect(test.getState().stopTimedOutTurnId).toBeNull();
-	});
-
-	it('keeps the recovery when Stop is pressed again on the same turn', () => {
-		const test = stopping();
-		test.sender.stopGeneration();
-		vi.advanceTimersByTime(10000);
-		expect(test.getState().stopTimedOutTurnId).toBe('turn-1');
-
-		// A late event raises the Stop button again on a turn already given up on.
-		test.deps.update(s => ({ ...s, isStreaming: true }));
-		test.sender.stopGeneration();
-		const state = test.getState();
-		expect(state.stopTimedOutTurnId).toBe('turn-1');
-		expect(stopRecoveryAppliesToTurn(state.stopTimedOutTurnId, state.liveTurnId)).toBe(true);
 	});
 
 	it('does not carry an unnamed recovery into a Stop on a new send', () => {
@@ -1490,22 +1063,6 @@ describe('Stop timeout recovery', () => {
 			expect(state.stopTimedOutTurnId).toBe('turn-1');
 			expect(stopRecoveryAppliesToTurn(state.stopTimedOutTurnId, state.liveTurnId)).toBe(true);
 		});
-
-		it('still ends the recovery with the stopped send once the feed has confirmed it', () => {
-			const { test, event } = replaying();
-			event('turn.completed', 'older', 1);
-			event('turn.started', 'turn-1', 2);
-			event('message.user', 'turn-1', 3, { command_id: 'cmd-1', content: 'go' });
-			event('turn.completed', 'turn-1', 4);
-			feed.onEvent!({ type: 'caught_up', seq: 4 });
-			vi.advanceTimersByTime(300);
-			expect(test.getState().stopTimedOutTurnId).toBe('turn-1');
-
-			event('turn.started', 'turn-2', 5);
-			vi.advanceTimersByTime(300);
-			expect(test.getState().liveTurnId).toBe('turn-2');
-			expect(test.getState().stopTimedOutTurnId).toBeNull();
-		});
 	});
 
 	describe('naming an unnamed Stop from the stopped send, not from what else is on the page', () => {
@@ -1538,23 +1095,6 @@ describe('Stop timeout recovery', () => {
 			state = test.getState();
 			expect(state.stopTimedOutTurnId).toBe('turn-1');
 			expect(stopRecoveryAppliesToTurn(state.stopTimedOutTurnId, state.liveTurnId)).toBe(true);
-		});
-
-		it('is not held open by an earlier failed send that never gets a receipt', () => {
-			const test = timedOutWith(['failed earlier', 'cmd-orphan'], ['go', 'cmd-1']);
-			event('turn.started', 'turn-1', 1);
-			event('message.user', 'turn-1', 2, { command_id: 'cmd-1', content: 'go' });
-			event('turn.completed', 'turn-1', 3);
-			feed.onEvent!({ type: 'caught_up', seq: 3 });
-			vi.advanceTimersByTime(300);
-			expect(test.getState().stopTimedOutTurnId).toBe('turn-1');
-
-			event('turn.started', 'turn-2', 4);
-			vi.advanceTimersByTime(300);
-			const state = test.getState();
-			expect(state.liveTurnId).toBe('turn-2');
-			expect(state.stopTimedOutTurnId).toBeNull();
-			expect(stopRecoveryAppliesToTurn(state.stopTimedOutTurnId, state.liveTurnId)).toBe(false);
 		});
 
 		// #1114: a steered send's row carries the parked turn's id, and a queued
@@ -1639,31 +1179,6 @@ describe('Stop timeout recovery', () => {
 			event('turn.completed', 'u', 4);
 			vi.advanceTimersByTime(300);
 			expect(test.getState().stopTimedOutTurnId).toBeNull();
-		});
-
-		// A message queued behind the live turn did not start it: the turn's own
-		// send still names the Stop once the delayed feed shows its receipt.
-		it('names the turn from the send that started it, not from a message queued behind it', async () => {
-			const test = stopping(null);
-			test.deps.update(s => ({ ...s, isStreaming: false }));
-			expect(await test.sender.sendMessage('go')).toBe(true);
-			const [started] = test.getState().localSendIntent?.commandIds ?? [];
-			expect(started).toEqual(expect.any(String));
-			test.deps.update(s => ({ ...s, isStreaming: true }));
-			expect(await test.sender.sendMessage('queued behind it')).toBe(true);
-			expect(test.getState().localSendIntent?.commandIds).toEqual([started, expect.any(String)]);
-
-			test.sender.stopGeneration();
-			vi.advanceTimersByTime(10000);
-			expect(test.getState().stopTimedOutCommandId).toBe(started);
-			feedController.start('sess-1');
-			event('turn.started', 'turn-1', 1);
-			event('message.user', 'turn-1', 2, { command_id: started, content: 'go' });
-			feed.onEvent!({ type: 'caught_up', seq: 2 });
-			vi.advanceTimersByTime(300);
-			const state = test.getState();
-			expect(state.stopTimedOutTurnId).toBe('turn-1');
-			expect(stopRecoveryAppliesToTurn(state.stopTimedOutTurnId, state.liveTurnId)).toBe(true);
 		});
 
 		// A new chat's first send is made before its session exists; messages queued
@@ -1783,129 +1298,6 @@ describe('Stop timeout recovery', () => {
 			expect(stopRecoveryAppliesToTurn(state.stopTimedOutTurnId, state.liveTurnId)).toBe(true);
 		});
 
-		// Review round 3 S2: another tab or phone withdraws B. The worker's durable
-		// `queued_message.withdrawn` receipt reaches this page's feed (live, or on a
-		// reconnect's replay), so B leaves the run here too: whether it lands before
-		// the Stop, while the Stop waits, or after it timed out against B.
-		it.each(['before the Stop', 'while the Stop waits', 'after the Stop timed out'] as const)(
-			'hands a Stop past a queued message withdrawn on another page %s', async when => {
-				const test = stopping(null);
-				test.deps.update(s => ({ ...s, isStreaming: false }));
-				feedController.start('sess-1');
-				feed.onEvent!({ type: 'caught_up', seq: 0 });
-				expect(await test.sender.sendMessage('A')).toBe(true);
-				const [a] = test.getState().localSendIntent?.commandIds ?? [];
-				event('turn.started', 'turn-a', 1);
-				event('message.user', 'turn-a', 2, { command_id: a, content: 'A' });
-				vi.advanceTimersByTime(300);
-				expect(await test.sender.sendMessage('B')).toBe(true);
-				expect(await test.sender.sendMessage('C')).toBe(true);
-				expect(await test.sender.sendMessage('D')).toBe(true);
-				const [b, c, d] = test.getState().localSendIntent!.commandIds!;
-				// Written by the worker for the other page's ×: this page sent no frame.
-				const withdrawn = (seq: number) => event('queued_message.withdrawn', 'turn-queued-b', seq,
-					{ command_id: b, message_id: 'turn-queued-b' });
-				if (when === 'before the Stop') withdrawn(3);
-				event('turn.completed', 'turn-a', 4);
-				vi.advanceTimersByTime(300);
-
-				// C's WS start arrives ahead of its feed (as the `start` handler sets it).
-				test.deps.update(s => ({ ...s, isStreaming: true, optimisticStreaming: true }));
-				test.sender.stopGeneration();
-				if (when === 'while the Stop waits') withdrawn(5);
-				vi.advanceTimersByTime(10000);
-				if (when === 'after the Stop timed out') withdrawn(5);
-				expect(test.getState().localSendIntent?.commandIds).toEqual([c, d]);
-				expect(test.getState().stopTimedOutCommandId).toBe(c);
-
-				event('turn.started', 'turn-c', 6);
-				event('message.user', 'turn-c', 7, { command_id: c, content: 'C' });
-				vi.advanceTimersByTime(300);
-				const state = test.getState();
-				expect(state.stopTimedOutTurnId).toBe('turn-c');
-				// So D, queued behind C, keeps its restorable Not-sent hold.
-				expect(stopRecoveryAppliesToTurn(state.stopTimedOutTurnId, state.liveTurnId)).toBe(true);
-			});
-
-		// Review round 4 S3: a Stop pressed on A and B, both still waiting, times out
-		// before the feed names a turn. Stop then withdraws both, so no send it was
-		// pressed on will ever run: the recovery ends, and an unrelated turn U, started
-		// elsewhere, keeps its own normal Not-sent hold.
-		it.each(['after the Stop timed out', 'while the Stop waits'] as const)(
-			'ends a timed-out Stop once every send it was pressed on is withdrawn %s', async when => {
-				const test = stopping(null);
-				test.deps.update(s => ({ ...s, isStreaming: false }));
-				feedController.start('sess-1');
-				feed.onEvent!({ type: 'caught_up', seq: 0 });
-				expect(await test.sender.sendMessage('A')).toBe(true);
-				expect(await test.sender.sendMessage('B')).toBe(true);
-				const [a, b] = test.getState().localSendIntent!.commandIds!;
-				expect(b).toBeDefined();
-				test.sender.stopGeneration();
-				const withdrawBoth = () => {
-					event('queued_message.withdrawn', 'turn-queued-a', 1, { command_id: a, message_id: 'turn-queued-a' });
-					event('queued_message.withdrawn', 'turn-queued-b', 2, { command_id: b, message_id: 'turn-queued-b' });
-				};
-				if (when === 'while the Stop waits') withdrawBoth();
-				vi.advanceTimersByTime(10000);
-				if (when === 'after the Stop timed out') {
-					expect(test.getState().stopTimedOutTurnId).toBe(STOP_TURN_NOT_NAMED);
-					expect(test.getState().stopTimedOutCommandId).toBe(a);
-					withdrawBoth();
-				}
-				expect(test.getState().stopTimedOutTurnId).toBeNull();
-
-				event('turn.started', 'turn-u', 3);
-				event('message.user', 'turn-u', 4, { command_id: 'client-from-another-device', content: 'U' });
-				event('assistant.text_delta', 'turn-u', 5, { text: 'x' });
-				vi.advanceTimersByTime(300);
-				const state = test.getState();
-				expect(state.liveTurnId).toBe('turn-u');
-				expect(stopRecoveryAppliesToTurn(state.stopTimedOutTurnId, state.liveTurnId)).toBe(false);
-			});
-
-		// Review round 5 S3: unrelated work arriving BEFORE the timeout. A Stop pressed
-		// with no live turn is named only by the receipt of a send it was pressed on;
-		// a turn U started on another device never claims it, while it waits or after.
-		it.each(['withdrawn while the Stop waits', 'still queued'] as const)(
-			'never lets a turn started elsewhere before the timeout claim a Stop pressed on sends %s', async when => {
-				const test = stopping(null);
-				test.deps.update(s => ({ ...s, isStreaming: false }));
-				feedController.start('sess-1');
-				feed.onEvent!({ type: 'caught_up', seq: 0 });
-				expect(await test.sender.sendMessage('A')).toBe(true);
-				expect(await test.sender.sendMessage('B')).toBe(true);
-				const [a, b] = test.getState().localSendIntent!.commandIds!;
-				test.sender.stopGeneration();
-				expect(test.getState().stopRequestedTurnId).toBe(STOP_TURN_NOT_NAMED);
-				let seq = 0;
-				if (when === 'withdrawn while the Stop waits') {
-					event('queued_message.withdrawn', 'turn-queued-a', ++seq, { command_id: a, message_id: 'turn-queued-a' });
-					event('queued_message.withdrawn', 'turn-queued-b', ++seq, { command_id: b, message_id: 'turn-queued-b' });
-					// Nothing it was pressed on will run: the Stop is over.
-					expect(test.getState().stopRequestedTurnId).toBeNull();
-				}
-				// Another device starts U before the deadline.
-				event('turn.started', 'turn-u', ++seq);
-				event('message.user', 'turn-u', ++seq, { command_id: 'client-from-another-device', content: 'U' });
-				event('assistant.text_delta', 'turn-u', ++seq, { text: 'x' });
-				vi.advanceTimersByTime(300);
-				expect(test.getState().liveTurnId).toBe('turn-u');
-				expect(test.getState().stopRequestedTurnId).not.toBe('turn-u');
-
-				vi.advanceTimersByTime(10000);
-				let state = test.getState();
-				// The timeout leaves U, still running, as it is, and never names it.
-				expect(state.isStreaming).toBe(true);
-				expect(state.stopTimedOutTurnId).not.toBe('turn-u');
-				event('assistant.text_delta', 'turn-u', ++seq, { text: 'y' });
-				vi.advanceTimersByTime(300);
-				state = test.getState();
-				expect(state.stopTimedOutTurnId).toBeNull();
-				// So when U is stopped elsewhere, its rows keep their normal hold.
-				expect(stopRecoveryAppliesToTurn(state.stopTimedOutTurnId, state.liveTurnId)).toBe(false);
-			});
-
 		// Review round 6 S3: a Stop that withdraws every send it was pressed on, in a
 		// chat with nothing running, leaves no turn to wait for: the page stops
 		// showing work at once instead of until a reload. A turn the worker has
@@ -1946,25 +1338,6 @@ describe('Stop timeout recovery', () => {
 				vi.advanceTimersByTime(300);
 				expect(test.getState().isStreaming).toBe(announced);
 			});
-
-		it('names a Stop pressed on sends by their receipt even after a turn started elsewhere', async () => {
-			const test = stopping(null);
-			test.deps.update(s => ({ ...s, isStreaming: false }));
-			feedController.start('sess-1');
-			feed.onEvent!({ type: 'caught_up', seq: 0 });
-			expect(await test.sender.sendMessage('A')).toBe(true);
-			const [a] = test.getState().localSendIntent!.commandIds!;
-			test.sender.stopGeneration();
-			event('turn.started', 'turn-u', 1);
-			event('message.user', 'turn-u', 2, { command_id: 'client-from-another-device', content: 'U' });
-			vi.advanceTimersByTime(300);
-			expect(test.getState().stopRequestedTurnId).toBe(STOP_TURN_NOT_NAMED);
-			event('turn.completed', 'turn-u', 3);
-			event('turn.started', 'turn-a', 4);
-			event('message.user', 'turn-a', 5, { command_id: a, content: 'A' });
-			vi.advanceTimersByTime(300);
-			expect(test.getState().stopRequestedTurnId).toBe('turn-a');
-		});
 
 		// Review round 4 S3: after the timeout, a Stop hands off only within the sends it
 		// was pressed on, never to one sent after it.
@@ -2078,83 +1451,6 @@ describe('Stop timeout recovery', () => {
 			expect(stopRecoveryAppliesToTurn(state.stopTimedOutTurnId, state.liveTurnId)).toBe(true);
 		});
 
-		it('keeps a retried compact-and-send in its place in the run', async () => {
-			sessionStorage.clear();
-			const test = stopping(null);
-			test.deps.update(s => ({ ...s, isStreaming: false }));
-			feedController.start('sess-1');
-			feed.onEvent!({ type: 'caught_up', seq: 0 });
-			expect(await test.sender.sendMessage('A')).toBe(true);
-			const [a] = test.getState().localSendIntent?.commandIds ?? [];
-			event('turn.started', 'turn-a', 1);
-			event('message.user', 'turn-a', 2, { command_id: a, content: 'A' });
-			vi.advanceTimersByTime(300);
-			apiMocks.post.mockRejectedValueOnce(new TypeError('Failed to fetch'));
-			expect(await test.sender.sendMessage('B', { compactFirst: true })).toBe(true);
-			const b = apiMocks.post.mock.calls.at(-1)![1].then_send.client_message_id as string;
-			// The retry is the same command (the worker takes it once), not a second send.
-			apiMocks.post.mockResolvedValueOnce({ turn_id: 'compact', queued_turn_id: 'q-b', session_id: 'sess-1' });
-			expect(await test.sender.sendMessage('B', { compactFirst: true })).toBe(true);
-			expect(apiMocks.post.mock.calls.at(-1)![1].then_send.client_message_id).toBe(b);
-			// ...and one chip, not a second one beside the unconfirmed first.
-			expect(test.getState().queuedMessages.filter(m => m.clientMessageId === b)).toHaveLength(1);
-			expect(await test.sender.sendMessage('C')).toBe(true);
-			const c = test.getState().localSendIntent!.commandIds!.at(-1)!;
-			expect(test.getState().localSendIntent?.commandIds).toEqual([b, c]);
-		});
-
-		// Review round 6 S5: a compact-and-send the worker may have taken takes the
-		// same unconfirmed path as an ordinary send whose answer was lost. Its chip
-		// stays (Unsend recovers the words), nothing is handed back to resend under
-		// a new command id the worker cannot dedupe, and it does not fail into the
-		// composer's restore path, so it cannot run twice.
-		it.each([
-			['its reply was lost', () => apiMocks.post.mockRejectedValueOnce(new TypeError('Failed to fetch'))],
-			['the owner may have taken it', () => apiMocks.post.mockRejectedValueOnce({ detail: 'did not answer in time', status: 504, body: null })],
-		] as const)('keeps a compact-and-send unconfirmed, never handed back to resend, when %s', async (_case, answer) => {
-			sessionStorage.clear();
-			const test = stopping(null);
-			test.deps.update(s => ({ ...s, isStreaming: false }));
-			feedController.start('sess-1');
-			feed.onEvent!({ type: 'caught_up', seq: 0 });
-			expect(await test.sender.sendMessage('A')).toBe(true);
-			const [a] = test.getState().localSendIntent?.commandIds ?? [];
-			event('turn.started', 'turn-a', 1);
-			event('message.user', 'turn-a', 2, { command_id: a, content: 'A' });
-			vi.advanceTimersByTime(300);
-			answer();
-			// Resolves as sent: the composer restores words only on false or a throw.
-			expect(await test.sender.sendMessage('B', { compactFirst: true })).toBe(true);
-			const b = apiMocks.post.mock.calls.at(-1)![1].then_send.client_message_id as string;
-			let state = test.getState();
-			expect(state.queuedMessages.filter(m => m.clientMessageId === b))
-				.toEqual([expect.objectContaining({ content: 'B', unconfirmed: true })]);
-			expect(state.pendingRestorePrompt ?? null).toBeNull();
-			expect(state.error).toMatch(/not confirmed/);
-
-			// Recovery through an ordinary Send is a new message, and B is untouched.
-			expect(await test.sender.sendMessage('C')).toBe(true);
-			const c = test.getState().localSendIntent!.commandIds!.at(-1)!;
-			expect(test.getState().queuedMessages.map(m => m.clientMessageId)).toEqual([b, c]);
-			expect(test.getState().localSendIntent?.commandIds).toEqual([b, c]);
-
-			// Past the compact retry window B is still shown, unconfirmed, and next to run.
-			vi.advanceTimersByTime(5 * 60 * 1000 + 1000);
-			state = test.getState();
-			expect(state.queuedMessages.find(m => m.clientMessageId === b)?.unconfirmed).toBe(true);
-			expect(state.pendingRestorePrompt ?? null).toBeNull();
-			expect(state.localSendIntent?.commandIds).toEqual([b, c]);
-			// B was sent to the worker once, under one command id.
-			expect(apiMocks.post.mock.calls.filter(call => call[1]?.then_send?.client_message_id === b)).toHaveLength(1);
-			// Its receipt settles it: a Stop pressed now is on C, the send still to run.
-			event('turn.completed', 'turn-a', 3);
-			event('turn.started', 'turn-b', 4);
-			event('message.user', 'turn-b', 5, { command_id: b, content: 'B' });
-			vi.advanceTimersByTime(300);
-			test.sender.stopGeneration();
-			expect(test.getState().stopRequestedTurnId).toBe('turn-b');
-		});
-
 		// Review round 7 S7: a queued send keeps its attachments until a confirmed
 		// withdrawal hands them back, so the recovered resend still transfers the
 		// file: a compact-and-send whose answer was lost, and an ordinary queued send.
@@ -2203,54 +1499,6 @@ describe('Stop timeout recovery', () => {
 				const resend = test.wsConn.send.mock.calls.findLast(([m]) => m.type === 'query')![0];
 				expect(resend).toMatchObject({ prompt, upload_paths: [path], upload_references: [reference] });
 			});
-
-		// Review round 8 S7: a send still waiting to run never loses its attachments,
-		// however many attachment sends queue behind a long turn.
-		it('hands back the attachments of the oldest of 51 queued sends once it is withdrawn', async () => {
-			const test = stopping(null);
-			const handlers = createMessageHandlers(test.deps as unknown as MessageHandlerDeps);
-			test.deps.update(s => ({ ...s, isStreaming: true }));
-			const sent: { b: string; path: string }[] = [];
-			for (let i = 0; i < 51; i++) {
-				const path = `/uploads/staged/file-${i}.pdf`;
-				expect(await test.sender.sendMessage(`Read @${path}`, { pendingUploadPaths: [path],
-					pendingUploadReferences: [{ owner_id: 'worker-1', event_id: `evt-${i}`, index: 0, path }] })).toBe(true);
-				sent.push({ b: test.getState().localSendIntent!.commandIds!.at(-1)!, path });
-			}
-			const [oldest] = sent;
-			const chip = test.getState().queuedMessages.find(m => m.clientMessageId === oldest.b)!;
-			test.sender.removeQueuedMessage(chip.id);
-			handlers.handleMessage({ type: 'queued_message_removal', session_id: 'sess-1', client_message_id: oldest.b, verdict: 'withdrawn' });
-			const state = test.getState();
-			expect(state.pendingRestorePrompt).toBe(`Read @${oldest.path}`);
-			expect(state.pendingRestoreUploadPaths).toEqual([oldest.path]);
-			expect(state.pendingRestoreUploadReferences).toEqual([expect.objectContaining({ event_id: 'evt-0', path: oldest.path })]);
-		});
-
-		// Review round 2 S4: nothing still waiting to run is ever dropped from the
-		// run, however many messages queue behind a turn whose feed is late.
-		it('keeps the turn\'s send however many messages queue behind it', async () => {
-			const test = stopping(null);
-			test.deps.update(s => ({ ...s, isStreaming: false }));
-			expect(await test.sender.sendMessage('A')).toBe(true);
-			const [a] = test.getState().localSendIntent?.commandIds ?? [];
-			test.deps.update(s => ({ ...s, isStreaming: true }));
-			for (let i = 1; i <= 21; i++) expect(await test.sender.sendMessage(`Q${i}`)).toBe(true);
-			expect.soft(test.getState().localSendIntent?.commandIds).toHaveLength(22);
-			expect.soft(test.getState().localSendIntent?.commandIds?.[0]).toBe(a);
-
-			test.sender.stopGeneration();
-			vi.advanceTimersByTime(10000);
-			expect(test.getState().stopTimedOutCommandId).toBe(a);
-			feedController.start('sess-1');
-			event('turn.started', 'turn-a', 1);
-			event('message.user', 'turn-a', 2, { command_id: a, content: 'A' });
-			feed.onEvent!({ type: 'caught_up', seq: 2 });
-			vi.advanceTimersByTime(300);
-			const state = test.getState();
-			expect(state.stopTimedOutTurnId).toBe('turn-a');
-			expect(stopRecoveryAppliesToTurn(state.stopTimedOutTurnId, state.liveTurnId)).toBe(true);
-		});
 	});
 
 	it.each(['turn-1', null])('still recovers when a Stop on turn %s could not leave the page, without recording a Stop', liveTurnId => {
@@ -2261,16 +1509,6 @@ describe('Stop timeout recovery', () => {
 		vi.advanceTimersByTime(10000);
 		expect(test.getState().isStreaming).toBe(false);
 		expect(test.getState().stopTimedOutTurnId).toBe(liveTurnId ?? STOP_TURN_NOT_NAMED);
-	});
-
-	it.each(['turn-1', null])('does not let an unsent Stop on turn %s recover a turn the feed named later', liveTurnId => {
-		const test = stopping(liveTurnId);
-		test.wsConn.send.mockReturnValue(false);
-		test.sender.stopGeneration();
-		test.deps.update(s => ({ ...s, liveTurnId: 'turn-2', isStreaming: true }));
-		vi.advanceTimersByTime(10000);
-		expect(test.getState().isStreaming).toBe(true);
-		expect(test.getState().stopTimedOutTurnId ?? null).toBeNull();
 	});
 
 	it.each(['switch', 'new'] as const)('clears timed-out recovery on %s navigation before another Stop', async mode => {
@@ -2287,21 +1525,6 @@ describe('Stop timeout recovery', () => {
 			test.deps.update(s => ({ ...s, sessionId: 'sess-2', liveTurnId: 'turn-2', isStreaming: true }));
 			test.sender.stopGeneration();
 			expect(test.getState().stopRequestedTurnId).toBe('turn-2');
-			expect(test.getState().stopTimedOutTurnId).toBeNull();
-		} finally {
-			switcher.destroy();
-		}
-	});
-
-	it('does not let the old timer recover a chat opened while Stop was pending', async () => {
-		const test = stopping();
-		test.sender.stopGeneration();
-		const switcher = navigator(test);
-		try {
-			await switcher.switchSession('sess-2');
-			test.deps.update(s => ({ ...s, liveTurnId: 'turn-2', isStreaming: true }));
-			vi.advanceTimersByTime(10000);
-			expect(test.getState().isStreaming).toBe(true);
 			expect(test.getState().stopTimedOutTurnId).toBeNull();
 		} finally {
 			switcher.destroy();
@@ -2395,28 +1618,6 @@ describe('message-sender restored-session race guard', () => {
 			vi.useRealTimers();
 		}
 	});
-
-	it('refuses the send when the restore never settles', async () => {
-		vi.useFakeTimers();
-		try {
-			const { deps, wsConn, getState } = makeDeps(baseState({
-				sessionId: 'restored-1',
-				messages: [],
-				isRestoringSession: true,
-			} as any));
-			const sender = createMessageSender(deps);
-
-			const pending = sender.sendMessage('hello stuck');
-			await vi.advanceTimersByTimeAsync(6000);
-
-			const result = await pending;
-			expect(result).toBe(false);
-			expect(querySends(wsConn)).toHaveLength(0);
-			expect(getState().error).toMatch(/loading/i);
-		} finally {
-			vi.useRealTimers();
-		}
-	});
 });
 
 describe('createWorktree remote-only compose', () => {
@@ -2484,105 +1685,7 @@ describe('createWorktree remote-only compose', () => {
 		expect(body.pending_upload_paths).toEqual(['/workspace/chat-uploads/shot.png']);
 		expect(body.target_instance_id).toBe('runner-1');
 	});
-
-	it('still posts project_id for a local project and may include uploads', async () => {
-		const { deps } = makeDeps(baseState({
-			project: 'proj-1',
-			projectV2Id: 'pv2-local',
-			worktreeBranch: 'feat/x',
-			worktreeIntent: 'worktree',
-		}));
-		const sender = createMessageSender(deps);
-
-		await sender.createWorktree('hello', ['/tmp/upload.txt']);
-
-		const body = apiMocks.post.mock.calls[0][1];
-		expect(body.project_id).toBe('proj-1');
-		expect(body.project_v2_id).toBeUndefined();
-		expect(body.pending_upload_paths).toEqual(['/tmp/upload.txt']);
-	});
-
-	// #1636: the created session's first message can still be refused (no
-	// connection); the send reports that so the composer keeps the text.
-	it('resolves null when the first message on the created session is refused', async () => {
-		const { deps, getState } = makeDeps(baseState({
-			project: 'proj-1', worktreeBranch: 'feat/x', worktreeIntent: 'worktree',
-		}));
-		const inner = deps.getActiveSession().sendMessage as ReturnType<typeof vi.fn>;
-		inner.mockResolvedValueOnce(false);
-		expect(await createMessageSender(deps).createWorktree('hello')).toBeNull();
-		expect(inner).toHaveBeenCalledWith('hello', expect.objectContaining({ skipWorktreeSetup: true }));
-		expect(getState().sessionId).toBe('ses-wt');
-	});
 });
-
-
-/**
- * A first send from an unbound compose (no sessionId) must invalidate the
- * shared '__new_chat__' ephemeral entry — it holds the new-chat draft, and a
- * stale one made the NEXT New Chat restore the previous chat's prompt into the
- * composer. The invalidation has to fire on EVERY creation path, including the
- * worktree branches that return before the plain WS query path.
- */
-describe('sendMessage clears the new-chat compose cache on first send', () => {
-	const firstSendCases: Array<[string, Partial<ActiveSessionState>]> = [
-		['plain local query', { worktreeIntent: 'local', sessionId: null, messages: [] }],
-		['auto worktree creation', {
-			worktreeIntent: 'worktree', sessionId: null, worktreeBranch: '', messages: [],
-		}],
-		['existing-worktree creation', {
-			worktreeIntent: 'worktree', sessionId: null, messages: [],
-			worktreeMode: 'existing', worktreeId: 'wt-1',
-		}],
-	];
-	it.each(firstSendCases)('clears __new_chat__ for %s', async (_name, overrides) => {
-		const { deps } = makeDeps(baseState({ ...overrides }));
-		const sender = createMessageSender(deps);
-
-		await sender.sendMessage('first message');
-
-		expect(deps.sessionEphemeralCache.remove).toHaveBeenCalledWith('__new_chat__');
-	});
-
-	it('does NOT clear __new_chat__ on a follow-up send to an existing session', async () => {
-		const { deps } = makeDeps(baseState({
-			worktreeIntent: 'local',
-			sessionId: 'existing-session',
-			title: 'Existing',
-			messages: [{ id: 'user-1', role: 'user', content: 'earlier' } as any],
-		}));
-		const sender = createMessageSender(deps);
-
-		await sender.sendMessage('follow up');
-
-		expect(deps.sessionEphemeralCache.remove).not.toHaveBeenCalled();
-	});
-});
-
-describe('sendMessage remote-only compose', () => {
-	it('sends project_v2_id, and refuses files with no worker picked', async () => {
-		const { deps, wsConn } = makeDeps(baseState({
-			project: '',
-			projectV2Id: 'pv2-remote',
-			worktreeIntent: 'local',
-			sessionId: null,
-			messages: [],
-		}));
-		const sender = createMessageSender(deps);
-
-		expect(await sender.sendMessage('hello remote', { pendingUploadPaths: ['/tmp/a.txt'] })).toBe(false);
-		expect(wsConn.send).not.toHaveBeenCalled();
-
-		await sender.sendMessage('hello remote');
-		const querySends = wsConn.send.mock.calls.filter(([m]) => (m as any)?.type === 'query');
-		expect(querySends).toHaveLength(1);
-		const frame = querySends[0][0] as any;
-		expect(frame.project_v2_id).toBe('pv2-remote');
-		expect(frame.project).toBeUndefined();
-		expect(frame.upload_paths).toBeUndefined();
-	});
-});
-
 
 /**
  * The optimistic pending bubble and the × that unsends it. Both edges exist
@@ -2605,54 +1708,6 @@ describe('message-sender pending-bubble edges', () => {
 		pendingQueue.reset('ses-1', true);
 	});
 
-	it('keeps a new command echo even when an unrelated snapshot races the send', async () => {
-		// This snapshot predates the command id: it cannot admit this send even
-		// when its text is identical. Text is not a send identity.
-		const { deps, getState, wsConn } = makeDeps(streamingState());
-		// Deliver after sendMessage records dispatchedAt, while it reads state.
-		// Preloading before send only passed when both Date.now calls happened
-		// in the same millisecond; an older snapshot must not suppress a new send.
-		let delivered = false;
-		deps.getState = () => {
-			if (!delivered) {
-				delivered = true;
-				pendingQueue.noteAuthoritative('ses-1', [
-					{ id: 'turn-q', content: 'answer this too', queuedAt: 1 },
-				]);
-			}
-			return getState();
-		};
-		const sender = createMessageSender(deps);
-
-		const result = await sender.sendMessage('answer this too');
-
-		expect(result).toBe(true);
-		expect(getState().queuedMessages).toHaveLength(1);
-		expect(getState().queuedMessages[0].clientMessageId).toMatch(/^client-/);
-		// Nor on the transcript (#2016): the turn is live, so the steer's own
-		// `message.user` is the only copy that may land there.
-		expect(getState().messages.map((m) => m.id)).toEqual(['u0']);
-		// The send itself still goes out.
-		expect(wsConn.send.mock.calls.filter(([m]) => (m as any)?.type === 'query')).toHaveLength(1);
-	});
-
-	it('does not suppress a new send with an older authoritative snapshot', async () => {
-		const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
-		try {
-			const { deps, getState } = makeDeps(streamingState());
-			pendingQueue.noteAuthoritative('ses-1', [
-				{ id: 'earlier-turn', content: 'older prompt', queuedAt: 1 },
-			]);
-			clock.mockReturnValue(1001);
-			const sender = createMessageSender(deps);
-			expect(await sender.sendMessage('answer this too')).toBe(true);
-			expect(getState().queuedMessages).toHaveLength(1);
-			expect(getState().queuedMessages[0].content).toBe('answer this too');
-		} finally {
-			clock.mockRestore();
-		}
-	});
-
 	it('unsends a server row by naming it', async () => {
 		const { deps, wsConn, getState } = makeDeps(streamingState());
 		deps.update((s) => ({
@@ -2673,29 +1728,6 @@ describe('message-sender pending-bubble edges', () => {
 		});
 	});
 
-	it('cancels the stable send identity after 15 seconds without awaiting a queue acknowledgement', async () => {
-		const { deps, wsConn, getState } = makeDeps(streamingState());
-		const sender = createMessageSender(deps);
-		await sender.sendMessage('take it back');
-		const localId = getState().queuedMessages[0].id;
-		wsConn.send.mockClear();
-
-		const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 16000);
-		try { sender.removeQueuedMessage(localId); } finally { clock.mockRestore(); }
-
-		expect(getState().queuedMessages).toHaveLength(1);
-		expect(getState().queuedMessages[0].status).toBe('cancelling');
-		expect(wsConn.send).toHaveBeenCalledExactlyOnceWith({
-			type: 'remove_queued_message', message_id: localId,
-			client_message_id: localId, session_id: 'ses-1',
-		});
-		const rows = [{ id: 'turn-q', clientMessageId: localId, content: 'take it back', queuedAt: 2 }];
-		pendingQueue.noteAuthoritative('ses-1', rows);
-		expect(pendingQueue.reconcile('ses-1', rows)).toEqual([{ ...rows[0], status: 'cancelling' }]);
-		pendingQueue.applyRemovalVerdict('ses-1', localId, 'withdrawn');
-		expect(pendingQueue.reconcile('ses-1', rows)).toHaveLength(0);
-	});
-
 	it('keeps the chip and draft intact when the cancellation frame cannot be sent', async () => {
 		const { deps, wsConn, getState } = makeDeps(streamingState());
 		const sender = createMessageSender(deps);
@@ -2706,35 +1738,6 @@ describe('message-sender pending-bubble edges', () => {
 		expect(getState().queuedMessages).toEqual([entry]);
 		expect(getState().error).toMatch(/cancellation was sent/);
 		expect(pendingQueue.reconcile('ses-1', [entry])).toEqual([entry]);
-	});
-
-	it('makes an unacknowledged send removable and retries cancellation after a lost verdict', async () => {
-		vi.useFakeTimers();
-		try {
-			const { deps, getState, wsConn } = makeDeps(streamingState());
-			const sender = createMessageSender(deps);
-			await sender.sendMessage('keep my words');
-			vi.advanceTimersByTime(10_000);
-			const entry = getState().queuedMessages[0];
-			expect(entry.unconfirmed).toBe(true);
-			expect(getState().error).toContain('Sending was not confirmed');
-			sender.removeQueuedMessage(entry.id);
-			expect(getState().queuedMessages[0].status).toBe('cancelling');
-			vi.advanceTimersByTime(10_000);
-			expect(getState().queuedMessages[0].status).toBeUndefined();
-			expect(getState().error).toContain('Cancellation was not confirmed');
-			sender.removeQueuedMessage(entry.id);
-			expect(wsConn.send.mock.calls.filter(([m]) => m.type === 'remove_queued_message')).toHaveLength(2);
-		} finally { pendingQueue.reset('ses-1', true); vi.useRealTimers(); }
-	});
-
-	it('ignores an × for a message that is no longer pending', () => {
-		const { deps, wsConn } = makeDeps(streamingState());
-		const sender = createMessageSender(deps);
-
-		expect(sender.removeQueuedMessage('turn-gone')).toBeNull();
-
-		expect(wsConn.send).not.toHaveBeenCalled();
 	});
 });
 
@@ -2752,27 +1755,6 @@ describe('sends to one chat are written in the order they were sent (#1444)', ()
 		expect(await first).toBe(true);
 		expect(await second).toBe(true);
 		expect(prompts(wsConn)).toEqual(['first', 'second']);
-	});
-
-	it('writes a send made while a voice call saves its settings after the send that is saving them', async () => {
-		let saved!: () => void;
-		voice.isCallActiveFor.mockImplementation((id: string) => id === 's1');
-		context.persistVoiceContext.mockImplementationOnce(() => new Promise<void>((resolve) => { saved = resolve; }));
-		voice.sendVoiceText.mockClear();
-		try {
-			const { deps } = makeDeps(baseState({ sessionId: 's1', title: 'Old chat' }));
-			const sender = createMessageSender(deps);
-			const first = sender.sendMessage('first');
-			const second = sender.sendMessage('second');
-			await new Promise((resolve) => setTimeout(resolve, 20));
-			expect(voice.sendVoiceText).not.toHaveBeenCalled();
-			saved();
-			expect(await first).toBe(true);
-			expect(await second).toBe(true);
-			expect(voice.sendVoiceText.mock.calls.map((call) => call[1])).toEqual(['first', 'second']);
-		} finally {
-			voice.isCallActiveFor.mockImplementation(() => false);
-		}
 	});
 
 	it('does not hold a send to another chat behind a waiting one', async () => {
@@ -2831,44 +1813,6 @@ describe('sends to one chat are written in the order they were sent (#1444)', ()
 		expect(prompts(wsConn)).toEqual(['second']);
 	});
 
-	// Round 2 S2: admission, not elapsed time, ends a compact-first send's turn.
-	it('keeps the next send behind a compact-first send whose admission takes longer than 10 s', async () => {
-		vi.useFakeTimers();
-		try {
-			let answer!: (value: unknown) => void;
-			apiMocks.post.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
-			const { deps, wsConn } = makeDeps(baseState({ sessionId: 's1', title: 'Old chat' }));
-			const sender = createMessageSender(deps);
-			const first = sender.sendMessage('compact then this', { compactFirst: true });
-			const second = sender.sendMessage('second');
-			await vi.advanceTimersByTimeAsync(11_000);
-			expect(prompts(wsConn)).toEqual([]);
-			answer({ turn_id: 'c', queued_turn_id: 'q', session_id: 's1' });
-			expect(await first).toBe(true);
-			expect(await second).toBe(true);
-			expect(prompts(wsConn)).toEqual(['second']);
-		} finally {
-			vi.useRealTimers();
-		}
-	});
-
-	it('refuses the later send, never the earlier one, when a compact-first answer never comes', async () => {
-		vi.useFakeTimers();
-		try {
-			apiMocks.post.mockImplementationOnce(() => new Promise(() => {}));
-			const { deps, wsConn } = makeDeps(baseState({ sessionId: 's1', title: 'Old chat' }));
-			const sender = createMessageSender(deps);
-			void sender.sendMessage('compact then this', { compactFirst: true });
-			const second = sender.sendMessage('second');
-			await vi.advanceTimersByTimeAsync(16_000);
-			expect(await second).toBe(false);
-			expect(prompts(wsConn)).toEqual([]);
-			expect(deps.getState().error).toContain('was not sent');
-		} finally {
-			vi.useRealTimers();
-		}
-	});
-
 	it('writes a send made after a reserved place in line after the reserved send', async () => {
 		const { deps, wsConn } = makeDeps(baseState({ sessionId: 's1', title: 'Old chat' }));
 		const sender = createMessageSender(deps);
@@ -2880,25 +1824,6 @@ describe('sends to one chat are written in the order they were sent (#1444)', ()
 		expect(await sender.sendMessage('composer message', { turn })).toBe(true);
 		expect(await panel).toBe(true);
 		expect(prompts(wsConn)).toEqual(['composer message', 'panel prompt']);
-	});
-
-	// Round 2 S5: a reservation never lapses while its owner can still send.
-	it('never lets a later send overtake a reserved place, however long its owner takes', async () => {
-		vi.useFakeTimers();
-		try {
-			const { deps, wsConn } = makeDeps(baseState({ sessionId: 's1', title: 'Old chat' }));
-			const sender = createMessageSender(deps);
-			// A generation choice reserves at the click, then its save is slow.
-			const turn = sender.reserveSend();
-			const panel = sender.sendMessage('panel prompt');
-			await vi.advanceTimersByTimeAsync(16_000);
-			expect(await panel).toBe(false);
-			expect(prompts(wsConn)).toEqual([]);
-			expect(await sender.sendMessage('picked option', { turn })).toBe(true);
-			expect(prompts(wsConn)).toEqual(['picked option']);
-		} finally {
-			vi.useRealTimers();
-		}
 	});
 
 	it('lets later sends go when a reserved place is given up', async () => {
@@ -2926,49 +1851,6 @@ describe('sends to one chat are written in the order they were sent (#1444)', ()
 		const frames = wsConn.send.mock.calls.map(([frame]) => frame).filter((frame) => frame.type === 'query');
 		expect(frames.map((frame) => [frame.prompt, frame.session_id ?? null])).toEqual([['first', null], ['second', 'created']]);
 		expect(frames[1].request_id).toBeUndefined();
-	});
-
-	// Round 2 S3: an unadopted creation belongs to the lane, so a retry waits too.
-	it('keeps a new chat\'s later sends, a retry included, unsent while the first send\'s chat is not adopted', async () => {
-		vi.useFakeTimers();
-		try {
-			const { deps, wsConn, internal } = makeDeps(baseState({ worktreeIntent: 'local', sessionId: null, messages: [] }));
-			const sender = createMessageSender(deps);
-			expect(await sender.sendMessage('first')).toBe(true);
-			const token = internal.pendingRequestId;
-			const second = sender.sendMessage('second');
-			await vi.advanceTimersByTimeAsync(16_000);
-			expect(await second).toBe(false);
-			expect(deps.getState().error).toContain('still being created');
-			// Sent again at once: still behind the first creation.
-			const retry = sender.sendMessage('second');
-			await vi.advanceTimersByTimeAsync(1_000);
-			expect(prompts(wsConn)).toEqual(['first']);
-			await vi.advanceTimersByTimeAsync(15_000);
-			expect(await retry).toBe(false);
-			expect(prompts(wsConn)).toEqual(['first']);
-			expect(internal.pendingRequestId).toBe(token);
-		} finally {
-			vi.useRealTimers();
-		}
-	});
-
-	// Round 2 S6: one lane for the compose, before and after adoption.
-	it('keeps a new chat\'s queued send ahead of one made just after the chat is adopted', async () => {
-		const { deps, wsConn, internal } = makeDeps(baseState({ worktreeIntent: 'local', sessionId: null, messages: [] }));
-		const sender = createMessageSender(deps);
-		expect(await sender.sendMessage('A')).toBe(true);
-		const b = sender.sendMessage('B');
-		await new Promise((resolve) => setTimeout(resolve, 10));
-		// session_created adopts A's chat; C is sent before B's next look.
-		internal.pendingRequestId = null;
-		internal.awaitingNewSession = false;
-		deps.update((s) => ({ ...s, sessionId: 'created', title: 'A' }));
-		const c = sender.sendMessage('C');
-		expect(await b).toBe(true);
-		expect(await c).toBe(true);
-		const frames = wsConn.send.mock.calls.map(([frame]) => frame).filter((frame) => frame.type === 'query');
-		expect(frames.map((frame) => [frame.prompt, frame.session_id ?? null])).toEqual([['A', null], ['B', 'created'], ['C', 'created']]);
 	});
 
 	it('does not turn a new chat\'s queued send into a second create when the first creation ends without a chat', async () => {

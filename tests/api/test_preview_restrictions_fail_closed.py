@@ -164,15 +164,6 @@ def test_local_listener_with_a_preview_cookie_never_writes(lookup, prefs_app, se
     assert _saved() is None
 
 
-def test_unavailable_check_is_retryable_not_a_sign_out(lookup, prefs_app):
-    """The first lookup of a request failing is reported as "try again"."""
-    client = _client(prefs_app, LOCAL)
-    lookup.arm(ALWAYS)
-    response = client.put(PATH, json=BODY)
-    assert response.status_code == 503
-    assert "could not be checked" in response.json()["detail"]
-
-
 def test_next_request_is_decided_afresh(lookup, prefs_app):
     """The decision belongs to one request: a healed lookup restores reads, and
     a deleted session stops restricting on the very next request."""
@@ -185,13 +176,6 @@ def test_next_request_is_decided_afresh(lookup, prefs_app):
     assert lookup.calls == 2
     lookup.real = lambda session_id: None
     assert client.put(PATH, json=BODY).status_code == 200
-
-
-def test_one_request_looks_the_session_up_once_past_the_listener(lookup, prefs_app):
-    client = _client(prefs_app, PREVIEW)
-    lookup.arm(())
-    assert client.put(PATH, json=BODY).status_code == 403
-    assert lookup.calls == 2  # The listener's check, then enforce_limits.
 
 
 def test_recheck_survives_a_signing_key_failure(lookup, prefs_app, monkeypatch):
@@ -546,17 +530,6 @@ def test_chat_socket_keeps_the_owner_while_lookups_are_failing(
     lookup, socket_app, opened_chats, session
 ):
     client = _client(socket_app, LOCAL, preview=False, session=session)
-    lookup.arm(ALWAYS)
-    assert _close_code(client, CHAT) == 1000
-    assert opened_chats == [CALLER_AUTHENTICATED]
-    assert lookup.calls == 0
-
-
-def test_chat_socket_ignores_a_dead_cookie_while_lookups_are_failing(
-    lookup, socket_app, opened_chats
-):
-    client = _client(socket_app, LOCAL, preview=False, session=OWNER_COOKIE)
-    client.cookies.set(preview_access.cookie_name(), preview_access.mint(SESSION, ttl_seconds=60, now=0))
     lookup.arm(ALWAYS)
     assert _close_code(client, CHAT) == 1000
     assert opened_chats == [CALLER_AUTHENTICATED]

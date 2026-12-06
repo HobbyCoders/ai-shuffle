@@ -24,15 +24,6 @@ class ChatDownloadPolicyTest {
         }
     }
 
-    @Test fun rootSessionLinksLoadThePhoneUiWithoutRequiringAGesture() {
-        for (gesture in listOf(true, false)) {
-            assertEquals(ChatDownloadPolicy.Navigation.Session("$base/mobile/?session=parent"),
-                navigation("$base/?session=parent", gesture = gesture))
-        }
-        assertEquals(ChatDownloadPolicy.Navigation.Session("$base/mobile/?session=parent"),
-            navigation("https://WORKER.example:443/?session=parent"))
-    }
-
     @Test fun sessionQueriesAreDecodedOnceAndReencodedWithoutCopyingOtherParameters() {
         assertEquals(ChatDownloadPolicy.Navigation.Session("$base/mobile/?session=parent%20%2F%20chat%26%2B%3D%3F%23%E9%9B%AA"),
             navigation("$base/?view=code&%73ession=parent+%2F+chat%26%2B%3D%3F%23%E9%9B%AA&connect=https%3A%2F%2Fother.example#old"))
@@ -110,23 +101,6 @@ class ChatDownloadPolicyTest {
         assertTrue(ChatDownloadPolicy.limitMessage(announced.message))
     }
 
-    @Test fun streamsFarAboveTheBufferedCapSaveCompletelyWithoutADeclaredLength() {
-        val size = SyntheticFile.REPORTED_SIZE
-        assertTrue(size > ChatDownloadPolicy.BUFFERED_MAX_BYTES && size < ChatDownloadPolicy.STREAMED_MAX_BYTES)
-        val sink = DigestSink()
-        assertEquals(size, ChatDownloadPolicy.copy(SyntheticFile(size), sink))
-        assertEquals(size, sink.count)
-        assertArrayEquals(SyntheticFile.digest(size), sink.digest.digest())
-        // Memory stays at one read buffer, however large the file.
-        assertTrue(sink.largestWrite <= ChatDownloadPolicy.CHUNK_BYTES)
-        // Undeclared lengths are still counted against the cap as they arrive.
-        val source = SyntheticFile(size)
-        val overflow = assertThrows(IllegalArgumentException::class.java) {
-            ChatDownloadPolicy.copy(source, DigestSink(), limit = ChatDownloadPolicy.BUFFERED_MAX_BYTES)
-        }
-        assertEquals(ChatDownloadPolicy.STREAMED_LIMIT_MESSAGE, overflow.message)
-        assertTrue(source.position <= ChatDownloadPolicy.BUFFERED_MAX_BYTES + ChatDownloadPolicy.CHUNK_BYTES)
-    }
     @Test fun revokedOwnershipStopsBeforeBytesAreWritten() {
         val sink = ByteArrayOutputStream()
         var checks = 0

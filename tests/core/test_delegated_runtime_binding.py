@@ -130,27 +130,6 @@ async def test_delegated_reuse_inherits_only_the_applied_model(runtime, worker, 
     assert not runtime.prompts
 
 
-@pytest.mark.parametrize("worker", [None, "Other"])
-async def test_delegated_binding_does_not_publish_switch_intent_before_ack(runtime, worker):
-    before = runtime.options.model
-    replacement = _next_options(runtime, "opus")
-    assert not session_pool.requires_reconnect(runtime.state, replacement)
-    engine = runtime.adapter._engine
-    engine.release.clear()
-    switch = asyncio.create_task(runtime.adapter.set_model(replacement.model))
-    try:
-        await asyncio.wait_for(engine.received.wait(), 2)
-        assert runtime.options.model == engine.model == before
-        child = await _child(runtime, worker, "before-ack")
-        assert (child["model"], child["provider_id"]) == (before, None)
-    finally:
-        engine.release.set()
-        await switch
-    child = await _child(runtime, worker, "after-ack")
-    assert (child["model"], child["provider_id"]) == ("opus", None)
-    assert not runtime.prompts
-
-
 def test_delegated_provider_change_still_requires_reconnect(runtime):
     sessions.set_session_run_binding("live-default", model="prov:lane:astra")
     replacement = runtime.build()

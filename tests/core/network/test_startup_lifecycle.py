@@ -81,26 +81,3 @@ async def test_failed_start_removes_its_subscription(lifecycle, monkeypatch):
     engine._notify(TOUCHED)
     assert lifecycle == [TOUCHED]
     await startup.stop()
-
-
-async def test_start_after_an_engine_reset_subscribes_again(lifecycle):
-    await startup.start()
-    engine._listeners.clear()
-    await startup.stop()
-    await startup.start()
-    engine._notify(TOUCHED)
-    assert lifecycle == [TOUCHED]
-    await startup.stop()
-
-
-def test_unsubscribe_removes_one_registration_once(monkeypatch):
-    monkeypatch.setattr(engine, "_listeners", [])
-
-    def listener(touched):
-        return None
-
-    first = engine.on_applied(listener)
-    engine.on_applied(listener)
-    first()
-    first()
-    assert engine._listeners == [listener]

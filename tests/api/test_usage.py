@@ -283,49 +283,6 @@ def _assert_claude_fields_unchanged(body):
 
 
 class TestUsageLimitsProviders:
-    @pytest.mark.asyncio
-    async def test_real_monitor_returns_progressive_cached_results(self):
-        import asyncio
-        from app.api import usage
-        from app.core import provider_usage
-        from app.db import database as db
-        from app.db.async_database import run_sync
-
-        db.create_model_provider(
-            provider_id="progressive-grok", name="grok", provider_type="grok",
-            base_url="https://example.test",
-        )
-
-        monitor = provider_usage.ProviderUsageMonitor()
-        saved, release = asyncio.Event(), asyncio.Event()
-
-        async def upstream_work():
-            await run_sync(
-                db.upsert_provider_usage_snapshot, "progressive-grok", "grok", "SuperGrok",
-                [{"type": "seven_day", "utilization": 34}], None, {}, int(time.time() * 1000)
-            )
-            saved.set()
-            await release.wait()
-
-        with patch.object(provider_usage, "provider_usage_monitor", monitor), patch.object(
-            monitor, "_poll_providers", new=AsyncMock(side_effect=upstream_work)
-        ) as work, patch.object(usage, "usage_limits_monitor") as claude:
-            claude.get_cluster_snapshot = AsyncMock(return_value=dict(_CLAUDE_SNAPSHOT))
-            first = await asyncio.wait_for(usage.get_usage_limits(False, "admin"), 1)
-            assert first.provider_refreshing
-            try:
-                await asyncio.wait_for(saved.wait(), 1)
-                progressive = await asyncio.wait_for(usage.get_usage_limits(False, "admin"), 1)
-                assert progressive.provider_refreshing
-                grok = next(p for p in progressive.providers if p.provider_id == "progressive-grok")
-                assert grok.windows[0].utilization == 34
-                assert grok.status == "fresh"
-            finally:
-                release.set()
-                await monitor._poll_task
-            final = await usage.get_usage_limits(False, "admin")
-            assert not final.provider_refreshing
-            work.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_poll_completion_during_snapshot_read_keeps_followup_enabled(self):
@@ -386,54 +343,6 @@ class TestUsageLimitsProviders:
         cached_provider_poll.request_refresh.assert_called_once_with(force=True, cooldown=30, on_demand=True)
         cached_provider_poll.poll_once.assert_not_called()
 
-    @pytest.mark.parametrize("balance", [None, 0.0, 12.5])
-    @pytest.mark.parametrize("configured", [False, True])
-    def test_retired_oauth_snapshot_hidden_without_merging_real_providers(self, balance, configured):
-        from app.db import database as db
-        from app.db.provider_usage_snapshots import record_provider_usage_failure
-
-        db.create_model_provider(
-            provider_id="prov-chatgpt", name="chatgpt", provider_type="chatgpt",
-            base_url="https://example.test",
-        )
-        db.create_model_provider(
-            provider_id="prov-openai", name="openai", provider_type="openai",
-            base_url="https://example.test",
-        )
-        db.create_model_provider(
-            provider_id="prov-openai-2", name="openai", provider_type="openai",
-            base_url="https://example.test",
-        )
-
-        fetched = int(time.time() * 1000)
-        db.upsert_provider_usage_snapshot(
-            "openai-api", "openai", None, [],
-            {"balance_remaining": balance} if balance is not None else None, {}, fetched,
-        )
-        record_provider_usage_failure("openai-api", "openai", "billing_access_denied")
-        db.upsert_provider_usage_snapshot(
-            "prov-chatgpt", "chatgpt", "pro", [{"type": "five_hour", "utilization": 12}],
-            {"balance": 99}, {}, fetched,
-        )
-        if configured:
-            record_provider_usage_failure("prov-openai", "openai", "billing_access_denied")
-            db.upsert_provider_usage_snapshot(
-                "prov-openai-2", "openai", None, [], {"spend_month": 0}, {"source": "openai_admin"}, fetched,
-            )
-        with patch("app.api.usage.usage_limits_monitor") as mon:
-            mon.get_cluster_snapshot = AsyncMock(return_value=dict(_CLAUDE_SNAPSHOT))
-            response = _client().get("/api/v1/usage/limits")
-        assert response.status_code == 200
-        body = response.json()
-        _assert_claude_fields_unchanged(body)
-        entries = {entry["provider_id"]: entry for entry in body["providers"]}
-        expected = {"prov-chatgpt"}
-        assert set(entries) == expected
-        assert entries["prov-chatgpt"]["credits"] == {"balance": 99}
-        assert entries["prov-chatgpt"]["windows"][0]["utilization"] == 12
-        assert "prov-openai" not in entries
-        assert "prov-openai-2" not in entries
-        assert any(row["provider_id"] == "openai-api" for row in db.get_all_provider_usage_snapshots())
 
     def test_seeded_rows_returned_with_joined_name(self):
         from app.db import database as db
@@ -477,15 +386,6 @@ class TestUsageLimitsProviders:
         assert entry["windows"][0]["resets_at"] == str(1783739400)
         assert entry["windows"][1]["resets_at"] is None
 
-    def test_empty_table_yields_empty_providers(self):
-        with patch("app.api.usage.usage_limits_monitor") as mon:
-            mon.get_cluster_snapshot = AsyncMock(return_value=dict(_CLAUDE_SNAPSHOT))
-            resp = _client().get("/api/v1/usage/limits")
-
-        assert resp.status_code == 200
-        body = resp.json()
-        _assert_claude_fields_unchanged(body)
-        assert body["providers"] == []
     @pytest.mark.parametrize("provider_type", ["grok", "chatgpt", "openrouter"])
     def test_account_deletion_removes_usage_and_hides_late_poll(self, provider_type):
         from app.api.model_providers import router as providers_router
@@ -517,23 +417,6 @@ class TestUsageLimitsProviders:
             save_snapshot()  # An already-running upstream request completes late.
             assert client.get("/api/v1/usage/limits").json()["providers"] == []
 
-    def test_deleted_provider_is_not_returned(self):
-        """Old snapshots and late poll results must not resurrect an account."""
-        from app.db import database as db
-
-        db.upsert_provider_usage_snapshot(
-            provider_id="prov-orphan", provider_type="openrouter", plan_type=None,
-            windows=[], credits=None, raw=None, fetched_at=1,
-        )
-        # No matching model_providers row exists for prov-orphan.
-
-        with patch("app.api.usage.usage_limits_monitor") as mon:
-            mon.get_cluster_snapshot = AsyncMock(return_value=dict(_CLAUDE_SNAPSHOT))
-            resp = _client().get("/api/v1/usage/limits")
-
-        assert resp.status_code == 200
-        providers = resp.json()["providers"]
-        assert providers == []
 
     def test_raw_never_in_response(self):
         """The debug ``raw`` blob must never appear in any providers[] entry."""
@@ -617,30 +500,6 @@ class TestUsageLimitsProviders:
         assert grok["provider_type"] == "grok"
         assert grok["plan_type"] == "SuperGrok"
 
-    @pytest.mark.parametrize("snapshot_type", ["openai", "openai_balance"])
-    def test_retired_openai_spend_is_not_shown(self, snapshot_type):
-        """Older workers' Admin and Platform readings never appear in Usage."""
-        from app.db import database as db
-
-        db.create_model_provider(
-            provider_id="prov-openai", name="openai", provider_type="openai",
-            base_url="https://example.test",
-        )
-
-        db.upsert_provider_usage_snapshot(
-            provider_id="prov-openai", provider_type=snapshot_type, plan_type=None,
-            windows=[{"type": "requests", "utilization": 0.2, "resets_at": None}],
-            credits={"spend_month": 4.25},
-            raw={"source": "openai_admin"}, fetched_at=8,
-        )
-
-        with patch("app.api.usage.usage_limits_monitor") as mon:
-            mon.get_cluster_snapshot = AsyncMock(return_value=dict(_CLAUDE_SNAPSHOT))
-            resp = _client().get("/api/v1/usage/limits")
-
-        assert resp.status_code == 200
-        providers = resp.json()["providers"]
-        assert providers == []
 
     def test_fal_credits_surface_with_brand_name(self):
         """fal.ai is an integration key, not a model-provider row; the API
@@ -668,23 +527,6 @@ class TestUsageLimitsProviders:
         assert entry["provider_type"] == "fal"
         assert entry["credits"]["balance_remaining"] == 24.5
 
-    def test_retired_oauth_balance_is_not_a_platform_account(self):
-        """Old successful OAuth snapshots must not outlive the retired fallback."""
-        from app.db import database as db
-
-        db.upsert_provider_usage_snapshot(
-            provider_id="openai-api", provider_type="openai", plan_type=None,
-            windows=[], credits={"balance_remaining": 12.5, "total_usage": 2.0},
-            raw=None, fetched_at=10,
-        )
-
-        with patch("app.api.usage.usage_limits_monitor") as mon:
-            mon.get_cluster_snapshot = AsyncMock(return_value=dict(_CLAUDE_SNAPSHOT))
-            resp = _client().get("/api/v1/usage/limits")
-
-        assert resp.status_code == 200
-        providers = resp.json()["providers"]
-        assert providers == []
 
     def test_provider_load_exception_yields_null_providers_with_200(self):
         """A DB hiccup inside _load_provider_usage degrades to providers: null

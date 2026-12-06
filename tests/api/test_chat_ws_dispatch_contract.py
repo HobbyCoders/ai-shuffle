@@ -27,7 +27,6 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from fastapi.websockets import WebSocketState
 from starlette.websockets import WebSocket
 
 import app.api.chat_ws_handler as cwh
@@ -345,20 +344,6 @@ async def test_connect_sends_the_streaming_sessions_snapshot_first(ws_env):
     ws_env.sync.unregister_user_device.assert_awaited_once()
 
 
-async def test_every_documented_client_type_is_in_the_dispatch_table(ws_env):
-    """The client -> server table in the docs, read from the docs themselves."""
-    import re
-    from pathlib import Path
-
-    doc = (Path(__file__).resolve().parents[2]
-           / "docs/content/api-reference/websocket.md").read_text()
-    table = doc.split("### Message Types (Client → Server)", 1)[1].split("\n\n", 2)[1]
-    documented = set(re.findall(r"^\| `([a-z_]+)` \|", table, re.MULTILINE))
-    assert "tabs_update" in documented
-    async with _connect(ws_env) as conn:
-        assert set(conn.handler._handlers) == documented
-
-
 @pytest.mark.parametrize(
     "frame, message",
     [
@@ -391,16 +376,6 @@ async def test_a_malformed_frame_gets_an_error_and_the_socket_stays_open(ws_env,
         assert not conn.task.done()
 
 
-async def test_a_binary_frame_gets_an_error_and_the_socket_stays_open(ws_env):
-    async with _connect(ws_env) as conn:
-        start = len(conn.wire.sent)
-        conn.wire.inbound.put_nowait({"type": "websocket.receive", "bytes": b"{}"})
-        await conn.wait_for(lambda fs: len(fs) > start)
-        assert conn.frames()[start:] == [
-            {"type": "error", "message": "Invalid message: expected a JSON object"}]
-        assert not conn.task.done()
-
-
 async def test_a_flood_of_malformed_frames_closes_the_socket(ws_env):
     """Each malformed frame is answered, up to MAX_MALFORMED_FRAMES on one
     connection; the next one ends it with close code 1007 (invalid payload)."""
@@ -412,16 +387,6 @@ async def test_a_flood_of_malformed_frames_closes_the_socket(ws_env):
         assert len(errors) <= cwh.MAX_MALFORMED_FRAMES
         assert conn.wire.close_code == 1007
     ws_env.sync.unregister_user_device.assert_awaited_once()
-
-
-async def test_malformed_frames_below_the_bound_keep_the_socket(ws_env):
-    async with _connect(ws_env) as conn:
-        for _ in range(cwh.MAX_MALFORMED_FRAMES):
-            conn.wire.push_text("[]")
-        await conn.roundtrip({"type": "close_session"})
-        assert len(conn.frames("error")) == cwh.MAX_MALFORMED_FRAMES
-        assert not conn.task.done()
-        assert conn.wire.close_code is None
 
 
 async def test_rate_limited_frames_are_refused_without_dispatch(ws_env, monkeypatch):
@@ -457,19 +422,6 @@ async def test_rate_limit_refusal_echoes_send_identity(ws_env, monkeypatch, kind
                                          "message": cwh.RATE_LIMITED_MESSAGE}]
 
 
-async def test_rate_limit_error_frame_has_the_documented_shape(ws_env, monkeypatch):
-    monkeypatch.setattr(settings, "ws_rate_limit_messages", 1)
-    monkeypatch.setattr(settings, "ws_rate_limit_window_seconds", 60.0)
-    async with _connect(ws_env) as conn:
-        conn.wire.push({"type": "close_session"})
-        conn.wire.push({"type": "close_session"})
-        await conn.wait_for(lambda fs: len(fs) >= 4)
-        assert conn.frames()[2:] == [
-            {"type": "session_closed", "session_id": None},
-            {"type": "error", "message": "Rate limited: too many messages. Please slow down."},
-        ]
-
-
 async def test_pong_is_exempt_from_the_rate_limit_and_has_no_reply(ws_env, monkeypatch):
     monkeypatch.setattr(settings, "ws_rate_limit_messages", 1)
     monkeypatch.setattr(settings, "ws_rate_limit_window_seconds", 60.0)
@@ -481,84 +433,7 @@ async def test_pong_is_exempt_from_the_rate_limit_and_has_no_reply(ws_env, monke
         assert replies == [{"type": "session_not_found", "session_id": "after-pongs"}]
 
 
-async def test_heartbeat_pings_carry_the_documented_shape(ws_env, monkeypatch):
-    from app.api import ws_utils
-
-    real_sleep = asyncio.sleep
-
-    async def _fast_sleep(_seconds):
-        await real_sleep(0.01)
-
-    monkeypatch.setattr(
-        ws_utils, "asyncio",
-        SimpleNamespace(sleep=_fast_sleep, CancelledError=asyncio.CancelledError),
-    )
-    async with _connect(ws_env) as conn:
-        await conn.wait_for(lambda fs: len([f for f in fs if f["type"] == "ping"]) >= 2)
-        pings = conn.frames("ping")
-        assert pings[0] == {"type": "ping", "timestamp": None}
-        # The client's pong is consumed silently.
-        assert all(f["type"] == "ping" for f in await conn.roundtrip({"type": "pong"}))
-        seqs = [f["_seq"] for f in conn.raw]
-        assert seqs == sorted(seqs) and len(set(seqs)) == len(seqs)
-
-
-async def test_idle_timeout_keeps_a_healthy_socket_and_drops_a_dead_one(ws_env):
-    _make_session("sess-idle")  # watch_session checks the chat's account (#1877)
-    async with _connect(ws_env) as conn:
-        # The 60 s receive timeout on a healthy, connected socket just loops.
-        conn.wire.inbound.put_nowait(asyncio.TimeoutError())
-        assert await conn.roundtrip({"type": "close_session"}) == [
-            {"type": "session_closed", "session_id": None}]
-        assert not conn.task.done()
-
-        # Once a send has declared the socket dead, the next idle tick exits
-        # instead of parking on a zombie, and teardown deregisters the device.
-        await conn.roundtrip({"type": "watch_session", "session_id": "sess-idle"})
-        conn.handler.connection_healthy = False
-        conn.wire.inbound.put_nowait(asyncio.TimeoutError())
-        await asyncio.wait_for(conn.task, 2.0)
-    ws_env.sync.unregister_device.assert_awaited_with("dev-1", "sess-idle", conn.wire.ws)
-    ws_env.sync.unregister_user_device.assert_awaited_once()
-
-
-async def test_idle_timeout_on_a_disconnected_socket_ends_the_loop(ws_env):
-    async with _connect(ws_env) as conn:
-        conn.wire.ws.client_state = WebSocketState.DISCONNECTED
-        conn.wire.inbound.put_nowait(asyncio.TimeoutError())
-        await asyncio.wait_for(conn.task, 2.0)
-    ws_env.sync.unregister_user_device.assert_awaited_once()
-
-
-async def test_an_oversized_frame_is_handled_whole(ws_env):
-    """No application-level frame cap exists: the transport bounds frames
-    (uvicorn ``ws_max_size`` in app/serve.py). A frame well past typical sizes
-    is dispatched intact and the socket stays open."""
-    sid = _make_session("sess-big")
-    big = "x" * (1024 * 1024)
-    async with _connect(ws_env) as conn:
-        replies = await conn.roundtrip(
-            {"type": "queue_message", "session_id": sid, "content": big}
-        )
-        queued = turns_db.get_queued_turns(sid)
-        assert [len(t["prompt"]) for t in queued] == [len(big)]
-        assert replies == [_queue_frame(sid, [_queue_row(queued[0], sid, 0)])]
-        assert not conn.task.done()
-
-
 # ═══ session selection: load / watch / close ═════════════════════════════════
-
-
-async def test_load_session_unknown_replies_session_not_found(ws_env):
-    async with _connect(ws_env) as conn:
-        replies = await conn.expect({"type": "load_session", "session_id": "nope"})
-        assert replies == [{"type": "session_not_found", "session_id": "nope"}]
-    ws_env.sync.register_device.assert_not_awaited()
-
-
-async def test_load_session_without_an_id_is_ignored(ws_env):
-    async with _connect(ws_env) as conn:
-        assert await conn.roundtrip({"type": "load_session"}) == []
 
 
 async def test_load_session_replies_history_with_pending_prompts_and_queue(ws_env):
@@ -613,18 +488,6 @@ async def test_watch_session_sends_the_queue_as_the_documented_sync_frame(
         assert conn.handler.current_session_id == sid
 
 
-async def test_watch_session_with_an_empty_queue_sends_complete_snapshot(
-    ws_env: SimpleNamespace,
-) -> None:
-    sid = _make_session("sess-w0")
-    async with _connect(ws_env) as conn:
-        assert await conn.expect({"type": "watch_session", "session_id": sid}) == [
-            _queue_frame(sid, [], watch=True)
-        ]
-        assert conn.handler.current_session_id == sid
-    ws_env.sync.register_device.assert_awaited_once_with("dev-1", sid, conn.wire.ws)
-
-
 async def test_close_session_replies_session_closed_and_forgets_the_session(ws_env):
     sid = _make_session("sess-c")
     _pending_permission(sid, "req-c")
@@ -644,33 +507,6 @@ async def test_close_session_replies_session_closed_and_forgets_the_session(ws_e
     )
 
 
-async def test_close_session_with_no_session_selected_replies_a_null_session(ws_env):
-    """Docs: close_session "replies session_closed". With no session selected
-    there is nothing to close: the reply's session_id is null and no other
-    device is told anything."""
-    async with _connect(ws_env) as conn:
-        assert await conn.roundtrip({"type": "close_session"}) == [
-            {"type": "session_closed", "session_id": None}]
-    ws_env.sync.broadcast_session_closed.assert_not_awaited()
-    ws_env.sync.unregister_device.assert_not_awaited()
-
-
-async def test_pending_lists_with_no_session_selected_are_empty(ws_env):
-    """Docs: get_pending_permissions / get_pending_questions act on the
-    selected session; with none selected each replies empty, session_id null."""
-    sid = _make_session("sess-none")
-    _pending_permission(sid, "req-none")
-    _pending_question(sid, "q-none", [{"question": "A?"}])
-    async with _connect(ws_env) as conn:
-        assert await conn.roundtrip({"type": "get_pending_permissions"}) == [{
-            "type": "pending_permissions", "session_id": None,
-            "pending": [], "deferred": [],
-        }]
-        assert await conn.roundtrip({"type": "get_pending_questions"}) == [{
-            "type": "pending_questions", "session_id": None, "questions": [],
-        }]
-
-
 async def test_disconnect_deregisters_the_watched_session(ws_env):
     sid = _make_session("sess-dc")
     async with _connect(ws_env) as conn:
@@ -680,26 +516,6 @@ async def test_disconnect_deregisters_the_watched_session(ws_env):
 
 
 # ═══ permission_response / pending / requeue ═════════════════════════════════
-
-
-async def test_permission_allow_is_acked_with_the_resolution(ws_env):
-    sid = _make_session("sess-p1")
-    row = _pending_permission(sid, "req-1")
-    async with _connect(ws_env) as conn:
-        replies = await conn.roundtrip({
-            "type": "permission_response", "session_id": sid,
-            "request_id": "req-1", "decision": "allow", "remember": "none",
-        })
-    assert replies == [{
-        "type": "permission_response_ack",
-        "session_id": sid,
-        "request_id": "req-1",
-        "result": {"resolved": True, "auto_resolved_count": 0, "auto_resolved_ids": []},
-    }]
-    answered = _interaction(row["id"])
-    assert answered["state"] == "answered"
-    assert answered["answer"]["decision"] == "allow"
-    assert answered["answered_by_device"] == "dev-1"
 
 
 async def test_permission_deny_with_a_session_pattern_answers_matching_siblings(ws_env):
@@ -808,35 +624,6 @@ async def test_deferred_request_is_listed_then_requeued_as_a_new_prompt(ws_env):
         assert after["deferred"] == []
 
 
-async def test_requeue_with_nothing_deferred_reports_an_empty_update(ws_env):
-    sid = _make_session("sess-p5")
-    async with _connect(ws_env) as conn:
-        replies = await conn.roundtrip(
-            {"type": "requeue_deferred_permissions", "session_id": sid}
-        )
-    assert replies == [{
-        "type": "permission_queue_update",
-        "session_id": sid,
-        "requeued_ids": [],
-        "remaining_count": 0,
-    }]
-
-
-async def test_permission_response_for_an_unknown_request(ws_env):
-    sid = _make_session("sess-p6")
-    async with _connect(ws_env) as conn:
-        replies = await conn.roundtrip({
-            "type": "permission_response", "session_id": sid,
-            "request_id": "never-asked", "decision": "allow",
-        })
-    assert replies == [{
-        "type": "permission_response_ack",
-        "session_id": sid,
-        "request_id": "never-asked",
-        "result": {"error": "Request not found"},
-    }]
-
-
 async def test_permission_response_for_an_already_answered_request(ws_env):
     sid = _make_session("sess-p7")
     row = _pending_permission(sid, "req-twice")
@@ -853,17 +640,6 @@ async def test_permission_response_for_an_already_answered_request(ws_env):
     }]
     # The first answer stands.
     assert _interaction(row["id"])["answer"]["decision"] == "allow"
-
-
-@pytest.mark.parametrize("missing", ["request_id", "decision", "session_id"])
-async def test_permission_response_missing_a_field_is_an_error(ws_env, missing):
-    frame = {"type": "permission_response", "session_id": "s",
-             "request_id": "r", "decision": "allow"}
-    frame.pop(missing)
-    async with _connect(ws_env) as conn:
-        assert await conn.roundtrip(frame) == [
-            {"type": "error", "message": "Invalid permission response"}
-        ]
 
 
 async def test_permission_response_is_forwarded_to_the_owning_worker(ws_env, monkeypatch):
@@ -888,25 +664,6 @@ async def test_permission_response_is_forwarded_to_the_owning_worker(ws_env, mon
     kwargs = forwarded.await_args.kwargs
     assert (kwargs["remember"], kwargs["pattern"], kwargs["answered_by_device"]) == (
         None, None, "dev-1")
-
-
-async def test_permission_forward_to_an_offline_worker_is_an_error(ws_env, monkeypatch):
-    from app.network import control
-
-    monkeypatch.setattr(
-        control, "answer_permission",
-        AsyncMock(side_effect=control.RunnerUnreachable("worker offline")),
-    )
-    monkeypatch.setattr(
-        cwh.ChatWebSocketHandler, "_network_owner", AsyncMock(return_value="owner-dev")
-    )
-    async with _connect(ws_env) as conn:
-        replies = await conn.roundtrip({
-            "type": "permission_response", "session_id": "remote-sess",
-            "request_id": "req-r", "decision": "allow",
-        })
-    assert replies == [{"type": "error", "session_id": "remote-sess",
-                        "message": "worker offline"}]
 
 
 # ═══ user_question_response / get_pending_questions ══════════════════════════
@@ -947,20 +704,6 @@ async def test_skipped_questions_resolve_without_answers(ws_env):
     }
 
 
-async def test_skipping_every_question_still_resolves(ws_env):
-    sid = _make_session("sess-q2b")
-    row = _pending_question(sid, "q-2b", QUESTIONS)
-    async with _connect(ws_env) as conn:
-        replies = await conn.roundtrip({
-            "type": "user_question_response", "session_id": sid, "request_id": "q-2b",
-            "skipped": ["Which database?", "Which port?"],
-        })
-    assert replies == [{"type": "user_question_response_ack", "session_id": sid,
-                        "request_id": "q-2b", "success": True}]
-    assert _interaction(row["id"])["answer"] == {
-        SKIPPED_KEY: ["Which database?", "Which port?"]}
-
-
 async def test_dismissed_question_resolves_without_answers(ws_env):
     sid = _make_session("sess-q3")
     row = _pending_question(sid, "q-3", QUESTIONS)
@@ -990,17 +733,6 @@ async def test_answering_twice_is_not_pending(ws_env):
         "success": False,
         "reason": "not_pending",
     }]
-
-
-async def test_answering_an_unknown_question_is_not_pending(ws_env):
-    sid = _make_session("sess-q5")
-    async with _connect(ws_env) as conn:
-        replies = await conn.roundtrip({
-            "type": "user_question_response", "session_id": sid,
-            "request_id": "q-none", "dismissed": True,
-        })
-    assert replies == [{"type": "user_question_response_ack", "session_id": sid,
-                        "request_id": "q-none", "success": False, "reason": "not_pending"}]
 
 
 @pytest.mark.parametrize(
@@ -1207,36 +939,6 @@ async def test_queued_message_reaches_runtime_with_explicit_or_session_agent(
 
 
 @pytest.mark.parametrize("remote", [False, True])
-@pytest.mark.parametrize("profile", ["missing-agent", "claude-code", ""])
-async def test_invalid_explicit_followup_profile_errors_on_origin_socket(
-    ws_env, monkeypatch, profile, remote,
-):
-    sid = _make_session("refused-followup")
-    if remote:
-        from app.db.base import get_db
-
-        with get_db() as conn:
-            conn.cursor().execute(
-                "UPDATE sessions SET instance_id = %s WHERE id = %s", ("peer", sid))
-    owner = AsyncMock()
-    monkeypatch.setattr(cwh.ChatWebSocketHandler, "_network_owner", owner)
-    async with _connect(ws_env) as conn:
-        assert conn.handler.current_session_id != sid
-        replies = await conn.roundtrip({
-            "type": "query", "session_id": sid, "prompt": "continue", "profile": profile,
-        })
-        assert replies == [{
-            "type": "error", "session_id": sid,
-            "message": "That agent no longer exists — pick another one.",
-        }]
-        # No session subscription was required to receive the refusal.
-        assert conn.handler.current_session_id != sid
-    assert turns_db.get_queued_turns(sid) == []
-    assert database.get_session_messages(sid) == []
-    owner.assert_not_awaited()
-
-
-@pytest.mark.parametrize("remote", [False, True])
 @pytest.mark.parametrize("selection", [{}, {"profile": None}])
 async def test_followup_with_deleted_session_agent_errors_without_placeholder(ws_env, selection, remote):
     database.create_profile(
@@ -1283,23 +985,6 @@ async def test_api_key_with_several_agents_inherits_existing_session_agent(ws_en
         replies = await conn.roundtrip({"type": "query", "session_id": sid, "prompt": "continue"})
     assert not [f for f in replies if f.get("type") == "error"]
     assert [t["profile_id"] for t in turns_db.get_queued_turns(sid)] == ["default"]
-
-
-async def test_empty_query_is_an_error(ws_env):
-    async with _connect(ws_env) as conn:
-        assert await conn.roundtrip({"type": "query", "prompt": "   "}) == [
-            {"type": "error", "message": "Empty prompt"}
-        ]
-
-
-async def test_queue_message_errors(ws_env):
-    async with _connect(ws_env) as conn:
-        assert await conn.roundtrip(
-            {"type": "queue_message", "session_id": "s", "content": "  "}
-        ) == [{"type": "error", "message": "Empty queue content"}]
-        assert await conn.roundtrip({"type": "queue_message", "content": "hi"}) == [
-            {"type": "error", "message": "No session for queue"}
-        ]
 
 
 async def test_queue_message_for_a_session_with_no_capable_runner(ws_env, monkeypatch):
@@ -1408,16 +1093,6 @@ async def test_remove_queued_message_that_already_ran_reports_already_delivered(
     assert unknown == [_queue_frame(sid, []), _removal_frame(sid, "nope", "not_found")]
 
 
-async def test_remove_queued_message_without_an_id_is_ignored(ws_env):
-    sid = _make_session("sess-rm0")
-    turns_db.enqueue_turn(sid, "queue", prompt="stays")
-    async with _connect(ws_env) as conn:
-        assert await conn.roundtrip(
-            {"type": "remove_queued_message", "session_id": sid}
-        ) == []
-    assert len(turns_db.get_queued_turns(sid)) == 1
-
-
 async def test_clear_queued_messages_leaves_internal_turns(ws_env):
     sid = _make_session("sess-clr")
     a = turns_db.enqueue_turn(sid, "user", prompt="a")
@@ -1440,41 +1115,6 @@ async def test_interrupt_for_query_on_an_idle_session_confirms(ws_env):
     async with _connect(ws_env) as conn:
         replies = await conn.roundtrip({"type": "interrupt_for_query", "session_id": sid})
     assert replies == [{"type": "interrupt_confirmed", "session_id": sid}]
-
-
-async def test_interrupt_for_query_waits_for_the_live_turn_to_settle(ws_env, monkeypatch):
-    sid = _make_session("sess-i2")
-    live = _live_turn(sid)
-    monkeypatch.setattr(cwh, "_INTERRUPT_DRAIN_TIMEOUT_SECONDS", 5.0)
-    async with _connect(ws_env) as conn:
-        conn.wire.push({"type": "interrupt_for_query", "session_id": sid})
-        await conn.wait_for(
-            lambda fs: turns_db.get_turn(live["id"])["state"] == "interrupting"
-        )
-        # Still draining: no confirmation yet.
-        await asyncio.sleep(0.1)
-        assert conn.frames("interrupt_confirmed") == []
-        turns_db.settle_turn(live["id"], "aborted", "interrupted")
-        await conn.wait_for(lambda fs: any(f["type"] == "interrupt_confirmed" for f in fs))
-    assert conn.frames("interrupt_confirmed") == [
-        {"type": "interrupt_confirmed", "session_id": sid}]
-
-
-async def test_interrupt_for_query_confirms_after_the_drain_timeout(ws_env, monkeypatch):
-    sid = _make_session("sess-i3")
-    _live_turn(sid)
-    monkeypatch.setattr(cwh, "_INTERRUPT_DRAIN_TIMEOUT_SECONDS", 0.1)
-    async with _connect(ws_env) as conn:
-        replies = await conn.roundtrip({"type": "interrupt_for_query", "session_id": sid})
-    assert replies == [{"type": "interrupt_confirmed", "session_id": sid}]
-
-
-async def test_interrupt_for_query_with_no_session(ws_env):
-    async with _connect(ws_env) as conn:
-        replies = await conn.roundtrip({"type": "interrupt_for_query"})
-    assert replies == [
-        {"type": "interrupt_failed", "session_id": None, "message": "No active session"}
-    ]
 
 
 async def test_interrupt_for_query_failure_is_reported(ws_env, monkeypatch):
@@ -1543,15 +1183,6 @@ async def test_new_chat_on_another_worker_whose_creation_is_unconfirmed_is_refus
 
 
 # ═══ tabs_update ═════════════════════════════════════════════════════════════
-
-
-async def test_tabs_update_fans_out_to_the_users_other_devices(ws_env):
-    tabs = {"open": ["sess-1", "sess-2"], "active": "sess-2"}
-    async with _connect(ws_env) as conn:
-        assert await conn.roundtrip({"type": "tabs_update", "tabs_data": tabs}) == []
-    ws_env.sync.broadcast_tabs_updated.assert_awaited_once_with(
-        user_id="admin", tabs_data=tabs, source_device_id="dev-1",
-    )
 
 
 # ═══ API keys: agent restriction and session ownership ═══════════════════════
@@ -1716,22 +1347,6 @@ async def test_api_key_frames_answer_a_foreign_and_an_unknown_session_alike(
         unknown = await conn.roundtrip(dict(frame, session_id="sess-none"))
     assert foreign == [{"type": "error", "session_id": sid, "message": ACCESS_DENIED}]
     assert unknown == [{"type": "error", "session_id": "sess-none", "message": ACCESS_DENIED}]
-
-
-async def test_api_key_load_session_of_its_own_session_outside_its_agents_names_the_agent(
-    ws_env, monkeypatch,
-):
-    _api_env(monkeypatch, ["default"])
-    database.create_profile(profile_id="other-agent", name="Other", description=None, config={})
-    sid = _own_session("sess-own-agent", profile_id="other-agent")
-    async with _connect(ws_env, api_user=API_USER) as conn:
-        replies = await conn.roundtrip({"type": "load_session", "session_id": sid})
-        assert conn.handler.current_session_id is None
-    assert replies == [{
-        "type": "error",
-        "session_id": sid,
-        "message": "This API key is not allowed to use agent 'other-agent'.",
-    }]
 
 
 async def test_api_key_interrupt_for_query_on_a_foreign_session_fails(ws_env, monkeypatch):

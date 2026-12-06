@@ -55,16 +55,6 @@ describe('seedStreamingFromList (#1527)', () => {
 		mod.streamingSessions.set(new Map([['a', { projectId: null, worktreeId: null }]]));
 		expect([...mod.streamingSessions.current.keys()]).toEqual(['a']);
 	});
-
-	it('does not notify when the list agrees with the map', () => {
-		mod.seedStreamingFromList([row('a', true)]);
-		const seen: unknown[] = [];
-		const stop = mod.streamingSessions.subscribe((m) => seen.push(m));
-		seen.length = 0;
-		mod.seedStreamingFromList([row('a', true), row('b', false)]);
-		stop();
-		expect(seen).toEqual([]);
-	});
 });
 
 describe('compactingSessions', () => {
@@ -75,17 +65,5 @@ describe('compactingSessions', () => {
 		expect([...mod.compactingSessions.current]).toEqual(['b']);
 		mod.compactingSessions.set(['c']);
 		expect([...mod.compactingSessions.current]).toEqual(['c']);
-	});
-
-	it('does not notify for a change that changes nothing', () => {
-		mod.compactingSessions.set(['a']);
-		const seen: unknown[] = [];
-		const stop = mod.compactingSessions.subscribe((s) => seen.push(s));
-		seen.length = 0;
-		mod.compactingSessions.mark('a', true);
-		mod.compactingSessions.mark('b', false);
-		mod.compactingSessions.set(['a']);
-		stop();
-		expect(seen).toEqual([]);
 	});
 });

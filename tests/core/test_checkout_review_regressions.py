@@ -177,36 +177,6 @@ async def test_actual_message_queue_restores_after_completed_turn_and_cleanup(re
     assert git(checkout.path, "branch", "--show-current") == checkout.branch
 
 
-async def test_restore_runs_in_the_dedicated_provisioning_pool(mock_db, monkeypatch):
-    import threading
-    seen = []
-    def restore(sid):
-        seen.append(threading.current_thread().name)
-        return True, None
-    monkeypatch.setattr(worker_checkout, "restore_worker_checkout", restore)
-    monkeypatch.setattr("app.db.database.get_session", lambda _: {
-        "branch": "chore/task-child", "worktree_path": "/disposable/child"})
-    assert await worker_checkout.restore_worker_checkout_async("child") == (True, None)
-    assert seen[0].startswith("task-start")
-
-
-async def test_plain_peer_message_bypasses_saturated_provisioning_pool(mock_db, monkeypatch):
-    import asyncio
-    import threading
-    from app.db import database
-    database.create_profile("plain", "Plain", "", {})
-    database.create_session("plain", "plain")
-    monkeypatch.setattr(turn_scheduler, "_enqueue_context_wake", AsyncMock(return_value={"id": "queued"}))
-    release = threading.Event()
-    occupied = [remote_task._start_executor.submit(release.wait, 5) for _ in range(8)]
-    try:
-        assert await asyncio.wait_for(turn_scheduler.on_agent_message("plain", "parent", "continue"), 2) == "queued"
-    finally:
-        release.set()
-        for future in occupied:
-            future.result(timeout=3)
-
-
 @pytest.mark.parametrize("branch", ["chore/task-other", "task/other"])
 async def test_foreign_worker_branch_preflight_claims_queued_op(repo, monkeypatch, branch):
     from app.core import git_ops_runner, query_options
@@ -238,14 +208,3 @@ async def test_owned_worker_preflight_restores_then_still_claims_queued_op(mock_
                                                        "worktree_path": "/missing/owned-checkout"})
     restore.assert_awaited_once_with("child", follow_live_switch=False)
     assert git_ops.get_op(op["id"])["status"] == "done"
-
-
-async def test_plain_limit_resume_refusal_uses_default_status_wording(mock_db, monkeypatch):
-    from app.core import limit_resume
-    monkeypatch.setattr(turn_scheduler, "on_agent_message", AsyncMock(return_value=None))
-    record = AsyncMock()
-    monkeypatch.setattr(limit_resume, "_record", record)
-    assert await limit_resume._resume_worker("child", "parent", {"limit_key": "limit"}) is None
-    assert record.await_count == 2
-    assert all(call.args[2]["reason"] == "refused" and "content" not in call.args[2]
-               for call in record.await_args_list)

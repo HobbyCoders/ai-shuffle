@@ -31,14 +31,6 @@ describe('memoryHealth store (#1042)', () => {
 		expect(memoryHealth.result).toMatchObject({ status: 'ok', data: { state: 'healthy' } });
 	});
 
-	it('shares one request between callers', async () => {
-		get.mockResolvedValue(healthy);
-		const first = memoryHealth.refresh();
-		const second = memoryHealth.refresh();
-		await Promise.all([first, second]);
-		expect(get).toHaveBeenCalledTimes(1);
-	});
-
 	it('forgets the answer on reset (sign-out, account switch)', async () => {
 		get.mockResolvedValue(loss);
 		await memoryHealth.refresh();

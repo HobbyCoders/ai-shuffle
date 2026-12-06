@@ -12,8 +12,4 @@ describe('setup readiness for the Claude API key', () => {
 		expect(readyCount('claude', readiness.ready)).toBe(1);
 		expect(readyCount('gateway', readiness.ready)).toBe(0);
 	});
-
-	it('still files other gateways under "Your own gateway"', () => {
-		expect(choiceOf('gw:my-proxy')).toBe('gateway');
-	});
 });

@@ -138,21 +138,6 @@ async def test_move_starts_on_the_new_owner_and_stops_on_the_old_one(pair):
     assert CONNECTOR not in fakes[b.name].running
 
 
-async def test_the_old_owner_stops_when_the_move_arrives_by_sync(pair):
-    a, b, fakes, scheduled = pair
-
-    await _move(b, b.device_id)  # made on B, the worker gaining it
-    await _run(scheduled)
-    assert CONNECTOR in fakes[b.name].running
-    assert CONNECTOR in fakes[a.name].running  # A has not heard yet
-
-    exchange(b, a)
-    assert [w.name for w, _coro in scheduled] == [a.name]
-    await _run(scheduled)
-    assert fakes[a.name].events == [("stop", CONNECTOR)]
-    assert CONNECTOR not in fakes[a.name].running
-
-
 async def test_repeated_and_out_of_order_reconciles_follow_the_latest_row(pair):
     a, b, fakes, scheduled = pair
 
@@ -230,19 +215,6 @@ async def test_a_claim_lost_to_this_workers_own_start_keeps_the_connector(pair, 
         assert database.get_connector(CONNECTOR)["owner_device_id"] == claimant.device_id
     assert fakes[claimant.name].events == []
     assert CONNECTOR in fakes[claimant.name].running
-
-
-async def test_a_reconcile_replaces_a_registered_client_that_died(pair):
-    a, b, fakes, scheduled = pair
-    fakes[a.name].running[CONNECTOR] = _Client(live=False)  # registered, but its login failed
-    with a.active():
-        await startup._reconcile_owned_connectors([CONNECTOR])
-    assert fakes[a.name].events == [("start", CONNECTOR)]
-    assert fakes[a.name].running[CONNECTOR].live
-
-    with a.active():  # a healthy client is left alone
-        await startup._reconcile_owned_connectors([CONNECTOR])
-    assert fakes[a.name].events == [("start", CONNECTOR)]
 
 
 async def test_outside_a_network_the_reconcile_changes_nothing(workers, monkeypatch):

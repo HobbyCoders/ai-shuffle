@@ -15,12 +15,7 @@ import sys
 
 import pytest
 
-from fluid.codemode.vfs import (
-    CAPABILITY_TOOL_REASONS,
-    TOP_LEVEL_TOOL_NAMES,
-    install_finder,
-    missing_leaf_message,
-)
+from fluid.codemode.vfs import CAPABILITY_TOOL_REASONS, install_finder
 
 _READ_STUB = {"Read": '"""Read a file."""\ndef Read(**kw):\n    return "ok"\n'}
 
@@ -68,18 +63,6 @@ def test_importing_an_unmounted_capability_tool_names_the_capability(vfs_finder)
     assert "no import spelling will reach it" in message
 
 
-def test_a_mounted_tool_still_imports_every_spelling(vfs_finder):
-    ns: dict = {}
-    exec(compile(
-        "from tools import Read\n"
-        "import tools\n"
-        "from tools.Read import Read as Read2\n"
-        "out = (Read is tools.Read, Read2.__name__)",
-        "<cell>", "exec",
-    ), ns)
-    assert ns["out"] == (True, "Read")
-
-
 def test_an_ordinary_unknown_name_keeps_the_plain_failure(vfs_finder):
     # Not a name fluid can say anything specific about: the finder declines,
     # and Python's own "cannot import name" stands. Raising here would turn
@@ -99,13 +82,6 @@ def test_attribute_access_and_import_give_the_same_correction(vfs_finder):
     assert str(attr.value) == str(imp.value)
 
 
-
-
-def test_skills_package_keeps_its_own_wording():
-    assert "dir(skills)" in missing_leaf_message("skills", "anything")
-    assert "skill 'anything'" in missing_leaf_message("skills", "anything")
-
-
 def test_capability_table_matches_the_prompt_table():
     """The kernel's copy is a literal (it loads with no fluid imports), so a
     capability added to the prompt table has to be reflected here or the kernel
@@ -113,16 +89,3 @@ def test_capability_table_matches_the_prompt_table():
     from fluid.cli.prompt import TOOL_CAPABILITIES
 
     assert set(CAPABILITY_TOOL_REASONS) == set(TOOL_CAPABILITIES)
-
-
-
-
-def test_kernel_projected_tools_are_not_listed_as_top_level():
-    # save_skill/delete_skill ARE mounted under `tools`, so `from tools import
-    # save_skill` is the correct spelling — telling a model otherwise would
-    # break the continual harness's own advice.
-    assert "save_skill" not in TOP_LEVEL_TOOL_NAMES
-    assert "delete_skill" not in TOP_LEVEL_TOOL_NAMES
-    assert TOP_LEVEL_TOOL_NAMES == frozenset(
-        {"list_tools", "search_tools", "read_tool_docs"}
-    )

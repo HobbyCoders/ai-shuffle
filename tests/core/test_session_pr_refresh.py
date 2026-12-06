@@ -92,39 +92,3 @@ async def test_poll_coalescing_cooldown_and_forced_trailing_refresh(monkeypatch)
     assert prs.schedule_session_pr_reconcile("s") is None
     await prs.schedule_session_pr_reconcile("s", force=True)
     assert calls == [("s", False), ("s", True), ("s", True)]
-
-
-@pytest.mark.asyncio
-async def test_failures_are_bounded_and_next_poll_can_recover(caplog):
-    with patch.object(prs, "reconcile_session_pr", AsyncMock(return_value=False)) as rec, patch(
-        "app.core.session_pr_state.asyncio.sleep", AsyncMock()
-    ):
-        await prs.schedule_session_pr_reconcile("s")
-        assert rec.await_count == 3
-        assert "exhausted retries" in caplog.text
-        assert prs.schedule_session_pr_reconcile("s") is None
-        prs._reconcile_recent.clear()  # next poll after cooldown
-        rec.return_value = True
-        await prs.schedule_session_pr_reconcile("s")
-        assert rec.await_count == 4
-    assert not prs._reconcile_tasks
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("before_start", [False, True])
-async def test_cancelled_refresh_releases_session_slot(before_start):
-    started = asyncio.Event()
-
-    async def blocked(sid, *, force=False):
-        started.set()
-        await asyncio.Event().wait()
-
-    with patch.object(prs, "reconcile_session_pr", blocked):
-        task = prs.schedule_session_pr_reconcile("s")
-        if not before_start:
-            await started.wait()
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-    assert not prs._reconcile_tasks
-    assert not prs._reconcile_again

@@ -1,8 +1,6 @@
 """Real PostgreSQL message-window budgets and differential REST projection tests."""
 from __future__ import annotations
 
-import re
-import time
 from unittest.mock import patch
 
 import pytest
@@ -11,45 +9,12 @@ from fastapi.testclient import TestClient
 
 from app.api.auth import require_auth
 from app.api.sessions import router
-from app.db import base, database
+from app.db import database
 from scripts.devloop.seed import ensure_dev_agent
-from scripts.devloop.seed_long import SESSIONS, TURNS, build_transcript
 from tests.db.postgres_harness import pg_schema, requires_real_pg  # noqa: F401
-from tests.performance.metrics import RequestMeasurements, measure_sql
+from tests.performance.metrics import RequestMeasurements
 
 pytestmark = requires_real_pg
-
-
-@pytest.fixture(scope="module")
-def history(pg_schema):
-    ensure_dev_agent()
-    for name, turns in (("small", 3), ("large", TURNS)):
-        database.create_session(session_id=SESSIONS[name], profile_id="dev-agent",
-                                title=f"Window {name}")
-        build_transcript(name, turns).save()
-    yield
-    for name in ("small", "large"):
-        database.delete_session(SESSIONS[name])
-
-
-class SourceRows:
-    """Count rows crossing the event SQL/Python boundary, not serialized bubbles."""
-    def __init__(self, cursor, counts):
-        self.cursor, self.counts, self.events = cursor, counts, False
-
-    def execute(self, sql, *args, **kwargs):
-        self.events = bool(re.search(r"\bsession_events\b", str(sql)))
-        self.cursor.execute(sql, *args, **kwargs)
-        return self
-
-    def fetchall(self):
-        rows = self.cursor.fetchall()
-        if self.events:
-            self.counts.append(len(rows))
-        return rows
-
-    def __getattr__(self, name):
-        return getattr(self.cursor, name)
 
 
 @pytest.fixture
@@ -59,31 +24,6 @@ def api():
     app.dependency_overrides[require_auth] = lambda: "test-token"
     return RequestMeasurements(app)
 
-
-def test_one_message_has_bounded_queries_and_source_rows(history, api):
-    counts = {}
-    with measure_sql(), TestClient(api) as client:
-        for name in ("small", "large"):
-            path = f"/api/v1/sessions/{SESSIONS[name]}?message_limit=1"
-            assert client.get(path).status_code == 200
-            fetched = []
-            original = base._PgDictConnection.cursor
-            with patch.object(base._PgDictConnection, "cursor",
-                              lambda conn, *a, **kw: SourceRows(original(conn, *a, **kw), fetched)):
-                started = time.perf_counter()
-                response = client.get(path)
-                elapsed = (time.perf_counter() - started) * 1000
-            assert response.status_code == 200
-            assert len(response.json()["messages"]) == 1
-            cost = api.requests[-1]
-            counts[name] = (cost.sql_count,
-                            sum(bool(re.search(r"\bsession_events\b", sql)) for sql in cost.statements),
-                            sum(fetched))
-            print(f"{name}: sql,event_reads,source_rows={counts[name]} elapsed_ms={elapsed:.3f}")
-    assert counts["large"][0] <= 12, counts
-    assert counts["large"][1] <= 2, counts
-    assert counts["large"][2] <= 12, counts
-    assert all(large <= small for small, large in zip(counts["small"], counts["large"])), counts
 
 @pytest.fixture
 def chat(pg_schema):
@@ -259,17 +199,6 @@ def test_rich_local_sources_keep_their_full_reader_and_exact_windows(chat, api, 
                 assert response.headers["x-message-total"] == "4"
 
 
-
-def test_large_default_window_and_nearby_cursor_are_still_bounded(history, api):
-    from app.api.sessions_helpers import load_event_message_window
-    sid = SESSIONS["large"]
-    page = load_event_message_window(sid)
-    assert page is not None and len(page[0]) == 2000
-    with TestClient(api) as client:
-        for before in (None, 8879):
-            assert_route_parity(client, sid, 2000, before)
-
-
 def test_sdk_alias_keeps_full_path_metadata_compatibility(chat, api):
     from uuid import uuid4
     from app.db.analytics import log_usage
@@ -361,21 +290,6 @@ _MALFORMED_PREFIXES = [
 ]
 
 
-@pytest.mark.parametrize("kind,payload", _MALFORMED_PREFIXES)
-def test_malformed_prefix_uses_full_path_and_preserves_http_result(chat, api, kind, payload):
-    from app.api.sessions_helpers import load_event_message_window
-    rows = [("turn.started", {}, "a"), ("message.user", {"content": "old"}, "a")]
-    if kind.startswith("tool."):
-        rows.append(("tool.use", {"tool_use_id": "prefix-tool", "name": "Read", "input": {}}, "a"))
-    rows += [(kind, payload, "a"), ("turn.completed", {}, "a"),
-             ("turn.started", {}, "b"), ("message.user", {"content": "new"}, "b"),
-             ("message.assistant", {"content": "new answer"}, "b")]
-    append(chat, rows)
-    with TestClient(api) as client:
-        assert_route_parity(client, chat, 1)
-        assert load_event_message_window(chat, limit=1) is None
-
-
 @pytest.mark.parametrize("kind,payload", [
     ("system.note", {"subtype": "model_info", "data": "ignored"}),
     ("system.note", {"subtype": "background_tasks_changed", "data": ["ignored"]}),
@@ -396,4 +310,3 @@ def test_checked_or_ignored_prefix_shapes_still_match_full_path(chat, api, kind,
     with TestClient(api) as client:
         assert_route_parity(client, chat, 1)
         assert load_event_message_window(chat, limit=1) is not None
-

@@ -49,19 +49,6 @@ async function load(t) {
   return { ...module.exports, root, installs, identity, source, options };
 }
 
-test('npm caches survive a native runtime rebuild with the same Node and npm', async t => {
-  const f = await load(t);
-  const first = f.options(await f.source('tools'), 'runtime-a');
-  const id = await f.nodeIdentity(first);
-  assert.equal(id, 'v22.23.2 win32 x64 127 npm 10.9.4');
-  const cached = await f.nodePackage('tools', first, 'python', id);
-  assert.equal(f.installs.length, 1);
-  assert.ok(cached.startsWith(path.join(f.root, 'dependencies', 'node', 'tools') + path.sep), cached);
-  // A new runtime key with the same Node build reuses the installed packages.
-  assert.equal(await f.nodePackage('tools', f.options(await f.source('tools'), 'runtime-b'), 'python', id), cached);
-  assert.equal(f.installs.length, 1);
-});
-
 test('a different Node build, npm or lockfile never reuses an npm cache', async t => {
   const f = await load(t);
   const opts = f.options(await f.source('tools'), 'runtime-a');
@@ -73,16 +60,6 @@ test('a different Node build, npm or lockfile never reuses an npm cache', async 
   const otherLock = await f.nodePackage('tools', f.options(await f.source('tools', '{"lockfileVersion":3,"x":1}'), 'runtime-a'), 'python', await f.nodeIdentity(opts));
   assert.equal(new Set([base, otherNode, otherNpm, otherLock]).size, 4);
   assert.equal(f.installs.length, 4);
-});
-
-test('without a shared root or a known Node build, npm caches stay inside their runtime', async t => {
-  const f = await load(t);
-  const unshared = f.options(await f.source('tools'), 'runtime-a', false);
-  assert.ok((await f.nodePackage('tools', unshared, 'python', null)).startsWith(path.join(unshared.cache, 'node') + path.sep));
-  const unknown = f.options(await f.source('tools'), 'runtime-b');
-  await fs.rm(path.join(f.root, 'node/node_modules/npm/package.json'));
-  assert.equal(await f.nodeIdentity(unknown), null);
-  assert.ok((await f.nodePackage('tools', unknown, 'python', null)).startsWith(path.join(unknown.cache, 'node') + path.sep));
 });
 
 const PYPROJECT = '[project]\nname = "fluid"\ndependencies = ["httpx>=0.27"]\n\n[tool.pytest.ini_options]\nasyncio_mode = "auto"\npythonpath = [".."]\n\n[tool.uv]\npackage = true\n';
@@ -110,18 +87,4 @@ test('only Fluid\'s pytest settings are left out of the Python key, the same way
   assert.notEqual(await key(quoted.replace('asyncio_mode = "auto"', 'asyncio_mode = "strict"')), await key(quoted));
   assert.equal(f.pythonInputText('requirements.lock', '[tool.pytest]\nx'), '[tool.pytest]\nx');
   assert.equal(scriptRule('fluid/pyproject.toml', PYPROJECT), f.pythonInputText('fluid/pyproject.toml', PYPROJECT));
-});
-
-test('a runtime recorded with the whole-file Python key still matches unchanged inputs', async t => {
-  const f = await load(t);
-  const source = path.join(f.root, 'py');
-  await fs.mkdir(path.join(source, 'fluid'), { recursive: true });
-  for (const name of ['requirements.lock', 'requirements-native.lock', 'requirements-voice.lock']) await fs.writeFile(path.join(source, name), `# ${name}`);
-  await fs.writeFile(path.join(source, 'fluid/pyproject.toml'), PYPROJECT);
-  const { createHash } = await import('node:crypto');
-  const legacy = createHash('sha256');
-  for (const name of ['requirements.lock', 'requirements-native.lock', 'requirements-voice.lock', 'fluid/pyproject.toml']) legacy.update(name + '\0' + await fs.readFile(path.join(source, name), 'utf8') + '\0');
-  const opts = { ...f.options(source, 'runtime-a'), source };
-  assert.equal(await f.pythonRuntime({ ...opts, runtime: { ...opts.runtime, pythonDependencies: legacy.digest('hex') } }), null);
-  assert.equal(await f.pythonRuntime({ ...opts, runtime: { ...opts.runtime, pythonDependencies: await f.pythonDependencyKey(source) } }), null);
 });

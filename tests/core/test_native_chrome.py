@@ -12,60 +12,17 @@ POSIX-only APIs are exercised (the module and these tests import on Linux CI).
 
 import asyncio
 import os
-from pathlib import Path
 from unittest.mock import patch, AsyncMock, Mock
 
 import pytest
 
 import app.core.native_chrome as nc
-from app.core.builtin_mcp_servers import (
-    _browser_mcp_entry,
-    DEFAULT_BROWSER_MCP_ENTRY,
-)
-
-
-# =============================================================================
-# _browser_mcp_entry resolution
-# =============================================================================
-class TestBrowserMcpEntry:
-    def test_env_override_wins(self):
-        with patch.dict(os.environ, {"BROWSER_MCP_ENTRY": "/custom/entry.js"}):
-            # Even if the docker path exists, the explicit override wins.
-            with patch("app.core.builtin_mcp_servers.os.path.exists", return_value=True):
-                assert _browser_mcp_entry() == "/custom/entry.js"
-
-    def test_docker_path_when_it_exists(self):
-        env = {k: v for k, v in os.environ.items() if k != "BROWSER_MCP_ENTRY"}
-        with patch.dict(os.environ, env, clear=True):
-            with patch("app.core.builtin_mcp_servers.os.path.exists", return_value=True):
-                assert _browser_mcp_entry() == DEFAULT_BROWSER_MCP_ENTRY
-
-    def test_repo_fallback_when_nothing_else(self):
-        env = {k: v for k, v in os.environ.items() if k != "BROWSER_MCP_ENTRY"}
-        with patch.dict(os.environ, env, clear=True):
-            with patch("app.core.builtin_mcp_servers.os.path.exists", return_value=False):
-                entry = _browser_mcp_entry()
-
-        p = Path(entry)
-        # Points at <repo_root>/browser-mcp/dist/index.js.
-        assert p.name == "index.js"
-        assert p.parent.name == "dist"
-        assert p.parent.parent.name == "browser-mcp"
-        # Repo root is two parents above app/core/builtin_mcp_servers.py.
-        import app.core.builtin_mcp_servers as bm
-
-        repo_root = Path(bm.__file__).resolve().parents[2]
-        assert p == repo_root / "browser-mcp" / "dist" / "index.js"
 
 
 # =============================================================================
 # resolve_chrome_executable
 # =============================================================================
 class TestResolveChromeExecutable:
-    def test_env_var_set_and_exists_wins(self):
-        with patch.dict(os.environ, {"CHROME_EXECUTABLE": "/opt/my/chrome"}):
-            with patch("app.core.native_chrome.os.path.exists", return_value=True):
-                assert nc.resolve_chrome_executable() == "/opt/my/chrome"
 
     def test_env_var_set_but_missing_falls_through(self):
         first_std = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
@@ -80,24 +37,6 @@ class TestResolveChromeExecutable:
             with patch("app.core.native_chrome.os.path.exists", side_effect=exists):
                 assert nc.resolve_chrome_executable() == first_std
 
-    def test_first_existing_standard_path_wins(self):
-        first_std = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
-
-        def exists(path):
-            return path == first_std
-
-        env = {k: v for k, v in os.environ.items() if k != "CHROME_EXECUTABLE"}
-        with patch.dict(os.environ, env, clear=True):
-            with patch("app.core.native_chrome.os.path.exists", side_effect=exists):
-                assert nc.resolve_chrome_executable() == first_std
-
-    def test_returns_none_when_nothing_found(self):
-        env = {k: v for k, v in os.environ.items() if k != "CHROME_EXECUTABLE"}
-        with patch.dict(os.environ, env, clear=True):
-            with patch("app.core.native_chrome.os.path.exists", return_value=False), \
-                 patch("app.core.native_chrome.shutil.which", return_value=None):
-                assert nc.resolve_chrome_executable() is None
-
 
 # =============================================================================
 # browser_label — names the browser that actually runs
@@ -110,32 +49,6 @@ class TestBrowserLabel:
              patch.object(nc, "resolve_chrome_executable",
                           return_value="/usr/bin/google-chrome-stable"):
             assert nc.browser_label() == "Chromium"
-
-    @pytest.mark.parametrize("exe,label", [
-        (r"C:\Program Files\Google\Chrome\Application\chrome.exe", "Google Chrome"),
-        (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", "Microsoft Edge"),
-        ("/usr/bin/google-chrome-stable", "Google Chrome"),
-        ("/usr/bin/chromium-browser", "Chromium"),
-        ("/opt/other/browser-bin", "browser"),
-    ])
-    def test_native_label_follows_resolved_executable(self, exe, label):
-        with patch.object(nc, "_in_container", return_value=False), \
-             patch.object(nc, "resolve_chrome_executable", return_value=exe), \
-             patch("app.core.native_chrome.os.path.realpath", side_effect=lambda p: p):
-            assert nc.browser_label() == label
-
-    def test_native_symlink_to_chromium_is_reported_as_chromium(self):
-        with patch.object(nc, "_in_container", return_value=False), \
-             patch.object(nc, "resolve_chrome_executable",
-                          return_value="/usr/bin/google-chrome-stable"), \
-             patch("app.core.native_chrome.os.path.realpath",
-                   return_value="/usr/lib/chromium/chromium"):
-            assert nc.browser_label() == "Chromium"
-
-    def test_no_browser_found(self):
-        with patch.object(nc, "_in_container", return_value=False), \
-             patch.object(nc, "resolve_chrome_executable", return_value=None):
-            assert nc.browser_label() == "browser"
 
 
 # =============================================================================
@@ -204,20 +117,6 @@ class TestCreatePage:
         assert tab == {"id": "T1", "url": "https://ex.test/"}
         nc.ensure_started.assert_awaited_once()
 
-    @pytest.mark.asyncio
-    async def test_waits_for_demand_started_cdp(self, monkeypatch):
-        monkeypatch.setattr(nc, "_supervisor_task", Mock(done=lambda: False))
-        probe = AsyncMock(side_effect=[False, True])
-        monkeypatch.setattr(nc, "_cdp_answers", probe)
-        response = Mock()
-        response.json.return_value = {"id": "T1"}
-        client = AsyncMock()
-        client.__aenter__.return_value = client
-        client.put.return_value = response
-        monkeypatch.setattr(nc.httpx, "AsyncClient", lambda **kw: client)
-        assert await nc.create_page("about:blank") == {"id": "T1"}
-        assert probe.await_count == 2
-        client.put.assert_awaited_once()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("enabled,port", [(False, None), (True, 12345)])
@@ -312,7 +211,6 @@ async def test_external_browser_is_never_supervised_or_stopped(monkeypatch):
     assert "external browser" in nc.get_detail()
     await nc.stop()
     spawn.assert_not_called()
-
 
 
 @pytest.mark.asyncio

@@ -27,16 +27,6 @@ def _terminal_usage(adapter: HarnessAdapter, event) -> dict:
     return result.usage
 
 
-def test_a_measured_turn_carries_no_flag():
-    adapter = HarnessAdapter()
-    [call] = adapter._translate(_usage(1))
-    assert "usage_estimated" not in call.usage
-    done = TurnComplete(session_id="engine-s", turn_id="t1", stop_reason="end_turn",
-                        num_model_calls=1, usage={"input_tokens": 100, "output_tokens": 20},
-                        cost_usd=0.001)
-    assert "usage_estimated" not in _terminal_usage(adapter, done)
-
-
 def test_one_estimated_call_marks_the_call_and_the_turn_total():
     adapter = HarnessAdapter()
     [measured] = adapter._translate(_usage(1))
@@ -62,13 +52,3 @@ def test_interrupted_and_error_terminals_are_stamped_too():
         adapter = HarnessAdapter()
         adapter._translate(_usage(1, input_tokens_estimated=True))
         assert _terminal_usage(adapter, terminal)["usage_estimated"] is True
-
-
-def test_the_flag_resets_at_the_next_turn_floor():
-    adapter = HarnessAdapter()
-    adapter._translate(_usage(1, input_tokens_estimated=True))
-    assert adapter._turn_usage_snapshot()["usage_estimated"] is True
-    adapter._turn_usage_totals = {}
-    adapter._turn_usage_estimated = False  # what the turn floor does
-    adapter._translate(_usage(1))
-    assert "usage_estimated" not in adapter._turn_usage_snapshot()

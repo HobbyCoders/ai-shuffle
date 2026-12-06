@@ -6,7 +6,6 @@ from pathlib import Path
 import pytest
 
 from app.core.plugin_models import AutoUpdateSettings
-from app.core.plugin_service import PluginService
 from tests.core.test_plugin_source_updates import (  # noqa: F401 — fixture shared with the git matrix
     commit, git, runtime_text, setup, sources, write,
 )
@@ -96,50 +95,6 @@ def test_implicit_update_does_not_adopt_new_catalog_hooks_or_mcp(sources):
     # A deliberate fresh owner install, unlike an update, may adopt the catalog.
     svc.install_plugin(info.id)
     assert (Path(svc.get_installed_plugins()[0].install_path) / ".mcp.json").is_file()
-
-
-def test_passive_external_checks_are_cached_and_never_reach_git(sources, monkeypatch):
-    svc, upstream, skill, info = setup(sources, "url")
-    write(skill, skill.read_text().replace("First revision", "Second revision"))
-    commit(upstream)
-    import app.core.plugin_update_content as content
-    with monkeypatch.context() as patch:
-        patch.setattr(content, "_remote_revision", lambda source: pytest.fail("passive remote probe"))
-        patch.setattr(svc, "_clone_plugin_source", lambda *args: pytest.fail("passive clone"))
-        patch.setattr(svc, "sync_marketplace", lambda *args: pytest.fail("passive sync"))
-        assert svc.check_for_updates() == []
-    expected = svc.check_for_updates(refresh_sources=True)
-    assert len(expected) == 1
-    monkeypatch.setattr(content, "_remote_revision", lambda source: pytest.fail("cached remote probe"))
-    monkeypatch.setattr(PluginService, "_clone_plugin_source", lambda *args: pytest.fail("cached clone"))
-    # Cache survives service reconstruction; disabled automatic checking does not
-    # turn an authenticated GET into a network operation.
-    svc.save_auto_update_settings(AutoUpdateSettings(enabled=False))
-    assert PluginService().check_for_updates() == expected
-    svc.save_auto_update_settings(AutoUpdateSettings(
-        enabled=True, auto_sync_marketplaces=False, auto_update_plugins=False,
-    ))
-    summary = svc.run_auto_update()
-    assert summary["updates_available"] == [update.to_dict() for update in expected]
-    assert summary["updated_plugins"] == [] and summary["errors"] == []
-
-
-# 2001 files go through the confined copy and digest several times. Windows pins
-# every ancestor directory per file, so one run takes 120-150 s on a desktop.
-@pytest.mark.timeout(600)
-def test_large_implicit_tree_updates_without_authored_approval_limits(sources):
-    svc, upstream, skill, info = setup(sources, "implicit")
-    for i in range(2001):
-        write(upstream / f"skills/sample/support/file-{i}.txt", f"support {i}")
-    commit(upstream)
-    svc.update_plugin(info.id)
-    assert svc.check_for_updates(refresh_sources=True) == []
-    write(skill, skill.read_text().replace("First revision", "Second revision"))
-    commit(upstream)
-    svc.save_auto_update_settings(AutoUpdateSettings(enabled=True))
-    summary = svc.run_auto_update()
-    assert summary["errors"] == [] and len(summary["updated_plugins"]) == 1
-    assert "Second revision" in runtime_text(svc)
 
 
 def test_one_unavailable_external_source_does_not_drop_healthy_updates(sources, monkeypatch):

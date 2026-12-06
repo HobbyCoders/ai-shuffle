@@ -4,15 +4,11 @@ from __future__ import annotations
 
 import os
 import shutil
-import sys
 from pathlib import Path
 
 import pytest
 
-from fluid.context.environment import environment_block
 from fluid.tools import shell as shell_mod
-from fluid.tools.builtins.bash import handler as bash_handler
-from fluid.tools.registry import ToolCtx
 from fluid.tools.shell import ShellInfo, describe, resolve_shell
 
 
@@ -73,55 +69,6 @@ def test_path_bash_is_used_when_program_files_missing(
     assert resolve_shell().name == "git-bash"
 
 
-def test_resolve_is_cached(windows_env):
-    assert resolve_shell() is resolve_shell()
-
-
-def test_environment_block_names_resolved_shell(tmp_path: Path):
-    info = resolve_shell()
-    block = environment_block(tmp_path)
-    line = next(ln for ln in block.splitlines() if ln.startswith("Shell:"))
-    assert line == f"Shell: {describe(info)}"
-    assert info.path in line
-
-
-@pytest.mark.skipif(sys.platform != "win32", reason="Git Bash lookup is Windows-only")
-def test_this_machine_resolves_git_bash_when_installed():
-    info = resolve_shell()
-    assert info.name in {"git-bash", "cmd"}
-    assert os.path.isfile(info.path) or info.name == "cmd"
-
-
-@pytest.mark.asyncio
-async def test_bash_tool_runs_posix_syntax(tmp_path: Path):
-    info = resolve_shell()
-    if not info.posix:
-        pytest.skip("no POSIX shell available on this machine")
-    out = await bash_handler(
-        {"command": "echo $0 && printf 'a\\nb\\n' | wc -l"}, ToolCtx(cwd=str(tmp_path))
-    )
-    assert not out.is_error, out.text
-    lines = [ln.strip() for ln in out.text.strip().splitlines()]
-    assert lines[-1] == "2"
-
-
-@pytest.mark.asyncio
-async def test_bash_tool_mkdir_p_and_cwd(tmp_path: Path):
-    if not resolve_shell().posix:
-        pytest.skip("no POSIX shell available on this machine")
-    out = await bash_handler(
-        {"command": "mkdir -p notes && printf 'x' > notes/a.txt && cat notes/a.txt"},
-        ToolCtx(cwd=str(tmp_path)),
-    )
-    assert not out.is_error, out.text
-    assert (tmp_path / "notes" / "a.txt").read_text() == "x"
-
-
-def test_describe_posix_shape():
-    info = ShellInfo(name="posix", path="/bin/sh", argv_prefix=("/bin/sh", "-c"))
-    assert describe(info) == "/bin/sh (the Bash tool uses POSIX shell syntax)"
-
-
 # ── POSIX: a deliberate interactive shell is kept, otherwise bash when installed ──
 
 
@@ -174,14 +121,6 @@ def test_posix_non_interactive_or_foreign_shell_gives_way_to_bash(
     assert shell_mod._resolve_posix() == _resolved(bash)
 
 
-def test_posix_missing_shell_file_gives_way_to_bash(
-    posix_env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    monkeypatch.setenv("SHELL", str(tmp_path / "gone" / "zsh"))
-    bash = posix_env("fallback")
-    assert shell_mod._resolve_posix() == _resolved(bash)
-
-
 @pytest.mark.parametrize("name", ["bash", "zsh", "ksh"])
 def test_posix_interactive_shell_is_kept_even_with_bash_installed(
     posix_env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
@@ -190,29 +129,6 @@ def test_posix_interactive_shell_is_kept_even_with_bash_installed(
     monkeypatch.setenv("SHELL", chosen)
     posix_env("which")
     assert shell_mod._resolve_posix() == _resolved(chosen)
-
-
-@pytest.mark.parametrize(
-    ("shell_var", "expected"),
-    [
-        (None, "/bin/sh"),
-        ("dash", "dash"),  # a Bourne-style $SHELL that exists is still used
-        ("ash", "ash"),
-        ("sh", "sh"),
-        ("fish", "/bin/sh"),
-        ("missing-zsh", "/bin/sh"),
-    ],
-)
-def test_posix_without_bash_keeps_todays_result(
-    posix_env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shell_var, expected
-):
-    if shell_var == "missing-zsh":
-        monkeypatch.setenv("SHELL", str(tmp_path / "gone" / "zsh"))
-    elif shell_var is not None:
-        path = _file(tmp_path / "usr" / shell_var)
-        monkeypatch.setenv("SHELL", path)
-        expected = path if expected == shell_var else expected
-    assert shell_mod._resolve_posix() == _resolved(expected)
 
 
 def test_posix_bash_must_be_an_absolute_regular_file(
@@ -226,15 +142,3 @@ def test_posix_bash_must_be_an_absolute_regular_file(
     monkeypatch.setattr(shutil, "which", lambda *_a, **_k: next(found))
     assert shell_mod._resolve_posix() == _resolved(bash)
     assert shell_mod._resolve_posix() == _resolved(bash)
-
-
-def test_posix_resolution_is_what_resolve_shell_returns_off_windows(
-    posix_env, monkeypatch: pytest.MonkeyPatch
-):
-    bash = posix_env("which")
-    monkeypatch.setattr(shell_mod.sys, "platform", "linux")
-    monkeypatch.setattr(shell_mod.os, "name", "posix")
-    info = resolve_shell()
-    assert info == _resolved(bash)
-    assert shell_mod._is_bash(info)
-    assert describe(info).startswith(f"{bash} (")

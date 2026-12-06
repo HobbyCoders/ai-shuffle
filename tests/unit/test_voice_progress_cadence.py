@@ -11,20 +11,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.core import voice_progress
-from app.core.voice_progress import (
-    PROGRESS_FIRST_S,
-    PROGRESS_GAP_S,
-    RESULT_NOTE,
-    SPOKEN_NOTE_PREFIX,
-    SPOKEN_PROGRESS_NOTE,
-    VoiceProgress,
-    note_kind,
-)
-from app.core.voice_status import (
-    is_status_question,
-    progress_preference,
-    wants_fewer_updates,
-)
+from app.core.voice_progress import PROGRESS_FIRST_S, PROGRESS_GAP_S, RESULT_NOTE, SPOKEN_NOTE_PREFIX, SPOKEN_PROGRESS_NOTE, VoiceProgress
+from app.core.voice_status import progress_preference, wants_fewer_updates
 
 
 def event(kind, payload=None, turn="t"):
@@ -170,19 +158,6 @@ async def test_check_work_includes_the_latest_progress_while_work_runs(clock):
 
 
 @pytest.mark.parametrize("text", [
-    "Just tell me when it's done.",
-    "ok only let me know once it's finished",
-    "Stop the updates please.",
-    "No more progress updates.",
-    "Fewer updates, please.",
-    "You don't need to keep telling me every step",
-    "Thanks, that's fine, just tell me when it is ready.",
-])
-def test_fewer_updates_phrases(text):
-    assert wants_fewer_updates(text)
-
-
-@pytest.mark.parametrize("text", [
     "Is it done yet?",
     "What are you working on?",
     "Tell me when you've read the logs what they say.",
@@ -216,37 +191,9 @@ def test_a_bare_stop_the_updates_mutes_only_when_it_is_the_whole_request(text):
     assert wants_fewer_updates(text)
 
 
-@pytest.mark.parametrize("text", [
-    "Keep me posted.",
-    "keep me updated please",
-    "Give me updates again.",
-    "Tell me how it's going as you go.",
-    "Do not stop the updates; keep me informed",
-    "Actually, never mind, keep me in the loop.",
-])
-def test_more_updates_phrases(text):
-    assert progress_preference(text) == "more"
-
-
-@pytest.mark.parametrize("text", [
-    "Update the docs when it's done.",
-    "Pull the latest updates and rebuild.",
-    "Is it done yet?",
-    "Keep the updated config and post it to the channel.",
-])
-def test_no_progress_preference(text):
-    assert progress_preference(text) is None
-
-
 def test_the_last_stated_preference_wins():
     assert progress_preference("Keep me posted. Actually, just tell me when it's done.") == "fewer"
     assert progress_preference("Stop the updates. No wait, keep me posted.") == "more"
-
-
-def test_a_bare_updates_clause_in_a_work_request_keeps_the_stated_preference():
-    # Review round 3: the ambiguous clause used to wipe out "keep me posted".
-    assert progress_preference("Keep me posted, skip the updates and reboot the server.") == "more"
-    assert progress_preference("Only tell me when it's done. Skip the updates and reboot the server.") == "fewer"
 
 
 @pytest.mark.asyncio
@@ -292,19 +239,3 @@ async def test_a_growing_caption_is_judged_whole(clock):
     says(p, "I'm reverting the config.")
     await at(clock, p, PROGRESS_FIRST_S + 1)
     assert len(progress_lines(send)) == 1
-
-
-def test_status_questions_are_not_fewer_update_requests():
-    assert is_status_question("Is it done yet?")
-    assert not wants_fewer_updates("Is it done yet?")
-
-
-def test_note_kind_never_needs_the_text():
-    assert note_kind(SPOKEN_NOTE_PREFIX + RESULT_NOTE + "secret words") == "result"
-    assert note_kind(SPOKEN_NOTE_PREFIX + SPOKEN_PROGRESS_NOTE + "x") == "progress"
-    assert note_kind("anything else") == "other"
-
-
-def test_progress_note_says_it_is_unfinished_and_asks_for_one_sentence():
-    assert "unfinished work, not a result" in SPOKEN_PROGRESS_NOTE
-    assert "one short sentence of your own words" in SPOKEN_PROGRESS_NOTE

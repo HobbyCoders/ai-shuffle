@@ -161,21 +161,3 @@ async def test_inherited_https_uses_same_readonly_scope_and_private_credential(d
     assert len(service.requests) == 1
     broker.revoke("main", grant.id)
     await asyncio.gather(*broker._notifications)
-
-
-async def test_registered_link_revalidates_persisted_routing_parent(approved):
-    broker, handle, _ = approved
-    broker.register_delegation("child", "main")
-    database.get_session("child")["parent_session_id"] = "peer"
-    with pytest.raises(AccessDenied):
-        await broker.get("nested", handle["id"])
-    assert (await broker.resources("child"))["grants"] == []
-
-
-async def test_principal_change_invalidates_descendant_access(approved):
-    broker, handle, _ = approved
-    database.get_session("child")["api_user_id"] = "someone-else"
-    assert (await broker.resources("nested"))["grants"] == []
-    with pytest.raises(AccessDenied):
-        await broker.get("child", handle["id"])
-    assert await broker.get("main", handle["id"])

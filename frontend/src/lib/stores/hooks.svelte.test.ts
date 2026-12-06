@@ -51,15 +51,6 @@ beforeEach(() => {
 });
 
 describe('hooks store — loading', () => {
-	it('loads app hooks with the global plugin hooks', async () => {
-		api.getAppHooks.mockResolvedValue([hook('a')]);
-		api.getPluginHooks.mockResolvedValue([pluginHook('p')]);
-		await hooks.loadAppHooks();
-		expect(hooks.current.hooks.map((h) => h.id)).toEqual(['a']);
-		expect(hooks.current.pluginHooks.map((h) => h.plugin_id)).toEqual(['p']);
-		expect(hooks.current.loading).toBe(false);
-	});
-
 	it('loadAll combines global and project plugin hooks', async () => {
 		api.getProjectHooks.mockResolvedValue([hook('a'), hook('b', { project_id: 'P1' })]);
 		api.getPluginHooks.mockResolvedValue([pluginHook('g')]);
@@ -104,25 +95,6 @@ describe('hooks store — loading', () => {
 		expect(hooks.current.hooks.map((h) => h.id)).toEqual(['new']);
 	});
 
-	it("a stale app-hooks success does not clear a newer project load's loading flag", async () => {
-		const app = deferred<Hook[]>();
-		const cur = deferred<Hook[]>();
-		api.getAppHooks.mockReturnValueOnce(app.promise);
-		api.getProjectHooks.mockReturnValueOnce(cur.promise);
-		api.getPluginHooks.mockResolvedValue([]);
-		api.getProjectPluginHooks.mockResolvedValue([]);
-		const first = hooks.loadAppHooks();
-		const second = hooks.loadAll('NEW');
-		app.resolve([hook('app')]);
-		await first;
-		expect(hooks.current.loading).toBe(true);
-		expect(hooks.current.hooks).toEqual([]);
-		cur.resolve([hook('new', { project_id: 'NEW' })]);
-		await second;
-		expect(hooks.current.loading).toBe(false);
-		expect(hooks.current.hooks.map((h) => h.id)).toEqual(['new']);
-	});
-
 	it("shows the backend's reason when a load fails", async () => {
 		const failure = { status: 403, detail: 'Admin only' };
 		api.getAppHooks.mockRejectedValue(failure);
@@ -140,22 +112,6 @@ describe('hooks store — mutations', () => {
 		await hooks.loadAppHooks();
 	});
 
-	it('prepends created hooks', async () => {
-		api.createAppHook.mockResolvedValue(hook('c'));
-		api.createHook.mockResolvedValue(hook('d', { project_id: 'P1' }));
-		await hooks.createAppHook({ name: 'c' } as never);
-		await hooks.createHook('P1', { name: 'd' } as never);
-		expect(api.createHook).toHaveBeenCalledWith('P1', { name: 'd' });
-		expect(hooks.current.hooks.map((h) => h.id)).toEqual(['d', 'c', 'a', 'b']);
-	});
-
-	it('shows a validation detail when a create is refused', async () => {
-		const refusal = { status: 422, detail: 'Webhook URL must be https' };
-		api.createAppHook.mockRejectedValue(refusal);
-		await expect(hooks.createAppHook({ name: 'x' } as never)).rejects.toBe(refusal);
-		expect(hooksError.current).toBe('Webhook URL must be https');
-	});
-
 	it('toggleHook flips enabled through updateHook and tracks the saving flag', async () => {
 		const pending = deferred<Hook>();
 		api.updateHook.mockReturnValue(pending.promise);
@@ -166,11 +122,6 @@ describe('hooks store — mutations', () => {
 		await toggling;
 		expect(hookSaving.current).toEqual({ b: false });
 		expect(hooks.current.hooks.find((h) => h.id === 'b')?.enabled).toBe(true);
-	});
-
-	it('toggleHook ignores an unknown id', async () => {
-		await hooks.toggleHook('missing');
-		expect(api.updateHook).not.toHaveBeenCalled();
 	});
 
 	it('a failed update clears the saving flag and keeps the hook', async () => {

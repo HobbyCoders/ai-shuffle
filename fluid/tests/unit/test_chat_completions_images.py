@@ -11,22 +11,9 @@ the rest of the conversation. Images now ride the user message that follows.
 """
 
 from fluid.messages import Image, Message, Text, ToolResultBlock, ToolUseBlock
-from fluid.providers._chat_completions import (
-    tool_result_text,
-    translate_message,
-)
+from fluid.providers._chat_completions import translate_message
 
 MARKER = "[image attached — see the user message that follows]"
-
-
-def test_text_only_tool_result_is_plain_string() -> None:
-    msg = Message(role="user", content=[
-        ToolResultBlock(tool_use_id="t1", content=[Text("done")]),
-    ])
-    out = translate_message(msg)
-    assert len(out) == 1
-    assert out[0]["role"] == "tool"
-    assert out[0]["content"] == "done"
 
 
 def test_tool_result_image_rides_a_following_user_message() -> None:
@@ -93,16 +80,6 @@ def test_tool_result_image_and_own_text_share_one_user_message() -> None:
     assert [part["type"] for part in content] == ["text", "image_url", "text"]
     assert content[0]["text"] == "Image from tool result t1:"
     assert content[2]["text"] == "what do you see?"
-
-
-def test_tool_result_text_helper_never_dumps_base64() -> None:
-    block = ToolResultBlock(tool_use_id="t1", content=[
-        Text("note"),
-        Image(media_type="image/png", data="a" * 10_000),
-    ])
-    text = tool_result_text(block)
-    assert "a" * 100 not in text
-    assert "[image attached]" in text
 
 
 def test_user_message_images_still_coalesce_into_multimodal_content() -> None:

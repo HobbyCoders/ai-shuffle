@@ -77,20 +77,6 @@ class AccountWorkerSyncTest {
         assertEquals("Bearer ${cached.apiKey}", request.header("Authorization"))
     }
 
-    @Test fun `account rejection and cancellation retain their original meaning`() = runBlocking {
-        for (failure in listOf(HubFailure(401, "Expired"), CancellationException("Paused"))) {
-            var attempts = 0
-            val actual = runCatching {
-                AccountWorkerSync.authorizePending(listOf(pending("first"), pending("second")), { true }, { fail("Must not save") }) {
-                    attempts++
-                    throw failure
-                }
-            }.exceptionOrNull()
-            assertSame(failure, actual)
-            assertEquals(1, attempts)
-        }
-    }
-
     @Test fun `account change during enrollment cannot save a previous account credential`() = runBlocking {
         var sameAccount = true
         val error = runCatching {

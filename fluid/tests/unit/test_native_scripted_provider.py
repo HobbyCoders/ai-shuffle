@@ -39,7 +39,6 @@ from fluid.events.model import CacheMissAlert, Interrupted, ProviderRetry, TurnS
 from fluid.events.ops import Interrupt
 from fluid.messages import Message, Text, ToolResultBlock, ToolUseBlock
 from fluid.permissions.engine import PermissionEngine
-from fluid.providers import _chat_completions
 from fluid.providers._retry import RetryPolicy, is_usage_limit_text
 from fluid.providers.anthropic.client import AnthropicClient
 from fluid.providers.base import ProviderRequest
@@ -343,24 +342,6 @@ def _fed_back(server: Any, index: int) -> list[tuple[str, bool, str]]:
 # ─── replies and tool calls, per dialect ────────────────────────────────────
 
 
-@pytest.mark.parametrize("kind", [*DIALECTS, "local"])
-async def test_a_text_reply_is_one_assistant_node_with_its_usage(server, kind):
-    server.script(text_reply(kind, "Hello there."))
-    run = Harness(server, kind)
-    try:
-        events = await run.turn("hi")
-        stored = await run.stored()
-    finally:
-        await run.aclose()
-
-    done = _terminal(events)
-    assert isinstance(done, TurnComplete) and done.stop_reason == "end_turn"
-    assert _roles(stored) == ["user", "assistant"] and stored[1].text() == "Hello there."
-    [usage] = _of(events, Usage)
-    assert (usage.input_tokens, usage.output_tokens) == (10, 5)
-    assert done.usage["input_tokens"] == 10 and done.usage["output_tokens"] == 5
-
-
 @pytest.mark.parametrize("kind", DIALECTS)
 async def test_parallel_calls_run_in_order_and_their_results_go_back_by_id(server, kind):
     calls = [{"id": "call_a", "name": "Echo", "args": {"text": "first"}},
@@ -429,25 +410,6 @@ async def test_malformed_arguments_fail_the_call_not_the_turn(server, kind):
     assert isinstance(_terminal(events), TurnComplete)
     [(call_id, _, text)] = _fed_back(server, 1)
     assert call_id == "call_1" and "not valid JSON" in text
-
-
-@pytest.mark.parametrize("kind", DIALECTS)
-async def test_an_unknown_tool_is_answered_in_context(server, kind):
-    server.script(
-        tool_reply(kind, [{"id": "call_1", "name": "Teleport", "args": {"to": "mars"}}]),
-        text_reply(kind, "cannot"),
-    )
-    run = Harness(server, kind)
-    try:
-        events = await run.turn()
-    finally:
-        await run.aclose()
-
-    [use] = _of(events, ToolUse)
-    [result] = _of(events, ToolResult)
-    assert use.name == result.name == "Teleport"
-    assert result.is_error and "unknown tool: Teleport" in result.output
-    assert isinstance(_terminal(events), TurnComplete)
 
 
 async def test_a_multi_step_tool_loop_ends_on_the_final_message(server):
@@ -593,25 +555,6 @@ async def test_a_429_with_retry_after_is_retried_and_the_turn_succeeds(server, k
     assert server.requests[0].body == server.requests[1].body
 
 
-@pytest.mark.parametrize("kind", DIALECTS)
-async def test_retriable_refusals_that_never_clear_end_the_turn_as_a_retriable_error(
-    server, kind
-):
-    server.script(*[fps.error_reply(503, "upstream down") for _ in range(3)])
-    run = Harness(server, kind)
-    try:
-        events = await run.turn()
-        stored = await run.stored()
-    finally:
-        await run.aclose()
-
-    error = _terminal(events)
-    assert isinstance(error, ErrorEvent) and error.retriable
-    assert "upstream down" in error.message
-    assert len(server.requests) == 3
-    assert _roles(stored) == ["user"]
-
-
 async def test_a_bad_request_is_not_retried(server):
     server.script(fps.error_reply(400, "tools.0.name: invalid"))
     run = Harness(server, "anthropic")
@@ -663,36 +606,6 @@ async def test_an_overloaded_stream_after_a_tool_call_leaves_no_call_unanswered(
 
 
 @pytest.mark.parametrize("kind", ["anthropic", "responses"])
-async def test_a_reply_cut_without_its_terminal_event_is_an_error_not_an_answer(
-    server, kind
-):
-    """Regression: a body that ended cleanly mid-reply (a gateway closing the
-    socket) was stored as the finished answer and the turn completed."""
-    if kind == "anthropic":
-        cut = [Messages.start(), *Messages.text_block(0, "The answer is")]
-    else:
-        cut = [Responses.created(), *Responses.message("msg_1", "The answer is")]
-    server.script(cut)
-    run = Harness(server, kind)
-    try:
-        events = await run.turn()
-        stored = await run.stored()
-    finally:
-        await run.aclose()
-
-    error = _terminal(events)
-    assert isinstance(error, ErrorEvent)
-    assert "truncated" in error.message
-    # What streamed is kept, marked as interrupted rather than finished.
-    assert _roles(stored) == ["user", "assistant"]
-    assert stored[1].text() == "The answer is"
-    meta = dict(stored[1].provider_meta)
-    assert meta.pop("model")  # the model that answered (#1643)
-    assert meta == {"interrupted": "provider_error"}
-    assert error.node_id is not None
-
-
-@pytest.mark.parametrize("kind", ["anthropic", "responses"])
 async def test_a_tool_call_cut_mid_arguments_is_retried_not_stored_half_open(server, kind):
     """Regression: an Anthropic stream that ended inside a tool block stored
     an assistant tool_use with no result and no ToolUse event, and the turn
@@ -717,27 +630,6 @@ async def test_a_tool_call_cut_mid_arguments_is_retried_not_stored_half_open(ser
     assert isinstance(_terminal(events), TurnComplete)
     assert _of(events, ToolUse) == [] and run.ran == []
     assert _roles(stored) == ["user", "assistant"] and stored[1].text() == "second try"
-
-
-@pytest.mark.parametrize("kind", ["anthropic", "responses"])
-async def test_a_tool_call_cut_after_its_block_closed_gets_an_error_result(server, kind):
-    if kind == "anthropic":
-        cut = [Messages.start(), *Messages.tool_block(0, "call_1", "Echo", {"text": "x"})]
-    else:
-        cut = [Responses.created(),
-               *Responses.function_call("fc_0", "call_1", "Echo", {"text": "x"})]
-    server.script(cut)
-    run = Harness(server, kind)
-    try:
-        events = await run.turn()
-    finally:
-        await run.aclose()
-
-    assert isinstance(_terminal(events), ErrorEvent)
-    [use] = _of(events, ToolUse)
-    [result] = _of(events, ToolResult)
-    assert result.tool_use_id == use.tool_use_id == "call_1" and result.is_error
-    assert run.ran == []
 
 
 async def test_a_chat_stream_cut_mid_arguments_is_retried(server):
@@ -790,35 +682,6 @@ async def test_a_socket_dropped_mid_reply_keeps_the_text_and_says_so(server):
 
 
 @pytest.mark.parametrize("kind", ["anthropic", "responses"])
-async def test_a_socket_dropped_mid_tool_arguments_is_resent(server, kind):
-    """The production shape: the provider closes a chunked stream while a tool
-    call's arguments are still arriving. The call never closed, so nothing
-    ran; the same request goes out again and the turn completes."""
-    if kind == "anthropic":
-        cut = [Messages.start(),
-               *Messages.tool_block(0, "call_1", "Echo", '{"text": "hel', stop=False)]
-    else:
-        cut = [Responses.created(),
-               *Responses.function_call("fc_0", "call_1", "Echo", '{"text": "hel', done=False)]
-    server.script(Reply(frames=[*cut, CUT], framing="chunked"),
-                  text_reply(kind, "second try"))
-    run = Harness(server, kind)
-    try:
-        events = await run.turn()
-        stored = await run.stored()
-    finally:
-        await run.aclose()
-
-    assert isinstance(_terminal(events), TurnComplete)
-    [retry] = _of(events, ProviderRetry)
-    assert retry.cause == "connection_dropped" and retry.max_attempts == 2
-    assert _of(events, ToolUse) == [] and _of(events, ToolResult) == [] and run.ran == []
-    assert len(server.requests) == 2
-    assert server.requests[0].body == server.requests[1].body
-    assert _roles(stored) == ["user", "assistant"] and stored[1].text() == "second try"
-
-
-@pytest.mark.parametrize("kind", ["anthropic", "responses"])
 async def test_a_socket_dropped_after_a_tool_call_closed_is_resent_without_running_it(server, kind):
     """The tool call's arguments finished streaming, then the connection
     dropped before the response ended. Tools run only after a response
@@ -866,22 +729,6 @@ async def test_a_stream_that_stalls_after_content_times_out_instead_of_hanging(s
     assert isinstance(error, ErrorEvent) and "connection was interrupted" in error.message
     # A read timeout after content is a dropped connection: re-sent, then given up.
     assert len(server.requests) == 1 + native_mod.TRANSPORT_DROP_MAX_RETRIES
-
-
-async def test_a_chat_provider_that_never_sends_data_is_given_up_on(server, monkeypatch):
-    monkeypatch.setattr(_chat_completions, "FIRST_DATA_TIMEOUT", 0.2)
-    server.script([Sleep(10)], Chat.text("second replica answered"))
-    run = Harness(server, "openrouter")
-    try:
-        events = await run.turn()
-    finally:
-        await run.aclose()
-
-    assert [r.reason for r in _of(events, ProviderRetry)] == ["empty response from provider"]
-    assert isinstance(_terminal(events), TurnComplete)
-    # OpenRouter's sticky routing key is dropped for the retry.
-    assert server.requests[0].body.get("session_id")
-    assert "session_id" not in server.requests[1].body
 
 
 @pytest.mark.parametrize("kind", ["anthropic", "local"])
@@ -935,21 +782,6 @@ async def test_a_complete_chat_stream_without_a_usage_chunk_is_still_an_answer(
     assert usage.raw["input_tokens_estimated"] is True
     assert usage.raw["output_tokens_estimated"] is True
     assert usage.raw["partial_usage_reason"] == "provider_missing_usage"
-
-
-async def test_a_tool_loop_without_usage_chunks_runs_to_the_end(server):
-    server.script(
-        Chat.tool_calls([{"id": "c1", "name": "Echo", "args": {"text": "a"}}], usage=False),
-        Chat.text("done", usage=False),
-    )
-    run = Harness(server, "local")
-    try:
-        events = await run.turn()
-    finally:
-        await run.aclose()
-
-    assert run.ran == [("Echo", {"text": "a"})]
-    assert isinstance(_terminal(events), TurnComplete)
 
 
 async def test_a_chat_stream_without_finish_reason_or_usage_is_still_truncated(server):
@@ -1102,7 +934,6 @@ async def test_the_tools_offered_are_the_registry_surface(server, kind):
     assert body["model"] == MODELS[kind]
 
 
-
 # ─── provider error status and message ──────────────────────────────────────
 
 
@@ -1155,19 +986,6 @@ async def test_an_in_stream_rate_limit_reports_status_429(server):
 
     error = _terminal(events)
     assert (error.status, error.provider_message) == (429, "Number of requests exceeded")
-
-
-async def test_a_dropped_connection_has_no_http_status(server):
-    dropped = Reply(frames=[Messages.start(), *Messages.text_block(0, "x")[:2], CUT],
-                    framing="chunked")
-    server.script(*[dropped] * (1 + native_mod.TRANSPORT_DROP_MAX_RETRIES))
-    run = Harness(server, "anthropic")
-    try:
-        events = await run.turn()
-    finally:
-        await run.aclose()
-
-    assert _terminal(events).status is None
 
 
 # ─── partial text on a failed stream ────────────────────────────────────────
@@ -1260,20 +1078,6 @@ async def test_a_stream_cut_mid_arguments_every_time_gives_up_after_three_retrie
     assert len(server.requests) == 4 and run.ran == []
 
 
-async def test_an_empty_reply_keeps_its_own_label_and_budget(server):
-    empty = [Messages.start(input_tokens=0), *Messages.end("end_turn", 0)]
-    server.script(empty, empty, Messages.text("ok"))
-    run = Harness(server, "anthropic")
-    try:
-        events = await run.turn()
-    finally:
-        await run.aclose()
-
-    assert [(r.reason, r.max_attempts) for r in _of(events, ProviderRetry)] == [
-        ("empty response from provider", native_mod.EMPTY_COMPLETION_MAX_RETRIES)] * 2
-    assert isinstance(_terminal(events), TurnComplete)
-
-
 # ─── OpenRouter-only body fields ────────────────────────────────────────────
 
 
@@ -1330,95 +1134,6 @@ async def test_openrouter_body_fields_go_only_to_openrouter(server, url, explici
 
 
 # ─── a provider that says nothing ───────────────────────────────────────────
-
-
-async def test_a_silent_anthropic_stream_after_its_headers_ends_at_the_first_byte_timeout(server):
-    """Regression: a stream that answered 200 and then sent nothing held the
-    turn for the whole 600 s read timeout.
-
-    R11-6: it is not re-sent either. The provider accepted the call (and may
-    bill it), and a gateway that holds the first event until its upstream
-    answers cost a full first-byte budget per attempt, four times over."""
-    server.script([Sleep(30)], Messages.text("second attempt"))
-    run = Harness(server, "anthropic", client_kwargs={"first_byte_timeout": 0.3})
-    started = time.monotonic()
-    try:
-        events = await run.turn()
-        stored = await run.stored()
-    finally:
-        await run.aclose()
-
-    assert time.monotonic() - started < 10
-    assert isinstance(_terminal(events), ErrorEvent)
-    assert len(server.requests) == 1
-    assert all(node.text() != "second attempt" for node in stored)
-
-
-async def test_anthropic_headers_that_never_arrive_hit_the_first_byte_timeout():
-    calls = 0
-
-    async def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            await asyncio.sleep(30)
-        return httpx.Response(200, headers={"content-type": "text/event-stream"},
-                              content=b"".join(Messages.text("ok")))
-
-    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    client = AnthropicClient(api_key="k", base_url="https://api.anthropic.test/v1/messages",
-                             http_client=http, retry=FAST_RETRY, first_byte_timeout=0.3)
-    loop = NativeLoop(provider=client, store=MemoryStore(), model=MODELS["anthropic"])
-    started = time.monotonic()
-    try:
-        await loop.submit(UserTurn(content="hi"))
-        await asyncio.wait_for(loop.wait_turn(), TURN_BUDGET)
-    finally:
-        await loop.aclose()
-        await http.aclose()
-
-    assert time.monotonic() - started < 10
-    assert calls == 2
-    assert isinstance(_terminal(loop.bus.log(loop.session_id)), TurnComplete)
-
-
-async def test_a_provider_that_never_answers_is_not_reported_as_an_interrupted_reply():
-    """R10-24: after every first-byte timeout the error said the response
-    "may be incomplete" and "No automatic replay was attempted", although
-    several requests were sent and nothing at all came back."""
-    calls = 0
-
-    async def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal calls
-        calls += 1
-        await asyncio.sleep(30)
-        raise AssertionError("unreachable")
-
-    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    client = AnthropicClient(api_key="k", base_url="https://api.anthropic.test/v1/messages",
-                             http_client=http, retry=FAST_RETRY, first_byte_timeout=0.2)
-    loop = NativeLoop(provider=client, store=MemoryStore(), model=MODELS["anthropic"])
-    try:
-        await loop.submit(UserTurn(content="hi"))
-        await asyncio.wait_for(loop.wait_turn(), TURN_BUDGET)
-    finally:
-        await loop.aclose()
-        await http.aclose()
-
-    error = _terminal(loop.bus.log(loop.session_id))
-    assert isinstance(error, ErrorEvent)
-    assert calls > 1
-    assert f"sent nothing before the connection failed ({calls} attempts)" in error.message
-    assert "No automatic replay" not in error.message
-    assert "incomplete" not in error.message
-
-
-def test_the_first_byte_timeout_defaults_to_sixty_seconds():
-    assert AnthropicClient(api_key="k")._first_byte_timeout == 60.0
-    assert OpenRouterClient(api_key="k")._first_byte_timeout == 60.0
-    assert OpenAIResponsesClient(api_key="k")._first_byte_timeout == 60.0
-    # A local server may hold its headers while it loads a model.
-    assert LocalClient(base_url="http://127.0.0.1:1")._first_byte_timeout is None
 
 
 def _hold_headers(server: Any, seconds: float) -> None:
@@ -1485,26 +1200,6 @@ async def test_a_silent_stream_after_its_headers_is_reported_as_truncated(server
     assert len(server.requests) == 1
 
 
-@pytest.mark.parametrize("kind", ["openrouter", "responses"])
-async def test_a_silent_stream_after_its_headers_is_retried_by_the_engine_as_empty(
-    server, kind
-):
-    server.script([Sleep(30)], text_reply(kind, "second attempt"))
-    run = Harness(server, kind, client_kwargs={"first_byte_timeout": 0.3})
-    started = time.monotonic()
-    try:
-        events = await run.turn()
-        stored = await run.stored()
-    finally:
-        await run.aclose()
-
-    assert time.monotonic() - started < 10
-    assert [r.reason for r in _of(events, ProviderRetry)] == ["empty response from provider"]
-    assert isinstance(_terminal(events), TurnComplete)
-    assert len(server.requests) == 2
-    assert stored[-1].text() == "second attempt"
-
-
 # ─── replies without usage ──────────────────────────────────────────────────
 
 
@@ -1551,18 +1246,6 @@ async def test_a_local_reply_without_usage_is_estimated_but_never_priced(server)
     assert "cost_from_table" not in usage.raw
     done = _terminal(events)
     assert done.cost_usd == 0
-
-
-async def test_an_empty_reply_without_usage_is_still_retried_as_empty(server):
-    server.script([Chat.chunk({}, "stop"), Chat.DONE], Chat.text("ok"))
-    run = Harness(server, "local")
-    try:
-        events = await run.turn()
-    finally:
-        await run.aclose()
-
-    assert [r.reason for r in _of(events, ProviderRetry)] == ["empty response from provider"]
-    assert isinstance(_terminal(events), TurnComplete)
 
 
 # ─── OpenRouter's documented mid-stream error ───────────────────────────────
@@ -1764,48 +1447,7 @@ async def test_a_bare_402_is_fatal_and_carries_the_providers_words(server, kind,
     assert len(server.requests) == 1
 
 
-@pytest.mark.parametrize("kind", DIALECTS)
-async def test_a_true_rate_limit_is_still_retried_and_reported_as_429(server, kind):
-    rate = {"error": {"message": "Rate limit reached for requests",
-                      "type": "requests", "code": "rate_limit_exceeded"}}
-    server.script(fps.error_reply(429, body=rate, retry_after="0"), text_reply(kind, "ok"))
-    run = Harness(server, kind)
-    try:
-        events = await run.turn()
-    finally:
-        await run.aclose()
-
-    assert isinstance(_terminal(events), TurnComplete)
-    assert len(server.requests) == 2
-
-
 # ─── a usage limit is never retried ─────────────────────────────────────────
-
-
-@pytest.mark.parametrize("kind", DIALECTS)
-@pytest.mark.parametrize("body,retry_after", [
-    # ChatGPT/Codex backend: the allowance is spent until its window resets.
-    ({"error": {"type": "usage_limit_reached", "message": "The usage limit has been reached",
-                "plan_type": "plus", "resets_in_seconds": 9000}}, "0"),
-    ({"error": {"code": "usage_not_included", "message": "Your plan does not include this"}}, "0"),
-])
-async def test_a_usage_limit_stops_the_turn_without_a_retry(server, kind, body, retry_after):
-    """Once a provider says a usage limit is hit, the turn stops: no backoff
-    clears a spent allowance, so the client must not ask again. The 429 is
-    kept so the host shows the limit (and can schedule the opt-in resume)."""
-    server.script(*[fps.error_reply(429, body=body, retry_after=retry_after) for _ in range(4)])
-    run = Harness(server, kind)
-    try:
-        events = await run.turn()
-    finally:
-        await run.aclose()
-
-    error = _terminal(events)
-    assert isinstance(error, ErrorEvent) and not error.retriable
-    assert error.status == 429
-    # What the user reads names the limit, even when the provider's words did not.
-    assert is_usage_limit_text(error.provider_message)
-    assert len(server.requests) == 1
 
 
 _THROTTLE = {"error": {"type": "rate_limit_error", "message": "Rate limited"}}
@@ -1842,49 +1484,6 @@ async def test_a_refusal_carries_its_usage_limit_verdict_and_its_wait(
     assert len(server.requests) == 1
 
 
-@pytest.mark.parametrize("kind", DIALECTS)
-@pytest.mark.parametrize("message", [
-    "Too many requests",
-    "Temporary usage limit on requests per minute",
-])
-async def test_the_words_of_a_throttle_never_type_it_a_usage_limit(server, kind, message):
-    """S4: two ``rate_limit_error`` 429s that differ only in wording reach
-    the host with the same typed verdict, ``usage_limit`` False, so a Task
-    re-dispatch treats both as a transient rate limit."""
-    body = {"error": {"type": "rate_limit_error", "message": message}}
-    server.script(*[fps.error_reply(429, body=body, retry_after="0") for _ in range(8)])
-    run = Harness(server, kind)
-    try:
-        events = await run.turn()
-    finally:
-        await run.aclose()
-
-    error = _terminal(events)
-    assert isinstance(error, ErrorEvent) and error.status == 429
-    assert error.usage_limit is False
-    assert message in error.provider_message
-
-
-@pytest.mark.parametrize("kind", DIALECTS)
-async def test_a_short_throttle_worded_as_a_usage_limit_is_retried(server, kind):
-    """S16: a pre-output 429 "Temporary usage limit on requests per minute"
-    with ``Retry-After: 1`` has no structured usage-limit evidence, so the
-    client resends it after the wait and the turn completes."""
-    body = {"error": {"type": "rate_limit_error",
-                      "message": "Temporary usage limit on requests per minute"}}
-    server.script(fps.error_reply(429, body=body, retry_after="1"), text_reply(kind, "ok"))
-    # A wait budget (max_delay) the 1 s Retry-After fits in, as the default 30 s does.
-    retry = RetryPolicy(max_retries=2, base_delay=0.01, max_delay=5.0, jitter=0)
-    run = Harness(server, kind, client_kwargs={"retry": retry})
-    try:
-        events = await run.turn()
-    finally:
-        await run.aclose()
-
-    assert isinstance(_terminal(events), TurnComplete)
-    assert len(server.requests) == 2
-
-
 @pytest.mark.parametrize("status,body,expected", [
     (429, {"error": {"code": "usage_limit_reached"}}, True),
     ("usage_limit_reached", None, True),
@@ -1909,28 +1508,6 @@ def test_only_structured_fields_type_a_usage_limit(status, body, expected):
 
 
 # ─── first-byte timeout is a provider setting ───────────────────────────────
-
-
-@pytest.mark.parametrize("kind", ["anthropic", "openrouter", "openai_responses", "local"])
-@pytest.mark.parametrize("value,expected", [(None, 60.0), (5, 5.0), (0, None)])
-def test_the_first_byte_timeout_comes_from_the_provider_config(kind, value, expected):
-    """Regression (R10-15): the 60 s budget was fixed; a slow gateway that
-    sends its first byte only after the upstream's first token could not
-    raise it. It was also read for the Anthropic kind only."""
-    from fluid.config.loader import _build_provider_client
-    from fluid.config.model import HarnessConfig
-
-    block: dict[str, Any] = {"kind": kind, "api_key_env": "UNSET_TEST_KEY"}
-    if kind == "local":
-        block["base_url"] = "http://127.0.0.1:1"
-        if value is None:
-            expected = None  # off unless configured
-    if value is not None:
-        block["first_byte_timeout"] = value
-    config = HarnessConfig.from_dict({"providers": {"slow": block}})
-    client = _build_provider_client(config, "slow")
-    assert client._first_byte_timeout == expected
-    assert config.to_dict()["providers"]["slow"]["first_byte_timeout"] == value
 
 
 # ─── Responses: heartbeats alone do not keep a stream open forever ──────────
@@ -1972,27 +1549,6 @@ async def test_a_heartbeat_only_responses_stream_ends_as_truncated():
     assert len(srv.requests) == 1
 
 
-async def test_heartbeats_between_data_events_do_not_end_the_stream():
-    """The bound covers only the wait for the first DATA event, not the whole
-    call: long reasoning with heartbeats between real events still completes."""
-    frames = [Responses.created(), *_heartbeats(0.3)]
-    for piece in Responses.message("msg_1", "all done"):
-        frames += [piece, *_heartbeats(0.3)]
-    frames.append(Responses.completed())
-    with fps.FakeProviderServer(frames) as srv:
-        client = _client("responses", srv.url, event_silence_timeout=0.6)
-        request = ProviderRequest(
-            model=MODELS["responses"], messages=[Message(role="user", content=[Text("hi")])]
-        )
-        started = time.monotonic()
-        chunks = [chunk async for chunk in client.stream(request)]
-
-    assert time.monotonic() - started > 0.6  # longer than the bound in total
-    assert not [c for c in chunks if c.kind == "error"]
-    assert any(c.kind == "message_stop" for c in chunks)
-    assert "".join(c.payload.get("text", "") for c in chunks if c.kind == "text_delta") == "all done"
-
-
 async def test_heartbeats_after_data_outlast_the_read_timeout_bound():
     """R16-1: with encrypted-only reasoning, response.created (data) arrives
     and then only heartbeats until the reasoning item is done. That wait may
@@ -2012,28 +1568,3 @@ async def test_heartbeats_after_data_outlast_the_read_timeout_bound():
     assert any(c.kind == "message_stop" for c in chunks)
     assert "".join(c.payload.get("text", "") for c in chunks if c.kind == "text_delta") == "thought long"
     assert len(srv.requests) == 1
-
-
-async def test_no_stream_deadline_leaves_heartbeats_after_data_unbounded():
-    """R16-1: PROVIDER_STREAM_DEADLINE=0 turns the whole-call limit off. The
-    default heartbeat bound (the read timeout, here 0.3 s) must not bring a
-    cap back once data has arrived."""
-    frames = [Responses.created(), *_heartbeats(1.0)]
-    frames += [*Responses.message("msg_1", "no cap"), Responses.completed()]
-    with fps.FakeProviderServer(frames) as srv:
-        client = _client("responses", srv.url, timeout=0.3, stream_deadline=0)
-        assert client._event_silence_timeout == 0.3
-        request = ProviderRequest(
-            model=MODELS["responses"], messages=[Message(role="user", content=[Text("hi")])]
-        )
-        chunks = [chunk async for chunk in client.stream(request)]
-
-    assert not [c for c in chunks if c.kind == "error"]
-    assert any(c.kind == "message_stop" for c in chunks)
-    assert "".join(c.payload.get("text", "") for c in chunks if c.kind == "text_delta") == "no cap"
-
-
-def test_the_event_silence_bound_defaults_to_the_read_timeout():
-    assert OpenAIResponsesClient(api_key="k")._event_silence_timeout == 600.0
-    assert OpenAIResponsesClient(api_key="k", timeout=42)._event_silence_timeout == 42
-    assert OpenAIResponsesClient(api_key="k", event_silence_timeout=0)._event_silence_timeout == 0

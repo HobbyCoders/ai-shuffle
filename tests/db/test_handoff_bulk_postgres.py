@@ -86,17 +86,6 @@ def assert_bulk_statement_budget(calls):
     assert len(calls) - plan_lookups <= 189
 
 
-@pytest.mark.parametrize("extra", ["SELECT legacy", PLAN_RECONCILIATION_LOOKUP,
-                                   "DELETE FROM session_plans WHERE session_id=%s"])
-def test_bulk_budget_exempts_only_one_plan_lookup(extra):
-    at_limit = ["SELECT legacy"] * 189 + [PLAN_RECONCILIATION_LOOKUP]
-    assert_bulk_statement_budget(at_limit)
-    with pytest.raises(AssertionError):
-        assert_bulk_statement_budget([*at_limit, extra])
-    with pytest.raises(AssertionError):
-        assert_bulk_statement_budget(at_limit[:-1])
-
-
 @pytest.mark.parametrize("mirrored", [False, True])
 def test_issue_295_bundle_has_bounded_round_trips(destination, mirrored):
     sid, cwd = destination

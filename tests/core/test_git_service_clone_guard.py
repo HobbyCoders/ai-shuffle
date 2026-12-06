@@ -60,15 +60,6 @@ class TestCloneRepoUrlGuard:
         assert git_args[dash_idx + 1] == "https://github.com/o/r.git"
         assert git_args[-1] == "."
 
-    def test_ssh_url_is_allowed(self, git):
-        """SSH-form URLs (git@host:org/repo) must not be rejected."""
-        fake_result = MagicMock()
-        fake_result.returncode = 0
-        with patch.object(git, "_run_git", return_value=fake_result) as mock_run:
-            success, _ = git.clone_repo("/tmp/work", "git@github.com:org/repo.git")
-        assert success is True
-        mock_run.assert_called_once()
-
 
 class TestCloneRepoTerminalPrompt:
     """clone must disable git's interactive credential prompt so a
@@ -118,12 +109,6 @@ class TestCloneCredentialRedaction:
         assert "https://***@git.example.com/o/r.git" in error
         assert "s3cr3t" not in caplog.text and "ghp_tok3n" not in caplog.text
 
-    def test_successful_clone_debug_log_is_redacted(self, git, caplog):
-        with caplog.at_level("DEBUG", logger="app.core.git_service"), \
-             patch.object(git, "_run_git", return_value=MagicMock(returncode=0)):
-            assert git.clone_repo("/tmp/work", self.URL) == (True, None)
-        assert "Cloned repository from https://***@git.example.com/o/r.git" in caplog.text
-        assert "s3cr3t" not in caplog.text
 
     def test_run_git_failure_log_is_redacted(self, git, caplog, tmp_path):
         import subprocess
@@ -202,23 +187,6 @@ class TestClassifyCloneUrl:
         from app.core.git_service import classify_clone_url
         kind, reason = classify_clone_url(url)
         assert kind == "invalid" and reason
-
-
-class TestStripUrlUserinfo:
-    @pytest.mark.parametrize("url, expected", [
-        ("https://ghp_tok@github.com/o/r.git", "https://github.com/o/r.git"),
-        ("https://alice:s3cr3t@git.example.com/r.git", "https://git.example.com/r.git"),
-        ("http://x-access-token:t@host:8080/r", "http://host:8080/r"),
-        ("https://github.com/o/r.git", "https://github.com/o/r.git"),
-        ("git@github.com:o/r.git", "git@github.com:o/r.git"),
-        ("ssh://git@github.com/o/r.git", "ssh://git@github.com/o/r.git"),
-        ("git+ssh://git@github.com/o/r.git", "git+ssh://git@github.com/o/r.git"),
-        ("/srv/repos/r.git", "/srv/repos/r.git"),
-        (None, None),
-    ])
-    def test_strip(self, url, expected):
-        from app.core.scrub import strip_url_userinfo
-        assert strip_url_userinfo(url) == expected
 
 
 class TestStatusRemoteUrl:

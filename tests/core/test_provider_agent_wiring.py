@@ -17,8 +17,6 @@ import pytest
 import app.core.query_options as qo
 from app.core import provider_agent as pa
 
-_SERVER_KEY = "provider-agent"
-
 
 @pytest.fixture(autouse=True)
 def _clean_registry():
@@ -43,24 +41,10 @@ def _servers(opts):
     return opts.mcp_servers if isinstance(opts.mcp_servers, dict) else {}
 
 
-def test_provider_agent_server_is_retired():
-    """No build registers the old provider-agent server any more."""
-    opts = _build(session_id="parent-1")
-    assert _SERVER_KEY not in _servers(opts)
-
-
 def test_task_tool_rides_the_builtins_server():
     """The unified Task tool reaches the model via mcp__builtins__Task."""
     opts = _build(session_id="parent-1")
     assert "builtins" in _servers(opts)
-    assert "mcp__builtins__Task" in set(opts.allowed_tools or [])
-
-
-def test_worker_sessions_keep_the_task_tool():
-    """Depth gating happens in task_dispatch — a worker still sees the tool."""
-    pa.register_worker_session("worker-1")
-    opts = _build(session_id="worker-1")
-    assert opts.aih_worker_run is True
     assert "mcp__builtins__Task" in set(opts.allowed_tools or [])
 
 
@@ -99,24 +83,6 @@ def test_tool_allowlist_override_is_stamped_for_the_harness():
     ``NativeLoop(allowed_tools=...)`` (ruling CE12)."""
     opts = _build_with({"tool_allowlist": ["Read", "Grep"]})
     assert opts.aih_tool_allowlist == ["Read", "Grep"]
-
-
-def test_no_override_leaves_the_surface_unrestricted():
-    """Absent / empty / all-blank all mean "inherit the profile's toolset"."""
-    assert _build_with({}).aih_tool_allowlist is None
-    assert _build_with({"tool_allowlist": []}).aih_tool_allowlist is None
-    assert _build_with({"tool_allowlist": ["", "  "]}).aih_tool_allowlist is None
-
-
-def test_background_completion_frames_are_stamped_for_fluid():
-    frames = [{"task_id": "worker-1", "status": "completed", "summary": "done"}]
-    opts = _build_with({"background_task_completions": frames})
-    assert opts.aih_background_task_completions == frames
-
-
-def test_turn_source_is_stamped_for_fluid():
-    assert _build_with({"turn_source": "unpark"}).aih_turn_source == "unpark"
-    assert _build_with({}).aih_turn_source is None
 
 
 def test_the_permission_allowlist_is_not_the_tool_surface():

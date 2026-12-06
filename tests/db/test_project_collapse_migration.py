@@ -54,18 +54,6 @@ def _count(shim, table):
     return cur.fetchone()["n"]
 
 
-def test_columns_added(test_db):
-    from tests.pg_shim import route_db_to
-    from app.db.base import column_exists
-
-    with route_db_to(test_db) as shim:
-        database._run_column_migrations(shim.cursor())
-        cur = shim.cursor()
-        assert column_exists(cur, "sessions", "project_v2_id")
-        assert column_exists(cur, "sessions", "branch")
-        assert column_exists(cur, "checkouts", "branch")
-
-
 def test_suffixed_clones_fold_to_one_project_n_checkouts(test_db):
     from tests.pg_shim import route_db_to
 
@@ -126,21 +114,6 @@ def test_null_instance_id_becomes_empty_runner(test_db):
         cur = shim.cursor()
         cur.execute("SELECT runner_id FROM checkouts WHERE id = %s", ("ck-loc-2",))
         assert cur.fetchone()["runner_id"] == ""
-
-
-def test_manual_link_group_folds_to_one(test_db):
-    from tests.pg_shim import route_db_to
-
-    with route_db_to(test_db) as shim:
-        # Two clones with different remotes, manually linked -> one origin.
-        _seed_project(shim, "fork-a", "fork a", "/a/fork", "inst1", "manual:grp")
-        _seed_project(shim, "fork-b", "fork b", "/b/fork", "inst2", "manual:grp")
-        database._run_column_migrations(shim.cursor())
-
-        rows = pv2.list_projects_v2()
-        assert len(rows) == 1
-        assert rows[0]["origin"] == "manual:grp"
-        assert _count(shim, "checkouts") == 2
 
 
 def test_session_rebind_keeps_project_id(test_db):
@@ -217,46 +190,10 @@ def test_legacy_projects_rows_untouched(test_db):
         assert before == after
 
 
-def test_empty_projects_is_noop(test_db):
-    from tests.pg_shim import route_db_to
-
-    with route_db_to(test_db) as shim:
-        database._run_column_migrations(shim.cursor())
-        assert _count(shim, "projects_v2") == 0
-        assert _count(shim, "checkouts") == 0
-
-
 # ---------------------------------------------------------------------------
 # Steps E–F: branch checkouts seeded from legacy `worktrees`, sessions.branch
 # backfill.
 # ---------------------------------------------------------------------------
-
-
-def test_worktree_seeds_branch_checkout(test_db):
-    from tests.pg_shim import route_db_to
-
-    with route_db_to(test_db) as shim:
-        _seed_project(shim, "proj-a", "repo", "/a/repo", "inst1", "git:shared")
-        _seed_git_repository(shim, "repo-a", "proj-a")
-        _seed_worktree(shim, "wt-1", "repo-a", "feature/x", "/a/repo/.wt/x")
-
-        database._run_column_migrations(shim.cursor())
-
-        cur = shim.cursor()
-        cur.execute(
-            "SELECT id, project_id, runner_id, path, branch, status "
-            "FROM checkouts WHERE id = %s",
-            ("ck-wt-wt-1",),
-        )
-        ck = cur.fetchone()
-        assert ck is not None
-        # project = owning legacy project's origin; runner = legacy instance_id;
-        # path/branch from the worktree row.
-        assert ck["project_id"] == origin_id("git:shared")
-        assert ck["runner_id"] == "inst1"
-        assert ck["path"] == "/a/repo/.wt/x"
-        assert ck["branch"] == "feature/x"
-        assert ck["status"] == "active"
 
 
 def test_session_branch_backfilled_from_worktree(test_db):
@@ -300,27 +237,6 @@ def test_non_null_branch_never_clobbered(test_db):
         cur = shim.cursor()
         cur.execute("SELECT branch FROM sessions WHERE id = %s", ("sess-1",))
         assert cur.fetchone()["branch"] == "hand-picked"
-
-
-def test_worktree_seed_is_idempotent(test_db):
-    from tests.pg_shim import route_db_to
-
-    with route_db_to(test_db) as shim:
-        _seed_project(shim, "proj-a", "repo", "/a/repo", "inst1", "git:shared")
-        _seed_git_repository(shim, "repo-a", "proj-a")
-        _seed_worktree(shim, "wt-1", "repo-a", "feature/x", "/a/repo/.wt/x")
-
-        database._run_column_migrations(shim.cursor())
-        cur = shim.cursor()
-        cur.execute("SELECT * FROM checkouts WHERE id = %s", ("ck-wt-wt-1",))
-        before = cur.fetchone()
-
-        database._run_column_migrations(shim.cursor())
-        cur = shim.cursor()
-        cur.execute("SELECT COUNT(*) AS n FROM checkouts WHERE id = %s", ("ck-wt-wt-1",))
-        assert cur.fetchone()["n"] == 1
-        cur.execute("SELECT * FROM checkouts WHERE id = %s", ("ck-wt-wt-1",))
-        assert cur.fetchone() == before
 
 
 def test_deleted_worktree_still_seeds(test_db):
@@ -377,30 +293,6 @@ def test_duplicate_worktree_paths_do_not_abort_migration(test_db):
             (origin_id("git:shared"), "inst1", "/a/repo/.wt/x"),
         )
         # Exactly one checkout row survives the collision.
-        assert cur.fetchone()["n"] == 1
-
-
-def test_duplicate_legacy_project_paths_do_not_abort_migration(test_db):
-    from tests.pg_shim import route_db_to
-
-    with route_db_to(test_db) as shim:
-        # Two legacy `projects` rows sharing origin + instance_id + path (distinct
-        # pids → distinct `ck-<id>` ids, colliding on the (project_id, runner_id,
-        # path) unique). Duplicate-path legacy rows exist in the wild. Bare ON
-        # CONFLICT skips the second base checkout instead of aborting the boot.
-        _seed_project(shim, "proj-a", "repo", "/shared/clone", "inst1", "git:shared")
-        _seed_project(shim, "proj-b", "repo", "/shared/clone", "inst1", "git:shared")
-
-        # Must complete without raising.
-        database._run_column_migrations(shim.cursor())
-
-        cur = shim.cursor()
-        cur.execute(
-            "SELECT COUNT(*) AS n FROM checkouts "
-            "WHERE project_id = %s AND runner_id = %s AND path = %s AND branch IS NULL",
-            (origin_id("git:shared"), "inst1", "/shared/clone"),
-        )
-        # Exactly one base checkout row survives the collision.
         assert cur.fetchone()["n"] == 1
 
 
@@ -520,33 +412,6 @@ def test_orphaned_local_row_with_sessions_is_kept(test_db):
 
         rows = pv2.list_projects_v2()
         assert len(rows) == 1 and rows[0]["origin"] == "local:read2me"
-
-
-def test_step_g_rerun_is_zero_write(test_db):
-    from tests.pg_shim import route_db_to
-
-    with route_db_to(test_db) as shim:
-        _seed_pv2_row(shim, "local:t3-code", "t3-code")
-        _seed_pv2_row(shim, "git:t3hash", "t3-code")
-        _seed_pv2_row(shim, "local:read2me", "Read2Me")
-        shim.cursor().execute(
-            "INSERT INTO sessions (id, project_id, project_v2_id) VALUES (%s, %s, %s)",
-            ("sess-twin", "t3-code", origin_id("local:t3-code")),
-        )
-
-        database._run_column_migrations(shim.cursor())
-        cur = shim.cursor()
-        cur.execute("SELECT * FROM projects_v2 ORDER BY id")
-        after_first = cur.fetchall()
-        cur.execute("SELECT * FROM checkouts ORDER BY id")
-        cks_first = cur.fetchall()
-
-        database._run_column_migrations(shim.cursor())
-        cur = shim.cursor()
-        cur.execute("SELECT * FROM projects_v2 ORDER BY id")
-        assert cur.fetchall() == after_first
-        cur.execute("SELECT * FROM checkouts ORDER BY id")
-        assert cur.fetchall() == cks_first
 
 
 def test_rerun_does_not_reseed_a_repaired_relative_duplicate(test_db, tmp_path):

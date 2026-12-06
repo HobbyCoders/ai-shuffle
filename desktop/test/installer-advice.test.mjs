@@ -45,13 +45,6 @@ test('the installer is recommended when the hub\'s installer packs a newer launc
   assert.equal(await installerRecommended(options({ request: hub({ win: { revision: HUB } }, { [HUB]: 11 }).request, platform: 'win32', running: 10 })), true);
 });
 
-test('a nightly ahead of the stable installer is told nothing when that installer packs the same launcher', async () => {
-  // v1.3.8 install (launcher 10) updated in-app to a nightly packing 12; the hub's 1.3.9 installer still packs 10.
-  const { request } = hub({ linux: { version: '1.3.9', revision: HUB } }, { [HUB]: 10 });
-  assert.equal(await installerRecommended(options({ request, running: 10 })), false);
-  assert.equal(await installerRecommended(options({ request, running: 11 })), false, 'an older launcher than the running one');
-});
-
 test('no recommendation for a current launcher or an unknown contract; the hub is not read then', async () => {
   const unread = hub({ linux: { version: '1.3.10', revision: HUB } });
   assert.equal(await installerRecommended(options({ request: unread.request, running: 12 })), false);

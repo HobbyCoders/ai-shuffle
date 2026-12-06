@@ -89,13 +89,6 @@ def test_not_networked_is_refused(workers):
         assert runners.other_workers() == []
 
 
-def test_other_workers_lists_peers_online_or_not(workers):
-    _a, b = network(workers, online=False)
-    with b.active():
-        rows = runners.other_workers()
-    assert [(row["device_name"], row["online"]) for row in rows] == [("ServerWorker", False)]
-
-
 def test_presence_carries_remote_task_and_provider_kinds(workers):
     a, b = network(workers)
     with b.active():

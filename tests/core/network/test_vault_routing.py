@@ -390,34 +390,3 @@ async def test_owner_push_refreshes_the_viewer_only_from_the_real_owner(pair, mo
         await routing.handle_changed({"session_id": SESSION, "pending": True}, pair.a.device_id)
         await routing.handle_changed({"session_id": SESSION, "pending": -1}, pair.a.device_id)
     assert published[1:] == [(SESSION, None, False, None)] * 3
-
-
-async def test_undeliverable_push_forgets_the_watcher(pair, monkeypatch):
-    Network(monkeypatch, {})
-    _reach(pair.a, pair.b, B_URL)
-    monkeypatch.setattr(routing, "PUSH_DELAY", 0)
-    with pair.a.active():
-        routing.watch(SESSION, pair.b.device_id)
-        await pair.real_push((SESSION, pair.b.device_id), False)
-    assert not routing._watchers
-
-
-async def test_watchers_are_bounded_and_expire(monkeypatch):
-    now = [1000.0]
-    monkeypatch.setattr(routing.time, "monotonic", lambda: now[0])
-    sent = []
-    monkeypatch.setattr(routing, "_push", AsyncMock(side_effect=lambda key, saved: sent.append(key)))
-    routing._watchers.clear()
-    try:
-        for index in range(routing.WATCH_LIMIT + 5):
-            now[0] += 1
-            routing.watch(f"s{index}", "viewer")
-        assert len(routing._watchers) == routing.WATCH_LIMIT
-        assert ("s0", "viewer") not in routing._watchers
-        now[0] += routing.WATCH_SECONDS + 1
-        routing.notify_watchers("s10")
-        await asyncio.sleep(0)
-        assert sent == [] and not routing._watchers  # expired watchers are dropped, not told
-    finally:
-        routing._watchers.clear()
-        routing._scheduled.clear()

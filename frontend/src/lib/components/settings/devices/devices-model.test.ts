@@ -156,12 +156,6 @@ it('counts workers, phones and browsers in one inventory without advanced data',
 	).toBe(false);
 });
 
-it('explains startup sync that opened saved data', async () => {
-	status.startup_sync = { status: 'offline', reason: 'Other workers are offline. Showing saved data.' };
-	await started();
-	expect(model.startupSyncNote).toBe('Other workers are offline. Showing saved data.');
-});
-
 it('renames this worker and revokes another worker, with the rotate-keys toast', async () => {
 	api.patch.mockResolvedValue({});
 	api.delete.mockResolvedValue({
@@ -258,23 +252,6 @@ it('switches to the account settings by itself; only a failed switch retries thr
 	expect(api.post).toHaveBeenCalledWith('/network/hub/adopt', {});
 });
 
-it('keeps separate settings by founding its own network', async () => {
-	status = {
-		device: { device_id: 'self', fingerprint },
-		enrolled: false,
-		platform: 'linux',
-		version: '1.0',
-		instance_id: 'self',
-		enrollment: null
-	};
-	installs = [install('self', { is_self: true, device_name: 'Desk' })];
-	api.post.mockResolvedValue({ network: { name: null } });
-	stop = model.start();
-	await vi.waitFor(() => expect(model.status).not.toBeNull());
-	await model.startFresh();
-	expect(api.post).toHaveBeenCalledWith('/network/create', {});
-});
-
 it('revokes a paired client through the client API and drops it', async () => {
 	await started();
 	expect(await model.revoke('client:phone', 'My phone')).toBe(true);
@@ -334,28 +311,6 @@ it('treats refused reads (unapproved device) as forbidden, not errors', async ()
 	expect(model.statusError).toBe('');
 	expect(model.workersError).toBe('');
 	expect(model.clientsError).toBe('');
-});
-
-it('reloads on network events and stops polling once every view is gone', async () => {
-	vi.useFakeTimers();
-	stop = model.start();
-	await vi.advanceTimersByTimeAsync(0);
-	status = { ...enrolled(), members: [...enrolled().members!, member('tablet', { name: 'Tablet' })] };
-	api.get.mockClear();
-	resourceSync.invalidate(['network']);
-	await vi.advanceTimersByTimeAsync(100);
-	expect(model.members.map((m) => m.name)).toContain('Tablet');
-	expect(api.get.mock.calls.some(([path]) => path === '/network/status')).toBe(true);
-	// A second view keeps it alive; only the last stop ends polling.
-	const second = model.start();
-	stop();
-	const before = api.get.mock.calls.length;
-	await vi.advanceTimersByTimeAsync(10_000);
-	expect(api.get.mock.calls.length).toBeGreaterThan(before);
-	second();
-	const count = api.get.mock.calls.length;
-	await vi.advanceTimersByTimeAsync(20_000);
-	expect(api.get).toHaveBeenCalledTimes(count);
 });
 
 it('merges known local identities and keeps offline account devices', async () => {

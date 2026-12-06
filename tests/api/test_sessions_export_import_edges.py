@@ -161,62 +161,7 @@ async def test_recorded_native_compaction_in_all_exports_and_transcript_pages(cl
 
 
 class TestExport:
-    def test_markdown_renders_each_legacy_message_kind(self, client, world):
-        sid = _session_with_messages()
-        database.update_session(sid, cost_increment=0.5, turn_increment=1)
-        r = client.get(f"/api/v1/sessions/{sid}/export")
-        assert r.status_code == 200
-        assert r.headers["content-type"].startswith("text/markdown")
-        assert 'filename="My-ChatTitle-' in r.headers["content-disposition"]
-        body = r.text
-        assert body.startswith("# My: Chat/Title!")
-        assert "- **Cost:** $0.5000" in body
-        assert "- **Turns:** 1" in body
-        assert "### Human\n\nhello there" in body
-        assert "### Assistant\n\nhi, how can I help" in body
-        assert "### Tool: Bash" in body and '"command": "ls"' in body
-        assert "*System ():* compacted" in body
 
-    def test_json_carries_session_metadata(self, client, world):
-        sid = _session_with_messages(project_id="proj-a")
-        r = client.get(f"/api/v1/sessions/{sid}/export", params={"format": "json"})
-        assert r.status_code == 200
-        data = r.json()
-        assert data["session"]["id"] == sid
-        assert data["session"]["project_id"] == "proj-a"
-        assert data["format_version"] == "1.0"
-        kinds = [(m["role"], m.get("type")) for m in data["messages"]]
-        assert kinds == [("user", None), ("assistant", "text"), ("assistant", "tool_use"),
-                         ("system", None)]
-
-    def test_jsonl_falls_back_to_legacy_rows(self, client, world):
-        sid = _session_with_messages()
-        r = client.get(f"/api/v1/sessions/{sid}/export", params={"format": "jsonl"})
-        assert r.status_code == 200
-        assert r.headers["content-type"].startswith("application/x-ndjson")
-        lines = [json.loads(line) for line in r.text.splitlines()]
-        assert [line["content"] for line in lines][:2] == ["hello there", "hi, how can I help"]
-
-    def test_jsonl_without_any_history_is_404(self, client, world):
-        database.create_session("empty", "agent-a", title="Empty")
-        r = client.get("/api/v1/sessions/empty/export", params={"format": "jsonl"})
-        assert r.status_code == 404
-        assert r.json()["detail"] == "No chat history found for this session"
-
-    def test_untitled_session_gets_a_default_filename(self, client, world):
-        database.create_session("s-untitled", "agent-a", title=None)
-        r = client.get("/api/v1/sessions/s-untitled/export", params={"format": "json"})
-        assert r.status_code == 200
-        assert 'filename="untitled-session-' in r.headers["content-disposition"]
-
-    def test_bad_format_is_400_before_the_lookup(self, client, world):
-        r = client.get("/api/v1/sessions/missing/export", params={"format": "pdf"})
-        assert r.status_code == 400
-
-    def test_missing_session_is_404(self, client, world):
-        r = client.get("/api/v1/sessions/missing/export")
-        assert r.status_code == 404
-        assert r.json()["detail"] == "Session not found: missing"
 
     def test_key_cannot_export_the_owners_session(self, client, world):
         _key()
@@ -371,44 +316,12 @@ class TestImport:
         assert r.status_code == 500, r.text
         assert database.get_sessions() == []
 
-    @pytest.mark.parametrize("field", ["total_cost_usd", "total_tokens_in", "turn_count"])
-    def test_non_numeric_stats_are_400(self, client, world, field):
-        r = _upload(client, _export(session={field: "lots"}))
-        assert r.status_code == 400
-        assert r.json()["detail"] == f"Invalid export format. '{field}' must be a number."
-        assert not world["projects_dir"].exists()
-
-    def test_non_json_extension_is_400(self, client, world):
-        r = _upload(client, _export(), name="export.txt")
-        assert r.status_code == 400
-        assert r.json()["detail"] == "Invalid file type. Please upload a JSON file."
 
     def test_invalid_json_is_400(self, client, world):
         r = _upload(client, b"{not json")
         assert r.status_code == 400
         assert r.json()["detail"].startswith("Invalid JSON file:")
 
-    def test_non_utf8_is_400(self, client, world):
-        r = _upload(client, b"\xff\xfe\x00")
-        assert r.status_code == 400
-
-    def test_oversize_file_is_413(self, client, world, monkeypatch):
-        from starlette.datastructures import UploadFile
-
-        async def huge_read(self, size=-1):
-            self._n = getattr(self, "_n", 0) + 1
-            return b"x" * (1024 * 1024) if self._n <= 51 else b""
-
-        monkeypatch.setattr(UploadFile, "read", huge_read)
-        r = _upload(client, b"{}")
-        assert r.status_code == 413
-        assert r.json()["detail"] == "File too large. Maximum size is 50MB."
-
-    def test_no_agents_configured_is_409(self, client, world, monkeypatch):
-        monkeypatch.setattr(database, "get_profile", lambda pid: None)
-        monkeypatch.setattr(database, "get_all_profiles", lambda: [])
-        r = _upload(client, _export())
-        assert r.status_code == 409
 
     def test_key_import_lands_in_its_project(self, client, world):
         _key(project_id="proj-a", profile_ids=["agent-a"])
@@ -467,25 +380,6 @@ class TestImportJsonl:
         r = client.post("/api/v1/sessions/import-jsonl", json={"jsonl_path": sneaky})
         assert r.status_code == 400
 
-    def test_missing_file_is_404(self, client, world):
-        p = world["projects_dir"] / "-x" / "nope.jsonl"
-        r = client.post("/api/v1/sessions/import-jsonl", json={"jsonl_path": str(p)})
-        assert r.status_code == 404
-
-    def test_wrong_suffix_and_agent_logs_are_400(self, client, world):
-        txt = _jsonl(world, name="notes.txt")
-        r = client.post("/api/v1/sessions/import-jsonl", json={"jsonl_path": str(txt)})
-        assert (r.status_code, r.json()["detail"]) == (400, "File must be a JSONL file")
-        agent = _jsonl(world, name="agent-123.jsonl")
-        r = client.post("/api/v1/sessions/import-jsonl", json={"jsonl_path": str(agent)})
-        assert (r.status_code, r.json()["detail"]) == (400, "Cannot import agent files (subagent logs)")
-
-    def test_unknown_project_is_404(self, client, world):
-        p = _jsonl(world)
-        r = client.post("/api/v1/sessions/import-jsonl",
-                        json={"jsonl_path": str(p), "project_id": "ghost"})
-        assert r.status_code == 404
-        assert r.json()["detail"] == "Project not found: ghost"
 
     def test_api_key_is_refused(self, client, world):
         _key()

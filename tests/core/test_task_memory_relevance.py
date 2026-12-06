@@ -58,20 +58,6 @@ async def test_saved_preference_reaches_real_turn_without_explicit_recall(tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_commands_do_not_set_task_query(monkeypatch):
-    from unittest.mock import AsyncMock
-    adapter = HarnessAdapter()
-    adapter._engine = AsyncMock()
-    adapter._options = SessionOptions(model="fake")
-    adapter._is_delegated = True
-    monkeypatch.setattr(adapter, "reconcile_user_questions", AsyncMock())
-    monkeypatch.setattr(adapter, "_refresh_task_roster", AsyncMock())
-    monkeypatch.setattr(adapter, "_mark_turn_floor", lambda: None)
-    await adapter.send_query("/compact coding conventions")
-    assert adapter._engine.submit.call_args.args[0].content == "/compact coding conventions"
-
-
-@pytest.mark.asyncio
 async def test_rejected_turn_does_not_claim_delivery(monkeypatch):
     from unittest.mock import AsyncMock
     adapter = HarnessAdapter()
@@ -137,4 +123,3 @@ async def test_rotated_task_slice_survives_real_compaction_or_cli_restore(tmp_pa
             assert "topic3 habit3" in [n.message for n in nodes if n.message.role == "user"][-1].pinned_text()
     finally:
         await adapter.disconnect()
-

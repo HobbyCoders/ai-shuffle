@@ -143,14 +143,6 @@ async def test_content_codec_forward_compat(tmp_path) -> None:
     assert result.to_dict()["content"][0]["content"][1] == _FUTURE_BLOCK
 
 
-def test_unknown_blocks_round_trip_through_a_message() -> None:
-    for raw in _future_session_messages():
-        once = Message.from_dict(raw).to_dict()
-        assert Message.from_dict(once).to_dict() == once
-    first = Message.from_dict(_future_session_messages()[0]).to_dict()
-    assert first["content"][1] == _FUTURE_BLOCK
-
-
 def test_decoding_does_not_alias_the_stored_dict() -> None:
     stored = json.loads(json.dumps(_FUTURE_BLOCK))
     block = block_from_dict(stored)

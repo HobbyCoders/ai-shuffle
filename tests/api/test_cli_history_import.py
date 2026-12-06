@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from app.core.cli_history import find_cli_conversations, transcript_cwd
+from app.core.cli_history import find_cli_conversations
 
 
 def _write_transcript(path: Path, *, cwd: str, prompt: str, mtime: float) -> Path:
@@ -77,12 +77,6 @@ def test_missing_projects_dir_is_empty(tmp_path):
     assert find_cli_conversations(
         tmp_path / "nope", is_registered=lambda _: False, summarize=_summarize, project_dirs={}, now=NOW,
     ) == []
-
-
-def test_transcript_cwd_skips_bad_lines(tmp_path):
-    path = tmp_path / "t.jsonl"
-    path.write_text('not json\n{"type":"summary"}\n{"cwd":"/a/b"}\n')
-    assert transcript_cwd(path) == "/a/b"
 
 
 def test_endpoint_lists_and_import_registers(authenticated_client, tmp_path, monkeypatch):

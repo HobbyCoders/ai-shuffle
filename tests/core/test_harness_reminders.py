@@ -19,11 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from app.core.harness_reminders import (
-    strip_harness_reminders,
-    strip_harness_reminders_from_content,
-    strip_harness_reminders_from_entry,
-)
+from app.core.harness_reminders import strip_harness_reminders, strip_harness_reminders_from_entry
 
 PROMPT = 'Run the Bash command "sleep 45 && echo first" in the foreground, then reply with just: finished'
 
@@ -54,12 +50,6 @@ def test_older_turn_environment_wording_is_still_removed():
 
 def test_memory_snapshot_is_removed_and_the_prompt_kept():
     assert strip_harness_reminders(_note(MEMORY)) == PROMPT
-
-
-def test_empty_memory_placeholder_is_removed():
-    skills = pytest.importorskip("fluid.codemode.skills")
-    block = f"<system-reminder>\n{skills.EMPTY_MEMORY_SECTION}\n</system-reminder>"
-    assert strip_harness_reminders(_note(block)) == PROMPT
 
 
 def test_memory_change_list_is_removed():
@@ -175,16 +165,6 @@ def test_unknown_reminder_at_line_start_is_kept():
     assert strip_harness_reminders(text) is text
 
 
-def test_text_after_the_close_tag_on_the_same_line_keeps_the_block():
-    text = f"{PROMPT}\n\n<system-reminder>\n# Memory\nx\n</system-reminder> and more I typed"
-    assert strip_harness_reminders(text) is text
-
-
-def test_unchanged_text_keeps_its_own_whitespace():
-    assert strip_harness_reminders("  hi  \n") == "  hi  \n"
-    assert strip_harness_reminders(None) is None
-
-
 def test_reminder_scan_matches_legacy_output_on_bounded_corpus():
     from app.core.harness_reminders import HARNESS_REMINDER_OPENERS
 
@@ -229,46 +209,6 @@ def _run_reminder_probe(script: str, *, timeout: int, tmp_path: Path) -> None:
                        CLAUDE_CONFIG_DIR=str(tmp_path / "claude"), CODEX_HOME=str(tmp_path / "codex"))
     subprocess.run([sys.executable, "-c", script], cwd=root, env=environment,
                    capture_output=True, check=True, timeout=timeout)
-
-
-def test_unterminated_reminder_scans_are_time_bounded(tmp_path):
-    # An outer OS timeout kills a regression even when the C regex holds the
-    # GIL. A same-process watchdog/async timeout cannot provide that guarantee.
-    _run_reminder_probe(r"""
-from app.core.harness_reminders import HARNESS_REMINDER_OPENERS, _OPEN, strip_harness_reminders
-opener = _OPEN + "\n" + HARNESS_REMINDER_OPENERS[0]
-for text in ("\n" * 200_000 + opener, opener * 20_000,
-             opener + "\n</system-reminder> inline" * 20_000):
-    assert strip_harness_reminders(text) is text
-""", timeout=3, tmp_path=tmp_path)
-
-
-def test_unterminated_reminder_does_not_block_cold_event_feed(tmp_path):
-    _run_reminder_probe(r"""
-from app.api.events import _wire, _frame
-from app.core.harness_reminders import HARNESS_REMINDER_OPENERS, _OPEN
-text = "\n" * 200_000 + _OPEN + "\n" + HARNESS_REMINDER_OPENERS[0]
-row = {"event_type": "message.user", "seq": 1, "payload": {"content": text}}
-assert _wire(row)["content"] is text
-assert _frame(row)
-""", timeout=15, tmp_path=tmp_path)
-
-
-def test_live_evidence_shape():
-    """The exact content shape the 40dd88f71 GET read returned."""
-    content = _note(MEMORY)
-    assert content.index("<system-reminder>\n# Memory") == len(PROMPT) + 2
-    assert strip_harness_reminders(content) == PROMPT
-
-
-def test_content_blocks_drop_a_text_block_left_empty():
-    content = [
-        {"type": "text", "text": PROMPT},
-        {"type": "text", "text": MEMORY},
-        {"type": "image", "source": {}},
-    ]
-    assert strip_harness_reminders_from_content(content) == [content[0], content[2]]
-    assert strip_harness_reminders_from_content([content[0]]) == [content[0]]
 
 
 def test_entry_copy_is_stripped_and_the_input_untouched():

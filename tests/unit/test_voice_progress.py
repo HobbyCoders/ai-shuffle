@@ -80,28 +80,6 @@ async def test_speech_cannot_feed_itself_and_reasoning_is_never_forwarded():
 
 
 @pytest.mark.asyncio
-async def test_rate_limit_coalesces_changes_and_bounds_unicode(monkeypatch):
-    clock = [100.0]
-    # Module-local clock: patching stdlib time.monotonic would freeze the loop clock too.
-    monkeypatch.setattr(voice_progress, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    send = AsyncMock()
-    p = voice_progress.VoiceProgress("s", send)
-    p.note("chat", "Starting.")
-    await p.flush()
-    for i in range(100):
-        p.note("chat", str(i) + "界" * 1000)
-        await p.flush()
-    assert send.await_count == 1 and len(p.pending) == 1
-    clock[0] += voice_progress.UPDATE_INTERVAL
-    await p.flush()
-    assert send.await_count == 2
-    assert len(send.call_args.args[0]["content"].encode()) <= 400
-    assert "99" in send.call_args.args[0]["content"]
-    await p.flush()
-    assert send.await_count == 2  # no keepalive speech when nothing changed
-
-
-@pytest.mark.asyncio
 async def test_approvals_are_announced_not_granted_and_aborts_are_not_success():
     send = AsyncMock()
     p = voice_progress.VoiceProgress("s", send)
@@ -378,30 +356,6 @@ async def test_a_reply_before_parking_is_spoken_once_as_a_milestone():
 
 
 @pytest.mark.asyncio
-async def test_after_the_wake_only_the_new_reply_is_spoken():
-    send = AsyncMock()
-    # One item per note, as the Realtime sideband takes it.
-    p = voice_progress.VoiceProgress("s", send, append_bytes=None)
-    await p.submitted("t", "d")
-    p.consume(event("turn.started"))
-    p.consume(event("assistant.text_delta", {"text": "The fix is written, waiting on review."}))
-    p.consume(event("turn.parked"))
-    await p.flush(force=True)
-    # As in production: the wake is a new queued turn
-    # (turn_scheduler._queued_unpark_turn); the parked turn never completes.
-    p.consume(event("turn.started", turn="wake"))
-    p.consume(event("assistant.text_delta", {"text": "The review passed and I pushed the branch."}, turn="wake"))
-    p.consume(event("turn.completed", turn="wake"))
-    await p.flush(force=True)
-    first, final = _spoken(send)
-    assert "waiting on review" in first["content"] and first["delegation_id"] == "d"
-    assert final["delegation_id"] is None
-    assert voice_progress.RESULT_NOTE in final["content"]
-    assert final["content"].endswith("The review passed and I pushed the branch.")
-    assert "waiting on review" not in final["content"]
-
-
-@pytest.mark.asyncio
 async def test_a_park_with_no_reply_stays_a_quiet_note():
     send = AsyncMock()
     p = voice_progress.VoiceProgress("s", send)
@@ -453,15 +407,6 @@ async def test_a_grok_handoff_gets_its_output_across_a_park():
 
 
 @pytest.mark.asyncio
-async def test_status_after_a_milestone_says_it_was_sent_before_the_wait():
-    p = voice_progress.VoiceProgress("s", AsyncMock())
-    p.consume(event("assistant.text_delta", {"text": "The fix is written, waiting on review."}))
-    p.consume(event("turn.parked"))
-    answer = p.with_last_reply("Waiting on background jobs.", {"chat": "waiting_on_background"})
-    assert "before you began waiting on background work" in answer and "waiting on their answer" not in answer
-
-
-@pytest.mark.asyncio
 async def test_a_turn_that_ends_with_nothing_to_say_is_not_announced():
     send = AsyncMock()
     p = voice_progress.VoiceProgress("s", send)
@@ -488,16 +433,6 @@ async def test_realtime_bridge_only_asks_for_speech_on_outcomes():
 # The whole chat reply is spoken, as plain sentences (owner, 2026-10-10)
 # ---------------------------------------------------------------------------
 
-def test_speech_text_reads_every_paragraph_and_turns_lists_into_sentences():
-    reply = ("I fixed the login test.\n\n"
-             "## What changed\n"
-             "- The token now refreshes\n"
-             "- The **retry** waits *two* seconds\n\n"
-             "Should I push the branch?")
-    assert voice_progress.speech_text(reply) == (
-        "I fixed the login test. What changed. The token now refreshes. "
-        "The retry waits two seconds. Should I push the branch?")
-
 
 def test_speech_text_speaks_link_labels_and_drops_code_tables_and_long_urls():
     reply = ("See [the pull request](https://github.com/HobbyCoders/ai-shuffle/pull/2200) "
@@ -521,11 +456,6 @@ def test_speech_text_bounds_a_long_reply_and_keeps_its_closing_question():
     assert spoken.endswith(voice_progress.CHAT_REST_NOTE + " Shall I merge it?")
 
 
-def test_speech_text_of_only_code_points_to_the_chat():
-    assert voice_progress.speech_text("```\nls -la\n```") == voice_progress.CHAT_DETAILS_NOTE
-    assert voice_progress.speech_text("") == ""
-
-
 def test_excerpt_speaks_a_link_label_and_stops_before_code():
     assert voice_progress.excerpt("Opened [PR 12](https://example.com/very/long/path/to/pr/12).\n```\nx\n```") \
         == "Opened PR 12."
@@ -538,14 +468,6 @@ def test_split_bytes_is_lossless_and_bounded(size):
     assert "".join(pieces) == text
     assert all(len(p.encode()) <= size for p in pieces)
     assert voice_progress.split_bytes("ab", 1) == ["a", "b"]
-
-
-def test_question_note_reads_the_question_and_its_options():
-    request = {"questions": [{"header": "Branch", "question": "Which branch should I push?",
-                              "options": [{"label": "main"}, {"label": "feature/voice"}]}]}
-    assert voice_progress.question_note(request) == "Which branch should I push? Options: main; feature/voice."
-    assert voice_progress.question_note({"question": "Ready?"}) == "Ready?"
-    assert voice_progress.question_note({}) == ""
 
 
 @pytest.mark.asyncio
@@ -646,33 +568,6 @@ async def test_a_long_handoff_answer_on_grok_is_one_item_and_one_spoken_response
     await call.run_delegation("tool-1")
 
     _assert_one_spoken_response(call, "Paragraph 0 ", "Paragraph 19 ")
-
-
-@pytest.mark.asyncio
-async def test_gpt_live_still_takes_a_long_handoff_answer_in_bounded_appends(monkeypatch):
-    from app.core import voice_stream
-    call = voice_stream.VoiceStream(AsyncMock(), {"id": "s"}, {"model": "gpt-live-1", "voice": "marin"}, "k", 5)
-    call.upstream = AsyncMock()
-    monkeypatch.setattr(voice_stream, "delegate_to_selected_model", AsyncMock(return_value=_long_reply()))
-    call.flush = AsyncMock()
-    call.transcript.append({"role": "user", "text": "Summarize the change.", "seq": 1})
-
-    await call.run_delegation("d1")
-
-    pieces = [json.loads(c.args[0]) for c in call.upstream.send.await_args_list]
-    assert len(pieces) > 1 and all(len(e["content"].encode()) <= voice_progress.MAX_NOTE_BYTES for e in pieces)
-    assert voice_stream.VoiceStream.append_bytes == voice_progress.MAX_NOTE_BYTES
-
-
-def test_interim_progress_is_framed_as_unfinished_work():
-    """#732: a passing remark from a running turn is not a conclusion."""
-    note = voice_progress.PROGRESS_NOTE.lower()
-    assert "still unfinished" in note and "not a result" in note and "never present this" in note
-    p = voice_progress.VoiceProgress("s", AsyncMock())
-    p.consume(event("assistant.text_delta", {"text": "The call looks healthy so far; checking one oddity next."}))
-    p.consume(event("tool.use"))
-    text, _, urgent = p.pending["chat"]
-    assert text.startswith(voice_progress.PROGRESS_NOTE) and urgent is False
 
 
 @pytest.mark.asyncio

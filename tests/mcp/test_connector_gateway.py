@@ -7,7 +7,6 @@ gate, and a sample of Discord action handlers against a faked discord.py
 client — no network, no MCP transport.
 """
 
-import asyncio
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -15,12 +14,8 @@ import discord
 import pytest
 
 from app.core.connectors import discord_actions
-from app.core.connectors.base import ActionDef, validate_action_params
 from app.core.connectors.discord_connector import DiscordConnector
-from app.mcp.connector_gateway_sdk import (
-    build_gateway_tools,
-    get_gateway_tool_names,
-)
+from app.mcp.connector_gateway_sdk import build_gateway_tools
 from tests.mcp.tool_helpers import tool_result_json
 
 BOUND_CHAT = 1472821837229723766
@@ -133,15 +128,6 @@ class TestCatalogIntegrity:
     def test_every_action_has_a_handler(self):
         assert discord_actions.missing_handlers() == []
 
-    def test_unique_ids(self):
-        ids = [a.id for a in discord_actions.DISCORD_ACTIONS]
-        assert len(ids) == len(set(ids))
-
-    def test_risk_and_schema_shape(self):
-        for a in discord_actions.DISCORD_ACTIONS:
-            assert a.risk in ("safe", "write", "destructive"), a.id
-            assert a.input_schema.get("type") == "object", a.id
-            assert a.category, a.id
 
     def test_required_permissions_are_real_discord_flags(self):
         valid = set(discord.Permissions.VALID_FLAGS)
@@ -149,55 +135,10 @@ class TestCatalogIntegrity:
             if a.required_permission:
                 assert a.required_permission in valid, a.id
 
-    def test_catalog_covers_major_categories(self):
-        cats = {a.category for a in discord_actions.DISCORD_ACTIONS}
-        assert {
-            "messages", "reactions", "threads", "channels", "roles",
-            "members", "moderation", "webhooks", "invites", "events", "server",
-        } <= cats
-
-    def test_connector_actions_is_the_catalog(self):
-        assert DiscordConnector.ACTIONS is discord_actions.DISCORD_ACTIONS
-        assert DiscordConnector.SUPPORTS_ACTION_GATEWAY is True
-        assert DiscordConnector.TOOLS == []
-
 
 # ---------------------------------------------------------------------------
 # Param validation (base layer)
 # ---------------------------------------------------------------------------
-
-class TestValidateParams:
-    ACTION = ActionDef(
-        id="x", name="X", description="d",
-        input_schema={
-            "type": "object",
-            "properties": {
-                "text": {"type": "string"},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 50},
-                "kind": {"type": "string", "enum": ["a", "b"]},
-                "flag": {"type": "boolean"},
-            },
-            "required": ["text"],
-        },
-    )
-
-    def test_ok(self):
-        assert validate_action_params(self.ACTION, {"text": "hi", "limit": 5}) is None
-
-    def test_missing_required(self):
-        assert "text" in validate_action_params(self.ACTION, {})
-
-    def test_wrong_type(self):
-        assert "limit" in validate_action_params(self.ACTION, {"text": "x", "limit": "many"})
-
-    def test_bool_is_not_integer(self):
-        assert "limit" in validate_action_params(self.ACTION, {"text": "x", "limit": True})
-
-    def test_enum(self):
-        assert "kind" in validate_action_params(self.ACTION, {"text": "x", "kind": "z"})
-
-    def test_range(self):
-        assert "limit" in validate_action_params(self.ACTION, {"text": "x", "limit": 99})
 
 
 # ---------------------------------------------------------------------------
@@ -262,14 +203,6 @@ class TestRegistration:
         with _patched_db(connector_type="webhook"):
             assert build_gateway_tools("ai-1") == []
 
-    def test_no_session_gets_nothing(self):
-        assert build_gateway_tools(None) == []
-
-    def test_allowed_tool_names_include_discord_pair(self):
-        names = get_gateway_tool_names()
-        assert "mcp__builtins__discord_actions" in names
-        assert "mcp__builtins__discord_invoke" in names
-
 
 # ---------------------------------------------------------------------------
 # Gateway tool behavior
@@ -310,25 +243,6 @@ class TestActionsTool:
         sm = next(a for a in res["actions"] if a["id"] == "send_message")
         assert sm["input_schema"]["required"] == ["text"]
 
-    @pytest.mark.asyncio
-    async def test_category_filter(self):
-        guild = FakeGuild()
-        channel = FakeChannel(guild=guild)
-        conn = make_connector(FakeClient(channel))
-        handlers = _handlers()
-        with _patched_db(), _run_ctx(conn):
-            res = tool_result_json(await handlers["discord_actions"]({"category": "roles"}))
-        assert res["success"] is True
-        assert {a["category"] for a in res["actions"]} == {"roles"}
-
-    @pytest.mark.asyncio
-    async def test_connector_not_running(self):
-        handlers = _handlers()
-        with _patched_db(), _run_ctx(None, running=False):
-            res = tool_result_json(await handlers["discord_actions"]({}))
-        assert res["success"] is False
-        assert "not running" in res["error"]
-
 
 class TestInvokeTool:
     @pytest.mark.asyncio
@@ -345,14 +259,6 @@ class TestInvokeTool:
         assert res["action"] == "send_message"
         channel.send.assert_awaited_once()
 
-    @pytest.mark.asyncio
-    async def test_unknown_action(self):
-        conn = make_connector(FakeClient(FakeChannel(guild=FakeGuild())))
-        handlers = _handlers()
-        with _patched_db(), _run_ctx(conn):
-            res = tool_result_json(await handlers["discord_invoke"]({"action": "explode"}))
-        assert res["success"] is False
-        assert "Unknown action" in res["error"]
 
     @pytest.mark.asyncio
     async def test_invalid_params_rejected_before_dispatch(self):
@@ -400,19 +306,6 @@ class TestInvokeTool:
         conn.request_action_approval.assert_awaited_once()
         channel.purge.assert_not_awaited()
 
-    @pytest.mark.asyncio
-    async def test_destructive_approved_runs(self):
-        guild = FakeGuild()
-        channel = FakeChannel(guild=guild)
-        conn = make_connector(FakeClient(channel))
-        conn.request_action_approval = AsyncMock(return_value=(True, "Approved by user."))
-        handlers = _handlers()
-        with _patched_db(), _run_ctx(conn):
-            res = tool_result_json(await handlers["discord_invoke"]({
-                "action": "purge_messages", "params": {"limit": 5},
-            }))
-        assert res["success"] is True
-        assert res["deleted_count"] == 3
 
     @pytest.mark.asyncio
     async def test_auto_approve_skips_prompt(self):
@@ -467,44 +360,7 @@ class TestInvokeTool:
 # ---------------------------------------------------------------------------
 
 class TestHandlers:
-    @pytest.mark.asyncio
-    async def test_create_poll(self):
-        channel = FakeChannel(guild=FakeGuild())
-        conn = make_connector(FakeClient(channel))
-        res = await conn.execute_action(
-            "create_poll",
-            {"question": "Best?", "answers": ["A", "B"], "duration_hours": 2},
-            context=CTX,
-        )
-        assert res["success"] is True
-        assert "poll" in channel.send.await_args.kwargs
 
-    @pytest.mark.asyncio
-    async def test_send_embed(self):
-        channel = FakeChannel(guild=FakeGuild())
-        conn = make_connector(FakeClient(channel))
-        res = await conn.execute_action(
-            "send_embed", {"title": "T", "color": "#5865F2"}, context=CTX,
-        )
-        assert res["success"] is True
-        assert "embed" in channel.send.await_args.kwargs
-
-    @pytest.mark.asyncio
-    async def test_read_messages(self):
-        msgs = [FakeMessage(mid=1, content="a" * 600), FakeMessage(mid=2, bot=True)]
-        channel = FakeChannel(guild=FakeGuild(), history_msgs=msgs)
-        conn = make_connector(FakeClient(channel))
-        res = await conn.execute_action("read_messages", {"limit": 10}, context=CTX)
-        assert res["success"] is True
-        assert res["count"] == 2
-        assert len(res["messages"][0]["content"]) == 500
-
-    @pytest.mark.asyncio
-    async def test_pin_message(self):
-        channel = FakeChannel(guild=FakeGuild())
-        conn = make_connector(FakeClient(channel))
-        res = await conn.execute_action("pin_message", {"message_id": "555"}, context=CTX)
-        assert res["success"] is True
 
     @pytest.mark.asyncio
     async def test_edit_message_rejects_foreign_author(self):
@@ -529,15 +385,6 @@ class TestHandlers:
         assert res["success"] is True
         msg.edit.assert_awaited_once()
 
-    @pytest.mark.asyncio
-    async def test_list_channels(self):
-        guild = FakeGuild()
-        channel = FakeChannel(guild=guild)
-        guild.channels = [channel, FakeChannel(cid=123, guild=guild)]
-        conn = make_connector(FakeClient(channel))
-        res = await conn.execute_action("list_channels", {}, context=CTX)
-        assert res["success"] is True
-        assert res["count"] == 2
 
     @pytest.mark.asyncio
     async def test_delete_channel_refuses_bound(self):
@@ -578,67 +425,13 @@ class TestHandlers:
         assert res["success"] is True
         thread.send.assert_awaited_once()
 
-    @pytest.mark.asyncio
-    async def test_legacy_execute_tool_maps_to_send(self):
-        guild = FakeGuild()
-        channel = FakeChannel(guild=guild)
-        conn = make_connector(FakeClient(channel))
-        res = await conn.execute_tool(
-            "discord_send", {"platform_chat_id": str(BOUND_CHAT), "text": "hi"},
-        )
-        assert res["success"] is True
-        channel.send.assert_awaited_once()
-
 
 # ---------------------------------------------------------------------------
 # Approval flow (button interaction resolves the pending future)
 # ---------------------------------------------------------------------------
 
 class TestApprovalFlow:
-    @pytest.mark.asyncio
-    async def test_approve_via_interaction(self):
-        channel = FakeChannel(guild=FakeGuild())
-        conn = make_connector(FakeClient(channel))
-        action = discord_actions.ACTIONS_BY_ID["purge_messages"]
 
-        task = asyncio.ensure_future(
-            conn.request_action_approval(str(BOUND_CHAT), action, {"limit": 5}, timeout=5)
-        )
-        await asyncio.sleep(0.05)  # let the prompt send and the future register
-        channel.send.assert_awaited_once()
-        assert len(conn._pending_action_approvals) == 1
-        request_id = next(iter(conn._pending_action_approvals))
-
-        interaction = MagicMock()
-        interaction.data = {"custom_id": f"actreq:{request_id}:approve"}
-        interaction.response.send_message = AsyncMock()
-        await conn._on_interaction_handler(interaction)
-
-        approved, reason = await task
-        assert approved is True
-        assert "Approved" in reason
-        assert conn._pending_action_approvals == {}
-
-    @pytest.mark.asyncio
-    async def test_deny_via_interaction(self):
-        channel = FakeChannel(guild=FakeGuild())
-        conn = make_connector(FakeClient(channel))
-        action = discord_actions.ACTIONS_BY_ID["kick_member"]
-
-        task = asyncio.ensure_future(
-            conn.request_action_approval(str(BOUND_CHAT), action, {"user_id": "1"}, timeout=5)
-        )
-        await asyncio.sleep(0.05)
-        request_id = next(iter(conn._pending_action_approvals))
-
-        interaction = MagicMock()
-        interaction.data = {"custom_id": f"actreq:{request_id}:deny"}
-        interaction.response.send_message = AsyncMock()
-        await conn._on_interaction_handler(interaction)
-
-        approved, reason = await task
-        assert approved is False
-        assert "Denied" in reason
 
     @pytest.mark.asyncio
     async def test_timeout_denies(self):

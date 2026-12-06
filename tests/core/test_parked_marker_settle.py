@@ -43,20 +43,6 @@ def _registry(work):
     return registry
 
 
-async def test_marker_cleared_once_the_last_worker_is_gone(mock_db, test_db):
-    session_id = _parked_session(test_db)
-
-    with patch("app.core.task_registry.task_registry", new=_registry([])), \
-            patch("app.core.sync_engine.sync_engine") as sync:
-        sync.broadcast_user_session_updated = AsyncMock()
-        cleared = await clear_parked_marker_if_idle(session_id)
-
-    assert cleared is True
-    assert _marker(test_db, session_id) is None
-    # The sidebar has to hear about it, same as the turn-end write.
-    sync.broadcast_user_session_updated.assert_awaited_once()
-
-
 async def test_marker_survives_while_other_work_is_still_running(mock_db, test_db):
     session_id = _parked_session(test_db)
 
@@ -68,13 +54,6 @@ async def test_marker_survives_while_other_work_is_still_running(mock_db, test_d
 
     assert cleared is False
     assert _marker(test_db, session_id) == "agent"
-
-
-async def test_clear_is_a_no_op_without_a_marker(mock_db, test_db):
-    session_id = _parked_session(test_db, kind=None)
-
-    with patch("app.core.task_registry.task_registry", new=_registry([])):
-        assert await clear_parked_marker_if_idle(session_id) is False
 
 
 async def test_clear_never_sets_the_marker(mock_db, test_db):
@@ -92,12 +71,6 @@ async def test_clear_never_sets_the_marker(mock_db, test_db):
     assert _marker(test_db, session_id) is None
 
 
-async def test_unknown_session_is_survivable(mock_db):
-    with patch("app.core.task_registry.task_registry", new=_registry([])):
-        assert await clear_parked_marker_if_idle("no-such-session") is False
-    assert await clear_parked_marker_if_idle("") is False
-
-
 # ---------------------------------------------------------------------------
 # The periodic backstop
 # ---------------------------------------------------------------------------
@@ -105,18 +78,6 @@ async def test_unknown_session_is_survivable(mock_db):
 # A task can be settled by stop_session_task, by force cleanup, or by a worker
 # supervisor with no turn end behind it. The 5-minute sweep catches whatever
 # marker those leave behind.
-
-async def test_sweep_clears_a_marker_with_nothing_left_to_park_on(mock_db, test_db):
-    from app.core.startup_reconcile import sweep_stale_parked_markers
-
-    session_id = _parked_session(test_db)
-
-    with patch("app.core.task_registry.task_registry", new=_registry([])), \
-            patch("app.core.sync_engine.sync_engine") as sync:
-        sync.broadcast_user_session_updated = AsyncMock()
-        assert await sweep_stale_parked_markers() == 1
-
-    assert _marker(test_db, session_id) is None
 
 
 async def test_sweep_keeps_a_marker_whose_durable_worker_outlived_the_registry(

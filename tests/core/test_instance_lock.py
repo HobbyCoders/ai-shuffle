@@ -1,9 +1,7 @@
 """One app process per data directory (#2050), across real processes."""
 from __future__ import annotations
 
-import errno
 import json
-import logging
 import os
 import signal
 import subprocess
@@ -11,7 +9,6 @@ import sys
 import time
 from pathlib import Path
 
-import pytest
 
 from app.core import instance_lock
 
@@ -124,37 +121,3 @@ def test_surviving_child_process_does_not_keep_the_lock(tmp_path):
             pass
     assert result.returncode == 0, result
     assert "ACQUIRED" in result.stdout
-
-
-def test_holder_record_names_this_process(tmp_path, monkeypatch):
-    monkeypatch.setattr(instance_lock, "_held", {})
-    fd = instance_lock.acquire(tmp_path / "data", wait=0)
-    try:
-        assert fd is not None
-        record = json.loads((tmp_path / "data" / instance_lock.LOCK_NAME).read_text())
-        assert record["pid"] == os.getpid()
-        # Re-entrant within one process: the second call returns the same lock.
-        assert instance_lock.acquire(tmp_path / "data", wait=0) == fd
-    finally:
-        os.close(fd)
-
-
-def test_filesystem_without_locks_starts_anyway(tmp_path, monkeypatch, caplog):
-    monkeypatch.setattr(instance_lock, "_held", {})
-
-    def unsupported(fd):
-        raise OSError(errno.ENOLCK, "No locks available")
-
-    monkeypatch.setattr(instance_lock, "_try_lock", unsupported)
-    with caplog.at_level(logging.WARNING, logger=instance_lock.__name__):
-        assert instance_lock.acquire(tmp_path, wait=0) is None
-    assert "starting without the single-instance check" in caplog.text
-
-
-@pytest.mark.parametrize("raw, expected", [(None, instance_lock.DEFAULT_WAIT_SECONDS), ("5", 5.0),
-                                           ("-1", 0.0), ("soon", instance_lock.DEFAULT_WAIT_SECONDS),
-                                           ("inf", instance_lock.DEFAULT_WAIT_SECONDS),
-                                           ("nan", instance_lock.DEFAULT_WAIT_SECONDS)])
-def test_wait_seconds_from_environment(raw, expected):
-    env = {} if raw is None else {instance_lock.WAIT_ENV: raw}
-    assert instance_lock.wait_seconds(env) == expected

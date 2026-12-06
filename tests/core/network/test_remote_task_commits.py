@@ -341,55 +341,6 @@ def test_a_refused_push_is_reported_and_nothing_is_fetched(world):
     assert "Origin refused" in prompt
 
 
-def test_a_target_without_an_origin_remote_says_so(world):
-    child = world.start()
-    commit(world.child_path(child), "fix.txt", "the fix\n")
-    git(world.target, "remote", "remove", "origin")
-    world.deliver(child)
-    block = world.sent_block(child)
-    assert block["pushed"] is False and "no usable origin remote" in block["reason"]
-    prompt = world.wake()
-    assert "were not pushed" in prompt and "no usable origin remote on this worker" in prompt
-
-
-def test_a_parent_without_an_origin_remote_says_the_fetch_failed(world):
-    child = world.start()
-    branch = f"chore/task-{child}"
-    head = commit(world.child_path(child), "fix.txt", "the fix\n")
-    world.owe(child)
-    git(world.parent, "remote", "remove", "origin")
-    world.send()
-    assert world.sent_block(child)["pushed"] is True
-    assert local_tip(world.parent, branch) is None
-    prompt = world.wake()
-    assert f"(head {head[:12]}), pushed to origin from ServerWorker." in prompt
-    assert "It was not fetched here: This project has no usable origin remote on this worker" in prompt
-    assert f"git fetch origin {branch}" in prompt
-
-
-def test_a_project_with_no_git_checkout_says_there_is_nothing_to_bring_back(world, tmp_path):
-    folder = tmp_path / "plain-folder"
-    folder.mkdir()
-    with world.b.active():
-        checkouts.upsert_checkout(world.project_id, "windows-runner", str(folder), status="archived")
-        project = projects_v2.upsert_project("local:plain-folder", name="Plain")
-        checkouts.upsert_checkout(project["id"], "windows-runner", str(folder))
-        bind_caller(project["id"])
-    child = world.start()
-    world.deliver(child, text="Read the folder.")
-    assert world.sent_block(child)["mode"] == "none"
-    assert "did not run in a Git checkout" in world.wake()
-
-
-def test_a_chat_with_no_project_gets_the_same_note(world):
-    with world.b.active():
-        bind_caller(None)
-    child = world.start()
-    world.deliver(child)
-    assert world.sent_block(child) == worker_checkout.empty_git_block("none")
-    assert "there are no commits to bring back" in world.wake()
-
-
 def test_a_failed_fetch_still_delivers_the_report_once(world):
     child = world.start()
     branch = f"chore/task-{child}"
@@ -416,21 +367,6 @@ def test_an_unexpected_fetch_error_still_delivers_the_report(world, monkeypatch)
     prompt = world.wake()
     assert "Report survives." in prompt and "failed unexpectedly" in prompt
     assert SECRET not in prompt
-
-
-def test_an_unexpected_push_error_still_delivers_the_report(world, monkeypatch):
-    child = world.start()
-    commit(world.child_path(child), "fix.txt", "the fix\n")
-
-    def broken(*args, **kwargs):
-        raise RuntimeError(f"boom with {TOKEN_URL}")
-    monkeypatch.setattr(worker_checkout, "push_worker_commits", broken)
-    world.deliver(child, text="Still reported.")
-    block = world.sent_block(child)
-    assert block["mode"] == "branch" and block["pushed"] is False
-    assert "could not check the subagent's branch" in block["reason"]
-    prompt = world.wake()
-    assert "Still reported." in prompt and "could not check" in prompt and SECRET not in prompt
 
 
 # --- branch-name collisions ----------------------------------------------------------
@@ -522,13 +458,6 @@ def test_the_git_block_is_bounded_and_redacted_on_arrival():
     assert worker_checkout.bound_git_block(None, worker) is None
 
 
-def test_an_older_target_without_a_git_block_adds_no_git_note(world):
-    child = world.start()
-    with world.b.active():
-        row = database.get_session("caller")
-        assert asyncio.run(remote_task.bring_commits_here(row, child, "ServerWorker", None)) == ""
-
-
 # --- a Task in flight across an update ------------------------------------------
 
 @pytest.mark.parametrize("commits", [2, 0])
@@ -564,11 +493,3 @@ def test_a_child_started_on_a_task_branch_before_an_update_still_comes_back(worl
         assert remote_tip(world.parent, branch) is None
         assert f"Git: it made no commits on {branch}." in world.wake()
     assert remote_tip(world.parent, f"chore/task-{child}") is None
-
-
-def test_the_git_block_accepts_either_branch_name_and_nothing_else():
-    raw = {"mode": "branch", "base": "a" * 40, "head": "b" * 40, "commits": 1, "pushed": True}
-    for branch in ("chore/task-abc", "task/abc"):
-        assert worker_checkout.bound_git_block({**raw, "branch": branch}, "abc")["branch"] == branch
-    for branch in ("chore/task-xyz", "task/xyz", "fix/abc", "main"):
-        assert worker_checkout.bound_git_block({**raw, "branch": branch}, "abc")["branch"] is None

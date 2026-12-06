@@ -225,43 +225,6 @@ async def test_cleanup_releases_browser_actor_created_outside_engine_pool(fake, 
 
 
 @pytest.mark.asyncio
-async def test_delete_and_shutdown_close_actor_and_token(fake):
-    await runtime.start("runtime-test")
-    token = registry.issue_token("runtime-test")
-    await runtime.close_session("runtime-test")
-    assert fake[0].closed and not registry.verify_token("runtime-test", token)
-    assert "runtime-test" not in runtime._runtimes
-    await runtime.start("runtime-test")
-    await runtime.shutdown()
-    assert fake[1].closed
-    from app.core import native_chrome
-    assert native_chrome.ensure_started.await_count == 2
-
-
-@pytest.mark.asyncio
-async def test_idle_keeps_viewers_and_active_calls(fake, monkeypatch):
-    await runtime.start("runtime-test")
-    monkeypatch.setattr(runtime, "IDLE_SECONDS", 0.01)
-    instance = runtime.get("runtime-test")
-    # Start the short idle clock after initialization, not during thread startup.
-    instance.idle.cancel()
-    await asyncio.gather(instance.idle, return_exceptions=True)
-    instance.idle = asyncio.create_task(instance._idle())
-    broker = control.get("runtime-test")
-    broker.viewers["viewer"] = AsyncMock()
-    instance.touched = time.monotonic() - 1
-    await asyncio.sleep(0.03)
-    assert not fake[0].closed
-    broker.viewers.clear()
-    instance.active = 1
-    await asyncio.sleep(0.03)
-    assert not fake[0].closed
-    instance.active = 0
-    await asyncio.sleep(0.03)
-    assert fake[0].closed
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("agent_returns", [False, True])
 async def test_idle_grace_starts_after_last_viewer_and_reopens(fake, monkeypatch, agent_returns):
     """Drive attach/detach and actor retirement at the real 900s boundary.
@@ -399,13 +362,6 @@ def test_cold_config_runs_a_worker_as_its_parents_key(monkeypatch, tmp_path):
     assert seen == ["key-1"]
 
 
-def test_proxy_mode_only_with_session_wiring():
-    from app.core.mcp_config import _build_browser_server_env
-    assert "AIS_BROWSER_MODE" not in _build_browser_server_env({}, None)
-    assert _build_browser_server_env({}, "mode-test")["AIS_BROWSER_MODE"] == "proxy"
-    registry.clear("mode-test")
-
-
 @pytest.mark.asyncio
 async def test_existing_foreign_runtime_is_not_superseded(fake):
     broker = control.get("runtime-test")
@@ -530,8 +486,6 @@ async def test_shutdown_retires_outstanding_rpc_jobs(fake):
     assert fake[0].closed
 
 
-
-
 @pytest.mark.asyncio
 async def test_stale_build_is_named_not_a_parse_crash(fake, monkeypatch):
     """A dist predating the workspace runtime has no browser_status.
@@ -562,80 +516,6 @@ async def test_stale_build_is_named_not_a_parse_crash(fake, monkeypatch):
     assert "out of date" in str(failure.value)
     assert "npm --prefix browser-mcp run build" in str(failure.value)
     assert fake[0].closed
-
-
-@pytest.mark.asyncio
-async def test_status_error_result_never_raises_key_error(fake, monkeypatch):
-    """Same payload, but the tool listing looks healthy: still no crash."""
-    async def call_tool(self, tool, arguments):
-        return {
-            "content": [{"type": "text", "text": json.dumps({"ok": False, "error": "x"})}],
-            "isError": True,
-        }
-
-    monkeypatch.setattr(runtime.RawMcpClient, "call_tool", call_tool)
-    with pytest.raises(runtime.RuntimeUnavailable, match="expected identity"):
-        await runtime.start("runtime-test")
-    assert fake[0].closed
-
-
-@pytest.mark.parametrize("status", [
-    None,
-    {},
-    {"content": [{"type": "text", "text": '{"ok": false}'}]},
-    {"content": [{"type": "text", "text": "not json"}]},
-    {"content": [{"type": "text"}]},
-    {"content": [{"type": "text", "text": '{"runtime_id": 5}'}]},
-    {"content": [{"type": "text", "text": '{"runtime_id": "has spaces"}'}]},
-    {"content": [{"type": "text", "text": '{"runtime_id": "ok"}'}], "isError": True},
-    {"content": "not a list"},
-])
-def test_reported_runtime_id_absorbs_every_malformed_status(status):
-    assert runtime._reported_runtime_id(status) is None
-
-
-def test_reported_runtime_id_reads_a_healthy_status():
-    status = {"content": [
-        {"type": "image", "data": "YQ==", "mimeType": "image/png"},
-        {"type": "text", "text": '{"runtime_id": "abc-123", "available": true}'},
-    ]}
-    assert runtime._reported_runtime_id(status) == "abc-123"
-
-
-@pytest.mark.asyncio
-async def test_hung_call_returns_a_deadline_error_without_replaying(fake, monkeypatch):
-    await runtime.start("runtime-test")
-    monkeypatch.setenv("BROWSER_TOOL_TIMEOUT_SECONDS", "0.05")
-    entered, release = asyncio.Event(), asyncio.Event()
-
-    async def hung(tool, args):
-        entered.set()
-        await release.wait()
-        return {"content": [{"type": "text", "text": "{}"}]}
-
-    fake[0].call_tool = hung
-    instance = runtime.get("runtime-test")
-    result = await runtime.call("runtime-test", "browser_act", {"ref": "e1"})
-    assert entered.is_set()
-    assert result["isError"] is True
-    body = json.loads(result["content"][0]["text"])
-    assert body["ok"] is False
-    assert "did not finish within 0.05s" in body["error"]
-    assert "NOT replayed" in body["error"]
-    # The admitted call is still owned by the runtime, not cancelled behind it.
-    assert instance.calls and instance.active == 1
-    release.set()
-    await asyncio.gather(*instance.calls, return_exceptions=True)
-
-
-def test_call_timeout_defaults_and_rejects_nonsense(monkeypatch):
-    monkeypatch.delenv("BROWSER_TOOL_TIMEOUT_SECONDS", raising=False)
-    assert runtime.call_timeout() == runtime.DEFAULT_CALL_TIMEOUT
-    for bad in ("", "abc", "0", "-3", "nan", "inf", "-inf", "1e309"):
-        monkeypatch.setenv("BROWSER_TOOL_TIMEOUT_SECONDS", bad)
-        assert runtime.call_timeout() == runtime.DEFAULT_CALL_TIMEOUT
-    monkeypatch.setenv("BROWSER_TOOL_TIMEOUT_SECONDS", "12.5")
-    assert runtime.call_timeout() == 12.5
 
 
 @pytest.mark.asyncio

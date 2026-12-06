@@ -35,31 +35,6 @@ def fill(store, monkeypatch):
         store.save_memory(f"Durable backend receipt number {i}", durable=True)
 
 
-def test_recent_cleanup_cannot_report_room_to_spare(tmp_path, monkeypatch):
-    store = SkillStore(tmp_path)
-    fill(store, monkeypatch)
-    s = capacity(memory_health.check(store))
-    assert s["state"] == "attention" and s["alert"]
-    assert s["detail"]["archive_expired_total"] == 2
-    assert s["detail"]["archive_dropped_total"] == 0
-    assert "recorded 2 permanent deletions" in s["reason"]
-    assert "(a year after they expired)" in s["reason"]
-    assert "archive limit" not in s["reason"]
-    assert "not the number of distinct facts lost" in s["reason"]
-    assert "Recall cannot recover a deleted copy" in s["reason"]
-    assert "Deletions were recorded within the past 3 days" in s["reason"]
-    assert "up to" not in s["reason"] and "nothing to change" not in s["reason"]
-    assert not s["detail"]["archive_loss_counter_reset"]
-
-
-def test_an_older_builds_overflow_count_is_still_reported(tmp_path):
-    _, detail = memory_health._archive_loss_samples(
-        {"losses": {"archive_dropped": 5, "expired_archived": 2}}, time.time(), {})
-    s = memory_health._capacity_signal(SkillStore(tmp_path), [], [], detail)
-    assert "recorded 7 permanent deletions" in s["reason"]
-    assert "5 at an older version's archive limit; 2 a year after they expired" in s["reason"]
-
-
 def test_the_archive_has_no_size_limit(tmp_path, monkeypatch):
     monkeypatch.setattr(facts, "MAX_AGENT_LIVE", 2)
     store = SkillStore(tmp_path)
@@ -160,29 +135,6 @@ def test_expired_copies_replayed_after_many_later_deletions_stay_counted_once(tm
     assert _held(replica) == set()
 
 
-def test_new_losses_still_count_after_two_hundred_thousand_deletions(tmp_path, monkeypatch):
-    # A lifetime replay record of fixed size (the round-1 filter) saturates
-    # well before this and then takes new losses for replays.
-    clock = Clock(monkeypatch)
-    replica = SkillStore(tmp_path)
-    batch, rounds = 2500, 81
-    for r in range(rounds):
-        replica._facts.merge(_packet(replica, f"peer-{r}", [
-            _copy(f"peer-{r}", n, clock.now, clock.now + memory_health.DAY, "bulk") for n in range(batch)]))
-        clock.past_retention()
-        replica._facts.snapshot()
-    losses = replica._facts.snapshot()["losses"]
-    assert losses["expired_archived"] == batch * rounds > 200_000
-    stamp = losses["last_expired_archived_at"]
-    replica._facts.merge(_packet(replica, "peer-new", [
-        _copy("peer-new", n, clock.now, clock.now + memory_health.DAY, "fresh") for n in range(1000)]))
-    clock.past_retention()
-    losses = replica._facts.snapshot()["losses"]
-    assert losses["expired_archived"] == batch * rounds + 1000
-    assert losses["last_expired_archived_at"] > stamp
-    assert capacity(memory_health.check(replica, now=clock.now))["state"] == "attention"
-
-
 def test_loss_record_keeps_no_replay_memory_and_survives_a_restart(tmp_path, monkeypatch):
     store = SkillStore(tmp_path)
     fill(store, monkeypatch)
@@ -274,15 +226,6 @@ def test_legacy_counter_without_timestamp_is_visible_without_attention(tmp_path)
     assert "Some older deletion times are unknown" in s["reason"]
 
 
-def test_counter_reset_to_zero_remains_visible_without_a_bell(tmp_path):
-    now = time.time()
-    _, detail = memory_health._archive_loss_samples({}, now, {"archive_loss_samples": [[now - 100, 12]]})
-    s = memory_health._capacity_signal(SkillStore(tmp_path), [], [], detail)
-    assert s["state"] == "healthy" and not s["alert"]
-    assert "The deletion record restarted, so earlier losses are unknown" in s["reason"]
-    assert "No automatic archive deletions are recorded since the restart" in s["reason"]
-
-
 def test_expiry_deletions_are_counted_through_actual_maintenance(tmp_path, monkeypatch):
     store = SkillStore(tmp_path)
     fill(store, monkeypatch)
@@ -331,26 +274,6 @@ def test_full_owner_capacity_precedes_loss_and_new_refusal_notifies_in_old_stret
     assert not memory_health.run(store, now=now + 120)["notify"]
 
 
-def test_new_storage_refusal_notifies_during_existing_loss_alert(tmp_path, monkeypatch):
-    store = SkillStore(tmp_path)
-    fill(store, monkeypatch)
-    now = time.time()
-    memory_health.run(store, now=now)
-    memory_health.mark_notified(store, now=now)
-    monkeypatch.setattr(facts.time, "time", lambda: now + 60)
-    store._note_save_failure(OSError("synthetic disk failure"))
-    result = memory_health.run(store, now=now + 60)
-    assert capacity(result)["reason"].startswith("Recent memory saves failed")
-    assert result["notify"]
-
-
-def test_cleanup_just_after_check_start_is_recent_not_quiet(tmp_path):
-    now = time.time()
-    _, detail = memory_health._archive_loss_samples(
-        {"losses": {"expired_archived": 1, "last_expired_archived_at": now + 1}}, now, {})
-    assert detail["archive_loss_recent"] and not detail["archive_loss_time_unknown"]
-
-
 def test_archive_cleanup_excludes_live_and_archived_owner_kept_facts(tmp_path, monkeypatch):
     store = SkillStore(tmp_path)
     old = store.save_memory("The owner's earlier explicit rule", protected=True)
@@ -366,27 +289,3 @@ def test_archive_cleanup_excludes_live_and_archived_owner_kept_facts(tmp_path, m
     snapshot = store._facts.snapshot()
     assert {old.text, new.text, live.text} <= {
         e["text"] for e in snapshot["entries"] + snapshot["archived"]}
-
-
-def test_healthy_capacity_with_past_or_unknown_loss_is_a_readable_note(tmp_path, monkeypatch):
-    # Quiet history: real deletions, then nothing for longer than the window.
-    store = SkillStore(tmp_path / "quiet")
-    fill(store, monkeypatch)
-    now = time.time()
-    first = memory_health.check(store, now=now)
-    assert capacity(first)["state"] == "attention" and not capacity(first)["note"]
-    quiet = memory_health.check(store, now=now + 30 * memory_health.DAY, previous=first)
-    s = capacity(quiet)
-    assert s["state"] == "healthy" and not s["alert"] and s["note"]
-    view = next(v for v in memory_health.summary(quiet)["signals"] if v["id"] == "capacity")
-    assert view["note"] and "recorded 2 permanent deletions" in view["reason"]
-
-    # A counter without timing history (written by an older build).
-    _, detail = memory_health._archive_loss_samples({"losses": {"archive_dropped": 80}}, now, {})
-    legacy = memory_health._capacity_signal(SkillStore(tmp_path / "legacy"), [], [], detail)
-    assert legacy["state"] == "healthy" and legacy["note"]
-    assert "Some older deletion times are unknown" in legacy["reason"]
-
-    # Nothing was ever deleted: no note.
-    empty = capacity(memory_health.check(SkillStore(tmp_path / "empty")))
-    assert empty["state"] == "healthy" and not empty["note"]

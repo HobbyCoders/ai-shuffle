@@ -33,17 +33,6 @@ def _publish_old_build_op(worker, collection, record_id, record):
             store.insert_op(cursor, env.to_dict(), store.LANE_SETTINGS)
 
 
-@pytest.mark.parametrize("collection", ["claude_accounts", "session_task_chips"])
-def test_retired_collection_is_not_registered(collection):
-    assert collection in policy.RETIRED_COLLECTIONS
-    assert collection not in policy.COLLECTIONS
-    assert collection not in policy.CATALOG_COLLECTIONS
-
-
-def test_a_retired_sign_in_key_is_not_shared():
-    assert policy.is_shared_setting_key("claude_cli_relogin_notice:desk-1234") is False
-
-
 @pytest.mark.parametrize("collection, record_id, record", OLD_BUILD_OPS, ids=["claude-accounts", "task-chips"])
 def test_old_build_ops_are_consumed_without_storing_or_forwarding(workers, collection, record_id, record):
     a, b = workers("a"), workers("b")

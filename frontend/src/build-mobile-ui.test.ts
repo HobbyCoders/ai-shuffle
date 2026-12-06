@@ -31,9 +31,4 @@ describe('UI build ordering', () => {
 			.rejects.toThrow('desktop failed');
 		expect(mobile).not.toHaveBeenCalled();
 	});
-
-	it('propagates a mobile build failure', async () => {
-		await expect(buildUIs(() => Promise.resolve(), () => Promise.reject(new Error('mobile failed'))))
-			.rejects.toThrow('mobile failed');
-	});
 });

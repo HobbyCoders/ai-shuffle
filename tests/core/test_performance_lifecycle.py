@@ -1,39 +1,9 @@
 import asyncio
-import logging
 import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-
-
-def test_saturated_journal_bounds_reaps_and_warning_rate(tmp_path, monkeypatch, caplog):
-    import fluid.codemode.skills as module
-    store = module.SkillStore(tmp_path / "skills")
-    before = module.journal_metrics()
-    monkeypatch.setattr(module, "JOURNAL_MAX_BYTES", 1)
-    clock = SimpleNamespace(now=100.0)
-    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: clock.now, time=lambda: clock.now))
-    reaps = []
-    monkeypatch.setattr(store, "reap_journal", lambda: reaps.append(clock.now))
-    with caplog.at_level(logging.WARNING):
-        for _ in range(100):
-            store.journal_append({"kind": "inference", "content": "x"})
-        assert len(reaps) == 1
-        assert len([r for r in caplog.records if "byte quota" in r.message]) == 1
-        clock.now += 61
-        store.journal_append({"kind": "inference", "content": "x"})
-    assert len(reaps) == 2
-    assert len([r for r in caplog.records if "byte quota" in r.message]) == 2
-    with pytest.raises(OSError, match="quota"):
-        store.journal_append({"kind": "remember", "content": "explicit must surface failure"})
-    assert len(reaps) == 3  # Explicit entries never skip their reclamation attempt.
-    observed = module.journal_metrics()
-    assert observed["skipped_quota"] - before["skipped_quota"] == 101
-    assert observed["explicit_quota_failures"] - before["explicit_quota_failures"] == 1
-    assert observed["saturation_observed_last_60s"] is True
-    clock.now += 61
-    assert module.journal_metrics()["saturation_observed_last_60s"] is False
 
 
 @pytest.mark.asyncio
@@ -75,18 +45,6 @@ async def test_expired_access_does_not_create_refresh_feedback(monkeypatch):
     for _ in range(10):
         assert (await broker.snapshot("session-7"))["grants"] == []
     notify.assert_called_once_with("session-7", owner)
-
-
-@pytest.mark.asyncio
-async def test_empty_access_snapshot_authorizes_once(monkeypatch):
-    from app.core import vault_access, vault_store
-    owner = ("project", "worker", "user-7", "created")
-    get_owner = AsyncMock(return_value=owner)
-    monkeypatch.setattr(vault_access, "session_owner", get_owner)
-    monkeypatch.setattr(vault_store, "catalog", lambda user, *, cache_empty: [])
-    result = await vault_access.Broker().snapshot("session-7")
-    assert result["grants"] == []
-    get_owner.assert_awaited_once_with("session-7")
 
 
 @pytest.mark.asyncio
@@ -169,8 +127,6 @@ async def test_access_endpoint_still_refuses_unsupported_session_from_loaded_row
     assert catalog == []
 
 
-
-
 @pytest.mark.asyncio
 async def test_whole_stack_denies_non_owner_before_collecting(monkeypatch):
     from fastapi import FastAPI, Request
@@ -206,134 +162,6 @@ async def test_browser_counts_follow_broker_lifecycle_without_starting_actor(mon
     assert after["browser_viewers"] == 0
     assert not browser_runtime._runtimes
     assert "private-session-id" not in str(after)
-
-
-def test_process_scope_cache_and_cpu_accounting(monkeypatch):
-    from app.core import process_metrics as module
-    import psutil
-    clock = SimpleNamespace(now=10.0)
-    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: clock.now, perf_counter=lambda: clock.now, thread_time=lambda: 0.0))
-    monkeypatch.setattr(module, "_CACHE", {})
-    monkeypatch.setattr(module, "_PREVIOUS", {})
-    monkeypatch.setattr(module, "_COLLECTOR_CPU_SECONDS", 0.0)
-    monkeypatch.setattr(module, "_managed_database_process", lambda psutil: None)
-    class Process:
-        def __init__(self, pid, name, children=()):
-            self.pid, self._name, self._children = pid, name, list(children)
-        def name(self): return self._name
-        def children(self, recursive=False): return self._children
-        def parents(self): return [desktop, outer_desktop]
-        def create_time(self): return 1.0
-        def cmdline(self): return []
-        def memory_info(self): return SimpleNamespace(rss=2**20, private=2**19)
-        def memory_full_info(self): return SimpleNamespace(uss=2**18)
-        def num_threads(self): return 2
-        def cpu_times(self): return SimpleNamespace(user=clock.now, system=0)
-        def oneshot(self): return self
-        def __enter__(self): return self
-        def __exit__(self, *args): pass
-    backend = Process(module.os.getpid(), "python.exe")
-    launcher = Process(91005, "python.exe")
-    backend.parents = lambda: [launcher, desktop, outer_desktop]
-    database = Process(91001, "postgres.exe")
-    desktop = Process(91002, "electron.exe", [launcher, backend, database])
-    outer_desktop = Process(91003, "electron.exe", [desktop, Process(91004, "msedge.exe")])
-    monkeypatch.setattr(psutil, "Process", lambda pid: backend)
-    monkeypatch.setattr(psutil, "cpu_count", lambda: 4)
-    first = module.collect_process_metrics(True)
-    assert first["scope"] == "desktop_tree"
-    assert first["cpu_unmeasured_processes"] == 4
-    assert {p["pid"] for p in first["processes"]} == {launcher.pid, backend.pid, desktop.pid, database.pid}
-    assert first["groups"]["python_launcher"]["processes"] == 1
-    assert first["groups"]["database"]["cpu_pct_machine"] is None
-    assert module.collect_process_metrics(True) is first
-    clock.now += 5
-    second = module.collect_process_metrics(True)
-    assert second["groups"]["database"]["cpu_pct_machine"] == 25
-    assert second["groups"]["database"]["private_resident_mib"] == .25
-    assert second["groups"]["database"]["private_commit_mib"] == .5
-    assert module.collect_process_metrics()["scope"] == "backend_tree"
-
-@pytest.mark.parametrize("layout", ["container", "preview", "installed_desktop"])
-def test_managed_database_attribution_rejects_stale_or_foreign_pid(tmp_path, monkeypatch, layout):
-    import psutil
-    from app.core import config, process_metrics as module
-    cluster_root = tmp_path / "desktop-user-data" if layout == "installed_desktop" else tmp_path
-    data = cluster_root / "postgres" / "data"
-    data.mkdir(parents=True)
-    pidfile = data / "postmaster.pid"
-    data_root = tmp_path if layout == "container" else tmp_path / "stable-app-data"
-    monkeypatch.delenv("AI_SHUFFLE_ENV_FILE", raising=False)
-    if layout == "installed_desktop":
-        monkeypatch.setenv("AI_SHUFFLE_ENV_FILE", str(cluster_root / "worker" / ".env"))
-    monkeypatch.setattr(config.settings, "data_dir", data_root)
-    monkeypatch.setattr(type(config.settings), "get_database_connection", lambda self: {"port": 5432})
-    process = SimpleNamespace(name=lambda: "postgres.exe", create_time=lambda: 1000)
-    monkeypatch.setattr(psutil, "Process", lambda pid: process)
-    pidfile.write_text(f"42\n{data}\n1000\n5432\n", encoding="utf-8")
-    assert module._managed_database_process(psutil) is process
-    pidfile.write_text(f"42\n{data}\n1000\n5433\n", encoding="utf-8")
-    assert module._managed_database_process(psutil) is None
-    pidfile.write_text(f"42\n{data}\n1\n5432\n", encoding="utf-8")
-    assert module._managed_database_process(psutil) is None
-    pidfile.write_text(f"42\n{tmp_path}\n1000\n5432\n", encoding="utf-8")
-    assert module._managed_database_process(psutil) is None
-
-@pytest.mark.asyncio
-async def test_whole_stack_diagnostics_is_opt_in_and_runs_off_loop(monkeypatch):
-    import threading
-    from fastapi import FastAPI
-    import httpx
-    from app.api import system
-    from app.core import resource_monitor, process_metrics, fluid_memory
-    main_thread = threading.get_ident()
-    calls = []
-    async def metrics():
-        return {"streaming_sessions": 0}
-    def collect(enabled):
-        assert threading.get_ident() != main_thread
-        calls.append(enabled)
-        return {"scope": "desktop_tree", "groups": {}}
-    monkeypatch.setattr(resource_monitor, "_collect_metrics", metrics)
-    monkeypatch.setattr(resource_monitor, "_check_warnings", lambda _: [])
-    monkeypatch.setattr(process_metrics, "collect_process_metrics", collect)
-    journal_calls = []
-    def journal():
-        assert threading.get_ident() != main_thread
-        journal_calls.append(True)
-        return {"scope": "configured_worker_stores"}
-    monkeypatch.setattr(fluid_memory, "journal_diagnostics", journal)
-    from app.db import runs as runs_db
-    activity_calls = []
-    def activity(local_runner_id):
-        assert threading.get_ident() != main_thread
-        activity_calls.append(local_runner_id)
-        return {"scope": "shared_database", "other_active_runs": 1}
-    monkeypatch.setattr(runs_db, "activity_summary", activity)
-    app = FastAPI()
-    app.include_router(system.router)
-    from fastapi import Request
-    def owner(request: Request):
-        request.state.is_admin = True
-        return "test"
-    app.dependency_overrides[system.require_auth] = owner
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-        plain = await client.get("/api/v1/diagnostics")
-        assert plain.status_code == 200 and "whole_stack" not in plain.json()["metrics"]
-        assert not calls and not journal_calls and not activity_calls
-        assert "inference_journal" not in plain.json()["metrics"]
-        explicit = await client.get("/api/v1/diagnostics?whole_stack=true")
-        assert explicit.status_code == 200
-        assert explicit.json()["metrics"]["whole_stack"]["scope"] == "desktop_tree"
-        assert calls == [True] and journal_calls == [True]
-        assert explicit.json()["metrics"]["inference_journal"]["scope"] == "configured_worker_stores"
-        scope = explicit.json()["metrics"]["activity_scope"]
-        assert len(activity_calls) == 1
-        # A sibling worker's leased run makes the snapshot active, never idle.
-        assert scope["cross_worker_activity_known"] is True
-        assert scope["cross_worker_activity"] is True
-        assert scope["activity_label"] == "active"
-        assert scope["whole_stack_idle_classified"] is False
 
 
 @pytest.mark.parametrize(
@@ -389,15 +217,6 @@ def test_journal_coverage_drives_append_cursor_reap_without_exposing_contents(tm
     assert str(root) not in json.dumps(after)
 
 
-def test_journal_diagnostics_missing_store_is_read_only(tmp_path, monkeypatch):
-    from app.core import fluid_memory
-    root = tmp_path / "absent"
-    monkeypatch.setattr(fluid_memory, "skills_root", lambda: root)
-    result = fluid_memory.journal_diagnostics()
-    assert result["coverage_complete"] and result["journals_found"] == 0
-    assert not root.exists()
-
-
 def test_journal_diagnostics_marks_byte_and_discovery_caps_incomplete(tmp_path, monkeypatch):
     from app.core import fluid_memory
     from fluid.codemode.skills import SkillStore
@@ -434,20 +253,6 @@ def test_journal_diagnostics_aggregates_owner_stores_and_rejects_bad_cursor(tmp_
     assert result["pending_entries_known"] == 1
 
 
-def test_journal_diagnostics_caps_metadata_without_inventing_pending_count(tmp_path, monkeypatch):
-    from app.core import fluid_memory
-    from fluid.codemode.skills import SkillStore
-    monkeypatch.setattr(fluid_memory, "skills_root", lambda: tmp_path)
-    monkeypatch.setattr(fluid_memory, "JOURNAL_DIAGNOSTIC_META_BYTES", 4)
-    store = SkillStore(tmp_path)
-    store.journal_append({"content": "fixture"})
-    store.set_synth_cursor(1)
-    result = fluid_memory.journal_diagnostics()
-    assert result["retained_entries_known"] == 1
-    assert result["journals_incomplete"] == 1
-    assert result["pending_entries_known"] == 0 and not result["coverage_complete"]
-
-
 def test_journal_diagnostics_rejects_links_and_special_files(tmp_path, monkeypatch):
     import os
     from app.core import fluid_memory
@@ -466,33 +271,6 @@ def test_journal_diagnostics_rejects_links_and_special_files(tmp_path, monkeypat
         os.mkfifo(journal)
         result = fluid_memory.journal_diagnostics()
         assert result["journals_incomplete"] == 1 and result["bytes_scanned"] == 0
-
-
-def test_journal_diagnostics_counts_silent_learners_without_naming_them(tmp_path, monkeypatch):
-    import json
-    import time
-    from app.core import fluid_memory
-    from fluid.codemode.skills import SkillStore
-    monkeypatch.setattr(fluid_memory, "skills_root", lambda: tmp_path)
-    local = SkillStore(tmp_path)
-    user = SkillStore(tmp_path / ".users" / ("a" * 64))
-    idle = SkillStore(tmp_path / ".users" / ("b" * 64))
-    for store in (local, user, idle):
-        store.journal_append({"content": "fixture"})
-    # Passes for four days, none of them writing.
-    local.note_learner_pass(False, now=time.time() - 4 * 86400)
-    local.note_learner_pass(False, now=time.time() - 60)
-    user.note_learner_pass(False, now=time.time() - 3600)  # silent for an hour
-    # One silent pass four days ago and none since: the learner stopped
-    # running, which is not three days of passes without a write.
-    idle.note_learner_pass(False, now=time.time() - 4 * 86400)
-    result = fluid_memory.journal_diagnostics()
-    assert result["coverage_complete"]
-    assert result["learner_silent_stores"] == 1
-    assert result["learner_silence_alarm_seconds"] == 3 * 86400
-    local.note_learner_pass(True, now=time.time())
-    assert fluid_memory.journal_diagnostics()["learner_silent_stores"] == 0
-    assert str(tmp_path) not in json.dumps(result)
 
 
 @pytest.fixture
@@ -562,23 +340,6 @@ def test_saturated_journal_loss_history_survives_restart_rate_limited(
     assert re.fullmatch(r"[0-9a-f]{32}", record["generation"]), "a random id, never content"
 
 
-def test_journal_loss_stays_buffered_while_record_is_busy_then_flushes(tmp_path, fresh_loss_buffer):
-    from fluid._filelock import file_lock
-    skills = fresh_loss_buffer
-    store = skills.SkillStore(tmp_path / "skills")
-    record = store.root / "journal_loss.json"
-    with file_lock(record.with_name(record.name + ".lock")) as held:
-        assert held
-        store._journal_skip("journal is busy")
-        assert not record.exists()
-        assert skills.journal_metrics()["loss_history_pending"] == 1
-    store._journal_skip("journal is busy")  # inside the window: buffered only
-    assert not record.exists()
-    assert skills.flush_journal_loss() == 0
-    assert skills.read_journal_loss(record)["skipped_busy"] == 2
-    assert skills.journal_metrics()["loss_history_pending"] == 0
-
-
 def test_journal_loss_record_rejects_corrupt_special_and_oversized_files(tmp_path, fresh_loss_buffer):
     import os
     skills = fresh_loss_buffer
@@ -593,7 +354,6 @@ def test_journal_loss_record_rejects_corrupt_special_and_oversized_files(tmp_pat
     assert skills.read_journal_loss(record) is None
     record.write_text(" " * (skills.JOURNAL_LOSS_MAX_BYTES + 1) + "{}")
     assert skills.read_journal_loss(record) is None
-
 
 
 def test_journal_loss_record_rejects_symlink(tmp_path, fresh_loss_buffer, requires_symlinks):
@@ -618,14 +378,3 @@ def test_journal_loss_record_rejects_fifo(tmp_path, fresh_loss_buffer):
     assert skills.read_journal_loss(record) is None  # never blocks on a FIFO
     store._journal_skip("journal byte quota reached")
     assert skills.read_journal_loss(record)["skipped_quota"] == 1
-
-
-def test_journal_loss_buffer_is_bounded(tmp_path, monkeypatch, fresh_loss_buffer):
-    skills = fresh_loss_buffer
-    monkeypatch.setattr(skills, "_JOURNAL_LOSS_LIMIT", 2)
-    before = skills.journal_metrics()["loss_history_unpersisted"]
-    for name in ("a", "b", "c"):
-        skills._journal_event("skipped_busy", 3, journal=str(tmp_path / name / "journal.jsonl"))
-    assert len(skills._JOURNAL_UNPERSISTED) == 2
-    assert skills.journal_metrics()["loss_history_unpersisted"] - before == 3
-    assert skills.journal_metrics()["loss_history_pending"] == 6

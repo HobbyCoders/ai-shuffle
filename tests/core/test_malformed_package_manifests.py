@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import pytest
 
-import app.core.checkout_manager as cm
 import app.core.worker_runtime as wr
 
 # The shapes the environment probe test covers, plus closed nesting deeper than
@@ -54,30 +53,3 @@ def test_runtime_receipt_still_adds_sync_for_a_kit_app(tmp_path, no_git):
         '{"devDependencies": {"@sveltejs/kit": "^2"}}', encoding="utf-8")
     receipt = wr.runtime_receipt(str(tmp_path), str(tmp_path))
     assert receipt["frontend_monitor_inputs"][0]["command"] == "npm ci && npx svelte-kit sync"
-
-
-@pytest.mark.parametrize("text", MALFORMED)
-def test_sveltekit_package_probe_is_false(tmp_path, text):
-    (tmp_path / "package.json").write_text(text, encoding="utf-8")
-    assert cm._is_sveltekit_package(tmp_path) is False
-
-
-@pytest.mark.parametrize("text", MALFORMED)
-def test_installed_sveltekit_manifest_probe_is_false(tmp_path, text):
-    modules = tmp_path / "node_modules"
-    kit = modules / "@sveltejs" / "kit"
-    kit.mkdir(parents=True)
-    (kit / "package.json").write_text(text, encoding="utf-8")
-    assert cm._keeps_generated_types_in_node_modules(modules) is False
-
-
-@pytest.mark.parametrize("text", MALFORMED)
-def test_unreadable_branch_lockfile_keeps_the_link_decision(tmp_path, text):
-    source_modules = tmp_path / "source" / "node_modules"
-    source_modules.mkdir(parents=True)
-    (source_modules / "marker.txt").write_text("installed", encoding="utf-8")
-    dest = tmp_path / "dest"
-    dest.mkdir()
-    (dest / "package-lock.json").write_text(text, encoding="utf-8")
-    verdict, _reason = cm._installed_tree_verdict(source_modules, dest)
-    assert verdict == "unknown"

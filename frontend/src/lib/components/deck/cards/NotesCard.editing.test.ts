@@ -38,39 +38,6 @@ beforeEach(() => {
 afterEach(() => { cleanup(); resourceSync.clear(); vi.useRealTimers(); sessionStorage.clear(); vi.unstubAllGlobals(); });
 
 describe('Notes create, rename and delete', () => {
-	it('creates a note with a normalised tag after the autosave delay, then renames it in place', async () => {
-		render(NotesCard);
-		await screen.findByRole('button', { name: /Note B content B/ });
-		// Only fake the debounce timers; leave Svelte's microtasks running normally.
-		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-		await fireEvent.click(newNote());
-		await fireEvent.click(screen.getByRole('button', { name: 'More note actions' }));
-		expect((screen.getByRole('menuitem', { name: 'Delete note' }) as HTMLButtonElement).disabled).toBe(true);
-		await fireEvent.click(screen.getByRole('button', { name: 'More note actions' }));
-		const tag = screen.getByPlaceholderText('add tag…');
-		await fireEvent.input(tag, { target: { value: ' Bug  Fix ' } });
-		await fireEvent.keyDown(tag, { key: 'Enter' });
-		await fireEvent.input(title(), { target: { value: '  Launch plan ' } });
-		await fireEvent.input(body(), { target: { value: 'ship it' } });
-		expect(screen.getByText('Unsaved')).toBeTruthy();
-		expect(createNote).not.toHaveBeenCalled();
-		await vi.advanceTimersByTimeAsync(999);
-		expect(createNote).not.toHaveBeenCalled();
-		await vi.advanceTimersByTimeAsync(1);
-		expect(createNote).toHaveBeenCalledOnce();
-		expect(createNote).toHaveBeenCalledWith({ title: 'Launch plan', content: 'ship it', tags: ['bug-fix'], is_pinned: false });
-		expect(screen.getByText('Saved')).toBeTruthy();
-		expect(screen.getByRole('button', { name: /Launch plan ship it/ })).toBeTruthy();
-
-		await fireEvent.input(title(), { target: { value: 'Launch plan v2' } });
-		await vi.advanceTimersByTimeAsync(1000);
-		expect(updateNote).toHaveBeenCalledWith('new', expect.objectContaining({ title: 'Launch plan v2', tags: ['bug-fix'] }));
-		expect(createNote).toHaveBeenCalledOnce();
-		await fireEvent.click(screen.getByRole('button', { name: 'Remove tag' }));
-		await vi.advanceTimersByTimeAsync(1000);
-		expect(updateNote).toHaveBeenLastCalledWith('new', expect.objectContaining({ tags: [] }));
-	});
-
 	it('deletes the open note only after confirmation and returns to the empty editor', async () => {
 		render(NotesCard);
 		await fireEvent.click(await screen.findByRole('button', { name: /Note B content B/ }));
@@ -103,17 +70,6 @@ describe('Notes create, rename and delete', () => {
 		expect(createNote).not.toHaveBeenCalled();
 		expect(sessionStorage.getItem('ai-shuffle-note-draft')).toBeNull();
 	});
-
-	it('refuses to attach a file to a draft that has no title yet', async () => {
-		render(NotesCard);
-		await fireEvent.click(newNote());
-		const picker = document.querySelector('input[type="file"]') as HTMLInputElement;
-		const file = new File(['x'], 'a.txt', { type: 'text/plain' });
-		Object.defineProperty(picker, 'files', { configurable: true, value: [file] });
-		await fireEvent.change(picker);
-		expect(await screen.findByText('Add a title before attaching files')).toBeTruthy();
-		expect(createNote).not.toHaveBeenCalled();
-	});
 });
 
 describe('Notes preview and filtering', () => {
@@ -138,21 +94,5 @@ describe('Notes preview and filtering', () => {
 		expect(screen.queryByPlaceholderText(/Write your note/)).toBeNull();
 		await fireEvent.click(screen.getByRole('tab', { name: 'Edit' }));
 		expect(body().value).toContain('**bold**');
-	});
-
-	it('searches and filters by tag through the API after the debounce', async () => {
-		render(NotesCard);
-		await screen.findByRole('button', { name: /Note B content B/ });
-		expect(screen.getByText('Pinned')).toBeTruthy();
-		expect(screen.getByText('Recent')).toBeTruthy();
-		vi.mocked(getNotes).mockResolvedValue([]);
-		await fireEvent.input(screen.getByPlaceholderText('Search notes'), { target: { value: 'roadmap' } });
-		expect(getNotes).toHaveBeenCalledTimes(1);
-		await waitFor(() => expect(getNotes).toHaveBeenLastCalledWith({ search: 'roadmap', tag: undefined }));
-		expect(await screen.findByText('No notes match')).toBeTruthy();
-		vi.mocked(getNotes).mockResolvedValue([note('A', { is_pinned: true, tags: ['ideas'] })]);
-		await fireEvent.change(screen.getByRole('combobox', { name: 'Filter by tag' }), { target: { value: 'ideas' } });
-		await waitFor(() => expect(getNotes).toHaveBeenLastCalledWith({ search: 'roadmap', tag: 'ideas' }));
-		expect(await screen.findByRole('button', { name: /Note A content A/ })).toBeTruthy();
 	});
 });

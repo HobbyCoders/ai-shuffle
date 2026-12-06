@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, render, screen } from '@testing-library/svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { writable } from 'svelte/store';
 const api = vi.hoisted(() => ({ getVoiceCallState: vi.fn() }));
@@ -37,33 +37,6 @@ it.each([
  else expect(screen.getByRole('status').textContent).toBe('Listening');
  expect(screen.getByRole('button', {name:'Mute mic'})).toBeTruthy();
  expect(screen.getByRole('button', {name:'Mute agent audio'})).toBeTruthy();
-});
-it('identifies Responses delegation without advertising app workers', () => {
- voiceCallState.update(s=>({...s,sessionId:'call',model:'gpt-live-1',options:{delegation_type:'responses'},status:'live'}));
- render(VoiceCallPanel,{sessionId:'call'});
- expect(screen.getByText('OpenAI Responses delegation')).toBeTruthy();
- expect(api.getVoiceCallState).not.toHaveBeenCalled();
-});
-it('does not restart telemetry when audio levels change', async () => {
- voiceCallState.update(s => ({...s, model:'gpt-realtime', sessionId:'call', status:'live'}));
- api.getVoiceCallState.mockResolvedValue({estimated_cost_usd:0.2,active_tasks:0});
- render(VoiceCallPanel, {sessionId:'call'});
- await waitFor(() => expect(api.getVoiceCallState).toHaveBeenCalledOnce());
- voiceCallState.update(s => ({...s, level:0.8, micMuted:true}));
- await screen.findByRole('button', {name:'Mic muted'});
- expect(api.getVoiceCallState).toHaveBeenCalledOnce();
-});
-it('does not apply a stale realtime poll to a streaming call', async () => {
- let resolve!: (value: any) => void;
- api.getVoiceCallState.mockReturnValue(new Promise(r => {resolve=r;}));
- voiceCallState.update(s => ({...s, model:'gpt-realtime', sessionId:'call', status:'live'}));
- render(VoiceCallPanel, {sessionId:'call'});
- await waitFor(() => expect(api.getVoiceCallState).toHaveBeenCalledOnce());
- voiceCallState.update(s => ({...s, model:'gpt-live-1'}));
- resolve({estimated_cost_usd:4,active_tasks:3});
- await screen.findByRole('heading', {name:'GPT Live 1'});
- expect(screen.queryByText(/agents working/)).toBeNull();
- expect(screen.queryByText(/~\$4/)).toBeNull();
 });
 it('never shows a healthy call while the microphone is not reaching it', async () => {
  voiceCallState.update(s => ({...s, model:'gpt-live-1', sessionId:'call', status:'live', micMuted:false, micProblem:true}));

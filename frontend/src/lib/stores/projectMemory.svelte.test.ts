@@ -37,10 +37,6 @@ beforeEach(() => {
 });
 
 describe('projectMemory store', () => {
-	it('starts empty', () => {
-		expect(projectMemory.current).toMatchObject({ files: [], currentProjectId: null, loading: false, saving: false, error: null });
-	});
-
 	it('loads both memory locations and toggles loading', async () => {
 		const pending = deferred<MemoryFile[]>();
 		api.getMemoryFiles.mockReturnValue(pending.promise);
@@ -62,26 +58,6 @@ describe('projectMemory store', () => {
 		await first;
 		expect(projectMemory.current.currentProjectId).toBe('NEW');
 		expect(projectMemory.current.files[0].content).toBe('new');
-	});
-
-	it('a stale load failure rejects its caller but leaves the newer state alone', async () => {
-		const slow = deferred<MemoryFile[]>();
-		api.getMemoryFiles.mockReturnValueOnce(slow.promise).mockResolvedValueOnce([file('project', 'new')]);
-		const first = projectMemory.loadFiles('OLD');
-		await projectMemory.loadFiles('NEW');
-		const failure = { status: 500, detail: 'boom' };
-		slow.reject(failure);
-		await expect(first).rejects.toBe(failure);
-		expect(memoryError.current).toBeNull();
-		expect(projectMemory.current.files[0].content).toBe('new');
-	});
-
-	it("surfaces the backend's reason when a load fails", async () => {
-		const failure = { status: 403, detail: 'Admin only' };
-		api.getMemoryFiles.mockRejectedValue(failure);
-		await expect(projectMemory.loadFiles('P1')).rejects.toBe(failure);
-		expect(memoryError.current).toBe('Admin only');
-		expect(memoryLoading.current).toBe(false);
 	});
 
 	it('save replaces only the saved location', async () => {

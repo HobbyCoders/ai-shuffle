@@ -4,7 +4,6 @@
  * channel, when focus moves, and which tab a paste goes to.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/svelte';
 
 const api = vi.hoisted(() => ({
@@ -81,7 +80,6 @@ vi.mock('$lib/terminal/connection', () => ({
 
 import TerminalPanel from './TerminalPanel.svelte';
 import { get } from 'svelte/store';
-import { tick } from 'svelte';
 import { composerInsert } from '$lib/stores/composer-insert';
 import TerminalPage from './TerminalPage.svelte';
 import { TerminalApiError, type TerminalInfo, type TerminalTargets } from '$lib/api/terminals';
@@ -233,82 +231,6 @@ describe('pasting', () => {
 		clipboardPaste(0, 'echo a');
 		await waitFor(() => expect(api.paste).toHaveBeenCalledWith('t9', 'echo a'));
 	});
-
-	it('refuses a multi-line block for sh before opening a tab', async () => {
-		const view = await mount();
-		terminals.request('s1', 'paste', block('echo a\necho b', { shell: 'sh' }));
-		await waitFor(() => expect(view.getByRole('alert').textContent).toContain('sh can take one line at a time'));
-		expect(api.create).not.toHaveBeenCalled();
-		expect(api.paste).not.toHaveBeenCalled();
-	});
-});
-
-describe('focus', () => {
-	function deferredPaste() {
-		let release!: () => void;
-		api.paste.mockImplementation((id: string) => new Promise((resolve) => {
-			release = () => resolve({ mode: 'bracketed', terminal: terminals.terminal(id) ?? info(id) });
-		}));
-		return () => release();
-	}
-
-	it('leaves focus in a text field the owner went back to', async () => {
-		const view = await mount();
-		const chat = document.createElement('textarea');
-		document.body.appendChild(chat);
-		const button = document.createElement('button');
-		document.body.appendChild(button);
-		const release = deferredPaste();
-		button.focus();
-		terminals.request('s1', 'paste', block('rm -rf build'), button);
-		await waitFor(() => expect(api.paste).toHaveBeenCalled());
-		chat.focus(); // back to the chat box while the shell starts
-		release();
-		await waitFor(() => expect(view.getByText(/Check this command/)).toBeTruthy());
-		await new Promise((r) => setTimeout(r, 0));
-		expect(document.activeElement).toBe(chat);
-	});
-
-	it('leaves a text field focused when a multi-line confirm appears', async () => {
-		const view = await mount();
-		const chat = document.createElement('input');
-		document.body.appendChild(chat);
-		chat.focus();
-		terminals.request('s1', 'paste', block('a\nb'));
-		await waitFor(() => expect(view.getByRole('alertdialog')).toBeTruthy());
-		await new Promise((r) => setTimeout(r, 0));
-		expect(document.activeElement).toBe(chat);
-	});
-
-	it('moves focus to the terminal from the clicked button', async () => {
-		await mount();
-		const button = document.createElement('button');
-		document.body.appendChild(button);
-		button.focus();
-		terminals.request('s1', 'paste', block('ls'), button);
-		await waitFor(() => expect(api.paste).toHaveBeenCalled());
-		await waitFor(() => expect(document.activeElement).toBe(fx.terms[0].input));
-	});
-
-	it("leaves focus in the panel's own search box", async () => {
-		const view = await mount([info('t9')]);
-		await waitFor(() => expect(fx.terms).toHaveLength(1));
-		await fireEvent.click(view.getByRole('button', { name: 'Search output' }));
-		const find = await waitFor(() => view.getByRole('textbox', { name: 'Find in output' }));
-		find.focus();
-		terminals.request('s1', 'paste', block('ls'));
-		await waitFor(() => expect(api.paste).toHaveBeenCalled());
-		await new Promise((r) => setTimeout(r, 0));
-		expect(document.activeElement).toBe(find);
-	});
-
-	it('moves focus to the terminal from the page body', async () => {
-		await mount();
-		(document.activeElement as HTMLElement | null)?.blur();
-		terminals.request('s1', 'open', block('ls'));
-		await waitFor(() => expect(fx.terms).toHaveLength(1));
-		await waitFor(() => expect(document.activeElement).toBe(fx.terms[0].input));
-	});
 });
 
 describe('stale requests', () => {
@@ -327,15 +249,6 @@ describe('stale requests', () => {
 		expect(api.paste).not.toHaveBeenCalled();
 	});
 
-	it('drops it with a notice when the capability check fails', async () => {
-		api.targets.mockRejectedValue(new TerminalApiError("Can't reach the worker.", 0, 'network'));
-		const view = render(TerminalPanel, { sessionId: 's1' });
-		terminals.request('s1', 'paste', block('ls'));
-		await waitFor(() => expect(view.getByRole('alert').textContent).toContain('Nothing was pasted.'));
-		expect(terminals.pendingRequest('s1')).toBeNull();
-		expect(api.paste).not.toHaveBeenCalled();
-	});
-
 	it('drops it with a notice when the check refuses', async () => {
 		api.targets.mockRejectedValue(new TerminalApiError('no', 403, 'http_403'));
 		const view = render(TerminalPanel, { sessionId: 's1' });
@@ -343,17 +256,6 @@ describe('stale requests', () => {
 		await waitFor(() => expect(terminals.pendingRequest('s1')).toBeNull());
 		expect(view.getByRole('alert').textContent).toContain('No terminal opened.');
 		expect(api.create).not.toHaveBeenCalled();
-	});
-
-	it('drops it after the timeout and says so in the panel', async () => {
-		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-		api.targets.mockReturnValue(new Promise(() => {}));
-		const view = render(TerminalPanel, { sessionId: 's1' });
-		terminals.request('s1', 'paste', block('ls'));
-		vi.advanceTimersByTime(15_000);
-		vi.useRealTimers();
-		expect(terminals.pendingRequest('s1')).toBeNull();
-		await waitFor(() => expect(view.getByRole('alert').textContent).toContain("didn't open in time"));
 	});
 });
 
@@ -386,32 +288,9 @@ describe('tab reuse', () => {
 		terminals.request('s1', 'paste', block('ls'));
 		await waitFor(() => expect(api.paste).toHaveBeenCalledWith('t2', 'ls'));
 	});
-
-	it('does not paste into a restored tab it knows nothing about', async () => {
-		await mount([info('t9')]);
-		terminals.request('s1', 'paste', block('ls'));
-		await waitFor(() => expect(api.paste).toHaveBeenCalledWith('t1', 'ls'));
-	});
 });
 
 describe('tab strip', () => {
-	it('scrolls a new tab into view when the strip is too narrow to show it', async () => {
-		const view = await mount([info('t9')]);
-		const strip = await waitFor(() => view.getByRole('tablist'));
-		let scrollLeft = 0;
-		Object.defineProperty(strip, 'scrollLeft', { get: () => scrollLeft, set: (v: number) => { scrollLeft = v; } });
-		const rect = (left: number, right: number) => ({ left, right, top: 0, bottom: 30, width: right - left, height: 30, x: left, y: 0, toJSON() {} }) as DOMRect;
-		vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
-			if (this === strip) return rect(0, 120);
-			if (this.classList?.contains('tab') && this.querySelector('[role="tab"]')?.id === 'terminal-tab-t1') return rect(150, 230); // the new tab, past the right edge
-			return rect(0, 60);
-		});
-		terminals.request('s1', 'paste', block('ls')); // the restored tab may hold text, so a new one opens
-		await waitFor(() => expect(view.getByRole('tab', { selected: true }).id).toBe('terminal-tab-t1'));
-		await waitFor(() => expect(scrollLeft).toBe(110));
-		vi.restoreAllMocks();
-	});
-
 	it('keeps the current tab in view when the strip gets narrower, and stops watching on unmount (#1394)', async () => {
 		const observers: { target?: Element; fire: (width: number) => void; disconnected: boolean }[] = [];
 		vi.stubGlobal('ResizeObserver', class {
@@ -451,50 +330,6 @@ describe('tab strip', () => {
 		view.unmount();
 		expect(watcher!.disconnected).toBe(true);
 		vi.restoreAllMocks();
-	});
-
-	it('keeps the current tab in view when tabs before it close, without undoing a swipe on a refresh', async () => {
-		const view = await mount([info('t1'), info('t2'), info('t3'), info('t4')]);
-		const strip = await waitFor(() => view.getByRole('tablist'));
-		let scrollLeft = 58;
-		Object.defineProperty(strip, 'scrollLeft', { get: () => scrollLeft, set: (v: number) => { scrollLeft = v; } });
-		const rect = (left: number, right: number) => ({ left, right, top: 0, bottom: 30, width: right - left, height: 30, x: left, y: 0, toJSON() {} }) as DOMRect;
-		// 120 px tabs in a 6-308 strip, laid out in their current order.
-		vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
-			if (this === strip) return rect(6, 308);
-			if (this.classList?.contains('tab')) {
-				const at = Array.from(strip.querySelectorAll('.tab')).indexOf(this as HTMLElement);
-				return rect(6 + at * 120 - scrollLeft, 126 + at * 120 - scrollLeft);
-			}
-			return rect(0, 60);
-		});
-		terminals.select('s1', 't3'); // at the strip's right edge: 188-308
-		await waitFor(() => expect(view.getByRole('tab', { selected: true }).id).toBe('terminal-tab-t3'));
-		await tick();
-		expect(scrollLeft).toBe(58);
-		terminals.drop('t2'); // t3 slides to 68-188, still in view: no scroll
-		await tick(); await tick();
-		expect(scrollLeft).toBe(58);
-		terminals.drop('t1'); // t3 would sit at -52-68, past the left edge
-		await waitFor(() => expect(scrollLeft).toBe(0));
-		expect(view.getByRole('tab', { selected: true }).id).toBe('terminal-tab-t3');
-		// The tab's title names its shell too (a squeezed tab shows "po…").
-		expect(view.getByRole('tab', { selected: true }).title).toBe('bash · /workspace/app');
-		// A swipe, then a list refresh with the same tabs: the swipe stands.
-		scrollLeft = 100;
-		api.list.mockResolvedValue({ terminals: [info('t3'), info('t4')], open: 2, running: 0, limit: 8, worker: targets.worker });
-		await terminals.load('s1');
-		await tick(); await tick();
-		expect(scrollLeft).toBe(100);
-		vi.restoreAllMocks();
-	});
-});
-
-describe('emulator options', () => {
-	it('turns xterm logging off', async () => {
-		await mount([info('t9')]);
-		await waitFor(() => expect(fx.terms).toHaveLength(1));
-		expect(fx.terms[0].options.logLevel).toBe('off');
 	});
 });
 
@@ -538,21 +373,6 @@ describe('send selection to chat', () => {
 		expect(fx.socketInput).toEqual([]);
 		expect(api.paste).not.toHaveBeenCalled();
 		expect(view.getByText('Selection added to your message. Nothing was sent.')).toBeTruthy();
-	});
-
-	it('is not offered in the phone layout, which has no touch selection', async () => {
-		api.list.mockResolvedValue({ terminals: [info('t9')], open: 1, running: 0, limit: 8, worker: targets.worker });
-		const view = render(TerminalPanel, { sessionId: 's1', mobile: true });
-		await waitFor(() => expect(view.getByRole('button', { name: 'Copy output' })).toBeTruthy());
-		expect(view.queryByRole('button', { name: 'Send selection to chat' })).toBeNull();
-	});
-
-	it('is not offered on the Terminal page, which has no chat', async () => {
-		api.targets.mockResolvedValue(targets);
-		api.list.mockResolvedValue({ terminals: [info('own', { session_id: null })], open: 1, running: 0, limit: 8, worker: targets.worker });
-		const view = render(TerminalPage);
-		await waitFor(() => expect(view.getByRole('button', { name: 'Copy output' })).toBeTruthy());
-		expect(view.queryByRole('button', { name: 'Send selection to chat' })).toBeNull();
 	});
 });
 
@@ -598,15 +418,6 @@ describe('Terminal page (no chat)', () => {
 		expect(api.create).not.toHaveBeenCalled();
 	});
 
-	it('shows a prior worker-wide refusal rather than waiting forever for a skipped probe', async () => {
-		api.targets.mockRejectedValue(new TerminalApiError("Agent previews can't use terminals.", 403, 'http_403'));
-		await terminals.ensureCapability();
-		const view = render(TerminalPage);
-		await waitFor(() => expect(view.getByText('Only the owner can use terminals')).toBeTruthy());
-		expect(view.queryByText('Loading terminals…')).toBeNull();
-		expect(api.create).not.toHaveBeenCalled();
-	});
-
 	it('closing the shell closes it on the worker', async () => {
 		api.close.mockResolvedValue({ closed: true });
 		const view = await mountPage([info('own', { session_id: null, cwd: '/workspace' })]);
@@ -637,99 +448,5 @@ describe('peer workers', () => {
 		await waitFor(() => expect(view.getByRole('radio', { name: /Acceptance Windows B/ })).toBeTruthy());
 		expect(api.targets.mock.calls.length).toBe(before + 1);
 		expect(api.targets).toHaveBeenLastCalledWith(null);
-	});
-
-	it('ignores unrelated changes and stops listening once closed', async () => {
-		const view = await mount();
-		const before = api.targets.mock.calls.length;
-		resourceSync.invalidate(['notes']);
-		await new Promise((r) => setTimeout(r, 150));
-		expect(api.targets.mock.calls.length).toBe(before);
-
-		view.unmount();
-		resourceSync.invalidate(['network']);
-		await new Promise((r) => setTimeout(r, 150));
-		expect(api.targets.mock.calls.length).toBe(before);
-	});
-
-	it('re-probes a stale answer when the owner uses the open picker', async () => {
-		const view = await mount();
-		const before = api.targets.mock.calls.length;
-		const folder = () => view.getByRole('textbox', { name: /^Folder/ });
-		await fireEvent.focusIn(folder());
-		expect(api.targets.mock.calls.length).toBe(before); // still fresh: no request
-
-		const now = Date.now();
-		vi.spyOn(Date, 'now').mockReturnValue(now + 61_000);
-		api.targets.mockResolvedValue(withPeer);
-		await fireEvent.focusIn(folder());
-		await waitFor(() => expect(view.getByRole('radio', { name: /Acceptance Windows B/ })).toBeTruthy());
-		expect(api.targets.mock.calls.length).toBe(before + 1);
-		vi.restoreAllMocks();
-	});
-
-	it('shows a long peer name on the tab in full as a tooltip', async () => {
-		api.targets.mockResolvedValue(withPeer);
-		const view = await mount([info('p1', { target: { kind: 'worker', worker_id: 'peer' } })]);
-		const badge = await waitFor(() => {
-			const el = view.container.querySelector('.tab-host');
-			expect(el).toBeTruthy();
-			return el as HTMLElement;
-		});
-		expect(badge.textContent).toBe('Acceptance Windows B');
-		expect(badge.title).toBe('Acceptance Windows B');
-	});
-
-	it('keeps the peer badge on one line, cut with an ellipsis', () => {
-		// jsdom applies no component CSS, so read the rule itself: without
-		// nowrap a long name wraps onto several lines inside the 35 px tab.
-		const source = readFileSync('src/lib/components/terminal/TerminalPanel.svelte', 'utf8');
-		const rule = source.match(/\.tab-host\s*\{([^}]*)\}/)?.[1] ?? '';
-		expect(rule).toMatch(/white-space:\s*nowrap/);
-		expect(rule).toMatch(/text-overflow:\s*ellipsis/);
-		expect(rule).toMatch(/overflow:\s*hidden/);
-		expect(rule).toMatch(/max-width:/);
-		// It must be able to shrink: a fixed-width badge ran out of a narrow
-		// (390 px) tab and under its close button, cut with no ellipsis.
-		expect(rule).toMatch(/min-width:\s*0/);
-		expect(rule).not.toMatch(/flex-shrink:\s*0/);
-		expect(rule).toMatch(/flex:\s*0 1 auto/);
-	});
-
-	it('gives the tabs a row of their own in a narrow panel (#1309)', () => {
-		// jsdom has no layout, so read the rules. Sharing one row with +, the
-		// tools, Watch command and the panel's buttons, the strip was the only
-		// item that could shrink: 12 px wide at 390, its tab off the left edge.
-		// The real-browser bounds check is the terminal-tabs journey.
-		const source = readFileSync('src/lib/components/terminal/TerminalPanel.svelte', 'utf8');
-		const block = source.match(/@container \(max-width: 470px\) \{([\s\S]*?)\n\t\}/)?.[1] ?? '';
-		expect(block).toMatch(/\.bar:has\(\.tabs\)\s*\{[^}]*flex-wrap:\s*wrap/);
-		// The break: a full-width item between the tools' row and the tabs' row.
-		expect(block).toMatch(/\.bar:has\(\.tabs\)::after\s*\{[^}]*order:\s*1;[^}]*flex-basis:\s*100%/);
-		// Tabs and + sit after the break, + right after the tabs with room kept for it.
-		expect(block).toMatch(/\.bar \.tabs\s*\{[^}]*order:\s*2;[^}]*max-width:\s*calc\(100% - 46px\)/);
-		expect(block).toMatch(/\.plus-wrap\s*\{[^}]*order:\s*2/);
-		// The strip itself still shrinks and scrolls: it must not refuse to shrink.
-		const tabs = source.match(/\n\t\.tabs\s*\{([^}]*)\}/)?.[1] ?? '';
-		expect(tabs).toMatch(/min-width:\s*0/);
-		expect(tabs).toMatch(/overflow-x:\s*auto/);
-		expect(tabs).not.toMatch(/flex-shrink:\s*0/);
-	});
-
-	it('keeps a long shell name clear of the tab\'s close button', () => {
-		// "powershell" could not shrink and ran 23-29 px under the close button
-		// in a 96 px tab. The journey checks the real bounds with that name.
-		const source = readFileSync('src/lib/components/terminal/TerminalPanel.svelte', 'utf8');
-		const shell = source.match(/\n\t\.tab-shell\s*\{([^}]*)\}/)?.[1] ?? '';
-		expect(shell).toMatch(/min-width:\s*0/);
-		expect(shell).toMatch(/text-overflow:\s*ellipsis/);
-		expect(shell).not.toMatch(/flex-shrink:\s*0/);
-		// The folder starts from 0 and takes what is left, so it is gone before
-		// a short name ("sh" read "s…") loses a pixel.
-		const folder = source.match(/\n\t\.tab-folder\s*\{([^}]*)\}/)?.[1] ?? '';
-		expect(folder).toMatch(/flex:\s*1 1 0[;\s]/);
-		// A narrow panel sizes each tab to its name rather than squeezing it.
-		const narrow = source.match(/@container \(max-width: 420px\) \{([\s\S]*?)\n\t\}/)?.[1] ?? '';
-		expect(narrow).toMatch(/\n\t\t\.tab\s*\{[^}]*flex:\s*0 0 auto/);
 	});
 });

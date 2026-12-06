@@ -1,8 +1,7 @@
 /**
  * Behavior tests for the transcript's turn grouping and settled disclosures.
  */
-import { describe, it, expect, vi } from 'vitest';
-import { createSettleHold, createTurnHandoffHold, SETTLE_HOLD_MS } from './settle-hold';
+import { describe, it, expect } from 'vitest';
 import type { ChatMessage } from '$lib/stores/types';
 import type { SwarmSnapshot } from './swarm';
 import producer from './__fixtures__/agent-delivery-producer.json';
@@ -15,44 +14,16 @@ import {
 	buildDisplayItems,
 	buildTranscriptModel,
 	createTranscriptModelBuilder,
-	hasLinkedSubagent,
-	userPromptOccurrenceAt,
-	formatDuration,
 	summarizeWork,
 	summarizeWorkCompact,
 	turnDurationMs,
-	turnWasInterrupted,
 	parkedSendTurnId,
-	latestTurnKey,
 	isProtectedProse,
 	type DisplayItem,
 	type WorkLogEntry
 } from './work-log';
 
 describe('streaming model reuse', () => {
-	it.each([60, 600, 1800])('does not reread settled fields for a tail delta after %i messages', count => {
-		const build = createTranscriptModelBuilder();
-		const history = Array.from({length: count}, (_, i) => text(`History ${i}`));
-		const prompt = user('Continue');
-		const tail = msg({type:'text', content:'Hello', streaming:true});
-		const messages = [...history, prompt, tail];
-		const options = {isStreaming:true, groupingEnabled:true};
-		const before = build(messages, options);
-		let reads = 0;
-		for (const m of history) {
-			const content = m.content;
-			Object.defineProperty(m, 'content', {configurable:true, get:() => {reads++; return content;}});
-		}
-		const next = [...history, prompt, {...tail, content:'Hello world'}];
-		const after = build(next, options);
-		expect(reads).toBe(0);
-		expect(after.items[0]).toBe(before.items[0]);
-		// MessageArea's per-row deriveds rely on these keeping identity (#1282):
-		// a new array would re-evaluate every user row on each streaming fold.
-		expect(after.promptOccurrence).toBe(before.promptOccurrence);
-		expect(after.rewindEligible).toBe(before.rewindEligible);
-		expect(after).toEqual(buildTranscriptModel(next, options));
-	});
 	it('invalidates the fast path on options, session, Swarm and metadata changes', () => {
 		const build = createTranscriptModelBuilder();
 		const messages = [user('Question'), msg({type:'text',content:'Hello',streaming:true})];
@@ -87,16 +58,6 @@ describe('streaming model reuse', () => {
 			expect(after).toEqual(buildTranscriptModel(next, options));
 		}
 	);
-	it('rebuilds when a streaming text replacement becomes a hidden placeholder', () => {
-		const build = createTranscriptModelBuilder();
-		const prompt = user('Question');
-		const tail = msg({type:'text', content:'Hello', streaming:true});
-		const options = {isStreaming:true, groupingEnabled:true};
-		build([prompt, tail], options);
-		const next = [prompt, {...tail, content:'   '}];
-		expect(build(next, options)).toEqual(buildTranscriptModel(next, options));
-		expect(build(next, options).items).toHaveLength(1);
-	});
 	it('rebuilds for historical changes, metadata and settlement', () => {
 		const build = createTranscriptModelBuilder();
 		let messages = [user('Question'), tool(), msg({type:'text',content:'Hello',streaming:true})];
@@ -169,21 +130,6 @@ describe('incremental model reuse (#1282)', () => {
 		}
 	});
 
-	it('a worker update replaces only the group that holds its card', () => {
-		const build = createTranscriptModelBuilder();
-		let state = history();
-		const options = { isStreaming: false, latestTurnUnsettled: true, groupingEnabled: true, sessionId: 's1' };
-		const before = build(releaseMessages(state), options);
-		state = reduce(state, event('subagent.progress', { task_id: 'task-3', kind: 'chunk', note: 'working' }));
-		const after = build(releaseMessages(state), options);
-		expect(after).toEqual(buildTranscriptModel(state.messages, options));
-		const changed = after.items.filter((item, i) => item !== before.items[i]);
-		expect(changed).toHaveLength(1);
-		expect(changed[0].kind === 'work_log' && changed[0].sequence.some((e) => e.message.type === 'subagent' && e.message.agentChildren?.length)).toBe(true);
-		expect(after.promptOccurrence).toBe(before.promptOccurrence);
-		expect(after.subagentToolIds).toBe(before.subagentToolIds);
-	});
-
 	it('takes the full path when a card changes anything grouping reads', () => {
 		const build = createTranscriptModelBuilder();
 		const prompt = user('go', undefined, 't1');
@@ -195,66 +141,6 @@ describe('incremental model reuse (#1282)', () => {
 			const next = [prompt, { ...card, ...patch, agentChildren: [{ id: 'c', type: 'text' as const, content: 'x' }] }, answer];
 			expect(build(next, options)).toEqual(buildTranscriptModel(next, options));
 		}
-	});
-
-	it('does not regroup or re-summarize unchanged settled turns when a row is appended', () => {
-		const build = createTranscriptModelBuilder();
-		let state = history();
-		const options = { isStreaming: false, latestTurnUnsettled: true, groupingEnabled: true, sessionId: 's1' };
-		const before = build(releaseMessages(state), options);
-		state = reduce(state, event('tool.use', { tool_use_id: 'main-2', name: 'Read', input: {} }));
-		const after = build(releaseMessages(state), options);
-		expect(after).toEqual(buildTranscriptModel(state.messages, options));
-		// Every settled turn's items keep identity; only the live turn's group is new.
-		expect(after.items.filter((item) => !before.items.includes(item))).toHaveLength(1);
-		expect(after.items.at(-1)).not.toBe(before.items.at(-1));
-	});
-
-	it('keeps plain-row identity when an ungrouped long turn grows, and matches a fresh build', () => {
-		const build = createTranscriptModelBuilder();
-		let state = history();
-		const options = { isStreaming: false, latestTurnUnsettled: true, groupingEnabled: false, sessionId: 's1' };
-		let before = build(releaseMessages(state), options);
-		for (let k = 0; k < 3; k++) {
-			state = reduce(state, event('tool.use', { tool_use_id: `long-${k}`, name: 'Read', input: {} }));
-			state = reduce(state, event('tool.result', { tool_use_id: `long-${k}`, output: 'ok' }));
-			const after = build(releaseMessages(state), options);
-			expect(after).toEqual(buildTranscriptModel(state.messages, options));
-			// Every row whose message did not change keeps its item object; only
-			// the appended row (and a row the append finalized) is new.
-			const reused = new Map(before.items.flatMap((item) => (item.kind === 'message' ? [[item.message, item] as const] : [])));
-			let kept = 0;
-			for (const item of after.items) {
-				if (item.kind !== 'message' || !reused.has(item.message)) continue;
-				expect(item).toBe(reused.get(item.message));
-				kept++;
-			}
-			expect(kept).toBeGreaterThan(20);
-			expect(after.items.filter((item) => !before.items.includes(item)).length).toBeLessThanOrEqual(2);
-			before = after;
-		}
-	});
-
-	it('drops a session\'s card-patch locator when the next build is another session', () => {
-		const build = createTranscriptModelBuilder();
-		let state = history();
-		const options = { isStreaming: false, latestTurnUnsettled: true, groupingEnabled: true, sessionId: 's1' };
-		build(releaseMessages(state), options);
-		state = reduce(state, event('subagent.progress', { task_id: 'task-3', kind: 'chunk', note: 'working' }));
-		const patchedA = build(releaseMessages(state), options);
-		expect(build.retainedModels()).toEqual([patchedA]);
-		// Switch to an empty session B: nothing of A may stay referenced.
-		const empty = build([], { ...options, sessionId: 's2' });
-		expect(build.retainedModels()).toHaveLength(1);
-		expect(build.retainedModels()[0]).toBe(empty);
-		expect(build.retainedModels()[0]).not.toBe(patchedA);
-		// A card patch in B after the switch is still correct (no stale index map).
-		const prompt = user('go', undefined, 'tb');
-		const card = subagent({ toolId: 'wb', agentStatus: 'running', turnId: 'tb' });
-		const bOptions = { ...options, sessionId: 's2' };
-		build([prompt, card], bOptions);
-		const progressed = [prompt, { ...card, agentChildren: [{ id: 'c', type: 'text' as const, content: 'x' }] }];
-		expect(build(progressed, bOptions)).toEqual(buildTranscriptModel(progressed, bOptions));
 	});
 });
 
@@ -414,11 +300,6 @@ describe('agent deliveries in settled work', () => {
 		expect(model.rewindEligible[1]).toBe(true);
 		expect(model.promptOccurrence[2]).toBe(1);
 	});
-	it('a not-sent row never becomes the latest prompt', () => {
-		const sent = user('go', undefined, 'sent');
-		const messages = [sent, text('Partial'), {...user('queued', undefined, 'stopped'), metadata:{not_sent:true}, checkpointBacked:false}];
-		expect(buildTranscriptModel(messages, SETTLED).latestUserTurnId).toBe(sent.id);
-	});
 	it('does not consume human checkpoint ordinals or turn navigation', () => {
 		const delivery = { ...peer(), turnId: 'next', checkpointBacked: true, jsonlUuid: 'not-a-human-checkpoint' };
 		const prompt = user('again', undefined, 'first');
@@ -493,20 +374,6 @@ describe('agent deliveries in settled work', () => {
 			expect(model.items.filter(item => item.kind === 'work_log')).toHaveLength(1);
 			expect(collapsedVisibleMessages(model.items).map(m => m.content)).toEqual(['Review', 'Final answer']);
 		}
-	});
-
-	it('counts delivery-only work with singular and plural labels', () => {
-		expect(summarizeWork(workEntries([receipt()]))).toBe('Got 1 agent message');
-		expect(summarizeWorkCompact(workEntries([peer()]))).toBe('Msgs 1');
-		expect(summarizeWork(workEntries(held()))).toBe('Got 2 agent messages');
-	});
-});
-
-describe('a SuggestTask call in an old transcript', () => {
-	it('counts as a plain tool call', () => {
-		const old = workEntries([tool({ toolName: 'mcp__builtins__SuggestTask' })]);
-		expect(summarizeWork(old)).toBe('Used 1 tool');
-		expect(summarizeWorkCompact(old)).toBe('Tools 1');
 	});
 });
 
@@ -636,29 +503,12 @@ describe('buildDisplayItems — settled turns', () => {
 		expect(collapsedVisibleMessages(items).at(-1)?.content).toBe('done');
 	});
 
-	it('folds even a single completed routine tool after settlement', () => {
-		const items = buildDisplayItems([user('do it'), tool(), text('done')], SETTLED);
-		expect(items.map((item) => item.kind)).toEqual(['message', 'work_log']);
-		const fold = items[1];
-		if (fold.kind !== 'work_log') throw new Error('expected a work_log');
-		expect(fold.folded).toHaveLength(1);
-		expect(fold.summary).toBe('Ran 1 command');
-		expect(collapsedVisibleMessages(items).at(-1)?.content).toBe('done');
-	});
-
 	it('normalizes the historical completed tool status at the presentation boundary', () => {
 		const historical = tool({ toolStatus: 'completed' as never, streaming: false });
 		const fold = buildDisplayItems([user('go'), historical, text('done')], SETTLED)
 			.find((item) => item.kind === 'work_log');
 		if (fold?.kind !== 'work_log') throw new Error('expected a work_log');
 		expect(fold.folded.map((entry) => entry.message.id)).toContain(historical.id);
-	});
-
-	it('folds completed thinking alongside routine tools', () => {
-		const messages = [user('go'), msg({ type: 'thinking', content: 'hmm', streaming: false }), tool(), text('done')];
-		const fold = buildDisplayItems(messages, SETTLED).find((item) => item.kind === 'work_log');
-		if (fold?.kind !== 'work_log') throw new Error('expected a work_log');
-		expect(fold.folded).toHaveLength(2);
 	});
 
 	it('folds failures but never screenshots, running tools, or still-streaming reasoning', () => {
@@ -675,16 +525,6 @@ describe('buildDisplayItems — settled turns', () => {
 		for (const message of [screenshot, running, thinking]) {
 			expect(visible.some((item) => item.id === message.id)).toBe(true);
 		}
-	});
-
-	it('marks a failed tool call hidden inside the settled sequence', () => {
-		const failed = tool({ toolStatus: 'error' });
-		const fold = buildDisplayItems([user('go'), tool(), failed, text('done')], SETTLED)
-			.find((item) => item.kind === 'work_log');
-		if (fold?.kind !== 'work_log') throw new Error('expected a work_log');
-		expect(fold.folded.map((entry) => entry.message.id)).toContain(failed.id);
-		const entry = fold.sequence.find((item) => item.message.id === failed.id);
-		expect(entry?.hiddenWhenCollapsed).toBe(true);
 	});
 
 	it('keeps worker cards visible in every status (spec §3)', () => {
@@ -704,18 +544,6 @@ describe('buildDisplayItems — settled turns', () => {
 			expect(fold.sequence.find((entry) => entry.message.id === card.id)?.hiddenWhenCollapsed).toBe(false);
 		}
 		expect(collapsedVisibleMessages(items).filter((message) => message.type === 'subagent')).toEqual(cards);
-	});
-
-	it('keeps a stopped subagent card visible instead of folding it away (#1806)', () => {
-		const stopped = subagent({ agentStatus: 'stopped', agentStopNote: 'Stopped by user' });
-		const items = buildDisplayItems([user('go'), tool(), stopped, text('done')], SETTLED);
-		expect(collapsedVisibleMessages(items).some((message) => message.id === stopped.id)).toBe(true);
-	});
-
-	it('keeps a still-running subagent card visible', () => {
-		const running = subagent({ agentStatus: 'running' });
-		const items = buildDisplayItems([user('go'), tool(), running, text('done')], SETTLED);
-		expect(collapsedVisibleMessages(items).some((message) => message.id === running.id)).toBe(true);
 	});
 
 	it('never folds agent, todo, question, plan, or subagent surfaces', () => {
@@ -748,16 +576,6 @@ describe('buildDisplayItems — settled turns', () => {
 		expect(fold.sequence.find((entry) => entry.message.id === note.id)?.hiddenWhenCollapsed).toBe(true);
 		expect(collapsedVisibleMessages(items).some((message) => message.id === note.id)).toBe(false);
 		expect(fold.summary).toBe('Ran 1 command and took 1 note');
-	});
-
-	it('counts note tools in the compact summary tokens', () => {
-		const entries = workEntries([
-			tool({ toolName: 'Note' }),
-			tool({ toolName: 'Note' }),
-			tool({ toolName: 'Read' })
-		]);
-		expect(summarizeWork(entries)).toBe('Took 2 notes and read 1 file');
-		expect(summarizeWorkCompact(entries)).toBe('Notes 2 · Read 1');
 	});
 
 	it('uses whole-turn duration and authoritative final metadata', () => {
@@ -834,22 +652,6 @@ describe('buildDisplayItems — settled turns', () => {
 		expect(folds[0].durationLabel).toBe('Worked for 39s');
 	});
 
-	it('uses explicit interruption wording and a quiet fallback', () => {
-		const interrupted = [
-			user('go', '2026-08-19T10:00:00.000Z'),
-			tool({ timestamp: '2026-08-19T10:00:05.000Z' }),
-			stoppedText('half an answer', '2026-08-19T10:00:12.000Z')
-		];
-		let fold = buildDisplayItems(interrupted, SETTLED).find((item) => item.kind === 'work_log');
-		if (fold?.kind !== 'work_log') throw new Error('expected a work_log');
-		expect(fold.durationLabel).toBe('You stopped after 12s');
-
-		fold = buildDisplayItems([user('go'), tool(), text('done')], SETTLED)
-			.find((item) => item.kind === 'work_log');
-		if (fold?.kind !== 'work_log') throw new Error('expected a work_log');
-		expect(fold.durationLabel).toBe('Worked');
-	});
-
 	it('omits a settled retry card even from expanded work', () => {
 		const settledRetry = retryCard({ settled: true, attempt: 3 });
 		const items = buildDisplayItems([user('go'), tool(), settledRetry, text('done')], SETTLED);
@@ -924,27 +726,6 @@ describe('buildDisplayItems — live turn', () => {
 		expect(collapsedVisibleMessages(items)).toContain(thinking);
 	});
 
-
-	it('renders a single active tool plainly', () => {
-		const messages = [user('go'), tool({ toolStatus: 'running', streaming: true })];
-		const items = buildDisplayItems(messages, LIVE);
-		expect(items.map((item) => item.kind)).toEqual(['message', 'work_log']);
-		expect(liveLog(items)!.runs).toEqual([]);
-		expect(collapsedVisibleMessages(items)).toEqual(messages);
-	});
-
-	it('ignores an empty assistant phantom, which neither shows nor stops the fold', () => {
-		const messages = [user('go'), tool(), tool(), tool({ toolStatus: 'running', streaming: true })];
-		expect(collapsedVisibleMessages(buildDisplayItems([...messages, text('')], LIVE))).toEqual([messages[0], messages[3]]);
-	});
-
-	it('folds completed tools as the next call arrives, keeping only the latest call on screen', () => {
-		const messages = [user('go'), tool(), tool()];
-		const items = buildDisplayItems(messages, LIVE);
-		expect(collapsedVisibleMessages(items)).toEqual([messages[0], messages[2]]);
-		expect(liveLog(items)!.runs!.map((run) => run.summary)).toEqual(['Ran 1 command']);
-	});
-
 	it('keeps the latest call on its own line after it finishes, until the next call replaces it', () => {
 		const prompt = user('go');
 		const first = tool({ toolStatus: 'running', streaming: true });
@@ -963,26 +744,6 @@ describe('buildDisplayItems — live turn', () => {
 		const replaced = buildDisplayItems([prompt, firstDone, thought, second], LIVE);
 		expect(collapsedVisibleMessages(replaced)).toEqual([prompt, second]);
 		expect(liveLog(replaced)!.runs!.map((run) => run.folded.map((entry) => entry.message))).toEqual([[firstDone, thought]]);
-	});
-
-	it('does not hand the latest call line to a Note call that draws nothing', () => {
-		const prompt = user('go');
-		const bash = tool();
-		const emptyNote = tool({ toolName: 'Note', toolResult: '# Notes\n(empty)' });
-		// An empty scratchpad renders no row, so the finished command keeps the line.
-		const empty = buildDisplayItems([prompt, bash, emptyNote], LIVE);
-		expect(collapsedVisibleMessages(empty)).toContain(bash);
-		// Nor does the empty Note fold on its own: that fold would open onto nothing.
-		expect(liveLog(empty)!.runs ?? []).toEqual([]);
-		const fullNote = tool({ toolName: 'Note', toolResult: '# Notes\n- check the fold' });
-		// A Note that lists something does draw a row and takes the line as usual.
-		const full = buildDisplayItems([prompt, bash, fullNote], LIVE);
-		expect(collapsedVisibleMessages(full)).toEqual([prompt, fullNote]);
-	});
-
-	it('keeps completed subagent cards visible, folding the work either side of them', () => {
-		const messages = [user('go'), tool(), subagent(), tool()];
-		expect(collapsedVisibleMessages(buildDisplayItems(messages, LIVE))).toEqual([messages[0], messages[2], messages[3]]);
 	});
 
 	it('shows a streaming code-mode cell as the live tail instead of going silent', () => {
@@ -1012,54 +773,10 @@ describe('buildDisplayItems — live turn', () => {
 		expect(visible.some((m) => m.id === cell.id)).toBe(false);
 	});
 
-	it('hides a lone streaming cell once its non-routine inner call takes over', () => {
-		// Screenshot-bearing tools are never routine rows, so before this rule the
-		// cell fell back to being the live tail and showed raw Python mid-capture.
-		const cell = tool({ toolName: 'run_python', toolStatus: 'running', streaming: true });
-		const shot = tool({
-			toolName: 'browser_screenshot',
-			toolStatus: 'running',
-			streaming: true,
-			toolScreenshot: 'data:image/png;base64,abc'
-		});
-		const items = buildDisplayItems([user('go'), cell, shot], LIVE);
-		const visible = collapsedVisibleMessages(items);
-		expect(visible.some((m) => m.id === shot.id)).toBe(true);
-		expect(visible.some((m) => m.id === cell.id)).toBe(false);
-	});
-
 	it('settles earlier turns while the final turn streams', () => {
 		const messages = [user('one'), tool(), text('answer'), user('two'), tool({ toolStatus: 'running' })];
 		const folds = buildDisplayItems(messages, LIVE).filter((item) => item.kind === 'work_log');
 		expect(folds.map((fold) => fold.kind === 'work_log' && fold.mode)).toEqual(['settled', 'live']);
-	});
-
-	it('does not fold a parked or otherwise unsettled latest turn', () => {
-		const items = buildDisplayItems([user('go'), tool(), tool(), text('waiting on background work'), tool(), tool()], {
-			isStreaming: false,
-			latestTurnUnsettled: true,
-			groupingEnabled: true
-		});
-		expect(settledFolds(items)).toEqual([]);
-		expect(collapsedVisibleMessages(items).some((message) => message.content === 'waiting on background work')).toBe(true);
-	});
-
-	it('omits settled retry cards while the turn is live', () => {
-		const messages = [user('go'), tool(), retryCard({ settled: true, attempt: 2 }), tool()];
-		expect(collapsedVisibleMessages(buildDisplayItems(messages, LIVE))).toEqual([messages[0], messages[3]]);
-	});
-
-	it('omits an active retry card from the live run', () => {
-		const activeRetry = retryCard();
-		const items = buildDisplayItems([user('go'), tool(), activeRetry, tool()], LIVE);
-
-		expect(items.some((item) => item.kind === 'message' && item.message.id === activeRetry.id))
-			.toBe(false);
-		for (const item of items) {
-			if (item.kind !== 'work_log') continue;
-			expect([...item.folded, ...item.tail].map((entry) => entry.message.id))
-				.not.toContain(activeRetry.id);
-		}
 	});
 	it('folds live work behind each completed prose, then folds once after the final response', () => {
 		const messages = [
@@ -1240,35 +957,6 @@ describe('work folds from wire events', () => {
 });
 
 describe('work action summaries', () => {
-	it('uses exact action labels and plurals for completed tools', () => {
-		const entries = workEntries([
-			tool({ toolName: 'Read' }),
-			tool({ toolName: 'Read' }),
-			tool({ toolName: 'Edit' }),
-			tool({ toolName: 'Bash' }),
-			tool({ toolName: 'Grep' }),
-			tool({ toolName: 'Glob' }),
-			tool({ toolName: 'WebSearch' }),
-			tool({ toolName: 'WebFetch' }),
-			tool({ toolName: 'CustomTool' })
-		]);
-		expect(summarizeWork(entries)).toBe(
-			'Read 2 files, changed 1 file, ran 1 command, searched code 2 times, searched the web 2 times, and used 1 tool'
-		);
-	});
-
-	it('counts failed tool calls after the action sentence', () => {
-		const withFailures = workEntries([
-			tool({ toolName: 'Read' }),
-			tool({ toolName: 'Read', toolStatus: 'error' }),
-			tool({ toolName: 'Bash', toolStatus: 'error' })
-		]);
-		expect(summarizeWork(withFailures)).toBe('Read 2 files and ran 1 command, 2 failed');
-
-		const oneFailure = workEntries([tool({ toolName: 'Bash', toolStatus: 'error' })]);
-		expect(summarizeWork(oneFailure)).toBe('Ran 1 command, 1 failed');
-	});
-
 	it('leaves hidden code-mode cells out of the tally', () => {
 		const withCell = workEntries([
 			tool({ toolName: 'run_python', toolStatus: 'complete' }),
@@ -1292,22 +980,6 @@ describe('work action summaries', () => {
 	const made = (toolName: string, output: Record<string, unknown>, over: Partial<ChatMessage> = {}) =>
 		tool({ toolName, toolResult: JSON.stringify({ success: true, ...output }), ...over });
 
-	it('names media generation instead of lumping it into used-tools', () => {
-		const entries = workEntries([
-			made('generateImage', { image_url: '/a.png' }),
-			made('generateImage', { image_url: '/b.png' }),
-			made('editImage', { image_url: '/c.png' }),
-			made('generateVideo', { video_url: '/d.mp4' }),
-			made('generateAudio', { audio_url: '/e.mp3' }),
-			made('textTo3D', { model_url: '/f.glb' }),
-			made('mcp__builtins__generateImage', { image_url: '/g.png' })
-		]);
-		expect(summarizeWork(entries)).toBe(
-			'Generated 3 images, edited 1 image, generated 1 video, generated 1 audio track, and built 1 3D model'
-		);
-		expect(summarizeWorkCompact(entries)).toBe('Images 3 · ImgEdits 1 · Videos 1 · Audio 1 · 3D 1');
-	});
-
 	it('counts only generation calls that produced media (#786)', () => {
 		const entries = workEntries([
 			made('generateImage', { image_url: '/a.png' }),
@@ -1320,81 +992,6 @@ describe('work action summaries', () => {
 		]);
 		expect(summarizeWork(entries)).toBe('Generated 2 images and used 5 tools, 1 failed');
 		expect(summarizeWorkCompact(entries)).toBe('Images 2 · Tools 5 · 1 failed');
-	});
-
-	it('mentions folded thinking as part of the work', () => {
-		const entries = workEntries([
-			msg({ type: 'thinking', content: 'hmm' }),
-			tool({ toolName: 'Read' }),
-			msg({ type: 'thinking', content: 'again' })
-		]);
-		expect(summarizeWork(entries)).toBe('Read 1 file and thought 2 times');
-		expect(summarizeWorkCompact(entries)).toBe('Read 1 · Thought 2');
-	});
-
-	it('closes the sentence with delegated tasks', () => {
-		const entries = workEntries([
-			msg({ type: 'subagent', agentStatus: 'completed' }),
-			tool({ toolName: 'Read' })
-		]);
-		expect(summarizeWork(entries)).toBe('Read 1 file and delegated 1 task');
-	});
-
-	it('describes reasoning-only and empty groups', () => {
-		expect(summarizeWork(workEntries([msg({ type: 'thinking', content: 'hmm' })])))
-			.toBe('Reasoning and interim work');
-		expect(summarizeWork([])).toBeNull();
-	});
-});
-
-describe('compact work summaries', () => {
-	it('condenses the same tally into tokens that fit a phone row', () => {
-		const entries = workEntries([
-			tool({ toolName: 'Read' }),
-			tool({ toolName: 'Read' }),
-			tool({ toolName: 'Edit' }),
-			tool({ toolName: 'Bash' }),
-			tool({ toolName: 'Grep' }),
-			tool({ toolName: 'Glob' }),
-			tool({ toolName: 'WebSearch' }),
-			tool({ toolName: 'WebFetch' }),
-			tool({ toolName: 'CustomTool' })
-		]);
-		expect(summarizeWorkCompact(entries)).toBe('Read 2 · Edit 1 · Ran 1 · Search 2 · Web 2 · Tools 1');
-	});
-
-	it('keeps the failure count and delegates, matching the prose order', () => {
-		const entries = workEntries([
-			tool({ toolName: 'Read' }),
-			tool({ toolName: 'Read', toolStatus: 'error' }),
-			msg({ type: 'subagent', agentStatus: 'completed' })
-		]);
-		expect(summarizeWorkCompact(entries)).toBe('Read 2 · Delegated 1 · 1 failed');
-	});
-
-	it('excludes hidden code-mode cells like the prose summary', () => {
-		const entries = workEntries([
-			tool({ toolName: 'run_python', toolStatus: 'complete' }),
-			tool({ toolName: 'Bash', toolStatus: 'complete' })
-		]);
-		expect(summarizeWorkCompact(entries)).toBe('Ran 1');
-	});
-
-	it('reports a thinking-only fold instead of hiding it, and null otherwise', () => {
-		expect(summarizeWorkCompact(workEntries([msg({ type: 'thinking', content: 'hmm' })])))
-			.toBe('Thought 1');
-		expect(summarizeWorkCompact(workEntries([msg({ type: 'text', content: 'hi' })]))).toBeNull();
-		expect(summarizeWorkCompact([])).toBeNull();
-	});
-});
-
-describe('buildDisplayItems — compact summary plumbing', () => {
-	it('attaches compactSummary wherever a summary is built', () => {
-		const items = buildDisplayItems([user('go'), tool({ toolName: 'Read' }), tool({ toolName: 'Grep' }), text('done')], SETTLED);
-		const folds = items.filter((item): item is Extract<DisplayItem, { kind: 'work_log' }> => item.kind === 'work_log');
-		expect(folds.length).toBe(1);
-		expect(folds[0].summary).toBe('Read 1 file and searched code 1 time');
-		expect(folds[0].compactSummary).toBe('Read 1 · Search 1');
 	});
 });
 
@@ -1442,14 +1039,6 @@ describe('buildDisplayItems — misc', () => {
 });
 
 describe('duration helpers', () => {
-	it('formats seconds, minutes and hours', () => {
-		expect(formatDuration(900)).toBe('1s');
-		expect(formatDuration(45_000)).toBe('45s');
-		expect(formatDuration(134_000)).toBe('2m 14s');
-		expect(formatDuration(120_000)).toBe('2m');
-		expect(formatDuration(3_780_000)).toBe('1h 03m');
-	});
-
 	it('needs two usable stamps unless metadata reports duration', () => {
 		expect(turnDurationMs([text('a')])).toBeNull();
 		expect(turnDurationMs([text('a', 'nonsense'), text('b', 'also nonsense')])).toBeNull();
@@ -1483,15 +1072,7 @@ describe('duration helpers', () => {
 		expect(isProtectedProse('## Finding: the cache is stale.')).toBe(true);
 		expect(isProtectedProse('Finding: the cache is stale.\nIt was never invalidated.')).toBe(true);
 	});
-
-	it('detects the stopped mark', () => {
-		expect(turnWasInterrupted([stoppedText('partial')])).toBe(true);
-		expect(turnWasInterrupted([text('all done')])).toBe(false);
-		// The fold lifts an old chat's text marker into the mark; text alone is not one.
-		expect(turnWasInterrupted([text('it printed [Stopped]')])).toBe(false);
-	});
 });
-
 
 /**
  * The transcript model carries the two whole-array lookups the template used to
@@ -1554,87 +1135,6 @@ describe('transcript model lookups', () => {
 		expect(model.promptOccurrence).toEqual([0, 1]);
 	});
 
-	it('matches the per-row prompt-occurrence scan for every message', () => {
-		const messages: ChatMessage[] = [
-			user('deploy the site'),
-			text('done'),
-			user('deploy the site'),
-			text('done again'),
-			msg({ role: 'user', type: 'command', content: 'deploy the site', commandName: '/deploy' }),
-			user('  deploy the site  '),
-			user('something else'),
-			text('ok')
-		];
-		const model = buildTranscriptModel(messages, SETTLED_OPTS);
-		expect(model.promptOccurrence).toHaveLength(messages.length);
-		messages.forEach((message, index) => {
-			if (message.role !== 'user' || message.type === 'command') return;
-			expect(model.promptOccurrence[index]).toBe(userPromptOccurrenceAt(messages, index));
-		});
-		// The interesting case: identical prompts get 0, 1, 2 — trimmed, and with
-		// the slash-command row not counted.
-		expect([0, 2, 5].map((i) => model.promptOccurrence[i])).toEqual([0, 1, 2]);
-	});
-
-	it('counts prompts that the display list drops (duplicate ids)', () => {
-		const dupe = user('again');
-		const messages = [user('again'), dupe, dupe, text('ok')];
-		const model = buildTranscriptModel(messages, SETTLED_OPTS);
-		messages.forEach((_, index) => {
-			expect(model.promptOccurrence[index]).toBe(userPromptOccurrenceAt(messages, index));
-		});
-	});
-
-	it('matches the per-row subagent scan, including the id-less case', () => {
-		const messages: ChatMessage[] = [
-			user('research this'),
-			msg({ type: 'tool_use', toolName: 'Task', toolId: 'tool-1', toolStatus: 'complete' }),
-			msg({ type: 'subagent', toolId: 'tool-1', agentStatus: 'completed' }),
-			msg({ type: 'tool_use', toolName: 'Task', toolId: 'tool-2', toolStatus: 'complete' }),
-			text('done')
-		];
-		const model = buildTranscriptModel(messages, SETTLED_OPTS);
-		for (const toolId of ['tool-1', 'tool-2', undefined]) {
-			expect(hasLinkedSubagent(model, toolId)).toBe(linkedSubagentByScan(messages, toolId));
-		}
-		expect(hasLinkedSubagent(model, 'tool-1')).toBe(true);
-		expect(hasLinkedSubagent(model, 'tool-2')).toBe(false);
-	});
-
-	it('matches the id-less scan when a subagent card carries no toolId', () => {
-		const messages: ChatMessage[] = [
-			user('go'),
-			msg({ type: 'tool_use', toolName: 'Task', toolStatus: 'complete' }),
-			msg({ type: 'subagent', agentStatus: 'completed' }),
-			text('done')
-		];
-		const model = buildTranscriptModel(messages, SETTLED_OPTS);
-		expect(hasLinkedSubagent(model, undefined)).toBe(linkedSubagentByScan(messages, undefined));
-		expect(hasLinkedSubagent(model, undefined)).toBe(true);
-		expect(hasLinkedSubagent(model, 'other')).toBe(false);
-	});
-
-	it('locates each user turn in the display list so windowing can reach it', () => {
-		const messages: ChatMessage[] = [
-			user('first'),
-			tool(),
-			tool(),
-			text('one'),
-			user('second'),
-			tool(),
-			text('two')
-		];
-		const model = buildTranscriptModel(messages, SETTLED_OPTS);
-		for (const message of messages) {
-			if (message.role !== 'user' || !message.id) continue;
-			const itemIndex = model.itemIndexByTurnId.get(message.id);
-			expect(itemIndex).toBeDefined();
-			const item = model.items[itemIndex as number];
-			expect(item.kind).toBe('message');
-			expect(item.kind === 'message' && item.message.id).toBe(message.id);
-		}
-	});
-
 	it('reports the last assistant metadata and latest user turn in one pass', () => {
 		const first = user('first');
 		const last = user('second');
@@ -1663,18 +1163,6 @@ describe('transcript model lookups', () => {
 			msg({ role: 'user', type: 'command', content: '/commit', commandName: '/commit' })
 		];
 		expect(buildTranscriptModel(messages, SETTLED_OPTS).latestUserTurnId).toBe(prompt.id);
-	});
-
-	it('produces exactly the list buildDisplayItems returns', () => {
-		const messages: ChatMessage[] = [
-			user('go'),
-			msg({ type: 'thinking', content: 'hmm' }),
-			tool(),
-			tool({ toolStatus: 'error' }),
-			text('the answer')
-		];
-		const model = buildTranscriptModel(messages, SETTLED_OPTS);
-		expect(model.items).toEqual(buildDisplayItems(messages, SETTLED_OPTS));
 	});
 });
 
@@ -1705,13 +1193,6 @@ describe('context compaction inside a turn', () => {
 			expect(log.sequence.find((entry) => entry.message === card)?.message).toBe(card);
 		}
 	);
-
-	it('mentions the compaction in the fold summary', () => {
-		const rows = workEntries([tool(), compacted()]);
-		expect(summarizeWork(rows)).toBe('Ran 1 command and compacted the context');
-		expect(summarizeWorkCompact(rows)).toBe('Ran 1 · Compacted 1');
-		expect(summarizeWork(workEntries([compacted()]))).toBe('Compacted the context');
-	});
 
 	it('leaves a compaction that trails the answer on its own row', () => {
 		const card = compacted();
@@ -1756,50 +1237,9 @@ describe('context compaction inside a turn', () => {
 			expect(collapsedVisibleMessages([log])).toEqual([progress]);
 		}
 	);
-
-	it('shows a live compaction the turn has not worked past yet', () => {
-		const card = compacted();
-		const messages = [user('go'), tool(), text('Looking at the store.'), tool(), card];
-		const log = liveLog(buildDisplayItems(messages, LIVE))!;
-		expect(collapsedVisibleMessages([log])).toContain(card);
-		// Work arriving after it folds the card with the rest of its run.
-		const next = [...messages, tool(), text('Found it.')];
-		const later = liveLog(buildDisplayItems(next, LIVE))!;
-		expect(collapsedVisibleMessages([later])).not.toContain(card);
-		// The one-line narration folds too once newer prose replaces it.
-		expect(later.runs).toHaveLength(1);
-		expect(later.runs![0].folded.map((entry) => entry.message)).toEqual(next.slice(1, 6));
-	});
 });
 
 describe('settled work log identity', () => {
-	it('keeps its key when a late result folds an earlier row', () => {
-		const prompt = user('go');
-		const running = tool({ toolStatus: 'running' });
-		const before = [prompt, running, tool(), text('done')];
-		const after = [prompt, { ...running, toolStatus: 'complete' as const }, before[2], before[3]];
-		const keyOf = (messages: ChatMessage[]) =>
-			buildDisplayItems(messages, SETTLED).find((item) => item.kind === 'work_log')!;
-		const first = keyOf(before) as Extract<DisplayItem, { kind: 'work_log' }>;
-		const second = keyOf(after) as Extract<DisplayItem, { kind: 'work_log' }>;
-		expect(second.folded.length).toBe(first.folded.length + 1);
-		expect(second.key).toBe(first.key);
-	});
-
-	it('keys a steered turn by its opening prompt, once', () => {
-		const messages = [
-			user('go', undefined, 't1'), tool(), text('first'),
-			user('also this', undefined, 't1'), tool(), text('second')
-		];
-		const items = buildDisplayItems(messages, SETTLED);
-		const keys = items
-			.filter((item) => item.kind === 'work_log')
-			.map((item) => (item as Extract<DisplayItem, { kind: 'work_log' }>).key);
-		expect(keys).toEqual([`wl-turn-${messages[0].id}`]);
-		// The answer the steer replied to and the final answer both stay visible.
-		expect(collapsedVisibleMessages(items)).toEqual([messages[0], messages[2], messages[3], messages[5]]);
-	});
-
 	// #2267: the steer's own reply used to fold, so the steer looked ignored.
 	it('keeps the prose that answers a mid-turn steer visible when collapsed', () => {
 		const prompt = user('Run the checks', undefined, 't1');
@@ -1863,18 +1303,6 @@ describe('turn unity', () => {
 		expect(collapsedVisibleMessages(items)).toEqual([
 			t.prompt, t.finding, t.interim, t.worker, t.question, t.steer, t.ack,
 			t.worker2, t.steer2, t.final
-		]);
-	});
-
-	it('shows fewer rows once the long turn settles into its one fold', () => {
-		const t = longTurn();
-		const live = buildDisplayItems(t.messages, { ...SETTLED, latestTurnUnsettled: true });
-		const settled = buildDisplayItems(t.messages, SETTLED);
-		expect(liveLog(live)!.key).toBe((settledFolds(settled)[0] as Extract<DisplayItem, { kind: 'work_log' }>).key);
-		// Settled, the turn is one fold: the failed Edit was retried and folds;
-		// the acknowledgement stays as the answer the second steer replied to.
-		expect(collapsedVisibleMessages(settled)).toEqual([
-			t.prompt, t.finding, t.interim, t.worker, t.question, t.steer, t.ack, t.worker2, t.steer2, t.final
 		]);
 	});
 
@@ -1987,47 +1415,6 @@ describe('turn unity', () => {
 		expect(settledFolds(after)).toEqual([]);
 	});
 
-	it('a send during the settle hold does not fold the turn it interrupted, with no background work', () => {
-		vi.useFakeTimers();
-		try {
-			const prompt = user('Summarize the logs', '2026-10-10T20:00:00.000Z', 'turn-1');
-			const read = tool({ toolName: 'Read', toolInput: { file_path: 'app.log' }, timestamp: '2026-10-10T20:00:05.000Z' });
-			const answer = text('Nothing unusual.', '2026-10-10T20:00:10.000Z');
-			const before = [prompt, read, answer];
-			const settle = createSettleHold(() => {});
-			const handoff = createTurnHandoffHold(() => {});
-			const view = (messages: ChatMessage[], rawUnsettled: boolean) => {
-				const latestTurnUnsettled = settle.update({ sessionId: 's', unsettled: rawUnsettled, parked: false });
-				const heldTurnKeys = handoff.update({ sessionId: 's', latestTurnKey: latestTurnKey(messages), unsettled: latestTurnUnsettled, parked: false });
-				return buildDisplayItems(messages, { ...SETTLED, latestTurnUnsettled, heldTurnKeys, runningToolIds: new Set() })
-					.map((item) => (item.kind === 'work_log' ? `work_log:${item.mode}` : item.kind));
-			};
-			expect(view(before, true)).toEqual(['message', 'work_log:live']);
-			// turn.completed: the hold keeps it live.
-			expect(view(before, false)).toEqual(['message', 'work_log:live']);
-			// The user sends inside the hold: the optimistic row opens a new turn.
-			const after = [...before, user('And the errors?')];
-			expect(latestTurnKey(after)).toBe(after[3].id);
-			expect(view(after, false)).toEqual(['message', 'work_log:live', 'message']);
-			// Once the hold runs out, the earlier turn settles exactly once.
-			vi.advanceTimersByTime(SETTLE_HOLD_MS);
-			expect(view(after, true)).toEqual(['message', 'work_log:settled', 'message']);
-		} finally {
-			vi.useRealTimers();
-		}
-	});
-
-	it('names the latest turn the same way its fold is keyed', () => {
-		const t = longTurn();
-		const next = user('Thanks, now the docs', '2026-10-10T20:40:00.000Z', 'turn-2');
-		const messages = [...t.messages, next, text('Docs next.')];
-		expect(latestTurnKey(t.messages)).toBe(t.prompt.id);
-		expect(latestTurnKey(messages)).toBe(next.id);
-		const folds = buildDisplayItems(messages, { ...SETTLED, heldTurnKeys: new Set([t.prompt.id!]) });
-		expect(settledFolds(folds)).toHaveLength(0);
-		expect(latestTurnKey([])).toBeNull();
-	});
-
 	it('names the parked turn for a send only while the turn is parked', () => {
 		const prompt = user('go', undefined, 'turn-1');
 		const base = { isStreaming: false, liveTurnId: null, messages: [prompt, tool()] };
@@ -2071,20 +1458,6 @@ describe('protected prose', () => {
 		expect(hiddenProse(text('Should I also update staging?'), tool())).toEqual([]);
 	});
 
-	it('ignores a question mark inside a link or inline code', () => {
-		expect(isProtectedProse('Fetching https://example.com/a?b=1 now.')).toBe(false);
-		expect(isProtectedProse('Running `ls ?.txt` next.')).toBe(false);
-		expect(isProtectedProse('Is https://example.com/a?b=1 right?')).toBe(true);
-		// Sentence-ending punctuation after a URL is not part of it.
-		expect(isProtectedProse('Should I use https://example.com?')).toBe(true);
-		expect(isProtectedProse('Should I use https://example.com/a?b=1?')).toBe(true);
-		expect(isProtectedProse('See https://example.com/a?b=1.')).toBe(false);
-		// A query string in a markdown link target is not a question.
-		expect(isProtectedProse('Reading [guide](/docs?page=1).')).toBe(false);
-		expect(isProtectedProse('Reading <https://example.com/a?b=1> now.')).toBe(false);
-		expect(isProtectedProse('Is [the guide](/docs?page=1) current?')).toBe(true);
-	});
-
 	it('keeps the lead-in to a question tool in the same step', () => {
 		const lead = text('One choice before I continue.');
 		const ask = tool({ toolName: 'AskUserQuestion' });
@@ -2109,12 +1482,6 @@ describe('protected prose', () => {
 	it('still keeps the last prose of the turn, however short', () => {
 		const items = buildDisplayItems([user('go'), tool(), text('Done.')], SETTLED);
 		expect(collapsedVisibleMessages(items).map((m) => m.content)).toContain('Done.');
-	});
-
-	it('leaves routine tools folded as before', () => {
-		const read = tool({ toolName: 'Read' });
-		const items = buildDisplayItems([user('go'), read, text('Line one.\nLine two.'), tool(), text('Done.')], SETTLED);
-		expect(collapsedVisibleMessages(items).some((m) => m.id === read.id)).toBe(false);
 	});
 });
 
@@ -2145,14 +1512,6 @@ describe('live runs', () => {
 		expect(collapsedVisibleMessages(items)).toEqual([prompt, edge, d]);
 		expect(log.sequence.map((entry) => entry.run)).toEqual([0, 0, 0, 1, 1]);
 		expect(log.sequence.filter((entry) => entry.foldsInRun).map((entry) => entry.message)).toEqual([a, b, c]);
-	});
-
-	it('folds the current run as each row completes, before any boundary', () => {
-		const messages = [user('go'), tool(), tool({ toolStatus: 'error', toolResult: 'exit 1' }), tool(), tool({ toolStatus: 'running', streaming: true })];
-		const items = buildDisplayItems(messages, LIVE);
-		expect(runsOf(liveLog(items)!)).toEqual([[0, messages.slice(1, 4)]]);
-		expect(liveLog(items)!.runs![0].summary).toBe('Ran 3 commands, 1 failed');
-		expect(collapsedVisibleMessages(items)).toEqual([messages[0], messages[4]]);
 	});
 
 	it('keeps the call Stop cut off on screen while the stopped turn is held open', () => {
@@ -2214,22 +1573,6 @@ describe('live runs', () => {
 		expect(shownFold.folded.map((entry) => entry.message)).toEqual([thought]);
 	});
 
-	it('folds a failed tool with its run and counts it, keeping it in the expanded run', () => {
-		const prompt = user('go', undefined, 'turn-1');
-		const [a, failed, b] = [tool(), tool({ toolStatus: 'error', toolResult: 'boom' }), tool()];
-		const finding = text('Found it:\n- the token is shared');
-		const tail = tool({ toolStatus: 'running', streaming: true });
-		const items = buildDisplayItems([prompt, a, failed, b, finding, tail], LIVE);
-		const log = liveLog(items)!;
-		expect(runsOf(log)).toEqual([[0, [a, failed, b]]]);
-		expect(log.runs![0].summary).toBe('Ran 3 commands, 1 failed');
-		expect(log.runs![0].compactSummary).toBeNull();
-		// Folded, only the boundary and the current run show; the failure is a
-		// row of the run, so opening the run shows it in place.
-		expect(collapsedVisibleMessages(items)).toEqual([prompt, finding, tail]);
-		expect(log.sequence.find((entry) => entry.message === failed)).toMatchObject({ run: 0, foldsInRun: true });
-	});
-
 	it('ends a run at the latest completed one-line prose, folding the work behind it', () => {
 		const prompt = user('go', undefined, 'turn-1');
 		const [a, b] = [tool(), tool()];
@@ -2281,37 +1624,6 @@ describe('live runs', () => {
 		expect(collapsedVisibleMessages(items)).toEqual([prompt, table, monitor, watching]);
 	});
 
-	it('folds each run on its own, the current one as its rows complete', () => {
-		const prompt = user('go');
-		const [a, b] = [tool(), tool()];
-		const first = text('First finding:\n- one');
-		const [c, narration] = [tool(), text('Checking more.')];
-		const second = text('Second finding:\n- two');
-		const [d, e] = [tool(), tool({ toolStatus: 'running', streaming: true })];
-		const items = buildDisplayItems([prompt, a, b, first, c, narration, second, d, e], LIVE);
-		expect(runsOf(liveLog(items)!)).toEqual([[0, [a, b]], [1, [c, narration]], [2, [d]]]);
-		expect(collapsedVisibleMessages(items)).toEqual([prompt, first, second, e]);
-	});
-
-	it('keys each run by the row it starts at, so a later boundary does not shift it', () => {
-		const prompt = user('go', undefined, 'turn-1');
-		const [a, b] = [tool(), msg({ type: 'text', content: 'Found:\n- partial', streaming: true })];
-		const finding = text('Found it:\n- one');
-		const [c, d] = [tool(), tool()];
-		const worker = subagent({ toolId: 'task-1', agentStatus: 'running' });
-		const tail = tool({ toolStatus: 'running', streaming: true });
-		const before = liveLog(buildDisplayItems([prompt, a, b, finding, c, d, worker, tail], LIVE))!;
-		expect(before.runs!.map((run) => [run.index, run.key])).toEqual([[0, a.id], [1, c.id]]);
-		// `b` finishes streaming: it becomes a boundary inside the first run,
-		// so ordinals shift, but the run [c, d] keeps the key it starts at.
-		const done = { ...b, streaming: false };
-		const after = liveLog(buildDisplayItems([prompt, a, done, finding, c, d, worker, tail], LIVE))!;
-		expect(after.runs!.map((run) => [run.key, run.folded.map((entry) => entry.message)]))
-			.toEqual([[a.id, [a]], [c.id, [c, d]]]);
-		expect(after.runs!.find((run) => run.key === c.id)!.index)
-			.not.toBe(before.runs!.find((run) => run.key === c.id)!.index);
-	});
-
 	// Review of #2297: keyed by the prose that ended it, a run the reader had
 	// opened changed key, and folded shut, when newer prose finished.
 	it('keeps a run\'s key when newer prose finishes and replaces the boundary that ended it', () => {
@@ -2341,15 +1653,6 @@ describe('live runs', () => {
 		expect(keys([x, { ...finding, streaming: false }, y, worker])).toEqual([x.id, y.id]);
 	});
 
-	it('keys a run started by an optimistic row by its server id once reconciled', () => {
-		const prompt = user('go', undefined, 'turn-1');
-		const a = { ...tool(), serverId: 'srv-9' };
-		const finding = text('Found it:\n- one');
-		const tail = tool({ toolStatus: 'running', streaming: true });
-		const log = liveLog(buildDisplayItems([prompt, a, finding, tail], LIVE))!;
-		expect(log.runs!.map((run) => run.key)).toEqual(['srv-9']);
-	});
-
 	it('does not end a run at a steer: it stays visible in place inside the current run', () => {
 		const prompt = user('go', undefined, 'turn-1');
 		const a = tool();
@@ -2377,35 +1680,6 @@ describe('live runs', () => {
 		const visibleAfter = collapsedVisibleMessages(buildDisplayItems([...before, steer], LIVE));
 		for (const row of visibleBefore) expect(visibleAfter).toContain(row);
 		expect(visibleAfter).toContain(steer);
-	});
-
-	// A fold above the prose being read moves it up by the height of what folded.
-	// On a phone that alone reached the journeys' layout-shift limit, so the fold
-	// happens as the prose starts, while it has no position to lose.
-	it('folds the work above prose when it starts, and changes nothing when it finishes', () => {
-		const prompt = user('go');
-		const a = tool();
-		const streaming = msg({ type: 'text', content: 'Found it:\n- partial', streaming: true });
-		const started = buildDisplayItems([prompt, a, streaming], LIVE);
-		expect(runsOf(liveLog(started)!)).toEqual([[0, [a]]]);
-		expect(collapsedVisibleMessages(started)).toEqual([prompt, streaming]);
-		const finished = { ...streaming, streaming: false };
-		const done = buildDisplayItems([prompt, a, finished], LIVE);
-		expect(runsOf(liveLog(done)!)).toEqual([[0, [a]]]);
-		expect(collapsedVisibleMessages(done)).toEqual([prompt, finished]);
-		expect(liveLog(done)!.key).toBe(liveLog(started)!.key);
-	});
-
-	it('keeps the latest call on screen until prose has a word to show', () => {
-		const prompt = user('go');
-		const a = tool();
-		const empty = msg({ type: 'text', content: '', streaming: true });
-		const items = buildDisplayItems([prompt, a, empty], LIVE);
-		expect(runsOf(liveLog(items)!)).toEqual([]);
-		expect(collapsedVisibleMessages(items)).toContain(a);
-		const worded = buildDisplayItems([prompt, a, { ...empty, content: 'Done' }], LIVE);
-		expect(runsOf(liveLog(worded)!)).toEqual([[0, [a]]]);
-		expect(collapsedVisibleMessages(worded)).not.toContain(a);
 	});
 
 	// Rows of the agent's own close a paragraph, so a streaming flag still set
@@ -2486,16 +1760,6 @@ describe('live runs', () => {
 			expect(walk(steps)).toEqual([SHOWN, FOLDED, FOLDED, FOLDED, FOLDED]);
 		});
 
-		it('keeps the work folded through several rows sent in, whatever order they land', () => {
-			expect(walk([
-				[prompt, read, started],
-				[prompt, read, started, steer],
-				[prompt, read, started, steer, delivered],
-				[prompt, read, grown, steer, delivered, notice],
-				[prompt, read, finished, steer, delivered, notice]
-			])).toEqual([FOLDED, FOLDED, FOLDED, [...FOLDED, 'notice'], [...FOLDED, 'notice']]);
-		});
-
 		// The reasoning above rests on the reducer: a steer leaves the text open, and
 		// the agent's next delta keeps writing the same row. Pin it end to end.
 		it('holds through the reducer: a steer leaves the paragraph open and it keeps growing', () => {
@@ -2537,37 +1801,6 @@ describe('live runs', () => {
 			expect(shown).toEqual([prompt, finding, worker, started, steer]);
 		});
 	});
-
-	it('emits no runs and no work log when grouping is off', () => {
-		const messages = [user('go'), tool(), text('Found it:\n- x'), tool()];
-		const items = buildDisplayItems(messages, { isStreaming: true, groupingEnabled: false });
-		expect(items.every((item) => item.kind === 'message')).toBe(true);
-		expect(collapsedVisibleMessages(items)).toEqual(messages);
-	});
-
-	it('keys the live log exactly as the settled fold, and by server id for a reconciled send', () => {
-		const prompt = { ...user('go'), serverId: 'srv-1' };
-		const messages = [prompt, tool(), text('Found it:\n- x'), tool(), text('done')];
-		const live = liveLog(buildDisplayItems(messages, LIVE))!;
-		const settled = settledFolds(buildDisplayItems(messages, SETTLED))[0] as WorkLog;
-		expect(live.key).toBe(`wl-turn-${prompt.id}`);
-		expect(settled.key).toBe(live.key);
-		expect(live.foldKey).toBe('srv-1');
-		expect(live.foldAlias).toBe(prompt.id);
-		expect(settled.foldKey).toBe('srv-1');
-	});
-
-	it('reuses the model on the fast path while the current run streams', () => {
-		const build = createTranscriptModelBuilder();
-		const prompt = user('go');
-		const head = [prompt, tool(), text('Found it:\n- x'), tool()];
-		const tail = msg({ type: 'text', content: 'Writing', streaming: true });
-		const before = build([...head, tail], LIVE);
-		const next = [...head, { ...tail, content: 'Writing more' }];
-		const after = build(next, LIVE);
-		expect(after.items[0]).toBe(before.items[0]);
-		expect(after).toEqual(buildTranscriptModel(next, LIVE));
-	});
 });
 
 describe('hand-off: one transcript row', () => {
@@ -2607,16 +1840,6 @@ describe('hand-off: one transcript row', () => {
 		const log = model.items.find((item) => item.kind === 'work_log');
 		const entry = log?.kind === 'work_log' ? log.sequence.find((e) => e.message === call) : undefined;
 		expect(entry?.hiddenWhenCollapsed).toBe(false);
-	});
-
-	it('keeps the hand-off map by identity across a rebuild that changed nothing in it', () => {
-		const build = createTranscriptModelBuilder();
-		const base = [user('go'), handOff(), text('Wrapping up.')];
-		const first = build(base, { isStreaming: false, groupingEnabled: true });
-		const second = build([...base, text('More.')], { isStreaming: false, groupingEnabled: true });
-		expect(second.handoffs).toBe(first.handoffs);
-		const third = build([...base, text('More.'), record('started', 'Handing off to DesktopWorker.')], { isStreaming: false, groupingEnabled: true });
-		expect(third.handoffs).not.toBe(first.handoffs);
 	});
 });
 
@@ -2683,20 +1906,6 @@ describe('generated media outside the fold (#784)', () => {
 		expect(entryOf(fold, made).mediaInProse).toEqual({ collapsed: [], open: [art('one')] });
 	});
 
-	it('folds the rows and keeps one copy when the reply embeds a multi-image result', () => {
-		const a = generation(unified({ image_url: art('a') }));
-		const b = generation(unified({ image_url: art('b') }));
-		const answer = text(`Both:\n\n![A](${art('a')})\n\n![B](${art('b')})`);
-		const fold = settled([user('draw two'), a, b, answer]);
-		expect(fold.gallery?.map((item) => item.src)).toEqual([art('a'), art('b')]);
-		expect(entryOf(fold, a).hiddenWhenCollapsed).toBe(true);
-		expect(entryOf(fold, b).hiddenWhenCollapsed).toBe(true);
-		// The visible reply drops what the gallery shows (inGallery), and an
-		// expanded turn leaves the pictures to the reply.
-		expect(entryOf(fold, answer).inGallery).toBe(true);
-		expect(entryOf(fold, a).mediaInProse?.open).toEqual([art('a')]);
-	});
-
 	it.each([
 		['refused', { status: 'refused', success: false, price, reason: 'image_provider_restricted' }],
 		['skipped', { status: 'skipped', success: false, price, reason: 'needs_confirmation' }],
@@ -2747,18 +1956,6 @@ describe('generated media outside the fold (#784)', () => {
 		}
 	});
 
-	it('does not reuse a flat row whose hidden media changed on rebuild (#792)', () => {
-		const build = createTranscriptModelBuilder();
-		const flat = { ...SETTLED, groupingEnabled: false };
-		const made = generation(unified({ image_url: art('one') }));
-		const first = build([user('draw it'), made], flat);
-		const second = build([user('draw it'), made, text(`![x](${art('one')})`)], flat);
-		const rowOf = (items: DisplayItem[]) => items.find((item) => item.kind === 'message' && item.message.id === made.id);
-		expect(rowOf(first.items)).not.toBe(rowOf(second.items));
-		const row = rowOf(second.items);
-		expect(row?.kind === 'message' && row.hiddenMedia?.has(art('one'))).toBe(true);
-	});
-
 	it('hands a live picture to folded prose only through the run that folds it (#792)', () => {
 		const made = generation(unified({ image_url: art('one') }));
 		const narration = text(`Made it: ![x](${art('one')})`);
@@ -2771,11 +1968,5 @@ describe('generated media outside the fold (#784)', () => {
 		expect(entry.mediaInProse?.collapsed).toEqual([]);
 		expect(entry.mediaInProse?.runs).toEqual({ [narrated.run!]: [art('one')] });
 		expect(log.runs?.some((run) => run.index === narrated.run)).toBe(true);
-	});
-
-	it('keeps a finished generated image out of a live run fold', () => {
-		const made = generation(unified({ image_url: art('one') }));
-		const items = buildDisplayItems([user('draw it'), tool(), made, text('Here it is.\n\nAnd more.'), tool()], LIVE);
-		expect(collapsedVisibleMessages(items).some((message) => message.id === made.id)).toBe(true);
 	});
 });

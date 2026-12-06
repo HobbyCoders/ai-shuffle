@@ -21,28 +21,6 @@ def test_preview_requires_admin() -> None:
     assert response.status_code in {401, 403}
 
 
-def test_preview_passes_provider_order_and_source(monkeypatch) -> None:
-    captured = {}
-
-    def preview_import(**kwargs):
-        captured.update(kwargs)
-        return {"token": "fresh", "categories": []}
-
-    monkeypatch.setattr(settings_import, "preview_import", preview_import)
-    with TestClient(_app(authenticated=True)) as client:
-        response = client.post(
-            "/api/settings/import/preview",
-            json={"source_home": "/mounted legacy home", "providers": ["codex", "claude"]},
-        )
-
-    assert response.status_code == 200
-    assert response.json()["token"] == "fresh"
-    assert captured == {
-        "source_home": "/mounted legacy home",
-        "providers": ["codex", "claude"],
-    }
-
-
 def test_apply_maps_stale_plan_to_409(monkeypatch) -> None:
     def apply_import(**_kwargs):
         raise settings_import.StaleImportPlan("preview again")

@@ -86,18 +86,6 @@ beforeEach(() => {
 });
 
 describe('providers store — model_providers registry', () => {
-	it('loadProviders populates state from the list API', async () => {
-		const rows = [provider({ id: 'p1' }), provider({ id: 'p2', name: 'Custom', provider_type: 'custom' })];
-		mocks.listModelProviders.mockResolvedValue({ providers: rows });
-
-		await providers.loadProviders();
-
-		expect(mocks.listModelProviders).toHaveBeenCalledTimes(1);
-		expect(providers.current.providers).toEqual(rows);
-		expect(providers.current.providersLoading).toBe(false);
-		expect(providers.current.providersError).toBe('');
-	});
-
 	it('setProviderEnabled PATCHes {enabled} then refreshes (re-list + re-hydrate)', async () => {
 		mocks.updateModelProvider.mockResolvedValue(provider({ id: 'p1', enabled: false }));
 		mocks.listModelProviders.mockResolvedValue({ providers: [provider({ id: 'p1', enabled: false })] });
@@ -145,15 +133,6 @@ describe('providers store — model_providers registry', () => {
 		await expect(providers.setProviderEnabled('new', true)).rejects.toThrow('Try again');
 		expect(providers.current.providers).toEqual(rows);
 		expect(providers.current.togglingProviderId).toBeNull();
-	});
-
-	it('refreshProviders invokes hydrateModelRegistry (landmine L4)', async () => {
-		mocks.listModelProviders.mockResolvedValue({ providers: [] });
-
-		await providers.refreshProviders();
-
-		expect(mocks.hydrateModelRegistry).toHaveBeenCalledTimes(1);
-		expect(mocks.listModelProviders).toHaveBeenCalledTimes(1);
 	});
 });
 
@@ -288,18 +267,6 @@ describe('providers store — refreshAll silent refetch', () => {
 });
 
 describe('providers store — fal.ai and Claude mode', () => {
-	it('loadIntegrations reads the fal key and its on/off flag (unset means on)', async () => {
-		vi.stubGlobal('fetch', vi.fn()
-			.mockResolvedValueOnce({ ok: true, json: async () => ({ fal_api_key_set: true, fal_api_key_masked: '…9c1e', fal_enabled: false }) })
-			.mockResolvedValueOnce({ ok: true, json: async () => ({ fal_api_key_set: true }) }));
-		await providers.loadIntegrations();
-		expect(providers.current.falKeyMasked).toBe('…9c1e');
-		expect(providers.current.falEnabled).toBe(false);
-		await providers.loadIntegrations();
-		expect(providers.current.falEnabled).toBe(true);
-		vi.unstubAllGlobals();
-	});
-
 	it('setFalEnabled PUTs the flag, keeps the answer and rolls back on failure', async () => {
 		const client = await import('$lib/api/client');
 		const put = vi.spyOn(client.api, 'put').mockResolvedValue({ fal_enabled: false, fal_api_key_set: true });

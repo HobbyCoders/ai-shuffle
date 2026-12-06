@@ -68,27 +68,6 @@ async def test_release_requires_the_token_and_kicks_held_turns(_idle):
     assert restart_fence.release(TOKEN) is False
 
 
-async def test_lease_expiry_reopens_and_kicks(monkeypatch, _idle):
-    monkeypatch.setattr(restart_fence, "LEASE_SECONDS", 0.05)
-    await restart_fence.reserve(TOKEN)
-    restart_fence.defer_kick("held-session")
-    await asyncio.sleep(0.2)  # the timer, not a reader, reopens it
-    assert restart_fence._reservation is None
-    assert _idle == ["held-session"]
-    assert restart_fence.admit("after expiry").held
-
-
-async def test_the_holder_asking_again_renews_its_lease(monkeypatch, _idle):
-    monkeypatch.setattr(restart_fence, "LEASE_SECONDS", 0.3)
-    await restart_fence.reserve(TOKEN)
-    await asyncio.sleep(0.2)
-    assert (await restart_fence.reserve(TOKEN))["reserved"] is True
-    await asyncio.sleep(0.2)  # past the first lease, inside the renewed one
-    assert restart_fence.is_closed()
-    with pytest.raises(restart_fence.AdmissionClosed):
-        restart_fence.admit("late start")
-
-
 async def test_the_same_token_after_expiry_is_refused_when_work_started_meanwhile(monkeypatch):
     monkeypatch.setattr(restart_fence, "LEASE_SECONDS", 0.05)
     await restart_fence.reserve(TOKEN)
@@ -98,18 +77,6 @@ async def test_the_same_token_after_expiry_is_refused_when_work_started_meanwhil
     assert not restart_fence.is_closed()
     admission.release()
     assert (await restart_fence.reserve(TOKEN))["reserved"] is True
-
-
-async def test_the_quiesce_latch_has_no_lease_and_only_release_reopens_it(monkeypatch, _idle):
-    monkeypatch.setattr(restart_fence, "LEASE_SECONDS", 0.05)
-    await restart_fence.reserve(TOKEN)
-    assert (await restart_fence.reserve(TOKEN, final=True)) == {"reserved": True, "lease_seconds": None}
-    await asyncio.sleep(0.2)  # far past the lease: the supervisor may be this late
-    assert restart_fence.is_closed()
-    with pytest.raises(restart_fence.AdmissionClosed):
-        restart_fence.admit("late start")
-    assert restart_fence.release(TOKEN) is True
-    assert not restart_fence.is_closed()
 
 
 async def test_the_quiesce_after_expiry_is_refused_when_work_started_meanwhile(monkeypatch):

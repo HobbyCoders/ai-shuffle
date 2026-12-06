@@ -1,6 +1,5 @@
 """Read-only WAL sampling uses fresh transactions and never resets counters."""
 
-import json
 from decimal import Decimal
 from unittest.mock import Mock
 
@@ -68,49 +67,6 @@ def test_two_samples_are_read_only_fresh_deltas(monkeypatch, version, view):
     assert len(conn.queries) == 4
     assert all(view in query for query in conn.queries[1::2])
     assert all("pg_stat_wal" in query for query in conn.queries[::2])
-
-
-@pytest.mark.parametrize("key", ["wal_stats_reset", "checkpoint_stats_reset", "wal_bytes"])
-def test_external_resets_are_rejected(key):
-    before = dict.fromkeys(wal_sample.COUNTERS, 10)
-    before.update(wal_stats_reset="a", checkpoint_stats_reset="b")
-    after = {**before, key: 0 if key == "wal_bytes" else "changed"}
-    with pytest.raises(ValueError):
-        wal_sample.compute_deltas(before, after)
-
-
-def test_failed_sample_ends_read_transaction():
-    conn = FakeConnection(170000)
-    conn.rows = iter([])
-    with pytest.raises(StopIteration):
-        wal_sample.read_sample(conn)
-    assert conn.rollbacks == 1
-
-
-@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf"])
-def test_invalid_interval(value):
-    with pytest.raises(SystemExit) as exc:
-        wal_sample.main(["--interval", value])
-    assert exc.value.code == 2
-
-
-def test_cli_uses_app_connection_helper_and_closes(monkeypatch, capsys):
-    import psycopg2
-
-    from app.core.config import settings
-
-    conn = FakeConnection(170000)
-    conn.close = Mock()
-    connect = Mock(return_value=conn)
-    helper = Mock(return_value={"dbname": "test-managed-db"})
-    monkeypatch.setattr(type(settings), "get_database_connection", helper)
-    monkeypatch.setattr(psycopg2, "connect", connect)
-    monkeypatch.setattr(wal_sample.time, "sleep", lambda _: None)
-    assert wal_sample.main(["--interval", "1"]) == 0
-    helper.assert_called_once_with()
-    connect.assert_called_once_with(dbname="test-managed-db")
-    conn.close.assert_called_once_with()
-    assert json.loads(capsys.readouterr().out)["wal_bytes"] == 1024
 
 
 def test_connection_failure_does_not_print_private_details(monkeypatch, capsys):

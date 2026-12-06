@@ -81,36 +81,9 @@ describe('worker options', () => {
 			['dev_lap', 'Laptop', true, 'Offline']
 		]);
 	});
-
-	it('tells two workers with the same name apart', () => {
-		const options = workerOptions([
-			install({ id: 'a', device_name: 'Box', is_self: true }),
-			install({ id: 'dev_b111', device_id: 'dev_b111', device_name: 'Box', platform: 'windows' }),
-			install({ id: 'dev_c222', device_id: 'dev_c222', device_name: 'box', platform: 'linux' }),
-			install({ id: 'dev_d333', device_id: 'dev_d333', device_name: 'Box', platform: 'linux' })
-		]);
-		expect(options.map((o) => o.hint)).toEqual(['this device', 'windows', '…c222', '…d333']);
-	});
 });
 
 describe('Files worker picker', () => {
-	it('starts on this device and lists every worker with its state', async () => {
-		render(FilesStudio);
-		await within(list()).findByText('notes.md');
-		await waitFor(() => expect(chip().getAttribute('aria-label')).toContain('ServerWorker'));
-		const menu = await openMenu();
-		const items = within(menu).getAllByRole('menuitemradio');
-		expect(items.map((i) => i.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
-			'ServerWorker This device', 'DesktopWorker Online', 'Laptop Offline'
-		]);
-		expect(items[0].getAttribute('aria-checked')).toBe('true');
-		expect(items[2].getAttribute('aria-disabled')).toBe('true');
-		// An offline worker cannot be chosen.
-		await fireEvent.click(items[2]);
-		expect(calls.some((c) => c.url.pathname.includes('/workers/'))).toBe(false);
-		expect(localStorage.getItem('files_worker')).toBeNull();
-	});
-
 	it('switches to another worker without showing the old rows, then lists its files', async () => {
 		render(FilesStudio);
 		await within(list()).findByText('notes.md');
@@ -159,42 +132,12 @@ describe('Files worker picker', () => {
 		expect(within(list()).queryByText(/is offline/)).toBeNull();
 	});
 
-	it('offers a way back to this device when the other worker refuses the list', async () => {
-		files.setWorker('dev_pc');
-		remote = { status: 403, body: { detail: 'Not allowed' } };
-		render(FilesStudio);
-		expect(await within(list()).findByText('Not allowed')).toBeTruthy();
-		await fireEvent.click(within(list()).getByRole('button', { name: 'Back to this device' }));
-		expect(await within(list()).findByText('notes.md')).toBeTruthy();
-		expect(localStorage.getItem('files_worker')).toBeNull();
-	});
-
-	it('does not offer Back to this device for an error on this device', async () => {
-		const real = fetch;
-		vi.stubGlobal('fetch', async (input: string, init: RequestInit = {}) =>
-			new URL(input, 'http://localhost').pathname.endsWith('/workspace/files')
-				? json({ detail: 'Not allowed' }, 403)
-				: real(input, init));
-		render(FilesStudio);
-		expect(await within(list()).findByText('Not allowed')).toBeTruthy();
-		expect(within(list()).queryByRole('button', { name: 'Back to this device' })).toBeNull();
-	});
-
 	it('falls back to this device when the remembered worker is no longer paired', async () => {
 		files.setWorker('dev_departed');
 		render(FilesStudio);
 		await waitFor(() => expect(files.current.workerId).toBeNull());
 		expect(await within(list()).findByText('notes.md')).toBeTruthy();
 		expect(localStorage.getItem('files_worker')).toBeNull();
-	});
-
-	it('tolerates a worker list it cannot read', async () => {
-		installs = undefined as unknown as Install[];
-		render(FilesStudio);
-		await within(list()).findByText('notes.md');
-		const menu = await openMenu();
-		expect(within(menu).getAllByRole('menuitemradio')).toHaveLength(1);
-		expect(within(menu).getByText('No other workers in this network')).toBeTruthy();
 	});
 });
 

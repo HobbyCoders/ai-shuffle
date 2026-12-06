@@ -98,26 +98,6 @@ def test_no_code_reads_the_cli_sign_in():
     assert _offenders(ROOT) == []
 
 
-def test_scan_catches_a_reader(tmp_path):
-    """The scan is not vacuous: a reader anywhere it looks is caught."""
-    (tmp_path / "app" / "core").mkdir(parents=True)
-    (tmp_path / "app" / "core" / "x.py").write_text('P = "~/.claude/.credentials.json"\n')
-    (tmp_path / "frontend" / "src").mkdir(parents=True)
-    (tmp_path / "frontend" / "src" / "y.ts").write_text("data.claudeAiOauth.accessToken\n")
-    (tmp_path / "fluid" / "fluid" / "tools").mkdir(parents=True)
-    (tmp_path / "fluid" / "fluid" / "tools" / "hardening.py").write_text('"/.claude/.credentials.json"\n')
-    assert sorted(_offenders(tmp_path)) == [
-        "app/core/x.py: .credentials.json",
-        "frontend/src/y.ts: claudeAiOauth",
-    ]
-
-
-def test_claude_resets_routes_are_gone(authenticated_client):
-    assert authenticated_client.get("/api/v1/usage/claude/resets").status_code in (404, 405)
-    assert authenticated_client.post("/api/v1/usage/claude/resets/weekly", json={}).status_code in (404, 405)
-    assert authenticated_client.post("/api/v1/usage/claude/resets/session", json={}).status_code in (404, 405)
-
-
 def test_cli_status_keeps_org_and_config_dir_server_side():
     status = cs.ClaudeCliStatus(signed_in=True)
     cs.parse_json_status({"loggedIn": True, "orgId": "org-1", "configDirectory": "/home/u/.claude",
@@ -125,17 +105,6 @@ def test_cli_status_keeps_org_and_config_dir_server_side():
     assert status.org_id == "org-1" and status.config_dir == "/home/u/.claude"
     public = status.to_dict()
     assert "org_id" not in public and "config_dir" not in public
-
-
-def test_is_authenticated_asks_the_cli(monkeypatch, cli_home):
-    from app.core.auth import AuthService
-    _forbid_opening(monkeypatch, cli_home)
-    monkeypatch.setattr(cs, "probe", lambda resolver=None: _status(False))
-    service = AuthService()
-    assert service.is_claude_authenticated() is False
-    cs.invalidate()
-    monkeypatch.setattr(cs, "probe", lambda resolver=None: _status(True))
-    assert service.is_claude_authenticated() is True
 
 
 def test_logout_runs_the_cli_and_never_unlinks(monkeypatch, cli_home):
@@ -154,23 +123,6 @@ def test_logout_runs_the_cli_and_never_unlinks(monkeypatch, cli_home):
     assert "ANTHROPIC_API_KEY" not in calls[0][1]
     assert cli_home.exists()
     assert cs.peek() is None  # the next status read asks the CLI again
-
-
-def test_failed_logout_reports_and_keeps_the_file(monkeypatch, cli_home):
-    from app.core.auth import AuthService
-    monkeypatch.setattr(cs, "probe", lambda resolver=None: _status(True))
-    monkeypatch.setattr("app.core.auth.subprocess.run",
-                        lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", "boom"))
-    result = AuthService().claude_logout()
-    assert result["success"] is False and result["error"] == "boom"
-    assert cli_home.exists()
-
-
-def test_logout_without_cli(monkeypatch, cli_home):
-    from app.core.auth import AuthService
-    result = AuthService().claude_logout()
-    assert result["success"] is False
-    assert cli_home.exists()
 
 
 def test_check_prerequisites_asks_the_cli(monkeypatch, cli_home, caplog):

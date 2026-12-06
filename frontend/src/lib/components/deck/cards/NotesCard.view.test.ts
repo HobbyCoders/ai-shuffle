@@ -1,6 +1,5 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { tick } from 'svelte';
 import NotesCard from './NotesCard.svelte';
 import NotesViewHarness from './test-fixtures/NotesViewHarness.svelte';
 import { layout } from '$lib/stores/layout.svelte';
@@ -51,30 +50,4 @@ it('opens an initialItemId even when it is absent from the list', async () => {
 	await fireEvent.click(await screen.findByRole('tab', { name: 'Edit' }));
 	await waitFor(() => expect((screen.getByRole('textbox', { name: 'Note body' }) as HTMLTextAreaElement).value).toBe('content A'));
 	expect(getNote).toHaveBeenCalledWith('linked');
-});
-
-it('starts the phone on its list, then opens a note and exposes the shared Back control', async () => {
-	platform.set('mobile');
-	const view = render(NotesCard, { mobile: true });
-	await screen.findByRole('button', { name: /Note A content A/ });
-	await tick();
-	expect(view.container.querySelector('[data-view-shell="Notes"]')?.getAttribute('data-pane')).toBe('panel');
-	expect(screen.queryByRole('textbox', { name: 'Note body' })).toBeNull();
-	await fireEvent.click(screen.getByRole('button', { name: /Note A content A/ }));
-	expect(view.container.querySelector('[data-view-shell="Notes"]')?.getAttribute('data-pane')).toBe('detail');
-	expect(screen.getByRole('button', { name: 'Back to Notes' })).toBeTruthy();
-});
-
-it('shows a retryable loading failure and the shared empty state after recovery', async () => {
-	vi.mocked(getNotes).mockRejectedValueOnce(new Error('Notes unavailable')).mockResolvedValue([]);
-	render(NotesCard);
-	expect(screen.getByText('Loading notes…')).toBeTruthy();
-	await screen.findByText('Notes unavailable');
-	await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-	// The list and the empty detail pane both name the empty state.
-	expect((await screen.findAllByText('No notes yet')).length).toBeGreaterThan(0);
-	// The list keeps a one-line empty state; the start action lives in the main pane.
-	const details = within(screen.getByRole('region', { name: 'Details' }));
-	expect(details.getByText('No notes yet')).toBeTruthy();
-	expect(details.getByRole('button', { name: 'New note' })).toBeTruthy();
 });

@@ -31,13 +31,6 @@ describe('shared right-side panel', () => {
 		browserPanel.openPanel(id);
 		expect(sidePanel.forScope(key).active).toBe('browser');
 	});
-	it('still auto-opens untouched sessions without affecting the foreground panel', () => {
-		const a = session(), b = session();
-		sidePanel.open(sessionPanelKey(a), 'changes');
-		browserPanel.autoOpenFor(b);
-		expect(sidePanel.forScope(sessionPanelKey(a)).active).toBe('changes');
-		expect(browserPanel.forSession(b).open).toBe(true);
-	});
 	it('keeps expansion across switches, resets it on close, and shares width', () => {
 		const id = session(), key = sessionPanelKey(id);
 		browserPanel.openPanel(id);

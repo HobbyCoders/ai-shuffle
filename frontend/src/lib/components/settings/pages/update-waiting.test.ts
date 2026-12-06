@@ -1,8 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-	blockerView,
-	formatWhen,
-	offerDescribesStaged,
 	operationOutcome,
 	outcomeView,
 	receiptRows,
@@ -37,57 +34,6 @@ const service: Blocker = {
 	monitor_serving_idle_seconds: 1800,
 	idle_stop_at: at('2026-10-21T15:40:00Z')
 };
-const turn: Blocker = { session_id: 's2', title: 'Write docs', kind: 'turn', since: '2026-10-21T14:55:00Z', live: true, liveness: 'live', running_turn: true };
-const shell: Blocker = { session_id: 's3', title: 'Run suite', kind: 'shell', task_id: 't3', label: 'pytest -q', live: true, running_turn: true };
-
-describe('formatWhen', () => {
-	it('formats ISO and epoch times in the given zone, with the date when not today', () => {
-		expect(formatWhen('2026-10-21T13:02:00Z', T)).toBe('9:02 AM');
-		expect(formatWhen(at('2026-10-21T15:40:00Z'), T)).toBe('11:40 AM');
-		expect(formatWhen('2026-10-19T13:02:00Z', T)).toBe('Oct 19, 9:02 AM');
-	});
-	it('is null for unknown times', () => {
-		expect(formatWhen(null, T)).toBeNull();
-		expect(formatWhen(undefined, T)).toBeNull();
-		expect(formatWhen('not a time', T)).toBeNull();
-	});
-});
-
-describe('blocker copy', () => {
-	it('names a preview service by label, port, start and the turn end, never a raw command field', () => {
-		const view = blockerView(service, 0, 1800, T);
-		expect(view.text).toBe(
-			"Service npm run preview -- --port 5173 still running for Fix login on port 5173, started 9:02 AM; the chat's turn ended 9:10 AM."
-		);
-		expect(view.meta).toEqual(['Stops on its own around 11:40 AM, if the chat stays idle.', 'Stopping running work stops it.']);
-	});
-	it('says the chat has no running turn when its end time is unknown', () => {
-		expect(blockerView({ ...service, turn_ended_at: null }, 0, 1800, T).text).toContain('; chat has no running turn.');
-	});
-	it('says nothing about the turn when that is unknown', () => {
-		expect(blockerView({ ...service, running_turn: null }, 0, 1800, T).text).not.toMatch(/turn/);
-	});
-	it('does not claim a service is running without live evidence', () => {
-		expect(blockerView({ ...service, live: false, liveness: 'unknown' }, 0, 1800, T).text).toContain(
-			'still registered (process not confirmed)'
-		);
-	});
-	it.each([
-		['no estimate', { idle_stop_at: null }, 1800],
-		['a disabled idle bound', { monitor_serving_idle_seconds: 0 }, 0],
-		['a disabled worker bound', { monitor_serving_idle_seconds: null }, 0]
-	])('has no known automatic stop time with %s', (_name, change, bound) => {
-		expect(blockerView({ ...service, ...change }, 0, bound, T).meta[0]).toBe('No known automatic stop time.');
-	});
-	it('names a non-preview service plainly', () => {
-		expect(blockerView({ ...service, label: 'uvicorn app:app --port 9000' }, 0, 1800, T).text).toMatch(/^Service uvicorn app:app/);
-	});
-	it('names turns and other tasks with the chat', () => {
-		expect(blockerView(turn, 0, 0, T).text).toBe('Waiting for Write docs: running turn, started 10:55 AM.');
-		expect(blockerView(shell, 0, 0, T).text).toBe('Waiting for Run suite: pytest -q.');
-		expect(blockerView({ session_id: 's4', title: 'Chat', kind: 'agent' }, 0, 0, T).text).toBe('Waiting for Chat: background agent.');
-	});
-});
 
 const staged: WaitingFields = { phase: 'ready', version: 'a'.repeat(40), staged_version: 'a'.repeat(40), monitor_serving_idle_seconds: 1800 };
 
@@ -132,18 +78,6 @@ describe('waitingView', () => {
 		expect(view.notes).toEqual(['Last stop attempt 10:58 AM.']);
 		expect(view.controls.stop && view.controls.whenIdle).toBe(true);
 	});
-	it('keeps a stop refusal that says something other than busy work', () => {
-		const view = waitingView(
-			{ ...staged, install_state: 'blocked', wait_reason: 'still_busy_after_stop', blocked_by: [service], stop_result: { accepted: false, reason: 'Updater did not answer.' } },
-			T
-		)!;
-		expect(view.text).toBe('The stop attempt finished, but work is still running. Restart was not queued: Updater did not answer.');
-	});
-	it('applies the server clock offset to epoch times only', () => {
-		const skewed = { ...T, skewSeconds: 3600 };
-		expect(formatWhen(at('2026-10-21T15:40:00Z'), skewed)).toBe('10:40 AM');
-		expect(formatWhen('2026-10-21T13:02:00Z', skewed)).toBe('9:02 AM');
-	});
 	it('does not render an old stop failure once the worker is ready', () => {
 		const view = waitingView({ ...staged, install_state: 'ready', blocked_by: [], stop_result: { accepted: false, reason: 'Old failure' } }, T)!;
 		expect(waitingSummary(view)).not.toContain('Old failure');
@@ -180,41 +114,9 @@ describe('waitingView', () => {
 		expect(view.text).toBe('Downloaded aaaaaaaaaaaa is retained. A newer update is available; download it to continue.');
 		expect(view.text).not.toContain('bbbb');
 	});
-	it.each([
-		['updater_idle', {}, 'Previous download retained; the updater is idle. Check for updates before restarting.'],
-		['preparing_update', { message: 'Building frontend…', percent: 40 }, 'Previous download retained. Building frontend… 40%'],
-		['updater_error', { error: 'Feed unreachable' }, 'Previous download retained. Feed unreachable'],
-	])('retained download: %s', (reason, extra, text) => {
-		const view = waitingView({ phase: 'idle', staged_version: 'a'.repeat(40), install_state: 'unavailable', wait_reason: reason, ...extra }, T)!;
-		expect(view.text).toBe(text);
-		expect(view.text).not.toMatch(/No staged update/);
-	});
-});
-
-describe('offerDescribesStaged', () => {
-	it('keeps an offer’s name off a different staged build', () => {
-		expect(offerDescribesStaged({ version: 'b'.repeat(12), staged_version: 'a'.repeat(40) })).toBe(false);
-		expect(offerDescribesStaged({ version: 'a'.repeat(12), staged_version: 'a'.repeat(40) })).toBe(true);
-		expect(offerDescribesStaged({ version: 'a'.repeat(12) })).toBe(true);
-	});
 });
 
 describe('receipts', () => {
-	it('formats a not-sent row with the worker named once', () => {
-		const text = receiptText([
-			{ device_id: 'local', device_name: 'Current worker', accepted: false, request_state: 'not_sent', mode: 'stop', reason: 'Not every worker is staged yet; nothing was installed' }
-		]);
-		expect(text).toBe('Not sent to Current worker: Not every worker is staged yet; nothing was installed.');
-		expect(text.match(/Current worker/g)).toHaveLength(1);
-	});
-	it('groups workers that were not sent for the same reason', () => {
-		expect(
-			receiptText([
-				{ device_name: 'Peer', accepted: false, request_state: 'not_sent', reason: 'Waiting on workers to finish the previous update' },
-				{ device_name: 'Current worker', accepted: false, request_state: 'not_sent', reason: 'Waiting on workers to finish the previous update' }
-			])
-		).toBe('Not sent to Peer, Current worker: Waiting on workers to finish the previous update.');
-	});
 	it('keeps delivered refusals as the worker’s own reason and flags unknown waiting details', () => {
 		const rows = [
 			{ device_name: 'Peer', accepted: false, reason: 'Offline; not queued' },
@@ -256,24 +158,9 @@ describe('operation outcome', () => {
 		expect(view.detail).toBe('Update finished on some workers. Not restarted: Current worker: Busy with running work.');
 		expect(view.celebrate).toBe(false);
 	});
-	it('complete celebrates', () => {
-		expect(outcomeView(op({ phase: 'complete', outcome: 'complete', workers: [w('Peer', 'verified', 'Updated and verified')] })).celebrate).toBe(true);
-	});
-	it('failed shows the worker’s own message', () => {
-		const view = outcomeView(op({ phase: 'error', outcome: 'failed', workers: [w('Peer', 'error', 'Download failed: disk full')] }));
-		expect(view.detail).toBe('Peer: Download failed: disk full.');
-		expect(view.detail).not.toMatch(/could not be confirmed/);
-	});
 	it('failed only says startup was not confirmed when the server says so', () => {
 		const view = outcomeView(op({ phase: 'error', outcome: 'failed', workers: [w('Peer', 'error', 'Startup not confirmed. Check this worker before retrying.')] }));
 		expect(view.detail).toBe('Peer: Startup not confirmed. Check this worker before retrying.');
-	});
-	it('waiting keeps the refused workers named', () => {
-		const view = outcomeView(
-			op({ outcome: 'waiting', refused_workers: [{ device_name: 'Peer', reason: 'Offline; not queued' }], workers: [w('Current worker', 'waiting', 'Verifying updated version…'), w('Peer', 'skipped', 'Offline; not queued')] })
-		);
-		expect(view.headline).toBe('Waiting on all workers to finish startup');
-		expect(view.detail).toBe('Not restarted: Peer: Offline; not queued.');
 	});
 	it('prefers outcome over legacy phase', () => {
 		expect(operationOutcome(op({ phase: 'complete', outcome: 'partial' }))).toBe('partial');

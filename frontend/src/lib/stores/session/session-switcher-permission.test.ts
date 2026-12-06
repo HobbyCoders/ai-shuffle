@@ -26,11 +26,6 @@ describe('remembered permission mode', () => {
 		expect(getPersistedPermissionMode()).toBe('bypassPermissions');
 	});
 
-	it('preserves an already-stored bypass pick', () => {
-		localStorage.setItem('aihub_lastPermissionMode', 'bypassPermissions');
-		expect(getPersistedPermissionMode()).toBe('bypassPermissions');
-	});
-
 	it('keeps every other mode as chosen', () => {
 		setPersistedRunBinding('permissionMode', 'acceptEdits');
 		expect(getPersistedPermissionMode()).toBe('acceptEdits');

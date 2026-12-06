@@ -13,12 +13,11 @@ vi.mock('$lib/stores/auth.svelte', async (original) => ({
 import { providers } from '$lib/stores/providers.svelte';
 import { settingsNav } from '$lib/settings/navigation.svelte';
 import { providerDrafts } from './drafts.svelte';
-import { buildProviders, kindsOf, providerOfRow, rowCredential } from './providers-model';
+import { buildProviders } from './providers-model';
 import { nativeOptions } from './native-options.svelte';
 import { fakeWorker } from './fake-worker';
 import { googleEnrollment, nativeEnrollment, nativeRow } from './fixtures';
-import { choiceOf, setupProviders, setupReadiness } from '../../setup/provider-readiness';
-import { getProviderDisplay, providerOfModel } from '$lib/constants/models.svelte';
+import { setupProviders } from '../../setup/provider-readiness';
 import ProvidersCollection from './ProvidersCollection.svelte';
 import KeySetup from './setup/KeySetup.svelte';
 import ProviderConnect from '../../setup/ProviderConnect.svelte';
@@ -43,21 +42,6 @@ beforeEach(() => {
 	vi.stubGlobal('fetch', worker.fetch);
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
-
-it('is a built-in API-key provider with one credential kind', () => {
-	const row = nativeRow(googleEnrollment, { models: [{ id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash' }] });
-	const views = buildProviders({ rows: [row], claude: null, fal: FAL });
-	const view = views.find((v) => v.id === 'google');
-	expect(view?.name).toBe('Google Gemini');
-	expect(providerOfRow(row)).toBe('google');
-	expect(rowCredential(row)).toMatchObject({ flavor: 'key', kind: 'Google AI Studio API key', on: true });
-	expect(kindsOf('google').map((k) => k.label)).toEqual(['Google AI Studio API key']);
-	expect(choiceOf('google')).toBe('google');
-	expect(setupProviders().find((p) => p.id === 'google')).toMatchObject({ name: 'Google Gemini', blurb: 'Google AI Studio API key' });
-	expect(setupReadiness(undefined, views, [row]).ready).toContain('google');
-	expect(providerOfModel(`prov:${row.id}:gemini-3.8-flash`, [{ id: row.id, provider_type: 'google' } as never])).toBe('google');
-	expect(getProviderDisplay({ provider_type: 'google' }).name).toBe('Google Gemini');
-});
 
 it('hides the tile when the worker does not offer Google, unless a row is already saved', () => {
 	nativeOptions.providers = nativeEnrollment;

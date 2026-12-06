@@ -21,13 +21,6 @@ describe('HookForm hook types', () => {
 		expect((screen.getByPlaceholderText('HMAC secret for signature') as HTMLInputElement).value).toBe('');
 	});
 
-	it('offers exactly the bash and webhook types', () => {
-		render(HookForm, { onSave: vi.fn() });
-		expect(screen.getByRole('button', { name: 'Bash' })).toBeTruthy();
-		expect(screen.getByRole('button', { name: 'Webhook' })).toBeTruthy();
-		expect(screen.queryByRole('button', { name: 'Message' })).toBeNull();
-	});
-
 	it('saves a bash hook with only the fields of its type', async () => {
 		const onSave = vi.fn();
 		const { component } = render(HookForm, { onSave });

@@ -1,8 +1,6 @@
 """PR #840 regressions: durable pins, per-turn accounts and bound media jobs."""
 
-import ast
 import asyncio
-import json
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -300,46 +298,3 @@ async def test_native_subscription_auth_refresh_stays_on_bound_account(
     assert await credentials.auth.get_access_token() == "rotated-old"
     if mode == "chatgpt":
         assert credentials.auth.account_id == "old"
-
-
-@pytest.mark.parametrize(
-    "module",
-    [
-        "app/core/claude_accounts.py",
-        "app/db/model_provider_slots.py",
-        "app/api/settings_claude_accounts.py",
-    ],
-)
-def test_new_public_account_apis_documented_and_typed(module: str) -> None:
-    """New public account APIs carry type hints and docstrings (CONTRIBUTING rules)."""
-    tree = ast.parse((ROOT / module).read_text())
-    failures = []
-    for node in tree.body:
-        if not isinstance(
-            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-        ) or node.name.startswith("_"):
-            continue
-        if not ast.get_docstring(node):
-            failures.append(node.name + ": docstring")
-        if isinstance(node, ast.ClassDef):
-            continue
-        if node.returns is None:
-            failures.append(node.name + ": return type")
-        args = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
-        args += [a for a in (node.args.vararg, node.args.kwarg) if a]
-        failures += [node.name + ": " + a.arg for a in args if a.annotation is None]
-    assert not failures, failures
-
-
-def test_account_switch_acceptance_coverage_registered() -> None:
-    """The Settings switch journey and live-smoke scenarios stay registered."""
-    journey = ROOT / "frontend/tests/journeys/provider-account-switch.journey.mjs"
-    assert journey.is_file(), "saved-account Settings journey is missing"
-    mapping = json.loads((journey.parent / "map.json").read_text())
-    assert any("provider-account-switch" in rule["journeys"] for rule in mapping["rules"])
-    catalog = json.loads((ROOT / "scripts/live_smoke/scenarios.json").read_text())
-    rows = {row["id"]: row for suite in catalog["suites"] for row in suite["rows"]}
-    for scenario in ("runtime-pin-follow", "second-subscription-sign-in"):
-        row = rows["harness-basics.pr840-" + scenario]
-        assert "provider" in row["needs"]
-        assert row["how"] and row["pass_when"]

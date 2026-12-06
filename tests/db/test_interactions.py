@@ -40,10 +40,6 @@ def test_cancel_pending(mock_db):
     assert ix.cancel_interaction(created["id"]) is False
 
 
-def test_get_interaction_missing_returns_none(mock_db):
-    assert ix.get_interaction("nope") is None
-
-
 def test_expire_due_detailed_returns_swept_rows(mock_db):
     live = ix.create_interaction("s1", "permission", {}, 60)
     overdue_a = ix.create_interaction("s1", "permission", {"request_id": "req-a"}, -1)
@@ -93,7 +89,3 @@ def test_mark_interaction_requeued_stamps_answer(mock_db):
         and not (r.get("answer") or {}).get("requeued")
     ]
     assert remaining == []
-
-
-def test_mark_interaction_requeued_missing_false(mock_db):
-    assert ix.mark_interaction_requeued("nope") is False

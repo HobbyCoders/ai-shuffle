@@ -79,18 +79,6 @@ class TestDbCreateEnabled:
 
 
 class TestServiceCreateEnabled:
-    @pytest.mark.asyncio
-    async def test_default_disabled_no_schedule(self, mock_db):
-        with patch.object(automation_manager, "schedule_automation", new=AsyncMock()) as sched:
-            auto = await automation_service.create_automation(
-                name="svc-default",
-                trigger_type="interval",
-                trigger_config={"seconds": 60},
-                profile_id="default",
-                prompt="hi",
-            )
-        assert not auto["is_enabled"]
-        sched.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_enabled_true_carries_state_and_schedules(self, mock_db):

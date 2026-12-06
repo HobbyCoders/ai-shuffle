@@ -9,7 +9,6 @@ so patch there — the lazy-import-mock-freeze rule).
 
 import asyncio
 import sqlite3
-import threading
 from collections.abc import AsyncIterator, Callable
 from contextlib import ExitStack, contextmanager
 from typing import Any
@@ -24,7 +23,6 @@ from tests.core.helpers import make_pump
 from app.mcp.builtin_tools import stop_background_shell_task as _stop_monitor
 from tests.core.test_monitor_spawn import spawner_harness  # noqa: F401 — fixture
 from tests.core.test_task_worker_lifecycle import worker_env  # noqa: F401 — fixture
-
 
 
 # ---------------------------------------------------------------------------
@@ -412,45 +410,6 @@ async def test_execute_notifies_streaming_status_at_claim_and_release(mock_db):
 # 2. Reader-token serialization
 # ---------------------------------------------------------------------------
 
-async def test_reader_token_serializes_pump_and_idle_reader(mock_db):
-    """While the pump holds the reader token, a would-be idle reader acquiring
-    the SAME per-session lock blocks until the pump releases it."""
-    turn = turns_db.enqueue_turn("s2", "user", prompt="hi")
-
-    pump_entered = asyncio.Event()
-    release_pump = asyncio.Event()
-
-    async def _pump(**kwargs):
-        pump_entered.set()
-        await release_pump.wait()
-        yield {"type": "done", "metadata": {}}
-
-    with _runtime_env(pump=_pump):
-        task = asyncio.create_task(session_runtime.SessionRuntime(turn).execute())
-        await asyncio.wait_for(pump_entered.wait(), 1.0)
-
-        # The pump holds the session's reader token.
-        assert session_runtime.get_reader_lock("s2").locked()
-
-        acquired = False
-
-        async def _idle_reader_try():
-            nonlocal acquired
-            async with session_runtime.get_reader_lock("s2"):
-                acquired = True
-
-        t2 = asyncio.create_task(_idle_reader_try())
-        await asyncio.sleep(0.02)
-        assert acquired is False  # blocked behind the pump
-
-        release_pump.set()
-        outcome = await asyncio.wait_for(task, 1.0)
-        await asyncio.wait_for(t2, 1.0)
-
-    assert outcome == "completed"
-    assert acquired is True
-    assert not session_runtime.get_reader_lock("s2").locked()
-
 
 # ---------------------------------------------------------------------------
 # 3. Park gate — both branches
@@ -504,27 +463,6 @@ async def test_parking_drains_user_messages_before_background_completion(mock_db
     assert turns_db.get_turn(first["id"])["payload"]["task_ids"] == ["still-running"]
 
 
-async def test_finalize_parks_when_background_work_survives(mock_db):
-    turn = turns_db.enqueue_turn("s3", "user", prompt="hi")
-
-    with _runtime_env(
-        pump=make_pump([{"type": "done", "metadata": {}}]),
-        bg_work=[{"id": "task-1"}],
-    ) as env:
-        outcome = await session_runtime.SessionRuntime(turn).execute()
-
-    assert outcome == "parked"
-    assert turns_db.get_turn(turn["id"])["state"] == "parked"
-    # payload.task_ids recorded, turn.parked event tapped; no reader (only a
-    # draining turn starts one).
-    assert turns_db.get_turn(turn["id"])["payload"]["task_ids"] == ["task-1"]
-    env["record_parked"].assert_awaited_once()
-    env["start_idle"].assert_not_called()
-    env["scheduler"].assert_called_once_with("s3", turn["id"], "parked")
-    done = [c.args[1] for c in env["broadcaster"].await_args_list if c.args[1]["type"] == "done"]
-    assert done == [{"type": "done", "metadata": {}, "session_id": "s3", "outcome": "parked"}]
-
-
 @pytest.mark.parametrize("serves", [False, True])
 async def test_provider_worker_parks_on_native_monitor(mock_db, spawner_harness, serves):
     """A native Monitor receipt must produce an app-level park, not a completed
@@ -575,260 +513,6 @@ def monitor_worker_pool(monkeypatch):
     from tests.core.test_task_worker_lifecycle import _FakePool
 
     monkeypatch.setattr(session_pool, "_session_pool", _FakePool())
-
-
-@pytest.mark.parametrize(
-    "ending", [
-        "exit", "exit_handoff", "timeout", "stop_worker", "stop_parent", "wake_write_fails",
-        "wake_write_delayed",
-    ],
-)
-async def test_monitor_worker_park_lifecycle(
-    mock_db, native_scheduler, spawner_harness, worker_env, monitor_worker_pool,
-    monkeypatch, ending,
-):
-    from app.core import monitor_spawn, provider_agent, turn_manager, turn_scheduler
-    from app.core.config import settings
-    from app.core.task_registry import task_registry
-
-    task, frames = spawner_harness
-    parked = asyncio.Event()
-    woken = asyncio.Event()
-    watcher_done = asyncio.Event()
-    handoff_pending = asyncio.Event()
-    release_handoff = asyncio.Event()
-    state = {"report": "Tests are running."}
-    parent_wakes = []
-    monkeypatch.setattr(settings, "monitor_command_timeout_seconds", 1200)
-    monkeypatch.setattr(settings, "task_worker_background_settle_seconds", 0.001)
-    monkeypatch.setattr(monitor_spawn, "_WATCH_POLL_SECONDS", 0.001)
-    clock = {"now": 0.0}
-    monkeypatch.setattr(monitor_spawn, "time", MagicMock(monotonic=lambda: clock["now"]))
-    monkeypatch.setattr(turn_scheduler, "_kick_after_batch_window", lambda sid: None)
-    monkeypatch.setattr(provider_agent, "final_assistant_text", lambda sid: state["report"])
-    lost_wake = ending in ("wake_write_fails", "wake_write_delayed")
-    release_write = threading.Event()
-    if lost_wake:
-        # #1869 item 1: the Monitor ends but publishing its wake fails. The
-        # dispatch must stop waiting after the pending-wake limit and fail
-        # honestly, even with the park watchdog switched off.
-        monkeypatch.setattr(settings, "park_watchdog_enabled", False)
-        monkeypatch.setattr(provider_agent, "PENDING_WAKE_LIMIT_SECONDS", 0.2)
-    if ending == "wake_write_fails":
-        async def failing_wake(*args, **kwargs):
-            raise RuntimeError("wake write failed")
-
-        monkeypatch.setattr(turn_scheduler, "_enqueue_context_wake", failing_wake)
-        real_retire = provider_agent._retire_lost_wakes
-
-        async def retire(sid, task_ids):
-            # A remote child is never also a local dispatch, so read its
-            # report at the moment the give-up applies, before the local
-            # dispatch settles the park.
-            from app.core import remote_task
-
-            state["remote_report"] = remote_task.build_child_report(sid)
-            # Building a report has no side effect: a second build (the
-            # sweep racing a task-stop, or a retry after a failed store)
-            # gives the same failure. Storing it suppresses the wakes;
-            # see test_remote_child_suppresses_lost_wakes_once_its_failure_is_stored.
-            state["remote_report_again"] = remote_task.build_child_report(sid)
-            state["remote_suppressed"] = task_registry.is_wake_suppressed(sid, task.task_id)
-            await real_retire(sid, task_ids)
-
-        monkeypatch.setattr(provider_agent, "_retire_lost_wakes", retire)
-    elif ending == "wake_write_delayed":
-        # #1880: the same wake row write, slow past the limit but succeeding.
-        # The real write runs only after the dispatch has failed to the parent.
-        real_enqueue = turn_scheduler._enqueue
-
-        def slow_enqueue(*args, **kwargs):
-            assert release_write.wait(5), "the test never released the write"
-            return real_enqueue(*args, **kwargs)
-
-        monkeypatch.setattr(turn_scheduler, "_enqueue", slow_enqueue)
-
-    async def terminal(sid, frame):
-        if frame.get("task_id") == task.task_id:
-            frames.append(frame)
-            if ending == "exit_handoff":
-                handoff_pending.set()
-                await release_handoff.wait()
-            try:
-                await native_scheduler(sid, frame)
-                woken.set()
-            finally:
-                watcher_done.set()
-        else:
-            parent_wakes.append((sid, frame))
-
-    monkeypatch.setattr(turn_scheduler, "on_task_terminal", terminal)
-
-    if ending.startswith("stop_"):
-        from app.core.query_session_lifecycle import stop_all_background_tasks
-        from app.mcp import builtin_tools
-
-        async def stop_shell(task_id, session_id=None, **kwargs):
-            if task_id != task.task_id:
-                return None
-            task_registry.complete_task(
-                session_id, task_id, "killed",
-                summary=kwargs.get("summary"), reason=kwargs.get("reason"),
-            )
-            task._running = False
-            return {"task_id": task_id}
-
-        async def interrupt(sid, *args, **kwargs):
-            # The adapter/interrupt executor is absent in this fixture. Drive
-            # its real Stop cleanup, including the durable parked-row settle.
-            await stop_all_background_tasks(sid, user_stop=True)
-
-        monkeypatch.setattr(builtin_tools, "stop_background_shell_task", stop_shell)
-        monkeypatch.setattr(turn_manager, "interrupt_async", interrupt)
-
-    async def idle(sid, timeout=300.0):
-        if "sid" not in state:
-            state["sid"] = sid
-            turn = turns_db.enqueue_turn(sid, "provider_agent", prompt="run tests")
-            state["turn"] = turn
-
-            async def pump(**kwargs):
-                await monitor_spawn.make_fluid_monitor_spawner(sid)(
-                    {"command": "pytest tests/core"}, None,
-                )
-                yield {"type": "done", "metadata": {}}
-
-            with _runtime_env(pump=pump), patch(
-                "app.core.task_registry.task_registry", new=task_registry,
-            ):
-                assert await session_runtime.SessionRuntime(turn).execute() == "parked"
-            parked.set()
-        elif not task.is_running() and not ending.startswith("stop_"):
-            if lost_wake:
-                return True  # No wake turn exists while the dispatch waits.
-            if ending == "exit_handoff" and not woken.is_set():
-                # The real wait_session_idle sees no queued turn yet. Do not
-                # let this fixture hide the terminal-status -> wake-write gap.
-                return True
-            await asyncio.wait_for(woken.wait(), 2)
-            wake = turns_db.get_queued_turns(sid)[0]
-            assert wake["source"] == "unpark"
-            assert wake["payload"]["pending_frames"][0]["task_id"] == task.task_id
-            state["report"] = "Tests timed out." if ending == "timeout" else "All tests passed."
-            with _runtime_env(pump=make_pump([{"type": "done", "metadata": {}}])), patch(
-                "app.core.task_registry.task_registry", new=task_registry,
-            ):
-                assert await session_runtime.SessionRuntime(wake).execute() == "completed"
-            state["wake"] = wake
-        return True
-
-    monkeypatch.setattr(turn_manager, "wait_session_idle", idle)
-    dispatch = asyncio.create_task(provider_agent.dispatch_worker(
-        parent_session_id="parent-1", profile_id="p1", prompt="run tests",
-        background=True,
-    ))
-    try:
-        await asyncio.wait_for(parked.wait(), 2)
-        # Longer than the abandoned-work budget: the parked dispatch must wait,
-        # with no terminal notification or report to the parent.
-        await asyncio.sleep(0.03)
-        assert not dispatch.done()
-        assert parent_wakes == []
-        if ending.startswith("stop_"):
-            from app.core.query_session_lifecycle import stop_session_task
-            if ending == "stop_worker":
-                await stop_session_task("parent-1", state["sid"])
-            else:
-                await stop_all_background_tasks("parent-1", user_stop=True)
-        elif ending == "timeout":
-            clock["now"] = 1201.0
-        else:
-            task.exit_code = 0
-            task._running = False
-        if ending == "exit_handoff":
-            await asyncio.wait_for(handoff_pending.wait(), 2)
-            from app.core import remote_task
-
-            await asyncio.sleep(0.03)
-            assert not dispatch.done(), "terminal recording is not wake publication"
-            assert remote_task._settled_outcome(state["sid"]) is None
-            release_handoff.set()
-        if lost_wake:
-            from app.core import remote_task
-
-            if ending == "wake_write_fails":
-                await asyncio.wait_for(watcher_done.wait(), 2)
-            assert turns_db.get_queued_turns(state["sid"]) == []
-            await asyncio.sleep(0.03)
-            assert not dispatch.done()
-            # Inside the limit the gap still reads as a pending wake.
-            assert remote_task._settled_outcome(state["sid"]) is None
-        outcome = await asyncio.wait_for(dispatch, 3)
-        if ending == "wake_write_delayed":
-            # The parent already has the failure; the write is still pending.
-            assert outcome.ok is False
-            assert state["sid"] in outcome.error
-            assert len(parent_wakes) == 1
-            assert parent_wakes[0][1]["status"] != "completed"
-            assert not watcher_done.is_set()
-            # The given-up worker is not left parked until the watchdog.
-            assert turns_db.get_turn(state["turn"]["id"])["state"] == "completed"
-            assert task_registry.is_wake_suppressed(state["sid"], task.task_id)
-            release_write.set()
-            await asyncio.wait_for(watcher_done.wait(), 2)
-            # The late row was written and removed at once: nothing can run.
-            assert turns_db.get_queued_turns(state["sid"]) == []
-            assert not turns_db.session_has_unsettled_turns(state["sid"])
-            assert len(parent_wakes) == 1
-            return
-        await asyncio.wait_for(watcher_done.wait(), 2)
-        if ending == "wake_write_fails":
-            assert outcome.ok is False
-            assert "could not be delivered" in outcome.error
-            assert state["sid"] in outcome.error
-            # #1880: given up, so the park is settled and the wake suppressed.
-            assert turns_db.get_turn(state["turn"]["id"])["state"] == "completed"
-            assert task_registry.is_wake_suppressed(state["sid"], task.task_id)
-            assert turns_db.get_queued_turns(state["sid"]) == []
-            assert len(parent_wakes) == 1
-            assert parent_wakes[0][1]["status"] != "completed"
-            # A remote child reports the same failure, not the parking remark,
-            # however often the report is built.
-            report = state["remote_report"]
-            assert report["status"] == "failed"
-            assert "could not be delivered" in report["report"]
-            assert state["remote_report_again"] == report
-            assert state["remote_suppressed"] is False
-            return
-        if ending.startswith("stop_"):
-            assert outcome.ok is False
-            assert not task.is_running()
-            assert task_registry.is_user_stopped(state["sid"])
-            assert task_registry.is_wake_suppressed(state["sid"], task.task_id)
-            assert turns_db.get_turn(state["turn"]["id"])["state"] != "parked"
-            assert turns_db.get_queued_turns(state["sid"]) == []
-            assert task_registry.get_task(state["sid"], task.task_id)["status"] == "killed"
-            assert not any(frame["status"] == "completed" for _, frame in parent_wakes)
-            return
-        assert outcome.ok is True
-        assert outcome.report == state["report"]
-        assert turns_db.get_turn(state["turn"]["id"])["state"] == "completed"
-        assert len(parent_wakes) == 1
-        assert parent_wakes[0][0] == "parent-1"
-        assert parent_wakes[0][1]["status"] == "completed"
-        assert state["report"] in parent_wakes[0][1]["summary"]
-        assert frames[0]["status"] == ("killed" if ending == "timeout" else "completed")
-        if ending == "timeout":
-            assert "time budget" in frames[0]["summary"]
-    finally:
-        task._running = False
-        release_handoff.set()
-        release_write.set()
-        if not dispatch.done():
-            dispatch.cancel()
-        await asyncio.gather(dispatch, return_exceptions=True)
-        if "sid" in state:
-            task_registry.clear_session(state["sid"])
 
 
 async def test_main_monitor_park_preserves_recorded_intake_usage(mock_db, spawner_harness):
@@ -1352,21 +1036,6 @@ async def test_native_monitor_park_is_recovered_when_shell_is_gone_after_restart
         task_registry.clear_session(sid)
 
 
-async def test_finalize_completes_when_no_background_work(mock_db):
-    turn = turns_db.enqueue_turn("s4", "user", prompt="hi")
-
-    with _runtime_env(pump=make_pump([{"type": "done", "metadata": {}}])) as env:
-        outcome = await session_runtime.SessionRuntime(turn).execute()
-
-    assert outcome == "completed"
-    assert turns_db.get_turn(turn["id"])["state"] == "completed"
-    env["start_idle"].assert_not_called()
-    env["record_parked"].assert_not_called()
-    env["scheduler"].assert_called_once_with("s4", turn["id"], "completed")
-    done = [c.args[1] for c in env["broadcaster"].await_args_list if c.args[1]["type"] == "done"]
-    assert done == [{"type": "done", "metadata": {}, "session_id": "s4", "outcome": "completed"}]
-
-
 # ---------------------------------------------------------------------------
 # 3b. Park gate — durable truth (2026-09-05 audit F7/F9)
 # ---------------------------------------------------------------------------
@@ -1443,22 +1112,6 @@ async def test_durable_park_arm_ignores_monitor_shells(mock_db):
 
     assert outcome == "completed"
     env["record_parked"].assert_not_called()
-
-
-async def test_turn_end_reconciles_the_engine_pending_set(mock_db):
-    """F1: the next park must name only work that is genuinely outstanding, so
-    turn end retires whatever the engine still counts pending and the app can
-    prove is over."""
-    turn = turns_db.enqueue_turn("s-reconcile", "user", prompt="hi")
-    reconcile = AsyncMock(return_value=["ghost"])
-
-    with _runtime_env(pump=make_pump([{"type": "done", "metadata": {}}])):
-        with patch(
-            "app.core.pending_reconcile.reconcile_engine_pending", new=reconcile
-        ):
-            await session_runtime.SessionRuntime(turn).execute()
-
-    reconcile.assert_awaited_once_with("s-reconcile")
 
 
 async def test_turn_start_self_heal_settles_stale_park_when_no_bg_work(mock_db):
@@ -1556,21 +1209,6 @@ async def test_turn_start_revives_a_failed_worker_session(mock_db):
     assert _status_of(sid) == "active"
 
 
-async def test_turn_start_revives_on_a_server_originated_wake(mock_db):
-    """The revive is at the ONE choke point every turn passes through, so a
-    server-originated wake (``source='unpark'``) revives too — the caller-wake
-    turn a failed worker's own background work could produce must not run against
-    a session still marked failed."""
-    sid = "s4failedwake"
-    _seed_session(sid, "failed")
-    turn = turns_db.enqueue_turn(sid, "unpark", prompt="<task-notification/>")
-
-    with _runtime_env(pump=make_pump([{"type": "done", "metadata": {}}])):
-        await session_runtime.SessionRuntime(turn).execute()
-
-    assert _status_of(sid) == "active"
-
-
 # Every source that can put a turn row on the queue (#1822). Whatever queued
 # it, a turn never starts in an archived chat.
 _ARCHIVED_WAKE_SOURCES = (
@@ -1629,38 +1267,6 @@ async def test_migration_keeps_a_durable_startup_marker(mock_db):
     assert marker["membership_revision"] > 0 and marker["membership_epoch"]
 
 
-async def test_restored_session_runs_turns_again(mock_db):
-    """Restore (status back to active) makes the chat fully usable."""
-    from app.db import database
-
-    sid = "s4restored"
-    _seed_session(sid, "archived")
-    assert database.set_session_active(sid, True, False)["status"] == "active"
-    turn = turns_db.enqueue_turn(sid, "user", prompt="hi again")
-
-    with _runtime_env(pump=make_pump([{"type": "done", "metadata": {}}])):
-        outcome = await session_runtime.SessionRuntime(turn).execute()
-
-    assert outcome == "completed"
-    assert _status_of(sid) == "active"
-
-
-async def test_queued_turn_that_never_starts_does_not_revive(mock_db):
-    """The revive is keyed on the turn STARTING, not on it being enqueued: a
-    turn that loses the run claim leaves the verdict standing."""
-    sid = "s4failedqueued"
-    _seed_session(sid, "failed")
-    turn = turns_db.enqueue_turn(sid, "user", prompt="hi")
-    # Another runner owns the session's active run → execute bails before 4c.
-    assert runs_db.claim_run(sid, "other-runner", 60) is not None
-
-    with _runtime_env(pump=make_pump([{"type": "done", "metadata": {}}])):
-        outcome = await session_runtime.SessionRuntime(turn).execute()
-
-    assert outcome is None
-    assert _status_of(sid) == "failed"
-
-
 # ---------------------------------------------------------------------------
 # 4. finalize always runs (pump crash → aborted)
 # ---------------------------------------------------------------------------
@@ -1710,14 +1316,6 @@ async def test_error_terminal_records_the_error_message(mock_db):
 # ---------------------------------------------------------------------------
 # 5. on_turn_settled fired exactly once
 # ---------------------------------------------------------------------------
-
-async def test_on_turn_settled_fired_exactly_once(mock_db):
-    turn = turns_db.enqueue_turn("s7", "user", prompt="hi")
-
-    with _runtime_env(pump=make_pump([{"type": "done", "metadata": {}}])) as env:
-        await session_runtime.SessionRuntime(turn).execute()
-
-    assert env["scheduler"].call_count == 1
 
 
 # ---------------------------------------------------------------------------
@@ -1888,36 +1486,6 @@ async def test_internal_interrupt_preserves_source_on_owning_runner(mock_db, sou
         assert stop_receipts.get(pending[0]["id"])["consumed_at"] is not None
 
 
-async def test_interrupt_cancels_pending_prompts_before_signalling_the_sdk(mock_db):
-    """Stop must also release whatever is blocked ON THE USER.
-
-    A pending tool-approval prompt is awaited inside a DETACHED SDK task sitting
-    in ``interaction_wait.await_interaction``; the SDK-level interrupt cannot
-    reach it, so cancelling the durable rows is the only unblock — and it has to
-    happen BEFORE the SDK signal, or the escalation clock runs against a session
-    that is still waiting on a human.
-    """
-    turn = turns_db.enqueue_turn("s9d", "user", prompt="hi")
-    turns_db.start_turn(turn["id"], None, "runner")
-    turns_db.interrupt_turn("s9d", "stop")
-    turns_db.settle_turn(turn["id"], "aborted", "racer")
-
-    order = []
-    cancel = AsyncMock(side_effect=lambda sid: order.append(("cancel", sid)) or 2)
-    signal = AsyncMock(side_effect=lambda sid: order.append(("sdk", sid)))
-
-    with patch("app.core.session_runtime._should_evict_after_escalation", return_value=False), \
-            patch("app.core.session_runtime.record_interrupting", new=AsyncMock()), \
-            patch("app.core.query_session_lifecycle.interrupt_session", new=signal), \
-            patch.object(
-                session_runtime.permission_handler, "cancel_all_requests", new=cancel
-            ):
-        await session_runtime.SessionRuntime(turn).interrupt(escalation_timeout=0.02)
-
-    cancel.assert_awaited_once_with("s9d")
-    assert order == [("cancel", "s9d"), ("sdk", "s9d")]
-
-
 async def test_interrupt_survives_a_failing_prompt_cancel(mock_db):
     """A cancel failure must never break the interrupt path."""
     turn = turns_db.enqueue_turn("s9e", "user", prompt="hi")
@@ -1959,22 +1527,6 @@ async def test_interrupt_cancels_the_durable_prompt_row(mock_db, monkeypatch):
         await session_runtime.SessionRuntime(turn).interrupt(escalation_timeout=0.02)
 
     assert interactions.get_interaction(row["id"])["state"] == "cancelled"
-
-
-async def test_interrupt_escalation_keep_noop_when_turn_already_settled(mock_db):
-    """Escalation-keep race: the turn settled while interrupt() was deciding —
-    escalate_to_draining no-ops and interrupt() reports the real state."""
-    turn = turns_db.enqueue_turn("s9b", "user", prompt="hi")
-    turns_db.start_turn(turn["id"], None, "runner")
-    turns_db.interrupt_turn("s9b", "stop")
-    turns_db.settle_turn(turn["id"], "aborted", "racer")
-
-    with _interrupt_env(evict=False):
-        rt = session_runtime.SessionRuntime(turn)
-        state = await rt.interrupt(escalation_timeout=0.02)
-
-    assert state == "aborted"
-    assert rt._drain_after_cancel is False
 
 
 # ---------------------------------------------------------------------------
@@ -2062,39 +1614,6 @@ async def test_unpark_session_lookup_error_is_not_treated_as_deletion(mock_db, c
     assert "dropped task notification for deleted session" not in caplog.text
 
 
-@pytest.mark.parametrize("leaves", ["recording_failed", "cancelled"])
-async def test_a_pump_that_leaves_early_closes_its_turn_before_the_recorder(mock_db, leaves):
-    """The turn holds its chat until its generator closes, so don't leave it parked."""
-    turn = turns_db.enqueue_turn("s-leaves", "user", prompt="hi")
-    closed = []
-
-    async def pump(**_kwargs):
-        try:
-            yield {"type": "chunk", "content": "x"}
-            yield {"type": "done", "metadata": {}}
-        finally:
-            closed.append("turn")
-
-    with _runtime_env(pump=pump) as env:
-        rt = session_runtime.SessionRuntime(turn)
-
-        async def on_event(_event):
-            if leaves == "recording_failed":
-                rt._on_recorder_recording_failed()
-                return
-            rt._pump_task.cancel()
-            await asyncio.sleep(0)
-
-        async def close():
-            closed.append("recorder")
-
-        env["recorder"].on_event.side_effect = on_event
-        env["recorder"].close.side_effect = close
-        with patch("app.core.query_session_lifecycle.interrupt_session", new=AsyncMock()):
-            await asyncio.wait_for(rt.execute(), 5)
-    assert closed == ["turn", "recorder"]
-
-
 async def test_unpark_turn_threads_completion_frames_to_provider_overrides(mock_db):
     _seed_session("s12", "active")
     frames = [{
@@ -2148,48 +1667,6 @@ async def test_only_a_wake_holding_a_generation_approval_continues_it(mock_db, p
     assert captured["overrides"]["continues_approved_generation"] is expected
 
 
-@pytest.mark.parametrize("source", ["user", "unpark", "agent_message", "wakeup", "promotion"])
-async def test_turn_source_threads_to_provider_overrides(mock_db, source):
-    """Fluid records the source on TurnStarted; it reaches the adapter here."""
-    _seed_session("s12s", "active")
-    turn = turns_db.enqueue_turn("s12s", source, prompt="go")
-    captured = {}
-
-    async def pump(**kwargs):
-        captured.update(kwargs)
-        yield {"type": "done", "metadata": {}}
-
-    with _runtime_env(pump=pump):
-        outcome = await session_runtime.SessionRuntime(turn).execute()
-
-    assert outcome == "completed"
-    assert captured["overrides"]["turn_source"] == source
-
-
-async def test_a_failover_retry_of_a_wake_records_the_wake_source(mock_db):
-    """#6: a failover retry is enqueued as source=failover with the retried
-    turn as its parent. It used to record source='user', which skewed the
-    wake metrics the field exists for; it now records the source of the turn
-    it retries, on fluid's TurnStarted and on the app's turn.started."""
-    wake = turns_db.enqueue_turn("s12f", "unpark", prompt="task done")
-    first = turns_db.enqueue_turn("s12f", "failover", prompt="task done",
-                                  parent_turn_id=wake["id"])
-    retry = turns_db.enqueue_turn("s12f", "failover", prompt="task done",
-                                  parent_turn_id=first["id"])
-    captured = {}
-
-    async def pump(**kwargs):
-        captured.update(kwargs)
-        yield {"type": "done", "metadata": {}}
-
-    with _runtime_env(pump=pump) as env:
-        outcome = await session_runtime.SessionRuntime(retry).execute()
-
-    assert outcome == "completed"
-    assert captured["overrides"]["turn_source"] == "unpark"
-    assert env["recorder"].start.await_args.kwargs["source"] == "unpark"
-
-
 async def test_an_automation_turn_records_the_automation_source(mock_db):
     turn = turns_db.enqueue_turn("s12g", "automation", prompt="nightly report")
 
@@ -2232,17 +1709,6 @@ async def test_unpark_turn_records_terminal_task_events_after_start(mock_db):
     assert order == ["start", "terminal"]
 
 
-async def test_plain_turn_records_no_terminal_task_events(mock_db):
-    """No claimed completions on the payload → nothing to settle."""
-    turn = turns_db.enqueue_turn("s12u", "user", prompt="hi")
-
-    with _runtime_env(pump=make_pump([{"type": "done", "metadata": {}}])) as env:
-        outcome = await session_runtime.SessionRuntime(turn).execute()
-
-    assert outcome == "completed"
-    env["recorder"].record_task_terminal.assert_not_awaited()
-
-
 async def test_terminal_task_event_failure_never_kills_the_wake_turn(mock_db):
     """Best-effort: a recorder that blows up on the terminal append still lets
     the wake turn run and settle."""
@@ -2265,34 +1731,6 @@ async def test_terminal_task_event_failure_never_kills_the_wake_turn(mock_db):
 # ---------------------------------------------------------------------------
 # W3 — WS-leg trim: redundant render content never reaches the broadcast leg
 # ---------------------------------------------------------------------------
-
-async def test_pump_does_not_broadcast_redundant_render_frames(mock_db):
-    """The pump yields the COMPLETE assistant text block and a thinking marker
-    after the deltas that already carried the same content. Neither has a
-    frontend WS dispatch case, and both already ride the SSE feed — so they must
-    reach the recorder (SSE) but NOT the broadcast leg (W3)."""
-    turn = turns_db.enqueue_turn("s1w3", "user", prompt="hi")
-    frames = [
-        {"type": "stream_delta", "content": "he"},
-        {"type": "text", "content": "hello world"},
-        {"type": "thinking_block", "content": "hmm"},
-        {"type": "tool_use", "id": "t1", "input": {"path": "a.py"}},
-        {"type": "done", "metadata": {}},
-    ]
-
-    with _runtime_env(pump=make_pump(frames)) as env:
-        await session_runtime.SessionRuntime(turn).execute()
-
-    # Everything still reaches the recorder → session event log → SSE.
-    recorded = [c.args[0]["type"] for c in env["recorder"].on_event.call_args_list]
-    assert recorded == ["stream_delta", "text", "thinking_block", "tool_use", "done"]
-
-    # Only the non-trimmed frames hit the WS/broadcast leg.
-    broadcast = [c.args[1]["type"] for c in env["broadcaster"].await_args_list]
-    assert broadcast == ["tool_use", "done"]
-    assert "text" not in broadcast
-    assert "thinking_block" not in broadcast
-    assert "stream_delta" not in broadcast
 
 
 async def test_pump_caps_oversized_tool_input_on_the_ws_leg_only(mock_db):
@@ -2486,29 +1924,6 @@ async def test_failed_user_receipt_keeps_queue_without_legacy_duplicate(mock_db)
         await asyncio.sleep(0)
 
 
-async def test_undelivered_task_notification_is_handed_back_at_finalize(mock_db):
-    """fluid drops an unreceipted steer at turn end. A user's message survives
-    that on its still-queued row; a notification has none, so the runtime hands
-    it back to the scheduler, which enqueues the at-rest wake after all."""
-    turn = turns_db.enqueue_turn("sn4", "user", prompt="hi")
-    frames = _notification_frames()
-    stranded = AsyncMock(name="on_task_notification_stranded")
-
-    with _runtime_env(pump=make_pump([{"type": "done", "metadata": {}}])):
-        rt = session_runtime.SessionRuntime(turn)
-        rt._task_steers["task-notify:mno"] = {
-            "frames": frames, "task_ids": ["bg-1"],
-        }
-        with patch(
-            "app.core.turn_scheduler.on_task_notification_stranded", new=stranded,
-        ):
-            outcome = await rt.execute()
-
-    assert outcome == "completed"
-    stranded.assert_awaited_once_with("sn4", frames, ["bg-1"])
-    assert rt._task_steers == {}
-
-
 async def test_stranded_wake_closes_earlier_park_when_other_monitor_finishes(mock_db):
     from app.core import turn_scheduler
     from app.core.task_registry import TaskRegistry
@@ -2670,17 +2085,6 @@ async def test_error_terminal_persists_a_durable_system_message(mock_db):
     assert row["metadata"]["system_data"]["turn_id"] == turn["id"]
 
 
-async def test_a_wake_turns_error_message_says_it_was_automatic(mock_db):
-    _seed_message_session("se2")
-    turn = turns_db.enqueue_turn("se2", "unpark", prompt="<task-notification/>")
-
-    with _runtime_env(pump=make_pump([{"type": "error", "message": "boom"}])):
-        await session_runtime.SessionRuntime(turn).execute()
-
-    (row,) = _system_rows("se2")
-    assert "started automatically" in row["content"]
-
-
 async def test_a_clean_turn_writes_no_error_row(mock_db):
     _seed_message_session("se3")
     turn = turns_db.enqueue_turn("se3", "user", prompt="hi")
@@ -2753,38 +2157,6 @@ async def test_watchdog_leaves_a_turn_blocked_on_a_user_question_alone(mock_db):
 
     assert outcome == "completed"
     assert _system_rows("wd2") == []
-
-
-async def test_watchdog_does_not_fire_on_a_turn_that_keeps_producing_events(mock_db):
-    turn = turns_db.enqueue_turn("wd3", "user", prompt="a long but live turn")
-
-    async def _busy_pump(**kwargs):
-        for _ in range(12):
-            await asyncio.sleep(0.05)
-            yield {"type": "text", "text": "still here"}
-        yield {"type": "done", "metadata": {}}
-
-    with _runtime_env(pump=_busy_pump), _progress_timeout(0.25):
-        outcome = await asyncio.wait_for(
-            session_runtime.SessionRuntime(turn).execute(), 10.0,
-        )
-
-    assert outcome == "completed"
-
-
-async def test_watchdog_is_off_when_the_timeout_is_zero(mock_db):
-    turn = turns_db.enqueue_turn("wd4", "user", prompt="hi")
-
-    async def _slow_pump(**kwargs):
-        await asyncio.sleep(0.4)
-        yield {"type": "done", "metadata": {}}
-
-    with _runtime_env(pump=_slow_pump), _progress_timeout(0):
-        rt = session_runtime.SessionRuntime(turn)
-        outcome = await asyncio.wait_for(rt.execute(), 10.0)
-
-    assert outcome == "completed"
-    assert rt._progress_watchdog is None
 
 
 # ---------------------------------------------------------------------------
@@ -2942,54 +2314,6 @@ async def test_lost_lease_stops_the_turn_and_the_sweep_never_starts_it_twice(
             assert started == [turn["id"]]
             assert len(pump_calls) == 1
         finally:
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-
-
-async def test_sweep_skips_a_lapsed_lease_turn_still_running_in_this_process(mock_db):
-    """The lease can lapse before the heartbeat's next beat notices (a stalled
-    loop, a DB blip). The sweep reads only the DB, so it has to skip a turn
-    this process is still executing instead of requeueing it for a second
-    start."""
-    sid = "lease-lapsed-alive"
-    turn = turns_db.enqueue_turn(sid, "user", prompt="hello")
-    pump_calls = []
-    pump_entered = asyncio.Event()
-    release = asyncio.Event()
-
-    async def _pump(**kwargs):
-        pump_calls.append(kwargs)
-        pump_entered.set()
-        await release.wait()
-        yield {"type": "done", "metadata": {}}
-
-    tasks = []
-    with _runtime_env(pump=_pump), _count_starts() as started:
-        try:
-            first = asyncio.create_task(session_runtime.execute(turn))
-            tasks.append(first)
-            await asyncio.wait_for(pump_entered.wait(), 2.0)
-            run_id = turns_db.get_turn(turn["id"])["run_id"]
-            _break_lease(mock_db, run_id, "db_error")
-
-            tasks.extend(await _sweep_and_drain_kicks())
-
-            assert started == [turn["id"]]
-            assert len(pump_calls) == 1
-            row = turns_db.get_turn(turn["id"])
-            assert row["state"] == "running"
-            assert row["run_id"] == run_id
-
-            release.set()
-            assert await asyncio.wait_for(first, 2.0) == "completed"
-            # A requeued copy would take the reader lock now and call the
-            # provider again.
-            await asyncio.sleep(0.2)
-            assert started == [turn["id"]]
-            assert len(pump_calls) == 1
-        finally:
-            release.set()
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)

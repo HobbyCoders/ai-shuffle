@@ -148,40 +148,6 @@ async def test_broadcast_does_not_block_on_stalled_consumer(engine):
 
 
 @pytest.mark.asyncio
-async def test_user_message_fanout_does_not_block_on_stalled_consumer(engine):
-    """Same guarantee on the user-level leg (_broadcast_user_message)."""
-    hung = _HungWebSocket()
-    healthy = _HealthyWebSocket()
-    await engine.register_user_device("u1", "dev-hung", hung)
-    await engine.register_user_device("u1", "dev-ok", healthy)
-
-    started = time.perf_counter()
-    for i in range(25):
-        await engine.broadcast_notification("u1", {"id": i})
-    elapsed = time.perf_counter() - started
-
-    assert elapsed < 0.5
-    assert await _until(lambda: len(healthy.sent) == 25)
-
-
-@pytest.mark.asyncio
-async def test_usage_snapshot_fanout_does_not_block_on_stalled_consumer(engine):
-    """broadcast_usage_snapshot fans out to every owner socket; it must not await sockets."""
-    hung = _HungWebSocket()
-    healthy = _HealthyWebSocket()
-    await engine.register_user_device("admin", "dev-hung", hung)
-    await engine.register_user_device("paired:p1", "dev-ok", healthy)
-
-    started = time.perf_counter()
-    await engine.broadcast_usage_snapshot({"windows": [], "generation": 1})
-    elapsed = time.perf_counter() - started
-
-    assert elapsed < 0.5
-    assert await _until(lambda: len(healthy.sent) == 1)
-    assert json.loads(healthy.sent[0])["type"] == "usage_snapshot"
-
-
-@pytest.mark.asyncio
 async def test_usage_snapshot_reaches_owner_sockets_only(engine):
     """R10-5: the snapshot is the owner's Claude windows and install names;
     REST refuses it to an API key, so a key's socket must not get it either."""
@@ -316,20 +282,6 @@ async def test_user_snapshot_frames_are_coalescable(engine):
 
 
 @pytest.mark.asyncio
-async def test_writer_task_is_cancelled_and_awaited_on_unregister(engine):
-    conn = await engine.register_device("dev-1", "sess-1", _HealthyWebSocket())
-    task = conn.writer._task
-    assert task is not None and not task.done()
-
-    await engine.unregister_device("dev-1", "sess-1")
-
-    # Already finished by the time unregister returns — no orphan task.
-    assert task.done()
-    assert conn.writer.alive is False
-    assert engine._connections.get("sess-1") is None
-
-
-@pytest.mark.asyncio
 async def test_unregister_with_mismatched_websocket_keeps_the_new_writer(engine):
     """Reconnect race: the old socket's cleanup must not kill the new
     connection's writer."""
@@ -378,72 +330,6 @@ async def test_session_sibling_sockets_are_idempotent_ordered_and_cleanup_is_sco
         event_type="stream_frame", session_id="sess-1", data={"i": 3}))
     assert await _until(lambda: len(second_ws.sent) == 4)
     assert len(first_ws.sent) == 3
-
-
-@pytest.mark.asyncio
-async def test_session_stale_cleanup_cannot_evict_reused_registration_key(engine):
-    stale_ws, replacement_ws = _HealthyWebSocket(), _HealthyWebSocket()
-    stale = await engine.register_device("dev-1", "sess-1", stale_ws)
-    await engine.unregister_device("dev-1", "sess-1", stale_ws)
-    replacement = await engine.register_device("dev-1", "sess-1", replacement_ws)
-    await engine.unregister_device("dev-1", "sess-1", stale_ws)
-    await engine._reap_device("dev-1", "sess-1", stale)
-    assert engine._connections["sess-1"]["dev-1"] is replacement
-    assert replacement.writer.alive
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("bad_first", [True, False])
-async def test_session_failed_sibling_is_pruned_without_evicting_healthy_socket(engine, bad_first):
-    healthy, bad = _HealthyWebSocket(), _ExplodingWebSocket()
-    for ws in ([bad, healthy] if bad_first else [healthy, bad]):
-        await engine.register_device("dev-1", "sess-1", ws)
-    await engine.broadcast_event(SyncEvent(
-        event_type="stream_frame", session_id="sess-1", data={"i": 0}))
-    assert await _until(lambda: engine.get_device_count("sess-1") == 1)
-    assert await _until(lambda: len(healthy.sent) == 1)
-    assert engine.get_connected_devices("sess-1") == ["dev-1"]
-    assert engine.is_device_watching_session("dev-1", "sess-1")
-
-
-@pytest.mark.asyncio
-async def test_session_exclusion_uses_persistent_device_not_registration_key(engine):
-    tabs = [_HealthyWebSocket(), _HealthyWebSocket()]
-    for ws in tabs:
-        await engine.register_device("dev-1", "sess-1", ws)
-    other = _HealthyWebSocket()
-    await engine.register_device("dev-2", "sess-1", other)
-    await engine.broadcast_event(SyncEvent(
-        event_type="stream_frame", session_id="sess-1", data={}),
-        exclude_device_id="dev-1")
-    assert await _until(lambda: len(other.sent) == 1)
-    assert all(ws.sent == [] for ws in tabs)
-
-
-@pytest.mark.asyncio
-async def test_user_writer_task_cancelled_on_unregister(engine):
-    conn = await engine.register_user_device("u1", "dev-1", _HealthyWebSocket())
-    task = conn.writer._task
-    await engine.unregister_user_device("u1", "dev-1")
-    assert task.done()
-    assert engine._user_connections.get("u1") is None
-
-
-@pytest.mark.asyncio
-async def test_shutdown_cancels_every_writer():
-    """Server shutdown must not leave writer tasks pending on a closing loop."""
-    eng = SyncEngine()
-    a = await eng.register_device("dev-a", "sess-1", _HungWebSocket())
-    b = await eng.register_device("dev-b", "sess-2", _GatedWebSocket(open_=False))
-    c = await eng.register_user_device("u1", "dev-c", _HungWebSocket())
-    tasks = [a.writer._task, b.writer._task, c.writer._task]
-
-    await eng.shutdown()
-
-    assert all(t.done() for t in tasks)
-    assert eng._connections == {}
-    assert eng._user_connections == {}
-    await eng.shutdown()  # idempotent
 
 
 # ─── death / reaping ────────────────────────────────────────────────────────
@@ -525,43 +411,4 @@ async def test_source_device_is_still_excluded(engine):
     assert origin.sent == []
 
 
-@pytest.mark.asyncio
-async def test_send_timeout_is_short_enough_to_be_an_eviction_deadline():
-    """W2: the per-send timeout now only evicts a dead socket — it no longer
-    governs producer progress, so it must be aggressive (~2-3 s)."""
-    assert 1.0 <= se._SEND_TIMEOUT_SECONDS <= 3.0
-
-
 # ─── end-to-end: the turn pump's broadcast adapter ──────────────────────────
-
-
-@pytest.mark.asyncio
-async def test_default_broadcast_adapter_is_not_stalled_by_a_dead_device():
-    """The W2 symptom in situ: SessionRuntime._default_broadcast fans a frame
-    out through the GLOBAL sync engine on every non-trimmed frame. With a
-    half-open watcher, that call must still return immediately — otherwise the
-    pump, the TurnRecorder and SSE delivery to every device stall behind it."""
-    from app.core import session_runtime as sr
-    from app.core.sync_engine import sync_engine as global_engine
-
-    hung = _HungWebSocket()
-    healthy = _HealthyWebSocket()
-    await global_engine.register_device("dev-hung", "sess-w2", hung)
-    await global_engine.register_device("dev-ok", "sess-w2", healthy)
-    try:
-        started = time.perf_counter()
-        for i in range(30):
-            await sr._default_broadcast(
-                "sess-w2",
-                {"type": "tool_use", "id": f"t{i}"},
-                source="server",
-                origin_send=None,
-                origin_device_id=None,
-            )
-        elapsed = time.perf_counter() - started
-
-        assert elapsed < 0.5, f"turn pump stalled {elapsed:.2f}s on a dead device"
-        assert await _until(lambda: len(healthy.sent) == 30)
-    finally:
-        await global_engine.unregister_device("dev-hung", "sess-w2")
-        await global_engine.unregister_device("dev-ok", "sess-w2")

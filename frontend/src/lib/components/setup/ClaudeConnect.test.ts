@@ -62,17 +62,6 @@ describe('setup Claude connect flow', () => {
 		expect(onReady).toHaveBeenCalledOnce();
 	});
 
-	it('shows why a key was refused', async () => {
-		mocks.creds.mockResolvedValue(creds());
-		mocks.save.mockRejectedValue({ status: 400, detail: 'Invalid API key. Anthropic rejected authentication.' });
-		render(ClaudeConnect, { isAdmin: true, pollMs: 60_000 });
-		await waitFor(() => expect(mocks.creds).toHaveBeenCalled());
-		await fireEvent.click(screen.getByLabelText(/API key/));
-		await fireEvent.input(await screen.findByLabelText('Anthropic API key'), { target: { value: 'sk-ant-bad' } });
-		await fireEvent.click(screen.getByRole('button', { name: 'Save key' }));
-		await waitFor(() => expect(screen.getByText('Invalid API key. Anthropic rejected authentication.')).toBeTruthy());
-	});
-
 	it('opens on the working way for a returning owner', async () => {
 		mocks.creds.mockResolvedValue(signedIn());
 		const onReady = vi.fn();

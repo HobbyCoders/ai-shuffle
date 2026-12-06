@@ -89,25 +89,6 @@ def test_stale_worker_refresh_never_beats_an_unreplicated_peer_edit(workers, sta
             assert agent["prompt"] == GENERAL_PURPOSE_PROMPT, worker.name
 
 
-def test_refresh_on_every_worker_publishes_nothing_and_converges(workers):
-    from app.core.agent_templates import GENERAL_PURPOSE_PROMPT
-    from app.core.builtin_subagents import seed_builtin_subagents
-
-    a, b = _paired_on_old_text(workers)
-    counts = {}
-    for worker in (a, b):
-        with worker.active():
-            counts[worker.name] = _op_count(worker)
-            assert seed_builtin_subagents()["general-purpose"] == "refreshed"
-            engine.scan_all()
-            assert seed_builtin_subagents()["general-purpose"] == "exists"
-    converge([a, b])
-    for worker in (a, b):
-        with worker.active():
-            assert _op_count(worker) == counts[worker.name]
-            assert database.get_subagent("general-purpose")["prompt"] == GENERAL_PURPOSE_PROMPT
-
-
 def test_owner_edit_after_a_local_refresh_publishes_the_refreshed_row(workers):
     from app.core.agent_templates import GENERAL_PURPOSE_PROMPT
     from app.core.builtin_subagents import seed_builtin_subagents

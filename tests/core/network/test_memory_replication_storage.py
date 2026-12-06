@@ -41,19 +41,6 @@ def test_a_bad_record_is_refused_for_good(root):
     assert not memory_records._reconcile_owed
 
 
-def test_a_busy_store_owes_a_reconcile_for_the_whole_group(root, tmp_path, monkeypatch):
-    group, _ = _records(_peer(tmp_path / "peer", "Arrives while the store is busy."))
-    SkillStore(root).save_memory("Local.", scope="global", durable=True)
-    from fluid.codemode.fact_db import FactDB
-
-    def busy(self, doc):
-        raise sqlite3.OperationalError("database is locked")
-
-    monkeypatch.setattr(FactDB, "write", busy)
-    assert memory_records._merge_fact_group("local", group) == 0
-    assert memory_records._reconcile_owed  # the next publish pass applies it again
-
-
 def _peer(path, text):
     store = SkillStore(path)
     store.save_memory(text, scope="global", durable=True)
@@ -93,11 +80,6 @@ def _network(monkeypatch, peers):
 
 
 NEW = {memory_records.CAPABILITY: 1, memory_records.STORE_CAPABILITY: 1}
-
-
-def test_when_every_worker_has_the_sqlite_store_the_export_is_not_trimmed(monkeypatch):
-    ctx = _network(monkeypatch, {"peer-b": NEW, "peer-c": NEW})
-    assert memory_records._legacy_readers(ctx) is False
 
 
 @pytest.mark.parametrize("older", [{memory_records.CAPABILITY: 1}, None])

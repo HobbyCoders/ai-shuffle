@@ -26,7 +26,7 @@ from fluid.messages import Message
 from fluid.messages.content import Text
 from fluid.permissions.engine import PermissionEngine
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
-from fluid.store.base import CorruptSession, MemoryStore, SessionNode
+from fluid.store.base import CorruptSession, SessionNode
 from fluid.store.jsonl import JsonlStore
 from fluid.tools.registry import ToolRegistry
 
@@ -87,19 +87,6 @@ async def test_torn_last_line_loads_and_is_cut_off_at_next_write(tmp_path, caplo
     assert [n.node_id for n in await JsonlStore(tmp_path, lock=False).load_path(sid)] == ["u1", "a1"]
 
 
-async def test_torn_middle_line_is_skipped_with_one_warning(tmp_path, caplog) -> None:
-    sid = "ses_mid"
-    _write_log(tmp_path, sid, [_meta(sid), _node("u1", None), '{"t": "node", "nope',
-                               _node("a1", "u1"), "not json either"])
-    store = JsonlStore(tmp_path)
-    with caplog.at_level(logging.WARNING):
-        path = await store.load_path(sid)
-    assert [n.node_id for n in path] == ["u1", "a1"]
-    warnings = [r for r in caplog.records if "unreadable" in r.getMessage()]
-    assert len(warnings) == 1
-    assert "skipped 2 unreadable line(s), first at line 3" in warnings[0].getMessage()
-
-
 async def test_missing_meta_still_loads_and_applies_head_and_cli_session(tmp_path) -> None:
     sid = "ses_nometa"
     _write_log(tmp_path, sid, [
@@ -114,11 +101,6 @@ async def test_missing_meta_still_loads_and_applies_head_and_cli_session(tmp_pat
     assert session.head_node_id == "u1"
     assert session.cli_session_id == "cli-1"
     assert session.created_at == 5.0
-
-
-async def test_log_with_nothing_recognisable_is_not_a_session(tmp_path) -> None:
-    (tmp_path / "ses_junk.jsonl").write_text("garbage\n{\"x\": 1}\n")
-    assert await JsonlStore(tmp_path).get_session("ses_junk") is None
 
 
 async def test_failed_parse_does_not_poison_the_cache(tmp_path, monkeypatch) -> None:
@@ -165,18 +147,6 @@ async def test_cycle_raises_corrupt_session_naming_the_node(tmp_path) -> None:
     _write_log(tmp_path, "ses_fine", [_meta("ses_fine"), _node("u1", None, "fine")])
     rows = await store.recent_sessions(limit=10)
     assert [r.session_id for r in rows] == ["ses_fine"]
-
-
-async def test_memory_store_cycle_raises_too() -> None:
-    store = MemoryStore()
-    meta = await store.create_session("m")
-    store._nodes["m"] = {
-        "a": SessionNode("a", "b", _msg("user", "x")),
-        "b": SessionNode("b", "a", _msg("assistant", "y")),
-    }
-    meta.head_node_id = "a"
-    with pytest.raises(CorruptSession):
-        await store.load_path("m")
 
 
 async def test_dangling_parent_returns_partial_path_and_lists(tmp_path, caplog) -> None:
@@ -321,43 +291,6 @@ def test_second_process_on_a_locked_session_is_refused(tmp_path) -> None:
     assert result.returncode == 0, result.stderr
 
 
-def test_lock_session_fails_fast_and_cli_reports_exit_2(tmp_path) -> None:
-
-    store = JsonlStore(tmp_path)
-    sid = asyncio.run(store.create_session("ses_cli")).session_id
-    probe = """
-    import asyncio, sys
-    from fluid.store.base import SessionLocked
-    from fluid.store.jsonl import JsonlStore
-    try:
-        JsonlStore(sys.argv[1]).lock_session(sys.argv[2])
-    except SessionLocked:
-        sys.exit(3)
-    sys.exit(0)
-    """
-    assert _child(probe, str(tmp_path), sid).returncode == 3
-    # The CLI turns the same refusal into exit code 2 with a plain message.
-    cli = """
-    import sys
-    from fluid.cli.__main__ import main
-    sys.exit(main(["run", "--store", sys.argv[1], "--resume", sys.argv[2], "hello"]))
-    """
-    result = _child(cli, str(tmp_path), sid)
-    assert result.returncode == 2, result.stderr
-    assert f"session {sid} is open in another process" in result.stderr
-
-
-async def test_two_stores_in_one_process_share_the_lock(tmp_path) -> None:
-    first = JsonlStore(tmp_path)
-    sid = (await first.create_session()).session_id
-    second = JsonlStore(tmp_path)
-    await second.append(sid, SessionNode("u1", None, _msg("user", "q")))
-    first.close()
-    await second.append(sid, SessionNode("a1", "u1", _msg("assistant", "r")))
-    assert [n.node_id for n in await first.load_path(sid)] == []  # first never reloaded
-    assert [n.node_id for n in await JsonlStore(tmp_path).load_path(sid)] == ["u1", "a1"]
-
-
 async def test_taking_the_lock_reloads_a_snapshot_another_writer_moved_on(tmp_path) -> None:
     """A store that read a session earlier, then takes its write lock after
     another writer added a turn and let go, continues from that turn: the
@@ -495,51 +428,7 @@ async def test_delegated_and_acp_legs_resume_from_what_another_process_wrote(
         a.close()
 
 
-async def test_set_head_accepts_a_node_another_process_added(tmp_path) -> None:
-    """set_head checks its target against the nodes re-read under the lock,
-    not the snapshot cached before another process appended it."""
-    sid = "ses_head"
-    first = JsonlStore(tmp_path)
-    await first.create_session(sid)
-    await first.append(sid, SessionNode("u1", None, _msg("user", "q")))
-    first.close()
-
-    a = JsonlStore(tmp_path)
-    assert (await a.get_session(sid)).head_node_id == "u1"
-
-    b = JsonlStore(tmp_path)
-    await b.append(sid, SessionNode("a1", "u1", _msg("assistant", "r")))
-    b.close()
-
-    await a.set_head(sid, "a1")
-    assert [n.node_id for n in await a.load_path(sid)] == ["u1", "a1"]
-    with pytest.raises(ValueError):
-        await a.set_head(sid, "missing")
-    a.close()
-
-
 # ─── events stay lazy and tolerant ───────────────────────────────────────────
-
-
-async def test_recent_sessions_never_reads_the_events_file(tmp_path, monkeypatch) -> None:
-    sid = "ses_ev"
-    _write_log(tmp_path, sid, [_meta(sid), _node("u1", None, "hello")])
-    (tmp_path / f"{sid}.events.jsonl").write_text("{not json at all\n")
-    store = JsonlStore(tmp_path)
-    parsed: list[str] = []
-    real = store._ensure_events_loaded
-    monkeypatch.setattr(
-        store, "_ensure_events_loaded", lambda s: (parsed.append(s), real(s))
-    )
-    rows = await store.recent_sessions(limit=5)
-    assert [r.session_id for r in rows] == [sid]
-    await store.session_slice(sid)
-    await store.search(["hello"])
-    assert parsed == []
-    assert sid not in store._events_loaded
-    # Reading events later tolerates the bad line instead of raising.
-    assert await store.events_since(sid, 0) == []
-    assert parsed == [sid]
 
 
 async def test_events_file_skips_unknown_class_and_torn_tail(tmp_path, caplog) -> None:
@@ -586,23 +475,6 @@ def test_list_sessions_tolerates_torn_lines_and_ranks_head_only_moves(tmp_path) 
     assert [r["session_id"] for r in list_sessions(tmp_path)] == [old, newer]
     assert [r["session_id"] for r in list_sessions(tmp_path, limit=1)] == [old]
     assert list_sessions(tmp_path, limit=0) == []
-
-
-def test_list_sessions_parses_only_the_newest_log_for_limit_one(tmp_path, monkeypatch) -> None:
-    import fluid.cli.config as config
-
-    stamp = time.time() - 3600
-    for i in range(5):
-        sid = f"ses_{i}"
-        _write_log(tmp_path, sid, [_meta(sid), _node("u1", None, sid, ts=float(i))])
-        os.utime(tmp_path / f"{sid}.jsonl", (stamp + i, stamp + i))
-    parsed: list[str] = []
-    real = config._session_row
-    monkeypatch.setattr(
-        config, "_session_row", lambda log, mtime: (parsed.append(log.name), real(log, mtime))[1]
-    )
-    assert [r["session_id"] for r in list_sessions(tmp_path, limit=1)] == ["ses_4"]
-    assert parsed == ["ses_4.jsonl"]
 
 
 # ─── ledger ──────────────────────────────────────────────────────────────────

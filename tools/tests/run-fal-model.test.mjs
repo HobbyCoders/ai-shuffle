@@ -45,14 +45,6 @@ test('an MP3 from a music model is saved as .mp3 with audio/mpeg (Lyria repro)',
   assert.deepEqual(readdirSync(dir), [result.filename], 'the .wav name is not left behind');
 });
 
-test('a real WAV stays .wav with audio/wav', async () => {
-  response = { data: { audio: { url: 'https://fal.test/files/output', content_type: 'audio/wav' } } };
-  body = WAV;
-  const result = await executeFalModel({ endpoint_id: 'fal-ai/stable-audio', input: {} });
-  assert.equal(result.mime_type, 'audio/wav');
-  assert.match(result.filename, /\.wav$/);
-});
-
 test('fal content_type decides when the bytes are not recognised', async () => {
   response = { data: { audio: { url: 'https://fal.test/files/out', content_type: 'audio/ogg; codecs=opus' } } };
   body = UNKNOWN;

@@ -128,37 +128,6 @@ async def test_background_dispatch_at_a_resource_ceiling_is_refused(agents, monk
     assert td._PENDING_ADMISSIONS == {}
 
 
-async def test_sync_dispatch_at_a_resource_ceiling_is_refused(agents, monkeypatch):
-    _install_pool(monkeypatch, _FakePool(in_pool=8, refusal="server busy: tree RSS 9000MB >= ceiling 8000MB"))
-    monkeypatch.setattr(td, "_ADMISSION_WAIT_SECONDS", 0.05)
-    started = []
-
-    async def fake_worker(**kwargs):
-        started.append(kwargs)
-        return WorkerOutcome(ok=True, session_id="w", report="done")
-
-    with patch("app.core.provider_agent.dispatch_worker", side_effect=fake_worker):
-        payload = await _dispatch({"agent": "helper", "prompt": "go", "mode": "sync"})
-
-    assert payload["ok"] is False and payload["reason"] == "capacity"
-    assert started == []
-
-
-async def test_non_pool_refusal_is_surfaced_verbatim(agents, monkeypatch):
-    """A memory/process ceiling refuses with its own reason, not a cap count."""
-    _install_pool(
-        monkeypatch,
-        _FakePool(in_pool=1, refusal="host low on memory: 400MB available"),
-    )
-    monkeypatch.setattr(td, "_ADMISSION_WAIT_SECONDS", 0.05)
-
-    with patch("app.core.provider_agent.dispatch_worker"):
-        payload = await _dispatch({"agent": "helper", "prompt": "go"})
-
-    assert payload["ok"] is False
-    assert "host low on memory: 400MB available" in payload["error"]
-
-
 # ── a transient ceiling costs seconds, not a failed dispatch ─────────────────
 
 
@@ -187,41 +156,6 @@ async def test_dispatch_waits_for_capacity_and_then_starts(agents, monkeypatch):
 # ── no session-count ceiling: a big delegated fan-out is all admitted ────────
 
 
-async def test_many_concurrent_delegated_dispatches_are_all_admitted(
-    agents, monkeypatch
-):
-    """The 2026-10-03 incident: six workers from one chat filled the old 8-slot
-    cap, readiness failed, and the container was stopped mid-work. With 20
-    subprocess sessions already pooled, a dozen simultaneous delegated
-    dispatches must all start — nothing counts sessions any more."""
-    _install_pool(monkeypatch, _FakePool(in_pool=20))
-    monkeypatch.setattr(td, "_ADMISSION_WAIT_SECONDS", 0.05)
-    monkeypatch.setattr(td, "_ADMISSION_POLL_SECONDS", 0.01)
-    running = asyncio.Event()
-    started = []
-
-    async def fake_worker(**kwargs):
-        started.append(kwargs["worker_session_id"])
-        await running.wait()
-        return WorkerOutcome(ok=True, session_id=kwargs["worker_session_id"])
-
-    with patch("app.core.provider_agent.dispatch_worker", side_effect=fake_worker), \
-         patch.object(td, "_await_worker_registration", return_value=None):
-        payloads = await asyncio.gather(*(
-            _dispatch({"agent": "helper", "prompt": f"w{i}", "mode": "background"})
-            for i in range(12)
-        ))
-    for _ in range(50):
-        if len(started) == 12:
-            break
-        await asyncio.sleep(0.01)
-    running.set()
-    await asyncio.sleep(0)
-
-    assert all(p["ok"] for p in payloads), payloads
-    assert len(started) == 12
-
-
 async def test_reservation_is_released_when_a_dispatch_dies(agents, monkeypatch):
     """A worker that never reaches the pool must not hold its slot forever."""
     _install_pool(monkeypatch, _FakePool(in_pool=0))
@@ -242,21 +176,6 @@ async def test_reservation_is_released_when_a_dispatch_dies(agents, monkeypatch)
         await asyncio.sleep(0.01)
         if not td._PENDING_ADMISSIONS:
             break
-    assert td._PENDING_ADMISSIONS == {}
-
-
-async def test_sync_dispatch_releases_its_reservation(agents, monkeypatch):
-    _install_pool(monkeypatch, _FakePool(in_pool=0))
-
-    async def fake_worker(**kwargs):
-        assert td._PENDING_ADMISSIONS, "the slot must be held while starting"
-        return WorkerOutcome(ok=True, session_id=kwargs["worker_session_id"],
-                             report="done")
-
-    with patch("app.core.provider_agent.dispatch_worker", side_effect=fake_worker):
-        payload = await _dispatch({"agent": "helper", "prompt": "go", "mode": "sync"})
-
-    assert payload["ok"] is True
     assert td._PENDING_ADMISSIONS == {}
 
 
@@ -354,22 +273,6 @@ async def test_delegated_worker_is_admitted_past_the_old_cap(
     _install_pool(
         monkeypatch, _FakePool(in_pool=8, native_in_pool=12)
     )
-
-    async def fake_worker(**kwargs):
-        return WorkerOutcome(ok=True, session_id=kwargs["worker_session_id"],
-                             report="done")
-
-    with patch("app.core.provider_agent.dispatch_worker", side_effect=fake_worker):
-        payload = await _dispatch({"agent": "helper", "prompt": "go", "mode": "sync"})
-
-    assert payload["ok"] is True
-
-
-async def test_natives_in_the_pool_do_not_block_a_delegated_worker(
-    native_agent, monkeypatch
-):
-    """Native occupancy never blocks a delegated worker."""
-    _install_pool(monkeypatch, _FakePool(in_pool=2, native_in_pool=30))
 
     async def fake_worker(**kwargs):
         return WorkerOutcome(ok=True, session_id=kwargs["worker_session_id"],

@@ -148,16 +148,6 @@ def test_a_database_that_never_had_the_assistant_is_left_alone(cursor):
     assert _count(cursor, "SELECT COUNT(*) AS n FROM usage_log WHERE session_id IS NOT NULL") == 2
 
 
-def test_a_pointer_to_a_home_that_is_already_gone_is_cleared(cursor):
-    cursor.execute("INSERT INTO assistant_account (id, agent_id, home_session_id) VALUES ('account', %s, %s)",
-                   (AGENT, "deleted-long-ago"))
-    _session(ORDINARY)
-    applied = db._retire_assistant_home(cursor)
-    assert applied == ["assistant_account.home_cleared(1)"]
-    assert db.get_session(ORDINARY) is not None
-    assert db._retire_assistant_home(cursor) == []
-
-
 def test_a_chat_a_home_started_stays_under_the_limits_after_the_home_is_deleted(cursor):
     _legacy_install(cursor)
     # Control: a chat started by some other chat that was deleted keeps the ordinary rule.

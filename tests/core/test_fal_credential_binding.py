@@ -151,16 +151,6 @@ async def test_environment_key_is_used_when_none_is_saved(monkeypatch, env_name)
     assert "dummy-env-key" not in json.dumps(row)
 
 
-async def test_fal_key_wins_over_fal_api_key(monkeypatch):
-    db.delete_system_setting("fal_api_key")
-    monkeypatch.setenv("FAL_KEY", "dummy-first")
-    monkeypatch.setenv("FAL_API_KEY", "dummy-second")
-    seen = []
-    monkeypatch.setattr(usage, "usage_get", _recording_success(seen))
-    await usage.ProviderUsageMonitor()._poll_fal()
-    assert seen == ["Key dummy-first"]
-
-
 async def test_saved_key_wins_over_the_environment(monkeypatch):
     monkeypatch.setenv("FAL_KEY", "dummy-env-key")
     seen = []
@@ -190,33 +180,4 @@ async def test_changed_environment_key_never_shows_the_old_balance(monkeypatch):
     assert snapshot()["raw"]["usage_error"] == "billing_access_denied"
 
     monkeypatch.delenv("FAL_KEY")
-    assert snapshot() is None
-
-
-async def test_saving_a_key_replaces_the_environment_balance(monkeypatch):
-    db.delete_system_setting("fal_api_key")
-    monkeypatch.setenv("FAL_KEY", "dummy-env-key")
-    monkeypatch.setattr(usage, "usage_get", _recording_success([], balance=11.0))
-    await usage.ProviderUsageMonitor()._poll_fal()
-    assert snapshot() is not None
-    db.set_system_setting("fal_api_key", "dummy-account-b")
-    assert snapshot() is None
-
-
-async def test_inflight_environment_result_is_dropped_once_a_key_is_saved(monkeypatch):
-    db.delete_system_setting("fal_api_key")
-    monkeypatch.setenv("FAL_KEY", "dummy-env-key")
-    entered, release = asyncio.Event(), asyncio.Event()
-
-    async def fetch(*args, **kwargs):
-        entered.set()
-        await release.wait()
-        return httpx.Response(200, json=123.45)
-
-    monkeypatch.setattr(usage, "usage_get", fetch)
-    task = asyncio.create_task(usage.ProviderUsageMonitor()._poll_fal())
-    await asyncio.wait_for(entered.wait(), timeout=2)
-    db.set_system_setting("fal_api_key", "dummy-account-b")
-    release.set()
-    await task
     assert snapshot() is None

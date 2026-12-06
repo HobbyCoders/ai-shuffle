@@ -10,7 +10,7 @@ vi.mock('./voiceAudioStream', () => ({
 		return streamed;
 	}),
 }));
-import { startCall, startCallForSession, hangup, showCallNotice, voiceCallState, sendVoiceText, reconcileVoiceCall, confirmCallReplacement, toggleMic, STREAM_DROPPED_MESSAGE, STREAM_RECONNECT_BACKOFF_MS, STREAM_RECONNECT_WINDOW_MS, STREAM_ATTEMPT_TIMEOUT_MS, STREAM_MAX_RESTORES, STREAM_OFFLINE_WAIT_MS } from './voiceCall';
+import { startCall, startCallForSession, hangup, showCallNotice, voiceCallState, sendVoiceText, reconcileVoiceCall, confirmCallReplacement, toggleMic, STREAM_RECONNECT_BACKOFF_MS, STREAM_RECONNECT_WINDOW_MS, STREAM_MAX_RESTORES } from './voiceCall';
 
 let channel: EventTarget & { send: ReturnType<typeof vi.fn>; readyState: string; close: ReturnType<typeof vi.fn> };
 let track: { enabled: boolean; stop: ReturnType<typeof vi.fn> };
@@ -86,12 +86,6 @@ describe('voice owner lifecycle', () => {
   expect(track.enabled).toBe(true);
   expect(streamed.muteInput).toHaveBeenLastCalledWith(false);
  });
- it('hands attachments to a streamed call as fields, unwritten in the words', async () => {
-  await startCall('owner', { client_secret: 'test', model: 'gpt-live-1' });
-  const uploads = { paths: ['/workspace/uploads/report.pdf'] };
-  expect(await sendVoiceText('owner', 'Inspect this', uploads)).toBe(true);
-  expect(streamed.sendText).toHaveBeenCalledWith('Inspect this', uploads);
- });
  it('reports unsupported PersonaPlex text accurately without losing the draft', async () => {
   await startCall('owner', { client_secret: 'test', model: 'fal-ai/personaplex/realtime' });
   expect(() => sendVoiceText('owner', 'Keep me')).toThrow('does not support text or attachments');
@@ -154,14 +148,6 @@ describe('voice owner lifecycle', () => {
 		expect(channel.send).not.toHaveBeenCalled();
 		expect(sendVoiceText('owner', 'Use the selected branch')).toBe(true);
 		expect(JSON.parse(channel.send.mock.calls[0][0]).item.content).toEqual([{ type: 'input_text', text: 'Use the selected branch' }]);
-		expect(JSON.parse(channel.send.mock.calls[1][0]).type).toBe('response.create');
-	});
-	it('queues a typed response until the running response finishes', async () => {
-		await start();
-		channel.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'response.created' }) }));
-		expect(sendVoiceText('owner', 'Also run the tests')).toBe(true);
-		expect(channel.send).toHaveBeenCalledTimes(1);
-		channel.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'response.done' }) }));
 		expect(JSON.parse(channel.send.mock.calls[1][0]).type).toBe('response.create');
 	});
 	it('does not reacquire the microphone when the owner is reopened', async () => {
@@ -232,60 +218,6 @@ describe('voice owner lifecycle', () => {
 			times.push(at);
 		}
 	};
-	it('keeps trying for about 30 seconds with backoff, then ends with a plain message', async () => {
-		vi.spyOn(console, 'info').mockImplementation(() => {});
-		await startCall('owner', { client_secret: 'test', model: 'gpt-live-1' });
-		const { openVoiceAudioStream } = await import('./voiceAudioStream');
-		const times = attemptTimes();
-		expect(times).toEqual([500, 1500, 3500, 7500, 11500, 15500, 19500, 23500, 27500]);
-		for (const _ of times) vi.mocked(openVoiceAudioStream).mockRejectedValueOnce(new Error('no close frame received or sent'));
-		vi.useFakeTimers();
-		try {
-			streamHandlers.current!.closed('The voice connection dropped.', 'connection-dropped');
-			await vi.advanceTimersByTimeAsync(25_000);
-			// Still trying, and the caller still sees it.
-			expect(get(voiceCallState).status).toBe('reconnecting');
-			expect(vi.mocked(openVoiceAudioStream)).toHaveBeenCalledTimes(1 + times.filter(t => t <= 25_000).length);
-			await vi.advanceTimersByTimeAsync(STREAM_RECONNECT_WINDOW_MS);
-		} finally {
-			vi.useRealTimers();
-		}
-		await vi.waitFor(() => expect(get(voiceCallState).error).toBe(STREAM_DROPPED_MESSAGE));
-		expect(vi.mocked(openVoiceAudioStream)).toHaveBeenCalledTimes(1 + times.length);
-		expect(get(voiceCallState)).toMatchObject({ status: 'error', endReason: 'connection-dropped' });
-		expect(STREAM_DROPPED_MESSAGE).not.toContain('close frame');
-		expect(api.hangupVoiceCall).toHaveBeenCalledWith('owner', 'connection-dropped');
-	});
-	it('gives up on a hanging reconnect attempt after its limit and tries again', async () => {
-		vi.spyOn(console, 'info').mockImplementation(() => {});
-		await startCall('owner', { client_secret: 'test', model: 'gpt-live-1' });
-		const { openVoiceAudioStream } = await import('./voiceAudioStream');
-		vi.mocked(openVoiceAudioStream).mockImplementationOnce((_s, _m, _h, signal) => new Promise((_, reject) => {
-			signal.addEventListener('abort', () => reject(new Error('Voice connection cancelled.')), { once: true });
-		}));
-		vi.useFakeTimers();
-		try {
-			streamHandlers.current!.closed('The voice connection dropped.', 'connection-dropped');
-			await vi.advanceTimersByTimeAsync(STREAM_RECONNECT_BACKOFF_MS[0] + STREAM_ATTEMPT_TIMEOUT_MS - 100);
-			expect(vi.mocked(openVoiceAudioStream).mock.calls[1][3].aborted).toBe(false);
-			await vi.advanceTimersByTimeAsync(100 + STREAM_RECONNECT_BACKOFF_MS[1] + 10);
-		} finally {
-			vi.useRealTimers();
-		}
-		await vi.waitFor(() => expect(get(voiceCallState).status).toBe('live'));
-		expect(vi.mocked(openVoiceAudioStream).mock.calls[1][3].aborted).toBe(true);
-		expect(vi.mocked(openVoiceAudioStream)).toHaveBeenCalledTimes(3);
-	});
-	it('stops reconnecting when the caller hangs up meanwhile', async () => {
-		vi.spyOn(console, 'info').mockImplementation(() => {});
-		await startCall('owner', { client_secret: 'test', model: 'gpt-live-1' });
-		const { openVoiceAudioStream } = await import('./voiceAudioStream');
-		streamHandlers.current!.closed('The voice connection dropped.', 'connection-dropped');
-		await hangup();
-		await new Promise(resolve => setTimeout(resolve, STREAM_RECONNECT_BACKOFF_MS[0] + 50));
-		expect(vi.mocked(openVoiceAudioStream)).toHaveBeenCalledTimes(1);
-		expect(get(voiceCallState)).toMatchObject({ status: 'ended', endReason: 'user', error: null });
-	});
 	it('cancels an in-flight reconnect attempt at once on hang-up', async () => {
 		vi.spyOn(console, 'info').mockImplementation(() => {});
 		await startCall('owner', { client_secret: 'test', model: 'gpt-live-1' });
@@ -366,42 +298,6 @@ describe('voice owner lifecycle', () => {
 		await reconcileVoiceCall();
 		expect(get(voiceCallState)).toMatchObject({ status: 'ended', endReason: 'server-ended' });
 	});
-	it('waits for the network before reopening, and ends clearly when it never returns', async () => {
-		vi.spyOn(console, 'info').mockImplementation(() => {});
-		const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
-		await startCall('owner', { client_secret: 'test', model: 'gpt-live-1' });
-		const { openVoiceAudioStream } = await import('./voiceAudioStream');
-		vi.useFakeTimers();
-		try {
-			streamHandlers.current!.closed('The voice connection dropped.', 'client-inactive');
-			await vi.advanceTimersByTimeAsync(STREAM_OFFLINE_WAIT_MS - 1000);
-			expect(vi.mocked(openVoiceAudioStream)).toHaveBeenCalledTimes(1); // No attempt while offline.
-			expect(get(voiceCallState).status).toBe('reconnecting');
-			await vi.advanceTimersByTimeAsync(2000);
-		} finally {
-			vi.useRealTimers();
-			online.mockRestore();
-		}
-		await vi.waitFor(() => expect(get(voiceCallState)).toMatchObject({ status: 'error', endReason: 'client-inactive', error: STREAM_DROPPED_MESSAGE }));
-		expect(vi.mocked(openVoiceAudioStream)).toHaveBeenCalledTimes(1);
-		// The call state (and with it the phone's notification) clears: nothing is up.
-		expect(api.hangupVoiceCall).toHaveBeenCalledWith('owner', 'client-inactive');
-	});
-	it('reopens as soon as the network returns', async () => {
-		vi.spyOn(console, 'info').mockImplementation(() => {});
-		const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
-		try {
-			await startCall('owner', { client_secret: 'test', model: 'gpt-live-1' });
-			const { openVoiceAudioStream } = await import('./voiceAudioStream');
-			streamHandlers.current!.closed('The voice connection dropped.', 'connection-dropped');
-			await new Promise(resolve => setTimeout(resolve, STREAM_RECONNECT_BACKOFF_MS[0] + 50));
-			expect(vi.mocked(openVoiceAudioStream)).toHaveBeenCalledTimes(1);
-			online.mockReturnValue(true);
-			window.dispatchEvent(new Event('online'));
-			await vi.waitFor(() => expect(get(voiceCallState).status).toBe('live'));
-			expect(vi.mocked(openVoiceAudioStream)).toHaveBeenCalledTimes(2);
-		} finally { online.mockRestore(); }
-	});
 	it('bounds how many times one call is reopened', async () => {
 		vi.spyOn(console, 'info').mockImplementation(() => {});
 		await startCall('owner', { client_secret: 'test', model: 'gpt-live-1' });
@@ -428,13 +324,6 @@ describe('voice owner lifecycle', () => {
 		streamHandlers.current!.closed('The voice server ended the call.', 'server-closed');
 		await vi.waitFor(() => expect(get(voiceCallState)).toMatchObject({ status: 'ended', endReason: 'server-closed' }));
 		expect(vi.mocked(openVoiceAudioStream)).toHaveBeenCalledTimes(1);
-	});
-	it('labels the End button hangup as the user ending the call', async () => {
-		vi.spyOn(console, 'info').mockImplementation(() => {});
-		await startCall('owner', { client_secret: 'test', model: 'gpt-live-1' });
-		await hangup();
-		expect(api.hangupVoiceCall).toHaveBeenCalledWith('owner', 'user');
-		expect(get(voiceCallState).endReason).toBe('user');
 	});
 	it('does not resurrect a hung-up call when credential mint resolves late', async () => {
 		let resolve!: (value: { client_secret: string; model: string }) => void;

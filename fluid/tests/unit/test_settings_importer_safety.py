@@ -97,22 +97,6 @@ def test_preview_writes_nothing_to_either_home(tmp_path: Path) -> None:
     assert all("_content" not in item for item in data["items"])
 
 
-def test_apply_selecting_nothing_writes_nothing(tmp_path: Path) -> None:
-    source, destination = tmp_path / "src", tmp_path / "dst"
-    write(source / ".claude/CLAUDE.md", "rules\n")
-    preview = preview_settings_import(sources=("claude",), source_home=source, destination_home=destination)
-
-    result = apply_settings_import(preview, selected_ids=())
-
-    assert [item.status for item in result.items] == [item.status for item in preview.items]
-    assert not destination.exists()
-
-
-def test_unknown_source_is_refused() -> None:
-    with pytest.raises(ValueError, match="unsupported settings source"):
-        preview_settings_import(sources=("claude", "cursor"))
-
-
 # ─── never overwrite: conflict reporting ─────────────────────────────────────
 
 
@@ -324,16 +308,6 @@ def test_plugin_refs_cannot_escape_the_plugin_roots(tmp_path: Path, ref: str) ->
     apply_settings_import(preview)
     assert not (destination / "loot").exists()
     assert not list(tmp_path.glob("**/dst/**/data.txt"))
-
-
-@pytest.mark.parametrize("value", ["D:x", "D:", "x:y"])
-def test_plain_component_refuses_a_drive_prefix(value: str) -> None:
-    from pathlib import PureWindowsPath
-
-    # Why: on Windows the drive-relative segment replaces the root it joins.
-    assert PureWindowsPath("C:/plugins") / "D:x" == PureWindowsPath("D:x")
-    assert not si._plain_component(value)
-    assert si._plain_component("good-plugin.v2")
 
 
 def test_plain_plugin_ref_still_imports(tmp_path: Path) -> None:

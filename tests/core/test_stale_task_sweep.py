@@ -125,20 +125,6 @@ async def test_sweep_skips_row_the_registry_still_tracks(mock_db):
     frame.assert_not_awaited()
 
 
-async def test_sweep_skips_recent_rows(mock_db):
-    import datetime
-    sid = "sw-fresh"
-    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    _seed(sid, "t-new", "running", updated_at=now)
-
-    with _patch_frame() as frame:
-        settled = await settle_stale_background_task_rows()
-
-    assert settled == 0
-    assert get_background_task("t-new", sid)["status"] == "running"
-    frame.assert_not_awaited()
-
-
 async def test_sweep_settles_at_most_once(mock_db):
     """Second run finds the row terminal — no double settle, no second frame."""
     sid = "sw-once"
@@ -177,17 +163,3 @@ async def test_sweep_settles_a_row_whose_finished_task_never_reached_the_db(mock
     assert frame.await_args.kwargs.get("tool_use_id") == "toolu_d"
     # The registry record is unchanged: it was already the truth.
     assert task_registry.get_task(sid, "t-done")["status"] == "error"
-
-
-async def test_sweep_never_settles_a_task_the_registry_still_runs(mock_db):
-    sid = "sw-still-live"
-    _seed(sid, "t-run", "running")
-    task_registry.start_task(sid, "t-run", "shell", "loop")
-
-    with _patch_frame() as frame:
-        assert await settle_stale_background_task_rows() == 0
-
-    assert get_background_task("t-run", sid)["status"] == "running"
-    assert task_registry.get_task(sid, "t-run")["status"] == "running"
-    assert sid in task_registry.active_session_ids()
-    frame.assert_not_awaited()

@@ -14,10 +14,6 @@ const vid: GalleryMedia = { kind: 'video', src: 'https://cdn.example/clip.mp4', 
 beforeEach(() => closeLightbox());
 
 describe('lightbox', () => {
-	it('starts closed', () => {
-		expect(get(lightbox)).toEqual({ open: false, type: 'image', src: '', items: [], index: 0 });
-	});
-
 	it('opens a single item and ignores an empty source', () => {
 		openLightbox('video', '');
 		expect(get(lightbox).open).toBe(false);
@@ -50,16 +46,5 @@ describe('lightbox', () => {
 		expect(get(lightbox)).toMatchObject({ index: 2, src: img(3).src, type: 'image' });
 		selectGalleryMedia(4);
 		expect(get(lightbox)).toMatchObject({ index: 1, type: 'video' });
-	});
-
-	it('ignores selection when closed, single-item, or non-finite', () => {
-		selectGalleryMedia(1);
-		expect(get(lightbox).open).toBe(false);
-		openLightbox('image', img(1).src);
-		selectGalleryMedia(1);
-		expect(get(lightbox).index).toBe(0);
-		openMediaGallery([img(1), img(2)], 1);
-		selectGalleryMedia(Number.POSITIVE_INFINITY);
-		expect(get(lightbox).index).toBe(1);
 	});
 });

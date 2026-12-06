@@ -116,16 +116,6 @@ async def test_a_newest_error_the_ladder_cannot_fold_is_cut_to_an_excerpt(tmp_pa
         await loop.aclose()
 
 
-async def test_a_fitting_request_is_left_alone(tmp_path) -> None:
-    loop = _loop(tmp_path)
-    try:
-        assert loop._admission_promotions(
-            _with_newest_error(10_000), overhead_tokens=0, measured=None, measured_current=False,
-        ) == ([], None)
-    finally:
-        await loop.aclose()
-
-
 async def test_an_irreducible_request_is_refused_not_sent(tmp_path, monkeypatch) -> None:
     loop = _loop(tmp_path)
     monkeypatch.setattr(loop._compactor, "escalate", lambda *a, **k: [])

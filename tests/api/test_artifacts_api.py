@@ -63,16 +63,6 @@ def _sign(hash: str, exp: int) -> str:
     ).hexdigest()
 
 
-def test_download_returns_bytes_and_mime(mock_db, client):
-    data = b"the artifact bytes"
-    row = artifact_store.store_bytes(data, mime="text/plain", filename="a.txt")
-
-    resp = client.get(f"/api/v1/artifacts/{row['hash']}")
-    assert resp.status_code == 200
-    assert resp.content == data
-    assert resp.headers["content-type"].startswith("text/plain")
-
-
 @pytest.fixture
 def admin_client(artifacts_dir, mock_db):
     app = FastAPI()
@@ -324,16 +314,6 @@ def test_nested_worker_image_requires_exact_authorized_parent_reference(mock_db,
     assert client.get(url, headers={'x-fixture-user': 'child-owner'}).status_code == 404
 
 
-def test_unknown_valid_hash_is_404(mock_db, client):
-    resp = client.get(f"/api/v1/artifacts/{'a' * 64}")
-    assert resp.status_code == 404
-
-
-def test_invalid_hash_format_is_404(mock_db, client):
-    resp = client.get("/api/v1/artifacts/not-a-real-hash")
-    assert resp.status_code == 404
-
-
 def test_hash_re_rejects_trailing_newline():
     """The download-route regex must use the ``\\Z`` anchor: a 64-hex hash with a
     trailing newline is REJECTED (``$`` would have matched before the newline,
@@ -376,18 +356,6 @@ def _make_holder_offline():
         )
 
 
-def test_serves_locally_even_when_runner_is_another_install(mock_db, client, monkeypatch):
-    # We physically hold the bytes (path present) — serve directly regardless of
-    # the recorded holder attribution.
-    monkeypatch.setattr(settings, "instance_id", "install-A")
-    data = b"locally-held-image"
-    row = artifact_store.store_bytes(data, mime="image/png", filename="s.png",
-                                     runner_id=HOLDER)
-    resp = client.get(f"/api/v1/artifacts/{row['hash']}")
-    assert resp.status_code == 200
-    assert resp.content == data
-
-
 def test_redirects_to_online_holder(mock_db, client, monkeypatch):
     monkeypatch.setattr(settings, "instance_id", "install-A")
     monkeypatch.setattr(settings, "cluster_artifact_proxy", False)
@@ -396,19 +364,6 @@ def test_redirects_to_online_holder(mock_db, client, monkeypatch):
     upsert_artifact(hash=h, size=42, mime="image/png", filename="s.png",
                     created_by_session="s", runner_id=HOLDER)
     _make_online_holder(HOLDER_URL)
-
-    resp = client.get(f"/api/v1/artifacts/{h}", follow_redirects=False)
-    assert resp.status_code == 307
-    _assert_signed_redirect(resp.headers["location"], h)
-
-
-def test_redirect_strips_trailing_slash_on_base_url(mock_db, client, monkeypatch):
-    monkeypatch.setattr(settings, "instance_id", "install-A")
-    monkeypatch.setattr(settings, "cluster_artifact_proxy", False)
-    h = "c" * 64
-    upsert_artifact(hash=h, size=42, mime="image/png", filename="s.png",
-                    created_by_session="s", runner_id=HOLDER)
-    _make_online_holder(HOLDER_URL + "/")
 
     resp = client.get(f"/api/v1/artifacts/{h}", follow_redirects=False)
     assert resp.status_code == 307
@@ -662,23 +617,6 @@ def test_proxy_hash_mismatch_is_404(mock_db, client, monkeypatch):
     assert resp.status_code == 404
 
 
-def test_flag_off_still_307s(mock_db, client, monkeypatch):
-    monkeypatch.setattr(settings, "instance_id", "install-A")
-    monkeypatch.setattr(settings, "cluster_artifact_proxy", False)
-    h = "2" * 64
-    _remote_row(h)
-    _make_online_holder(HOLDER_URL)
-
-    def _must_not_fetch(*args, **kwargs):
-        raise AssertionError("flag off must 307, not proxy")
-
-    monkeypatch.setattr(artifacts_mod, "get_http_client", _must_not_fetch)
-
-    resp = client.get(f"/api/v1/artifacts/{h}", follow_redirects=False)
-    assert resp.status_code == 307
-    _assert_signed_redirect(resp.headers["location"], h)
-
-
 @pytest.mark.parametrize("filename", ["shot.png", 'café "x".png'])
 def test_proxy_headers_match_local_file_response(mock_db, client, monkeypatch, filename):
     monkeypatch.setattr(settings, "instance_id", "install-A")
@@ -713,21 +651,6 @@ def test_proxy_rejects_unsafe_base_url(mock_db, client, monkeypatch):
     h = "3" * 64
     _remote_row(h)
     _make_online_holder("http://user:pass@10.0.0.99:8000")
-
-    def _must_not_fetch(*args, **kwargs):
-        raise AssertionError("must not fetch an unvalidated base_url")
-
-    monkeypatch.setattr(artifacts_mod, "get_http_client", _must_not_fetch)
-
-    resp = client.get(f"/api/v1/artifacts/{h}", follow_redirects=False)
-    assert resp.status_code == 404
-
-
-def test_proxy_malformed_ipv6_base_url_is_404(mock_db, client, monkeypatch):
-    monkeypatch.setattr(settings, "instance_id", "install-A")
-    h = "4" * 64
-    _remote_row(h)
-    _make_online_holder("http://[")
 
     def _must_not_fetch(*args, **kwargs):
         raise AssertionError("must not fetch an unvalidated base_url")

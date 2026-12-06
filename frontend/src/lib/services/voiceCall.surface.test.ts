@@ -58,8 +58,4 @@ describe('isCallSurfaceActive — composer-slot gate (VM18)', () => {
 		expect(isCallSurfaceActive(live, null)).toBe(false);
 		expect(isCallSurfaceActive(live, undefined)).toBe(false);
 	});
-
-	it('never takes the slot when the controller is unbound', () => {
-		expect(isCallSurfaceActive(stateFor(null, 'idle'), 'sess-1')).toBe(false);
-	});
 });

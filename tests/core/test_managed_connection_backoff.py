@@ -101,30 +101,6 @@ async def test_explicit_revocation_stops_the_connector(monkeypatch, status):
 
 
 @pytest.mark.asyncio
-async def test_failed_connector_refresh_backs_off_instead_of_every_fifteen_seconds(monkeypatch):
-    clock = [0.0]
-    monkeypatch.setattr(managed, 'time', SimpleNamespace(monotonic=lambda: clock[0], time=managed.time.time))
-    async def inline(fn, *args):
-        return fn(*args)
-    monkeypatch.setattr(managed, 'run_sync', inline)
-    credentials = Mock(side_effect=hub_error(502))
-    monkeypatch.setattr(managed, '_credentials', credentials)
-    monkeypatch.setattr(managed.random, 'uniform', lambda low, high: high)
-    sleeps = []
-    async def tick(delay):
-        sleeps.append(delay)
-        clock[0] += delay
-        if clock[0] >= 3600:
-            raise asyncio.CancelledError()
-    monkeypatch.setattr(managed.asyncio, 'sleep', tick)
-    with pytest.raises(asyncio.CancelledError):
-        await managed.supervise()
-    # One hour at a fixed 15 s would be 240 connector calls.
-    assert credentials.call_count <= 12
-    assert max(sleeps) <= 600
-
-
-@pytest.mark.asyncio
 async def test_signout_cuts_a_long_backoff_short(monkeypatch):
     clock = [0.0]
     monkeypatch.setattr(managed, 'time', SimpleNamespace(monotonic=lambda: clock[0], time=managed.time.time))

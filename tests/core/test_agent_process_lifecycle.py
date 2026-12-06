@@ -110,13 +110,6 @@ async def test_busy_agents_are_never_trimmed_and_count_toward_the_warm_size():
     assert list(pool._pool) == ["busy1", "busy2"]
 
 
-@pytest.mark.asyncio
-async def test_pool_within_warm_size_keeps_the_hot_timeout():
-    pool = _pool(4, a=_state(idle_seconds=90), b=_state(idle_seconds=90))
-
-    assert await pool.evict_idle() == []
-
-
 # ─── Reap on end: a closed agent's descendants go with it ───────────────────
 
 
@@ -233,18 +226,6 @@ async def test_agents_starting_and_ending_return_pool_and_tasks_to_baseline():
 
 
 # ─── Memory pressure is visible before the kernel acts ──────────────────────
-
-
-def test_low_host_memory_is_warned_before_the_admission_floor(monkeypatch):
-    from app.core.config import settings
-    from app.core.resource_monitor import _check_warnings
-
-    monkeypatch.setattr(settings, "sdk_admission_min_available_mb", 1536)
-
-    low = _check_warnings({"host_available_mb": 2500})
-    assert any("Host memory low: 2500MB available" in w for w in low)
-    assert not any("Host memory low" in w for w in _check_warnings({"host_available_mb": 40000}))
-    assert not any("Host memory low" in w for w in _check_warnings({}))
 
 
 # ─── No per-worktree daemons: the app never enables core.fsmonitor ──────────

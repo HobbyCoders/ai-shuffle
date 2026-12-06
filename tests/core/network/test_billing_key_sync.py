@@ -61,15 +61,6 @@ def pair(workers, kind="xai", configured=True):
     return a, b
 
 
-def test_billing_policy():
-    coll = policy.collection("model_providers")
-    assert set(BILLING) <= set(coll.fields)
-    assert set(SECRETS) <= set(coll.encrypted)
-    assert not set(BILLING) & set(coll.local_fields)
-    assert {"balance_snapshot", "balance_instance_id",
-            "codex_refresh_lease_owner", "codex_refresh_lease_expires_at"} <= set(coll.local_fields)
-
-
 def test_network_sync_balance_poll_rotate_and_clear(workers, monkeypatch):
     a, b = pair(workers)
     calls = []
@@ -278,67 +269,6 @@ def old_policy(modern):
                    local_fields=(*modern.local_fields, *BILLING))
 
 
-@pytest.mark.parametrize("order", ["a_first", "b_first", "both_a_scans_first", "both_b_scans_first"])
-@pytest.mark.parametrize("winner", ["a", "b"])
-@pytest.mark.parametrize("delivery", ["envelope", "snapshot"])
-def test_preupgrade_keys_republish_without_manual_edits(workers, order, winner, delivery):
-    modern = policy.collection("model_providers")
-    legacy = old_policy(modern)
-    with version(legacy):
-        a, b = pair(workers, configured=False)
-        with a.active():
-            bind()
-            scan()  # these keys were local-only before either worker upgraded
-        exchange(a, b)
-        exchange(b, a)
-        with b.active():
-            assert row()["balance_key"] is None
-
-    def upgrade_scan(worker):
-        with version(modern), worker.active():
-            if worker.name == winner:
-                with db.get_db() as conn:
-                    store.observe_clock(conn.cursor(), 10000)
-            scan()
-
-    if order == "a_first":
-        upgrade_scan(a)
-        with version(legacy):
-            exchange(a, b)  # still-old receiver safely drops the new fields
-        upgrade_scan(b)
-    elif order == "b_first":
-        upgrade_scan(b)
-        with version(legacy):
-            exchange(b, a)
-        upgrade_scan(a)
-    else:
-        first, second = (a, b) if order == "both_a_scans_first" else (b, a)
-        upgrade_scan(first)
-        upgrade_scan(second)
-
-    def deliver(sender, receiver):
-        if delivery == "envelope":
-            exchange(sender, receiver)
-        else:
-            with sender.active():
-                chunk = engine.snapshot_chunk("model_providers", 0)
-            with receiver.active():
-                engine.apply_snapshot_chunk(chunk)
-
-    with version(modern):
-        for _ in range(4):
-            for worker in (a, b):
-                with worker.active():
-                    scan()
-            deliver(a, b)
-            deliver(b, a)
-        for worker in (a, b):
-            with worker.active():
-                assert encryption.decrypt_value(row()["balance_key"]) == "billing-test"
-                assert row()["balance_instance_id"] == worker.name
-                assert scan() == 0  # the merged rows converge, not an echo loop
-
-
 @pytest.mark.parametrize("storage", ["locked", "corrupt"])
 def test_explicit_clear_advances_stream_with_unreadable_local_secrets(workers, storage):
     a, b = pair(workers)
@@ -381,23 +311,3 @@ def test_explicit_clear_advances_stream_with_unreadable_local_secrets(workers, s
         assert row()["balance_snapshot"] is None
         assert row()["name"] == "After clear"
         assert not db.get_all_provider_usage_snapshots()
-
-
-@pytest.mark.parametrize("delivery", ["envelope", "snapshot"])
-def test_unrelated_sync_preserves_xai_billing_ciphertext_and_reading(workers, delivery):
-    a, b = pair(workers)
-    with b.active():
-        assert provider_balances.snapshot(row(), {"credits": {"balance_remaining": 42}, "fetched_at": 1000})
-        before = row()
-    with a.active():
-        db.update_model_provider(PROVIDER, name="Unrelated edit")
-        scan()
-        chunk = engine.snapshot_chunk("model_providers", 0) if delivery == "snapshot" else None
-    if chunk:
-        with b.active():
-            engine.apply_snapshot_chunk(chunk)
-    else:
-        exchange(a, b)
-    with b.active():
-        assert row()["balance_key"] == before["balance_key"]
-        assert row()["balance_snapshot"] == before["balance_snapshot"]

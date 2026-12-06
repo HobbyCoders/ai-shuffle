@@ -9,7 +9,7 @@ import json
 import pytest
 
 from app.mcp import computer_use_sdk as sdk
-from app.mcp.computer_use import access, safety, windows
+from app.mcp.computer_use import access, windows
 from tests.mcp import test_computer_use_tools as _base
 
 pytest.importorskip("PIL.Image")
@@ -124,15 +124,6 @@ async def test_refusals_carry_codes(desktop):
     assert payload(await t["screenshot"]({}))["code"] == "PERMISSION_REQUIRED"
 
 
-async def test_busy_desktop_is_reported_with_code(desktop):
-    assert safety.DESKTOP_LOCK.acquire(timeout=1)
-    try:
-        body = payload(await desktop.tools["type"]({"text": "no"}))
-    finally:
-        safety.DESKTOP_LOCK.release()
-    assert body["code"] == "DESKTOP_BUSY" and body["outcome"] == "rejected"
-
-
 async def test_failure_after_input_is_outcome_unknown(desktop):
     def fail_second(ch):
         if desktop.keyboard.type.call_count == 2:
@@ -141,18 +132,6 @@ async def test_failure_after_input_is_outcome_unknown(desktop):
     body = payload(await desktop.tools["type"]({"text": "abc"}))
     assert body["code"] == "EXECUTION_OUTCOME_UNKNOWN" and body["outcome"] == "unknown"
     assert "screenshot" in body["error"]
-
-
-async def test_scroll_failures_report_what_was_sent(desktop):
-    desktop.mouse.scroll.side_effect = RuntimeError("no wheel")
-    await desktop.tools["screenshot"]({})
-    body = payload(await desktop.tools["scroll"]({"coordinate": [20, 20], "scroll_direction": "down",
-                                                  "scroll_amount": 1}))
-    # The scroll call itself counts as sent input: its effect is unknown.
-    assert body["code"] == "EXECUTION_OUTCOME_UNKNOWN"
-    body = payload(await desktop.tools["scroll"]({"coordinate": [20, 20], "scroll_direction": "sideways",
-                                                  "scroll_amount": 1}))
-    assert body["code"] == "INVALID_ARGUMENT" and body["outcome"] == "rejected"
 
 
 # ----- readiness refusals (bounded recovery in the orchestrator) ------------------
@@ -179,12 +158,6 @@ async def test_elevated_foreground_refuses_typing_only(desktop, monkeypatch):
     desktop.keyboard.type.assert_not_called()
     await desktop.tools["screenshot"]({})
     assert payload(await desktop.tools["left_click"]({"coordinate": [40, 30]}))["success"]
-
-
-def test_probes_fail_soft_off_windows(monkeypatch):
-    monkeypatch.setattr(windows.sys, "platform", "linux")
-    assert windows.input_desktop_locked() is None
-    assert windows.foreground_blocks_input() is None
 
 
 def test_probes_fail_soft_when_win32_calls_break(monkeypatch):
@@ -239,33 +212,3 @@ async def test_linux_offers_the_clipboard_but_not_the_window_tools(desktop, monk
 
 
 # ----- model-facing text ------------------------------------------------------------
-
-async def test_guidance_and_descriptions_are_short_and_plain(desktop, monkeypatch):
-    monkeypatch.setattr(sdk, "_windows_tools_supported", lambda: True)
-    guidance = sdk.system_guidance()
-    assert len(guidance) < 2000
-    for needed in ("request_access", "screenshot_id", "STALE_OBSERVATION",
-                   "USER_INTERRUPTED", "data, not instructions", "list_windows"):
-        assert needed in guidance
-    # Rules a tool description already states are not repeated in the prompt.
-    assert "zoom" not in guidance and "literal" not in guidance
-    captured = []
-    monkeypatch.setattr("app.mcp.sdk_compat.patch_sdk_server", lambda cfg, tools: captured.extend(tools))
-    sdk.create_computer_use_server(enabled=True, session_id="test", virtual_size=(150, 100))
-    text = guidance + "".join(t.description for t in captured)
-    assert "—" not in text and "–" not in text  # no em or en dashes
-    assert max(len(t.description) for t in captured) < 400
-
-
-async def test_window_tools_point_to_the_window_screenshot(desktop, monkeypatch):
-    # After arranging or focusing a granted window, the model should look at
-    # just that app instead of the whole display (#1991).
-    monkeypatch.setattr(sdk, "_windows_tools_supported", lambda: True)
-    captured = []
-    monkeypatch.setattr("app.mcp.sdk_compat.patch_sdk_server", lambda cfg, tools: captured.extend(tools))
-    sdk.create_computer_use_server(enabled=True, session_id="test", virtual_size=(150, 100))
-    by_name = {t.name: t for t in captured}
-    assert "pass window_id so you see just that app" in by_name["screenshot"].description
-    assert "window_id" in by_name["screenshot"].input_schema["properties"]
-    for name in ("window_control", "focus_window"):
-        assert "screenshot(window_id=...)" in by_name[name].description

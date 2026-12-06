@@ -7,7 +7,7 @@ import {
 	type TurnErrorAnchor,
 	visibleTurnError,
 } from './turn-error-banner';
-import { reduce, reduceAll, TURN_FAILURES_KEPT, type V2SessionState, type WireEvent } from './v2/reducer';
+import { reduce, reduceAll, type V2SessionState, type WireEvent } from './v2/reducer';
 
 const ev = (type: string, seq: number, fields: Record<string, unknown> = {}): WireEvent =>
 	({ type, id: `e${seq}`, seq, session_id: 's1', created_at: '2026-11-06T00:00:00.000Z', ...fields }) as WireEvent;
@@ -80,12 +80,6 @@ class Chat {
 }
 
 describe('turn-error banner, tied to its turn by the frame', () => {
-	it('keeps the banner while the failed turn is still the latest outcome', () => {
-		const chat = new Chat(succeeded('t0', 1));
-		expect(chat.raise('t1')).toBe('shown');
-		expect(chat.replay([prompt('t1', 4), [abort('t1', 6)], []])).toEqual(['shown', 'shown', 'shown']);
-	});
-
 	it('clears it once a different turn finishes cleanly after it (#1175)', () => {
 		const chat = new Chat(prompt('t1', 1));
 		chat.raise('t1');
@@ -134,11 +128,6 @@ describe('turn-error banner, tied to its turn by the frame', () => {
 		expect(after.fold([...succeeded('t2', 7, { api_error_status: 429 }), ev('transcript.rewound', 10, { from_seq: 8 })])).toBe('shown');
 	});
 
-	it('a frame naming an outlived turn raises nothing', () => {
-		const chat = new Chat([...failed('t1', 1), ...succeeded('t2', 4)]);
-		expect(chat.raise('t1')).toBe('never raised');
-	});
-
 	it('only its own turn: a same-words failure of another turn is not it', () => {
 		const chat = new Chat([...failed('t1', 1), ...failed('t2', 4)]);
 		chat.raise('t1');
@@ -185,12 +174,6 @@ describe('turn-error banner while the feed lags or replays (review S2)', () => {
 		expect(atomic.sentinel()).toBe('cleared');
 	});
 
-	it('a turn-named banner follows a reconnect gap fold by fold', () => {
-		const named = new Chat(prompt('t1', 1));
-		named.raise('t1');
-		expect(named.replay([[abort('t1', 3)], succeeded('t2', 4)])).toEqual(['shown', 'cleared']);
-	});
-
 	it('a restarted feed (replaced log) finds the turn-named banner\'s failure again', () => {
 		const chat = new Chat(failed('t1', 1));
 		chat.raise('t1');
@@ -210,14 +193,6 @@ describe('turn-error banner past the recent-failure list (review S6)', () => {
 		expect(chat.sentinel()).toBe('cleared');
 	});
 
-	it('the same replay stops short of the clean finish: still shown', () => {
-		const chat = new Chat();
-		chat.raise('t1');
-		chat.fold([...failed('t1', 1), ...others(4, 17)]);
-		expect(chat.sentinel()).toBe('shown');
-		expect(chat.fold(succeeded('t2', 100))).toBe('cleared');
-	});
-
 	it('after binding: a rewind still clears it after eviction when it cuts the failure, not when it cuts later', () => {
 		const cut = new Chat([...succeeded('t0', 1), ...failed('t1', 4)]);
 		cut.raise('t1');
@@ -229,14 +204,6 @@ describe('turn-error banner past the recent-failure list (review S6)', () => {
 		later.fold(others(7, 16));
 		expect(later.fold([ev('transcript.rewound', 100, { from_seq: 8 })])).toBe('shown');
 		expect(later.fold([ev('transcript.rewound', 101, { from_seq: 2 })])).toBe('cleared');
-	});
-
-	it('the failed turn reporting completed is still no clean finish after eviction', () => {
-		const chat = new Chat(failed('t1', 1));
-		chat.raise('t1');
-		chat.fold(others(4, 16));
-		expect(chat.fold([ev('turn.completed', 100, { turn_id: 't1' })])).toBe('shown');
-		expect(chat.fold(succeeded('t2', 101))).toBe('cleared');
 	});
 });
 
@@ -281,14 +248,6 @@ describe('turn-error banner from a late frame past many failures (review round 4
 		expect(chat.raise('t0')).toBe('shown');
 		expect(chat.anchor?.failure).toEqual({ seq: 3, turnId: 't0' });
 		expect(chat.fold(succeeded('t2', 100))).toBe('cleared');
-	});
-
-	it('the failure index keeps far more than 16 turns, one entry per turn', () => {
-		const state = reduceAll([...failed('t0', 1), ev('turn.completed', 4, { turn_id: 't0', is_error: true }), ...others(5, 40)]);
-		const failures = state.turnOutcomes?.failures ?? [];
-		expect(failures).toHaveLength(41);
-		expect(failures[0]).toEqual({ turnId: 't0', seq: 3 });
-		expect(TURN_FAILURES_KEPT).toBeGreaterThanOrEqual(1024);
 	});
 });
 

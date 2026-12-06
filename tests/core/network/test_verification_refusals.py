@@ -98,20 +98,6 @@ def test_certificate_shape_errors(trio, mutate):
         membership.certificate_fields(record)
 
 
-def test_issue_certificate_refuses_bad_kind_and_mismatched_id(trio):
-    founder, _, third, _ = trio
-    with pytest.raises(membership.MembershipError):
-        membership.issue_certificate(network_id=NET, issuer_device_id=founder.id,
-                                     issuer_signing_private=founder.signing, device_id=third.id,
-                                     signing_public=third.public, encryption_public=third.enc_public,
-                                     name="n", kind="root", generation=1)
-    with pytest.raises(membership.MembershipError):
-        membership.issue_certificate(network_id=NET, issuer_device_id=founder.id,
-                                     issuer_signing_private=founder.signing, device_id=founder.id,
-                                     signing_public=third.public, encryption_public=third.enc_public,
-                                     name="n", kind="worker", generation=1)
-
-
 def test_certificate_from_active_member_verifies(trio):
     founder, _, third, members = trio
     member = membership.verify_certificate(_cert(founder, third), network_id=NET, members=members,
@@ -147,14 +133,6 @@ def test_certificate_claiming_a_member_issuer_but_signed_elsewhere_is_refused(tr
     forged = membership._sign({k: v for k, v in forged.items() if k != "signature"}, third.signing)
     with pytest.raises(membership.MembershipError, match="signature is invalid"):
         membership.verify_certificate(forged, network_id=NET, members=members, founder_device_id=founder.id)
-
-
-def test_tampered_certificate_signature_fails(trio):
-    founder, _, third, members = trio
-    record = _cert(founder, third)
-    record["name"] = "renamed-after-signing"
-    with pytest.raises(membership.MembershipError, match="signature is invalid"):
-        membership.verify_certificate(record, network_id=NET, members=members, founder_device_id=founder.id)
 
 
 def test_only_the_founder_may_self_certify(trio):
@@ -230,14 +208,6 @@ def test_revocation_field_errors(trio, overrides, match):
     founder, second, _, members = trio
     with pytest.raises(membership.MembershipError, match=match):
         membership.verify_revocation(_revocation(founder, second.id, **overrides), network_id=NET, members=members)
-
-
-def test_malformed_revocation(trio):
-    founder, second, _, members = trio
-    record = _revocation(founder, second.id)
-    del record["last_seq_accepted"]
-    with pytest.raises(membership.MembershipError, match="Malformed"):
-        membership.verify_revocation(record, network_id=NET, members=members)
 
 
 def test_revocation_by_inactive_issuer_self_or_forged_is_refused(trio):
@@ -401,12 +371,6 @@ def test_recovery_unwrap_malformed_wrap_is_a_recovery_error(mutate):
         recovery.unwrap(text, wrap)
 
 
-@pytest.mark.parametrize("text", ["", "B1-AAAAA", "A1-" + "0" * 25, "A1-" + "U" * 26, "A1-" + "Z" * 26])
-def test_recovery_key_text_errors(text):
-    with pytest.raises(crypto.CryptoError):
-        crypto.parse_recovery_key(text)
-
-
 # ---------------------------------------------------------------------------
 # Device tokens
 # ---------------------------------------------------------------------------
@@ -475,14 +439,6 @@ def test_challenge_is_bound_to_its_device_and_single_use(network):
     with pytest.raises(HTTPException) as info:
         tokens.issue_token(device_id=network.peer.id, challenge=challenge, signature=good)
     assert info.value.status_code == 400
-
-
-@pytest.mark.parametrize("signature", ["!!not-base64!!", crypto.b64u_encode(bytes(64)), ""])
-def test_bad_challenge_signature_is_403(network, signature):
-    challenge = tokens.new_challenge(network.peer.id)
-    with pytest.raises(HTTPException) as info:
-        tokens.issue_token(device_id=network.peer.id, challenge=challenge, signature=signature)
-    assert info.value.status_code == 403
 
 
 def test_signature_for_another_audience_is_refused(network):

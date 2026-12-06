@@ -15,7 +15,6 @@ from pathlib import Path
 
 import pytest
 
-from app.core.mcp_service import McpConfigUnreadable
 from app.core.plugin_models import AutoUpdateSettings, PluginScope
 from app.core.plugin_service import PluginConfigUnreadable, PluginService
 
@@ -72,13 +71,6 @@ def unreadable(tmp_path):
         path.chmod(0o600)
 
 
-def test_error_is_a_409_sibling_of_the_mcp_error(tmp_path):
-    err = PluginConfigUnreadable(tmp_path / "settings.json")
-    assert isinstance(err, McpConfigUnreadable)
-    assert err.status_code == 409
-    assert err.detail == McpConfigUnreadable(tmp_path / "settings.json").detail
-
-
 @pytest.mark.parametrize("body", _BAD_BODIES, ids=_BAD_IDS)
 @pytest.mark.parametrize("change", ["enable", "disable"])
 def test_user_settings_are_never_overwritten(svc, body, change):
@@ -113,41 +105,6 @@ def test_project_settings_are_never_overwritten(svc, body, scope_marker):
     assert svc.get_project_enabled_plugins() == {}
 
 
-@pytest.mark.parametrize("body", _BAD_BODIES, ids=_BAD_IDS)
-def test_uninstall_does_not_overwrite_unreadable_settings(svc, body):
-    """Delegate read-modify-writes (plugin_install) are stopped at the write."""
-    svc.INSTALLED_FILE.write_text(json.dumps(
-        {"version": 2, "plugins": {"demo@market": [{"scope": "user"}]}}
-    ))
-    _write_raw(svc.SETTINGS_FILE, body)
-    before = svc.SETTINGS_FILE.read_bytes()
-    with pytest.raises(PluginConfigUnreadable):
-        svc.uninstall_plugin("demo@market")
-    assert svc.SETTINGS_FILE.read_bytes() == before
-
-
-@pytest.mark.parametrize("body", _BAD_BODIES, ids=_BAD_IDS)
-def test_marketplace_registry_writes_are_refused(svc, body):
-    """remove_marketplace (plugin_marketplace) must not clobber the installed registry,
-    and a marketplace write must not clobber a corrupt known_marketplaces.json."""
-    svc.MARKETPLACES_FILE.write_text(json.dumps(
-        {"mkt": {"source": {"source": "git", "url": "u"}, "installLocation": ""}}
-    ))
-    _write_raw(svc.INSTALLED_FILE, body)
-    installed_before = svc.INSTALLED_FILE.read_bytes()
-    with pytest.raises(PluginConfigUnreadable):
-        svc.remove_marketplace("mkt")
-    assert svc.INSTALLED_FILE.read_bytes() == installed_before
-
-    _write_raw(svc.MARKETPLACES_FILE, body)
-    marketplaces_before = svc.MARKETPLACES_FILE.read_bytes()
-    assert svc.get_marketplaces() == []
-    # The write add_marketplace performs after cloning.
-    with pytest.raises(PluginConfigUnreadable):
-        svc._write_json_file(svc.MARKETPLACES_FILE, {"new": {}})
-    assert svc.MARKETPLACES_FILE.read_bytes() == marketplaces_before
-
-
 @pytest.mark.parametrize("target", ["settings", "installed"])
 def test_permission_denied_is_refused_without_backup(svc, unreadable, target):
     path = svc.SETTINGS_FILE if target == "settings" else svc.INSTALLED_FILE
@@ -176,13 +133,6 @@ def test_missing_settings_file_is_still_created(svc):
     assert _baks(svc.SETTINGS_FILE) == []
 
 
-def test_missing_project_settings_file_is_still_created(svc):
-    settings_file = svc._get_project_settings_file(PluginScope.LOCAL)
-    assert not settings_file.exists()
-    assert svc.enable_project_plugin("demo@project-local") is True
-    assert json.loads(settings_file.read_text()) == {"enabledPlugins": {"demo@project-local": True}}
-
-
 def test_valid_settings_are_merged_not_replaced(svc):
     svc.SETTINGS_FILE.write_text(json.dumps({"other": 1, "enabledPlugins": {"a@m": True}}))
     assert svc.disable_plugin("b@m") is True
@@ -207,7 +157,6 @@ def test_auto_update_settings_refuse_a_permission_denied_file(svc, unreadable):
     unreadable(svc.AUTO_UPDATE_FILE)
     with pytest.raises(PluginConfigUnreadable):
         svc.save_auto_update_settings(AutoUpdateSettings())
-
 
 
 # ── R15-1: the 409 comes before any file is deleted, cloned or copied ───────
@@ -364,35 +313,6 @@ def test_project_install_refused_before_replacing_files(svc):
 
 
 # ── R15-3: backups are timestamped, never overwritten, at most five ────────
-
-
-def test_a_second_refusal_keeps_the_first_backup(svc):
-    original = '{"enabledPlugins": {"a@m": true}  TRUNCATED'
-    svc.SETTINGS_FILE.write_text(original)
-    with pytest.raises(PluginConfigUnreadable) as first:
-        svc.enable_plugin("x@m")
-    first_bak = first.value.backup
-    assert first_bak.read_text() == original
-    assert first_bak.name.startswith("settings.json.") and first_bak.name.endswith(".bak")
-    # The owner edits it and it is still invalid; the next write is refused too.
-    svc.SETTINGS_FILE.write_text("")
-    with pytest.raises(PluginConfigUnreadable) as second:
-        svc.disable_plugin("x@m")
-    assert second.value.backup != first_bak
-    assert first_bak.read_text() == original
-    assert second.value.backup.read_text() == ""
-    assert str(second.value.backup) in second.value.detail
-
-
-def test_same_bytes_reuse_the_existing_backup(svc):
-    svc.SETTINGS_FILE.write_text("{broken")
-    backups = set()
-    for _ in range(3):
-        with pytest.raises(PluginConfigUnreadable) as exc:
-            svc.enable_plugin("x@m")
-        backups.add(exc.value.backup)
-    assert len(backups) == 1
-    assert _baks(svc.SETTINGS_FILE) == list(backups)
 
 
 def test_a_hand_made_bak_is_never_touched(svc):

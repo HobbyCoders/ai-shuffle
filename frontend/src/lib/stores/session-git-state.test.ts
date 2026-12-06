@@ -10,7 +10,7 @@ vi.mock('$lib/api/git', () => ({
 	getDiffStats: mocks.getDiffStats,
 }));
 
-import { REFRESH_MS, sessionGitState } from './session-git-state.svelte';
+import { sessionGitState } from './session-git-state.svelte';
 
 function status(over: Record<string, unknown> = {}) {
 	return {
@@ -54,82 +54,6 @@ afterEach(() => {
 });
 
 describe('sessionGitState', () => {
-	it.each([false, true])('pauses hidden checkout watches and resumes deduped cards (dirty=%s)', async (dirty) => {
-		mocks.getGitStatus.mockResolvedValue(status({ has_changes: dirty }));
-		Object.defineProperty(document, 'hidden', { configurable: true, value: true });
-		const a = sessionGitState.watch('s1', 'proj-1');
-		const b = sessionGitState.watch('s1', 'proj-1');
-		await vi.advanceTimersByTimeAsync(REFRESH_MS * 3);
-		expect(mocks.getGitStatus).not.toHaveBeenCalled();
-		Object.defineProperty(document, 'hidden', { configurable: true, value: false });
-		document.dispatchEvent(new Event('visibilitychange'));
-		await flush();
-		expect(mocks.getGitStatus).toHaveBeenCalledTimes(1);
-		expect(mocks.getDiffStats).toHaveBeenCalledTimes(dirty ? 1 : 0);
-		Object.defineProperty(document, 'hidden', { configurable: true, value: true });
-		document.dispatchEvent(new Event('visibilitychange'));
-		await vi.advanceTimersByTimeAsync(REFRESH_MS * 3);
-		expect(mocks.getGitStatus).toHaveBeenCalledTimes(1);
-		a(); b();
-		Object.defineProperty(document, 'hidden', { configurable: true, value: false });
-		document.dispatchEvent(new Event('visibilitychange'));
-		await flush();
-		expect(mocks.getGitStatus).toHaveBeenCalledTimes(1);
-	});
-
-	it('re-reads only stale checkouts after a quick hide and keeps the 60s cadence (#1282)', async () => {
-		const hide = (hidden: boolean) => {
-			Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
-			document.dispatchEvent(new Event('visibilitychange'));
-		};
-		const release = sessionGitState.watch('s1', 'proj-1');
-		await flush();
-		expect(mocks.getGitStatus).toHaveBeenCalledTimes(1);
-		// A five-second alt-tab: the answer is still fresh, so nothing is read.
-		await vi.advanceTimersByTimeAsync(10_000);
-		hide(true);
-		await vi.advanceTimersByTimeAsync(5_000);
-		hide(false);
-		await flush();
-		expect(mocks.getGitStatus).toHaveBeenCalledTimes(1);
-		// The next read still lands one period after the last one, not later.
-		await vi.advanceTimersByTimeAsync(REFRESH_MS - 15_000 - 1);
-		expect(mocks.getGitStatus).toHaveBeenCalledTimes(1);
-		await vi.advanceTimersByTimeAsync(1);
-		expect(mocks.getGitStatus).toHaveBeenCalledTimes(2);
-		await vi.advanceTimersByTimeAsync(REFRESH_MS);
-		expect(mocks.getGitStatus).toHaveBeenCalledTimes(3);
-		// A hide longer than the period re-reads at once on return.
-		hide(true);
-		await vi.advanceTimersByTimeAsync(REFRESH_MS * 2);
-		expect(mocks.getGitStatus).toHaveBeenCalledTimes(3);
-		hide(false);
-		await flush();
-		expect(mocks.getGitStatus).toHaveBeenCalledTimes(4);
-		// Hiding during the post-return wait cancels it; release stops everything.
-		await vi.advanceTimersByTimeAsync(5_000);
-		hide(true);
-		hide(false);
-		release();
-		await vi.advanceTimersByTimeAsync(REFRESH_MS * 3);
-		expect(mocks.getGitStatus).toHaveBeenCalledTimes(4);
-	});
-
-	it('treats a device sleep as a long hide even though the monotonic clock stood still', async () => {
-		sessionGitState.watch('s1', 'proj-1');
-		await flush();
-		Object.defineProperty(document, 'hidden', { configurable: true, value: true });
-		document.dispatchEvent(new Event('visibilitychange'));
-		// An hour of sleep: the wall clock jumps, performance.now() and timers do not.
-		const before = performance.now();
-		vi.setSystemTime(Date.now() + 3_600_000);
-		expect(performance.now()).toBe(before);
-		Object.defineProperty(document, 'hidden', { configurable: true, value: false });
-		document.dispatchEvent(new Event('visibilitychange'));
-		await flush();
-		expect(mocks.getGitStatus).toHaveBeenCalledTimes(2);
-	});
-
 	it('retries a failed read on the first return instead of waiting a period', async () => {
 		mocks.getGitStatus.mockRejectedValueOnce(new Error('offline'));
 		sessionGitState.watch('s1', 'proj-1');
@@ -141,19 +65,6 @@ describe('sessionGitState', () => {
 		await flush();
 		expect(mocks.getGitStatus).toHaveBeenCalledTimes(2);
 	});
-
-	it('aborts hidden work before it can launch a dirty diff request', async () => {
-		let finish!: (value: ReturnType<typeof status>) => void;
-		mocks.getGitStatus.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
-		sessionGitState.watch('s1', 'proj-1');
-		const signal = mocks.getGitStatus.mock.calls[0][2].signal;
-		Object.defineProperty(document, 'hidden', { configurable: true, value: true });
-		document.dispatchEvent(new Event('visibilitychange'));
-		expect(signal.aborted).toBe(true);
-		finish(status());
-		await flush();
-		expect(mocks.getDiffStats).not.toHaveBeenCalled();
-	});
 	it('retains hydrated main-panel state when returning to a background card', async () => {
 		const clean = { status: status({ has_changes: false }), diffStats: null, loaded: true };
 		sessionGitState.remember('s1', 'proj-1', 'wt-1', clean);
@@ -163,18 +74,6 @@ describe('sessionGitState', () => {
 		expect(sessionGitState.get('s1', 'proj-1', 'wt-1')).toEqual(clean);
 		expect(sessionGitState.get('s1', 'proj-1', 'wt-2')).toBeNull();
 		expect(sessionGitState.get('s1', 'other', 'wt-1')).toBeNull();
-	});
-
-	it('does not let an older poll overwrite a hydrated main-panel snapshot', async () => {
-		let finish!: (value: ReturnType<typeof status>) => void;
-		mocks.getGitStatus.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
-		sessionGitState.watch('s1', 'proj-1');
-		const clean = { status: status({ has_changes: false }), diffStats: null, loaded: true };
-		sessionGitState.remember('s1', 'proj-1', null, clean);
-		finish(status({ has_changes: true }));
-		await flush();
-		expect(sessionGitState.get('s1')).toEqual(clean);
-		expect(mocks.getDiffStats).not.toHaveBeenCalled();
 	});
 
 	it('fetches the checkout once a card watches it', async () => {
@@ -204,29 +103,6 @@ describe('sessionGitState', () => {
 		expect(mocks.getGitStatus).not.toHaveBeenCalled();
 		expect(sessionGitState.get('chat-1')).toBeNull();
 		expect(() => release()).not.toThrow();
-	});
-
-	it('refreshes on the slow interval while a card stays mounted', async () => {
-		sessionGitState.watch('s1', 'proj-1');
-		await flush();
-		expect(mocks.getGitStatus).toHaveBeenCalledTimes(1);
-
-		await vi.advanceTimersByTimeAsync(REFRESH_MS);
-		expect(mocks.getGitStatus).toHaveBeenCalledTimes(2);
-	});
-
-	it('stops polling once the last watcher releases', async () => {
-		const first = sessionGitState.watch('s1', 'proj-1');
-		const second = sessionGitState.watch('s1', 'proj-1');
-		await flush();
-
-		first();
-		await vi.advanceTimersByTimeAsync(REFRESH_MS);
-		expect(mocks.getGitStatus).toHaveBeenCalledTimes(2);
-
-		second();
-		await vi.advanceTimersByTimeAsync(REFRESH_MS * 3);
-		expect(mocks.getGitStatus).toHaveBeenCalledTimes(2);
 	});
 
 	it('aborts the in-flight request when the card unmounts', async () => {

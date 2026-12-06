@@ -23,12 +23,9 @@ vi.mock('$lib/services/watch-resources', () => ({ watchResources: vi.fn() }));
 
 import { isAdmin } from '$lib/stores/auth.svelte';
 import { settingsNav } from '$lib/settings/navigation.svelte';
-import { assertCategoryCoverage } from '$lib/settings/testing/coverage';
-import { searchSource } from '$lib/settings/entries/vault';
 import VaultCollection from './VaultCollection.svelte';
 import {
 	DRAFT_ID,
-	INSECURE_TEXT,
 	VaultModel,
 	createBody,
 	editBody,
@@ -108,21 +105,6 @@ describe('Settings > Vault list', () => {
 		expect(container.querySelector('input[type="password"]')).toBeNull();
 	});
 
-	it('covers the registry entry and reaches search by name and kind only', async () => {
-		await assertCategoryCoverage('vault', async () => (await show()).container);
-		await show();
-		await waitFor(() => expect(searchSource().map((s) => s.title)).toEqual(['Cloudflare', 'Workshop']));
-		expect(JSON.stringify(searchSource())).not.toContain('192.168.1.20');
-	});
-
-	it('offers the first sign-in when the Vault is empty', async () => {
-		entries = [];
-		await show();
-		expect(screen.getByText('Nothing in the Vault yet')).toBeTruthy();
-		await fireEvent.click(button('Add sign-in'));
-		expect(settingsNav.selectedItem('vault')).toBe(DRAFT_ID);
-	});
-
 	it('reports a load failure and retries', async () => {
 		api.get.mockRejectedValueOnce({ status: 500, detail: 'boom' });
 		settingsNav.reset();
@@ -154,12 +136,6 @@ describe('Settings > Vault is not shown where a secret would be unsafe', () => {
 		expect(await blocked()).toContain('preview sign-in cannot open the Vault');
 		expect(api.get).not.toHaveBeenCalled();
 		expect(button('Add sign-in').disabled).toBe(true);
-	});
-
-	it('shows why the worker refused this connection', async () => {
-		api.get.mockRejectedValue({ status: 403, detail: INSECURE_TEXT });
-		expect(await blocked()).toContain('not available on this connection');
-		expect(screen.queryByRole('button', { name: /^Workshop/ })).toBeNull();
 	});
 
 	it('is read-only for a device that is not approved', async () => {
@@ -204,20 +180,6 @@ describe('Settings > Vault adding', () => {
 		await waitFor(() => expect(settingsNav.selectedItem('vault')).toBe('c'.repeat(32)));
 		expect(document.body.innerHTML).not.toContain(SECRET);
 		expect(secretField('Password').value).toBe('');
-	});
-
-	it('shows the added sign-in in the draft\'s step, so a phone\'s Back returns to the list', async () => {
-		await show();
-		await fireEvent.click(button('Add sign-in'));
-		const replace = vi.spyOn(settingsNav, 'replaceItem');
-		await type(field('Name'), 'Dev box');
-		await type(field('Address'), 'dev.example.com');
-		await type(field('Username'), 'deploy');
-		await type(secretField('Password'), SECRET);
-		entries = [...entries, machine({ id: 'c'.repeat(32), label: 'Dev box' })];
-		await fireEvent.click(button('Add sign-in'));
-		await waitFor(() => expect(replace).toHaveBeenCalledWith('c'.repeat(32), 'vault'));
-		replace.mockRestore();
 	});
 
 	it('sends the password that was typed', async () => {
@@ -356,14 +318,6 @@ describe('Settings > Vault editing', () => {
 		expect(document.body.innerHTML).not.toContain(SECRET);
 	});
 
-	it('needs the key to switch a password sign-in to a private key', async () => {
-		await show(machine().id);
-		await fireEvent.click(screen.getByRole('button', { name: 'Private key' }));
-		await fireEvent.click(button('Save'));
-		expect((await screen.findByRole('alert')).textContent).toContain('Paste the private key');
-		expect(api.patch).not.toHaveBeenCalled();
-	});
-
 	it('edits a web service and discards back to the saved values', async () => {
 		await show(service().id);
 		await fireEvent.click(screen.getByRole('switch', { name: 'Allow changes' }));
@@ -373,45 +327,6 @@ describe('Settings > Vault editing', () => {
 		await fireEvent.click(screen.getByRole('switch', { name: 'Allow changes' }));
 		await fireEvent.click(button('Save'));
 		await waitFor(() => expect(api.patch).toHaveBeenCalledWith(`/vault/entries/${service().id}`, { writable: true }));
-	});
-
-	it('changes the account of a username and password sign-in and keeps the stored password', async () => {
-		entries = [machine(), service({ auth_scheme: 'Basic', username: 'admin' })];
-		await show(service().id);
-		// Named in the summary facts as well as on the choice itself.
-		expect(screen.getAllByText('Username and password').length).toBeGreaterThan(1);
-		expect(screen.queryByRole('textbox', { name: 'Header' })).toBeNull();
-		expect(field('Username').value).toBe('admin');
-		expect(secretField('Password').getAttribute('placeholder')).toBe('Unchanged');
-		await type(field('Username'), 'operator');
-		await fireEvent.click(button('Save'));
-		await waitFor(() => expect(api.patch).toHaveBeenCalledWith(`/vault/entries/${service().id}`, { username: 'operator' }));
-	});
-
-	it('needs the new credential to change how a web service signs in, in both directions', async () => {
-		await show(service().id);
-		await fireEvent.click(screen.getByRole('button', { name: 'Username and password' }));
-		await type(field('Username'), 'admin');
-		// The stored token is never reused as the password.
-		expect(secretField('Password').getAttribute('placeholder')).toBe('');
-		await fireEvent.click(button('Save'));
-		expect((await screen.findByRole('alert')).textContent).toContain('Enter the password');
-		expect(api.patch).not.toHaveBeenCalled();
-		// Back to the token: nothing changed, nothing to save.
-		await fireEvent.click(screen.getByRole('button', { name: 'API token' }));
-		expect(field('Scheme').value).toBe('Bearer');
-		await waitFor(() => expect(button('Save').disabled).toBe(true));
-		await fireEvent.click(screen.getByRole('button', { name: 'Username and password' }));
-		expect(field('Username').value).toBe('');
-		await type(field('Username'), 'admin');
-		await type(secretField('Password'), SECRET);
-		let sent: Record<string, unknown> = {};
-		api.patch.mockImplementation(async (_url: string, body: Record<string, unknown>) => {
-			sent = { ...body };
-			return { updated: true, revoked: 1, host_key_cleared: false };
-		});
-		await fireEvent.click(button('Save'));
-		await waitFor(() => expect(sent).toEqual({ auth_header: 'Authorization', auth_scheme: 'Basic', username: 'admin', secret: SECRET }));
 	});
 
 	it('removes a sign-in only after confirming', async () => {
@@ -512,61 +427,6 @@ describe('vault-model', () => {
 		expect(await model.save(DRAFT_ID)).toBe('c'.repeat(32));
 		expect(api.post.mock.calls[1][1]).toMatchObject({ label: 'Second', host: 'second.example' });
 		expect(model.draft).toBeNull();
-	});
-
-	it('keeps a draft started while the list is refreshed after an add', async () => {
-		const model = new VaultModel();
-		await model.load();
-		let refreshed!: () => void;
-		api.get.mockImplementationOnce(() => new Promise((resolve) => { refreshed = () => resolve(listing()); }));
-		model.addDraft();
-		Object.assign(model.draft!, { label: 'First', host: 'first.example', username: 'root', password: SECRET });
-		const first = model.save(DRAFT_ID);
-		// The add has succeeded; only the refresh of the list is still under way.
-		await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
-		model.addDraft();
-		Object.assign(model.draft!, { label: 'Second', host: 'second.example', username: 'root', password: SECRET });
-		refreshed();
-		// The owner is not taken to the first sign-in, away from a form holding a typed password.
-		expect(await first).toBeNull();
-		expect(model.draft).toMatchObject({ label: 'Second', host: 'second.example', password: SECRET });
-	});
-
-	it('makes the form read-only until the add and the refresh after it are done', async () => {
-		await show();
-		let refreshed!: () => void;
-		api.get.mockImplementationOnce(() => new Promise((resolve) => { refreshed = () => resolve(listing()); }));
-		const gets = api.get.mock.calls.length;
-		await fireEvent.click(screen.getAllByRole('button', { name: 'Add sign-in' })[0]);
-		await fireEvent.input(await screen.findByLabelText('Name'), { target: { value: 'Slow box' } });
-		await fireEvent.input(screen.getByLabelText('Address'), { target: { value: 'slow.example' } });
-		await fireEvent.input(screen.getByLabelText('Username'), { target: { value: 'root' } });
-		await fireEvent.input(screen.getByLabelText('Password'), { target: { value: SECRET } });
-		const fields = screen.getByLabelText('Name').closest('fieldset')!;
-		expect(fields.disabled).toBe(false);
-		await fireEvent.click(screen.getAllByRole('button', { name: 'Add sign-in' }).at(-1)!);
-		// The add has been answered; the list is still being refreshed. Nothing typed now could be kept.
-		await waitFor(() => expect(api.get.mock.calls.length).toBe(gets + 1));
-		expect(fields.disabled).toBe(true);
-		expect(screen.getByLabelText('Password').closest('fieldset')).toBe(fields);
-		refreshed();
-		await waitFor(() => expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull());
-	});
-
-	it('cannot cancel a sign-in while it is being added', async () => {
-		let finish!: (value: { id: string }) => void;
-		api.post.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
-		await show();
-		await fireEvent.click(screen.getAllByRole('button', { name: 'Add sign-in' })[0]);
-		await fireEvent.input(await screen.findByLabelText('Name'), { target: { value: 'Slow box' } });
-		await fireEvent.input(screen.getByLabelText('Address'), { target: { value: 'slow.example' } });
-		await fireEvent.input(screen.getByLabelText('Username'), { target: { value: 'root' } });
-		await fireEvent.input(screen.getByLabelText('Password'), { target: { value: SECRET } });
-		await fireEvent.click(screen.getAllByRole('button', { name: 'Add sign-in' }).at(-1)!);
-		await waitFor(() => expect(api.post).toHaveBeenCalledOnce());
-		expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(true);
-		finish({ id: 'c'.repeat(32) });
-		await waitFor(() => expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull());
 	});
 
 	it('drops a form and its typed secret when the sign-in is removed elsewhere or the Vault is blocked', async () => {

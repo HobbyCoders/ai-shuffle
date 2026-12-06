@@ -31,19 +31,6 @@ def call(name="Read", **extra):
     )
 
 
-@pytest.mark.parametrize("name", ["Read", "Bash", "mcp__fixture__report"])
-@pytest.mark.parametrize("agent", [None, "child-agent"])
-@pytest.mark.parametrize("version", ["2.0.0", "2.1.314", None])
-async def test_missing_guard_warns_but_keeps_main_and_subagent_tools_running(
-    tmp_path, name, agent, version,
-):
-    assert delegated_guard_policy.UNAVAILABLE_GUARD_POLICY == "warn"
-    loop = armed_loop(tmp_path)
-    loop.cli_version = version
-    assert await loop._guarded_pre_tool_use(call(name, agent_id=agent, guard_ready=True)) == {}
-    assert not loop._tool_output_guard_ready
-
-
 @pytest.mark.parametrize("content", ["", "process-zero", "process-one\n", "process-one" + "x" * 300])
 async def test_only_the_exact_process_receipt_counts(tmp_path, content):
     loop = armed_loop(tmp_path)
@@ -114,31 +101,6 @@ async def test_guard_warning_reporting_failure_never_blocks_the_chat(tmp_path, m
         assert await loop._guarded_pre_tool_use(call()) == {}
         assert await loop._guarded_pre_tool_use(call()) == {}
     assert len([r for r in caplog.records if r.levelno == logging.ERROR]) == 1
-
-
-@pytest.mark.parametrize("guidance_mod", [True, False])
-async def test_close_removes_session_guard_copy_and_receipt(
-    tmp_path, guidance_mod,
-):
-    loop = DelegatedLoop(
-        store=MemoryStore(), model="fixture", claude_cmd=[sys.executable, FAKE],
-        cwd=str(tmp_path), claude_mod=guidance_mod,
-        env={"FAKE_CLAUDE_VERSION": "claude 2.1.314 (fixture)"},
-    )
-    try:
-        await loop.submit(UserTurn(content="hi"))
-        await loop.wait_turn()
-        assert isinstance(loop.bus.log(loop.session_id)[-1], TurnComplete)
-        session_dir = Path(loop._tmpdir)
-        receipt = Path(loop._tool_output_guard_receipt)
-        assert receipt.is_file()
-        assert (session_dir / "tool-output-guard" / "hooks" / "register.ts").is_file()
-        assert (session_dir / "claude-mod").is_dir() is guidance_mod
-        await loop._stop_process()
-        assert not receipt.exists()
-    finally:
-        await loop.aclose()
-    assert not session_dir.exists()
 
 
 @pytest.mark.parametrize("exit_mode", ["exit", "crash"])

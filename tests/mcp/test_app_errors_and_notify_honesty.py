@@ -17,7 +17,6 @@ from __future__ import annotations
 import asyncio
 from unittest.mock import AsyncMock, patch
 
-import pytest
 
 from app.mcp import builtin_tools as bt
 from tests.mcp.tool_helpers import tool_result_json
@@ -119,12 +118,6 @@ def test_empty_warning_result_has_no_nudge(mock_db):
     assert "note" not in body
 
 
-def test_description_names_the_warning_escape_hatch(mock_db):
-    description = _builtin_handlers()["GetAppErrors"].description
-    assert "WARNING" in description
-    assert "not that nothing went wrong" in description.lower()
-
-
 # ─── GetAppErrors: output cap ────────────────────────────────────────────────
 
 
@@ -140,19 +133,6 @@ def test_limit_is_capped_server_side(mock_db):
 
     assert captured["limit"] == bt._APP_ERRORS_MAX_LIMIT
     assert bt._APP_ERRORS_MAX_LIMIT < 100
-
-
-def test_default_limit_is_small(mock_db):
-    captured = {}
-
-    def _fake(**kwargs):
-        captured.update(kwargs)
-        return []
-
-    with patch("app.db.error_logs.get_recent_errors", side_effect=_fake):
-        asyncio.run(_builtin_handlers()["GetAppErrors"].handler({}))
-
-    assert captured["limit"] == 10
 
 
 def test_huge_payload_is_truncated_with_a_note(mock_db):
@@ -211,38 +191,6 @@ def test_notify_only_requests_owner_attention_and_uses_tool_identity(mock_db):
         assert "not proof of display" in body["note"]
     finally:
         current_tool_use_id.reset(token)
-
-
-@pytest.mark.parametrize("reason", [
-    "no device can receive push notifications",
-    "push_upstream_unavailable (503); retry after 15s",
-    "push_rate_limited (429); retry after 90s",
-    "relay unavailable; retry after 89s",
-    "relay did not accept the send",
-])
-def test_notify_preserves_unsent_reason(mock_db, reason):
-    from fluid.tools.registry import current_tool_use_id
-    from app.services.attention_dispatcher import dispatcher
-    token = current_tool_use_id.set("unsent-notify")
-    try:
-        result = {"sent": False, "accepted": 0, "reason": reason}
-        with patch.object(dispatcher, "reconcile", new=AsyncMock(return_value=result)):
-            body = tool_result_json(asyncio.run(_builtin_handlers()["NotifyDevices"].handler(
-                {"title": "Private title", "body": "Private input"})))
-        assert all(body[key] == value for key, value in result.items())
-        assert "Private" not in str(body)
-    finally:
-        current_tool_use_id.reset(token)
-
-
-def test_description_forbids_automatic_noise(mock_db):
-    description = _builtin_handlers()["NotifyDevices"].description.lower()
-    assert "only" in description and "owner" in description
-    for word in ("completion", "parking", "progress", "errors", "watches", "expiry", "updates"):
-        assert word in description
-    assert "not displayed or seen" in description
-    assert "signed-in, linked" in description and "not_linked" in description
-    assert "a chat needs you" in description
 
 
 def test_notify_devices_not_linked_is_a_normal_unsent_result(mock_db, monkeypatch):

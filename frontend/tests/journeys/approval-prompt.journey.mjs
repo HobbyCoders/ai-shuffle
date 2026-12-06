@@ -72,6 +72,8 @@ function checkPrompt(shown) {
 
 const approveCase = {
 	name: 'approve',
+	viewports: ['desktop'],
+	throttles: ['fast'],
 	setup: ask,
 	async act({ page, variant, mark, log }) {
 		const shown = await readPrompt(page, variant);
@@ -91,6 +93,8 @@ const approveCase = {
 
 const denyCase = {
 	name: 'deny',
+	viewports: ['desktop'],
+	throttles: ['fast'],
 	setup: ask,
 	async act({ page, variant, mark }) {
 		checkPrompt(await readPrompt(page, variant));

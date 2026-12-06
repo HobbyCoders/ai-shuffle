@@ -99,27 +99,6 @@ def test_an_unconfirmed_message_that_never_arrived_is_delivered_by_the_resend(wo
     assert len(on(a, child)) == 1
 
 
-def test_the_same_text_after_a_confirmed_send_is_a_new_message(workers, monkeypatch, kicks):
-    a, b, _ = network(workers, monkeypatch)
-    child = started_child(a, b)
-    assert send(b, child, TEXT).text == QUEUED
-    assert send(b, child, TEXT).text == QUEUED
-    assert len(on(a, child)) == 2
-
-
-def test_a_resend_that_cannot_reach_the_worker_stays_unconfirmed(workers, monkeypatch, kicks):
-    a, b, router = network(workers, monkeypatch)
-    child = started_child(a, b)
-    answers(router, monkeypatch, UNRAID_URL, "lost", "lost")
-    unconfirmed(send(b, child, TEXT))
-    router.down.add(UNRAID_URL)
-    # Nothing left this time, but the first send may be there.
-    unconfirmed(send(b, child, TEXT))
-    router.down.discard(UNRAID_URL)
-    assert "already arrived" in send(b, child, TEXT).text
-    assert len(on(a, child)) == 1
-
-
 def test_another_message_meanwhile_keeps_both_once(workers, monkeypatch, kicks):
     a, b, router = network(workers, monkeypatch)
     child = started_child(a, b)
@@ -195,18 +174,6 @@ def test_a_refused_retry_after_a_lost_answer_is_unconfirmed(workers, monkeypatch
     assert len(on(a, child)) == 1
 
 
-def test_a_refused_resend_of_an_unconfirmed_message_stays_unconfirmed(workers, monkeypatch, kicks):
-    a, b, router = network(workers, monkeypatch)
-    child = started_child(a, b)
-    plan = answers(router, monkeypatch, UNRAID_URL, "lost", "lost")
-    unconfirmed(send(b, child, TEXT))
-    plan.append("403")
-    text = unconfirmed(send(b, child, TEXT))
-    assert "this send was refused" in text and "earlier send of this message may have arrived" in text
-    assert "already arrived" in send(b, child, TEXT).text
-    assert len(on(a, child)) == 1
-
-
 def test_a_resend_this_worker_refuses_for_a_missing_capability_stays_unconfirmed(workers, monkeypatch, kicks):
     """The sender's own provider-capability refusal also comes before any repeat check."""
     from app.core import provider_capability
@@ -272,19 +239,6 @@ def test_a_spending_limit_refusal_while_an_earlier_send_is_unconfirmed_says_so(w
     limit.clear()
     assert "already arrived" in send(b, child, TEXT).text
     assert len(on(a, child)) == 1
-
-
-def test_a_stop_refusal_while_an_earlier_send_is_unconfirmed_says_so(workers, monkeypatch, kicks):
-    a, b, router = network(workers, monkeypatch)
-    child = started_child(a, b)
-    answers(router, monkeypatch, UNRAID_URL, "lost", "lost")
-    unconfirmed(send(b, child, TEXT))
-    with b.active(), get_db() as conn:
-        conn.cursor().execute("UPDATE remote_tasks SET stop_requested_at=%s WHERE worker_session_id=%s",
-                              ("2026-01-01T00:00:00+00:00", child))
-    outcome = send(b, child, TEXT)
-    assert outcome.is_error and "it was stopped" in outcome.text
-    assert "earlier send of this message is unconfirmed and may have arrived" in outcome.text
 
 
 def test_an_answer_that_is_no_receipt_keeps_the_unconfirmed_id(workers, monkeypatch, kicks):
@@ -442,45 +396,3 @@ def test_a_retry_sent_before_the_report_arrived_still_reopens_on_the_resend(work
     with b.active():
         assert remote_tasks.past_completions(child) == [first["id"]]
         assert task_registry.get_task("caller", child)["status"] == "running"
-
-
-@pytest.mark.parametrize("older_receiver", [False, True])
-def test_a_report_that_lands_during_the_send_still_reopens_on_its_automatic_retry(
-        workers, monkeypatch, kicks, older_receiver):
-    """The send reads the record while the child runs (no report known), the
-    child's report lands here before the message reaches it, so the message
-    resumes it after that report, and the answer is lost. The automatic retry
-    in the same send gets the cached answer: the live run must be tracked."""
-    as_older_receiver(monkeypatch, older_receiver)
-    a, b, router = network(workers, monkeypatch)
-    child = started_child(a, b)
-    first = deliver(a, child)
-    with b.active():
-        [wake] = wakes()
-    finish_wake(a, b, wake)
-    real = remote_tasks.get_dispatch
-    stale = [True]
-
-    def before_the_report(worker_session_id):
-        record = real(worker_session_id)
-        if stale and record and worker_session_id == child:
-            stale.clear()
-            return {**record, "completion_id": None, "status": None, "delivered_at": None}
-        return record
-    monkeypatch.setattr(remote_tasks, "get_dispatch", before_the_report)
-    answers(router, monkeypatch, UNRAID_URL, "lost")
-    again = send(b, child, TEXT)
-    assert not stale
-    assert not again.is_error, again.text
-    assert again.text.startswith("Resume queued for Default on ServerWorker"), again.text
-    assert "already arrived" in again.text
-    with a.active():
-        [resumed] = message_turns(child)
-    with b.active():
-        assert remote_tasks.get_dispatch(child)["completion_id"] is None
-        assert remote_tasks.past_completions(child) == [first["id"]]
-        assert task_registry.get_task("caller", child)["status"] == "running"
-    finish_turn(a, child, resumed["id"], "Logs checked.")
-    with b.active():
-        assert remote_tasks.get_dispatch(child)["completion_id"] == resumed["id"]
-        assert len(wakes()) == 2

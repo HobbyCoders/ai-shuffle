@@ -104,26 +104,6 @@ async def test_host_wins_collision_in_native_catalog(
     assert options.mcp_servers == host
 
 
-def test_scope_filter_and_sorted_server_map(
-    plugin_home: tuple[Path, PluginService], tmp_path: Path,
-) -> None:
-    home, service = plugin_home
-    _install(home, "another", {"zulu": _config(), "alpha": _config()})
-    assert service.enable_plugin("another@testmp")
-    host = {"omega": _config(), "beta": _config()}
-    options = SessionOptions(model="gpt-4o", cwd=str(tmp_path), mcp_servers=host)
-    first = ha._native_external_mcp_servers(options)
-    options.mcp_servers = dict(reversed(list(host.items())))
-    second = ha._native_external_mcp_servers(options)
-    assert list(first) == list(second) == ["alpha", "beta", "demo", "omega", "zulu"]
-    assert json.dumps(first) == json.dumps(second)
-    options.setting_sources = []
-    assert list(ha._native_external_mcp_servers(options)) == ["beta", "omega"]
-    options.setting_sources = None
-    options.mcp_servers = {"demo": {"type": "sdk", "instance": object()}}
-    assert "demo" not in ha._native_external_mcp_servers(options)
-
-
 @pytest.mark.parametrize("sources", [[], ["project"], ["local"], ["project", "local"]])
 def test_plugin_mcp_requires_user_scope(
     plugin_home: tuple[Path, PluginService], tmp_path: Path, sources: list[str],

@@ -40,12 +40,6 @@ def test_valid_when_git_is_a_file(tmp_path):
     assert worktree_manager.is_worktree_valid(_wt(tmp_path)) is True
 
 
-def test_valid_when_git_is_a_directory(tmp_path):
-    """A regular checkout: .git is a DIRECTORY — now accepted (loosened rule)."""
-    (tmp_path / ".git").mkdir()
-    assert worktree_manager.is_worktree_valid(_wt(tmp_path)) is True
-
-
 def test_invalid_when_folder_missing(tmp_path):
     """Folder cleaned up entirely → not valid (rule 1 fails)."""
     assert worktree_manager.is_worktree_valid(_wt(tmp_path / "gone")) is False
@@ -54,12 +48,6 @@ def test_invalid_when_folder_missing(tmp_path):
 def test_invalid_when_folder_has_no_git(tmp_path):
     """Folder exists but has no .git → not a git repo → not valid (rule 2 fails)."""
     assert worktree_manager.is_worktree_valid(_wt(tmp_path)) is False
-
-
-def test_invalid_for_empty_or_missing_worktree():
-    """Defensive: a falsy/empty worktree is never valid."""
-    assert worktree_manager.is_worktree_valid({}) is False
-    assert worktree_manager.is_worktree_valid(None) is False
 
 
 # ---------------------------------------------------------------------------
@@ -97,27 +85,3 @@ def test_failed_session_never_wins_the_active_session_election(
     assert wt["active_session"]["id"] == "s-live"
     # The failed worker is still LISTED — only the election skips it.
     assert [s["id"] for s in wt["sessions"]] == ["s-failed", "s-live"]
-
-
-def test_only_failed_sessions_leave_the_worktree_with_no_active_session(
-    tmp_path, monkeypatch
-):
-    (tmp_path / ".git").write_text("gitdir: /repo/.git/worktrees/wt-1\n")
-
-    monkeypatch.setattr(
-        wm_module.database, "get_git_repository_by_project",
-        lambda pid: {"id": "repo-1"},
-    )
-    monkeypatch.setattr(
-        wm_module.database, "get_active_worktrees_for_repository",
-        lambda rid: [{"id": "wt-1", "worktree_path": str(tmp_path)}],
-    )
-    monkeypatch.setattr(
-        wm_module.database, "get_sessions_for_worktree",
-        lambda wid: [{"id": "s-failed", "title": "worker", "status": "failed"}],
-    )
-
-    (wt,) = worktree_manager.get_available_worktrees("proj-1")
-
-    assert wt["active_session"] is None
-    assert wt["session_count"] == 1

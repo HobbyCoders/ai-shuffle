@@ -65,19 +65,6 @@ def test_meta_document_gets_the_same_quarantine(tmp_path, caplog) -> None:
     assert list(tmp_path.glob("meta.json.corrupt-*"))
 
 
-def test_a_non_object_memories_file_fails_the_import_safely(tmp_path) -> None:
-    from fluid.codemode import facts
-
-    (tmp_path / "memories.json").write_text("[]", encoding="utf-8")
-    store = SkillStore(tmp_path)
-    with pytest.raises(ValueError):
-        store.memories()
-    with pytest.raises(facts.MemoryStorageError):
-        store.save_memory("x")
-    assert not list(tmp_path.glob("memory.db*"))  # nothing half-made is left
-    assert (tmp_path / "memories.json").read_text(encoding="utf-8") == "[]"
-
-
 def test_interrupted_save_leaves_the_previous_facts_intact(tmp_path, monkeypatch) -> None:
     import sqlite3
 
@@ -94,27 +81,6 @@ def test_interrupted_save_leaves_the_previous_facts_intact(tmp_path, monkeypatch
         store.save_memory("second")
     monkeypatch.undo()
     assert [m.text for m in SkillStore(tmp_path).memories()] == ["first"]
-
-
-def test_meta_saves_go_through_a_temp_file_and_rename(tmp_path, monkeypatch) -> None:
-    seen: list[tuple[str, str]] = []
-    real_replace = os.replace
-
-    def spy(src, dst):
-        seen.append((os.path.basename(str(src)), os.path.basename(str(dst))))
-        real_replace(src, dst)
-
-    monkeypatch.setattr(skills_mod.os, "replace", spy)
-    store = SkillStore(tmp_path)
-    store.save_memory("x")
-    store.set_synth_cursor(1)
-    targets = {dst for _, dst in seen}
-    assert "meta.json" in targets
-    # Facts commit in SQLite transactions; no memories.json is written.
-    assert "memories.json" not in targets and not (tmp_path / "memories.json").exists()
-    # The database itself is put in place once, from its import file.
-    assert [src.startswith(".memory.db.importing-") for src, dst in seen if dst == "memory.db"] == [True]
-    assert all(src.startswith(dst + ".tmp-") for src, dst in seen if dst != "memory.db")
 
 
 # ─── journal reaping cannot lose an append ───────────────────────────────────

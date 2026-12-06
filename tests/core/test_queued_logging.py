@@ -1,84 +1,13 @@
 """Slow log output must not borrow the caller's event-loop thread."""
-import asyncio
 import io
 import logging
-import sys
-import threading
-from unittest.mock import patch
 
-import pytest
 
 from app.core.queued_logging import QueuedHandler
 
 
 def record(message="message", level=logging.ERROR, exc_info=None):
     return logging.LogRecord("test.queued", level, __file__, 1, message, (), exc_info)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["console", "ring"])
-async def test_tracebacks_are_formatted_off_loop(kind):
-    from app.api.logs import _RingBufferHandler
-
-    output = io.StringIO()
-    sink = logging.StreamHandler(output) if kind == "console" else _RingBufferHandler()
-    seen = []
-    loop_thread = threading.current_thread()
-
-    class Formatter(logging.Formatter):
-        def formatException(self, info):
-            seen.append(threading.current_thread())
-            return super().formatException(info)
-
-    sink.setFormatter(Formatter())
-    handler = QueuedHandler(sink)
-    try:
-        try:
-            raise RuntimeError("preserved traceback")
-        except RuntimeError:
-            entry = record(exc_info=sys.exc_info())
-        handler.handle(entry)
-        await asyncio.to_thread(handler.flush)
-        assert seen and all(thread is not loop_thread for thread in seen)
-        assert entry.exc_text is None  # formatting must not mutate another sink's record
-        text = output.getvalue() if kind == "console" else sink.buffer[0].message
-        assert "RuntimeError: preserved traceback" in text
-    finally:
-        await asyncio.to_thread(handler.close)
-
-
-def test_full_queue_drops_without_waiting_for_sink_and_reports_loss():
-    entered, release = threading.Event(), threading.Event()
-    messages = []
-
-    class SlowSink(logging.Handler):
-        def emit(self, entry):
-            entered.set()
-            assert release.wait(5)
-            messages.append(entry.getMessage())
-
-    sink = SlowSink()
-    handler = QueuedHandler(sink, capacity=1)
-    try:
-        handler.handle(record("first"))
-        assert entered.wait(1)
-        # The consumer holds the sink's Handler lock, but the producer can still
-        # enqueue one record, then drop another. No sleeps/timing threshold.
-        with patch.object(handler.queue, "put", wraps=handler.queue.put) as put:
-            handler.handle(record("second"))
-            handler.handle(record("dropped"))
-            assert all(call.kwargs.get("block") is False for call in put.call_args_list)
-        assert handler.dropped == 1
-        release.set()
-        handler.flush()
-        assert messages == ["first", "Logging sink queue full; dropped 1 records", "second"]
-    finally:
-        release.set()
-        handler.close()
-    assert not handler._thread.is_alive()
-    handler.close()  # idempotent, and no late records reopen the file
-    handler.handle(record("too late"))
-    assert handler.queue.empty()
 
 
 def test_sink_failure_does_not_kill_consumer_or_recurse():

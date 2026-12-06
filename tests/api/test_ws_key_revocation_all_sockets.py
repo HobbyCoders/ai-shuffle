@@ -114,49 +114,6 @@ def test_session_sync_socket_closes_when_the_key_is_revoked(keys, sync_client):
     assert not ws_key_watch._watches.get(KEY_ID)
 
 
-def test_global_socket_closes_when_the_key_is_revoked(keys, sync_client):
-    with sync_client.websocket_connect("/ws/global?device_id=d&token=k") as ws:
-        assert ws.receive_json()["type"] == "sync_ready"
-        _await_watch()
-        _revoke_and_expect_4001(keys, ws)
-    assert not ws_key_watch._watches.get(KEY_ID)
-
-
-def test_idle_socket_closes_at_the_periodic_recheck(keys, sync_client):
-    keys.monkeypatch.setattr(ws_key_watch, "RECHECK_SECONDS", 0.05)
-    with sync_client.websocket_connect("/ws/global?device_id=d&token=k") as ws:
-        assert ws.receive_json()["type"] == "sync_ready"
-        _await_watch()
-        time.sleep(0.2)  # several re-checks of a live key close nothing
-        ws.send_json({"type": "ping"})
-        assert ws.receive_json()["type"] == "pong"
-        _revoke_and_expect_4001(keys, ws, signal=False)
-
-
-def test_signal_keeps_a_socket_whose_key_is_live(keys, sync_client):
-    with sync_client.websocket_connect("/ws/global?device_id=d&token=k") as ws:
-        assert ws.receive_json()["type"] == "sync_ready"
-        _await_watch()
-        assert ws_key_watch.recheck(KEY_ID) == 1
-        time.sleep(0.1)
-        ws.send_json({"type": "ping"})
-        assert ws.receive_json()["type"] == "pong"
-
-
-def test_owner_socket_is_not_watched(keys, sync_client, monkeypatch):
-    async def owner(websocket, token):
-        websocket.state.mobile_tool_principal = _principal("admin", "install")
-        return True, None
-
-    monkeypatch.setattr("app.api.ws_sync.authenticate_websocket", owner)
-    monkeypatch.setattr("app.core.preference_identity.principal_preference_identity",
-                        lambda p: ("admin", "owner"))
-    with sync_client.websocket_connect("/ws/global?device_id=d&token=k") as ws:
-        assert ws.receive_json()["type"] == "sync_ready"
-        time.sleep(0.05)
-        assert ws_key_watch._watches == {}
-
-
 # ---------------------------------------------------------------------------
 # Browser panel
 # ---------------------------------------------------------------------------

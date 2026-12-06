@@ -108,15 +108,6 @@ async def test_native_hook_allow_is_reported_before_the_tool_runs() -> None:
     assert ran == [1]  # the report landed before the tool ran
 
 
-async def test_native_remembered_allow_is_reported() -> None:
-    bus, registry, seen, ran = _recording_bus()
-    permissions = PermissionEngine("on_write")
-    permissions.allow_always(TOOL)
-    _sid, prompted, result = await _native_turn(bus, registry, permissions)
-    assert not prompted and not result.is_error
-    assert len(seen) == 1 and ran == [1]
-
-
 @pytest.mark.parametrize("answer,reported", [
     ("allow", 1), ("allow_always", 1), ("deny", 0),
 ])
@@ -179,27 +170,6 @@ async def test_code_mode_hook_allow_never_overrides_a_deny_rule() -> None:
     reply = await bridge.on_host_call(TOOL, {"n": 2}, tool_use_id="tu")
     assert reply.denied and "configured rule" in reply.message
     assert seen == [] and ran == []
-
-
-async def test_code_mode_hook_allow_also_answers_the_repeat_guard() -> None:
-    """As on the native gate, a hook that approved a call has answered its
-    prompt, the repeat guard's included: three identical approved calls in
-    an interactive session run without a permission request."""
-    bus, registry, seen, ran = _recording_bus(hook=HookDecision(permission_decision="allow"))
-    asked: list[dict] = []
-
-    async def on_permission(_spec, tool_input: dict) -> bool:
-        asked.append(tool_input)
-        return True
-
-    bridge = HostBridge(
-        registry, PermissionEngine("on_write"), hooks=bus, ctx=ToolCtx(session_id="ses_cm"),
-        on_permission=on_permission,
-    )
-    for _ in range(3):
-        assert not (await bridge.on_host_call(TOOL, {"n": 2})).denied
-    assert asked == []
-    assert len(ran) == 3
 
 
 # ─── the delegated leg's bundled bridge ─────────────────────────────────────

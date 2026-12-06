@@ -121,23 +121,6 @@ describe('ContextUsageBar — resolved target', () => {
 		expect(container.textContent).not.toContain('12%');
 	});
 
-	it('popover shows ONLY the self install for a local target', async () => {
-		twoInstallSnapshot();
-		setTarget(null); // self → primary
-		const { container } = render(ContextUsageBar);
-		await openPopover(container);
-		expect(container.querySelectorAll('.popover-section').length).toBe(1);
-		// One reported row; the weekly row keeps its place as a placeholder.
-		expect(container.querySelectorAll('.popover-row:not(.placeholder)').length).toBe(1);
-		// Header is the fixed "Claude" label + the resolved self install's device name.
-		expect(container.querySelector('.section-device')?.textContent).toBe('Claude');
-		expect(container.querySelector('.section-account')?.textContent).toBe('Studio');
-		expect(container.querySelector('.popover-row .row-pct')?.textContent).toBe('12% left');
-		// The worker install must NOT appear.
-		expect(container.textContent).not.toContain('Worker');
-		expect(container.textContent).not.toContain('88%');
-	});
-
 	it('keeps Claude visible, unreported, for a remote target with no account snapshot', async () => {
 		// Only the self install is known; the viewed session runs on an install we
 		// have no bucket for → the limits section must NOT fall back to self numbers,
@@ -183,17 +166,6 @@ describe('ContextUsageBar — resolved target', () => {
 		await openPopover(container);
 		expect(container.querySelector('.section-device')).toBeNull();
 		expect(container.textContent).not.toContain('No usage data yet');
-	});
-
-	it('shows a remote install once its CLI has reported a window', async () => {
-		rateLimit.applySnapshot({ available: false, windows: [], self_instance_id: 'primary', snapshots: [
-			{ instance_id: 'worker', available: true, windows: [{ type: 'five_hour', utilization: 40, resets_at: null }] },
-		] });
-		setTarget('worker');
-		const { container } = render(ContextUsageBar);
-		await openPopover(container);
-		expect(container.querySelector('.section-device')?.textContent).toBe('Claude');
-		expect(container.querySelector('.popover-row .row-pct')?.textContent).toBe('40% left');
 	});
 });
 

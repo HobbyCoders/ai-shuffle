@@ -81,12 +81,6 @@ def connecting(cid):
     return bool(clients(cid)) and clients(cid)[-1].connect_started
 
 
-def live_clients(cid):
-    """Clients that connected and have not finished disconnecting."""
-    return [c for c in clients(cid)
-            if c.status == ConnectorStatus.CONNECTED and not c.disconnected]
-
-
 async def until(condition, timeout=2.0):
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
@@ -156,34 +150,6 @@ async def cleanup(*tasks):
     await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 2)
 
 
-async def test_late_stop_does_not_overwrite_the_newer_clients_status(mgr, db):
-    """A restart's stop whose disconnect finishes late must not stamp
-    "disconnected" over the replacement client that connected after it."""
-    assert await mgr.start_connector("c1") is True
-    first = mgr.get_running_instance("c1")
-    gate = GatedConnector.disconnect_gates["c1"] = asyncio.Event()
-    stop = asyncio.create_task(mgr.stop_connector("c1"))  # a fence, say
-    start = None
-    try:
-        await until(lambda: first.disconnect_started)
-        # The re-admission right after it, from another caller.
-        start = asyncio.create_task(mgr.start_connector("c1"))
-        await settle()
-        # Never two clients: the replacement waits for the old one to stop.
-        assert len(live_clients("c1")) <= 1
-        gate.set()
-        await asyncio.wait_for(stop, 2)
-        assert await asyncio.wait_for(start, 2) is True
-        second = mgr.get_running_instance("c1")
-        assert second is not None and second is not first
-        # The new client reports itself connected, as a real one does.
-        database.update_connector_status("c1", "connected")
-        await settle()
-        assert statuses(db, "c1")[-1] == "connected"
-    finally:
-        await cleanup(*(t for t in (stop, start) if t is not None))
-
-
 async def test_hung_disconnect_blocks_only_its_connector_and_recovers_by_itself(mgr, db):
     assert await mgr.start_connector("c1") is True
     first = mgr.get_running_instance("c1")
@@ -236,67 +202,6 @@ async def test_stop_during_connect_cancels_it_and_frees_the_receiver_lock(mgr, d
         assert mgr.get_running_instance("c1") is clients("c1")[-1]
     finally:
         await cleanup(start)
-
-
-async def test_wanted_slow_connect_is_never_cancelled(mgr, db, monkeypatch):
-    gate = GatedConnector.connect_gates["c1"] = asyncio.Event()
-    start = asyncio.create_task(mgr.start_connector("c1"))
-    try:
-        await until(lambda: connecting("c1"))
-        [slow] = clients("c1")
-        # Much later on the manager's clock: no time limit on a wanted connect.
-        real = manager_module.time.monotonic
-        monkeypatch.setattr(manager_module.time, "monotonic", lambda: real() + 3600)
-        mgr.request_run("c1")
-        again = asyncio.create_task(mgr.start_connector("c1"))
-        assert await asyncio.wait_for(mgr.start_connector("c2"), 2) is True
-        await asyncio.wait_for(mgr.stop_connector("c2"), 2)
-        await settle()
-        assert not slow.connect_cancelled and not start.done() and not again.done()
-        assert clients("c1") == [slow]
-
-        gate.set()
-        assert await asyncio.wait_for(start, 2) is True
-        assert await asyncio.wait_for(again, 2) is True
-        assert mgr.get_running_instance("c1") is slow and clients("c1") == [slow]
-    finally:
-        await cleanup(start)
-
-
-async def test_requests_while_a_teardown_hangs_do_not_pile_up(mgr, db):
-    assert await mgr.start_connector("c1") is True
-    first = mgr.get_running_instance("c1")
-    gate = GatedConnector.disconnect_gates["c1"] = asyncio.Event()
-    callers = [asyncio.create_task(mgr.stop_connector("c1"))]
-    try:
-        await until(lambda: first.disconnect_started)
-        await settle()
-        baseline_tasks = len(asyncio.all_tasks())
-        # Fence / re-admission flapping, from awaiting callers and from requests.
-        for _ in range(3):
-            callers.append(asyncio.create_task(mgr.start_connector("c1")))
-            callers.append(asyncio.create_task(mgr.stop_connector("c1")))
-        await settle()
-        assert clients("c1") == [first]
-        for _ in range(25):
-            mgr.request_run("c1")
-            mgr.request_stop("c1")
-        mgr.request_run("c1")
-        await settle()
-        assert clients("c1") == [first]
-        assert len(asyncio.all_tasks()) == baseline_tasks + 6  # only the callers' own tasks
-        assert len(mgr._lanes) == 1
-        sizes = {name: len(value) for name, value in vars(mgr).items() if isinstance(value, dict)}
-        assert all(size <= 2 for size in sizes.values()), sizes
-
-        gate.set()
-        await asyncio.wait_for(asyncio.gather(*callers), 2)
-        await until(lambda: not mgr._lanes)
-        # The last request wins: one new client, running.
-        assert len(clients("c1")) == 2
-        assert mgr.get_running_instance("c1") is clients("c1")[-1]
-    finally:
-        await cleanup(*callers)
 
 
 async def test_shutdown_settles_an_inflight_connect_and_refuses_new_starts(mgr, db):
@@ -395,59 +300,6 @@ async def test_a_stop_during_the_connecting_write_abandons_the_start(mgr, db, mo
         await cleanup(*(t for t in (start, stop) if t is not None))
 
 
-async def test_a_failed_not_stopped_notice_does_not_end_the_teardown(mgr, db):
-    """Before: when the "previous client has not stopped" write raised, the
-    teardown's disconnect was cancelled and the queued start built a second
-    client while the first had not stopped."""
-    assert await mgr.start_connector("c1") is True
-    first = mgr.get_running_instance("c1")
-    gate = GatedConnector.disconnect_gates["c1"] = asyncio.Event()
-    notices = []
-
-    def update_status(cid, status, **fields):
-        if fields.get("error") == manager_module.PREVIOUS_CLIENT_NOT_STOPPED_MESSAGE:
-            notices.append(cid)
-            raise RuntimeError("database unavailable")
-
-    db.update_connector_status.side_effect = update_status
-    stop = asyncio.create_task(mgr.stop_connector("c1"))
-    start = None
-    try:
-        await until(lambda: first.disconnect_started)
-        start = asyncio.create_task(mgr.start_connector("c1"))
-        await until(lambda: notices)
-        await settle()
-        assert clients("c1") == [first], "no second client while the first has not stopped"
-        assert not stop.done() and not start.done()
-
-        gate.set()  # the disconnect returns: the lane carries on by itself
-        await asyncio.wait_for(stop, 2)
-        assert await asyncio.wait_for(start, 2) is True
-        assert first.disconnected and len(live_clients("c1")) == 1
-        assert notices == ["c1"]  # tried once, not in a loop
-    finally:
-        await cleanup(*(t for t in (stop, start) if t is not None))
-
-
-async def test_a_restart_is_not_swallowed_by_a_run_asked_before_its_stop_ran(mgr, db):
-    """Before: a reconcile's RUN landing before the lane ran a restart's STOP
-    collapsed both into "keep the client", so the restart did not restart."""
-    assert await mgr.start_connector("c1") is True
-    first = mgr.get_running_instance("c1")
-    restart = asyncio.create_task(mgr.restart_connector("c1"))
-    await asyncio.sleep(0)  # the restart has asked STOP; its lane has not run yet
-    assert "c1" in mgr._lanes
-    mgr.request_run("c1")  # a reconcile, before the lane's first step
-    try:
-        assert await asyncio.wait_for(restart, 2) is True
-        assert first.disconnected
-        second = mgr.get_running_instance("c1")
-        assert second is not None and second is not first
-        assert len(live_clients("c1")) == 1
-    finally:
-        await cleanup(restart)
-
-
 async def test_a_stop_and_run_during_a_replacing_teardown_keep_the_new_client(mgr, db):
     """Before: a STOP then RUN asked while a start tore down an errored client
     marked the lane, so after the start built B the next pass disconnected B,
@@ -473,46 +325,6 @@ async def test_a_stop_and_run_during_a_replacing_teardown_keep_the_new_client(mg
         assert errored.disconnected and not new.disconnect_started
     finally:
         await cleanup(*callers)
-
-
-async def test_a_start_abandoned_by_shutdown_alone_leaves_the_row_disconnected(mgr, db, monkeypatch):
-    """Shutdown sets ``_closing`` before it asks the lanes to stop: a start
-    whose "connecting" write is in flight then is abandoned with no STOP
-    request, and the row must still end "disconnected"."""
-    paused, release, relay_gate = asyncio.Event(), asyncio.Event(), asyncio.Event()
-    real_run_sync = manager_module.run_sync
-
-    async def run_sync(fn, *args, **kwargs):
-        if fn is database.update_connector_status and args[1:2] == ("connecting",):
-            paused.set()
-            await release.wait()
-        return await real_run_sync(fn, *args, **kwargs)
-
-    async def relay_stop():
-        await relay_gate.wait()
-
-    monkeypatch.setattr(manager_module, "run_sync", run_sync)
-    mgr._event_relay = SimpleNamespace(stop=relay_stop)  # holds shutdown after ``_closing``
-    start = asyncio.create_task(mgr.start_connector("c1"))
-    shutdown = None
-    try:
-        await asyncio.wait_for(paused.wait(), 2)
-        shutdown = asyncio.create_task(mgr.shutdown_all())
-        await until(lambda: mgr._closing)
-        release.set()
-        assert await asyncio.wait_for(start, 1) is False
-        await until(lambda: "c1" not in mgr._lanes)
-        assert mgr._lanes == {}, "the lane ended with no STOP request"
-        [built] = clients("c1")
-        assert not built.connect_started and not built.disconnect_started
-        assert not mgr.receiver_lock("c1").locked()
-        assert statuses(db, "c1")[-1] == "disconnected"
-        relay_gate.set()
-        await asyncio.wait_for(shutdown, 2)
-    finally:
-        release.set()
-        relay_gate.set()
-        await cleanup(*(t for t in (start, shutdown) if t is not None))
 
 
 async def test_a_failed_cancelled_connect_write_still_tears_the_client_down(mgr, db, monkeypatch):

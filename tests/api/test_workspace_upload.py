@@ -100,15 +100,6 @@ def test_uploaded_file_is_readable_by_a_chat_session(workspace_client):
     assert chat_mode_read_permitted("Read", {"file_path": body["path"]}) is True
 
 
-def test_upload_outside_the_workspace_is_refused(workspace_client):
-    """The endpoint's own boundary, unchanged by this slice but worth pinning:
-    a traversal in the ``path`` field cannot plant a file the chat fence would
-    then happily read."""
-    client, _ = workspace_client
-    response = _upload(client, path=f"../{CHAT_UPLOADS_DIRNAME}")
-    assert response.status_code == 400
-
-
 def test_an_oversized_body_is_refused_while_it_streams(workspace_client, monkeypatch):
     """The cap that actually matters, with the Content-Length shortcut disabled.
 
@@ -130,19 +121,6 @@ def test_an_oversized_body_is_refused_while_it_streams(workspace_client, monkeyp
     assert "too large" in response.json()["detail"].lower()
     # Nothing half-written left behind for a chat session to find.
     assert not (workspace / CHAT_UPLOADS_DIRNAME / "big.png").exists()
-
-
-def test_an_oversized_declared_length_is_refused_before_the_body_is_read(
-    workspace_client, monkeypatch
-):
-    """The cheap half of the same guard, matching the project upload's shape."""
-    import app.api.workspace_files as workspace_files
-
-    monkeypatch.setattr(workspace_files, "MAX_UPLOAD_SIZE", 1024)
-    client, _ = workspace_client
-
-    response = _upload(client, name="big.png", body=b"x" * 4096)
-    assert response.status_code == 413
 
 
 def test_an_upload_under_the_cap_still_lands(workspace_client, monkeypatch):

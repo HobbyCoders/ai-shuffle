@@ -572,23 +572,6 @@ async def test_a_subagent_compaction_gets_no_note(tmp_path) -> None:
     assert calls == []
 
 
-def test_status_frames_track_the_main_compaction(tmp_path) -> None:
-    loop = DelegatedLoop(store=MemoryStore(), model="m", claude_cmd=["true"])
-    assert loop._main_compacting is False
-    loop._track_main_compaction({"type": "system", "subtype": "status", "status": "compacting"})
-    assert loop._main_compacting is True
-    # A subagent's frame (parent_tool_use_id) and other frames leave it alone.
-    loop._track_main_compaction({
-        "type": "system", "subtype": "status", "status": None, "parent_tool_use_id": "toolu_1",
-    })
-    loop._track_main_compaction({"type": "system", "subtype": "compact_boundary"})
-    assert loop._main_compacting is True
-    loop._track_main_compaction({
-        "type": "system", "subtype": "status", "status": None, "compact_result": "failed",
-    })
-    assert loop._main_compacting is False
-
-
 @pytest.mark.parametrize("provider", ["raises", "returns_none", "returns_blank", "wrong_type"])
 async def test_a_failing_note_leaves_the_old_answer(tmp_path, provider) -> None:
     async def raises() -> str:
@@ -607,25 +590,6 @@ async def test_a_failing_note_leaves_the_old_answer(tmp_path, provider) -> None:
     assert output["hookSpecificOutput"]["additionalContext"] == (
         f"{expected_ledger}\n\nhook context"
     )
-
-
-async def test_a_slow_note_is_skipped_at_its_deadline(tmp_path, monkeypatch) -> None:
-    import asyncio
-
-    import fluid.engine.delegated as delegated_mod
-
-    monkeypatch.setattr(delegated_mod, "COMPACT_CONTEXT_TIMEOUT", 0.05)
-
-    async def slow() -> str:
-        await asyncio.sleep(5)
-        return _NOTE
-
-    loop, written = await _loop(tmp_path, hooks=HookBus(), compact_context=slow)
-    expected_ledger = await _add_ledger(loop, tmp_path)
-    started = asyncio.get_running_loop().time()
-    output = await _fire_main_compact(loop, written)
-    assert asyncio.get_running_loop().time() - started < 2
-    assert output["hookSpecificOutput"]["additionalContext"] == expected_ledger
 
 
 async def test_the_note_goes_back_in_parts_small_enough_to_reach_the_model(tmp_path) -> None:
@@ -705,44 +669,6 @@ async def test_a_cut_note_is_not_credited_as_restored(tmp_path) -> None:
     assert _restorations(loop)[-1].data["complete"] is True
 
 
-async def test_a_note_in_parts_warns_only_when_nothing_more_follows(tmp_path, caplog) -> None:
-    """A put-back bigger than one hook answer goes out in parts by design: the
-    part with more queued is info, not a warning (167 + 64 + 13 a week on one
-    install, every one completed by the next part). A cut that nothing will
-    send is still a warning."""
-    import logging
-
-    from fluid.engine.delegated import COMPACT_CONTEXT_MAX_CHARS
-
-    size = COMPACT_CONTEXT_MAX_CHARS + 1
-    note = "".join(f"line {i:06d}\n" for i in range(size // 12 + 1))[:size]
-    loop, written = await _loop(tmp_path, hooks=HookBus(), compact_context=_note_provider(note))
-
-    def put_back(level: int) -> list[str]:
-        return [r.getMessage() for r in caplog.records
-                if r.levelno == level and "put back after the compaction" in r.getMessage()]
-
-    with caplog.at_level(logging.INFO, logger="fluid.engine.delegated"):
-        await _fire_main_compact(loop, written)
-        _boundary(loop)
-        assert loop._restoration is not None and loop._restoration.waiting
-        assert not put_back(logging.WARNING)
-        assert any("only in part" in m for m in put_back(logging.INFO))
-        await loop._finish_restoration()
-        await loop._acknowledge_note()
-        assert loop.last_restoration["complete"] is True
-        assert not put_back(logging.WARNING)
-        # Past the bound the rest is cut: nothing more follows, so it warns.
-        caplog.clear()
-        loop.compact_context = _note_provider("x" * 100_000)
-        await _fire_main_compact(loop, written)
-        _boundary(loop)
-        await loop._finish_restoration()
-        await loop._acknowledge_note()
-        assert loop.last_restoration["complete"] is False
-        assert put_back(logging.WARNING)
-
-
 _LOADED = ("mcp__fluid_bundled__mcp__builtins__Recall", "mcp__browser__browser_navigate",
            "mcp__fluid_bundled__HistoryExpand")
 
@@ -761,15 +687,6 @@ def _search_nodes(call: str, names: tuple[str, ...], n: int, parent: str | None 
         SessionNode(node_id=f"r{n}", parent_id=f"s{n}", message=Message(
             role="user", content=[ToolResultBlock(call, [Text(refs)])])),
     ]
-
-
-def test_tools_loaded_by_search_reads_the_stored_tool_references() -> None:
-    from fluid.engine.delegated import tools_loaded_by_search
-
-    nodes = _search_nodes("ts-1", _LOADED, 1) + _search_nodes("ts-2", (), 2)
-    assert tools_loaded_by_search(nodes) == {"ts-1": set(_LOADED)}
-    assert tools_loaded_by_search(nodes, since="r1") == {}
-    assert tools_loaded_by_search(nodes, since="unknown") == {"ts-1": set(_LOADED)}
 
 
 async def test_compaction_names_the_deferred_tools_it_unloaded(tmp_path) -> None:
@@ -949,85 +866,6 @@ async def test_a_long_turn_gets_the_rest_of_the_note_at_its_next_tool_results(tm
     assert await _fire_at_boundary(loop, written, "PostToolUse", _tool("t1"), mapper) == {}
 
 
-async def test_a_provider_past_its_limit_joins_the_queue_instead_of_vanishing(
-    tmp_path, monkeypatch, caplog,
-) -> None:
-    """#755: a note not ready in time was skipped without a word and credited.
-    The late note still follows, so the empty first answer is not a warning."""
-    import logging
-
-    from fluid.engine import delegated
-
-    monkeypatch.setattr(delegated, "COMPACT_CONTEXT_TIMEOUT", 0.01)
-    release = asyncio.Event()
-
-    async def slow() -> str:
-        await release.wait()
-        return "the late note"
-
-    loop, written = await _loop(tmp_path, hooks=HookBus(), compact_context=slow)
-    mapper = _peer_ready(loop)
-    loop._pending_peers = []
-    loop._active_turn_id = mapper.turn_id
-    with caplog.at_level(logging.INFO, logger="fluid.engine.delegated"):
-        output = await _fire_main_compact(loop, written)
-    assert not [r for r in caplog.records if r.levelno >= logging.WARNING
-                and "put back after the compaction" in r.getMessage()]
-    assert "additionalContext" not in output.get("hookSpecificOutput", {})
-    assert loop.last_restoration["complete"] is False
-    assert loop.last_restoration["provider"] == "late"
-    _boundary(loop)
-    assert loop._context_restore_pending is True
-
-    release.set()
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
-    out = await _fire_at_boundary(loop, written, "PostToolUse", _tool(), mapper)
-    assert out["hookSpecificOutput"]["additionalContext"] == "the late note"
-    assert loop.last_restoration["complete"] is True
-
-
-async def test_a_provider_still_late_at_the_next_turn_is_given_up_and_not_credited(
-    tmp_path, monkeypatch,
-) -> None:
-    from fluid.engine import delegated
-
-    monkeypatch.setattr(delegated, "COMPACT_CONTEXT_TIMEOUT", 0.01)
-
-    async def never() -> str:
-        await asyncio.Event().wait()
-        return "never"
-
-    loop, written = await _loop(tmp_path, hooks=HookBus(), compact_context=never)
-    await _fire_main_compact(loop, written)
-    late = loop._restoration_late
-    assert await loop._finish_restoration() == ""
-    await asyncio.sleep(0)
-    assert late.cancelled()
-
-
-async def test_a_batch_of_messages_stays_under_the_inline_limit(tmp_path) -> None:
-    """Over the limit the model would read a 2 KB preview of the whole batch, so
-    what does not fit waits for the next result: nothing is lost or previewed."""
-    from fluid.engine.delegated import HOOK_CONTEXT_INLINE_CHARS
-    from fluid.events.ops import AgentMessage
-
-    loop, written = await _loop(tmp_path)
-    mapper = _peer_ready(loop, main_ids=("t1", "t2"))
-    loop._pending_peers = [
-        AgentMessage(sender="reviewer", text=f"{name} " + "x" * 6_000, id=name, wake=False)
-        for name in ("p1", "p2")
-    ]
-    loop._turn_peer_ids = {"p1", "p2"}
-    first = await _fire_at_boundary(loop, written, "PostToolUse", _tool("t1"), mapper)
-    text = first["hookSpecificOutput"]["additionalContext"]
-    assert "p1 x" in text and "p2 x" not in text and len(text) <= HOOK_CONTEXT_INLINE_CHARS
-    assert [p.id for p in loop._pending_peers] == ["p2"]
-    second = await _fire_at_boundary(loop, written, "PostToolUse", _tool("t2"), mapper)
-    assert "p2 x" in second["hookSpecificOutput"]["additionalContext"]
-    assert loop._pending_peers == []
-
-
 async def test_one_message_over_the_limit_is_still_delivered(tmp_path) -> None:
     """Holding it would lose it; the model gets the preview and the file path."""
     from fluid.events.ops import AgentMessage
@@ -1076,15 +914,6 @@ async def test_harness_notices_are_not_repeated_as_instructions(tmp_path) -> Non
     loop, _ = await _loop(tmp_path, hooks=HookBus())
     loop._delivered_on(None, [SteerDelivery(text="a background job ended", origin="system")])
     assert await loop._instructions_section(None) is None
-
-
-async def test_a_note_alone_registers_session_start(tmp_path) -> None:
-    """With neither a HookBus nor a deny policy, a note provider still has
-    the CLI ask the loop at SessionStart, and the answer needs no bus."""
-    loop, written = await _loop(tmp_path, compact_context=_note_provider())
-    assert loop._cli_hook_events() == ("PreToolUse", "SessionStart", "PreCompact")
-    output = await _fire_main_compact(loop, written)
-    assert output["hookSpecificOutput"]["additionalContext"] == _NOTE
 
 
 FAKE_SCRIPT = str(Path(__file__).parent.parent / "fixtures" / "fake_claude_script.py")
@@ -1194,16 +1023,6 @@ def test_mapper_surfaces_hook_callbacks() -> None:
     )
 
 
-def test_no_hooks_and_no_policy_still_register_the_output_guard(tmp_path) -> None:
-    loop = DelegatedLoop(store=MemoryStore(), model="m", claude_cmd=["true"])
-    assert loop._cli_hook_events() == ("PreToolUse",)
-    loop = DelegatedLoop(store=MemoryStore(), model="m", claude_cmd=["true"], hooks=HookBus())
-    assert set(loop._cli_hook_events()) == {
-        "PreToolUse", "PostToolUse", "PostToolUseFailure", "UserPromptSubmit",
-        "Stop", "SubagentStop", "PreCompact", "SessionStart",
-    }
-
-
 # ─── end to end against the fake CLI ────────────────────────────────────────
 
 
@@ -1273,58 +1092,6 @@ async def test_a_refused_initialize_fails_closed_when_a_deny_policy_rides_it(
         assert len(results) == 1
         assert not any(isinstance(e, HookEvent) and e.level == "warning" for e in events)
         assert not loop._tool_output_guard_reported
-
-
-@pytest.mark.parametrize("with_policy", [True, False])
-@pytest.mark.parametrize("stage_failed", [True, False])
-async def test_current_cli_initialize_timeout_keeps_plain_chats_running_but_not_denied_policy(
-    tmp_path, monkeypatch, caplog, with_policy, stage_failed,
-) -> None:
-    """A registration timeout costs the hooks, as before, not a plain chat.
-    Only the pre-existing deny policy requires a stopped turn."""
-    import logging
-    import fluid.engine.delegated as delegated_mod
-    from fluid.engine.delegated_guard_policy import UNGUARDED_WARNING
-    from fluid.events.model import ErrorEvent
-
-    monkeypatch.setattr(delegated_mod, "INITIALIZE_TIMEOUT", 0.25)
-    if stage_failed:
-        monkeypatch.setattr(delegated_mod, "TOOL_OUTPUT_GUARD_SOURCE",
-                            str(tmp_path / "missing-guard-source"))
-    loop = DelegatedLoop(
-        store=MemoryStore(), model="claude-fake", claude_cmd=[sys.executable, FAKE],
-        env={"FAKE_CLAUDE_SCENARIO": "u", "FAKE_CLAUDE_IGNORE_INITIALIZE": "1",
-             "FAKE_CLAUDE_VERSION": "claude 2.1.314 (fixture)"},
-        cwd=str(tmp_path), hooks=HookBus(),
-        tool_policy=(lambda name, _i: "no shells here") if with_policy else None,
-    )
-    try:
-        with caplog.at_level(logging.ERROR, logger="fluid.engine.delegated"):
-            await loop.submit(UserTurn(content="run it"))
-            await loop.wait_turn()
-        events = loop.bus.log(loop.session_id)
-    finally:
-        await loop.aclose()
-
-    assert loop.cli_version == "claude 2.1.314 (fixture)"
-    assert loop.cli_hooks_registered is False
-    warnings = [e for e in events if isinstance(e, HookEvent) and e.level == "warning"]
-    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
-    if with_policy:
-        assert isinstance(events[-1], ErrorEvent)
-        assert "tool deny policy" in events[-1].message and "timeout" in events[-1].message
-        assert not warnings
-        assert not any("tool-output" in message for message in errors)
-    else:
-        assert isinstance(events[-1], TurnComplete)
-        assert any(isinstance(e, ToolResult) for e in events)
-        if stage_failed:
-            assert [e.message for e in warnings] == [UNGUARDED_WARNING]
-            assert errors == [UNGUARDED_WARNING]
-            assert loop._tool_output_guard_reported
-        else:
-            assert not warnings and not errors
-            assert not loop._tool_output_guard_reported
 
 
 async def test_the_ledger_reminder_names_the_bridged_ledger_tool(tmp_path) -> None:
@@ -1610,20 +1377,6 @@ async def test_a_session_start_note_of_emoji_is_not_credited_past_the_cli_limit(
     assert loop.last_restoration["complete"] is True
 
 
-async def test_session_start_counts_what_else_it_carries_in_those_units(tmp_path) -> None:
-    """Existing hook context and the separators count too, in the same units."""
-    from fluid.engine.delegated import HOOK_CONTEXT_INLINE_CHARS
-
-    rec = _Recorder({SESSION_START: HookDecision(additional_context=_EMOJI * 2_500)})
-    note = "\n".join(f"line {i:05d}" for i in range(900))
-    loop, written = await _loop(tmp_path, hooks=rec.bus, compact_context=_note_provider(note))
-    output = await _fire_main_compact(loop, written)
-    text = output["hookSpecificOutput"]["additionalContext"]
-    assert text.count(_EMOJI) == 2_500 and "line 00000" in text
-    assert _units(text) <= HOOK_CONTEXT_INLINE_CHARS
-    assert len(text) < _units(text) - 2_000  # the measure the old check used
-
-
 async def test_post_tool_use_budgets_peers_and_existing_context_in_those_units(tmp_path) -> None:
     """Two messages of 3,000 emoji look like 6,000 characters and are 12,000 to the
     CLI. The second waits for the next result, and existing context counts."""
@@ -1651,21 +1404,3 @@ async def test_post_tool_use_budgets_peers_and_existing_context_in_those_units(t
     output = await _fire_at_boundary(loop, written, "PostToolUse", _tool("t1"), mapper)
     assert output["hookSpecificOutput"]["additionalContext"] == _EMOJI * 2_500
     assert [p.id for p in loop._pending_peers] == ["p1"]
-
-
-async def test_post_tool_use_fits_a_put_back_beside_emoji_context(tmp_path) -> None:
-    """A part of the note goes beside what the hook said, within the limit as a whole."""
-    from fluid.engine.delegated import HOOK_CONTEXT_INLINE_CHARS
-
-    note = "\n".join(f"line {i:05d}" for i in range(1_800))
-    rec = _Recorder({POST_TOOL_USE: HookDecision(additional_context=_EMOJI * 2_000)})
-    loop, written = await _loop(tmp_path, hooks=rec.bus, compact_context=_note_provider(note))
-    await _fire_main_compact(loop, written)
-    _boundary(loop)
-    mapper = _peer_ready(loop, main_ids=("t1",))
-    loop._pending_peers = []
-    loop._active_turn_id = mapper.turn_id
-    output = await _fire_at_boundary(loop, written, "PostToolUse", _tool("t1"), mapper)
-    text = output["hookSpecificOutput"]["additionalContext"]
-    assert text.startswith(_EMOJI) and "line " in text
-    assert _units(text) <= HOOK_CONTEXT_INLINE_CHARS

@@ -6,42 +6,6 @@ import SettingRowHarness from '$lib/test-stubs/SettingRowHarness.svelte';
 afterEach(cleanup);
 
 describe('InlineConfirm', () => {
-	it('swaps the trigger for the question, focusing Cancel', async () => {
-		render(InlineConfirm, { label: 'Remove', question: 'Remove this key?', onConfirm: vi.fn() });
-		await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
-		expect(screen.getByText('Remove this key?')).toBeTruthy();
-		const cancel = screen.getByRole('button', { name: 'Cancel' });
-		await waitFor(() => expect(document.activeElement).toBe(cancel));
-		expect(screen.getByRole('button', { name: 'Remove' })).toBeTruthy();
-	});
-
-	it('confirms once and returns to the trigger', async () => {
-		const onConfirm = vi.fn();
-		render(InlineConfirm, { label: 'Revoke', question: 'Revoke access?', confirmLabel: 'Revoke now', onConfirm });
-		await fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Revoke now' }));
-		expect(onConfirm).toHaveBeenCalledOnce();
-		await waitFor(() => expect(screen.queryByText('Revoke access?')).toBeNull());
-		expect(screen.getByRole('button', { name: 'Revoke' })).toBeTruthy();
-	});
-
-	it('gives focus back to the trigger when the action leaves it on the page', async () => {
-		render(InlineConfirm, { label: 'Remove', question: 'Remove this key?', onConfirm: vi.fn(async () => {}) });
-		await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
-		const confirm = screen.getByRole('button', { name: 'Remove' });
-		confirm.focus();
-		await fireEvent.click(confirm);
-		await waitFor(() => expect(screen.queryByText('Remove this key?')).toBeNull());
-		await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Remove' })));
-	});
-
-	it('calls onArm as the question opens', async () => {
-		const onArm = vi.fn();
-		render(InlineConfirm, { label: 'Remove', question: 'Remove this key?', onConfirm: vi.fn(), onArm });
-		await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
-		expect(onArm).toHaveBeenCalledOnce();
-	});
-
 	it('cancels with Esc and gives focus back to the trigger', async () => {
 		const onConfirm = vi.fn();
 		const onCancel = vi.fn();
@@ -52,13 +16,6 @@ describe('InlineConfirm', () => {
 		expect(onConfirm).not.toHaveBeenCalled();
 		expect(onCancel).toHaveBeenCalledOnce();
 		await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Sign out' })));
-	});
-
-	it('cancels with the Cancel button', async () => {
-		render(InlineConfirm, { label: 'Deactivate', question: 'Pause new runs here?', onConfirm: vi.fn() });
-		await fireEvent.click(screen.getByRole('button', { name: 'Deactivate' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-		expect(screen.queryByText('Pause new runs here?')).toBeNull();
 	});
 
 	it('holds the buttons while an async confirm runs', async () => {

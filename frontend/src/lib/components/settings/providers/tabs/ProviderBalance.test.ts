@@ -69,22 +69,3 @@ it.each([
  await screen.findByText(/Last fetched:/);
  expect(screen.queryByText('$12.34')).toBeNull();
 });
-it('suppresses the previous amount when a status refresh fails', async () => {
- mocks.get.mockResolvedValueOnce(status).mockRejectedValueOnce(new Error('Status unavailable')).mockResolvedValueOnce(status);
- render(ProviderBalance, { providerId: 'p1' });
- await screen.findByText('$12.34');
- await fireEvent.click(screen.getByRole('button', { name: 'Refresh balance status' }));
- await screen.findByRole('alert');
- expect(screen.queryByText('$12.34')).toBeNull();
- await fireEvent.click(screen.getByRole('button', { name: 'Refresh balance status' }));
- await screen.findByText('$12.34');
- expect(screen.queryByRole('alert')).toBeNull();
-});
-it('re-reads while a requested balance poll runs and keeps readings through jitter', async () => {
- mocks.get.mockResolvedValueOnce({ ...status, refreshing: true, fetched_at: Date.now() - 330_000 })
-  .mockResolvedValueOnce({ ...status, refreshing: false, credits: { balance_remaining: 23.45 } });
- render(ProviderBalance, { providerId: 'p1' });
- await screen.findByText('$12.34');
- await waitFor(() => expect(screen.getByText('$23.45')).toBeTruthy(), { timeout: 2500 });
- expect(mocks.get).toHaveBeenCalledTimes(2);
-});

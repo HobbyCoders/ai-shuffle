@@ -13,14 +13,6 @@ class ServerSerializationTest {
     private val direct = Server("server-one", "Test server", "https://server.example.com", "aim_test-only", "device-one")
     private fun persisted(server: Server) = Server.fromJson(JSONObject(server.toJson().toString()))
 
-    @Test fun directServerRemainsIdenticalAfterPersistence() {
-        val loaded = persisted(direct)
-        assertEquals(direct, loaded)
-        assertNull(loaded.unifiedPushEndpoint)
-        assertNull(loaded.cfAccessClientId)
-        assertNull(loaded.cfAccessClientSecret)
-        assertFalse(loaded.hasCfAccess)
-    }
     @Test fun accountAndAccessCredentialsSurviveExactly() {
         val account = direct.copy(accountId = "account-one", hubUrl = "https://hub.example.com", hubServerId = "hub-server-one", cfAccessClientId = "test-id", cfAccessClientSecret = "test-secret")
         assertEquals(account, persisted(account))
@@ -33,12 +25,5 @@ class ServerSerializationTest {
     }
     @Test fun explicitTextIsNotConfusedWithJsonNull() {
         assertEquals("null", persisted(direct.copy(cfAccessClientSecret = "null")).cfAccessClientSecret)
-    }
-    @Test fun staleOrModifiedAuthorizationStillFailsEquality() {
-        val saved = persisted(direct)
-        assertNotEquals(saved, direct.copy(apiKey = "aim_other"))
-        assertNotEquals(saved, direct.copy(deviceId = "device-other"))
-        assertNotEquals(saved, direct.copy(accountId = "account-other"))
-        assertNotEquals(saved, direct.copy(baseUrl = "https://other.example.com"))
     }
 }

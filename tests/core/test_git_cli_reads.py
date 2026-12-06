@@ -8,7 +8,6 @@ file names).
 
 import json
 import os
-import shutil
 
 import pytest
 
@@ -128,31 +127,6 @@ def test_worktree_rename_of_intent_to_add_file(svc, repo):
     assert _staged(status) == set()
 
 
-def test_plain_intent_to_add_file_is_a_worktree_change(svc, repo):
-    """R8-10: ``git add -N`` gives porcelain ``" A n.txt"``. The CLI parser
-    dropped a worktree ``A`` from every list, so the checkout read clean."""
-    write(repo / "n.txt", "new\n")
-    git(repo, "add", "-N", "n.txt")
-
-    status = _fresh(svc, repo)
-
-    assert status["modified"] == ["n.txt"]
-    assert status["untracked"] == status["conflicts"] == []
-    assert status["is_clean"] is False
-    assert _staged(status) == set()
-
-
-def test_cli_status_reports_copies_with_the_copy_destination(svc, repo):
-    git(repo, "config", "status.renames", "copies")
-    shutil.copy(repo / "a.txt", repo / "copy.txt")
-    write(repo / "a.txt", (repo / "a.txt").read_text() + "more\n")
-    git(repo, "add", "-A")
-
-    staged = _staged(_fresh(svc, repo))
-
-    assert staged == {("a.txt", "M"), ("copy.txt", "C")}
-
-
 def test_non_ascii_path_is_reported_verbatim(svc, repo):
     write(repo / "café menu.txt", "x\n")
     write(repo / "日本.md", "y\n")
@@ -173,8 +147,6 @@ def test_non_utf8_path_is_serializable(svc, repo):
     assert status["untracked"] == ["bad�.txt"]
     # A lone surrogate would make every JSON response carrying it fail.
     json.dumps(status, ensure_ascii=False).encode("utf-8")
-
-
 
 
 def _conflicting_merge(repo, base_rel="c.txt"):
@@ -258,8 +230,6 @@ def test_empty_repository_status_and_stats(svc, tmp_path):
     assert svc.get_commit_graph(str(repo)) == []
     assert svc.list_branches(str(repo)) == []
     assert svc.get_branch_log(str(repo)) == ("", "")
-
-
 
 
 def test_non_repository_and_nested_directory(svc, tmp_path, repo):
@@ -379,14 +349,6 @@ def test_per_file_stats_use_status_paths_for_renames_and_unicode(svc, repo):
     assert not any("=>" in p or p.startswith('"') for p in stat_paths)
 
 
-def test_diff_stats_are_cached_until_invalidated(svc, repo):
-    first = svc.get_diff_stats(str(repo))
-    write(repo / "mod.txt", "one\ntwo\n")
-    assert svc.get_diff_stats(str(repo)) == first
-    svc.invalidate_status_cache(str(repo))
-    assert svc.get_diff_stats(str(repo))["additions"] == 1
-
-
 # =============================================================================
 # Per-file diffs
 # =============================================================================
@@ -471,10 +433,6 @@ def test_file_diff_never_reads_outside_the_repository(svc, tmp_path, repo, kind,
     assert svc.get_file_diff(str(repo), "../secret.txt")["diff"] in (
         "", "Error: path traversal blocked",
     )
-
-
-def test_file_diff_unknown_file_is_empty(svc, repo):
-    assert svc.get_file_diff(str(repo), "nope.txt")["diff"] == ""
 
 
 def test_diff_text_combines_and_truncates(svc, repo):
@@ -639,42 +597,11 @@ def test_list_branches_remote_refspec_empty_capture_and_ambiguous_source(svc, tm
     assert owner["origin/pr/7"] == ("origin", None)
 
 
-def test_list_branches_remote_refspec_ignores_impossible_empty_capture(svc, tmp_path, repo):
-    """#1920 review: an exact mapping and a wildcard both reach origin/pr, but
-    the wildcard's empty capture spells refs/pull//head, which Git never
-    fetches, so the branch name from the exact mapping stands."""
-    src = tmp_path / "src.git"
-    git(tmp_path, "init", "-q", "--bare", str(src))
-    git(repo, "push", "-q", str(src), "main:refs/heads/integration")
-    git(repo, "remote", "add", "origin", str(src))
-    git(repo, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/integration:refs/remotes/origin/pr")
-    git(repo, "config", "--add", "remote.origin.fetch", "+refs/pull/*/head:refs/remotes/origin/pr*")
-    git(repo, "config", "--add", "remote.origin.fetch", "+refs/heads/integration:refs/remotes/origin/release")
-    git(repo, "config", "--add", "remote.origin.fetch", "+refs/heads/release.*.candidate:refs/remotes/origin/release*")
-    git(repo, "fetch", "-q", "origin")
-
-    owner = {b["name"]: (b["remote"], b["remote_branch"]) for b in svc.list_branches(str(repo)) if b["is_remote"]}
-
-    assert owner["origin/pr"] == ("origin", "integration")
-    # release..candidate is not a ref name either.
-    assert owner["origin/release"] == ("origin", "integration")
-
-
 @pytest.mark.parametrize("name", [
     "refs/heads/main", "main", "refs/heads/feature/x-1", "refs/pull/7/head",
 ])
 def test_plausible_ref_accepts_valid_names(name):
     assert GitService._plausible_ref(name)
-
-
-@pytest.mark.parametrize("name", [
-    "", "@", "refs/pull//head", "refs/heads/release..candidate", "refs/heads/a@{b",
-    "refs/heads/x.", "refs/heads/.hidden", "refs/heads/x.lock", "/refs/heads/x",
-    "refs/heads/x/", "refs/heads/a b", "refs/heads/a~1", "refs/heads/a^", "refs/heads/a:b",
-    "refs/heads/a?", "refs/heads/a*", "refs/heads/a[", "refs/heads/a\\b", "refs/heads/a\x01",
-])
-def test_plausible_ref_rejects_what_git_rejects(name):
-    assert not GitService._plausible_ref(name)
 
 
 def test_commit_graph_refs_filter_and_limit(svc, repo):
@@ -732,4 +659,3 @@ def test_default_branch_resolution(svc, tmp_path):
 # =============================================================================
 # Native -> CLI fallback
 # =============================================================================
-

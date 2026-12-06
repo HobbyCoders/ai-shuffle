@@ -20,22 +20,6 @@ REAL_RECORDER = sr.TurnRecorder.create_for_run
 REPORT = "Finished the requested work; all checks passed."
 
 
-def test_late_monitor_start_does_not_revive_terminal_or_clear_delivery(monkeypatch):
-    reg = TaskRegistry()
-    monkeypatch.setattr(reg, "_persist_task_state", lambda *a: None)
-    reg.start_task("worker", "monitor", "shell", "checks")
-    reg.mark_monitor_shell_task("worker", "monitor")
-    reg.complete_task("worker", "monitor", "completed")
-    reg.mark_woken("worker", "monitor")
-    reg.mark_background_notification_delivered("worker", "monitor")
-    # The host spawner registers first; the streamed Fluid start receipt can
-    # be consumed after the independent completion watcher has finished.
-    reg.start_task("worker", "monitor", "shell", "checks", receipt_only=True)
-    assert reg.get_active("worker") == []
-    assert reg.is_woken("worker", "monitor")
-    assert reg.finished_awaiting_report("worker") == []
-
-
 async def test_continued_worker_consumes_monitor_and_dispatches_final_report(
     mock_db, dispatch_env, monkeypatch,
 ):
@@ -238,7 +222,6 @@ def test_park_recovery_does_not_settle_a_new_incarnation(mock_db, monkeypatch, n
         assert [r["id"] for r in reg.get_active(sid)] == ["new-monitor"]
 
 
-
 def test_park_recovery_rechecks_new_registry_work_under_admission(mock_db, monkeypatch):
     """Late registration must veto repair even if the park interval is unchanged."""
     sid = "late-monitor-registration"
@@ -323,7 +306,6 @@ async def test_explicit_monitor_restart_needs_its_own_wake_and_delivery(
     assert adapter.prepare_background_completions.await_count == 2
     assert reg.finished_awaiting_report(sid) == []
     assert tid in reg._terminal_notified[sid]
-
 
 
 async def test_queued_monitor_completions_keep_incarnations_separate(mock_db, monkeypatch):

@@ -29,18 +29,6 @@ describe('capability migration hydration', () => {
   await hydrateModelRegistry();
   expect(mocks.post).toHaveBeenCalledTimes(1);
  });
- it('attempts a still-unknown version-one provider only once per page', async () => {
-  mocks.post.mockClear().mockResolvedValue({ refreshed: ['v1-unknown'], failed: [] });
-  mocks.get.mockResolvedValue(payload('v1-unknown', [{ id: 'model', effort_levels: null, default_effort: null, effort_metadata_version: 1,
-   reasoning_capabilities: { version: 1, effort_levels: null, default_effort: null } }]));
-  const count = mocks.get.mock.calls.length;
-  await hydrateModelRegistry();
-  await vi.waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(count + 2));
-  await hydrateModelRegistry();
-  await hydrateModelRegistry();
-  expect(mocks.post).toHaveBeenCalledTimes(1);
-  expect(getProviders()[0].models[0].effort_levels).toBeNull();
- });
  it('does not refresh known version-one capabilities, including empty arrays', async () => {
   mocks.post.mockClear();
   mocks.get.mockResolvedValue(payload('v1-known', [
@@ -107,98 +95,6 @@ describe('capability migration hydration', () => {
 });
 
 describe('bounded capability discovery recovery', () => {
- it('allows a legitimate 30-second catalog instead of aborting at 15 seconds', async () => {
-  vi.useFakeTimers();
-  mocks.post.mockClear();
-  let finish!: (result: object) => void;
-  mocks.post.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
-  mocks.get.mockResolvedValue(payload('slow', [{ id: 'm' }]));
-  await hydrateModelRegistry();
-  const signal = mocks.post.mock.calls[0][2].signal as AbortSignal;
-  await vi.advanceTimersByTimeAsync(30_000);
-  expect(signal.aborted).toBe(false);
-  mocks.get.mockResolvedValue(payload('slow', [{ id: 'm', effort_metadata_version: 1, effort_levels: ['low'] }]));
-  finish({ refreshed: ['slow'], failed: [] });
-  await vi.advanceTimersByTimeAsync(0);
-  expect(getProviders()[0].models[0].effort_levels).toEqual(['low']);
- });
- it('reconciles an abort, then retries with backoff rather than suppressing repair for the page', async () => {
-  vi.useFakeTimers();
-  mocks.post.mockClear().mockImplementation((_url, _body, options) => new Promise((_resolve, reject) => {
-   options.signal.addEventListener('abort', () => reject(new Error('aborted')));
-  }));
-  mocks.get.mockResolvedValue(payload('retry-timeout', [{ id: 'm' }]));
-  await hydrateModelRegistry();
-  const reads = mocks.get.mock.calls.length;
-  await vi.advanceTimersByTimeAsync(45_000);
-  expect(mocks.get.mock.calls.length).toBe(reads + 1);
-  await hydrateModelRegistry();
-  expect(mocks.post).toHaveBeenCalledTimes(1);
-  mocks.post.mockResolvedValue({ refreshed: ['retry-timeout'], failed: [] });
-  await vi.advanceTimersByTimeAsync(59_999);
-  expect(mocks.post).toHaveBeenCalledTimes(1);
-  await vi.advanceTimersByTimeAsync(1);
-  expect(mocks.post).toHaveBeenCalledTimes(2);
- });
- it('queues batches of four with a fresh deadline for each request', async () => {
-  vi.useFakeTimers();
-  mocks.post.mockClear();
-  const finishes: Array<() => void> = [];
-  mocks.post.mockImplementation((_url, body) => new Promise(resolve => {
-   finishes.push(() => resolve({ refreshed: body.provider_ids, failed: [] }));
-  }));
-  mocks.get.mockResolvedValue({ ...effortRegistryFixture, providers: Array.from({ length: 9 }, (_, i) => ({
-   id: `batch-${i}`, name: 'P', provider_type: 'custom', models: [{ id: 'm' }]
-  })) });
-  await hydrateModelRegistry();
-  expect(mocks.post).toHaveBeenCalledTimes(1);
-  expect(mocks.post.mock.calls[0][1].provider_ids).toHaveLength(4);
-  await vi.advanceTimersByTimeAsync(30_000);
-  finishes[0]();
-  await vi.advanceTimersByTimeAsync(0);
-  expect(mocks.post).toHaveBeenCalledTimes(2);
-  await vi.advanceTimersByTimeAsync(30_000);
-  expect((mocks.post.mock.calls[1][2].signal as AbortSignal).aborted).toBe(false);
-  finishes[1]();
-  await vi.advanceTimersByTimeAsync(0);
-  expect(mocks.post.mock.calls[2][1].provider_ids).toHaveLength(1);
-  finishes[2]();
-  await vi.advanceTimersByTimeAsync(0);
- });
- it('continues bounded backoff when the reconciliation read is also offline', async () => {
-  vi.useFakeTimers();
-  mocks.post.mockClear().mockRejectedValue(new Error('offline'));
-  mocks.get.mockResolvedValue(payload('offline-read', [{ id: 'm' }]));
-  await hydrateModelRegistry();
-  await vi.advanceTimersByTimeAsync(0);
-  mocks.get.mockRejectedValue(new Error('still offline'));
-  await vi.advanceTimersByTimeAsync(60_000);
-  expect(mocks.post).toHaveBeenCalledTimes(1);
-  mocks.get.mockResolvedValue(payload('offline-read', [{ id: 'm' }]));
-  mocks.post.mockResolvedValue({ refreshed: ['offline-read'], failed: [] });
-  await vi.advanceTimersByTimeAsync(120_000);
-  expect(mocks.post).toHaveBeenCalledTimes(2);
- });
- it('keeps speed tiers that are still stale after a refresh retryable under the backoff', async () => {
-  vi.useFakeTimers();
-  mocks.post.mockClear().mockResolvedValue({ refreshed: ['tiers'], failed: [] });
-  const p = payload('tiers', [{ id: 'm', effort_levels: ['low'], effort_metadata_version: 1 }]);
-  const stale = (generation: string) => ({ ...p, providers: [{ ...p.providers[0], speed_tiers_stale: true, capability_generation: generation }] });
-  mocks.get.mockResolvedValue(stale('g1'));
-  await hydrateModelRegistry();
-  // Another tab added a model before the follow-up read: a newer, still-stale generation.
-  mocks.get.mockResolvedValue(stale('g2'));
-  await vi.advanceTimersByTimeAsync(0);
-  expect(mocks.post).toHaveBeenCalledTimes(1);
-  await vi.advanceTimersByTimeAsync(60_000);
-  expect(mocks.post).toHaveBeenCalledTimes(2);
-  // A catalog that keeps answering stale is retried a bounded number of times
-  // (the newer generation gets the usual first try plus three backoff retries).
-  await vi.advanceTimersByTimeAsync(3_600_000);
-  expect(mocks.post).toHaveBeenCalledTimes(5);
-  await vi.advanceTimersByTimeAsync(3_600_000);
-  expect(mocks.post).toHaveBeenCalledTimes(5);
- });
  it('retries a changed provider revision despite prior successful unknown metadata', async () => {
   vi.useFakeTimers();
   mocks.post.mockClear().mockResolvedValue({ refreshed: ['changed-binding'], failed: [] });

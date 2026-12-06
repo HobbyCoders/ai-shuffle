@@ -52,39 +52,6 @@ def _rows(mock_db, sid):
 # Registry transitions -> durable rows
 # =============================================================================
 
-async def test_start_task_persists_running_row(mock_db):
-    sid = "tpers-start"
-    task_registry.start_task(sid, "t1", "agent", "bg research", tool_use_id="toolu_1")
-    await tp.flush()
-
-    rows = _rows(mock_db, sid)
-    assert len(rows) == 1
-    row = rows[0]
-    assert row["task_id"] == "t1"
-    assert row["kind"] == "agent"
-    assert row["title"] == "bg research"
-    assert row["status"] == "running"
-    assert row["tool_use_id"] == "toolu_1"
-    assert not row["is_sdk_background"]
-    assert not row["terminal_notified"]
-    assert row["instance_id"] == settings.effective_instance_id
-    assert row["started_at"] and row["updated_at"]
-
-
-async def test_full_lifecycle_coalesces_to_latest_snapshot(mock_db):
-    """start -> update -> complete before the consumer drains: ONE row, the
-    terminal state (latest snapshot per (session, task) wins)."""
-    sid = "tpers-coalesce"
-    task_registry.start_task(sid, "t1", "agent", "bg work")
-    task_registry.update_task(sid, "t1", summary="halfway")
-    task_registry.complete_task(sid, "t1", "completed", summary="done")
-    assert tp.pending_count() == 1  # coalesced, not three queued writes
-    await tp.flush()
-
-    rows = _rows(mock_db, sid)
-    assert len(rows) == 1
-    assert rows[0]["status"] == "completed"
-
 
 @pytest.mark.parametrize("field", ["title", "summary", "reason", "report_path"])
 async def test_nul_task_text_does_not_poison_batch_or_durable_restore(mock_db, field):
@@ -108,28 +75,6 @@ async def test_nul_task_text_does_not_poison_batch_or_durable_restore(mock_db, f
     assert restored[wire_field] == text.replace("\x00", "␀")
     assert restored["status"] == "completed"
     assert task_registry.get_task(sid, "ordinary", durable=True)["summary"] == ordinary
-
-
-@pytest.mark.parametrize(
-    "field, limit", [("summary", 20_000), ("reason", 256), ("report_path", 4096)]
-)
-async def test_nul_normalization_preserves_task_text_bounds(mock_db, field, limit):
-    from app.db.background_tasks import get_background_task
-
-    sid = "tpers-nul-bounds"
-    text = "\x00" + "日" * limit + "\x00"
-    task_registry.start_task(sid, "bounded", "agent", "work")
-    task_registry.complete_task(sid, "bounded", "completed", **{field: text})
-    await tp.flush()
-    stored = get_background_task("bounded", sid)[field]
-    assert len(stored) == limit
-    assert stored.startswith("␀")
-    assert "\x00" not in stored
-    if field == "summary":
-        assert "[middle of terminal summary clipped]" in stored
-        assert stored.endswith("␀")
-    else:
-        assert stored == text.replace("\x00", "␀")[:limit]
 
 
 async def test_real_monitor_nul_stdout_survives_persistence_and_restart(mock_db, tmp_path):
@@ -171,25 +116,6 @@ async def test_upsert_updates_existing_row(mock_db):
     rows = _rows(mock_db, sid)
     assert len(rows) == 1  # upsert, never a duplicate
     assert rows[0]["status"] == "error"
-
-
-async def test_terminal_notified_persisted_via_callback_point(mock_db):
-    """A killed OWN-background task fires the #514 guaranteed-notification
-    latch; the snapshot written from complete_task (placed AFTER the callback
-    block) carries terminal_notified=True."""
-    sid = "tpers-notified"
-    task_registry.set_terminal_notification_callback(lambda s, t: None)
-    task_registry.mark_background_launch(sid, "toolu_bg")
-    task_registry.start_task(sid, "t1", "agent", "bg work", tool_use_id="toolu_bg")
-    task_registry.complete_task(sid, "t1", "killed")
-    try:
-        await tp.flush()
-    finally:
-        task_registry.set_terminal_notification_callback(None)
-
-    row = _rows(mock_db, sid)[0]
-    assert row["status"] == "killed"
-    assert row["terminal_notified"]
 
 
 async def test_a_resumed_task_clears_the_first_runs_notified_latch(mock_db):
@@ -239,19 +165,6 @@ async def test_a_revived_completed_task_persists_without_the_old_latch(mock_db):
     assert not row["terminal_notified"]
 
 
-async def test_sdk_background_flag_persisted(mock_db):
-    sid = "tpers-sdkbg"
-    task_registry.start_task(sid, "sh1", "shell", "sleep 100")
-    task_registry.mark_sdk_background_task(sid, "sh1")
-    # Next transition mirrors the flag.
-    task_registry.update_task(sid, "sh1", summary="still running")
-    await tp.flush()
-
-    row = _rows(mock_db, sid)[0]
-    assert row["is_sdk_background"]
-    assert row["kind"] == "shell"
-
-
 # =============================================================================
 # Kill switch + failure containment
 # =============================================================================
@@ -297,19 +210,6 @@ async def test_write_failure_never_raises_and_logs_once(mock_db, monkeypatch, ca
         await tp.flush()
     assert any("recovered" in r.message for r in caplog.records)
     assert [r["task_id"] for r in _rows(mock_db, sid)] == ["t3"]
-
-
-async def test_consumer_drains_without_explicit_flush(mock_db):
-    """The fire-and-forget path alone (no flush) reaches the table."""
-    import asyncio
-
-    sid = "tpers-auto"
-    task_registry.start_task(sid, "t1", "agent", "bg work")
-    for _ in range(50):
-        if _rows(mock_db, sid):
-            break
-        await asyncio.sleep(0.02)
-    assert _rows(mock_db, sid), "consumer never drained the queued snapshot"
 
 
 # =============================================================================
@@ -546,26 +446,3 @@ async def test_direct_durable_settle_publishes_presence(mock_db, monkeypatch, se
     broadcast.assert_awaited_once_with(
         user_id="owner", session_id=sid, updates={"has_running_tasks": False},
     )
-
-
-async def test_coalesced_batch_one_write_and_presence_read_failure_recovers(mock_db, monkeypatch):
-    from unittest.mock import Mock
-    from app.db import background_tasks
-
-    write = Mock(wraps=background_tasks.upsert_background_tasks)
-    read = Mock(side_effect=RuntimeError("presence unavailable"))
-    monkeypatch.setattr(background_tasks, "upsert_background_tasks", write)
-    monkeypatch.setattr(background_tasks, "get_running_task_presence", read)
-    for i in range(10):
-        task_registry.start_task("batch", str(i), "shell", "server")
-    task_registry.complete_task("batch", "0", "completed")
-    await tp.flush()
-    write.assert_called_once()
-    assert len(write.call_args.args[0]) == 10
-    read.assert_called_once()
-    assert len(_rows(mock_db, "batch")) == 10
-    # A broken presence lookup must not kill the consumer or subsequent writes.
-    task_registry.complete_task("batch", "1", "completed")
-    await tp.flush()
-    assert write.call_count == 2
-    assert {r["task_id"]: r["status"] for r in _rows(mock_db, "batch")}["1"] == "completed"

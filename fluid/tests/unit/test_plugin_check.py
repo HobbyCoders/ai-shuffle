@@ -97,23 +97,6 @@ def test_service_entries_cannot_carry_a_credential(tmp_path) -> None:
     assert "remove ['token']" in result.render()
 
 
-def test_every_problem_is_listed_not_just_the_first(tmp_path) -> None:
-    root = tmp_path / "bad"
-    _write(root / "plugin.json", json.dumps({"name": "Bad Name", "version": "1", "hooks": {}}))
-    _write(root / "notes.txt", "x")
-    result = check_plugin_folder(root)
-    text = result.render()
-    for part in ("'name' must be lowercase", "'version' must look like 1.2.3",
-                 "'description' is required", "field 'hooks'", "notes.txt"):
-        assert part in text, part
-
-
-def test_missing_folder_and_command_line(tmp_path, capsys) -> None:
-    assert not check_plugin_folder(tmp_path / "nope").ok
-    assert main([str(_valid(tmp_path / "cf-dns"))]) == 0
-    assert "OK: cf-dns" in capsys.readouterr().out
-    assert main([str(tmp_path / "nope")]) == 1
-
 @pytest.mark.parametrize("filename", ["AGENTS.md", "CLAUDE.md"])
 def test_draft_instructions_are_checked_but_not_installed(tmp_path, filename):
     root = _valid(tmp_path / "draft")

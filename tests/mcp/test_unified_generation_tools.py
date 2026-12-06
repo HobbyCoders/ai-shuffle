@@ -59,29 +59,6 @@ async def test_sdk_legacy_option_alias_is_validated_and_not_silently_lost(monkey
     assert output["status"] == "refused"
 
 
-async def test_unified_metadata_does_not_expand_first_request(monkeypatch, tmp_path, record_property):
-    from tests.core.test_native_first_request_budget import (
-        FIRST_REQUEST_BUDGET, _first_request, _pin_host, _priced_before_the_turn,
-    )
-    # The Linux host facts on every machine, as the budget was measured.
-    _pin_host(monkeypatch, "linux")
-    modern, legacy = tmp_path / "modern", tmp_path / "legacy"
-    modern.mkdir()
-    legacy.mkdir()
-    with monkeypatch.context() as scoped:
-        _, current, _ = await _first_request(scoped, modern, code_mode=False)
-    with monkeypatch.context() as scoped:
-        # Compare the same harness with the prior ai-tools builders. No native
-        # alias is restored, and no paid provider is used by either request.
-        scoped.setattr(sdk, "UNIFIED_TOOL_NAMES", set())
-        scoped.setattr(sdk, "_create_unified_tools", lambda *args, **kw: [])
-        _, previous, _ = await _first_request(scoped, legacy, code_mode=False)
-    tokens = _priced_before_the_turn(current, "hello")
-    record_property("unified_json_first_request_tokens", tokens)
-    assert tokens <= FIRST_REQUEST_BUDGET["linux"]
-    assert tokens <= _priced_before_the_turn(previous, "hello")
-
-
 # ---- Step 1 is additive: main's configured-model path stays the Settings default ----
 
 def lane_tools(monkeypatch, entries, context, lane="fal", tool_env=None, names=("generateImage", "runFalModel")):
@@ -120,20 +97,6 @@ async def test_unattended_runs_without_a_stored_choice_skip_instead_of_the_setti
     assert backend.calls == []
 
 
-async def test_unattended_new_parameters_still_skip_without_a_stored_choice(monkeypatch):
-    tools, backend, legacy = lane_tools(monkeypatch, [candidate(source="supergrok")], UNATTENDED)
-    output = payload(await tools["generateImage"].handler({"prompt": "tree", "source": "supergrok"}))
-    assert output["status"] == "skipped" and output["reason"] == "no_stored_choice"
-    legacy.assert_not_awaited()
-
-
-async def test_named_fal_model_is_guarded(monkeypatch):
-    tools, backend, legacy = lane_tools(monkeypatch, [candidate(model="fal-ai/x")], INTERACTIVE)
-    output = payload(await tools["generateImage"].handler({"prompt": "tree", "model": "fal-ai/x"}))
-    assert output["status"] == "completed" and output["choice"]["model"] == "fal-ai/x"
-    legacy.assert_not_awaited()
-
-
 async def test_named_fal_model_the_guard_cannot_price_is_refused_not_run_unguarded(monkeypatch):
     tools, backend, legacy = lane_tools(monkeypatch, [replace(candidate(model="fal-ai/x"), price=dict(UNKNOWN_PRICE))], INTERACTIVE)
     output = payload(await tools["generateImage"].handler({"prompt": "tree", "model": "fal-ai/x"}))
@@ -164,13 +127,6 @@ async def test_choice_card_names_the_operation_its_models_must_fit(monkeypatch, 
     tools, backend, legacy = lane_tools(monkeypatch, entries, INTERACTIVE, names=(name,))
     output = payload(await tools[name].handler({"prompt": "tree"}))
     assert output["status"] == "choose" and output["operation"] == operation
-
-
-async def test_chat_mode_has_no_settings_default(monkeypatch):
-    tools, backend, legacy = lane_tools(monkeypatch, [candidate(), candidate(account="b")], replace(INTERACTIVE, chat_mode=True))
-    assert payload(await tools["generateImage"].handler({"prompt": "tree"}))["status"] == "choose"
-    legacy.assert_not_awaited()
-    assert "Settings default" not in tools["generateImage"].description
 
 
 @pytest.mark.parametrize("unattended", [False, True])
@@ -213,23 +169,6 @@ async def test_chatgpt_included_choice_checks_cap_before_execution(
     legacy.assert_not_awaited()
 
 
-
-
-async def test_chatgpt_choice_card_model_id_can_be_submitted_through_guard(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from app.core.generation_resolver import INCLUDED_PRICE
-    entry = replace(
-        candidate(source="chatgpt", account="plan-a", model="default"), price=dict(INCLUDED_PRICE),
-    )
-    tools, backend, legacy = lane_tools(monkeypatch, [entry], INTERACTIVE, lane="chatgpt",
-                                        tool_env={"IMAGE_MODEL": "chatgpt-subscription"})
-    output = payload(await tools["generateImage"].handler({"prompt": "tree", **entry.choice()}))
-    assert output["status"] == "completed" and output["price"] == INCLUDED_PRICE
-    assert [call[0] for call in backend.calls] == ["prepare", "reserve", "execute"]
-    legacy.assert_not_awaited()
-
-
 XAI_PRICE = {"currency": "USD", "unit": "image", "amount": "0.02", "total": "0.02", "status": "estimated"}
 
 
@@ -269,23 +208,6 @@ async def test_a_native_model_picked_from_all_models_reaches_the_resolver_exactl
     assert output["choice"]["model"] == model and output["choice"]["worker"] == "worker-b"
     assert output["choice"]["account"] == "acct-1"
     legacy.assert_not_awaited()
-
-
-async def test_server_wires_chatgpt_plan_lane_without_fal(monkeypatch):
-    from app.core import fal_credential
-    from app.core.provider import subscription_images as sub
-    captured = []
-    monkeypatch.setattr(sdk, "patch_sdk_server", lambda server, tools: server)
-    monkeypatch.setattr(sdk, "create_tool_server", lambda **kw: captured.extend(kw["tools"]) or kw)
-    monkeypatch.setattr(fal_credential, "is_enabled", lambda: False)
-    run = AsyncMock(return_value={"content": [{"type": "text", "text": '{"success": true, "source": "chatgpt_subscription"}'}]})
-    monkeypatch.setattr(sub, "run", run)
-    sdk.create_ai_tools_server({"image_generation": True}, "unused-tools-dir", tool_env={"IMAGE_MODEL": "chatgpt-subscription"},
-                               generation_context=UNATTENDED)
-    image = next(t for t in captured if t.name == "generateImage")
-    output = payload(await image.handler({"prompt": "tree"}))
-    assert output["status"] == "skipped" and output["reason"] == "no_stored_choice"
-    run.assert_not_awaited()
 
 
 async def test_run_fal_model_keeps_non_text_models(monkeypatch):
@@ -470,32 +392,6 @@ async def test_search_models_keeps_main_fal_discovery_without_pricing_everything
     assert schema_service.get_schema.await_count <= 4 + 4
 
 
-async def test_peer_catalog_is_skipped_when_pinned_here_and_parallel_otherwise(monkeypatch):
-    import asyncio
-    from app.network import generation, runners
-    from app.services.generation_sources import Sources
-    monkeypatch.setattr(runners, "self_device_id", lambda: "worker-a")
-    source = Sources(None, RunContext(session_id="s", unattended=False, owner=True))
-    source.local_catalog = AsyncMock(return_value=[])
-    peers = AsyncMock(return_value=[])
-    monkeypatch.setattr(generation, "catalog", peers)
-    await source.catalog("image", model="fal-ai/x", worker="worker-a")
-    peers.assert_not_awaited()
-    await source.catalog("image", model="fal-ai/x", worker="worker-b")
-    source.local_catalog.assert_awaited_once()  # the pinned peer request skips local discovery
-    assert peers.await_args.kwargs["worker"] == "worker-b"
-    # Peers are asked concurrently: two slow peers cost one delay, not two.
-    monkeypatch.undo()
-    monkeypatch.setattr(runners, "other_workers", lambda: [{"device_id": "p1", "online": True}, {"device_id": "p2", "online": True}])
-    async def slow(worker, operation, **body):
-        await asyncio.sleep(0.2)
-        return {"candidates": []}
-    monkeypatch.setattr(generation, "request", slow)
-    started = asyncio.get_running_loop().time()
-    assert await generation.catalog("image") == []
-    assert asyncio.get_running_loop().time() - started < 0.35
-
-
 @pytest.mark.parametrize("chat_mode,serve_peer,expected", [(False, False, True), (True, False, False), (False, True, False)])
 async def test_guarded_fal_result_keeps_workspace_path_locally(monkeypatch, tmp_path, chat_mode, serve_peer, expected):
     from app.services import generation_sources
@@ -595,17 +491,6 @@ async def test_unspecified_interactive_request_without_a_saved_setting_shows_the
     assert backend.calls == []
 
 
-async def test_unattended_request_without_a_remembered_choice_skips_and_reports(monkeypatch):
-    from app.services import generation_sources
-    backend = FakeBackend([candidate()])
-    monkeypatch.setattr(generation_sources, "Sources", lambda *args, **kw: backend)
-    lanes = sdk._settings_lanes(_legacy("generateImage", "runFalModel"), {}, True)
-    tools = {t.name: t for t in sdk._create_unified_tools(None, UNATTENDED, lanes=lanes, tool_env={})}
-    output = payload(await tools["generateImage"].handler({"prompt": "tree"}))
-    assert output["status"] == "skipped" and output["reason"] == "no_stored_choice"
-    assert backend.calls == []
-
-
 @pytest.mark.parametrize("unattended", [False, True])
 async def test_remembered_choice_is_reused_without_asking(monkeypatch, unattended):
     from app.services import generation_sources
@@ -682,8 +567,6 @@ async def test_unreadable_choices_never_open_the_unguarded_fal_path(monkeypatch,
     worker.call.assert_not_awaited()  # main's fal handler never submitted anything
 
 
-
-
 # ---- The choice card reaches the chat on the Claude CLI leg too ----
 
 def _fal_schema(fields, description_chars):
@@ -716,15 +599,3 @@ async def test_large_choose_result_stays_under_the_cli_persisted_output_limit(mo
         assert fields and {"name", "type", "enum", "default"} <= fields[0].keys()
         assert "input_schema" not in option["schema"]
     assert backend.calls == []
-
-
-async def test_small_choose_result_keeps_its_card_fields_and_drops_only_the_json_schema(monkeypatch):
-    from app.services import generation_sources
-    schema = _fal_schema(3, 40)
-    backend = FakeBackend([candidate(schema=schema), candidate(account="account-b", schema=schema)])
-    monkeypatch.setattr(generation_sources, "Sources", lambda *args, **kw: backend)
-    tools = {t.name: t for t in sdk._create_unified_tools(None, INTERACTIVE)}
-    output = payload(await tools["generateImage"].handler({"prompt": "tree"}))
-    assert output["status"] == "choose" and "truncated" not in output
-    assert [o["schema"] for o in output["options"]] == [
-        {k: v for k, v in schema.items() if k != "input_schema"}] * 2

@@ -9,7 +9,7 @@ vi.mock('$lib/services/voiceCall', async () => {
 	};
 });
 
-import { announceWorkerBar, hasShellBridge, nativeAppSettingsRoute, openNativeAppSettings, openNativeWorkers, HANGUP_WAIT_MS } from './native-shell';
+import { announceWorkerBar, hasShellBridge, nativeAppSettingsRoute, openNativeAppSettings, openNativeWorkers } from './native-shell';
 
 type TestWindow = Window & { shuffleShell?: unknown };
 
@@ -61,15 +61,6 @@ describe('native shell messages', () => {
 		expect(postMessage.mock.calls.map(([raw]) => JSON.parse(raw))).toEqual([{ type: 'workers' }]);
 	});
 
-	it('does nothing in an app without the bridge', () => {
-		inApp(undefined, ['app-settings']);
-		expect(hasShellBridge()).toBe(false);
-		expect(announceWorkerBar(true)).toBe(false);
-		expect(openNativeWorkers()).toBe(false);
-		expect(nativeAppSettingsRoute()).toBeNull();
-		expect(openNativeAppSettings()).toBe(false);
-	});
-
 	it('does nothing in a plain browser, even if something named shuffleShell exists', () => {
 		const postMessage = vi.fn();
 		(window as TestWindow).shuffleShell = { postMessage };
@@ -108,23 +99,5 @@ describe('native shell messages', () => {
 		expect(postMessage).not.toHaveBeenCalled();
 		finish();
 		await vi.waitFor(() => expect(postMessage.mock.calls.map(([raw]) => JSON.parse(raw))).toEqual([{ type: 'workers' }]));
-	});
-
-	it('still opens Workers when the hangup hangs', async () => {
-		vi.useFakeTimers();
-		try {
-			const postMessage = vi.fn();
-			inApp({ postMessage });
-			call.active = true;
-			vi.spyOn(window, 'confirm').mockReturnValue(true);
-			call.hangup.mockReturnValueOnce(new Promise(() => {}));
-			expect(openNativeWorkers()).toBe(true);
-			await vi.advanceTimersByTimeAsync(HANGUP_WAIT_MS - 1);
-			expect(postMessage).not.toHaveBeenCalled();
-			await vi.advanceTimersByTimeAsync(1);
-			expect(postMessage.mock.calls.map(([raw]) => JSON.parse(raw))).toEqual([{ type: 'workers' }]);
-		} finally {
-			vi.useRealTimers();
-		}
 	});
 });

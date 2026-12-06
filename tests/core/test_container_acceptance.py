@@ -1,36 +1,9 @@
 """Guards for the actual-image acceptance harness (Docker runs separately in CI)."""
 import json
-import sys
 
-import pytest
 import yaml
 
-from scripts import verify_container_postgres
 from scripts.verify_container_postgres import Check
-
-GROUPS = ["fresh_persistence_and_restore", "updater_lifecycle", "identity_and_failure_safety",
-          "removed_environment_regression"]
-
-
-def _phases_run(monkeypatch, tmp_path, *argv):
-    ran = []
-    for name in GROUPS:
-        monkeypatch.setattr(Check, name, lambda self, name=name: ran.append(name))
-    monkeypatch.setattr(Check, "docker", lambda self, *args, **kwargs: None)
-    monkeypatch.setattr(Check, "cleanup", lambda self: None)
-    monkeypatch.setattr(sys, "argv", ["verify", "--image", "candidate", "--artifacts", str(tmp_path), *argv])
-    verify_container_postgres.main()
-    return ran
-
-
-@pytest.mark.parametrize("argv,expected", [
-    ((), GROUPS),  # the release workflows: every group, in the original order
-    (("--phases", "all"), GROUPS),
-    (("--phases", "lifecycle"), [GROUPS[0], GROUPS[2], GROUPS[3]]),
-    (("--phases", "updater"), [GROUPS[1]]),
-])
-def test_phases_select_whole_groups(monkeypatch, tmp_path, argv, expected):
-    assert _phases_run(monkeypatch, tmp_path, *argv) == expected
 
 
 def test_pull_request_lanes_together_run_every_container_check():

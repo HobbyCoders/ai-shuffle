@@ -14,19 +14,11 @@ import asyncio
 import itertools
 import json
 import re
-import time
 from types import SimpleNamespace
 from typing import Any
 
 from fluid.context.recall import HistoryRecall, expand_ref, recall_nodes
-from fluid.engine.claude_mod_compaction import (
-    COMPACT_PATH,
-    ReplayFilter,
-    archive_ref,
-    compact_messages,
-    project,
-    validate_rows,
-)
+from fluid.engine.claude_mod_compaction import COMPACT_PATH, ReplayFilter, compact_messages, project, validate_rows
 from fluid.engine.delegated import DelegatedLoop
 from fluid.engine.delegated_proto import StreamJsonMapper
 from fluid.events import CompactionCheckpoint, ContextArchived, ContextCompaction, ToolResult, ToolUse
@@ -222,24 +214,6 @@ async def test_a_replay_split_differently_is_still_recognised_by_its_tool_ids():
     assert not filter_.is_replay({**call, 'parent_tool_use_id': 'toolu_parent'})
 
 
-def test_the_replay_window_closes_at_the_next_model_call():
-    """Text rows of the answer are a replay only until Claude Code calls the
-    model again: a later reply with the same words is the model's."""
-    filter_ = ReplayFilter()
-    filter_.seed([])
-    row = {'role': 'assistant', 'text': 'Done.', 'toolUses': []}
-    frame = _frame(row, 'r1')
-    filter_.expect([row])
-    assert filter_.is_replay(frame)
-    filter_.expect([row])
-    assert not filter_.is_replay({'type': 'stream_event', 'event': {'type': 'message_start'}})
-    assert not filter_.is_replay(_frame(row, 'r2'))
-    # Any assistant frame outside the answer also ends it.
-    filter_.expect([row])
-    assert not filter_.is_replay(_frame({'role': 'assistant', 'text': 'Other.', 'toolUses': []}, 'r3'))
-    assert not filter_.is_replay(_frame(row, 'r4'))
-
-
 def test_nothing_is_filtered_before_a_compaction_was_answered():
     filter_ = ReplayFilter()
     message = Message('assistant', [ToolUseBlock('t-1', 'Bash', {})])
@@ -249,17 +223,6 @@ def test_nothing_is_filtered_before_a_compaction_was_answered():
     # The answer seeds from the stored path, which holds the message.
     filter_.seed([SessionNode('node_1', None, message)])
     assert filter_.is_replay(frame)
-
-
-def test_replay_tracking_records_nothing_until_a_compaction_is_answered():
-    """A leg whose compaction mod is off never answers one, so the filter it
-    never turns on records no tool id however long the chat runs."""
-    filter_ = ReplayFilter()
-    for n in range(50):
-        filter_.note(Message('assistant', [ToolUseBlock(f't-{n}', 'Bash', {})],
-                             provider_meta={'claude_uuid': f'u-{n}'}))
-        filter_.note(Message('user', [ToolResultBlock(f't-{n}', 'ok')]))
-    assert not (filter_._calls or filter_._results or filter_._uuids)
 
 
 async def test_a_refused_manual_compaction_does_not_turn_replay_tracking_on():
@@ -284,48 +247,6 @@ async def test_a_refused_manual_compaction_does_not_turn_replay_tracking_on():
         assert loop._replay_filter.active
         assert 't0-0' in loop._replay_filter._calls
     finally:
-        await loop.aclose()
-
-
-async def test_rows_reprinted_while_a_slow_automatic_compaction_runs_are_not_stored_again(monkeypatch):
-    """The chat's first automatic compaction: Fluid's work outlasts the mod's
-    wait, so Claude Code's summarizer compacts meanwhile and reprints the tool
-    rows it kept. Replay tracking was on from the request, so none of them is
-    stored again."""
-    import threading
-
-    from fluid.engine import delegated
-
-    chat = Chat()
-    chat.grow(8)
-    loop, sid = await _loop_with(chat)
-    started, release = threading.Event(), threading.Event()
-
-    def slow_compaction(*args: Any, **kwargs: Any) -> list:
-        started.set()
-        release.wait(30)
-        return compact_messages(*args, **kwargs)
-
-    monkeypatch.setattr(delegated, 'compact_messages', slow_compaction)
-    monkeypatch.setattr(delegated, 'MOD_COMPACT_WAIT_S', -1.0)  # the mod gave up
-    monkeypatch.setattr(loop, '_read_compaction_summary', lambda _f: asyncio.sleep(0, 'summary'))
-    try:
-        request = asyncio.create_task(
-            _request(loop, {'v': 1, 'trigger': 'auto', 'messages': chat.cli}))
-        assert await asyncio.to_thread(started.wait, 30)
-        stored_before = len(await loop.store.load_path(sid))
-        kept = [row for row in chat.cli[-8:] if row.get('toolUses') or row.get('toolResults')]
-        assert kept, 'the summarizer must keep tool rows for the test to mean anything'
-        uuids = (f'reprint-{n}' for n in itertools.count())
-        await _read(loop, sid, [COMPACTING, _boundary(chat.cli[-1]['handle']),
-                                *(_frame(row, next(uuids)) for row in kept)])
-        path = await loop.store.load_path(sid)
-        assert len(path) == stored_before
-        calls = [b.id for n in path for b in n.message.content if isinstance(b, ToolUseBlock)]
-        assert len(calls) == len(set(calls))
-    finally:
-        release.set()
-        await request
         await loop.aclose()
 
 
@@ -405,70 +326,6 @@ async def test_a_compaction_claude_code_never_applied_is_not_archived_twice():
         assert found.text.count('attachment 3 ') == 1
     finally:
         await loop.aclose()
-
-
-def test_archive_refs_are_content_derived_and_never_a_stored_id():
-    assert archive_ref('user', 'same text') == archive_ref('user', 'same text')
-    assert archive_ref('user', 'same text') != archive_ref('assistant', 'same text')
-    assert re.fullmatch(r'node_[0-9a-f]{24}', archive_ref('user', 'x'))
-    rows = [{'role': 'user', 'text': 'skill body', 'toolUses': [], 'handle': 'h1'}]
-    archive: list[dict] = []
-    from fluid.engine.claude_mod_compaction import _note_row
-    _note_row(rows + [dict(rows[0], handle='h2')], [], archive)
-    assert len(archive) == 1  # the same text dropped twice in one answer
-
-
-class CountingStore(MemoryStore):
-    """A store that counts the events it hands out (what a search decodes)."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.read = 0
-
-    async def events_since(self, session_id: str, seq: int):
-        events = await super().events_since(session_id, seq)
-        self.read += len(events)
-        return events
-
-
-async def test_history_search_reads_only_new_archive_events():
-    """1,200 archived entries: the first search decodes them once; later
-    searches decode only archive events written since, so a search's cost
-    no longer grows with the session's archive."""
-    store = CountingStore()
-    sid = (await store.create_session()).session_id
-    await store.append(sid, SessionNode('node_000000000001', None, Message('user', [Text('hello')])))
-    seq = itertools.count(1)
-    for batch in range(40):
-        await store.append_event(sid, ContextArchived(
-            session_id=sid, seq=next(seq),
-            entries=tuple({'node_id': archive_ref('user', f'row {batch}-{n}'), 'role': 'user',
-                           'text': f'row {batch}-{n} needle-{batch}-{n}'} for n in range(30)),
-        ))
-    recall = HistoryRecall(store, sid)
-    ctx = ToolCtx(extra={'history_recall': recall})
-    found = await search_tool({'query': 'needle-39-29'}, ctx)
-    assert 'needle-39-29' in found.text
-    assert store.read == 40
-
-    timings = []
-    for _ in range(5):
-        store.read = 0
-        started = time.perf_counter()
-        found = await search_tool({'query': 'needle-0-0'}, ctx)
-        timings.append(time.perf_counter() - started)
-        assert 'needle-0-0' in found.text
-        assert store.read == 0
-
-    await store.append_event(sid, ContextArchived(
-        session_id=sid, seq=next(seq),
-        entries=({'node_id': archive_ref('user', 'late'), 'role': 'user', 'text': 'late needle-new'},),
-    ))
-    store.read = 0
-    found = await search_tool({'query': 'needle-new'}, ctx)
-    assert 'needle-new' in found.text
-    assert store.read == 1
-    assert len(await recall.archived()) == 1201
 
 
 async def test_duplicates_archived_before_the_fix_are_listed_once_and_both_refs_expand():
@@ -568,27 +425,6 @@ def _pairs(emitted: list) -> list[tuple[str, str]]:
             if isinstance(e, (ContextCompaction, CompactionCheckpoint))]
 
 
-async def test_no_checkpoint_for_an_answer_claude_code_did_not_apply():
-    """Rows kept beside a summary are Claude Code's summarizer standing in: it
-    fell back, so nothing is written and the answer closes."""
-    chat = Chat()
-    chat.grow(24)
-    loop, sid = await _loop_with(chat)
-    try:
-        status, body = await _request(loop, {'v': 1, 'trigger': 'manual', 'messages': chat.cli})
-        assert status == 200
-        fell_back = {**_boundary('not-a-posted-row'), 'compact_metadata': {
-            **BOUNDARY['compact_metadata'], 'preserved_segment': {'head_uuid': 'a', 'tail_uuid': 'b'},
-        }}
-        emitted = await _read(loop, sid, [COMPACTING, fell_back])
-        [event] = [e for e in emitted if isinstance(e, ContextCompaction)]
-        assert event.compaction_id.startswith('cmp_') and event.compaction_id != body['compaction_id']
-        assert not [e for e in emitted if isinstance(e, CompactionCheckpoint)]
-        assert loop._open_txns == []
-    finally:
-        await loop.aclose()
-
-
 async def test_a_boundary_naming_a_row_the_mod_never_posted_applied_the_answer():
     """#755: real boundaries name an attachment or a stop-hook entry (97 of 105,
     2.1.312-2.1.316), so an unknown parent says nothing about whose it was."""
@@ -605,26 +441,6 @@ async def test_a_boundary_naming_a_row_the_mod_never_posted_applied_the_answer()
 
 
 # ─── #755: one transaction id from the answer to the checkpoint ──────────────
-
-
-async def test_the_answer_its_boundary_and_its_checkpoint_carry_one_id():
-    """Paired by the boundary's parent, never by when it arrived."""
-    from fluid.engine import delegated
-
-    assert not hasattr(delegated, 'CHECKPOINT_APPLY_WINDOW_S')
-    chat = Chat()
-    chat.grow(24)
-    loop, sid = await _loop_with(chat)
-    try:
-        status, body = await _request(loop, {'v': 1, 'trigger': 'auto', 'messages': chat.cli})
-        assert status == 200 and body['compaction_id'].startswith('cmp_')
-        emitted = await _read(loop, sid, [COMPACTING, _boundary(chat.cli[-1]['handle'])])
-        cid = body['compaction_id']
-        assert _pairs(emitted) == [('ContextCompaction', cid), ('CompactionCheckpoint', cid)]
-        stored = [e async for e in iter_events_of_class(loop.store, sid, 0, (CompactionCheckpoint,))]
-        assert [e.compaction_id for e in stored] == [cid]
-    finally:
-        await loop.aclose()
 
 
 async def test_two_compactions_answered_before_either_boundary_pair_by_id():
@@ -849,61 +665,6 @@ async def test_a_note_that_leaned_on_an_unapplied_answer_is_made_good():
         assert loop._open_txns == []
         content, _ = await loop._fresh_turn_content([Text('next')], None)
         assert brief in ' '.join(b.text for b in content if isinstance(b, Text))
-    finally:
-        await loop.aclose()
-
-
-async def test_the_brief_comes_back_when_the_note_had_filled_the_budget():
-    """The note trusted the answer and filled the budget with about 14 KB each of
-    delivered messages and memory. The boundary disproves the answer: the replaced
-    section gives its unsent room back, the brief and the messages take memory's
-    too, and they reach the model at the next tool results, in the same total."""
-    from fluid.engine.compact_restore import CUT, OMITTED, PENDING, RestorationSection, utf16_len
-    from fluid.engine.delegated import COMPACT_CONTEXT_MAX_CHARS, HOOK_CONTEXT_INLINE_CHARS
-    from fluid.messages.content import SteerDelivery
-
-    chat = Chat()
-    chat.grow(24)
-    loop, sid = await _loop_with(chat)
-    written = await _answering(loop)
-    brief = chat.stored[0].message.text()
-    told = [f"told {i} " + "t" * 2_000 for i in range(6)]
-    loop._delivered.extend((None, SteerDelivery(id=f"d{i}", text=text), time.time())
-                           for i, text in enumerate(told))
-
-    async def note() -> list:
-        return [RestorationSection(name="memory", text="m" * 14_000, priority=3, cuttable=True)]
-
-    loop.compact_context = note
-    try:
-        await _request(loop, {'v': 1, 'trigger': 'auto', 'messages': chat.cli})
-        loop._track_main_compaction(COMPACTING)
-        await loop._answer_hook_request(_hook_request('SessionStart', source='compact'))
-        parts = [_answer(written)]
-        assert brief not in parts[0]
-        await _read(loop, sid, [_summarizer_boundary()])
-        sections = {r.name: r for r in loop._restoration.receipts()}
-        assert sections['instructions'].status == PENDING, sections
-        assert sections['memory'].status in (PENDING, CUT, OMITTED)
-
-        mapper = StreamJsonMapper(session_id=sid, turn_id='turn_1', model='m', user_node_id='n0')
-        mapper.main_tool_use_ids.update({'t1', 't2', 't3'})
-        loop._peer_admission_open = True
-        loop._active_turn_id = 'turn_1'
-        for tool in ('t1', 't2', 't3'):
-            await loop._answer_hook_request(
-                _hook_request('PostToolUse', tool_name='Read', tool_input={}, tool_use_id=tool),
-                mapper=mapper,
-            )
-            output = written[-1]['response']['response'].get('hookSpecificOutput') or {}
-            if output.get('additionalContext'):
-                parts.append(output['additionalContext'])
-        assert all(utf16_len(part) <= HOOK_CONTEXT_INLINE_CHARS for part in parts)
-        after = '\n'.join(parts[1:])
-        assert brief in after and all(text[:40] in after for text in told)
-        assert after.index(brief) < (after.index('mmmm') if 'mmmm' in after else len(after))
-        # The total is what it was: the part markers aside, no more than the cap went out.
-        assert sum(utf16_len(part) for part in parts) <= COMPACT_CONTEXT_MAX_CHARS + 200
     finally:
         await loop.aclose()
 

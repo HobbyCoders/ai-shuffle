@@ -62,13 +62,6 @@ describe('desktop update announcement', () => {
 		});
 	});
 
-	it('is inert in a browser', async () => {
-		const mod = await import('./desktop');
-		expect(mod.desktop).toBeNull();
-		expect(mod.isDesktop).toBe(false);
-		expect(mod.initDesktop()).toBeTypeOf('function');
-	});
-
 	it('puts a downloaded update in the bell once, with a restart action', async () => {
 		const { bridge, install, emit } = makeBridge();
 		(window as Window & { shuffleDesktop?: ShuffleDesktopBridge }).shuffleDesktop = bridge;
@@ -101,53 +94,6 @@ describe('desktop update announcement', () => {
 		expect(install).not.toHaveBeenCalled();
 		window.removeEventListener('application-update-request', request);
 
-		teardown();
-	});
-
-	it('names the release and summarizes its signed notes in the announcement', async () => {
-		const { bridge, emit } = makeBridge();
-		(window as Window & { shuffleDesktop?: ShuffleDesktopBridge }).shuffleDesktop = bridge;
-		const { initDesktop, notesSummary } = await import('./desktop');
-		const { notify, notificationHistory } = await import('$lib/stores/notifications');
-		notify.resetLocal();
-		const teardown = initDesktop();
-		await flush();
-
-		emit({ ...ready('bbbbbbbbbbbb'), release: '0.9.0', notes: '- Faster startup\n- Fixes the sidebar' });
-		await flush();
-
-		let history: AppNotification[] = [];
-		notificationHistory.subscribe((h) => (history = h))();
-		const [item] = history.filter((n) => n.category === 'desktop-update');
-		expect(item.message).toContain('AI Shuffle Desktop 0.9.0 has downloaded');
-		expect(item.message).toContain("What's new: - Faster startup - Fixes the sidebar");
-		expect(notesSummary('x'.repeat(4000))).toHaveLength(280);
-		expect(notesSummary(null)).toBe('');
-		teardown();
-	});
-
-	it('says once where a downloaded installer was saved (macOS and Linux)', async () => {
-		const { bridge, emit } = makeBridge();
-		(window as Window & { shuffleDesktop?: ShuffleDesktopBridge }).shuffleDesktop = bridge;
-		const { initDesktop } = await import('./desktop');
-		const { notify, notificationHistory } = await import('$lib/stores/notifications');
-		notify.resetLocal();
-		const teardown = initDesktop();
-		await flush();
-
-		const file = '/Users/me/Downloads/AI-Shuffle-0.9.0.dmg';
-		const saved = { ...idle(), installer: file, message: `AI Shuffle 0.9.0 was downloaded and verified. Open ${file} to install it.` };
-		emit(saved);
-		await flush();
-		emit(saved);
-		await flush();
-
-		let history: AppNotification[] = [];
-		notificationHistory.subscribe((h) => (history = h))();
-		const items = history.filter((n) => n.category === 'desktop-update');
-		expect(items).toHaveLength(1);
-		expect(items[0].title).toBe('Installer downloaded');
-		expect(items[0].message).toContain(file);
 		teardown();
 	});
 

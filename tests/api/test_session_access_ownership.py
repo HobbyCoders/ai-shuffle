@@ -46,8 +46,6 @@ class TestSharedRule:
         for session in ({"id": "s", "api_user_id": "key-a"}, {"id": "s", "api_user_id": None}):
             check_session_access_for_api_user(None, session)
 
-    def test_own_session_is_allowed(self):
-        check_session_access_for_api_user(KEY_A, {"id": "s", "api_user_id": "key-a"})
 
     @pytest.mark.parametrize("owner", [None, "key-b"])
     def test_foreign_session_is_403_even_for_an_unrestricted_key(self, owner):

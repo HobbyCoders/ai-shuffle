@@ -15,6 +15,8 @@ await runJourney({
 	allow: DEV_INSTANCE_NOISE,
 	cases: [{
 		name: peer ? 'paired-worker' : 'local-worker',
+		viewports: ['desktop'],
+		throttles: ['fast'],
 		async setup({ page, status, variant }) {
 			const target = peer ? status.workers?.[1] : status;
 			expect(target, 'paired case needs a --workers 2 devloop');

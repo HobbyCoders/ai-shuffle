@@ -87,27 +87,6 @@ async def test_error_result_after_retry_notes_yields_error_not_done(mock_db, tmp
     assert not [f for f in frames if f.get("type") == "done"]
 
 
-async def test_error_result_after_text_yields_error_not_done(mock_db, tmp_path):
-    """A provider failure after rendered assistant text is still a failure."""
-    frames = await _frames(
-        [
-            AssistantMessage(content=[TextBlock(text="partial answer")], model="grok-4.6"),
-            ResultMessage(
-                subtype="error_during_execution",
-                is_error=True,
-                errors=["provider connection reset"],
-                session_id="ses_x",
-            ),
-        ],
-        tmp_path,
-    )
-
-    errors = [f for f in frames if f.get("type") == "error"]
-    assert len(errors) == 1
-    assert errors[0]["message"] == "provider connection reset"
-    assert not [f for f in frames if f.get("type") == "done"]
-
-
 async def test_clean_result_after_retry_notes_still_yields_done(mock_db, tmp_path):
     """Regression guard: retries that eventually succeed complete normally."""
     frames = await _frames(

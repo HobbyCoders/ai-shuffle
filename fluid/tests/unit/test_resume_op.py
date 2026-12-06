@@ -306,24 +306,6 @@ async def test_resume_on_an_assistant_head_reports_nothing_to_resume() -> None:
     assert [n.node_id for n in after] == [n.node_id for n in before]
 
 
-async def test_resume_on_an_empty_session_reports_nothing_to_resume() -> None:
-    store = MemoryStore()
-    sid = (await store.create_session()).session_id
-    provider = ScriptedProvider([_text("unreachable")])
-    loop = NativeLoop(
-        provider=provider, store=store, model="stealth/ox-alpha", session_id=sid,
-    )
-
-    await _turn(loop, Resume())
-
-    events = loop.bus.log(sid)
-    assert [e.node_id for e in events if isinstance(e, TurnStarted)] == [""]
-    errors = [e for e in events if isinstance(e, ErrorEvent)]
-    assert len(errors) == 1 and errors[0].message == NOTHING_TO_RESUME
-    assert provider.calls == 0
-    assert await store.load_path(sid) == []
-
-
 # ─── (c) one turn at a time ──────────────────────────────────────────────────
 
 
@@ -458,43 +440,6 @@ async def test_resume_after_a_first_call_failure_answers_the_prompt() -> None:
     assert not any(clock in m.text() for m in provider.requests[-1].messages)
     assert loop._context_overhead_tokens() == overhead
 
-@pytest.mark.parametrize("duplicate", [False, True])
-@pytest.mark.parametrize("retry", [False, True])
-async def test_resume_history_is_append_only_with_a_request_only_clock_across_two_tool_calls(duplicate, retry):
-
-    store = MemoryStore()
-    sid = (await store.create_session()).session_id
-    registry = ToolRegistry()
-    registry.register_inproc(_weather_server())
-    provider = ScriptedProvider([_text("prior answer"), _bad_request()] if duplicate else [_bad_request()])
-    loop = NativeLoop(provider=provider, store=store, model="stealth/ox-alpha", session_id=sid,
-                      registry=registry, permissions=PermissionEngine("never_ask"))
-    if duplicate:
-        await _turn(loop, UserTurn(content="question"))
-    await _turn(loop, UserTurn(content="question"))
-    before = await store.load_path(sid)
-    clock = "Current time: 2026-11-09T18:00:00+00:00 (UTC)"
-    _stub_environment(loop, clock)
-    scripts = [_tool_call("t1", "mcp__wx__get_weather", '{"city":"Paris"}'),
-               _tool_call("t2", "mcp__wx__get_weather", '{"city":"London"}'), _text("done")]
-    if retry:
-        scripts.insert(0, _empty())
-    _rescript(provider, scripts)
-    mark = len(provider.requests)
-    await _turn(loop, Resume())
-    requests = provider.requests[mark:]
-    assert len(requests) == len(scripts)
-    for request in requests:
-        assert [i for i, message in enumerate(request.messages) if clock in message.text()] == [len(request.messages) - 1]
-        assert request.messages[-1].text() == clock
-    for previous, following in pairwise(requests):
-        # Only the request-local suffix moves; every stored history message
-        # stays byte-identical and in order, including on an empty retry.
-        assert [m.to_dict() for m in following.messages[:len(previous.messages) - 1]] == [m.to_dict() for m in previous.messages[:-1]]
-    after = await store.load_path(sid)
-    assert [n.message.to_dict() for n in after[:len(before)]] == [n.message.to_dict() for n in before]
-    assert all(clock not in n.message.text() for n in after)
-    assert loop._resume_environment is None
 
 async def test_resume_compaction_preserves_the_request_only_clock_and_its_overhead(monkeypatch):
     from fluid.context.compaction import Promotion

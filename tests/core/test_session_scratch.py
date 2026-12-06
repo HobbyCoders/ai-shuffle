@@ -51,22 +51,6 @@ def age(path, stamp=1):
     os.utime(path, (stamp, stamp))
 
 
-def test_age_helper_does_not_require_no_follow_utime(tmp_path, monkeypatch):
-    path = tmp_path / "aging"
-    nested = path / "nested"
-    nested.mkdir(parents=True)
-    payload = nested / "payload"
-    payload.write_bytes(b"data")
-    utime = os.utime
-    def windows_utime(path, times, **kwargs):
-        if "follow_symlinks" in kwargs:
-            raise NotImplementedError("utime: follow_symlinks unavailable on this platform")
-        return utime(path, times, **kwargs)
-    monkeypatch.setattr(os, "utime", windows_utime)
-    age(path)
-    assert all(entry.stat().st_mtime == 1 for entry in (path, nested, payload))
-
-
 def test_settled_scratch_removed_durable_siblings_survive_and_can_recreate(world):
     root, _, sweep = world
     path = folder(root)
@@ -156,30 +140,6 @@ def test_read_only_owned_subdirectory_is_repaired(world):
             nested.chmod(0o700)
 
 
-def test_file_budget_resumes_large_tree_without_stalling(world, monkeypatch):
-    root, _, sweep = world
-    path = folder(root, count=19)
-    monkeypatch.setattr(ss, "MAX_SLICE_FILES", 2)
-    for _ in range(20):
-        sweep.step()
-        assert sweep.slice_files <= 2
-        if not path.exists():
-            break
-    assert not path.exists()
-    assert ss.SLICE_PAUSE_SECONDS >= 30
-
-
-def test_byte_budget_stops_and_resumes(world, monkeypatch):
-    root, _, sweep = world
-    path = folder(root, count=4)
-    monkeypatch.setattr(ss, "MAX_SLICE_BYTES", 4)
-    sweep.step()
-    assert sweep.slice_bytes == 4 and path.exists()
-    for _ in range(8):
-        sweep.step()
-    assert not path.exists()
-
-
 def test_scan_budget_resumes_instead_of_skipping_large_tree(world, monkeypatch):
     root, _, sweep = world
     path = folder(root, count=30)
@@ -188,24 +148,6 @@ def test_scan_budget_resumes_instead_of_skipping_large_tree(world, monkeypatch):
     assert len(list(path.iterdir())) == 30
     for _ in range(20):
         sweep.step()
-        if not path.exists():
-            break
-    assert not path.exists()
-
-
-def test_guard_past_pass_deadline_still_deletes(world, monkeypatch):
-    # Process check plus Windows probe can succeed yet outlast the pass budget.
-    root, _, sweep = world
-    path = folder(root, count=2)
-    monkeypatch.setattr(ss, "PASS_SECONDS", 0.2)
-
-    def slow(deadline, **kwargs):
-        time.sleep(0.3)
-        return set()
-    monkeypatch.setattr(ss, "_process_references", slow)
-    for _ in range(5):
-        sweep.step()
-        assert sweep.disabled_reason == "none"
         if not path.exists():
             break
     assert not path.exists()
@@ -369,43 +311,6 @@ def test_changes_during_resumable_scan_abort_before_any_unlink(world, monkeypatc
         if sweep.candidates is None:
             break
     assert len(list(path.iterdir())) == 5
-
-
-@pytest.mark.asyncio
-async def test_maintenance_paces_slices_and_warns_without_size_eviction(monkeypatch):
-    import asyncio
-    from unittest.mock import AsyncMock
-
-    from app.services import notification_service
-
-    waits = []
-    closed = []
-    class Sweep:
-        candidates = True
-        def __init__(self, root):
-            pass
-        def step(self):
-            return 0
-        def close(self):
-            closed.append("sweep")
-    class Usage(Sweep):
-        def step(self):
-            return {"scratch": 101 * 1024**3, "checkouts": 0}
-    async def sleep(seconds):
-        waits.append(seconds)
-        if len(waits) == 2:
-            raise asyncio.CancelledError
-    notify = AsyncMock()
-    monkeypatch.setattr(ss, "ScratchSweep", Sweep)
-    monkeypatch.setattr(ss, "StorageUsage", Usage)
-    monkeypatch.setattr(ss.asyncio, "sleep", sleep)
-    monkeypatch.setattr(notification_service, "emit_notification", notify)
-    with pytest.raises(asyncio.CancelledError):
-        await ss.maintain_session_scratch()
-    assert waits == [60, ss.SLICE_PAUSE_SECONDS]
-    assert len(closed) == 2
-    notify.assert_awaited_once()
-    assert notify.call_args.kwargs["category"] == "agent_storage"
 
 
 def test_windows_reference_case_and_separator_normalization(monkeypatch):

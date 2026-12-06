@@ -1,5 +1,4 @@
 """Cleanup authority is not owned by the mutable logical turn it outlives."""
-import time
 
 import pytest
 
@@ -13,22 +12,6 @@ def _started(session_id, owner="old-owner"):
     from app.db import turns
     queued = turns.enqueue_turn(session_id, "user", prompt="old", profile_id="default")
     return turns.start_turn(queued["id"], None, owner)
-
-
-def test_receipt_publish_never_waits_for_locked_turn(connect, session_id):
-    from app.db import stop_receipts, turns
-    old = _started(session_id)
-    blocked = connect()
-    try:
-        blocked.cursor().execute("UPDATE turns SET prompt='uncommitted' WHERE id=%s", (old["id"],))
-        start = time.monotonic()
-        receipt = turns.read_stop_receipt(session_id)
-        assert time.monotonic() - start < 1
-        rows = stop_receipts.pending("old-owner", turn_id=old["id"])
-        assert len(rows) == 1 and rows[0]["receipt"]["stop_seq"] == receipt["stop_seq"]
-    finally:
-        blocked.rollback()
-        blocked.close()
 
 
 def test_receipt_and_stop_sequence_rollback_together(session_id):

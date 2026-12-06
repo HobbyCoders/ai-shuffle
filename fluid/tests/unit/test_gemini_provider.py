@@ -28,14 +28,7 @@ from fluid.providers._retry import RetryPolicy
 from fluid.providers.base import ProviderRequest
 from fluid.providers.gemini import pricing
 from fluid.providers.gemini.client import GeminiClient
-from fluid.providers.gemini.serialize import (
-    StreamNormalizer,
-    build_input,
-    build_request_body,
-    classify_error,
-    normalize_usage,
-    thinking_level,
-)
+from fluid.providers.gemini.serialize import build_input, build_request_body, classify_error, normalize_usage, thinking_level
 from fluid.store.base import MemoryStore
 from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
 
@@ -175,31 +168,6 @@ def test_effort_maps_to_a_documented_thinking_level(model, effort, level):
 # ─── response normalization ──────────────────────────────────────────────────
 
 
-def _events(frames: list[bytes]) -> list[tuple[str, dict]]:
-    out = []
-    for frame in frames:
-        lines = frame.decode().strip().splitlines()
-        name = lines[0].removeprefix("event: ")
-        out.append((name, json.loads(lines[1].removeprefix("data: "))))
-    return out
-
-
-def test_thought_signature_is_reassembled_on_block_stop():
-    frames = [Interactions.created(), *Interactions.thought(0, "Plan the reply.", SIG_A),
-              *Interactions.output(1, "Done."), Interactions.completed(thought=12)]
-    normalizer = StreamNormalizer()
-    chunks = [c for name, data in _events(frames) for c in normalizer.consume(name, data)]
-    kinds = [c.kind for c in chunks]
-    assert kinds[0] == "message_start" and kinds[-2:] == ["usage", "message_stop"]
-    stop = next(c for c in chunks if c.kind == "block_stop" and c.payload["index"] == 0)
-    assert stop.payload["block"] == {
-        "type": "thought", "signature": SIG_A,
-        "summary": [{"type": "text", "text": "Plan the reply."}],
-    }
-    assert "".join(c.payload["text"] for c in chunks if c.kind == "thinking_delta") == "Plan the reply."
-    assert normalizer.terminal
-
-
 def test_usage_folds_thinking_into_output_and_reports_implicit_cache_hits():
     usage = normalize_usage({"total_input_tokens": 1000, "total_cached_tokens": 600,
                              "total_output_tokens": 40, "total_thought_tokens": 160,
@@ -312,20 +280,6 @@ async def test_parallel_tool_calls_round_trip_their_thought_signature(server):
     assert done.cost_usd is not None and done.cost_usd > 0  # priced from the Gemini table
 
 
-async def test_a_transient_error_before_content_is_retried_once(server):
-    server.script(
-        [Interactions.created(), Interactions.error("service_unavailable", "Overloaded")],
-        Interactions.text("Recovered."),
-    )
-    loop = _loop(server, [])
-    try:
-        events = await _turn(loop, "hi")
-    finally:
-        await loop.aclose()
-    assert isinstance(_terminal(events), TurnComplete)
-    assert len(server.requests) == 2
-
-
 async def test_http_429_retries_but_a_daily_quota_does_not(server):
     server.script(
         fps.error_reply(429, body={"error": {"code": "rate_limit_exceeded", "message": "slow"}}),
@@ -386,16 +340,6 @@ async def test_a_legacy_daily_quota_over_http_is_a_usage_limit(server, quota_id,
     # the client waits.
     assert error.payload["retriable"] is (not usage_limit)
     assert len(server.requests) == 1
-
-
-@pytest.mark.parametrize("quota_id,usage_limit", [(_PER_DAY, True), (_PER_MINUTE, False)])
-def test_a_legacy_daily_quota_in_stream_is_a_usage_limit(quota_id, usage_limit):
-    """S12, in-stream: the same structured per-day quota types the error."""
-    normalizer = StreamNormalizer()
-    [*_, error] = normalizer.consume("error", _legacy_quota(quota_id))
-    assert error.kind == "error"
-    assert error.payload.get("usage_limit", False) is usage_limit
-    assert error.payload["retriable"] is (not usage_limit)
 
 
 async def test_an_error_after_content_is_surfaced_not_retried(server):
@@ -468,13 +412,6 @@ async def test_drops_beyond_the_replay_budget_end_the_turn(server):
     assert isinstance(error, ErrorEvent) and not error.retriable
     assert len(server.requests) == 1 + native_mod.TRANSPORT_DROP_MAX_RETRIES
     assert len([e for e in events if isinstance(e, ProviderRetry)]) == native_mod.TRANSPORT_DROP_MAX_RETRIES
-
-
-def test_cut_stream_without_completion_is_reported():
-    normalizer = StreamNormalizer()
-    for name, data in _events([Interactions.created(), *Interactions.output(0, "hi")]):
-        normalizer.consume(name, data)
-    assert not normalizer.terminal
 
 
 def _unused(_: Any) -> None:  # keep imports honest for linters

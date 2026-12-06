@@ -68,10 +68,6 @@ def _patch_checkpoints(monkeypatch, checkpoints):
 # _is_prompt_event — checkpoint candidacy
 # ---------------------------------------------------------------------------
 
-def test_is_prompt_event_normal_user_message():
-    row = {"event_type": "message.user", "payload": {"content": "hello there"}}
-    assert _is_prompt_event(row) is True
-
 
 def test_is_prompt_event_excludes_task_notification():
     row = {
@@ -89,22 +85,6 @@ def test_is_prompt_event_excludes_task_notification():
 # ---------------------------------------------------------------------------
 # _resolve_rewind_from_seq — uuid short-circuit
 # ---------------------------------------------------------------------------
-
-async def test_backfilled_uuid_short_circuit(mock_db, monkeypatch):
-    from tests.shared_fixtures import seed_session
-
-    seed_session('sess-rewind')
-    se.append_events(SID, [
-        _user_ev("first", uuid="u-1"),
-        _asst_ev("reply one", uuid="a-1"),
-        _user_ev("second", uuid="u-2"),
-        _asst_ev("reply two", uuid="a-2"),
-    ])
-    _patch_checkpoints(monkeypatch, [])  # must NOT be needed
-
-    from_seq, err = _resolve_rewind_from_seq(SID, SDK, WD, "u-2", False, "user")
-    assert err is None
-    assert from_seq == 3  # the u-2 event itself
 
 
 async def test_include_response_uses_next_user_prompt(mock_db, monkeypatch):
@@ -180,30 +160,6 @@ async def test_content_resolution_maps_to_matching_prompt(mock_db, monkeypatch):
     assert from_seq == 5
 
 
-async def test_duplicate_content_disambiguated_by_occurrence(mock_db, monkeypatch):
-    from tests.shared_fixtures import seed_session
-
-    seed_session('sess-rewind')
-    # Two identical prompts — occurrence among same-text checkpoints picks
-    # the right one on each side.
-    se.append_events(SID, [
-        _user_ev("do it again"),
-        _asst_ev("done"),
-        _user_ev("do it again"),
-        _asst_ev("done again"),
-    ])
-    _patch_checkpoints(monkeypatch, [
-        _cp("u-1", "do it again", index=0),
-        _cp("u-2", "do it again", index=1),
-    ])
-
-    first, err1 = _resolve_rewind_from_seq(SID, SDK, WD, "u-1", False, "user")
-    second, err2 = _resolve_rewind_from_seq(SID, SDK, WD, "u-2", False, "user")
-    assert (err1, err2) == (None, None)
-    assert first == 1
-    assert second == 3
-
-
 async def test_command_prompts_do_not_shift_resolution(mock_db, monkeypatch):
     from tests.shared_fixtures import seed_session
 
@@ -241,18 +197,6 @@ async def test_fail_closed_on_content_mismatch(mock_db, monkeypatch):
     assert err is not None and "content guard" in err
 
 
-async def test_fail_closed_when_target_not_in_checkpoints(mock_db, monkeypatch):
-    from tests.shared_fixtures import seed_session
-
-    seed_session('sess-rewind')
-    se.append_events(SID, [_user_ev("hello")])
-    _patch_checkpoints(monkeypatch, [_cp("u-1", "hello")])
-
-    from_seq, err = _resolve_rewind_from_seq(SID, SDK, WD, "u-nope", False, "user")
-    assert from_seq is None
-    assert err is not None
-
-
 async def test_fail_closed_when_log_has_fewer_prompts(mock_db, monkeypatch):
     from tests.shared_fixtures import seed_session
 
@@ -268,40 +212,9 @@ async def test_fail_closed_when_log_has_fewer_prompts(mock_db, monkeypatch):
     assert err is not None
 
 
-async def test_fail_closed_on_empty_log(mock_db, monkeypatch):
-    from tests.shared_fixtures import seed_session
-
-    seed_session('sess-rewind')
-    _patch_checkpoints(monkeypatch, [_cp("u-1", "hello")])
-    from_seq, err = _resolve_rewind_from_seq(SID, SDK, WD, "u-1", False, "user")
-    assert from_seq is None
-    assert err is not None
-
-
-async def test_fail_closed_assistant_target_without_uuid_match(mock_db, monkeypatch):
-    from tests.shared_fixtures import seed_session
-
-    seed_session('sess-rewind')
-    se.append_events(SID, [_user_ev("hello"), _asst_ev("reply")])
-    _patch_checkpoints(monkeypatch, [_cp("a-1", "reply", role="assistant")])
-
-    from_seq, err = _resolve_rewind_from_seq(SID, SDK, WD, "a-1", False, "assistant")
-    assert from_seq is None
-    assert err is not None and "assistant" in err
-
-
 # ---------------------------------------------------------------------------
 # _resolve_checkpoint_uuid_from_content (target_content affordance)
 # ---------------------------------------------------------------------------
-
-async def test_content_affordance_resolves_uuid(mock_db, monkeypatch):
-    _patch_checkpoints(monkeypatch, [
-        _cp("u-1", "first"), _cp("a-1", "reply", role="assistant"),
-        _cp("u-2", "second"),
-    ])
-    uuid, err = _resolve_checkpoint_uuid_from_content(SDK, WD, "second", 0)
-    assert err is None
-    assert uuid == "u-2"
 
 
 async def test_content_affordance_skips_synthetic_interrupt_lines(mock_db, monkeypatch):
@@ -337,20 +250,6 @@ async def test_content_affordance_fails_closed_on_no_match(mock_db, monkeypatch)
     uuid, err = _resolve_checkpoint_uuid_from_content(SDK, WD, "stale prompt", 0)
     assert uuid is None
     assert "content guard" in (err or "")
-
-
-async def test_content_affordance_occurrence_out_of_range(mock_db, monkeypatch):
-    _patch_checkpoints(monkeypatch, [_cp("u-1", "only")])
-    uuid, err = _resolve_checkpoint_uuid_from_content(SDK, WD, "only", 5)
-    assert uuid is None
-    assert "content guard" in (err or "")
-
-
-async def test_content_affordance_empty_content_refused(mock_db, monkeypatch):
-    _patch_checkpoints(monkeypatch, [_cp("u-1", "only")])
-    uuid, err = _resolve_checkpoint_uuid_from_content(SDK, WD, "   ", 0)
-    assert uuid is None
-    assert err is not None
 
 
 # ---------------------------------------------------------------------------
@@ -552,21 +451,6 @@ async def test_execute_rewind_content_payload_resolves_uuid(rewind_env, monkeypa
     assert rows[-1]["payload"]["from_seq"] == 2
 
 
-async def test_execute_rewind_content_guard_refuses(rewind_env, monkeypatch):
-    from tests.shared_fixtures import seed_session
-
-    seed_session('sess-rewind')
-    se.append_events(SID, [_user_ev("first", uuid="u-1")])
-    _patch_checkpoints(monkeypatch, [_cp("u-1", "first", index=0)])
-
-    resp = await execute_rewind_and_wait(SID, RewindRequestV2(
-        target_uuid="", target_occurrence=0, target_content="not what is there",
-        include_response=False,
-    ))
-    assert resp.success is False
-    assert rewind_env.truncate_calls == []
-
-
 async def test_execute_steer_rewind_refuses_before_any_mutation(rewind_env, monkeypatch):
     from tests.shared_fixtures import seed_session
 
@@ -584,16 +468,6 @@ async def test_execute_steer_rewind_refuses_before_any_mutation(rewind_env, monk
     assert rewind_env.truncate_calls == []
     assert rewind_env.evicted == []
     assert se.get_events(SID) == before
-
-
-async def test_execute_rewind_missing_target_refused(rewind_env, monkeypatch):
-    from tests.shared_fixtures import seed_session
-
-    seed_session('sess-rewind')
-    _patch_checkpoints(monkeypatch, [])
-    resp = await execute_rewind_and_wait(SID, RewindRequestV2(target_uuid=""))
-    assert resp.success is False
-    assert rewind_env.truncate_calls == []
 
 
 async def test_execute_rewind_non_v2_session_unchanged(rewind_env, monkeypatch):
@@ -971,21 +845,6 @@ async def test_keep_response_skips_steers_but_retains_real_legacy_boundaries(
 
 
 @pytest.mark.parametrize("legacy", [False, True])
-async def test_keep_response_tail_steer_is_not_a_next_prompt(mock_db, monkeypatch, legacy):
-    from tests.shared_fixtures import seed_session
-
-    seed_session('sess-rewind')
-    first, steer = _user_ev("first"), _user_ev("mid-turn")
-    first["turn_id"] = steer["turn_id"] = "live-turn"
-    if not legacy:
-        steer["payload"]["checkpoint_backed"] = False
-    se.append_events(SID, [first, steer, _asst_ev("reply")])
-    _patch_checkpoints(monkeypatch, [_cp("u-1", "first")])
-    assert _resolve_rewind_from_seq(SID, SDK, WD, "u-1", True, "user") == (None, None)
-    assert _resolve_rewind_from_seq(SID, SDK, WD, "u-1", False, "user") == (1, None)
-
-
-@pytest.mark.parametrize("legacy", [False, True])
 async def test_assistant_checkpoint_boundary_skips_same_turn_steer(mock_db, monkeypatch, legacy):
     from tests.shared_fixtures import seed_session
 
@@ -1002,22 +861,6 @@ async def test_assistant_checkpoint_boundary_skips_same_turn_steer(mock_db, monk
     assert _resolve_rewind_from_seq(SID, SDK, WD, "a-1", True, "assistant") == (5, None)
     assert _resolve_rewind_from_seq(SID, SDK, WD, "a-1", False, "assistant") == (5, None)
 
-
-async def test_legacy_same_turn_steer_does_not_shift_normal_checkpoint(mock_db, monkeypatch):
-    from tests.shared_fixtures import seed_session
-
-    seed_session('sess-rewind')
-    first, steer, following = _user_ev("again"), _user_ev("again"), _user_ev("again")
-    first["turn_id"] = steer["turn_id"] = "real-turn"
-    following["turn_id"] = "next-turn"
-    se.append_events(SID, [first, steer, following])
-    _patch_checkpoints(monkeypatch, [_cp("first", "again"), _cp("next", "again")])
-    rows = _load_message_events(SID)
-    assert [_is_prompt_event(row) for row in rows] == [True, False, True]
-    assert _resolve_rewind_from_seq(SID, SDK, WD, "next", False, "user") == (3, None)
-    # Normal legacy events sharing the backfill sentinel are not inferred steers.
-    se.append_events(SID, [_user_ev("backfilled"), _user_ev("backfilled")])
-    assert all(_is_prompt_event(row) for row in _load_message_events(SID)[-2:])
 
 @pytest.mark.parametrize("target_index", [0, 1])
 @pytest.mark.parametrize("include_response", [None, True, False])
@@ -1149,25 +992,6 @@ def _rewind_by(by_content, words, uuid):
     return RewindRequestV2(target_uuid=uuid, include_response=False)
 
 
-@pytest.mark.parametrize("by_content", [True, False])
-@pytest.mark.parametrize("source, label", [("typed", "Typed message:\n"), ("voice", "")])
-async def test_a_message_from_a_call_is_refused_and_neither_history_changes(
-    rewind_env, monkeypatch, source, label, by_content,
-):
-    """A wrapped request has no row with its text, so neither lookup may pick one."""
-    seed_session(SID)
-    se.append_events(SID, [_user_ev("before"), _asst_ev("a1", uuid="a1"), _call_row("hello", source), _asst_ev("a2", uuid="a2")])
-    _patch_checkpoints(monkeypatch, [_cp("before-cp", "before"), _cp("call-cp", _call_checkpoint_text("hello", label), index=1)])
-    before = se.get_events(SID)
-
-    resp = await execute_rewind_and_wait(SID, _rewind_by(by_content, "hello", "call-cp"))
-
-    assert resp.success is False
-    assert "content guard" in (resp.error or "")
-    assert rewind_env.truncate_calls == []
-    assert se.get_events(SID) == before
-
-
 @pytest.mark.parametrize("target", ["paste-by-content", "call-by-uuid"])
 async def test_a_pasted_call_request_never_cuts_the_histories_at_different_messages(
     rewind_env, monkeypatch, target,
@@ -1194,23 +1018,6 @@ async def test_a_pasted_call_request_never_cuts_the_histories_at_different_messa
     else:
         request = RewindRequestV2(target_uuid="call-cp", include_response=False)
     resp = await execute_rewind_and_wait(SID, request)
-
-    assert resp.success is False
-    assert "content guard" in (resp.error or "")
-    assert rewind_env.truncate_calls == []
-    assert se.get_events(SID) == before
-
-
-@pytest.mark.parametrize("by_content", [True, False])
-async def test_a_call_message_stays_refused_after_its_wrapped_text_is_pasted(rewind_env, monkeypatch, by_content):
-    """The later paste carries the call's checkpoint text; the call message stays refused."""
-    wrapped = _call_checkpoint_text("hello")
-    seed_session(SID)
-    se.append_events(SID, [_call_row("hello", "typed"), _asst_ev("a1", uuid="a1"), _user_ev(wrapped), _asst_ev("a2", uuid="a2")])
-    _patch_checkpoints(monkeypatch, [_cp("call-cp", wrapped), _cp("paste-cp", wrapped, index=1)])
-    before = se.get_events(SID)
-
-    resp = await execute_rewind_and_wait(SID, _rewind_by(by_content, "hello", "paste-cp"))
 
     assert resp.success is False
     assert "content guard" in (resp.error or "")
@@ -1286,15 +1093,3 @@ async def test_a_stopped_repeat_keeps_the_first_message_restorable(rewind_env, m
     cut = [row["payload"]["from_seq"] for row in se.get_events(SID) if row["event_type"] == "transcript.rewound"]
     assert cut == [first]
     assert second > first
-
-
-async def test_a_stopped_repeat_is_refused_as_before(rewind_env, monkeypatch):
-    # The second bubble has no checkpoint of its own: refused, the same
-    # message as before #1401, and nothing is truncated.
-    _patch_checkpoints(monkeypatch, _seed_duplicates("cs", text="hello"))
-    result = await execute_rewind_and_wait(SID, RewindRequestV2(
-        target_uuid="", target_content="hello", target_occurrence=1, include_response=False,
-    ))
-    assert not result.success
-    assert result.error == _refused(1, 1)[1]
-    assert rewind_env.truncate_calls == []

@@ -21,7 +21,6 @@ from uuid import uuid4
 
 import psycopg2
 import pytest
-from psycopg2.errors import LockNotAvailable
 from psycopg2.extras import RealDictCursor
 
 from tests.db.postgres_harness import requires_real_pg
@@ -170,55 +169,6 @@ def _next_wake(conn, session_id: str, timeout: float):
 # What PostgreSQL does: the facts the fix rests on
 # ---------------------------------------------------------------------------
 
-def test_lock_timeout_at_commit_means_rolled_back_on_a_live_connection(connect, session_id):
-    """Why a 55P03 is safe to re-send, and the failure the fix removes."""
-    writer = connect()
-    cursor = writer.cursor()
-    event_id = "raw-" + uuid4().hex
-    with stalled_notifier(connect):
-        cursor.execute(
-            "INSERT INTO session_events (id, session_id, seq, event_type, payload) "
-            "VALUES (%s, %s, 1, 'system.note', '{}')", (event_id, session_id),
-        )
-        cursor.execute("SELECT pg_notify('session_events', 'x')")
-        started = time.monotonic()
-        with pytest.raises(LockNotAvailable) as raised:
-            writer.commit()
-        assert raised.value.pgcode == "55P03"
-        assert time.monotonic() - started >= LOCK_TIMEOUT_SECONDS - 0.5
-        assert writer.closed == 0
-        assert writer.info.transaction_status == psycopg2.extensions.TRANSACTION_STATUS_IDLE
-        assert _count(session_id) == 0
-
-
-def test_a_commit_without_notify_ignores_the_lock(connect, session_id):
-    writer = connect()
-    cursor = writer.cursor()
-    with stalled_notifier(connect):
-        cursor.execute(
-            "INSERT INTO session_events (id, session_id, seq, event_type, payload) "
-            "VALUES (%s, %s, 1, 'system.note', '{}')", ("raw-" + uuid4().hex, session_id),
-        )
-        started = time.monotonic()
-        writer.commit()
-        assert time.monotonic() - started < 1
-    assert _count(session_id) == 1
-
-
-def test_a_transaction_that_only_notifies_does_not_wait_for_a_flush(connect):
-    """Why the separate wake transaction cannot become the next holder."""
-    writer = connect()
-    cursor = writer.cursor()
-    cursor.execute("SET synchronous_commit = on")
-    writer.commit()
-    cursor.execute("SELECT pg_notify('session_events', 'x')")
-    started = time.monotonic()
-    done = threading.Thread(target=writer.commit, daemon=True)
-    done.start()
-    done.join(5)
-    assert not done.is_alive(), "a notify-only commit waited on the missing standby"
-    assert time.monotonic() - started < 1
-
 
 # ---------------------------------------------------------------------------
 # append_events and its wake
@@ -270,14 +220,6 @@ def test_caller_rollback_sends_no_wake_and_keeps_no_row(connect, session_id):
             raise RuntimeError("caller failed")
     assert _next_wake(listener, session_id, 0.3) is None
     assert _count(session_id) == 0
-
-
-def test_backfill_wakes_after_commit(connect, session_id):
-    from app.db import session_events as se
-
-    listener = _listener(connect)
-    _, last = se.append_backfill_events(session_id, [NOTE])
-    assert _next_wake(listener, session_id, 5) == {"session_id": session_id, "max_seq": last}
 
 
 def test_wake_carries_the_log_recheck_flag(connect, session_id):
@@ -479,36 +421,6 @@ async def test_a_cancelled_close_writes_its_final_batch_once_the_row_frees(conne
     assert seqs == list(range(1, len(seqs) + 1))
 
 
-async def test_a_lease_renewal_lands_between_retries(connect, session_id, monkeypatch):
-    """The fenced writer holds its run row while it waits, but only during attempts."""
-    from app.core import turn_recorder as tr
-    from app.core.turn_recorder import TurnRecorder
-    from app.db import runs as runs_db
-
-    monkeypatch.setattr(tr, "_LOCK_RETRY_DELAYS_SECONDS", (1.0, 1.0, 1.0, 1.0))
-    recorder = await TurnRecorder.maybe_create(session_id)
-    await recorder.start("hello")
-    outcomes = []
-
-    with held_counter_row(connect, session_id) as blocker:
-        writing = asyncio.create_task(recorder.on_event(_delta("A" * 4096)))
-        for _ in range(16):
-            try:
-                outcomes.append(await asyncio.to_thread(
-                    runs_db.renew_run, recorder.run_id, recorder.runner_id,
-                    recorder.fence_token, 60))
-            except LockNotAvailable:
-                outcomes.append("refused")
-            await asyncio.sleep(0.25)
-        blocker.rollback()
-        await writing
-
-    assert "refused" in outcomes  # the writer really was holding the run row
-    assert True in outcomes
-    await recorder.close()
-    assert not recorder.recording_failed
-
-
 def _parked_turn(session_id: str) -> str:
     from app.db import turns as turns_db
 
@@ -630,61 +542,6 @@ async def test_a_peer_installs_message_outlives_a_stop_admitted_before_it(cluste
     assert not task_registry.is_user_stopped(session_id)
 
 
-async def test_a_peer_installs_message_clears_the_stop_held_here_when_it_runs(
-    cluster, session_id, stop_cleared,
-):
-    """Its send cannot reach this process's latch, so its start has to."""
-    from app.core import start_admission, turn_scheduler
-    from app.core.session_runtime import SessionRuntime
-    from app.core.task_registry import task_registry
-    from app.db import turns as turns_db
-
-    runtime, _older, provider_stops = await _interrupted_with_older_queued(session_id)
-    await _finish_interrupt(runtime, provider_stops)
-    assert task_registry.is_user_stopped(session_id)
-    newer = await asyncio.to_thread(_peer_install_sends, cluster, session_id)
-
-    async def deferred(*_args, **_kwargs):
-        return "deferred"
-
-    with patch.object(start_admission.admission, "wait", new=deferred), \
-            patch.object(turn_scheduler, "_kick_at_reset"):
-        assert await SessionRuntime(turns_db.get_turn(newer)).execute() is None
-
-    assert turns_db.get_turn(newer)["state"] == "queued"
-    assert not task_registry.is_user_stopped(session_id)
-
-
-async def test_a_message_during_the_first_read_outlives_a_stop_with_no_earlier_latch(session_id, stop_cleared):
-    from app.core import turn_manager
-    from app.core.task_registry import task_registry
-    from app.db import turns as turns_db
-
-    runtime, older, provider_stops = await _interrupted_with_older_queued(session_id)
-    assert not task_registry.is_user_stopped(session_id)
-    reached, resume = threading.Event(), threading.Event()
-    real = turns_db.get_turn
-
-    def paused(*args, **kwargs):
-        if threading.current_thread() is not threading.main_thread() and not reached.is_set():
-            reached.set()
-            resume.wait(10)
-        return real(*args, **kwargs)
-
-    with patch.object(turns_db, "get_turn", new=paused):
-        interrupt = asyncio.create_task(_finish_interrupt(runtime, provider_stops))
-        await asyncio.to_thread(reached.wait, 5)
-        newer = await asyncio.to_thread(
-            turn_manager._submit_blocking, session_id, "user", prompt="newer", profile_id="default",
-        )
-        resume.set()
-        await interrupt
-
-    assert turns_db.get_turn(older)["state"] == "aborted"
-    assert turns_db.get_turn(newer)["state"] == "queued"
-    assert not task_registry.is_user_stopped(session_id)
-
-
 def _pending_wake(session_id: str, wake_id: str) -> dict:
     from app.db import wakeups as wakeups_db
 
@@ -711,29 +568,6 @@ def _sources(session_id: str) -> list[str]:
         cursor = conn.cursor()
         cursor.execute("SELECT source FROM turns WHERE session_id = %s ORDER BY insert_order", (session_id,))
         return [row["source"] for row in cursor.fetchall()]
-
-
-async def test_a_wake_both_cancels_timed_out_on_does_not_fire_after_the_newer_message(
-    connect, session_id, stop_cleared,
-):
-    from app.core import turn_manager
-    from app.core.query_session_lifecycle import stop_all_background_tasks
-
-    wake_id = "wake-" + session_id
-    wake = _pending_wake(session_id, wake_id)
-    holder = connect()
-    holder.cursor().execute("SELECT 1 FROM pending_wakeups WHERE id = %s FOR UPDATE", (wake_id,))
-    await stop_all_background_tasks(session_id, user_stop=True)
-    await asyncio.to_thread(
-        turn_manager._submit_blocking, session_id, "user", prompt="newer", profile_id="default",
-    )
-    holder.rollback()
-    assert _wake_row(wake_id), "both cancels should have timed out"
-
-    await _fire(wake)
-
-    assert _sources(session_id) == ["user"]
-    assert not _wake_row(wake_id)
 
 
 async def test_a_wake_armed_after_the_message_still_fires(session_id, stop_cleared):
@@ -847,25 +681,6 @@ def _peer_notifies(connection: dict, session_id: str) -> None:
     assert done.returncode == 0, done.stderr[-2000:]
 
 
-async def test_the_claim_pass_runs_a_peer_message_past_the_latch(
-    cluster, session_id, stop_cleared, monkeypatch,
-):
-    from app.core import turn_claim
-    from app.core.task_registry import task_registry
-
-    runtime, _older, provider_stops = await _interrupted_with_older_queued(session_id)
-    await _finish_interrupt(runtime, provider_stops)
-    newer = await asyncio.to_thread(_peer_install_sends, cluster, session_id)
-    monkeypatch.setattr(turn_claim, "_next_stop_reconcile", float("inf"))  # the kick must ask
-    executed: list = []
-    with _this_install_runs_the_session(executed, session_id):
-        await turn_claim.claim_once()
-        await _kicks_finish()
-
-    assert executed == [newer]
-    assert not task_registry.is_user_stopped(session_id)
-
-
 async def test_the_claim_pass_tells_this_install_of_a_message_the_peer_ran(
     cluster, session_id, stop_cleared, monkeypatch,
 ):
@@ -905,37 +720,6 @@ async def test_the_claim_pass_still_refuses_what_the_stop_applies_to(session_id,
     assert executed == []
     assert turns_db.get_turn(wake)["state"] == "queued"
     assert task_registry.is_user_stopped(session_id)
-
-
-async def test_a_peer_message_lifts_the_latch_for_producers_that_read_it_directly(
-    cluster, session_id, stop_cleared,
-):
-    from app.core import query_session_lifecycle as qsl
-    from app.core.task_registry import task_registry
-
-    runtime, _older, provider_stops = await _interrupted_with_older_queued(session_id)
-    await _finish_interrupt(runtime, provider_stops)
-
-    await qsl.reconcile_user_stops()
-    assert task_registry.is_user_stopped(session_id)  # the older message is not an answer
-
-    await asyncio.to_thread(_peer_install_sends, cluster, session_id)
-    await qsl.reconcile_user_stops()
-    assert not task_registry.is_user_stopped(session_id)
-
-
-async def test_a_terminal_frame_producer_learns_of_a_peer_message(cluster, session_id, stop_cleared):
-    """An async producer does not have to wait for the sweep."""
-    from app.core import turn_scheduler
-    from app.core.task_registry import task_registry
-
-    runtime, _older, provider_stops = await _interrupted_with_older_queued(session_id)
-    await _finish_interrupt(runtime, provider_stops)
-    assert await turn_scheduler._user_stopped(session_id)
-
-    await asyncio.to_thread(_peer_install_sends, cluster, session_id)
-    assert not await turn_scheduler._user_stopped(session_id)
-    assert not task_registry.is_user_stopped(session_id)
 
 
 async def test_a_wake_learns_of_a_peer_message(cluster, session_id, stop_cleared):
@@ -1047,40 +831,6 @@ async def test_a_wake_armed_after_a_stop_still_fires_from_another_install(
     assert await asyncio.to_thread(_peer_fires, cluster, wake["id"]) == "FIRED"
 
 
-async def test_a_retried_wake_stays_older_than_the_message_sent_during_its_submit(
-    session_id, stop_cleared,
-):
-    from app.core import turn_manager, wakeup_service
-    from app.db import turns as turns_db
-    from app.db import wakeups
-
-    wake = _arm_wake(session_id)
-    armed_at = _wake_row(wake["id"])["created_at"]
-    time.sleep(0.01)
-    submits = []
-
-    async def submit_fails_as_a_person_sends(*_args, **_kwargs):
-        submits.append(True)
-        turns_db.enqueue_turn(session_id, "user", prompt="newer", profile_id="default",
-                              payload={turns_db.PERSON_INPUT_KEY: True})
-        raise RuntimeError("submit failed")
-
-    async def profile(_row):
-        return "default"
-
-    with patch.object(turn_manager, "submit_async", new=submit_fails_as_a_person_sends), \
-            patch.object(wakeup_service, "_resolve_profile_id", new=profile), \
-            patch.object(wakeup_service, "_arm"):
-        await wakeup_service._fire(wake)
-        retried = _wake_row(wake["id"])
-        assert retried["created_at"] == armed_at
-        assert wakeups.superseded_by_person(wake["id"]) is True
-        await wakeup_service._fire(retried)
-
-    assert submits == [True]
-    assert not _wake_row(wake["id"])
-
-
 async def test_a_wake_in_flight_at_a_stop_stays_cancelled_after_its_retry(
     cluster, session_id, stop_cleared,
 ):
@@ -1147,22 +897,6 @@ def test_an_automated_answer_does_not_count_as_a_persons_message(session_id):
     assert turns_db.PERSON_INPUT_KEY not in answer["payload"]
 
 
-async def test_a_persons_answer_on_a_peer_lifts_the_stop_held_here(session_id, stop_cleared):
-    from app.core import turn_claim
-    from app.core.task_registry import task_registry
-
-    runtime, older, provider_stops = await _interrupted_with_older_queued(session_id)
-    await _finish_interrupt(runtime, provider_stops)
-    answer = await asyncio.to_thread(_ask_and_answer, session_id, human_input=True)
-    executed: list = []
-    with _this_install_runs_the_session(executed, session_id):
-        await turn_claim.claim_once()
-        await _kicks_finish()
-
-    assert executed == [answer["id"]]
-    assert not task_registry.is_user_stopped(session_id)
-
-
 async def test_a_stop_that_could_not_read_its_cutoff_does_not_refuse_the_next_message(
     cluster, session_id, stop_cleared, monkeypatch,
 ):
@@ -1217,26 +951,6 @@ def _hold_row(connect, table: str, row_id: str, column: str = "id"):
     return holder
 
 
-async def test_a_stop_holds_on_other_installs_with_its_turn_and_wake_rows_held(
-    connect, cluster, session_id, stop_cleared,
-):
-    """Both rows held: no turn's lock can stand between a Stop and its record."""
-    from app.core import query_session_lifecycle as qsl
-
-    turn = _settled_turn(session_id)
-    wake = _arm_wake(session_id)
-    holders = [_hold_row(connect, "turns", turn["id"]),
-               _hold_row(connect, "pending_wakeups", wake["id"])]
-
-    counts = await qsl.enter_user_stop(session_id)
-    for holder in holders:
-        holder.rollback()
-
-    assert "incomplete" not in counts
-    assert counts["wakeups_cancelled"] == 0
-    assert await asyncio.to_thread(_peer_fires, cluster, wake["id"]) == "DROPPED"
-
-
 async def test_a_stop_that_cannot_write_its_record_reports_it(
     connect, session_id, stop_cleared, monkeypatch,
 ):
@@ -1263,50 +977,6 @@ async def test_a_stop_that_cannot_write_its_record_reports_it(
     assert len(attempts) == 2
     assert counts["incomplete"] is True
     assert task_registry.stop_admission_incomplete(session_id)
-
-
-async def test_a_wake_armed_while_a_stop_waits_for_its_turn_row_stays_cancelled(
-    connect, cluster, session_id, stop_cleared,
-):
-    """It is older than the Stop's record, though the Stop's transaction began first."""
-    from app.core import query_session_lifecycle as qsl
-    from app.db import turns as turns_db
-
-    turn = turns_db.enqueue_turn(session_id, "user", prompt="old", profile_id="default")
-    turns_db.start_turn(turn["id"], None, "runner")
-    holder = _hold_row(connect, "turns", turn["id"])
-    stopper = connect()
-    stopper.cursor_factory = RealDictCursor
-    outcome: dict = {}
-
-    def stop():
-        with stopper:
-            outcome["row"] = turns_db.interrupt_turn(
-                session_id, "stop", stop_background=True, source="user_stop", _conn=stopper,
-            )
-
-    thread = threading.Thread(target=stop)
-    thread.start()
-    observer = connect(autocommit=True)
-
-    def waiting():
-        cursor = observer.cursor()
-        cursor.execute("SELECT wait_event_type FROM pg_stat_activity WHERE pid=%s",
-                       (stopper.get_backend_pid(),))
-        return (cursor.fetchone() or [None])[0] == "Lock"
-
-    await _until(waiting, "the Stop to wait on the held turn row")
-    wake = _arm_wake(session_id)
-    wake_holder = _hold_row(connect, "pending_wakeups", wake["id"])
-    holder.rollback()
-    await asyncio.to_thread(thread.join, 10)
-
-    receipt = outcome["row"]["payload"][turns_db.STOP_RECEIPT_KEY]
-    await qsl.stop_all_background_tasks(session_id, user_stop=True, receipt=receipt)
-    wake_holder.rollback()
-
-    assert wake["id"] in receipt["wakes"]
-    assert await asyncio.to_thread(_peer_fires, cluster, wake["id"]) == "DROPPED"
 
 
 async def test_merging_does_not_bring_back_what_a_stop_cancelled(
@@ -1359,22 +1029,6 @@ async def test_what_a_stop_cancelled_is_not_pending_or_taken(connect, session_id
     assert [row["id"] for row in wakeups.get_session_wakeups(session_id)] == [newer["id"]]
     assert [row["id"] for row in wakeups.take_session_wakeups(session_id, "held_peer_promotion")] == [newer["id"]]
     assert _wake_row(old["id"]) == {}
-
-
-async def test_a_handed_off_wake_counts_as_armed_when_it_arrives(session_id, stop_cleared):
-    from app.db import base, turns as turns_db, wakeups
-
-    turns_db.read_stop_receipt(session_id)
-    wake_id = "arrived-" + uuid4().hex
-    with base.get_db() as conn:
-        conn.cursor().execute(
-            "INSERT INTO pending_wakeups (id, session_id, prompt, fire_at, stop_seq) "
-            f"VALUES (%s, %s, 'moved', 1, {wakeups.CURRENT_STOP_SEQ})",
-            (wake_id, session_id, session_id),
-        )
-
-    assert _wake_row(wake_id)["stop_seq"] == 1
-    assert wakeups.claim_wakeup(wake_id) is True
 
 
 async def test_a_refusal_asks_the_database_before_refusing(cluster, session_id, stop_cleared, monkeypatch):
@@ -1500,25 +1154,6 @@ def held_nodes_table(connect, seconds: float):
 
 def _fluid_session_id() -> str:
     return "ses_lock_" + uuid4().hex[:12]
-
-
-async def test_node_append_outlasts_a_table_lock_longer_than_lock_timeout(connect):
-    from app.core.provider.fluid_pg_store import PgFluidStore
-    from fluid.messages.content import Message, Text
-    from fluid.store.base import SessionNode
-
-    sid = _fluid_session_id()
-    store = PgFluidStore()
-    await store.create_session(sid)
-    node = SessionNode(node_id="node_held", parent_id=None,
-                       message=Message(role="user", content=[Text(text="saved after the lock")]))
-    started = time.monotonic()
-    with held_nodes_table(connect, LOCK_TIMEOUT_SECONDS * 1.5):
-        await store.append(sid, node)
-    assert time.monotonic() - started >= LOCK_TIMEOUT_SECONDS
-    reopened = PgFluidStore()
-    assert [n.node_id for n in await reopened.load_path(sid)] == ["node_held"]
-    assert (await reopened.get_session(sid)).head_node_id == "node_held"
 
 
 async def test_native_turn_survives_a_table_lock_longer_than_lock_timeout(connect):

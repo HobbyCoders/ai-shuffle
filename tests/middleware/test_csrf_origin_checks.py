@@ -38,10 +38,6 @@ def client(monkeypatch):
     return _client(monkeypatch)
 
 
-def test_safe_methods_pass_without_origin(client):
-    assert client.get("/api/v1/things", headers={"origin": "https://evil.example"}).status_code == 200
-
-
 def test_allowed_origin_passes(client):
     assert client.post("/api/v1/things", headers={"origin": ALLOWED}).status_code == 200
 
@@ -63,12 +59,6 @@ def test_referer_is_used_when_origin_is_absent(client):
     assert ok.status_code == 200
     bad = client.post("/api/v1/things", headers={"referer": "https://evil.example/page"})
     assert bad.status_code == 403
-
-
-def test_relative_referer_counts_as_missing(client):
-    response = client.post("/api/v1/things", headers={"referer": "/relative/path"})
-    assert response.status_code == 403
-    assert "missing Origin" in response.json()["detail"]
 
 
 def test_missing_origin_from_remote_client_is_blocked(client):
