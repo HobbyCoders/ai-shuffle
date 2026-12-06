@@ -165,6 +165,12 @@ def _ids(items: list[Any], key: str) -> set[Any]:
     return {item.get(key) for item in items if isinstance(item, dict)}
 
 
+def _stray_row(row: Any) -> bool:
+    """A row with no tool call or result: thinking, text, a note."""
+    return (isinstance(row, dict) and row.get("role") in ("user", "assistant")
+            and row.get("toolUses") == [] and not row.get("toolResults"))
+
+
 def _tool_groups(rows: list[Any]) -> list[tuple[int, int]]:
     """``[start, end)`` of each tool group: call rows and the result rows that
     answer them, in whatever order the CLI lists them, until no call is open.
@@ -172,7 +178,9 @@ def _tool_groups(rows: list[Any]) -> list[tuple[int, int]]:
     Claude Code runs a tool while it still streams the rest of the message, so
     one parallel group can read call, call, result, call, result, result. No
     model turn can start while a call is open, so every call row seen then is
-    part of the same group.
+    part of the same group. So is a row with no tool block that the CLI lists
+    while a call is open (the model's thinking or text between two calls of
+    the message, a note attached to an early result).
     """
     spans: list[tuple[int, int]] = []
     i = 0
@@ -188,7 +196,7 @@ def _tool_groups(rows: list[Any]) -> list[tuple[int, int]]:
                 pending |= _ids(row["toolUses"], "tool_use_id")
             elif _result_row(row) and _ids(row["toolResults"], "tool_use_id") <= pending:
                 pending -= _ids(row["toolResults"], "tool_use_id")
-            else:
+            elif not _stray_row(row):
                 break
             j += 1
             if not pending:
@@ -202,7 +210,9 @@ def _tool_groups(rows: list[Any]) -> list[tuple[int, int]]:
 def group_tool_calls(rows: Any) -> Any:
     """Each tool group as one block of calls, then its results, in their order.
 
-    The order the model's API request has. Anything else (no list, a group
+    The order the model's API request has: the model's own rows listed while
+    a call was open (thinking, text) go before the calls, and a user row with
+    no result (a note) after the results. Anything else (no list, a group
     that never closes) is returned as it came, for ``validate_rows`` to judge.
     """
     if not isinstance(rows, list):
@@ -210,7 +220,12 @@ def group_tool_calls(rows: Any) -> Any:
     grouped = list(rows)
     for start, end in _tool_groups(rows):
         span = rows[start:end]
-        grouped[start:end] = [r for r in span if _call_row(r)] + [r for r in span if not _call_row(r)]
+        strays = [r for r in span if _stray_row(r)]
+        grouped[start:end] = (
+            [r for r in strays if r["role"] == "assistant"]
+            + [r for r in span if _call_row(r)]
+            + [r for r in span if _result_row(r)]
+            + [r for r in strays if r["role"] == "user"])
     return grouped
 
 
@@ -223,7 +238,15 @@ def validate_rows(rows: Any, *, handles: bool) -> None:
     calls: set[str] = set()
     pending: set[str] = set()
     previous_role: str | None = None
-    for row in rows:
+
+    def unpaired(reason: str) -> ValueError:
+        # Where, without content: enough for a log line to name the shape.
+        kinds = "+".join(k for k, v in (("text", row["text"]), ("calls", row["toolUses"]),
+                                        ("results", row.get("toolResults"))) if v) or "empty"
+        return ValueError(f"{reason} (row {r + 1} of {len(rows)}: {row['role']} {kinds}, "
+                          f"{len(pending)} open)")
+
+    for r, row in enumerate(rows):
         if not isinstance(row, dict) or row.get("role") not in ("user", "assistant"):
             raise ValueError("invalid message role")
         if not isinstance(row.get("text"), str) or not isinstance(row.get("toolUses"), list):
@@ -243,9 +266,9 @@ def validate_rows(rows: Any, *, handles: bool) -> None:
         # user text or new assistant turn inserted before it is complete.
         extending_calls = row["role"] == previous_role == "assistant" and bool(row["toolUses"])
         if pending and not results and not extending_calls:
-            raise ValueError("tool call without adjacent results")
+            raise unpaired("tool call without adjacent results")
         if pending and previous_role == "user" and row["role"] == "assistant":
-            raise ValueError("incomplete tool result group")
+            raise unpaired("incomplete tool result group")
         for result in results:
             if (not isinstance(result, dict) or not isinstance(result.get("text"), str)
                     or type(result.get("isError", False)) is not bool):
@@ -1139,7 +1162,10 @@ def compact_messages(
         report["input_tokens_cut"] = cut_chars // 4
     note = _note_row(dropped, notes, archive)
     final = _alternate(([note] if note else []) + out)
-    validate_rows(final, handles=False)
+    try:
+        validate_rows(final, handles=False)
+    except ValueError as exc:
+        raise ValueError(f"answer: {exc}") from exc  # Fluid's own, not the CLI's rows
     # Answered whenever it would be with every input whole, with the same
     # archive and checkpoint (an earlier cut leaves less to save, and a
     # refusal here would drop both), and also when only the cut makes it
