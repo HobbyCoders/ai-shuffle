@@ -253,6 +253,22 @@ async def test_the_receiving_worker_waits_out_a_slow_fresh_probe(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_the_caller_never_keeps_a_finished_fresh_peer_reply(monkeypatch):
+    """An Unknown from a peer whose probe outran the wait is not reused: the
+    next Refresh asks the peer, which by then has its result."""
+    monkeypatch.setattr(worker_settings, "_directory", rows)
+    monkeypatch.setattr(wsi, "local_status", AsyncMock(return_value=None))
+    replies = [{"outcome": "uncertain"},
+               {"outcome": "ok", "status": {"claude": {"installed": True, "signed_in": True}}}]
+    monkeypatch.setattr(control, "call", AsyncMock(side_effect=replies))
+    first = {w["device_id"]: w for w in (await wsi.snapshot(fresh=True))["workers"]}
+    assert first["peer"]["outcome"] == "uncertain"
+    second = {w["device_id"]: w for w in (await wsi.snapshot(fresh=True))["workers"]}
+    assert second["peer"]["status"]["claude"]["signed_in"] is True
+    assert control.call.await_count == 2
+
+
+@pytest.mark.asyncio
 async def test_a_probe_slower_than_refresh_lands_on_the_next_refresh(monkeypatch):
     """Several saved sign-ins can outlast any wait: the next Refresh joins that
     probe (or takes its result) instead of starting the scan over."""

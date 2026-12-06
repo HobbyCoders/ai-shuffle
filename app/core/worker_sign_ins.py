@@ -386,8 +386,9 @@ async def snapshot(fresh: bool = False) -> dict[str, list[dict[str, Any]]]:
             if fresh:
                 worker_settings._readings.pop(key, None)
                 # Outlasts _remote's own budget, so a slow but valid answer
-                # lands; a page load keeps the short one.
-                result = await worker_settings._cached(key + _FRESH, read_peer, FRESH_TIMEOUT + 2, FRESH_KEEP)
+                # lands; a page load keeps the short one. Shared while in
+                # flight, never kept: the peer keeps its own probe's result.
+                result = await worker_settings._cached(key + _FRESH, read_peer, FRESH_TIMEOUT + 2, 0)
             else:
                 result = await worker_settings._cached(key, read_peer, worker_settings.READ_TIMEOUT)
             result = result or _result("uncertain")
