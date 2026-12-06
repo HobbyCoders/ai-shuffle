@@ -209,6 +209,8 @@ _applying: Dict[str, asyncio.Future] = {}
 _receiving_state: Optional[str] = None
 # Link passes ``sync_pass`` started that have not finished.
 _link_passes: set[asyncio.Task] = set()
+# The catch-up of missing peer files the sync loop started (``_catch_up_files``).
+_file_catch_up: Optional[asyncio.Task] = None
 # A local write or a peer's push woke the sync loop (``_kick``), as opposed to
 # a link pass that finished late. Passes still running may have read their
 # batch before it, so they run once more when they finish.
@@ -1915,7 +1917,7 @@ async def liveness_loop() -> None:
 
 
 async def sync_loop() -> None:
-    global _wake, _sync_client
+    global _wake, _sync_client, _file_catch_up
     _wake = asyncio.Event()
     engine.set_kick(_kick_from_thread)
     async with httpx.AsyncClient(follow_redirects=False) as client:
@@ -1925,13 +1927,55 @@ async def sync_loop() -> None:
             await _sync_passes(client)
         finally:
             _sync_client = None
-            # Link passes still running use this client: end them with the loop.
+            # Link passes still running use this client: end them, and a file
+            # catch-up still running, with the loop.
             passes = list(_link_passes)
+            if _file_catch_up is not None:
+                passes.append(_file_catch_up)
             for task in passes:
                 task.cancel()
             if passes:
                 await asyncio.gather(*passes, return_exceptions=True)
             _link_passes.difference_update(passes)
+            _file_catch_up = None
+
+
+async def _catch_up_files() -> bool:
+    """Fetch a few missing peer files. True when some arrived while the loop waited.
+
+    One catch-up runs at a time and the loop waits ``SYNC_PASS_WAIT_SECONDS``
+    for it, as for a link pass: a holder that stalls on a file does not keep
+    the next pass from the other peers. A catch-up that ends later wakes the
+    loop when it fetched something, so the next one follows.
+    """
+    global _file_catch_up
+    if _file_catch_up is not None and not _file_catch_up.done():
+        return False
+    from app.network import blobs
+    _file_catch_up = task = asyncio.create_task(blobs.fetch_missing(limit=4), name="network-file-catch-up")
+    try:
+        await asyncio.wait([task], timeout=SYNC_PASS_WAIT_SECONDS)
+    except asyncio.CancelledError:
+        task.cancel()
+        raise
+    if not task.done():
+        task.add_done_callback(_files_caught_up)
+        return False
+    return _files_fetched(task)
+
+
+def _files_fetched(task: asyncio.Task) -> bool:
+    if task.cancelled():
+        return False
+    if task.exception() is not None:
+        logger.debug("Peer file catch-up will retry", exc_info=task.exception())
+        return False
+    return bool(task.result())
+
+
+def _files_caught_up(task: asyncio.Task) -> None:
+    if _files_fetched(task) and _wake is not None:
+        _wake.set()
 
 
 async def _sync_passes(client: httpx.AsyncClient) -> None:
@@ -1958,11 +2002,7 @@ async def _sync_passes(client: httpx.AsyncClient) -> None:
         moved = any(r.get("sent") for r in results.values())
         # A push that stopped at its time budget continues at once.
         more = any(r.get("more") for r in results.values())
-        try:
-            from app.network import blobs
-            busy = bool(await blobs.fetch_missing(limit=4)) or busy
-        except Exception:  # noqa: BLE001
-            logger.debug("Peer file catch-up will retry", exc_info=True)
+        busy = await _catch_up_files() or busy
         if busy or moved:
             idle = SYNC_IDLE_SECONDS
         timeout = SYNC_ACTIVE_SECONDS if busy else idle
@@ -2365,8 +2405,10 @@ def reset_for_tests() -> None:
     _pending_wake = None
     _gate_checked_at, _resumed_at = None, 0.0
     engine.set_pending_kick(None)
+    global _file_catch_up
     forget_peers()
     _link_passes.clear()
+    _file_catch_up = None
     lan.reset_for_tests()
     _advertised = None
     with _scan_requests_lock:
