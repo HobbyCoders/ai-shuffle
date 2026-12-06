@@ -299,6 +299,20 @@ def _learning_enabled() -> bool:
     return bool(settings.fluid_continual)
 
 
+def _may_save_waiting_facts() -> bool:
+    """Learning is on for the deployment and by the owner's switch. A switch
+    that cannot be read counts as off here: a saved fact is not unsaved when
+    the switch turns out to be off, while a waiting one is saved by a later
+    sweep."""
+    from app.core import owner_settings
+    if not _learning_enabled():
+        return False
+    try:
+        return owner_settings.learner_enabled(strict=True)
+    except owner_settings.SettingUnreadable:
+        return False
+
+
 def health_due(store, now: float) -> bool:
     from fluid.codemode import memory_health
     checked = float(memory_health.load_state(store).get("checked_at") or 0)
@@ -393,7 +407,7 @@ def sweep_memories(now: float | None = None) -> list[tuple[str, object, dict]]:
             # Learned facts are saved without a review. With learning off
             # (for the deployment, or by the owner's switch) nothing is
             # saved; what waits expires.
-            if _learning_enabled() and learner_enabled():
+            if _may_save_waiting_facts():
                 drained = reflection.drain_inbox(store, now=now)
                 if any(drained.values()):
                     log.info("Saved %d learned facts that waited for review (%d refused by the store)",

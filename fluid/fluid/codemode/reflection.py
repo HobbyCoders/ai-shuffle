@@ -677,14 +677,21 @@ def _preference_rule(body: str, when: str | None) -> str:
     return f"{situation}: {body}"
 
 
+def _wording(text: str) -> str:
+    """``text`` as compared with a saved fact: case, spacing and a closing
+    period aside. Punctuation inside the text stays, unlike
+    :func:`normalize`: ``config/debug.yaml`` and ``config-debug.yaml`` are
+    two facts."""
+    return " ".join(str(text or "").casefold().split()).rstrip(" .")
+
+
 def _already_saved(store: Any, row: dict) -> Any:
-    """The fact that already says ``row`` in its scope, or None. Case,
-    spacing and punctuation aside: two chats that teach the same thing
-    leave one fact."""
-    same = normalize(row["text"])
+    """The fact that already says ``row`` in its scope, or None: two chats
+    that teach the same thing leave one fact."""
+    same = _wording(row["text"])
     scope = row.get("scope") or "global"
     for memory in store.memories():
-        if (memory.scope or "global") == scope and normalize(memory.text) == same:
+        if (memory.scope or "global") == scope and _wording(memory.text) == same:
             return memory
     return None
 

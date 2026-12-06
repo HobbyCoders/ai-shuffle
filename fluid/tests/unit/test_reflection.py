@@ -15,9 +15,9 @@ import json
 import time
 
 import pytest
-
 from fluid.codemode import SkillStore, Synthesizer, reflection
 from fluid.providers.base import StreamChunk
+
 from tests.fixtures.memory_doc import stored_text
 
 pytestmark = pytest.mark.memory_reflection
@@ -549,6 +549,23 @@ def test_the_sweep_does_not_save_a_fact_the_store_already_says(tmp_path):
     assert [m.id for m in store.memories()] == [known.id]
     decided = inbox.decision(row["id"])
     assert decided["status"] == reflection.ACCEPTED and decided["fact_id"] == known.id
+
+
+async def test_facts_that_differ_only_in_punctuation_inside_are_two_facts(tmp_path):
+    # A path is not the same path with another separator.
+    store = SkillStore(tmp_path)
+    store.save_memory("The app reads config/debug.yaml.", scope="global", provenance="session",
+                      durable=True, when="When changing the app's configuration", automatic=True)
+    inbox = reflection.ProposalInbox(store.root)
+    waiting(inbox, kind="project", text="The app reads config-debug.yaml.", session="s1")
+    assert reflection.drain_inbox(store) == {"saved": 1, "refused": 0}
+    assert {m.text for m in store.memories()} == {"The app reads config/debug.yaml.",
+                                                  "The app reads config-debug.yaml."}
+    # Live reflection compares the same way.
+    chat(store, "ses_p", CORRECTION)
+    await learner(store, Scripted('<fact kind="project" scope="global">The app reads config_debug.yaml.</fact>'),
+                  "ses_p").drain()
+    assert len(store.memories()) == 3
 
 
 def test_a_store_that_cannot_be_written_leaves_the_rows_waiting(tmp_path, monkeypatch):

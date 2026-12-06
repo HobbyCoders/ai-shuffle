@@ -28,7 +28,14 @@ class OwnerPolicy(BaseModel):
     learner_enabled: bool = True
 
 
-def _read(name: str):
+class SettingUnreadable(RuntimeError):
+    """An owner setting could not be read (database not ready or down)."""
+
+
+def _read(name: str, *, strict: bool = False):
+    """``strict`` raises :class:`SettingUnreadable` instead of answering the
+    default: for a caller that must not act on a default the owner may have
+    changed."""
     from app.db import database
 
     default = OwnerPolicy.model_fields[name].default
@@ -40,6 +47,8 @@ def _read(name: str):
     except Exception as exc:
         # Startup callers may run before the database is ready. Never print raw
         # database/validation errors: those can contain values or connection data.
+        if strict:
+            raise SettingUnreadable(f"{name} ({type(exc).__name__})") from None
         logger.warning("Could not read owner setting %s (%s); using default", name, type(exc).__name__)
         return default
 
@@ -60,8 +69,8 @@ def learner_daily_calls() -> int:
     return _read("learner_daily_calls")
 
 
-def learner_enabled() -> bool:
-    return _read("learner_enabled")
+def learner_enabled(*, strict: bool = False) -> bool:
+    return _read("learner_enabled", strict=strict)
 
 
 def read() -> OwnerPolicy:

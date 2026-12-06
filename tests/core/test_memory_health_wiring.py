@@ -128,6 +128,31 @@ def test_sweep_saves_nothing_while_the_owner_switched_learning_off(monkeypatch):
     assert [m for m in store.memories() if "6543" in m.text]
 
 
+def test_sweep_saves_nothing_while_the_owner_switch_cannot_be_read(monkeypatch):
+    # The database is down for one sweep: the switch may be off, and a saved
+    # fact is not unsaved later, so the row waits for a sweep that can read it.
+    from fluid.codemode import reflection
+
+    from app.db import database
+    monkeypatch.setattr(settings, "fluid_continual", True)
+    store = fluid_memory.store_for_owner("local")
+    store.save_memory("The user's editor is Helix.", protected=True)
+    now = time.time()
+    _leave_waiting(store, "The staging database listens on port 6543.", now=now)
+
+    def down(name):
+        raise ConnectionError("database is not reachable")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(database, "get_system_setting", down)
+        fluid_memory.sweep_memories(now=now)
+    assert len(reflection.ProposalInbox(store.root).open(now)) == 1
+    assert not [m for m in store.memories() if "6543" in m.text]
+
+    fluid_memory.sweep_memories(now=now + 600)
+    assert [m for m in store.memories() if "6543" in m.text]
+
+
 def test_curation_makes_the_check_due_early(monkeypatch):
     monkeypatch.setattr(settings, "fluid_continual", False)
     store = _owner_store_needing_attention()
