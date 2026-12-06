@@ -1792,7 +1792,7 @@ def test_agent_env_keeps_the_windows_sign_in_in_the_rows_home_and_opens_no_brows
     # Client address and port, server address and port: what sshd sets.
     assert len(env["SSH_CONNECTION"].split()) == 4
     monkeypatch.setattr(sys, "platform", "linux")
-    env = agent_env(home, source={"PATH": "/bin", "SSH_CONNECTION": "10.0.0.1 1 10.0.0.2 22"})
+    env = agent_env(home, source={"PATH": "/bin", "SSH_CONNECTION": "198.51.100.1 1 198.51.100.2 22"})
     assert "SSH_CONNECTION" not in env and "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" not in env
 
 
