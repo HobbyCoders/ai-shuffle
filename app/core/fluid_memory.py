@@ -271,9 +271,17 @@ def learner_daily_calls() -> int:
 
 def learner_enabled() -> bool:
     """The owner's learner switch (owner policy ``learner_enabled``). Off,
-    passes return before any model call; read at pass time."""
+    passes return before any model call; read at pass time.
+
+    A switch that cannot be read (database down) counts as off: what a pass
+    saves is not unsaved when the switch turns out to be off, while a chat
+    that was not read, or a fact left waiting, is picked up once the switch
+    reads on again."""
     from app.core import owner_settings
-    return owner_settings.learner_enabled()
+    try:
+        return owner_settings.learner_enabled(strict=True)
+    except owner_settings.SettingUnreadable:
+        return False
 
 
 def learner_billing(provider_type: str | None, auth_mode: str | None) -> str | None:
@@ -297,20 +305,6 @@ def learner_billing(provider_type: str | None, auth_mode: str | None) -> str | N
 def _learning_enabled() -> bool:
     from app.core.config import settings
     return bool(settings.fluid_continual)
-
-
-def _may_save_waiting_facts() -> bool:
-    """Learning is on for the deployment and by the owner's switch. A switch
-    that cannot be read counts as off here: a saved fact is not unsaved when
-    the switch turns out to be off, while a waiting one is saved by a later
-    sweep."""
-    from app.core import owner_settings
-    if not _learning_enabled():
-        return False
-    try:
-        return owner_settings.learner_enabled(strict=True)
-    except owner_settings.SettingUnreadable:
-        return False
 
 
 def health_due(store, now: float) -> bool:
@@ -407,7 +401,7 @@ def sweep_memories(now: float | None = None) -> list[tuple[str, object, dict]]:
             # Learned facts are saved without a review. With learning off
             # (for the deployment, or by the owner's switch) nothing is
             # saved; what waits expires.
-            if _may_save_waiting_facts():
+            if _learning_enabled() and learner_enabled():
                 drained = reflection.drain_inbox(store, now=now)
                 if any(drained.values()):
                     log.info("Saved %d learned facts that waited for review (%d refused by the store)",

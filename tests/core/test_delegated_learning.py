@@ -520,6 +520,38 @@ async def test_a_switched_off_learner_makes_no_calls(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_a_learner_switch_that_cannot_be_read_makes_no_calls(monkeypatch, tmp_path):
+    """The owner may have switched learning off: while the switch cannot be
+    read, a chat's learner calls no model and saves nothing."""
+    from app.core import owner_settings
+    from app.db import database
+
+    learner = _Learner(monkeypatch)
+    read = database.get_system_setting
+
+    def unreadable(name):
+        if name == owner_settings.PREFIX + "learner_enabled":
+            raise ConnectionError("database is not reachable")
+        return read(name)
+
+    monkeypatch.setattr(database, "get_system_setting", unreadable)
+    assert fluid_memory.learner_enabled() is False
+    store = _store()
+    _seed_backlog(store)
+    run = Run(tmp_path, [[{"op": "text", "text": "Done."}, {"op": "result"}]])
+    async with run:
+        await run.turn("hello")
+        synthesizer = run.adapter.engine._journal._synthesizer
+        if synthesizer is not None and synthesizer._task is not None:
+            await synthesizer._task
+    assert learner.client.requests == [] and learner.built == [] and learner.helper == []
+    assert store._facts.inference_budget().get("calls", 0) == 0
+    # A setting that was never written is not unreadable: learning is on.
+    monkeypatch.setattr(database, "get_system_setting", lambda name: None)
+    assert fluid_memory.learner_enabled() is True
+
+
+@pytest.mark.asyncio
 async def test_the_learner_reports_the_row_its_client_was_built_for(monkeypatch):
     """A chat switches rows while its learner already holds a client: the
     learner still reports the old row, where its calls actually go, so

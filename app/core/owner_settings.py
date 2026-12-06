@@ -48,6 +48,7 @@ def _read(name: str, *, strict: bool = False):
         # Startup callers may run before the database is ready. Never print raw
         # database/validation errors: those can contain values or connection data.
         if strict:
+            logger.warning("Could not read owner setting %s (%s)", name, type(exc).__name__)
             raise SettingUnreadable(f"{name} ({type(exc).__name__})") from None
         logger.warning("Could not read owner setting %s (%s); using default", name, type(exc).__name__)
         return default
