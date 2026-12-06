@@ -34,6 +34,7 @@ import contextlib
 import contextvars
 import json
 import logging
+import os
 import re
 import subprocess
 import threading
@@ -243,6 +244,35 @@ def _supports_auth_status(binary: str, run: Optional[Callable] = None) -> bool:
 _auth_support: dict[tuple[str, Optional[str]], bool] = {}
 
 
+def _env_config_dir(env: dict) -> Optional[str]:
+    """The sign-in folder a ``claude`` run with this env uses: its config dir, else the home's ``.claude``."""
+    named = {name.upper(): value for name, value in env.items()}
+    base = named.get("CLAUDE_CONFIG_DIR")
+    if base:
+        return base
+    home_dir = named.get("HOME") or named.get("USERPROFILE")
+    return os.path.join(home_dir, ".claude") if home_dir else None
+
+
+def _with_config_dir(status: ClaudeCliStatus, env: dict) -> ClaudeCliStatus:
+    """Keep ``config_dir`` only for a sign-in the CLI read from that folder.
+
+    *env* is the environment the probe ran with. A sign-in that came from a
+    token in it (or any method but the CLI's own stored Claude account) was
+    not read from a folder, so the status names none: the file there could be
+    another account's. Otherwise the folder is the one the CLI named, or the
+    one *env* points it at when its answer left that out (older CLIs).
+    """
+    from fluid.tools.child_env import CLAUDE_OAUTH_TOKEN_ENV
+
+    from_env = any(name.upper() == CLAUDE_OAUTH_TOKEN_ENV and value for name, value in env.items())
+    if not status.signed_in or status.auth_method != "claude.ai" or from_env:
+        status.config_dir = None
+    elif not status.config_dir:
+        status.config_dir = _env_config_dir(env)
+    return status
+
+
 def probe(resolver: Optional[Callable[[], str]] = None) -> ClaudeCliStatus:
     """Run the CLI's own status command once, uncached, for the active sign-in. Never raises."""
     from app.core import claude_subscriptions as subscriptions
@@ -258,7 +288,11 @@ def probe(resolver: Optional[Callable[[], str]] = None) -> ClaudeCliStatus:
             except Exception:  # The CLI may not be installed on this peer yet.
                 binary = None
             return ClaudeCliStatus(installed=bool(binary), binary_path=binary, signed_in=False, error=str(exc))
-    return _probe(resolver, None)
+    try:
+        env = _probe_env()
+    except Exception:  # noqa: BLE001 — the probe below reports what went wrong
+        return replace(_probe(resolver, None), config_dir=None)
+    return _with_config_dir(_probe(resolver, lambda argv: _run(argv, env)), env)
 
 
 def probe_home(home_env: dict, resolver: Optional[Callable[[], str]] = None) -> ClaudeCliStatus:
@@ -268,7 +302,7 @@ def probe_home(home_env: dict, resolver: Optional[Callable[[], str]] = None) -> 
     sign-in. This is the only way a saved sign-in's email and plan are read.
     """
     env = _probe_env(home_env)
-    return _probe(resolver, lambda argv: _run(argv, env))
+    return _with_config_dir(_probe(resolver, lambda argv: _run(argv, env)), env)
 
 
 def run_home(args: list[str], home_env: dict) -> subprocess.CompletedProcess:

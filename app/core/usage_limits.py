@@ -787,6 +787,65 @@ class UsageLimitsMonitor:
         if await run_sync(self._persist_observed, due, observed_at):
             await self._broadcast(await run_sync(self._cluster_snapshot))
 
+    def _account_window(self, window_type: str) -> Optional[Dict[str, Any]]:
+        """The newest reading of this window from another device on this Claude account."""
+        from app.core.config import settings
+
+        key = self._current_account_key(probe=False)
+        rows = self._read_cluster_rows(settings.effective_instance_id) if key else None
+        found = [
+            w for row in rows or [] if row.get("account_key") == key
+            for w in row.get("windows") or []
+            if isinstance(w, dict) and w.get("type") == window_type
+        ]
+        return max(found, key=_observed_stamp, default=None)
+
+    def _holds_another_accounts_windows(self) -> bool:
+        """Whether this device's windows were saved under another Claude account.
+
+        True from a sign-in switch until the CLI reports the new account's
+        usage. Read-only.
+        """
+        from app.core.config import settings
+
+        key = self._current_account_key(probe=False)
+        if not key or not self._windows:
+            return False
+        self_id = settings.effective_instance_id
+        own = next((r for r in self._read_cluster_rows(self_id) or [] if r.get("instance_id") == self_id), None)
+        saved = (own or {}).get("account_key")
+        return bool(saved) and saved != key
+
+    async def note_reset_and_broadcast(
+        self, window_types: List[str], resets_at: Optional[Dict[str, Optional[str]]] = None,
+    ) -> None:
+        """A Claude reset refilled these windows: show them unused until the CLI reports again.
+
+        Only windows already on screen are touched: this device's, or one
+        another device on the same Claude account reported (the reset may be
+        used from a device that never ran Claude itself). The 5-hour window
+        restarts with the next request, so its old reset time is dropped;
+        other windows keep theirs unless *resets_at* names a new one.
+
+        Nothing is touched while this device still holds another account's
+        windows (after a sign-in switch): a refill saves the whole row under
+        the current account. The CLI's next usage report replaces them.
+        """
+        await run_sync(self._seed_from_db)
+        if await run_sync(self._holds_another_accounts_windows):
+            return
+        for window_type in dict.fromkeys(window_types):
+            current = next((w for w in self._windows if w.get("type") == window_type), None)
+            if current is None:
+                current = await run_sync(self._account_window, window_type)
+            if current is None:
+                continue
+            if resets_at and window_type in resets_at:
+                at = resets_at[window_type]
+            else:
+                at = None if window_type == "five_hour" else current.get("resets_at")
+            await self.apply_live_event_and_broadcast(window_type, 0.0, at, status="allowed")
+
     async def peer_changed_and_broadcast(self) -> None:
         """A network peer's usage row landed here: show it on every open client."""
         self._cluster_cache = None

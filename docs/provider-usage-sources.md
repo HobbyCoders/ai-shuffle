@@ -120,7 +120,8 @@ key (never the key), so a changed or removed environment key hides it.
 
 Claude usage is still read passively from Claude Code's own live usage
 reports; refresh cannot fetch usage spent outside a running CLI session. The
-app never reads the CLI's sign-in.
+reset controls described under [Claude resets](#claude-resets) are the one
+place the app reads the CLI's sign-in, and they do not feed the usage meters.
 Old readings are labeled "Last reported" with their age, on Claude and on every
 provider row. A passed reset does not prove
 100% remains: the panel retains the last reported percentage and says it awaits
@@ -276,14 +277,84 @@ it (`claude_cli_status.peek()`); a tool read never starts a probe.
 
 ### Claude resets
 
-AI Shuffle has no Claude reset controls. An earlier version read the Claude
-Code CLI's sign-in token to show and claim weekly and 5-hour resets; that was
-removed because Anthropic's terms do not allow third-party apps to collect or
-intermediate Claude.ai session tokens. The Claude subscription's section in
-Settings > Usage links to
-[claude.ai/settings/usage](https://claude.ai/settings/usage) instead.
-`tests/core/test_claude_cli_no_token_access.py` fails if any app or Fluid
-module names the CLI's credentials file or its `claudeAiOauth` token again.
+Claude offers two reset programs, shown in the Claude subscription's section
+of Settings > Usage for the owner while the CLI is signed in:
+
+- **Banked resets** (program `cedar_ember`): grants, each with a count of
+  resets left and a use-by date. A grant is one of four kinds: a weekly reset
+  (clears the weekly limits), a 5-hour reset, a full reset (both), or a Fable
+  reset, which refills the Fable allowance and gives back what Fable used on
+  the weekly limit without resetting the whole week. The kind is the grant's
+  `type`, except that a grant with `gives_back_weekly` is a Fable reset
+  whatever type it declares, as the CLI groups them.
+- **The 5-hour reset** (program `juniper_tide`): clears the current 5-hour
+  window a set number of times a week, only at the 5-hour limit. It counts
+  against the weekly limit.
+
+The CLI's own `/limit-reset` command is interactive only: it has no headless
+or control-request form (checked on CLI 2.1.337), so the app cannot ask the
+CLI to list or use a reset. The app makes the CLI's two calls itself instead.
+
+The worker routes are `GET /api/v1/usage/claude/resets` (both programs),
+`POST /api/v1/usage/claude/resets/weekly` with `grant_id` and
+`idempotency_key` (any banked grant, whatever its kind), and
+`POST /api/v1/usage/claude/resets/session`. Upstream, status comes from
+`GET https://api.anthropic.com/api/oauth/usage` and claims go to
+`POST https://api.anthropic.com/api/organizations/{org}/reset_rate_limits`,
+the same calls the Claude Code CLI makes. These endpoints are unofficial and
+subscription-specific, like the Codex and SuperGrok reset readers.
+
+Credential policy:
+
+- The organization ID comes from `claude auth status` and stays on the worker.
+- The access token is read from the CLI's own credentials file only when the
+  owner opens Settings > Usage, presses refresh, or confirms a reset. It is never
+  refreshed, written, cached, logged or returned to the browser, and it is
+  sent only to `api.anthropic.com`.
+- An agent preview (the browser tools' preview cookie) is refused on all three
+  routes before the CLI is asked anything, so it cannot make the worker read
+  the token.
+- The token is read from the folder the status probe verified: the one the CLI
+  names, else the one the probe ran against. With several saved sign-ins the
+  worker's own folder may be another account's, so there is no fallback to it.
+- Only the CLI's own stored Claude account sign-in counts. When the CLI is
+  signed in another way (a `CLAUDE_CODE_OAUTH_TOKEN` in the worker's
+  environment, an API key helper, a third-party provider, or an older CLI
+  that does not say), the status names no folder and the routes answer 409:
+  the file in the folder could belong to a different account.
+- Every reset request asks the CLI for its sign-in afresh instead of using the
+  cached status, so the account, the folder and the organization all describe
+  the sign-in on disk at that moment.
+- The status answer names the sign-in it was read with: its email, its
+  organization's name, and an account key (the same opaque hash of the
+  organization ID and the email that usage rows carry). The page names that
+  account on Use and in the confirm, adding the organization when its name
+  says more than the email, and closes an open confirm when a refresh lists
+  another account's resets. A claim sends the key back; when the CLI is
+  signed in to another account by then, or to another organization under the
+  same email, the worker answers 409 before reading the token. Two accounts
+  can hold a grant with the same id, so without this a claim could spend the
+  other account's reset.
+- After a reset the refilled windows are saved under the account that used
+  it. While this device still holds readings from a previous sign-in (after a
+  switch, until the CLI reports the new account's usage), the reset leaves
+  the meters alone rather than save those readings under the new account.
+- An expired or missing token answers 409 with "run a Claude turn", which lets
+  the CLI refresh its own sign-in. On macOS the CLI keeps its token in the
+  Keychain, which the app does not read, so resets are unavailable there.
+- `tests/core/test_claude_cli_no_token_access.py` fails if any other module
+  names the credentials file, the token or those endpoints, and if any module
+  but the usage API module calls the token reader.
+
+An earlier version of these controls was removed because Anthropic's terms
+restrict third-party apps collecting or intermediating Claude.ai sign-in
+tokens. They were restored on the owner's decision with the policy above;
+whether Anthropic supports this use is not established (see
+[Documentation and remaining acceptance](#documentation-and-remaining-acceptance)).
+
+A banked claim reuses its idempotency key on retry, so an ambiguous failure
+cannot spend a second reset. After a successful reset the app refills only the
+windows the panel already shows, and the next CLI report replaces them.
 
 ### Claude API key
 

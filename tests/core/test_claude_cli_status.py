@@ -23,7 +23,7 @@ class FakeCli:
         # ``auth status --text``: None answers like the plain command.
         self.text_out, self.text_code = text_out, text_code
 
-    def __call__(self, argv):
+    def __call__(self, argv, env=None):
         self.calls.append(argv[1:])
         if argv[1:] == ["--version"]:
             return _done(argv, self.version + "\n")
@@ -133,7 +133,7 @@ def test_timeout(fake, monkeypatch):
     cli = fake()
     real = cli.__call__
 
-    def slow(argv):
+    def slow(argv, env=None):
         if argv[1:3] == ["auth", "status"]:
             raise subprocess.TimeoutExpired(argv, 15)
         return real(argv)
@@ -187,6 +187,56 @@ def test_probe_home_asks_about_that_folder_only(monkeypatch):
     assert status.signed_in is True and status.email == "second@example.com" and status.plan == "max"
     assert set(folders) == {"/data/claude-logins/0123456789abcdef"}
     assert cs.peek() is None  # the shared cache keeps describing the active sign-in
+    # This CLI answer names no folder: the status still says which one was read.
+    assert status.config_dir == "/data/claude-logins/0123456789abcdef"
+
+
+def test_probe_home_names_the_stock_folder_not_the_workers(monkeypatch, tmp_path):
+    """The default sign-in is read from the home's folder even when the worker's
+    own config dir points at another sign-in."""
+    cli = FakeCli(status_out=json.dumps({"loggedIn": True, "authMethod": "claude.ai"}))
+    monkeypatch.setattr(cs, "_run", lambda argv, env=None: cli(argv))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "another-sign-in"))
+    cs._auth_support.clear()
+    status = cs.probe_home({}, resolver=lambda: "/home/appuser/.local/bin/claude")
+    assert status.config_dir == str(tmp_path / ".claude")
+
+
+def test_probe_keeps_the_folder_the_cli_names(monkeypatch):
+    cli = FakeCli(status_out=json.dumps({"loggedIn": True, "authMethod": "claude.ai",
+                                         "configDirectory": "/named/by/cli"}))
+    monkeypatch.setattr(cs, "_run", lambda argv, env=None: cli(argv))
+    cs._auth_support.clear()
+    status = cs.probe_home({"CLAUDE_CONFIG_DIR": "/data/claude-logins/0123456789abcdef"},
+                           resolver=lambda: "/home/appuser/.local/bin/claude")
+    assert status.config_dir == "/named/by/cli"
+
+
+def test_probe_names_no_folder_for_a_sign_in_from_the_environment(fake, monkeypatch, tmp_path):
+    """The host's token signs the CLI in as one account while the folder on
+    disk holds another: the status must not point the resets at that folder."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "host-oauth")
+    for answer in ({"loggedIn": True, "authMethod": "oauth_token"},
+                   {"loggedIn": True, "authMethod": "claude.ai"},
+                   {"loggedIn": True, "authMethod": "claude.ai", "configDirectory": str(tmp_path / ".claude")}):
+        fake(status_out=json.dumps(answer))
+        status = _probe()
+        assert status.signed_in is True and status.config_dir is None
+
+
+def test_probe_names_no_folder_for_another_sign_in_method(fake, monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+    fake(status_out=json.dumps({"loggedIn": True, "authMethod": "oauth_token",
+                                "configDirectory": str(tmp_path / ".claude")}))
+    assert _probe().config_dir is None
+    # An older CLI's text answer names no method, so no folder either.
+    fake(json_flag=False, status_out="Login method: Claude Max account\nEmail: me@example.com\n")
+    assert _probe().config_dir is None
+    fake(status_out=json.dumps({"loggedIn": True, "authMethod": "claude.ai"}))
+    assert _probe().config_dir == str(tmp_path / ".claude")
 
 
 @pytest.mark.parametrize("selection", ["legacy", "shared-extra", "shared-default"])

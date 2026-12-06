@@ -168,7 +168,8 @@ it('tells two same-plan subscriptions apart by email: heading, Use and search', 
 	expect(within(second).getAllByRole('button', { name: /^Use .* on .*b@example\.com$/ }).length).toBeGreaterThan(0);
 
 	// Search keeps one "Banked resets" per account (it drops same title + where).
-	const hits = query('banked resets', searchSource());
+	// (The Claude subscription's own "Resets" result matches the words too.)
+	const hits = query('banked resets', searchSource()).filter((h) => h.title === 'Banked resets');
 	expect(hits.map((h) => h.target.anchor)).toEqual([usageAnchor('mp:gpt-a'), usageAnchor('mp:gpt-b')]);
 	expect(hits.map((h) => h.where)).toEqual([
 		expect.stringContaining('a@example.com'),
@@ -267,6 +268,71 @@ it.each([
 	expect(within(sec()).queryByRole('button', { name: /^Use/ })).toBeNull();
 });
 
+const claudeResets = {
+	account_email: 'owner@example.com',
+	weekly: {
+		eligible: true,
+		ineligible_reason: null,
+		at_limit: true,
+		exhausted: ['seven_day'],
+		grants: [
+			{
+				id: 'launch',
+				label: 'Launch bonus',
+				resets_total: 1,
+				resets_left: 1,
+				starts_at: null,
+				ends_at: null,
+				clears: ['seven_day'],
+				kind: 'weekly',
+				gives_back_weekly: false,
+				paused: false,
+				usable_now: true,
+				use_requires_limit: true,
+				blocking: []
+			}
+		],
+		next_grant_id: 'launch',
+		weekly_resets_at: null,
+		cooldown_until: null
+	},
+	session: null
+};
+const claudeSection = () => document.querySelector<HTMLElement>('section[data-setting-anchor^="usage.account.claude"]')!;
+
+it('the Claude subscription lists its resets, and Use names the account it spends', async () => {
+	worker = fakeWorker({ rows: [] }, { 'GET /usage/claude/resets': () => claudeResets });
+	vi.stubGlobal('fetch', worker.fetch);
+	await page();
+	await waitFor(() => expect(within(claudeSection()).getByText('Launch bonus')).toBeTruthy());
+	expect(within(claudeSection()).getByRole('heading', { name: /^Resets/, level: 3 })).toBeTruthy();
+	await fireEvent.click(within(claudeSection()).getByRole('button', { name: /^Use Launch bonus on Claude .*subscription · owner@example\.com$/ }));
+	expect(within(claudeSection()).getByRole('status').textContent).toMatch(/^Use on Claude .*subscription · owner@example\.com\? Can’t be undone$/);
+	expect(worker.calls.filter((c) => c.method === 'POST' && c.path.includes('/usage/claude/resets'))).toEqual([]);
+});
+
+it('a Claude sign-in replaced by another reads the new one’s resets afresh', async () => {
+	let failResets = false;
+	worker = fakeWorker({ rows: [] }, {
+		'GET /usage/claude/resets': () => {
+			if (failResets) throw { status: 502, detail: 'Upstream unavailable' };
+			return claudeResets;
+		}
+	});
+	vi.stubGlobal('fetch', worker.fetch);
+	await page();
+	const reads = () => worker.sent('GET', '/usage/claude/resets');
+	await waitFor(() => expect(within(claudeSection()).getByRole('button', { name: /^Use/ })).toBeTruthy());
+	expect(reads()).toHaveLength(1);
+	failResets = true;
+	worker.state.claude = claudeSummary({ cli: { ...claudeSummary().cli, email: 'other@example.com' } });
+	resourceSync.invalidate(['settings']);
+	await waitFor(() => expect(within(claudeSection()).getByText('Could not load resets')).toBeTruthy());
+	expect(reads()).toHaveLength(2);
+	expect(within(claudeSection()).queryByRole('button', { name: /^Use/ })).toBeNull();
+	expect(within(claudeSection()).queryByText('Launch bonus')).toBeNull();
+});
+
 it('during Claude sign-in recovery the selected saved sign-in owns the section its pane links to', async () => {
 	worker = fakeWorker({
 		rows: [],
@@ -303,4 +369,6 @@ it('search finds each account and what it reports on the Usage page', async () =
 	expect(routerHits.every((i) => i.target.category === 'usage')).toBe(true);
 	expect(items.some((i) => i.target.anchor === usageAnchor('mp:p1'))).toBe(false);
 	expect(items.some((i) => i.title === 'Plan windows' && i.where.startsWith('Usage, '))).toBe(true);
+	const resets = query('claude reset', items).filter((i) => i.title === 'Resets');
+	expect(resets.map((i) => i.target.anchor)).toEqual([expect.stringMatching(/^usage\.account\.claude/)]);
 });

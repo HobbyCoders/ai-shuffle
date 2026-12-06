@@ -1,8 +1,8 @@
 <script lang="ts">
 	/**
 	 * Settings > Usage, the provider half: one section per connected account
-	 * that reports usage (the Claude subscription's plan windows and unattended
-	 * turns, ChatGPT / SuperGrok allowances and banked resets, OpenRouter and
+	 * that reports usage (the Claude subscription's plan windows, unattended
+	 * turns and resets, ChatGPT / SuperGrok allowances and banked resets, OpenRouter and
 	 * xAI credit, the Antigravity quota, the fal.ai balance).
 	 */
 	import { onMount } from 'svelte';
@@ -62,7 +62,7 @@
 {#each accounts as a (a.credential.item)}
 	<ProviderUsageSection account={a} anchor={usageAnchor(a.credential.item)}>
 		{#if a.kind === 'claude'}
-			<ClaudeUsage />
+			<ClaudeUsage name={a.title} />
 		{:else if a.kind === 'subscription' && a.credential.row}
 			{#key a.credential.row.id}<SubscriptionUsage row={a.credential.row} account={usageLabel(a)} />{/key}
 		{:else if a.kind === 'key' && a.credential.row}
