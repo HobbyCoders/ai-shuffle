@@ -33,7 +33,11 @@
 	// tab can see A replaced by B directly). Reconnecting keeps the row id, so
 	// this stays mounted. Each later sign-in starts from an empty inventory,
 	// so a failed read never leaves the previous account's credits usable.
-	const signIn = $derived(signedIn ? `${row.codex_account_id ?? ''}\u0000${row.account_email ?? ''}` : null);
+	// catalog_binding fingerprints the account id, or the token when the
+	// sign-in has none, so a switch is seen even without an id or email.
+	const signIn = $derived(
+		signedIn ? [row.codex_account_id, row.account_email, row.catalog_binding].map((v) => v ?? '').join('\u0000') : null
+	);
 	let lastSignIn: string | null = null;
 	let sessions = 0;
 	$effect(() => {

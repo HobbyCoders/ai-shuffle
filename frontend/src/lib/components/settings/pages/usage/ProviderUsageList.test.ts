@@ -245,9 +245,12 @@ it('a reconnect whose reset read fails shows the error, not the previous sign-in
 	expect(within(sec()).queryByRole('button', { name: /^Use/ })).toBeNull();
 });
 
-it('a signed-in account replaced directly by another (no expired state seen) reads the new one’s resets afresh', async () => {
+it.each([
+	['account id and email', { codex_account_id: 'acct-a', account_email: 'a@example.com' }, { codex_account_id: 'acct-b', account_email: 'b@example.com' }],
+	['only the credential binding (no id or email)', { codex_account_id: null, account_email: null, catalog_binding: 'v2:s:aaa' }, { codex_account_id: null, account_email: null, catalog_binding: 'v2:s:bbb' }]
+])('a signed-in account replaced directly by another, told apart by %s, reads the new one’s resets afresh', async (_how, a, b) => {
 	let failInventory = false;
-	worker = fakeWorker({ rows: [chatgptRow({ codex_account_id: 'acct-a', account_email: 'a@example.com' })] }, {
+	worker = fakeWorker({ rows: [chatgptRow(a)] }, {
 		'GET /model-providers/:id/codex/rate-limit-reset-credits': () => {
 			if (failInventory) throw { status: 502, detail: 'Upstream unavailable' };
 			return availableCredit;
@@ -258,7 +261,7 @@ it('a signed-in account replaced directly by another (no expired state seen) rea
 	const sec = () => section(`mp:${chatgptRow().id}`)!;
 	await waitFor(() => expect(within(sec()).getByRole('button', { name: /^Use/ })).toBeTruthy());
 	failInventory = true;
-	worker.state.rows = [chatgptRow({ codex_account_id: 'acct-b', account_email: 'b@example.com' })];
+	worker.state.rows = [chatgptRow(b)];
 	resourceSync.invalidate(['settings']);
 	await waitFor(() => expect(within(sec()).getByText('Could not load resets')).toBeTruthy());
 	expect(within(sec()).queryByRole('button', { name: /^Use/ })).toBeNull();
