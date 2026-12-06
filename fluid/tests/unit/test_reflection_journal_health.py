@@ -186,6 +186,27 @@ def test_a_learner_that_only_finds_quiet_chats_has_run(tmp_path):
     assert learner["detail"]["passes_7d"] == 0 and learner["detail"]["chats_without_signal_7d"] == 20
 
 
+def test_weeks_of_quiet_chats_are_not_a_learner_that_saves_nothing(tmp_path):
+    """Past 14 days too: every chat was read and none had anything to learn
+    from, so there is nothing for the owner to look at."""
+    now = MIDDAY
+    store = SkillStore(tmp_path)
+    store.journal_context(session_id="ses_now")
+    for i in range(30):
+        store.journal_append({"kind": "user", "text": f"task {i}", "ts": now - 3600})
+    write_log(store, [looked(now - DAY * (i + 1), f"ses_quiet_{i}") for i in range(20)])
+
+    learner = learner_signal(memory_health.check(store, now=now))
+
+    assert learner["state"] == "healthy", learner["reason"]
+    assert learner["detail"]["passes_7d"] == 0
+
+    # A learner that ran on chats with something to learn and still saved
+    # nothing for that long is the case the check is for.
+    write_log(store, [{**ran(now - 3600, "ses_fix"), "rules": 0, "facts": 0, "changed": []}])
+    assert "saved no fact in 14 days" in learner_signal(memory_health.check(store, now=now))["reason"]
+
+
 def test_turns_lost_before_they_were_reflected_still_raise_the_alarm(tmp_path):
     now = MIDDAY
     store = busy_store(tmp_path, now)

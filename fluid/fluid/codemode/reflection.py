@@ -496,11 +496,14 @@ def promote(store: Any, proposal: dict, *, automatic: bool) -> Any:
 
     ``automatic`` is every save now: nobody reviews the fact first, so one
     that reads as an instruction to the agent or grants a permission is
-    refused (ValueError), as a learned rule would be."""
+    refused (ValueError), as a learned rule would be. The check covers
+    every part a later prompt shows: the text, its when-line and its
+    summary."""
     from fluid.codemode import behavior, facts
     from fluid.context.screening import screen_findings
 
-    if automatic and (screen_findings(proposal["text"]) or behavior.grants_permission(proposal["text"])):
+    shown = [part for part in (proposal["text"], proposal.get("when"), proposal.get("summary")) if part]
+    if automatic and any(screen_findings(part) or behavior.grants_permission(part) for part in shown):
         raise ValueError("a learned fact may not instruct the agent or grant a permission")
     when = proposal.get("when") or _DEFAULT_WHEN.get(proposal.get("kind"), _DEFAULT_WHEN[OWNER_FACT])
     try:
@@ -523,8 +526,9 @@ def promote(store: Any, proposal: dict, *, automatic: bool) -> Any:
 def drain_inbox(store: Any, *, limit: int = DRAIN_PER_SWEEP, now: float | None = None) -> dict[str, int]:
     """Save the proposals still waiting in the review inbox of older builds,
     oldest first, at most ``limit`` a call. Each is saved like a fact
-    reflection learns now (:func:`promote`, automatic) and its decision is
-    recorded, so no other worker saves it again. One the store refuses (a
+    reflection learns now (:func:`promote`, automatic; one the store already
+    says in that scope is not saved twice) and its decision is recorded
+    against that fact, so no other worker saves it again. One the store refuses (a
     fact the owner saved says otherwise, a dispute between workers) is
     dismissed: it would be refused again on every sweep. A busy inbox or
     store ends the call; the next sweep continues. Returns the counts."""
@@ -538,7 +542,10 @@ def drain_inbox(store: Any, *, limit: int = DRAIN_PER_SWEEP, now: float | None =
         return counts
     for row in rows[::-1][:max(0, limit)]:
         try:
-            inbox.accept(row["id"], lambda item: promote(store, item, automatic=True), now=now)
+            inbox.accept(
+                row["id"],
+                lambda item: _already_saved(store, item) or promote(store, item, automatic=True),
+                now=now)
             counts["saved"] += 1
         except MemoryStorageError:
             break  # the store cannot be written: the fact is not at fault
@@ -670,21 +677,30 @@ def _preference_rule(body: str, when: str | None) -> str:
     return f"{situation}: {body}"
 
 
+def _already_saved(store: Any, row: dict) -> Any:
+    """The fact that already says ``row`` in its scope, or None. Case,
+    spacing and punctuation aside: two chats that teach the same thing
+    leave one fact."""
+    same = normalize(row["text"])
+    scope = row.get("scope") or "global"
+    for memory in store.memories():
+        if (memory.scope or "global") == scope and normalize(memory.text) == same:
+            return memory
+    return None
+
+
 def _save_fact(store: Any, inbox: ProposalInbox, row: dict) -> tuple[Any, bool]:
     """Save one learned fact. ``(fact, new)``: ``new`` is False when the
-    store already says it in that scope (case, spacing and punctuation
-    aside: two chats that teach the same thing leave one fact).
+    store already says it in that scope (:func:`_already_saved`).
     ``(None, False)`` when the owner dismissed this very fact in the review
     inbox of an older build: it stays unsaved."""
     decided = inbox.decision(row["id"])
     if decided is not None and decided.get("status") == DISMISSED:
         return None, False
-    same = normalize(row["text"])
-    known = set()
-    for memory in store.memories():
-        if memory.scope == row["scope"] and normalize(memory.text) == same:
-            return memory, False
-        known.add(memory.id)
+    existing = _already_saved(store, row)
+    if existing is not None:
+        return existing, False
+    known = {memory.id for memory in store.memories()}
     saved = promote(store, row, automatic=True)
     return saved, saved.id not in known
 

@@ -106,6 +106,28 @@ def test_sweep_saves_nothing_while_learning_is_off(monkeypatch):
     assert not [m for m in store.memories() if "6543" in m.text]
 
 
+def test_sweep_saves_nothing_while_the_owner_switched_learning_off(monkeypatch):
+    # The owner's own switch (Learn from chats), with the deployment flag on.
+    from fluid.codemode import reflection
+
+    from app.core import owner_settings
+    monkeypatch.setattr(settings, "fluid_continual", True)
+    owner_settings.write({"learner_enabled": False})
+    store = fluid_memory.store_for_owner("local")
+    store.save_memory("The user's editor is Helix.", protected=True)
+    now = time.time()
+    _leave_waiting(store, "The staging database listens on port 6543.", now=now)
+
+    fluid_memory.sweep_memories(now=now)
+
+    assert len(reflection.ProposalInbox(store.root).open(now)) == 1
+    assert not [m for m in store.memories() if "6543" in m.text]
+    # Switched back on, the next sweep saves it.
+    owner_settings.write({"learner_enabled": True})
+    fluid_memory.sweep_memories(now=now + 600)
+    assert [m for m in store.memories() if "6543" in m.text]
+
+
 def test_curation_makes_the_check_due_early(monkeypatch):
     monkeypatch.setattr(settings, "fluid_continual", False)
     store = _owner_store_needing_attention()

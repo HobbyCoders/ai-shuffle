@@ -599,7 +599,10 @@ def _learner_state(store, now, detail, budget_note, pending, recent_user, passes
     detail["last_write_at"] = last_write or None
     oldest = _oldest_log_ts(store)
     running_long_enough = oldest is not None and now - oldest >= LEARNER_QUIET
-    if running_long_enough and now - last_write >= LEARNER_QUIET:
+    # Silence is judged on passes that ran: a week in which every chat was
+    # read and held nothing to learn is the learner working, however long
+    # ago it last saved a fact.
+    if passes and running_long_enough and now - last_write >= LEARNER_QUIET:
         return _signal("learner", True, "The learner saved no fact in 14 days of sessions." + budget_note,
                        **detail)
     if last_write and now - last_write < LEARNER_QUIET:

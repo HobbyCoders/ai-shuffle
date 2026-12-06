@@ -391,8 +391,9 @@ def sweep_memories(now: float | None = None) -> list[tuple[str, object, dict]]:
             log.exception("One memory store could not be maintained")
         try:
             # Learned facts are saved without a review. With learning off
-            # nothing is saved; what waits expires.
-            if _learning_enabled():
+            # (for the deployment, or by the owner's switch) nothing is
+            # saved; what waits expires.
+            if _learning_enabled() and learner_enabled():
                 drained = reflection.drain_inbox(store, now=now)
                 if any(drained.values()):
                     log.info("Saved %d learned facts that waited for review (%d refused by the store)",
