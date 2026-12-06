@@ -94,12 +94,18 @@ def test_missing_cli_is_reported_not_raised(authenticated_client):
     assert body["error"]
 
 
-def test_desktop_gets_instructions_not_a_terminal(authenticated_client, signed_in, monkeypatch):
+def test_desktop_gets_the_terminal_and_no_terminal_gets_instructions(authenticated_client, signed_in, monkeypatch):
+    from app.core import claude_cli_login
+
     monkeypatch.setenv("SHUFFLE_DESKTOP", "1")
+    monkeypatch.setattr(claude_cli_login, "is_pty_available", lambda: True)
     login = authenticated_client.get("/api/v1/auth/claude/cli").json()["login"]
     assert login["surface"] == "desktop"
-    assert login["terminal"] is False
+    assert login["terminal"] is True
     assert login["docker_command"] is None
+
+    monkeypatch.setattr(claude_cli_login, "is_pty_available", lambda: False)
+    assert authenticated_client.get("/api/v1/auth/claude/cli").json()["login"]["terminal"] is False
     response = authenticated_client.post("/api/v1/auth/claude/cli-login/start")
     assert response.status_code == 409
     assert "claude auth login" in response.json()["detail"]
