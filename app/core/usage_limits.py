@@ -800,14 +800,11 @@ class UsageLimitsMonitor:
         ]
         return max(found, key=_observed_stamp, default=None)
 
-    def _drop_other_account_windows(self) -> bool:
-        """Forget the windows this device saved under another Claude account.
+    def _holds_another_accounts_windows(self) -> bool:
+        """Whether this device's windows were saved under another Claude account.
 
-        After a sign-in switch this device's row still holds the old account's
-        readings until the CLI reports again. A refill saves the whole row
-        under the current account, so they are dropped first, in memory and in
-        the saved row (a restart would otherwise bring them back). Returns
-        whether anything was dropped.
+        True from a sign-in switch until the CLI reports the new account's
+        usage. Read-only.
         """
         from app.core.config import settings
 
@@ -817,13 +814,7 @@ class UsageLimitsMonitor:
         self_id = settings.effective_instance_id
         own = next((r for r in self._read_cluster_rows(self_id) or [] if r.get("instance_id") == self_id), None)
         saved = (own or {}).get("account_key")
-        if not saved or saved == key:
-            return False
-        self._windows = []
-        self._available = False
-        self._generation = max(self._generation + 1, int(time.time()))
-        self._persist_snapshot()
-        return True
+        return bool(saved) and saved != key
 
     async def note_reset_and_broadcast(
         self, window_types: List[str], resets_at: Optional[Dict[str, Optional[str]]] = None,
@@ -835,10 +826,14 @@ class UsageLimitsMonitor:
         used from a device that never ran Claude itself). The 5-hour window
         restarts with the next request, so its old reset time is dropped;
         other windows keep theirs unless *resets_at* names a new one.
+
+        Nothing is touched while this device still holds another account's
+        windows (after a sign-in switch): a refill saves the whole row under
+        the current account. The CLI's next usage report replaces them.
         """
         await run_sync(self._seed_from_db)
-        if await run_sync(self._drop_other_account_windows):
-            await self._broadcast(await run_sync(self._cluster_snapshot))
+        if await run_sync(self._holds_another_accounts_windows):
+            return
         for window_type in dict.fromkeys(window_types):
             current = next((w for w in self._windows if w.get("type") == window_type), None)
             if current is None:

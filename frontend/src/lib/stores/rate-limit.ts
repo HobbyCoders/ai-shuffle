@@ -1191,13 +1191,10 @@ export const rateLimit = {
 
 					if (!entry.available) {
 						// No usable credential: keep last-known windows rather than
-						// flashing the pill away, but reflect availability. Windows
-						// read under another Claude account are not this one's.
-						const otherAccount =
-							!!prev?.accountKey && !!meta.accountKey && prev.accountKey !== meta.accountKey;
+						// flashing the pill away, but reflect availability.
 						buckets[key] = {
 							...meta,
-							windows: otherAccount ? {} : (prev?.windows ?? {}),
+							windows: prev?.windows ?? {},
 							available: false,
 						};
 					} else {

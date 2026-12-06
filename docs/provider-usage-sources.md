@@ -323,7 +323,9 @@ Credential policy:
   that does not say), the status names no folder and the routes answer 409:
   the file in the folder could belong to a different account.
 - After a reset the refilled windows are saved under the account that used
-  it. Readings this device kept from a previous sign-in are dropped first.
+  it. While this device still holds readings from a previous sign-in (after a
+  switch, until the CLI reports the new account's usage), the reset leaves
+  the meters alone rather than save those readings under the new account.
 - An expired or missing token answers 409 with "run a Claude turn", which lets
   the CLI refresh its own sign-in. On macOS the CLI keeps its token in the
   Keychain, which the app does not read, so resets are unavailable there.
