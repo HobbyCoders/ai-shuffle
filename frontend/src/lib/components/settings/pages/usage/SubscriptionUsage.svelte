@@ -28,21 +28,23 @@
 	/** The account's plan when the usage entry has none ("pro", "plus"). */
 	const plan = $derived(row.account_plan ?? null);
 
-	// Reads the resets on open and again whenever the row becomes signed in
-	// (reconnected in another tab keeps the row id, so this stays mounted).
-	// Each later sign-in starts from an empty inventory: it may be another
-	// account, and a failed read must not leave the old one's credits usable.
-	let readWhileSignedIn = false;
+	// Reads the resets on open and again for each new sign-in: the row
+	// becoming signed in, or its account changing while signed in (a hidden
+	// tab can see A replaced by B directly). Reconnecting keeps the row id, so
+	// this stays mounted. Each later sign-in starts from an empty inventory,
+	// so a failed read never leaves the previous account's credits usable.
+	const signIn = $derived(signedIn ? `${row.codex_account_id ?? ''}\u0000${row.account_email ?? ''}` : null);
+	let lastSignIn: string | null = null;
 	let sessions = 0;
 	$effect(() => {
-		const ready = signedIn;
-		if (ready && !readWhileSignedIn) {
+		const current = signIn;
+		if (current !== null && current !== lastSignIn) {
 			untrack(() => {
 				if (sessions++ > 0) banked = new BankedResets(() => row);
 				void banked.refresh();
 			});
 		}
-		readWhileSignedIn = ready;
+		lastSignIn = current;
 	});
 
 	// Ticks while the tab is open (like the usage panel's clock), so

@@ -245,6 +245,25 @@ it('a reconnect whose reset read fails shows the error, not the previous sign-in
 	expect(within(sec()).queryByRole('button', { name: /^Use/ })).toBeNull();
 });
 
+it('a signed-in account replaced directly by another (no expired state seen) reads the new one’s resets afresh', async () => {
+	let failInventory = false;
+	worker = fakeWorker({ rows: [chatgptRow({ codex_account_id: 'acct-a', account_email: 'a@example.com' })] }, {
+		'GET /model-providers/:id/codex/rate-limit-reset-credits': () => {
+			if (failInventory) throw { status: 502, detail: 'Upstream unavailable' };
+			return availableCredit;
+		}
+	});
+	vi.stubGlobal('fetch', worker.fetch);
+	await page();
+	const sec = () => section(`mp:${chatgptRow().id}`)!;
+	await waitFor(() => expect(within(sec()).getByRole('button', { name: /^Use/ })).toBeTruthy());
+	failInventory = true;
+	worker.state.rows = [chatgptRow({ codex_account_id: 'acct-b', account_email: 'b@example.com' })];
+	resourceSync.invalidate(['settings']);
+	await waitFor(() => expect(within(sec()).getByText('Could not load resets')).toBeTruthy());
+	expect(within(sec()).queryByRole('button', { name: /^Use/ })).toBeNull();
+});
+
 it('during Claude sign-in recovery the selected saved sign-in owns the section its pane links to', async () => {
 	worker = fakeWorker({
 		rows: [],
