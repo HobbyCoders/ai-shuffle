@@ -775,13 +775,17 @@ async def _claude_reset_call(request_call, expected_email: Optional[str] = None)
     can be signed in to another account since (two accounts can hold a grant
     with the same id), and a spent reset can't be given back: such a claim is
     refused.
+
+    The CLI is asked afresh each time, not from the status cache: the account
+    named in the answer, the folder the token is read from and the
+    organization a claim goes to must all be the sign-in on disk right now.
     """
     import asyncio
 
     from app.core import claude_cli_status
     from app.core import claude_rate_limit_resets as resets
 
-    cli = await claude_cli_status.get_status_async()
+    cli = await claude_cli_status.get_status_async(force=True)
     try:
         if not cli.signed_in:
             raise resets.ClaudeResetsError("not_signed_in")

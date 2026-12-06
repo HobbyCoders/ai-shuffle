@@ -20,9 +20,10 @@ ORG = "0b8c2f1e-1111-2222-3333-444455556666"
 def cli(monkeypatch):
     status = ClaudeCliStatus(signed_in=True, auth_method="claude.ai", cli_version="2.1.287", org_id=ORG,
                              config_dir="/cfg")
-    calls = {"invalidated": 0, "token_dirs": [], "noted": []}
+    calls = {"invalidated": 0, "token_dirs": [], "noted": [], "forced": []}
 
     async def _status(force=False):
+        calls["forced"].append(force)
         return status
 
     def _invalidate():
@@ -69,6 +70,7 @@ def test_status(authenticated_client, cli, monkeypatch):
     assert body["account_email"] is None  # this sign-in reported no email
     assert seen == {"token": "tok", "version": "2.1.287"}
     assert calls["token_dirs"] == ["/cfg"]
+    assert calls["forced"] == [True]  # the CLI is asked afresh, not from the 60-second status cache
     assert "tok" not in res.text
 
 
@@ -197,7 +199,7 @@ def test_a_claim_for_another_account_is_refused_before_the_token_is_read(
     ("/session", {}, "claim_session"),
 ])
 def test_a_claim_for_the_signed_in_account_goes_through(authenticated_client, cli, monkeypatch, path, body, fn):
-    status, _ = cli
+    status, calls = cli
     status.email = "A@example.com"
 
     async def _claim(*_a, **_kw):
@@ -207,6 +209,7 @@ def test_a_claim_for_the_signed_in_account_goes_through(authenticated_client, cl
     monkeypatch.setattr(resets, fn, _claim)
     res = authenticated_client.post(f"{ROOT}{path}", json={**body, "account_email": "a@example.com"})
     assert res.status_code == 200 and res.json()["result"] == "already_used"
+    assert calls["forced"] == [True]  # checked against the sign-in on disk now, not a cached one
 
 
 def test_unknown_sign_in_folder_never_reads_a_token(authenticated_client, cli):

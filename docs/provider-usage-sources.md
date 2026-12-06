@@ -322,6 +322,9 @@ Credential policy:
   environment, an API key helper, a third-party provider, or an older CLI
   that does not say), the status names no folder and the routes answer 409:
   the file in the folder could belong to a different account.
+- Every reset request asks the CLI for its sign-in afresh instead of using the
+  cached status, so the account, the folder and the organization all describe
+  the sign-in on disk at that moment.
 - The status answer carries the email of the sign-in it was read with, and
   the page names that account on Use and in the confirm. A claim sends the
   email back; when the CLI is signed in to another account by then, the worker
