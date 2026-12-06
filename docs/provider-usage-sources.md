@@ -277,8 +277,8 @@ it (`claude_cli_status.peek()`); a tool read never starts a probe.
 
 ### Claude resets
 
-Claude offers two reset programs, shown under Settings > Providers > Claude
-subscription > Usage for the owner while the CLI is signed in:
+Claude offers two reset programs, shown in the Claude subscription's section
+of Settings > Usage for the owner while the CLI is signed in:
 
 - **Banked resets** (program `cedar_ember`): grants, each with a count of
   resets left and a use-by date. A grant is one of four kinds: a weekly reset
@@ -308,7 +308,7 @@ Credential policy:
 
 - The organization ID comes from `claude auth status` and stays on the worker.
 - The access token is read from the CLI's own credentials file only when the
-  owner opens the Usage tab, presses refresh, or confirms a reset. It is never
+  owner opens Settings > Usage, presses refresh, or confirms a reset. It is never
   refreshed, written, cached, logged or returned to the browser, and it is
   sent only to `api.anthropic.com`.
 - An agent preview (the browser tools' preview cookie) is refused on all three

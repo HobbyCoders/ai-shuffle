@@ -5,11 +5,11 @@
 	 * Overview: what the agent reports for this row (signed in, signed out, not
 	 * installed, error), sign-in and sign-out for Google sign-in rows, the key
 	 * for key rows, and the interactive-only guard on personal sign-ins.
-	 * Models: curation of what the agent lists. Usage: the
-	 * agent's own /usage reading, read on demand.
+	 * Models: curation of what the agent lists. The agent's own /usage reading
+	 * lives on Settings > Usage.
 	 */
 	import { onMount, untrack } from 'svelte';
-	import { ExternalLink, RefreshCw } from 'lucide-svelte';
+	import { RefreshCw } from 'lucide-svelte';
 	import { getErrorMessage } from '$lib/api/client';
 	import {
 		getAntigravityProviderStatus,
@@ -19,7 +19,6 @@
 	} from '$lib/api/antigravity';
 	import { updateModelProvider } from '$lib/api/model-providers';
 	import { providers } from '$lib/stores/providers.svelte';
-	import { remainingFromUsedPct, windowLabel, windowRolledOver } from '$lib/stores/rate-limit';
 	import { settingsNav } from '$lib/settings/navigation.svelte';
 	import { flashSaved } from '$lib/settings/save-status.svelte';
 	import DetailPane from '../shell/DetailPane.svelte';
@@ -38,6 +37,8 @@
 	import AntigravitySignIn from './setup/AntigravitySignIn.svelte';
 	import { antigravity } from './antigravity.svelte';
 	import { antigravityGuarded, needsUpdateNote, type CredentialView, type ProviderView } from './providers-model';
+	import LinkValue from '../rows/LinkValue.svelte';
+	import { usageTarget } from '../pages/usage/usage-target';
 
 	interface Props {
 		credential: CredentialView;
@@ -56,7 +57,6 @@
 	let statusError = $state('');
 	let signingIn = $state(false);
 	let saving = $state(false);
-	let usageBusy = $state(false);
 	let error = $state('');
 	let notice = $state('');
 
@@ -127,37 +127,6 @@
 		}
 	}
 
-	// The forced read answers before the agent has replied; follow the pass
-	// (as the composer's usage popover does) until it lands.
-	let destroyed = false;
-	async function refreshUsage() {
-		usageBusy = true;
-		try {
-			await providers.loadUsage(true);
-			const deadline = Date.now() + 30_000;
-			while (!destroyed && providers.current.usage?.provider_refreshing && Date.now() < deadline) {
-				await new Promise((r) => setTimeout(r, 1_000));
-				await providers.loadUsage();
-			}
-		} finally {
-			usageBusy = false;
-		}
-	}
-
-	const usageEntry = $derived(providers.current.usage?.providers?.find((p) => p.provider_id === row.id) ?? null);
-	const usageWindows = $derived(usageEntry?.windows ?? []);
-	let now = $state(Date.now());
-	const usageState = $derived(
-		usageEntry?.last_error_kind === 'unavailable' || usageEntry?.last_error_kind === 'timeout' || usageEntry?.status === 'unavailable'
-			? 'unavailable'
-			: !usageEntry?.last_success_at
-				? 'never'
-				: usageEntry.status === 'stale'
-					? 'stale'
-					: 'fresh'
-	);
-	const dashboard = $derived(usageEntry?.source_info?.dashboard_url || antigravity.meta?.dashboard_url || null);
-
 	const stateText = $derived.by(() => {
 		if (!status) return statusError ? 'Unknown' : 'Checking';
 		switch (status.state) {
@@ -180,7 +149,7 @@
 	);
 	const line = $derived(detailLine(position, personal ? (guarded ? 'Interactive only' : 'Unattended use allowed') : null));
 
-	const tabs = [{ id: 'Overview' }, { id: 'Models' }, { id: 'Usage' }];
+	const tabs = [{ id: 'Overview' }, { id: 'Models' }];
 
 	const danger = $derived<DangerAction[]>([
 		{
@@ -207,7 +176,6 @@
 		notice = '';
 		void antigravity.load(true);
 		void loadStatus();
-		void providers.loadUsage();
 	}
 	let shownFor = '';
 	let statusFor = '';
@@ -226,15 +194,12 @@
 		});
 	});
 	onMount(() => {
-		const clock = setInterval(() => { now = Date.now(); }, 1000);
 		const onFocus = () => {
 			if (document.visibilityState === 'visible') void loadStatus();
 		};
 		window.addEventListener('focus', onFocus);
 		document.addEventListener('visibilitychange', onFocus);
 		return () => {
-			destroyed = true;
-			clearInterval(clock);
 			window.removeEventListener('focus', onFocus);
 			document.removeEventListener('visibilitychange', onFocus);
 		};
@@ -264,33 +229,6 @@
 	{#snippet children(tab: string | null)}
 		{#if tab === 'Models'}
 			{#key row.id}<ModelCuration {row} />{/key}
-		{:else if tab === 'Usage'}
-			<RowGroup title="Quota" id="providers-antigravity-usage">
-				{#if usageWindows.length}
-					{#each usageWindows as w (w.type)}
-						{@const hint = windowRolledOver(w, now) ? 'Reset · awaiting next report' : usageState === 'fresh' ? undefined : 'Last reading'}
-						<SettingRow label={windowLabel(w.type, w.label)} {hint}>
-							<ValueText tone="fg" value={`${remainingFromUsedPct(w, now)}% left`} />
-						</SettingRow>
-					{/each}
-				{/if}
-				<SettingRow
-					label="Reading"
-					hint="From the agent's own /usage, only when you refresh"
-					help="Google documents no usage API for Antigravity. AI Shuffle asks the agent on this worker when you refresh, at most every 30 seconds, and shows unavailable when its reply cannot be read."
-				>
-					<ValueText
-						status={usageState === 'fresh' ? 'ok' : usageState === 'never' ? undefined : 'warn'}
-						value={usageState === 'unavailable' ? 'Unavailable' : usageState === 'never' ? 'Not read yet' : usageState === 'stale' ? 'Old reading' : 'Current'}
-					/>
-				</SettingRow>
-			</RowGroup>
-			<div class="pv-acts">
-				{#if dashboard}
-					<a class="st-btn ghost" href={dashboard} target="_blank" rel="noopener noreferrer"><ExternalLink />{usageEntry?.source_info?.dashboard_label || 'Antigravity FAQ'}</a>
-				{/if}
-				<button type="button" class="st-btn" disabled={usageBusy} onclick={refreshUsage}><RefreshCw />{usageBusy ? 'Reading' : 'Refresh'}</button>
-			</div>
 		{:else}
 			{#if error}<p class="pv-msg err" role="alert">{error}</p>{/if}
 			{#if notice}<p class="pv-note" role="status">{notice}</p>{/if}
@@ -303,6 +241,9 @@
 				     (it is written for a chat that failed), so it is not repeated here. -->
 				<SettingRow label="Status" hint={status?.state === 'signed_out' ? 'Not signed in on this worker' : status?.message ?? undefined}>
 					<ValueText status={stateTone as 'ok' | 'warn' | 'err' | undefined} value={stateText} />
+				</SettingRow>
+				<SettingRow label="Quota">
+					<LinkValue label="Usage" ariaLabel={`See ${credential.name} in Usage`} target={usageTarget(credential.item)} />
 				</SettingRow>
 				{#if keyRow}
 					<SavedSecretRow

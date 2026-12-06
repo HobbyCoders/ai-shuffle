@@ -33,7 +33,8 @@
 	import ProviderTile from './ProviderTile.svelte';
 	import ModelCuration from './ModelCuration.svelte';
 	import LocalTuning from './LocalTuning.svelte';
-	import KeyUsage from './tabs/KeyUsage.svelte';
+	import LinkValue from '../rows/LinkValue.svelte';
+	import { usageTarget } from '../pages/usage/usage-target';
 	import { passthroughModels } from './curation';
 	import { supportsLocalTuning, tunedModels } from './local-tuning';
 	import { hostOf, needsUpdateNote, supportsNativeImages, type CredentialView, type ProviderView } from './providers-model';
@@ -85,6 +86,8 @@
 	let credits = $state<OpenRouterUsageStatus | null>(null);
 
 	const openRouter = $derived(supportsOpenRouterBilling(row));
+	/** Its credits or balance show on Settings > Usage. */
+	const hasUsage = $derived(openRouter || supportsXAIBalance(row));
 	const balance = $derived(openRouter ? balanceDisplay(credits?.credits?.balance_remaining, ' left') : null);
 
 	const title = $derived(row.name?.trim() || credential.name);
@@ -205,7 +208,7 @@
 <DetailPane
 	name={title}
 	{subtitle}
-	tabs={gateway ? (tuning ? ['Overview', 'Models', 'Tuning'] : ['Overview', 'Models']) : row.provider_type === 'openai' || native ? ['Overview', 'Models'] : ['Overview', 'Models', 'Usage']}
+	tabs={tuning ? ['Overview', 'Models', 'Tuning'] : ['Overview', 'Models']}
 	{danger}
 	item={credential.item}
 >
@@ -224,8 +227,6 @@
 					{row}
 					onOpenModels={() => settingsNav.setTab('providers', credential.item, 'Models')}
 				/>{/key}
-		{:else if tab === 'Usage'}
-			{#key row.id}<KeyUsage providerId={row.id} {credits} {openRouter} xai={supportsXAIBalance(row)} />{/key}
 		{:else}
 			<RowGroup title="Connection" id="providers-connection">
 				<SettingRow label="Name">
@@ -290,6 +291,13 @@
 				</SettingRow>
 			</RowGroup>
 			{#if error}<p class="pv-msg err" role="alert">{error}</p>{/if}
+			{#if hasUsage}
+				<RowGroup title="Billing">
+					<SettingRow label={openRouter ? 'Credits' : 'Balance'}>
+						<LinkValue label="Usage" ariaLabel={`See ${title} in Usage`} target={usageTarget(credential.item)} />
+					</SettingRow>
+				</RowGroup>
+			{/if}
 			{#if !gateway && supportsNativeImages(row)}
 				<RowGroup title="Use">
 					<SettingRow label="Native image generation" help={NATIVE_IMAGE_HELP}>

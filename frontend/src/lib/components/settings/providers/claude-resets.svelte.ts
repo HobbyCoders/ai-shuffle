@@ -1,5 +1,5 @@
 /**
- * Claude subscription resets (Claude > Usage): the banked grants (weekly,
+ * Claude subscription resets (Settings > Usage): the banked grants (weekly,
  * 5-hour, full and Fable resets) and the once-a-week 5-hour reset, each spent
  * behind an inline confirm.
  *
@@ -219,7 +219,7 @@ export class ClaudeResets {
 		}
 	}
 
-	/** Read once per open detail pane; Refresh reads again. */
+	/** Read once per sign-in while the section is open; Refresh reads again. */
 	loadOnce(): void {
 		if (!this.hasLoaded && !this.loadError) void this.load();
 	}

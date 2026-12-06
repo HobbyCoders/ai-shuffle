@@ -3,8 +3,8 @@
 	/**
 	 * The Claude subscription: the stock CLI's own sign-in on this worker.
 	 * Overview has the CLI facts and the sign-in (in-app terminal on the
-	 * desktop, the host command on the phone); Usage the unattended budget, the
-	 * plan windows and the plan's resets; Policy the loop guard and held turns.
+	 * desktop, the host command on the phone); Policy the loop guard and held
+	 * turns. The unattended budget and the plan windows live on Settings > Usage.
 	 *
 	 * Where the worker saves several sign-ins, this is also one saved entry:
 	 * rename it, make it the active one, or remove it. A saved entry that is
@@ -31,6 +31,9 @@
 	import RowGroup from '../rows/RowGroup.svelte';
 	import SettingRow from '../rows/SettingRow.svelte';
 	import ValueText from '../rows/ValueText.svelte';
+	import LinkValue from '../rows/LinkValue.svelte';
+	import { usageTarget } from '../pages/usage/usage-target';
+	import { claudeUsageCredential } from '../pages/usage/provider-usage';
 	import CodeBlock from '../rows/CodeBlock.svelte';
 	import InlineBanner from '../rows/InlineBanner.svelte';
 	import ProviderTile from './ProviderTile.svelte';
@@ -38,11 +41,9 @@
 	import ClaudeCliInstall from './setup/ClaudeCliInstall.svelte';
 	import BuiltInModels from './tabs/BuiltInModels.svelte';
 	import ClaudeCliModels from './tabs/ClaudeCliModels.svelte';
-	import ClaudeUsage from './tabs/ClaudeUsage.svelte';
 	import ClaudePolicy from './tabs/ClaudePolicy.svelte';
 	import { ClaudeCliLogin } from './claude-cli-login.svelte';
 	import { LoopGuard } from './loop-guard.svelte';
-	import { ClaudeResets } from './claude-resets.svelte';
 	import { claudePlan, type CredentialView, type ProviderView } from './providers-model';
 	import { startSetup } from './provider-actions';
 	import { layout } from '$lib/stores/layout.svelte';
@@ -58,7 +59,6 @@
 
 	const access = getSettingsAccess();
 	const guard = new LoopGuard();
-	const resets = new ClaudeResets();
 	const cli = new ClaudeCliLogin({
 		onStatus: (next) => {
 			if (repair || account?.needs_sign_in || !!providers.current.claude?.cli.signed_in !== !!next.signed_in) {
@@ -72,6 +72,8 @@
 	/** A saved entry that is not the one Claude Code uses: the CLI facts are not about it. */
 	const inactive = $derived(!!account && !account.active);
 	const several = $derived(!!provider.claudeSubscriptions);
+	/** Same rule as Settings > Usage, so the link always lands on a section. */
+	const hasUsageSection = $derived(claudeUsageCredential(provider)?.item === credential.item);
 	let saving = $state(false);
 	let accountError = $state('');
 	let repair = $state<ClaudeSubscriptionLogin | null>(null);
@@ -109,7 +111,6 @@
 	const tabs = $derived(inactive ? [{ id: 'Overview' }, { id: 'Models' }] : [
 		{ id: 'Overview' },
 		{ id: 'Models' },
-		{ id: 'Usage', count: resets.weekly?.eligible && resets.weeklyLeft ? resets.weeklyLeft : undefined },
 		{ id: 'Policy', count: guard.status?.held.length || undefined }
 	]);
 
@@ -289,6 +290,14 @@
 					</SettingRow>
 				</RowGroup>
 			{/if}
+			{#if hasUsageSection}
+				<!-- Only the sign-in Claude Code uses has plan windows (its section on Usage). -->
+				<RowGroup title="Usage">
+					<SettingRow label="Plan windows and unattended turns">
+						<LinkValue label="Usage" ariaLabel="Plan windows and unattended turns on Usage" target={usageTarget(credential.item)} />
+					</SettingRow>
+				</RowGroup>
+			{/if}
 			{#if accountError}<p class="pv-msg err" role="alert">{accountError}</p>{/if}
 		{/if}
 		{#if inactive && !cli.terminalOpen}
@@ -299,8 +308,6 @@
 			{:else}
 				<BuiltInModels />
 			{/if}
-		{:else if tab === 'Usage'}
-			<ClaudeUsage {guard} plan={status?.plan ?? summaryCli?.plan ?? null} resets={signedIn ? resets : null} />
 		{:else if tab === 'Policy'}
 			<ClaudePolicy {guard} {mode} />
 		{:else if cli.terminalOpen}
@@ -358,7 +365,7 @@
 			</RowGroup>
 			{#if status.error}<p class="pv-msg">{status.error}</p>{/if}
 		{/if}
-		{#if shellReady && status && !inactive && !cli.terminalOpen && tab !== 'Models' && tab !== 'Usage' && tab !== 'Policy'}
+		{#if shellReady && status && !inactive && !cli.terminalOpen && tab !== 'Models' && tab !== 'Policy'}
 			<RowGroup title="Terminal">
 				<SettingRow label="Open a terminal" hint="A shell on this worker with no chat. Sign in by hand or finish another setup step.">
 					<button type="button" class="st-btn" onclick={() => layout.openFeaturePage('terminal')}

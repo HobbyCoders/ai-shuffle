@@ -1,7 +1,9 @@
 /**
- * Claude resets (Claude > Usage): loading, the banked grants (weekly, 5-hour,
- * full, Fable) and the 5-hour reset behind an inline confirm, the idempotency key reused on retry, the
- * worker's sign-in message on 409, and the re-read after a claim.
+ * Claude resets (Settings > Usage, the Claude subscription's section):
+ * loading, the banked grants (weekly, 5-hour, full, Fable) and the 5-hour
+ * reset behind an inline confirm that names the account, the idempotency key
+ * reused on retry, the worker's sign-in message on 409, and the re-read after
+ * a claim. A sign-in switch is covered in pages/usage/ProviderUsageList.test.ts.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/svelte';
@@ -12,7 +14,8 @@ const mocks = vi.hoisted(() => ({
 	weekly: vi.fn(),
 	session: vi.fn(),
 	loadUsage: vi.fn(),
-	randomUUID: vi.fn()
+	randomUUID: vi.fn(),
+	cli: { signed_in: true, email: 'owner@example.com', org_name: null, plan: 'max' }
 }));
 
 vi.mock('$lib/api/claude-resets', () => ({
@@ -21,12 +24,17 @@ vi.mock('$lib/api/claude-resets', () => ({
 	claimClaudeSessionReset: mocks.session
 }));
 vi.mock('$lib/stores/providers.svelte', () => ({
-	providers: { current: { usage: null }, loadUsage: mocks.loadUsage }
+	providers: { current: { usage: null, claude: { cli: mocks.cli } }, loadUsage: mocks.loadUsage }
+}));
+vi.mock('./loop-guard.svelte', () => ({
+	LoopGuard: class {
+		status = null;
+		load = async () => {};
+	}
 }));
 
-import ClaudeUsage from './tabs/ClaudeUsage.svelte';
+import ClaudeUsage from '../pages/usage/ClaudeUsage.svelte';
 import { ClaudeResets } from './claude-resets.svelte';
-import type { LoopGuard } from './loop-guard.svelte';
 
 function grant(partial: Partial<ClaudeWeeklyGrant> = {}): ClaudeWeeklyGrant {
 	return {
@@ -71,15 +79,22 @@ function status(partial: Partial<ClaudeResetsResponse> = {}): ClaudeResetsRespon
 	};
 }
 
-function mount() {
+/** The section, which reads its own resets on open. */
+function mount(account?: string) {
+	return render(ClaudeUsage, { account });
+}
+
+/** The store alone, loaded, for what no button reaches directly. */
+async function loaded(): Promise<ClaudeResets> {
 	const resets = new ClaudeResets();
-	const guard = { status: null } as unknown as LoopGuard;
-	const view = render(ClaudeUsage, { guard, resets });
-	return { ...view, resets };
+	await resets.load();
+	return resets;
 }
 
 beforeEach(() => {
-	Object.values(mocks).forEach((mock) => mock.mockReset());
+	const { get, weekly, session, loadUsage, randomUUID } = mocks;
+	[get, weekly, session, loadUsage, randomUUID].forEach((mock) => mock.mockReset());
+	mocks.cli.signed_in = true;
 	mocks.loadUsage.mockResolvedValue(undefined);
 	mocks.randomUUID.mockReturnValue('uuid-1');
 	vi.stubGlobal('crypto', { randomUUID: mocks.randomUUID });
@@ -164,6 +179,15 @@ describe('weekly', () => {
 		expect(mocks.loadUsage).toHaveBeenCalledOnce();
 	});
 
+	it('the armed confirm names the account it spends', async () => {
+		mocks.get.mockResolvedValue(status());
+		const { getByRole } = mount('Claude · owner@example.com');
+		await waitFor(() => expect(getByRole('button', { name: 'Use Launch bonus on Claude · owner@example.com' })).toBeTruthy());
+		await fireEvent.click(getByRole('button', { name: 'Use Launch bonus on Claude · owner@example.com' }));
+		expect(getByRole('status').textContent).toBe('Use on Claude · owner@example.com? Can’t be undone');
+		expect(mocks.weekly).not.toHaveBeenCalled();
+	});
+
 	it('names a Fable reset for what it does, not as a weekly reset', async () => {
 		const fable = grant({ id: 'fable', label: 'Fable bonus', kind: 'fable', gives_back_weekly: true, resets_total: 1, resets_left: 1 });
 		mocks.get.mockResolvedValue(status({ weekly: { ...status().weekly!, grants: [fable], next_grant_id: 'fable' } }));
@@ -219,8 +243,7 @@ describe('weekly', () => {
 			weekly_resets_at: null,
 			cooldown_until: null
 		});
-		const { getByRole, resets } = mount();
-		await waitFor(() => expect(getByRole('button', { name: 'Use' })).toBeTruthy());
+		const resets = await loaded();
 		await resets.useWeekly('launch');
 		resets.cancel('launch');
 		await resets.useWeekly('launch');
@@ -239,8 +262,7 @@ describe('weekly', () => {
 			weekly_resets_at: null,
 			cooldown_until: null
 		});
-		const { getAllByRole, resets } = mount();
-		await waitFor(() => expect(getAllByRole('button', { name: 'Use' })).toHaveLength(2));
+		const resets = await loaded();
 		await resets.useWeekly('launch');
 		// The first claim may have been spent upstream. Looking at another reset
 		// and coming back must retry it under the same key.
@@ -264,8 +286,7 @@ describe('weekly', () => {
 			weekly_resets_at: null,
 			cooldown_until: null
 		});
-		const { getByRole, resets } = mount();
-		await waitFor(() => expect(getByRole('button', { name: 'Use' })).toBeTruthy());
+		const resets = await loaded();
 		await resets.useWeekly('launch');
 		// The format the API accepts for a request id.
 		expect(mocks.weekly.mock.calls[0][0].idempotency_key).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
@@ -298,8 +319,8 @@ describe('5-hour', () => {
 });
 
 it('hides resets when the CLI is signed out', () => {
-	const guard = { status: null } as unknown as LoopGuard;
-	const { queryByText } = render(ClaudeUsage, { guard, resets: null });
+	mocks.cli.signed_in = false;
+	const { queryByText } = mount();
 	expect(queryByText('Resets')).toBeNull();
 	expect(mocks.get).not.toHaveBeenCalled();
 });

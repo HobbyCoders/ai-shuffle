@@ -11,7 +11,7 @@
  *   3. The `model_providers` registry: load / save / enable / delete / fetch.
  *      `refreshProviders()` funnels EVERY mutation through
  *      `hydrateModelRegistry()` so the model pickers never go stale.
- *   4. The usage snapshot (`/usage/limits`) the Usage tabs and facts read.
+ *   4. The usage snapshot (`/usage/limits`) Settings > Usage and the facts read.
  *
  * Follows the existing store convention (see `github.svelte.ts`): a single
  * `$state` object + the `createSubscribers` subscribe shim, exposed as an object
@@ -69,6 +69,8 @@ interface ProvidersState {
 	providers: ModelProvider[];
 	providersLoading: boolean;
 	providersError: string;
+	/** The worker refused the registry read (owner-only; an unapproved device). */
+	providersForbidden: boolean;
 	/** Id whose enabled flag is being saved, or null. */
 	togglingProviderId: string | null;
 	claudeAccountBusy: string | null;
@@ -110,6 +112,7 @@ const initialState: ProvidersState = {
 	providers: [],
 	providersLoading: false,
 	providersError: '',
+	providersForbidden: false,
 	togglingProviderId: null,
 	claudeAccountBusy: null,
 
@@ -266,9 +269,10 @@ export const providers = {
 		if (showLoading) _update((s) => ({ ...s, providersLoading: true }));
 		try {
 			const res = await boundedProviderRead(listModelProviders(), 'Provider registry');
-			_update((s) => ({ ...s, providers: res.providers ?? [], providersError: '' }));
+			_update((s) => ({ ...s, providers: res.providers ?? [], providersError: '', providersForbidden: false }));
 		} catch (e) {
-			_update((s) => ({ ...s, providersError: getErrorMessage(e, 'Failed to load providers') }));
+			const forbidden = (e as { status?: unknown } | null)?.status === 403;
+			_update((s) => ({ ...s, providersError: getErrorMessage(e, 'Failed to load providers'), providersForbidden: forbidden }));
 		} finally {
 			if (showLoading) _update((s) => ({ ...s, providersLoading: false }));
 		}
@@ -647,7 +651,7 @@ export const providers = {
 			_update((s) => ({ ...s, usage }));
 			return usage;
 		} catch {
-			// Optional detail: the Usage tabs say "Not reported yet".
+			// Optional detail: Settings > Usage says "Not reported yet".
 			return null;
 		}
 	},

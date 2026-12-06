@@ -1,5 +1,5 @@
 /**
- * Banked resets (ChatGPT / SuperGrok > Usage), ported from BankedResetsPanel.
+ * Banked resets (Settings > Usage, a ChatGPT / SuperGrok subscription).
  * Every mechanic is still under test: listing, arming, consuming, the
  * idempotency key reused on retry, the 409 provider refresh, outcome copy,
  * the usage reload after a reset, and Grok vs Codex wording.
@@ -27,16 +27,16 @@ vi.mock('$lib/api/model-providers', async (importOriginal) => ({
 	consumeGrokRateLimitResetCredit: mocks.consumeGrok
 }));
 vi.mock('$lib/stores/providers.svelte', () => ({
-	providers: { refreshProviders: mocks.refreshProviders, loadUsage: mocks.loadUsage }
+	providers: { current: { usage: null }, refreshProviders: mocks.refreshProviders, loadUsage: mocks.loadUsage }
 }));
 vi.mock('$lib/stores/rate-limit', async (importOriginal) => ({
 	...(await importOriginal<typeof import('$lib/stores/rate-limit')>()),
 	rateLimit: { applySnapshot: mocks.applySnapshot }
 }));
 
-import SubscriptionUsage from './tabs/SubscriptionUsage.svelte';
-import { BankedResets } from './banked-resets.svelte';
-import { chatgptRow, grokRow } from './fixtures';
+import SubscriptionUsage from './SubscriptionUsage.svelte';
+import { BankedResets } from '../../providers/banked-resets.svelte';
+import { chatgptRow, grokRow } from '../../providers/fixtures';
 
 const getRandomValues = crypto.getRandomValues.bind(crypto);
 
@@ -70,11 +70,9 @@ function deferred<T>() {
 
 const USAGE = { providers: [] };
 
+/** Settings > Usage for one signed-in subscription; the section reads its own resets. */
 function mount(provider: ModelProvider = chatgptRow()) {
-	const banked = new BankedResets(() => provider);
-	const view = render(SubscriptionUsage, { banked, usageEntry: null, signedIn: true });
-	void banked.refresh();
-	return { ...view, banked };
+	return render(SubscriptionUsage, { row: provider });
 }
 
 beforeEach(() => {
@@ -202,9 +200,12 @@ describe('Grok', () => {
 			})
 			.mockResolvedValueOnce({ available_count: 0, credits: [] });
 		mocks.consumeGrok.mockResolvedValue({ outcome: 'reset', windows_reset: 1 });
-		const { getByRole, getByText, banked } = mount(grokRow({ needs_reauth: false }));
+		const { getByRole, getByText } = mount(grokRow({ needs_reauth: false }));
 		await waitFor(() => expect(getByText('Usage limit reset')).toBeTruthy());
-		expect(banked.description(banked.credits[0])).toMatch(/A reset clears your weekly usage once/);
+		const grok = new BankedResets(() => grokRow({ needs_reauth: false }));
+		expect(grok.description(credit({ reset_type: 'grok_rate_limits', description: null }))).toMatch(
+			/A reset clears your weekly usage once/
+		);
 		expect(mocks.listGrok).toHaveBeenCalledWith('grok-1');
 		expect(mocks.list).not.toHaveBeenCalled();
 		await fireEvent.click(getByRole('button', { name: 'Use' }));
