@@ -228,7 +228,28 @@ async def test_a_slow_fresh_status_still_lands(monkeypatch):
     assert quick["peer"]["outcome"] == "uncertain"
     fresh = {w["device_id"]: w for w in (await wsi.snapshot(fresh=True))["workers"]}
     assert fresh["peer"]["outcome"] == "ok"
-    assert wsi._timeout(wsi.parse_request({"operation": "status", "fresh": True})) > 15
+    # The whole probe: three CLI commands, each with its own limit.
+    probe = 3 * claude_cli_status._COMMAND_TIMEOUT_SECONDS
+    assert wsi.FRESH_LOCAL_TIMEOUT > probe
+    assert wsi._timeout(wsi.parse_request({"operation": "status", "fresh": True})) > wsi.FRESH_LOCAL_TIMEOUT
+
+
+@pytest.mark.asyncio
+async def test_the_receiving_worker_waits_out_a_slow_fresh_probe(monkeypatch):
+    import time
+    monkeypatch.setattr(worker_settings, "READ_TIMEOUT", 0.05)
+    monkeypatch.setattr(wsi, "FRESH_LOCAL_TIMEOUT", 2.0)
+
+    def slow_status(force=False):
+        time.sleep(0.3)
+        return SimpleNamespace(signed_in=True, email=None, plan=None, error=None)
+
+    monkeypatch.setattr(claude_cli_status, "get_status", slow_status)
+    monkeypatch.setattr(claude_cli_install, "payload", lambda: {"installed": True})
+    monkeypatch.setattr(claude_cli_login.login_terminal, "read", lambda _offset: {"running": False})
+    monkeypatch.setattr(wsi, "_agy_status", lambda: (False, []))
+    status = await wsi.local_status(fresh=True)
+    assert status["claude"]["signed_in"] is True
 
 
 @pytest.mark.asyncio

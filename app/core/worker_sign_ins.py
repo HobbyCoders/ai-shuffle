@@ -27,7 +27,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, StrictBool, StrictInt, TypeAdapter, ValidationError
 
-from app.core import worker_settings
+from app.core import claude_cli_status, worker_settings
 from app.db import database
 from app.db.async_database import run_sync
 from app.network import control, engine, membership
@@ -36,10 +36,11 @@ ACTION = "worker-sign-ins"
 MAX_INPUT_CHARS = 4096
 FANOUT = 8
 STATUS_TIMEOUT = 3.0
-# A fresh read (Refresh) waits for `claude auth status` itself: up to its 15 s
-# command budget there, plus the hop.
-FRESH_LOCAL_TIMEOUT = 17.0
-FRESH_TIMEOUT = 20.0
+# A fresh read (Refresh) waits out the whole CLI probe there: `--version`,
+# `auth status --json` and `auth status --text`, each with its own limit,
+# plus the hop.
+FRESH_LOCAL_TIMEOUT = 3 * claude_cli_status._COMMAND_TIMEOUT_SECONDS + 2
+FRESH_TIMEOUT = FRESH_LOCAL_TIMEOUT + 3
 # A start runs `claude auth status` first; Antigravity waits up to 30 s for
 # its link, and a completion up to 90 s for the verdict plus a check.
 _TIMEOUTS = {"status": STATUS_TIMEOUT, "status-fresh": FRESH_TIMEOUT, "claude-start": 20.0,
@@ -154,7 +155,7 @@ def _result(outcome: Outcome, **fields: Any) -> dict[str, Any]:
 # -- this worker ---------------------------------------------------------------
 
 def _claude_status(fresh: bool = False) -> dict[str, Any]:
-    from app.core import claude_cli_install, claude_cli_login, claude_cli_status
+    from app.core import claude_cli_install, claude_cli_login
 
     cli = claude_cli_status.get_status(force=fresh)
     run = claude_cli_login.login_terminal.read(0)
