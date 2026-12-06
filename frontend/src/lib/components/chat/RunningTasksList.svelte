@@ -2163,7 +2163,9 @@
 	   an inset card like the Setup and Permissions lists beside it.
 	   Everything under .rt-page is :global(): the rows are snippets, and the
 	   compiler spent 15s proving these rules can reach them (8s -> 23s for
-	   this file). .rt-page itself stays scoped, so nothing leaks out. */
+	   this file). .rt-page itself stays scoped, so nothing leaks out of the
+	   page, but a global rule does reach the components rendered inside it
+	   (SwarmHistory's cards): name this file's own elements exactly. */
 	.rt-page :global(.rt-head) { padding: 0 16px 12px; border-bottom: 0; background: transparent; }
 	.rt-page :global(.rt-top) { grid-template-columns: minmax(0, 1fr) auto; }
 	.rt-page :global(.rt-search) { margin-left: 0; }
@@ -2178,7 +2180,7 @@
 	}
 	.rt-page :global(.rt-list .group-head) { position: static; padding: 10px 14px 8px; background: transparent; }
 	.rt-page :global(.rt-list .group > :last-child) { border-bottom: 0; }
-	.rt-page :global(.finished summary) { padding: 0 14px; }
+	.rt-page :global(.finished > summary) { padding: 0 14px; }
 	/* The filter is the sheets' segmented control: a grey tray, a card-coloured
 	   selected segment with a hairline, flush with the search field. */
 	.rt-page :global(.rt-chips) {
