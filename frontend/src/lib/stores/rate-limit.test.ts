@@ -189,6 +189,34 @@ describe('rateLimit.applySnapshot — modern (per-install snapshots)', () => {
 	});
 });
 
+describe('rateLimit.applySnapshot — a sign-in switch with nothing read yet', () => {
+	const entry = (accountKey: string | null, generation: number, available: boolean) => ({
+		available: true, windows: [], self_instance_id: 'self',
+		snapshots: [{
+			instance_id: 'self', available, generation, fetched_at: Date.now(), account_key: accountKey,
+			windows: available ? [{ type: 'five_hour', utilization: 0, resets_at: future() }] : [],
+		}],
+	});
+
+	it('drops the previous account\'s windows instead of showing them under the new one', () => {
+		rateLimit.applySnapshot(entry('acct-a', 10, true));
+		expect(rateLimit.current.buckets.self.windows.five_hour.utilization).toBe(0);
+		// The worker cleared its row after the switch: no reading for acct-b yet.
+		rateLimit.applySnapshot(entry('acct-b', 11, false));
+		expect(rateLimit.current.buckets.self.accountKey).toBe('acct-b');
+		expect(rateLimit.current.buckets.self.windows).toEqual({});
+	});
+
+	it('still keeps the last windows while the same account is briefly unavailable', () => {
+		rateLimit.applySnapshot(entry('acct-a', 10, true));
+		rateLimit.applySnapshot(entry('acct-a', 11, false));
+		expect(rateLimit.current.buckets.self.windows.five_hour.utilization).toBe(0);
+		// A row that names no account says nothing about a switch.
+		rateLimit.applySnapshot(entry(null, 12, false));
+		expect(rateLimit.current.buckets.self.windows.five_hour.utilization).toBe(0);
+	});
+});
+
 describe('rateLimit.applySnapshot — snapshot robustness', () => {
 	it('an empty snapshots array is non-authoritative — falls back to the legacy fold (FIX 1)', () => {
 		// Seed a modern bucket first.
