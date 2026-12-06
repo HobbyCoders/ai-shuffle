@@ -37,6 +37,12 @@ export interface ClaudeCliLoginOptions {
 	start?: () => Promise<TerminalChunk>;
 	/** Stops a running login instead of `POST /auth/claude/cli-login/cancel`. */
 	cancel?: () => Promise<unknown>;
+	/** Reads the terminal instead of `GET /auth/claude/cli-login` (another worker's). */
+	read?: (offset: number) => Promise<TerminalChunk & Pick<ClaudeCliLoginState, 'active' | 'succeeded'>>;
+	/** Types into the terminal instead of `POST /auth/claude/cli-login/input`. */
+	send?: (text: string, offset: number) => Promise<TerminalChunk>;
+	/** Runs when the login ends instead of re-reading this worker's status. */
+	finished?: () => Promise<void>;
 }
 
 export type TerminalChunk = Pick<ClaudeCliLoginState, 'output' | 'offset' | 'running'> &
@@ -154,7 +160,8 @@ export class ClaudeCliLogin {
 		if (!text || this.sending) return;
 		this.sending = true;
 		try {
-			this.#absorb(await sendClaudeCliLogin(text, this.#offset));
+			const send = this.#options.send ?? sendClaudeCliLogin;
+			this.#absorb(await send(text, this.#offset));
 			this.code = '';
 			this.#schedulePoll(300);
 		} catch (e) {
@@ -226,7 +233,7 @@ export class ClaudeCliLogin {
 
 	async #poll(): Promise<void> {
 		try {
-			const state = await readClaudeCliLogin(this.#offset);
+			const state = await (this.#options.read ?? readClaudeCliLogin)(this.#offset);
 			if (this.#disposed) return;
 			this.#absorb(state);
 			if (state.running) {
@@ -234,7 +241,7 @@ export class ClaudeCliLogin {
 				return;
 			}
 			this.loginResult = state.succeeded ? 'ok' : state.active ? 'failed' : null;
-			await this.load(true);
+			await (this.#options.finished ? this.#options.finished() : this.load(true));
 		} catch (e) {
 			if (!this.#disposed) {
 				this.loginError = getErrorMessage(e, 'Lost contact with the sign-in terminal.');

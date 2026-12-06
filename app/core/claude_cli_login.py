@@ -9,13 +9,15 @@ reads, stores or forwards anything the CLI writes to its config dir.
 - One login at a time per worker. Starting again while one runs returns it;
   starting one while another caller's tagged run is going is refused.
 - Only ``claude auth login`` runs here; there is no general shell.
-- Echo is off on the terminal, so a pasted code never lands in the output kept
-  in memory; typed input is written to the CLI and not kept or logged.
+- Echo is off on a Unix terminal, so a pasted code never lands in the output
+  kept in memory (a Windows console has no echo switch); typed input is
+  written to the CLI and not kept or logged.
 - Output lives in memory only, is cleared when a new login starts, and is
   dropped a few minutes after the command exits. An unattended login is
   stopped after 15 minutes.
-- Unix only (Docker and Linux or macOS local runs). The desktop app and
-  Windows show the command to run in the user's own terminal instead.
+- Every worker with a terminal: a Unix PTY (Docker, Linux, macOS, the desktop
+  app) or a Windows ConPTY console. Another worker of the account can drive
+  it too (:mod:`app.core.worker_sign_ins`).
 - The login signs in to the active saved sign-in's folder
   (:mod:`app.core.claude_subscriptions`), or to a fresh folder when Settings
   adds another subscription; such a run carries a ``tag``. Only its owner can
@@ -36,7 +38,7 @@ from typing import Optional
 from fluid.tools.child_env import scrub_child_env
 
 from app.core import claude_cli_status
-from app.core.cli_bridge import PtyProcess, is_pty_available
+from app.core.cli_bridge import PtyProcess, WindowsPtyProcess, is_pty_available
 
 logger = logging.getLogger(__name__)
 
@@ -62,14 +64,9 @@ def clean_terminal_text(text: str) -> str:
 
 
 def terminal_supported() -> bool:
-    """Whether this worker offers the in-app login terminal.
-
-    Not on Windows (no PTY) and not in the desktop app, whose worker uses the
-    user's own ``claude`` login from their own terminal.
-    """
-    if sys.platform == "win32" or not is_pty_available():
-        return False
-    return os.environ.get("SHUFFLE_DESKTOP") != "1"
+    """Whether this worker offers the in-app login terminal: it has a PTY
+    (Unix) or ConPTY (Windows 10 1809 and later)."""
+    return is_pty_available()
 
 
 def _login_env(home_env: Optional[dict] = None) -> dict:
@@ -184,8 +181,9 @@ class LoginTerminal:
                     from fluid.engine.delegated import ClaudeCliMissingError
                     raise ClaudeCliMissingError()
             self._reset()
-            cwd = os.environ.get("HOME") or None
-            self._proc = PtyProcess([binary, *LOGIN_ARGS], env=_login_env(home_env), cwd=cwd, echo=False)
+            cwd = os.environ.get("USERPROFILE" if sys.platform == "win32" else "HOME") or None
+            terminal = WindowsPtyProcess if sys.platform == "win32" else PtyProcess
+            self._proc = terminal([binary, *LOGIN_ARGS], env=_login_env(home_env), cwd=cwd, echo=False)
             self._tag = tag
             self._started_at = time.monotonic()
             logger.info("Started `claude auth login` in the in-app terminal")

@@ -2,6 +2,7 @@
 
     claude --version                 the version text (a current 2.1.x)
     claude auth --help | status      signed in as an obviously fake account
+    claude auth login | logout       the stock sign-in's shape: a link, then a code
     claude -p --input-format stream-json --output-format stream-json ...
                                      plays turns picked by the prompt
 
@@ -1249,6 +1250,8 @@ AUTH_HELP = """Usage: claude auth [options] [command]
 Manage authentication (fake: the dev loop's Claude Code CLI)
 
 Commands:
+  login [options]   Sign in to your Anthropic account
+  logout            Log out from your Anthropic account
   status [options]  Show authentication status
 """
 
@@ -1266,7 +1269,7 @@ def auth_status() -> dict:
     subscription = ("max" if plan == "ultra" else plan) or "fake"
     # A journey can give a private CLI folder a fake identity, or set it to
     # signed-out with an empty file. No OAuth or credential file is involved.
-    path = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "devloop-account.txt"
+    path = _account_file()
     try:
         name = path.read_text(encoding="utf-8").strip()
     except FileNotFoundError:
@@ -1277,6 +1280,30 @@ def auth_status() -> dict:
     return {"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty",
             "email": f"{name}@devloop.invalid" if name else FAKE_EMAIL, "orgName": FAKE_ORG, "orgId": "devloop-fake-org",
             "subscriptionType": subscription, "configDirectory": None}
+
+
+def _account_file() -> Path:
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "devloop-account.txt"
+
+
+def auth_login() -> int:
+    """``claude auth login``: print a sign-in link, read one code line, and
+    sign this fake folder in. The code ``bad`` fails as a wrong code does.
+    Nothing leaves the machine; the link points at an invalid host."""
+    print("Opening browser to sign in…")
+    print("Browser didn't open? Use the url below to sign in (c to copy)\n")
+    print("https://claude.devloop.invalid/oauth/authorize?code=true&state=devloop\n", flush=True)
+    sys.stdout.write("Paste code here if prompted > ")
+    sys.stdout.flush()
+    code = sys.stdin.readline().strip()
+    if not code or code == "bad":
+        print("\nOAuth error: Invalid code")
+        return 1
+    path = _account_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("fake-claude", encoding="utf-8")
+    print("\nLogin successful.")
+    return 0
 
 
 def auth_route() -> dict:
@@ -1311,11 +1338,20 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             print(json.dumps(auth_status(), indent=2))
             return 0
+        if args[1:2] == ["login"]:
+            return auth_login()
+        if args[1:2] == ["logout"]:
+            # Signed out: the empty file auth status reads as signed out.
+            path = _account_file()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("", encoding="utf-8")
+            print("Successfully logged out from your Anthropic account.")
+            return 0
         if args[1:2] in ([], ["--help"], ["-h"]):
             print(AUTH_HELP)
             return 0
     if "-p" not in args and "--print" not in args:
-        sys.stderr.write("The dev loop's fake claude only answers --version, auth status and "
+        sys.stderr.write("The dev loop's fake claude only answers --version, auth and "
                          "-p stream-json runs; it never signs in, updates or calls a model.\n")
         return 2
     return DevClaude().main()

@@ -11,9 +11,11 @@
 		cli: ClaudeCliLogin;
 		/** Called when the user closes a finished terminal. */
 		onClose?: () => void;
+		/** The worker it runs on, when it is not this one. */
+		worker?: string;
 	}
 
-	let { cli, onClose }: Props = $props();
+	let { cli, onClose, worker }: Props = $props();
 	let outputEl = $state<HTMLPreElement | null>(null);
 
 	$effect(() => {
@@ -29,7 +31,7 @@
 
 <div class="st-card pv-card">
 	<div class="pv-flow" aria-label="Claude Code sign-in terminal" role="group">
-		<div class="pv-flow-head">Running <span class="st-mono">claude auth login</span> on this worker</div>
+		<div class="pv-flow-head">Running <span class="st-mono">claude auth login</span> on {worker ?? 'this worker'}</div>
 		<pre bind:this={outputEl} class="pv-term" data-testid="claude-cli-terminal"><span class="p"
 				>$ </span>claude auth login
 {cli.output || 'Starting…'}</pre>

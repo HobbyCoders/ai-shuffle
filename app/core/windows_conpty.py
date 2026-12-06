@@ -124,7 +124,10 @@ def _hresult(code):
 
 
 class ConPTYProcess:
-    def __init__(self, shell: str, cwd: str, env: dict, cols: int, rows: int):
+    def __init__(self, shell: str, cwd: str, env: dict, cols: int, rows: int,
+                 args: list[str] | None = None):
+        """``shell`` is the program; ``args`` its arguments (PowerShell's
+        ``-NoLogo -NoProfile`` when None, for the interactive terminal)."""
         self.pid = None
         self.returncode = None
         self._process = self._job = self._pty = self._input = self._output = None
@@ -164,7 +167,7 @@ class ConPTYProcess:
             limits.BasicLimitInformation.LimitFlags = 0x2000  # KILL_ON_JOB_CLOSE
             _check(_set_job(self._job, 9, C.byref(limits), C.sizeof(limits)))
             command = C.create_unicode_buffer(subprocess.list2cmdline(
-                [shell, "-NoLogo", "-NoProfile"]))
+                [shell, *(["-NoLogo", "-NoProfile"] if args is None else args)]))
             # Explicit Unicode environment: never inherit the worker's secrets.
             environment = C.create_unicode_buffer("\0".join(
                 f"{k}={v}" for k, v in sorted(env.items(), key=lambda item: item[0].upper())) + "\0\0")

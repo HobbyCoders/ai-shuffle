@@ -5,16 +5,18 @@ Pseudo-terminal helper for stock CLI commands that want a terminal.
 ``claude auth login``, see ``app/core/claude_cli_login.py``). The session
 bridge that drove ``/resume`` over a PTY went with the CLI bridge socket.
 
-NOTE: PTY functionality is only available on Unix-like systems.
-On Windows, :func:`is_pty_available` is False and :class:`PtyProcess` refuses.
+On Unix it is a ``pty.fork`` terminal; on Windows 10 1809 and later a ConPTY
+console (:mod:`app.core.windows_conpty`) in a kill-on-close job. Both expose
+the same small interface.
 """
 
 import os
+import subprocess
 import sys
 import threading
+import time
 from typing import Optional
 
-# PTY-related imports are Unix-only
 PTY_AVAILABLE = False
 if sys.platform != 'win32':
     try:
@@ -26,6 +28,12 @@ if sys.platform != 'win32':
         import signal
         PTY_AVAILABLE = True
     except ImportError:
+        pass
+else:
+    try:
+        from app.core import windows_conpty
+        PTY_AVAILABLE = windows_conpty.supported()
+    except (ImportError, OSError, AttributeError):
         pass
 
 
@@ -44,7 +52,7 @@ class PtyProcess:
 
     def __init__(self, argv: list, env: dict, cwd: Optional[str] = None,
                  cols: int = 200, rows: int = 24, echo: bool = True):
-        if not PTY_AVAILABLE:
+        if not PTY_AVAILABLE or sys.platform == 'win32':
             raise RuntimeError("A terminal is not available on this platform.")
         self.argv = list(argv)
         self._chunks: list = []
@@ -142,3 +150,96 @@ class PtyProcess:
                 break
             if self._done.wait(grace_seconds):
                 break
+
+
+def windows_command(argv: list, env: dict) -> tuple:
+    """(program, arguments) for CreateProcess. A ``.cmd``/``.bat`` shim (an npm
+    install) cannot be started directly, so it runs through ``cmd.exe /d /c``."""
+    program, args = str(argv[0]), [str(a) for a in argv[1:]]
+    if program.lower().endswith((".cmd", ".bat")):
+        comspec = env.get("ComSpec") or env.get("COMSPEC") or os.path.join(
+            env.get("SystemRoot") or env.get("SYSTEMROOT") or r"C:\Windows", "System32", "cmd.exe")
+        return comspec, ["/d", "/c", subprocess.list2cmdline([program, *args])]
+    return program, args
+
+
+class WindowsPtyProcess:
+    """:class:`PtyProcess` on Windows: one command on a ConPTY console.
+
+    The console has no echo switch, so ``echo`` is accepted and ignored; the
+    caller keeps output in memory only either way.
+    """
+
+    def __init__(self, argv: list, env: dict, cwd: Optional[str] = None,
+                 cols: int = 200, rows: int = 24, echo: bool = True):
+        if not PTY_AVAILABLE or sys.platform != 'win32':
+            raise RuntimeError("A terminal is not available on this platform.")
+        self.argv = list(argv)
+        self._chunks: list = []
+        self._chunks_lock = threading.Lock()
+        self._exit_code: Optional[int] = None
+        self._done = threading.Event()
+        program, args = windows_command(self.argv, env)
+        self._proc = windows_conpty.ConPTYProcess(
+            program, cwd or os.getcwd(), env, cols, rows, args=args)
+        self.pid = self._proc.pid
+        self._thread = threading.Thread(target=self._read_loop, daemon=True)
+        self._thread.start()
+
+    def _read_loop(self) -> None:
+        proc, closer = self._proc, None
+        try:
+            while True:
+                data = proc.read(4096)
+                if data == b"":
+                    break
+                if data:
+                    with self._chunks_lock:
+                        self._chunks.append(data)
+                else:
+                    time.sleep(0.02)
+                if proc.poll() is not None and closer is None:
+                    # ClosePseudoConsole may wait for this reader to drain.
+                    closer = threading.Thread(target=proc.close, daemon=True)
+                    closer.start()
+        except OSError:
+            pass
+        finally:
+            if closer is None:
+                closer = threading.Thread(target=proc.close, daemon=True)
+                closer.start()
+            closer.join()
+            proc.closed.wait()
+            code = proc.poll()
+            proc.release()
+            self._exit_code = code if code is not None else -1
+            self._done.set()
+
+    def take_output(self) -> bytes:
+        with self._chunks_lock:
+            chunks, self._chunks = self._chunks, []
+        return b"".join(chunks)
+
+    def write(self, data: str) -> None:
+        if self.running:
+            self._proc.write(data.encode("utf-8"))
+
+    @property
+    def running(self) -> bool:
+        return not self._done.is_set()
+
+    @property
+    def exit_code(self) -> Optional[int]:
+        return self._exit_code if self._done.is_set() else None
+
+    def wait(self, timeout: Optional[float] = None) -> bool:
+        return self._done.wait(timeout)
+
+    def terminate(self, grace_seconds: float = 2.0) -> None:
+        if not self.running:
+            return
+        try:
+            self._proc.close()
+        except OSError:
+            pass
+        self._done.wait(grace_seconds)

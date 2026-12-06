@@ -69,11 +69,25 @@ def test_login_success_invalidates_probe(fake_cli, monkeypatch):
     assert invalidated and identities
 
 
-def test_not_offered_on_desktop(monkeypatch, fake_cli):
+def test_offered_wherever_a_terminal_exists(monkeypatch, fake_cli):
+    """The desktop app offers it too; only a worker with no terminal refuses."""
     monkeypatch.setenv("SHUFFLE_DESKTOP", "1")
+    assert cl.terminal_supported() is True
+    monkeypatch.setattr(cl, "is_pty_available", lambda: False)
     assert cl.terminal_supported() is False
     with pytest.raises(RuntimeError, match="claude auth login"):
         cl.LoginTerminal().start(binary=fake_cli)
+
+
+def test_windows_runs_a_cmd_shim_through_cmd_exe():
+    from app.core.cli_bridge import windows_command
+
+    env = {"ComSpec": r"C:\Windows\System32\cmd.exe"}
+    assert windows_command([r"C:\Program Files\x\claude.exe", "auth", "login"], env) == (
+        r"C:\Program Files\x\claude.exe", ["auth", "login"])
+    program, args = windows_command([r"C:\Users\me\npm\claude.cmd", "auth", "login"], env)
+    assert program == r"C:\Windows\System32\cmd.exe"
+    assert args == ["/d", "/c", r"C:\Users\me\npm\claude.cmd auth login"]
 
 
 def test_login_environment_has_no_keys(monkeypatch):

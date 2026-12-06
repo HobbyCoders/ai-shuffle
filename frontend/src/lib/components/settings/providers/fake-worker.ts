@@ -264,7 +264,9 @@ export function fakeWorker(init: Partial<FakeWorkerState> = {}, routes: Record<s
 			url: null,
 			error: null
 		}),
-		'GET /usage/limits': () => ({ providers: [] })
+		'GET /usage/limits': () => ({ providers: [] }),
+		// A worker with no other workers: the "Other workers" list stays hidden.
+		'GET /settings/worker-sign-ins': () => ({ workers: [] })
 	};
 	const table = { ...defaults, ...routes };
 
