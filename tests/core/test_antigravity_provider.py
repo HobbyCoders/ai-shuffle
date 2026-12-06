@@ -2150,6 +2150,42 @@ async def test_two_starts_leave_one_sign_in(mock_db, fake_agy):
     assert await _ended(live[0]) and not _row_logins(row["id"])
 
 
+async def test_ending_a_sign_in_ends_everything_it_started(mock_db, fake_agy, monkeypatch):
+    """The sign-in is spawned with its tree recorded (a Windows job: the real
+    agy.exe leaves a browser behind, a wrapper script the process behind it).
+    A cancel closes the record; a sign-out hands it to ``kill_tree`` and waits
+    for the whole tree before it removes the home."""
+    real_spawn, real_kill = ag.spawn_tree, ag.kill_tree
+    stand_in = sys.platform != "win32"  # no job off Windows: a stand-in id
+    closed, killed = [], []
+
+    async def spawn(*argv, **kwargs):
+        proc, job = await real_spawn(*argv, **kwargs)
+        return proc, (4242 if stand_in else job)
+
+    async def kill(proc, job=None, **kwargs):
+        killed.append((job, kwargs.get("confirm")))
+        return await real_kill(proc, None if stand_in else job, **kwargs)
+
+    real_close = ag.close_job
+    monkeypatch.setattr(ag, "spawn_tree", spawn)
+    monkeypatch.setattr(ag, "kill_tree", kill)
+    monkeypatch.setattr(ag, "close_job", lambda job: (closed.append(job), real_close(job))[1])
+    row = await _personal_row()
+    login = ag.get_login((await ag.start_login(row))["login_id"])
+    job = login.job
+    assert job is not None
+    await ag.cancel_login(login.id)
+    assert closed == [job] and login.job is None and await _ended(login)
+
+    login = ag.get_login((await ag.start_login(row))["login_id"])
+    job = login.job
+    home = Path(ag.home_for(row["id"]))
+    await ag.sign_out(row)
+    assert killed == [(job, True)] and login.job is None
+    assert await _ended(login) and not home.exists()
+
+
 async def test_sign_out_ends_a_pending_sign_in_and_its_reading(mock_db, fake_agy):
     row = await _personal_row()
     started = await ag.start_login(row)

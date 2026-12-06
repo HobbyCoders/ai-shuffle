@@ -9,7 +9,8 @@ docs/internal/antigravity-acp-spike.md.
   under ``HOME`` (``~/.gemini/antigravity-cli``) or the OS keyring. Fluid never
   opens, copies or refreshes any of it: each provider row gets its own
   ``HOME`` (on Windows also ``APPDATA`` and ``LOCALAPPDATA`` inside it) so the
-  agent keeps its own sign-in there, and only the agent reads it.
+  agent keeps its own sign-in there, and only the agent reads it. On Windows
+  the agent is told to use the file, not the keyring (see ``agent_env``).
 * ``gemini-api-key`` reads ``GEMINI_API_KEY`` from the agent's environment.
 * Instructions travel as ``_meta.antigravity.systemPrompt.append`` on
   ``session/new`` (the agent advertises ``_meta.antigravity.systemPrompt.append``;
@@ -79,6 +80,9 @@ def _refusal_notice(text: str | None) -> str | None:
 _PASS_ENV = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT",
              "COMSPEC", "PATHEXT", "WINDIR", "SSL_CERT_FILE", "SSL_CERT_DIR", "HTTPS_PROXY",
              "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy")
+# What an SSH session sets (client address and port, server address and port),
+# with documentation addresses: nothing is connected to either.
+_NO_BROWSER_SSH = "192.0.2.1 50000 192.0.2.2 22"
 
 
 def agent_env(home: str, *, api_key: str | None = None, extra: Mapping[str, str] | None = None,
@@ -105,6 +109,17 @@ def agent_env(home: str, *, api_key: str | None = None, extra: Mapping[str, str]
         # The app installs and updates agy itself (Settings > Providers). Only
         # "true" is honoured; agy 1.5.17 ignores "1".
         env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
+        # Left alone, agy on Windows keeps its sign-in in the user's Credential
+        # Manager: one entry for the whole Windows account, shared by every row
+        # and by the owner's own agy, which removing a row's home never ends.
+        # A file under the row's HOME is what Linux workers already use.
+        env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "true"
+        # Wherever agy prints a sign-in link (`acp --login`, a signed-out
+        # `-p /usage`) it also opens the link in a browser on the worker, with
+        # a blank profile inside the row's home. Probed on 1.5.25: it ignores
+        # NO_BROWSER, BROWSER and its own headless settings; only an SSH
+        # marker stops it (and by itself also selects the file storage above).
+        env["SSH_CONNECTION"] = _NO_BROWSER_SSH
     env.setdefault("TERM", "dumb")
     env["NO_BROWSER"] = "1"
     if api_key:
