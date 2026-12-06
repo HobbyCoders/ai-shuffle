@@ -93,12 +93,32 @@ def test_the_cli_status_probe_reads_a_fake_sign_in(tmp_path):
     assert all("env" not in entry for entry in log)  # names only, never values
 
 
-def test_it_refuses_anything_but_status_and_print_runs(tmp_path):
+def test_it_refuses_anything_but_auth_and_print_runs(tmp_path):
     shim = fake_claude.install(tmp_path) / "claude"
-    for argv in (["auth", "login"], ["update"], ["setup-token"]):
+    for argv in (["update"], ["setup-token"]):
         result = subprocess.run([str(shim), *argv], capture_output=True, text=True, check=False,
                                 timeout=TIMEOUT)
         assert result.returncode == 2 and "never signs in" in result.stderr
+
+
+def test_auth_login_takes_a_code_and_logout_signs_out(tmp_path):
+    """The stock sign-in's shape for remote sign-in checks: a link, one code."""
+    shim = str(fake_claude.install(tmp_path) / "claude")
+    env = {**os.environ, "CLAUDE_CONFIG_DIR": str(tmp_path / "cfg")}
+
+    def run(*argv, code=None):
+        return subprocess.run([shim, *argv], input=code, capture_output=True, text=True,
+                              check=False, timeout=TIMEOUT, env=env)
+
+    def signed_in():
+        return json.loads(run("auth", "status").stdout)["loggedIn"]
+
+    assert run("auth", "logout").returncode == 0 and signed_in() is False
+    wrong = run("auth", "login", code="bad\n")
+    assert wrong.returncode == 1 and "Invalid code" in wrong.stdout and signed_in() is False
+    good = run("auth", "login", code="anything\n")
+    assert good.returncode == 0 and "claude.devloop.invalid" in good.stdout
+    assert "Login successful." in good.stdout and signed_in() is True
 
 
 # ─── stream-json ────────────────────────────────────────────────────────────

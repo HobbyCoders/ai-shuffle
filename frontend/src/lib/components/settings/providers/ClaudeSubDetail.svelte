@@ -38,6 +38,7 @@
 	import InlineBanner from '../rows/InlineBanner.svelte';
 	import ProviderTile from './ProviderTile.svelte';
 	import ClaudeCliTerminal from './setup/ClaudeCliTerminal.svelte';
+	import WorkerSignIns from './WorkerSignIns.svelte';
 	import ClaudeCliInstall from './setup/ClaudeCliInstall.svelte';
 	import BuiltInModels from './tabs/BuiltInModels.svelte';
 	import ClaudeCliModels from './tabs/ClaudeCliModels.svelte';
@@ -299,6 +300,8 @@
 				</RowGroup>
 			{/if}
 			{#if accountError}<p class="pv-msg err" role="alert">{accountError}</p>{/if}
+			<!-- The phone shows the state; the sign-in terminal stays on a larger screen, as here. -->
+			{#if !cli.terminalOpen}<WorkerSignIns kind="claude" readOnly={access.readOnly || platform.isMobile} />{/if}
 		{/if}
 		{#if inactive && !cli.terminalOpen}
 			{#if tab === 'Models'}<BuiltInModels />{/if}

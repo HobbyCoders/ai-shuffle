@@ -34,6 +34,7 @@
 	import SavedSecretRow from './SavedSecretRow.svelte';
 	import CredentialControl from './CredentialControl.svelte';
 	import AntigravityInstall from './setup/AntigravityInstall.svelte';
+	import WorkerSignIns from './WorkerSignIns.svelte';
 	import AntigravitySignIn from './setup/AntigravitySignIn.svelte';
 	import { antigravity } from './antigravity.svelte';
 	import { antigravityGuarded, needsUpdateNote, type CredentialView, type ProviderView } from './providers-model';
@@ -274,6 +275,8 @@
 					/>
 				{/if}
 			{/if}
+
+			{#if !keyRow}<WorkerSignIns kind="antigravity" providerId={row.id} statusOnly={business} />{/if}
 
 			{#if personal}
 				<RowGroup title="Interactive only" id="providers-antigravity-guard">

@@ -14,6 +14,7 @@
 		startAntigravityLogin,
 		type AntigravityLogin
 	} from '$lib/api/antigravity';
+	import { signInStepOrThrow } from '$lib/api/worker-sign-ins';
 	import RowGroup from '../../rows/RowGroup.svelte';
 	import SettingRow from '../../rows/SettingRow.svelte';
 	import TextField from '../../rows/TextField.svelte';
@@ -31,9 +32,28 @@
 		onCancel?: () => void;
 		/** The sign-in ended elsewhere (another tab finished, cancelled or let it expire). */
 		onEnded?: () => void;
+		/** Another worker to sign in on (its own Antigravity); this worker when absent. */
+		worker?: { id: string; name: string } | null;
 	}
 
-	let { rowId, startLabel = 'Start sign-in', pending = null, onSignedIn, onCancel, onEnded }: Props = $props();
+	let { rowId, startLabel = 'Start sign-in', pending = null, onSignedIn, onCancel, onEnded, worker = null }: Props = $props();
+
+	// The same four steps, on this worker or through the chosen worker.
+	async function remote(step: 'start' | 'state' | 'cancel' | 'complete', loginId?: string, value?: string): Promise<AntigravityLogin> {
+		const target = worker!;
+		const body =
+			step === 'complete'
+				? { operation: 'agy-login' as const, step, provider_id: rowId, login_id: loginId!, code: value! }
+				: { operation: 'agy-login' as const, step, provider_id: rowId, ...(loginId ? { login_id: loginId } : {}) };
+		const result = await signInStepOrThrow(target.id, target.name, body);
+		return (result.agy ?? { state: 'error' }) as AntigravityLogin;
+	}
+	const steps = {
+		start: () => (worker ? remote('start') : startAntigravityLogin(rowId)),
+		complete: (id: string, value: string) => (worker ? remote('complete', id, value) : completeAntigravityLogin(rowId, id, value)),
+		state: (id: string) => (worker ? remote('state', id) : getAntigravityLogin(rowId, id)),
+		cancel: (id: string) => (worker ? remote('cancel', id) : cancelAntigravityLogin(rowId, id))
+	};
 	/** How often a waiting panel reads the sign-in's state (a memory read on the worker). */
 	const WATCH_MS = 3000;
 
@@ -61,7 +81,7 @@
 		busy = true;
 		error = '';
 		try {
-			const started = await startAntigravityLogin(rowId);
+			const started = await steps.start();
 			if (started.state === 'signed_in') {
 				// Already signed in on this worker: nothing was started.
 				login = null;
@@ -85,7 +105,7 @@
 		busy = true;
 		error = '';
 		try {
-			const result = await completeAntigravityLogin(rowId, login.login_id, value);
+			const result = await steps.complete(login.login_id, value);
 			code = '';
 			if (result.state === 'signed_in') {
 				done = true;
@@ -110,7 +130,7 @@
 		login = null;
 		code = '';
 		error = '';
-		if (id) void cancelAntigravityLogin(rowId, id).catch(() => {});
+		if (id) void steps.cancel(id).catch(() => {});
 		onCancel?.();
 	}
 
@@ -124,7 +144,7 @@
 			if (busy) return;
 			let answer;
 			try {
-				answer = await getAntigravityLogin(rowId, id);
+				answer = await steps.state(id);
 			} catch {
 				return; // a dropped read says nothing; the next one may
 			}
@@ -144,7 +164,7 @@
 	// Leaving mid-sign-in ends the agent's sign-in process on the worker.
 	onDestroy(() => {
 		if (!done && owned && login?.state === 'awaiting_code' && login.login_id) {
-			void cancelAntigravityLogin(rowId, login.login_id).catch(() => {});
+			void steps.cancel(login.login_id).catch(() => {});
 		}
 	});
 

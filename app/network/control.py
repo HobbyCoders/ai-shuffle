@@ -726,8 +726,14 @@ def _worker_settings_handler():
     return peer_action
 
 
+def _worker_sign_ins_handler():
+    from app.core.worker_sign_ins import peer_action
+    return peer_action
+
+
 _LAZY_HANDLERS = {
     "worker-settings": _worker_settings_handler,
+    "worker-sign-ins": _worker_sign_ins_handler,
     "watches": _watches_handler,
     "terminal": _terminal_handler,
     "terminal-owner": _terminal_owner_handler,
