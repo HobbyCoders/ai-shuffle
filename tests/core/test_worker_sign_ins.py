@@ -253,6 +253,35 @@ async def test_the_receiving_worker_waits_out_a_slow_fresh_probe(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_probe_slower_than_refresh_lands_on_the_next_refresh(monkeypatch):
+    """Several saved sign-ins can outlast any wait: the next Refresh joins that
+    probe (or takes its result) instead of starting the scan over."""
+    import asyncio
+    import time
+    monkeypatch.setattr(wsi, "FRESH_LOCAL_TIMEOUT", 0.1)
+    probes = []
+
+    def slow_status(force=False):
+        probes.append(force)
+        time.sleep(0.3)
+        return SimpleNamespace(signed_in=True, email=None, plan=None, error=None)
+
+    monkeypatch.setattr(claude_cli_status, "get_status", slow_status)
+    monkeypatch.setattr(claude_cli_install, "payload", lambda: {"installed": True})
+    monkeypatch.setattr(claude_cli_login.login_terminal, "read", lambda _offset: {"running": False})
+    monkeypatch.setattr(wsi, "_agy_status", lambda: (False, []))
+    assert (await wsi.local_status(fresh=True))["claude"] is None
+    assert (await wsi.local_status(fresh=True))["claude"] is None  # joins, still running
+    await asyncio.sleep(0.3)
+    assert (await wsi.local_status(fresh=True))["claude"]["signed_in"] is True
+    assert probes == [True]
+    # A sign-in step forgets it: the next Refresh asks the CLI again.
+    wsi._invalidate()
+    await wsi.local_status(fresh=True)
+    assert probes == [True, True]
+
+
+@pytest.mark.asyncio
 async def test_a_poll_for_an_ended_antigravity_sign_in_never_shows_a_newer_one(monkeypatch):
     from app.core import antigravity
     row = {"id": "p1", "provider_type": antigravity.PROVIDER_TYPE, "auth_mode": antigravity.STORED_SIGN_IN[0]}

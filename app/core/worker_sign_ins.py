@@ -36,11 +36,13 @@ ACTION = "worker-sign-ins"
 MAX_INPUT_CHARS = 4096
 FANOUT = 8
 STATUS_TIMEOUT = 3.0
-# A fresh read (Refresh) waits out the whole CLI probe there: `--version`,
+# A fresh read (Refresh) waits out one CLI probe there: `--version`,
 # `auth status --json` and `auth status --text`, each with its own limit,
-# plus the hop.
+# plus the hop. A slower one (several saved sign-ins) keeps running: the next
+# Refresh joins it, or takes its result for FRESH_KEEP seconds after it ends.
 FRESH_LOCAL_TIMEOUT = 3 * claude_cli_status._COMMAND_TIMEOUT_SECONDS + 2
 FRESH_TIMEOUT = FRESH_LOCAL_TIMEOUT + 3
+FRESH_KEEP = 15.0
 # A start runs `claude auth status` first; Antigravity waits up to 30 s for
 # its link, and a completion up to 90 s for the verdict plus a check.
 _TIMEOUTS = {"status": STATUS_TIMEOUT, "status-fresh": FRESH_TIMEOUT, "claude-start": 20.0,
@@ -184,21 +186,32 @@ def _agy_status() -> tuple[bool, list[dict[str, Any]]]:
     return antigravity.find_binary() is not None, rows
 
 
+_FRESH = "!fresh"
+
+
 async def local_status(fresh: bool = False) -> dict[str, Any]:
     if fresh:
-        _invalidate()
-    timeout = FRESH_LOCAL_TIMEOUT if fresh else worker_settings.READ_TIMEOUT
-    claude, agy = await asyncio.gather(
-        worker_settings._cached("sign-in:claude", lambda: run_sync(_claude_status, fresh), timeout),
-        worker_settings._cached("sign-in:agy", lambda: run_sync(_agy_status), timeout),
-    )
+        # Later page loads show what this read finds, not an older reading.
+        _invalidate(fresh=False)
+        claude, agy = await asyncio.gather(*(
+            worker_settings._cached(key + _FRESH, read, FRESH_LOCAL_TIMEOUT, FRESH_KEEP)
+            for key, read in (("sign-in:claude", lambda: run_sync(_claude_status, True)),
+                              ("sign-in:agy", lambda: run_sync(_agy_status)))))
+    else:
+        claude, agy = await asyncio.gather(
+            worker_settings._cached("sign-in:claude", lambda: run_sync(_claude_status, False)),
+            worker_settings._cached("sign-in:agy", lambda: run_sync(_agy_status)),
+        )
     installed, rows = agy if agy is not None else (None, [])
     return SignInStatus(claude=claude, antigravity_installed=installed, antigravity=rows).model_dump()
 
 
-def _invalidate() -> None:
+def _invalidate(fresh: bool = True) -> None:
+    """Forget cached readings; ``fresh`` also Refresh's own (after a sign-in step)."""
     for key in ("sign-in:claude", "sign-in:agy"):
         worker_settings._readings.pop(key, None)
+        if fresh:
+            worker_settings._readings.pop(key + _FRESH, None)
 
 
 def _claude_login(request: ClaudeLoginRequest) -> dict[str, Any]:
@@ -347,7 +360,9 @@ async def call(target: str, body: object) -> dict[str, Any]:
         return _result("offline")
     result = await _remote(row["device_id"], request)
     if not isinstance(request, StatusRequest):
-        worker_settings._readings.pop("sign-in-peer:" + row["device_id"], None)
+        key = "sign-in-peer:" + row["device_id"]
+        worker_settings._readings.pop(key, None)
+        worker_settings._readings.pop(key + _FRESH, None)
     return result
 
 
@@ -367,13 +382,15 @@ async def snapshot(fresh: bool = False) -> dict[str, list[dict[str, Any]]]:
             async def read_peer() -> dict[str, Any]:
                 async with semaphore:
                     return await _remote(row["device_id"], status)
+            key = "sign-in-peer:" + row["device_id"]
             if fresh:
-                worker_settings._readings.pop("sign-in-peer:" + row["device_id"], None)
-            # A fresh read outlasts _remote's own budget, so a slow but valid
-            # answer lands; a page load keeps the short one.
-            budget = FRESH_TIMEOUT + 2 if fresh else worker_settings.READ_TIMEOUT
-            result = (await worker_settings._cached("sign-in-peer:" + row["device_id"], read_peer, budget)
-                      or _result("uncertain"))
+                worker_settings._readings.pop(key, None)
+                # Outlasts _remote's own budget, so a slow but valid answer
+                # lands; a page load keeps the short one.
+                result = await worker_settings._cached(key + _FRESH, read_peer, FRESH_TIMEOUT + 2, FRESH_KEEP)
+            else:
+                result = await worker_settings._cached(key, read_peer, worker_settings.READ_TIMEOUT)
+            result = result or _result("uncertain")
         return {**{key: row[key] for key in ("device_id", "device_name", "is_self", "online")}, **result}
 
     return {"workers": await asyncio.gather(*(read(row) for row in rows))}
