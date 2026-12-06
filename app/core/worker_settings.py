@@ -140,7 +140,7 @@ def _result(outcome: Outcome, reason: Reason | None = None, **fields: Any) -> di
     return Result(outcome=outcome, reason=reason or outcome, **fields).model_dump()
 
 
-async def _cached(key: str, read: Callable[[], Awaitable[T]]) -> T | None:
+async def _cached(key: str, read: Callable[[], Awaitable[T]], timeout: float = READ_TIMEOUT) -> T | None:
     """Share in-flight reads; cache their results for five seconds after completion."""
     entry = _readings.get(key)
     if entry is None or (entry[0].done() and time.monotonic() >= entry[1]):
@@ -161,7 +161,7 @@ async def _cached(key: str, read: Callable[[], Awaitable[T]]) -> T | None:
         _readings[key] = entry
         task.add_done_callback(completed)
     try:
-        return await asyncio.wait_for(asyncio.shield(entry[0]), timeout=READ_TIMEOUT)
+        return await asyncio.wait_for(asyncio.shield(entry[0]), timeout=timeout)
     except TimeoutError:
         return None
 

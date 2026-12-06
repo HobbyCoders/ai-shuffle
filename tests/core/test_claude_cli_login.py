@@ -84,10 +84,38 @@ def test_windows_runs_a_cmd_shim_through_cmd_exe():
 
     env = {"ComSpec": r"C:\Windows\System32\cmd.exe"}
     assert windows_command([r"C:\Program Files\x\claude.exe", "auth", "login"], env) == (
-        r"C:\Program Files\x\claude.exe", ["auth", "login"])
-    program, args = windows_command([r"C:\Users\me\npm\claude.cmd", "auth", "login"], env)
+        r"C:\Program Files\x\claude.exe", r'"C:\Program Files\x\claude.exe" auth login')
+    program, line = windows_command([r"C:\Users\Jane Doe\npm\claude.cmd", "auth", "login"], env)
     assert program == r"C:\Windows\System32\cmd.exe"
-    assert args == ["/d", "/c", r"C:\Users\me\npm\claude.cmd auth login"]
+    # cmd /s strips only the outer quotes: the spaced path stays one quoted word.
+    assert line == r'C:\Windows\System32\cmd.exe /d /s /c ""C:\Users\Jane Doe\npm\claude.cmd" auth login"'
+
+
+def test_a_typed_line_is_masked_in_echoed_output(fake_cli, monkeypatch):
+    """A console that echoes (Windows has no echo switch) never hands the code back."""
+    monkeypatch.setattr(cl.claude_cli_status, "invalidate", lambda: None)
+    term = cl.LoginTerminal()
+    term.start(binary=fake_cli)
+    _until(term, lambda s: "Paste code" in s["output"])
+    term._typed.append("secret-code")
+    term._proc.take_output = lambda: b"secret-code\r\n"
+    assert "secret-code" not in term.read(0)["output"]
+    assert "***********" in term.read(0)["output"]
+    term.cancel()
+
+
+def test_a_peer_cannot_read_or_type_into_an_add_another_login(fake_cli, monkeypatch, tmp_path):
+    monkeypatch.delenv("SHUFFLE_DESKTOP", raising=False)
+    term = cl.LoginTerminal()
+    term.start(binary=fake_cli, home_env={"CLAUDE_CONFIG_DIR": str(tmp_path / "x")}, tag="add:1")
+    try:
+        with pytest.raises(RuntimeError, match="Another Subscription"):
+            term.read(0, untagged=True)
+        with pytest.raises(RuntimeError, match="Another Subscription"):
+            term.send("good#state", untagged=True)
+        assert term.read_for("add:1")["running"] is True
+    finally:
+        term.cancel_for("add:1")
 
 
 def test_login_environment_has_no_keys(monkeypatch):

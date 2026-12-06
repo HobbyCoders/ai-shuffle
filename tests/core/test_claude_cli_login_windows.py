@@ -32,9 +32,12 @@ print("Login failed: bad code"); sys.exit(1)
 
 @pytest.fixture
 def fake_cli(tmp_path):
-    script = tmp_path / "fake_claude.py"
+    # A profile folder with a space, as npm installs under one.
+    folder = tmp_path / "Jane Doe" / "npm"
+    folder.mkdir(parents=True)
+    script = folder / "fake_claude.py"
     script.write_text(FAKE_CLI, encoding="utf-8")
-    shim = tmp_path / "claude.cmd"
+    shim = folder / "claude.cmd"
     shim.write_text(f"@{subprocess.list2cmdline([sys.executable, '-I', str(script)])} %*\r\n",
                     encoding="utf-8")
     return str(shim)
@@ -49,7 +52,7 @@ def _until(term, pred, timeout=20.0):
     return state
 
 
-@pytest.mark.parametrize("code, succeeded", [("good#state", True), ("wrong", False)])
+@pytest.mark.parametrize("code, succeeded", [("good#state", True), ("wrong-code", False)])
 def test_login_runs_on_conpty(fake_cli, tmp_path, monkeypatch, code, succeeded):
     monkeypatch.setattr(cl.claude_cli_status, "invalidate", lambda: None)
     assert cl.terminal_supported() is True
@@ -64,6 +67,8 @@ def test_login_runs_on_conpty(fake_cli, tmp_path, monkeypatch, code, succeeded):
         state = _until(term, lambda s: not s["running"])
         assert state["succeeded"] is succeeded, state["output"]
         assert ("Login successful." in state["output"]) is succeeded
+        # The console echoes the typed line; the kept output never shows it.
+        assert code not in state["output"]
     finally:
         term.cancel()
 

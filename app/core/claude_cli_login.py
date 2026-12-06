@@ -101,6 +101,9 @@ class LoginTerminal:
         self._exit_code: Optional[int] = None
         self._error: Optional[str] = None
         self._tag: Optional[str] = None
+        # Lines typed in. A console that echoes them (Windows has no echo
+        # switch) must not hand the code back with the output.
+        self._typed: list[str] = []
 
     # -- internal ---------------------------------------------------------
     def _pump(self) -> None:
@@ -111,6 +114,9 @@ class LoginTerminal:
         if chunk:
             text = clean_terminal_text(chunk.decode("utf-8", errors="replace"))
             self._text += text
+            for line in self._typed:
+                # Same length: offsets already handed out stay valid.
+                self._text = self._text.replace(line, "*" * len(line))
             if len(self._text) > _MAX_OUTPUT_CHARS:
                 drop = len(self._text) - _MAX_OUTPUT_CHARS
                 self._text = self._text[drop:]
@@ -146,6 +152,7 @@ class LoginTerminal:
         self._text, self._base, self._url = "", 0, None
         self._ended_at = self._exit_code = self._error = None
         self._tag = None
+        self._typed = []
 
     def _state(self, offset: int = 0) -> dict:
         proc = self._proc
@@ -189,20 +196,32 @@ class LoginTerminal:
             logger.info("Started `claude auth login` in the in-app terminal")
             return self._state()
 
-    def read(self, offset: int = 0) -> dict:
+    def _refuse_tagged(self) -> None:
+        if self._tag is not None and self._proc is not None:
+            raise RuntimeError("This worker's sign-in was started from Settings > Providers > "
+                               "Another Subscription there. Finish or cancel it on that worker.")
+
+    def read(self, offset: int = 0, *, untagged: bool = False) -> dict:
+        """``untagged``: refuse a tagged (add-another) run instead of showing it."""
         with self._lock:
             self._pump()
             self._expire()
+            if untagged:
+                self._refuse_tagged()
             return self._state(offset)
 
-    def send(self, text: str, offset: int = 0) -> dict:
+    def send(self, text: str, offset: int = 0, *, untagged: bool = False) -> dict:
         if not isinstance(text, str) or len(text) > MAX_INPUT_CHARS:
             raise ValueError("Input is too long.")
         line = text.replace("\r", "").replace("\n", "")
         with self._lock:
             self._pump()
+            if untagged:
+                self._refuse_tagged()
             if self._proc is None or not self._proc.running:
                 raise RuntimeError("The sign-in is not running.")
+            if len(line.strip()) >= 6:
+                self._typed.append(line.strip())
             self._proc.write(line + "\r")
             self._started_at = time.monotonic()
             return self._state(offset)

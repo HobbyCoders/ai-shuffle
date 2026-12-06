@@ -36,10 +36,14 @@ ACTION = "worker-sign-ins"
 MAX_INPUT_CHARS = 4096
 FANOUT = 8
 STATUS_TIMEOUT = 3.0
+# A fresh read (Refresh) waits for `claude auth status` itself: up to its 15 s
+# command budget there, plus the hop.
+FRESH_LOCAL_TIMEOUT = 17.0
+FRESH_TIMEOUT = 20.0
 # A start runs `claude auth status` first; Antigravity waits up to 30 s for
 # its link, and a completion up to 90 s for the verdict plus a check.
-_TIMEOUTS = {"status": STATUS_TIMEOUT, "claude-start": 20.0, "claude": 10.0,
-             "agy-start": 45.0, "agy-complete": 125.0, "agy-check": 30.0, "agy": 10.0}
+_TIMEOUTS = {"status": STATUS_TIMEOUT, "status-fresh": FRESH_TIMEOUT, "claude-start": 20.0,
+             "claude": 10.0, "agy-start": 45.0, "agy-complete": 125.0, "agy-check": 30.0, "agy": 10.0}
 
 
 class Input(BaseModel):
@@ -182,9 +186,10 @@ def _agy_status() -> tuple[bool, list[dict[str, Any]]]:
 async def local_status(fresh: bool = False) -> dict[str, Any]:
     if fresh:
         _invalidate()
+    timeout = FRESH_LOCAL_TIMEOUT if fresh else worker_settings.READ_TIMEOUT
     claude, agy = await asyncio.gather(
-        worker_settings._cached("sign-in:claude", lambda: run_sync(_claude_status, fresh)),
-        worker_settings._cached("sign-in:agy", lambda: run_sync(_agy_status)),
+        worker_settings._cached("sign-in:claude", lambda: run_sync(_claude_status, fresh), timeout),
+        worker_settings._cached("sign-in:agy", lambda: run_sync(_agy_status), timeout),
     )
     installed, rows = agy if agy is not None else (None, [])
     return SignInStatus(claude=claude, antigravity_installed=installed, antigravity=rows).model_dump()
@@ -203,11 +208,12 @@ def _claude_login(request: ClaudeLoginRequest) -> dict[str, Any]:
         if request.step == "start":
             state = terminal.start()
         elif request.step == "read":
-            state = terminal.read(request.offset)
+            # Untagged: an Add Another Subscription run stays its owner's.
+            state = terminal.read(request.offset, untagged=True)
         elif request.step == "send":
             if request.text is None:
                 return _result("refused", message="Nothing to send.")
-            state = terminal.send(request.text, request.offset)
+            state = terminal.send(request.text, request.offset, untagged=True)
         else:
             state = terminal.cancel()
     except (RuntimeError, ValueError) as exc:
@@ -238,8 +244,10 @@ async def _agy_login(request: AgyLoginRequest) -> dict[str, Any]:
     if login is not None and login.row_id != request.provider_id:
         login = None
     if request.step == "state":
+        # Without an id: the row's pending sign-in. With one: that sign-in
+        # only, so a newer one started there is not shown as this one.
+        pending = antigravity.pending_login(request.provider_id) if not request.login_id else None
         if login is None:
-            pending = antigravity.pending_login(request.provider_id)
             return _result("ok", agy=pending or {"login_id": request.login_id, "provider_id": request.provider_id,
                                                   "state": "ended"})
         state = login.state if login.state in ("awaiting_code", "completing") else "ended"
@@ -293,7 +301,7 @@ async def peer_action(body: object, from_device: str) -> dict[str, Any]:
 
 def _timeout(request: Any) -> float:
     if isinstance(request, StatusRequest):
-        return _TIMEOUTS["status"]
+        return _TIMEOUTS["status-fresh" if request.fresh else "status"]
     if isinstance(request, AgyCheckRequest):
         return _TIMEOUTS["agy-check"]
     if isinstance(request, ClaudeLoginRequest):
@@ -360,7 +368,10 @@ async def snapshot(fresh: bool = False) -> dict[str, list[dict[str, Any]]]:
                     return await _remote(row["device_id"], status)
             if fresh:
                 worker_settings._readings.pop("sign-in-peer:" + row["device_id"], None)
-            result = (await worker_settings._cached("sign-in-peer:" + row["device_id"], read_peer)
+            # A fresh read outlasts _remote's own budget, so a slow but valid
+            # answer lands; a page load keeps the short one.
+            budget = FRESH_TIMEOUT + 2 if fresh else worker_settings.READ_TIMEOUT
+            result = (await worker_settings._cached("sign-in-peer:" + row["device_id"], read_peer, budget)
                       or _result("uncertain"))
         return {**{key: row[key] for key in ("device_id", "device_name", "is_self", "online")}, **result}
 

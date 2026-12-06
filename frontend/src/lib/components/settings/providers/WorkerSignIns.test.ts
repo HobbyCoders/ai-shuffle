@@ -84,6 +84,9 @@ it("runs claude auth login on the other worker and passes the code there", async
 	workers = [worker('pc', 'Studio PC')];
 	await waitFor(() => expect(screen.getByText('The CLI reports a successful sign-in.')).toBeTruthy(), { timeout: 3000 });
 	await waitFor(() => expect(screen.getByText('Signed in')).toBeTruthy());
+	// The other worker's panel stays until dismissed.
+	await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+	await waitFor(() => expect(screen.queryByRole('group', { name: 'Claude Code sign-in terminal' })).toBeNull());
 });
 
 it('reports a worker that went offline mid sign-in instead of pretending', async () => {

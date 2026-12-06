@@ -23,12 +23,12 @@ class FakeTerminal:
         self.calls.append(("start",))
         return self._state()
 
-    def read(self, offset=0):
-        self.calls.append(("read", offset))
+    def read(self, offset=0, *, untagged=False):
+        self.calls.append(("read", offset) + (("untagged",) if untagged else ()))
         return self._state()
 
-    def send(self, text, offset=0):
-        self.calls.append(("send", text, offset))
+    def send(self, text, offset=0, *, untagged=False):
+        self.calls.append(("send", text, offset) + (("untagged",) if untagged else ()))
         return self._state()
 
     def cancel(self):
@@ -104,7 +104,9 @@ async def test_peer_drives_only_the_login_terminal(isolated):
     await wsi.peer_action({"operation": "claude-login", "step": "read", "offset": 29}, "sender")
     stopped = await wsi.peer_action({"operation": "claude-login", "step": "cancel"}, "sender")
     assert stopped["terminal"]["running"] is False
-    assert isolated.calls == [("start",), ("send", "code#state", 29), ("read", 29), ("cancel",)]
+    # Reads and writes refuse an Add Another Subscription run (untagged only).
+    assert isolated.calls == [("start",), ("send", "code#state", 29, "untagged"),
+                              ("read", 29, "untagged"), ("cancel",)]
 
 
 @pytest.mark.asyncio
@@ -206,6 +208,42 @@ async def test_a_fresh_snapshot_skips_every_cached_reading(monkeypatch):
     assert fresh["me"]["status"]["claude"]["signed_in"] is False and seen[-1] is True
     assert control.call.await_args.args[2] == {"operation": "status", "fresh": True}
     worker_settings._readings.clear()
+
+
+@pytest.mark.asyncio
+async def test_a_slow_fresh_status_still_lands(monkeypatch):
+    """Refresh waits out a `claude auth status` slower than a page load's budget."""
+    import asyncio
+    monkeypatch.setattr(worker_settings, "_directory", rows)
+    monkeypatch.setattr(worker_settings, "READ_TIMEOUT", 0.05)
+    monkeypatch.setattr(wsi, "local_status", AsyncMock(return_value=None))
+    peer = {"outcome": "ok", "status": {"claude": {"installed": True, "signed_in": False}}}
+
+    async def slow(*_a, timeout=None, **_k):
+        await asyncio.sleep(0.2)
+        return peer
+
+    monkeypatch.setattr(control, "call", slow)
+    quick = {w["device_id"]: w for w in (await wsi.snapshot())["workers"]}
+    assert quick["peer"]["outcome"] == "uncertain"
+    fresh = {w["device_id"]: w for w in (await wsi.snapshot(fresh=True))["workers"]}
+    assert fresh["peer"]["outcome"] == "ok"
+    assert wsi._timeout(wsi.parse_request({"operation": "status", "fresh": True})) > 15
+
+
+@pytest.mark.asyncio
+async def test_a_poll_for_an_ended_antigravity_sign_in_never_shows_a_newer_one(monkeypatch):
+    from app.core import antigravity
+    row = {"id": "p1", "provider_type": antigravity.PROVIDER_TYPE, "auth_mode": antigravity.STORED_SIGN_IN[0]}
+    monkeypatch.setattr(wsi.database, "get_model_provider", lambda *_a, **_k: dict(row))
+    monkeypatch.setattr(antigravity, "get_login", lambda _id: None)
+    newer = {"login_id": "1" * 32, "provider_id": "p1", "state": "awaiting_code", "url": "https://example.com/y"}
+    monkeypatch.setattr(antigravity, "pending_login", lambda _row: dict(newer))
+    old = await wsi.peer_action({"operation": "agy-login", "step": "state", "provider_id": "p1",
+                                 "login_id": "0" * 32}, "sender")
+    assert old["agy"]["state"] == "ended" and old["agy"]["login_id"] == "0" * 32
+    resumed = await wsi.peer_action({"operation": "agy-login", "step": "state", "provider_id": "p1"}, "sender")
+    assert resumed["agy"]["login_id"] == "1" * 32
 
 
 @pytest.mark.asyncio

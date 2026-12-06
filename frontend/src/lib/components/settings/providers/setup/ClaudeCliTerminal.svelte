@@ -68,7 +68,8 @@
 				{#if cli.loginResult === 'failed'}
 					<button type="button" class="st-btn" onclick={() => cli.startLogin()}>Try again</button>
 				{/if}
-				{#if cli.loginResult !== 'ok'}
+				<!-- Here success swaps in the signed-in view; another worker's panel stays until closed. -->
+				{#if cli.loginResult !== 'ok' || worker}
 					<button type="button" class="st-btn ghost" onclick={close}>Close</button>
 				{/if}
 			</div>

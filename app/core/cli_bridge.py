@@ -153,21 +153,25 @@ class PtyProcess:
 
 
 def windows_command(argv: list, env: dict) -> tuple:
-    """(program, arguments) for CreateProcess. A ``.cmd``/``.bat`` shim (an npm
-    install) cannot be started directly, so it runs through ``cmd.exe /d /c``."""
+    """(program, command line) for CreateProcess. A ``.cmd``/``.bat`` shim (an
+    npm install) cannot be started directly, so it runs through ``cmd.exe``.
+    cmd does not read C-runtime quoting: ``/s /c "<line>"`` drops exactly the
+    outer quotes and runs ``<line>`` as typed, so a path with spaces (a
+    profile named "Jane Doe") stays one quoted word."""
     program, args = str(argv[0]), [str(a) for a in argv[1:]]
+    line = subprocess.list2cmdline([program, *args])
     if program.lower().endswith((".cmd", ".bat")):
         comspec = env.get("ComSpec") or env.get("COMSPEC") or os.path.join(
             env.get("SystemRoot") or env.get("SYSTEMROOT") or r"C:\Windows", "System32", "cmd.exe")
-        return comspec, ["/d", "/c", subprocess.list2cmdline([program, *args])]
-    return program, args
+        return comspec, f'{subprocess.list2cmdline([comspec])} /d /s /c "{line}"'
+    return program, line
 
 
 class WindowsPtyProcess:
     """:class:`PtyProcess` on Windows: one command on a ConPTY console.
 
     The console has no echo switch, so ``echo`` is accepted and ignored; the
-    caller keeps output in memory only either way.
+    caller masks the lines it typed in (see ``LoginTerminal``).
     """
 
     def __init__(self, argv: list, env: dict, cwd: Optional[str] = None,
@@ -179,9 +183,9 @@ class WindowsPtyProcess:
         self._chunks_lock = threading.Lock()
         self._exit_code: Optional[int] = None
         self._done = threading.Event()
-        program, args = windows_command(self.argv, env)
+        program, command_line = windows_command(self.argv, env)
         self._proc = windows_conpty.ConPTYProcess(
-            program, cwd or os.getcwd(), env, cols, rows, args=args)
+            program, cwd or os.getcwd(), env, cols, rows, command_line=command_line)
         self.pid = self._proc.pid
         self._thread = threading.Thread(target=self._read_loop, daemon=True)
         self._thread.start()
