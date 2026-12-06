@@ -131,7 +131,10 @@ def _wire(node, served, monkeypatch):
     monkeypatch.setattr(node.module, "time", SimpleNamespace(monotonic=clock.monotonic, time=time.time))
     monkeypatch.setattr(node.module, "asyncio", SimpleNamespace(
         Event=asyncio.Event, Lock=asyncio.Lock, CancelledError=asyncio.CancelledError,
-        TimeoutError=asyncio.TimeoutError, to_thread=to_thread, sleep=clock.sleep, wait_for=clock.wait_for))
+        TimeoutError=asyncio.TimeoutError, to_thread=to_thread, sleep=clock.sleep, wait_for=clock.wait_for,
+        # Link passes run as tasks. These peers answer in-process, so a pass
+        # ends long before the real-time wait for it does.
+        create_task=asyncio.create_task, wait=asyncio.wait, gather=asyncio.gather))
 
 
 @pytest.fixture

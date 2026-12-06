@@ -1,0 +1,287 @@
+"""One peer's sync pass does not wait for another's.
+
+A worker with two peers runs their passes side by side, so a peer that is
+slow, catching up or timing out no longer delays the others. A pass still
+runs one exchange at a time per peer, and while the outbox is held (startup
+rollback protection) the peers are compared one after another as before.
+
+The push to a peer stops at a time budget, and the next pass continues where
+it stopped.
+"""
+import asyncio
+import json
+import time
+
+import httpx
+import pytest
+
+from app.db import network as store
+from app.network import blobs, engine, transport
+from tests.core.network.harness import owner_pref, set_owner_pref
+from tests.core.network.test_ownership_revocation import Network, _network
+
+QUIET = {"received": 0, "sent": 0}
+
+
+async def _until(condition, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "the expected state was not reached"
+        await asyncio.sleep(0.01)
+
+
+@pytest.fixture
+def trio(workers, monkeypatch):
+    """Worker A with two dialable peers, B and C. Tests stub the exchange itself."""
+    a, b, c = _network(workers, "a", "b", "c")
+    with a.active():
+        store.touch_member(b.device_id, endpoints=["https://b.example.com"])
+        store.touch_member(c.device_id, endpoints=["https://c.example.com"])
+
+    async def no_missing_blobs(limit=4):
+        return 0
+
+    monkeypatch.setattr(blobs, "fetch_missing", no_missing_blobs)
+    return a, b, c
+
+
+async def _stop(task):
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_a_wake_reaches_a_healthy_peer_while_another_peer_is_still_syncing(trio, monkeypatch):
+    a, b, c = trio
+    calls, release = [], asyncio.Event()
+
+    async def sync_once(self, client, ctx, catch_up=False):
+        calls.append(self.device_id)
+        if self.device_id == b.device_id:
+            await release.wait()
+        return dict(QUIET)
+
+    monkeypatch.setattr(transport.PeerLink, "sync_once", sync_once)
+    monkeypatch.setattr(transport, "SYNC_PASS_WAIT_SECONDS", 0.05)
+    with a.active():
+        loop = asyncio.create_task(transport.sync_loop())
+        try:
+            await _until(lambda: {b.device_id, c.device_id} <= set(calls))
+            transport._kick()  # a local write, while B's pass is still running
+            await _until(lambda: calls.count(c.device_id) == 2)
+            assert calls.count(b.device_id) == 1  # one pass per peer at a time
+            release.set()
+            # The pass that found B busy runs it again once it is free.
+            await _until(lambda: calls.count(b.device_id) == 2)
+        finally:
+            await _stop(loop)
+
+
+async def test_a_pass_runs_its_peers_side_by_side_and_returns_every_result(trio, monkeypatch):
+    a, b, c = trio
+    started, both = set(), asyncio.Event()
+
+    async def sync_once(self, client, ctx, catch_up=False):
+        started.add(self.device_id)
+        if len(started) == 2:
+            both.set()
+        await both.wait()  # returns only once the other peer's pass has started too
+        return {"received": 1, "sent": 0}
+
+    monkeypatch.setattr(transport.PeerLink, "sync_once", sync_once)
+    with a.active():
+        async with httpx.AsyncClient() as client:
+            results = await asyncio.wait_for(transport.sync_pass(client), 5)
+        assert set(results) == {b.device_id, c.device_id}
+        assert set(transport.online_devices()) == {b.device_id, c.device_id}
+        assert all(link.failures == 0 for link in transport._links.values())
+
+
+async def test_a_failing_peer_backs_off_alone(trio, monkeypatch):
+    a, b, c = trio
+
+    async def sync_once(self, client, ctx, catch_up=False):
+        if self.device_id == b.device_id:
+            raise transport.PeerError("HTTP 502 unreachable")
+        return dict(QUIET)
+
+    monkeypatch.setattr(transport.PeerLink, "sync_once", sync_once)
+    with a.active():
+        async with httpx.AsyncClient() as client:
+            assert set(await transport.sync_pass(client)) == {c.device_id}
+        failed, healthy = transport._links[b.device_id], transport._links[c.device_id]
+        assert failed.failures == 1 and failed.backoff_until > time.monotonic() and "502" in failed.last_error
+        assert healthy.failures == 0 and healthy.backoff_until == 0.0
+
+
+async def test_a_held_outbox_still_compares_one_peer_at_a_time(trio, monkeypatch):
+    a, b, c = trio
+    running = most = 0
+
+    async def sync_once(self, client, ctx, catch_up=False):
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0.01)
+        running -= 1
+        return dict(QUIET)
+
+    monkeypatch.setattr(transport.PeerLink, "sync_once", sync_once)
+    with a.active():
+        engine.hold_outbox(True)
+        try:
+            async with httpx.AsyncClient() as client:
+                results = await transport.sync_pass(client)
+            # Neither stub compared streams, and both peers have addresses: the hold stays.
+            assert engine.outbox_held()
+        finally:
+            engine.hold_outbox(False)
+        assert most == 1 and set(results) == {b.device_id, c.device_id}
+        assert {b.device_id, c.device_id} <= transport._tried_since_hold
+
+
+async def test_a_late_busy_pass_wakes_the_loop_and_a_late_quiet_one_does_not(trio, monkeypatch):
+    a, b, c = trio
+    calls, release = [], asyncio.Event()
+    answers = {b.device_id: {"received": 3, "sent": 0}}
+
+    async def sync_once(self, client, ctx, catch_up=False):
+        calls.append(self.device_id)
+        if self.device_id == b.device_id and calls.count(b.device_id) <= 2:
+            await release.wait()
+            release.clear()
+        return dict(answers.get(self.device_id, QUIET))
+
+    monkeypatch.setattr(transport.PeerLink, "sync_once", sync_once)
+    monkeypatch.setattr(transport, "SYNC_PASS_WAIT_SECONDS", 0.05)
+    with a.active():
+        loop = asyncio.create_task(transport.sync_loop())
+        try:
+            await _until(lambda: {b.device_id, c.device_id} <= set(calls))
+            await asyncio.sleep(0.2)  # the pass gave up waiting; the loop rests for SYNC_IDLE_SECONDS
+            release.set()
+            # B's late pass pulled operations: the loop follows up without waiting out the rest.
+            await _until(lambda: calls.count(b.device_id) == 2)
+            await asyncio.sleep(0.2)
+            answers.clear()
+            seen = len(calls)
+            release.set()
+            # This late pass was quiet: nothing to follow up, the loop keeps resting.
+            await asyncio.sleep(0.3)
+            assert len(calls) == seen
+        finally:
+            await _stop(loop)
+
+
+async def test_an_unfinished_push_continues_without_the_idle_rest(trio, monkeypatch):
+    a, b, c = trio
+    calls = []
+
+    async def sync_once(self, client, ctx, catch_up=False):
+        calls.append(self.device_id)
+        if self.device_id == b.device_id and calls.count(b.device_id) == 1:
+            return {"received": 0, "sent": 500, "more": True}
+        return dict(QUIET)
+
+    monkeypatch.setattr(transport.PeerLink, "sync_once", sync_once)
+    with a.active():
+        loop = asyncio.create_task(transport.sync_loop())
+        try:
+            await _until(lambda: calls.count(b.device_id) == 2, timeout=2.0)
+        finally:
+            await _stop(loop)
+
+
+async def test_stopping_the_loop_cancels_passes_still_running(trio, monkeypatch):
+    a, b, c = trio
+    started, cancelled = set(), set()
+
+    async def sync_once(self, client, ctx, catch_up=False):
+        started.add(self.device_id)
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.add(self.device_id)
+            raise
+
+    monkeypatch.setattr(transport.PeerLink, "sync_once", sync_once)
+    monkeypatch.setattr(transport, "SYNC_PASS_WAIT_SECONDS", 0.05)
+    with a.active():
+        loop = asyncio.create_task(transport.sync_loop())
+        await _until(lambda: started == {b.device_id, c.device_id})
+        await asyncio.sleep(0.2)  # past the pass's wait: both run in the background now
+        await _stop(loop)
+        assert cancelled == {b.device_id, c.device_id}
+        assert not transport._link_passes
+
+
+class _FrozenView:
+    """B answers as itself, but always reports the same view of A's stream.
+
+    That is what a peer does while it holds pushed operations out of its
+    stream (they wait for a dependency): its watermark does not move.
+    """
+
+    def __init__(self, net, name, origin):
+        self.served, self.origin, self.pushed = net.served[name], origin, []
+        self._handler, self._frozen = self.served.handler, None
+        self.served.handler = self.handler
+
+    def handler(self, request):
+        response = self._handler(request)
+        path = str(request.url).split("?")[0]
+        if path.endswith("/peer/ops"):
+            self.pushed.append([op["origin_seq"] for op in json.loads(request.content)["ops"]])
+        if not path.endswith("/peer/exchange") or response.status_code != 200:
+            return response
+        body = response.json()
+        if self._frozen is None:
+            self._frozen = dict(body["watermarks"].get(self.origin) or {})
+        body["watermarks"][self.origin] = dict(self._frozen)
+        return httpx.Response(200, json=body)
+
+
+async def test_a_long_push_stops_at_its_time_budget_and_the_next_pass_continues(workers, monkeypatch):
+    a, b = _network(workers, "a", "b")
+    net = Network(monkeypatch, b=b)
+    for i in range(7):
+        set_owner_pref(a, f"k{i}", i)
+    monkeypatch.setattr(transport, "BATCH_LIMIT", 3)
+    monkeypatch.setattr(transport, "SYNC_PUSH_SECONDS", 0)
+    async with httpx.AsyncClient() as client:
+        with a.active():
+            store.touch_member(b.device_id, endpoints=[net.url("b")])
+            link = transport.PeerLink(b.device_id, [net.url("b")])
+            first = await link.sync_once(client, engine.context())
+            assert first["sent"] == 3 and first["more"] is True
+            second = await link.sync_once(client, engine.context())
+            assert second["sent"] == 3 and second["more"] is True
+            third = await link.sync_once(client, engine.context())
+            assert third["sent"] == 1 and "more" not in third
+            assert (await link.sync_once(client, engine.context()))["sent"] == 0
+    for i in range(7):
+        assert owner_pref(b, f"k{i}") == i
+    assert net.requests("b").count(("POST", "/api/v1/network/peer/ops")) == 3
+
+
+async def test_a_push_cut_short_continues_past_what_it_sent_not_from_the_peers_watermark(workers, monkeypatch):
+    a, b = _network(workers, "a", "b")
+    net = Network(monkeypatch, b=b)
+    frozen = _FrozenView(net, "b", a.device_id)
+    for i in range(7):
+        set_owner_pref(a, f"k{i}", i)
+    monkeypatch.setattr(transport, "BATCH_LIMIT", 3)
+    monkeypatch.setattr(transport, "SYNC_PUSH_SECONDS", 0)
+    async with httpx.AsyncClient() as client:
+        with a.active():
+            store.touch_member(b.device_id, endpoints=[net.url("b")])
+            link = transport.PeerLink(b.device_id, [net.url("b")])
+            for _ in range(3):
+                await link.sync_once(client, engine.context())
+            # Three passes sent every operation once, in order: none starved
+            # behind a first batch the peer's watermark never moved past.
+            sent = [seq for batch in frozen.pushed for seq in batch]
+            assert len(frozen.pushed) == 3 and len(sent) == 7 and sent == sorted(set(sent))
+            # The push completed, so the next pass starts from the peer's own
+            # view again, as every pass did before the budget existed.
+            await link.sync_once(client, engine.context())
+            assert frozen.pushed[3] == frozen.pushed[0]
