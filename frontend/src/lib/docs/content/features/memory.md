@@ -41,20 +41,9 @@ The learner reflects on a chat once, when the chat settles or goes quiet, in a s
 
 Words inside code don't count. A chat with none of these is skipped without any model call, and **Recent activity** says so. If you come back to a chat and it settles again, the learner reads only the new part.
 
-It reads your messages, the agent's replies, the friction it noticed and the memories already saved for that place. It doesn't read the tool calls. It saves a preference at once, as a rule under **Learned behaviour**, only when it can quote your own words for it. Anything else it learns waits in **Proposed memories**.
+It reads your messages, the agent's replies, the friction it noticed and the memories already saved for that place. It doesn't read the tool calls. It saves a preference at once, as a rule under **Learned behaviour**, only when it can quote your own words for it. Anything else it learns, such as "the project deploys with `make release`", is saved as a memory.
 
-### Proposed memories
-
-**Settings → Memory → Proposed memories** lists what the learner noticed but wasn't sure enough to save, such as "the project deploys with `make release`" or "the backup NAS is at 192.168.1.20". Each one shows its kind (an owner preference, an owner fact or project knowledge), the words of yours it was based on, the chats it came from and when it expires.
-
-- **Accept** saves it as a memory, and agents can use it from the next chat.
-- **Dismiss** drops it without saving anything.
-- Otherwise it disappears after 14 days. Nothing is saved unless you accept it.
-- A proposal you dismiss doesn't come back, even if a later chat finds the same thing.
-
-If several chats noticed the same thing, the proposal says how many. That's for your information only.
-
-Agents never see a proposal: it isn't in the memory list, isn't added to chats and Recall can't find it. Proposals are shared with all your workers, and accepting or dismissing one anywhere decides it everywhere.
+Nothing waits for you to review it. A learned memory shows in **Settings → Memory** like any other, where you can edit or delete it, and it never replaces a memory you saved yourself. One you delete doesn't come back. Learned memories nobody uses are archived on their own, and when there are more learned rules than the limit, the oldest one makes room for the newest.
 
 ### Cost
 

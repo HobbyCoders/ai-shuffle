@@ -111,7 +111,7 @@
 					The learner reflects on a chat once, after it settles or goes quiet, in one model call. It runs only when you corrected the
 					agent, sounded frustrated, asked it to remember something, or the same problem kept repeating; other chats are skipped
 					without a call. It reads your messages and the agent’s replies, not its tool calls. Rules quoting your words apply at
-					once; other findings wait in Settings › Memory › Proposed memories.
+					once, and anything else it learns is saved as a memory you can edit or delete in Settings › Memory.
 				</InlineBanner>
 			{:else}
 				<InlineBanner tone="info" compact>

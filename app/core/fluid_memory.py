@@ -372,11 +372,14 @@ async def _announce_health(owner: str, store, state: dict) -> None:
 
 
 def sweep_memories(now: float | None = None) -> list[tuple[str, object, dict]]:
-    """One maintenance batch over every store: reap, purge, and the health
-    check when due. Returns ``(owner, store, state)`` for each store whose
-    health should be announced now."""
+    """One maintenance batch over every store: reap, purge, save what still
+    waits in the review inbox of older builds, and the health check when
+    due. Returns ``(owner, store, state)`` for each store whose health
+    should be announced now."""
     import logging
     import time
+
+    from fluid.codemode import reflection
     now = time.time() if now is None else now
     log = logging.getLogger(__name__)
     announce = []
@@ -386,6 +389,16 @@ def sweep_memories(now: float | None = None) -> list[tuple[str, object, dict]]:
             store.purge_forgotten_evidence()
         except Exception:
             log.exception("One memory store could not be maintained")
+        try:
+            # Learned facts are saved without a review. With learning off
+            # nothing is saved; what waits expires.
+            if _learning_enabled():
+                drained = reflection.drain_inbox(store, now=now)
+                if any(drained.values()):
+                    log.info("Saved %d learned facts that waited for review (%d refused by the store)",
+                             drained["saved"], drained["refused"])
+        except Exception:
+            log.exception("One memory store's waiting facts could not be saved")
         try:
             if health_due(store, now):
                 state = check_health(store, now=now)

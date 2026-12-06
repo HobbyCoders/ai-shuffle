@@ -65,8 +65,6 @@ export interface LearnerPass {
 	merged?: number;
 	/** Their text (null when the archive no longer holds it). */
 	merged_rules?: { id: string; text: string | null }[];
-	/** Reflection only: things queued in Settings > Memory > Proposed memories. */
-	proposals?: number;
 	input_tokens: number | null;
 	output_tokens: number | null;
 	outcome: 'ok' | 'error' | 'budget' | 'skipped';
@@ -178,8 +176,7 @@ export function passSummary(p: LearnerPass): string {
 	if (p.rules.length) parts.push(`${p.rules.length} ${p.rules.length === 1 ? 'rule' : 'rules'}`);
 	if (merged) parts.push(mergedText);
 	if (p.memories) parts.push(`${p.memories} ${p.memories === 1 ? 'memory' : 'memories'}`);
-	if (p.proposals) parts.push(`${p.proposals} ${p.proposals === 1 ? 'proposal' : 'proposals'}`);
-	if (!p.rules.length && !p.memories && !p.proposals) parts.push('nothing new');
+	if (!p.rules.length && !p.memories) parts.push('nothing new');
 	return parts.join(' · ');
 }
 

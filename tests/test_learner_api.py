@@ -299,8 +299,10 @@ def test_setup_and_activity_report_the_last_reflection_ran_or_skipped(world):
     skipped, ran = body["activity"][:2]
     assert (skipped["kind"], skipped["outcome"], skipped["reason"], skipped["model"]) == (
         "reflection", "skipped", "no_signal", None)
-    assert (ran["outcome"], ran["signals"], ran["model"], ran["proposals"], ran["memories"]) == (
-        "ok", ["correction"], "gpt-chat", 1, 1)
+    assert (ran["outcome"], ran["signals"], ran["model"], ran["memories"]) == (
+        "ok", ["correction"], "gpt-chat", 1)
+    # A row an older build logged for a fact that waited for review counts as nothing saved.
+    assert "proposals" not in ran
 
 
 def test_saved_guidance_from_the_old_learner_becomes_rules_once(tmp_path):

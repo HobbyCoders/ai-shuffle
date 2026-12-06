@@ -58,6 +58,54 @@ async def test_sweep_checks_health_and_announces_once(monkeypatch):
     assert fluid_memory.sweep_memories(now=now + 2 * fluid_memory.HEALTH_INTERVAL_SECONDS) == []
 
 
+def _leave_waiting(store, text: str, *, now: float) -> str:
+    """One fact a build with the review inbox left waiting for the owner."""
+    from fluid.codemode import reflection
+    inbox = reflection.ProposalInbox(store.root)
+    row = {"id": reflection.proposal_id(reflection.PROJECT, "global", text), "kind": reflection.PROJECT,
+           "text": text, "scope": "global", "sessions": ["ses_old"], "quote": None, "when": None,
+           "created_at": now, "updated_at": now, "expires_at": now + reflection.PROPOSAL_TTL_SECONDS,
+           "status": reflection.OPEN}
+    rows, mine = inbox._local()
+    inbox._save([*rows, row], mine, now)
+    return row["id"]
+
+
+def test_sweep_saves_facts_that_waited_for_review(monkeypatch):
+    # Nothing waits for the owner any more: the sweep saves what an older
+    # build left in the review inbox, once, as agent-saved facts.
+    from fluid.codemode import reflection
+    monkeypatch.setattr(settings, "fluid_continual", True)
+    store = fluid_memory.store_for_owner("local")
+    store.save_memory("The user's editor is Helix.", protected=True)
+    now = time.time()
+    waited = _leave_waiting(store, "The staging database listens on port 6543.", now=now)
+
+    fluid_memory.sweep_memories(now=now)
+
+    inbox = reflection.ProposalInbox(store.root)
+    assert inbox.open(now) == []
+    assert inbox.decision(waited)["status"] == reflection.ACCEPTED
+    [fact] = [m for m in store.memories() if "6543" in m.text]
+    assert not fact.protected, "an agent-saved fact, never an owner-kept one"
+    fluid_memory.sweep_memories(now=now + 600)
+    assert len([m for m in store.memories() if "6543" in m.text]) == 1
+
+
+def test_sweep_saves_nothing_while_learning_is_off(monkeypatch):
+    from fluid.codemode import reflection
+    monkeypatch.setattr(settings, "fluid_continual", False)
+    store = fluid_memory.store_for_owner("local")
+    store.save_memory("The user's editor is Helix.", protected=True)
+    now = time.time()
+    _leave_waiting(store, "The staging database listens on port 6543.", now=now)
+
+    fluid_memory.sweep_memories(now=now)
+
+    assert len(reflection.ProposalInbox(store.root).open(now)) == 1
+    assert not [m for m in store.memories() if "6543" in m.text]
+
+
 def test_curation_makes_the_check_due_early(monkeypatch):
     monkeypatch.setattr(settings, "fluid_continual", False)
     store = _owner_store_needing_attention()

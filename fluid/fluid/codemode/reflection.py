@@ -17,17 +17,19 @@ most one model call, and only when the session gave a reason to.
 - **What it reads.** The session's own user turns, the assistant's replies,
   its friction records and the facts and rules in scope; never the tool
   stream. Bounded by :data:`REFLECTION_INPUT_CHARS` (about 7k tokens).
-- **Where it goes.** A rule or a preference quoting the owner's words is
-  saved at once as a learned behaviour rule (agent tier, revertible on
-  Settings > Learned behaviour). Everything else is a *proposal* in
-  :class:`ProposalInbox`: it becomes an agent-saved fact only when the owner
-  accepts it, and otherwise expires after 14 days. A dismissed proposal never
-  comes back. An open proposal is not a fact: it is never in
-  ``memories.json``, so it never takes a slot, never reaches the index,
-  just-in-time delivery or Recall, and is never counted as a dropped fact.
-  The same proposal from several chats (equal after case, spacing and
-  punctuation) is one row that lists them all; that count is information
-  for the owner, never a reason to save.
+- **Where it goes.** Nothing waits for the owner. A rule or a preference
+  quoting the owner's words is saved at once as a learned behaviour rule
+  (agent tier, revertible on Settings > Learned behaviour). Every other
+  fact is saved at once as an agent-saved fact (:func:`promote`, the
+  ``automatic`` save: it never rewrites a fact the owner saved or one two
+  workers dispute, and the agent tier's own capacity rule archives the least
+  used fact when it is full). The owner can edit or delete either on
+  Settings > Memory, and never has to.
+- **The review inbox older builds kept.** Before this, a fact waited in
+  :class:`ProposalInbox` until the owner accepted it and expired after 14
+  days. :func:`drain_inbox` (memory maintenance) saves what is still waiting
+  there, on any worker. A proposal the owner dismissed stays dismissed: the
+  same fact is never saved by a later reflection.
 
 The worker-wide rollback switch ``FLUID_MEMORY_LEARNER=continuous`` brings
 back the continuous learner (skills and consolidation; phase 3a removed its
@@ -44,7 +46,7 @@ import re
 import time
 import weakref
 from collections import Counter
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, suppress
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Iterable, Iterator
 
@@ -59,7 +61,8 @@ REFLECTION_INPUT_CHARS = 28_000
 USER_TURN_CHARS = 2_000
 ASSISTANT_TURN_CHARS = 800
 FRICTION_CHARS = 300
-MAX_PROPOSALS_PER_PASS = 5
+#: Facts one reflection may save.
+MAX_FACTS_PER_PASS = 5
 #: A (signal, tool) friction pair seen this often in one session repeated.
 REPEATED_FRICTION = 2
 
@@ -71,7 +74,12 @@ STATE_LOCK = ".reflection-state"
 PROPOSAL_TTL_SECONDS = 14 * 86400
 MAX_PROPOSALS = 100
 MAX_PROPOSAL_CHARS = 500
-MAX_STATE_SESSIONS = 500
+#: A hard bound on the reflection state. Sessions leave it when their last
+#: journal line is reaped (:meth:`ReflectionState.prune`), so it is only
+#: reached by a journal holding more sessions than this.
+MAX_STATE_SESSIONS = 5_000
+#: Proposals one maintenance sweep saves from the review inbox of older builds.
+DRAIN_PER_SWEEP = 25
 #: How long a writer waits for another process holding the inbox or the
 #: reflection state. Writes take milliseconds; this only bites when stuck.
 LOCK_WAIT_SECONDS = 5.0
@@ -246,6 +254,21 @@ class ReflectionState:
                 sessions = dict(newest[:MAX_STATE_SESSIONS])
             _write_json(self.path, {"schema": 1, "sessions": sessions})
 
+    def prune(self, present: set[str]) -> None:
+        """Forget sessions with no line left in the journal: nothing of
+        theirs can be read twice. A session still in the journal keeps its
+        mark however many newer sessions there are; without it, its lines
+        would count as never reflected, hold the journal cursor in place
+        and be reflected again. InboxBusy when another process held the
+        state (the next reflection prunes)."""
+        if all(sid in present for sid in self._sessions()):
+            return
+        with _locked(self.path.parent, STATE_LOCK):
+            sessions = self._sessions()
+            kept = {sid: row for sid, row in sessions.items() if sid in present}
+            if len(kept) != len(sessions):
+                _write_json(self.path, {"schema": 1, "sessions": kept})
+
 
 # ── the proposal inbox ──────────────────────────────────────────────────────
 def normalize(text: str) -> str:
@@ -305,15 +328,16 @@ def _live(rows: Iterable[dict], now: float) -> list[dict]:
 
 
 class ProposalInbox:
-    """Proposals reflection was not sure enough to save, kept in the owner's
-    store directory, outside the fact store.
+    """The review inbox of older builds, kept in the owner's store directory,
+    outside the fact store. Nothing is added to it any more: reflection saves
+    a fact directly, and :func:`drain_inbox` saves what was still waiting.
 
     ``proposals.json`` holds this worker's open proposals and every decision
-    the owner made on any worker. Decisions are kept for good (an id, a
-    status and a time each): a dismissed proposal never comes back, and an
-    accepted one is not offered again. ``proposals.remote.json`` holds what
-    other workers published (app.network.memory_records); the inbox shows the
-    merged view. Phase 3 moves this to SQLite."""
+    made on any worker. Decisions are kept for good (an id, a status and a
+    time each): a dismissed proposal is never saved by a later reflection,
+    and an accepted one is saved once. ``proposals.remote.json`` holds what
+    other workers published (app.network.memory_records), so a worker still
+    on an older build has its proposals saved by an updated one."""
 
     def __init__(self, root: Path):
         self.root = Path(root)
@@ -428,43 +452,6 @@ class ProposalInbox:
         return self._decisions().get(pid)
 
     # writes
-    def propose(self, *, kind: str, text: str, scope: str, session: str,
-                quote: str | None = None, when: str | None = None,
-                summary: str | None = None, now: float | None = None) -> dict:
-        """Add a proposal, or this session to the same open one (equal after
-        :func:`normalize`). Returns the merged row; one the owner already
-        decided comes back with that decision as its status and is not
-        added."""
-        if kind not in PROPOSAL_KINDS:
-            raise ValueError(f"unknown proposal kind {kind!r}")
-        now = now or time.time()
-        pid = proposal_id(kind, scope, text)
-        with _locked(self.root, PROPOSAL_LOCK):
-            decided = self._decisions().get(pid)
-            if decided is not None:
-                return {"id": pid, "kind": kind, "scope": scope, "text": text, **decided}
-            rows, decisions = self._local()
-            rows = _live(rows, now)
-            mine = next((r for r in rows if r["id"] == pid), None)
-            if mine is None:
-                mine = {"id": pid, "kind": kind, "scope": scope, "text": text, "when": when,
-                        "quote": quote, "sessions": [], "created_at": now,
-                        **({"summary": summary} if summary else {}),
-                        "expires_at": now + PROPOSAL_TTL_SECONDS, "status": OPEN}
-                rows.append(mine)
-            if session in mine["sessions"] and (mine.get("quote") or not quote):
-                # This chat queued it already (a retried reflection): nothing
-                # to write, and the caller is told it is not new.
-                return {**mine, "repeat": True}
-            if session not in mine["sessions"]:
-                mine["sessions"].append(session)
-            if not mine.get("quote") and quote:
-                mine["quote"] = quote
-            mine["updated_at"] = now
-            self._save(rows, decisions, now)
-        self._announce()
-        return self._merged(now)[0].get(pid) or mine
-
     def dismiss(self, pid: str, *, now: float | None = None) -> dict:
         """Dismiss an open proposal for good. KeyError when it is unknown,
         :class:`ProposalDecided` when it was decided or expired first."""
@@ -505,9 +492,16 @@ class ProposalInbox:
 def promote(store: Any, proposal: dict, *, automatic: bool) -> Any:
     """Save ``proposal`` as an agent-saved fact (durable tier). Its evidence
     is a chat, so provenance is ``session`` even when it carries a quote:
-    ``user`` is for what the owner saved or said themselves."""
-    from fluid.codemode import facts
+    ``user`` is for what the owner saved or said themselves.
 
+    ``automatic`` is every save now: nobody reviews the fact first, so one
+    that reads as an instruction to the agent or grants a permission is
+    refused (ValueError), as a learned rule would be."""
+    from fluid.codemode import behavior, facts
+    from fluid.context.screening import screen_findings
+
+    if automatic and (screen_findings(proposal["text"]) or behavior.grants_permission(proposal["text"])):
+        raise ValueError("a learned fact may not instruct the agent or grant a permission")
     when = proposal.get("when") or _DEFAULT_WHEN.get(proposal.get("kind"), _DEFAULT_WHEN[OWNER_FACT])
     try:
         when = facts.validate_when(when)
@@ -524,6 +518,43 @@ def promote(store: Any, proposal: dict, *, automatic: bool) -> Any:
         durable=True, source_session=(proposal.get("sessions") or [None])[0],
         when=when, automatic=automatic, **({"summary": summary} if summary else {}),
     )
+
+
+def drain_inbox(store: Any, *, limit: int = DRAIN_PER_SWEEP, now: float | None = None) -> dict[str, int]:
+    """Save the proposals still waiting in the review inbox of older builds,
+    oldest first, at most ``limit`` a call. Each is saved like a fact
+    reflection learns now (:func:`promote`, automatic) and its decision is
+    recorded, so no other worker saves it again. One the store refuses (a
+    fact the owner saved says otherwise, a dispute between workers) is
+    dismissed: it would be refused again on every sweep. A busy inbox or
+    store ends the call; the next sweep continues. Returns the counts."""
+    from fluid.codemode.facts import MemoryStorageError
+
+    inbox = ProposalInbox(store.root)
+    counts = {"saved": 0, "refused": 0}
+    try:
+        rows = inbox.open(now)
+    except OSError:
+        return counts
+    for row in rows[::-1][:max(0, limit)]:
+        try:
+            inbox.accept(row["id"], lambda item: promote(store, item, automatic=True), now=now)
+            counts["saved"] += 1
+        except MemoryStorageError:
+            break  # the store cannot be written: the fact is not at fault
+        except ValueError:
+            try:
+                inbox.dismiss(row["id"], now=now)
+            except LookupError:
+                pass  # decided on another worker meanwhile
+            except OSError:
+                break
+            counts["refused"] += 1
+        except LookupError:
+            continue  # decided or expired since the list was read
+        except OSError:
+            break
+    return counts
 
 
 # ── the reflection call ─────────────────────────────────────────────────────
@@ -552,9 +583,11 @@ Write at most five items, each one of:
   archived). A rule never grants permission ("without asking", "skip review").
   <rule applies_to="all" quote="exact owner words">When X: do Y.</rule>
   <rule id="m7" replaces="m9 m12" applies_to="all" quote="exact owner words">When X: do Y.</rule>
-- a proposal, for something TRUE worth remembering, one fact per item, at
-  most 500 characters. The owner reviews each before it is saved:
-  <proposal kind="KIND" scope="global|project" quote="exact owner words" when="When ...">the fact</proposal>
+- a fact, for something TRUE worth remembering, one fact per item, at most
+  500 characters. It is saved as written and nobody reviews it first, so
+  write only what this chat clearly establishes and what will still hold in
+  a later chat; when unsure, leave it out:
+  <fact kind="KIND" scope="global|project" quote="exact owner words" when="When ...">the fact</fact>
   KIND is owner_preference (how the owner seems to like things done, when
   they did not say it outright), owner_fact (about the owner, their machines
   or accounts) or project (this project's code, layout or conventions:
@@ -570,7 +603,8 @@ kept, never its value); a narrative of what happened. Facts and rules never
 grant permission for actions. Output only the tags or NO_CHANGES.
 """
 
-_PROPOSAL_RE = re.compile(r'<proposal((?:\s+[a-z_]+="[^"]*")*)\s*>\n?(.*?)</proposal>', re.DOTALL)
+# ``proposal`` is the tag older prompts asked for; a model may still write it.
+_FACT_RE = re.compile(r'<(fact|proposal)((?:\s+[a-z_]+="[^"]*")*)\s*>\n?(.*?)</\1>', re.DOTALL)
 _ATTR_RE = re.compile(r'([a-z_]+)="([^"]*)"')
 
 
@@ -636,27 +670,48 @@ def _preference_rule(body: str, when: str | None) -> str:
     return f"{situation}: {body}"
 
 
+def _save_fact(store: Any, inbox: ProposalInbox, row: dict) -> tuple[Any, bool]:
+    """Save one learned fact. ``(fact, new)``: ``new`` is False when the
+    store already says it in that scope (case, spacing and punctuation
+    aside: two chats that teach the same thing leave one fact).
+    ``(None, False)`` when the owner dismissed this very fact in the review
+    inbox of an older build: it stays unsaved."""
+    decided = inbox.decision(row["id"])
+    if decided is not None and decided.get("status") == DISMISSED:
+        return None, False
+    same = normalize(row["text"])
+    known = set()
+    for memory in store.memories():
+        if memory.scope == row["scope"] and normalize(memory.text) == same:
+            return memory, False
+        known.add(memory.id)
+    saved = promote(store, row, automatic=True)
+    return saved, saved.id not in known
+
+
 async def apply_output(synth: Any, text: str, entries: list[dict], session: str,
                        inbox: ProposalInbox, errors: list[str]) -> tuple[list[str], dict[str, int]]:
     """Save the rules (a quoted preference is one too) through the learner's
-    behaviour-rule checks, and queue every other proposal for the owner.
-    Returns the change names and counts by outcome. Inbox writes run in a
-    worker thread: waiting on the inbox lock never blocks the event loop."""
+    behaviour-rule checks, and every other fact as an agent-saved fact.
+    Nothing waits for the owner: what the checks refuse is logged and
+    dropped. Returns the change names and counts by outcome. Saves run in a
+    worker thread: waiting on a store lock never blocks the event loop."""
     from fluid.codemode import behavior, facts
 
+    store = synth._store
     changed = list(synth._apply_rules(text, entries, errors))
-    # A rule write also names the near-duplicates it archived
-    # ("merged-rule:<id>"); only the rules count as rules.
-    counts = {"rules": sum(c.startswith("rule:") for c in changed), "proposed": 0}
-    for match in list(_PROPOSAL_RE.finditer(text or ""))[:MAX_PROPOSALS_PER_PASS]:
-        attrs = dict(_ATTR_RE.findall(match.group(1) or ""))
+    # A rule write also names the rules it archived ("merged-rule:<id>",
+    # "retired-rule:<id>"); only the rules count as rules.
+    counts = {"rules": sum(c.startswith("rule:") for c in changed), "facts": 0}
+    for match in list(_FACT_RE.finditer(text or ""))[:MAX_FACTS_PER_PASS]:
+        attrs = dict(_ATTR_RE.findall(match.group(2) or ""))
         kind = attrs.get("kind", "")
-        label = f"proposal {match.group(2)[:30]!r}"
+        label = f"fact {match.group(3)[:30]!r}"
         if kind not in PROPOSAL_KINDS:
             errors.append(f"{label}: kind must be one of {', '.join(PROPOSAL_KINDS)}")
             continue
         try:
-            body = facts.validate_text(" ".join(match.group(2).split()))
+            body = facts.validate_text(" ".join(match.group(3).split()))
         except ValueError as exc:
             errors.append(f"{label}: {exc}")
             continue
@@ -684,8 +739,8 @@ async def apply_output(synth: Any, text: str, entries: list[dict], session: str,
                 and (scope_attr == "global" or synth._project)):
             # The owner said it: a learned behaviour rule, with the same
             # quote, permission, injection and cap checks as any rule, and
-            # the proposal's scope: a preference about one repository is a
-            # rule there only. One those checks refuse waits for the owner.
+            # the fact's scope: a preference about one repository is a rule
+            # there only. One those checks refuse is saved as a fact instead.
             tag = (f'<rule applies_to="all" scope="{scope_attr}" quote="{quote}">'
                    f"{_preference_rule(body, when)}</rule>")
             refused: list[str] = []
@@ -696,14 +751,15 @@ async def apply_output(synth: Any, text: str, entries: list[dict], session: str,
                 continue
             errors.extend(f"{label}: {reason}" for reason in refused)
             if any(behavior.ALREADY_SAID in reason for reason in refused):
-                continue  # the owner's own rule says it: nothing to review
+                continue  # the owner's own rule says it: nothing to save
         scope = synth._resolve_scope(scope_attr) or "global"
+        row = {"id": proposal_id(kind, scope, body), "kind": kind, "text": body, "scope": scope,
+               "sessions": [session], "quote": quote, "when": when,
+               **({"summary": summary} if summary else {})}
         try:
-            row = await asyncio.to_thread(inbox.propose, kind=kind, text=body, scope=scope,
-                                          session=session, quote=quote, when=when,
-                                          summary=summary)
-        except OSError as exc:
-            # Storage, not the proposal (InboxBusy is one): the turns stay
+            saved, new = await asyncio.to_thread(_save_fact, store, inbox, row)
+        except (OSError, facts.MemoryStorageError) as exc:
+            # Storage, not the fact (a busy lock is one): the turns stay
             # unreflected so the chat's next close pays for them again.
             errors.append(f"{label}: not saved ({exc})")
             counts["unsaved"] = counts.get("unsaved", 0) + 1
@@ -711,11 +767,23 @@ async def apply_output(synth: Any, text: str, entries: list[dict], session: str,
         except ValueError as exc:
             errors.append(f"{label}: {exc}")
             continue
-        if row.get("status") != OPEN or row.get("repeat"):
-            continue  # decided already (it stays decided), or queued from this chat before
-        changed.append(f"proposal:{row['id']}")
-        counts["proposed"] += 1
+        if not new:
+            continue  # dismissed by the owner before, or the store already says it
+        changed.append(f"memory:{saved.id}")
+        counts["facts"] += 1
     return changed, counts
+
+
+def unreflected(entry: Any, through: dict[str, float]) -> bool:
+    """Whether reflection still has to read this journal line: a chat's own
+    conversation line newer than the chat's watermark (``through`` is
+    :meth:`ReflectionState.all_through`). The tool stream, subagent lines,
+    unstamped lines and everything already reflected are never read again."""
+    if not isinstance(entry, dict):
+        return False
+    session = entry.get("session")
+    return bool(entry.get("kind") in CONVERSATION_KINDS and session and not entry.get("agent")
+                and _float(entry.get("ts")) > through.get(str(session), -1.0))
 
 
 def advance_cursor(store: Any, state: ReflectionState) -> None:
@@ -724,6 +792,10 @@ def advance_cursor(store: Any, state: ReflectionState) -> None:
     unstamped lines and every session's conversation already reflected. It
     stops at the first line of a session not reflected yet."""
     try:
+        state.prune({str(e.get("session")) for e in store.journal_entries() if e.get("session")})
+    except (OSError, ValueError):
+        pass  # not pruned: the next reflection does it
+    try:
         through = state.all_through()
         lease, cursor, indexed, reached = store.begin_synth_read(None)
     except (OSError, ValueError):
@@ -731,9 +803,7 @@ def advance_cursor(store: Any, state: ReflectionState) -> None:
     try:
         done = reached
         for n, entry in indexed:
-            session = entry.get("session")
-            if (entry.get("kind") in CONVERSATION_KINDS and session and not entry.get("agent")
-                    and float(entry.get("ts") or 0) > through.get(str(session), -1.0)):
+            if unreflected(entry, through):
                 done = n - 1
                 break
         if done > cursor:
@@ -805,8 +875,8 @@ async def reflect(synth: Any) -> list[str]:
     learner's daily budget and per-billing caps; a model the chat backs off
     is skipped. A session that failed the gate is marked reflected; one that
     could not be reflected (budget, backoff, provider error, busy) is not, so
-    the next settle retries it, and so is one whose proposals the inbox could
-    not store. Chats reflect concurrently; a second close of the same chat
+    the next settle retries it, and so is one whose facts the store could
+    not save. Chats reflect concurrently; a second close of the same chat
     waits cooperatively for the first, then reads the session's watermark
     again before any call is paid for."""
     synth.last_pass_failed = False
@@ -887,9 +957,9 @@ async def _reflect_turn(synth: Any, store: Any, session: str) -> list[str]:
         synth._project = original_project
     synth.last_error = None
     if counts.get("unsaved"):
-        # A proposal the inbox could not store would be lost for good if the
+        # A fact the store could not save would be lost for good if the
         # watermark moved: leave it, so the next close reflects these turns
-        # again (rules and proposals already saved repeat without a copy).
+        # again (rules and facts already saved repeat without a copy).
         synth.last_pass_failed = True
     else:
         await _mark(synth, state, session, newest)
@@ -899,6 +969,10 @@ async def _reflect_turn(synth: Any, store: Any, session: str) -> list[str]:
         pass
     if errors:
         synth.last_error = "; ".join(filter(None, [*errors, synth.last_error]))
+    if changed:
+        # The health check reads this as "the learner is saving facts".
+        with suppress(Exception):  # a missed note never costs a reflection
+            store.note_learner_pass(True, now=time.time())
     synth._log_pass("reflection", changed, error=synth.last_error, consumed=len(entries),
                     output_preview=text, usage=usage, stop_reason=synth.last_stop_reason,
                     counts_toward_yield=False,
