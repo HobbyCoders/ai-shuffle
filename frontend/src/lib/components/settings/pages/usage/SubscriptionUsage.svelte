@@ -7,7 +7,7 @@
 	 * (ChatGPT Pro) a 5-hour window past its reset is left out, as in the
 	 * usage panel.
 	 */
-	import { onMount, untrack } from 'svelte';
+	import { untrack } from 'svelte';
 	import { RefreshCw } from 'lucide-svelte';
 	import type { ModelProvider } from '$lib/api/model-providers';
 	import { providers } from '$lib/stores/providers.svelte';
@@ -28,8 +28,13 @@
 	/** The account's plan when the usage entry has none ("pro", "plus"). */
 	const plan = $derived(row.account_plan ?? null);
 
-	onMount(() => {
-		if (signedIn) void banked.refresh();
+	// Reads the resets on open and again whenever the row becomes signed in
+	// (reconnected in another tab keeps the row id, so this stays mounted).
+	let readWhileSignedIn = false;
+	$effect(() => {
+		const ready = signedIn;
+		if (ready && !readWhileSignedIn) untrack(() => void banked.refresh());
+		readWhileSignedIn = ready;
 	});
 
 	// Ticks while the tab is open (like the usage panel's clock), so
@@ -81,6 +86,7 @@
 </RowGroup>
 
 {#if signedIn}
+	<div class="su-resets">
 	<RowGroup
 		title="Banked resets"
 		count={banked.hasLoaded ? `${banked.availableCount} available` : undefined}
@@ -118,7 +124,7 @@
 								: banked.retryPending(credit.id)
 									? 'Try again'
 									: 'Use'}
-							question="Can’t be undone"
+							question={account ? `Use on ${account}? Can’t be undone` : 'Can’t be undone'}
 							tone="primary"
 							variant="default"
 							disabled={banked.consumeActive}
@@ -154,4 +160,19 @@
 	{#if banked.consumeError}<p class="pv-msg err" role="alert">{banked.consumeError}</p>{/if}
 	{#if banked.outcomeMessage}<p class="pv-msg ok">{banked.outcomeMessage}</p>{/if}
 	<p class="st-vh" aria-live="polite">{banked.liveMessage}</p>
+	</div>
 {/if}
+
+<style>
+	/* The Use question names the account (a long email): let it wrap. */
+	.su-resets :global(.st-ask) {
+		white-space: normal;
+		overflow-wrap: anywhere;
+		text-align: right;
+	}
+	@media (max-width: 600px) {
+		.su-resets :global(.st-ask) {
+			text-align: left;
+		}
+	}
+</style>

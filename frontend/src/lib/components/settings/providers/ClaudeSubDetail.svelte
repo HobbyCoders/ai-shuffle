@@ -33,6 +33,7 @@
 	import ValueText from '../rows/ValueText.svelte';
 	import LinkValue from '../rows/LinkValue.svelte';
 	import { usageTarget } from '../pages/usage/usage-target';
+	import { claudeUsageCredential } from '../pages/usage/provider-usage';
 	import CodeBlock from '../rows/CodeBlock.svelte';
 	import InlineBanner from '../rows/InlineBanner.svelte';
 	import ProviderTile from './ProviderTile.svelte';
@@ -71,6 +72,8 @@
 	/** A saved entry that is not the one Claude Code uses: the CLI facts are not about it. */
 	const inactive = $derived(!!account && !account.active);
 	const several = $derived(!!provider.claudeSubscriptions);
+	/** Same rule as Settings > Usage, so the link always lands on a section. */
+	const hasUsageSection = $derived(claudeUsageCredential(provider)?.item === credential.item);
 	let saving = $state(false);
 	let accountError = $state('');
 	let repair = $state<ClaudeSubscriptionLogin | null>(null);
@@ -287,7 +290,7 @@
 					</SettingRow>
 				</RowGroup>
 			{/if}
-			{#if !inactive}
+			{#if hasUsageSection}
 				<!-- Only the sign-in Claude Code uses has plan windows (its section on Usage). -->
 				<RowGroup title="Usage">
 					<SettingRow label="Plan windows and unattended turns">

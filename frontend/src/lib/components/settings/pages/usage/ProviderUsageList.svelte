@@ -39,7 +39,8 @@
 	// As on Providers: a failed or refused read is unknown, never "no accounts".
 	const loading = $derived(!s.initialSnapshotReady || s.providersLoading || (!s.claude && !s.claudeError && !s.claudeForbidden));
 	const readError = $derived(s.providersError || s.integrationsError || s.claudeError);
-	const forbidden = $derived(s.claudeForbidden && s.providers.length === 0);
+	// The registry is owner-only: its 403 waits for approval, Retry can't help.
+	const forbidden = $derived(s.providersForbidden || (s.claudeForbidden && s.providers.length === 0));
 
 	onMount(() => {
 		void providers.refreshAll();

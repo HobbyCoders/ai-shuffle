@@ -5,7 +5,7 @@
  * a Manage link back to Providers, and search results for each section.
  */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 
 const mocks = vi.hoisted(() => ({ hydrate: vi.fn(), checkAuth: vi.fn() }));
 vi.mock('$lib/constants/models.svelte', async (importOriginal) => ({
@@ -25,9 +25,11 @@ import { FORBIDDEN_TEXT } from '$lib/settings/access.svelte';
 import { resourceSync } from '$lib/services/resource-sync';
 import ProviderUsageList from './ProviderUsageList.svelte';
 import { providerDrafts } from '../../providers/drafts.svelte';
-import { chatgptRow, row } from '../../providers/fixtures';
+import { chatgptRow, claudeAccounts, claudeSummary, row, subAccount } from '../../providers/fixtures';
 import { fakeWorker } from '../../providers/fake-worker';
-import { FAL_KEY_ITEM } from '../../providers/providers-model';
+import { FAL_KEY_ITEM, claudeSubItem } from '../../providers/providers-model';
+import { currentViews } from '$lib/settings/entries/providers';
+import { claudeUsageCredential } from './provider-usage';
 import { usageAnchor } from './usage-target';
 
 const router = row({
@@ -44,6 +46,11 @@ const credits = (configured: boolean, balance_remaining = 20.75) => ({
 	source: 'OpenRouter credits API',
 	scope: 'Account'
 });
+
+const availableCredit = {
+	available_count: 1,
+	credits: [{ id: 'c1', reset_type: 'codex_rate_limits', status: 'available', granted_at: 1, expires_at: null, title: null, description: null }]
+};
 
 let worker: ReturnType<typeof fakeWorker>;
 
@@ -150,15 +157,7 @@ it('shows the Claude plan, a subscription with its banked resets and fal.ai, eac
 it('tells two same-plan subscriptions apart by email: heading, Use and search', async () => {
 	const a = chatgptRow({ id: 'gpt-a', account_email: 'a@example.com', account_plan: 'plus' });
 	const b = chatgptRow({ id: 'gpt-b', account_email: 'b@example.com', account_plan: 'plus' });
-	worker = fakeWorker(
-		{ rows: [a, b] },
-		{
-			'GET /model-providers/:id/codex/rate-limit-reset-credits': () => ({
-				available_count: 1,
-				credits: [{ id: 'c1', reset_type: 'codex_rate_limits', status: 'available', granted_at: 1, expires_at: null, title: null, description: null }]
-			})
-		}
-	);
+	worker = fakeWorker({ rows: [a, b] }, { 'GET /model-providers/:id/codex/rate-limit-reset-credits': () => availableCredit });
 	vi.stubGlobal('fetch', worker.fetch);
 	await page();
 	const first = section('mp:gpt-a')!;
@@ -192,13 +191,55 @@ it('a failed provider read offers Retry, never "no provider reports usage"', asy
 	expect(screen.queryByText(/No connected provider reports usage/)).toBeNull();
 });
 
-it('an unapproved device sees the approval note, not an empty list', async () => {
-	const refuse = () => { throw { status: 403, detail: 'Admin only' }; };
-	worker = fakeWorker({ rows: [] }, { 'GET /model-providers': refuse, 'GET /settings/claude-auth': refuse });
+it('an unapproved device (owner-only registry refused, Claude status readable) sees the approval note, no Retry', async () => {
+	worker = fakeWorker({ rows: [] }, { 'GET /model-providers': () => { throw { status: 403, detail: 'Owner access required' }; } });
 	vi.stubGlobal('fetch', worker.fetch);
 	await page();
 	expect(screen.getByText(FORBIDDEN_TEXT)).toBeTruthy();
+	expect(screen.queryByRole('button', { name: 'Retry providers' })).toBeNull();
 	expect(screen.queryByText(/No connected provider reports usage/)).toBeNull();
+});
+
+it('the armed Use confirmation names the account it spends', async () => {
+	const a = chatgptRow({ id: 'gpt-a', account_email: 'a@example.com', account_plan: 'plus' });
+	worker = fakeWorker({ rows: [a] }, { 'GET /model-providers/:id/codex/rate-limit-reset-credits': () => availableCredit });
+	vi.stubGlobal('fetch', worker.fetch);
+	await page();
+	await fireEvent.click(within(section('mp:gpt-a')!).getByRole('button', { name: /^Use .* on .*a@example\.com$/ }));
+	expect(within(section('mp:gpt-a')!).getByRole('status').textContent).toMatch(/^Use on .*a@example\.com\? Can’t be undone$/);
+});
+
+it('reads the resets again when a subscription is reconnected elsewhere (same row id)', async () => {
+	worker = fakeWorker({ rows: [chatgptRow({ needs_reauth: true })] }, {
+		'GET /model-providers/:id/codex/rate-limit-reset-credits': () => availableCredit
+	});
+	vi.stubGlobal('fetch', worker.fetch);
+	await page();
+	const inventory = () => worker.calls.filter((c) => c.method === 'GET' && c.path.includes('rate-limit-reset-credits'));
+	expect(inventory()).toHaveLength(0);
+	worker.state.rows = [chatgptRow()];
+	resourceSync.invalidate(['settings']);
+	await waitFor(() => expect(inventory()).toHaveLength(1));
+	await waitFor(() => expect(within(section(`mp:${chatgptRow().id}`)!).getByRole('button', { name: /^Use/ })).toBeTruthy());
+});
+
+it('during Claude sign-in recovery the selected saved sign-in owns the section its pane links to', async () => {
+	worker = fakeWorker({
+		rows: [],
+		claude: claudeSummary({
+			accounts: claudeAccounts({
+				default_in_use: false,
+				recovery_required: true,
+				subscription: [subAccount({ id: 'work', kind: 'saved', label: 'Work', active: true, needs_sign_in: true, signed_in: false })]
+			})
+		})
+	});
+	vi.stubGlobal('fetch', worker.fetch);
+	await page();
+	const claude = [...document.querySelectorAll('section[data-setting-anchor^="usage.account.claude"]')];
+	expect(claude.map((s) => s.getAttribute('data-setting-anchor'))).toEqual([usageAnchor(claudeSubItem('work'))]);
+	const views = currentViews();
+	expect(claudeUsageCredential(views.find((v) => v.id === 'claude')!)?.item).toBe(claudeSubItem('work'));
 });
 
 it('re-reads accounts when settings change elsewhere', async () => {

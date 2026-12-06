@@ -69,6 +69,8 @@ interface ProvidersState {
 	providers: ModelProvider[];
 	providersLoading: boolean;
 	providersError: string;
+	/** The worker refused the registry read (owner-only; an unapproved device). */
+	providersForbidden: boolean;
 	/** Id whose enabled flag is being saved, or null. */
 	togglingProviderId: string | null;
 	claudeAccountBusy: string | null;
@@ -110,6 +112,7 @@ const initialState: ProvidersState = {
 	providers: [],
 	providersLoading: false,
 	providersError: '',
+	providersForbidden: false,
 	togglingProviderId: null,
 	claudeAccountBusy: null,
 
@@ -266,9 +269,10 @@ export const providers = {
 		if (showLoading) _update((s) => ({ ...s, providersLoading: true }));
 		try {
 			const res = await boundedProviderRead(listModelProviders(), 'Provider registry');
-			_update((s) => ({ ...s, providers: res.providers ?? [], providersError: '' }));
+			_update((s) => ({ ...s, providers: res.providers ?? [], providersError: '', providersForbidden: false }));
 		} catch (e) {
-			_update((s) => ({ ...s, providersError: getErrorMessage(e, 'Failed to load providers') }));
+			const forbidden = (e as { status?: unknown } | null)?.status === 403;
+			_update((s) => ({ ...s, providersError: getErrorMessage(e, 'Failed to load providers'), providersForbidden: forbidden }));
 		} finally {
 			if (showLoading) _update((s) => ({ ...s, providersLoading: false }));
 		}

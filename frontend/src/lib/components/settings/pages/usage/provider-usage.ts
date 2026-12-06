@@ -59,17 +59,27 @@ export function usageIdentity(credential: CredentialView): string | null {
 	return row ? safeKeyHint(row.auth_token_masked) || null : null;
 }
 
+/**
+ * The one Claude sign-in whose section shows the plan windows: the active
+ * saved sign-in, else the CLI's own. During recovery Providers lists a
+ * default row ahead of the selected saved one; the saved one wins, so its
+ * pane's Usage link lands on the section.
+ */
+export function claudeUsageCredential(provider: Pick<ProviderView, 'credentials'>): CredentialView | null {
+	const cli = provider.credentials.filter((c) => kindOf(c) === 'claude');
+	return cli.find((c) => c.subscription?.active) ?? cli[0] ?? null;
+}
+
 /** Accounts with usage to show, in the Providers order. One Claude section at most. */
 export function usageAccounts(views: ProviderView[]): UsageAccount[] {
 	const out: UsageAccount[] = [];
 	const seen = new Map<string, number>();
 	for (const provider of views) {
 		if (provider.draft) continue;
-		let claudeShown = false;
+		const claude = claudeUsageCredential(provider);
 		for (const credential of provider.credentials) {
 			const kind = kindOf(credential);
-			if (!kind || (kind === 'claude' && claudeShown)) continue;
-			if (kind === 'claude') claudeShown = true;
+			if (!kind || (kind === 'claude' && credential !== claude)) continue;
 			const identity = usageIdentity(credential);
 			let title = usageTitle(provider, credential);
 			// Nothing tells them apart (no email, no key hint): number the later ones.
