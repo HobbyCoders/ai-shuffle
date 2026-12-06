@@ -9,6 +9,7 @@ The push to a peer stops at a time budget, and the next pass continues where
 it stopped.
 """
 import asyncio
+import contextlib
 import json
 import time
 
@@ -342,7 +343,11 @@ async def test_a_push_stops_when_the_peer_is_revoked_while_it_runs(workers, monk
     assert net.requests("b").count(("POST", "/api/v1/network/peer/ops")) == 1
 
 
-async def test_a_peer_that_cannot_serve_a_state_copy_gives_the_next_turn_to_one_that_waited(workers, monkeypatch):
+@contextlib.asynccontextmanager
+async def _refused_while_another_waited(workers, monkeypatch):
+    """A needs a state copy from B and C. B had the turn and could not serve
+    it; C's pass waited behind B meanwhile. Yields A, its links, the peers
+    asked for the copy so far, and the client to sync with."""
     a, b, c = _network(workers, "a", "b", "c")
     net = Network(monkeypatch, b=b, c=c)
     for name in ("b", "c"):  # both tell A it needs a full state copy
@@ -359,9 +364,9 @@ async def test_a_peer_that_cannot_serve_a_state_copy_gives_the_next_turn_to_one_
         raise transport.PeerStateUnavailable("HTTP 409 still receiving")
 
     monkeypatch.setattr(transport.PeerLink, "receive_state", receive_state)
+    links = {}
     async with httpx.AsyncClient() as client:
         with a.active():
-            links = {}
             for name, worker in (("b", b), ("c", c)):
                 store.touch_member(worker.device_id, endpoints=[net.url(name)])
                 links[name] = transport._links[worker.device_id] = transport.PeerLink(
@@ -374,15 +379,37 @@ async def test_a_peer_that_cannot_serve_a_state_copy_gives_the_next_turn_to_one_
             assert asked == [b.device_id]
             refuse.set()
             assert (await first)["snapshot_deferred"] is True  # B cannot serve it yet
-            # Next pass, B answers first again. It refused last time and C
-            # waited behind it, so B leaves this turn to C.
-            assert (await links["b"].sync_once(client, ctx))["snapshot_deferred"] is True
-            assert asked == [b.device_id]
+        yield a, links, asked, client
+
+
+async def test_a_peer_that_cannot_serve_a_state_copy_gives_the_next_turn_to_one_that_waited(workers, monkeypatch):
+    async with _refused_while_another_waited(workers, monkeypatch) as (a, links, asked, client):
+        b, c = links["b"].device_id, links["c"].device_id
+        with a.active():
+            ctx = engine.context()
+            # B answers first again, twice: C's exchange is the slower one and
+            # local writes keep starting passes. The turn stays C's.
+            for _ in range(2):
+                assert (await links["b"].sync_once(client, ctx))["snapshot_deferred"] is True
+            assert asked == [b]
             await links["c"].sync_once(client, ctx)
-            assert asked == [b.device_id, c.device_id]
+            assert asked == [b, c]
             # Nobody waits behind B now: it asks again on its next pass.
             await links["b"].sync_once(client, ctx)
-            assert asked == [b.device_id, c.device_id, b.device_id]
+            assert asked == [b, c, b]
+
+
+@pytest.mark.parametrize("gone", ["backs off", "is removed"])
+async def test_a_state_copy_turn_ends_when_the_peer_that_waited_cannot_take_it(workers, monkeypatch, gone):
+    async with _refused_while_another_waited(workers, monkeypatch) as (a, links, asked, client):
+        b, c = links["b"].device_id, links["c"].device_id
+        with a.active():
+            if gone == "backs off":
+                links["c"].note_failure()
+            else:
+                del transport._links[c]
+            await links["b"].sync_once(client, engine.context())
+            assert asked == [b, b]
 
 
 class _FrozenView:
