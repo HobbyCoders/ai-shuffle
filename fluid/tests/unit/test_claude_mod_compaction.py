@@ -14,6 +14,7 @@ from fluid.context.recall import expand_ref
 from fluid.context.trim import TrimConfig
 from fluid.engine.delegated import CLAUDE_MOD_COMPACT_URL_ENV, DelegatedLoop
 from fluid.messages import Message, Text, ToolResultBlock, ToolUseBlock
+from fluid.messages.content import Thinking
 from fluid.store.base import MemoryStore, SessionNode, new_id
 from fluid.tools.mcp.bundled_server import JsonHttpRoute, serve_registry_socket
 from fluid.tools.registry import ToolRegistry
@@ -358,6 +359,69 @@ def test_an_old_member_only_the_cli_can_rebuild_leaves_with_its_whole_group(orde
     assert opaque not in output
     assert not any(u['tool_use_id'].startswith('p1-') for r in output for u in r['toolUses'])
     assert recoverable(nodes, output, 'parallel-p1-1 ' * 600)
+
+
+def strayed_parallel_history(stray):
+    """``streamed_parallel_history('interleaved')`` with one row that carries no
+    tool block listed while each group's calls are still open: the model's
+    thinking or text between two calls of its message (stored, as the stream
+    stores it), or a note only Claude Code holds (not stored)."""
+    nodes, rows = streamed_parallel_history('interleaved')
+    out = []
+    for row in rows:
+        out.append(row)
+        if row['handle'].startswith('rp') and row['handle'].endswith('-0'):
+            turn = row['handle'][2:-2]
+            if stray == 'note':
+                out.append({'role': 'user', 'text': f'note {turn} ' + 'n' * 300, 'toolUses': [],
+                            'handle': f'note{turn}'})
+                continue
+            message = Message('assistant', [Thinking(f'think {turn}')] if stray == 'thinking'
+                              else [Text(f'said {turn}')])
+            # Stored right after the result it follows, as the stream stores it.
+            k = next(i for i, n in enumerate(nodes)
+                     if n.message.provider_meta.get('claude_uuid') == row['handle'])
+            node = SessionNode(new_id('node'), nodes[k].node_id, message)
+            message.provider_meta['claude_uuid'] = f's{turn}'
+            if k + 1 < len(nodes):
+                nodes[k + 1] = SessionNode(nodes[k + 1].node_id, node.node_id, nodes[k + 1].message)
+            nodes.insert(k + 1, node)
+            out.append({**project(message), 'handle': f's{turn}'})
+    return nodes, out
+
+
+@pytest.mark.parametrize('stray', ['thinking', 'text', 'note'])
+def test_a_row_without_tools_inside_an_open_group_still_compacts(stray):
+    # Seen on a real install (2026-12-06): an automatic compaction refused
+    # with "tool call without adjacent results" and fell back to Claude
+    # Code's summarizer, because the CLI listed such a row between a call
+    # and its result.
+    nodes, rows = strayed_parallel_history(stray)
+    output = compact_messages(rows, nodes, context_window=40_000, trigger='auto')
+    assert_mod_accepts(output, rows)
+    assert len(json.dumps(output)) < len(json.dumps(rows))
+    # The newest group is the CLI's own rows, the stray now just before its
+    # calls (the model's) or after its results (a note).
+    newest = [r['handle'] for r in output if r.get('handle', '').endswith('7') or '7-' in r.get('handle', '')]
+    if stray == 'note':
+        assert newest == ['u7', 'cp7-0', 'cp7-1', 'cp7-2', 'rp7-0', 'rp7-1', 'rp7-2', 'note7', 'a7']
+    else:
+        assert newest == ['u7', 's7', 'cp7-0', 'cp7-1', 'cp7-2', 'rp7-0', 'rp7-1', 'rp7-2', 'a7']
+    # An old group's calls are still recoverable through the answer's refs.
+    assert recoverable(nodes, output, 'parallel-p1-1 ' * 600)
+
+
+def test_a_refusal_names_the_rows_shape_without_content():
+    # A note inside an open group the regrouping cannot close (its next result
+    # row also carries text) is still refused, and the log line says where.
+    nodes, rows = streamed_parallel_history('calls_first')
+    i = next(i for i, r in enumerate(rows) if r['handle'] == 'rp3-0')
+    rows[i] = {**rows[i], 'text': 'secret words'}
+    rows.insert(i, {'role': 'user', 'text': 'secret words', 'toolUses': [], 'handle': 'x'})
+    with pytest.raises(ValueError) as caught:
+        compact_messages(rows, nodes)
+    assert 'secret' not in str(caught.value)
+    assert '(row ' in str(caught.value) and ' open)' in str(caught.value)
 
 
 async def test_a_refused_compaction_is_logged_without_content(caplog):
