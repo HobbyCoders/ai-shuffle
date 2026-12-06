@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import ChatInput from '$lib/components/chat/ChatInput.svelte';
 import { activeSession } from '$lib/stores/active-session';
@@ -52,7 +52,8 @@ afterEach(() => {
 
 async function openComposer(compact = true) {
 	const { container } = render(ChatInput, { props: { compact } });
-	const trigger = screen.getByRole('button', { name: /^Open chat controls/ });
+	// The quick bar's Model cell: one of the real ways into the sheet.
+	const trigger = within(screen.getByRole('toolbar', { name: /Quick controls/ })).getByRole('button', { name: /^Model: / });
 	await fireEvent.click(trigger);
 	expect(trigger.getAttribute('aria-expanded')).toBe('true');
 	expect(container.querySelector('.mobile-controls-open')).not.toBeNull();

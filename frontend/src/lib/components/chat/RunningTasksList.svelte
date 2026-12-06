@@ -14,7 +14,7 @@
 	 * above it. With no turn on screen to carry it, the turn's status line
 	 * (`lead`) sits above the rule, in room the list keeps for it.
 	 * The phone shows the same row, with larger tap targets; its full list is
-	 * also Chat controls > Running tasks.
+	 * also behind the Tasks button under the composer.
 	 *
 	 * variant="sheet" is the full list as a modal: a full-height page on a phone
 	 * (swipe a row left to stop it), a centred panel on desktop. A sticky head
@@ -24,7 +24,7 @@
 	 *
 	 * variant="page" is the sheet's content alone (search, filters, Stop all
 	 * and the list) for a host that draws its own page chrome: the phone's
-	 * Chat controls slides it in as its "Running tasks" page. The host owns
+	 * composer sheet shows it as its "Running tasks" page. The host owns
 	 * the title, Back and Escape.
 	 *
 	 * Watches (#371 step 3) are the owner's, not this chat's, so every chat
@@ -1365,7 +1365,7 @@
 {:else if hasContent}
 	<!-- One look on desktop and phone: a collapsible row under the last reply.
 	     The full list (search, filters, swipe to stop) opens from "Show all"
-	     here and, on a phone, from Chat controls > Running tasks. -->
+	     here and, on a phone, from the Tasks button under the composer. -->
 	<div class="inline" class:touch={mobileShell} data-open={inlineOpen} data-transcript-task-row>
 		{#if lead}
 			<div class="inline-lead" data-testid="tasks-lead">{@render lead()}</div>
@@ -1693,7 +1693,7 @@
 	.inline.touch .size-compact.row .row-inner, .inline.touch .member.size-compact { min-height: 36px; }
 	.inline.touch .size-compact .icon-btn, .inline.touch .size-compact .icon-slot { width: 32px; height: 32px; }
 	/* A phone-width row gives the task's name the room; the worker it runs on
-	   is in the full list (Chat controls > Running tasks). Watches keep theirs. */
+	   is in the full list (the Tasks button under the composer). Watches keep theirs. */
 	@media (max-width: 520px) {
 		.inline.touch .row:not(.watch) .meta-worker { display: none; }
 	}
@@ -2158,9 +2158,67 @@
 	.rt-layer.mobile { align-items: stretch; justify-content: stretch; }
 	/* In a host page: the host draws the title and Back; the summary line,
 	   Stop all, search and filters lead the page. */
-	.rt-page { display: flex; flex-direction: column; flex: 1; min-height: 0; background: var(--background); color: var(--foreground); }
-	.rt-page .rt-head { padding: 4px 12px 10px; }
-	.rt-page .rt-top { grid-template-columns: minmax(0, 1fr) auto; padding-left: 4px; }
+	.rt-page { display: flex; flex-direction: column; flex: 1; min-height: 0; color: var(--foreground); }
+	/* The host is the phone's sheet: its surface, its 16px inset, and each group
+	   an inset card like the Setup and Permissions lists beside it. */
+	.rt-page .rt-head { padding: 0 16px 12px; border-bottom: 0; background: transparent; }
+	.rt-page .rt-top { grid-template-columns: minmax(0, 1fr) auto; }
+	.rt-page .rt-search { margin-left: 0; }
+	.rt-page .rt-list { padding: 0 16px calc(16px + env(safe-area-inset-bottom, 0px)); }
+	.rt-page .rt-warn { margin: 0 0 10px; }
+	.rt-page .rt-list :is(.group, .finished) {
+		margin-bottom: 16px;
+		overflow: hidden;
+		border: 1px solid var(--border);
+		border-radius: var(--mcp-row-radius, var(--radius));
+		background: var(--card);
+	}
+	.rt-page .rt-list .group-head { position: static; padding: 10px 14px 8px; background: transparent; }
+	.rt-page .rt-list .group > :last-child { border-bottom: 0; }
+	.rt-page .finished summary { padding: 0 14px; }
+	/* The filter is the sheets' segmented control: a grey tray, a card-coloured
+	   selected segment with a hairline, flush with the search field. */
+	.rt-page .rt-chips {
+		gap: 3px;
+		margin-left: 0;
+		border-color: var(--border);
+		border-radius: calc(var(--radius, 0.75rem) * 0.9);
+		background: var(--muted);
+	}
+	.rt-page .chip { border-radius: calc(var(--radius, 0.75rem) * 0.65); font-size: 13.5px; font-weight: 500; }
+	.rt-page .chip[aria-pressed='true'] {
+		background: var(--segment-selected);
+		font-weight: 600;
+		box-shadow: 0 0 0 1px color-mix(in oklch, var(--foreground) 16%, transparent);
+	}
+	.rt-page .chip-count { background: color-mix(in oklch, var(--foreground) 8%, transparent); }
+	/* A task's title takes the row, as a watch's does: the time and the worker
+	   share the line under it instead of a column beside it. A swarm keeps its
+	   one line: its name is the 44px button that opens its tasks. */
+	.rt-page .size-roomy:not(.watch) > .row-inner:not(:has(> .as-button)) {
+		grid-template-columns: 28px minmax(0, 1fr) auto;
+		grid-template-areas: 'icon name actions' 'icon meta actions';
+		row-gap: 1px;
+		padding-top: 9px;
+		padding-bottom: 9px;
+	}
+	/* The Stop background behind a swiped row is as tall as the two-line row. */
+	.rt-page .size-roomy:not(.watch):not(:has(> .row-inner > .as-button)) > .row-under { max-height: none; }
+	.rt-page .size-roomy:not(.watch) > .row-inner:not(:has(> .as-button)) > .row-icon { grid-area: icon; }
+	.rt-page .size-roomy:not(.watch) > .row-inner:not(:has(> .as-button)) > .row-name { grid-area: name; min-height: 0; }
+	.rt-page .size-roomy:not(.watch) > .row-inner:not(:has(> .as-button)) > .row-actions { grid-area: actions; }
+	.rt-page .size-roomy:not(.watch) > .row-inner:not(:has(> .as-button)) > .row-meta {
+		grid-area: meta;
+		flex-direction: row;
+		align-items: baseline;
+		justify-self: start;
+		gap: 6px;
+		max-width: 100%;
+		text-align: left;
+	}
+	.rt-page .size-roomy:not(.watch) > .row-inner:not(:has(> .as-button)) .meta-time { flex: none; font-weight: 500; color: var(--muted-foreground); }
+	.rt-page .size-roomy:not(.watch) > .row-inner:not(:has(> .as-button)) .meta-worker { min-width: 0; }
+	.rt-page .size-roomy:not(.watch) > .row-inner:not(:has(> .as-button)) .meta-worker::before { content: '·'; margin-right: 6px; opacity: 0.6; }
 	.rt-layer.mobile .rt-sheet {
 		width: 100%;
 		height: 100%;

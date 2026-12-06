@@ -1,7 +1,7 @@
 /**
  * The grouped menu slides between its main list and a group's list. The panel
  * that is off screen must be inert, or Tab can reach it and the browser scrolls
- * the clipped track sideways to show it (the phone Chat controls Project page
+ * the clipped track sideways to show it (the phone Setup sheet's Project page
  * went blank this way). Keyboard focus follows the slide instead, without
  * scrolling.
  */

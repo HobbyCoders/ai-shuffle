@@ -55,7 +55,7 @@ reached) is unchanged.
 | Root layout | `src/routes/+layout.svelte` → shared `RootLayout` | `src/routes/+layout.svelte` → `RootLayout` with `mobileApp` |
 | `<html data-platform>` | `desktop`, static in `src/app.html` | `mobile`, static in `src/app.html` |
 | Mobile CSS | none | `src/mobile.css` (global rules) |
-| Mobile-only modules | none | `src/shell/*` (AppTopBar, ConnectedWorkerBar, MobileComposerControlsSheet, mobile-composer-collapse, mobile-panel-gesture) |
+| Mobile-only modules | none | `src/shell/*` (AppTopBar, ConnectedWorkerBar, MobileComposerControlsSheet, mobile-composer-collapse) |
 | Build flag | `VITE_SHUFFLE_SHELL` unset → desktop | `VITE_SHUFFLE_SHELL=mobile` (set by `vite.config.js`) |
 | Dependencies | `node_modules` | linked to `../frontend/node_modules` (`npm run deps`) |
 

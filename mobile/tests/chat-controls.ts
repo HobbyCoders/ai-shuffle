@@ -7,10 +7,12 @@ import { installMobileShell } from '../src/shell/register';
 /**
  * Browser review fixture for the phone's chat controls (#1816): the
  * worker chip, the docked prompts, the composer with its quick bar and
- * the Chat controls panel, on the mockup's data. Every request is answered
+ * context line, and the sheets they open, on the mockup's data. Every request is answered
  * here; nothing reaches a backend.
  *
  *   ?theme=vercel   the Vercel preset instead of the default dark theme
+ *   ?mode=light     the light theme
+ *   ?tools=all      the Terminal and Vault buttons join Tasks and Browser on the line
  *   ?turn=idle      no turn running (Runs on moves now instead of queueing)
  *   ?prompt=question|access|none  what waits above the composer
  *   ?bound=unknown|server  an xAI model with no advertised context window, and
@@ -25,7 +27,11 @@ const bound = params.get('bound');
 const GROK = 'x-ai/grok-unlisted';
 const serverMax = bound === 'server' ? 131_072 : null;
 const registry = {
-	models: [{ value: 'opus', label: 'Opus', family: 'opus', context_window: 1_000_000 }],
+	models: [
+		{ value: 'opus', label: 'Opus', family: 'opus', context_window: 1_000_000 },
+		{ value: 'sonnet', label: 'Sonnet', family: 'sonnet', context_window: 1_000_000 },
+		{ value: 'haiku', label: 'Haiku', family: 'haiku', context_window: 200_000 }
+	],
 	default: 'opus',
 	legacy_map: {},
 	providers: [{ id: 'xai', name: 'xAI', provider_type: 'openai_compatible', default_model: GROK, models: [{ id: GROK, label: 'Grok (unlisted)' }] }]
@@ -69,7 +75,7 @@ window.fetch = async (input, init) => {
 	const method = (init?.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
 	calls.push({ method, path, body: typeof init?.body === 'string' ? JSON.parse(init.body) : null });
 	let data: unknown = [];
-	if (bound && path.endsWith('/models')) data = registry;
+	if (path.endsWith('/models')) data = registry;
 	else if (bound && path.endsWith(`/sessions/${SESSION}/context-usage`)) data = contextUsage;
 	else if (path.endsWith('/auth/status')) data = { authenticated: true, claude_authenticated: true, claude_token_valid: true, github_authenticated: true, has_any_credential: true, onboarding_complete: true };
 	else if (path.endsWith('/settings/voice')) data = { voice_mode_enabled: true };
@@ -90,7 +96,7 @@ window.fetch = async (input, init) => {
 window.WebSocket = class { constructor() { throw new Error('Fixture forbids backend WebSockets'); } } as unknown as typeof WebSocket;
 
 const { theme } = await import('../../frontend/src/lib/stores/theme.svelte');
-theme.setTheme('dark');
+theme.setTheme(params.get('mode') === 'light' ? 'light' : 'dark');
 if (params.get('theme') === 'vercel') theme.setPreset('vercel');
 const { auth } = await import('../../frontend/src/lib/stores/auth.svelte');
 await auth.checkAuth();
@@ -101,11 +107,9 @@ const { activeSession } = await import('../../frontend/src/lib/stores/active-ses
 const { vaultSummary } = await import('../../frontend/src/lib/stores/vault');
 activeSession.newChat();
 activeSession.setProject(project.id);
-if (bound) {
-	const { hydrateModelRegistry, encodeProviderModel } = await import('../../frontend/src/lib/constants/models');
-	await hydrateModelRegistry();
-	activeSession.setModelOverride(encodeProviderModel('xai', GROK));
-} else activeSession.setModelOverride('opus');
+const { hydrateModelRegistry, encodeProviderModel } = await import('../../frontend/src/lib/constants/models');
+await hydrateModelRegistry();
+activeSession.setModelOverride(bound ? encodeProviderModel('xai', GROK) : 'opus');
 await activeSession.setEffortLevelOverride('high');
 // Seed an open chat the way the store holds one (as the unit tests do).
 Object.assign(activeSession.current, {
@@ -150,6 +154,13 @@ if (promptKind === 'access' || promptKind === 'all') {
 	});
 }
 
+const allTools = params.get('tools') === 'all';
+if (allTools && promptKind !== 'access' && promptKind !== 'all') {
+	vaultSummary.set({
+		sessionId: SESSION, pending: 0, active: 2, saved: 1, error: false, manageable: true, panelId: 'fixture-vault',
+		open: () => {}, toggle: () => {}, decide: async () => true
+	});
+}
 const { default: Harness } = await import('./ChatControlsHarness.svelte');
 await import('../src/mobile.css');
-mount(Harness, { target: document.getElementById('app')!, props: { permissions, questions, title: TITLE } });
+mount(Harness, { target: document.getElementById('app')!, props: { permissions, questions, title: TITLE, terminal: allTools } });

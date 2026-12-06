@@ -2,7 +2,7 @@
  * The one writer of the app's own browser history steps (SvelteKit shallow
  * routing), shared by the web UI and the phone app.
  *
- * Chats, Settings, the sidebar drawer and the phone's Chat controls sheet each
+ * Chats, Settings, the sidebar drawer and the phone's composer sheets each
  * add history entries. Browser history is asynchronous: `history.back()`
  * lands some time later (SvelteKit applies the entry's `page.state` after the
  * `popstate` event), and SvelteKit's `pushState` resolves its target before it

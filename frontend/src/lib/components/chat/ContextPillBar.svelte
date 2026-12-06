@@ -595,7 +595,8 @@
 	{:else}
 		<!-- Both local and remote persisted sessions expose the move menu. -->
 		{#if badge?.degraded}
-			<span class="ctx-chip readonly degraded" title={badge.title}>
+			<!-- svelte-ignore a11y_no_noninteractive_tabindex (-1, in the phone's sheet only: openSetupRow sends focus here) -->
+			<span class="ctx-chip readonly degraded" tabindex={sheetMode ? -1 : undefined} title={badge.title}>
 				<MonitorOff size={12} strokeWidth={1.6} aria-hidden="true" />
 				<span class="ctx-chip-label">Read-only — no runner online</span>
 			</span>
@@ -638,7 +639,7 @@
 						{/if}
 						<span class="ctx-chip-label" class:runner-here={!badge?.runner}>{badge?.runner?.deviceName ? workerDisplayName(badge.runner.deviceName) : selfName}</span>
 						{#if sheetMode}
-							<!-- The phone's Chat controls draw this row as "Runs on"; the
+							<!-- The phone's Setup sheet draws this row as "Runs on"; the
 							     caption says the row is where a chat moves (#645). -->
 							<span class="ctx-chip-sub" id={moveHintId}>Move to another worker</span>
 						{/if}
@@ -716,8 +717,12 @@
 				{/if}
 			</div>
 		{:else if readOnlyOwner}
+			<!-- In the phone's sheet a fixed "Runs on" row says why on the row and
+			     takes focus from code, like the fixed Branch row (openSetupRow). -->
+			<!-- svelte-ignore a11y_no_noninteractive_tabindex (-1, in the phone's sheet only: openSetupRow sends focus here) -->
 			<span
 				class="ctx-chip readonly"
+				tabindex={sheetMode ? -1 : undefined}
 				title={readOnlyOwner.online === false
 					? `Runs on ${readOnlyOwner.name}, which is offline`
 					: `Runs on ${readOnlyOwner.name}`}
@@ -733,11 +738,20 @@
 				{#if readOnlyOwner.online === false}
 					<span class="sr-only">(offline)</span>
 				{/if}
+				{#if sheetMode}
+					<span class="ctx-chip-sub">Fixed for this chat</span>
+					<Lock size={14} strokeWidth={1.6} aria-hidden="true" />
+				{/if}
 			</span>
 		{:else}
-			<span class="ctx-chip readonly" title="Runs on this device">
+			<!-- svelte-ignore a11y_no_noninteractive_tabindex (-1, in the phone's sheet only: openSetupRow sends focus here) -->
+			<span class="ctx-chip readonly" tabindex={sheetMode ? -1 : undefined} title="Runs on this device">
 				{#if sheetMode}<Monitor size={12} strokeWidth={1.6} aria-hidden="true" />{:else}<WorkerStatusDot online />{/if}
 				<span class="ctx-chip-label">{selfName}</span>
+				{#if sheetMode}
+					<span class="ctx-chip-sub">Fixed for this chat</span>
+					<Lock size={14} strokeWidth={1.6} aria-hidden="true" />
+				{/if}
 			</span>
 		{/if}
 
@@ -761,8 +775,12 @@
 			/>
 		{:else if sheetMode}
 			{#if readOnlyBranch}
-				<span class="ctx-chip readonly" role="img" aria-label="Branch {readOnlyBranch}, fixed for this chat" title={CHECKOUT_FIXED}>
+				<!-- The reason is on the row: a phone never shows the hover title.
+				     Focusable from code only, so a tap on the branch name under the
+				     composer can land on this row (openSetupRow). -->
+				<span class="ctx-chip readonly" role="img" tabindex="-1" aria-label="Branch {readOnlyBranch}, fixed for this chat" title={CHECKOUT_FIXED}>
 					<GitBranch size={12} strokeWidth={1.6} aria-hidden="true" />
+					<span class="ctx-chip-sub">Fixed for this chat</span>
 					<span class="ctx-chip-label branch-name">{readOnlyBranch}</span>
 					<Lock size={14} strokeWidth={1.6} aria-hidden="true" />
 				</span>
@@ -785,6 +803,7 @@
 			>
 				<FolderGit2 size={16} aria-hidden="true" />
 				<span class="ctx-chip-label">Worktree</span>
+				<span class="ctx-chip-sub">Fixed for this chat</span>
 				<span class="wt-value">{isWorktreeSelected ? 'On' : 'Off'}</span>
 				<Lock size={14} strokeWidth={1.6} aria-hidden="true" />
 			</span>

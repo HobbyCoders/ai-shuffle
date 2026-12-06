@@ -255,7 +255,7 @@
 					</button>
 				{/if}
 			</div>
-			<p class="note"><Info size={15} aria-hidden="true" />To move one chat, use Runs on in Chat controls.</p>
+			<p class="note"><Info size={15} aria-hidden="true" />To move one chat, use Runs on in Setup, under the composer.</p>
 		</div>
 	</div>
 {/if}

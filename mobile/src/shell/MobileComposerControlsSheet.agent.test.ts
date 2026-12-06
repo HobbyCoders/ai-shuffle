@@ -1,12 +1,17 @@
 /**
- * The Agent row in the phone's Chat controls opens the shared agent menu
+ * The Agent row in the phone's Setup sheet opens the shared agent menu
  * (ProfileSelector) as the sheet's own "Agent" page: one row per agent with
  * its description, a check on the current one, and a pick that saves and
- * slides back to the main list.
+ * slides back to the list. A name on the composer's context line opens the
+ * same page straight away, with no list behind it. The page has its own Back
+ * entry over the sheet's (#705).
  */
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { writable } from 'svelte/store';
+import { page } from '$app/state';
+import { appHistory, resetAppHistoryForTests } from '$lib/navigation/app-history.svelte';
 import MobileComposerControlsSheet from '$lib/components/chat/phone/MobileComposerControlsSheet.svelte';
 
 const { session, setProfile } = vi.hoisted(() => ({ session: { store: null as any }, setProfile: vi.fn() }));
@@ -39,38 +44,51 @@ vi.mock('$lib/components/chat/RunningTasksList.svelte', () => import('$lib/test-
 vi.mock('$lib/components/chat/ContextUsageBar.svelte', () => import('./test-fixtures/ContextUsageBarStub.svelte'));
 vi.mock('$lib/api/installs', () => ({ listInstalls: vi.fn().mockResolvedValue({ installs: [] }), getClusterGitState: vi.fn() }));
 
+beforeEach(() => resetAppHistoryForTests());
 afterEach(() => {
 	cleanup();
+	vi.restoreAllMocks();
 	setProfile.mockReset();
+	page.state = {};
 	document.querySelectorAll('.mcp-portal').forEach((n) => n.remove());
 });
 
-function props() {
+function props(overrides: Record<string, unknown> = {}) {
 	return {
-		open: true, onClose: vi.fn(), onOpenChange: vi.fn(),
+		open: true, sheet: 'setup' as const, onClose: vi.fn(), onOpenChange: vi.fn(),
 		modelOptions: [], modelValue: 'opus', modelLabel: 'Opus', onModelSelect: vi.fn(),
 		contextChoice: 'standard' as const, onContextChoiceSelect: vi.fn(),
 		effortOptions: [], effortValue: null, onEffortSelect: vi.fn(),
 		permissionOptions: [{ value: 'default', label: 'Ask', description: '' }], permissionValue: 'default', onPermissionSelect: vi.fn(),
-		showSetup: true
+		showSetup: true,
+		...overrides
 	};
 }
 
-describe('Agent in Chat controls', () => {
-	it('opens the agent list as a page and slides back after a pick', async () => {
-		session.store.set({ sessionId: null, mode: 'chat', profile: 'overseer', messages: [], activeTasks: [] });
-		render(MobileComposerControlsSheet, { props: props() });
-		const panel = document.querySelector<HTMLElement>('.mcp')!;
-		const row = await within(panel).findByRole('button', { name: 'Agent: Overseer' });
-		expect(row.closest('.mcp-setup')).toBeTruthy();
-		await fireEvent.click(row);
+const sheetPanel = () => document.querySelector<HTMLElement>('.mcp')!;
+const agentPage = () => sheetPanel().querySelector<HTMLElement>('[data-page="agent"]')!;
 
+/** Open Setup and tap its Agent row: the shared menu mounts on the Agent page. */
+async function openAgentPage(overrides: Record<string, unknown> = {}) {
+	session.store.set({ sessionId: null, mode: 'chat', profile: 'overseer', messages: [], activeTasks: [] });
+	const given = props(overrides);
+	const view = render(MobileComposerControlsSheet, { props: given });
+	const row = await within(sheetPanel()).findByRole('button', { name: 'Agent: Overseer' });
+	await fireEvent.click(row);
+	const menu = await within(agentPage()).findByRole('menu', { name: 'Agent selection' });
+	await waitFor(() => expect(sheetPanel().getAttribute('aria-label')).toBe('Agent'));
+	return { given, view, row, menu };
+}
+
+describe('Agent in Setup', () => {
+	it('opens the agent list as a page and slides back after a pick', async () => {
+		const { row, menu } = await openAgentPage();
+		const panel = sheetPanel();
+		expect(row.closest('.mcp-setup')).toBeTruthy();
 		// The shared menu now sits on the Agent page, not under the row.
-		const agentPage = panel.querySelector<HTMLElement>('[data-page="agent"]')!;
-		const menu = await within(agentPage).findByRole('menu', { name: 'Agent selection' });
-		await waitFor(() => expect(panel.getAttribute('aria-label')).toBe('Agent'));
-		expect(agentPage.classList.contains('active')).toBe(true);
+		expect(agentPage().classList.contains('active')).toBe(true);
 		expect(panel.querySelector('.mcp-setup [role="menu"]')).toBeNull();
+		expect(within(panel).getByRole('button', { name: 'Back to Setup' }).getAttribute('aria-hidden')).toBe('false');
 		// A description line where the agent has one; the current agent is checked.
 		expect(within(menu).getByText('Read-only code review')).toBeTruthy();
 		const current = within(menu).getByText('Overseer').closest('button')!;
@@ -79,11 +97,80 @@ describe('Agent in Chat controls', () => {
 
 		await fireEvent.click(within(menu).getByText('Reviewer').closest('button')!);
 		expect(setProfile).toHaveBeenCalledExactlyOnceWith('reviewer');
-		await waitFor(() => expect(panel.getAttribute('aria-label')).toBe('Chat controls'));
+		await waitFor(() => expect(panel.getAttribute('aria-label')).toBe('Setup'));
 		// The menu closed; an inert copy keeps the page from going blank as it
 		// slides out (#705), then goes.
-		expect(agentPage.querySelector('[role="menu"]:not([data-mcp-ghost])')).toBeNull();
-		expect(agentPage.querySelector<HTMLElement>('[role="menu"][data-mcp-ghost]')?.inert).toBe(true);
-		await waitFor(() => expect(agentPage.querySelector('[role="menu"]')).toBeNull());
+		expect(agentPage().querySelector('[role="menu"]:not([data-mcp-ghost])')).toBeNull();
+		expect(agentPage().querySelector<HTMLElement>('[role="menu"][data-mcp-ghost]')?.inert).toBe(true);
+		await waitFor(() => expect(agentPage().querySelector('[role="menu"]')).toBeNull());
+	});
+
+	it('goes back to the list on Escape, and closes on the next one', async () => {
+		const { given } = await openAgentPage();
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		await waitFor(() => expect(sheetPanel().getAttribute('aria-label')).toBe('Setup'));
+		expect(given.onOpenChange).not.toHaveBeenCalledWith(false);
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		expect(given.onOpenChange).toHaveBeenLastCalledWith(false);
+	});
+
+	it('opens straight on the agent list from its name on the context line, with no way back', async () => {
+		session.store.set({ sessionId: null, mode: 'chat', profile: 'overseer', messages: [], activeTasks: [] });
+		const given = props({ setupRow: 'agent' });
+		render(MobileComposerControlsSheet, { props: given });
+		await within(agentPage()).findByRole('menu', { name: 'Agent selection' });
+		await waitFor(() => expect(sheetPanel().getAttribute('aria-label')).toBe('Agent'));
+		// No list was on screen first, so Back is not offered: Escape closes.
+		expect(within(sheetPanel()).queryByRole('button', { name: 'Back to Setup' })).toBeNull();
+		expect(sheetPanel().classList.contains('sub')).toBe(false);
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		expect(given.onOpenChange).toHaveBeenLastCalledWith(false);
+	});
+
+	it('returns focus to the name that opened it, not to Setup', async () => {
+		session.store.set({ sessionId: null, mode: 'chat', profile: 'overseer', messages: [], activeTasks: [] });
+		const line = document.createElement('div');
+		line.className = 'composer-context-line';
+		line.innerHTML = '<button class="ccl-btn" data-row="agent">Agent</button><button data-controls-trigger>Setup</button>';
+		document.body.append(line);
+		try {
+			const given = props({ setupRow: 'agent' });
+			const view = render(MobileComposerControlsSheet, { props: given });
+			await within(agentPage()).findByRole('menu', { name: 'Agent selection' });
+			await waitFor(() => expect(sheetPanel().contains(document.activeElement)).toBe(true));
+			await view.rerender({ ...given, open: false });
+			expect(document.activeElement).toBe(line.querySelector('[data-row="agent"]'));
+		} finally {
+			line.remove();
+		}
+	});
+
+	it('pops the page\'s own history entry when the on-screen Back leaves it (#705)', async () => {
+		page.state = { mobileControls: true };
+		await openAgentPage();
+		await appHistory.settled();
+		// The page pushed its entry (the stubbed router only records it here).
+		page.state = { mobileControls: true, mobileControlsPage: 'agent' };
+		await tick();
+		const back = vi.spyOn(history, 'back').mockImplementation(() => {});
+		const go = vi.spyOn(history, 'go').mockImplementation(() => {});
+		await fireEvent.click(within(sheetPanel()).getByRole('button', { name: 'Back to Setup' }));
+		expect(sheetPanel().getAttribute('aria-label')).toBe('Setup');
+		// One pop, for the page: the sheet's own entry stays for Android Back.
+		await waitFor(() => expect(back).toHaveBeenCalledOnce());
+		expect(go).not.toHaveBeenCalled();
+	});
+
+	it('pops both entries when the sheet closes from a page (#705)', async () => {
+		page.state = { mobileControls: true };
+		const { given, view } = await openAgentPage();
+		await appHistory.settled();
+		page.state = { mobileControls: true, mobileControlsPage: 'agent' };
+		await tick();
+		const back = vi.spyOn(history, 'back').mockImplementation(() => {});
+		const go = vi.spyOn(history, 'go').mockImplementation(() => {});
+		await view.rerender({ ...given, open: false });
+		await waitFor(() => expect(go).toHaveBeenCalledExactlyOnceWith(-2));
+		expect(back).not.toHaveBeenCalled();
 	});
 });

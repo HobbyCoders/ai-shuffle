@@ -3,7 +3,7 @@
 	 * What waits on the owner in the open chat, docked above the composer
 	 * (issue #1816): permission prompts, Vault requests and the
 	 * agent's questions. It replaces the permission modal and the question
-	 * tray on the phone and never renders inside the controls panel.
+	 * tray on the phone and never renders inside a composer sheet.
 	 *
 	 * Permission and one-shot access approvals are answered by sliding the
 	 * knob right (approve) or left (deny), or by tapping Deny / Approve, with

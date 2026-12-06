@@ -24,7 +24,7 @@ type HeaderDropdownId =
 	// ExecutionModeBar's "Runs on" picker for a new chat (the sheet's copy apart).
 	| 'mode-runner'
 	| 'sheet-mode-runner'
-	// A new chat's Runs on and Project rows in Chat controls, before it has a project.
+	// A new chat's Runs on and Project rows in the phone's Setup sheet, before it has a project.
 	| 'sheet-new-runner'
 	| 'sheet-new-project'
 	// The new-session row's searchable project picker (Cmd/Ctrl+P).

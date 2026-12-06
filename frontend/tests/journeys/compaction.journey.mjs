@@ -50,22 +50,11 @@ const cards = (page) => page.locator('[data-testid="compaction-card"]');
 const meter = (page) => page.getByRole('button', { name: /^Context and usage — / }).first();
 
 /**
- * The meter's words: on the composer on a wide screen, a row in Chat controls
- * on a phone. `evidence` is for a failure's message only and is never parsed.
+ * The meter's words: the ring on the composer, at every width (a phone keeps it
+ * on the quick bar). `evidence` is for a failure's message only and is never parsed.
  */
 async function meterLabel(page) {
-	const controls = page.getByRole('button', { name: /^All chat controls/ });
-	if (!(await controls.isVisible())) return { label: (await meter(page).getAttribute('aria-label')) || '', evidence: '' };
-	const sheet = page.getByRole('dialog', { name: 'Chat controls' });
-	await controls.click();
-	await sheet.waitFor({ timeout: 10_000 });
-	const row = sheet.getByRole('button', { name: /^Context and usage: / });
-	const label = (await row.getAttribute('aria-label')) || '';
-	// The row's own "tokens of window" line, so the log names the window (#1362).
-	const evidence = (await row.locator('small').allTextContents()).join(' ').trim();
-	await page.keyboard.press('Escape');
-	await sheet.waitFor({ state: 'hidden', timeout: 5000 });
-	return { label, evidence };
+	return { label: (await meter(page).getAttribute('aria-label')) || '', evidence: '' };
 }
 
 /** The context meter's reading as a number (percent, or tokens when the window is unknown). */

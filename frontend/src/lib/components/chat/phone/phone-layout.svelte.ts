@@ -3,7 +3,7 @@
  *
  * The phone app always has the phone composer. A web window at phone width has
  * the same one, the same code rather than a look-alike: the quick bar, the
- * context line and Chat controls. The web build loads that code only when a
+ * context line and their sheets. The web build loads that code only when a
  * window reaches this width, so a desktop window never downloads it.
  */
 import type { Component } from 'svelte';

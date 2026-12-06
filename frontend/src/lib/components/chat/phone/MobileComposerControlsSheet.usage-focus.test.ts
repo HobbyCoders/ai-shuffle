@@ -1,10 +1,11 @@
 /**
- * The phone controls panel keeps Tab inside itself (#1407). Its "Context and
- * usage" page renders the real ContextUsageBar, whose "Hidden providers" list
- * is a <details>: the summary is a native tab stop, and its restore buttons are
- * not while it is closed. The wrap must see the page the way the browser does.
+ * A phone sheet keeps Tab inside itself (#1407). "Context and usage" renders
+ * the real ContextUsageBar, whose "Hidden providers" list is a <details>: the
+ * summary is a native tab stop, and its restore buttons are not while it is
+ * closed. The wrap must see the sheet the way the browser does. The sheet has
+ * no page behind it, so Close is its first stop.
  */
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, render, screen } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { tick } from 'svelte';
 import type { ComposerSheetProps } from '../composer-shell';
@@ -51,7 +52,7 @@ vi.mock('$lib/components/settings/ModelPickerPanel.svelte', () => import('$lib/t
 
 function props(): ComposerSheetProps {
 	return {
-		open: true, onClose: vi.fn(), modelOptions: [], modelValue: 'sonnet', modelLabel: 'Sonnet', onModelSelect: vi.fn(),
+		open: true, sheet: 'usage', onClose: vi.fn(), modelOptions: [], modelValue: 'sonnet', modelLabel: 'Sonnet', onModelSelect: vi.fn(),
 		contextChoice: 'standard', onContextChoiceSelect: vi.fn(),
 		effortOptions: EFFORT_OPTIONS.filter((o) => ['low', 'high'].includes(o.value)), effortValue: null,
 		effortKnown: true, effortDefaultValue: 'high', onEffortSelect: vi.fn(),
@@ -81,32 +82,32 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-describe('phone controls panel: Tab on the usage page with a hidden provider (#1407)', () => {
+describe('Context and usage: Tab with a hidden provider (#1407)', () => {
 	async function openUsagePage() {
 		render(MobileComposerControlsSheet, props());
-		await fireEvent.click(screen.getByRole('button', { name: /^Context and usage:/ }));
 		await tick();
-		const page = panel().querySelector<HTMLElement>('[data-page="usage"]')!;
+		expect(panel().getAttribute('aria-label')).toBe('Context and usage');
+		const page = panel().querySelector<HTMLElement>('[data-page="main"]')!;
 		expect(page.inert).toBe(false);
 		const details = page.querySelector<HTMLDetailsElement>('details.hidden-providers')!;
 		expect(details.open).toBe(false);
-		return { details, summary: details.querySelector<HTMLElement>('summary')!, back: panel().querySelector<HTMLElement>('.mcp-back')! };
+		return { details, summary: details.querySelector<HTMLElement>('summary')!, first: panel().querySelector<HTMLElement>('.mcp-close')! };
 	}
 
-	it('wraps Tab from the summary, the last stop, and Shift+Tab from Back onto the summary, not a hidden restore button', async () => {
-		const { summary, back } = await openUsagePage();
+	it('wraps Tab from the summary, the last stop, and Shift+Tab from Close onto the summary, not a hidden restore button', async () => {
+		const { summary, first } = await openUsagePage();
 		expect(screen.getByRole('button', { name: 'Show fal.ai usage', hidden: true }).closest('details')).toBe(summary.parentElement);
 
 		summary.focus();
 		expect(tab()).toBe(true);
-		expect(document.activeElement).toBe(back);
+		expect(document.activeElement).toBe(first);
 
 		expect(tab(true)).toBe(true);
 		expect(document.activeElement).toBe(summary);
 	});
 
 	it('treats the restore buttons as the last stops once Hidden providers is open', async () => {
-		const { details, summary, back } = await openUsagePage();
+		const { details, summary, first } = await openUsagePage();
 		details.open = true;
 		const restore = screen.getByRole('button', { name: 'Show fal.ai usage' });
 
@@ -114,7 +115,7 @@ describe('phone controls panel: Tab on the usage page with a hidden provider (#1
 		expect(tab()).toBe(false);
 		restore.focus();
 		expect(tab()).toBe(true);
-		expect(document.activeElement).toBe(back);
+		expect(document.activeElement).toBe(first);
 		expect(tab(true)).toBe(true);
 		expect(document.activeElement).toBe(restore);
 	});

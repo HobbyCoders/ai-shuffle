@@ -88,7 +88,7 @@ async function pickProject(page, hero) {
 
 async function worktreeOn(page, hero) {
 	await withChatSetup(page, async () => {
-		// A sentence word on a wide screen, a labelled switch in Chat controls.
+		// A sentence word on a wide screen, a labelled switch in the Setup sheet.
 		await hero.getByRole('button', { name: /Switch to a worktree$/ }).or(hero.locator('.wt-chip')).click();
 		await hero.getByRole('button', { name: /^Worktree branch:/ }).waitFor();
 	});

@@ -230,7 +230,6 @@ describe('ControlsDock split controls', () => {
 		expect(screen.getByRole('button', { name: /^model:/i })).toBeTruthy();
 		expect(screen.getByRole('button', { name: /^effort:/i })).toBeTruthy();
 		expect(container.querySelector('.usage-context-wrapper')).toBeTruthy();
-		expect(container.querySelector('.mobile-settings-trigger')).toBeTruthy();
 	});
 
 	it('keeps an Accept Edits pick when the project is cleared (#641)', async () => {

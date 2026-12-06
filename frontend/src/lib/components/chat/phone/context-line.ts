@@ -14,7 +14,7 @@ export interface ComposerContextFacts {
 	pickedWorkerName?: string | null;
 }
 
-/** One name on the line, and the Chat controls row a tap on it opens. */
+/** One name on the line, and the Setup row a tap on it opens. */
 export interface ComposerContextPart {
 	row: ComposerSetupRow;
 	text: string;

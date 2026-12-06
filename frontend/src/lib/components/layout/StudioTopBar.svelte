@@ -110,7 +110,7 @@
 		<!-- The parent name is already in the back control. -->
 	{:else if phoneWidth && newChat}
 		<!-- The phone app's bar (AppTopBar): the title over the worker this page talks to.
-		     The worker is changed from Chat controls, under the composer. -->
+		     The worker is changed from Setup, under the composer. -->
 		<div class="tb-newchat">
 			<span class="tb-newchat-title">{NEW_CHAT_LABEL}</span>
 			{@render workerLine()}

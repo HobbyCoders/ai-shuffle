@@ -1,14 +1,14 @@
 /**
  * Composer shell hooks — the seam between the shared composer and the mobile
- * app's collapse/gesture/prompt-dock behaviour.
+ * app's collapse/prompt-dock behaviour.
  *
  * `ChatInput` and `ControlsDock` are shared by the desktop web UI and the
- * mobile app (`mobile/`). The mobile-only parts — the collapsed composer, the
- * swipe-to-open gesture and the controls sheet — live in `mobile/src/shell`
+ * mobile app (`mobile/`). The mobile-only parts — the collapsed composer and
+ * the controls sheet — live in `mobile/src/shell`
  * and are registered here by the mobile app at startup via
  * `registerComposerShell()`. The web build never registers anything, so the
- * defaults below are pure desktop behaviour: nothing collapses and no gesture
- * is attached. Its controls sheet comes from `phone/phone-layout.svelte.ts`,
+ * defaults below are pure desktop behaviour: nothing collapses.
+ * Its controls sheet comes from `phone/phone-layout.svelte.ts`,
  * loaded only when a window reaches phone width.
  *
  * Keeping the hooks in `$lib` (rather than importing mobile code into shared
@@ -57,23 +57,6 @@ export interface MobileComposerToolbarPointerState {
 	mobileViewport: boolean;
 }
 
-// ─── Gesture ────────────────────────────────────────────────────────────────
-
-export interface ComposerOpenOptions {
-	enabled: () => boolean;
-	allowEditor: () => boolean;
-	/** Whether the controls sheet is open right now; the gesture toggles it. */
-	open: () => boolean;
-	/** Which way a swipe opens the sheet for the visible layout; closing is the reverse. */
-	openDirection: () => 'up' | 'down';
-	onOpenChange: (open: boolean) => void;
-}
-
-export interface ComposerGestureHandle {
-	cancel: () => void;
-	destroy: () => void;
-}
-
 // ─── Controls sheet ─────────────────────────────────────────────────────────
 
 export interface ComposerControlOption {
@@ -88,17 +71,37 @@ export interface ComposerModelOption extends ComposerControlOption {
 	groupSubtext: string | null;
 }
 
-/** A Setup row in the phone's Chat controls that the composer's context line names. */
+/** A row of the phone's Setup sheet that the composer's context line names. */
 export type ComposerSetupRow = 'agent' | 'project' | 'branch' | 'worker';
+
+/** The phone's sheets, one per question (docs/specs/phone-chat-controls.md). */
+export type ComposerSheetKind = 'model' | 'permissions' | 'usage' | 'setup' | 'tasks';
+
+/** What the Tasks button on the phone's context line needs to know. */
+export interface ComposerTasksState {
+	/** There are tasks or watches to list: the button shows. */
+	shown: boolean;
+	/** Tasks running now (watches alone do not count). */
+	running: number;
+	/** The button's accessible name: "3 tasks running", "2 watches". */
+	label: string;
+}
 
 /** Props `ControlsDock` hands the mobile controls sheet. */
 export interface ComposerSheetProps {
 	open: boolean;
 	/**
-	 * Opened from one name on the composer's context line: the sheet goes
-	 * straight to that row's selector instead of its main list. Null otherwise.
+	 * The sheet the composer's context line asked for ("Setup", the task list).
+	 * Null when the quick bar opened one of its own.
+	 */
+	sheet?: ComposerSheetKind | null;
+	/**
+	 * Opened from one name on the composer's context line: Setup goes
+	 * straight to that row's selector instead of its list. Null otherwise.
 	 */
 	setupRow?: ComposerSetupRow | null;
+	/** The task list gained or lost its rows, or the running count changed. */
+	onTasksChange?: (state: ComposerTasksState) => void;
 	/** A new chat, before its first message: Setup is the `New session` region. */
 	newChat?: boolean;
 	onClose: () => void;
@@ -162,11 +165,6 @@ export interface ComposerSheetProps {
 	onToggleAway?: () => void;
 	/** The usage details opened or closed (the dock polls provider limits while open). */
 	onUsageOpenChange?: (open: boolean) => void;
-	browserOpen?: boolean;
-	onBrowserToggle?: () => void;
-	onBrowserPreload?: () => void;
-	/** The in-app terminal toggle; absent when this viewer can't open terminals. */
-	terminal?: TerminalToggle;
 }
 
 /**
@@ -218,8 +216,6 @@ export interface ComposerShellHooks {
 	) => boolean;
 	/** Whether toolbar hits are blocked while the collapsed dock reflows. */
 	shouldBlockToolbarPointer: (state: MobileComposerToolbarPointerState) => boolean;
-	/** Attach the swipe-up-to-open gesture; returns a handle or nothing (desktop). */
-	attachComposerOpen: (composer: HTMLElement, options: ComposerOpenOptions) => ComposerGestureHandle | undefined;
 	/** The controls sheet component, or `null` when this build has none. */
 	ControlsSheet: Component<ComposerSheetProps> | null;
 	/**
@@ -234,7 +230,6 @@ const DESKTOP_HOOKS: ComposerShellHooks = {
 	shouldCollapse: () => false,
 	reconcileExpanded: (currentExpanded) => currentExpanded,
 	shouldBlockToolbarPointer: () => false,
-	attachComposerOpen: () => undefined,
 	ControlsSheet: null,
 	PromptDock: null
 };

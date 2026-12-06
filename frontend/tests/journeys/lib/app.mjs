@@ -199,7 +199,7 @@ export async function pick(trigger, popup, item, done) {
 		}
 		await done.waitFor({ timeout: 1000 });
 	};
-	// A phone keeps the new chat's setup controls inside Chat controls.
+	// A phone keeps the new chat's setup controls in the Setup sheet.
 	if (await trigger.isVisible()) await steps();
 	else await withChatSetup(trigger.page(), steps);
 }
@@ -219,51 +219,44 @@ export async function openPopup(trigger, popup) {
 	throw new Error('popup never opened');
 }
 
+/** The phone's Setup sheet (agent, project, branch, worker), open. */
+const setupSheet = (page) => page.locator('.mcp.shown[data-sheet="setup"]');
+
 /**
- * Phone width keeps the selectors in Chat controls, reached from Controls, the
- * last item of the context line under the composer (each name before it opens
- * its own selector instead). Opens the sheet's list; does
- * nothing on a wider window. Returns whether it opened one, so the caller can
- * close it again.
+ * Phone width keeps the selectors in the Setup sheet, reached from Setup at the
+ * end of the context line under the composer (each name before it opens its own
+ * selector instead). Opens the sheet's list; does nothing on a wider window.
+ * Returns whether it opened one, so the caller can close it again.
  */
 export async function openChatSetup(page) {
-	if (await page.getByRole('dialog', { name: 'Chat controls' }).isVisible()) return false;
-	const controls = page.getByRole('button', { name: /^All chat controls/ });
-	if (!(await controls.isVisible())) return false;
-	await controls.click();
-	await page.getByRole('dialog', { name: 'Chat controls' }).waitFor({ timeout: 10_000 });
+	if (await setupSheet(page).isVisible()) return false;
+	const setup = page.locator('.composer-context-line [data-controls-trigger]');
+	if (!(await setup.isVisible())) return false;
+	await setup.click();
+	await setupSheet(page).waitFor({ timeout: 10_000 });
 	return true;
 }
 
 /** Close the sheet `openChatSetup` opened. */
 export async function closeChatSetup(page, opened) {
 	if (!opened) return;
-	await page.keyboard.press('Escape');
-	await page.getByRole('dialog', { name: 'Chat controls' }).waitFor({ state: 'hidden', timeout: 5000 });
+	// Escape steps back from a selector's page first, then closes the sheet.
+	for (let press = 0; press < 3 && (await setupSheet(page).isVisible()); press++) {
+		await page.keyboard.press('Escape');
+		await setupSheet(page).waitFor({ state: 'hidden', timeout: 2000 }).catch(() => {});
+	}
+	await setupSheet(page).waitFor({ state: 'hidden', timeout: 5000 });
 }
 
 /**
- * Run `steps` against the new chat's setup controls: inside Chat controls on a
- * phone, in place on a wider screen. Nests safely; the outermost call closes it.
+ * Run `steps` against the new chat's setup controls: inside the Setup sheet on
+ * a phone, in place on a wider screen. Nests safely; the outermost call closes it.
  */
 export async function withChatSetup(page, steps) {
 	const sheet = await openChatSetup(page);
 	const result = await steps();
 	await closeChatSetup(page, sheet);
 	return result;
-}
-
-/**
- * A control of the composer's that phone width keeps in Chat controls (Browser,
- * Terminal). Same name either way: opens the sheet first when it has to.
- */
-export async function composerControl(page, name) {
-	const button = page.getByRole('button', { name });
-	if (!(await button.isVisible())) {
-		await page.getByRole('button', { name: /^All chat controls/ }).click();
-		await button.waitFor({ timeout: 10_000 });
-	}
-	return button;
 }
 
 /** Pick the seed's Dev agent on the new-session hero (the preview cookie cannot persist a default). */
@@ -320,30 +313,26 @@ export async function withoutSavedAgentPick(page) {
  * before every Python cell on all platforms.
  */
 export async function pickAccess(page, mode) {
-	// A phone chat under way has no Tool access cell on its bar: the choice is
-	// in Chat controls.
-	if (!(await page.getByRole('button', { name: /^Permission mode:/ }).first().isVisible())
-		&& (await page.getByRole('button', { name: /^All chat controls/ }).isVisible())) {
-		const opened = await openChatSetup(page);
-		const group = page.getByRole('dialog', { name: 'Chat controls' }).getByRole('radiogroup', { name: 'Tool access' });
-		const radio = group.getByRole('radio', { name: new RegExp(`^${mode}\\b`, 'i') });
-		await radio.click();
-		await page.waitForFunction((el) => el.getAttribute('aria-checked') === 'true', await radio.elementHandle(), { timeout: 10_000 });
-		await closeChatSetup(page, opened);
+	// A phone picks in the Permissions sheet, opened from its cell on the quick bar.
+	const cell = page.locator('.mobile-composer-controls [data-cell="access"]');
+	if (await cell.isVisible()) {
+		const sheet = page.getByRole('dialog', { name: 'Permissions', exact: true });
+		if (!(await sheet.isVisible())) await openPopup(cell, sheet);
+		const radio = sheet.getByRole('radiogroup', { name: 'Tool access' }).getByRole('radio', { name: new RegExp(`^${mode}\\b`, 'i') });
+		// A pick closes the sheet. A mode that is already checked is not tapped, so Escape closes it.
+		if ((await radio.getAttribute('aria-checked')) !== 'true') await radio.click();
+		await page.locator(`.mobile-composer-controls [data-cell="access"][aria-label^="Permission mode: ${mode}" i]`).waitFor({ timeout: 10_000 });
+		if (await sheet.isVisible()) await page.keyboard.press('Escape');
+		await sheet.waitFor({ state: 'hidden', timeout: 5000 });
 		return;
 	}
-	// A menu at desktop width; phones share the composer sheet's small picker,
-	// which stays up after a pick so its help line can be read.
 	const menu = page.getByRole('menu', { name: 'Tool access' });
-	const picker = page.getByRole('dialog', { name: 'Tool access' });
-	const name = new RegExp(`^${mode}\\b`);
 	await pick(
 		page.getByRole('button', { name: /^Permission mode:/ }),
-		menu.or(picker),
-		menu.getByRole('menuitemradio', { name }).or(picker.getByRole('radio', { name })),
+		menu,
+		menu.getByRole('menuitemradio', { name: new RegExp(`^${mode}\\b`) }),
 		page.getByRole('button', { name: `Permission mode: ${mode}`, exact: true })
 	);
-	if (await picker.isVisible()) await page.keyboard.press('Escape');
 }
 
 /** The project picker's item; the sidebar's project headers carry the same name. */

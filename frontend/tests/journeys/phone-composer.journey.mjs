@@ -10,11 +10,14 @@
 //
 // Cases:
 //   type-and-send        focus, type, send in an open chat; reply settles
-//   sheets               model, tool access, effort and context sheets: open, close
+//   sheets               Model, Permissions, Context and usage and Setup: each opens
+//                        from its own control, fits the screen and closes with Escape
+//                        without moving the composer; a name opens its Setup page
+//   line-names           a chat with a project and a branch: nothing on the line
+//                        overlaps down to 320 px, and the branch shortens before
+//                        the project does
 //   new-chat-needs-agent several agents, none picked: Send waits and the agent
 //                        word says why before any tap; pick one, send, text kept
-//   controls-pages       Chat controls: Project page fills the sheet; pick and remove
-//                        a project, then Runs on and back never shift the pages sideways
 import { fakeAiTag, runJourney } from './runner.mjs';
 import {
 	composer,
@@ -118,6 +121,104 @@ await runJourney({
 			}
 		},
 		{
+			name: 'sheets',
+			throttles: ['fast'],
+			setup: openSeededChat,
+			async act({ page, mark, start }) {
+				const bar = page.locator('.mobile-composer-controls');
+				const line = page.locator('.composer-context-line');
+				const shown = page.locator('.mcp.shown');
+				// The sheet's box against the screen, once its slide has finished.
+				const sheetBox = () => shown.evaluate(async (sheet) => {
+					await Promise.all(sheet.getAnimations().map((animation) => animation.finished.catch(() => {})));
+					const r = sheet.getBoundingClientRect();
+					return { left: Math.round(r.left), right: Math.round(r.right), top: Math.round(r.top), bottom: Math.round(r.bottom), vw: innerWidth, vh: innerHeight };
+				});
+				const closeSheet = async (what) => {
+					await page.keyboard.press('Escape');
+					await shown.waitFor({ state: 'hidden', timeout: 5000 });
+					await page.waitForTimeout(300);
+					expectSameBottom(start, await composerGeometry(page), `after ${what} closed`);
+				};
+				const sheets = [
+					['Model', bar.locator('[data-cell="model"]')],
+					['Permissions', bar.locator('[data-cell="access"]')],
+					['Context and usage', bar.locator('[data-cell="usage"] button').first()],
+					['Setup', line.locator('[data-controls-trigger]')]
+				];
+				for (const [title, opener] of sheets) {
+					await mark(`open ${title}`);
+					await opener.tap();
+					const sheet = page.getByRole('dialog', { name: title, exact: true });
+					await sheet.waitFor({ timeout: 10_000 });
+					expect((await shown.count()) === 1, `${title}: one sheet is open, not two`);
+					const box = await sheetBox();
+					expect(
+						box.left >= -1 && box.right <= box.vw + 1 && box.top >= -1 && box.bottom <= box.vh + 1,
+						`${title}: the sheet fits the screen (${JSON.stringify(box)})`
+					);
+					expect((await sheet.getByRole('heading', { name: title, exact: true, level: 2 }).count()) === 1, `${title}: the sheet says what it is`);
+					expectSameBottom(start, await composerGeometry(page), `with ${title} open`);
+					await closeSheet(title);
+				}
+
+				await mark('a name opens its Setup page');
+				// Each name on the line is its own way in: the sheet opens on that
+				// selector, and Escape leaves the whole sheet in at most two steps.
+				await line.locator('.ccl-btn[data-row]').first().tap();
+				const setup = page.locator('.mcp.shown[data-sheet="setup"]');
+				await setup.waitFor({ timeout: 10_000 });
+				for (let press = 0; press < 3 && (await setup.isVisible()); press++) {
+					await page.keyboard.press('Escape');
+					await setup.waitFor({ state: 'hidden', timeout: 2000 }).catch(() => {});
+				}
+				expect(!(await setup.isVisible()), 'Escape closes the Setup sheet opened from a name');
+				await page.waitForTimeout(300);
+				expectSameBottom(start, await composerGeometry(page), 'after the name sheet closed');
+			}
+		},
+		{
+			name: 'line-names',
+			viewports: ['phone'],
+			throttles: ['fast'],
+			setup: (ctx) => openSeededChat(ctx, 'worktree'),
+			async act({ page, mark }) {
+				// Every box on the line in reading order, and which names are cut.
+				const lineOf = () => page.evaluate(() => {
+					const line = document.querySelector('.composer-context-line');
+					const boxes = [...line.querySelectorAll('.ccl-tool, .ccl-btn[data-row], .ccl-setup')]
+						.filter((el) => el.getClientRects().length > 0)
+						.map((el) => {
+							const r = el.getBoundingClientRect();
+							const text = el.querySelector('.ccl-part');
+							return {
+								what: el.dataset.row ?? (el.classList.contains('ccl-setup') ? 'setup' : 'tool'),
+								left: Math.round(r.left), right: Math.round(r.right),
+								cut: text ? text.scrollWidth > text.clientWidth + 1 : false
+							};
+						});
+					return { boxes, vw: innerWidth };
+				});
+				const expectOrdered = ({ boxes, vw }, where) => {
+					expect(boxes.some((box) => box.what === 'project') && boxes.some((box) => box.what === 'branch'), `${where}: the line names the project and the branch (${JSON.stringify(boxes)})`);
+					expect(boxes[0].left >= -1 && boxes.at(-1).right <= vw + 1, `${where}: the line fits the screen (${JSON.stringify(boxes)})`);
+					for (let i = 1; i < boxes.length; i++) {
+						expect(boxes[i].left >= boxes[i - 1].right - 1, `${where}: ${boxes[i - 1].what} and ${boxes[i].what} do not overlap (${JSON.stringify(boxes)})`);
+					}
+					const cut = (what) => boxes.find((box) => box.what === what)?.cut;
+					expect(!cut('project') || cut('branch'), `${where}: the branch shortens before the project (${JSON.stringify(boxes)})`);
+				};
+				await mark('the line at this size');
+				expectOrdered(await lineOf(), 'at this size');
+				await mark('the line at 320 px');
+				const size = page.viewportSize();
+				await page.setViewportSize({ width: 320, height: size.height });
+				await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+				expectOrdered(await lineOf(), 'at 320 px');
+				await page.setViewportSize(size);
+			}
+		},
+		{
 			name: 'new-chat-needs-agent',
 			viewports: ['phone'],
 			throttles: ['fast'],
@@ -142,12 +243,12 @@ await runJourney({
 				const said = (await reason.innerText()).trim();
 				expect(said === 'Choose an agent to send', `the agent word says why Send waits (${JSON.stringify(said)})`);
 				// Readable, not just in the DOM: no ellipsis, on screen, clear of
-				// Controls. Then on a line squeezed narrower than any supported
+				// Setup. Then on a line squeezed narrower than any supported
 				// phone (the room a long project name and a picked worker leave).
 				const fitOf = () => reason.evaluate((button) => {
 					const text = button.querySelector('.ccl-part');
 					const r = button.getBoundingClientRect();
-					const controls = document.querySelector('.composer-context-line .ccl-controls')?.getBoundingClientRect();
+					const controls = document.querySelector('.composer-context-line .ccl-setup')?.getBoundingClientRect();
 					return {
 						clipped: text.scrollWidth > text.clientWidth + 1,
 						left: Math.round(r.left), right: Math.round(r.right), vw: innerWidth,

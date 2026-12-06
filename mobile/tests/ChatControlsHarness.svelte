@@ -9,8 +9,8 @@
 	import ConnectedWorkerBar from '../src/shell/ConnectedWorkerBar.svelte';
 	import MobilePromptDock from '../src/shell/MobilePromptDock.svelte';
 
-	let { permissions: initialPermissions, questions: initialQuestions, title }: {
-		permissions: PermissionRequestData[]; questions: UserQuestionData[]; title: string;
+	let { permissions: initialPermissions, questions: initialQuestions, title, terminal = false }: {
+		permissions: PermissionRequestData[]; questions: UserQuestionData[]; title: string; terminal?: boolean;
 	} = $props();
 
 	// The fixture seeds the queue once; answers then remove items locally.
@@ -19,6 +19,7 @@
 	// svelte-ignore state_referenced_locally
 	let questions = $state(initialQuestions);
 	let browserOpen = $state(false);
+	let terminalOpen = $state(false);
 	const answers: unknown[] = [];
 	(window as unknown as { fixtureAnswers: unknown[] }).fixtureAnswers = answers;
 </script>
@@ -51,7 +52,12 @@
 				onPermission={(d) => { answers.push(d); setTimeout(() => (permissions = permissions.filter((p) => p.request_id !== d.request_id)), 1000); }}
 				onQuestion={(d) => { answers.push(d); setTimeout(() => (questions = questions.filter((q) => q.request_id !== d.request_id)), 1000); }}
 			/>
-			<ChatInput compact onBrowserToggle={() => (browserOpen = !browserOpen)} {browserOpen} />
+			<ChatInput
+				compact
+				onBrowserToggle={() => (browserOpen = !browserOpen)}
+				{browserOpen}
+				terminal={terminal ? { open: terminalOpen, disabledReason: null, toggle: () => (terminalOpen = !terminalOpen), preload: () => {} } : undefined}
+			/>
 		</div>
 	</main>
 </div>
