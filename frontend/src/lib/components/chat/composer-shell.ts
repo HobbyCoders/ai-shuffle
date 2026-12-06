@@ -91,14 +91,34 @@ export interface ComposerModelOption extends ComposerControlOption {
 /** A Setup row in the phone's Chat controls that the composer's context line names. */
 export type ComposerSetupRow = 'agent' | 'project' | 'branch' | 'worker';
 
+/** The phone's sheets, one per question (docs/specs/phone-chat-controls.md). */
+export type ComposerSheetKind = 'model' | 'permissions' | 'usage' | 'setup' | 'tasks';
+
+/** What the Tasks button on the phone's context line needs to know. */
+export interface ComposerTasksState {
+	/** There are tasks or watches to list: the button shows. */
+	shown: boolean;
+	/** Tasks running now (watches alone do not count). */
+	running: number;
+	/** The button's accessible name: "3 tasks running", "2 watches". */
+	label: string;
+}
+
 /** Props `ControlsDock` hands the mobile controls sheet. */
 export interface ComposerSheetProps {
 	open: boolean;
 	/**
-	 * Opened from one name on the composer's context line: the sheet goes
-	 * straight to that row's selector instead of its main list. Null otherwise.
+	 * The sheet the composer's context line asked for ("Setup", the task list).
+	 * Null when the quick bar opened one of its own.
+	 */
+	sheet?: ComposerSheetKind | null;
+	/**
+	 * Opened from one name on the composer's context line: Setup goes
+	 * straight to that row's selector instead of its list. Null otherwise.
 	 */
 	setupRow?: ComposerSetupRow | null;
+	/** The task list gained or lost its rows, or the running count changed. */
+	onTasksChange?: (state: ComposerTasksState) => void;
 	/** A new chat, before its first message: Setup is the `New session` region. */
 	newChat?: boolean;
 	onClose: () => void;
@@ -162,11 +182,6 @@ export interface ComposerSheetProps {
 	onToggleAway?: () => void;
 	/** The usage details opened or closed (the dock polls provider limits while open). */
 	onUsageOpenChange?: (open: boolean) => void;
-	browserOpen?: boolean;
-	onBrowserToggle?: () => void;
-	onBrowserPreload?: () => void;
-	/** The in-app terminal toggle; absent when this viewer can't open terminals. */
-	terminal?: TerminalToggle;
 }
 
 /**

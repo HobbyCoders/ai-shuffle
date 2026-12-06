@@ -1,9 +1,10 @@
-import { cleanup, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { writable } from 'svelte/store';
 import ComposerContextLine from './ComposerContextLine.svelte';
 import { activeSession } from '$lib/stores/active-session';
 import { projects, sessions } from '$lib/stores/app-data.svelte';
+import { vaultSummary } from '$lib/stores/vault';
 import { workerInstalls } from '$lib/stores/worker-presence';
 vi.mock('$lib/stores/active-session', () => ({ activeSession: writable({}) }));
 vi.mock('$lib/stores/app-data.svelte', () => ({ projects: writable([]), clusterProjects: writable([]), profiles: writable([{ id: 'agent', name: 'Agent' }]), sessions: writable([]) }));
@@ -18,6 +19,7 @@ beforeEach(() => {
  installs.set([{ is_self: true, device_name: 'Connected worker' }]);
  rows.set([]);
  projectRows.set([]);
+ vaultSummary.set(null);
  session.set({ sessionId: 'saved', profile: 'agent', ownerDeviceName: 'Owner worker', deviceIntent: { name: 'Stale intent' } });
 });
 describe('phone context ownership', () => {
@@ -58,5 +60,56 @@ describe('phone context ownership', () => {
   session.set({ sessionId: null, profile: 'agent', deviceIntent: { name: 'Picked worker' } });
   render(ComposerContextLine, { newChat: true, sheetOpen: false, onOpen: vi.fn() });
   expect(screen.getByRole('button', { name: 'Runs on: Picked worker' })).toBeTruthy();
+ });
+});
+describe('phone context line tools', () => {
+ const vault = (over: Record<string, unknown> = {}) => ({ sessionId: 'saved', pending: 0, active: 0, saved: 1, error: false, manageable: true, panelId: 'vault-panel', open: vi.fn(), toggle: vi.fn(), ...over });
+ it('puts the tool buttons first, the names in the middle and Setup last', () => {
+  vaultSummary.set(vault() as any);
+  const { container } = render(ComposerContextLine, {
+   newChat: false, sheetOpen: false, onOpen: vi.fn(), onOpenSheet: vi.fn(), onBrowserToggle: vi.fn(),
+   terminal: { open: false, toggle: vi.fn(), preload: vi.fn(), disabledReason: null }, tasks: { shown: true, running: 2, label: '2 tasks running: 2 shells' }
+  });
+  const order = [...container.querySelectorAll('button')].map((b) => b.dataset.tool ?? b.dataset.row ?? (b.hasAttribute('data-controls-trigger') ? 'setup' : '?'));
+  expect(order).toEqual(['tasks', 'browser', 'terminal', 'vault', 'agent', 'worker', 'setup']);
+  expect(screen.getByRole('group', { name: 'Chat tools' })).toBeTruthy();
+ });
+ it('toggles the browser and the terminal in one tap and shows which is open', async () => {
+  const onBrowserToggle = vi.fn();
+  const toggle = vi.fn();
+  render(ComposerContextLine, { newChat: false, sheetOpen: false, onOpen: vi.fn(), onBrowserToggle, browserOpen: true, terminal: { open: false, toggle, preload: vi.fn(), disabledReason: 'No terminal on this worker' } });
+  const browser = screen.getByRole('button', { name: 'Toggle live browser view' });
+  const terminal = screen.getByRole('button', { name: 'Toggle terminal' });
+  expect(browser.getAttribute('aria-pressed')).toBe('true');
+  expect(terminal.getAttribute('aria-pressed')).toBe('false');
+  expect(document.getElementById(terminal.getAttribute('aria-describedby')!)?.textContent).toBe('No terminal on this worker');
+  await fireEvent.click(browser);
+  await fireEvent.click(terminal);
+  expect(onBrowserToggle).toHaveBeenCalledTimes(1);
+  expect(toggle).toHaveBeenCalledTimes(1);
+ });
+ it('shows the Vault only when its panel has something, and opens it', async () => {
+  const { container } = render(ComposerContextLine, { newChat: false, sheetOpen: false, onOpen: vi.fn() });
+  expect(container.querySelector('[data-tool="vault"]')).toBeNull();
+  const summary = vault({ pending: 2 });
+  vaultSummary.set(summary as any);
+  const button = await screen.findByRole('button', { name: 'Vault: 2 waiting for you' });
+  await fireEvent.click(button);
+  expect(summary.open).toHaveBeenCalledTimes(1);
+  cleanup();
+  // Like the desktop chip: not on a new chat.
+  const fresh = render(ComposerContextLine, { newChat: true, sheetOpen: false, onOpen: vi.fn() });
+  expect(fresh.container.querySelector('[data-tool="vault"]')).toBeNull();
+ });
+ it('opens the task list from Tasks and Setup from Setup', async () => {
+  const onOpenSheet = vi.fn();
+  render(ComposerContextLine, { newChat: false, sheetOpen: false, onOpen: vi.fn(), onOpenSheet, tasks: { shown: true, running: 1, label: '1 task running: 1 shell' } });
+  await fireEvent.click(screen.getByRole('button', { name: '1 task running: 1 shell. Open the list' }));
+  await fireEvent.click(screen.getByRole('button', { name: /^Setup: Agent/ }));
+  expect(onOpenSheet.mock.calls).toEqual([['tasks'], ['setup']]);
+ });
+ it('has no tool group when the chat has no tools', () => {
+  render(ComposerContextLine, { newChat: true, sheetOpen: false, onOpen: vi.fn(), onOpenSheet: vi.fn() });
+  expect(screen.queryByRole('group', { name: 'Chat tools' })).toBeNull();
  });
 });

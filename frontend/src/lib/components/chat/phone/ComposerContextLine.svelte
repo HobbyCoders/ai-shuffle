@@ -1,40 +1,77 @@
 <script lang="ts">
 	/**
-	 * The one line under the phone composer: where this chat runs, in words.
-	 * In a chat, "Dev sandbox · feature/second" with a project and "Dev agent ·
-	 * Local" without. On a new chat the header names the worker, so the line is
-	 * "Dev agent · Dev sandbox" or "Dev agent · No project".
-	 * Each name is its own button: a tap opens Chat controls straight on that
-	 * name's selector (the agent list, the project picker, Runs on), so changing
-	 * one takes a single tap. Controls, the line's last item, opens (or closes)
-	 * the full panel.
-	 * Under a new chat the line is the `New session` region until the sheet takes over.
+	 * The one line under the phone composer (docs/specs/phone-chat-controls.md):
+	 * the chat's tool buttons on the left, the names in the centre, "Setup" on
+	 * the right.
+	 *
+	 * The names say where this chat runs, in words: in a chat, "Dev sandbox ·
+	 * feature/second" with a project and "Dev agent · Local" without; on a new
+	 * chat the header names the worker, so "Dev agent · Dev sandbox" or "Dev
+	 * agent · No project". Each name is its own button: a tap opens Setup straight
+	 * on that name's selector (the agent list, the project picker, Runs on).
+	 * "Setup" opens the whole Setup sheet.
+	 *
+	 * The tool buttons are the desktop composer's, one tap each: Browser and
+	 * Terminal toggle their panels, Vault opens its panel (shown, as on desktop,
+	 * only once the chat has a request, access or a saved sign-in), and Tasks
+	 * opens the list of running tasks and watches while there are any.
+	 * Under a new chat the line is the `New session` region until a sheet takes over.
 	 */
-	import { ChevronDown, SlidersHorizontal } from 'lucide-svelte';
+	import { tick, untrack } from 'svelte';
+	import { ChevronDown, Globe, ListChecks, SlidersHorizontal, SquareTerminal, TriangleAlert, Vault } from 'lucide-svelte';
 	import { activeSession } from '$lib/stores/active-session';
 	import { clusterProjects, profiles, projects, sessions } from '$lib/stores/app-data.svelte';
 	import { gitStatus } from '$lib/stores/git.svelte';
+	import { vaultSummary } from '$lib/stores/vault';
 	import { refreshWorkerPresence, workerInstalls } from '$lib/stores/worker-presence';
 	import { selfWorkerName, workerDisplayName } from '$lib/components/ui/worker-name';
-	import type { ComposerSetupRow } from '../composer-shell';
+	import type { ComposerSetupRow, ComposerSheetKind, ComposerTasksState, TerminalToggle } from '../composer-shell';
 	import { composerContextLine } from './context-line';
 
 	interface Props {
 		/** A new chat, before its first message. */
 		newChat: boolean;
-		/** Chat controls are open, so the sheet is the region now. */
+		/** A sheet is open, so the sheet is the region now. */
 		sheetOpen: boolean;
-		/** Open Chat controls on the selector for the tapped name. */
+		/** Open Setup on the selector for the tapped name. */
 		onOpen: (row: ComposerSetupRow) => void;
-		/** The line's Controls item: open Chat controls, or close them when open. */
-		onToggleControls?: () => void;
-		/** The panel's DOM id, for the Controls item's `aria-controls`. */
+		/** "Setup" and Tasks: open that sheet. */
+		onOpenSheet?: (kind: ComposerSheetKind) => void;
+		/** Running tasks and watches; the Tasks button shows only while there are any. */
+		tasks?: ComposerTasksState | null;
+		/** The live browser view; absent where this chat has none (a new chat). */
+		browserOpen?: boolean;
+		onBrowserToggle?: () => void;
+		onBrowserPreload?: () => void;
+		/** The in-app terminal toggle; absent when this viewer can't open terminals. */
+		terminal?: TerminalToggle;
+		/** The sheet's DOM id, for the buttons' `aria-controls`. */
 		panelId?: string;
 		/** Why Send waits for an agent (agentRequirement), or null. */
 		agentNeeded?: string | null;
 	}
 
-	let { newChat, sheetOpen, onOpen, onToggleControls, panelId, agentNeeded = null }: Props = $props();
+	let {
+		newChat, sheetOpen, onOpen, onOpenSheet, tasks = null, browserOpen = false, onBrowserToggle, onBrowserPreload, terminal,
+		panelId, agentNeeded = null
+	}: Props = $props();
+	const uid = $props.id();
+
+	// The Vault button follows the desktop chip's rule (VaultChip): a chat under
+	// way whose Vault panel has something to show.
+	const vault = $derived($vaultSummary);
+	const vaultShown = $derived(!newChat && !!vault?.manageable && !!vault.toggle);
+	const vaultState = $derived(
+		!vault ? 'idle' : vault.pending > 0 ? 'waiting' : vault.error ? 'error' : vault.active > 0 ? 'active' : 'idle'
+	);
+	const vaultLabel = $derived(
+		!vault ? 'Vault'
+			: vaultState === 'waiting' ? `Vault: ${vault.pending} waiting for you`
+			: vaultState === 'error' ? 'Vault: unavailable'
+			: vaultState === 'active' ? `Vault: ${vault.active} active`
+			: 'Vault'
+	);
+	const toolsShown = $derived(!!tasks?.shown || !!onBrowserToggle || !!terminal || vaultShown);
 
 	/** What each name is, for its button's accessible name. */
 	const ROW_LABELS: Record<ComposerSetupRow, string> = {
@@ -58,22 +95,39 @@
 	const intentName = $derived(
 		$activeSession.deviceIntent?.name ? workerDisplayName($activeSession.deviceIntent.name) : null
 	);
+	const projectName = $derived(
+		$projects.find((p) => p.id === $activeSession.project)?.name ??
+			$clusterProjects.find((p) => p.project_v2_id === $activeSession.projectV2Id)?.name ??
+			null
+	);
+	const branch = $derived(
+		$activeSession.selectedWorktreeBranch ||
+			$activeSession.worktreeBranch ||
+			($activeSession.project ? ($gitStatus?.current_branch ?? null) : null)
+	);
+	const agentName = $derived($profiles.find((p) => p.id === $activeSession.profile)?.name ?? null);
+	const workerName = $derived(
+		$activeSession.sessionId ? (!ownerName ? selfName : workerDisplayName(ownerName, ownerIsSelf ? 'Local' : 'Worker')) : intentName ?? selfName
+	);
 	const parts = $derived(
 		composerContextLine({
 			newChat,
-			projectName:
-				$projects.find((p) => p.id === $activeSession.project)?.name ??
-				$clusterProjects.find((p) => p.project_v2_id === $activeSession.projectV2Id)?.name ??
-				null,
-			branch:
-				$activeSession.selectedWorktreeBranch ||
-				$activeSession.worktreeBranch ||
-				($activeSession.project ? ($gitStatus?.current_branch ?? null) : null),
-			agentName: $profiles.find((p) => p.id === $activeSession.profile)?.name ?? null,
+			projectName,
+			branch,
+			agentName,
 			agentNeeded,
-			workerName: $activeSession.sessionId ? (!ownerName ? selfName : workerDisplayName(ownerName, ownerIsSelf ? 'Local' : 'Worker')) : intentName ?? selfName,
+			workerName,
 			pickedWorkerName: !$activeSession.sessionId && intentName !== selfName ? intentName : null
 		})
+	);
+	/** Setup's accessible name carries the values, also the ones the line has no room to name. */
+	const setupLabel = $derived(
+		[
+			`Setup: ${agentName ?? agentNeeded ?? 'no agent'}`,
+			workerName ? `runs on ${workerName}` : '',
+			projectName ?? 'no project',
+			projectName && branch ? `branch ${branch}` : ''
+		].filter(Boolean).join(', ')
 	);
 	const label = $derived(parts.map((part) => part.text).join(' · '));
 
@@ -82,128 +136,319 @@
 	$effect(() => {
 		if (!$workerInstalls) void refreshWorkerPresence().catch(() => {});
 	});
+
+	/**
+	 * How far the line has given way to fit its width. Before a name is cut
+	 * short: 1 the names lose their chevrons, 2 only Setup's icon remains. Then
+	 * the names shorten (the branch, then the project, a picked worker, the
+	 * agent: CSS shrink order), and if the line still overflows:
+	 * 3 beside a reason Send waits for, the other names go down to
+	 * their 44px target, 4 only the first name stays (Setup's accessible name
+	 * and its sheet carry the rest). The tool buttons never give way.
+	 */
+	let lineRef = $state<HTMLElement | null>(null);
+	let fit = $state(0);
+	const FIT_STEPS = 4;
+	let fitRun = 0;
+	async function measureFit() {
+		const line = lineRef;
+		if (!line) return;
+		const run = ++fitRun;
+		fit = 0;
+		await tick();
+		// A cut name is reason enough to drop the chevrons and Setup's word
+		// (steps 1 and 2); the later steps wait until the line itself overflows.
+		const cut = () =>
+			fit < 2 && [...line.querySelectorAll<HTMLElement>('.ccl-btn:not(.ccl-needed) .ccl-part')].some((p) => p.scrollWidth > p.clientWidth);
+		while (run === fitRun && fit < FIT_STEPS && (line.scrollWidth > line.clientWidth + 0.5 || cut())) {
+			fit += 1;
+			await tick();
+		}
+	}
+	$effect(() => {
+		void [label, agentNeeded, tasks?.shown, !!onBrowserToggle, !!terminal, vaultShown];
+		untrack(() => void measureFit());
+	});
+	$effect(() => {
+		const line = lineRef;
+		if (!line || typeof ResizeObserver === 'undefined') return;
+		let width = line.clientWidth;
+		const observer = new ResizeObserver(() => {
+			if (line.clientWidth === width) return;
+			width = line.clientWidth;
+			void measureFit();
+		});
+		observer.observe(line);
+		return () => observer.disconnect();
+	});
 </script>
 
-<section class="composer-context-line" aria-label={newChat && !sheetOpen ? 'New chat' : undefined}>
+<section class="composer-context-line" bind:this={lineRef} data-fit={fit} aria-label={newChat && !sheetOpen ? 'New chat' : undefined}>
+	<div class="ccl-side ccl-tools" role={toolsShown ? 'group' : undefined} aria-label={toolsShown ? 'Chat tools' : undefined}>
+		{#if tasks?.shown && onOpenSheet}
+			<button
+				type="button"
+				class="ccl-tool"
+				class:live={tasks.running > 0}
+				data-tool="tasks"
+				data-tasks-trigger
+				aria-haspopup="dialog"
+				aria-controls={panelId}
+				aria-label={`${tasks.label}. Open the list`}
+				onclick={() => onOpenSheet('tasks')}
+			>
+				<span class="ccl-glyph" aria-hidden="true">
+					<ListChecks size={16} strokeWidth={1.75} />
+					{#if tasks.running > 0}<span class="ccl-count">{tasks.running > 9 ? '9+' : tasks.running}</span>{/if}
+				</span>
+			</button>
+		{/if}
+		{#if onBrowserToggle}
+			<button
+				type="button"
+				class="ccl-tool"
+				data-tool="browser"
+				aria-label="Toggle live browser view"
+				aria-pressed={browserOpen}
+				onpointerenter={onBrowserPreload}
+				onfocus={onBrowserPreload}
+				onclick={onBrowserToggle}
+			>
+				<span class="ccl-glyph" aria-hidden="true"><Globe size={16} strokeWidth={1.75} /></span>
+			</button>
+		{/if}
+		{#if terminal}
+			<!-- Muted when it cannot open here, and still answers a tap: the panel says why. -->
+			<button
+				type="button"
+				class="ccl-tool"
+				class:muted={!!terminal.disabledReason}
+				data-tool="terminal"
+				aria-label="Toggle terminal"
+				aria-pressed={terminal.open}
+				aria-describedby={terminal.disabledReason ? `${uid}-terminal-reason` : undefined}
+				onpointerenter={terminal.preload}
+				onfocus={terminal.preload}
+				onclick={terminal.toggle}
+			>
+				<span class="ccl-glyph" aria-hidden="true"><SquareTerminal size={16} strokeWidth={1.75} /></span>
+			</button>
+			{#if terminal.disabledReason}<span class="sr-only" id={`${uid}-terminal-reason`}>{terminal.disabledReason}</span>{/if}
+		{/if}
+		{#if vaultShown && vault}
+			<!-- The Vault panel is its own dialog. -->
+			<button
+				type="button"
+				class="ccl-tool"
+				data-tool="vault"
+				data-vault-action
+				data-state={vaultState}
+				aria-haspopup="dialog"
+				aria-controls={vault.panelId}
+				aria-label={vaultLabel}
+				onclick={() => vault.open()}
+			>
+				<span class="ccl-glyph" aria-hidden="true">
+					<Vault size={16} strokeWidth={1.75} />
+					{#if vaultState === 'waiting'}
+						<span class="ccl-count warn">{vault.pending > 9 ? '9+' : vault.pending}</span>
+					{:else if vaultState !== 'idle'}
+						<span class="ccl-dot {vaultState}"></span>
+					{/if}
+				</span>
+			</button>
+		{/if}
+	</div>
 	<div class="ccl-row" class:ccl-has-needed={!!agentNeeded && parts.some((part) => part.row === 'agent')} role="group" aria-label={`Chat context: ${label}`}>
 		{#each parts as part, index (part.row)}
+			{@const needed = part.row === 'agent' && !!agentNeeded}
 			{#if index > 0}<span class="ccl-sep" aria-hidden="true">·</span>{/if}
 			<button
 				type="button"
 				class="ccl-btn"
-				class:ccl-last={index === parts.length - 1}
-				class:ccl-needed={part.row === 'agent' && !!agentNeeded}
+				class:ccl-needed={needed}
+				class:ccl-first={index === 0}
 				data-row={part.row}
-				data-agent-requirement={part.row === 'agent' && agentNeeded ? '' : undefined}
+				data-agent-requirement={needed ? '' : undefined}
+				style:--min={`${Math.min(6, part.text.length)}ch`}
 				aria-haspopup="dialog"
 				aria-label={`${ROW_LABELS[part.row]}: ${part.text}`}
 				onclick={() => onOpen(part.row)}
 			>
-				<span class="ccl-part">{part.text}</span>
-				<ChevronDown size={12} strokeWidth={2} aria-hidden="true" class="ccl-chev" />
+				<!-- The warning mark is part of the reason's first line: a second line wraps under it. -->
+				<span class="ccl-part">{#if needed}<TriangleAlert size={13} strokeWidth={2} aria-hidden="true" class="ccl-warn" />{/if}{part.text}</span>
+				{#if !needed}<ChevronDown size={12} strokeWidth={2} aria-hidden="true" class="ccl-chev" />{/if}
 			</button>
 		{/each}
 	</div>
-	{#if onToggleControls}
-		<span class="ccl-sep" aria-hidden="true">·</span>
-		<button
-			type="button"
-			class="ccl-controls"
-			data-controls-trigger
-			aria-haspopup="dialog"
-			aria-controls={panelId}
-			aria-expanded={sheetOpen}
-			aria-label="All chat controls"
-			onclick={onToggleControls}
-		>
-			<SlidersHorizontal size={14} strokeWidth={2} aria-hidden="true" />
-			<span>Controls</span>
-		</button>
-	{/if}
+	<div class="ccl-side ccl-end">
+		{#if onOpenSheet}
+			<button
+				type="button"
+				class="ccl-edge ccl-setup"
+				data-controls-trigger
+				aria-haspopup="dialog"
+				aria-controls={panelId}
+				aria-label={setupLabel}
+				onclick={() => onOpenSheet('setup')}
+			>
+				<SlidersHorizontal size={14} strokeWidth={2} aria-hidden="true" />
+				<span class="ccl-word">Setup</span>
+			</button>
+		{/if}
+	</div>
 </section>
 
 <style>
+	/* A 32px row. Each button is a 44px target: the row's 32px plus 12px that
+	   reach DOWN into the composer's bottom padding. Nothing reaches up into the
+	   quick bar, so no two targets overlap. */
 	.composer-context-line {
 		display: flex;
-		align-items: center;
-		justify-content: center;
+		align-items: flex-start;
+		gap: 1px;
 		min-width: 0;
-		padding: 0 4px;
+		min-height: 32px;
 		margin-top: 4px;
-	}
-	.ccl-row {
-		display: flex;
-		flex: 0 1 auto;
-		align-items: center;
-		justify-content: center;
-		max-width: 100%;
-		min-width: 0;
-	}
-	/* Controls: the line's last item, never shortened. A name gives way first. */
-	.ccl-controls {
-		display: inline-flex;
-		flex: none;
-		align-items: center;
-		gap: 5px;
-		min-width: 44px;
-		min-height: 44px;
-		margin-block: -6px;
-		padding: 0 6px;
-		border: 0;
-		border-radius: var(--radius-control);
-		background: transparent;
-		color: var(--foreground);
-		font: inherit;
+		padding: 0 2px;
+		color: var(--muted-foreground);
 		font-size: 13px;
 		line-height: 1.3;
-		white-space: nowrap;
-		cursor: pointer;
-		-webkit-tap-highlight-color: transparent;
 	}
-	.ccl-controls :global(svg) { flex: none; opacity: 0.85; }
-	@media (hover: hover) {
-		.ccl-controls:hover { background: var(--hover-overlay); }
-	}
-	.ccl-controls[aria-expanded='true'] { background: var(--active-overlay); }
-	.ccl-controls:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
-	/* Each name is its own 44px-tall tap target; the text itself is a 13px line. */
-	.ccl-btn {
+	.composer-context-line button {
 		display: inline-flex;
 		align-items: center;
 		gap: 3px;
-		flex: 0 1 auto;
 		min-width: 44px;
-		min-height: 44px;
-		margin-block: -6px;
-		padding: 0 6px;
+		height: 44px;
+		margin-bottom: -12px;
+		padding: 0 6px 12px;
 		border: 0;
 		border-radius: var(--radius-control);
 		background: transparent;
-		color: var(--muted-foreground);
+		color: inherit;
 		font: inherit;
 		font-size: 13px;
 		line-height: 1.3;
 		cursor: pointer;
 		-webkit-tap-highlight-color: transparent;
+	}
+	.composer-context-line button:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+
+	/* The two sides take equal shares of what the names leave, so the names sit
+	   in the middle of the line. A side never gets narrower than its buttons:
+	   with more tools than room, the names shift toward Setup and shorten. */
+	.ccl-side { display: flex; flex: 1 1 0; align-items: flex-start; }
+	.ccl-end { justify-content: flex-end; }
+
+	/* Browser, Terminal, Vault, Tasks: the desktop composer's icon buttons. */
+	.ccl-tool { flex: none; justify-content: center; padding-inline: 0; transition: color 0.12s ease; }
+	.ccl-glyph {
+		position: relative;
+		display: grid;
+		place-items: center;
+		width: 28px;
+		height: 28px;
+		border-radius: var(--radius-control);
+		transition: background-color 0.12s ease;
+	}
+	@media (hover: hover) {
+		.ccl-tool:hover { color: var(--foreground); }
+		.ccl-tool:hover .ccl-glyph { background: var(--hover-overlay); }
+	}
+	.ccl-tool:active .ccl-glyph { background: var(--active-overlay); }
+	.ccl-tool[aria-pressed='true'] { color: var(--foreground); }
+	.ccl-tool[aria-pressed='true'] .ccl-glyph { background: var(--muted); }
+	.ccl-tool.live, .ccl-tool[data-state='waiting'] { color: var(--foreground); }
+	.ccl-tool.muted:not([aria-pressed='true']) { opacity: 0.5; }
+	/* The ring in the surface's own colour keeps the mark legible on the icon. */
+	.ccl-count {
+		position: absolute;
+		top: -1px;
+		left: 15px;
+		box-sizing: border-box;
+		min-width: 15px;
+		height: 15px;
+		padding: 0 4px;
+		border-radius: 999px;
+		background: var(--primary);
+		color: var(--primary-foreground);
+		box-shadow: 0 0 0 2px var(--background);
+		font-size: 0.59375rem;
+		font-weight: 700;
+		line-height: 15px;
+		text-align: center;
+		font-variant-numeric: tabular-nums;
+	}
+	.ccl-count.warn { background: var(--warning); color: var(--warning-foreground); }
+	.ccl-dot {
+		position: absolute;
+		top: 4px;
+		right: 3px;
+		width: 7px;
+		height: 7px;
+		border-radius: 50%;
+		box-shadow: 0 0 0 2px var(--background);
+	}
+	.ccl-dot.active { background: var(--success); }
+	.ccl-dot.error { background: var(--destructive); }
+
+	/* Setup: the line's right edge, in the text colour. */
+	.ccl-edge { flex: none; gap: 5px; color: var(--foreground); font-weight: 500; white-space: nowrap; }
+	.ccl-edge :global(svg) { flex: none; opacity: 0.85; }
+	@media (hover: hover) {
+		.ccl-edge:hover { background: var(--hover-overlay); }
+	}
+	.ccl-edge:active { background: var(--active-overlay); }
+
+	.ccl-row { display: flex; flex: 0 1 auto; align-items: flex-start; justify-content: center; min-width: 0; }
+	/* Whole names first. What gives way, in order: the branch shortens (to six
+	   characters), then the project, a picked worker, the agent. --min is the
+	   name's own length, capped at six characters; no name is ever narrower
+	   than its 44px target. */
+	.ccl-btn {
+		flex: 0 1 auto;
+		justify-content: center;
+		min-width: max(44px, calc(var(--min, 6ch) + 27px));
 		transition: color 0.15s ease;
 	}
-	/* Whole names first. Only a name too long for the line gives way, the last
-	   one before the others, and it ellipsizes at its end rather than mid-word. */
-	.ccl-btn.ccl-last { flex: 0 10 auto; }
+	.ccl-btn[data-row='branch'] { flex-shrink: 1000000000; }
+	.ccl-btn[data-row='project'] { flex-shrink: 1000000; }
+	.ccl-btn[data-row='worker'] { flex-shrink: 1000; }
 	@media (hover: hover) {
 		.ccl-btn:hover { color: var(--foreground); }
 	}
 	.ccl-btn:active { color: var(--foreground); }
-	/* Send waits for this choice: the same warning tone as the desktop row's
-	   reason, and never cut to an ellipsis. The other names give way first (a
-	   far larger shrink factor); once they reach their minimum, the reason
-	   wraps inside its 44px target. Its own factor stays 1: flexbox lets items
-	   whose factors sum below 1 take only that fraction of what is left. */
-	.ccl-row.ccl-has-needed .ccl-btn:not(.ccl-needed) { flex-shrink: 1000; }
-	.ccl-btn.ccl-needed { flex: 0 1 auto; min-width: min-content; color: var(--warning); }
-	.ccl-btn.ccl-needed .ccl-part { white-space: normal; overflow: visible; text-overflow: clip; text-align: start; }
-	.ccl-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 	.ccl-part { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-	.ccl-sep { flex: none; opacity: 0.7; color: var(--muted-foreground); font-size: 13px; }
+	.ccl-sep { flex: none; opacity: 0.6; line-height: 32px; }
 	.ccl-btn :global(.ccl-chev) { flex: none; opacity: 0.7; }
+
+	/* Send waits for this choice: a warning mark, the words in the text colour,
+	   never cut short. Everything else gives way first; then it wraps. Two
+	   lines fit the 32px line. */
+	.composer-context-line .ccl-btn.ccl-needed {
+		flex: 0 1 auto;
+		min-width: min-content;
+		height: auto;
+		min-height: 44px;
+		color: var(--foreground);
+	}
+	.ccl-btn.ccl-needed .ccl-part { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.15; text-align: start; }
+	.ccl-btn :global(.ccl-warn) { display: inline-block; vertical-align: -2px; margin-right: 4px; color: var(--warning); }
+	.ccl-row.ccl-has-needed .ccl-btn:not(.ccl-needed) { flex-shrink: 1000000; }
+	.ccl-row.ccl-has-needed .ccl-btn[data-row='worker'] { flex-shrink: 1000; }
+
+	/* Out of room: marks go before words, words before names. */
+	.composer-context-line:not([data-fit='0']) .ccl-btn :global(.ccl-chev) { display: none; }
+	.composer-context-line:not([data-fit='0']) .ccl-btn { padding-inline: 5px; }
+	.composer-context-line:not([data-fit='0']) .ccl-btn:not(.ccl-needed) { min-width: max(44px, calc(var(--min, 6ch) + 10px)); }
+	.composer-context-line:is([data-fit='2'], [data-fit='3'], [data-fit='4']) .ccl-setup .ccl-word { display: none; }
+	.composer-context-line:is([data-fit='2'], [data-fit='3'], [data-fit='4']) .ccl-setup { justify-content: center; }
+	.composer-context-line:is([data-fit='3'], [data-fit='4']) .ccl-row.ccl-has-needed .ccl-btn:not(.ccl-needed) { min-width: 44px; }
+	.composer-context-line[data-fit='4'] .ccl-btn:not(.ccl-first):not(.ccl-needed),
+	.composer-context-line[data-fit='4'] .ccl-sep { display: none; }
+
+	@media (prefers-reduced-motion: reduce) {
+		.ccl-tool, .ccl-glyph, .ccl-btn { transition: none; }
+	}
 </style>

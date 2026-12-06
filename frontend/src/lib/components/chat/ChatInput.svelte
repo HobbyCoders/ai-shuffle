@@ -5,7 +5,7 @@
 </script>
 
 <script lang="ts">
-	import type { TerminalToggle } from './composer-shell';
+	import type { ComposerTasksState, TerminalToggle } from './composer-shell';
 	/**
 	 * ChatInput - the split-chips composer (mockup: docs/design/composer-split-chips.mockup.html).
 	 *
@@ -921,19 +921,11 @@
 	let showFileAutocomplete = $state(false);
 	let composerFocused = $state(false);
 	let mobileControlsOpen = $state(false);
+	/** The phone's tasks and watches: the context line shows its Tasks button from it. */
+	let mobileTasks = $state<ComposerTasksState | null>(null);
 	let controlsDockRef = $state<ControlsDock | null>(null);
-	/** The phone's Chat controls panel, named by the Controls item on the context line. */
 	const composerUid = $props.id();
 	const controlsPanelId = `${composerUid}-chat-controls`;
-	function composerOpenGesture(node: HTMLFormElement) {
-		return composerShell().attachComposerOpen(node, {
-			enabled: () => isMobileComposerViewport(),
-			allowEditor: () => !inputValue.trim() && !composerFocused,
-			open: () => mobileControlsOpen,
-			openDirection: () => compact ? 'up' : 'down',
-			onOpenChange: (open) => controlsDockRef?.setMobileSheetOpen(open)
-		});
-	}
 	let commandJustSelected = false;
 	let commandAutocompleteRef = $state<CommandAutocomplete | null>(null);
 	let fileAutocompleteRef = $state<FileAutocomplete | null>(null);
@@ -2169,7 +2161,6 @@
 		{/if}
 
 		<form
-			use:composerOpenGesture
 			onsubmit={(e) => {
 				e.preventDefault();
 				const sendCircle = compact && !!(e.submitter as HTMLElement | null)?.classList.contains('send-btn') && !circles.includes('stop');
@@ -2323,6 +2314,7 @@
 					{terminal}
 					panelId={controlsPanelId}
 					inertToolbar={toolbarPointerBlocked}
+					onTasksChange={(state) => { mobileTasks = state; }}
 					onSheetOpenChange={(open) => {
 						mobileControlsOpen = open;
 						if (open) keepMobileComposerExpanded();
@@ -2334,7 +2326,7 @@
 			<!-- The context row under the box: a chat under way has its chips
 			     (ContextPillBar decides which are selectors and which are read-only).
 			     The phone composer says the same in one line, and carries the
-			     selectors in Chat controls: a second, hidden copy would share their
+			     selectors in its Setup sheet: a second, hidden copy would share their
 			     dropdown state. -->
 			{#if !phone && !newSession}
 				<ContextPillBar />
@@ -2347,8 +2339,13 @@
 				sheetOpen={mobileControlsOpen}
 				panelId={controlsPanelId}
 				{agentNeeded}
+				tasks={mobileTasks}
+				{browserOpen}
+				{onBrowserToggle}
+				{onBrowserPreload}
+				{terminal}
 				onOpen={(row) => controlsDockRef?.setMobileSheetOpen(true, row)}
-				onToggleControls={() => controlsDockRef?.setMobileSheetOpen(!mobileControlsOpen)}
+				onOpenSheet={(kind) => controlsDockRef?.setMobileSheetOpen(true, null, kind)}
 			/>
 			{#if newSession && ($activeSession.project || $activeSession.projectV2Id)}
 				<!-- The picked worker lacks the project: say so, and that Send sets it up first. -->

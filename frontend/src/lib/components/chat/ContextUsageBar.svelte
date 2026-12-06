@@ -150,6 +150,14 @@
 		 * the phone's Chat controls shows them as a page of its own.
 		 */
 		inline?: boolean;
+		/**
+		 * The ring is a trigger only: a tap calls this and the details never open
+		 * here. The phone's quick bar opens them in its own sheet, which hosts a
+		 * second, `inline` copy.
+		 */
+		onTrigger?: () => void;
+		/** With `onTrigger`: whether the caller's own details are open. */
+		expanded?: boolean;
 	}
 
 	let {
@@ -162,7 +170,9 @@
 		usedTokens = $bindable(''),
 		windowTokens = $bindable(null),
 		inline = false,
-		bottomSheet = false
+		bottomSheet = false,
+		onTrigger,
+		expanded = false
 	}: Props = $props();
 
 	const uid = $props.id();
@@ -282,6 +292,7 @@
 	}
 
 	function toggle() {
+		if (onTrigger) { onTrigger(); return; }
 		setOpen(!open);
 	}
 
@@ -1448,7 +1459,7 @@
 				? `over the limit, ${usedOfMax} tokens`
 				: `${Math.round(contextPercent)}% of context window used`}"
 		aria-haspopup="dialog"
-		aria-expanded={open}
+		aria-expanded={onTrigger ? expanded : open}
 		onclick={toggle}
 	>
 		<svg class="usage-ring {ringSeverity}" class:unknown={!windowKnown} viewBox="0 0 16 16" aria-hidden="true">
@@ -1465,7 +1476,7 @@
 				stroke-dashoffset={ringDashoffset}
 			/>{/if}
 		</svg>
-		{#if showPercent}<span class="usage-percent" aria-hidden="true">{!windowKnown ? usedText : displayBreakdown.overLimit ? 'Over' : `${Math.round(contextPercent)}%`}</span>{/if}
+		{#if showPercent && !(onTrigger && windowKnown && !displayBreakdown.overLimit && Math.round(contextPercent) <= 0)}<span class="usage-percent" aria-hidden="true">{!windowKnown ? usedText : displayBreakdown.overLimit ? 'Over' : `${Math.round(contextPercent)}%`}</span>{/if}
 	</button>
 	{/if}
 

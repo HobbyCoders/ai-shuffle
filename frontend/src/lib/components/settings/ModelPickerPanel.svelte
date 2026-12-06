@@ -23,7 +23,7 @@
 	 * trigger and no positioning — the parent owns the popover chrome and sizes
 	 * the panel via `--mpp-height` / `--mpp-width`.
 	 */
-	import { Check, Lock, Search, Star } from 'lucide-svelte';
+	import { ArrowDown, Check, Lock, Search, Star } from 'lucide-svelte';
 	import { onDestroy, onMount, tick } from 'svelte';
 	import ProviderGlyph from './ProviderGlyph.svelte';
 	import type { PickerGroup, PickerOption } from '$lib/constants/model-picker';
@@ -86,6 +86,16 @@
 		 * Skipped on touch-first devices, where it would raise the keyboard.
 		 */
 		focusSearchOnOpen?: boolean;
+		/**
+		 * The phone's Model sheet: the panel is part of one scrolling body
+		 * (`scrollRoot`). Its height limit is lifted and its list does not scroll
+		 * by itself or open on the model in use; the search row holds to the top
+		 * and carries a jump to Context limit, whose heading names the model; and
+		 * the row Enter will choose is outlined while a search is typed.
+		 */
+		sheet?: boolean;
+		/** With `sheet`: the element that scrolls the panel. */
+		scrollRoot?: HTMLElement | null;
 	}
 
 	let {
@@ -103,7 +113,9 @@
 		contextStandardTokens = null,
 		onContextStandardChange,
 		onRequestClose,
-		focusSearchOnOpen = false
+		focusSearchOnOpen = false,
+		sheet = false,
+		scrollRoot = null
 	}: Props = $props();
 
 	let query = $state('');
@@ -187,9 +199,10 @@
 	const visibleLeading = $derived(isSearching ? [] : leadingRows);
 	const visibleTrailing = $derived(isSearching ? [] : trailingRows);
 
-	// The list opens on the current model, wherever it sits.
+	// The list opens on the current model, wherever it sits. In a sheet the body
+	// opens on what is above the picker, and the list starts at its first row.
 	$effect(() => {
-		if (!listEl) return;
+		if (!listEl || sheet) return;
 		const row = listEl.querySelector<HTMLElement>('[aria-selected="true"]');
 		if (!row) return;
 		const list = listEl.getBoundingClientRect();
@@ -208,6 +221,11 @@
 	let highlighted = $state<string | null>(null);
 	/** The arrow keys moved the cursor: only then does it draw an outline. */
 	let keyboardCursor = $state(false);
+	/**
+	 * The outline is drawn: after an arrow key, and in a sheet from a search's
+	 * first letter, so the row Enter will choose is always the outlined one.
+	 */
+	const cursorShown = $derived(keyboardCursor || (sheet && isSearching));
 	const effectiveHighlighted = $derived(
 		highlighted !== null && rowValues.includes(highlighted)
 			? highlighted
@@ -253,6 +271,33 @@
 				onRequestClose();
 			}
 		}
+	}
+
+	// ---- sheet mode -----------------------------------------------------------
+	let panelEl = $state<HTMLDivElement | null>(null);
+	let contextEl = $state<HTMLDivElement | null>(null);
+	/** The model in use, named by the Context limit heading and the jump. */
+	const currentLabel = $derived(options.find((o) => o.value === value)?.label ?? 'this model');
+	/** The picker shows a Context limit section (the markup's own condition). */
+	const contextShown = $derived(!!(contextControl && contextChoice && onContextChoiceSelect) || !!modelWindow);
+
+	/** A tap on the search box brings it to the top of the sheet, results under it. */
+	function bringSearchToTop() {
+		if (!sheet || !scrollRoot || !panelEl) return;
+		const gap = panelEl.getBoundingClientRect().top - scrollRoot.getBoundingClientRect().top;
+		if (gap > 0) scrollRoot.scrollTop += gap;
+	}
+
+	/**
+	 * The search row's jump: scroll the sheet to Context limit and put focus
+	 * there. On the chosen limit, else the editor's button, else the section.
+	 */
+	function jumpToContext() {
+		const section = contextEl;
+		if (!section) return;
+		const calm = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+		section.scrollIntoView?.({ block: 'start', behavior: calm ? 'auto' : 'smooth' });
+		(section.querySelector<HTMLElement>('[role="radio"][aria-checked="true"], .mpp-cap-adjust') ?? section).focus({ preventScroll: true });
 	}
 
 	async function toggleFavorite(e: MouseEvent, optionValue: string) {
@@ -585,7 +630,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="mpp" data-model-picker-panel onpointerdown={notePanelPointer} onmousedown={keepFocusOnPanelPress}>
+<div class="mpp" class:sheet bind:this={panelEl} data-model-picker-panel onpointerdown={notePanelPointer} onmousedown={keepFocusOnPanelPress}>
 	<div class="mpp-body">
 	<div class="mpp-main">
 		<div class="mpp-search">
@@ -598,12 +643,18 @@
 				placeholder="Search models"
 				aria-label="Search models"
 				aria-controls="{editorId}-list"
-				aria-activedescendant={keyboardCursor && effectiveHighlighted !== null ? rowId(effectiveHighlighted) : undefined}
+				aria-activedescendant={cursorShown && effectiveHighlighted !== null ? rowId(effectiveHighlighted) : undefined}
 				spellcheck="false"
 				autocapitalize="off"
 				autocomplete="off"
 				onkeydown={onSearchKeydown}
+				onfocus={bringSearchToTop}
 			/>
+			{#if sheet && contextShown}
+				<button type="button" class="mpp-jump" data-context-jump aria-label={`Go to Context limit for ${currentLabel}`} onclick={jumpToContext}>
+					Context limit<ArrowDown size={13} aria-hidden="true" />
+				</button>
+			{/if}
 		</div>
 
 		{#if notice}
@@ -629,7 +680,7 @@
 						<div
 							class="mpp-row"
 							class:selected={value === o.value}
-							class:highlighted={keyboardCursor && effectiveHighlighted === o.value}
+							class:highlighted={cursorShown && effectiveHighlighted === o.value}
 							role="option"
 							aria-selected={value === o.value}
 							aria-disabled={o.disabled || undefined}
@@ -679,9 +730,9 @@
 	</div>
 
 	{#if contextControl && contextChoice && onContextChoiceSelect}
-		<div class="mpp-context" data-model-context-control>
+		<div class="mpp-context" data-model-context-control bind:this={contextEl}>
 			<div class="mpp-context-copy">
-				<span>Context limit</span>
+				<span>{sheet ? `Context limit for ${currentLabel}` : 'Context limit'}</span>
 			</div>
 			<div
 				class="mpp-context-toggle"
@@ -831,11 +882,12 @@
 	{:else if modelWindow}
 		{@const known = shownWindow != null}
 		{@const windowText = shownWindow != null ? formatContextTokens(shownWindow) : 'Unknown'}
-		<div class="mpp-context" data-model-context-control data-context-kind={modelWindow.kind}>
+		<div class="mpp-context" data-model-context-control data-context-kind={modelWindow.kind} bind:this={contextEl} tabindex={sheet ? -1 : undefined}
+			aria-label={sheet ? `Context limit for ${currentLabel}` : undefined} role={sheet ? 'group' : undefined}>
 			<div class="mpp-cap-summary" data-context-summary>
 				<p aria-live="polite">
 					{#if known}
-						Context limit <strong class:saving={winSaving}>{windowText}</strong><span class="mpp-cap-default">{'. The chat compacts near this limit.'}</span>{#if !winEditable}<span class="mpp-win-pointer">{' Change it in Settings → Providers.'}</span>{/if}
+						{sheet ? `Context limit for ${currentLabel}` : 'Context limit'} <strong class:saving={winSaving}>{windowText}</strong><span class="mpp-cap-default">{'. The chat compacts near this limit.'}</span>{#if !winEditable}<span class="mpp-win-pointer">{' Change it in Settings → Providers.'}</span>{/if}
 					{:else}
 						No known limit, so no usage percentage.{#if !winEditable}{' Set one in Settings → Providers.'}{/if}
 					{/if}
@@ -917,7 +969,7 @@
 		id={rowId(r.value)}
 		class="mpp-row mpp-row-plain"
 		class:selected={value === r.value}
-		class:highlighted={keyboardCursor && effectiveHighlighted === r.value}
+		class:highlighted={cursorShown && effectiveHighlighted === r.value}
 		role="option"
 		aria-selected={value === r.value}
 		tabindex="-1"
@@ -949,6 +1001,47 @@
 		color: var(--popover-foreground);
 		font-size: 12.5px;
 	}
+
+	/* ---- sheet mode: one scrolling body, owned by the host -------------------- */
+	.mpp.sheet { max-height: none; overflow: visible; background: transparent; font-size: 13px; }
+	.mpp.sheet .mpp-body { overflow: visible; flex: none; }
+	.mpp.sheet .mpp-list { flex: none; overflow: visible; padding-inline: 0; mask-image: none; }
+	/* The search row holds to the top once the list is scrolled under it. */
+	.mpp.sheet .mpp-search {
+		position: sticky;
+		top: 0;
+		z-index: 2;
+		margin: 0;
+		padding: 8px 8px 8px;
+		background: var(--popover);
+	}
+	.mpp.sheet .mpp-search-inp { height: 28px; font-size: 16px; }
+	.mpp.sheet .mpp-notice { margin-inline: 0; font-size: 12.5px; }
+	/* A row scrolled to by the arrows lands below the search row, never under it. */
+	.mpp.sheet .mpp-row { scroll-margin-top: 52px; }
+	/* The row Enter will choose: the app's focus ring, not the 1px desktop outline. */
+	.mpp.sheet .mpp-row.highlighted { outline: 2px solid var(--ring); outline-offset: -2px; }
+	.mpp.sheet .mpp-context { scroll-margin-top: 52px; margin-inline: 0; outline: none; }
+	.mpp.sheet .mpp-context:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 6px; }
+	.mpp-jump {
+		flex: none;
+		display: inline-flex;
+		align-items: center;
+		gap: 3px;
+		min-height: 44px;
+		margin: -8px -6px -8px 0;
+		padding: 0 6px;
+		border: 0;
+		border-radius: 8px;
+		background: none;
+		color: var(--primary);
+		font: inherit;
+		font-size: 12.5px;
+		font-weight: 500;
+		white-space: nowrap;
+		cursor: pointer;
+	}
+	.mpp-jump:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 
 	/* Rail + list scroll together; the context footer is a sibling so it cannot
 	   be clipped by this overflow box (the desktop composer popover is short). */

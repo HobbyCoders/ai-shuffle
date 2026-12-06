@@ -12,7 +12,7 @@
 	import { vaultSummary } from '$lib/stores/vault';
 	import { openHeaderDropdown } from '$lib/stores/header-dropdowns';
 
-	/** `dock`: the desktop composer's icon row. (The phone opens the Vault from Chat controls.) */
+	/** `dock`: the desktop composer's icon row. (The phone has its own Vault button on the line under the composer.) */
 	let { variant = 'dock' }: { variant?: 'dock' } = $props();
 
 	// The store describes the one mounted panel (the open chat's), which clears
