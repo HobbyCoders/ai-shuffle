@@ -136,7 +136,12 @@ export class ClaudeResets {
 	claiming = $state<string | null>(null);
 	liveMessage = $state('');
 
-	#pending = $state<{ grantId: string; key: string } | null>(null);
+	/**
+	 * The request key of each grant's unfinished claim, by grant id. A key
+	 * lives until its claim gets an answer or its own Cancel: opening another
+	 * grant's confirm must not drop it, or a retry could spend a second reset.
+	 */
+	#pending = $state<Record<string, string>>({});
 
 	get weekly(): ClaudeWeeklyResets | null {
 		return this.status?.weekly ?? null;
@@ -194,7 +199,7 @@ export class ClaudeResets {
 	}
 
 	retryPending(grantId: string): boolean {
-		return this.#pending?.grantId === grantId && this.claiming !== grantId;
+		return grantId in this.#pending && this.claiming !== grantId;
 	}
 
 	async load(): Promise<void> {
@@ -219,7 +224,6 @@ export class ClaudeResets {
 
 	arm(id: string): void {
 		if (this.busy) return;
-		if (this.#pending?.grantId !== id) this.#pending = null;
 		this.armed = id;
 		this.claimError = null;
 	}
@@ -227,18 +231,17 @@ export class ClaudeResets {
 	cancel(id: string): void {
 		if (this.busy) return;
 		if (this.armed === id) this.armed = null;
-		if (this.#pending?.grantId === id) this.#pending = null;
+		delete this.#pending[id];
 		this.claimError = null;
 	}
 
 	async useWeekly(grantId: string): Promise<void> {
 		if (this.busy) return;
-		const attempt = this.#pending?.grantId === grantId ? this.#pending : { grantId, key: randomUUID() };
-		this.#pending = attempt;
+		const key = (this.#pending[grantId] ??= randomUUID());
 		const kind = this.weekly?.grants.find((g) => g.id === grantId)?.kind ?? 'weekly';
 		await this.#claim(grantId, `Using ${RESET_KINDS[kind].name}…`, async () => {
-			const result = await claimClaudeWeeklyReset({ grant_id: grantId, idempotency_key: attempt.key });
-			this.#pending = null;
+			const result = await claimClaudeWeeklyReset({ grant_id: grantId, idempotency_key: key });
+			delete this.#pending[grantId];
 			return weeklyOutcome(result, kind);
 		});
 	}

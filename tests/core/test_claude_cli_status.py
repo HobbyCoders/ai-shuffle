@@ -187,6 +187,30 @@ def test_probe_home_asks_about_that_folder_only(monkeypatch):
     assert status.signed_in is True and status.email == "second@example.com" and status.plan == "max"
     assert set(folders) == {"/data/claude-logins/0123456789abcdef"}
     assert cs.peek() is None  # the shared cache keeps describing the active sign-in
+    # This CLI answer names no folder: the status still says which one was read.
+    assert status.config_dir == "/data/claude-logins/0123456789abcdef"
+
+
+def test_probe_home_names_the_stock_folder_not_the_workers(monkeypatch, tmp_path):
+    """The default sign-in is read from the home's folder even when the worker's
+    own config dir points at another sign-in."""
+    cli = FakeCli(status_out=json.dumps({"loggedIn": True, "authMethod": "claude.ai"}))
+    monkeypatch.setattr(cs, "_run", lambda argv, env=None: cli(argv))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "another-sign-in"))
+    cs._auth_support.clear()
+    status = cs.probe_home({}, resolver=lambda: "/home/appuser/.local/bin/claude")
+    assert status.config_dir == str(tmp_path / ".claude")
+
+
+def test_probe_keeps_the_folder_the_cli_names(monkeypatch):
+    cli = FakeCli(status_out=json.dumps({"loggedIn": True, "authMethod": "claude.ai",
+                                         "configDirectory": "/named/by/cli"}))
+    monkeypatch.setattr(cs, "_run", lambda argv, env=None: cli(argv))
+    cs._auth_support.clear()
+    status = cs.probe_home({"CLAUDE_CONFIG_DIR": "/data/claude-logins/0123456789abcdef"},
+                           resolver=lambda: "/home/appuser/.local/bin/claude")
+    assert status.config_dir == "/named/by/cli"
 
 
 @pytest.mark.parametrize("selection", ["legacy", "shared-extra", "shared-default"])

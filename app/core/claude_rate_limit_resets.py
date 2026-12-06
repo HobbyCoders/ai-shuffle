@@ -35,7 +35,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import re
 import time
 from pathlib import Path
@@ -113,14 +112,20 @@ class ClaudeResetsError(Exception):
 # ─── Credentials (read-only) ────────────────────────────────────────────────
 
 
-def credentials_path(config_dir: Optional[str]) -> Path:
-    """Where the CLI keeps its sign-in: its config dir, else ~/.claude."""
-    base = config_dir or os.environ.get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude")
-    return Path(base) / ".credentials.json"
+def credentials_path(config_dir: str) -> Path:
+    """Where the CLI keeps its sign-in inside *config_dir*.
+
+    The caller names the folder the status probe verified. There is no
+    fallback to the worker's own folder: with several saved sign-ins that
+    could be another account's.
+    """
+    return Path(config_dir) / ".credentials.json"
 
 
 def read_cli_access_token(config_dir: Optional[str], *, now: Optional[float] = None) -> str:
     """The CLI's current access token, read once and never written or refreshed."""
+    if not config_dir:
+        raise ClaudeResetsError("token_unavailable")
     path = credentials_path(config_dir)
     try:
         with path.open("r", encoding="utf-8") as fh:

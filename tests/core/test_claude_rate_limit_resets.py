@@ -42,12 +42,18 @@ def test_reads_the_cli_token_without_touching_the_file(tmp_path):
     assert (creds.read_bytes(), os.stat(creds).st_mtime_ns) == before
 
 
-def test_config_dir_falls_back_to_env_then_home(tmp_path, monkeypatch):
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
-    assert crr.credentials_path(None) == tmp_path / "cfg" / ".credentials.json"
-    monkeypatch.delenv("CLAUDE_CONFIG_DIR")
-    assert crr.credentials_path(None).parent.name == ".claude"
+def test_token_is_read_only_from_the_named_folder(tmp_path, monkeypatch):
+    """No fallback to the worker's own folder: that could be another saved sign-in."""
+    ambient = tmp_path / "cfg"
+    ambient.mkdir()
+    (ambient / ".credentials.json").write_text('{"claudeAiOauth": {"accessToken": "other-account"}}')
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(ambient))
+    monkeypatch.setenv("HOME", str(ambient))
     assert crr.credentials_path(str(tmp_path)) == tmp_path / ".credentials.json"
+    for missing in (None, ""):
+        with pytest.raises(ClaudeResetsError) as exc:
+            crr.read_cli_access_token(missing)
+        assert exc.value.kind == "token_unavailable"
 
 
 def test_expired_token_is_reported_not_refreshed(tmp_path):
@@ -287,4 +293,35 @@ async def test_reset_refills_only_windows_on_screen(monkeypatch):
         ("five_hour", 0.0, None, "allowed"),
         ("seven_day", 0.0, "2026-10-12T00:00:00Z", "allowed"),
         ("seven_day_opus", 0.0, "2026-10-06T00:00:00Z", "allowed"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_reset_refills_a_window_only_another_device_reported(monkeypatch):
+    """The reset is used from a device that never ran Claude: the shared meter
+    must not stay exhausted on the other device's old reading."""
+    from app.core.usage_limits import UsageLimitsMonitor
+
+    monitor = UsageLimitsMonitor()
+    monitor._seeded = True
+    monkeypatch.setattr(monitor, "_current_account_key", lambda probe: "acct")
+    monkeypatch.setattr(monitor, "_read_cluster_rows", lambda self_id: [
+        {"instance_id": "peer", "account_key": "acct", "windows": [
+            {"type": "five_hour", "utilization": 0.0, "resets_at": "2026-10-02T20:00:00Z", "observed_at": 5},
+            {"type": "seven_day", "utilization": 0.0, "resets_at": "2026-10-05T00:00:00Z", "observed_at": 5},
+        ]},
+        {"instance_id": "stranger", "account_key": "other", "windows": [
+            {"type": "seven_day_opus", "utilization": 0.0, "resets_at": "2026-10-06T00:00:00Z", "observed_at": 9},
+        ]},
+    ])
+    applied = []
+
+    async def _apply(window_type, used, resets_at, status=None):
+        applied.append((window_type, used, resets_at, status))
+
+    monkeypatch.setattr(monitor, "apply_live_event_and_broadcast", _apply)
+    await monitor.note_reset_and_broadcast(["five_hour", "seven_day", "seven_day_opus"])
+    assert applied == [
+        ("five_hour", 0.0, None, "allowed"),
+        ("seven_day", 0.0, "2026-10-05T00:00:00Z", "allowed"),
     ]

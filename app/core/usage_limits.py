@@ -787,17 +787,35 @@ class UsageLimitsMonitor:
         if await run_sync(self._persist_observed, due, observed_at):
             await self._broadcast(await run_sync(self._cluster_snapshot))
 
+    def _account_window(self, window_type: str) -> Optional[Dict[str, Any]]:
+        """The newest reading of this window from another device on this Claude account."""
+        from app.core.config import settings
+
+        key = self._current_account_key(probe=False)
+        rows = self._read_cluster_rows(settings.effective_instance_id) if key else None
+        found = [
+            w for row in rows or [] if row.get("account_key") == key
+            for w in row.get("windows") or []
+            if isinstance(w, dict) and w.get("type") == window_type
+        ]
+        return max(found, key=_observed_stamp, default=None)
+
     async def note_reset_and_broadcast(
         self, window_types: List[str], resets_at: Optional[Dict[str, Optional[str]]] = None,
     ) -> None:
         """A Claude reset refilled these windows: show them unused until the CLI reports again.
 
-        Only windows already on screen are touched. The 5-hour window restarts
-        with the next request, so its old reset time is dropped; other windows
-        keep theirs unless *resets_at* names a new one.
+        Only windows already on screen are touched: this device's, or one
+        another device on the same Claude account reported (the reset may be
+        used from a device that never ran Claude itself). The 5-hour window
+        restarts with the next request, so its old reset time is dropped;
+        other windows keep theirs unless *resets_at* names a new one.
         """
+        await run_sync(self._seed_from_db)
         for window_type in dict.fromkeys(window_types):
             current = next((w for w in self._windows if w.get("type") == window_type), None)
+            if current is None:
+                current = await run_sync(self._account_window, window_type)
             if current is None:
                 continue
             if resets_at and window_type in resets_at:

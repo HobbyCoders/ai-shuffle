@@ -311,12 +311,18 @@ Credential policy:
   owner opens the Usage tab, presses refresh, or confirms a reset. It is never
   refreshed, written, cached, logged or returned to the browser, and it is
   sent only to `api.anthropic.com`.
+- An agent preview (the browser tools' preview cookie) is refused on all three
+  routes before the CLI is asked anything, so it cannot make the worker read
+  the token.
+- The token is read from the folder the status probe verified: the one the CLI
+  names, else the one the probe ran against. With several saved sign-ins the
+  worker's own folder may be another account's, so there is no fallback to it.
 - An expired or missing token answers 409 with "run a Claude turn", which lets
   the CLI refresh its own sign-in. On macOS the CLI keeps its token in the
   Keychain, which the app does not read, so resets are unavailable there.
 - `tests/core/test_claude_cli_no_token_access.py` fails if any other module
-  names the credentials file, the token or those endpoints, and if anything
-  but the reset routes calls the token reader.
+  names the credentials file, the token or those endpoints, and if any module
+  but the usage API module calls the token reader.
 
 An earlier version of these controls was removed because Anthropic's terms
 restrict third-party apps collecting or intermediating Claude.ai sign-in

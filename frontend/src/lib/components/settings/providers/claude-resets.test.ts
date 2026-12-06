@@ -227,6 +227,30 @@ describe('weekly', () => {
 		expect(mocks.weekly.mock.calls.map((c) => c[0].idempotency_key)).toEqual(['uuid-1', 'uuid-2']);
 	});
 
+	it('keeps a failed claim’s key while another reset’s confirm is opened', async () => {
+		const other = grant({ id: 'other', label: 'Other bonus' });
+		mocks.get.mockResolvedValue(status({ weekly: { ...status().weekly!, grants: [grant(), other] } }));
+		mocks.randomUUID.mockReturnValueOnce('uuid-1').mockReturnValueOnce('uuid-2');
+		mocks.weekly.mockRejectedValueOnce(new Error('Connection lost')).mockResolvedValue({
+			result: 'already_used',
+			reason: 'already_used',
+			resets_left: 1,
+			cleared: [],
+			weekly_resets_at: null,
+			cooldown_until: null
+		});
+		const { getAllByRole, resets } = mount();
+		await waitFor(() => expect(getAllByRole('button', { name: 'Use' })).toHaveLength(2));
+		await resets.useWeekly('launch');
+		// The first claim may have been spent upstream. Looking at another reset
+		// and coming back must retry it under the same key.
+		resets.arm('other');
+		resets.arm('launch');
+		expect(resets.retryPending('launch')).toBe(true);
+		await resets.useWeekly('launch');
+		expect(mocks.weekly.mock.calls.map((c) => c[0].idempotency_key)).toEqual(['uuid-1', 'uuid-1']);
+	});
+
 	it('still sends a key on a plain-HTTP address, where the browser has no crypto.randomUUID', async () => {
 		vi.stubGlobal('crypto', {
 			getRandomValues: (bytes: Uint8Array) => bytes.fill(7)

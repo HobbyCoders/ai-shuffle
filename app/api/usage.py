@@ -12,7 +12,7 @@ import math
 import time
 from typing import Any, Callable, List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, field_validator
 
 from app.api.auth import require_admin, require_auth
@@ -740,6 +740,17 @@ def _claude_reset_http_error(exc: Exception) -> HTTPException:
     return HTTPException(status_code=code, detail=detail)
 
 
+def _claude_resets_owner(request: Request, token: str = Depends(require_admin)) -> str:
+    """The owner, never an agent preview: these routes open the CLI's sign-in.
+
+    ``require_admin`` lets a preview cookie read owner pages. A preview must
+    not be able to make the worker read the token or call Anthropic with it.
+    """
+    if getattr(request.state, "preview_grant", None) is not None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Agent previews cannot read or use Claude resets.")
+    return token
+
+
 async def _claude_reset_call(request_call):
     """Read the CLI's sign-in for this one request and run *request_call*."""
     import asyncio
@@ -751,6 +762,10 @@ async def _claude_reset_call(request_call):
     try:
         if not cli.signed_in:
             raise resets.ClaudeResetsError("not_signed_in")
+        # The folder the status probe verified. Without it the token could be
+        # another saved sign-in's, so nothing is read.
+        if not cli.config_dir:
+            raise resets.ClaudeResetsError("token_unavailable")
         token = await asyncio.to_thread(resets.read_cli_access_token, cli.config_dir)
         return await request_call(token, cli.cli_version, cli.org_id)
     except resets.ClaudeResetsError as exc:
@@ -762,7 +777,7 @@ async def _claude_reset_call(request_call):
 
 
 @router.get("/claude/resets", response_model=ClaudeResetsResponse)
-async def get_claude_resets(_: str = Depends(require_admin)) -> ClaudeResetsResponse:
+async def get_claude_resets(_: str = Depends(_claude_resets_owner)) -> ClaudeResetsResponse:
     """Banked and 5-hour reset status for the signed-in Claude subscription."""
     from app.core import claude_rate_limit_resets as resets
 
@@ -774,7 +789,7 @@ async def get_claude_resets(_: str = Depends(require_admin)) -> ClaudeResetsResp
 
 @router.post("/claude/resets/weekly", response_model=ClaudeWeeklyResetResponse)
 async def claim_claude_weekly_reset(
-    body: ClaudeWeeklyResetRequest, _: str = Depends(require_admin)
+    body: ClaudeWeeklyResetRequest, _: str = Depends(_claude_resets_owner)
 ) -> ClaudeWeeklyResetResponse:
     """Spend one banked reset (weekly, 5-hour, full or Fable grant).
 
@@ -798,7 +813,7 @@ async def claim_claude_weekly_reset(
 
 
 @router.post("/claude/resets/session", response_model=ClaudeSessionResetResponse)
-async def claim_claude_session_reset(_: str = Depends(require_admin)) -> ClaudeSessionResetResponse:
+async def claim_claude_session_reset(_: str = Depends(_claude_resets_owner)) -> ClaudeSessionResetResponse:
     """Use the 5-hour reset. A repeat answers ``already_used``."""
     from app.core import claude_rate_limit_resets as resets
 

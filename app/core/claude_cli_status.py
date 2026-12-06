@@ -34,6 +34,7 @@ import contextlib
 import contextvars
 import json
 import logging
+import os
 import re
 import subprocess
 import threading
@@ -243,6 +244,23 @@ def _supports_auth_status(binary: str, run: Optional[Callable] = None) -> bool:
 _auth_support: dict[tuple[str, Optional[str]], bool] = {}
 
 
+def _env_config_dir(env: dict) -> Optional[str]:
+    """The sign-in folder a ``claude`` run with this env uses: its config dir, else the home's ``.claude``."""
+    named = {name.upper(): value for name, value in env.items()}
+    base = named.get("CLAUDE_CONFIG_DIR")
+    if base:
+        return base
+    home_dir = named.get("HOME") or named.get("USERPROFILE")
+    return os.path.join(home_dir, ".claude") if home_dir else None
+
+
+def _with_config_dir(status: ClaudeCliStatus, env: dict) -> ClaudeCliStatus:
+    """Name the folder this probe read when the CLI's answer did not (older CLIs)."""
+    if status.signed_in and not status.config_dir:
+        status.config_dir = _env_config_dir(env)
+    return status
+
+
 def probe(resolver: Optional[Callable[[], str]] = None) -> ClaudeCliStatus:
     """Run the CLI's own status command once, uncached, for the active sign-in. Never raises."""
     from app.core import claude_subscriptions as subscriptions
@@ -258,7 +276,13 @@ def probe(resolver: Optional[Callable[[], str]] = None) -> ClaudeCliStatus:
             except Exception:  # The CLI may not be installed on this peer yet.
                 binary = None
             return ClaudeCliStatus(installed=bool(binary), binary_path=binary, signed_in=False, error=str(exc))
-    return _probe(resolver, None)
+    status = _probe(resolver, None)
+    if status.signed_in and not status.config_dir:
+        try:
+            status = _with_config_dir(status, _probe_env())
+        except Exception:  # noqa: BLE001 — an unnamed folder only turns the resets off
+            logger.debug("Could not name the Claude sign-in folder", exc_info=True)
+    return status
 
 
 def probe_home(home_env: dict, resolver: Optional[Callable[[], str]] = None) -> ClaudeCliStatus:
@@ -268,7 +292,7 @@ def probe_home(home_env: dict, resolver: Optional[Callable[[], str]] = None) -> 
     sign-in. This is the only way a saved sign-in's email and plan are read.
     """
     env = _probe_env(home_env)
-    return _probe(resolver, lambda argv: _run(argv, env))
+    return _with_config_dir(_probe(resolver, lambda argv: _run(argv, env)), env)
 
 
 def run_home(args: list[str], home_env: dict) -> subprocess.CompletedProcess:

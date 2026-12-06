@@ -157,6 +157,51 @@ def test_session_claim(authenticated_client, cli, monkeypatch):
     assert calls["noted"] == [(["five_hour"], None)]
 
 
+def test_unknown_sign_in_folder_never_reads_a_token(authenticated_client, cli):
+    """A status that names no folder must not fall back to the worker's own sign-in."""
+    status, calls = cli
+    status.config_dir = None
+    res = authenticated_client.get(ROOT)
+    assert res.status_code == 409
+    assert "claude.ai" in res.json()["detail"]
+    assert calls["token_dirs"] == []
+
+
+@pytest.mark.parametrize("method,path,body", [
+    ("get", ROOT, None),
+    ("post", f"{ROOT}/weekly", {"grant_id": "launch", "idempotency_key": "k-1"}),
+    ("post", f"{ROOT}/session", None),
+])
+def test_agent_preview_never_reaches_the_sign_in(authenticated_client, cli, monkeypatch, method, path, body):
+    """A preview cookie may read owner pages, but not make the worker open the CLI's sign-in."""
+    from fastapi import Request
+
+    from app.api.auth import require_admin
+
+    _, calls = cli
+    probed = []
+
+    async def _status(force=False):  # pragma: no cover - must not run
+        probed.append(1)
+        raise AssertionError("probed the CLI")
+
+    def _admitted_preview(request: Request) -> str:
+        # What require_admin leaves behind when a preview grant is on the request.
+        request.state.preview_grant = object()
+        return "preview:session"
+
+    monkeypatch.setattr(claude_cli_status, "get_status_async", _status)
+    app = authenticated_client.app
+    app.dependency_overrides[require_admin] = _admitted_preview
+    try:
+        res = getattr(authenticated_client, method)(path, **({"json": body} if body else {}))
+    finally:
+        app.dependency_overrides.pop(require_admin, None)
+    assert res.status_code == 403
+    assert "preview" in res.json()["detail"].lower()
+    assert probed == [] and calls["token_dirs"] == []
+
+
 def test_routes_need_auth(client):
     assert client.get(ROOT).status_code in (401, 403)
     assert client.post(f"{ROOT}/session").status_code in (401, 403)
