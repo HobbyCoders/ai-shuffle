@@ -319,8 +319,8 @@ def tools(session_id: str) -> list[Any]:
 
     @tool(
         "ListWatches",
-        "List the owner watches, including paused/stopped rows, costs and reasons. A worker"
-        " that is not answering right now may show its last cached rows.",
+        "List the owner watches, including paused/stopped rows, costs and reasons. While a"
+        " worker is not answering, its rows may be stale (last cached) or missing.",
         {},
     )
     async def listing(args: Any) -> dict[str, Any]:
