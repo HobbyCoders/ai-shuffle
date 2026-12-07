@@ -301,6 +301,27 @@ def pull_request(tmp_path, monkeypatch):
     return repo, map_path, commit, merge
 
 
+def test_a_shard_that_lost_a_worker_records_no_map(tmp_path, monkeypatch):
+    # A crashed xdist worker never wrote its records, though its shard passed.
+    monkeypatch.setattr(tm, "load_sources", lambda root: {})
+    hits = tmp_path / "hits" / "backend-map-hits-1"
+    hits.mkdir(parents=True)
+    (hits / "hits-gw1-1.json").write_text(json.dumps({"hits": {"tests/core/test_a.py": [["app/a.py", "f"]]}}))
+    for shard, crashes in ((1, 0), (2, 1)):
+        results = tmp_path / "shards" / f"backend-shard-{shard}" / "backend-results"
+        results.mkdir(parents=True)
+        (results / "receipt.json").write_text(json.dumps({"shard": shard, "worker_crashes": crashes}))
+        (results / "durations.json").write_text(json.dumps({"tests/core/test_a.py::test_x": 1.0}))
+    out = tmp_path / "map.json.gz"
+    args = ["merge", "--hits", str(tmp_path / "hits"), "--durations", str(tmp_path / "shards"),
+            "--out", str(out), "--commit", "head"]
+    assert tm.main(args) == 1 and not out.exists()
+    (tmp_path / "shards" / "backend-shard-2" / "backend-results" / "receipt.json").write_text(
+        json.dumps({"shard": 2, "worker_crashes": 0}))
+    assert tm.main(args) == 0
+    assert json.loads(gzip.decompress(out.read_bytes()))["covered"] == {"app/a.py": {"f": [0]}}
+
+
 PR = {"GITHUB_EVENT_NAME": "pull_request"}
 CHANGED_F = BASE["app/a.py"].replace("return 1\n\ndef g", "return 3\n\ndef g")
 
