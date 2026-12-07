@@ -205,7 +205,8 @@ PostgreSQL safety always run in full.
   the records, with each file's measured time, into a test map and saves it in
   the Actions cache. A run whose shard receipt reports a crashed xdist worker
   records no map, because that worker's records were lost with it; pull requests
-  keep the previous map. A pull request reads main's newest map and never records
+  keep the previous map. So does a run where any shard's newest records come from
+  another attempt than its newest receipt. A pull request reads main's newest map and never records
   or writes one, even when it runs every test. Losing a map only makes pull
   requests run every test, so nothing about saving it can fail a run:
   `backend-map` and the shards' upload of their records may fail

@@ -233,8 +233,9 @@ jobs:
         env:
           HEAD_SHA: ${{ github.sha }}
         run: |
-          python scripts/ci/shard_evidence.py --prefix backend-map-hits --count 8 --source hit-attempts --destination hits
-          python scripts/ci/shard_evidence.py --prefix backend-shard --count 8 --source shard-attempts --destination shards
+          # Each shard's records must be from the attempt its receipt is from.
+          python scripts/ci/shard_evidence.py --prefix backend-shard --count 8 --source shard-attempts --destination shards --attempts-out shard-attempts.json
+          python scripts/ci/shard_evidence.py --prefix backend-map-hits --count 8 --source hit-attempts --destination hits --require-attempts shard-attempts.json
           python scripts/ci/backend_test_map.py merge --hits hits --durations shards --out backend-test-map.json.gz --commit "$HEAD_SHA"
           ls -l backend-test-map.json.gz
       - name: Save the map for pull requests
