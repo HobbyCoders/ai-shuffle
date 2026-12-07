@@ -70,20 +70,58 @@ class OptionsBuildTiming:
 
     Measurement only: the build reads it through ``_options_timing`` and marks
     each phase as it ends; a build with no recorder set marks nothing.
+
+    A phase also gets parts: named steps inside it (``mark_part``), then the
+    blocking work metered while it ran (``startup_timing.record_work``):
+    ``lock_wait`` (repository checkout lock), ``git`` (Git subprocesses) and
+    ``db_wait`` (database-pool queue), each with an ``_n`` count. Steps split
+    the phase; the metered work overlaps them.
     """
 
-    def __init__(self, *, clock=time.perf_counter):
+    def __init__(self, *, clock=time.perf_counter, meter: Optional[Dict[str, float]] = None):
         self._clock = clock
-        self._previous = clock()
+        self._previous = self._part_previous = clock()
+        self._meter = meter if meter is not None else {}
+        self._meter_previous: Dict[str, float] = {}
         self.phases: Dict[str, float] = {}
+        self.parts: Dict[str, Dict[str, float]] = {}
+        self._steps: Dict[str, float] = {}
+
+    def mark_part(self, part: str) -> None:
+        now = self._clock()
+        self._steps[part] = self._steps.get(part, 0.0) + (now - self._part_previous) * 1000
+        self._part_previous = now
 
     def mark(self, phase: str) -> None:
         now = self._clock()
         self.phases[phase] = self.phases.get(phase, 0.0) + (now - self._previous) * 1000
-        self._previous = now
+        self._previous = self._part_previous = now
+        parts = self.parts.setdefault(phase, {})
+        for name, ms in self._steps.items():
+            parts[name] = parts.get(name, 0.0) + ms
+        self._steps = {}
+        for kind, total in list(self._meter.items()):
+            delta = total - self._meter_previous.get(kind, 0.0)
+            if delta:
+                parts[kind] = parts.get(kind, 0.0) + delta
+        self._meter_previous = dict(self._meter)
 
     def summary(self) -> str:
         return ",".join(f"{name}:{ms:.1f}" for name, ms in self.phases.items())
+
+    def slow_parts(self, min_ms: float = 500.0) -> str:
+        """``phase[part:ms,...]`` for each phase of at least ``min_ms``, ``;``-joined.
+
+        Empty when every phase was faster, so fast builds log nothing extra.
+        """
+        return ";".join(
+            f"{phase}[" + ",".join(
+                f"{name}:{value:.0f}" if name.endswith("_n") else f"{name}:{value:.1f}"
+                for name, value in self.parts[phase].items()
+            ) + "]"
+            for phase, ms in self.phases.items()
+            if ms >= min_ms and self.parts.get(phase)
+        )
 
 
 _options_timing: "contextvars.ContextVar[Optional[OptionsBuildTiming]]" = contextvars.ContextVar(
@@ -94,18 +132,28 @@ _options_timing: "contextvars.ContextVar[Optional[OptionsBuildTiming]]" = contex
 @contextlib.contextmanager
 def time_options_build():
     """Record the phases of the options build run inside this block (same thread)."""
-    timing = OptionsBuildTiming()
-    token = _options_timing.set(timing)
-    try:
-        yield timing
-    finally:
-        _options_timing.reset(token)
+    from app.core.startup_timing import metered_work
+
+    with metered_work() as meter:
+        timing = OptionsBuildTiming(meter=meter)
+        token = _options_timing.set(timing)
+        try:
+            yield timing
+        finally:
+            _options_timing.reset(token)
 
 
 def _build_phase(phase: str) -> None:
     timing = _options_timing.get()
     if timing is not None:
         timing.mark(phase)
+
+
+def _build_part(part: str) -> None:
+    """End the named step inside the current phase (see ``OptionsBuildTiming``)."""
+    timing = _options_timing.get()
+    if timing is not None:
+        timing.mark_part(part)
 
 
 # Tool servers the options build imports on first use. Importing them (the
@@ -518,6 +566,7 @@ def _resolve_checkout_for_options(session_row: Dict[str, Any]) -> Optional[str]:
     # Only turn starts build options: a clean detached checkout of this
     # session's own goes back on its branch before the binding check (#1437).
     project_resolver.reattach_own_detached_checkout(session_row)
+    _build_part("reattach")
     try:
         return project_resolver.resolve_cwd(session_row, raise_add_errors=True)
     except WorktreeAddError as exc:
@@ -526,6 +575,9 @@ def _resolve_checkout_for_options(session_row: Dict[str, Any]) -> Optional[str]:
             branch_name=session_row.get("branch") or session_row.get("worktree_branch"),
             checkout_error=str(exc),
         ) from exc
+    finally:
+        # Lookup, validation and any materialization under the checkout lock.
+        _build_part("resolve")
 
 
 def own_new_branch_refusal(session_row: Dict[str, Any]) -> Optional[WorktreeUnavailableError]:
@@ -1140,6 +1192,7 @@ def build_options_from_profile(
             raise WorktreeUnavailableError(
                 session_id, branch_name=session_row.get("branch"),
                 message=f"This worker cannot run: {refusal}.")
+    _build_part("preflight")
 
     # Who sent this turn (#641): a preview or unknown caller keeps the ceiling.
     turn_caller_value = turn_caller(overrides)
@@ -1182,6 +1235,7 @@ def build_options_from_profile(
             refusal = own_new_branch_refusal(session_row)
             if refusal is not None:
                 raise refusal
+            _build_part("rescue")
 
         v2_cwd = _resolve_checkout_for_options(session_row) if session_row else None
         if v2_cwd is not None:

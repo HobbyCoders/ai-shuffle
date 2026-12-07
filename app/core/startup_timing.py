@@ -5,11 +5,38 @@ An absent stage is not success (refusal, disconnect and failure can end early).
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
 logger = logging.getLogger(__name__)
+
+# Blocking work the options build waits on, summed per kind on the build's own
+# thread: repository-lock waits, Git subprocesses, database-pool waits. Set
+# only inside ``metered_work``; everywhere else ``record_work`` is a no-op.
+_work_meter: contextvars.ContextVar[dict[str, float] | None] = contextvars.ContextVar(
+    "startup_work_meter", default=None)
+
+
+@contextlib.contextmanager
+def metered_work() -> Iterator[dict[str, float]]:
+    """Sum ``record_work`` calls made inside this block on this thread, in ms."""
+    meter: dict[str, float] = {}
+    token = _work_meter.set(meter)
+    try:
+        yield meter
+    finally:
+        _work_meter.reset(token)
+
+
+def record_work(kind: str, seconds: float) -> None:
+    """Add one ``kind`` wait to the active meter: ``<kind>`` ms and ``<kind>_n``."""
+    meter = _work_meter.get()
+    if meter is not None:
+        meter[kind] = meter.get(kind, 0.0) + seconds * 1000
+        meter[kind + "_n"] = meter.get(kind + "_n", 0.0) + 1
 
 
 class TurnStartupTiming:

@@ -54,6 +54,7 @@ from app.core.git_commit_ops import GitCommitMixin
 from app.core.git_diff_ops import GitDiffMixin
 from app.core.git_worktree_ops import GitWorktreeMixin
 from app.core.scrub import redact_url_credentials, strip_url_userinfo
+from app.core.startup_timing import record_work
 
 logger = logging.getLogger(__name__)
 
@@ -290,6 +291,7 @@ class GitService(
         run_env = child_env_with_overlay(env, {}) if env is not None else scrub_child_env()
         run_env.setdefault("GIT_TERMINAL_PROMPT", "0")
         _quiet_git_env(run_env)
+        started = time.perf_counter()
         try:
             command = ["git"] + args
             group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
@@ -332,6 +334,8 @@ class GitService(
                 redact_url_credentials(e.stderr or ""),
             )
             raise
+        finally:
+            record_work("git", time.perf_counter() - started)
 
     # =========================================================================
     # Repository Introspection

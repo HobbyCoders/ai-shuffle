@@ -29,6 +29,7 @@ import psycopg2.errors
 import psycopg2.extensions
 
 from app.core.config import settings
+from app.core.startup_timing import record_work
 from app.db.backend_probe import BackendProbe
 from app.db.commit_deadline import bounded_commit, owner_frames, remember_transport
 
@@ -292,6 +293,8 @@ class _RetainingThreadedConnectionPool(psycopg2.pool.ThreadedConnectionPool):
                              else self._wait_started)()
                         if generation == self._generation:
                             self._available.wait(max(0, deadline - time.monotonic()))
+            # The options build's db_wait part: the queue wait alone.
+            record_work("db_wait", time.monotonic() - start)
             # Include setup in timing; advance the queue even if setup fails.
             yield conn
         finally:
