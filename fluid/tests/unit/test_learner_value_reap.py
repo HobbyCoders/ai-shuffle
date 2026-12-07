@@ -160,11 +160,15 @@ def test_prose_goes_only_after_the_cells_and_no_workflow_loss_file_is_written(tm
 
 
 def test_an_owner_correction_outlives_replies_failures_and_telemetry(tmp_path, monkeypatch):
-    # The correction is the OLDEST unread line; replies, failed cells,
-    # friction and read-only tool calls arrive after it, enough that the
-    # reap has to go into the conversation tier. It used to share that tier
-    # with every reply and failure, oldest first, so it went first.
+    # The correction is among the OLDEST unread lines; replies, failed
+    # cells, friction and read-only tool calls arrive after it, enough that
+    # the reap has to go into the conversation tier. It used to share that
+    # tier with every reply and failure, oldest first, so it went first.
+    # The reply it follows stays with it: without one before it the gate
+    # does not read it as a correction.
     store = SkillStore(tmp_path)
+    store.journal_append(_mark({"kind": "user", "text": "run the build"}, "ask"))
+    store.journal_append(_mark({"kind": "assistant", "text": "Built it with npm."}, "said"))
     store.journal_append(_mark({"kind": "user", "text": "No, use pnpm instead of npm from now on"}, "fix"))
     store.journal_append(_mark({"kind": "user", "text": "Remember that staging is stage-2"}, "keep"))
     store.journal_append(_mark({"kind": "user", "text": "run the build", "frustration": "swearing"}, "mad"))
@@ -179,34 +183,57 @@ def test_an_owner_correction_outlives_replies_failures_and_telemetry(tmp_path, m
     assert not any(m.startswith("t") for m in kept), "telemetry went first"
     conversation_lost = [f"{p}{i}" for p in "afx" for i in range(10) if f"{p}{i}" not in kept]
     assert dropped and conversation_lost, "the scenario must reach the conversation tier"
-    assert kept[:3] == ["fix", "keep", "mad"], "the owner's actionable turns go last"
+    assert "ask" not in kept, "the plain request is ordinary conversation"
+    assert kept[:4] == ["said", "fix", "keep", "mad"], "the owner's actionable turns go last"
+
+
+def test_a_first_request_that_reads_like_a_correction_is_ordinary_conversation(tmp_path, monkeypatch):
+    # The gate ignores a correction no reply comes before; so does the reap.
+    store = SkillStore(tmp_path)
+    store.journal_append(_mark({"kind": "user", "text": "please don't touch the tests"}, "first"))
+    for i in range(12):
+        store.journal_append(_mark({"kind": "assistant", "text": f"done {i}"}, f"a{i}"))
+    overflow(store, monkeypatch)
+    dropped = store.reap_journal()
+    assert dropped and marks(store) == (["first"] + [f"a{i}" for i in range(12)])[dropped:]
 
 
 def test_actionable_turns_still_go_when_nothing_else_is_left(tmp_path, monkeypatch):
-    # The cap stays a cap: a journal of nothing but corrections is trimmed
-    # oldest first like any other tier.
+    # The cap stays a cap: a journal of nothing but replies and the
+    # corrections that follow them is trimmed oldest first. A correction
+    # goes before the reply it follows, never after it.
     store = SkillStore(tmp_path)
     for i in range(12):
+        store.journal_append(_mark({"kind": "assistant", "text": f"Done ({i})."}, f"a{i}"))
         store.journal_append(_mark({"kind": "user", "text": f"No, don't do that ({i})"}, f"c{i}"))
     overflow(store, monkeypatch)
     dropped = store.reap_journal()
-    assert dropped and marks(store) == [f"c{i}" for i in range(12)][dropped:]
+    kept = marks(store)
+    fixes = [f"c{i}" for i in range(12) if f"c{i}" in kept]
+    assert dropped and fixes and fixes == [f"c{i}" for i in range(12)][-len(fixes):]
+    assert all(f"a{m[1:]}" in kept for m in fixes), "every kept correction keeps its reply"
+    assert len(kept) - len(fixes) <= len(fixes) + 1
     assert store._journal_size() <= skills_mod.JOURNAL_MAX_BYTES * skills_mod.JOURNAL_REAP_FRACTION
-    assert read_journal_loss(store.root / JOURNAL_LOSS_FILE)["dropped_by_kind"] == {"user": dropped}
+    record = read_journal_loss(store.root / JOURNAL_LOSS_FILE)
+    assert sum(record["dropped_by_kind"].values()) == dropped
+    assert set(record["dropped_by_kind"]) == {"user", "assistant"}
 
 
-@pytest.mark.parametrize(("entry", "tier"), [
-    ({"kind": "user", "text": "No, that's not what I asked"}, 3),
-    ({"kind": "user", "text": "please don't touch the tests"}, 3),
-    ({"kind": "user", "text": "keep this in mind: staging is stage-2"}, 3),
-    ({"kind": "user", "text": "deploy it", "frustration": "phrase"}, 3),
-    ({"kind": "user", "text": "please run the tests"}, 2),
-    ({"kind": "user", "text": "see `git log --no-merges` output"}, 2),  # code spans are not prose
-    ({"kind": "assistant", "text": "No, I will not do that from now on"}, 2),
-    ({"kind": "tool", "name": "Grep", "input": "{}", "output": "x"}, 0),
+@pytest.mark.parametrize(("entry", "replied", "tier"), [
+    ({"kind": "user", "text": "No, that's not what I asked"}, True, 3),
+    ({"kind": "user", "text": "please don't touch the tests"}, True, 3),
+    # A first request is an instruction, not a correction (reflection.gate).
+    ({"kind": "user", "text": "please don't touch the tests"}, False, 2),
+    ({"kind": "user", "text": "How do I stop the dev server?"}, False, 2),
+    ({"kind": "user", "text": "keep this in mind: staging is stage-2"}, False, 3),
+    ({"kind": "user", "text": "deploy it", "frustration": "phrase"}, False, 3),
+    ({"kind": "user", "text": "please run the tests"}, True, 2),
+    ({"kind": "user", "text": "see `git log --no-merges` output"}, True, 2),  # code spans are not prose
+    ({"kind": "assistant", "text": "No, I will not do that from now on"}, True, 2),
+    ({"kind": "tool", "name": "Grep", "input": "{}", "output": "x"}, False, 0),
 ])
-def test_drop_tier_puts_actionable_owner_turns_last(entry, tier):
-    assert skills_mod.journal_drop_tier(entry) == tier
+def test_drop_tier_puts_actionable_owner_turns_last(entry, replied, tier):
+    assert skills_mod.journal_drop_tier(entry, replied=replied) == tier
 
 
 # ─── the cursor ─────────────────────────────────────────────────────────────

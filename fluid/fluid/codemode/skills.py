@@ -491,26 +491,30 @@ MAX_LOG_BYTES = 262_144  # only look at a log once it grows past this
 DEFAULT_SKILLS_ROOT = Path.home() / ".fluid" / "skills"
 
 
-def journal_drop_tier(entry: object) -> int:
+def journal_drop_tier(entry: object, *, replied: bool = False) -> int:
     """Where an unread journal entry stands in the backlog reap: 0 goes
-    first, 3 last (oldest first within a tier).
+    first, 3 last (oldest first within a tier). ``replied``: an assistant
+    reply of the same chat comes before this line (see below).
 
     0. what the learner would consume without showing it anyway: successful
        read-only cells and tool calls (``continual.low_value_entry``);
     1. other successful cells and tool calls;
     2. everything else: failed cells and calls, friction, user and assistant
        prose, unknown kinds and unparseable lines;
-    3. the owner's actionable turns: a user line that corrects or redirects
-       the agent, asks for something to be remembered, or was stamped as
-       frustrated (``reflection.actionable_user_entry``). A busy day's
-       replies and failures go before the one correction among them.
+    3. the owner's actionable turns (``reflection.actionable_user_entry``):
+       a user line that asks for something to be remembered, was stamped as
+       frustrated, or, when ``replied``, corrects or redirects the agent (a
+       first request that says "don't" is an instruction, not a
+       correction). A busy day's replies and failures go before the one
+       correction among them; the reap keeps the reply a correction
+       follows in this tier too (:meth:`SkillStore._backlog_to_drop`).
     """
     if not isinstance(entry, dict):
         return 2
     kind = entry.get("kind", "cell")
     if kind == "user":
         from fluid.codemode.reflection import actionable_user_entry
-        return 3 if actionable_user_entry(entry) else 2
+        return 3 if actionable_user_entry(entry, replied=replied) else 2
     if kind not in ("cell", "tool") or entry.get("error"):
         return 2
     calls = entry.get("calls")
@@ -1496,27 +1500,56 @@ class SkillStore:
         before every tier and is not counted: it sits past the cursor only
         because an open chat holds the cursor in place, and dropping it loses
         nothing.
+
+        A correction counts as one (tier 3) only after a reply of the same
+        chat, as in ``reflection.gate``; the latest such reply before it
+        moves to tier 3 with it and goes right after it, so the gate still
+        sees the correction follow a reply.
         """
         needed = self._reflection_reads()
         sizes: list[int] = []
-        candidates: list[tuple[int, int, str, bool]] = []  # (tier, index, loss kind, lost)
+        # [tier, order, index, loss kind, lost]; order is the index, or for
+        # a reply a kept correction depends on, just past that correction.
+        candidates: list[list] = []
+        # Per chat (session, agent): the candidate slot of its latest reply
+        # still in the file, or None when that reply is not reapable.
+        replies: dict[tuple, int | None] = {}
         try:
             with self._journal_path.open("rb") as fh:
                 for i, raw in enumerate(fh):
                     sizes.append(len(raw))
-                    if i < drop or i in protect:
+                    if i < drop:
                         continue
                     try:
                         entry = json.loads(raw)
                     except ValueError:
                         entry = None
-                    kind = entry.get("kind", "cell") if isinstance(entry, dict) else None
-                    if kind in JOURNAL_EXPLICIT_KINDS:
+                    if not isinstance(entry, dict):
+                        if i not in protect:
+                            candidates.append([2, i, i, journal_loss_kind(None), True])
                         continue
-                    if needed is not None and isinstance(entry, dict) and not needed(entry):
-                        candidates.append((-1, i, "", False))
+                    kind = entry.get("kind", "cell")
+                    chat = (entry.get("session"), entry.get("agent"))
+                    if i in protect or kind in JOURNAL_EXPLICIT_KINDS:
+                        if kind == "assistant":
+                            replies[chat] = None
                         continue
-                    candidates.append((journal_drop_tier(entry), i, journal_loss_kind(kind), True))
+                    if needed is not None and not needed(entry):
+                        if kind == "assistant":
+                            replies[chat] = None
+                        candidates.append([-1, i, i, "", False])
+                        continue
+                    replied = chat in replies
+                    tier = journal_drop_tier(entry, replied=replied)
+                    if kind == "assistant":
+                        replies[chat] = len(candidates)
+                    elif (kind == "user" and tier == 3 and replied
+                          and replies[chat] is not None
+                          and journal_drop_tier(entry) < 3):
+                        reply = candidates[replies[chat]]
+                        reply[0] = 3
+                        reply[1] = max(reply[1], i + 0.5)
+                    candidates.append([tier, i, i, journal_loss_kind(kind), True])
         except OSError:
             return [], {}, 0
         remaining = size - sum(sizes[:drop])
@@ -1525,7 +1558,7 @@ class SkillStore:
         out: list[int] = []
         kinds: dict[str, int] = {}
         low = 0
-        for tier, i, kind, lost in sorted(candidates):
+        for tier, _order, i, kind, lost in sorted(candidates):
             if remaining <= target:
                 break
             out.append(i)
