@@ -253,13 +253,14 @@ class GitBranchMixin:
     def _remote_tracking_refs(self, working_dir: str) -> set:
         """Every ref under ``refs/remotes/``, from one ``for-each-ref``, for a
         branch list that hides remote rows. A failed listing reads as no refs,
-        as a failed per-ref ``rev-parse --verify`` did."""
+        as a failed per-ref ``rev-parse --verify`` did. Rows split on ``\\n``
+        only: a refname cannot hold one, but may hold other line breaks."""
         result = self._run_git(
             working_dir, ["for-each-ref", "--format=%(refname)", "refs/remotes/"], timeout=10
         )
         if result.returncode != 0:
             return set()
-        return {line for line in result.stdout.splitlines() if line}
+        return {line for line in result.stdout.split("\n") if line}
 
     def _list_branches_cli(
         self,
@@ -269,10 +270,13 @@ class GitBranchMixin:
         try:
             # Use for-each-ref for structured output.
             # Include %(refname) to reliably determine local vs remote.
-            # IMPORTANT: %(subject) is placed LAST because commit messages
-            # can contain the | delimiter. Using maxsplit ensures the subject
-            # (which may contain pipes) is captured as a single trailing field.
-            format_str = "%(refname)|%(refname:short)|%(objectname:short)|%(HEAD)|%(upstream:short)|%(upstream:track)|%(symref)|%(subject)"
+            # Fields are NUL-separated: a refname or commit subject may hold
+            # "|" or other punctuation, but never a NUL. Rows are split on
+            # "\n" only (a subject may hold other Unicode line breaks).
+            format_str = (
+                "%(refname)%00%(refname:short)%00%(objectname:short)%00%(HEAD)"
+                "%00%(upstream:short)%00%(upstream:track)%00%(symref)%00%(subject)"
+            )
             args = [
                 "for-each-ref",
                 f"--format={format_str}",
@@ -290,28 +294,20 @@ class GitBranchMixin:
             # fetch refspecs (a remote's name may hold "/", and a refspec may
             # map anywhere), so the picker never guesses from the ref's path.
             remote_maps = self._remote_fetch_maps(working_dir) if include_remote else {}
-            lines = result.stdout.strip().split("\n")
+            # A row with fewer fields is a fragment, not a ref: skip it.
+            rows = [parts for parts in (line.split("\x00") for line in result.stdout.strip().split("\n"))
+                    if len(parts) == 8]
             # Which remote-tracking refs exist, for the counterpart check
             # below: one inventory instead of a ``rev-parse`` per branch. With
             # remote rows shown the listing above already holds every one;
             # otherwise they are listed once, on first need.
             remote_tracking_refs: set | None = (
-                {line.split("|", 1)[0] for line in lines if line.startswith("refs/remotes/")}
+                {parts[0] for parts in rows if parts[0].startswith("refs/remotes/")}
                 if include_remote else None
             )
 
             branches = []
-            for line in lines:
-                if not line:
-                    continue
-
-                # Split into exactly 8 parts (7 splits). The 8th part
-                # (subject) captures everything after the 7th pipe,
-                # including any pipes within the commit message itself.
-                parts = line.split("|", 7)
-                if len(parts) < 7:
-                    continue
-
+            for parts in rows:
                 refname = parts[0]
                 name = parts[1]
                 commit = parts[2]
@@ -319,7 +315,7 @@ class GitBranchMixin:
                 upstream = parts[4]
                 track_info = parts[5]
                 symref = parts[6]
-                message = parts[7] if len(parts) > 7 else ""
+                message = parts[7]
 
                 # Determine local vs remote from the full ref path
                 is_remote = refname.startswith("refs/remotes/")
@@ -375,11 +371,16 @@ class GitBranchMixin:
                              f"{name}...{own_remote_ref}"],
                             timeout=5
                         )
-                        if ab_result.returncode == 0:
-                            ab_parts = ab_result.stdout.strip().split()
-                            if len(ab_parts) >= 2:
-                                ahead = int(ab_parts[0])
-                                behind = int(ab_parts[1])
+                        ab_parts = ab_result.stdout.strip().split() if ab_result.returncode == 0 else []
+                        if len(ab_parts) >= 2:
+                            ahead = int(ab_parts[0])
+                            behind = int(ab_parts[1])
+                        else:
+                            # No count against the counterpart: show nothing
+                            # to push or pull rather than the base's counts.
+                            ahead = 0
+                            behind = 0
+                            effective_upstream = None
                     else:
                         # No remote counterpart — branch hasn't been pushed yet.
                         # Reset ahead/behind to 0 since there's nothing to

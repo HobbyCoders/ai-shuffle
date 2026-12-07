@@ -8,6 +8,7 @@ file names).
 
 import json
 import os
+import subprocess
 
 import pytest
 
@@ -557,6 +558,48 @@ def test_list_branches_counterpart_check_is_one_inventory(svc, tmp_path, repo, m
     calls.clear()
     assert svc.list_branches(str(empty)) == []
     assert sorted(calls) == ["config", "for-each-ref"]
+
+
+def test_list_branches_lookalike_remote_ref_is_not_a_counterpart(svc, tmp_path, repo):
+    """A remote ref whose name only starts with the branch's (a "|" or a
+    Unicode line break after it) is not that branch's pushed counterpart."""
+    make_origin(tmp_path, repo)
+    git(repo, "checkout", "-q", "-b", "feature", "--track", "origin/main")
+    commit_file(repo, "f.txt", "f\n", "feature work")
+    git(repo, "checkout", "-q", "main")
+    head = git(repo, "rev-parse", "main")
+    lookalikes = ("origin/feature|legacy", "origin/feature legacy")
+    for ref in lookalikes:
+        git(repo, "update-ref", f"refs/remotes/{ref}", head)
+
+    for include_remote in (True, False):
+        rows = {b["name"]: b for b in svc.list_branches(str(repo), include_remote=include_remote)}
+        feature = rows["feature"]
+        assert (feature["upstream"], feature["ahead"], feature["behind"]) == (None, 0, 0), include_remote
+        if include_remote:
+            assert set(lookalikes) <= set(rows)
+            assert rows["origin/feature|legacy"]["remote_branch"] == "feature|legacy"
+
+
+def test_list_branches_failed_counterpart_count_shows_nothing_to_sync(svc, tmp_path, repo, monkeypatch):
+    """When the count against a real counterpart fails, the row shows no
+    upstream and no counts, not the base branch's."""
+    make_origin(tmp_path, repo)
+    git(repo, "checkout", "-q", "-b", "feature", "--track", "origin/main")
+    commit_file(repo, "f.txt", "f\n", "feature work")
+    git(repo, "push", "-q", "origin", "feature")
+    commit_file(repo, "f.txt", "g\n", "unpushed")
+    git(repo, "checkout", "-q", "main")
+    real = svc._run_git
+
+    def run_git(working_dir, args, *a, **k):
+        if args[0] == "rev-list":
+            return subprocess.CompletedProcess(["git", *args], 128, "", "fatal: bad revision")
+        return real(working_dir, args, *a, **k)
+
+    monkeypatch.setattr(svc, "_run_git", run_git)
+    feature = next(b for b in svc.list_branches(str(repo)) if b["name"] == "feature")
+    assert (feature["upstream"], feature["ahead"], feature["behind"]) == (None, 0, 0)
 
 
 def add_nested_remote(repo, name, url):
