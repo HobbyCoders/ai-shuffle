@@ -57,6 +57,15 @@ def test_nested_dict_and_list_are_scrubbed_recursively():
     assert "\x00" not in json.dumps(out)
 
 
+def test_tuples_are_scrubbed_like_lists():
+    # Event fields such as CompactionCheckpoint.rows are tuples of dicts; Json
+    # writes them as arrays, so a NUL inside must not slip past.
+    rows = ({"role": "user", "text": "digest\x00tail"}, ["a\ud800b"], 3)
+    out = _scrub_pg_illegal(rows)
+    assert out == ({"role": "user", "text": "digest�tail"}, ["a�b"], 3)
+    assert isinstance(out, tuple)
+
+
 def test_nul_in_dict_key_is_scrubbed():
     out = _scrub_pg_illegal({"good": 1, "ba\x00d": 2})
     assert set(out.keys()) == {"good", "ba�d"}

@@ -98,10 +98,10 @@ def _scrub_pg_illegal(value: Any) -> Any:
     """Recursively replace Postgres-illegal code points (NUL, lone surrogates)
     in every string within ``value`` with U+FFFD, returning a cleaned copy.
 
-    Dict keys are scrubbed too (a NUL in a key would break the INSERT just the
-    same). Non-string scalars pass through untouched. The common case — content
-    with no illegal code points — returns the original object without copying
-    its strings, so the hot path stays cheap.
+    Dicts, lists and tuples are walked. Dict keys are scrubbed too (a NUL in
+    a key would break the INSERT just the same). Non-string scalars pass
+    through untouched. A string with no illegal code points is reused as is,
+    so the hot path stays cheap; containers are always rebuilt.
     """
     if isinstance(value, str):
         if _PG_ILLEGAL_RE.search(value) is None:
@@ -111,6 +111,10 @@ def _scrub_pg_illegal(value: Any) -> Any:
         return {_scrub_pg_illegal(k): _scrub_pg_illegal(v) for k, v in value.items()}
     if isinstance(value, list):
         return [_scrub_pg_illegal(v) for v in value]
+    # Event fields are often tuples (``CompactionCheckpoint.rows``); Json
+    # writes them as arrays, so they need the same walk.
+    if isinstance(value, tuple):
+        return tuple(_scrub_pg_illegal(v) for v in value)
     return value
 
 

@@ -2270,6 +2270,7 @@ def _append_archive(
     from psycopg2.extras import Json
 
     from app.core.pg_session_store import _scrub_pg_illegal
+    from app.core.scrub import scrub_url_credentials
     from app.db.base import get_cursor, get_db
     from app.db.compat import ph
 
@@ -2293,7 +2294,8 @@ def _append_archive(
                 f"INSERT INTO fluid_session_events (session_id, seq, event) "
                 f"VALUES ({ph()}, {ph()}, {ph()}) "
                 f"ON CONFLICT (session_id, seq) DO NOTHING",
-                (sdk_session_id, payload["seq"], Json(_scrub_pg_illegal(payload))),
+                (sdk_session_id, payload["seq"],
+                 Json(_scrub_pg_illegal(scrub_url_credentials(payload)))),
             )
             if cursor.rowcount:
                 return
@@ -2694,6 +2696,7 @@ def fork_fluid_session(
     # its own jsonb boundary — see the comment block above ``_PG_ILLEGAL_RE``
     # there for why NUL and lone surrogates have to go before an INSERT.
     from app.core.pg_session_store import _scrub_pg_illegal
+    from app.core.scrub import scrub_url_credentials
 
     _ph = ph()
     with get_db() as conn:
@@ -2726,7 +2729,9 @@ def fork_fluid_session(
                 f"INSERT INTO fluid_session_events (session_id, seq, event) "
                 f"VALUES ({_ph}, {_ph}, {_ph}) "
                 f"ON CONFLICT (session_id, seq) DO NOTHING",
-                (new_id, seq, Json(_scrub_pg_illegal(event))),
+                # A row stored before tuple content was scrubbed (#685
+                # checkpoints) can still hold a URL password: scrub the copy.
+                (new_id, seq, Json(_scrub_pg_illegal(scrub_url_credentials(event)))),
             )
 
     # Best-effort: the node/event copy is the source of truth. A failed CLI
