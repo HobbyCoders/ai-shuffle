@@ -281,6 +281,21 @@ def test_unsigned_or_wrong_key_capability_cannot_pin(pair):
         assert not store.get_member(peer.device_id)["token_binding_required"]
 
 
+def test_repeated_capability_proof_does_not_rewrite_the_pinned_row(pair):
+    """Every exchange re-sends the proof; only the first one may write the member row."""
+    server, peer, _, _ = pair
+    with peer.active():
+        proof = tokens.binding_support_proof(engine.context())
+    with server.active():
+        signing_public = crypto.b64u_encode(engine.context().member(peer.device_id).signing_public)
+        assert store.pin_token_binding(peer.device_id, signing_public)
+        assert store.get_member(peer.device_id)["token_binding_required"]
+        assert not store.pin_token_binding(peer.device_id, signing_public)
+        tokens.remember_binding_support(peer.device_id, proof)
+        assert store.get_member(peer.device_id)["token_binding_required"]
+        assert not store.pin_token_binding("unknown-device", signing_public)
+
+
 @pytest.mark.parametrize("raw", ["ftp://example.com", "https://u:p@example.com", "https://example.com?x=1",
     "https://example.com/#fragment", "https://example.com:99999", "https://[fe80::1%eth0]", "https://example.com/a/../b",
     "https://example.com/%2e/", "https://example.com/a\\b", " https://example.com", "https://example.com/%zz", "https://example.com/é"])

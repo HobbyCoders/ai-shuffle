@@ -644,18 +644,25 @@ def touch_member(device_id: str, *, capabilities: Optional[dict] = None, endpoin
         return False
 
 
-def pin_token_binding(device_id: str, signing_public: str) -> None:
+def pin_token_binding(device_id: str, signing_public: str) -> bool:
     """Local monotonic evidence; never accepted by upsert/touch or snapshot import.
 
     Device ids identify signing keys. Re-enrollment/revocation of the same id
     preserves the pin; a new identity starts unpinned. Network reset deletes it.
     Call only after verifying a bound proof or a signed capability statement.
+
+    Both sides call this on every exchange. A row already pinned is left
+    alone: rewriting it each time cost a row lock and a durable commit per
+    exchange. Returns True when this call set the pin.
     """
     with get_db() as conn:
-        conn.cursor().execute(
+        cursor = conn.cursor()
+        cursor.execute(
             "UPDATE network_members SET token_binding_required = TRUE "
-            "WHERE device_id = %s AND signing_public = %s AND status = 'active'",
+            "WHERE device_id = %s AND signing_public = %s AND status = 'active' "
+            "AND token_binding_required IS NOT TRUE",
             (device_id, signing_public))
+        return cursor.rowcount > 0
 
 
 def rename_member(device_id: str, name: str) -> Optional[dict]:
