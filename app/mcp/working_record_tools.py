@@ -2,7 +2,14 @@
 from typing import Any
 
 
-def build_tools(tool: Any, *, is_admin: bool, session_id: str) -> list[Any]:
+def build_tools(tool: Any, *, is_admin: bool, session_id: str,
+                owner_session: bool | None = None) -> list[Any]:
+    """``owner_session``: the session's owner-top-level verdict. False (a
+    child, worker, API-key or automation session) registers nothing, so the
+    tool is never advertised where every call would be refused; None (the
+    session-less catalog inventory) keeps it. The run-time check stays."""
+    if not is_admin or owner_session is False:
+        return []
     from app.core import working_record
     from app.db import working_record as store
     from app.db.async_database import run_sync
@@ -24,8 +31,6 @@ def build_tools(tool: Any, *, is_admin: bool, session_id: str) -> list[Any]:
            "required": ["action"], "additionalProperties": False})
     async def working_record_tool(args: dict[str, Any]) -> dict[str, Any]:
         try:
-            if not is_admin:
-                raise PermissionError("WorkingRecord is only available to the owner")
             await run_sync(working_record.require_owner, session_id)
             action = args.get("action")
             if action == "list":

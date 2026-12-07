@@ -1782,6 +1782,7 @@ def create_builtin_tools_server(
     workflow_guidance: bool = False,
     runtime_model_supplier: Callable[[], tuple[str | None, str | None]] | None = None,
     park_in_prompt: bool | None = None,
+    owner_session: bool | None = None,
 ) -> Optional[Any]:
     """
     Build the ``mcp__builtins__*`` MCP server for a session.
@@ -1812,6 +1813,9 @@ def create_builtin_tools_server(
             "# Background work" block, so Monitor and Swarm omit its park
             sentence. ``None`` follows ``workflow_guidance``; pass False where a
             resumed session can gain Monitor without a new system prompt.
+        owner_session: Whether the session is the owner's top-level chat.
+            False omits WorkingRecord, which refuses every other session;
+            ``None`` (no session, e.g. the catalog inventory) keeps it.
 
     Returns:
         In-process MCP server config, or ``None`` if the tool helpers are
@@ -3104,7 +3108,9 @@ def create_builtin_tools_server(
     all_tools.append(hand_off_session_tool)
 
     from app.mcp.working_record_tools import build_tools as build_working_record_tools
-    all_tools.extend(build_working_record_tools(tool, is_admin=is_admin, session_id=session_id))
+    working_record_tools = build_working_record_tools(
+        tool, is_admin=is_admin, session_id=session_id, owner_session=owner_session)
+    all_tools.extend(working_record_tools)
 
     # Plugins: find one, check one, install one switched off for the owner
     # to review and enable in Settings (app/mcp/plugin_tools.py).
@@ -3158,6 +3164,10 @@ def create_builtin_tools_server(
         all_tools,
     )
     server[BRIDGE_TOOL_FILTER_KEY] = bridge_filter
+    # Ownership can change under a pooled client (a fork's parent is deleted),
+    # and the pool compares SDK servers by name and this signature only: a
+    # session that gains or loses WorkingRecord needs a fresh server.
+    server["schema_signature"] = "working-record" if working_record_tools else "no-working-record"
     return server
 
 

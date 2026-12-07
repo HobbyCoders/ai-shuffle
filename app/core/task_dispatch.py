@@ -2282,9 +2282,12 @@ async def _dispatch_task_tool(
         note = (
             "Worker dispatched in the background. End the turn now unless you "
             "have genuinely disjoint work — you will be woken with the report "
-            "when it completes. Never re-derive the worker's brief yourself; "
-            "mcp__builtins__TaskList and mcp__builtins__TaskGet are for "
-            "explicit inspection, not polling. Before the next fan-out, "
+            "when it completes. Never re-derive the worker's brief yourself, "
+            "and never poll it: inspect it only when you have a reason to. "
+            # No tool names: this receipt reaches the native registry, the
+            # delegated bridge and restricted profiles, which spell or offer
+            # the task tools differently.
+            "Before the next fan-out, "
             "resolve any ambiguity in the user's report that would change a "
             "worker's brief — ask them; a worker sent on the wrong premise "
             "returns a confident wrong answer you then pay to undo."

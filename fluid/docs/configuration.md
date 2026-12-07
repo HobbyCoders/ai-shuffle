@@ -604,7 +604,10 @@ What the child CLI is given, and what it is not:
   its schema is loaded, so when a tool AI Shuffle's own prompt text names is
   deferred (a bridged tool outside that set, or the browser server's), the
   delegated prompt adds one line: if a named tool is not in the model's tool
-  list but ToolSearch is, load it with ToolSearch `select:<name>`. When the
+  list but ToolSearch is, load it with ToolSearch `select:<its full mcp__
+  name>`. The prompt names each app tool by that exact callable name
+  (`mcp__fluid_bundled__mcp__builtins__Task`, `mcp__fluid_bundled__Plan`),
+  never as a suffix to compose. When the
   CLI's ToolSearch is off, every tool is listed and no ToolSearch is, so the
   line asks for nothing.
 - The `--resume` handle is kept per session. A handle the CLI rejects (its

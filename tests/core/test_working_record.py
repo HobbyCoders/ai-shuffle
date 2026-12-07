@@ -84,11 +84,53 @@ async def test_new_coordinator_after_settle_sees_real_child_report_and_live_stat
                                     {"parent_session_id": "coordinator"}])
 async def test_tool_rejects_other_principals(owner, fields):
     row, _ = chat("restricted", **fields)
+    # The run-time check stays even where registration would have omitted it.
     result = await tool_for(row["id"]).handler({"action": "list"})
     assert result["isError"]
-    result = await tool_for("coordinator", admin=False).handler({"action": "add", "kind": "decision", "content": "no"})
-    assert result["isError"]
+    from app.mcp.inproc import tool
+    from app.mcp.working_record_tools import build_tools
+    assert build_tools(tool, is_admin=False, session_id="coordinator") == []
+    assert build_tools(tool, is_admin=True, session_id=row["id"], owner_session=False) == []
     assert store.items() == []
+
+
+@pytest.mark.parametrize(("fields", "offered"), [
+    ({}, True), ({"mode": "chat"}, True), ({"parent_session_id": "coordinator"}, False),
+    ({"is_worker": True}, False), ({"api_user_id": "api"}, False)])
+def test_only_owner_top_level_sessions_are_offered_the_tool(owner, monkeypatch, tmp_path, fields, offered):
+    """Children and workers were offered WorkingRecord and refused on every
+    call. The production options builder registers it only where it runs, on
+    both legs (the native registry and the delegated CLI bridge read this server)."""
+    from app.core import config, query_options
+    from app.core.provider.sdk_tool_records import recorded_sdk_server_tools
+    monkeypatch.setitem(config._runtime_overrides, "workspace_dir", tmp_path)
+    monkeypatch.setattr(query_options, "get_security_instructions", lambda *a, **kw: "")
+    chat("subject", **fields)
+    options, _ = query_options.build_options_from_profile(database.get_profile("agent"), session_id="subject")
+    names = {t.name for t in recorded_sdk_server_tools(options.mcp_servers["builtins"])}
+    assert "Task" in names
+    assert ("WorkingRecord" in names) is offered
+
+
+def test_gaining_ownership_rebuilds_a_pooled_builtins_server(owner, monkeypatch, tmp_path):
+    """Review S1: deleting a fork's parent clears its parent_session_id without
+    evicting its client. The pool compares SDK servers by name and signature,
+    so the next turn's server must differ or the fork never sees WorkingRecord."""
+    from app.core import config, query_options
+    from app.core.provider.types import mcp_servers_equivalent
+    monkeypatch.setitem(config._runtime_overrides, "workspace_dir", tmp_path)
+    monkeypatch.setattr(query_options, "get_security_instructions", lambda *a, **kw: "")
+
+    def builtins():
+        options, _ = query_options.build_options_from_profile(database.get_profile("agent"), session_id="fork")
+        return {"builtins": options.mcp_servers["builtins"]}
+
+    chat("fork", parent_session_id="coordinator")
+    child = builtins()
+    assert mcp_servers_equivalent(child, builtins())
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE sessions SET parent_session_id = NULL WHERE id = %s", ("fork",))
+    assert not mcp_servers_equivalent(child, builtins())
 
 
 async def test_validation_and_list_pagination(owner):

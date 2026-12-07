@@ -964,6 +964,10 @@ def test_dispatcher_reads_the_agent_registry_off_the_ctx(agents):
 
 def _builtin_task_tool(session_id, profile_id, cwd):
     """The real mcp__builtins__Task tool, captured without an MCP transport."""
+    return _builtin_tools(session_id, profile_id, cwd)["Task"]
+
+
+def _builtin_tools(session_id, profile_id, cwd):
     import app.mcp.inproc as sdk
     import app.mcp.builtin_tools as bt
 
@@ -977,8 +981,7 @@ def _builtin_task_tool(session_id, profile_id, cwd):
         bt.create_builtin_tools_server(
             session_id=session_id, profile_id=profile_id, project_id=None, cwd=cwd,
         )
-    tools = {t.name: t for t in captured["tools"]}
-    return tools["Task"]
+    return {t.name: t for t in captured["tools"]}
 
 
 def _builtin_task_handler(session_id, profile_id, cwd):
@@ -1038,6 +1041,32 @@ def test_delegated_task_schema_advertises_discovered_file_agent(
 
     assert "enum" not in tool.input_schema["properties"]["agent"]
     assert "researcher" in tool.description
+
+
+def test_task_receipt_names_no_tool_the_caller_may_lack(agents):
+    """The background receipt named mcp__builtins__TaskList/TaskGet: the
+    native registry spelling, uncallable over the delegated bridge and absent
+    from a profile that allows Task without them. It keeps the no-polling rule."""
+    import re
+
+    _mk_session(agents, "s-receipt", "root-agent")
+    tools = _builtin_tools("s-receipt", "root-agent", None)
+
+    async def fake_worker(**kwargs):
+        return WorkerOutcome(ok=True, session_id="w-receipt", report="done")
+
+    async def run():
+        with patch("app.core.provider_agent.dispatch_worker", side_effect=fake_worker), \
+             patch.object(td, "_await_worker_registration", return_value=True):
+            return await tools["Task"].handler({"agent": "explorer", "prompt": "go"})
+
+    payload = _envelope(asyncio.run(run()))
+    assert payload["mode"] == "background"
+    _mk_session(agents, "s-receipt-native", "root-agent")
+    native, _ = _dispatch_watching_mode({"agent": "explorer", "prompt": "go"}, "s-receipt-native")
+    for note in (payload["note"], native["note"]):
+        assert not re.search(r"mcp__|\bTask(List|Get)\b", note), note
+        assert "never poll" in note
 
 
 @pytest.mark.parametrize("delegated", [False, True], ids=["native", "delegated"])
