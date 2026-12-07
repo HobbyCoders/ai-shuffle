@@ -138,7 +138,8 @@ def test_catalog_unavailable_owner_is_not_advertised(workers, monkeypatch, tmp_p
     with a.active():
         transport.note_contact(b.device_id)
         with TestClient(_cluster_app()) as client:
-            assert client.get("/api/v1/cluster/projects").json() == {"projects": []}
+            # A refused owner is left out as on base; only a late one marks the catalog incomplete.
+            assert client.get("/api/v1/cluster/projects").json() == {"projects": [], "incomplete": False}
 
 
 def test_catalog_batch_matches_owner_eligibility(workers, monkeypatch, tmp_path):

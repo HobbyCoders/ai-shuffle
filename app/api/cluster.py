@@ -29,6 +29,10 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/cluster", tags=["Cluster"])
 
+# ``GET /cluster/projects`` waits at most this long for one worker's catalog;
+# a worker that does not answer in time lists nothing, like a failed one.
+CATALOG_TIMEOUT_SECONDS = 5.0
+
 
 # ============================================================================
 # Admin endpoints (normal auth) — power the Devices UI
@@ -267,6 +271,7 @@ async def list_cluster_projects(
     pv2s = await run_sync(projects_v2_db.list_projects_v2)
     installs = await run_sync(database.get_installs)
     from app.network import control, engine, git as network_git
+    late: list[str] = []  # workers that missed CATALOG_TIMEOUT_SECONDS
     if engine.context() is not None:
         # One bounded request per owner, not per project. Checkouts themselves
         # stay private to that owner; a failed/old peer is never called eligible.
@@ -276,10 +281,16 @@ async def list_cluster_projects(
             if not install.get("online") or not install.get("approved", True):
                 return []
             async with semaphore:
+                # A peer that has stopped answering but still reads as online
+                # is skipped after this bound, not the request timeout.
+                deadline = asyncio.timeout(CATALOG_TIMEOUT_SECONDS)
                 try:
-                    ids = await network_git.catalog(install["id"])
+                    async with deadline:
+                        ids = await network_git.catalog(install["id"])
                     return [{"project_id": pid, "runner_id": install["id"]} for pid in ids]
                 except Exception as exc:
+                    if deadline.expired():
+                        late.append(install["id"])
                     control.log_peer_read_failure(
                         logger, exc, "Cannot read project catalog from worker %s", install["id"])
                     return []
@@ -300,7 +311,9 @@ async def list_cluster_projects(
     )
     if scoped_origin:
         catalog = [row for row in catalog if row.get("origin") == scoped_origin]
-    return {"projects": catalog}
+    # A worker that missed the bound may still own a project this list omits:
+    # ``incomplete`` tells the composer not to read the omission as a deletion.
+    return {"projects": catalog, "incomplete": bool(late)}
 
 
 @router.get("/git-state")

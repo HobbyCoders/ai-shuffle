@@ -853,6 +853,9 @@ function withoutLocalClone(catalog: ClusterProject[], projectId: string): Cluste
 const _catalogAnswered = { projects: false, cluster: false };
 const _catalogFailures = { projects: false, cluster: false };
 let _catalogWaiters: (() => void)[] = [];
+// The latest /cluster/projects answer left out a worker that did not answer in
+// time, so a project missing from it may still exist there.
+let _clusterCatalogIncomplete = false;
 
 // The latest request of each catalog half, so a refresh can join one that
 // already reflects the server state it is asked for (see loadProjectCatalog).
@@ -889,6 +892,8 @@ export const appData = {
 	get projectCatalogLoaded() { return _catalogAnswered.projects && _catalogAnswered.cluster; },
 	/** The latest load of either catalog half failed. */
 	get projectCatalogFailed() { return _catalogFailures.projects || _catalogFailures.cluster; },
+	/** The latest cluster catalog omitted a worker that answered too slowly. */
+	get clusterCatalogIncomplete() { return _clusterCatalogIncomplete; },
 	/** Resolves once both catalog halves have answered (immediately if they have). */
 	whenProjectCatalogLoaded(): Promise<void> {
 		if (appData.projectCatalogLoaded) return Promise.resolve();
@@ -961,6 +966,7 @@ export const appData = {
 			try {
 				const result = await listClusterProjects();
 				activeSession.linkDiscoveredProjects(result.projects);
+				_clusterCatalogIncomplete = result.incomplete === true;
 				_update(s => ({ ...s, clusterProjects: result.projects }));
 				settleCatalogHalf('cluster', true);
 				return true;

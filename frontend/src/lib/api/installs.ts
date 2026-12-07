@@ -147,6 +147,8 @@ export interface ClusterProject {
 
 export interface ClusterProjectsResponse {
 	projects: ClusterProject[];
+	/** A worker missed the per-worker bound: its projects may be absent. */
+	incomplete?: boolean;
 }
 
 /** Origin-keyed catalog of projects available across approved online installs. */

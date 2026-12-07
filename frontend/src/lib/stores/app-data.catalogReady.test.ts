@@ -78,3 +78,12 @@ it('becomes ready only after both halves load, and stays ready through a failed 
 	expect(appData.projectCatalogFailed).toBe(true);
 	expect(appData.current.projectCatalogReady).toBe(true);
 });
+
+it('remembers whether the latest cluster catalog left out a slow worker', async () => {
+	mocks.listClusterProjects.mockResolvedValue({ projects: [], incomplete: true });
+	await appData.loadClusterProjects();
+	expect(appData.clusterCatalogIncomplete).toBe(true);
+	mocks.listClusterProjects.mockResolvedValue({ projects: [] });
+	await appData.loadClusterProjects();
+	expect(appData.clusterCatalogIncomplete).toBe(false);
+});
