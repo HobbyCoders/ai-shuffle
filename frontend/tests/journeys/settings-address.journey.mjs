@@ -4,7 +4,7 @@
 // Settings onto the app. `--mobile-shell` runs the phone cases in the built
 // /mobile/ bundle.
 import { runJourney } from './runner.mjs';
-import { CHAT, expect, gotoApp, openRailPlace, settleServiceWorker } from './lib/app.mjs';
+import { CHAT, expect, gotoApp, holdBootLoad, openRailPlace, settleServiceWorker } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const mobileShell = process.argv.includes('--mobile-shell');
@@ -16,6 +16,22 @@ const shell = (page, view) => page.locator(view ? `.settings-shell[data-view="${
 const PROVIDER = 'provider:claude';
 /** The heading of that provider's own page (an item's page heading, not a list's). */
 const providerPage = (page) => visible(page.locator('[data-settings-heading="detail"]').filter({ hasText: /^Claude$/ }));
+
+/**
+ * Hold the chat list in every later document, page-side: the built app's
+ * service worker makes the request, so page.route would never see it.
+ */
+const CHAT_LIST = '/api/v1/sessions/cursor';
+const holdChatList = (page) => holdBootLoad(page, CHAT_LIST, 60_000, { releaseOnSignal: true });
+/** The click landed while boot still waited on the chat list. */
+async function expectChatListHeld(page, what) {
+	const hold = await page.evaluate(() => {
+		const h = window.__journeyBootHold;
+		return h ? { started: h.startedAt !== null, released: h.releasedAt !== null } : null;
+	});
+	expect(!!hold?.started && !hold.released, `${what} landed while the chat list was still held (${JSON.stringify(hold)})`);
+}
+const releaseChatList = (page) => page.evaluate(() => window.__journeyBootHold?.release?.());
 
 /** The app's own path: the web UI, or the phone bundle with `--mobile-shell`. */
 const appPath = () => (mobileShell ? '/mobile/' : '/');
@@ -260,19 +276,15 @@ const desktopCases = mobileShell ? [] : [{
 	},
 	async act({ page, mark }) {
 		// Hold the chat list so the reloaded app is still loading when the reader leaves.
-		const SESSIONS = '**/api/v1/sessions/cursor**';
-		let releaseLoads = () => {};
-		const held = new Promise((done) => { releaseLoads = done; });
-		// A request the reload cut off is gone by the time it is let through.
-		await page.route(SESSIONS, async (route) => { await held; await route.fallback().catch(() => {}); });
+		await holdChatList(page);
 		await mark('reload onto Settings');
 		await reload(page, mark, 'Back to chats before the loads finish');
 		await visible(page.getByRole('button', { name: 'Back to chats', exact: true })).click({ timeout: 30_000 });
 		await page.locator(CHAT).waitFor({ timeout: 10_000 })
 			.catch(() => { throw new Error('Back to chats while the app loaded left no chat on screen'); });
+		await expectChatListHeld(page, 'Back to chats');
 		await mark('the loads finish: Settings stays closed');
-		releaseLoads();
-		await page.unroute(SESSIONS);
+		await releaseChatList(page);
 		await page.waitForTimeout(1500);
 		expect(!(await settingsShown(page)), 'the finished loads did not reopen Settings over Back to chats');
 		await page.locator(CHAT).waitFor({ timeout: 5000 })
@@ -288,19 +300,16 @@ const desktopCases = mobileShell ? [] : [{
 		await load(page, status);
 	},
 	async act({ page, mark }) {
-		const SESSIONS = '**/api/v1/sessions/cursor**';
-		let releaseLoads = () => {};
-		const held = new Promise((done) => { releaseLoads = done; });
-		await page.route(SESSIONS, async (route) => { await held; await route.fallback().catch(() => {}); });
+		await holdChatList(page);
 		await mark('open a Settings link while the chat list loads');
 		await page.goto(new URL(appPath() + '?settings=general', page.url()).href, { waitUntil: 'domcontentloaded' });
 		await visible(page.getByRole('navigation', { name: 'Workspace', exact: true })
 			.getByRole('button', { name: 'Chats', exact: true })).click({ timeout: 30_000 });
 		await page.locator(CHAT).waitFor({ timeout: 10_000 })
 			.catch(() => { throw new Error("the rail's Chats while the app loaded left no chat on screen"); });
+		await expectChatListHeld(page, "the rail's Chats");
 		await mark('the loads finish: Settings never opens');
-		releaseLoads();
-		await page.unroute(SESSIONS);
+		await releaseChatList(page);
 		await page.waitForTimeout(1500);
 		expect(!(await settingsShown(page)), "the finished loads did not open Settings over the rail's Chats");
 		await page.locator(CHAT).waitFor({ timeout: 5000 })

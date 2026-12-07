@@ -49,6 +49,7 @@
 	import { patchOverviewWorker } from '$lib/stores/projects-overview';
 	import { isAdmin } from '$lib/stores/auth.svelte';
 	import { layout } from '$lib/stores/layout.svelte';
+	import { claimBootNavigation } from '$lib/stores/pending-deep-link';
 	import { SETUP_POLL_MS } from '$lib/stores/project-setup';
 	import {
 		errorAction,
@@ -430,6 +431,8 @@
 	}
 
 	function newChatHere(w: ProjectWorkerDetail) {
+		// During boot this is the reader's choice: a Settings address must not open over it.
+		claimBootNavigation();
 		activeSession.newChat();
 		activeSession.setProject(localProjectId ?? '', data?.project_v2_id ?? null, { user: true });
 		activeSession.setDeviceIntent(w.is_self ? null : { id: w.install_id, name: w.device_name });

@@ -27,24 +27,44 @@ export function deepLinkSessionId(search: string): string | null {
 export const pendingSettingsLink = writable(false);
 
 let bootNavigationClaim: (() => void) | null = null;
+/** Whether the registered boot still owes the Settings page its address named. */
+let bootOwesSettings = false;
 
-/** Boot registers how the reader's own navigation claims it, and releases it once boot has settled the page. */
-export function registerBootNavigationClaim(claim: () => void): void {
+/**
+ * Boot registers how the reader's own navigation claims it, and releases it
+ * once boot has settled the page. `owesSettings`: the address the app loaded
+ * on names a Settings page boot will open.
+ */
+export function registerBootNavigationClaim(claim: () => void, owesSettings = false): void {
 	bootNavigationClaim = claim;
+	bootOwesSettings = owesSettings;
 }
 
 /** Release a boot's claim; a later boot's (a remount while an earlier boot still runs) stays. */
 export function releaseBootNavigationClaim(claim: () => void): void {
-	if (bootNavigationClaim === claim) bootNavigationClaim = null;
+	if (bootNavigationClaim !== claim) return;
+	bootNavigationClaim = null;
+	bootOwesSettings = false;
 }
 
 /**
- * The reader left for somewhere of their own choosing (Back to chats, the
- * rail's Chats) while boot was still loading: that choice outranks the address
- * the app loaded on. Nothing once boot has settled.
+ * The reader left for somewhere of their own choosing (Back to chats, a
+ * project's New chat) while boot was still loading: that choice outranks the
+ * address the app loaded on. Nothing once boot has settled.
  */
 export function claimBootNavigation(): void {
-	bootNavigationClaim?.();
+	const claim = bootNavigationClaim;
+	bootOwesSettings = false;
+	claim?.();
+}
+
+/**
+ * The reader chose the chats they are already on (the rail's Chats): that
+ * outranks a Settings page boot still owes, whether or not the chat is hidden
+ * yet. A pending chat link is not claimed; that chat is still on its way.
+ */
+export function claimBootSettingsLink(): void {
+	if (bootOwesSettings) claimBootNavigation();
 }
 
 /**

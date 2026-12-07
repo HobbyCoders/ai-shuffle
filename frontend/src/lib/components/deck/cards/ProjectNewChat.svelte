@@ -23,6 +23,7 @@
 	import { workerDisplayName } from '$lib/components/ui/worker-name';
 	import { activeSession } from '$lib/stores/active-session';
 	import { layout } from '$lib/stores/layout.svelte';
+	import { claimBootNavigation } from '$lib/stores/pending-deep-link';
 	import { workerChip } from './project-workers-view';
 	import type { ProjectKind } from '$lib/api/project-workers';
 	import './project-tabs.css';
@@ -62,6 +63,8 @@
 
 	function start(worker: ProjectWorker | null) {
 		open = false;
+		// During boot this is the reader's choice: a Settings address must not open over it.
+		claimBootNavigation();
 		activeSession.newChat();
 		activeSession.setProject(localProjectId ?? '', projectV2Id, { user: true });
 		activeSession.setDeviceIntent(!worker || worker.is_self ? null : { id: worker.install_id, name: worker.device_name });

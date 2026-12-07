@@ -100,7 +100,8 @@
 	// until boot opens Settings (pendingSettingsLink). Read before the first
 	// render; a chat link outranks it.
 	const bootLocation = window.location.search;
-	if (!deepLinkSessionIdFrom(bootLocation) && settingsAddressTarget(bootLocation)) {
+	const bootOwesSettings = !deepLinkSessionIdFrom(bootLocation) && !!settingsAddressTarget(bootLocation);
+	if (bootOwesSettings) {
 		pendingSettingsLink.set(true);
 		// Never an empty page for good: if boot fails before Settings opens, let go.
 		const release = setTimeout(() => pendingSettingsLink.set(false), 20_000);
@@ -111,8 +112,9 @@
 		navigationClaimed = true;
 		pendingSettingsLink.set(false);
 	}
-	// Back to chats (and the rail's Chats) navigate outside AppPage's handlers.
-	registerBootNavigationClaim(claimNavigation);
+	// Back to chats, the rail's Chats and a project's New chat navigate outside
+	// AppPage's handlers. The Settings page boot owes outlives the 20 s release.
+	registerBootNavigationClaim(claimNavigation, bootOwesSettings);
 	onDestroy(() => releaseBootNavigationClaim(claimNavigation));
 	// Set once boot has reconciled the restored session with the layout's view;
 	// until then the two may disagree on purpose (see onMount).

@@ -1,6 +1,39 @@
 import { describe, expect, it } from 'vitest';
 import { classifyChatSurface } from '$lib/components/layout/chat-empty-state';
-import { deepLinkLoading } from './pending-deep-link';
+import {
+	claimBootNavigation, claimBootSettingsLink, deepLinkLoading, registerBootNavigationClaim, releaseBootNavigationClaim,
+} from './pending-deep-link';
+
+describe('the reader claiming boot navigation', () => {
+	it("the rail's Chats claims only a Settings page boot still owes, once", () => {
+		const claims: string[] = [];
+		const owes = () => claims.push('settings');
+		registerBootNavigationClaim(owes, true);
+		claimBootSettingsLink();
+		claimBootSettingsLink(); // already claimed: the Settings page is no longer owed
+		releaseBootNavigationClaim(owes);
+		// A chat link (or no address) owes no Settings page: Chats only scrolls.
+		const chatLink = () => claims.push('chat');
+		registerBootNavigationClaim(chatLink, false);
+		claimBootSettingsLink();
+		claimBootNavigation(); // Back to chats still claims it
+		releaseBootNavigationClaim(chatLink);
+		claimBootNavigation(); // boot let go: nothing
+		expect(claims).toEqual(['settings', 'chat']);
+	});
+
+	it('an earlier boot letting go keeps a later boot owed its Settings page', () => {
+		const claims: string[] = [];
+		const earlier = () => claims.push('earlier');
+		const later = () => claims.push('later');
+		registerBootNavigationClaim(earlier, true);
+		registerBootNavigationClaim(later, true);
+		releaseBootNavigationClaim(earlier);
+		claimBootSettingsLink();
+		releaseBootNavigationClaim(later);
+		expect(claims).toEqual(['later']);
+	});
+});
 
 describe('pending deep link', () => {
 	it('presents an unbound chat as loading, not New Chat, while the link is pending', () => {

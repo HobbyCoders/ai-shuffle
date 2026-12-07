@@ -116,7 +116,7 @@
 	import SessionCard from './SessionCard.svelte';
 	import SessionContextMenu from './SessionContextMenu.svelte';
 	import { backToChats } from '$lib/services/session-navigation';
-	import { claimBootNavigation, pendingSettingsLink } from '$lib/stores/pending-deep-link';
+	import { claimBootSettingsLink } from '$lib/stores/pending-deep-link';
 	import SidebarRail from './sidebar/SidebarRail.svelte';
 	import PanelToggle from './view/PanelToggle.svelte';
 	import SidebarSheet from './sidebar/SidebarSheet.svelte';
@@ -890,9 +890,9 @@
 		sheet = null;
 		// Already here: on the phone the list is the page, so go to its top.
 		if (chatsOn) {
-			// Unless a Settings link the app loaded on still hides the chat: the
+			// A Settings page boot still owes the address the app loaded on: the
 			// reader's choice outranks it, so the chat shows and Settings never opens.
-			if ($pendingSettingsLink) claimBootNavigation();
+			claimBootSettingsLink();
 			listRef?.scrollTo({ top: 0, behavior: 'smooth' });
 		} else (onBackToChats ?? backToChats)();
 	}
