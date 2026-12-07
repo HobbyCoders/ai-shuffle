@@ -365,6 +365,8 @@ def _captured_search_ctes(queries: list[str], expected: int) -> list[str]:
         if sql.startswith("SELECT table_name FROM information_schema.tables "):
             assert "table_schema = 'public' AND table_name = %s" in sql
             continue
+        if sql == "SELECT set_config('jit', 'off', true) AS jit":
+            continue
         assert sql.lstrip().startswith("WITH title_matches AS ("), sql
         searches.append(sql)
     assert len(searches) == expected

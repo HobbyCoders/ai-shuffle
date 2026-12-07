@@ -187,6 +187,108 @@ def test_reminder_examples_the_person_typed_stay_searchable():
             cur.execute('DELETE FROM agents WHERE id = %s', (profile,))
 
 
+@pytest.mark.parametrize('example', ['tildes', 'four-backtick-outer'])
+def test_other_fenced_examples_stay_searchable_in_claude_code_chats(example):
+    """A reminder example in a ``~~~`` fence, or in a four-backtick fence with
+    an inner triple-backtick line, followed by a real appended reminder."""
+    from app.db import sessions, profiles, base
+    from tests.core.test_harness_reminders import MEMORY, OUTER_FENCE_EXAMPLE, TILDE_EXAMPLE
+
+    token = uuid4().hex
+    profile, sid, store = 'fence-profile-' + token, 'fence-cli-' + token, 'ses_fc' + token
+    typed = {'tildes': TILDE_EXAMPLE, 'four-backtick-outer': OUTER_FENCE_EXAMPLE}[example]
+    typed = typed.replace('fencedexampletoken', 'fenceexample' + token)
+    profiles.create_profile(profile, 'Search test', '', {})
+    sessions.create_session(sid, profile, title='Unrelated title')
+    sessions.update_session(sid, sdk_session_id=store)
+    try:
+        with base.get_db() as conn:
+            entry = {'type': 'user', 'message': {'role': 'user', 'content': typed + '\n\n' + MEMORY}}
+            conn.cursor().execute(
+                'INSERT INTO session_store_entries (project_key, session_id, subpath, entry) '
+                'VALUES (%s, %s, NULL, %s::jsonb)', ('search-test', store, json.dumps(entry)))
+        row = next(r for r in sessions.search_sessions('fenceexample' + token) if r['id'] == sid)
+        assert '10.0.0.9' not in row['match_snippet']
+        assert sessions.search_sessions_paginated('fenceexample' + token)[1] == 1
+        rows, _count = sessions.search_sessions_paginated('home server is 10.0.0.9')
+        assert sid not in [r['id'] for r in rows]
+    finally:
+        sessions.delete_session(sid)
+        with base.get_db() as conn:
+            cur = conn.cursor()
+            cur.execute('DELETE FROM session_store_entries WHERE session_id = %s', (store,))
+            cur.execute('DELETE FROM agents WHERE id = %s', (profile,))
+
+
+def test_native_search_agrees_with_and_without_the_recall_projection(monkeypatch):
+    """The indexed prefilter never drops a turn the final check would match.
+
+    A custom command's expanded body is matched (the projection indexes it);
+    the original command string, kept in ``submitted_prompt``, is not, in
+    either mode. A typed prompt with an end-offset boundary is matched up to
+    it, and the reminder after it is not.
+    """
+    from app.db import sessions, profiles, base, session_recall
+    from app.core.provider.fluid_pg_store import PgFluidStore
+    from fluid.messages import Message, Text
+    from fluid.store.base import SessionNode
+    from tests.core.test_harness_reminders import MEMORY
+
+    token = uuid4().hex
+    profile, sid, store_id = 'recall-profile-' + token, 'recall-native-' + token, 'ses_rn' + token
+    command, body, typed = '/needle' + token, 'expandedbody' + token + ' run the checks', 'typedprefix' + token
+    profiles.create_profile(profile, 'Search test', '', {})
+    sessions.create_session(sid, profile, title='Unrelated title')
+    sessions.update_session(sid, sdk_session_id=store_id)
+
+    async def produce():
+        store = PgFluidStore()
+        await store.create_session(store_id)
+        custom = Message('user', [Text(body + '\n\n' + MEMORY)])
+        custom.record_prompt(command)
+        assert custom.submitted_prompt == command
+        await store.append(store_id, SessionNode('u', None, custom))
+        plain = Message('user', [Text(typed + '\n\n' + MEMORY)])
+        plain.record_prompt(typed)
+        assert plain.submitted_prompt == len(typed)
+        await store.append(store_id, SessionNode('v', 'u', plain))
+
+    def hits():
+        found = {}
+        for query in ('expandedbody' + token, 'typedprefix' + token, command, 'home server is 10.0.0.9'):
+            in_list = sid in [r['id'] for r in sessions.search_sessions(query)]
+            in_page = sid in [r['id'] for r in sessions.search_sessions_paginated(query)[0]]
+            found[query] = (in_list, in_page)
+        return found
+
+    with base.get_db() as conn:
+        cur = conn.cursor()
+        cur.execute('SELECT source, last_key, done FROM session_recall_backfill')
+        saved = [dict(r) for r in cur.fetchall()]
+    try:
+        asyncio.run(produce())
+        assert session_recall.run_backfill(max_seconds=10, pause_seconds=0)
+        with base.get_db() as conn:
+            assert session_recall.ready(conn.cursor())
+        # The projection-ready path (its small truncated-row index aside).
+        monkeypatch.setattr(session_recall, 'native_search_ready', session_recall.ready)
+        indexed = hits()
+        monkeypatch.setattr(session_recall, 'native_search_ready', lambda _cur: False)
+        assert hits() == indexed == {
+            'expandedbody' + token: (True, True), 'typedprefix' + token: (True, True),
+            command: (False, False), 'home server is 10.0.0.9': (False, False)}
+    finally:
+        sessions.delete_session(sid)
+        with base.get_db() as conn:
+            cur = conn.cursor()
+            cur.execute('DELETE FROM fluid_sessions WHERE session_id = %s', (store_id,))
+            cur.execute('DELETE FROM agents WHERE id = %s', (profile,))
+            cur.execute('DELETE FROM session_recall_backfill')
+            for row in saved:
+                cur.execute('INSERT INTO session_recall_backfill (source, last_key, done) VALUES (%s, %s, %s)',
+                            (row['source'], row['last_key'], row['done']))
+
+
 def test_title_match_dedupes_counts_and_honours_limit():
     """Ported from the SQLite-skipped TestSearchSessions / TestSessionSearchExtended:
     a session matching in title AND legacy content appears once, keeps the

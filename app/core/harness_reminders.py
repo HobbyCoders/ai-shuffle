@@ -30,6 +30,7 @@ kept.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -133,8 +134,34 @@ def strip_harness_reminders(text: Any) -> Any:
 # Search's rule (search_visible_text and its SQL twin). The text is cut into
 # segments at every line-start opener; segment 0 is what precedes the first.
 _SEGMENT = "\n" + _OPEN_LINE
-_FENCE = "```"
 _BLANK = " \t\r\n"
+# A Markdown fence line (CommonMark): up to three spaces, then three or more
+# backticks or tildes; the rest is the info string (or must be blank on a
+# closing line). The same expression is used by the SQL twin.
+_FENCE_LINE = "^ {0,3}(`{3,}|~{3,})(.*)$"
+_FENCE_LINE_RE = re.compile(_FENCE_LINE, re.DOTALL)
+
+
+def _fence_after(state: tuple[str, int] | None, part: str) -> tuple[str, int] | None:
+    """The open fence (character, length) after ``part``'s lines, from ``state``.
+
+    An opening line of backticks may not have a backtick in its info string; a
+    closing line uses the opening character, is at least as long, and carries
+    nothing but spaces or tabs.
+    """
+    if "```" not in part and "~~~" not in part:
+        return state
+    for line in part.split("\n"):
+        match = _FENCE_LINE_RE.match(line)
+        if match is None:
+            continue
+        run, rest = match.group(1), match.group(2)
+        if state is None:
+            if run[0] == "~" or "`" not in rest:
+                state = (run[0], len(run))
+        elif run[0] == state[0] and len(run) >= state[1] and not rest.strip(" \t\r"):
+            state = None
+    return state
 
 
 def search_visible_text(text: Any) -> Any:
@@ -142,13 +169,13 @@ def search_visible_text(text: Any) -> Any:
 
     :func:`strip_harness_reminders`' rule plus one more condition, so a
     reminder the person pasted as an example stays searchable: a harness block
-    inside an open Markdown fence (an odd number of triple backticks before
-    it) is kept,
-    unless it belongs to the run of whole reminder blocks that ends the text,
-    which is where the harness appends its notes (so an unclosed fence the
-    person typed cannot expose them). A block must close within its own
-    segment. Whitespace is not normalised; :func:`sql_search_visible_text`
-    returns exactly the same string.
+    inside an open Markdown fence (tracked line by line over all the text
+    before it, see :func:`_fence_after`) is kept, unless it belongs to the run
+    of whole reminder blocks that ends the text, which is where the harness
+    appends its notes (so an unclosed fence the person typed cannot expose
+    them). A block must close within its own segment. Whitespace is not
+    normalised; :func:`sql_search_visible_text` returns exactly the same
+    string.
     """
     if not isinstance(text, str) or _OPEN not in text:
         return text
@@ -159,15 +186,15 @@ def search_visible_text(text: Any) -> Any:
     for i in range(len(parts) - 1, 0, -1):
         run = run and closes[i] != -1 and not parts[i][closes[i] + len(_CLOSE_LINE):].strip(_BLANK)
         trailing[i] = run
-    pieces, fences, removed = [parts[0]], parts[0].count(_FENCE), False
+    pieces, fence, removed = [parts[0]], _fence_after(None, parts[0]), False
     for i in range(1, len(parts)):
         part, close = parts[i], closes[i]
-        if close != -1 and part.startswith(HARNESS_REMINDER_OPENERS) and (fences % 2 == 0 or trailing[i]):
+        if close != -1 and part.startswith(HARNESS_REMINDER_OPENERS) and (fence is None or trailing[i]):
             pieces.append(part[close + len(_CLOSE_LINE):])
             removed = True
         else:
             pieces.append(_SEGMENT + part)
-        fences += part.count(_FENCE)
+        fence = _fence_after(fence, part)
     return "".join(pieces)[1:] if removed else text
 
 
@@ -183,25 +210,50 @@ def sql_search_visible_text(expression: str) -> str:
     """SQL for :func:`search_visible_text` of the text ``expression``.
 
     Text without the opener tag (most rows) is returned as is; otherwise the
-    text is split once into segments, so the cost is linear in its length.
+    text is split once into segments. Only segments holding a fence run are
+    split into lines; the fence lines (few) are walked in order by a recursive
+    query, the same state machine as :func:`_fence_after`.
     """
     e = f"({expression})"
+    nl = _sql_text("\n")
     headers = "ARRAY[" + ", ".join(_sql_text(h) for h in HARNESS_REMINDER_OPENERS) + "]::text[]"
     segment, close, skip = _sql_text(_SEGMENT), _sql_text(_CLOSE_LINE + "\n"), len(_CLOSE_LINE)
+    # The fence line ev.n opens a fence from a closed state / closes w's fence.
+    opens = "(ev.ch = '~' OR ev.plain)"
+    closes = "(ev.ch = w.ch AND ev.len >= w.len AND ev.blank)"
     return f"""CASE WHEN strpos({e}, {_sql_text(_OPEN)}) = 0 THEN {e} ELSE COALESCE((
-        SELECT CASE WHEN bool_or(seg.removed) THEN substr(string_agg(CASE
-                WHEN seg.removed THEN substr(seg.part, seg.close + {skip})
-                WHEN seg.ord = 1 THEN seg.part ELSE {segment} || seg.part END, '' ORDER BY seg.ord), 2) END
-        FROM (SELECT p.ord, p.part, c.close,
-                c.close > 0 AND p.ord > 1 AND p.part ^@ ANY ({headers})
-                AND (mod(COALESCE(sum(c.fences) OVER before_seg, 0), 2) = 0
-                     OR bool_and(c.close > 0 AND btrim(substr(p.part, c.close + {skip}), {_sql_text(_BLANK)}) = '')
-                        OVER from_seg) AS removed
-            FROM unnest(string_to_array({_sql_text(chr(10))} || {e}, {segment})) WITH ORDINALITY AS p(part, ord)
-            CROSS JOIN LATERAL (SELECT strpos(p.part || {_sql_text(chr(10))}, {close}) AS close,
-                (length(p.part) - length(replace(p.part, {_sql_text(_FENCE)}, ''))) / 3 AS fences) c
-            WINDOW before_seg AS (ORDER BY p.ord ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),
-                from_seg AS (ORDER BY p.ord ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING)) seg
+        WITH RECURSIVE seg AS (
+            SELECT p.ord, p.part, strpos(p.part || {nl}, {close}) AS close
+            FROM unnest(string_to_array({nl} || {e}, {segment})) WITH ORDINALITY AS p(part, ord)
+        ), ev AS (
+            SELECT row_number() OVER (ORDER BY s.ord, l.lord) AS n, s.ord,
+                left(m[1], 1) AS ch, length(m[1]) AS len,
+                strpos(m[2], '`') = 0 AS plain, btrim(m[2], {_sql_text(" " + chr(9) + chr(13))}) = '' AS blank
+            FROM seg s
+            CROSS JOIN LATERAL unnest(string_to_array(s.part, {nl})) WITH ORDINALITY AS l(line, lord)
+            CROSS JOIN LATERAL regexp_match(l.line, {_sql_text(_FENCE_LINE)}) AS m
+            WHERE (strpos(s.part, '```') > 0 OR strpos(s.part, '~~~') > 0) AND m IS NOT NULL
+        ), walk(n, ord, ch, len) AS (
+            SELECT 0::bigint, 0::bigint, ''::text, 0
+            UNION ALL
+            SELECT ev.n, ev.ord,
+                CASE WHEN w.len = 0 THEN CASE WHEN {opens} THEN ev.ch ELSE '' END
+                     WHEN {closes} THEN '' ELSE w.ch END,
+                CASE WHEN w.len = 0 THEN CASE WHEN {opens} THEN ev.len ELSE 0 END
+                     WHEN {closes} THEN 0 ELSE w.len END
+            FROM walk w JOIN ev ON ev.n = w.n + 1
+        ), flagged AS (
+            SELECT s.ord, s.part, s.close,
+                s.close > 0 AND s.ord > 1 AND s.part ^@ ANY ({headers})
+                AND ((SELECT w.len FROM walk w WHERE w.ord < s.ord ORDER BY w.n DESC LIMIT 1) = 0
+                     OR bool_and(s.close > 0 AND btrim(substr(s.part, s.close + {skip}), {_sql_text(_BLANK)}) = '')
+                        OVER (ORDER BY s.ord ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING)) AS removed
+            FROM seg s
+        )
+        SELECT CASE WHEN bool_or(f.removed) THEN substr(string_agg(CASE
+                WHEN f.removed THEN substr(f.part, f.close + {skip})
+                WHEN f.ord = 1 THEN f.part ELSE {segment} || f.part END, '' ORDER BY f.ord), 2) END
+        FROM flagged f
         ), {e}) END"""
 
 

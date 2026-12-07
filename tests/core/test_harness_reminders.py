@@ -171,27 +171,63 @@ FENCED_EXAMPLE = (
 )
 
 
+# The same example in a tilde fence, and in a four-backtick fence whose body
+# holds a triple-backtick line (which does not close it).
+TILDE_EXAMPLE = FENCED_EXAMPLE.replace("```", "~~~")
+OUTER_FENCE_EXAMPLE = FENCED_EXAMPLE.replace("?\n```\n", "?\n````markdown\n```\n").replace("\n```\nThanks", "\n````\nThanks")
+# A just-in-time memory note, the real reminder the tests append.
+_OPEN_TAG, _CLOSE_TAG = MEMORY.split("\n", 1)[0], MEMORY.rsplit("\n", 1)[1]
+JIT_4417 = f"{_OPEN_TAG}\n# Memory for this step\n- 4417\n{_CLOSE_TAG}"
+
+
 def search_corpus() -> list[str]:
     """Texts the search rule's Python and SQL forms must agree on."""
     pieces = ["", "text", "\n", "\n\n", " \n", "```", "\n```\n", "````", "100% 'q' \\ _",
+              "~~~", "\n~~~\n", "\n~~~~\n", "\n````\n", "\n```js\n", "\n```js`\n", "\n   ```\n",
+              "\n    ```\n", "\n``` \t\r\n", "\n```x\n", "\n~~~`\n", "\r\n", JIT_4417,
               "<system-reminder>\n", "\n</system-reminder>", "\n</system-reminder>\n",
               "<system-reminder>\nunknown\n", "<system-reminder>\n# Memory\n",
               "<system-reminder>\nOwner working record (x)\n", MEMORY, "\n\n" + MEMORY]
     rng = random.Random(1)
     return [
         _note(MEMORY), PROMPT, FENCED_EXAMPLE, FENCED_EXAMPLE + "\n\n" + MEMORY,
+        TILDE_EXAMPLE + "\n\n" + MEMORY, OUTER_FENCE_EXAMPLE + "\n\n" + MEMORY,
         "```python\nprint(1)\n\n" + MEMORY, MEMORY, PROMPT + "\n" + MEMORY + " inline",
         "Please explain:\n<system-reminder>\nmy own note\n</system-reminder>",
         "Why does <system-reminder>\n# Memory\nfoo\n</system-reminder> fail? 100% sure",
-        *("".join(rng.choices(pieces, k=rng.randrange(1, 10))) for _ in range(300)),
+        *("".join(rng.choices(pieces, k=rng.randrange(1, 10))) for _ in range(600)),
     ]
 
 
-def test_search_keeps_a_fenced_example_and_drops_the_real_reminder_after_it():
+@pytest.mark.parametrize("text", [
+    # Closed by a longer run of the same character, indented up to three spaces.
+    "```\nx\n   `````\n", "~~~~\nx\n~~~~~ \n",
+    # Not fences: four spaces of indent, or a backtick in a backtick info string.
+    "    ```\n", "```js`\n",
+])
+def test_search_drops_a_reminder_after_a_closed_or_absent_fence(text):
     from app.core.harness_reminders import search_visible_text
 
+    assert "4417" not in search_visible_text(text + JIT_4417 + "\nmore")
+
+
+# Not closed: the other character, a shorter run, or text after the run.
+@pytest.mark.parametrize("text", ["~~~\n```\n", "```\n~~~\n", "````\n```\n", "```\n``` x\n"])
+def test_search_keeps_a_block_inside_a_fence_that_did_not_close(text):
+    from app.core.harness_reminders import search_visible_text
+
+    assert "4417" in search_visible_text(text + JIT_4417 + "\nmore")
+
+
+@pytest.mark.parametrize("example", ["backticks", "tildes", "four-backtick-outer"])
+def test_search_keeps_a_fenced_example_and_drops_the_real_reminder_after_it(example):
+    from app.core.harness_reminders import search_visible_text
+
+    typed = {"backticks": FENCED_EXAMPLE, "tildes": TILDE_EXAMPLE,
+             "four-backtick-outer": OUTER_FENCE_EXAMPLE}[example]
+
     jit = "<system-reminder>\n# Memory for this step\n- [m2 r1; user] The vault code is 4417.\n</system-reminder>"
-    visible = search_visible_text(_note(jit, MEMORY).replace(PROMPT, FENCED_EXAMPLE))
+    visible = search_visible_text(_note(jit, MEMORY).replace(PROMPT, typed))
     assert "fencedexampletoken" in visible and "Thanks" in visible
     assert "4417" not in visible and "10.0.0.9" not in visible
 

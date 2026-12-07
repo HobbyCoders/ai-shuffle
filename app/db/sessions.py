@@ -3031,6 +3031,14 @@ def _search_literal_pattern(text: str) -> str:
     return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
 
+def _search_without_jit(cursor) -> None:
+    """Transaction-local, like recall's search. The reminder-stripping
+    expressions push these plans over the JIT cost thresholds; compiling them
+    cost about 1.4 s per query on 30k rows for an index-driven statement that
+    executes in well under that."""
+    cursor.execute("SELECT set_config('jit', 'off', true) AS jit")
+
+
 def _store_search_ctes(
     projection: str, placeholder: str, entry_source: str, fts_source: str, instance_sql: str,
 ) -> str:
@@ -3105,8 +3113,12 @@ def _native_search_cte(
     truncated promotion. The final text/role predicate checks the entire visible
     text and excludes tool results, metadata, system prompts and the harness
     reminder blocks stored at the tail of a user message: up to the stored
-    ``submitted_prompt`` boundary (``Message.prompt_text``) where the engine
-    recorded one, else each text block through ``search_visible_text``.
+    ``submitted_prompt`` end offset where the engine recorded one, else each
+    text block through ``search_visible_text``. Both are text the projection
+    indexes, so the prefilter never drops a row the final check would match.
+    A string ``submitted_prompt`` (a transformed prompt, e.g. a custom command)
+    is not indexed by the projection, so it is not matched either; its
+    expanded body is.
     """
     from app.core.harness_reminders import sql_search_visible_text
     from app.db import session_recall
@@ -3150,8 +3162,6 @@ def _native_search_cte(
             CROSS JOIN LATERAL (
                 SELECT CASE
                     WHEN n.message->>'role' IS DISTINCT FROM 'user' THEN raw.spaced
-                    WHEN jsonb_typeof(n.message->'submitted_prompt') = 'string'
-                        THEN n.message->>'submitted_prompt'
                     WHEN jsonb_typeof(n.message->'submitted_prompt') = 'number'
                         AND (n.message->>'submitted_prompt')::numeric
                             BETWEEN 0 AND length(COALESCE(raw.joined, ''))
@@ -3304,6 +3314,7 @@ def search_sessions(
         """
         params.append(limit)
 
+        _search_without_jit(cursor)
         cursor.execute(sql, params)
         results = rows_to_list(cursor.fetchall())
 
@@ -3435,6 +3446,7 @@ def search_sessions_paginated(
         )
         SELECT COUNT(*) as cnt FROM deduped_matches
         """
+        _search_without_jit(cursor)
         cursor.execute(count_sql, base_params + filter_params)
         row = cursor.fetchone()
         total = row["cnt"]
