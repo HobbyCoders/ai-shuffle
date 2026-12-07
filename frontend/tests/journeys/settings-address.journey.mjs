@@ -279,6 +279,34 @@ const desktopCases = mobileShell ? [] : [{
 			.catch(() => { throw new Error('the chat left the screen once the loads finished'); });
 		await expectAddress(page, null, 'Back to chats while loading');
 	}
+}, {
+	name: 'rail-chats-while-loading',
+	viewports: ['desktop'],
+	throttles: ['fast'],
+	async setup({ page, status }) {
+		// The app is left on a chat, so the rail's Chats is already the place.
+		await load(page, status);
+	},
+	async act({ page, mark }) {
+		const SESSIONS = '**/api/v1/sessions/cursor**';
+		let releaseLoads = () => {};
+		const held = new Promise((done) => { releaseLoads = done; });
+		await page.route(SESSIONS, async (route) => { await held; await route.fallback().catch(() => {}); });
+		await mark('open a Settings link while the chat list loads');
+		await page.goto(new URL(appPath() + '?settings=general', page.url()).href, { waitUntil: 'domcontentloaded' });
+		await visible(page.getByRole('navigation', { name: 'Workspace', exact: true })
+			.getByRole('button', { name: 'Chats', exact: true })).click({ timeout: 30_000 });
+		await page.locator(CHAT).waitFor({ timeout: 10_000 })
+			.catch(() => { throw new Error("the rail's Chats while the app loaded left no chat on screen"); });
+		await mark('the loads finish: Settings never opens');
+		releaseLoads();
+		await page.unroute(SESSIONS);
+		await page.waitForTimeout(1500);
+		expect(!(await settingsShown(page)), "the finished loads did not open Settings over the rail's Chats");
+		await page.locator(CHAT).waitFor({ timeout: 5000 })
+			.catch(() => { throw new Error('the chat left the screen once the loads finished'); });
+		await expectAddress(page, null, "the rail's Chats while loading");
+	}
 }];
 
 await runJourney({ name: 'settings-address', allow: DEV_INSTANCE_NOISE, cases: [...desktopCases, {

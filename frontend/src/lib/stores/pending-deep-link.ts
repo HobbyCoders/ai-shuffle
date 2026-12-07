@@ -28,9 +28,14 @@ export const pendingSettingsLink = writable(false);
 
 let bootNavigationClaim: (() => void) | null = null;
 
-/** Boot registers how the reader's own navigation claims it, and clears it once boot has settled the page. */
-export function registerBootNavigationClaim(claim: (() => void) | null): void {
+/** Boot registers how the reader's own navigation claims it, and releases it once boot has settled the page. */
+export function registerBootNavigationClaim(claim: () => void): void {
 	bootNavigationClaim = claim;
+}
+
+/** Release a boot's claim; a later boot's (a remount while an earlier boot still runs) stays. */
+export function releaseBootNavigationClaim(claim: () => void): void {
+	if (bootNavigationClaim === claim) bootNavigationClaim = null;
 }
 
 /**

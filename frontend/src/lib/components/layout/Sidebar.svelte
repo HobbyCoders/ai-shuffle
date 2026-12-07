@@ -116,6 +116,7 @@
 	import SessionCard from './SessionCard.svelte';
 	import SessionContextMenu from './SessionContextMenu.svelte';
 	import { backToChats } from '$lib/services/session-navigation';
+	import { claimBootNavigation, pendingSettingsLink } from '$lib/stores/pending-deep-link';
 	import SidebarRail from './sidebar/SidebarRail.svelte';
 	import PanelToggle from './view/PanelToggle.svelte';
 	import SidebarSheet from './sidebar/SidebarSheet.svelte';
@@ -888,8 +889,12 @@
 	function openChats() {
 		sheet = null;
 		// Already here: on the phone the list is the page, so go to its top.
-		if (chatsOn) listRef?.scrollTo({ top: 0, behavior: 'smooth' });
-		else (onBackToChats ?? backToChats)();
+		if (chatsOn) {
+			// Unless a Settings link the app loaded on still hides the chat: the
+			// reader's choice outranks it, so the chat shows and Settings never opens.
+			if ($pendingSettingsLink) claimBootNavigation();
+			listRef?.scrollTo({ top: 0, behavior: 'smooth' });
+		} else (onBackToChats ?? backToChats)();
 	}
 	// One kind of session; the project is picked (or not) on the new screen.
 	const newLabel = 'New chat';

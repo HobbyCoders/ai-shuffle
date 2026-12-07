@@ -63,7 +63,7 @@
 	import SpotlightSearch from '$lib/components/SpotlightSearch.svelte';
 	import { openBroadcastDialog } from '$lib/stores/broadcast-dialog.svelte';
 	import { initGlobalStt } from '$lib/services/globalStt';
-	import { pendingDeepLink, pendingSettingsLink, registerBootNavigationClaim, deepLinkSessionId as deepLinkSessionIdFrom } from '$lib/stores/pending-deep-link';
+	import { pendingDeepLink, pendingSettingsLink, registerBootNavigationClaim, releaseBootNavigationClaim, deepLinkSessionId as deepLinkSessionIdFrom } from '$lib/stores/pending-deep-link';
 
 	interface Props {
 		/** Renders the app shell (sidebar/top bar chrome) around MainPanel. */
@@ -113,7 +113,7 @@
 	}
 	// Back to chats (and the rail's Chats) navigate outside AppPage's handlers.
 	registerBootNavigationClaim(claimNavigation);
-	onDestroy(() => registerBootNavigationClaim(null));
+	onDestroy(() => releaseBootNavigationClaim(claimNavigation));
 	// Set once boot has reconciled the restored session with the layout's view;
 	// until then the two may disagree on purpose (see onMount).
 	let bootReconciled = $state(false);
@@ -408,7 +408,7 @@
 		window.removeEventListener('popstate', noteTraversal);
 		const settingsSearch = deepLinkSessionId ? '' : traversedDuringBoot ? window.location.search : bootSearch;
 		// Boot has settled the page; its own exit from Settings below claims nothing.
-		registerBootNavigationClaim(null);
+		releaseBootNavigationClaim(claimNavigation);
 		openSettingsAddress(settingsSearch, navigationClaimed);
 		// Settings is open (same update, so the chat surface never mounts), or
 		// the address named none after all.

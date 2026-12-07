@@ -43,7 +43,7 @@ vi.mock('$lib/stores/layout.svelte', () => ({
 vi.mock('$lib/stores/app-data.svelte', () => ({ appData: { current: { sessions: [] } } }));
 
 import { backToChats, followChatHistory, openSession, openSessionFromList } from './session-navigation';
-import { registerBootNavigationClaim } from '$lib/stores/pending-deep-link';
+import { registerBootNavigationClaim, releaseBootNavigationClaim } from '$lib/stores/pending-deep-link';
 import { appHistory, followOverlays, overlayEntry, resetAppHistoryForTests } from '$lib/navigation/app-history.svelte';
 
 /** The browser lands on an entry; AppPage replays it through both followers. */
@@ -192,11 +192,24 @@ describe('reopening the chat already open (#1350)', () => {
 describe('Back to chats while the app loads', () => {
 	it('claims boot navigation before it opens the chat, and nothing once boot let go', () => {
 		const order: string[] = [];
-		registerBootNavigationClaim(() => order.push(`claim:${openChat()}`));
+		const claim = () => order.push(`claim:${openChat()}`);
+		registerBootNavigationClaim(claim);
 		active.store.set({ sessionId: 'chat-a' });
 		backToChats();
-		registerBootNavigationClaim(null);
+		releaseBootNavigationClaim(claim);
 		backToChats();
 		expect(order).toEqual(['claim:chat-a']);
+	});
+
+	it('an earlier boot letting go leaves a later boot its claim', () => {
+		const order: string[] = [];
+		const earlier = () => order.push('earlier');
+		const later = () => order.push('later');
+		registerBootNavigationClaim(earlier);
+		registerBootNavigationClaim(later); // remounted while the first boot still ran
+		releaseBootNavigationClaim(earlier);
+		backToChats();
+		releaseBootNavigationClaim(later);
+		expect(order).toEqual(['later']);
 	});
 });
