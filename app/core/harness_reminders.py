@@ -281,7 +281,7 @@ def sql_search_visible_text(expression: str) -> str:
             CROSS JOIN LATERAL (SELECT ev.k[w.i + 1] AS k, ev.len[w.i + 1] AS len,
                 ev.plain[w.i + 1] AS plain, ev.blank[w.i + 1] AS blank) AS x
             WHERE w.i < cardinality(ev.k)
-        ), start AS (
+        ), start AS MATERIALIZED (
             SELECT ev.ord[w.i] AS ord, w.len > 0 AS open
             FROM walk w CROSS JOIN ev WHERE w.i > 0 AND ev.k[w.i] = 0
         ), flagged AS (
