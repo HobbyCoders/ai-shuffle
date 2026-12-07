@@ -100,9 +100,8 @@ def _scrub_pg_illegal(value: Any) -> Any:
 
     Dicts, lists and tuples are walked. Dict keys are scrubbed too (a NUL in
     a key would break the INSERT just the same). Non-string scalars pass
-    through untouched. The common case — content with no illegal code points —
-    returns the original object without copying its strings, so the hot path
-    stays cheap.
+    through untouched. A string with no illegal code points is reused as is,
+    so the hot path stays cheap; containers are always rebuilt.
     """
     if isinstance(value, str):
         if _PG_ILLEGAL_RE.search(value) is None:

@@ -90,8 +90,8 @@ def scrub_url_credentials(value: Any) -> Any:
     """Recursively scrub URL-embedded credentials in every string of *value*.
 
     Mirrors the shape of ``_scrub_pg_illegal``: strings are rewritten, dicts,
-    lists and tuples are walked, other scalars pass through, and an untouched subtree
-    is returned without copying.
+    lists and tuples are walked, other scalars pass through. A string with
+    nothing to redact is reused as is; containers are always rebuilt.
 
     Dict KEYS are deliberately left alone. A key is structure, not content —
     ``Message.from_dict`` and the event codec both look keys up by name, and a

@@ -1426,6 +1426,24 @@ def test_fork_scrubs_postgres_illegal_code_points_from_copied_events(mock_db):
     assert "\\ufffd" in raw
 
 
+def test_fork_scrubs_url_credentials_from_a_stored_checkpoint(mock_db):
+    """A checkpoint stored before tuple rows were scrubbed can still hold a
+    URL password; the fork's copy of it must not carry the password over."""
+    session_id = _seed()
+    secret = "https://example:synthetic-password@example.invalid/db"
+    _insert_events(session_id, [_evt(
+        "CompactionCheckpoint", node_id="n5", through="n5", compaction_id="txn-old",
+        rows=[{"role": "user", "text": "see " + secret}],
+    )])
+
+    new_id, _ = fork_fluid_session(session_id, "n7")
+
+    copied = _load_events(new_id)
+    assert [e["_cls"] for e in copied] == ["CompactionCheckpoint"]
+    assert copied[0]["rows"][0]["text"] == "see https://example:***@example.invalid/db"
+    assert copied[0]["compaction_id"] == "txn-old"
+
+
 # ─── stored harness notes (the session plan reminder) ────────────────────────
 #
 # Fluid stores the plan reminder as a user-role node flagged
