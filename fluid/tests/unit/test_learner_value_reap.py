@@ -159,6 +159,56 @@ def test_prose_goes_only_after_the_cells_and_no_workflow_loss_file_is_written(tm
     assert not (store.root / ".workflow-loss.json").exists()
 
 
+def test_an_owner_correction_outlives_replies_failures_and_telemetry(tmp_path, monkeypatch):
+    # The correction is the OLDEST unread line; replies, failed cells,
+    # friction and read-only tool calls arrive after it, enough that the
+    # reap has to go into the conversation tier. It used to share that tier
+    # with every reply and failure, oldest first, so it went first.
+    store = SkillStore(tmp_path)
+    store.journal_append(_mark({"kind": "user", "text": "No, use pnpm instead of npm from now on"}, "fix"))
+    store.journal_append(_mark({"kind": "user", "text": "Remember that staging is stage-2"}, "keep"))
+    store.journal_append(_mark({"kind": "user", "text": "run the build", "frustration": "swearing"}, "mad"))
+    for i in range(10):
+        store.journal_append(_mark({"kind": "assistant", "text": f"done {i}"}, f"a{i}"))
+        store.journal_append(_mark(failed_cell(i), f"f{i}"))
+        store.journal_append(_mark(friction(i), f"x{i}"))
+        store.journal_append(_mark({"kind": "tool", "name": "Grep", "input": "{}", "output": "x"}, f"t{i}"))
+    overflow(store, monkeypatch)
+    dropped = store.reap_journal()
+    kept = marks(store)
+    assert not any(m.startswith("t") for m in kept), "telemetry went first"
+    conversation_lost = [f"{p}{i}" for p in "afx" for i in range(10) if f"{p}{i}" not in kept]
+    assert dropped and conversation_lost, "the scenario must reach the conversation tier"
+    assert kept[:3] == ["fix", "keep", "mad"], "the owner's actionable turns go last"
+
+
+def test_actionable_turns_still_go_when_nothing_else_is_left(tmp_path, monkeypatch):
+    # The cap stays a cap: a journal of nothing but corrections is trimmed
+    # oldest first like any other tier.
+    store = SkillStore(tmp_path)
+    for i in range(12):
+        store.journal_append(_mark({"kind": "user", "text": f"No, don't do that ({i})"}, f"c{i}"))
+    overflow(store, monkeypatch)
+    dropped = store.reap_journal()
+    assert dropped and marks(store) == [f"c{i}" for i in range(12)][dropped:]
+    assert store._journal_size() <= skills_mod.JOURNAL_MAX_BYTES * skills_mod.JOURNAL_REAP_FRACTION
+    assert read_journal_loss(store.root / JOURNAL_LOSS_FILE)["dropped_by_kind"] == {"user": dropped}
+
+
+@pytest.mark.parametrize(("entry", "tier"), [
+    ({"kind": "user", "text": "No, that's not what I asked"}, 3),
+    ({"kind": "user", "text": "please don't touch the tests"}, 3),
+    ({"kind": "user", "text": "keep this in mind: staging is stage-2"}, 3),
+    ({"kind": "user", "text": "deploy it", "frustration": "phrase"}, 3),
+    ({"kind": "user", "text": "please run the tests"}, 2),
+    ({"kind": "user", "text": "see `git log --no-merges` output"}, 2),  # code spans are not prose
+    ({"kind": "assistant", "text": "No, I will not do that from now on"}, 2),
+    ({"kind": "tool", "name": "Grep", "input": "{}", "output": "x"}, 0),
+])
+def test_drop_tier_puts_actionable_owner_turns_last(entry, tier):
+    assert skills_mod.journal_drop_tier(entry) == tier
+
+
 # ─── the cursor ─────────────────────────────────────────────────────────────
 
 def test_a_middle_reap_keeps_the_cursor_on_the_first_unread_line(tmp_path, monkeypatch):

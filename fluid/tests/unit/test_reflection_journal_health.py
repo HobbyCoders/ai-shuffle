@@ -111,6 +111,26 @@ def test_turns_of_an_open_chat_are_still_counted_when_nothing_else_is_left(tmp_p
     assert set(record["dropped_by_kind"]) == {"user", "assistant"}
 
 
+def test_an_open_chats_correction_outlives_its_replies_and_the_tool_stream(tmp_path, monkeypatch):
+    # The default learner. The correction is the open chat's oldest turn and
+    # the journal is past its cap even after the tool stream goes, so the
+    # reap has to drop turns reflection still needs: the replies go first.
+    store = SkillStore(tmp_path)
+    store.journal_context(session_id="ses_open")
+    store.journal_append({"kind": "user", "text": "Stop, use pnpm instead of npm", "mark": "fix", "pad": PAD})
+    replies = []
+    for i in range(12):
+        replies.append(f"reply:{i}")
+        store.journal_append({"kind": "assistant", "text": f"ok {i}", "mark": replies[-1], "pad": PAD})
+    tool_stream(store, "ses_open", 6)
+    overflow(store, monkeypatch, share=0.95)
+    monkeypatch.setattr(skills_mod, "JOURNAL_REAP_FRACTION", 0.3)
+    dropped = store.reap_journal()
+    kept = kept_marks(store)
+    assert dropped and set(replies) - set(kept), "the scenario must drop turns reflection needs"
+    assert kept[0] == "fix", "the owner's correction goes last"
+
+
 def test_the_continuous_learner_still_counts_every_dropped_line(tmp_path, monkeypatch):
     monkeypatch.setenv(reflection.LEARNER_SWITCH, "continuous")
     store = SkillStore(tmp_path)

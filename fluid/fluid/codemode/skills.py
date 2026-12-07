@@ -493,18 +493,24 @@ DEFAULT_SKILLS_ROOT = Path.home() / ".fluid" / "skills"
 
 def journal_drop_tier(entry: object) -> int:
     """Where an unread journal entry stands in the backlog reap: 0 goes
-    first, 2 last (oldest first within a tier).
+    first, 3 last (oldest first within a tier).
 
     0. what the learner would consume without showing it anyway: successful
        read-only cells and tool calls (``continual.low_value_entry``);
     1. other successful cells and tool calls;
     2. everything else: failed cells and calls, friction, user and assistant
-       prose (where corrections and preferences are), unknown kinds and
-       unparseable lines.
+       prose, unknown kinds and unparseable lines;
+    3. the owner's actionable turns: a user line that corrects or redirects
+       the agent, asks for something to be remembered, or was stamped as
+       frustrated (``reflection.actionable_user_entry``). A busy day's
+       replies and failures go before the one correction among them.
     """
     if not isinstance(entry, dict):
         return 2
     kind = entry.get("kind", "cell")
+    if kind == "user":
+        from fluid.codemode.reflection import actionable_user_entry
+        return 3 if actionable_user_entry(entry) else 2
     if kind not in ("cell", "tool") or entry.get("error"):
         return 2
     calls = entry.get("calls")

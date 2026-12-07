@@ -132,7 +132,7 @@ def reflection_mode() -> bool:
 _CODE_RE = re.compile(r"```.*?```|`[^`\n]*`", re.DOTALL)
 _REMEMBER_RE = re.compile(
     r"\b(?:remember\s+(?:this|that|it|to)|don'?t\s+forget|do\s+not\s+forget"
-    r"|keep\s+(?:this|that|it\s+)?in\s+mind|make\s+a\s+note|note\s+(?:this|that)\s+(?:down|for)"
+    r"|keep\s+(?:(?:this|that|it)\s+)?in\s+mind|make\s+a\s+note|note\s+(?:this|that)\s+(?:down|for)"
     r"|for\s+future\s+reference)\b",
     re.IGNORECASE,
 )
@@ -147,6 +147,21 @@ _CORRECTION_RE = re.compile(
 
 def _user_text(entry: dict) -> str:
     return _CODE_RE.sub(" ", str(entry.get("text") or ""))[:4_000]
+
+
+def actionable_user_entry(entry: Any) -> bool:
+    """A user line :func:`gate` would act on: a correction or redirect, a
+    request to remember, or a turn stamped as frustrated. The journal's
+    backlog reap drops these last (``skills.journal_drop_tier``). Unlike the
+    gate it does not need a reply before the line: the reap sees one line at
+    a time, and keeping a first request that reads like a correction costs
+    one line."""
+    if not isinstance(entry, dict) or entry.get("kind") != "user":
+        return False
+    if entry.get("frustration"):
+        return True
+    text = _user_text(entry)
+    return bool(_CORRECTION_RE.search(text) or _REMEMBER_RE.search(text))
 
 
 def gate(entries: Iterable[dict], *, continued: bool = False) -> list[str]:
