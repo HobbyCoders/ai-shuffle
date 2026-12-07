@@ -266,7 +266,7 @@ async def list_cluster_projects(
 
     pv2s = await run_sync(projects_v2_db.list_projects_v2)
     installs = await run_sync(database.get_installs)
-    from app.network import engine, git as network_git
+    from app.network import control, engine, git as network_git
     if engine.context() is not None:
         # One bounded request per owner, not per project. Checkouts themselves
         # stay private to that owner; a failed/old peer is never called eligible.
@@ -279,8 +279,9 @@ async def list_cluster_projects(
                 try:
                     ids = await network_git.catalog(install["id"])
                     return [{"project_id": pid, "runner_id": install["id"]} for pid in ids]
-                except Exception:
-                    logger.warning("Cannot read project catalog from worker %s", install["id"], exc_info=True)
+                except Exception as exc:
+                    control.log_peer_read_failure(
+                        logger, exc, "Cannot read project catalog from worker %s", install["id"])
                     return []
 
         bases = [row for rows in await asyncio.gather(*(owned_bases(i) for i in installs)) for row in rows]

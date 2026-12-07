@@ -302,6 +302,42 @@ def _route_reason(exc: BaseException) -> str:
     return "unexpected answer"
 
 
+#: A tunnel or proxy in front of the peer answered that the worker behind it is down.
+WORKER_DOWN_ROUTE_REASONS = frozenset({"HTTP 502", "HTTP 503", "HTTP 504", "HTTP 530"})
+
+#: Route failures that mean the worker is off: nothing answered the connection,
+#: or a tunnel answered for a worker behind it that is down.
+OFFLINE_ROUTE_REASONS = WORKER_DOWN_ROUTE_REASONS | frozenset({
+    "connection timed out", "connection refused", "network unreachable", "address lookup failed",
+    "connection failed",
+})
+
+
+def _every_route_failed_with(exc: BaseException, reasons: frozenset) -> bool:
+    """True when :func:`call` reached no route of the peer and every route's
+    failure is one of ``reasons``. An auth or TLS refusal, a request that
+    reached the peer (:class:`MaybeApplied`) and any other error never are."""
+    failures = getattr(exc, "route_failures", ()) if type(exc) is RunnerUnreachable else ()
+    return bool(failures) and all(_route_reason(f) in reasons for f in failures)
+
+
+def peer_seems_off(exc: BaseException) -> bool:
+    """Every route says the worker is off (asleep, shut down, or behind a
+    tunnel with nothing answering). A failed connection alone is also what a
+    peer that can dial us, but not be dialled, looks like."""
+    return _every_route_failed_with(exc, OFFLINE_ROUTE_REASONS)
+
+
+def log_peer_read_failure(log: logging.Logger, exc: BaseException, message: str, *args: Any) -> None:
+    """Log a failed read from a peer: one INFO line when every route's tunnel
+    or proxy said the worker behind it is down, a WARNING with the traceback
+    for anything else (a connection failure may be one-way reachability)."""
+    if _every_route_failed_with(exc, WORKER_DOWN_ROUTE_REASONS):
+        log.info(message + ": %s", *args, exc)
+    else:
+        log.warning(message, *args, exc_info=exc)
+
+
 def _names(ctx, device_id: str) -> tuple[str, str]:
     """Display names for the peer and this worker, best effort."""
     def name(dev: Optional[str], fallback: str) -> str:

@@ -201,6 +201,34 @@ def test_held_folder_is_reported_with_limit_size_and_since(workers, caplog, monk
         assert _status_of("audit") is None
 
 
+def test_a_held_folder_is_not_warned_again_after_a_restart(workers, caplog, monkeypatch):
+    """The Devices page already shows it; each restart used to log the same warning again."""
+    monkeypatch.setattr(prose_skills, "_held_logged", {})
+    caplog.set_level("WARNING", logger=prose_skills.log.name)
+
+    def warnings():
+        return [r for r in caplog.records if "huge not synced" in r.getMessage()]
+
+    a = workers("a")
+    with a.active():
+        engine.create_network("Home", device_name="A")
+        for i in range(prose_skills.MAX_FILES + 1):
+            _write(_root(a) / "huge" / ("SKILL.md" if i == 0 else f"f{i}.md"), "z")
+        memory_records.publish()
+        assert len(warnings()) == 1
+        monkeypatch.setattr(prose_skills, "_held_logged", {})  # a new process
+        memory_records.publish()
+        assert len(warnings()) == 1
+        assert _status_of("huge")["held"]["problems"][0]["limit"] == "files"
+        # A different limit is news, restart or not.
+        _write(_root(a) / "huge" / "big.md", "b" * 60000)
+        for i in range(5):
+            _write(_root(a) / "huge" / f"g{i}.md", "g" * 60000)
+        monkeypatch.setattr(prose_skills, "_held_logged", {})
+        memory_records.publish()
+        assert len(warnings()) == 2
+
+
 def test_skipped_extras_are_reported_but_compiled_python_is_not(workers):
     a = workers("a")
     with a.active():

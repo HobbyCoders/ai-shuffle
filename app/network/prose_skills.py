@@ -327,13 +327,26 @@ def status() -> Dict[str, Any]:
     return {"limits": limits, "skills": skills}
 
 
-def _note_held(name: str, reason: str) -> bool:
-    """Record why ``name`` is held; True only when that reason is new for it."""
+def _held_reason(problems) -> str:
+    return "held: " + ",".join(str(p.get("limit")) for p in problems)
+
+
+def _note_held(name: str, reason: str, previous: Optional[Mapping[str, Any]] = None) -> bool:
+    """Record why ``name`` is held; True only when that reason is new for it.
+
+    ``previous`` is the folder's row in the saved status file: a folder an
+    earlier process already reported held for the same limits is not news
+    after a restart (the Devices page shows it either way).
+    """
     with LOCK:
         if _held_logged.get(name) == reason:
             return False
+        was = (previous or {}).get("held")
+        problems = was.get("problems") if isinstance(was, dict) else None
+        known = name not in _held_logged and isinstance(problems, list) and all(
+            isinstance(p, dict) for p in problems) and _held_reason(problems) == reason
         _held_logged[name] = reason
-        return True
+        return not known
 
 
 def stage_publish(cur, known: Mapping[str, Mapping[str, Any]], manifest: Dict[str, Dict[str, Any]]) -> bool:
@@ -366,7 +379,7 @@ def stage_publish(cur, known: Mapping[str, Mapping[str, Any]], manifest: Dict[st
             held.add(child.name)
             problems, skipped = exc.problems, exc.skipped
             # Dedupe on which limits, not the sizes, so each edit does not warn again.
-            if _note_held(child.name, "held: " + ",".join(p["limit"] for p in problems)):
+            if _note_held(child.name, _held_reason(problems), previous.get(child.name)):
                 log.warning("Prose skill %s not synced: %s. %s", child.name, exc,
                             "Neither edits nor a deletion are sent to other workers until it fits"
                             if child.name in manifest else "It has not synced to other workers yet")
