@@ -1150,12 +1150,24 @@ function accessForCompose(mode: SessionMode, current: string | null): string | n
 }
 
 /**
+ * A compose aimed at another worker whose local ID this worker's answered
+ * catalog no longer lists keeps only its shared ID: the target may still have
+ * the project, so the shared-only rule judges it. Aimed here, the local ID
+ * stays and its absence clears the pick.
+ */
+function withoutStaleLocal(own: {project:string; projectV2Id:string | null}) {
+	if (!own.project || !own.projectV2Id || !_state.deviceIntent?.id) return own;
+	if (!appData.projectCatalogLoaded || appData.projectCatalogFailed) return own;
+	return appData.current.projects.some(p => p.id === own.project) ? own : {project:'', projectV2Id:own.projectV2Id};
+}
+
+/**
  * The compose's own project as this worker resolves it. A compose holding only
  * a shared id gains its local copy once the catalog lists one; it is never
  * given a project it does not already hold.
  */
 function composeProject(): {project:string; projectV2Id:string | null} {
-	const own = {project:_state.project, projectV2Id:_state.projectV2Id ?? null};
+	const own = withoutStaleLocal({project:_state.project, projectV2Id:_state.projectV2Id ?? null});
 	if (own.project || !own.projectV2Id) return own;
 	const resolved = resolveComposerProject({projectId:'', projectV2Id:own.projectV2Id}, appData.current.projects, appData.current.clusterProjects);
 	return resolved.project ? resolved : own;
@@ -1514,7 +1526,8 @@ export const activeSession = {
 	 * selector lists any more (#434). Only an answered catalog can say a
 	 * project is gone. An open chat keeps its binding and still opens. A
 	 * cluster catalog that left out a slow worker cannot prove a remote-only
-	 * project gone either; the send's own preflight still checks it.
+	 * project gone either; the send's own preflight still checks it. A compose
+	 * aimed at another worker sheds a local ID gone here and keeps its shared one.
 	 */
 	dropMissingProject() {
 		if (_state.sessionId || composerBusy()) return;
@@ -1525,9 +1538,12 @@ export const activeSession = {
 		if (folders.some(id => !live(id))) {
 			_update(s => ({ ...s, workspaceProjectIds: (s.workspaceProjectIds ?? []).filter(live) }));
 		}
-		const { project, projectV2Id } = _state;
+		const { project, projectV2Id } = withoutStaleLocal({project:_state.project, projectV2Id:_state.projectV2Id ?? null});
 		if (project ? live(project) : !projectV2Id || appData.clusterCatalogIncomplete
-			|| clusterProjects.some(p => p.project_v2_id === projectV2Id)) return;
+			|| clusterProjects.some(p => p.project_v2_id === projectV2Id)) {
+			if (project !== _state.project) _update(s => ({ ...s, project }));
+			return;
+		}
 		activeSession.clearProject();
 	},
 

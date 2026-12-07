@@ -198,7 +198,8 @@ export function getPersistedProject(): string {
  * the catalog answers it counts (the composer holds a send until it resolves,
  * #1636); after, one this worker no longer lists does not (#434). A cluster
  * catalog that left out a slow owner is no proof a shared-only project is gone;
- * a local one this worker's own `/projects` no longer lists is gone regardless.
+ * a local one this worker's own `/projects` no longer lists is gone (a compose
+ * aimed at another worker passes only its shared ID then).
  */
 export function listedComposeMode(pick: { projectId: string; projectV2Id: string | null }): SessionMode {
 	if (!pick.projectId && !pick.projectV2Id) return 'chat';

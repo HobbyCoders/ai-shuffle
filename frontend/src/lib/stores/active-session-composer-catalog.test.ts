@@ -142,6 +142,37 @@ it('drops a restored local pick whose project is gone, even on a partial catalog
  active.resolveComposerDefaultsAfterCatalog();
  expect(active.current).toMatchObject({ mode: 'chat', project: '', projectV2Id: null });
 });
+// Aimed at another worker, a local ID gone here says nothing about the target:
+// the pick keeps its shared ID, the partial catalog proves nothing, and the
+// target's next complete answer still finds it bound.
+it('keeps a restored pick aimed at another worker on its shared ID when the local copy is gone', async () => {
+ const onB = { project_v2_id: 'repo', local_project_id: null, remote_only: true, origin:'https://example.com/repo' };
+ Object.assign(active.current, { mode: 'code', project: 'local-clone', projectV2Id: 'repo', deviceIntent: { id: 'worker-b', name: 'B' } });
+ active.applyComposerDefaults();
+
+ mocks.catalog.projects = []; mocks.catalog.clusterProjects = [];
+ mocks.catalogIncomplete = true; mocks.catalogLoaded = true;
+ active.resolveComposerDefaultsAfterCatalog();
+ expect(active.current).toMatchObject({ mode: 'code', project: '', projectV2Id: 'repo', deviceIntent: { id: 'worker-b' } });
+
+ mocks.catalog.clusterProjects = [onB]; mocks.catalogIncomplete = false; // B answers.
+ active.applyComposerDefaults(); active.dropMissingProject();
+ expect(active.current).toMatchObject({ mode: 'code', project: '', projectV2Id: 'repo', deviceIntent: { id: 'worker-b' } });
+});
+// The same under a typed draft, where live sync's dropMissingProject() judges it.
+it.each([
+ ['another worker', { id: 'worker-b', name: 'B' }, { project: '', projectV2Id: 'repo' }],
+ ['this worker', null, { project: '', projectV2Id: null }],
+])('judges a gone local copy under a draft aimed at %s', async (_where, deviceIntent, expected) => {
+ mocks.catalog.projects = [{ id: 'local-clone' }]; mocks.catalog.clusterProjects = [linked]; mocks.catalogLoaded = true;
+ active.setProject('local-clone', 'repo');
+ Object.assign(active.current, { deviceIntent });
+ active.setDraft('for the project');
+
+ mocks.catalog.projects = []; mocks.catalog.clusterProjects = []; mocks.catalogIncomplete = true;
+ active.dropMissingProject();
+ expect(active.current).toMatchObject({ ...expected, draft: 'for the project' });
+});
 it('keeps a project that is still listed, and waits for the catalog before judging', async () => {
  mocks.catalog.projects = [{ id: 'local-clone' }]; mocks.catalog.clusterProjects = [linked]; mocks.catalogLoaded = true;
  active.setProject('local-clone', 'repo');
