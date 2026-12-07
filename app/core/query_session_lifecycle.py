@@ -320,6 +320,10 @@ async def stop_session_task(
                 and not _remote_confirmed and source in (USER_STOP_REASON, AGENT_STOP_REASON)) else {}),
             **({"remote_confirmed": True} if _remote_confirmed else {}),
         )
+        if (torn or {}).get("outcome") == provider_agent_supervisor.STOP_PENDING_OUTCOME:
+            from app.core.scoped_remote_stop import incomplete_text
+            return {"ok": False, "incomplete": True, "kind": "agent", "task_id": task_id,
+                    "detail": torn["detail"], "message": incomplete_text([torn])}
         own = task_registry.get_task(session_id, task_id)
         if record.parent_session_id != session_id and own is not None and own.get("status") == "running":
             # teardown_worker settles the root's row; this session's row too.

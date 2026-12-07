@@ -2095,6 +2095,15 @@ def _torn_down_error(reason: Optional[str], worker_session_id: str) -> str:
     return f"{head} Its partial transcript is in session {worker_session_id}."
 
 
+async def _retire_first_turn(worker_session_id: str, turn_id: str, reason: str) -> None:
+    """Drop a first turn inserted after its Stop; kill it if already claimed."""
+    from app.core import provider_agent_supervisor, turn_manager
+
+    if await asyncio.to_thread(turn_manager.remove_queued, turn_id) is None:
+        await provider_agent_supervisor._kill_worker_session(worker_session_id, reason=reason)
+        await provider_agent_supervisor.settle_killed_worker(worker_session_id, reason)
+
+
 def _stopped_before_start(worker_session_id: str, turn_id: Optional[str]) -> bool:
     """Whether a Stop or a removed queue chip cancelled this worker's start.
 
@@ -3253,10 +3262,8 @@ async def _dispatch_worker(
         # Emit the card BEFORE the turn is submitted so a submit failure still
         # renders as a failed worker rather than as silence.
         await feed.started()
-        # A Stop during the insert waits on this, then kills the turn it finds.
-        submitting = supervised.first_submit = asyncio.get_running_loop().create_future()
-        try:
-            worker_turn_id = None if supervised.torn_down else await turn_manager.submit_async(
+        if not supervised.torn_down:
+            insert = asyncio.ensure_future(turn_manager.submit_async(
                 worker_session_id,
                 WORKER_TURN_SOURCE,
                 prompt=prompt,
@@ -3272,18 +3279,26 @@ async def _dispatch_worker(
                 # the worker never depends on that fallback.
                 payload=worker_payload or None,
                 no_kick=True,  # Kicked below, only if no Stop came first.
-            )
-        finally:
-            submitting.set_result(None)
+            ))
+            # A Stop during the insert waits on the write itself, not on us.
+            supervised.first_submit = insert
+            try:
+                worker_turn_id = await asyncio.shield(insert)
+            except asyncio.CancelledError:
+                def _retire_late(done: asyncio.Future) -> None:  # The write outlives the cancel.
+                    from app.core.detached_tasks import spawn_detached
+
+                    if not done.cancelled() and done.exception() is None:
+                        spawn_detached(_retire_first_turn(worker_session_id, done.result(), "cancelled"))
+
+                insert.add_done_callback(_retire_late)
+                raise
         if supervised.torn_down:
-            # Stopped before or during the submit. Teardown kills the turn
-            # once the insert commits; this covers a teardown whose wait for
-            # it timed out. Both kills are guarded, so they never double up.
-            if worker_turn_id and await asyncio.to_thread(
-                    turn_manager.remove_queued, worker_turn_id) is None:
-                reason = supervised.torn_down_reason or "stopped"
-                await provider_agent_supervisor._kill_worker_session(worker_session_id, reason=reason)
-                await provider_agent_supervisor.settle_killed_worker(worker_session_id, reason)
+            # Stopped before or during the submit; a teardown still waiting on
+            # the insert may kill it too. Both kills are guarded.
+            if worker_turn_id:
+                await _retire_first_turn(worker_session_id, worker_turn_id,
+                                         supervised.torn_down_reason or "stopped")
             error = preview = _torn_down_error(supervised.torn_down_reason, worker_session_id)
             status = "killed"
             return WorkerOutcome(

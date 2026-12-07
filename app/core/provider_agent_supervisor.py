@@ -50,8 +50,12 @@ STOP_ALL_SUMMARY = "Stopped by user (stop all workers)"
 RATE_LIMITED_REASON = "provider_rate_limited"
 RATE_LIMITED_SUMMARY = "Provider rate limited — worker stopped"
 
-#: How long teardown waits for a first turn still being inserted.
+#: How long teardown waits for a first turn still being inserted; past it the
+#: Stop answers ``stop_pending`` and finishes once the insert lands.
 FIRST_SUBMIT_WAIT_SECONDS = 10.0
+STOP_PENDING_OUTCOME = "stop_pending"
+STOP_PENDING_DETAIL = ("Its first turn is still being saved. It is stopped as soon as the save "
+                       "finishes; Stop has not confirmed that yet.")
 
 #: Usage keys we sum for attribution. Anything else in a ``turn.completed``
 #: usage payload is carried through untouched on the per-worker row but is not
@@ -120,8 +124,9 @@ class WorkerRecord:
     #: there, so teardown never kills anything here: see
     #: :func:`_stop_remote_worker`.
     remote_device_id: Optional[str] = None
-    #: Resolved once the dispatcher's first-turn submit has returned or failed.
+    #: The dispatcher's first-turn insert, done once its write has ended.
     first_submit: Optional[asyncio.Future] = None
+    stop_deferred: bool = False
 
 
 # parent_session_id -> {worker_session_id: WorkerRecord}
@@ -634,6 +639,19 @@ async def teardown_worker(
     parent_session_id = record.parent_session_id
     record.torn_down = True
     record.torn_down_reason = reason
+    insert = record.first_submit
+    if not record.remote_device_id and insert is not None and not insert.done():
+        # Its turn is not findable to kill until the insert commits.
+        if not (await asyncio.wait({insert}, timeout=FIRST_SUBMIT_WAIT_SECONDS))[0]:
+            if not record.stop_deferred:
+                record.stop_deferred = True
+                from app.core.detached_tasks import spawn_detached
+                spawn_detached(_teardown_after_insert(record, insert, reason=reason,
+                                                      summary=summary, preview=preview))
+            return {"workerSessionId": record.worker_session_id, "taskId": record.task_id,
+                    "provider": record.provider_id, "model": record.model_id,
+                    "outcome": STOP_PENDING_OUTCOME, "incomplete": True,
+                    "detail": STOP_PENDING_DETAIL}
     if not record.remote_device_id:
         from app.core.task_registry import task_registry
 
@@ -655,13 +673,6 @@ async def teardown_worker(
         # waiting tool calls on its worker (remote_task_approvals).
         await _cancel_worker_prompts(record)
     else:
-        if record.first_submit is not None and not record.first_submit.done():
-            # Its turn is not findable to kill until the insert commits.
-            try:
-                await asyncio.wait_for(asyncio.shield(record.first_submit), FIRST_SUBMIT_WAIT_SECONDS)
-            except asyncio.TimeoutError:
-                logger.warning("ProviderAgent supervisor: first submit of %s still pending",
-                               record.worker_session_id)
         outcome = await _kill_worker_session(record.worker_session_id, reason=reason)
         # AFTER the kill, so the runtime has stopped appending to the event log
         # the flush reads, and BEFORE the registry row goes terminal, so the
@@ -720,6 +731,12 @@ async def teardown_worker(
     if detail:
         result["detail"] = detail
     return result
+
+
+async def _teardown_after_insert(record: WorkerRecord, insert: asyncio.Future, **kwargs: Any) -> None:
+    """A ``stop_pending`` teardown, finished once the first insert has ended."""
+    await asyncio.wait({insert})
+    await teardown_worker(record, **kwargs)
 
 
 async def _teardown(

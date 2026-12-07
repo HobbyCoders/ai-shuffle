@@ -1758,6 +1758,126 @@ class TestWorkerWakesItsCaller:
         assert turns_db.get_turn(seen["turn"])["state"] not in ("queued", "running"), seen
         task_registry.clear_session("parent-1")
 
+    @staticmethod
+    def _hold_the_real_insert(monkeypatch, seen):
+        """Hold the real first-turn insert on its thread until ``release``; the
+        real claim pass on this runner records any start in ``seen``."""
+        import threading
+        from app.core import session_runtime, turn_scheduler
+        from app.core import turn_manager as tm_mod
+        from app.core.config import settings
+        from app.db import turns as turns_db
+
+        inserting, release = threading.Event(), threading.Event()
+        real_blocking = tm_mod._submit_blocking
+
+        def blocking(*args, **kwargs):
+            inserting.set()
+            release.wait(5)
+            seen["turn"] = real_blocking(*args, **kwargs)
+            return seen["turn"]
+
+        async def execute(row):  # The scheduler's claim: the guarded start.
+            seen["started"] = turns_db.start_turn(row["id"], None, "runner-1") is not None
+
+        monkeypatch.setattr(type(settings), "effective_instance_id", property(lambda self: "runner-1"))
+        monkeypatch.setattr(tm_mod, "_submit_blocking", blocking)
+        monkeypatch.setattr(tm_mod, "_kick_hook", turn_scheduler.kick)
+        monkeypatch.setattr(session_runtime, "execute", execute)
+        return inserting, release
+
+    def test_a_stop_that_outwaits_the_first_insert_is_not_reported_done(
+        self, dispatch_env, monkeypatch
+    ):
+        """Stop's wait runs out while the insert is held: it must not answer ok.
+        The turn the insert then commits is claimed and still ends dead."""
+        from app.core import detached_tasks, turn_claim, turn_scheduler
+        from app.core import provider_agent_supervisor as sup
+        from app.core import turn_manager as tm_mod
+        from app.core.query_engine import stop_session_task
+        from app.core.task_registry import task_registry
+        from app.db import turns as turns_db
+
+        seen = {}
+        inserting, release = self._hold_the_real_insert(monkeypatch, seen)
+
+        async def submit(session_id, source, **kwargs):
+            insert = asyncio.ensure_future(_real_submit_async(session_id, source, **kwargs))
+            await asyncio.to_thread(inserting.wait, 5)
+            stop = asyncio.ensure_future(stop_session_task("parent-1", session_id))
+            await asyncio.wait({stop}, timeout=2)
+            seen["stop"] = stop.result() if stop.done() else "still waiting"
+            release.set()
+            turn = await insert
+            seen["claimed"] = await turn_claim.claim_once()
+            await asyncio.gather(*turn_scheduler._kick_tasks)
+            return turn
+
+        async def run():
+            outcome = await pa.dispatch_worker(
+                parent_session_id="parent-1", profile_id="default", provider_id="prov-openai",
+                model_id="gpt-5.5", prompt="do the thing", background=True,
+            )
+            await asyncio.gather(*detached_tasks._DETACHED_TASKS)
+            return outcome
+
+        monkeypatch.setattr(sup, "FIRST_SUBMIT_WAIT_SECONDS", 0.2)
+        monkeypatch.setattr(tm_mod, "submit_async", submit)
+
+        outcome = asyncio.run(run())
+
+        stop = seen["stop"]
+        assert stop["ok"] is False and stop["incomplete"], stop
+        assert stop["detail"] == sup.STOP_PENDING_DETAIL
+        assert seen["claimed"] == 1 and seen["started"]
+        assert outcome.killed and not outcome.ok
+        assert turns_db.get_turn(seen["turn"])["state"] not in ("queued", "running"), seen
+        assert task_registry.get_task("parent-1", outcome.session_id)["status"] == "killed"
+        assert sup.get_worker("parent-1", outcome.session_id) is None
+        task_registry.clear_session("parent-1")
+
+    def test_a_cancelled_dispatch_retires_the_first_turn_its_held_insert_commits(
+        self, dispatch_env, monkeypatch
+    ):
+        """The dispatch is cancelled while the insert is held. The write still
+        commits, and its turn is retired before the real claim pass can run it."""
+        from app.core import detached_tasks, turn_claim, turn_scheduler
+        from app.core import turn_manager as tm_mod
+        from app.core.task_registry import task_registry
+        from app.db import turns as turns_db
+
+        seen = {}
+        inserting, release = self._hold_the_real_insert(monkeypatch, seen)
+
+        async def submit(session_id, source, **kwargs):
+            seen["insert"] = asyncio.current_task()
+            return await _real_submit_async(session_id, source, **kwargs)
+
+        async def run():
+            job = asyncio.ensure_future(pa.dispatch_worker(
+                parent_session_id="parent-1", profile_id="default", provider_id="prov-openai",
+                model_id="gpt-5.5", prompt="do the thing", background=True,
+            ))
+            await asyncio.to_thread(inserting.wait, 5)
+            job.cancel()
+            await asyncio.wait({job})
+            release.set()
+            while "turn" not in seen:
+                await asyncio.sleep(0.01)
+            await asyncio.wait({seen["insert"]})
+            await asyncio.sleep(0)
+            await asyncio.gather(*detached_tasks._DETACHED_TASKS)
+            seen["claimed"] = await turn_claim.claim_once()
+            await asyncio.gather(*turn_scheduler._kick_tasks)
+
+        monkeypatch.setattr(tm_mod, "submit_async", submit)
+
+        asyncio.run(run())
+
+        assert "started" not in seen and seen["claimed"] == 0, seen
+        assert (turns_db.get_turn(seen["turn"]) or {}).get("state") not in ("queued", "running")
+        task_registry.clear_session("parent-1")
+
     def test_an_unstopped_first_turn_is_kicked_once_after_its_submit(
         self, dispatch_env, monkeypatch
     ):
