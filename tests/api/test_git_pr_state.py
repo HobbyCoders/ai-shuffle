@@ -15,10 +15,12 @@ resolved checkout, plus GitHub's lazy ``mergeable`` verdict. Coverage:
 * worktree_id / session_id precedence reaching the checkout resolver.
 """
 
+import sys
+import threading
 import time
 
 import pytest
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch, MagicMock
 
@@ -71,10 +73,12 @@ def _pr(number=7, url="https://github.com/o/r/pull/7", head="feat/x",
 def _clear_pr_cache():
     gitops._pr_state_cache.clear()
     gitops._pr_state_failures.clear()
+    gitops._pr_state_root_proofs.clear()
     yield
     _drain_refreshes()
     gitops._pr_state_cache.clear()
     gitops._pr_state_failures.clear()
+    gitops._pr_state_root_proofs.clear()
 
 
 @pytest.fixture
@@ -259,7 +263,8 @@ class TestStaleWhileRevalidate:
 
     @property
     def KEY(self):
-        return f"{gitops.get_working_dir_async.return_value}:feat/x"
+        wd = gitops.get_working_dir_async.return_value
+        return gitops._pr_state_cache_key(wd, "feat/x", gitops._checkout_identity(wd))
 
     def test_failed_refresh_serves_last_known_good_flagged_stale(
         self, pr_client, mock_github_service
@@ -369,6 +374,254 @@ class TestPrStateOffLoop:
             assert not (threads[name] & loop_thread), (
                 f"{name} ran on the event-loop thread"
             )
+
+
+class TestWarmLookupSkipsGitPool:
+    """A warm poll for an unchanged checkout answers while every GitPool worker
+    is busy with scans. A replaced, moved or deleted checkout goes back through
+    git, so it waits for the pool, and never gets the cached success."""
+
+    URL = "/api/v1/projects/p1/git/pr-state"
+    SAFETY_S = 30  # hang guard, never a latency budget
+
+    @staticmethod
+    @contextmanager
+    def _saturated_git_pool():
+        """Every GitPool worker blocked, with more scans queued behind them."""
+        from app.api import git_helpers
+
+        pool = git_helpers._git_executor
+        release = threading.Event()
+        running = threading.Semaphore(0)
+
+        def scan():
+            running.release()
+            release.wait()  # held until the test (or the finally below) releases it
+
+        futures = [pool.submit(scan) for _ in range(pool._max_workers + 2)]
+        try:
+            for _ in range(pool._max_workers):
+                assert running.acquire(timeout=TestWarmLookupSkipsGitPool.SAFETY_S)
+            yield release
+        finally:
+            release.set()
+            for future in futures:
+                future.result(timeout=TestWarmLookupSkipsGitPool.SAFETY_S)
+
+    @staticmethod
+    @contextmanager
+    def _git_pool_submissions():
+        """An event set when the handler hands a job to the GitPool."""
+        submitted = threading.Event()
+        real_run_git = gitops.run_git
+
+        async def run_git(fn, *args, **kwargs):
+            submitted.set()
+            return await real_run_git(fn, *args, **kwargs)
+
+        with patch.object(gitops, "run_git", run_git):
+            yield submitted
+
+    @staticmethod
+    def _get_in_thread(client, url):
+        box = {}
+        thread = threading.Thread(target=lambda: box.setdefault("resp", client.get(url)), daemon=True)
+        thread.start()
+        return thread, box
+
+    def _poll_on_busy_pool(self, client):
+        """One poll while every GitPool worker is busy. Returns the answer and
+        whether the poll queued a GitPool job (it is answered only once the
+        scans are released, so a queued poll is still running when seen)."""
+        with self._git_pool_submissions() as submitted, self._saturated_git_pool() as release:
+            thread, box = self._get_in_thread(client, self.URL)
+            deadline = time.monotonic() + self.SAFETY_S
+            while thread.is_alive() and not submitted.is_set():
+                assert time.monotonic() < deadline, "pr-state poll hung"
+                submitted.wait(0.01)
+            queued = submitted.is_set()
+            assert thread.is_alive() == queued
+            release.set()
+            thread.join(self.SAFETY_S)
+            assert not thread.is_alive(), "pr-state poll hung"
+        return box["resp"].json(), queued
+
+    @staticmethod
+    def _use_layout(pr_checkout, tmp_path, layout):
+        """The checkout to poll, laid out as *layout*, on branch feat/x."""
+        from tests.git_repo_helpers import git
+
+        if layout == "linked-worktree":
+            git(pr_checkout, "checkout", "-q", "-b", "other")
+            worktree = tmp_path / "wt"
+            git(pr_checkout, "worktree", "add", "-q", str(worktree), "feat/x")
+            gitops.get_working_dir_async.return_value = str(worktree)
+            return worktree
+        if layout == "separate-git-dir":
+            git(pr_checkout, "init", "-q", f"--separate-git-dir={tmp_path / 'meta'}")
+            assert (pr_checkout / ".git").is_file()
+        return pr_checkout
+
+    @pytest.mark.parametrize("layout", ["clone", "linked-worktree", "separate-git-dir"])
+    def test_warm_lookup_answers_while_the_pool_is_busy(
+        self, pr_client, pr_checkout, tmp_path, mock_git_service, mock_github_service, layout,
+    ):
+        self._use_layout(pr_checkout, tmp_path, layout)
+        first = pr_client.get(self.URL).json()  # git proves the root; the answer is cached
+        assert first["open_pr"]["number"] == 7
+        git_calls = (mock_git_service.get_current_branch.call_count, mock_git_service.is_git_repo.call_count)
+        forge_calls = mock_github_service.list_pulls.call_count
+
+        data, queued = self._poll_on_busy_pool(pr_client)
+        assert not queued, "a warm pr-state poll waited for the GitPool"
+        assert data["current_branch"] == "feat/x"
+        assert data["open_pr"]["number"] == 7
+        assert (mock_git_service.get_current_branch.call_count,
+                mock_git_service.is_git_repo.call_count) == git_calls
+        assert mock_github_service.list_pulls.call_count == forge_calls
+
+    def test_branch_switch_is_read_from_the_checkout(self, pr_client, pr_checkout):
+        from tests.git_repo_helpers import git
+
+        assert pr_client.get(self.URL).json()["current_branch"] == "feat/x"
+        git(pr_checkout, "checkout", "-q", "-b", "feat/y")
+        assert pr_client.get(self.URL).json()["current_branch"] == "feat/y"
+
+    @pytest.mark.parametrize("change", ["deleted", "moved", "plain-directory", "other-repository"])
+    def test_changed_checkout_never_gets_the_cached_success(
+        self, pr_client, pr_checkout, mock_github_service, change,
+    ):
+        import shutil
+        from app.core.git_service import git_service as real_git_service
+        from tests.git_repo_helpers import git, init_repo
+
+        with patch.object(gitops, "git_service", real_git_service):
+            first = pr_client.get(self.URL).json()
+            assert first["open_pr"]["number"] == 7
+            forge_calls = mock_github_service.list_pulls.call_count
+
+            if change == "deleted":
+                shutil.rmtree(pr_checkout)
+            else:
+                # The old directory stays alive elsewhere, so a new one at the
+                # path cannot reuse its inode.
+                pr_checkout.rename(pr_checkout.with_name("moved-away"))
+                if change == "plain-directory":
+                    pr_checkout.mkdir()
+                elif change == "other-repository":
+                    init_repo(pr_checkout)
+                    git(pr_checkout, "checkout", "-q", "-b", "feat/x")
+
+            mock_github_service.list_pulls.return_value = [_pr(number=8, url="https://github.com/o/r/pull/8")]
+            data, queued = self._poll_on_busy_pool(pr_client)
+
+        assert queued, "a changed checkout was answered without asking git"
+        if change == "other-repository":
+            # A root on the same branch name: answered by a fresh lookup.
+            assert data["current_branch"] == "feat/x"
+            assert data["open_pr"]["number"] == 8
+            assert mock_github_service.list_pulls.call_count > forge_calls
+        else:
+            assert data["current_branch"] is None
+            assert data["has_github"] is False
+            assert data["open_pr"] is None
+
+    @pytest.mark.parametrize("loss", ["unborn-branch-poll", "proof-evicted"])
+    def test_lost_proof_cannot_hand_the_old_answer_to_a_new_checkout(
+        self, pr_client, pr_checkout, mock_github_service, loss,
+    ):
+        """Answers are bound to the checkout that produced them, so a checkout
+        replaced while no proof was held cannot inherit them."""
+        from app.core.git_service import git_service as real_git_service
+        from tests.git_repo_helpers import git, init_repo
+
+        with patch.object(gitops, "git_service", real_git_service):
+            assert pr_client.get(self.URL).json()["open_pr"]["number"] == 7
+            if loss == "unborn-branch-poll":
+                git(pr_checkout, "checkout", "-q", "--orphan", "unborn")
+                assert pr_client.get(self.URL).json()["current_branch"] is None
+            else:
+                gitops._pr_state_root_proofs.clear()  # e.g. evicted at the size cap
+            pr_checkout.rename(pr_checkout.with_name("moved-away"))
+            init_repo(pr_checkout)
+            git(pr_checkout, "checkout", "-q", "-b", "feat/x")
+            mock_github_service.list_pulls.return_value = [_pr(number=8, url="https://github.com/o/r/pull/8")]
+            data = pr_client.get(self.URL).json()
+
+        assert data["current_branch"] == "feat/x"
+        assert data["open_pr"]["number"] == 8
+
+    @pytest.mark.parametrize("change", ["core-bare", "separate-git-dir-replaced"])
+    def test_change_behind_the_git_entry_goes_back_to_git(
+        self, pr_client, pr_checkout, tmp_path, mock_github_service, change,
+    ):
+        """The proof covers the metadata the ``.git`` entry resolves to and its
+        config, not only the entry itself."""
+        from app.core.git_service import git_service as real_git_service
+        from tests.git_repo_helpers import git, init_repo
+
+        if change == "separate-git-dir-replaced":
+            self._use_layout(pr_checkout, tmp_path, "separate-git-dir")
+        with patch.object(gitops, "git_service", real_git_service):
+            assert pr_client.get(self.URL).json()["open_pr"]["number"] == 7
+            if change == "core-bare":
+                git(pr_checkout, "config", "core.bare", "true")
+            else:
+                other = init_repo(tmp_path / "other")
+                git(other, "checkout", "-q", "-b", "feat/x")
+                (tmp_path / "meta").rename(tmp_path / "meta-old")
+                (other / ".git").rename(tmp_path / "meta")
+            mock_github_service.list_pulls.return_value = [_pr(number=8, url="https://github.com/o/r/pull/8")]
+            data, queued = self._poll_on_busy_pool(pr_client)
+
+        assert queued, "a changed repository was answered without asking git"
+        if change == "core-bare":
+            assert data["current_branch"] is None  # no longer a work tree
+            assert data["open_pr"] is None
+        else:
+            assert data["current_branch"] == "feat/x"
+            assert data["open_pr"]["number"] == 8  # a fresh lookup, not repo A's answer
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="symlinks and names ending in a space")
+    @pytest.mark.parametrize("change", ["symlinked-git-retargeted", "commondir-swapped", "trailing-space-gitdir"])
+    def test_metadata_git_now_resolves_to_never_gets_the_old_answer(
+        self, pr_client, pr_checkout, tmp_path, mock_github_service, change,
+    ):
+        """The proof follows the same resolver as git and the HEAD read; a
+        layout it cannot pin down (a symlinked ``.git``) caches nothing."""
+        from app.core.git_service import git_service as real_git_service
+        from tests.git_repo_helpers import git, init_repo
+
+        def other_metadata(name):
+            repo = init_repo(tmp_path / name)
+            git(repo, "checkout", "-q", "-b", "feat/x")
+            return repo / ".git"
+
+        dotgit = pr_checkout / ".git"
+        if change == "symlinked-git-retargeted":
+            dotgit.rename(tmp_path / "meta-a")
+            dotgit.symlink_to(tmp_path / "meta-a")
+        elif change == "trailing-space-gitdir":
+            dotgit.rename(tmp_path / "meta ")
+            dotgit.write_text(f"gitdir: {tmp_path / 'meta '}\n")
+            other_metadata("decoy").rename(tmp_path / "meta")  # the path without its space
+        with patch.object(gitops, "git_service", real_git_service):
+            assert pr_client.get(self.URL).json()["open_pr"]["number"] == 7
+            if change == "symlinked-git-retargeted":
+                assert not gitops._pr_state_cache, "an answer was cached with no checkout identity"
+                dotgit.unlink()
+                dotgit.symlink_to(other_metadata("b"))
+            elif change == "commondir-swapped":
+                (dotgit / "commondir").write_text(f"{other_metadata('b')}\n")
+            else:
+                (tmp_path / "meta ").rename(tmp_path / "meta-old")
+                other_metadata("b").rename(tmp_path / "meta ")
+            mock_github_service.list_pulls.return_value = [_pr(number=8, url="https://github.com/o/r/pull/8")]
+            data, queued = self._poll_on_busy_pool(pr_client)
+
+        assert queued, "a changed repository was answered without asking git"
+        assert data["current_branch"] == "feat/x"
+        assert data["open_pr"]["number"] == 8  # a fresh lookup, not repo A's answer
 
 
 @pytest.mark.parametrize('lookup', ['upstream', 'commit'])

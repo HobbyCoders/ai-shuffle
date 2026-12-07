@@ -23,7 +23,10 @@ generator helpers in ``git_ai`` directly.
 """
 
 import asyncio
+import hashlib
 import logging
+import os
+import stat
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -33,6 +36,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Depends, Request, status
 from pydantic import BaseModel, Field
 
+from app.core.git_branch_ops import _UNKNOWN as _HEAD_UNKNOWN, _head_branch_from_files, git_dirs
 from app.core.git_service import git_service
 from app.core.github_service import (
     GitHubCliError,
@@ -1227,8 +1231,9 @@ _PR_STATE_STALE_MAX_SECONDS = 300.0
 # The same lookup failure is logged at WARNING once per this long per branch.
 _PR_STATE_FAILURE_LOG_SECONDS = 3600.0
 
-# key ("<working_dir>:<branch>") -> response dict. Bounded + thread-safe; the
-# entries survive expiry so they can be served while (or after) a refresh fails.
+# key ("<working_dir>:<branch>:<checkout identity>", see _pr_state_cache_key)
+# -> response dict. Bounded + thread-safe; the entries survive expiry so they
+# can be served while (or after) a refresh fails.
 _pr_state_cache = TTLCache(
     ttl=_PR_STATE_TTL_SECONDS, max_entries=128, name="pr-state"
 )
@@ -1238,6 +1243,112 @@ _pr_state_cache = TTLCache(
 _pr_state_failures = TTLCache(
     ttl=_PR_STATE_FAILURE_LOG_SECONDS, max_entries=256, name="pr-state-failures"
 )
+# working_dir -> checkout identity (see _checkout_identity) when git last
+# confirmed that path is a repository root. While the identity is unchanged,
+# polls read the branch from HEAD's files instead of queueing two git jobs
+# behind status/branch scans on the shared GitPool. Expiry re-asks git now and
+# then, which also catches what an identity cannot see (a config include).
+_pr_state_root_proofs = TTLCache(
+    ttl=_PR_STATE_STALE_MAX_SECONDS, max_entries=256, name="pr-state-root-proofs"
+)
+_UNPROVEN = object()
+
+
+def _file_fingerprint(path: str) -> Optional[tuple]:
+    """Device, inode, size and mtime of *path*; None when it is missing."""
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return None
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def _checkout_identity(working_dir: str) -> Optional[tuple]:
+    """What a replaced, moved or deleted checkout cannot keep.
+
+    Its path; the device/inode of the directory, of its ``.git`` entry and of
+    the gitdir and common dir that entry resolves to (:func:`git_dirs`, the
+    resolver HEAD is read through); a ``.git`` pointer file's size and mtime;
+    and the fingerprint of the config files that decide whether it is a
+    repository root (core.bare, core.worktree). None when any of that cannot
+    be read (a layout git_dirs leaves to git, a missing config, no stable
+    inode): such a checkout has nothing to bind a cached answer to.
+    """
+    dirs = git_dirs(working_dir)
+    if dirs is None:
+        return None
+    gitdir, commondir = dirs
+    try:
+        root = os.stat(working_dir)
+        dotgit = os.lstat(os.path.join(working_dir, ".git"))
+        metadata = (os.stat(gitdir), os.stat(commondir))
+        config = _file_fingerprint(os.path.join(commondir, "config"))
+        worktree_config = _file_fingerprint(os.path.join(gitdir, "config.worktree"))
+    except OSError:
+        return None
+    inodes = (root, dotgit, *metadata)
+    if config is None or not all(st.st_ino for st in inodes):
+        return None
+    # A .git directory's own mtime moves with every lock file; a pointer's does not.
+    pointer = (dotgit.st_size, dotgit.st_mtime_ns) if stat.S_ISREG(dotgit.st_mode) else None
+    return (os.path.realpath(working_dir), dotgit.st_mode, pointer,
+            *((st.st_dev, st.st_ino) for st in inodes), config, worktree_config)
+
+
+def _pr_state_cache_key(working_dir: str, branch: str, identity: Optional[tuple],
+                        session_id: Optional[str] = None) -> str:
+    """Key for what is known about *branch* of the checkout with *identity*.
+
+    Binding answers to the identity that produced them means no checkout that
+    later appears at the same path, on the same branch name, can be served
+    them, whether or not a proof saw the change. Without an identity no answer
+    is cached at all: the ``"-"`` key only de-duplicates failure logs. A branch
+    name cannot contain ``:``, and ``"<working_dir>:"`` stays the per-checkout
+    prefix.
+    """
+    token = (
+        hashlib.blake2b(repr(identity).encode(), digest_size=8).hexdigest()
+        if identity is not None else "-"
+    )
+    return f"{working_dir}:{branch}:{token}" + (f":session:{session_id}" if session_id else "")
+
+
+def _proven_checkout_branch(working_dir: str) -> Any:
+    """``(branch, identity)`` (branch None when detached) for a checkout
+    whose repository root git confirmed and whose identity is unchanged since;
+    ``_UNPROVEN`` when there is no such proof (or HEAD needs git to read).
+
+    Blocking file reads only, no subprocess and no GitPool slot.
+    """
+    proof = _pr_state_root_proofs.get(working_dir)
+    if proof is None:
+        return _UNPROVEN
+    identity = _checkout_identity(working_dir)
+    if identity != proof:
+        return _UNPROVEN
+    branch = _head_branch_from_files(working_dir)
+    return _UNPROVEN if branch is _HEAD_UNKNOWN else (branch, identity)
+
+
+def _prove_checkout_branch(working_dir: str) -> tuple:
+    """``(branch, identity)``, branch None unless *working_dir* is a
+    repository root, in one GitPool job; a confirmed root is remembered for
+    :func:`_proven_checkout_branch`.
+
+    The identity is taken before git runs, so a checkout replaced meanwhile
+    leaves a proof and answers bound to an identity it no longer has, rather
+    than the newcomer's.
+    """
+    identity = _checkout_identity(working_dir)
+    branch = git_service.get_current_branch(working_dir)
+    if not branch or not git_service.is_git_repo(working_dir):
+        _pr_state_root_proofs.invalidate(working_dir)
+        return None, None
+    if identity is None:
+        _pr_state_root_proofs.invalidate(working_dir)
+    else:
+        _pr_state_root_proofs.set(working_dir, identity)
+    return branch, identity
 
 
 def _invalidate_pr_state_cache(working_dir: Optional[str] = None) -> None:
@@ -1245,7 +1356,7 @@ def _invalidate_pr_state_cache(working_dir: Optional[str] = None) -> None:
 
     With *working_dir*, only that checkout's entries are dropped (keys are
     ``"<working_dir>:<branch>"``, so this matches on the prefix); without it,
-    everything.
+    everything. The checkout's repository-root proof goes too.
     """
     global _pr_state_generation
     _pr_state_generation += 1
@@ -1253,10 +1364,12 @@ def _invalidate_pr_state_cache(working_dir: Optional[str] = None) -> None:
     if working_dir is None:
         _pr_state_cache.invalidate()
         _pr_state_failures.invalidate()
+        _pr_state_root_proofs.invalidate()
     else:
         prefix = f"{working_dir}:"
         _pr_state_cache.invalidate_where(lambda k: str(k).startswith(prefix))
         _pr_state_failures.invalidate_where(lambda k: str(k).startswith(prefix))
+        _pr_state_root_proofs.invalidate(working_dir)
 
 
 def _stale_pr_state(cache_key: str) -> Optional[Dict[str, Any]]:
@@ -1345,12 +1458,26 @@ async def get_pr_state(
     working_dir = await get_working_dir_async(project_id, worktree_id, session_id)
 
     # Branch identity does not require status/diff/index traversal. In
-    # particular, a cache hit must not queue behind full repository scans.
-    branch = await run_git(git_service.get_current_branch, working_dir)
-    if not branch or not await run_git(git_service.is_git_repo, working_dir):
+    # particular, a cache hit must not queue behind full repository scans: a
+    # checkout already proven to be a repository root is read from its files
+    # off the GitPool; anything else is one GitPool job (branch + root check).
+    proven = await asyncio.to_thread(_proven_checkout_branch, working_dir)
+    if proven is _UNPROVEN:
+        proven = await run_git(_prove_checkout_branch, working_dir)
+    branch, identity = proven
+    if not branch:
         return PrStateResponse(current_branch=None, has_github=False, open_pr=None)
 
-    cache_key = f"{working_dir}:{branch}" + (f":session:{session_id}" if session_id else "")
+    cache_key = _pr_state_cache_key(working_dir, branch, identity, session_id)
+    if identity is None:
+        # Nothing to bind an answer to (a layout git judges every time): no
+        # cached answer is read, stored or shared; every poll looks up afresh.
+        answer = await _read_pr_state(working_dir, branch, cache_key, project_id,
+                                      _pr_state_generation, session_id, cacheable=False)
+        if session_id and answer.has_github:
+            schedule_session_pr_reconcile(session_id)
+        return answer
+
     entry = _pr_state_cache.peek(cache_key)
     if entry is not None and entry.age() <= _PR_STATE_STALE_MAX_SECONDS:
         cached = dict(entry.value)
@@ -1372,7 +1499,9 @@ async def get_pr_state(
 
 
 async def _read_pr_state(working_dir: str, branch: str, cache_key: str, project_id: str, generation: int,
-                         session_id: Optional[str] = None):
+                         session_id: Optional[str] = None, cacheable: bool = True):
+    # cacheable=False: answers are neither read from nor written to the cache;
+    # *cache_key* then only de-duplicates failure logs.
     # Base shape when there's nothing to say about GitHub.
     result: Dict[str, Any] = {
         "current_branch": branch,
@@ -1449,7 +1578,7 @@ async def _read_pr_state(working_dir: str, branch: str, cache_key: str, project_
         result["has_github"] = False
         lookup_ok = False
 
-    if lookup_ok and signed_out and _stale_pr_state(cache_key) is not None:
+    if lookup_ok and signed_out and cacheable and _stale_pr_state(cache_key) is not None:
         # "Not signed in" is also what a timed-out ``gh auth status`` reports,
         # so a known answer is kept, flagged stale, rather than dropped. A
         # sign-in or sign-out through the app clears it at once.
@@ -1462,14 +1591,13 @@ async def _read_pr_state(working_dir: str, branch: str, cache_key: str, project_
         # Only a complete, authoritative answer is cached. "No remote" / "not
         # signed in" stay uncached so they cost nothing to correct, and "no
         # remote" evicts an older answer, which polls would otherwise serve.
-        if not result["has_github"]:
-            if current:
-                _pr_state_cache.invalidate(cache_key)
-        else:
-            # A create/merge may invalidate while gh is running. An older
-            # flight may answer its waiters, but must not repopulate the cache.
-            if current:
+        # A create/merge may invalidate while gh is running. An older flight
+        # may answer its waiters, but must not repopulate the cache.
+        if cacheable and current:
+            if result["has_github"]:
                 _pr_state_cache.set(cache_key, dict(result))
+            else:
+                _pr_state_cache.invalidate(cache_key)
         return PrStateResponse(**result)
 
     # --- failed refresh: never cache, serve the last good value if we have one
@@ -1479,7 +1607,7 @@ async def _read_pr_state(working_dir: str, branch: str, cache_key: str, project_
         # Superseded by a push/merge/PR creation: a newer lookup decides.
         logger.debug(failure)
     result["pr_lookup_failed"] = True
-    stale = _stale_pr_state(cache_key)
+    stale = _stale_pr_state(cache_key) if cacheable else None
     if stale is not None:
         result["open_pr"] = stale.get("open_pr")
         result["merged_head_sha"] = stale.get("merged_head_sha")
