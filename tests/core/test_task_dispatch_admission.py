@@ -171,7 +171,9 @@ async def test_reservation_is_released_when_a_dispatch_dies(agents, monkeypatch)
             {"agent": "helper", "prompt": "go", "mode": "background"}
         )
 
-    assert payload["ok"] is False
+    # The receipt returns before the worker starts; its failure lands on the
+    # task afterwards, and the reservation must still be freed.
+    assert payload["ok"] is True
     for _ in range(50):
         await asyncio.sleep(0.01)
         if not td._PENDING_ADMISSIONS:
@@ -248,8 +250,7 @@ async def test_native_workers_are_admitted_with_many_subprocess_sessions(
         started.append(kwargs["worker_session_id"])
         return WorkerOutcome(ok=True, session_id=kwargs["worker_session_id"])
 
-    with patch("app.core.provider_agent.dispatch_worker", side_effect=fake_worker), \
-         patch.object(td, "_await_worker_registration", return_value=None):
+    with patch("app.core.provider_agent.dispatch_worker", side_effect=fake_worker):
         payloads = [
             await _dispatch(
                 {"agent": "gpt-helper", "prompt": f"go {i}", "mode": "background"}
@@ -353,8 +354,7 @@ async def test_per_parent_fanout_limit_counts_unregistered_dispatches(
         await running.wait()
         return WorkerOutcome(ok=True, session_id=kwargs["worker_session_id"])
 
-    with patch("app.core.provider_agent.dispatch_worker", side_effect=fake_worker), \
-         patch.object(td, "_await_worker_registration", return_value=None):
+    with patch("app.core.provider_agent.dispatch_worker", side_effect=fake_worker):
         first, second = await asyncio.gather(
             _dispatch({"agent": "gpt-helper", "prompt": "a", "mode": "background"}),
             _dispatch({"agent": "gpt-helper", "prompt": "b", "mode": "background"}),

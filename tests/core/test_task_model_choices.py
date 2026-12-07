@@ -2,6 +2,8 @@
 persisted list, checked at dispatch. A model other than the agent's own runs
 only when the user asked for it; here the user's message names the models
 (test_model_override.py covers the owner prompt)."""
+import asyncio
+
 import pytest
 
 from app.core import agent_provider_models as apm, task_dispatch as td
@@ -33,6 +35,11 @@ def lane(mock_db, monkeypatch, tmp_path):
 
     monkeypatch.setattr("app.core.provider_agent.dispatch_worker", worker)
     return db, seen
+
+
+async def _started():
+    """A background receipt returns before its worker starts; let it start."""
+    await asyncio.gather(*list(td._BACKGROUND_TASKS), return_exceptions=True)
 
 
 def _user_says(session_id, text):
@@ -81,6 +88,7 @@ async def test_dispatch_uses_choice_or_default(lane, model, expected):
         caller_session_id="parent", caller_provider_id="lane",
     )
     assert result["ok"], result
+    await _started()
     assert seen[0]["model_id"] == expected
     assert seen[0]["provider_id"] == "lane"
 
@@ -121,6 +129,7 @@ async def test_owner_named_override_may_move_away_from_pinned_provider(lane):
             caller_session_id="parent", caller_provider_id="lane",
         )
         assert result["ok"] is ok, result
+    await _started()
     assert [(s["provider_id"], s["model_id"]) for s in seen] == [
         ("lane", "sol"), ("other", "other-choice")]
 
@@ -156,5 +165,6 @@ async def test_file_agent_choice_keeps_callers_provider(lane):
         caller_session_id="parent", caller_provider_id="lane", agent_registry=registry,
     )
     assert result["ok"], result
+    await _started()
     assert seen[0]["model_id"] == "sol"
     assert seen[0]["provider_id"] == "lane"

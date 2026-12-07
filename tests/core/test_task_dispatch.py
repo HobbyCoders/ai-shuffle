@@ -441,36 +441,174 @@ def test_cross_provider_assignment_pins_the_worker(agents, monkeypatch):
 # ─── modes ───────────────────────────────────────────────────────────────────
 
 
-def test_background_registration_failure_is_not_returned_as_a_receipt(agents):
-    _mk_session(agents, "s-bg-fail", "root-agent")
+async def _background_dispatch(session_id, fake_worker, *, then=None):
+    """Dispatch one background Task; return (receipt, seconds, wake mock).
 
-    async def fake_worker(**kwargs):
-        return WorkerOutcome(
-            ok=False,
-            session_id=kwargs["worker_session_id"],
-            error="could not create worker",
+    ``then(receipt)`` runs right after the receipt, with the stubs still in
+    place; the detached dispatch is then awaited, so its effects on the task
+    registry and the caller's wake can be read.
+    """
+    import time
+    from unittest.mock import AsyncMock
+
+    wake = AsyncMock()
+    with patch("app.core.provider_agent.dispatch_worker", side_effect=fake_worker), \
+         patch("app.core.turn_scheduler.on_task_terminal", wake):
+        started = time.monotonic()
+        payload = await _dispatch(
+            {"agent": "helper", "prompt": "go", "mode": "background"}, session_id,
+        )
+        elapsed = time.monotonic() - started
+        if then is not None:
+            await then(payload)
+        await asyncio.gather(*list(td._BACKGROUND_TASKS), return_exceptions=True)
+    return payload, elapsed, wake
+
+
+def test_background_receipt_returns_while_the_worker_is_still_starting(agents):
+    """The receipt no longer waits out a registration grace: it returns while
+    the worker is still preparing, and its row says ``starting``."""
+    from app.core.task_registry import task_registry
+
+    _mk_session(agents, "s-bg-start", "root-agent")
+    release = asyncio.Event()
+
+    async def slow_start(**kwargs):
+        await release.wait()  # A checkout that takes its time.
+        return WorkerOutcome(ok=True, session_id=kwargs["worker_session_id"], report="x")
+
+    seen = {}
+
+    async def then(payload):
+        seen["row"] = dict(task_registry.get_task("s-bg-start", payload["task_id"]))
+        seen["pending"] = [t for t in td._BACKGROUND_TASKS if not t.done()]
+        release.set()
+
+    payload, elapsed, wake = asyncio.run(
+        _background_dispatch("s-bg-start", slow_start, then=then)
+    )
+    row, pending = seen["row"], seen["pending"]
+
+    assert payload["ok"] is True and payload["phase"] == "starting"
+    assert elapsed < 1.0, elapsed  # The old grace held it up to 5 s.
+    assert pending, "the worker had not finished starting when the receipt returned"
+    assert row["status"] == "running" and row["phase"] == "starting"
+    assert task_registry.is_own_background_task("s-bg-start", payload["task_id"])
+
+
+def test_registration_moves_the_starting_row_to_registered(agents):
+    from app.core.config import settings
+    from app.core.task_registry import task_registry
+
+    _mk_session(agents, "s-bg-reg", "root-agent")
+    phases = []
+
+    async def registers(**kwargs):
+        worker_id = kwargs["worker_session_id"]
+        # What ``dispatch_worker`` does once the worker session exists.
+        task_registry.start_task(
+            kwargs["parent_session_id"], worker_id, "agent", "w", tool_use_id=worker_id,
+        )
+        phases.append(task_registry.get_task("s-bg-reg", worker_id)["phase"])
+        task_registry.complete_task(kwargs["parent_session_id"], worker_id, "error")
+        return WorkerOutcome(ok=False, session_id=worker_id, error="boom after start")
+
+    with patch.object(settings, "task_worker_start_retries", 0):
+        payload, _elapsed, wake = asyncio.run(_background_dispatch("s-bg-reg", registers))
+
+    assert phases == ["registered"]
+    row = task_registry.get_task("s-bg-reg", payload["task_id"])
+    assert row["status"] == "error" and row["phase"] == "registered"
+    # A registered worker's own ``finally`` owns its wake; nothing doubles it.
+    wake.assert_not_awaited()
+
+
+def test_start_failure_after_receipt_settles_the_task_and_wakes_the_caller(agents):
+    """What the grace used to catch now reaches the caller as a failed task."""
+    from app.core.config import settings
+    from app.core.task_registry import task_registry
+
+    _mk_session(agents, "s-bg-fail", "root-agent")
+    calls = []
+
+    async def never_registers(**kwargs):
+        calls.append(kwargs["worker_session_id"])
+        return WorkerOutcome(ok=False, session_id="", error="could not create worker")
+
+    with patch.object(settings, "task_worker_start_retries", 0):
+        payload, _elapsed, wake = asyncio.run(
+            _background_dispatch("s-bg-fail", never_registers)
         )
 
-    with patch("app.core.provider_agent.dispatch_worker", side_effect=fake_worker):
-        payload = asyncio.run(_dispatch(
-            {"agent": "helper", "prompt": "go", "mode": "background"},
-            "s-bg-fail",
-        ))
+    assert payload["ok"] is True
+    task_id = payload["task_id"]
+    assert calls == [task_id]  # One worker, never a second dispatch.
+    row = task_registry.get_task("s-bg-fail", task_id)
+    assert row["status"] == "error" and "could not create worker" in row["summary"]
+    wake.assert_awaited_once()
+    session_id, frame = wake.await_args.args
+    assert session_id == "s-bg-fail"
+    assert frame["task_id"] == task_id and frame["status"] == "error"
+    assert "could not create worker" in frame["summary"]
 
-    assert payload["ok"] is False
-    assert payload["error"] == "could not create worker"
-    assert "task_id" not in payload
+
+def test_retried_start_failure_wakes_once_for_the_final_attempt(agents):
+    from app.core.config import settings
+    from app.core.task_registry import task_registry
+
+    _mk_session(agents, "s-bg-retry", "root-agent")
+    calls = []
+
+    async def never_registers(**kwargs):
+        calls.append(kwargs["worker_session_id"])
+        return WorkerOutcome(ok=False, session_id="", error="connection reset")
+
+    with patch.object(settings, "task_worker_start_retries", 1), \
+         patch.object(td, "_retry_backoff", return_value=0.0):
+        payload, _elapsed, wake = asyncio.run(
+            _background_dispatch("s-bg-retry", never_registers)
+        )
+
+    assert len(calls) == 2 and calls[0] == payload["task_id"] and calls[1] != calls[0]
+    first = task_registry.get_task("s-bg-retry", calls[0])
+    retry = task_registry.get_task("s-bg-retry", calls[1])
+    assert first["status"] == "error" and retry["status"] == "error"
+    assert retry["phase"] == "starting"  # The re-dispatch was visible too.
+    wake.assert_awaited_once()
+    assert wake.await_args.args[1]["task_id"] == calls[1]
+
+
+@pytest.mark.parametrize("mid_start", [False, True], ids=["before-first-step", "mid-start"])
+def test_stopped_start_settles_killed_without_a_wake(agents, mid_start):
+    from app.core.task_registry import task_registry
+
+    _mk_session(agents, "s-bg-stop", "root-agent")
+    entered = asyncio.Event() if mid_start else None
+
+    async def hangs(**kwargs):
+        entered.set()
+        await asyncio.Event().wait()
+
+    async def stop(_payload):
+        if entered is not None:
+            await entered.wait()
+        for job in [t for t in td._BACKGROUND_TASKS if not t.done()]:
+            job.cancel()
+
+    payload, _elapsed, wake = asyncio.run(
+        _background_dispatch("s-bg-stop", hangs, then=stop)
+    )
+
+    row = task_registry.get_task("s-bg-stop", payload["task_id"])
+    assert row["status"] == "killed"
+    wake.assert_not_awaited()
 
 
 # ─── default mode is per-target: read-only runs background ───────────────
 
 
 def _dispatch_watching_mode(args, session_id, **kw):
-    """Dispatch with a stubbed worker, returning (payload, worker kwargs).
-
-    ``_await_worker_registration`` is stubbed out so the background branch does
-    not wait on a DB row that no fake worker ever writes.
-    """
+    """Dispatch with a stubbed worker, returning (payload, worker kwargs)."""
     seen = {}
 
     async def fake_worker(**kwargs):
@@ -478,8 +616,7 @@ def _dispatch_watching_mode(args, session_id, **kw):
         return WorkerOutcome(ok=True, session_id="w-mode", report="done")
 
     async def run():
-        with patch("app.core.provider_agent.dispatch_worker", side_effect=fake_worker), \
-             patch.object(td, "_await_worker_registration", return_value=True):
+        with patch("app.core.provider_agent.dispatch_worker", side_effect=fake_worker):
             return await td.dispatch_task_tool(
                 args, caller_session_id=session_id, **kw
             )
@@ -628,6 +765,8 @@ async def test_no_project_task_resolves_registered_project_before_dispatch(agent
     monkeypatch.setattr(provider_agent, "dispatch_worker", worker)
     result = await td.dispatch_task_tool({"agent": "helper", "prompt": "Work", "project": "Target"}, caller_session_id="coordinator")
     assert result["ok"], result
+    # The background receipt returns before the worker starts; let it start.
+    await asyncio.gather(*list(td._BACKGROUND_TASKS), return_exceptions=True)
     assert seen["project_override"] == project["id"]
     assert seen["parent_session_id"] == "coordinator"
 
@@ -657,6 +796,7 @@ async def test_no_project_code_task_needs_a_project_only_under_the_ceiling(
         assert seen == []
     else:
         assert result["ok"], result
+        await asyncio.gather(*list(td._BACKGROUND_TASKS), return_exceptions=True)
         assert len(seen) == 1 and seen[0].get("project_override") is None
 
 
@@ -1056,8 +1196,7 @@ def test_task_receipt_names_no_tool_the_caller_may_lack(agents):
         return WorkerOutcome(ok=True, session_id="w-receipt", report="done")
 
     async def run():
-        with patch("app.core.provider_agent.dispatch_worker", side_effect=fake_worker), \
-             patch.object(td, "_await_worker_registration", return_value=True):
+        with patch("app.core.provider_agent.dispatch_worker", side_effect=fake_worker):
             return await tools["Task"].handler({"agent": "explorer", "prompt": "go"})
 
     payload = _envelope(asyncio.run(run()))

@@ -474,7 +474,6 @@ async def test_swarm_worker_of_a_chat_starts_in_the_chats_mode(chat_parent, monk
                         ("dispatch_worker", dispatch_without_run)):
         monkeypatch.setattr(pa, name, value)
     monkeypatch.setattr("app.core.turn_scheduler.on_task_terminal", AsyncMock())
-    monkeypatch.setattr(task_dispatch, "_await_worker_registration", AsyncMock(return_value=True))
     monkeypatch.setattr(swarm, "persist", AsyncMock())
     swarm.coordinators.pop(parent, None)
     ctx = ToolCtx(extra={"task_dispatch": task_dispatch.make_fluid_dispatcher(parent),

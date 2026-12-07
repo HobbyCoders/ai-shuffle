@@ -866,7 +866,6 @@ async def test_spoken_model_through_real_swarm(world, monkeypatch, wording, expe
         monkeypatch.setattr(swarm, name, {})
     monkeypatch.setattr(swarm, "persist", AsyncMock())
     monkeypatch.setattr(turn_scheduler, "on_task_terminal", AsyncMock())
-    monkeypatch.setattr(td, "_await_worker_registration", AsyncMock(return_value=True))
 
     async def worker(**kwargs):
         seen.append(kwargs)

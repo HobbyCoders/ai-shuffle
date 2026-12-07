@@ -252,6 +252,8 @@ async def test_cancelled_sibling_launch_does_not_authorize_cancelling_actual_cal
     finally:
         current_launch.reset(token)
     assert not result.is_error, result.text
+    # The background receipt returns before the worker starts; let it start.
+    await asyncio.gather(*list(task_dispatch._BACKGROUND_TASKS), return_exceptions=True)
     worker.assert_awaited_once()
     assert worker.await_args.kwargs["parent_session_id"] == "swarm-parent"
     assert worker.await_args.kwargs["context_session_id"] == "nested-sibling"

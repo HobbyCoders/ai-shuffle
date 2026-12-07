@@ -288,7 +288,6 @@ async def test_native_family_only_on_each_orchestration_surface(chats, monkeypat
             monkeypatch.setattr(swarm, name, {})
         monkeypatch.setattr(swarm, "persist", AsyncMock())
         monkeypatch.setattr(turn_scheduler, "on_task_terminal", AsyncMock())
-        monkeypatch.setattr(task_dispatch, "_await_worker_registration", AsyncMock(return_value=True))
         async def worker(**kwargs):
             seen.append(kwargs)
             wid = kwargs["worker_session_id"]

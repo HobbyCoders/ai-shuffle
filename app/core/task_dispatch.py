@@ -948,14 +948,38 @@ async def _dispatch_worker_with_retries(
 
     owner = kwargs.get("context_session_id") or parent_session_id or ""
     held: List[str] = []
+    # The attempt running now. A background attempt that ends before its
+    # worker registered leaves only its ``phase="starting"`` rows; the final
+    # one is settled here as the failed task (and its caller woken) before
+    # the retry hold is released.
+    current: List[Dict[str, Any]] = [kwargs]
     try:
-        return await _dispatch_attempts(
+        outcome = await _dispatch_attempts(
             kwargs=kwargs, background=background, lane=lane,
             provider_id=provider_id, parent_session_id=parent_session_id,
             dispatcher=dispatcher, overall_deadline=overall_deadline,
             stop_generation=stop_generation, sync_handoff=sync_handoff,
-            retry_hold=(owner, held),
+            retry_hold=(owner, held), current_attempt=current,
         )
+    except asyncio.CancelledError:
+        if background:  # A Stop: settled like a stopped worker, no wake.
+            await _settle_unstarted(
+                current[0], "killed", "The Task dispatch was stopped.", wake=False,
+            )
+        raise
+    except Exception as exc:
+        if background:
+            await _settle_unstarted(
+                current[0], "error", f"The worker failed to start: {exc}", wake=True,
+            )
+        raise
+    else:
+        if background and not outcome.ok:
+            await _settle_unstarted(
+                current[0], "killed" if outcome.killed else "error",
+                outcome.error, wake=not outcome.killed,
+            )
+        return outcome
     finally:
         while held:
             provider_agent.release_pending_retry(owner, held.pop())
@@ -973,6 +997,7 @@ async def _dispatch_attempts(
     stop_generation: Optional[int] = None,
     sync_handoff: Any = None,
     retry_hold: Tuple[str, List[str]] = ("", []),
+    current_attempt: Optional[List[Dict[str, Any]]] = None,
 ):
     """The attempt loop behind :func:`_dispatch_worker_with_retries`.
 
@@ -1041,6 +1066,12 @@ async def _dispatch_attempts(
 
     while True:
         worker_id = attempt_kwargs["worker_session_id"]
+        if current_attempt is not None:
+            current_attempt[0] = attempt_kwargs
+        if background and worker_id != kwargs.get("worker_session_id"):
+            # A re-dispatch is visible as starting too, so a retry that fails
+            # before registering still settles as a failed task.
+            _open_starting_row(attempt_kwargs)
         if stopped():
             return cancelled_outcome(worker_id)
         if overall_deadline is not None:
@@ -1111,6 +1142,12 @@ async def _dispatch_attempts(
             if _unwaitable_rate_wait(status, outcome, backoff_cap) is not None:
                 return _waited_out_worded(outcome, used["rate"])
             return _with_retry_time(_capacity_worded(outcome, used["rate"]))
+
+        if background:
+            # An attempt that never registered has only its starting rows:
+            # settle them quietly, as a registered attempt's ``finally`` does
+            # when ``_will_retry`` takes its chip and wake.
+            await _settle_unstarted(attempt_kwargs, "error", outcome.error, wake=False)
 
         # Until the retry runs, the failed attempt's row is terminal and the
         # retry's does not exist: hold the owner's wait, or a worker parked on
@@ -2231,6 +2268,11 @@ async def _dispatch_task_tool(
         }
 
     if mode == "background":
+        # The receipt does not wait for the worker to register: its rows open
+        # now as ``phase="starting"``, and a start that fails before the
+        # worker registers settles them as a failed task and wakes the caller
+        # (``_dispatch_worker_with_retries``), like any failed worker.
+        _open_starting_row(kwargs)
         task = asyncio.create_task(
             _dispatch_worker_with_retries(
                 kwargs=kwargs,
@@ -2252,30 +2294,13 @@ async def _dispatch_task_tool(
         # got that far. (The retry wrapper releases each attempt's own
         # reservation; this is the belt for the first one.)
         task.add_done_callback(lambda _t, _w=worker_id: _release_admission(_w))
-        registered = await _await_worker_registration(
-            root_session_id, worker_id, task=task
-        )
-        if not registered and task.done():
-            try:
-                early = task.result()
-            except (asyncio.CancelledError, Exception) as exc:  # noqa: BLE001
-                return {
-                    "ok": False,
-                    "error": f"Background worker failed during registration: {exc}",
-                }
-            if not early.ok:
-                return {
-                    "ok": False,
-                    "error": early.error or "Background worker failed to start.",
-                    "worker_session_id": worker_id,
-                }
-        elif not registered:
-            logger.warning(
-                "task_dispatch: worker %s did not register within the spawn "
-                "grace period; returning its durable id while the host-owned "
-                "dispatch continues",
-                worker_id,
+        # A Stop that cancels the dispatch before its first step never reaches
+        # the wrapper's own settle: close the starting rows here (no wake).
+        task.add_done_callback(
+            lambda t, _k=kwargs: t.cancelled() and _close_unstarted(
+                _k, "killed", "The Task dispatch was stopped.", notify=False,
             )
+        )
         # PARK-FIRST wording, mirroring the Monitor receipt
         # (``monitor_spawn.monitor_receipt_text``): a "continue useful work"
         # phrasing invites the parent to re-derive the worker's entire brief.
@@ -2301,6 +2326,9 @@ async def _dispatch_task_tool(
             "task_id": worker_id,
             "worker_session_id": worker_id,
             "description": label,
+            # Still preparing its checkout and session; the task list shows
+            # ``phase`` move to "registered" once the worker exists.
+            "phase": "starting",
         }
         if queued_seconds >= 1.0:
             # This wait can come from any Shuffle admission guard; it does
@@ -2579,28 +2607,96 @@ def earlier_task_reports(report_path: Optional[str]) -> List[str]:
         return []
 
 
-async def _await_worker_registration(
-    root_session_id: str,
-    worker_session_id: str,
-    timeout: float = 5.0,
-    *,
-    task: Optional[asyncio.Task] = None,
-) -> bool:
-    """Wait briefly for the pre-allocated worker id to enter the supervisor.
+def _row_sessions(kwargs: Dict[str, Any]) -> List[str]:
+    """The sessions ``dispatch_worker`` registers a worker's row on: the
+    routing root, plus the owner (the session that called Task) when nested."""
+    root = kwargs.get("parent_session_id") or ""
+    owner = kwargs.get("context_session_id") or root
+    return [s for s in dict.fromkeys((root, owner)) if s]
 
-    This is only a spawn-settlement grace period. The background dispatch task
-    remains host-owned and strongly referenced if registration takes longer.
+
+def _open_starting_row(kwargs: Dict[str, Any]) -> None:
+    """Open a background worker's registry rows before the worker exists.
+
+    The Task receipt returns as soon as the dispatch is scheduled; the
+    worker's checkout and session are prepared afterwards (seconds on a large
+    repository). These rows are what TaskList/TaskGet show meanwhile
+    (``phase="starting"``), what keeps the caller parked on the worker, and
+    what :func:`_settle_unstarted` settles when the start fails before the
+    worker registers. Same sessions, task id, launch key, title, agent and
+    roster name ``dispatch_worker`` registers, so its own ``start_task`` turns
+    the same rows ``registered``.
     """
-    from app.core import provider_agent_supervisor as sup
+    from app.core.task_registry import task_registry
 
-    deadline = asyncio.get_event_loop().time() + timeout
-    while asyncio.get_event_loop().time() < deadline:
-        if sup.get_worker(root_session_id, worker_session_id) is not None:
-            return True
-        if task is not None and task.done():
-            return False
-        await asyncio.sleep(0.05)
-    return False
+    worker_id = kwargs.get("worker_session_id") or ""
+    sessions = _row_sessions(kwargs)
+    if not worker_id or not sessions:
+        return
+    title = (kwargs.get("label") or "").strip() or (
+        f"Task worker · {kwargs.get('model_id') or kwargs.get('profile_id')}"
+    )
+    for session_id in sessions:
+        task_registry.start_task(
+            session_id,
+            worker_id,
+            "agent",
+            title,
+            summary=title,
+            tool_use_id=worker_id,
+            agent=kwargs.get("agent_name"),
+            name=kwargs.get("roster_name"),
+            starting=True,
+        )
+    # The owner's park gate and terminal lanes admit only its own background
+    # launches; ``dispatch_worker`` marks the same key again on registration.
+    task_registry.mark_background_launch(sessions[-1], worker_id)
+
+
+def _close_unstarted(
+    kwargs: Dict[str, Any], status: str, summary: Optional[str], *, notify: bool
+) -> Optional[str]:
+    """Settle a worker's rows if it never registered; return the summary
+    written, or None when there was nothing to settle.
+
+    A registered worker's own ``finally`` (``dispatch_worker``) owns its rows,
+    the failure chip and the caller's wake, so this touches only rows still
+    ``phase="starting"`` and running.
+    """
+    from app.core.task_registry import task_registry
+
+    worker_id = kwargs.get("worker_session_id") or ""
+    sessions = [
+        s for s in _row_sessions(kwargs)
+        if task_registry.task_phase(s, worker_id) == "starting"
+        and (task_registry.get_task(s, worker_id) or {}).get("status") == "running"
+    ]
+    if not sessions:
+        return None
+    text = (summary or "The worker failed to start.")[:240]
+    for session_id in sessions:
+        task_registry.complete_task(session_id, worker_id, status, summary=text, notify=notify)
+    return text
+
+
+async def _settle_unstarted(
+    kwargs: Dict[str, Any], status: str, summary: Optional[str], *, wake: bool
+) -> bool:
+    """:func:`_close_unstarted`, plus, with ``wake``, the failure chip and the
+    caller's wake a failed worker's ``finally`` would have sent. ``wake`` is
+    False for an attempt the retry loop re-dispatches and for a Stop (which
+    wakes nobody). False when the worker had registered."""
+    from app.core import provider_agent
+
+    text = _close_unstarted(kwargs, status, summary, notify=wake)
+    if text is None:
+        return False
+    if wake:
+        worker_id = kwargs["worker_session_id"]
+        await provider_agent._notify_caller_terminal(
+            _row_sessions(kwargs)[-1], worker_id, worker_id, status, text,
+        )
+    return True
 
 
 # ---------------------------------------------------------------------------

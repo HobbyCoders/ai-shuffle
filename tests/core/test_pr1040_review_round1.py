@@ -40,7 +40,6 @@ async def test_native_same_baseline_still_checks_qualification(chats, monkeypatc
             monkeypatch.setattr(swarm, name, {})
         monkeypatch.setattr(swarm, "persist", AsyncMock())
         monkeypatch.setattr(turn_scheduler, "on_task_terminal", AsyncMock())
-        monkeypatch.setattr(td, "_await_worker_registration", AsyncMock(return_value=True))
         async def worker(**kwargs):
             chats[1].append(kwargs)
             wid = kwargs["worker_session_id"]

@@ -59,7 +59,6 @@ async def test_real_task_dispatch_producer_routes_only_aggregate_completion(agen
     async def persist(snapshot):
         events.append(copy.deepcopy(snapshot))
     monkeypatch.setattr(swarm, "persist", persist)
-    monkeypatch.setattr(task_dispatch, "_await_worker_registration", AsyncMock(return_value=True))
     wake = AsyncMock()
     monkeypatch.setattr(turn_scheduler, "on_task_terminal", wake)
     async def worker(**kwargs):
@@ -380,7 +379,6 @@ async def _start_blocked_swarm(
     from app.core import task_dispatch, provider_agent, turn_scheduler
     from app.core.task_registry import task_registry
     _mk_session(agents, sid, "root-agent")
-    monkeypatch.setattr(task_dispatch, "_await_worker_registration", AsyncMock(return_value=True))
     monkeypatch.setattr(turn_scheduler, "_on_task_terminal_locked", AsyncMock())
     gate = asyncio.Event()
     async def worker(**kwargs: Any) -> None:

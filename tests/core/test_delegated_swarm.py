@@ -137,7 +137,6 @@ async def test_delegated_swarm_start_launches_items_and_wakes_once(agents, monke
         events.append(copy.deepcopy(snapshot))
 
     monkeypatch.setattr(swarm, "persist", persist)
-    monkeypatch.setattr(task_dispatch, "_await_worker_registration", AsyncMock(return_value=True))
     wake = AsyncMock()
     monkeypatch.setattr(turn_scheduler, "on_task_terminal", wake)
 
@@ -204,7 +203,6 @@ async def test_delegated_swarm_cancel_and_close_stop_running_items(agents, monke
 
     _mk_session(agents, PARENT, "root-agent")
     monkeypatch.setattr(swarm, "persist", AsyncMock())
-    monkeypatch.setattr(task_dispatch, "_await_worker_registration", AsyncMock(return_value=True))
     monkeypatch.setattr(turn_scheduler, "on_task_terminal", AsyncMock())
     running = asyncio.Event()
 
