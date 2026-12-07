@@ -217,10 +217,11 @@ def sql_search_visible_text(expression: str) -> str:
     """SQL for :func:`search_visible_text` of the text ``expression``.
 
     Text without the opener tag (most rows) is returned as is; otherwise the
-    text is split once into segments. When the text holds a fence run, the
-    fence lines of the segments that hold one, plus a marker for the start of
-    every segment, are collected once into arrays in text order. A recursive
-    query steps through them by position (the state machine of
+    text is split once into segments. Text with no fence run takes a short
+    path: no fence is ever open, so every eligible block is removed. Otherwise
+    the fence lines of the segments that hold one, plus a marker for the start
+    of every segment, are collected once into arrays in text order. A
+    recursive query steps through them by position (the state machine of
     :func:`_fence_after`), so the cost grows linearly with the fence lines; a
     marker records whether a fence is open where its segment starts.
     """
@@ -228,31 +229,43 @@ def sql_search_visible_text(expression: str) -> str:
     nl = _sql_text("\n")
     headers = "ARRAY[" + ", ".join(_sql_text(h) for h in HARNESS_REMINDER_OPENERS) + "]::text[]"
     segment, close, skip = _sql_text(_SEGMENT), _sql_text(_CLOSE_LINE + "\n"), len(_CLOSE_LINE)
-    has_fence = "(strpos({0}, '```') > 0 OR strpos({0}, '~~~') > 0)"
+    seg = f"""seg AS MATERIALIZED (
+            SELECT p.ord, p.part, strpos(p.part || {nl}, {close}) AS close
+            FROM unnest(string_to_array({nl} || {e}, {segment})) WITH ORDINALITY AS p(part, ord)
+        )"""
+    eligible = f"s.close > 0 AND s.ord > 1 AND s.part ^@ ANY ({headers})"
+    # The text with the decided segments' blocks removed (NULL when none is).
+    rebuilt = f"""SELECT CASE WHEN bool_or(d.removed) THEN substr(string_agg(CASE
+                WHEN d.removed THEN substr(d.part, d.close + {skip})
+                WHEN d.ord = 1 THEN d.part ELSE {segment} || d.part END, '' ORDER BY d.ord), 2) END
+        FROM decided d"""
     # Event kinds: 0 a segment start, 1 a backtick fence line, 2 a tilde one.
     # From a closed state (w.len = 0) the line x opens a fence; from an open
     # one it closes w's fence.
     opens = "(x.k = 2 OR x.plain)"
     closes = "(x.k = w.ch AND x.len >= w.len AND x.blank)"
-    return f"""CASE WHEN strpos({e}, {_sql_text(_OPEN)}) = 0 THEN {e} ELSE COALESCE((
-        WITH RECURSIVE seg AS MATERIALIZED (
-            SELECT p.ord, p.part, strpos(p.part || {nl}, {close}) AS close
-            FROM unnest(string_to_array({nl} || {e}, {segment})) WITH ORDINALITY AS p(part, ord)
-        ), ev AS MATERIALIZED (
+    return f"""CASE WHEN strpos({e}, {_sql_text(_OPEN)}) = 0 THEN {e} ELSE COALESCE(
+        CASE WHEN strpos({e}, '```') = 0 AND strpos({e}, '~~~') = 0 THEN (
+        WITH {seg}, decided AS (
+            SELECT s.ord, s.part, s.close, {eligible} AS removed FROM seg s
+        )
+        {rebuilt}
+        ) ELSE (
+        WITH RECURSIVE {seg}, ev AS MATERIALIZED (
             SELECT array_agg(v.k ORDER BY v.ord, v.lord) AS k, array_agg(v.ord ORDER BY v.ord, v.lord) AS ord,
                 array_agg(v.len ORDER BY v.ord, v.lord) AS len,
                 array_agg(v.plain ORDER BY v.ord, v.lord) AS plain,
                 array_agg(v.blank ORDER BY v.ord, v.lord) AS blank
             FROM (
                 SELECT s.ord, 0::bigint AS lord, 0 AS k, 0 AS len, false AS plain, false AS blank
-                FROM seg s WHERE s.ord > 1 AND {has_fence.format(e)}
+                FROM seg s WHERE s.ord > 1
                 UNION ALL
                 SELECT s.ord, l.lord, CASE WHEN left(m[1], 1) = '~' THEN 2 ELSE 1 END, length(m[1]),
                     strpos(m[2], '`') = 0, btrim(m[2], {_sql_text(" " + chr(9) + chr(13))}) = ''
                 FROM seg s
                 CROSS JOIN LATERAL unnest(string_to_array(s.part, {nl})) WITH ORDINALITY AS l(line, lord)
                 CROSS JOIN LATERAL regexp_match(l.line, {_sql_text(_FENCE_LINE)}) AS m
-                WHERE {has_fence.format("s.part")} AND m IS NOT NULL
+                WHERE (strpos(s.part, '```') > 0 OR strpos(s.part, '~~~') > 0) AND m IS NOT NULL
             ) v
         ), walk(i, ch, len) AS (
             SELECT 0, 0, 0
@@ -272,8 +285,7 @@ def sql_search_visible_text(expression: str) -> str:
             SELECT ev.ord[w.i] AS ord, w.len > 0 AS open
             FROM walk w CROSS JOIN ev WHERE w.i > 0 AND ev.k[w.i] = 0
         ), flagged AS (
-            SELECT s.ord, s.part, s.close, COALESCE(st.open, false) AS open,
-                s.close > 0 AND s.ord > 1 AND s.part ^@ ANY ({headers}) AS eligible,
+            SELECT s.ord, s.part, s.close, COALESCE(st.open, false) AS open, {eligible} AS eligible,
                 bool_and(s.close > 0 AND btrim(substr(s.part, s.close + {skip}), {_sql_text(_BLANK)}) = '')
                     OVER (ORDER BY s.ord ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS trailing
             FROM seg s LEFT JOIN start st ON st.ord = s.ord
@@ -283,11 +295,8 @@ def sql_search_visible_text(expression: str) -> str:
                     OVER (ORDER BY f.ord ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS removed
             FROM flagged f
         )
-        SELECT CASE WHEN bool_or(d.removed) THEN substr(string_agg(CASE
-                WHEN d.removed THEN substr(d.part, d.close + {skip})
-                WHEN d.ord = 1 THEN d.part ELSE {segment} || d.part END, '' ORDER BY d.ord), 2) END
-        FROM decided d
-        ), {e}) END"""
+        {rebuilt}
+        ) END, {e}) END"""
 
 
 def strip_harness_reminders_from_content(content: Any) -> Any:
