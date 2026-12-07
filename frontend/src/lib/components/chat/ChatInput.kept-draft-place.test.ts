@@ -34,7 +34,8 @@ const DRAFT = JSON.stringify({ type: 'doc', content: [{ type: 'paragraph', conte
 	{ type: 'fileChip', attrs: { path: 'notes.txt', fullPath: '/uploads/notes.txt', filename: 'notes.txt', type: 'file' } }
 ] }] });
 const WORKER_B = { id: 'worker-b', name: 'Worker B' };
-const ON_B = { project_v2_id: 'repo', local_project_id: null, remote_only: true, origin: 'https://example.com/repo' };
+type CatalogRow = { project_v2_id: string; local_project_id: string | null; remote_only: boolean; origin: string };
+const ON_B: CatalogRow = { project_v2_id: 'repo', local_project_id: null, remote_only: true, origin: 'https://example.com/repo' };
 const REMOVED = "This draft's project is no longer available. Choose a project or worker, then send again.";
 const UNCHECKED = "Projects didn't load, so this draft's project couldn't be checked. Choose its project again, then send.";
 
@@ -54,7 +55,7 @@ function keepDraftIn(place: { project: string; projectV2Id: string | null; devic
 }
 
 /** The catalog answers: this worker's own list and the cluster's. */
-function catalogAnswers(projects: { id: string }[], clusterProjects: typeof ON_B[], flags: { failed?: boolean; incomplete?: boolean } = {}) {
+function catalogAnswers(projects: { id: string }[], clusterProjects: CatalogRow[], flags: { failed?: boolean; incomplete?: boolean } = {}) {
 	Object.assign(appData.current, { projects, clusterProjects });
 	Object.assign(catalog, { loaded: true, failed: !!flags.failed, incomplete: !!flags.incomplete });
 	answer();
