@@ -37,6 +37,7 @@ marketplace.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -67,6 +68,9 @@ _reconcile_again = False
 # a received change still waiting to be applied, and the scan leaves it alone.
 # Set wherever sync itself changes a plugin; never by the owner's own toggle.
 _SYNCED_PREFIX = "network_plugin_synced:"
+# The marketplace listing (a fingerprint) a plugin was last found missing from
+# here, so the owner hears about it once per listing, not once per restart.
+_UNLISTED_PREFIX = "network_plugin_unlisted:"
 _resumed = False  # received changes a restart cut off are applied once per process
 
 
@@ -472,6 +476,46 @@ def _note_failure(plugin_id: str) -> None:
         _retry[plugin_id] = (failures, time.monotonic() + delay)
 
 
+def _note_unlisted(plugin_id: str, exc: BaseException) -> bool:
+    """Handle an install its marketplace here does not list; False for any other failure.
+
+    The marketplace is present and was read, so trying again soon cannot help:
+    the plugin waits the longest backoff, and the owner is told once per
+    listing, in the log and the notification bell. A restart does not repeat
+    it; a change to what the marketplace lists does.
+    """
+    from app.core.plugin_install import PluginNotInMarketplace
+    if not isinstance(exc, PluginNotInMarketplace):
+        return False
+    with _retry_lock:
+        failures = _retry.get(plugin_id, (0, 0.0))[0] + 1
+        _retry[plugin_id] = (failures, time.monotonic() + _RETRY_MAX_SECONDS)
+    listing = json.dumps([exc.marketplace_id, list(exc.listed)])
+    fingerprint = hashlib.sha256(listing.encode()).hexdigest()[:16]
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT value FROM system_settings WHERE key = %s", (_UNLISTED_PREFIX + plugin_id,))
+        row = cursor.fetchone()
+        if row and row["value"] == fingerprint:
+            logger.debug("%s is still not listed in marketplace %s here", plugin_id, exc.marketplace_id)
+            return True
+        cursor.execute("""INSERT INTO system_settings (key, value, updated_at) VALUES (%s, %s, NOW())
+                          ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()""",
+                       (_UNLISTED_PREFIX + plugin_id, fingerprint))
+    message = (f"{plugin_id} is installed on another of your workers, but the plugin marketplace "
+               f"\"{exc.marketplace_id}\" on this worker does not list it, so it cannot be installed here. "
+               "Reinstall it from a marketplace that has it, or uninstall it on the other worker.")
+    logger.warning("%s", message)
+    try:
+        from app.db import notifications
+        notifications.create_notification(
+            "admin", notification_id=f"plugin-unlisted-{plugin_id}-{fingerprint}", severity="warning",
+            category="plugin_sync", title="A plugin could not be installed on this worker", message=message)
+    except Exception:  # noqa: BLE001 — the bell is best effort; the log line stands
+        logger.debug("Plugin sync notification failed for %s", plugin_id, exc_info=True)
+    return True
+
+
 def _due(plugin_id: str) -> bool:
     with _retry_lock:
         entry = _retry.get(plugin_id)
@@ -528,6 +572,8 @@ def reconcile_missing(only: Optional[Iterable[str]] = None) -> int:
         try:
             _install_desired(service, plugin_id, row)
         except Exception as exc:  # noqa: BLE001 — one failure must not stop the others
+            if _note_unlisted(plugin_id, exc):
+                continue
             first = plugin_id not in _retry
             _note_failure(plugin_id)
             # One warning per plugin per process; retries log at debug.

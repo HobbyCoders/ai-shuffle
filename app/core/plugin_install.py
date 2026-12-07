@@ -84,6 +84,28 @@ def _prune_escaping_symlinks(root: Path) -> None:
                 entry.unlink()
 
 
+class PluginNotInMarketplace(ValueError):
+    """The marketplace is registered and readable here but does not list the plugin.
+
+    Unlike a missing marketplace or a failed clone, trying again cannot help
+    until the marketplace's own listing changes. ``listed`` is the plugin
+    names it does list (empty without a manifest).
+    """
+
+    def __init__(self, plugin_name: str, marketplace_id: str, listed=()):
+        super().__init__(f"Plugin not found in marketplace: {plugin_name}")
+        self.marketplace_id = marketplace_id
+        self.listed = tuple(listed)
+
+
+def _listed_plugin_names(manifest: Any) -> list:
+    plugins = manifest.get("plugins") if isinstance(manifest, dict) else None
+    if not isinstance(plugins, list):
+        return []
+    return sorted({entry["name"] for entry in plugins
+                   if isinstance(entry, dict) and isinstance(entry.get("name"), str)})
+
+
 def _find_plugin_in_manifest(svc, marketplace_id: str, plugin_name: str) -> Optional[Dict[str, Any]]:
     """Find a plugin entry in a marketplace's marketplace.json."""
     marketplaces = svc._read_json_file(svc.MARKETPLACES_FILE, {})
@@ -767,13 +789,14 @@ def install_plugin(
         # No manifest entry. If the marketplace has no manifest at all and the repo
         # itself carries skills/commands/agents, install it as an implicit
         # single-plugin (canonical id "<mp>@<mp>").
-        if plugin_name == marketplace_id and svc._get_marketplace_manifest(mp_path) is None:
+        manifest = svc._get_marketplace_manifest(mp_path)
+        if plugin_name == marketplace_id and manifest is None:
             implicit = discover_implicit_components(svc, mp_path)
             if implicit["any"]:
                 return _install_implicit_plugin(
                     svc, plugin_id, marketplace_id, mp_path, implicit, scope, enable, requested_by
                 )
-        raise ValueError(f"Plugin not found in marketplace: {plugin_name}")
+        raise PluginNotInMarketplace(plugin_name, marketplace_id, _listed_plugin_names(manifest))
 
     source = entry.get("source", "")
     source_revision = None

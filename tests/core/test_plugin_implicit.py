@@ -239,3 +239,16 @@ def test_install_ignores_dangling_symlink_skill(svc):
 
     assert (install_path / "skills" / "foo" / "SKILL.md").is_file()
     assert not (install_path / "skills" / "broken").exists()
+
+
+def test_a_plugin_a_catalog_free_source_does_not_list_is_a_permanent_miss(svc):
+    """``unslop@community`` from a bare skill repo named "community": not listed, so not temporary."""
+    from app.core.plugin_install import PluginNotInMarketplace
+
+    clone = _register_marketplace(svc, "community")
+    (clone / "SKILL.md").write_text("---\nname: unslop\ndescription: x\n---\n", encoding="utf-8")
+    with pytest.raises(PluginNotInMarketplace) as raised:
+        svc.install_plugin("unslop@community")
+    assert isinstance(raised.value, ValueError)  # callers that catch ValueError keep working
+    assert (raised.value.marketplace_id, raised.value.listed) == ("community", ())
+    assert str(raised.value) == "Plugin not found in marketplace: unslop"

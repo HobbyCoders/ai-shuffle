@@ -186,6 +186,66 @@ def test_removing_a_marketplace_uninstalls_its_plugins_everywhere(workers, monke
     assert set(a_service.installed) == {other}
 
 
+def test_a_plugin_its_marketplace_does_not_list_is_reported_once_not_retried_hourly(workers, monkeypatch, caplog):
+    """A marketplace repo with no catalog (a bare skill repo) never lists the plugin: no "retrying later" loop."""
+    from app.core.plugin_install import PluginNotInMarketplace
+
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(plugins_sync.time, "monotonic", lambda: clock["now"])
+    a_service = Service([FakePlugin(PID, "2.3.0")], [mp("community", URL)])
+    b_service = Service([], [mp("community", URL)])
+    listing = {"names": ()}
+
+    def install(plugin_id, scope="user", enable=True):
+        b_service.calls.append(("install", plugin_id, enable))
+        raise PluginNotInMarketplace(plugin_id.partition("@")[0], "community", listing["names"])
+
+    b_service.install_plugin = install
+    _, b, _ = network(workers, monkeypatch, a_service, b_service)
+
+    def reported():
+        with b.active():
+            rows = b.sql("SELECT title, message FROM notifications WHERE category = 'plugin_sync'")
+        warnings = [r.getMessage() for r in caplog.records
+                    if r.name == plugins_sync.__name__ and r.levelname == "WARNING"]
+        return len(rows), warnings
+
+    with b.active():
+        caplog.set_level("DEBUG", logger=plugins_sync.__name__)
+        assert plugins_sync.reconcile_missing() == 0
+        count, warnings = reported()
+        assert count == 1 and len(warnings) == 1
+        assert "does not list it" in warnings[0] and "retrying" not in warnings[0]
+        # Not tried again within the short backoff a temporary failure gets.
+        clock["now"] += plugins_sync._RETRY_FIRST_SECONDS * 4
+        plugins_sync.reconcile_missing()
+        assert [c for c in b_service.calls if c[0] == "install"] == [("install", PID, True)]
+        # A restart forgets the backoff but not that the owner was told.
+        monkeypatch.setattr(plugins_sync, "_retry", {})
+        plugins_sync.reconcile_missing()
+        assert len(b_service.calls) == 2
+        assert reported()[0] == 1 and len(reported()[1]) == 1
+        # The marketplace's listing changes (still without it): the owner hears once more.
+        listing["names"] = ("other",)
+        monkeypatch.setattr(plugins_sync, "_retry", {})
+        plugins_sync.reconcile_missing()
+        assert reported()[0] == 2 and len(reported()[1]) == 2
+
+
+def test_a_temporary_install_failure_still_retries_soon(workers, monkeypatch):
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(plugins_sync.time, "monotonic", lambda: clock["now"])
+    a_service = Service([FakePlugin(PID, "1")], [mp("community", URL)])
+    b_service = Service([], [mp("community", URL)])
+    b_service.fail.add("install")
+    _, b, _ = network(workers, monkeypatch, a_service, b_service)
+    with b.active():
+        assert plugins_sync.reconcile_missing() == 0
+        b_service.fail.clear()
+        clock["now"] += plugins_sync._RETRY_FIRST_SECONDS
+        assert plugins_sync.reconcile_missing() == 1
+
+
 def test_schedule_is_a_no_op_without_an_app_loop(monkeypatch):
     from app.core.global_events import global_events
 
