@@ -4,6 +4,7 @@ import asyncio
 from unittest.mock import patch
 
 import httpx
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -124,8 +125,58 @@ def test_catalog_discovers_clone_less_viewer_project_from_owner(
     assert ("POST", "/api/v1/network/peer/control/git-catalog") in served.requests
 
 
-def test_catalog_unavailable_owner_is_not_advertised(workers, monkeypatch, tmp_path):
-    from unittest.mock import AsyncMock
+@pytest.mark.parametrize("outcome, incomplete", [
+    ("unreachable", True),  # no route answered at once
+    ("dropped", True),      # dispatched, then the connection broke
+    ("deadline", True),     # still online, never answered in the bound
+    ("refused", False),     # the owner answered: it has no such action
+    ("empty", False),       # the owner answered: it has no projects
+    ("rows", False),        # the owner answered with its projects
+])
+def test_catalog_is_incomplete_only_when_an_online_owner_does_not_answer(
+    workers, monkeypatch, tmp_path, outcome, incomplete
+):
+    from app.network import control
+
+    a, b = _join_with_distinct_legacy_ids(workers, monkeypatch)
+    project = _seed_project(b, tmp_path)
+    from tests.core.network.harness import exchange
+    with b.active():
+        engine.scan_all()
+    exchange(b, a)
+    asked = []
+
+    async def call(device_id, action, body=None, **kwargs):
+        asked.append((device_id, action))
+        if outcome == "unreachable":
+            raise control.RunnerUnreachable("Couldn't reach B from A")
+        if outcome == "dropped":
+            raise control.MaybeApplied("B dropped the connection")
+        if outcome == "deadline":
+            await asyncio.Event().wait()
+        if outcome == "refused":
+            raise control.ControlRefused("Unknown control action: git-catalog")
+        return {"project_ids": [project["pv2"]["id"]] if outcome == "rows" else []}
+
+    monkeypatch.setattr(control, "call", call)
+    monkeypatch.setattr(cluster_api, "CATALOG_TIMEOUT_SECONDS", 0.2)
+    with a.active():
+        transport.note_contact(b.device_id)
+        with TestClient(_cluster_app()) as client:
+            body = client.get("/api/v1/cluster/projects").json()
+    assert asked == [(b.device_id, "git-catalog")]
+    assert body["incomplete"] is incomplete
+    if outcome == "rows":
+        row, = body["projects"]
+        assert [item["install_id"] for item in row["eligible"]] == [b.device_id]
+    else:
+        # Only an owner's own answer makes it eligible to run a project.
+        assert body["projects"] == []
+
+
+def test_catalog_read_that_cannot_connect_is_incomplete(workers, monkeypatch, tmp_path):
+    """The real control call to an online owner that refuses connections at
+    once raises before the bound; the omission must not read as a removal."""
     from app.network import control
 
     a, b = _join_with_distinct_legacy_ids(workers, monkeypatch)
@@ -134,12 +185,19 @@ def test_catalog_unavailable_owner_is_not_advertised(workers, monkeypatch, tmp_p
     with b.active():
         engine.scan_all()
     exchange(b, a)
-    monkeypatch.setattr(control, "call", AsyncMock(side_effect=control.RunnerUnreachable("old or unreachable worker")))
+    real_async_client = httpx.AsyncClient
+
+    def refuse(request):
+        raise httpx.ConnectError("[Errno 111] Connection refused", request=request)
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda *args, **kwargs: real_async_client(
+        **{**kwargs, "transport": httpx.MockTransport(refuse)}))
+    monkeypatch.setattr(control, "CONNECT_RETRY_DELAY", 0)
     with a.active():
+        store.touch_member(b.device_id, endpoints=["http://peer.local:8000"])
         transport.note_contact(b.device_id)
         with TestClient(_cluster_app()) as client:
-            # A refused owner is left out as on base; only a late one marks the catalog incomplete.
-            assert client.get("/api/v1/cluster/projects").json() == {"projects": [], "incomplete": False}
+            assert client.get("/api/v1/cluster/projects").json() == {"projects": [], "incomplete": True}
 
 
 def test_catalog_batch_matches_owner_eligibility(workers, monkeypatch, tmp_path):

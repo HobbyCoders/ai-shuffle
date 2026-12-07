@@ -271,7 +271,7 @@ async def list_cluster_projects(
     pv2s = await run_sync(projects_v2_db.list_projects_v2)
     installs = await run_sync(database.get_installs)
     from app.network import control, engine, git as network_git
-    late: list[str] = []  # workers that missed CATALOG_TIMEOUT_SECONDS
+    unanswered: list[str] = []  # online owners whose catalog read got no answer
     if engine.context() is not None:
         # One bounded request per owner, not per project. Checkouts themselves
         # stay private to that owner; a failed/old peer is never called eligible.
@@ -288,9 +288,16 @@ async def list_cluster_projects(
                     async with deadline:
                         ids = await network_git.catalog(install["id"])
                     return [{"project_id": pid, "runner_id": install["id"]} for pid in ids]
+                except control.ControlRefused as exc:
+                    # The owner answered with a refusal (an older worker without
+                    # this action): a lasting answer, not a gap in the list.
+                    control.log_peer_read_failure(
+                        logger, exc, "Cannot read project catalog from worker %s", install["id"])
+                    return []
                 except Exception as exc:
-                    if deadline.expired():
-                        late.append(install["id"])
+                    # No answer at all (the bound, an unreachable or dropped
+                    # peer): it may still own projects this list now omits.
+                    unanswered.append(install["id"])
                     control.log_peer_read_failure(
                         logger, exc, "Cannot read project catalog from worker %s", install["id"])
                     return []
@@ -311,9 +318,9 @@ async def list_cluster_projects(
     )
     if scoped_origin:
         catalog = [row for row in catalog if row.get("origin") == scoped_origin]
-    # A worker that missed the bound may still own a project this list omits:
-    # ``incomplete`` tells the composer not to read the omission as a deletion.
-    return {"projects": catalog, "incomplete": bool(late)}
+    # An online worker that did not answer may still own a project this list
+    # omits: ``incomplete`` tells the UI not to read the omission as a deletion.
+    return {"projects": catalog, "incomplete": bool(unanswered)}
 
 
 @router.get("/git-state")
