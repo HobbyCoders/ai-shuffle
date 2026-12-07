@@ -947,9 +947,19 @@ export function liveProjectKeys(
  * means "not loaded yet", not "every project was deleted". Hiding project
  * chats until it lands made them pop in above the first paint's rows on a
  * full load, pushing the whole list down (#804).
+ *
+ * `catalogIncomplete` says the cluster catalog left out a worker that did not
+ * answer in time. Another worker's chat may belong to a project only that
+ * worker lists, so its absence then proves nothing; the next complete answer
+ * decides. This worker's own projects are always in the local list.
  */
-export function isRemovedProjectSession(s: Session, liveKeys: Set<string> | null): boolean {
+export function isRemovedProjectSession(
+	s: Session,
+	liveKeys: Set<string> | null,
+	catalogIncomplete = false
+): boolean {
 	if (!liveKeys) return false;
+	if (catalogIncomplete && s.is_remote) return false;
 	// Remote checkouts stay on their owner. A missing local checkout catalog
 	// entry cannot prove deletion of a named, replicated shared project.
 	if (s.is_remote && s.project_v2_id && s.project_name) return false;
@@ -983,8 +993,13 @@ function isSidebarSession(s: Session): boolean {
 }
 
 /** Sessions the sidebar may list: not hidden, and not from a removed project or device. */
-export function isVisibleSidebarSession(s: Session, liveKeys: Set<string> | null): boolean {
-	return isSidebarSession(s) && !isRemovedProjectSession(s, liveKeys) && !isRemovedDeviceSession(s);
+export function isVisibleSidebarSession(
+	s: Session,
+	liveKeys: Set<string> | null,
+	catalogIncomplete = false
+): boolean {
+	return isSidebarSession(s) && !isRemovedProjectSession(s, liveKeys, catalogIncomplete)
+		&& !isRemovedDeviceSession(s);
 }
 
 /**

@@ -80,10 +80,21 @@ it('becomes ready only after both halves load, and stays ready through a failed 
 });
 
 it('remembers whether the latest cluster catalog left out a slow worker', async () => {
+	const { clusterCatalogIncomplete } = await import('./app-data.svelte');
+	const seen: boolean[] = [];
+	const stop = clusterCatalogIncomplete.subscribe(value => { seen.push(value); });
 	mocks.listClusterProjects.mockResolvedValue({ projects: [], incomplete: true });
+	await appData.loadClusterProjects();
+	expect(appData.clusterCatalogIncomplete).toBe(true);
+	// A failed refresh keeps the last answer and what it said about itself.
+	vi.spyOn(console, 'error').mockImplementation(() => {});
+	mocks.listClusterProjects.mockRejectedValueOnce(new Error('down'));
 	await appData.loadClusterProjects();
 	expect(appData.clusterCatalogIncomplete).toBe(true);
 	mocks.listClusterProjects.mockResolvedValue({ projects: [] });
 	await appData.loadClusterProjects();
 	expect(appData.clusterCatalogIncomplete).toBe(false);
+	// The sidebar reads it reactively.
+	expect(seen).toEqual([false, true, false]);
+	stop();
 });

@@ -33,6 +33,7 @@ const mocks = vi.hoisted(() => {
 		projects: store<unknown[]>([]),
 		clusterProjects: store<unknown[]>([]),
 		projectCatalogReady: store(true),
+		clusterCatalogIncomplete: store(false),
 		activeSession: store<{ sessionId: string | null; isStreaming: boolean; optimisticStreaming?: boolean; activeTasks: { status: string }[]; liveCompaction?: { phase: string } | null }>({ sessionId: null, isStreaming: false, activeTasks: [] }),
 		streamingSessions: store(new Set<string>()),
 		compactingSessions: store<ReadonlySet<string>>(new Set<string>()),
@@ -56,6 +57,7 @@ vi.mock('$lib/stores/app-data.svelte', () => ({
 	projects: mocks.projects,
 	clusterProjects: mocks.clusterProjects,
 	projectCatalogReady: mocks.projectCatalogReady,
+	clusterCatalogIncomplete: mocks.clusterCatalogIncomplete,
 	sessionsHasMore: mocks.sessionsHasMore,
 	settledTotal: { subscribe: (run: (count: number) => void) => mocks.sessions.subscribe(rows => run(rows.filter((row: any) => !row.hidden && !row.is_active && row.status !== 'archived').length)) },
 	sessionsLoadingMore: mocks.sessionsLoadingMore,
@@ -399,6 +401,7 @@ beforeEach(() => {
 	mocks.getPullRequests.mockResolvedValue([]);
 	mocks.clusterProjects.set([]);
 	mocks.projectCatalogReady.set(true);
+	mocks.clusterCatalogIncomplete.set(false);
 	panelSpies.preloadCalls.length = 0;
 	panelSpies.chunkFetches.length = 0;
 	// Handles cache their resolved chunk forever by design; a fresh map per test
@@ -521,6 +524,74 @@ describe('Sidebar session groups', () => {
 		mocks.projectCatalogReady.set(true);
 		await tick();
 		expect(titles()).toEqual(before);
+	});
+
+	// A cluster catalog that left out a slow worker proves nothing about that
+	// worker's projects: its chats must not vanish until a complete answer.
+	describe('while the cluster catalog is incomplete', () => {
+		// An older remote row: no shared id plus name, so only the catalog keeps it.
+		const remote = (extra: Record<string, unknown> = {}) =>
+			session('remote', 'Remote chat', 'peer-project', true, false, {
+				is_remote: true, device_name: 'Worker B', project_name: null,
+				origin: 'git:peer.git', project_v2_id: 'pv2-peer', ...extra,
+			});
+		const peerRow = { origin: 'git:peer.git', name: 'Peer', project_v2_id: 'pv2-peer', local_project_id: null };
+
+		it('keeps a remote chat from first load through recovery, and prunes it on a complete answer without it', async () => {
+			mocks.projectCatalogReady.set(false);
+			mocks.sessions.set([session('active', 'Active chat', 'visible-project', true), remote()]);
+			render(Sidebar, { props: sidebarProps });
+			expect(screen.getByText('Remote chat')).toBeTruthy();
+
+			// First load: the peer missed the deadline, so the catalog is empty and incomplete.
+			mocks.clusterCatalogIncomplete.set(true);
+			mocks.projectCatalogReady.set(true);
+			await tick();
+			expect(screen.getByText('Remote chat')).toBeTruthy();
+
+			// The peer answers again with the project.
+			mocks.clusterProjects.set([peerRow]);
+			mocks.clusterCatalogIncomplete.set(false);
+			await tick();
+			expect(screen.getByText('Remote chat')).toBeTruthy();
+
+			// Another slow refresh leaves the peer out again: still listed.
+			mocks.clusterProjects.set([]);
+			mocks.clusterCatalogIncomplete.set(true);
+			await tick();
+			expect(screen.getByText('Remote chat')).toBeTruthy();
+
+			// A complete answer without the project is a real removal.
+			mocks.clusterCatalogIncomplete.set(false);
+			await tick();
+			expect(screen.queryByText('Remote chat')).toBeNull();
+			expect(screen.getByText('Active chat')).toBeTruthy();
+		});
+
+		it('still hides a removed device, a deleted local project and hidden rows', async () => {
+			mocks.clusterCatalogIncomplete.set(true);
+			mocks.sessions.set([
+				session('active', 'Active chat', 'visible-project', true),
+				remote({ id: 'gone-device', title: 'Removed device chat', device_name: '' }),
+				remote({ id: 'remote-worker', title: 'Remote worker', hidden: true }),
+				session('local', 'Local chat', 'deleted-project', true, false, { origin: 'git:local-gone.git' }),
+			]);
+			render(Sidebar, { props: sidebarProps });
+
+			expect(screen.getByText('Active chat')).toBeTruthy();
+			expect(screen.queryByText('Removed device chat')).toBeNull();
+			expect(screen.queryByText('Remote worker')).toBeNull();
+			expect(screen.queryByText('Local chat')).toBeNull();
+
+			// Deleting this worker's project during the partial answer removes its chat.
+			mocks.sessions.set([session('active', 'Active chat', 'visible-project', true), remote()]);
+			await tick();
+			expect(screen.getByText('Active chat')).toBeTruthy();
+			mocks.projects.set([{ id: 'hidden-project', name: 'Hidden Project' }]);
+			await tick();
+			expect(screen.queryByText('Active chat')).toBeNull();
+			expect(screen.getByText('Remote chat')).toBeTruthy();
+		});
 	});
 
 	// A project swapping places moves a screenful of rows, so its newest chat
