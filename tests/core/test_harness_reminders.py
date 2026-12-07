@@ -143,6 +143,129 @@ def test_restart_stop_note_is_removed(monkeypatch):
     assert strip_harness_reminders(_note(MEMORY, note)) == PROMPT
 
 
+def test_working_record_note_is_removed(monkeypatch):
+    """Every live chat's title rides in this block; clients must not see it."""
+    from app.core import working_record
+
+    monkeypatch.setattr(working_record, "summary", lambda _sid: working_record.HEADER + '{"goal": "Other chat"}')
+    note = working_record.turn_note("s1")
+    assert strip_harness_reminders(_note(note, MEMORY)) == PROMPT
+
+
+def test_just_in_time_memory_and_plan_notes_are_removed():
+    pytest.importorskip("fluid")
+    from fluid.codemode.jit_delivery import HEADING
+    from fluid.tools.builtins.plan import render_reminder
+
+    jit = f"<system-reminder>\n{HEADING}\n- [m1 r1; user] The owner's private home server is 10.0.0.9.\n</system-reminder>"
+    plan = render_reminder({"revision": 2, "goal": "Ship it", "done_when": "CI green", "tasks": [
+        {"id": "t1", "status": "in_progress", "title": "Fix search", "blocked_reason": ""}]})
+    assert plan
+    assert strip_harness_reminders(_note(jit, plan)) == PROMPT
+
+
+# A reminder the person pasted inside a Markdown fence, to ask about it.
+FENCED_EXAMPLE = (
+    "Why does search skip this?\n```\n<system-reminder>\n# Memory for this step\n"
+    "- fencedexampletoken\n</system-reminder>\n```\nThanks"
+)
+
+
+# The same example in a tilde fence, and in a four-backtick fence whose body
+# holds a triple-backtick line (which does not close it).
+TILDE_EXAMPLE = FENCED_EXAMPLE.replace("```", "~~~")
+OUTER_FENCE_EXAMPLE = FENCED_EXAMPLE.replace("?\n```\n", "?\n````markdown\n```\n").replace("\n```\nThanks", "\n````\nThanks")
+# A just-in-time memory note, the real reminder the tests append.
+_OPEN_TAG, _CLOSE_TAG = MEMORY.split("\n", 1)[0], MEMORY.rsplit("\n", 1)[1]
+JIT_4417 = f"{_OPEN_TAG}\n# Memory for this step\n- 4417\n{_CLOSE_TAG}"
+# A turn that ends inside a ~~~ fence it never closes, on a whole pasted
+# reminder example.
+UNCLOSED_TILDE_EXAMPLE = f"Why is this hidden?\n~~~\n{_OPEN_TAG}\n# Memory\n- unclosedtilde8812\n{_CLOSE_TAG}"
+
+
+def search_corpus() -> list[str]:
+    """Texts the search rule's Python and SQL forms must agree on."""
+    pieces = ["", "text", "\n", "\n\n", " \n", "```", "\n```\n", "````", "100% 'q' \\ _",
+              "~~~", "\n~~~\n", "\n~~~~\n", "\n````\n", "\n```js\n", "\n```js`\n", "\n   ```\n",
+              "\n    ```\n", "\n``` \t\r\n", "\n```x\n", "\n~~~`\n", "\r\n", JIT_4417,
+              "<system-reminder>\n", "\n</system-reminder>", "\n</system-reminder>\n",
+              "<system-reminder>\nunknown\n", "<system-reminder>\n# Memory\n",
+              "<system-reminder>\nOwner working record (x)\n", MEMORY, "\n\n" + MEMORY]
+    rng = random.Random(1)
+    return [
+        _note(MEMORY), PROMPT, FENCED_EXAMPLE, FENCED_EXAMPLE + "\n\n" + MEMORY,
+        TILDE_EXAMPLE + "\n\n" + MEMORY, OUTER_FENCE_EXAMPLE + "\n\n" + MEMORY,
+        "```python\nprint(1)\n\n" + MEMORY, MEMORY, PROMPT + "\n" + MEMORY + " inline",
+        UNCLOSED_TILDE_EXAMPLE + "\n\n" + MEMORY, JIT_4417 + "\n" + UNCLOSED_TILDE_EXAMPLE + "\n\n" + MEMORY,
+        JIT_4417 + "\n~~~\n" + JIT_4417 + "\n~~~\n" + JIT_4417 + "\n\n" + MEMORY,
+        "Please explain:\n<system-reminder>\nmy own note\n</system-reminder>",
+        "Why does <system-reminder>\n# Memory\nfoo\n</system-reminder> fail? 100% sure",
+        *("".join(rng.choices(pieces, k=rng.randrange(1, 10))) for _ in range(600)),
+    ]
+
+
+@pytest.mark.parametrize("text", [
+    # Closed by a longer run of the same character, indented up to three spaces.
+    "```\nx\n   `````\n", "~~~~\nx\n~~~~~ \n",
+    # Not fences: four spaces of indent, or a backtick in a backtick info string.
+    "    ```\n", "```js`\n",
+])
+def test_search_drops_a_reminder_after_a_closed_or_absent_fence(text):
+    from app.core.harness_reminders import search_visible_text
+
+    assert "4417" not in search_visible_text(text + JIT_4417 + "\nmore")
+
+
+# Not closed: the other character, a shorter run, or text after the run.
+@pytest.mark.parametrize("text", ["~~~\n```\n", "```\n~~~\n", "````\n```\n", "```\n``` x\n"])
+def test_search_keeps_a_block_inside_a_fence_that_did_not_close(text):
+    from app.core.harness_reminders import search_visible_text
+
+    assert "4417" in search_visible_text(text + JIT_4417 + "\nmore")
+
+
+@pytest.mark.parametrize("example", ["backticks", "tildes", "four-backtick-outer"])
+def test_search_keeps_a_fenced_example_and_drops_the_real_reminder_after_it(example):
+    from app.core.harness_reminders import search_visible_text
+
+    typed = {"backticks": FENCED_EXAMPLE, "tildes": TILDE_EXAMPLE,
+             "four-backtick-outer": OUTER_FENCE_EXAMPLE}[example]
+
+    jit = "<system-reminder>\n# Memory for this step\n- [m2 r1; user] The vault code is 4417.\n</system-reminder>"
+    visible = search_visible_text(_note(jit, MEMORY).replace(PROMPT, typed))
+    assert "fencedexampletoken" in visible and "Thanks" in visible
+    assert "4417" not in visible and "10.0.0.9" not in visible
+
+
+def test_search_keeps_everything_after_a_fence_left_open_at_the_end():
+    """Inside a fence still open where the harness notes would start, typed
+    text and injected notes look alike: everything from there to the end is
+    kept, the real note included, so the typed example is never dropped."""
+    from app.core.harness_reminders import search_visible_text
+
+    visible = search_visible_text("```python\nprint(1)\n\n" + MEMORY)
+    assert visible == "```python\nprint(1)\n\n" + MEMORY
+    # The reviewer's case: a ~~~ fence, never closed, ending with a whole
+    # reminder example, then the note the harness appended.
+    visible = search_visible_text(UNCLOSED_TILDE_EXAMPLE + "\n\n" + MEMORY)
+    assert "unclosedtilde8812" in visible and "10.0.0.9" in visible
+    # A note before the typed text's fence is opened is still dropped.
+    visible = search_visible_text(JIT_4417 + "\n" + UNCLOSED_TILDE_EXAMPLE + "\n\n" + MEMORY)
+    assert "4417" not in visible and "unclosedtilde8812" in visible
+
+
+def test_search_rule_agrees_with_the_display_rule_without_fences():
+    from app.core.harness_reminders import search_visible_text
+
+    assert search_visible_text(_note(MEMORY)).strip() == PROMPT
+    for text in (PROMPT, "Please explain:\n<system-reminder>\nmy own note\n</system-reminder>",
+                 "Why does <system-reminder>\n# Memory\nfoo\n</system-reminder> fail?"):
+        assert search_visible_text(text) is text
+    # The SQL twin is checked against this corpus on real PostgreSQL in
+    # tests/db/test_universal_search_pg.py.
+    assert len(search_corpus()) > 300
+
+
 def test_held_peer_block_is_kept():
     # The chat UI renders this block as the delivered peer messages.
     from app.core.turn_scheduler import _held_peer_block

@@ -22,10 +22,15 @@ The rule, chosen so text the user typed is never dropped:
   the middle of a sentence, is left alone.
 
 Whitespace around the message is trimmed only when a block was removed.
+
+Chat search matches the native lane's stored prompt boundary where there is
+one, and otherwise :func:`search_visible_text`: this rule with fenced examples
+kept.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -62,6 +67,12 @@ HARNESS_REMINDER_OPENERS = (
     "The owner declined this request:",
     # app.core.turn_scheduler.RESTART_STOP_HEADER
     "The app restarted and stopped these background tasks before they finished.",
+    # app.core.working_record.HEADER (turn_note): every live chat's title.
+    "Owner working record (",
+    # fluid.codemode.jit_delivery.HEADING: saved facts the turn's words match.
+    "# Memory for this step\n",
+    # fluid.tools.builtins.plan.render_reminder
+    "# Session plan (",
     # fluid native lane: ledger, notes, runtime facts, environment, catalog
     "Session ledger (",
     "# Harness scratch\n",
@@ -118,6 +129,174 @@ def strip_harness_reminders(text: Any) -> Any:
         return text
     kept.append(text[cursor:])
     return "".join(kept).strip()
+
+
+# Search's rule (search_visible_text and its SQL twin). The text is cut into
+# segments at every line-start opener; segment 0 is what precedes the first.
+_SEGMENT = "\n" + _OPEN_LINE
+_BLANK = " \t\r\n"
+# A Markdown fence line (CommonMark): up to three spaces, then three or more
+# backticks or tildes; the rest is the info string (or must be blank on a
+# closing line). The same expression is used by the SQL twin.
+_FENCE_LINE = "^ {0,3}(`{3,}|~{3,})(.*)$"
+_FENCE_LINE_RE = re.compile(_FENCE_LINE, re.DOTALL)
+
+
+def _fence_after(state: tuple[str, int] | None, part: str) -> tuple[str, int] | None:
+    """The open fence (character, length) after ``part``'s lines, from ``state``.
+
+    An opening line of backticks may not have a backtick in its info string; a
+    closing line uses the opening character, is at least as long, and carries
+    nothing but spaces or tabs.
+    """
+    if "```" not in part and "~~~" not in part:
+        return state
+    for line in part.split("\n"):
+        match = _FENCE_LINE_RE.match(line)
+        if match is None:
+            continue
+        run, rest = match.group(1), match.group(2)
+        if state is None:
+            if run[0] == "~" or "`" not in rest:
+                state = (run[0], len(run))
+        elif run[0] == state[0] and len(run) >= state[1] and not rest.strip(" \t\r"):
+            state = None
+    return state
+
+
+def search_visible_text(text: Any) -> Any:
+    """What chat search matches and quotes in a user message's ``text``.
+
+    :func:`strip_harness_reminders`' rule plus one more condition, so a
+    reminder the person pasted as an example stays searchable: a harness block
+    inside an open Markdown fence (tracked line by line over all the text
+    before it, see :func:`_fence_after`) is kept. A block must close within its
+    own segment.
+
+    Where the harness appends its notes, the run of whole blocks that ends the
+    text, an open fence is ambiguous: typed text and injected notes look the
+    same. There everything from the first block of that run reached inside an
+    open fence to the end is kept, real notes included (what search showed
+    before reminders were stripped), so typed text is never dropped. Whitespace
+    is not normalised; :func:`sql_search_visible_text` returns exactly the
+    same string.
+    """
+    if not isinstance(text, str) or _OPEN not in text:
+        return text
+    parts = ("\n" + text).split(_SEGMENT)
+    closes = [(part + "\n").find(_CLOSE_LINE + "\n") for part in parts]
+    trailing = [False] * len(parts)
+    run = True
+    for i in range(len(parts) - 1, 0, -1):
+        run = run and closes[i] != -1 and not parts[i][closes[i] + len(_CLOSE_LINE):].strip(_BLANK)
+        trailing[i] = run
+    pieces, fence, removed = [parts[0]], _fence_after(None, parts[0]), False
+    kept_to_end = False
+    for i in range(1, len(parts)):
+        part, close = parts[i], closes[i]
+        kept_to_end = kept_to_end or (trailing[i] and fence is not None)
+        if (close != -1 and part.startswith(HARNESS_REMINDER_OPENERS)
+                and fence is None and not kept_to_end):
+            pieces.append(part[close + len(_CLOSE_LINE):])
+            removed = True
+        else:
+            pieces.append(_SEGMENT + part)
+        fence = _fence_after(fence, part)
+    return "".join(pieces)[1:] if removed else text
+
+
+def _sql_text(value: str) -> str:
+    """``value`` as a PostgreSQL escape-string literal, ``%`` doubled for the
+    ``%s`` parameter style the queries are executed with."""
+    escaped = (value.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n")
+               .replace("\r", "\\r").replace("\t", "\\t").replace("%", "%%"))
+    return f"E'{escaped}'"
+
+
+def sql_search_visible_text(expression: str) -> str:
+    """SQL for :func:`search_visible_text` of the text ``expression``.
+
+    Text without the opener tag (most rows) is returned as is; otherwise the
+    text is split once into segments. Text with no fence run takes a short
+    path: no fence is ever open, so every eligible block is removed. Otherwise
+    the fence lines of the segments that hold one, plus a marker for the start
+    of every segment, are collected once into arrays in text order. A
+    recursive query steps through them by position (the state machine of
+    :func:`_fence_after`), so the cost grows linearly with the fence lines; a
+    marker records whether a fence is open where its segment starts.
+    """
+    e = f"({expression})"
+    nl = _sql_text("\n")
+    headers = "ARRAY[" + ", ".join(_sql_text(h) for h in HARNESS_REMINDER_OPENERS) + "]::text[]"
+    segment, close, skip = _sql_text(_SEGMENT), _sql_text(_CLOSE_LINE + "\n"), len(_CLOSE_LINE)
+    seg = f"""seg AS MATERIALIZED (
+            SELECT p.ord, p.part, strpos(p.part || {nl}, {close}) AS close
+            FROM unnest(string_to_array({nl} || {e}, {segment})) WITH ORDINALITY AS p(part, ord)
+        )"""
+    eligible = f"s.close > 0 AND s.ord > 1 AND s.part ^@ ANY ({headers})"
+    # The text with the decided segments' blocks removed (NULL when none is).
+    rebuilt = f"""SELECT CASE WHEN bool_or(d.removed) THEN substr(string_agg(CASE
+                WHEN d.removed THEN substr(d.part, d.close + {skip})
+                WHEN d.ord = 1 THEN d.part ELSE {segment} || d.part END, '' ORDER BY d.ord), 2) END
+        FROM decided d"""
+    # Event kinds: 0 a segment start, 1 a backtick fence line, 2 a tilde one.
+    # From a closed state (w.len = 0) the line x opens a fence; from an open
+    # one it closes w's fence.
+    opens = "(x.k = 2 OR x.plain)"
+    closes = "(x.k = w.ch AND x.len >= w.len AND x.blank)"
+    return f"""CASE WHEN strpos({e}, {_sql_text(_OPEN)}) = 0 THEN {e} ELSE COALESCE(
+        CASE WHEN strpos({e}, '```') = 0 AND strpos({e}, '~~~') = 0 THEN (
+        WITH {seg}, decided AS (
+            SELECT s.ord, s.part, s.close, {eligible} AS removed FROM seg s
+        )
+        {rebuilt}
+        ) ELSE (
+        WITH RECURSIVE {seg}, ev AS MATERIALIZED (
+            SELECT array_agg(v.k ORDER BY v.ord, v.lord) AS k, array_agg(v.ord ORDER BY v.ord, v.lord) AS ord,
+                array_agg(v.len ORDER BY v.ord, v.lord) AS len,
+                array_agg(v.plain ORDER BY v.ord, v.lord) AS plain,
+                array_agg(v.blank ORDER BY v.ord, v.lord) AS blank
+            FROM (
+                SELECT s.ord, 0::bigint AS lord, 0 AS k, 0 AS len, false AS plain, false AS blank
+                FROM seg s WHERE s.ord > 1
+                UNION ALL
+                SELECT s.ord, l.lord, CASE WHEN left(m[1], 1) = '~' THEN 2 ELSE 1 END, length(m[1]),
+                    strpos(m[2], '`') = 0, btrim(m[2], {_sql_text(" " + chr(9) + chr(13))}) = ''
+                FROM seg s
+                CROSS JOIN LATERAL unnest(string_to_array(s.part, {nl})) WITH ORDINALITY AS l(line, lord)
+                CROSS JOIN LATERAL regexp_match(l.line, {_sql_text(_FENCE_LINE)}) AS m
+                WHERE (strpos(s.part, '```') > 0 OR strpos(s.part, '~~~') > 0) AND m IS NOT NULL
+            ) v
+        ), walk(i, ch, len) AS (
+            SELECT 0, 0, 0
+            UNION ALL
+            SELECT w.i + 1,
+                CASE WHEN x.k = 0 THEN w.ch
+                     WHEN w.len = 0 THEN CASE WHEN {opens} THEN x.k ELSE 0 END
+                     WHEN {closes} THEN 0 ELSE w.ch END,
+                CASE WHEN x.k = 0 THEN w.len
+                     WHEN w.len = 0 THEN CASE WHEN {opens} THEN x.len ELSE 0 END
+                     WHEN {closes} THEN 0 ELSE w.len END
+            FROM walk w CROSS JOIN ev
+            CROSS JOIN LATERAL (SELECT ev.k[w.i + 1] AS k, ev.len[w.i + 1] AS len,
+                ev.plain[w.i + 1] AS plain, ev.blank[w.i + 1] AS blank) AS x
+            WHERE w.i < cardinality(ev.k)
+        ), start AS MATERIALIZED (
+            SELECT ev.ord[w.i] AS ord, w.len > 0 AS open
+            FROM walk w CROSS JOIN ev WHERE w.i > 0 AND ev.k[w.i] = 0
+        ), flagged AS (
+            SELECT s.ord, s.part, s.close, COALESCE(st.open, false) AS open, {eligible} AS eligible,
+                bool_and(s.close > 0 AND btrim(substr(s.part, s.close + {skip}), {_sql_text(_BLANK)}) = '')
+                    OVER (ORDER BY s.ord ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS trailing
+            FROM seg s LEFT JOIN start st ON st.ord = s.ord
+        ), decided AS (
+            SELECT f.ord, f.part, f.close, f.eligible AND NOT f.open
+                AND NOT bool_or(f.trailing AND f.open)
+                    OVER (ORDER BY f.ord ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS removed
+            FROM flagged f
+        )
+        {rebuilt}
+        ) END, {e}) END"""
 
 
 def strip_harness_reminders_from_content(content: Any) -> Any:
