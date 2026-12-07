@@ -438,7 +438,9 @@ async def get_auth_status(request: Request, response: Response = None):
         else:
             is_admin_authenticated, username = await run_sync(_owner_session_username, request, api_key)
 
-    local = owner_auth.local_access(request) and not is_paired_authenticated
+    # The trusted-LAN setting behind this is memoized but reads PostgreSQL
+    # when the memo is cold, so it runs off the loop like the reads above.
+    local = not is_paired_authenticated and await run_sync(owner_auth.local_access, request)
     preview_grant = preview_access.grant(request)
     if preview_grant is not None and not (local or is_paired_authenticated):
         # The agent browser holding this session's preview cookie sees the UI

@@ -45,6 +45,39 @@ def test_local_mode_incomplete_when_no_workspace_row(mock_db):
         assert auth_service.is_onboarding_complete() is False
 
 
+def test_local_mode_migrates_a_legacy_global_workspace(mock_db, tmp_path):
+    """A legacy global path that exists here becomes this instance's path,
+    also over an empty instance row."""
+    _seed_admin_and_onboarding()
+    database.set_system_setting("workspace_path", str(tmp_path))
+    database.set_system_setting(_workspace_key(), "")
+
+    with patch("app.core.platform.is_local_mode", return_value=True):
+        assert auth_service.is_onboarding_complete() is True
+    assert database.get_system_setting(_workspace_key()) == str(tmp_path)
+
+
+def test_legacy_migration_keeps_a_folder_saved_meanwhile(mock_db, tmp_path):
+    """The status poll runs this off the event loop: a workspace folder the
+    owner saves between its read and its seed is kept, not overwritten."""
+    _seed_admin_and_onboarding()
+    legacy, saved = tmp_path / "legacy", tmp_path / "saved"
+    legacy.mkdir()
+    database.set_system_setting("workspace_path", str(legacy))
+    real_get = database.get_system_setting
+
+    def get_with_concurrent_save(key):
+        value = real_get(key)
+        if key == "workspace_path":
+            database.set_system_setting(_workspace_key(), str(saved))
+        return value
+
+    with patch("app.core.platform.is_local_mode", return_value=True), \
+            patch.object(database, "get_system_setting", get_with_concurrent_save):
+        assert auth_service.is_onboarding_complete() is True
+    assert real_get(_workspace_key()) == str(saved)
+
+
 def test_non_local_mode_complete_without_workspace_row(mock_db):
     """Docker/non-local uses a fixed default root → no per-instance pick needed."""
     _seed_admin_and_onboarding()

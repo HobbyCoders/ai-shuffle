@@ -11,7 +11,10 @@ import pytest
 
 from app.api import auth
 from app.core import cluster, owner_auth
+from app.core.config import settings
 from app.db import database, mobile_hub
+from app.db import settings as settings_store
+from app.middleware.csrf import CSRFProtectionMiddleware
 from tests.api.test_managed_owner_admin import owner_app  # noqa: F401 (fixture)
 
 CLI = {"installed": True, "signed_in": False}
@@ -59,12 +62,13 @@ def reads(monkeypatch, owner_app):  # noqa: F811
     return loop_thread, threads, (started, progressed)
 
 
-async def _status(app, events, **kwargs):
+async def _status(app, events, *, client_address=("127.0.0.1", 123),
+                  base_url="http://testserver", **kwargs):
     """The status response, with another coroutine on the loop that must get
     to run while the hub binding read is waiting."""
     started, progressed = events
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+    transport = httpx.ASGITransport(app=app, client=client_address)
+    async with httpx.AsyncClient(transport=transport, base_url=base_url) as client:
         request = asyncio.ensure_future(client.get("/api/v1/auth/status", **kwargs))
         while not request.done():
             if started.is_set():
@@ -127,3 +131,36 @@ async def test_provider_count_is_skipped_when_the_gate_already_has_a_credential(
     assert response.status_code == 200, response.text
     assert response.json()["has_any_credential"] is True
     assert "providers" not in threads
+
+
+async def test_cold_trusted_lan_read_runs_off_the_loop_through_csrf(owner_app, reads, monkeypatch):  # noqa: F811
+    """A direct LAN browser polling after the trusted-LAN memo expired: the
+    database read behind it runs off the loop, in the CSRF middleware (which
+    skips it for a GET) as in the handler, and the LAN owner is still local."""
+    loop_thread, threads, progressed = reads
+    real_get = settings_store.get_system_setting
+
+    def get_setting(key):
+        if key == owner_auth.TRUSTED_LAN_KEY:
+            threads.setdefault("trusted_lan", set()).add(threading.get_ident())
+            return "true"
+        return real_get(key)
+
+    monkeypatch.setattr(settings_store, "get_system_setting", get_setting)
+    monkeypatch.setattr(settings, "shuffle_local_access", True)
+    monkeypatch.setattr(owner_auth, "own_addresses", lambda: frozenset())
+    settings_store.invalidate_system_setting_memo(owner_auth.TRUSTED_LAN_KEY)
+    owner_app.add_middleware(CSRFProtectionMiddleware)
+
+    async def lan_listener(scope, receive, send):
+        await owner_app({**scope, "shuffle.ingress": "local"}, receive, send)
+
+    response = await _status(lan_listener, progressed, client_address=("192.168.1.20", 50000),
+                             base_url="http://192.168.1.10:8000")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["local_access"] is True and body["username"] == "Local owner"
+    lan_threads = threads.pop("trusted_lan")
+    assert lan_threads and loop_thread not in lan_threads
+    assert loop_thread not in threads.values()
