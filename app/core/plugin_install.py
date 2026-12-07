@@ -5,6 +5,7 @@ Provides standalone functions that operate on a PluginService instance.
 """
 
 import hashlib
+import json
 import logging
 import os
 import re
@@ -82,6 +83,70 @@ def _prune_escaping_symlinks(root: Path) -> None:
             if entry.is_symlink() and not _is_within(entry, root):
                 logger.warning("Removing plugin symlink that points outside the plugin: %s", entry)
                 entry.unlink()
+
+
+class PluginNotInMarketplace(ValueError):
+    """The marketplace is registered and readable here but does not list the plugin.
+
+    Unlike a missing marketplace or a failed clone, trying again cannot help
+    until the marketplace's own listing changes. ``listed`` is the plugin
+    names it does list (empty without a manifest).
+    """
+
+    def __init__(self, plugin_name: str, marketplace_id: str, listed=()):
+        super().__init__(f"Plugin not found in marketplace: {plugin_name}")
+        self.marketplace_id = marketplace_id
+        self.listed = tuple(listed)
+
+
+_CATALOG_FILES = (".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json")
+
+
+def _confirmed_listing(mp_data: Dict[str, Any], mp_path: Path, plugin_name: str) -> Optional[list]:
+    """The plugin names the marketplace certainly lists, or ``None`` if that is unsure.
+
+    Unsure (an ordinary miss, retried soon): the last refresh failed or the
+    source is being removed; a git checkout lacks a catalog its current
+    commit carries (an incomplete download), or is not a git checkout at all
+    (only a local folder or a Claude-managed copy is read as it is); a
+    Claude-managed copy has no catalog; the catalog in use cannot be read or its ``plugins`` is not a list; or it
+    lists the plugin with a source this install cannot use.
+    """
+    if mp_data.get("syncError") or mp_data.get("removing"):
+        return None
+    claude_copy = (mp_path / ".gcs-sha").is_file()
+    if (mp_data.get("source") or {}).get("source") != "directory" and not claude_copy:
+        if not (mp_path / ".git").exists():
+            return None
+        try:
+            tree = subprocess.run(
+                ["git", "-C", str(mp_path), "ls-tree", "--name-only", "HEAD", "--", *_CATALOG_FILES],
+                capture_output=True, text=True, timeout=10, env=child_env(),
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if tree.returncode != 0 or any(not (mp_path / rel).is_file() for rel in tree.stdout.splitlines()):
+            return None
+    present = [rel for rel in _CATALOG_FILES if (mp_path / rel).is_file()]
+    if not present:
+        # A Claude-managed copy always has a catalog: without one it is damaged.
+        return None if claude_copy else []
+    # The file read_marketplace uses, checked as written: its reader turns a
+    # malformed "plugins" into an empty list.
+    try:
+        raw = json.loads((mp_path / present[0]).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    plugins = raw.get("plugins") if isinstance(raw, dict) else None
+    if not isinstance(plugins, list):
+        return None
+    from fluid.context.plugin_formats import read_marketplace
+
+    catalog = read_marketplace(mp_path)
+    if catalog is None or plugin_name in catalog.skipped:
+        return None
+    return sorted({entry["name"] for entry in plugins
+                   if isinstance(entry, dict) and isinstance(entry.get("name"), str)})
 
 
 def _find_plugin_in_manifest(svc, marketplace_id: str, plugin_name: str) -> Optional[Dict[str, Any]]:
@@ -767,13 +832,17 @@ def install_plugin(
         # No manifest entry. If the marketplace has no manifest at all and the repo
         # itself carries skills/commands/agents, install it as an implicit
         # single-plugin (canonical id "<mp>@<mp>").
-        if plugin_name == marketplace_id and svc._get_marketplace_manifest(mp_path) is None:
+        manifest = svc._get_marketplace_manifest(mp_path)
+        if plugin_name == marketplace_id and manifest is None:
             implicit = discover_implicit_components(svc, mp_path)
             if implicit["any"]:
                 return _install_implicit_plugin(
                     svc, plugin_id, marketplace_id, mp_path, implicit, scope, enable, requested_by
                 )
-        raise ValueError(f"Plugin not found in marketplace: {plugin_name}")
+        listed = _confirmed_listing(marketplaces[marketplace_id], mp_path, plugin_name)
+        if listed is None:
+            raise ValueError(f"Plugin not found in marketplace: {plugin_name}")
+        raise PluginNotInMarketplace(plugin_name, marketplace_id, listed)
 
     source = entry.get("source", "")
     source_revision = None
