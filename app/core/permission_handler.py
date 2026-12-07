@@ -603,6 +603,10 @@ class PermissionHandler:
                 return PermissionResultDeny(message=confirm_flow.NOT_RUN_YET)
             result_row = await asyncio.to_thread(interactions.get_interaction, interaction_id)
             state = (result_row or {}).get("state")
+        if state == "pending" and not await self._expire_lapsed(session_id, interaction_id, request_id):
+            # An answer (or cancel) won the race with the deadline: it stands.
+            result_row = await asyncio.to_thread(interactions.get_interaction, interaction_id)
+            state = (result_row or {}).get("state")
         if result_row is None or state in ("expired", "pending"):
             # Timed out — durably expired, or the local deadline lapsed with the
             # row still pending. Dismiss the modal + deny.
@@ -639,6 +643,45 @@ class PermissionHandler:
         return PermissionResultDeny(
             message=answer.get("message", "Permission denied")
         )
+
+    async def _expire_lapsed(self, session_id: str, interaction_id: str,
+                             request_id: str) -> bool:
+        """Close a prompt whose wait ran out while its row was still pending.
+
+        Without this the card stayed answerable until the next sweep, so the
+        caller could ask the same question again beside it and a late Yes could
+        land on a call that was already refused. False when an answer, cancel
+        or sweep closed the row first; True otherwise, also when the write
+        failed (the call is still refused and the sweeper expires the row).
+        """
+        from app.core import interaction_events, interaction_wait
+        from app.db import interactions
+
+        try:
+            if not await asyncio.to_thread(interactions.expire_interaction, interaction_id):
+                return False
+        except Exception:  # noqa: BLE001 — the sweeper retries; the call is refused
+            logger.warning("Could not expire timed-out permission row %s", interaction_id,
+                           exc_info=True)
+            return True
+        interaction_wait.notify_changed(session_id)
+        await interaction_events.emit_interaction_expired(session_id, interaction_id, request_id, "ttl")
+        # Every device drops the card, not only the tab that owns the call.
+        user_id = await self._resolve_user_id(session_id)
+        if user_id:
+            try:
+                from app.core.sync_engine import sync_engine
+
+                await sync_engine.broadcast_user_permission(user_id, {
+                    "type": "permission_timeout", "session_id": session_id, "request_id": request_id,
+                })
+            except Exception:  # noqa: BLE001 — delivery is best-effort
+                logger.warning("Permission timeout fan-out failed (session=%s request=%s)",
+                               session_id, request_id, exc_info=True)
+        from app.core.user_question_handler import publish_session_attention
+
+        await publish_session_attention(session_id)
+        return True
 
     async def _respond_v2(
         self,

@@ -227,6 +227,26 @@ def cancel_interaction(interaction_id: str, *, _conn: Any = None) -> bool:
     return cancelled
 
 
+def expire_interaction(interaction_id: str) -> bool:
+    """Expire one still-pending interaction whose waiter's own deadline lapsed.
+
+    Guarded on ``pending`` like every other transition, so an answer, cancel or
+    sweep that won first is kept and this returns False.
+    """
+    session_id = None
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE pending_interactions SET state='expired' "
+            "WHERE id=%s AND state='pending'",
+            (interaction_id,),
+        )
+        if cursor.rowcount > 0:
+            session_id = _session_of(cursor, interaction_id)
+    notify_session_write(session_id, "pending_interactions")
+    return session_id is not None
+
+
 def expire_due_interactions_detailed(*, stop=None) -> List[Dict[str, Any]]:
     """Expire every pending interaction past its TTL, returning the swept rows
     (id, session_id, kind, parsed payload) so the sweeper can NOTIFY each

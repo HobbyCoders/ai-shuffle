@@ -493,6 +493,116 @@ async def test_remembered_answer_approves_only_its_own_model(world, monkeypatch,
     assert not permission_handler._session_rules.get("parent")
 
 
+def _switch_cards():
+    from app.db import interactions
+
+    return [r for r in interactions.get_pending_interactions("parent")
+            if r["payload"].get("tool_name") == mo.PROMPT_TOOL]
+
+
+async def _one_switch_card():
+    import asyncio
+
+    for _ in range(500):
+        if cards := _switch_cards():
+            [card] = cards
+            return card
+        await asyncio.sleep(0.01)
+    raise AssertionError("no Switch model card was raised")
+
+
+def _expired_events(interaction_id):
+    from app.db import session_events
+
+    return [e["payload"] for e in session_events.get_events("parent")
+            if e["event_type"] == "interaction.expired"
+            and e["payload"]["interaction_id"] == interaction_id]
+
+
+@pytest.fixture
+def real_prompts(world, monkeypatch):
+    """The real permission path, on a fake clock: a card's wait runs out only
+    when the test lapses it (its stored expiry is still minutes away)."""
+    import asyncio
+
+    from app.core import interaction_wait
+    from app.core.permission_handler import PermissionHandler, permission_handler
+    from app.db import interactions
+
+    monkeypatch.setattr(permission_handler, "request_permission",
+                        PermissionHandler.request_permission.__get__(permission_handler))
+    monkeypatch.setattr("app.services.push_notification.fire_and_forget_notify", lambda **kw: None)
+    lapsed = set()
+
+    async def fake_clock(interaction_id: str, session_id: str, timeout: float,
+                         **_wait: Any) -> Optional[Dict[str, Any]]:
+        while True:
+            row = interactions.get_interaction(interaction_id)
+            if row["state"] != "pending" or interaction_id in lapsed:
+                return row
+            await asyncio.sleep(0.01)
+
+    monkeypatch.setattr(interaction_wait, "await_interaction", fake_clock)
+    _turn("parent", "user", "review the branch")
+    return world, lapsed, permission_handler
+
+
+async def test_a_lapsed_switch_card_closes_before_the_same_question_is_asked_again(real_prompts):
+    """An unanswered card that timed out is expired at once, not at the next
+    sweep: asking again shows one card, and a late Yes on the old one starts
+    nothing (seen on an install: two identical cards, one Task refused)."""
+    import asyncio
+
+    from app.db import interactions
+
+    (_, seen, _, _), lapsed, handler = real_prompts
+    first = asyncio.create_task(_task({"agent": "pinned", "model": "prov:lane:astra"}))
+    old = await _one_switch_card()
+    lapsed.add(old["id"])
+    refused = await first
+    assert not refused["ok"] and "did not answer" in refused["error"]
+    assert interactions.get_interaction(old["id"])["state"] == "expired"
+    assert [e["reason"] for e in _expired_events(old["id"])] == ["ttl"]
+
+    again = asyncio.create_task(_task({"agent": "pinned", "model": "prov:lane:astra"}))
+    new = await _one_switch_card()
+    assert new["id"] != old["id"]
+    late = await handler.respond(old["payload"]["request_id"], "parent", "allow")
+    assert late == {"error": "Request not found"}
+    await asyncio.sleep(0.05)
+    assert not again.done() and not seen and not mo._has_approval("parent", "prov:lane:astra")
+    assert [card["id"] for card in _switch_cards()] == [new["id"]]
+
+    assert (await handler.respond(new["payload"]["request_id"], "parent", "allow"))["resolved"]
+    started = await again
+    assert started["ok"] and started["model_override"]["source"] == mo.APPROVED
+    assert len(seen) == 1
+    assert interactions.get_interaction(old["id"])["state"] == "expired"
+
+
+async def test_a_yes_that_lands_as_the_card_lapses_still_counts(real_prompts, monkeypatch):
+    """The answer won the row just before the waiter closed it: it is kept,
+    the switch runs, and the card is not also reported expired."""
+    from app.core import interaction_wait
+    from app.db import interactions
+
+    (_, seen, _, _), _, handler = real_prompts
+
+    async def answered_at_the_deadline(interaction_id: str, session_id: str, timeout: float,
+                                       **_wait: Any) -> Optional[Dict[str, Any]]:
+        row = interactions.get_interaction(interaction_id)  # still pending at the deadline
+        assert (await handler.respond(row["payload"]["request_id"], session_id, "allow"))["resolved"]
+        return row
+
+    monkeypatch.setattr(interaction_wait, "await_interaction", answered_at_the_deadline)
+    started = await _task({"agent": "pinned", "model": "prov:lane:astra"})
+    assert started["ok"] and started["model_override"]["source"] == mo.APPROVED
+    assert len(seen) == 1
+    [card] = [r for r in interactions.get_answered_interactions("parent")
+              if r["payload"].get("tool_name") == mo.PROMPT_TOOL]
+    assert _expired_events(card["id"]) == []
+
+
 @pytest.mark.parametrize("source", [
     "unpark", "unpark_pump", "agent_message", "automation", "connector", "wakeup", "auto_continue",
 ])
