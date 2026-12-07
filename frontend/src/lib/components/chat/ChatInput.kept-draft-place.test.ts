@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import ChatInput from './ChatInput.svelte';
 import { activeSession } from '$lib/stores/active-session';
+import { api } from '$lib/api/client';
 import { appData } from '$lib/stores/app-data.svelte';
 import { auth } from '$lib/stores/auth.svelte';
 import { notifications } from '$lib/stores/notifications';
@@ -188,6 +189,44 @@ describe('first send from a kept draft whose place the catalog has not judged', 
 		await new Promise(resolve => setTimeout(resolve, 20));
 		expect(sends).not.toHaveBeenCalled();
 		expect(posts).toEqual([]);
+	});
+});
+
+describe('a file attached to a kept draft before its first send', () => {
+	async function attach() {
+		const view = await submitless();
+		const input = view.container.querySelector('input[type="file"]') as HTMLInputElement;
+		Object.defineProperty(input, 'files', { configurable: true, value: [new File(['x'], 'a.txt', { type: 'text/plain' })] });
+		await fireEvent.change(input);
+		return view;
+	}
+	async function submitless() {
+		const view = render(ChatInput);
+		await waitFor(() => expect(view.container.querySelector('.tiptap [data-file-chip]')).toBeTruthy());
+		return view;
+	}
+
+	it('waits for the catalog and never uploads to a removed project', async () => {
+		const upload = vi.spyOn(api, 'uploadFile');
+		keepDraftIn({ project: 'local-clone', projectV2Id: 'repo', deviceIntent: null });
+		const { container } = await attach();
+		await new Promise(resolve => setTimeout(resolve, 20));
+		expect(upload).not.toHaveBeenCalled();
+		catalogAnswers([], []);
+		await waitFor(() => expect(container.textContent).toContain(REMOVED));
+		expect(upload).not.toHaveBeenCalled();
+		expect(posts).toEqual([]);
+		expect(activeSession.keptDraftPlace).toBe('needsPick');
+	});
+
+	it('uploads to a kept place the catalog still lists', async () => {
+		const upload = vi.spyOn(api, 'uploadFile').mockResolvedValue({ path: 'a.txt', filename: 'a.txt', full_path: '/w/a.txt', size: 1 } as never);
+		keepDraftIn({ project: 'local-clone', projectV2Id: 'repo', deviceIntent: null });
+		await attach();
+		catalogAnswers([{ id: 'local-clone' }], [{ ...ON_B, local_project_id: 'local-clone', remote_only: false }]);
+		await waitFor(() => expect(upload).toHaveBeenCalledOnce());
+		expect(upload.mock.calls[0][0]).toBe('/projects/local-clone/upload');
+		expect(activeSession.keptDraftPlace).toBeNull();
 	});
 });
 

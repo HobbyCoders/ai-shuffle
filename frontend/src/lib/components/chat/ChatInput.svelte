@@ -1463,15 +1463,21 @@
 	 * in the composer throughout. True when the send may go on; for a kept
 	 * draft (`kept`), when the view stayed and its own check should judge.
 	 */
-	async function holdForProjectCatalog(kept = false): Promise<boolean> {
-		const navigation = getInitGeneration();
-		heldForCatalog = true;
+	/** True once the project catalog answers; false if it has not within the bounded hold. */
+	async function projectCatalogAnswered(): Promise<boolean> {
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const loaded = await Promise.race([
 			appData.whenProjectCatalogLoaded().then(() => true),
 			new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), CATALOG_HOLD_MS); }),
 		]);
 		clearTimeout(timer);
+		return loaded;
+	}
+
+	async function holdForProjectCatalog(kept = false): Promise<boolean> {
+		const navigation = getInitGeneration();
+		heldForCatalog = true;
+		const loaded = await projectCatalogAnswered();
 		heldForCatalog = false;
 		// The view moved on: the text stays with the view it was typed in.
 		if (!ownsComposer() || getInitGeneration() !== navigation || get(activeSession).sessionId) return false;
@@ -1910,6 +1916,18 @@
 		// The upload belongs to the chat it started in: never send it to the
 		// target of a chat opened meanwhile.
 		if (!originIsOpen(origin)) throw { detail: UPLOAD_CHAT_CHANGED };
+		// A kept draft's project is checked before a file goes to it, as before
+		// its first send: a stale local ID would take the upload to a checkout
+		// that is gone.
+		const keptPlace = activeSession.keptDraftPlace;
+		if (keptPlace) {
+			if (keptPlace === 'unjudged' && !appData.projectCatalogLoaded) {
+				await projectCatalogAnswered();
+				if (!originIsOpen(origin)) throw { detail: UPLOAD_CHAT_CHANGED };
+			}
+			const verdict = activeSession.settleKeptDraftPlace();
+			if (verdict !== 'send') throw { detail: verdict === 'removed' ? KEPT_PLACE_GONE : KEPT_PLACE_UNCHECKED };
+		}
 		// Where it goes follows who runs the chat (#1659): composerUploadTarget
 		// is the one decision. Owner not known yet: wait for the row or /live.
 		let target = composerUploadTarget($activeSession, projectLane);
