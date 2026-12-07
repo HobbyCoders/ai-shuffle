@@ -12,7 +12,7 @@ def test_native_search_query_contract(paginated: bool, deferred: bool, indexed: 
     cursor = MagicMock()
     cursor.fetchall.return_value = []
     captured: list[tuple[str, list]] = []
-    cursor.execute.side_effect = lambda sql, params: captured.append((sql, params))
+    cursor.execute.side_effect = lambda sql, params=(): captured.append((sql, params))
 
     def fetchone() -> dict | None:
         if captured[-1][0].startswith("SELECT column_name "):
@@ -28,7 +28,11 @@ def test_native_search_query_contract(paginated: bool, deferred: bool, indexed: 
         search = sessions.search_sessions_paginated if paginated else sessions.search_sessions
         search('50%_complete', project_id='project', api_user_id='owner')
     searches = 0
+    jit_off = "SELECT set_config('jit', 'off', true) AS jit"
+    assert [sql for sql, _ in captured].count(jit_off) == 1
     for sql, params in captured:
+        if sql == jit_off:
+            continue
         assert sql.count('%s') == len(params)
         if sql.startswith("SELECT column_name "):
             assert "information_schema.columns" in sql
