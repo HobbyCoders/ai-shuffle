@@ -16,6 +16,8 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.core.startup_timing import record_work
+
 logger = logging.getLogger(__name__)
 
 # git serialises index and ref updates, but not worktree creation: two
@@ -109,6 +111,14 @@ class _RepositoryLock:
                 self.depth += 1
                 return True
             self.thread_lock.release()
+        # The options build's lock_wait part (same clock as the lock deadline).
+        started = time.monotonic()
+        try:
+            return self._acquire_outer(blocking)
+        finally:
+            record_work("lock_wait", time.monotonic() - started)
+
+    def _acquire_outer(self, blocking: bool) -> bool:
         deadline = time.monotonic() + WORKTREE_LOCK_TIMEOUT
         if not _wait_for_lock(lambda: self.thread_lock.acquire(blocking=False),
                               blocking=blocking, deadline=deadline):

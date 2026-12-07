@@ -293,6 +293,16 @@ thread pool's queue), `build_ms` (the options build on that worker) and `resume_
 the build's own steps (`cwd` includes any git work, `mcp_servers` the MCP server
 setup, `agents` the subagent roster read).
 
+A phase of 0.5 s or more adds `slow_parts=phase[part:ms,...]`; faster builds log no
+extra field. The parts are the phase's own named steps (for `cwd`: `preflight`,
+`rescue` of a pending checkout, `reattach` of a detached one, and `resolve`, which is
+the lookup, the bound-branch validation and any materialization), followed by the
+blocking work metered while the phase ran: `lock_wait` (waiting for the repository
+checkout lock another job holds), `git` (Git subprocesses) and `db_wait` (the
+database pool's queue). Each has an `_n` count. Steps split the phase. Metered work
+overlaps the steps, so `cwd[...resolve:1427.5,...lock_wait:1401.3,lock_wait_n:1...]`
+reads as a resolve that spent its time waiting on the lock.
+
 **Parallel bootstrap reads.** AppPage starts the profile, session, API-user session
 and tag reads while preferences restore. Reconciliation still waits for both. Build
 with `VITE_PERF_PARALLEL_BOOTSTRAP=0` to restore the serial order (a build-time kill

@@ -11,13 +11,24 @@ import re
 import signal
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from app.core.startup_timing import record_work
 from fluid.tools.child_env import scrub_child_env
 
 
 def _run(cwd, *args, timeout=120):
+    # The options build's git part covers fetches run while rescuing a checkout.
+    started = time.perf_counter()
+    try:
+        return _run_unmetered(cwd, *args, timeout=timeout)
+    finally:
+        record_work("git", time.perf_counter() - started)
+
+
+def _run_unmetered(cwd, *args, timeout):
     command = ["git", *args]
     group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
     # Regular files avoid Windows communicate() draining pipes held open by a

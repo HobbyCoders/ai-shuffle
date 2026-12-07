@@ -2168,9 +2168,12 @@ async def _stream_to_websocket_turn(
         # named from real turns: reads before the checkout wait, the checkout
         # wait, the session re-read, the dispatch to a worker, each build phase,
         # and the hop back onto the event loop.
+        # A phase of 0.5 s or more also names its parts (lock wait, Git,
+        # database wait, its own steps); faster builds log no extra field.
+        _slow_parts = _build_timing["phases"].slow_parts()
         logger.info(
             "perf.agent_startup.options session=%s turn=%s prelude_ms=%.1f checkout_ms=%.1f "
-            "reread_ms=%.1f dispatch_ms=%.1f build_ms=%.1f resume_ms=%.1f phases=%s",
+            "reread_ms=%.1f dispatch_ms=%.1f build_ms=%.1f resume_ms=%.1f phases=%s%s",
             session_id, (loop_guard_turn or {}).get("id"),
             (_t_checkout - _turn_t0) * 1000, (_t_reread - _t_checkout) * 1000,
             (_t_submit - _t_reread) * 1000,
@@ -2178,6 +2181,7 @@ async def _stream_to_websocket_turn(
             (_build_timing["thread_end"] - _build_timing["thread_start"]) * 1000,
             (_t_built - _build_timing["thread_end"]) * 1000,
             _build_timing["phases"].summary(),
+            f" slow_parts={_slow_parts}" if _slow_parts else "",
         )
     if _build_opts_elapsed > 0.5:
         # A warning only past 3 s, where it delays the turn's first token
