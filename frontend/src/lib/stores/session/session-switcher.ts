@@ -197,14 +197,15 @@ export function getPersistedProject(): string {
  * compose. This only keeps or drops the project a compose already holds: before
  * the catalog answers it counts (the composer holds a send until it resolves,
  * #1636); after, one this worker no longer lists does not (#434). A cluster
- * catalog that left out a slow owner is no proof a shared-only project is gone.
+ * catalog that left out a slow owner is no proof a shared-only project is gone;
+ * a local one this worker's own `/projects` no longer lists is gone regardless.
  */
 export function listedComposeMode(pick: { projectId: string; projectV2Id: string | null }): SessionMode {
 	if (!pick.projectId && !pick.projectV2Id) return 'chat';
 	if (!appData.projectCatalogLoaded || appData.projectCatalogFailed) return 'code';
 	const { projects, clusterProjects } = appData.current;
 	const { project, projectV2Id } = resolveComposerProject(pick, projects, clusterProjects);
-	return project || (projectV2Id && (appData.clusterCatalogIncomplete
+	return project || (projectV2Id && ((!pick.projectId && appData.clusterCatalogIncomplete)
 		|| clusterProjects.some(p => p.project_v2_id === projectV2Id))) ? 'code' : 'chat';
 }
 

@@ -129,6 +129,19 @@ it('keeps an idle remote-only pick through a live-sync tick on a partial catalog
  tick();
  expect(active.current).toMatchObject({ mode: 'chat', project: '', projectV2Id: null });
 });
+// The exception is for shared-only picks: a restored local project this worker's
+// own `/projects` no longer lists is gone even while an unrelated peer times
+// out. Boot resolves the catalog without calling dropMissingProject().
+it('drops a restored local pick whose project is gone, even on a partial catalog', async () => {
+ Object.assign(active.current, { mode: 'code', project: 'local-clone', projectV2Id: 'repo' });
+ active.applyComposerDefaults();
+ expect(active.current).toMatchObject({ mode: 'code', project: 'local-clone', projectV2Id: 'repo' });
+
+ mocks.catalog.projects = []; mocks.catalog.clusterProjects = [];
+ mocks.catalogIncomplete = true; mocks.catalogLoaded = true;
+ active.resolveComposerDefaultsAfterCatalog();
+ expect(active.current).toMatchObject({ mode: 'chat', project: '', projectV2Id: null });
+});
 it('keeps a project that is still listed, and waits for the catalog before judging', async () => {
  mocks.catalog.projects = [{ id: 'local-clone' }]; mocks.catalog.clusterProjects = [linked]; mocks.catalogLoaded = true;
  active.setProject('local-clone', 'repo');
