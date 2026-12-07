@@ -1274,9 +1274,13 @@ def build_options_from_profile(
                     # UPDATE the loop uses, so exactly one of us ever runs it),
                     # then retry cwd resolution ONCE.
                     retry_cwd = None
-                    if session_row and _claim_and_run_pending_checkout(
+                    claimed = bool(session_row) and _claim_and_run_pending_checkout(
                         project_v2, branch
-                    ):
+                    )
+                    # The fallback lookup and claim are a second rescue, so the
+                    # retry's reattach step starts clean.
+                    _build_part("rescue")
+                    if claimed:
                         retry_cwd = _resolve_checkout_for_options(session_row)
                     if retry_cwd is None:
                         raise worktree_unavailable_error(row)

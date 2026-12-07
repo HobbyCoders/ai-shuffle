@@ -255,46 +255,55 @@ class _RetainingThreadedConnectionPool(psycopg2.pool.ThreadedConnectionPool):
         waiters = (self._lease_waiters if lease
                    else self._background_waiters if background else self._waiters)
         waited = timed_out = False
+        queued = 0.0  # time in the waits below only, not opening a connection
         with self._available:
             waiters.append(ticket)
         try:
-            while True:
-                with self._available:
-                    if self.closed or self._closing:
-                        raise psycopg2.pool.PoolError("connection pool is closed")
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        timed_out = True
-                        raise psycopg2.pool.PoolError("connection pool exhausted")
-                    if waiters[0] is not ticket:
-                        if not waited:
-                            waited = True
-                            (self._background_wait_started if background
-                             else self._wait_started)()
-                        self._available.wait(remaining)
-                        continue
-                    generation = self._generation
-                try:
-                    conn = self.getconn()
-                    if background:
-                        with self._available:
-                            self._background_exhaustion_logged = False
-                    elif not lease:
-                        with self._available:
-                            self._exhaustion_logged = False
-                    break
-                except psycopg2.pool.PoolError:
+            try:
+                while True:
                     with self._available:
                         if self.closed or self._closing:
-                            raise
-                        if not waited:
-                            waited = True
-                            (self._background_wait_started if background
-                             else self._wait_started)()
-                        if generation == self._generation:
-                            self._available.wait(max(0, deadline - time.monotonic()))
-            # The options build's db_wait part: the queue wait alone.
-            record_work("db_wait", time.monotonic() - start)
+                            raise psycopg2.pool.PoolError("connection pool is closed")
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            timed_out = True
+                            raise psycopg2.pool.PoolError("connection pool exhausted")
+                        if waiters[0] is not ticket:
+                            if not waited:
+                                waited = True
+                                (self._background_wait_started if background
+                                 else self._wait_started)()
+                            wait_start = time.monotonic()
+                            self._available.wait(remaining)
+                            queued += time.monotonic() - wait_start
+                            continue
+                        generation = self._generation
+                    try:
+                        conn = self.getconn()
+                        if background:
+                            with self._available:
+                                self._background_exhaustion_logged = False
+                        elif not lease:
+                            with self._available:
+                                self._exhaustion_logged = False
+                        break
+                    except psycopg2.pool.PoolError:
+                        with self._available:
+                            if self.closed or self._closing:
+                                raise
+                            if not waited:
+                                waited = True
+                                (self._background_wait_started if background
+                                 else self._wait_started)()
+                            if generation == self._generation:
+                                wait_start = time.monotonic()
+                                self._available.wait(max(0, deadline - time.monotonic()))
+                                queued += time.monotonic() - wait_start
+            finally:
+                # The options build's db_wait part: queue waits, timed out or not,
+                # recorded before the caller uses the connection.
+                if waited:
+                    record_work("db_wait", queued)
             # Include setup in timing; advance the queue even if setup fails.
             yield conn
         finally:

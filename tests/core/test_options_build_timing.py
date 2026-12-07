@@ -13,6 +13,8 @@ import time
 
 import psycopg2
 import psycopg2.extensions
+import psycopg2.pool
+import pytest
 
 from app.core import startup_timing
 from app.core.query_options import OptionsBuildTiming
@@ -105,6 +107,18 @@ def test_git_subprocess_time_is_metered(tmp_path):
     assert meter["git"] > 0
 
 
+def test_checkout_transfer_git_runner_is_metered(tmp_path):
+    # fetch_base() and the origin-default lookup run through this runner while
+    # the options build rescues a queued checkout.
+    from app.core import checkout_transfer
+
+    with startup_timing.metered_work() as meter:
+        result = checkout_transfer._run(str(tmp_path), "--version", timeout=10)
+    assert result.returncode == 0
+    assert meter["git_n"] == 1
+    assert meter["git"] > 0
+
+
 class _Conn:
     def __init__(self):
         self.closed = False
@@ -154,6 +168,104 @@ def test_database_pool_queue_wait_is_metered(monkeypatch):
 
     assert meter["db_wait_n"] == 1
     assert 250 <= meter["db_wait"] <= waited * 1000 + 1
+
+
+def test_opening_a_connection_is_not_metered_as_db_wait(monkeypatch):
+    import app.db.base as base
+
+    slow = threading.Event()
+
+    def connect(*args, **kwargs):
+        if slow.is_set():
+            time.sleep(0.3)
+        return _Conn()
+
+    monkeypatch.setattr(psycopg2, "connect", connect)
+    pool = base._RetainingThreadedConnectionPool(1, 2)
+    try:
+        # Admission ends with the block (get_connection keeps the connection).
+        with pool._acquire() as first:  # takes the idle pooled connection
+            pass
+        slow.set()
+        with startup_timing.metered_work() as meter:
+            started = time.monotonic()
+            with pool._acquire() as second:  # room left: opens one, no queue
+                pass
+            assert time.monotonic() - started >= 0.25
+        pool.putconn(second)
+        pool.putconn(first)
+    finally:
+        pool.closeall()
+
+    assert "db_wait" not in meter
+
+
+def test_timed_out_queue_wait_is_metered_as_db_wait(monkeypatch):
+    import app.db.base as base
+
+    monkeypatch.setattr(psycopg2, "connect", lambda *args, **kwargs: _Conn())
+    pool = base._RetainingThreadedConnectionPool(1, 1)
+    held, release = threading.Event(), threading.Event()
+
+    def holder():
+        with pool._acquire() as conn:
+            held.set()
+            release.wait(5)
+            pool.putconn(conn)
+
+    thread = threading.Thread(target=holder)
+    thread.start()
+    wait_token = base._pool_acquire_wait.set(0.3)
+    try:
+        assert held.wait(5)
+        with startup_timing.metered_work() as meter:
+            with pytest.raises(psycopg2.pool.PoolError):
+                with pool._acquire():
+                    pass
+    finally:
+        base._pool_acquire_wait.reset(wait_token)
+        release.set()
+        thread.join(5)
+        pool.closeall()
+
+    assert meter["db_wait_n"] == 1
+    assert meter["db_wait"] >= 250
+
+
+def test_fallback_checkout_claim_is_charged_to_rescue_not_reattach(tmp_path, monkeypatch):
+    # The first resolve misses, the fallback claims and materializes a queued
+    # checkout, then resolution is retried.
+    from unittest.mock import patch
+
+    from app.core import project_resolver, query_options as qo
+    from tests.core.helpers import query_profile
+
+    checkout = tmp_path / "feature"
+    checkout.mkdir()
+    session = {"id": "ses-1", "project_v2_id": "pv2-1", "branch": "feat/x"}
+    resolved = iter([None, str(checkout)])
+
+    def claim(project_v2, branch):
+        time.sleep(0.6)
+        return True
+
+    monkeypatch.setattr(project_resolver, "reattach_own_detached_checkout", lambda row: False)
+    monkeypatch.setattr(project_resolver, "resolve_cwd",
+                        lambda row, *, raise_add_errors=False: next(resolved))
+    monkeypatch.setattr(project_resolver, "resolve_project_v2",
+                        lambda row: {"id": "pv2-1", "name": "repo"})
+    monkeypatch.setattr(qo, "_rescue_pending_checkout", lambda row: None)
+    monkeypatch.setattr(qo, "own_new_branch_refusal", lambda row: None)
+    monkeypatch.setattr(qo, "_claim_and_run_pending_checkout", claim)
+    with patch.object(qo, "get_security_instructions", return_value=""), patch.object(
+        qo.database, "get_session", return_value=session
+    ), qo.time_options_build() as timing:
+        opts, _ = qo.build_options_from_profile(profile=query_profile(), session_id="ses-1")
+
+    assert str(opts.cwd) == str(checkout)
+    parts = timing.parts["cwd"]
+    assert parts["rescue"] >= 550
+    assert parts["reattach"] < 300
 
 
 def test_cwd_resolution_is_split_into_reattach_and_resolve(monkeypatch):
