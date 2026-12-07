@@ -98,3 +98,47 @@ async def test_filtered_replay_flushes_events_from_producing_path(replay_db):
     assert [e.seq async for e in iter_events_of_class(store, "pending", 0, (TextDelta,))] == [3]
     assert not store._pending_events
     assert [e.seq async for e in iter_events_of_class(store, "pending", 0, (Usage,))] == [1]
+
+
+@pytest.mark.asyncio
+async def test_tuple_backed_compaction_checkpoint_with_nul_persists_and_reseeds(
+        replay_db, private_pg, monkeypatch):
+    """The delegated leg writes ``CompactionCheckpoint(rows=tuple(...))``. A NUL
+    or a URL password in those rows must be scrubbed like list content, or
+    PostgreSQL rejects the checkpoint and a re-seed elsewhere replays everything."""
+    from fluid.events import CompactionCheckpoint, ContextCompaction
+
+    from app.core.provider import fluid_transcript
+    from app.db import base
+    conn = lifecycle.pg_connect(private_pg)
+    @contextmanager
+    def get_db():
+        yield conn
+    monkeypatch.setattr(base, "get_db", get_db)
+    secret = "https://example:synthetic-password@example.invalid/db"
+    rows = (
+        {"role": "user", "text": "digest\x00tail " + secret},
+        {"role": "assistant", "text": "on it",
+         "toolUses": [{"tool_use_id": "tu1", "tool": "Bash", "input": {"cmd": "x\x00y"}}]},
+    )
+    store = replay_db.PgFluidStore()
+    await store.append_event("ckpt", ContextCompaction(
+        session_id="ckpt", seq=1, tier=2, reason="cli_auto", compaction_id="txn-nul"))
+    await store.append_event("ckpt", CompactionCheckpoint(
+        session_id="ckpt", seq=2, through="n1", rows=rows, compaction_id="txn-nul"))
+
+    heads = fluid_transcript._checkpoint_heads("ckpt")
+    assert heads == [{"seq": 2, "through": "n1", "compaction_id": "txn-nul"}]
+    with conn.cursor() as cur:
+        cur.execute("SELECT seq, event FROM fluid_session_events WHERE session_id = 'ckpt' ORDER BY seq")
+        stored = cur.fetchall()
+    [head] = fluid_transcript._paired_checkpoints(stored, heads)
+    assert head["boundary_seq"] == 1
+    entries = [{"uuid": "n1", "type": "user", "timestamp": "2026-01-01T00:00:00Z",
+                "message": {"role": "user", "content": "first"}}]
+    reseeded = fluid_transcript._after_checkpoint("ckpt", head, entries, {"n1": 0})
+    assert reseeded is not None and reseeded[0]["isCompactSummary"]
+    text = reseeded[0]["message"]["content"][0]["text"]
+    assert text == "digest�tail https://example:***@example.invalid/db"
+    assert reseeded[1]["message"]["content"][1]["input"] == {"cmd": "x�y"}
+    conn.close()

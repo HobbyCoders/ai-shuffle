@@ -155,6 +155,14 @@ def test_nested_structures_are_scrubbed_recursively():
     assert out["content"][1]["text"].endswith("git@github.com:HobbyCoders/ai-shuffle.git")
 
 
+def test_tuples_are_scrubbed_like_lists():
+    # Event fields such as CompactionCheckpoint.rows are tuples of dicts.
+    rows = ({"text": "see postgres://u:hunter2@db/app"}, ["mysql://root:toor@h/x"], 7)
+    out = scrub_url_credentials(rows)
+    assert out == ({"text": "see postgres://u:***@db/app"}, ["mysql://root:***@h/x"], 7)
+    assert isinstance(out, tuple)
+
+
 def test_dict_keys_are_left_alone():
     # Keys are structure the message/event codecs look up by name; a rewritten
     # key would silently break decoding. Secrets land in values.
