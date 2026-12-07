@@ -234,7 +234,8 @@
 	// user's answer and goes out as composed.
 	let catalogHoldWaived = false;
 	const CATALOG_HOLD_MS = 10_000;
-	const KEPT_PLACE_GONE = "This draft's project is no longer available. Choose a project or worker, then send again.";
+	const KEPT_PLACE_GONE = "This draft's project is no longer available. Choose a project, or continue without one, then send again.";
+	const KEPT_PLACE_GONE_ATTACH = "This draft's project is no longer available. Choose a project, then attach the file again.";
 	const KEPT_PLACE_UNCHECKED = "Projects didn't load, so this draft's project couldn't be checked. Choose its project again, then send.";
 	// A new chat on a worker that lacks the picked project: Send reads "Set up
 	// & send", and a send sets the project up there first with the text held
@@ -1359,7 +1360,10 @@
 			if (keptPlace === 'unjudged' && !appData.projectCatalogLoaded && !(await holdForProjectCatalog(true))) return;
 			const verdict = activeSession.settleKeptDraftPlace();
 			if (verdict !== 'send') {
-				refuseSend(verdict === 'removed' ? KEPT_PLACE_GONE : KEPT_PLACE_UNCHECKED, 'warning');
+				if (verdict === 'unchecked') refuseSend(KEPT_PLACE_UNCHECKED, 'warning');
+				// Sending without a project is the user's explicit choice, never a fallback.
+				else notify.banner(KEPT_PLACE_GONE, { severity: 'warning', persist: false, duration_ms: 10_000,
+					action: { label: 'Continue without a project', onClick: () => activeSession.clearProject({ user: true }) } });
 				return;
 			}
 		} else if (projectLane !== 'chat' && !catalogHoldWaived && activeSession.composerAwaitingProjectCatalog) {
@@ -1922,11 +1926,13 @@
 		const keptPlace = activeSession.keptDraftPlace;
 		if (keptPlace) {
 			if (keptPlace === 'unjudged' && !appData.projectCatalogLoaded) {
+				const navigation = getInitGeneration();
 				await projectCatalogAnswered();
-				if (!originIsOpen(origin)) throw { detail: UPLOAD_CHAT_CHANGED };
+				// Only this same compose: another New chat is unbound too.
+				if (!ownsComposer() || getInitGeneration() !== navigation || !originIsOpen(origin)) throw { detail: UPLOAD_CHAT_CHANGED };
 			}
 			const verdict = activeSession.settleKeptDraftPlace();
-			if (verdict !== 'send') throw { detail: verdict === 'removed' ? KEPT_PLACE_GONE : KEPT_PLACE_UNCHECKED };
+			if (verdict !== 'send') throw { detail: verdict === 'removed' ? KEPT_PLACE_GONE_ATTACH : KEPT_PLACE_UNCHECKED };
 		}
 		// Where it goes follows who runs the chat (#1659): composerUploadTarget
 		// is the one decision. Owner not known yet: wait for the row or /live.

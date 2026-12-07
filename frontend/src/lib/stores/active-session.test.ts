@@ -65,6 +65,7 @@ import { selectedContextWindow, standardContextCap } from './session/context-win
 import { appMode } from './sessionMode.svelte';
 import { bindSessionOwner } from './session-owner';
 import { finishBootReconciliation, getInitGeneration, hasBootProjectPick } from './session/session-init';
+import { writeDraft } from './session/draft-persistence';
 import { captureDestination, stillAtDestination } from '$lib/components/chat/send-destination';
 import { composerUploadTarget } from '$lib/components/chat/attach-disable';
 
@@ -622,7 +623,7 @@ describe('a project picked while boot loads (#930)', () => {
 describe("a reload's kept draft place", () => {
 	afterEach(() => {
 		activeSession.destroy();
-		for (const key of ['__aihub_skipSessionRestore', 'ai-shuffle-active-session', '__aihub_draft_new']) sessionStorage.removeItem(key);
+		for (const key of ['__aihub_skipSessionRestore', 'ai-shuffle-active-session', '__aihub_draft_new', '__aihub_draft_new_needs_pick']) sessionStorage.removeItem(key);
 		vi.restoreAllMocks();
 	});
 
@@ -654,6 +655,59 @@ describe("a reload's kept draft place", () => {
 		await reloadCompose('');
 		expect(activeSession.keptDraftPlace).toBeNull();
 		expect(activeSession.settleKeptDraftPlace()).toBe('send');
+	});
+
+	/** The catalog answers: this worker's own projects and the cluster's rows. */
+	function catalogAnswers(projects: { id: string }[], clusterProjects: { local_project_id: string | null; project_v2_id: string }[], incomplete = false) {
+		vi.spyOn(appData, 'projectCatalogLoaded', 'get').mockReturnValue(true);
+		vi.spyOn(appData, 'clusterCatalogIncomplete', 'get').mockReturnValue(incomplete);
+		vi.spyOn(appData, 'current', 'get').mockReturnValue({ ...appData.current, projects, clusterProjects } as typeof appData.current);
+	}
+
+	it('keeps a refusal through a reload until the user picks', async () => {
+		await reloadCompose('still typing');
+		catalogAnswers([], []);
+		expect(activeSession.settleKeptDraftPlace()).toBe('removed');
+		// Reload: the module state is gone, the tab's draft and refusal are not.
+		activeSession.destroy();
+		vi.spyOn(appData, 'projectCatalogLoaded', 'get').mockReturnValue(false);
+		Object.assign(activeSession.current, { sessionId: null, project: '', projectV2Id: null });
+		sessionStorage.setItem('__aihub_skipSessionRestore', '1');
+		sessionStorage.setItem('ai-shuffle-active-session', JSON.stringify({ sessionId: null, mode: 'chat', project: '', projectV2Id: null }));
+		await activeSession.init();
+		expect(activeSession.current).toMatchObject({ project: '', projectV2Id: null });
+		expect(activeSession.keptDraftPlace).toBe('needsPick');
+		expect(activeSession.settleKeptDraftPlace()).toBe('removed');
+		activeSession.newChat();
+		expect(activeSession.keptDraftPlace).toBe('needsPick');
+		// Discarding the draft discards its refusal.
+		writeDraft(null, '');
+		expect(activeSession.keptDraftPlace).toBeNull();
+	});
+
+	it.each([
+		['aimed here is cleared and needs a pick', null, { project: '', projectV2Id: null }, 'needsPick'],
+		['aimed at worker B keeps its shared ID', { id: 'worker-b', name: 'Worker B' }, { project: '', projectV2Id: 'repo' }, null],
+	])('at boot, a typed draft whose checkout is gone on a partial catalog: %s', async (_case, deviceIntent, place, kept) => {
+		await reloadCompose('still typing');
+		Object.assign(activeSession.current, { deviceIntent });
+		catalogAnswers([], [], true); // An unrelated peer answered too slowly.
+		activeSession.resolveComposerDefaultsAfterCatalog();
+		expect(activeSession.current).toMatchObject(place);
+		expect(activeSession.keptDraftPlace).toBe(kept);
+		Object.assign(activeSession.current, { deviceIntent: null });
+	});
+
+	it.each([
+		['aimed here is not sent', null, [], 'removed', { project: '', projectV2Id: null }],
+		['aimed at worker B goes by its shared ID', { id: 'worker-b', name: 'Worker B' }, [{ local_project_id: null, project_v2_id: 'repo' }], 'send', { project: '', projectV2Id: 'repo' }],
+	])('a local ID re-added for another project %s', async (_case, deviceIntent, remote, verdict, place) => {
+		await reloadCompose('still typing');
+		Object.assign(activeSession.current, { deviceIntent });
+		catalogAnswers([{ id: 'local-clone' }], [{ local_project_id: 'local-clone', project_v2_id: 'unrelated' }, ...remote]);
+		expect(activeSession.settleKeptDraftPlace()).toBe(verdict);
+		expect(activeSession.current).toMatchObject(place);
+		Object.assign(activeSession.current, { deviceIntent: null });
 	});
 });
 

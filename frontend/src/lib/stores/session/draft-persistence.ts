@@ -50,6 +50,7 @@ export function writeDraft(sessionId: string | null, text: string, options: { pr
 		const key = draftKey(sessionId);
 		if (!text || !text.trim()) {
 			sessionStorage.removeItem(key);
+			if (!sessionId) markNewChatDraftNeedsPick(false);
 		} else {
 			sessionStorage.setItem(key, text);
 		}
@@ -87,7 +88,37 @@ export function clearDraft(sessionId: string | null): void {
 	try {
 		if (typeof sessionStorage === 'undefined') return;
 		sessionStorage.removeItem(draftKey(sessionId));
+		if (!sessionId) markNewChatDraftNeedsPick(false);
 	} catch {
 		// Storage unavailable — silent no-op.
+	}
+}
+
+/**
+ * The New Chat draft's project was found gone before its first send: it waits
+ * on the user's pick, across leaving New Chat and reloads, and goes with the
+ * draft when that is discarded. Tab-only like the draft itself; held in memory
+ * too for when storage is unavailable.
+ */
+const NEW_NEEDS_PICK_KEY = '__aihub_draft_new_needs_pick';
+let newChatNeedsPick = false;
+
+export function newChatDraftNeedsPick(): boolean {
+	try {
+		if (typeof sessionStorage !== 'undefined') return sessionStorage.getItem(NEW_NEEDS_PICK_KEY) === '1';
+	} catch {
+		// Storage unavailable: the in-memory copy answers.
+	}
+	return newChatNeedsPick;
+}
+
+export function markNewChatDraftNeedsPick(needsPick: boolean): void {
+	newChatNeedsPick = needsPick;
+	try {
+		if (typeof sessionStorage === 'undefined') return;
+		if (needsPick) sessionStorage.setItem(NEW_NEEDS_PICK_KEY, '1');
+		else sessionStorage.removeItem(NEW_NEEDS_PICK_KEY);
+	} catch {
+		// Storage unavailable — the in-memory copy stands.
 	}
 }

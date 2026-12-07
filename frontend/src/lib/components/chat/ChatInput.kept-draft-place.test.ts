@@ -5,7 +5,7 @@ import { activeSession } from '$lib/stores/active-session';
 import { api } from '$lib/api/client';
 import { appData } from '$lib/stores/app-data.svelte';
 import { auth } from '$lib/stores/auth.svelte';
-import { notifications } from '$lib/stores/notifications';
+import { notifications, notify } from '$lib/stores/notifications';
 import '$lib/test-stubs/composer-dom';
 
 // A kept New Chat draft comes back in the place it was typed for, before this
@@ -37,7 +37,8 @@ const DRAFT = JSON.stringify({ type: 'doc', content: [{ type: 'paragraph', conte
 const WORKER_B = { id: 'worker-b', name: 'Worker B' };
 type CatalogRow = { project_v2_id: string; local_project_id: string | null; remote_only: boolean; origin: string };
 const ON_B: CatalogRow = { project_v2_id: 'repo', local_project_id: null, remote_only: true, origin: 'https://example.com/repo' };
-const REMOVED = "This draft's project is no longer available. Choose a project or worker, then send again.";
+const REMOVED = "This draft's project is no longer available. Choose a project, or continue without one, then send again.";
+const REMOVED_ATTACH = "This draft's project is no longer available. Choose a project, then attach the file again.";
 const UNCHECKED = "Projects didn't load, so this draft's project couldn't be checked. Choose its project again, then send.";
 
 const catalog = { loaded: false, failed: false, incomplete: false };
@@ -45,6 +46,7 @@ let answer!: () => void;
 let sends: MockInstance;
 let sentTo: { project: string; projectV2Id: string | null; deviceIntent: unknown }[];
 const notices = () => notifications.current.live.filter(n => n.surface === 'banner').map(n => n.message);
+const dismissBanners = () => { for (const n of notifications.current.live) notify.dismissLive(n.id); };
 
 /** Put a New Chat draft in `place`, then leave and reopen New Chat: the kept draft comes back in it. */
 function keepDraftIn(place: { project: string; projectV2Id: string | null; deviceIntent: typeof WORKER_B | null }) {
@@ -125,21 +127,56 @@ describe('first send from a kept draft whose place the catalog has not judged', 
 		expect(activeSession.current).toMatchObject(place);
 	});
 
-	it('never sends a draft whose project was gone without a project; a hand pick answers', async () => {
+	/** Send once into a removed project: refused, the draft now needs a pick. */
+	async function refusedOnce() {
 		keepDraftIn({ project: 'local-clone', projectV2Id: 'repo', deviceIntent: null });
-		const { container } = await submit();
+		const view = await submit();
 		await waitFor(() => expect(screen.getByRole('status')).toBeTruthy());
 		catalogAnswers([{ id: 'other' }], []);
 		await waitFor(() => expect(notices()).toContain(REMOVED));
-		const before = notices().filter(m => m === REMOVED).length;
+		return view;
+	}
+	async function refusedAgain(container: HTMLElement) {
+		dismissBanners();
 		await fireEvent.submit(container.querySelector('form')!);
-		await waitFor(() => expect(notices().filter(m => m === REMOVED).length).toBe(before + 1));
+		await waitFor(() => expect(notices()).toContain(REMOVED));
 		expect(sends).not.toHaveBeenCalled();
+	}
+
+	it('never sends a draft whose project was gone without a project; a worker pick does not answer, a project pick does', async () => {
+		const { container } = await refusedOnce();
+		await refusedAgain(container);
+
+		activeSession.setDeviceIntent(WORKER_B); // Where to run is not which project.
+		await refusedAgain(container);
 
 		activeSession.setProject('other', null, { user: true });
 		await fireEvent.submit(container.querySelector('form')!);
 		await waitFor(() => expect(sends).toHaveBeenCalledOnce());
 		expect(sentTo[0]).toMatchObject({ project: 'other' });
+	});
+
+	it('sends without a project only after the banner\'s explicit choice', async () => {
+		const { container } = await refusedOnce();
+		const banner = notifications.current.live.find(n => n.message === REMOVED)!;
+		expect(banner.action?.label).toBe('Continue without a project');
+		banner.action!.onClick();
+		await fireEvent.submit(container.querySelector('form')!);
+		await waitFor(() => expect(sends).toHaveBeenCalledOnce());
+		expect(sentTo[0]).toMatchObject({ project: '', projectV2Id: null });
+	});
+
+	it('keeps the refusal with the draft after leaving New Chat and coming back', async () => {
+		await refusedOnce();
+		cleanup();
+		activeSession.switchSession('other-chat');
+		activeSession.newChat();
+		dismissBanners();
+		const { container, editor } = await submit();
+		await waitFor(() => expect(notices()).toContain(REMOVED));
+		expect(editor.textContent).toContain(TEXT);
+		await refusedAgain(container);
+		expect(posts.filter(url => url.includes('/sessions'))).toEqual([]);
 	});
 
 	it('asks again on the next send while the catalog still cannot judge the place', async () => {
@@ -213,10 +250,20 @@ describe('a file attached to a kept draft before its first send', () => {
 		await new Promise(resolve => setTimeout(resolve, 20));
 		expect(upload).not.toHaveBeenCalled();
 		catalogAnswers([], []);
-		await waitFor(() => expect(container.textContent).toContain(REMOVED));
+		await waitFor(() => expect(container.textContent).toContain(REMOVED_ATTACH));
 		expect(upload).not.toHaveBeenCalled();
 		expect(posts).toEqual([]);
 		expect(activeSession.keptDraftPlace).toBe('needsPick');
+	});
+
+	it('uploads nothing when the view moves on during the hold, even to another New Chat', async () => {
+		const upload = vi.spyOn(api, 'uploadFile').mockResolvedValue({ path: 'a.txt', filename: 'a.txt', full_path: '/w/a.txt', size: 1 } as never);
+		keepDraftIn({ project: 'local-clone', projectV2Id: 'repo', deviceIntent: null });
+		await attach();
+		activeSession.newChat(); // Unbound like the first, but a different compose.
+		catalogAnswers([{ id: 'local-clone' }], [{ ...ON_B, local_project_id: 'local-clone', remote_only: false }]);
+		await new Promise(resolve => setTimeout(resolve, 20));
+		expect(upload).not.toHaveBeenCalled();
 	});
 
 	it('uploads to a kept place the catalog still lists', async () => {
