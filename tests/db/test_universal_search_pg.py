@@ -119,6 +119,74 @@ def test_harness_reminders_are_neither_matched_nor_quoted():
             cur.execute('DELETE FROM agents WHERE id = %s', (profile,))
 
 
+def test_sql_search_rule_matches_the_python_rule():
+    """search_sessions matches through ``sql_search_visible_text``."""
+    from app.core.harness_reminders import search_visible_text, sql_search_visible_text
+    from app.db import base
+    from tests.core.test_harness_reminders import search_corpus
+
+    with base.get_db() as conn:
+        cur = conn.cursor()
+        for text in search_corpus():
+            cur.execute(f"SELECT {sql_search_visible_text('x.t')} AS out FROM (SELECT %s::text AS t) x",
+                        (text,))
+            assert dict(cur.fetchone())['out'] == search_visible_text(text), text
+
+
+def test_reminder_examples_the_person_typed_stay_searchable():
+    """A native prompt is matched up to its stored boundary (even an unfenced
+    example survives); a Claude Code prompt keeps a fenced example. The real
+    reminder after either stays out of matches."""
+    from app.db import sessions, profiles, base
+    from app.core.provider.fluid_pg_store import PgFluidStore
+    from fluid.messages import Message, Text
+    from fluid.store.base import SessionNode
+
+    token = uuid4().hex
+    profile = 'example-profile-' + token
+    native_sid, cli_sid = 'example-native-' + token, 'example-cli-' + token
+    native_store, cli_store = 'ses_xn' + token, 'ses_xc' + token
+    hidden = 'hiddenneedle' + token
+    memory = '<system-reminder>\n# Memory\n- [m1 r1; user] ' + hidden + '\n</system-reminder>'
+    typed = ('Why is this dropped?\n<system-reminder>\n# Memory for this step\n- nativeexample'
+             + token + '\n</system-reminder>')
+    fenced = ('Why is this dropped?\n```\n<system-reminder>\n# Memory for this step\n- cliexample'
+              + token + '\n</system-reminder>\n```')
+    profiles.create_profile(profile, 'Search test', '', {})
+    for sid, store in ((native_sid, native_store), (cli_sid, cli_store)):
+        sessions.create_session(sid, profile, title='Unrelated title')
+        sessions.update_session(sid, sdk_session_id=store)
+
+    async def produce():
+        store = PgFluidStore()
+        await store.create_session(native_store)
+        message = Message('user', [Text(typed + '\n\n' + memory)])
+        message.record_prompt(typed)
+        await store.append(native_store, SessionNode('u', None, message))
+    try:
+        asyncio.run(produce())
+        with base.get_db() as conn:
+            entry = {'type': 'user', 'message': {'role': 'user', 'content': fenced + '\n\n' + memory}}
+            conn.cursor().execute(
+                'INSERT INTO session_store_entries (project_key, session_id, subpath, entry) '
+                'VALUES (%s, %s, NULL, %s::jsonb)', ('search-test', cli_store, json.dumps(entry)))
+        for query, sid in (('nativeexample' + token, native_sid), ('cliexample' + token, cli_sid)):
+            row = next(r for r in sessions.search_sessions(query) if r['id'] == sid)
+            assert hidden not in row['match_snippet']
+            paged, count = sessions.search_sessions_paginated(query)
+            assert [r['id'] for r in paged] == [sid] and count == 1
+        assert sessions.search_sessions(hidden) == []
+        assert sessions.search_sessions_paginated(hidden) == ([], 0)
+    finally:
+        for sid in (native_sid, cli_sid):
+            sessions.delete_session(sid)
+        with base.get_db() as conn:
+            cur = conn.cursor()
+            cur.execute('DELETE FROM fluid_sessions WHERE session_id = %s', (native_store,))
+            cur.execute('DELETE FROM session_store_entries WHERE session_id = %s', (cli_store,))
+            cur.execute('DELETE FROM agents WHERE id = %s', (profile,))
+
+
 def test_title_match_dedupes_counts_and_honours_limit():
     """Ported from the SQLite-skipped TestSearchSessions / TestSessionSearchExtended:
     a session matching in title AND legacy content appears once, keeps the

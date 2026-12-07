@@ -22,6 +22,10 @@ The rule, chosen so text the user typed is never dropped:
   the middle of a sentence, is left alone.
 
 Whitespace around the message is trimmed only when a block was removed.
+
+Chat search matches the native lane's stored prompt boundary where there is
+one, and otherwise :func:`search_visible_text`: this rule with fenced examples
+kept.
 """
 
 from __future__ import annotations
@@ -126,30 +130,79 @@ def strip_harness_reminders(text: Any) -> Any:
     return "".join(kept).strip()
 
 
-def _regex_literal(text: str) -> str:
-    """``text`` as a PostgreSQL ARE literal: every other character escaped."""
-    return "".join(ch if ch.isalnum() or ch in " \n" else "\\" + ch for ch in text)
+# Search's rule (search_visible_text and its SQL twin). The text is cut into
+# segments at every line-start opener; segment 0 is what precedes the first.
+_SEGMENT = "\n" + _OPEN_LINE
+_FENCE = "```"
+_BLANK = " \t\r\n"
 
 
-# The module rule as one PostgreSQL ARE: the first quantifier is lazy, so the
-# whole expression is (each block ends at its first line-ending close).
-_SQL_PATTERN = (
-    "(?:^|\n)" + _regex_literal(_OPEN_LINE)
-    + "(?:" + "|".join(_regex_literal(h) for h in HARNESS_REMINDER_OPENERS) + ")"
-    + ".*?" + _regex_literal(_CLOSE_LINE) + "(?=\n|$)"
-)
+def search_visible_text(text: Any) -> Any:
+    """What chat search matches and quotes in a user message's ``text``.
 
-
-def sql_strip_harness_reminders(expression: str) -> str:
-    """SQL for the text ``expression`` with harness reminder blocks removed.
-
-    For search, which matches stored transcripts in SQL: a block is replaced
-    by a space under the same rule as :func:`strip_harness_reminders`, so a
-    query cannot match (or quote) what the harness appended. ``%`` is doubled
-    for the ``%s`` parameter style the queries are executed with.
+    :func:`strip_harness_reminders`' rule plus one more condition, so a
+    reminder the person pasted as an example stays searchable: a harness block
+    inside an open Markdown fence (an odd number of triple backticks before
+    it) is kept,
+    unless it belongs to the run of whole reminder blocks that ends the text,
+    which is where the harness appends its notes (so an unclosed fence the
+    person typed cannot expose them). A block must close within its own
+    segment. Whitespace is not normalised; :func:`sql_search_visible_text`
+    returns exactly the same string.
     """
-    pattern = _SQL_PATTERN.replace("%", "%%")
-    return f"regexp_replace({expression}, $hr${pattern}$hr$, ' ', 'g')"
+    if not isinstance(text, str) or _OPEN not in text:
+        return text
+    parts = ("\n" + text).split(_SEGMENT)
+    closes = [(part + "\n").find(_CLOSE_LINE + "\n") for part in parts]
+    trailing = [False] * len(parts)
+    run = True
+    for i in range(len(parts) - 1, 0, -1):
+        run = run and closes[i] != -1 and not parts[i][closes[i] + len(_CLOSE_LINE):].strip(_BLANK)
+        trailing[i] = run
+    pieces, fences, removed = [parts[0]], parts[0].count(_FENCE), False
+    for i in range(1, len(parts)):
+        part, close = parts[i], closes[i]
+        if close != -1 and part.startswith(HARNESS_REMINDER_OPENERS) and (fences % 2 == 0 or trailing[i]):
+            pieces.append(part[close + len(_CLOSE_LINE):])
+            removed = True
+        else:
+            pieces.append(_SEGMENT + part)
+        fences += part.count(_FENCE)
+    return "".join(pieces)[1:] if removed else text
+
+
+def _sql_text(value: str) -> str:
+    """``value`` as a PostgreSQL escape-string literal, ``%`` doubled for the
+    ``%s`` parameter style the queries are executed with."""
+    escaped = (value.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n")
+               .replace("\r", "\\r").replace("\t", "\\t").replace("%", "%%"))
+    return f"E'{escaped}'"
+
+
+def sql_search_visible_text(expression: str) -> str:
+    """SQL for :func:`search_visible_text` of the text ``expression``.
+
+    Text without the opener tag (most rows) is returned as is; otherwise the
+    text is split once into segments, so the cost is linear in its length.
+    """
+    e = f"({expression})"
+    headers = "ARRAY[" + ", ".join(_sql_text(h) for h in HARNESS_REMINDER_OPENERS) + "]::text[]"
+    segment, close, skip = _sql_text(_SEGMENT), _sql_text(_CLOSE_LINE + "\n"), len(_CLOSE_LINE)
+    return f"""CASE WHEN strpos({e}, {_sql_text(_OPEN)}) = 0 THEN {e} ELSE COALESCE((
+        SELECT CASE WHEN bool_or(seg.removed) THEN substr(string_agg(CASE
+                WHEN seg.removed THEN substr(seg.part, seg.close + {skip})
+                WHEN seg.ord = 1 THEN seg.part ELSE {segment} || seg.part END, '' ORDER BY seg.ord), 2) END
+        FROM (SELECT p.ord, p.part, c.close,
+                c.close > 0 AND p.ord > 1 AND p.part ^@ ANY ({headers})
+                AND (mod(COALESCE(sum(c.fences) OVER before_seg, 0), 2) = 0
+                     OR bool_and(c.close > 0 AND btrim(substr(p.part, c.close + {skip}), {_sql_text(_BLANK)}) = '')
+                        OVER from_seg) AS removed
+            FROM unnest(string_to_array({_sql_text(chr(10))} || {e}, {segment})) WITH ORDINALITY AS p(part, ord)
+            CROSS JOIN LATERAL (SELECT strpos(p.part || {_sql_text(chr(10))}, {close}) AS close,
+                (length(p.part) - length(replace(p.part, {_sql_text(_FENCE)}, ''))) / 3 AS fences) c
+            WINDOW before_seg AS (ORDER BY p.ord ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),
+                from_seg AS (ORDER BY p.ord ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING)) seg
+        ), {e}) END"""
 
 
 def strip_harness_reminders_from_content(content: Any) -> Any:

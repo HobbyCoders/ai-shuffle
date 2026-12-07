@@ -164,25 +164,56 @@ def test_just_in_time_memory_and_plan_notes_are_removed():
     assert strip_harness_reminders(_note(jit, plan)) == PROMPT
 
 
-def test_sql_rule_matches_the_python_rule_on_real_postgres():
-    """search_sessions strips with :func:`sql_strip_harness_reminders`."""
-    if os.environ.get("ALLOW_REAL_PG") != "1":
-        pytest.skip("requires disposable PostgreSQL")
-    from app.core.harness_reminders import sql_strip_harness_reminders
-    from app.db import base
+# A reminder the person pasted inside a Markdown fence, to ask about it.
+FENCED_EXAMPLE = (
+    "Why does search skip this?\n```\n<system-reminder>\n# Memory for this step\n"
+    "- fencedexampletoken\n</system-reminder>\n```\nThanks"
+)
 
-    if base._pg_pool is None:
-        base.init_pool(min_conn=1, max_conn=2)
-    texts = [_note(MEMORY), _note(MEMORY, "<system-reminder>\nOwner working record (x)\n</system-reminder>"),
-             "<system-reminder>\n# Memory for this step\n- fact\n</system-reminder>",
-             PROMPT + "\n" + MEMORY + " inline", "Please explain:\n<system-reminder>\nmy own note\n</system-reminder>",
-             "Why does <system-reminder>\n# Memory\nfoo\n</system-reminder> fail? 100% sure"]
-    with base.get_db() as conn:
-        cur = conn.cursor()
-        for text in texts:
-            cur.execute(f"SELECT {sql_strip_harness_reminders('%s::text')} AS out", (text,))
-            out = dict(cur.fetchone())["out"]
-            assert out.strip() == strip_harness_reminders(text).strip()
+
+def search_corpus() -> list[str]:
+    """Texts the search rule's Python and SQL forms must agree on."""
+    pieces = ["", "text", "\n", "\n\n", " \n", "```", "\n```\n", "````", "100% 'q' \\ _",
+              "<system-reminder>\n", "\n</system-reminder>", "\n</system-reminder>\n",
+              "<system-reminder>\nunknown\n", "<system-reminder>\n# Memory\n",
+              "<system-reminder>\nOwner working record (x)\n", MEMORY, "\n\n" + MEMORY]
+    rng = random.Random(1)
+    return [
+        _note(MEMORY), PROMPT, FENCED_EXAMPLE, FENCED_EXAMPLE + "\n\n" + MEMORY,
+        "```python\nprint(1)\n\n" + MEMORY, MEMORY, PROMPT + "\n" + MEMORY + " inline",
+        "Please explain:\n<system-reminder>\nmy own note\n</system-reminder>",
+        "Why does <system-reminder>\n# Memory\nfoo\n</system-reminder> fail? 100% sure",
+        *("".join(rng.choices(pieces, k=rng.randrange(1, 10))) for _ in range(300)),
+    ]
+
+
+def test_search_keeps_a_fenced_example_and_drops_the_real_reminder_after_it():
+    from app.core.harness_reminders import search_visible_text
+
+    jit = "<system-reminder>\n# Memory for this step\n- [m2 r1; user] The vault code is 4417.\n</system-reminder>"
+    visible = search_visible_text(_note(jit, MEMORY).replace(PROMPT, FENCED_EXAMPLE))
+    assert "fencedexampletoken" in visible and "Thanks" in visible
+    assert "4417" not in visible and "10.0.0.9" not in visible
+
+
+def test_search_drops_tail_reminders_after_an_unclosed_fence():
+    """The harness notes end the text even when the person left a fence open."""
+    from app.core.harness_reminders import search_visible_text
+
+    visible = search_visible_text("```python\nprint(1)\n\n" + MEMORY)
+    assert "print(1)" in visible and "10.0.0.9" not in visible
+
+
+def test_search_rule_agrees_with_the_display_rule_without_fences():
+    from app.core.harness_reminders import search_visible_text
+
+    assert search_visible_text(_note(MEMORY)).strip() == PROMPT
+    for text in (PROMPT, "Please explain:\n<system-reminder>\nmy own note\n</system-reminder>",
+                 "Why does <system-reminder>\n# Memory\nfoo\n</system-reminder> fail?"):
+        assert search_visible_text(text) is text
+    # The SQL twin is checked against this corpus on real PostgreSQL in
+    # tests/db/test_universal_search_pg.py.
+    assert len(search_corpus()) > 300
 
 
 def test_held_peer_block_is_kept():
