@@ -120,10 +120,12 @@ async def _collect(installs: List[Dict[str, Any]], me: str,
                         try:
                             ids = await network_git.catalog(install_id)
                             answer["status"] = {"project_ids": ids, "workspace": None, "ops": [], "projects": {}}
-                        except Exception:  # noqa: BLE001 - fail open: unknown, never missing
-                            logger.warning("Cannot read project catalog from worker %s", install_id, exc_info=True)
-                except Exception:  # noqa: BLE001 - fail open: unknown, never missing
-                    logger.warning("Cannot read project setup state from worker %s", install_id, exc_info=True)
+                        except Exception as exc2:  # noqa: BLE001 - fail open: unknown, never missing
+                            control.log_peer_read_failure(
+                                logger, exc2, "Cannot read project catalog from worker %s", install_id)
+                except Exception as exc:  # noqa: BLE001 - fail open: unknown, never missing
+                    control.log_peer_read_failure(
+                        logger, exc, "Cannot read project setup state from worker %s", install_id)
             if answer["status"] is None:
                 return answer
             has = set(answer["status"].get("project_ids") or []) | set((answer["status"].get("projects") or {}))

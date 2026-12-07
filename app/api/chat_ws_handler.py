@@ -208,14 +208,6 @@ def _v2_queue_view(session_id: str) -> List[Dict[str, Any]]:
     return rows
 
 
-#: Route failures that mean the worker is off: nothing answered the connection,
-#: or a tunnel answered for a worker behind it that is down.
-_OFFLINE_ROUTE_REASONS = frozenset({
-    "connection timed out", "connection refused", "network unreachable", "address lookup failed",
-    "connection failed", "HTTP 502", "HTTP 503", "HTTP 504", "HTTP 530",
-})
-
-
 def _owner_known_offline(owner: Optional[str], exc: BaseException) -> bool:
     """True when ``control.call`` could not reach ``owner`` on any route ("Couldn't
     reach"), the failure says the worker is off, and sync has had no contact
@@ -224,13 +216,7 @@ def _owner_known_offline(owner: Optional[str], exc: BaseException) -> bool:
     removed, unknown or address-less owner stay warnings."""
     from app.network import control, transport
 
-    failures = getattr(exc, "route_failures", ()) if type(exc) is control.RunnerUnreachable else ()
-    return bool(
-        owner
-        and failures
-        and all(control._route_reason(f) in _OFFLINE_ROUTE_REASONS for f in failures)
-        and owner not in transport.online_devices()
-    )
+    return bool(owner and control.peer_seems_off(exc) and owner not in transport.online_devices())
 
 
 def _v2_peer_queue_view(session_id: str) -> List[Dict[str, Any]]:

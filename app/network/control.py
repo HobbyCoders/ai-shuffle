@@ -302,6 +302,32 @@ def _route_reason(exc: BaseException) -> str:
     return "unexpected answer"
 
 
+#: Route failures that mean the worker is off: nothing answered the connection,
+#: or a tunnel answered for a worker behind it that is down.
+OFFLINE_ROUTE_REASONS = frozenset({
+    "connection timed out", "connection refused", "network unreachable", "address lookup failed",
+    "connection failed", "HTTP 502", "HTTP 503", "HTTP 504", "HTTP 530",
+})
+
+
+def peer_seems_off(exc: BaseException) -> bool:
+    """True when :func:`call` reached no route of the peer and every route's
+    failure says the worker is off (asleep, shut down, or behind a tunnel with
+    nothing answering). An auth or TLS refusal, a request that reached the peer
+    (:class:`MaybeApplied`) and any other error are real failures."""
+    failures = getattr(exc, "route_failures", ()) if type(exc) is RunnerUnreachable else ()
+    return bool(failures) and all(_route_reason(f) in OFFLINE_ROUTE_REASONS for f in failures)
+
+
+def log_peer_read_failure(log: logging.Logger, exc: BaseException, message: str, *args: Any) -> None:
+    """Log a failed read from a peer: one INFO line when the peer is just off,
+    a WARNING with the traceback for anything else."""
+    if peer_seems_off(exc):
+        log.info(message + ": %s", *args, exc)
+    else:
+        log.warning(message, *args, exc_info=exc)
+
+
 def _names(ctx, device_id: str) -> tuple[str, str]:
     """Display names for the peer and this worker, best effort."""
     def name(dev: Optional[str], fallback: str) -> str:

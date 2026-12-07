@@ -3943,8 +3943,9 @@ async def _stream_to_websocket_turn(
                         tool_name = tool_id_to_name.get(tool_use_id, getattr(block, 'name', 'unknown'))
                         output = truncate_large_payload(block.content, tool_name=tool_name)
 
-                        # Diagnostic: log when tool result content is empty/missing
-                        if not output:
+                        # Diagnostic: log when tool result content is empty/missing.
+                        # An image-only result (Read of a picture) is shown as the screenshot.
+                        if not output and not screenshot:
                             content_type = type(block.content).__name__
                             content_repr = repr(block.content)[:200] if block.content else "None"
                             logger.warning(
@@ -4223,8 +4224,9 @@ async def _stream_to_websocket_turn(
                         content_len = len(str(block.content) if block.content else '')
                         logger.debug(f"[WS] UserMessage ToolResultBlock - tool_use_id: {tool_use_id}, tool_name: {tool_name}, parent_tool_id: {parent_tool_id}, content length: {content_len}, has_screenshot: {screenshot_b64 is not None}, is_error: {block.is_error}")
 
-                        # Diagnostic: log when tool result content is empty/missing
-                        if not output:
+                        # Diagnostic: log when tool result content is empty/missing.
+                        # An image-only result (Read of a picture) is shown as the screenshot.
+                        if not output and not screenshot_b64:
                             content_type = type(block.content).__name__
                             content_repr = repr(block.content)[:200] if block.content else "None"
                             logger.warning(
