@@ -111,7 +111,13 @@ def test_turns_of_an_open_chat_are_still_counted_when_nothing_else_is_left(tmp_p
     assert set(record["dropped_by_kind"]) == {"user", "assistant"}
 
 
-def test_an_open_chats_correction_outlives_its_replies_and_the_tool_stream(tmp_path, monkeypatch):
+@pytest.mark.parametrize("fix", [
+    "Use pnpm instead of npm on this project.",
+    # Also a remember request: tier 3 either way, but the gate's correction
+    # still needs the reply before it.
+    "No, use pnpm instead. Remember that for this repo.",
+])
+def test_an_open_chats_correction_outlives_its_replies_and_the_tool_stream(tmp_path, monkeypatch, fix):
     # The default learner, never reflected. The owner asks, the assistant
     # answers, the owner corrects it; the journal is past its cap even after
     # the tool stream goes, so the reap has to drop turns reflection still
@@ -122,7 +128,7 @@ def test_an_open_chats_correction_outlives_its_replies_and_the_tool_stream(tmp_p
     for kind, text, mark in (
         ("user", "Build the site, please.", "ask"),
         ("assistant", "Built it with npm.", "said"),
-        ("user", "Use pnpm instead of npm on this project.", "fix"),
+        ("user", fix, "fix"),
     ):
         store.journal_append({"kind": kind, "text": text, "mark": mark, "pad": PAD})
     replies = []
@@ -140,6 +146,31 @@ def test_an_open_chats_correction_outlives_its_replies_and_the_tool_stream(tmp_p
     assert kept[:2] == ["said", "fix"], "the correction and the reply it follows go last"
     signals = reflection.gate(reflection.session_entries(store, "ses_open", 0.0))
     assert "correction" in signals, "reflection still reads the correction after the reap"
+
+
+def test_a_reopened_chats_first_correction_outlives_newer_chatter(tmp_path, monkeypatch):
+    # The chat was reflected before and its earlier reply is gone from the
+    # journal; the owner reopens it with a correction. The gate reads it as
+    # one (``continued``: the chat has a watermark), so the reap keeps it
+    # past newer ordinary turns of the chat.
+    store = SkillStore(tmp_path)
+    watermark = time.time() - 60
+    reflection.ReflectionState(store.root).mark("ses_open", watermark)
+    store.journal_context(session_id="ses_open")
+    store.journal_append({"kind": "user", "text": "No, use pnpm instead.", "mark": "fix", "pad": PAD})
+    later = []
+    for i in range(12):
+        later.append(f"later:{i}")
+        store.journal_append({"kind": "assistant", "text": f"ok {i}", "mark": later[-1], "pad": PAD})
+    tool_stream(store, "ses_open", 6)
+    overflow(store, monkeypatch, share=0.95)
+    monkeypatch.setattr(skills_mod, "JOURNAL_REAP_FRACTION", 0.3)
+    dropped = store.reap_journal()
+    kept = kept_marks(store)
+    assert dropped and set(later) - set(kept), "the scenario must drop turns reflection needs"
+    assert kept[0] == "fix", "the reopened chat's correction goes last"
+    entries = reflection.session_entries(store, "ses_open", watermark)
+    assert "correction" in reflection.gate(entries, continued=True)
 
 
 def test_the_continuous_learner_still_counts_every_dropped_line(tmp_path, monkeypatch):

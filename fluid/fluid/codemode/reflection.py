@@ -159,12 +159,18 @@ def actionable_user_entry(entry: Any, *, replied: bool = False) -> str | None:
         return None
     if entry.get("frustration"):
         return "frustration"
-    text = _user_text(entry)
-    if _REMEMBER_RE.search(text):
+    if _REMEMBER_RE.search(_user_text(entry)):
         return "remember"
-    if replied and _CORRECTION_RE.search(text):
+    if replied and reads_as_correction(entry):
         return "correction"
     return None
+
+
+def reads_as_correction(entry: Any) -> bool:
+    """A user line that corrects or redirects the agent, whatever else it
+    says; :func:`gate` counts it only after a reply."""
+    return (isinstance(entry, dict) and entry.get("kind") == "user"
+            and bool(_CORRECTION_RE.search(_user_text(entry))))
 
 
 def gate(entries: Iterable[dict], *, continued: bool = False) -> list[str]:

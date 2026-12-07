@@ -88,7 +88,7 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field as dataclass_field
 from pathlib import Path
@@ -1502,11 +1502,16 @@ class SkillStore:
         nothing.
 
         A correction counts as one (tier 3) only after a reply of the same
-        chat, as in ``reflection.gate``; the latest such reply before it
+        chat, or in a chat reflection saw before (the gate's ``continued``),
+        as in ``reflection.gate``. Otherwise the latest reply before a turn
+        that reads as a correction, whatever else put the turn in tier 3,
         moves to tier 3 with it and goes right after it, so the gate still
         sees the correction follow a reply.
         """
-        needed = self._reflection_reads()
+        from fluid.codemode import reflection
+
+        through = self._reflection_watermarks()
+        needed = None if through is None else (lambda e: reflection.unreflected(e, through))
         sizes: list[int] = []
         # [tier, order, index, loss kind, lost]; order is the index, or for
         # a reply a kept correction depends on, just past that correction.
@@ -1539,13 +1544,15 @@ class SkillStore:
                             replies[chat] = None
                         candidates.append([-1, i, i, "", False])
                         continue
-                    replied = chat in replies
+                    continued = bool(through and chat[0] and not chat[1]
+                                     and through.get(chat[0], 0.0) > 0)
+                    replied = continued or chat in replies
                     tier = journal_drop_tier(entry, replied=replied)
                     if kind == "assistant":
                         replies[chat] = len(candidates)
-                    elif (kind == "user" and tier == 3 and replied
-                          and replies[chat] is not None
-                          and journal_drop_tier(entry) < 3):
+                    elif (kind == "user" and not continued
+                          and replies.get(chat) is not None
+                          and reflection.reads_as_correction(entry)):
                         reply = candidates[replies[chat]]
                         reply[0] = 3
                         reply[1] = max(reply[1], i + 0.5)
@@ -1568,8 +1575,9 @@ class SkillStore:
                 low += tier < 2
         return sorted(out), kinds, low
 
-    def _reflection_reads(self) -> Callable[[dict], bool] | None:
-        """Under session reflection, the test for a journal line reflection
+    def _reflection_watermarks(self) -> dict[str, float] | None:
+        """Under session reflection, each chat's reflected-through watermark
+        (``ReflectionState.all_through``), which tells the lines reflection
         still has to read (``reflection.unreflected``); None under the
         continuous learner, which reads every line, and when the reflection
         state cannot be read (every line then counts as unread)."""
@@ -1578,10 +1586,9 @@ class SkillStore:
         if not reflection.reflection_mode():
             return None
         try:
-            through = reflection.ReflectionState(self.root).all_through()
+            return reflection.ReflectionState(self.root).all_through()
         except (OSError, ValueError):
             return None
-        return lambda entry: reflection.unreflected(entry, through)
 
     # ─── read lease: a running pass's slice ───────────────────────────────
     #
