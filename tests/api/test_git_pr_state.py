@@ -15,6 +15,7 @@ resolved checkout, plus GitHub's lazy ``mergeable`` verdict. Coverage:
 * worktree_id / session_id precedence reaching the checkout resolver.
 """
 
+import sys
 import threading
 import time
 
@@ -580,6 +581,47 @@ class TestWarmLookupSkipsGitPool:
         else:
             assert data["current_branch"] == "feat/x"
             assert data["open_pr"]["number"] == 8  # a fresh lookup, not repo A's answer
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="symlinks and names ending in a space")
+    @pytest.mark.parametrize("change", ["symlinked-git-retargeted", "commondir-swapped", "trailing-space-gitdir"])
+    def test_metadata_git_now_resolves_to_never_gets_the_old_answer(
+        self, pr_client, pr_checkout, tmp_path, mock_github_service, change,
+    ):
+        """The proof follows the same resolver as git and the HEAD read; a
+        layout it cannot pin down (a symlinked ``.git``) caches nothing."""
+        from app.core.git_service import git_service as real_git_service
+        from tests.git_repo_helpers import git, init_repo
+
+        def other_metadata(name):
+            repo = init_repo(tmp_path / name)
+            git(repo, "checkout", "-q", "-b", "feat/x")
+            return repo / ".git"
+
+        dotgit = pr_checkout / ".git"
+        if change == "symlinked-git-retargeted":
+            dotgit.rename(tmp_path / "meta-a")
+            dotgit.symlink_to(tmp_path / "meta-a")
+        elif change == "trailing-space-gitdir":
+            dotgit.rename(tmp_path / "meta ")
+            dotgit.write_text(f"gitdir: {tmp_path / 'meta '}\n")
+            other_metadata("decoy").rename(tmp_path / "meta")  # the path without its space
+        with patch.object(gitops, "git_service", real_git_service):
+            assert pr_client.get(self.URL).json()["open_pr"]["number"] == 7
+            if change == "symlinked-git-retargeted":
+                assert not gitops._pr_state_cache, "an answer was cached with no checkout identity"
+                dotgit.unlink()
+                dotgit.symlink_to(other_metadata("b"))
+            elif change == "commondir-swapped":
+                (dotgit / "commondir").write_text(f"{other_metadata('b')}\n")
+            else:
+                (tmp_path / "meta ").rename(tmp_path / "meta-old")
+                other_metadata("b").rename(tmp_path / "meta ")
+            mock_github_service.list_pulls.return_value = [_pr(number=8, url="https://github.com/o/r/pull/8")]
+            data, queued = self._poll_on_busy_pool(pr_client)
+
+        assert queued, "a changed repository was answered without asking git"
+        assert data["current_branch"] == "feat/x"
+        assert data["open_pr"]["number"] == 8  # a fresh lookup, not repo A's answer
 
 
 @pytest.mark.parametrize('lookup', ['upstream', 'commit'])

@@ -8,6 +8,7 @@ get current/default branch, ahead/behind counts, and remote HEAD checks.
 import logging
 import os
 import re
+import stat
 import subprocess
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -27,6 +28,52 @@ def _read_first_line(path: str) -> str:
         return fh.readline().strip()
 
 
+def _read_path_file(path: str) -> Optional[str]:
+    """A path stored in a git file (``.git`` pointer, ``commondir``) as git
+    reads it: trailing CR/LF dropped, spaces kept. None when it is not UTF-8
+    or holds more than one line, which git would not read the same way."""
+    with open(path, "rb") as fh:
+        raw = fh.read()
+    try:
+        text = raw.decode("utf-8").rstrip("\r\n")
+    except UnicodeDecodeError:
+        return None
+    return None if "\n" in text or "\r" in text else text
+
+
+def git_dirs(working_dir: str) -> Optional[Tuple[str, str]]:
+    """``(gitdir, commondir)`` of *working_dir*'s own ``.git``, resolved as git
+    does: a ``.git`` directory, or a ``gitdir: <path>`` file (linked worktree,
+    ``--separate-git-dir``), relative paths taken from the file's directory;
+    then either one's ``commondir`` file, relative to the gitdir.
+
+    None when ``.git`` is missing or a symlink, or a pointer or ``commondir``
+    cannot be read unambiguously: callers leave that layout to git.
+    """
+    dotgit = os.path.join(working_dir, ".git")
+    try:
+        mode = os.lstat(dotgit).st_mode
+        if stat.S_ISDIR(mode):
+            gitdir = dotgit
+        elif stat.S_ISREG(mode):
+            line = _read_path_file(dotgit)
+            if not line or not line.startswith("gitdir: ") or line == "gitdir: ":
+                return None
+            gitdir = os.path.join(working_dir, line[len("gitdir: "):])
+        else:
+            return None
+        commondir = gitdir
+        commondir_file = os.path.join(gitdir, "commondir")
+        if os.path.lexists(commondir_file):
+            common = _read_path_file(commondir_file)
+            if not common:
+                return None
+            commondir = os.path.join(gitdir, common)
+    except OSError:
+        return None
+    return gitdir, commondir
+
+
 def _head_branch_from_files(working_dir: str):
     """HEAD's branch read straight from a repository root's files.
 
@@ -34,26 +81,20 @@ def _head_branch_from_files(working_dir: str):
     checkout on each status poll; a file read keeps that free of a subprocess
     per session. Returns the branch, None when HEAD is detached, or _UNKNOWN
     for anything unusual (not a repository root, an unborn branch, reftable
-    storage...), which the caller hands to git itself.
+    storage, a layout :func:`git_dirs` leaves to git...), which the caller
+    hands to git itself.
     """
-    dotgit = os.path.join(working_dir, ".git")
+    dirs = git_dirs(working_dir)
+    if dirs is None:
+        return _UNKNOWN
+    gitdir, commondir = dirs
     try:
-        if os.path.isdir(dotgit):
-            gitdir = dotgit
-        else:
-            line = _read_first_line(dotgit)  # a linked worktree: "gitdir: <path>"
-            if not line.startswith("gitdir: "):
-                return _UNKNOWN
-            gitdir = os.path.join(working_dir, line[len("gitdir: "):])
         head = _read_first_line(os.path.join(gitdir, "HEAD"))
         if _OBJECT_ID_RE.fullmatch(head):
             return None  # detached
         if not head.startswith("ref: refs/heads/") or head == "ref: refs/heads/.invalid":
             return _UNKNOWN
         ref = head[len("ref: "):]
-        commondir = gitdir
-        if os.path.exists(os.path.join(gitdir, "commondir")):
-            commondir = os.path.join(gitdir, _read_first_line(os.path.join(gitdir, "commondir")))
         if os.path.isfile(os.path.join(commondir, ref)):
             return ref[len("refs/heads/"):]
         packed = os.path.join(commondir, "packed-refs")
