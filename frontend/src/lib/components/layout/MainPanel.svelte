@@ -12,7 +12,7 @@
 	import { activeView, settingsTargetForView } from '$lib/stores/layout.svelte';
 	import type { ViewType } from '$lib/stores/layout.svelte';
 	import { projects, sessions } from '$lib/stores/app-data.svelte';
-	import { pendingDeepLink } from '$lib/stores/pending-deep-link';
+	import { pendingDeepLink, pendingSettingsLink } from '$lib/stores/pending-deep-link';
 	import { activeSession } from '$lib/stores/active-session';
 	import { newChatSetup, newChatSetupNeed } from '$lib/stores/project-setup';
 	import { get } from 'svelte/store';
@@ -185,7 +185,7 @@
 		isBuildView ? 'build' : featurePanelKeyForView($activeView?.type)
 	);
 	/** True when the chat surface (not a feature panel) owns the canvas. */
-	const showChatSurface = $derived(featureKey === null);
+	const showChatSurface = $derived(featureKey === null && !$pendingSettingsLink);
 	let mountedPanels = $state<FeaturePanelKey[]>([]);
 
 	$effect(() => {
@@ -244,6 +244,8 @@
 	let chatMirrorSyncPending = $state(false);
 	const headerTitle = $derived.by(() => {
 		if (!$activeView) return '';
+		// No chat is shown while a Settings link opens, so none is named.
+		if ($pendingSettingsLink && $activeView.type === 'session') return '';
 		if ($activeView.type === 'session') {
 			return chatHeaderTitle({
 				sessionId: activeTab?.sessionId ?? null,

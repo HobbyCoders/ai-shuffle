@@ -45,7 +45,7 @@
 	import { PROJECT_PICKER_SHORTCUT, isProjectPickerKey, openProjectPicker } from '$lib/services/project-picker';
 	import { isMessageEditorKey } from '$lib/services/message-editor-key';
 	import { registerSearchShortcut } from '$lib/services/search-shortcut';
-	import { settingsNav, encodeTarget } from '$lib/settings/navigation.svelte';
+	import { settingsNav, encodeTarget, settingsAddressTarget } from '$lib/settings/navigation.svelte';
 	import type { SettingsTarget } from '$lib/settings/types';
 	import { closeModalShortcut } from './close-modal-shortcut';
 	import { getTags, type Tag } from '$lib/api/client';
@@ -63,7 +63,7 @@
 	import SpotlightSearch from '$lib/components/SpotlightSearch.svelte';
 	import { openBroadcastDialog } from '$lib/stores/broadcast-dialog.svelte';
 	import { initGlobalStt } from '$lib/services/globalStt';
-	import { pendingDeepLink, deepLinkSessionId as deepLinkSessionIdFrom } from '$lib/stores/pending-deep-link';
+	import { pendingDeepLink, pendingSettingsLink, deepLinkSessionId as deepLinkSessionIdFrom } from '$lib/stores/pending-deep-link';
 
 	interface Props {
 		/** Renders the app shell (sidebar/top bar chrome) around MainPanel. */
@@ -96,6 +96,21 @@
 	 * Create a new chat session and navigate to it
 	 */
 	let navigationClaimed = false;
+	// A Settings link the app loaded on keeps the New Chat screen off the page
+	// until boot opens Settings (pendingSettingsLink). Read before the first
+	// render; a chat link outranks it.
+	const bootLocation = window.location.search;
+	if (!deepLinkSessionIdFrom(bootLocation) && settingsAddressTarget(bootLocation)) {
+		pendingSettingsLink.set(true);
+		// Never an empty page for good: if boot fails before Settings opens, let go.
+		const release = setTimeout(() => pendingSettingsLink.set(false), 20_000);
+		onDestroy(() => { clearTimeout(release); pendingSettingsLink.set(false); });
+	}
+	/** The reader chose where to go during boot: their choice outranks the address the app loaded on. */
+	function claimNavigation(): void {
+		navigationClaimed = true;
+		pendingSettingsLink.set(false);
+	}
 	// Set once boot has reconciled the restored session with the layout's view;
 	// until then the two may disagree on purpose (see onMount).
 	let bootReconciled = $state(false);
@@ -130,7 +145,7 @@
 		});
 	});
 	function handleNewSession() {
-		navigationClaimed = true;
+		claimNavigation();
 		activeSession.newChat();
 
 		if ($sidebarOverlay && !$sidebarCollapsed) {
@@ -143,7 +158,7 @@
 
 	/** A chat picked from the sidebar or the phone drawer: one Back step (#953), and during boot it outranks the address the app loaded on. */
 	function handlePickSession(sessionId: string) {
-		navigationClaimed = true;
+		claimNavigation();
 		openSessionFromList(sessionId);
 	}
 
@@ -166,7 +181,7 @@
 	 * Open a feature page (settings, files, plugins, etc.)
 	 */
 	function handleOpenFeature(type: ViewType, itemId?: string | null) {
-		navigationClaimed = true;
+		claimNavigation();
 		if (type === 'session') {
 			handleNewSession();
 			return;
@@ -390,6 +405,9 @@
 		window.removeEventListener('popstate', noteTraversal);
 		const settingsSearch = deepLinkSessionId ? '' : traversedDuringBoot ? window.location.search : bootSearch;
 		openSettingsAddress(settingsSearch, navigationClaimed);
+		// Settings is open (same update, so the chat surface never mounts), or
+		// the address named none after all.
+		pendingSettingsLink.set(false);
 
 		cancelBootstrapPaint = finishJourneyAfterPaint('app.bootstrap', bootstrapKey);
 
@@ -544,7 +562,7 @@
 	// Spotlight Search Handlers
 	// ============================================
 	function handleSpotlightSelectSession(session: { id: string }) {
-		navigationClaimed = true;
+		claimNavigation();
 		handleOpenSession(session.id);
 		showSpotlight = false;
 	}
