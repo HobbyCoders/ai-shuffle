@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 
 from app.core import provider_agent as pa
+from app.core.turn_manager import submit_async as _real_submit_async
 
 
 # ---------------------------------------------------------------------------
@@ -1702,6 +1703,66 @@ class TestWorkerWakesItsCaller:
         assert dispatch_env.wakes == []
         assert sup.get_worker("parent-1", outcome.session_id) is None
         task_registry.clear_session("parent-1")
+
+    def test_a_stop_during_the_real_first_insert_never_lets_the_turn_start(
+        self, dispatch_env, monkeypatch
+    ):
+        """The real insert is held while the card Stop runs and returns, then
+        released. With the real scheduler kick wired, the queued turn must be
+        retired, never claimed."""
+        import threading
+        from unittest.mock import AsyncMock
+        from app.core import session_runtime, turn_scheduler
+        from app.core import turn_manager as tm_mod
+        from app.core.query_engine import stop_session_task
+        from app.core.task_registry import task_registry
+        from app.db import turns as turns_db
+
+        inserting, release = threading.Event(), threading.Event()
+        real_blocking, stops, submitted = tm_mod._submit_blocking, [], []
+
+        def blocking(*args, **kwargs):
+            inserting.set()
+            release.wait(5)
+            return real_blocking(*args, **kwargs)
+
+        async def submit(session_id, source, **kwargs):
+            insert = asyncio.ensure_future(_real_submit_async(session_id, source, **kwargs))
+            await asyncio.to_thread(inserting.wait, 5)
+            stops.append(await stop_session_task("parent-1", session_id))
+            release.set()
+            submitted.append(await insert)
+            await asyncio.gather(*turn_scheduler._kick_tasks)
+            return submitted[-1]
+
+        execute = AsyncMock(return_value="completed")
+        monkeypatch.setattr(tm_mod, "_submit_blocking", blocking)
+        monkeypatch.setattr(tm_mod, "submit_async", submit)
+        monkeypatch.setattr(tm_mod, "_kick_hook", turn_scheduler.kick)
+        monkeypatch.setattr(session_runtime, "execute", execute)
+
+        outcome = _dispatch_bg()
+
+        assert [s["ok"] for s in stops] == [True]
+        assert outcome.killed and not outcome.ok
+        turn = turns_db.get_turn(submitted[0])
+        assert (turn["state"], turn["stop_reason"]) == ("aborted", "removed_from_queue")
+        execute.assert_not_awaited()
+        task_registry.clear_session("parent-1")
+
+    def test_an_unstopped_first_turn_is_kicked_once_after_its_submit(
+        self, dispatch_env, monkeypatch
+    ):
+        from app.core import turn_manager as tm_mod
+
+        kicks = []
+        monkeypatch.setattr(tm_mod, "_kick_hook", kicks.append)
+
+        outcome = _dispatch_bg()
+
+        assert outcome.ok
+        assert dispatch_env.tm.submitted[0]["no_kick"] is True
+        assert kicks == [outcome.session_id]
 
     def test_a_failed_first_submit_keeps_a_parked_owner_waiting_until_the_wake(
         self, dispatch_env, monkeypatch, session_factory
