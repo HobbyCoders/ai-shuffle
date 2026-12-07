@@ -56,7 +56,7 @@ import { activeSession } from '$lib/stores/active-session';
 import { isAdmin } from '$lib/stores/auth.svelte';
 import { sessions as sessionList } from '$lib/stores/app-data.svelte';
 import { backgroundPermissions } from '$lib/stores/active-session';
-import { pendingSettingsLink } from '$lib/stores/pending-deep-link';
+import { claimBootNavigation, pendingSettingsLink } from '$lib/stores/pending-deep-link';
 const active = activeSession as unknown as Writable<{ sessionId: string | null; draft: string; project: null }>;
 const admin = isAdmin as unknown as Writable<boolean>;
 const views = activeView as unknown as Writable<ActiveView | null>;
@@ -254,6 +254,33 @@ describe('AppPage initial landing', () => {
   // Held up to the moment Settings opens, then let go in the same update.
   expect(heldWhenOpened).toEqual([true]);
   expect(get(pendingSettingsLink)).toBe(false);
+ });
+ // Back to chats on a Settings page restored by a reload, pressed before the
+ // loads finished, left an empty main panel, and boot then reopened Settings.
+ it('Back to chats while the app loaded outranks the Settings address', async () => {
+  let release!: () => void;
+  mocks.init.mockImplementation(() => new Promise<void>(resolve => { release = resolve; }));
+  views.set({ type: 'settings' });
+  window.history.replaceState({}, '', '/?settings=memory');
+  render(AppPage, { shell });
+  await waitFor(() => expect(mocks.init).toHaveBeenCalled());
+  expect(get(pendingSettingsLink)).toBe(true);
+  // What backToChats() does first (session-navigation is mocked here).
+  claimBootNavigation();
+  expect(get(pendingSettingsLink)).toBe(false);
+  release(); await waitFor(() => expect(mocks.openSettingsAddress).toHaveBeenCalledWith('?settings=memory', true));
+  expect(mocks.openSettingsAddress).not.toHaveBeenCalledWith('?settings=memory', false);
+ });
+ it('claims nothing once boot has settled the page', async () => {
+  let claimedAt: boolean | null = null;
+  mocks.openSettingsAddress.mockImplementation(() => {
+   // openSettingsAddress may itself go back to chats; that is boot, not the reader.
+   claimBootNavigation(); claimedAt = get(pendingSettingsLink);
+  });
+  window.history.replaceState({}, '', '/?settings=memory');
+  render(AppPage, { shell });
+  await waitFor(() => expect(mocks.openSettingsAddress).toHaveBeenCalledWith('?settings=memory', false));
+  expect(claimedAt).toBe(true);
  });
  it.each(['/', '/?session=chat-b&settings=memory'])('holds nothing back without a Settings link to open (%s)', async address => {
   window.history.replaceState({}, '', address);

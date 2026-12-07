@@ -42,7 +42,8 @@ vi.mock('$lib/stores/layout.svelte', () => ({
 }));
 vi.mock('$lib/stores/app-data.svelte', () => ({ appData: { current: { sessions: [] } } }));
 
-import { followChatHistory, openSession, openSessionFromList } from './session-navigation';
+import { backToChats, followChatHistory, openSession, openSessionFromList } from './session-navigation';
+import { registerBootNavigationClaim } from '$lib/stores/pending-deep-link';
 import { appHistory, followOverlays, overlayEntry, resetAppHistoryForTests } from '$lib/navigation/app-history.svelte';
 
 /** The browser lands on an entry; AppPage replays it through both followers. */
@@ -185,5 +186,17 @@ describe('reopening the chat already open (#1350)', () => {
 		]);
 		// An ordinary open calls the store with the five arguments it always had.
 		expect(active.switches[1]).toHaveLength(5);
+	});
+});
+
+describe('Back to chats while the app loads', () => {
+	it('claims boot navigation before it opens the chat, and nothing once boot let go', () => {
+		const order: string[] = [];
+		registerBootNavigationClaim(() => order.push(`claim:${openChat()}`));
+		active.store.set({ sessionId: 'chat-a' });
+		backToChats();
+		registerBootNavigationClaim(null);
+		backToChats();
+		expect(order).toEqual(['claim:chat-a']);
 	});
 });

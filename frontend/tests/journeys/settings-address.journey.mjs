@@ -89,7 +89,10 @@ async function recordAddresses(page) {
 		const frames = [location.search];
 		// Each frame Settings is on screen under an address with no Settings page.
 		const settingsOffAddress = [];
-		Object.defineProperty(window, '__journeyAddresses', { value: { writes, frames, settingsOffAddress } });
+		// Each frame a Settings address showed the chat before Settings first opened.
+		const chatBeforeSettings = [];
+		let settingsOpened = false;
+		Object.defineProperty(window, '__journeyAddresses', { value: { writes, frames, settingsOffAddress, chatBeforeSettings } });
 		const note = () => {
 			if (writes.at(-1) !== location.search) writes.push(location.search);
 		};
@@ -106,6 +109,11 @@ async function recordAddresses(page) {
 			if (frames.at(-1) !== location.search) frames.push(location.search);
 			if (!new URLSearchParams(location.search).has('settings') && document.querySelector('.settings-shell')) {
 				settingsOffAddress.push(`${Math.round(performance.now())}ms ${location.search || '/'}`);
+			}
+			if (document.querySelector('.settings-shell')) settingsOpened = true;
+			else if (!settingsOpened && new URLSearchParams(location.search).has('settings')
+				&& document.querySelector('[data-ui-state="chat"]')) {
+				chatBeforeSettings.push(`${Math.round(performance.now())}ms ${location.search}`);
 			}
 			requestAnimationFrame(sample);
 		};
@@ -138,6 +146,12 @@ async function expectOnlyAddress(page, want, what, { anyItem = false, backSteps 
 	const left = from === null ? 0 : frames.findIndex((search) => search !== from);
 	const shown = (left < 0 ? [] : frames.slice(left)).filter(other);
 	expect(shown.length === 0, `${what}: the address bar shows no other address at any frame (shown ${JSON.stringify(frames)})`);
+}
+
+/** A Settings link showed no chat (the New Chat screen) before Settings opened over it. */
+async function expectNoChatBeforeSettings(page, what) {
+	const { chatBeforeSettings = [] } = await page.evaluate(() => window.__journeyAddresses ?? {});
+	expect(chatBeforeSettings.length === 0, `${what}: no chat shows before Settings opens (shown at ${JSON.stringify(chatBeforeSettings.slice(0, 5))})`);
 }
 
 /** Press browser Back and check it stayed in the app. */
@@ -233,8 +247,37 @@ const desktopCases = mobileShell ? [] : [{
 		expect(!!current && current !== 'false', `the Settings menu marks Providers as the page (aria-current=${current})`);
 		await expectAddress(page, { settings: 'providers', item: PROVIDER }, 'the link');
 		await expectOnlyAddress(page, { settings: 'providers', item: PROVIDER }, 'the link');
+		await expectNoChatBeforeSettings(page, 'the link');
 		await mark('Back closes Settings onto the app');
 		await backClosesSettings(page, origin, log, 'linked Settings');
+	}
+}, {
+	name: 'back-to-chats-while-loading',
+	viewports: ['desktop'],
+	throttles: ['fast'],
+	async setup({ page, status }) {
+		await load(page, status, '?settings=general');
+	},
+	async act({ page, mark }) {
+		// Hold the chat list so the reloaded app is still loading when the reader leaves.
+		const SESSIONS = '**/api/v1/sessions/cursor**';
+		let releaseLoads = () => {};
+		const held = new Promise((done) => { releaseLoads = done; });
+		// A request the reload cut off is gone by the time it is let through.
+		await page.route(SESSIONS, async (route) => { await held; await route.fallback().catch(() => {}); });
+		await mark('reload onto Settings');
+		await reload(page, mark, 'Back to chats before the loads finish');
+		await visible(page.getByRole('button', { name: 'Back to chats', exact: true })).click({ timeout: 30_000 });
+		await page.locator(CHAT).waitFor({ timeout: 10_000 })
+			.catch(() => { throw new Error('Back to chats while the app loaded left no chat on screen'); });
+		await mark('the loads finish: Settings stays closed');
+		releaseLoads();
+		await page.unroute(SESSIONS);
+		await page.waitForTimeout(1500);
+		expect(!(await settingsShown(page)), 'the finished loads did not reopen Settings over Back to chats');
+		await page.locator(CHAT).waitFor({ timeout: 5000 })
+			.catch(() => { throw new Error('the chat left the screen once the loads finished'); });
+		await expectAddress(page, null, 'Back to chats while loading');
 	}
 }];
 
@@ -290,6 +333,7 @@ await runJourney({ name: 'settings-address', allow: DEV_INSTANCE_NOISE, cases: [
 		await page.waitForTimeout(800);
 		await expectAddress(page, { settings: 'providers', item: PROVIDER }, 'the link');
 		await expectOnlyAddress(page, { settings: 'providers', item: PROVIDER }, 'the link', { backSteps: true });
+		await expectNoChatBeforeSettings(page, 'the link');
 		await mark('Back steps up through Providers and the index, then closes Settings');
 		await back(page, origin, log, 'the provider');
 		await heading(page, 'Providers').waitFor({ timeout: 5000 })

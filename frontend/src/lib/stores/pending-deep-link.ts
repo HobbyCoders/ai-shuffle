@@ -26,6 +26,22 @@ export function deepLinkSessionId(search: string): string | null {
  */
 export const pendingSettingsLink = writable(false);
 
+let bootNavigationClaim: (() => void) | null = null;
+
+/** Boot registers how the reader's own navigation claims it, and clears it once boot has settled the page. */
+export function registerBootNavigationClaim(claim: (() => void) | null): void {
+	bootNavigationClaim = claim;
+}
+
+/**
+ * The reader left for somewhere of their own choosing (Back to chats, the
+ * rail's Chats) while boot was still loading: that choice outranks the address
+ * the app loaded on. Nothing once boot has settled.
+ */
+export function claimBootNavigation(): void {
+	bootNavigationClaim?.();
+}
+
 /**
  * Whether the chat surface should present as loading because of a pending
  * deep link: one is pending and the active session is not that session yet.

@@ -7,6 +7,7 @@ import { subagentChats } from '$lib/stores/subagent-chats';
 import type { Session } from '$lib/api/client';
 import { appHistory, baseHistoryState, leaveOverlays } from '$lib/navigation/app-history.svelte';
 import { get } from 'svelte/store';
+import { claimBootNavigation } from '$lib/stores/pending-deep-link';
 
 /** A same-origin deep link whose fallback stays in the current desktop or phone UI. */
 export function sessionHref(sessionId: string, pathname: string = typeof window === 'undefined' ? '/' : window.location.pathname): string {
@@ -24,6 +25,9 @@ function ordinarySessionClick(event: MouseEvent): boolean {
 /** Shared session selection for the sidebar, deep links and in-app links. */
 /** Leave a full-page view for the chat that was open, or new chat when none was. */
 export function backToChats(): void {
+	// During boot this is the reader's choice: a Settings address must not
+	// reopen over it, nor keep the chat surface off the page.
+	claimBootNavigation();
 	const sessionId = get(activeSession).sessionId;
 	if (sessionId) openSession(sessionId);
 	else layout.openChat(null);
