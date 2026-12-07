@@ -241,3 +241,44 @@ def test_unscoped_api_user_sees_every_origin(client, mock_db, tmp_path):
         resp = client.get("/api/v1/cluster/projects")
     origins = {r["origin"] for r in resp.json()["projects"]}
     assert origins == {ORIGIN, OTHER_ORIGIN}
+
+
+def test_networked_catalog_bounds_a_silent_peer(client, mock_db, monkeypatch):
+    """Owners are asked at once; a failed peer or one that never answers lists
+    nothing, and the silent one costs the short bound, not the request timeout."""
+    import asyncio
+    import time
+
+    from app.api import cluster as cluster_api
+    from app.network import engine, git as network_git
+
+    shared = projects_v2.upsert_project(ORIGIN, name="Shared")
+    other = projects_v2.upsert_project(OTHER_ORIGIN, name="Other")
+    installs = [
+        {"id": runner, "device_name": runner, "online": True, "approved": True}
+        for runner in ("slow-a", "slow-b", "down", "silent")
+    ]
+    replies = {"slow-a": (0.5, [shared["id"]]), "slow-b": (0.3, [shared["id"]]),
+               "silent": (30, [other["id"]])}
+
+    async def catalog(runner_id):
+        if runner_id == "down":
+            raise RuntimeError("peer refused")
+        delay, ids = replies[runner_id]
+        await asyncio.sleep(delay)
+        return ids
+
+    monkeypatch.setattr(engine, "context", lambda: object())
+    monkeypatch.setattr(database, "get_installs", lambda: installs)
+    monkeypatch.setattr(network_git, "catalog", catalog)
+    monkeypatch.setattr(cluster_api, "CATALOG_TIMEOUT_SECONDS", 0.8)
+
+    started = time.monotonic()
+    resp = client.get("/api/v1/cluster/projects")
+    elapsed = time.monotonic() - started
+
+    assert resp.status_code == 200
+    assert elapsed < 2.5
+    rows = resp.json()["projects"]
+    assert [row["origin"] for row in rows] == [ORIGIN]
+    assert [runner["install_id"] for runner in rows[0]["eligible"]] == ["slow-a", "slow-b"]

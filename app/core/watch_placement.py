@@ -5,6 +5,7 @@ network failures remain fenced and retryable, never fail over to two executors.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -15,6 +16,10 @@ from app.db.async_database import run_sync
 from app.network import control, runners
 
 PREFERENCE = "watch_preferred_worker"
+# The watch list asks this many online peers at a time, each for at most this
+# long; a peer that does not answer in time is shown from its cached rows.
+PEER_LIST_CONCURRENCY = 4
+PEER_LIST_TIMEOUT_SECONDS = 5.0
 
 
 def resolve(requested: str | None = None) -> str:
@@ -118,15 +123,28 @@ async def rows() -> list[dict[str, Any]]:
               if row["placement_device_id"] in members]
     device = await run_sync(canonical, assistant_id())
     result.extend(dict(row, placement_device_id=device) for row in await run_sync(panel_rows))
-    for peer in directory["runners"]:
-        if peer["is_self"] or not peer["online"]:
+    peers = [peer["id"] for peer in directory["runners"] if not peer["is_self"] and peer["online"]]
+    semaphore = asyncio.Semaphore(PEER_LIST_CONCURRENCY)
+
+    async def listing(peer_id: str) -> dict[str, Any] | None:
+        async with semaphore:
+            try:
+                async with asyncio.timeout(PEER_LIST_TIMEOUT_SECONDS):
+                    return await call(peer_id, "list")
+            except (control.RunnerUnreachable, TimeoutError):  # maybe-applied: a read
+                return None  # keeps that peer's cached rows
+
+    # Ask the peers at once; apply their answers in directory order. Any other
+    # error still fails the listing, the first peer's in that order.
+    answers = await asyncio.gather(*(listing(peer_id) for peer_id in peers), return_exceptions=True)
+    for answer in answers:
+        if isinstance(answer, BaseException):
+            raise answer
+    for peer_id, answer in zip(peers, answers):
+        if answer is None:
             continue
-        try:
-            answer = await call(peer["id"], "list")
-        except control.RunnerUnreachable:  # maybe-applied: a read
-            continue
-        result = [row for row in result if row.get("placement_device_id") != peer["id"]]
-        result.extend(dict(row, placement_device_id=peer["id"]) for row in answer["watches"])
+        result = [row for row in result if row.get("placement_device_id") != peer_id]
+        result.extend(dict(row, placement_device_id=peer_id) for row in answer["watches"])
     # Source-side transfer tombstones are not executable or visible twice.
     return list({row["id"]: row for row in result}.values())
 

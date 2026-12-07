@@ -427,3 +427,111 @@ async def test_confirm_only_never_starts_a_transfer(
         assert bare.status_code == 409
     assert store.get(wid)["worker_id"] == "DesktopWorker"
     assert store.get(wid)["status"] == "active"
+
+
+@pytest.mark.asyncio
+async def test_listing_asks_peers_at_once_and_keeps_order_dedupe_and_fallback(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    import asyncio
+    import time
+
+    peers = ["dev_a", "dev_b", "dev_down"]
+    monkeypatch.setattr(runners, "directory", lambda: {"runners": [
+        dict(id="dev_self", online=True, is_self=True),
+        *(dict(id=peer, online=True, is_self=False) for peer in peers),
+        dict(id="dev_off", online=False, is_self=False),
+    ]})
+    monkeypatch.setattr(placement, "cached_rows", lambda: [
+        {"id": "stale", "placement_device_id": "dev_a"},
+        {"id": "kept", "placement_device_id": "dev_down"},
+        {"id": "off", "placement_device_id": "dev_off"},
+    ])
+    monkeypatch.setattr(placement, "canonical", lambda worker: "dev_self")
+    monkeypatch.setattr(watches, "panel_rows", lambda: [{"id": "local"}])
+    # B answers first, but A comes first in the directory: answers apply in
+    # directory order, so B's copy of the moved watch still wins the dedupe.
+    replies = {"dev_a": (0.6, ["a1", "moved"]), "dev_b": (0.3, ["moved", "b1"])}
+    calls: list[str] = []
+    in_flight = peak = 0
+
+    async def call(device: str, operation: str, **body: Any) -> dict[str, Any]:
+        nonlocal in_flight, peak
+        assert operation == "list"
+        calls.append(device)
+        in_flight += 1
+        peak = max(peak, in_flight)
+        try:
+            if device == "dev_down":
+                await asyncio.sleep(0.2)
+                raise control.RunnerUnreachable("offline")
+            delay, ids = replies[device]
+            await asyncio.sleep(delay)
+            return {"watches": [{"id": wid, "from": device} for wid in ids]}
+        finally:
+            in_flight -= 1
+
+    monkeypatch.setattr(placement, "call", call)
+    started = time.monotonic()
+    listed = await placement.rows()
+    elapsed = time.monotonic() - started
+
+    assert sorted(calls) == sorted(peers) and peak == 3
+    assert elapsed < 1.0  # near the slowest reply (0.6 s), not the sum (1.1 s)
+    assert [(row["id"], row["placement_device_id"]) for row in listed] == [
+        ("kept", "dev_down"), ("off", "dev_off"), ("local", "dev_self"), ("a1", "dev_a"),
+        ("moved", "dev_b"), ("b1", "dev_b"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_listing_bounds_a_silent_peer_and_concurrency(monkeypatch: MonkeyPatch) -> None:
+    import asyncio
+    import time
+
+    peers = ["dev_silent", "dev_a", "dev_b"]
+    monkeypatch.setattr(runners, "directory", lambda: {"runners": [
+        dict(id=peer, online=True, is_self=False) for peer in peers]})
+    monkeypatch.setattr(placement, "cached_rows", lambda: [
+        {"id": "cached", "placement_device_id": "dev_silent"}])
+    monkeypatch.setattr(placement, "canonical", lambda worker: "dev_self")
+    monkeypatch.setattr(watches, "panel_rows", lambda: [])
+    monkeypatch.setattr(placement, "PEER_LIST_TIMEOUT_SECONDS", 0.3)
+    monkeypatch.setattr(placement, "PEER_LIST_CONCURRENCY", 2)
+    in_flight = peak = 0
+
+    async def call(device: str, operation: str, **body: Any) -> dict[str, Any]:
+        nonlocal in_flight, peak
+        in_flight += 1
+        peak = max(peak, in_flight)
+        try:
+            await asyncio.sleep(30 if device == "dev_silent" else 0.05)
+            return {"watches": [{"id": device}]}
+        finally:
+            in_flight -= 1
+
+    monkeypatch.setattr(placement, "call", call)
+    started = time.monotonic()
+    listed = await placement.rows()
+
+    assert time.monotonic() - started < 2.0
+    assert peak == 2
+    assert [(row["id"], row["placement_device_id"]) for row in listed] == [
+        ("cached", "dev_silent"), ("dev_a", "dev_a"), ("dev_b", "dev_b"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_listing_still_fails_on_a_peer_error(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setattr(runners, "directory", lambda: {"runners": [
+        dict(id=peer, online=True, is_self=False) for peer in ("dev_a", "dev_b")]})
+    monkeypatch.setattr(placement, "cached_rows", lambda: [])
+    monkeypatch.setattr(placement, "canonical", lambda worker: "dev_self")
+    monkeypatch.setattr(watches, "panel_rows", lambda: [])
+
+    async def call(device: str, operation: str, **body: Any) -> dict[str, Any]:
+        raise control.ControlRefused(f"refused by {device}")
+
+    monkeypatch.setattr(placement, "call", call)
+    with pytest.raises(control.ControlRefused, match="dev_a"):
+        await placement.rows()
