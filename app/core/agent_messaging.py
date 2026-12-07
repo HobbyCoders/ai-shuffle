@@ -291,6 +291,16 @@ def make_message(supplier):
             )
         row = matches[0]
         target = row["worker_session_id"]
+        from app.core.task_dispatch import start_pending
+        if start_pending(target):  # Would run ahead of its Task brief.
+            return ToolOutcome(
+                text=(
+                    f"{row['name']} is still starting (its checkout and session "
+                    "are being prepared); message not sent. Send it again once "
+                    "it is running."
+                ),
+                is_error=True,
+            )
         text = str(data.get("message") or "")
         urgent = bool(data.get("urgent"))
         from fluid.context.peer import message_kind

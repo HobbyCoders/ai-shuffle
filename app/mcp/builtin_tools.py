@@ -868,7 +868,7 @@ async def _stop_own_subagent(session_id: str, task_id: str, record: Dict[str, An
     its direct caller in the dispatch row. A worker a nested subagent started
     is only listed here for routing, so it is refused, not stopped.
     """
-    from app.core import provider_agent_supervisor
+    from app.core import provider_agent_supervisor, task_dispatch
     from app.core.query_session_lifecycle import stop_session_task
     from app.core.task_registry import AGENT_STOP_REASON, PARENT_AGENT_STOP_SUMMARY
     from app.db import remote_tasks
@@ -879,7 +879,11 @@ async def _stop_own_subagent(session_id: str, task_id: str, record: Dict[str, An
     dispatch = await asyncio.to_thread(remote_tasks.get_dispatch, task_id)
     if dispatch is not None and dispatch.get("owner_session_id") == session_id:
         holder = dispatch["root_session_id"]
-    elif dispatch is None and provider_agent_supervisor.get_worker(session_id, task_id) is not None:
+    elif dispatch is None and (
+        provider_agent_supervisor.get_worker(session_id, task_id) is not None
+        # Still preparing its checkout: no supervisor record yet.
+        or task_dispatch.pending_start_owner(task_id) == session_id
+    ):
         holder = session_id
     else:
         return _err(

@@ -496,7 +496,7 @@ def test_background_receipt_returns_while_the_worker_is_still_starting(agents):
     assert task_registry.is_own_background_task("s-bg-start", payload["task_id"])
 
 
-def test_registration_moves_the_starting_row_to_registered(agents):
+def test_first_turn_moves_the_starting_row_to_started(agents):
     from app.core.config import settings
     from app.core.task_registry import task_registry
 
@@ -505,21 +505,26 @@ def test_registration_moves_the_starting_row_to_registered(agents):
 
     async def registers(**kwargs):
         worker_id = kwargs["worker_session_id"]
-        # What ``dispatch_worker`` does once the worker session exists.
-        task_registry.start_task(
-            kwargs["parent_session_id"], worker_id, "agent", "w", tool_use_id=worker_id,
-        )
-        phases.append(task_registry.get_task("s-bg-reg", worker_id)["phase"])
-        task_registry.complete_task(kwargs["parent_session_id"], worker_id, "error")
+        root = kwargs["parent_session_id"]
+        # What ``dispatch_worker`` does once the worker session exists: the
+        # row stays starting until the worker's first turn is submitted.
+        task_registry.start_task(root, worker_id, "agent", "w", tool_use_id=worker_id)
+        phases.append((task_registry.task_phase(root, worker_id), td.start_pending(worker_id)))
+        td.mark_started(worker_id)  # What it does once the first turn is submitted.
+        assert worker_id not in td._PENDING_STARTS
+        phases.append((task_registry.task_phase(root, worker_id), td.start_pending(worker_id)))
+        # Started: a Stop is teardown's, never the dispatch cancel's.
+        assert not td.cancel_pending_start(root, worker_id, summary="x", reason="x")
+        task_registry.complete_task(root, worker_id, "error")
         return WorkerOutcome(ok=False, session_id=worker_id, error="boom after start")
 
     with patch.object(settings, "task_worker_start_retries", 0):
         payload, _elapsed, wake = asyncio.run(_background_dispatch("s-bg-reg", registers))
 
-    assert phases == ["registered"]
+    assert phases == [("starting", True), ("started", False)]
     row = task_registry.get_task("s-bg-reg", payload["task_id"])
-    assert row["status"] == "error" and row["phase"] == "registered"
-    # A registered worker's own ``finally`` owns its wake; nothing doubles it.
+    assert row["status"] == "error" and row["phase"] == "started"
+    # A started worker's own ``finally`` owns its wake; nothing doubles it.
     wake.assert_not_awaited()
 
 
@@ -578,30 +583,163 @@ def test_retried_start_failure_wakes_once_for_the_final_attempt(agents):
     assert wake.await_args.args[1]["task_id"] == calls[1]
 
 
+def _tool_handlers(session_id):
+    """The session's real builtin tool handlers (TaskStop among them)."""
+    import app.mcp.builtin_tools as bt
+    import app.mcp.inproc as sdk
+
+    captured = {}
+    real_create = sdk.create_tool_server
+
+    def spy(name, version, tools):
+        captured["tools"] = tools
+        return real_create(name=name, version=version, tools=tools)
+
+    with patch.object(sdk, "create_tool_server", side_effect=spy):
+        bt.create_builtin_tools_server(session_id=session_id, profile_id="root-agent", project_id=None)
+    return {t.name: t.handler for t in captured["tools"]}
+
+
+@pytest.mark.parametrize("via", ["card-stop", "task-stop"])
 @pytest.mark.parametrize("mid_start", [False, True], ids=["before-first-step", "mid-start"])
-def test_stopped_start_settles_killed_without_a_wake(agents, mid_start):
-    from app.core.task_registry import task_registry
+def test_stop_while_starting_cancels_the_dispatch_and_no_worker_turn_runs(agents, via, mid_start):
+    """The card's Stop (``stop_session_task``, behind the per-task stop route)
+    and the caller's own TaskStop stop a worker still preparing its checkout:
+    its dispatch is cancelled, so its turn is never submitted."""
+    from app.core.query_engine import stop_session_task
+    from app.core.task_registry import PARENT_AGENT_STOP_SUMMARY, USER_STOP_SUMMARY, task_registry
+    from tests.mcp.tool_helpers import tool_result_json
 
     _mk_session(agents, "s-bg-stop", "root-agent")
-    entered = asyncio.Event() if mid_start else None
+    entered = asyncio.Event()
+    submitted = []
+    seen = {}
 
-    async def hangs(**kwargs):
+    async def preparing(**kwargs):
         entered.set()
-        await asyncio.Event().wait()
+        await asyncio.sleep(1)  # A checkout that is still being prepared.
+        submitted.append(kwargs["worker_session_id"])  # The worker turn.
+        return WorkerOutcome(ok=True, session_id=kwargs["worker_session_id"], report="ran")
 
-    async def stop(_payload):
-        if entered is not None:
+    async def stop(payload):
+        if mid_start:
             await entered.wait()
-        for job in [t for t in td._BACKGROUND_TASKS if not t.done()]:
-            job.cancel()
+        task_id = payload["task_id"]
+        if via == "card-stop":
+            seen["ok"] = (await stop_session_task("s-bg-stop", task_id))["ok"]
+        else:
+            body = tool_result_json(await _tool_handlers("s-bg-stop")["TaskStop"]({"task_id": task_id}))
+            seen["ok"] = body["success"]
+            seen["body"] = body
+        seen["jobs"] = list(td._BACKGROUND_TASKS)
 
-    payload, _elapsed, wake = asyncio.run(
-        _background_dispatch("s-bg-stop", hangs, then=stop)
-    )
+    payload, _elapsed, wake = asyncio.run(_background_dispatch("s-bg-stop", preparing, then=stop))
 
+    assert seen["ok"] is True, seen.get("body")
+    if mid_start:
+        assert entered.is_set()
+    elif via == "card-stop":  # TaskStop's handler yields, so the job may begin.
+        assert not entered.is_set()
+    assert submitted == []
+    assert all(job.cancelled() for job in seen["jobs"])
     row = task_registry.get_task("s-bg-stop", payload["task_id"])
     assert row["status"] == "killed"
+    assert row["summary"] == (USER_STOP_SUMMARY if via == "card-stop" else PARENT_AGENT_STOP_SUMMARY)
+    assert payload["task_id"] not in td._PENDING_STARTS
     wake.assert_not_awaited()
+
+
+@pytest.mark.parametrize("retries", [0, 1])
+def test_parked_nested_owner_keeps_its_wait_until_the_failure_wake(agents, monkeypatch, retries):
+    """A worker that dispatched a child and parked on it must see live work
+    from the moment the child's starting rows turn terminal until the
+    failure wake is queued, or its park probe settles it early."""
+    from unittest.mock import AsyncMock
+
+    from app.core import provider_agent
+    from app.core.config import settings
+    from app.core.task_registry import task_registry
+
+    _mk_session(agents, "the-root", "root-agent")
+    _mk_session(agents, "nested-owner", "root-agent", parent="the-root")
+    monkeypatch.setattr(td, "caller_chain", lambda sid: ([], "the-root", 1))
+    monkeypatch.setattr(td, "_chain_agent_ids", lambda sid: [])
+
+    def probe():
+        return [r["id"] for r in provider_agent._active_worker_background_work("nested-owner")]
+
+    probes = []
+    real_close = td._close_unstarted
+
+    def close_then_probe(*args, **kwargs):
+        text = real_close(*args, **kwargs)
+        if text is not None:
+            probes.append(probe())
+        return text
+
+    monkeypatch.setattr(td, "_close_unstarted", close_then_probe)
+    calls = []
+
+    async def never_starts(**kwargs):
+        calls.append(kwargs["worker_session_id"])
+        return WorkerOutcome(ok=False, session_id="", error="connection reset")
+
+    at_wake = []
+    wake = AsyncMock(side_effect=lambda *a: at_wake.append(probe()))
+
+    async def run():
+        with patch("app.core.provider_agent.dispatch_worker", side_effect=never_starts), \
+             patch("app.core.turn_scheduler.on_task_terminal", wake), \
+             patch.object(settings, "task_worker_start_retries", retries), \
+             patch.object(td, "_retry_backoff", return_value=0.0):
+            payload = await _dispatch(
+                {"agent": "helper", "prompt": "go", "mode": "background"}, "nested-owner",
+            )
+            await asyncio.gather(*list(td._BACKGROUND_TASKS), return_exceptions=True)
+        return payload
+
+    payload = asyncio.run(run())
+
+    assert payload["ok"] is True and len(calls) == retries + 1
+    for worker_id in calls:  # Rows on the owner AND the root, all settled.
+        assert task_registry.get_task("nested-owner", worker_id)["status"] == "error"
+        assert task_registry.get_task("the-root", worker_id)["status"] == "error"
+    assert len(probes) == retries + 1 and all(probes), probes
+    wake.assert_awaited_once()
+    assert wake.await_args.args[0] == "nested-owner"
+    assert at_wake and all(at_wake), at_wake
+    assert probe() == []  # The hold ends once the wake is queued.
+    assert not set(calls) & set(td._PENDING_STARTS)
+
+
+def test_send_message_to_a_starting_worker_is_refused(agents):
+    """A message queued before the worker's first turn would run ahead of
+    its Task brief, with neither its profile nor its Task context."""
+    from unittest.mock import AsyncMock
+
+    from app.core import agent_messaging
+
+    _mk_session(agents, "s-bg-msg", "root-agent")
+    release = asyncio.Event()
+    seen = {}
+
+    async def slow_start(**kwargs):
+        await release.wait()
+        return WorkerOutcome(ok=True, session_id=kwargs["worker_session_id"], report="x")
+
+    async def then(payload):
+        message = agent_messaging.make_message(lambda: "s-bg-msg")
+        with patch.object(agent_messaging, "deliver_message", AsyncMock()) as deliver, \
+             patch("app.core.turn_scheduler.on_agent_message", AsyncMock()) as resume:
+            seen["out"] = await message({"to": payload["task_id"], "message": "hi"}, None)
+        seen["delivered"] = deliver.await_count + resume.await_count
+        release.set()
+
+    asyncio.run(_background_dispatch("s-bg-msg", slow_start, then=then))
+
+    out = seen["out"]
+    assert out.is_error and "still starting" in out.text and "not sent" in out.text
+    assert seen["delivered"] == 0
 
 
 # ─── default mode is per-target: read-only runs background ───────────────

@@ -328,6 +328,19 @@ async def stop_session_task(
         detail = (torn or {}).get("detail")
         return {"ok": True, "kind": "agent", "task_id": task_id, **({"detail": detail} if detail else {})}
 
+    # 2b) A background Task worker with no supervisor record yet (still
+    # preparing): cancel its dispatch. No await since the lookup above.
+    from app.core import task_dispatch
+
+    if source == USER_STOP_REASON:
+        start_summary = USER_STOP_SUMMARY
+    elif source == AGENT_STOP_REASON:
+        start_summary = PARENT_AGENT_STOP_SUMMARY
+    else:
+        start_summary = f"Stopped by host: {source}"
+    if task_dispatch.cancel_pending_start(session_id, task_id, summary=start_summary, reason=source):
+        return {"ok": True, "kind": "agent", "task_id": task_id, "detail": "stopped before it started"}
+
     # 3) Any other agent task — the adapter has no per-task stop, so settle the
     # registry row ourselves and report it. On a live session this is the
     # explicit stop the caller asked for, so it carries the stop attribution

@@ -3269,6 +3269,8 @@ async def _dispatch_worker(
             # worker never depends on that fallback.
             payload=worker_payload or None,
         )
+        from app.core import task_dispatch
+        task_dispatch.mark_started(worker_session_id)
 
         # Setup may finish immediately. Its wake must inherit this durable
         # initial turn's full overrides, never launch a profile-only worker.

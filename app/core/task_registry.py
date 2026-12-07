@@ -224,8 +224,8 @@ def to_wire(record: Dict[str, Any]) -> Dict[str, Any]:
     # just not in the field that is supposed to say what happened.
     if record.get("model"):
         wire["model"] = record.get("model")
-    # A background Task worker's start: "starting" until the worker exists
-    # (its receipt does not wait for that), then "registered". Additive: only
+    # A background Task worker's start: "starting" until its first turn is
+    # submitted (its receipt does not wait for that), then "started". Additive: only
     # rows Task opens early carry it.
     if record.get("phase"):
         wire["phase"] = record.get("phase")
@@ -1108,8 +1108,8 @@ class TaskRegistry:
 
         ``starting`` opens a background Task worker's row before the worker
         itself exists (``phase="starting"``), so the Task receipt can return
-        without waiting for it. The worker's own start, any later call without
-        the flag, moves the row to ``phase="registered"``.
+        without waiting for it. :meth:`mark_started` moves it to
+        ``phase="started"`` once the worker's first turn is submitted.
 
         ``name`` is the roster name a Task-tool worker is addressed by (see
         ``to_wire``); ``agent`` stays the agent type's display name.
@@ -1167,8 +1167,6 @@ class TaskRegistry:
                 existing["remote_device_id"] = remote_device_id
             if worker_name:
                 existing["worker_name"] = worker_name
-            if not starting and existing.get("phase") == "starting":
-                existing["phase"] = "registered"
             # An explicit new start rearms every job, including a host Monitor.
             # Mirrored start receipts returned above and cannot revive it.
             if existing.get("status") == "completed":
@@ -1228,9 +1226,16 @@ class TaskRegistry:
         self._persist_task_state(session_id, task_id)
 
     def task_phase(self, session_id: str, task_id: str) -> Optional[str]:
-        """The live row's ``phase`` (``"starting"``/``"registered"``), if any."""
+        """The live row's ``phase`` (``"starting"``/``"started"``), if any."""
         record = self._tasks.get(session_id, {}).get(task_id)
         return record.get("phase") if record is not None else None
+
+    def mark_started(self, session_id: str, task_id: str) -> None:
+        """A background Task worker's first turn is submitted: its row leaves
+        ``phase="starting"``. No-op for any other row."""
+        record = self._tasks.get(session_id, {}).get(task_id)
+        if record is not None and record.get("phase") == "starting":
+            record["phase"] = "started"
 
     def update_task(
         self,
