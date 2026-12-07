@@ -3031,6 +3031,29 @@ def _search_literal_pattern(text: str) -> str:
     return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
 
+def _store_visible_text_sql() -> str:
+    """``sse_entry_text(sse.entry)`` without harness reminder blocks.
+
+    A lateral column for store search: the indexed ``sse_entry_text`` predicate
+    stays the prefilter (it also drops meta and sidechain entries); matching
+    and the snippet use this text, so the reminders the harness appended to a
+    Claude Code prompt are neither matched nor quoted. Text blocks are
+    stripped one by one, as client reads do, then joined like
+    ``sse_entry_text``.
+    """
+    from app.core.harness_reminders import sql_strip_harness_reminders
+    return f"""CROSS JOIN LATERAL (SELECT CASE
+                WHEN sse.entry->>'type' IS DISTINCT FROM 'user' THEN sse_entry_text(sse.entry)
+                WHEN jsonb_typeof(sse.entry #> '{{message,content}}') = 'string'
+                    THEN {sql_strip_harness_reminders("sse.entry #>> '{message,content}'")}
+                ELSE (SELECT string_agg({sql_strip_harness_reminders("block ->> 'text'")}, ' ')
+                      FROM jsonb_array_elements(
+                          CASE WHEN jsonb_typeof(sse.entry #> '{{message,content}}') = 'array'
+                          THEN sse.entry #> '{{message,content}}' ELSE '[]'::jsonb END) AS block
+                      WHERE block ->> 'type' = 'text')
+            END AS visible) v"""
+
+
 def _native_search_cte(
     projection: str, placeholder: str, instance_sql: str, cursor: Any, query: str,
 ) -> tuple[str, str]:
@@ -3040,8 +3063,10 @@ def _native_search_cte(
     when a phrase spans text blocks or a token exceeds the chunk size. Markers
     for oversized rows and cap-reaching pieces remain candidates even after
     truncated promotion. The final text/role predicate checks the entire visible
-    text and excludes tool results, metadata and system prompts.
+    text and excludes tool results, metadata, system prompts and the harness
+    reminder blocks stored at the tail of a user message.
     """
+    from app.core.harness_reminders import sql_strip_harness_reminders
     from app.db import session_recall
     from app.db.history_indexing import search_table
     native_source = search_table(cursor, "fluid_session_nodes", "n")
@@ -3073,7 +3098,9 @@ def _native_search_cte(
             FROM {native_source}
             INNER JOIN sessions s ON s.sdk_session_id = n.session_id
             CROSS JOIN LATERAL (
-                SELECT string_agg(block->>'text', ' ' ORDER BY ord) AS content
+                SELECT string_agg(CASE WHEN n.message->>'role' = 'user'
+                    THEN {sql_strip_harness_reminders("block->>'text'")} ELSE block->>'text' END,
+                    ' ' ORDER BY ord) AS content
                 FROM jsonb_array_elements(
                     CASE WHEN jsonb_typeof(n.message->'content') = 'array'
                     THEN n.message->'content' ELSE '[]'::jsonb END
@@ -3177,14 +3204,17 @@ def search_sessions(
                 s.status, s.is_active, s.total_cost_usd, s.total_tokens_in, s.total_tokens_out,
                 s.turn_count, s.created_at, s.updated_at,
                 'content' as match_type,
-                ts_headline('english', sse_entry_text(sse.entry), plainto_tsquery('english', {_ph}),
+                ts_headline('english', v.visible, plainto_tsquery('english', {_ph}),
                     'MaxFragments=1,MaxWords=20,MinWords=5') as match_snippet,
                 sse.created_at as match_time
             FROM {entry_source}
             INNER JOIN sessions s ON s.sdk_session_id = sse.session_id
+            {_store_visible_text_sql()}
             WHERE sse.subpath IS NULL
             AND (to_tsvector('english', sse_entry_text(sse.entry)) @@ plainto_tsquery('english', {_ph})
                  OR sse_entry_text(sse.entry) ILIKE {_ph})
+            AND (to_tsvector('english', v.visible) @@ plainto_tsquery('english', {_ph})
+                 OR v.visible ILIKE {_ph})
             AND COALESCE(s.status, 'active') <> 'failed'{inst_sql}
             ORDER BY s.id, sse.created_at DESC
         ),
@@ -3207,12 +3237,12 @@ def search_sessions(
         """
         # Param order follows CTE order: title ILIKE needs search_term (+
         # instance_id when isolated); content ts_headline + WHERE @@ each need
-        # fts_query (+ instance_id); store ts_headline + WHERE @@ each need
-        # fts_query (+ instance_id).
+        # fts_query (+ instance_id); store ts_headline, the indexed prefilter
+        # and the reminder-free recheck each need fts_query (+ instance_id).
         params: List[Any] = [
             search_term, *inst_params,
             fts_query, fts_query, literal_pattern, *inst_params,
-            fts_query, fts_query, literal_pattern, *inst_params,
+            fts_query, fts_query, literal_pattern, fts_query, literal_pattern, *inst_params,
             query.strip(), native_pattern, literal_pattern, *inst_params,
         ]
 
@@ -3319,14 +3349,17 @@ def search_sessions_paginated(
             SELECT DISTINCT ON (s.id)
                 s.*,
                 'content' as match_type,
-                ts_headline('english', sse_entry_text(sse.entry), plainto_tsquery('english', {_ph}),
+                ts_headline('english', v.visible, plainto_tsquery('english', {_ph}),
                     'MaxFragments=1,MaxWords=20,MinWords=5') as match_snippet,
                 sse.created_at as match_time
             FROM {entry_source}
             INNER JOIN sessions s ON s.sdk_session_id = sse.session_id
+            {_store_visible_text_sql()}
             WHERE sse.subpath IS NULL
             AND (to_tsvector('english', sse_entry_text(sse.entry)) @@ plainto_tsquery('english', {_ph})
                  OR sse_entry_text(sse.entry) ILIKE {_ph})
+            AND (to_tsvector('english', v.visible) @@ plainto_tsquery('english', {_ph})
+                 OR v.visible ILIKE {_ph})
             AND COALESCE(s.status, 'active') <> 'failed'{inst_sql}
             ORDER BY s.id, sse.created_at DESC
         ),
@@ -3350,12 +3383,12 @@ def search_sessions_paginated(
         """
         # Param order follows CTE order: title ILIKE needs search_term (+
         # instance_id when isolated); content ts_headline + WHERE @@ each need
-        # fts_query (+ instance_id); store ts_headline + WHERE @@ each need
-        # fts_query (+ instance_id).
+        # fts_query (+ instance_id); store ts_headline, the indexed prefilter
+        # and the reminder-free recheck each need fts_query (+ instance_id).
         base_params: List[Any] = [
             search_term, *inst_params,
             fts_query, fts_query, literal_pattern, *inst_params,
-            fts_query, fts_query, literal_pattern, *inst_params,
+            fts_query, fts_query, literal_pattern, fts_query, literal_pattern, *inst_params,
             query.strip(), native_pattern, literal_pattern, *inst_params,
         ]
 

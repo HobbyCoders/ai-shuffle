@@ -143,6 +143,48 @@ def test_restart_stop_note_is_removed(monkeypatch):
     assert strip_harness_reminders(_note(MEMORY, note)) == PROMPT
 
 
+def test_working_record_note_is_removed(monkeypatch):
+    """Every live chat's title rides in this block; clients must not see it."""
+    from app.core import working_record
+
+    monkeypatch.setattr(working_record, "summary", lambda _sid: working_record.HEADER + '{"goal": "Other chat"}')
+    note = working_record.turn_note("s1")
+    assert strip_harness_reminders(_note(note, MEMORY)) == PROMPT
+
+
+def test_just_in_time_memory_and_plan_notes_are_removed():
+    pytest.importorskip("fluid")
+    from fluid.codemode.jit_delivery import HEADING
+    from fluid.tools.builtins.plan import render_reminder
+
+    jit = f"<system-reminder>\n{HEADING}\n- [m1 r1; user] The owner's private home server is 10.0.0.9.\n</system-reminder>"
+    plan = render_reminder({"revision": 2, "goal": "Ship it", "done_when": "CI green", "tasks": [
+        {"id": "t1", "status": "in_progress", "title": "Fix search", "blocked_reason": ""}]})
+    assert plan
+    assert strip_harness_reminders(_note(jit, plan)) == PROMPT
+
+
+def test_sql_rule_matches_the_python_rule_on_real_postgres():
+    """search_sessions strips with :func:`sql_strip_harness_reminders`."""
+    if os.environ.get("ALLOW_REAL_PG") != "1":
+        pytest.skip("requires disposable PostgreSQL")
+    from app.core.harness_reminders import sql_strip_harness_reminders
+    from app.db import base
+
+    if base._pg_pool is None:
+        base.init_pool(min_conn=1, max_conn=2)
+    texts = [_note(MEMORY), _note(MEMORY, "<system-reminder>\nOwner working record (x)\n</system-reminder>"),
+             "<system-reminder>\n# Memory for this step\n- fact\n</system-reminder>",
+             PROMPT + "\n" + MEMORY + " inline", "Please explain:\n<system-reminder>\nmy own note\n</system-reminder>",
+             "Why does <system-reminder>\n# Memory\nfoo\n</system-reminder> fail? 100% sure"]
+    with base.get_db() as conn:
+        cur = conn.cursor()
+        for text in texts:
+            cur.execute(f"SELECT {sql_strip_harness_reminders('%s::text')} AS out", (text,))
+            out = dict(cur.fetchone())["out"]
+            assert out.strip() == strip_harness_reminders(text).strip()
+
+
 def test_held_peer_block_is_kept():
     # The chat UI renders this block as the delivered peer messages.
     from app.core.turn_scheduler import _held_peer_block
