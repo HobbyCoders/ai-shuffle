@@ -50,6 +50,37 @@ def test_fault_injected_gate_blocks_incomplete_evidence(fault):
         check_gate(needs, receipts, "head")
 
 
+CRASH = {"failed": ["t.py::a", "t.py::b"], "rerun_passed": ["t.py::b", "t.py::a"],
+         "crashed": ["t.py::a"], "worker_crashes": 1}
+
+
+def test_a_worker_crash_whose_named_test_passed_its_rerun_passes():
+    needs, receipts = healthy_gate()
+    receipts[0].update(CRASH)
+    assert check_gate(needs, receipts, "head") is True
+
+
+@pytest.mark.parametrize("change", [
+    {"crashed": [], "worker_crashes": 1},  # a crash xdist named no test for
+    {"worker_crashes": 2},  # two crashes, one named test
+    {"worker_crashes": 0},
+    {"worker_crashes": None},
+    {"worker_crashes": "1"},
+    {"worker_crashes": True},
+    {"crashed": "t.py::a"},
+    {"crashed": [["t.py::a"]]},
+    {"crashed": ["t.py::c"]},  # the crashed test is not among the failed tests
+    {"crashed": ["t.py::a", "t.py::a"], "worker_crashes": 2},
+    {"rerun_passed": []},  # no rerun recorded
+    {"rerun_passed": ["t.py::b"]},  # the rerun did not cover the crashed test
+], ids=lambda change: repr(change))
+def test_a_worker_crash_without_a_named_test_that_passed_its_rerun_fails(change):
+    needs, receipts = healthy_gate()
+    receipts[0].update({**CRASH, **change})
+    with pytest.raises(ValueError):
+        check_gate(needs, receipts, "head")
+
+
 def test_skip_approval_cannot_bypass_gate():
     needs, _ = healthy_gate()
     for job in ("backend-shard", "backend-contracts"):

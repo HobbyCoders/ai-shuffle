@@ -3,7 +3,10 @@
 Every xdist worker partitions the *actual* unsharded collection, proves exact
 coverage, and reports the same partition digest. Only the controller writes
 receipts/timings: after a clean run, or after a complete run whose only fault is
-failed tests, which the receipt lists under ``failed``. Such a receipt counts only
+failed tests, which the receipt lists under ``failed``. A worker that crashed
+while running a test xdist names fails that test (also listed under ``crashed``,
+with the ``worker_crashes`` count); a crash without a named test leaves no
+receipt. Such a receipt counts only
 once scripts/ci/backend_shard_run.py has rerun exactly those tests and they
 passed (``rerun_passed``, checked by backend_gate.py). No PR cache is read. A
 versioned manifest is a scheduling hint only; unknown nodes cost at least ten
@@ -111,7 +114,9 @@ class ShardRun:
     def __init__(self, config):
         self.config = config
         self.evidence = None
-        self.workers = []
+        self.workers = []  # the partition evidence of each worker that finished cleanly
+        self.worker_crashes = 0
+        self.crashed = []  # the test xdist names for each worker crash
         self.durations = {}
         self.failed = set()
         self.collection_failed = False
@@ -141,7 +146,16 @@ class ShardRun:
 
     @pytest.hookimpl(optionalhook=True)
     def pytest_testnodedown(self, node, error):
-        self.workers.append(None if error else node.workeroutput.get("backend_partition"))
+        if error:
+            # xdist replaces a crashed worker; the replacement reports its own evidence.
+            self.worker_crashes += 1
+        else:
+            self.workers.append(node.workeroutput.get("backend_partition"))
+
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_handlecrashitem(self, crashitem):
+        # xdist reports the test a worker was running when it crashed as failed.
+        self.crashed.append(crashitem)
 
     def pytest_collectreport(self, report):
         # Under xdist the controller receives each worker's failed collection.
@@ -165,8 +179,17 @@ class ShardRun:
         if self.collection_failed or not (
                 exitstatus == 0 or (exitstatus == pytest.ExitCode.TESTS_FAILED and self.failed)):
             return
+        # A worker crash counts as a failed test only when xdist named the test
+        # it was running, once; a crash it cannot pin to a test leaves no receipt.
+        if (self.worker_crashes != len(self.crashed) or len(set(self.crashed)) != len(self.crashed)
+                or not set(self.crashed) <= self.failed):
+            session.exitstatus = pytest.ExitCode.TESTS_FAILED
+            print(f"{self.worker_crashes} shard worker crash(es), but the crashed tests named "
+                  f"and failed are {sorted(set(self.crashed) & self.failed)}")
+            return
         # Every worker the run asked for (-n; CI's is backend_gate.SHARD_WORKERS,
-        # which the gate checks on the receipt) must report the same partition.
+        # which the gate checks on the receipt) must finish cleanly and report the
+        # same partition; a crashed worker's replacement counts in its place.
         expected = self.config.getoption("numprocesses", None)
         if (not isinstance(expected, int) or expected < 2 or len(self.workers) != expected
                 or any(not evidence for evidence in self.workers)
@@ -174,7 +197,8 @@ class ShardRun:
             session.exitstatus = pytest.ExitCode.TESTS_FAILED
             print(f"Missing/disagreeing shard worker evidence; expected exactly {expected} workers")
             return
-        evidence = {**self.workers[0], "workers": len(self.workers), "failed": sorted(self.failed)}
+        evidence = {**self.workers[0], "workers": len(self.workers), "failed": sorted(self.failed),
+                    "crashed": sorted(self.crashed), "worker_crashes": self.worker_crashes}
         if (len(self.durations) != evidence["count"]
                 or digest(sorted(self.durations)) != evidence["selected"]):
             session.exitstatus = pytest.ExitCode.TESTS_FAILED

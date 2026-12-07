@@ -320,6 +320,14 @@ def file_seconds(durations_dir: Path | None) -> dict[str, float]:
 
 
 def merge(hits_dir: Path, out: Path, commit: str, durations_dir: Path | None = None) -> dict:
+    # Each xdist worker writes its records only when it exits, so a worker that
+    # crashed lost the records of every test it had run. Its shard can still pass
+    # (the crashed test passed its rerun), but its map would miss tests.
+    crashed = sorted(receipt.get("shard") for receipt in (
+        json.loads(path.read_text(encoding="utf-8"))
+        for path in (durations_dir.glob("**/receipt.json") if durations_dir else ())) if receipt.get("worker_crashes"))
+    if crashed:
+        raise ValueError(f"backend shard(s) {crashed} lost a worker and its test map records; no map recorded")
     contexts: dict[str, set[tuple[str, str]]] = defaultdict(set)
     # CI keeps each shard's records in its own directory.
     for path in sorted(hits_dir.glob("**/hits-*.json")):
@@ -844,7 +852,11 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "merge":
-        result = merge(args.hits, args.out, args.commit, args.durations)
+        try:
+            result = merge(args.hits, args.out, args.commit, args.durations)
+        except ValueError as error:
+            print(f"Test map not recorded: {error}", file=sys.stderr)
+            return 1
         print(f"Test map: {len(result['tests'])} test files, {len(result['covered'])} source files, "
               f"{sum(len(q) for q in result['shared'].values())} shared functions, "
               f"{len(result['seconds'])} timed test files", file=sys.stderr)

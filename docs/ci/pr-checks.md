@@ -203,7 +203,10 @@ PostgreSQL safety always run in full.
   also record which repository functions each test file runs
   (`tests/_test_map.py`), and once all eight passed the `backend-map` job merges
   the records, with each file's measured time, into a test map and saves it in
-  the Actions cache. A pull request reads main's newest map and never records
+  the Actions cache. A run whose shard receipt reports a crashed xdist worker
+  records no map, because that worker's records were lost with it; pull requests
+  keep the previous map. So does a run where any shard's newest records come from
+  another attempt than its newest receipt. A pull request reads main's newest map and never records
   or writes one, even when it runs every test. Losing a map only makes pull
   requests run every test, so nothing about saving it can fail a run:
   `backend-map` and the shards' upload of their records may fail
@@ -632,11 +635,17 @@ second time pass the shard but are listed under "Flaky tests (failed once, passe
 on a rerun)" in the job summary and as `Flaky test` warnings, so they still get
 fixed. A test that fails again, more than 20 failed tests, or any fault besides
 failed tests fails the shard without a rerun: a collection error anywhere, an
-interrupted, crashed or killed run, a worker restart, or a failed scratch cleanup
+interrupted, crashed or killed run, a worker crash xdist cannot pin to a test,
+or a failed scratch cleanup
 (`scripts/ci/record_failures.py` lists the failed tests only after the whole
 pytest process, cleanup included, ended with just test failures, and the runner
 retries only on pytest's test-failure exit code 1). The receipt of
-a complete run that had failed tests lists them under `failed`. After the rerun
+a complete run that had failed tests lists them under `failed`. An xdist worker
+that crashes while running a test fails that test: xdist names it and starts a
+replacement worker, and the receipt also lists it under `crashed`, with the
+number of crashed workers in `worker_crashes`. The gate refuses a crash count
+that does not match the named tests, or a crashed test that is not among the
+failed tests with a passing rerun. After the rerun
 the runner records them under `rerun_passed` only when the rerun was a completely
 clean run of exactly those tests: setup, call and teardown of each one passed and
 nothing else was reported. A skip, xfail, xpass, error or deselection in any phase
