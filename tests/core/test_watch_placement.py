@@ -1,6 +1,7 @@
 """Two isolated fake worker databases exercise placement and fenced cursor hand-over."""
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -554,6 +555,83 @@ async def test_control_lookup_waits_past_the_panel_bound(monkeypatch: MonkeyPatc
 
     monkeypatch.setattr(placement, "call", call)
     assert await placement.change("new", "paused") == {"id": "new", "status": "paused"}
+
+
+def watch_tool(owner: dict[str, Any], name: str) -> Any:
+    return next(tool for tool in watches.tools(owner["id"]) if tool.name == name)
+
+
+@pytest.mark.asyncio
+async def test_list_watches_tool_takes_the_panel_bound_and_cached_rows(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch,
+) -> None:
+    """The agent's read-only ListWatches gives up on a stalled peer at the
+    panel's bound and shows that peer's cached rows with the healthy ones."""
+    import asyncio
+
+    peer_directory(monkeypatch, ["dev_stalled", "dev_ok"],
+                   cached=[{"id": "cached", "placement_device_id": "dev_stalled"}],
+                   local=[{"id": "local"}])
+    monkeypatch.setattr(placement, "PEER_LIST_TIMEOUT_SECONDS", 0.2)
+    rows, bounds = placement.rows, []
+
+    async def recording_rows(timeout: float | None = None) -> list[dict[str, Any]]:
+        bounds.append(timeout)
+        return await rows(timeout)
+
+    async def call(device: str, operation: str, **body: Any) -> dict[str, Any]:
+        assert operation == "list"
+        if device == "dev_stalled":
+            await asyncio.Event().wait()  # never answers
+        return {"watches": [{"id": "fresh"}]}
+
+    monkeypatch.setattr(placement, "rows", recording_rows)
+    monkeypatch.setattr(placement, "call", call)
+    answer = await asyncio.wait_for(  # watchdog only: unbounded, the stalled peer hangs
+        watch_tool(owner, "ListWatches").handler({}), timeout=30)
+
+    assert bounds == [0.2] and "is_error" not in answer
+    listed = json.loads(answer["content"][0]["text"])
+    assert [(row["id"], row["placement_device_id"]) for row in listed] == [
+        ("cached", "dev_stalled"), ("local", "dev_self"), ("fresh", "dev_ok"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_list_watches_tool_does_not_swallow_a_real_peer_error(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch,
+) -> None:
+    peer_directory(monkeypatch, ["dev_a"], cached=[{"id": "cached", "placement_device_id": "dev_a"}])
+
+    async def call(device: str, operation: str, **body: Any) -> dict[str, Any]:
+        raise control.ControlRefused("refused by dev_a")
+
+    monkeypatch.setattr(placement, "call", call)
+    with pytest.raises(control.ControlRefused):
+        await watch_tool(owner, "ListWatches").handler({})
+
+
+@pytest.mark.asyncio
+async def test_pause_tool_still_waits_past_the_panel_bound(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch,
+) -> None:
+    """Only ListWatches takes the short bound: PauseWatch still finds a watch
+    whose owner answers ``list`` slower than that."""
+    import asyncio
+
+    peer_directory(monkeypatch, ["dev_a"], cached=[])
+    monkeypatch.setattr(placement, "PEER_LIST_TIMEOUT_SECONDS", 0.01)
+
+    async def call(device: str, operation: str, **body: Any) -> dict[str, Any]:
+        if operation == "list":
+            await asyncio.sleep(0.2)
+            return {"watches": [{"id": "new"}]}
+        assert (device, operation, body) == ("dev_a", "status", {"watch_id": "new", "status": "paused"})
+        return {"watch": {"id": "new", "status": "paused"}}
+
+    monkeypatch.setattr(placement, "call", call)
+    answer = await watch_tool(owner, "PauseWatch").handler({"watch_id": "new"})
+    assert json.loads(answer["content"][0]["text"]) == {"id": "new", "status": "paused"}
 
 
 @pytest.mark.asyncio
