@@ -3253,7 +3253,7 @@ async def _dispatch_worker(
         # Emit the card BEFORE the turn is submitted so a submit failure still
         # renders as a failed worker rather than as silence.
         await feed.started()
-        worker_turn_id = await turn_manager.submit_async(
+        worker_turn_id = None if supervised.torn_down else await turn_manager.submit_async(
             worker_session_id,
             WORKER_TURN_SOURCE,
             prompt=prompt,
@@ -3269,6 +3269,19 @@ async def _dispatch_worker(
             # worker never depends on that fallback.
             payload=worker_payload or None,
         )
+        if supervised.torn_down:
+            # Stopped before or during the submit, so that Stop found no turn
+            # to kill: kill any just inserted before it runs.
+            if worker_turn_id:
+                reason = supervised.torn_down_reason or "stopped"
+                await provider_agent_supervisor._kill_worker_session(worker_session_id, reason=reason)
+                await provider_agent_supervisor.settle_killed_worker(worker_session_id, reason)
+            error = preview = _torn_down_error(supervised.torn_down_reason, worker_session_id)
+            status = "killed"
+            return WorkerOutcome(
+                ok=False, session_id=worker_session_id, error=error,
+                frames_forwarded=feed.frames_forwarded, killed=True,
+            )
         from app.core import task_dispatch
         task_dispatch.mark_started(worker_session_id)
 
@@ -3846,6 +3859,9 @@ async def _dispatch_worker(
                         worker_session_id, exc_info=True,
                     )
                     retry_pending = False
+            wake_hold = background and not retry_pending
+            if wake_hold:  # A parked owner keeps waiting from the settle until the wake.
+                hold_pending_retry(owner_session_id, worker_session_id, label)
             try:
                 task_registry.complete_task(
                     parent_session_id,
@@ -3923,6 +3939,8 @@ async def _dispatch_worker(
                     status,
                     terminal_summary or preview,
                 ))
+            if wake_hold:
+                release_pending_retry(owner_session_id, worker_session_id)
             # Attribution: the authoritative per-provider numbers, recorded
             # while the record is still live so the parent's turn can read them.
             provider_agent_supervisor.record_usage(

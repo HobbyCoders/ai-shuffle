@@ -500,8 +500,16 @@ def test_first_turn_moves_the_starting_row_to_started(agents):
     from app.core.config import settings
     from app.core.task_registry import task_registry
 
+    from tests.mcp.tool_helpers import tool_result_json
+
     _mk_session(agents, "s-bg-reg", "root-agent")
     phases = []
+
+    async def shown(worker_id):  # The phase as TaskList and TaskGet show it.
+        tools = _tool_handlers("s-bg-reg")
+        listed = tool_result_json(await tools["TaskList"]({}))["tasks"]
+        got = tool_result_json(await tools["TaskGet"]({"task_id": worker_id}))["task"]
+        return [t.get("phase") for t in listed if t.get("id") == worker_id] + [got.get("phase")]
 
     async def registers(**kwargs):
         worker_id = kwargs["worker_session_id"]
@@ -510,9 +518,11 @@ def test_first_turn_moves_the_starting_row_to_started(agents):
         # row stays starting until the worker's first turn is submitted.
         task_registry.start_task(root, worker_id, "agent", "w", tool_use_id=worker_id)
         phases.append((task_registry.task_phase(root, worker_id), td.start_pending(worker_id)))
+        assert await shown(worker_id) == ["starting", "starting"]
         td.mark_started(worker_id)  # What it does once the first turn is submitted.
         assert worker_id not in td._PENDING_STARTS
         phases.append((task_registry.task_phase(root, worker_id), td.start_pending(worker_id)))
+        assert await shown(worker_id) == ["started", "started"]
         # Started: a Stop is teardown's, never the dispatch cancel's.
         assert not td.cancel_pending_start(root, worker_id, summary="x", reason="x")
         task_registry.complete_task(root, worker_id, "error")

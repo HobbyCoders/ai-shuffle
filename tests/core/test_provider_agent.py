@@ -1650,6 +1650,96 @@ class TestWorkerWakesItsCaller:
         assert frame["summary"].startswith("worker failed")
         assert "provider blew up" in frame["summary"]
 
+    @pytest.mark.parametrize("when", ["before-submit", "during-submit"])
+    def test_a_stop_after_registration_keeps_the_first_turn_from_running(
+        self, dispatch_env, monkeypatch, when
+    ):
+        """The card Stop finds the registered worker before its first turn is
+        submitted, or while the submit is in flight, and kills no live turn:
+        the dispatch must still end without that turn running."""
+        from app.core import provider_agent_supervisor as sup
+        from app.core import turn_manager as tm_mod
+        from app.core.provider_agent_feed import WorkerFeed
+        from app.core.query_engine import stop_session_task
+        from app.core.task_registry import task_registry
+
+        stops, events = [], []
+        real_started, real_kill = WorkerFeed.started, sup._kill_worker_session
+
+        async def stop(worker_id):
+            stops.append(await stop_session_task("parent-1", worker_id))
+
+        async def started(feed):
+            await real_started(feed)
+            if when == "before-submit":
+                await stop(feed.worker_session_id)
+
+        async def submit(session_id, source, **kwargs):
+            if when == "during-submit":
+                await stop(session_id)
+            events.append("submitted")
+            return "turn-1"
+
+        async def kill(worker_id, **kwargs):
+            events.append("killed")
+            return await real_kill(worker_id, **kwargs)
+
+        monkeypatch.setattr(WorkerFeed, "started", started)
+        monkeypatch.setattr(tm_mod, "submit_async", submit)
+        monkeypatch.setattr(sup, "_kill_worker_session", kill)
+        waited = []
+        dispatch_env.tm.on_wait = waited.append
+
+        outcome = _dispatch_bg()
+
+        assert [s["ok"] for s in stops] == [True]
+        assert outcome.killed and not outcome.ok
+        # No turn was submitted, or the one submitted was killed after it.
+        expected = ["killed"] if when == "before-submit" else ["killed", "submitted", "killed"]
+        assert events == expected
+        assert waited == []  # Nothing ever waited on a running worker turn.
+        assert task_registry.get_task("parent-1", outcome.session_id)["status"] == "killed"
+        assert dispatch_env.wakes == []
+        assert sup.get_worker("parent-1", outcome.session_id) is None
+        task_registry.clear_session("parent-1")
+
+    def test_a_failed_first_submit_keeps_a_parked_owner_waiting_until_the_wake(
+        self, dispatch_env, monkeypatch, session_factory
+    ):
+        """A nested worker whose first submit fails: from the moment its rows
+        turn terminal until the owner's wake is queued, the owner's park probe
+        still sees it as live work, or the owner settles on its parking remark."""
+        from app.core import turn_manager as tm_mod
+        from app.core import turn_scheduler as ts_mod
+        from app.db import database as db
+        from app.core.task_registry import task_registry
+
+        session_factory("owner-1", parent_session_id="parent-1")
+        seen = []
+
+        async def submit(session_id, source, **kwargs):
+            raise RuntimeError("enqueue failed")
+
+        def status_write(session_id, **kwargs):  # Runs between settle and wake.
+            seen.append(("status write", pa._active_worker_background_work("owner-1")))
+
+        async def wake(session_id, frame):
+            seen.append(("wake", pa._active_worker_background_work("owner-1")))
+
+        monkeypatch.setattr(tm_mod, "submit_async", submit)
+        monkeypatch.setattr(db, "update_session", status_write)
+        monkeypatch.setattr(ts_mod, "on_task_terminal", wake)
+
+        outcome = _dispatch_bg(context_session_id="owner-1")
+
+        assert not outcome.ok and "enqueue failed" in outcome.error
+        assert task_registry.get_task("owner-1", outcome.session_id)["status"] == "error"
+        assert [step for step, _ in seen] == ["status write", "wake"]
+        assert all(work for _, work in seen), seen
+        assert pa._active_worker_background_work("owner-1") == []
+        task_registry.clear_session("parent-1")
+        task_registry.clear_session("owner-1")
+
     def test_an_unretried_429_publishes_its_retry_time_first(
         self, dispatch_env, monkeypatch
     ):
