@@ -1105,6 +1105,18 @@ function sameCheckout(a: CheckoutSnapshot, b: CheckoutSnapshot) {
 	return (Object.keys(a) as (keyof CheckoutSnapshot)[]).every(key => a[key] === b[key]);
 }
 
+/**
+ * A kept New Chat draft came back in a project before this worker's answered
+ * catalog judged it: 'unjudged' until its first send runs the reconciliation,
+ * 'needsPick' once that found the project gone. Until then a local ID gone here
+ * would go out as is ("Project not found") for up to a live-sync tick. A place
+ * picked by hand clears it.
+ */
+let _keptPlace: 'unjudged' | 'needsPick' | null = null;
+function noteKeptPlace(kept: boolean) {
+	_keptPlace = kept && !_state.sessionId && !!(_state.project || _state.projectV2Id) ? 'unjudged' : null;
+}
+
 /** The project and checkout fields a compose's own project and its remembered per-project picks resolve to. */
 function composerCheckoutDefaults(code: boolean, selectedProject: {projectId:string; projectV2Id:string | null}, resolvedProject?: {project:string; projectV2Id:string | null}) {
 	const picks = composerPreferences.worktreeForProject(selectedProject);
@@ -1178,7 +1190,12 @@ export const activeSession = {
 
 	subscribe: _subscribe,
 
-	init: async (options?: { deepLinkSessionId?: string | null }) => { await sessionInitModule.init(options); activeSession.applyComposerDefaults(); },
+	init: async (options?: { deepLinkSessionId?: string | null }) => {
+		await sessionInitModule.init(options);
+		// A reload's typed draft keeps the place it was typed in (applyComposerDefaults).
+		noteKeptPlace(hasComposerDraft(readDraft(null) ?? ''));
+		activeSession.applyComposerDefaults();
+	},
 	destroy: sessionInitModule.destroy,
 	resetForAccountChange() {
 		bumpInitGeneration();
@@ -1198,6 +1215,7 @@ export const activeSession = {
 		// send still waiting on that chat must go out, not be called off (#1350).
 		const leavingOpening = holdsDispatchedOpening(_state, getInitGeneration());
 		if (!(options.reopen && _state.sessionId === sessionId)) bumpInitGeneration();
+		_keptPlace = null;
 		void switcher.switchSession(sessionId, projectId, worktreeInfo, title, projectV2Id, leavingOpening);
 	},
 
@@ -1209,8 +1227,29 @@ export const activeSession = {
 		bumpInitGeneration();
 		const { restoredDraft } = switcher.newChat({ ...options, leavingOpening });
 		// The run binding follows the account defaults; the compose starts
-		// without a project. A kept draft keeps its place and binding as picked.
+		// without a project. A kept draft keeps its place and binding as picked,
+		// and its first send checks that place first (settleKeptDraftPlace).
+		noteKeptPlace(restoredDraft);
 		if (!restoredDraft) activeSession.applyComposerDefaults();
+	},
+
+	/** A kept draft's place still waits on the catalog's verdict, or on the user's pick after the project was gone. */
+	get keptDraftPlace() { return _state.sessionId ? null : _keptPlace; },
+
+	/**
+	 * Before the first send from a kept draft: reconcile its place against the
+	 * answered catalog with the ordinary rules (dropMissingProject). 'send' when
+	 * the place holds (a gone local copy of a project aimed at another worker
+	 * leaves only its shared ID), 'removed' when the project is gone, and
+	 * 'unchecked' when no usable catalog can judge it. Nothing but 'send' sends.
+	 */
+	settleKeptDraftPlace(): 'send' | 'removed' | 'unchecked' {
+		if (!activeSession.keptDraftPlace) return 'send';
+		if (_keptPlace === 'needsPick') return 'removed';
+		if (!appData.projectCatalogLoaded || appData.projectCatalogFailed) return 'unchecked';
+		activeSession.dropMissingProject();
+		_keptPlace = _state.project || _state.projectV2Id ? null : 'needsPick';
+		return _keptPlace ? 'removed' : 'send';
 	},
 
 	// ── Messaging (delegated to message-sender) ─────────────────────
@@ -1488,6 +1527,8 @@ export const activeSession = {
 		// other devices); a new chat still starts without a project. A catalog
 		// fix-up clearing a deleted project is not a choice.
 		if (projectId || nextV2 || (user && !_state.sessionId)) composerPreferences.set('project', {projectId, projectV2Id:nextV2});
+		// A place picked by hand is the user's answer to a kept draft's check.
+		if (user) _keptPlace = null;
 		// On a new session the project decides its kind (#371 step 4): picking
 		// one makes it a project session, clearing it makes it one without.
 		const nextMode: SessionMode = _state.sessionId ? _state.mode : (projectId || nextV2 ? 'code' : 'chat');
@@ -1728,6 +1769,9 @@ export const activeSession = {
 	 */
 	setDeviceIntent(intent: DeviceIntent | null) {
 		setPersistedDeviceIntent(intent);
+		// A worker picked after a kept draft's project was gone answers that ask;
+		// a project still unjudged is checked at send as before.
+		if (_keptPlace === 'needsPick') _keptPlace = null;
 		// A checkout on the worker being left says nothing about the new one, so
 		// whichever branch was staged is now a checkout the first send has to make.
 		const branch = _state.sessionId || !intent ? null

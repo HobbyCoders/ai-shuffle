@@ -619,6 +619,44 @@ describe('a project picked while boot loads (#930)', () => {
 	});
 });
 
+describe("a reload's kept draft place", () => {
+	afterEach(() => {
+		activeSession.destroy();
+		for (const key of ['__aihub_skipSessionRestore', 'ai-shuffle-active-session', '__aihub_draft_new']) sessionStorage.removeItem(key);
+		vi.restoreAllMocks();
+	});
+
+	async function reloadCompose(draft: string) {
+		sessionStorage.setItem('__aihub_skipSessionRestore', '1');
+		sessionStorage.setItem('ai-shuffle-active-session', JSON.stringify({ sessionId: null, mode: 'code', project: 'local-clone', projectV2Id: 'repo' }));
+		if (draft) sessionStorage.setItem('__aihub_draft_new', draft);
+		vi.spyOn(api, 'get').mockRejectedValue(new Error('offline'));
+		vi.spyOn(appData, 'projectCatalogLoaded', 'get').mockReturnValue(false);
+		Object.assign(activeSession.current, { sessionId: null, project: '', projectV2Id: null });
+		await activeSession.init();
+		expect(activeSession.current).toMatchObject({ sessionId: null, project: 'local-clone', projectV2Id: 'repo' });
+	}
+
+	it('waits for the catalog verdict under typed text, and drops the project the catalog says is gone', async () => {
+		await reloadCompose('still typing');
+		expect(activeSession.keptDraftPlace).toBe('unjudged');
+		expect(activeSession.settleKeptDraftPlace()).toBe('unchecked');
+		vi.spyOn(appData, 'projectCatalogLoaded', 'get').mockReturnValue(true);
+		vi.spyOn(appData, 'current', 'get').mockReturnValue({ ...appData.current, projects: [], clusterProjects: [] } as typeof appData.current);
+		expect(activeSession.settleKeptDraftPlace()).toBe('removed');
+		expect(activeSession.current).toMatchObject({ project: '', projectV2Id: null });
+		expect(activeSession.keptDraftPlace).toBe('needsPick');
+		activeSession.setProject('', null, { user: true });
+		expect(activeSession.keptDraftPlace).toBeNull();
+	});
+
+	it('needs no verdict without typed text', async () => {
+		await reloadCompose('');
+		expect(activeSession.keptDraftPlace).toBeNull();
+		expect(activeSession.settleKeptDraftPlace()).toBe('send');
+	});
+});
+
 describe('per-model effort selection', () => {
  it('remembers explicit composer picks and restores them on model switches', async () => {
   Object.assign(activeSession.current, {sessionId:null, modelOverride:'opus', effortLevelOverride:null});

@@ -1,0 +1,224 @@
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import ChatInput from './ChatInput.svelte';
+import { activeSession } from '$lib/stores/active-session';
+import { appData } from '$lib/stores/app-data.svelte';
+import { auth } from '$lib/stores/auth.svelte';
+import { notifications } from '$lib/stores/notifications';
+import '$lib/test-stubs/composer-dom';
+
+// A kept New Chat draft comes back in the place it was typed for, before this
+// worker's catalog has judged that place. Its first send waits for the catalog
+// and the ordinary reconciliation: a local copy gone here must not go out as a
+// stale project ID ("Project not found"), and a removed project never sends.
+const posts: string[] = [];
+vi.hoisted(() => {
+	vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+		const url = String(input);
+		if ((init?.method ?? 'GET') === 'POST') posts.push(url);
+		const data = url.includes('/auth/status')
+			? { authenticated: true, has_any_credential: true, onboarding_complete: true }
+			: url.includes('/commands') ? { commands: [] } : [];
+		return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
+	}));
+});
+Object.defineProperties(Range.prototype, {
+	getClientRects: { configurable: true, value: () => [] },
+	getBoundingClientRect: { configurable: true, value: () => new DOMRect() }
+});
+
+const TEXT = 'for the shared repo ';
+// Typed text with a staged attachment chip.
+const DRAFT = JSON.stringify({ type: 'doc', content: [{ type: 'paragraph', content: [
+	{ type: 'text', text: TEXT },
+	{ type: 'fileChip', attrs: { path: 'notes.txt', fullPath: '/uploads/notes.txt', filename: 'notes.txt', type: 'file' } }
+] }] });
+const WORKER_B = { id: 'worker-b', name: 'Worker B' };
+const ON_B = { project_v2_id: 'repo', local_project_id: null, remote_only: true, origin: 'https://example.com/repo' };
+const REMOVED = "This draft's project is no longer available. Choose a project or worker, then send again.";
+const UNCHECKED = "Projects didn't load, so this draft's project couldn't be checked. Choose its project again, then send.";
+
+const catalog = { loaded: false, failed: false, incomplete: false };
+let answer!: () => void;
+let sends: MockInstance;
+let sentTo: { project: string; projectV2Id: string | null; deviceIntent: unknown }[];
+const notices = () => notifications.current.live.filter(n => n.surface === 'banner').map(n => n.message);
+
+/** Put a New Chat draft in `place`, then leave and reopen New Chat: the kept draft comes back in it. */
+function keepDraftIn(place: { project: string; projectV2Id: string | null; deviceIntent: typeof WORKER_B | null }) {
+	activeSession.newChat();
+	Object.assign(activeSession.current, { sessionId: null, mode: 'code', profile: 'coding', worktreeIntent: 'local', error: null, worktreeError: null, ...place });
+	activeSession.setDraft(DRAFT);
+	activeSession.newChat();
+	expect(activeSession.current).toMatchObject({ sessionId: null, ...place });
+}
+
+/** The catalog answers: this worker's own list and the cluster's. */
+function catalogAnswers(projects: { id: string }[], clusterProjects: typeof ON_B[], flags: { failed?: boolean; incomplete?: boolean } = {}) {
+	Object.assign(appData.current, { projects, clusterProjects });
+	Object.assign(catalog, { loaded: true, failed: !!flags.failed, incomplete: !!flags.incomplete });
+	answer();
+}
+
+async function submit() {
+	const view = render(ChatInput);
+	const editor = view.container.querySelector<HTMLElement>('.tiptap')!;
+	await waitFor(() => expect(editor.querySelector('[data-file-chip]')).toBeTruthy());
+	await fireEvent.submit(view.container.querySelector('form')!);
+	return { ...view, editor };
+}
+
+beforeEach(async () => {
+	posts.length = 0;
+	sessionStorage.clear();
+	Object.assign(catalog, { loaded: false, failed: false, incomplete: false });
+	Object.assign(appData.current, { projects: [{ id: 'local-clone' }], clusterProjects: [] });
+	vi.spyOn(appData, 'projectCatalogLoaded', 'get').mockImplementation(() => catalog.loaded);
+	vi.spyOn(appData, 'projectCatalogFailed', 'get').mockImplementation(() => catalog.failed);
+	vi.spyOn(appData, 'clusterCatalogIncomplete', 'get').mockImplementation(() => catalog.incomplete);
+	vi.spyOn(appData, 'whenProjectCatalogLoaded').mockImplementation(() => new Promise<void>(resolve => { answer = resolve; }));
+	sentTo = [];
+	sends = vi.spyOn(activeSession, 'sendMessage').mockImplementation(async () => {
+		const { project, projectV2Id, deviceIntent } = activeSession.current;
+		sentTo.push({ project, projectV2Id, deviceIntent });
+		return true;
+	});
+	await auth.checkAuth();
+	posts.length = 0;
+});
+afterEach(() => {
+	cleanup();
+	activeSession.setDraft('');
+	Object.assign(activeSession.current, { deviceIntent: null, project: '', projectV2Id: null });
+	vi.restoreAllMocks();
+});
+
+describe('first send from a kept draft whose place the catalog has not judged', () => {
+	it('waits for the catalog, then sends to the remote owner by the shared ID only', async () => {
+		keepDraftIn({ project: 'local-clone', projectV2Id: 'repo', deviceIntent: WORKER_B });
+		const { editor } = await submit();
+		await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Loading projects…'));
+		expect(sends).not.toHaveBeenCalled();
+		expect(posts).toEqual([]);
+		expect(editor.textContent).toContain(TEXT);
+
+		catalogAnswers([], [ON_B]); // The local copy is gone here; worker B still has the project.
+		await waitFor(() => expect(sends).toHaveBeenCalledOnce());
+		expect(sentTo[0]).toEqual({ project: '', projectV2Id: 'repo', deviceIntent: WORKER_B });
+	});
+
+	it.each([
+		['removed', () => catalogAnswers([], []), REMOVED, { project: '', projectV2Id: null }],
+		['not checkable', () => catalogAnswers([], [], { failed: true }), UNCHECKED, { project: 'local-clone', projectV2Id: 'repo' }],
+	])('sends nothing when the project is %s and keeps the text and attachment', async (_case, answerWith, notice, place) => {
+		keepDraftIn({ project: 'local-clone', projectV2Id: 'repo', deviceIntent: null });
+		const { editor } = await submit();
+		await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Loading projects…'));
+		answerWith();
+		await waitFor(() => expect(notices()).toContain(notice));
+		expect(sends).not.toHaveBeenCalled();
+		expect(posts).toEqual([]);
+		expect(editor.textContent).toContain(TEXT);
+		expect(editor.querySelector('[data-file-chip]')).toBeTruthy();
+		expect(activeSession.current).toMatchObject(place);
+	});
+
+	it('never sends a draft whose project was gone without a project; a hand pick answers', async () => {
+		keepDraftIn({ project: 'local-clone', projectV2Id: 'repo', deviceIntent: null });
+		const { container } = await submit();
+		await waitFor(() => expect(screen.getByRole('status')).toBeTruthy());
+		catalogAnswers([{ id: 'other' }], []);
+		await waitFor(() => expect(notices()).toContain(REMOVED));
+		const before = notices().filter(m => m === REMOVED).length;
+		await fireEvent.submit(container.querySelector('form')!);
+		await waitFor(() => expect(notices().filter(m => m === REMOVED).length).toBe(before + 1));
+		expect(sends).not.toHaveBeenCalled();
+
+		activeSession.setProject('other', null, { user: true });
+		await fireEvent.submit(container.querySelector('form')!);
+		await waitFor(() => expect(sends).toHaveBeenCalledOnce());
+		expect(sentTo[0]).toMatchObject({ project: 'other' });
+	});
+
+	it('asks again on the next send while the catalog still cannot judge the place', async () => {
+		keepDraftIn({ project: 'local-clone', projectV2Id: 'repo', deviceIntent: null });
+		const { container } = await submit();
+		await waitFor(() => expect(screen.getByRole('status')).toBeTruthy());
+		catalogAnswers([], [], { failed: true });
+		await waitFor(() => expect(notices()).toContain(UNCHECKED));
+		const before = notices().filter(m => m === UNCHECKED).length;
+		await fireEvent.submit(container.querySelector('form')!);
+		await waitFor(() => expect(notices().filter(m => m === UNCHECKED).length).toBe(before + 1));
+		expect(sends).not.toHaveBeenCalled();
+	});
+
+	it('sends a kept place the catalog still lists, unchanged', async () => {
+		keepDraftIn({ project: 'local-clone', projectV2Id: 'repo', deviceIntent: null });
+		await submit();
+		await waitFor(() => expect(screen.getByRole('status')).toBeTruthy());
+		catalogAnswers([{ id: 'local-clone' }], [{ ...ON_B, local_project_id: 'local-clone', remote_only: false }]);
+		await waitFor(() => expect(sends).toHaveBeenCalledOnce());
+		expect(sentTo[0]).toEqual({ project: 'local-clone', projectV2Id: 'repo', deviceIntent: null });
+	});
+
+	it.each([
+		['aimed at worker B keeps its shared ID', WORKER_B, { project: '', projectV2Id: 'repo', deviceIntent: WORKER_B }],
+		['aimed here is gone', null, null],
+	])('on a partial catalog, a gone local copy %s', async (_case, deviceIntent, expected) => {
+		keepDraftIn({ project: 'local-clone', projectV2Id: 'repo', deviceIntent });
+		await submit();
+		await waitFor(() => expect(screen.getByRole('status')).toBeTruthy());
+		catalogAnswers([], [], { incomplete: true }); // Worker B answered too slowly.
+		if (expected) {
+			await waitFor(() => expect(sends).toHaveBeenCalledOnce());
+			expect(sentTo[0]).toEqual(expected);
+		} else {
+			await waitFor(() => expect(notices()).toContain(REMOVED));
+			expect(sends).not.toHaveBeenCalled();
+		}
+	});
+
+	it('sends nothing when the view moves on during the hold', async () => {
+		keepDraftIn({ project: 'local-clone', projectV2Id: 'repo', deviceIntent: WORKER_B });
+		await submit();
+		await waitFor(() => expect(screen.getByRole('status')).toBeTruthy());
+		activeSession.newChat(); // A navigation while the catalog loads.
+		catalogAnswers([], [ON_B]);
+		await new Promise(resolve => setTimeout(resolve, 20));
+		expect(sends).not.toHaveBeenCalled();
+		expect(posts).toEqual([]);
+	});
+});
+
+describe('places that need no extra hold', () => {
+	it('sends a place picked by hand at once', async () => {
+		activeSession.newChat();
+		Object.assign(activeSession.current, { profile: 'coding', worktreeIntent: 'local', deviceIntent: null });
+		activeSession.setProject('local-clone', 'repo', { user: true });
+		activeSession.setDraft(DRAFT);
+		await submit();
+		await waitFor(() => expect(sends).toHaveBeenCalledOnce());
+		expect(appData.whenProjectCatalogLoaded).not.toHaveBeenCalled();
+		expect(sentTo[0]).toMatchObject({ project: 'local-clone', projectV2Id: 'repo' });
+	});
+
+	it('sends a projectless kept draft at once', async () => {
+		activeSession.newChat();
+		Object.assign(activeSession.current, { profile: 'coding', mode: 'chat', project: '', projectV2Id: null, deviceIntent: null });
+		activeSession.setDraft(DRAFT);
+		activeSession.newChat();
+		await submit();
+		await waitFor(() => expect(sends).toHaveBeenCalledOnce());
+		expect(appData.whenProjectCatalogLoaded).not.toHaveBeenCalled();
+	});
+
+	it('checks a kept draft against a catalog that has already answered without waiting', async () => {
+		catalog.loaded = true;
+		Object.assign(appData.current, { projects: [], clusterProjects: [ON_B] });
+		keepDraftIn({ project: 'local-clone', projectV2Id: 'repo', deviceIntent: WORKER_B });
+		await submit();
+		await waitFor(() => expect(sends).toHaveBeenCalledOnce());
+		expect(appData.whenProjectCatalogLoaded).not.toHaveBeenCalled();
+		expect(sentTo[0]).toEqual({ project: '', projectV2Id: 'repo', deviceIntent: WORKER_B });
+	});
+});

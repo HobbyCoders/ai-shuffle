@@ -234,6 +234,8 @@
 	// user's answer and goes out as composed.
 	let catalogHoldWaived = false;
 	const CATALOG_HOLD_MS = 10_000;
+	const KEPT_PLACE_GONE = "This draft's project is no longer available. Choose a project or worker, then send again.";
+	const KEPT_PLACE_UNCHECKED = "Projects didn't load, so this draft's project couldn't be checked. Choose its project again, then send.";
 	// A new chat on a worker that lacks the picked project: Send reads "Set up
 	// & send", and a send sets the project up there first with the text held
 	// in place, then goes out on its own. A failure keeps the draft; the reason
@@ -1349,7 +1351,18 @@
 		// not carry the message into the view the user moved to (#1077).
 		const destination = captureDestination(composerPlace());
 		const typedDraft = getDraftJSON();
-		if (projectLane !== 'chat' && !catalogHoldWaived && activeSession.composerAwaitingProjectCatalog) {
+		// A kept draft's project is checked against the catalog before its first
+		// send, waiting for it if it has not answered. Nothing goes out to a place
+		// the check could not confirm, and never without a project instead.
+		const keptPlace = activeSession.keptDraftPlace;
+		if (keptPlace) {
+			if (keptPlace === 'unjudged' && !appData.projectCatalogLoaded && !(await holdForProjectCatalog(true))) return;
+			const verdict = activeSession.settleKeptDraftPlace();
+			if (verdict !== 'send') {
+				refuseSend(verdict === 'removed' ? KEPT_PLACE_GONE : KEPT_PLACE_UNCHECKED, 'warning');
+				return;
+			}
+		} else if (projectLane !== 'chat' && !catalogHoldWaived && activeSession.composerAwaitingProjectCatalog) {
 			if (!(await holdForProjectCatalog())) return;
 		}
 		// Set the project up on the picked worker first ("Set up & send"). Only
@@ -1447,9 +1460,10 @@
 	/**
 	 * Hold a send until the project catalog answers, so a new chat's
 	 * remembered project and branch are in place first (#1636). The text stays
-	 * in the composer throughout. True when the send may go on.
+	 * in the composer throughout. True when the send may go on; for a kept
+	 * draft (`kept`), when the view stayed and its own check should judge.
 	 */
-	async function holdForProjectCatalog(): Promise<boolean> {
+	async function holdForProjectCatalog(kept = false): Promise<boolean> {
 		const navigation = getInitGeneration();
 		heldForCatalog = true;
 		let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1462,6 +1476,7 @@
 		// The view moved on: the text stays with the view it was typed in.
 		if (!ownsComposer() || getInitGeneration() !== navigation || get(activeSession).sessionId) return false;
 		if (loaded) activeSession.resolveComposerDefaultsAfterCatalog();
+		if (kept) return true;
 		if (!loaded || appData.projectCatalogFailed) {
 			catalogHoldWaived = true;
 			refuseSend("Projects didn't load, so your usual project and branch may not be set. Check them, then send again.", 'warning');
