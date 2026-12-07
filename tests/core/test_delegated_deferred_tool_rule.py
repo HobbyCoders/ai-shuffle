@@ -131,6 +131,21 @@ async def test_restricted_profile_gets_the_line_for_the_stand_ins_it_names(deleg
 
 
 @pytest.mark.asyncio
+async def test_task_note_recommends_only_offered_launch_tools(delegated_registry):
+    """Review S3: a profile allowing TaskOutput but neither launch tool was
+    told to hand long-running work to the app's Monitor or Task."""
+    options, registry = await delegated_registry(["ToolSearch", "TaskOutput"])
+    block = _app_tools_block(options, registry)
+    assert "mcp__fluid_bundled__mcp__builtins__TaskOutput" in block
+    assert "hand long-running work" not in block
+    options, registry = await delegated_registry(["ToolSearch", "TaskOutput", "Monitor"])
+    block = _app_tools_block(options, registry)
+    assert "hand long-running work to the app's Monitor." in block
+    options, registry = await delegated_registry()
+    assert "hand long-running work to the app's Monitor or Task." in _app_tools_block(options, registry)
+
+
+@pytest.mark.asyncio
 async def test_every_harness_named_tool_is_a_deferred_bridged_tool(delegated_registry):
     """The tools the mid-conversation producers name are bridged tools. The
     history tools every placeholder and digest names are always loaded, so a

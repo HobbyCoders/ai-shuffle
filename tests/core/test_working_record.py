@@ -112,6 +112,27 @@ def test_only_owner_top_level_sessions_are_offered_the_tool(owner, monkeypatch, 
     assert ("WorkingRecord" in names) is offered
 
 
+def test_gaining_ownership_rebuilds_a_pooled_builtins_server(owner, monkeypatch, tmp_path):
+    """Review S1: deleting a fork's parent clears its parent_session_id without
+    evicting its client. The pool compares SDK servers by name and signature,
+    so the next turn's server must differ or the fork never sees WorkingRecord."""
+    from app.core import config, query_options
+    from app.core.provider.types import mcp_servers_equivalent
+    monkeypatch.setitem(config._runtime_overrides, "workspace_dir", tmp_path)
+    monkeypatch.setattr(query_options, "get_security_instructions", lambda *a, **kw: "")
+
+    def builtins():
+        options, _ = query_options.build_options_from_profile(database.get_profile("agent"), session_id="fork")
+        return {"builtins": options.mcp_servers["builtins"]}
+
+    chat("fork", parent_session_id="coordinator")
+    child = builtins()
+    assert mcp_servers_equivalent(child, builtins())
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE sessions SET parent_session_id = NULL WHERE id = %s", ("fork",))
+    assert not mcp_servers_equivalent(child, builtins())
+
+
 async def test_validation_and_list_pagination(owner):
     for args in ({"action": "add", "kind": "report", "content": "forged"},
                  {"action": "add", "kind": "pending", "content": " "},

@@ -2020,9 +2020,6 @@ def create_builtin_tools_server(
                 # Fluid file/plugin definitions have no DB provider map. They
                 # remain a fallback and borrow this exact caller binding.
                 agent_registry=agent_registry,
-                # Only the delegated bridge calls this copy (native shadows
-                # Task): name the task tools as the bridged caller calls them.
-                tool_prefix="mcp__fluid_bundled__",
             )
         import json as _json
 
@@ -3111,8 +3108,9 @@ def create_builtin_tools_server(
     all_tools.append(hand_off_session_tool)
 
     from app.mcp.working_record_tools import build_tools as build_working_record_tools
-    all_tools.extend(build_working_record_tools(
-        tool, is_admin=is_admin, session_id=session_id, owner_session=owner_session))
+    working_record_tools = build_working_record_tools(
+        tool, is_admin=is_admin, session_id=session_id, owner_session=owner_session)
+    all_tools.extend(working_record_tools)
 
     # Plugins: find one, check one, install one switched off for the owner
     # to review and enable in Settings (app/mcp/plugin_tools.py).
@@ -3166,6 +3164,10 @@ def create_builtin_tools_server(
         all_tools,
     )
     server[BRIDGE_TOOL_FILTER_KEY] = bridge_filter
+    # Ownership can change under a pooled client (a fork's parent is deleted),
+    # and the pool compares SDK servers by name and this signature only: a
+    # session that gains or loses WorkingRecord needs a fresh server.
+    server["schema_signature"] = "working-record" if working_record_tools else "no-working-record"
     return server
 
 

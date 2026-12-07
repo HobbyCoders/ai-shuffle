@@ -9620,11 +9620,13 @@ def _delegated_tool_blocks(
     # mcp__builtins__Task, session 189cdd87), and the bare tools' prefix differs.
     if tasks:
         named.extend(tasks)
+        # Recommend only the launch tools this surface offers.
+        launch = " or ".join(t for t in ("Monitor", "Task") if t in tasks)
         notes.append(
             f"{', '.join(tasks)} in this prompt mean the app's "
             f"{_joined([_bundled_cli_name(t) for t in tasks])}. Claude Code's own are not available"
             + (", and Bash cannot run in the background" if plan.shell else "")
-            + ": hand long-running work to the app's Monitor or Task."
+            + (f": hand long-running work to the app's {launch}." if launch else ".")
         )
     for app_tools, purpose, cli_tools in _DELEGATED_STAND_INS:
         shown = [t for t in app_tools if offered(t)]

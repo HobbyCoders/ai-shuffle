@@ -1043,9 +1043,10 @@ def test_delegated_task_schema_advertises_discovered_file_agent(
     assert "researcher" in tool.description
 
 
-def test_task_receipt_names_task_tools_as_the_caller_calls_them(agents):
-    """The background receipt named mcp__builtins__TaskList, the native
-    registry name; over the delegated bridge only mcp__fluid_bundled__… exists."""
+def test_task_receipt_names_no_tool_the_caller_may_lack(agents):
+    """The background receipt named mcp__builtins__TaskList/TaskGet: the
+    native registry spelling, uncallable over the delegated bridge and absent
+    from a profile that allows Task without them. It keeps the no-polling rule."""
     import re
 
     _mk_session(agents, "s-receipt", "root-agent")
@@ -1061,13 +1062,11 @@ def test_task_receipt_names_task_tools_as_the_caller_calls_them(agents):
 
     payload = _envelope(asyncio.run(run()))
     assert payload["mode"] == "background"
-    named = set(re.findall(r"mcp__\w+", payload["note"]))
-    assert named == {f"mcp__fluid_bundled__mcp__builtins__{t}" for t in ("TaskList", "TaskGet")}
-    assert named <= {f"mcp__fluid_bundled__mcp__builtins__{t}" for t in tools}
-    # The native leg's dispatcher keeps its own registry names.
     _mk_session(agents, "s-receipt-native", "root-agent")
     native, _ = _dispatch_watching_mode({"agent": "explorer", "prompt": "go"}, "s-receipt-native")
-    assert set(re.findall(r"mcp__\w+", native["note"])) == {"mcp__builtins__TaskList", "mcp__builtins__TaskGet"}
+    for note in (payload["note"], native["note"]):
+        assert not re.search(r"mcp__|\bTask(List|Get)\b", note), note
+        assert "never poll" in note
 
 
 @pytest.mark.parametrize("delegated", [False, True], ids=["native", "delegated"])
