@@ -129,6 +129,7 @@ describe('first send from a kept draft whose place the catalog has not judged', 
 
 	/** Send once into a removed project: refused, the draft now needs a pick. */
 	async function refusedOnce() {
+		dismissBanners();
 		keepDraftIn({ project: 'local-clone', projectV2Id: 'repo', deviceIntent: null });
 		const view = await submit();
 		await waitFor(() => expect(screen.getByRole('status')).toBeTruthy());
@@ -164,6 +165,18 @@ describe('first send from a kept draft whose place the catalog has not judged', 
 		await fireEvent.submit(container.querySelector('form')!);
 		await waitFor(() => expect(sends).toHaveBeenCalledOnce());
 		expect(sentTo[0]).toMatchObject({ project: '', projectV2Id: null });
+	});
+
+	it('ignores the banner\'s choice once another chat is open', async () => {
+		await refusedOnce();
+		const banner = notifications.current.live.find(n => n.message === REMOVED)!;
+		cleanup();
+		activeSession.switchSession('other-chat');
+		const clear = vi.spyOn(activeSession, 'clearProject');
+		banner.action!.onClick();
+		expect(clear).not.toHaveBeenCalled();
+		activeSession.newChat();
+		expect(activeSession.keptDraftPlace).toBe('needsPick');
 	});
 
 	it('keeps the refusal with the draft after leaving New Chat and coming back', async () => {

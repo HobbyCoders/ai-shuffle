@@ -1363,7 +1363,7 @@
 				if (verdict === 'unchecked') refuseSend(KEPT_PLACE_UNCHECKED, 'warning');
 				// Sending without a project is the user's explicit choice, never a fallback.
 				else notify.banner(KEPT_PLACE_GONE, { severity: 'warning', persist: false, duration_ms: 10_000,
-					action: { label: 'Continue without a project', onClick: () => activeSession.clearProject({ user: true }) } });
+					action: { label: 'Continue without a project', onClick: () => { if (activeSession.keptDraftPlace) activeSession.clearProject({ user: true }); } } });
 				return;
 			}
 		} else if (projectLane !== 'chat' && !catalogHoldWaived && activeSession.composerAwaitingProjectCatalog) {
