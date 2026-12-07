@@ -15,10 +15,11 @@ resolved checkout, plus GitHub's lazy ``mergeable`` verdict. Coverage:
 * worktree_id / session_id precedence reaching the checkout resolver.
 """
 
+import threading
 import time
 
 import pytest
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch, MagicMock
 
@@ -71,10 +72,12 @@ def _pr(number=7, url="https://github.com/o/r/pull/7", head="feat/x",
 def _clear_pr_cache():
     gitops._pr_state_cache.clear()
     gitops._pr_state_failures.clear()
+    gitops._pr_state_root_proofs.clear()
     yield
     _drain_refreshes()
     gitops._pr_state_cache.clear()
     gitops._pr_state_failures.clear()
+    gitops._pr_state_root_proofs.clear()
 
 
 @pytest.fixture
@@ -369,6 +372,117 @@ class TestPrStateOffLoop:
             assert not (threads[name] & loop_thread), (
                 f"{name} ran on the event-loop thread"
             )
+
+
+class TestWarmLookupSkipsGitPool:
+    """A warm poll for an unchanged checkout answers while every GitPool worker
+    is busy with scans. A replaced, moved or deleted checkout goes back through
+    git, so it waits for the pool, and never gets the cached success."""
+
+    URL = "/api/v1/projects/p1/git/pr-state"
+    SAFETY_S = 30  # hang guard, never a latency budget
+
+    @staticmethod
+    @contextmanager
+    def _saturated_git_pool():
+        """Every GitPool worker blocked, with more scans queued behind them."""
+        from app.api import git_helpers
+
+        pool = git_helpers._git_executor
+        release = threading.Event()
+        running = threading.Semaphore(0)
+
+        def scan():
+            running.release()
+            release.wait(TestWarmLookupSkipsGitPool.SAFETY_S)
+
+        futures = [pool.submit(scan) for _ in range(pool._max_workers + 2)]
+        try:
+            for _ in range(pool._max_workers):
+                assert running.acquire(timeout=TestWarmLookupSkipsGitPool.SAFETY_S)
+            yield release
+        finally:
+            release.set()
+            for future in futures:
+                future.result(timeout=TestWarmLookupSkipsGitPool.SAFETY_S)
+
+    @staticmethod
+    def _get_in_thread(client, url):
+        box = {}
+        thread = threading.Thread(target=lambda: box.setdefault("resp", client.get(url)), daemon=True)
+        thread.start()
+        return thread, box
+
+    def test_warm_lookup_answers_while_the_pool_is_busy(
+        self, pr_client, mock_git_service, mock_github_service,
+    ):
+        first = pr_client.get(self.URL).json()  # git proves the root; the answer is cached
+        assert first["open_pr"]["number"] == 7
+        git_calls = (mock_git_service.get_current_branch.call_count, mock_git_service.is_git_repo.call_count)
+        forge_calls = mock_github_service.list_pulls.call_count
+
+        with self._saturated_git_pool() as release:
+            thread, box = self._get_in_thread(pr_client, self.URL)
+            thread.join(self.SAFETY_S)
+            assert not thread.is_alive(), "a warm pr-state poll waited for the GitPool"
+            assert not release.is_set()
+
+        data = box["resp"].json()
+        assert data["current_branch"] == "feat/x"
+        assert data["open_pr"]["number"] == 7
+        assert (mock_git_service.get_current_branch.call_count,
+                mock_git_service.is_git_repo.call_count) == git_calls
+        assert mock_github_service.list_pulls.call_count == forge_calls
+
+    def test_branch_switch_is_read_from_the_checkout(self, pr_client, pr_checkout):
+        from tests.git_repo_helpers import git
+
+        assert pr_client.get(self.URL).json()["current_branch"] == "feat/x"
+        git(pr_checkout, "checkout", "-q", "-b", "feat/y")
+        assert pr_client.get(self.URL).json()["current_branch"] == "feat/y"
+
+    @pytest.mark.parametrize("change", ["deleted", "moved", "plain-directory", "other-repository"])
+    def test_changed_checkout_never_gets_the_cached_success(
+        self, pr_client, pr_checkout, mock_github_service, change,
+    ):
+        import shutil
+        from app.core.git_service import git_service as real_git_service
+        from tests.git_repo_helpers import git, init_repo
+
+        with patch.object(gitops, "git_service", real_git_service):
+            first = pr_client.get(self.URL).json()
+            assert first["open_pr"]["number"] == 7
+            forge_calls = mock_github_service.list_pulls.call_count
+
+            if change == "deleted":
+                shutil.rmtree(pr_checkout)
+            else:
+                # The old directory stays alive elsewhere, so a new one at the
+                # path cannot reuse its inode.
+                pr_checkout.rename(pr_checkout.with_name("moved-away"))
+                if change == "plain-directory":
+                    pr_checkout.mkdir()
+                elif change == "other-repository":
+                    init_repo(pr_checkout)
+                    git(pr_checkout, "checkout", "-q", "-b", "feat/x")
+
+            with self._saturated_git_pool() as release:
+                thread, box = self._get_in_thread(pr_client, self.URL)
+                thread.join(0.5)
+                assert thread.is_alive(), "a changed checkout was answered without asking git"
+                release.set()
+            thread.join(self.SAFETY_S)
+            assert not thread.is_alive()
+
+        data = box["resp"].json()
+        if change == "other-repository":
+            # A root on the same branch name: answered by a fresh lookup.
+            assert data["current_branch"] == "feat/x"
+            assert mock_github_service.list_pulls.call_count > forge_calls
+        else:
+            assert data["current_branch"] is None
+            assert data["has_github"] is False
+            assert data["open_pr"] is None
 
 
 @pytest.mark.parametrize('lookup', ['upstream', 'commit'])

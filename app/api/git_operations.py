@@ -24,6 +24,8 @@ generator helpers in ``git_ai`` directly.
 
 import asyncio
 import logging
+import os
+import stat
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -33,6 +35,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Depends, Request, status
 from pydantic import BaseModel, Field
 
+from app.core.git_branch_ops import _UNKNOWN as _HEAD_UNKNOWN, _head_branch_from_files
 from app.core.git_service import git_service
 from app.core.github_service import (
     GitHubCliError,
@@ -1238,6 +1241,74 @@ _pr_state_cache = TTLCache(
 _pr_state_failures = TTLCache(
     ttl=_PR_STATE_FAILURE_LOG_SECONDS, max_entries=256, name="pr-state-failures"
 )
+# working_dir -> identity of the checkout directory and its ``.git`` entry when
+# git last confirmed that path is a repository root. While both are unchanged,
+# polls read the branch from HEAD's files instead of queueing two git jobs
+# behind status/branch scans on the shared GitPool. Expiry re-asks git now and
+# then, which also catches what an identity cannot see (a config change).
+_pr_state_root_proofs = TTLCache(
+    ttl=_PR_STATE_STALE_MAX_SECONDS, max_entries=256, name="pr-state-root-proofs"
+)
+_UNPROVEN = object()
+_REPLACED = object()
+
+
+def _checkout_identity(working_dir: str) -> Optional[tuple]:
+    """What a replaced, moved or deleted checkout cannot keep: its path, and
+    the device/inode of the directory and of its ``.git`` entry (plus size and
+    mtime for a linked worktree's ``.git`` pointer file). None when either is
+    missing or the filesystem gives no stable inode, so git must decide."""
+    try:
+        root = os.stat(working_dir)
+        dotgit = os.lstat(os.path.join(working_dir, ".git"))
+    except OSError:
+        return None
+    if not root.st_ino or not dotgit.st_ino:
+        return None
+    identity: tuple = (
+        os.path.realpath(working_dir), root.st_dev, root.st_ino,
+        dotgit.st_dev, dotgit.st_ino, dotgit.st_mode,
+    )
+    if stat.S_ISREG(dotgit.st_mode):
+        identity += (dotgit.st_size, dotgit.st_mtime_ns)
+    return identity
+
+
+def _proven_checkout_branch(working_dir: str) -> Any:
+    """The branch (None when detached) of a checkout whose repository root git
+    confirmed and whose identity is unchanged since. ``_REPLACED`` when the
+    checkout at that path was replaced, moved or deleted since that proof;
+    ``_UNPROVEN`` when there is no current proof (or HEAD needs git to read).
+
+    Blocking file reads only, no subprocess and no GitPool slot.
+    """
+    proof = _pr_state_root_proofs.peek(working_dir)  # expired too: still says what was there
+    if proof is None:
+        return _UNPROVEN
+    if _checkout_identity(working_dir) != proof.value:
+        return _REPLACED
+    if not proof.is_fresh():
+        return _UNPROVEN
+    branch = _head_branch_from_files(working_dir)
+    return _UNPROVEN if branch is _HEAD_UNKNOWN else branch
+
+
+def _prove_checkout_branch(working_dir: str) -> Optional[str]:
+    """The current branch if *working_dir* is a repository root, else None,
+    in one GitPool job; a confirmed root is remembered for
+    :func:`_proven_checkout_branch`.
+
+    The identity is taken before git runs, so a checkout replaced meanwhile
+    leaves a proof that no longer matches rather than one for the newcomer.
+    """
+    identity = _checkout_identity(working_dir)
+    branch = git_service.get_current_branch(working_dir)
+    if not branch or not git_service.is_git_repo(working_dir):
+        _pr_state_root_proofs.invalidate(working_dir)
+        return None
+    if identity is not None:
+        _pr_state_root_proofs.set(working_dir, identity)
+    return branch
 
 
 def _invalidate_pr_state_cache(working_dir: Optional[str] = None) -> None:
@@ -1245,7 +1316,7 @@ def _invalidate_pr_state_cache(working_dir: Optional[str] = None) -> None:
 
     With *working_dir*, only that checkout's entries are dropped (keys are
     ``"<working_dir>:<branch>"``, so this matches on the prefix); without it,
-    everything.
+    everything. The checkout's repository-root proof goes too.
     """
     global _pr_state_generation
     _pr_state_generation += 1
@@ -1253,10 +1324,12 @@ def _invalidate_pr_state_cache(working_dir: Optional[str] = None) -> None:
     if working_dir is None:
         _pr_state_cache.invalidate()
         _pr_state_failures.invalidate()
+        _pr_state_root_proofs.invalidate()
     else:
         prefix = f"{working_dir}:"
         _pr_state_cache.invalidate_where(lambda k: str(k).startswith(prefix))
         _pr_state_failures.invalidate_where(lambda k: str(k).startswith(prefix))
+        _pr_state_root_proofs.invalidate(working_dir)
 
 
 def _stale_pr_state(cache_key: str) -> Optional[Dict[str, Any]]:
@@ -1345,9 +1418,16 @@ async def get_pr_state(
     working_dir = await get_working_dir_async(project_id, worktree_id, session_id)
 
     # Branch identity does not require status/diff/index traversal. In
-    # particular, a cache hit must not queue behind full repository scans.
-    branch = await run_git(git_service.get_current_branch, working_dir)
-    if not branch or not await run_git(git_service.is_git_repo, working_dir):
+    # particular, a cache hit must not queue behind full repository scans: a
+    # checkout already proven to be a repository root is read from its files
+    # off the GitPool; anything else is one GitPool job (branch + root check).
+    branch = await asyncio.to_thread(_proven_checkout_branch, working_dir)
+    if branch is _REPLACED:
+        # Answers cached for this path belong to the checkout that was there.
+        _invalidate_pr_state_cache(working_dir)
+    if branch is _UNPROVEN or branch is _REPLACED:
+        branch = await run_git(_prove_checkout_branch, working_dir)
+    if not branch:
         return PrStateResponse(current_branch=None, has_github=False, open_pr=None)
 
     cache_key = f"{working_dir}:{branch}" + (f":session:{session_id}" if session_id else "")
