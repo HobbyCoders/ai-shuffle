@@ -5,6 +5,7 @@ Provides standalone functions that operate on a PluginService instance.
 """
 
 import hashlib
+import json
 import logging
 import os
 import re
@@ -105,36 +106,45 @@ def _confirmed_listing(mp_data: Dict[str, Any], mp_path: Path, plugin_name: str)
     """The plugin names the marketplace certainly lists, or ``None`` if that is unsure.
 
     Unsure (an ordinary miss, retried soon): the last refresh failed or the
-    source is being removed; a catalog file is there but cannot be read; the
-    catalog lists the plugin with a source this install cannot use; or a
-    source without a catalog cannot be shown to be a complete download (a git
-    checkout whose current commit carries no catalog, or a local folder).
+    source is being removed; a git checkout lacks a catalog its current
+    commit carries (an incomplete download), or is not a git checkout at all
+    (only a local folder or a Claude-managed copy is read as it is); the
+    catalog in use cannot be read or its ``plugins`` is not a list; or it
+    lists the plugin with a source this install cannot use.
     """
     if mp_data.get("syncError") or mp_data.get("removing"):
         return None
-    if any((mp_path / rel).is_file() for rel in _CATALOG_FILES):
-        from fluid.context.plugin_formats import read_marketplace
-
-        catalog = read_marketplace(mp_path)
-        plugins = catalog.data.get("plugins") if catalog is not None else None
-        if not isinstance(plugins, list) or plugin_name in catalog.skipped:
+    if (mp_data.get("source") or {}).get("source") != "directory" and not (mp_path / ".gcs-sha").is_file():
+        if not (mp_path / ".git").exists():
             return None
-        return sorted({entry["name"] for entry in plugins
-                       if isinstance(entry, dict) and isinstance(entry.get("name"), str)}
-                      | set(catalog.skipped))
-    if (mp_data.get("source") or {}).get("source") == "directory":
+        try:
+            tree = subprocess.run(
+                ["git", "-C", str(mp_path), "ls-tree", "--name-only", "HEAD", "--", *_CATALOG_FILES],
+                capture_output=True, text=True, timeout=10, env=child_env(),
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if tree.returncode != 0 or any(not (mp_path / rel).is_file() for rel in tree.stdout.splitlines()):
+            return None
+    present = [rel for rel in _CATALOG_FILES if (mp_path / rel).is_file()]
+    if not present:
         return []
-    if not (mp_path / ".git").exists():
-        return None
+    # The file read_marketplace uses, checked as written: its reader turns a
+    # malformed "plugins" into an empty list.
     try:
-        tree = subprocess.run(
-            ["git", "-C", str(mp_path), "ls-tree", "--name-only", "HEAD", "--", *_CATALOG_FILES],
-            capture_output=True, text=True, timeout=10, env=child_env(),
-        )
-    except (OSError, subprocess.SubprocessError):
+        raw = json.loads((mp_path / present[0]).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
         return None
-    # A commit that carries a catalog the folder lacks is an incomplete download.
-    return [] if tree.returncode == 0 and not tree.stdout.strip() else None
+    plugins = raw.get("plugins") if isinstance(raw, dict) else None
+    if not isinstance(plugins, list):
+        return None
+    from fluid.context.plugin_formats import read_marketplace
+
+    catalog = read_marketplace(mp_path)
+    if catalog is None or plugin_name in catalog.skipped:
+        return None
+    return sorted({entry["name"] for entry in plugins
+                   if isinstance(entry, dict) and isinstance(entry.get("name"), str)})
 
 
 def _find_plugin_in_manifest(svc, marketplace_id: str, plugin_name: str) -> Optional[Dict[str, Any]]:

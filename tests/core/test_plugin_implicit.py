@@ -301,6 +301,30 @@ def test_a_download_missing_its_committed_catalog_is_not_a_permanent_miss(svc):
     _unsure_miss(svc, "unslop@community")
 
 
+def test_a_catalog_whose_plugins_is_not_a_list_is_not_a_permanent_miss(svc):
+    clone = _register_marketplace(svc, "community")
+    (clone / ".agents" / "plugins").mkdir(parents=True)
+    (clone / ".agents" / "plugins" / "marketplace.json").write_text(
+        json.dumps({"name": "community", "plugins": {}}), encoding="utf-8")
+    _commit(clone)
+    _unsure_miss(svc, "unslop@community")
+
+
+def test_a_missing_preferred_catalog_is_not_hidden_by_its_fallback(svc):
+    clone = _register_marketplace(svc, "community")
+    (clone / ".claude-plugin").mkdir()
+    (clone / ".claude-plugin" / "marketplace.json").write_text(
+        json.dumps({"name": "community", "plugins": [{"name": "unslop", "source": "./unslop"}]}),
+        encoding="utf-8")
+    (clone / ".agents" / "plugins").mkdir(parents=True)
+    (clone / ".agents" / "plugins" / "marketplace.json").write_text(
+        json.dumps({"name": "community", "plugins": [{"name": "other", "source": {"path": "other"}}]}),
+        encoding="utf-8")
+    _commit(clone)
+    (clone / ".claude-plugin" / "marketplace.json").unlink()  # an interrupted checkout
+    _unsure_miss(svc, "unslop@community")
+
+
 def test_a_plugin_listed_with_an_unsupported_source_is_not_a_permanent_miss(svc):
     clone = _register_marketplace(svc, "community")
     (clone / ".agents" / "plugins").mkdir(parents=True)
