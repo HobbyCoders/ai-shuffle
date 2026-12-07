@@ -193,7 +193,7 @@ describe('weekly', () => {
 			weekly_resets_at: null,
 			cooldown_until: null
 		});
-		const { getByRole, getByText, getAllByText } = mount();
+		const { getByRole, getByText, getAllByText, container } = mount();
 		await waitFor(() => expect(getByRole('button', { name: 'Use' })).toBeTruthy());
 		await fireEvent.click(getByRole('button', { name: 'Use' }));
 		expect(getByText('Can’t be undone')).toBeTruthy();
@@ -201,8 +201,12 @@ describe('weekly', () => {
 		await fireEvent.click(getByRole('button', { name: 'Use' }));
 		await waitFor(() => expect(getAllByText('Weekly limit reset. 1 reset left.').length).toBeGreaterThan(0));
 		expect(mocks.weekly).toHaveBeenCalledWith({ grant_id: 'launch', idempotency_key: 'uuid-1' });
-		expect(mocks.get).toHaveBeenCalledTimes(2);
+		await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
 		expect(mocks.loadUsage).toHaveBeenCalledOnce();
+		// The re-read after the claim has finished and left the outcome in the live region.
+		await mocks.get.mock.results[1].value;
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(container.querySelector('[aria-live="polite"]')?.textContent).toBe('Weekly limit reset. 1 reset left.');
 	});
 
 	it('the armed confirm names the account the resets were read for', async () => {
