@@ -16,8 +16,9 @@ from app.db.async_database import run_sync
 from app.network import control, runners
 
 PREFERENCE = "watch_preferred_worker"
-# The watch list asks this many online peers at a time, each for at most this
-# long; a peer that does not answer in time is shown from its cached rows.
+# The watch list asks this many online peers at a time. The panel waits for
+# each at most PEER_LIST_TIMEOUT_SECONDS and shows a slower one from its
+# cached rows.
 PEER_LIST_CONCURRENCY = 4
 PEER_LIST_TIMEOUT_SECONDS = 5.0
 
@@ -114,7 +115,10 @@ def cached_rows() -> list[dict[str, Any]]:
         return [item for row in c.fetchall() for item in json.loads(row["value"])]
 
 
-async def rows() -> list[dict[str, Any]]:
+async def rows(timeout: float | None = None) -> list[dict[str, Any]]:
+    """Watch rows of every member. ``timeout`` bounds each peer's ``list``
+    (the panel passes PEER_LIST_TIMEOUT_SECONDS); control lookups leave it
+    unset and wait for the live row as long as the call itself allows."""
     from app.core.watches import panel_rows
 
     directory = await run_sync(runners.directory)
@@ -128,19 +132,23 @@ async def rows() -> list[dict[str, Any]]:
 
     async def listing(peer_id: str) -> dict[str, Any] | None:
         async with semaphore:
+            deadline = asyncio.timeout(timeout)
             try:
-                async with asyncio.timeout(PEER_LIST_TIMEOUT_SECONDS):
+                async with deadline:
                     return await call(peer_id, "list")
-            except (control.RunnerUnreachable, TimeoutError):  # maybe-applied: a read
+            except control.RunnerUnreachable:  # maybe-applied: a read
                 return None  # keeps that peer's cached rows
+            except TimeoutError:
+                if deadline.expired():
+                    return None  # the caller's short bound: cached rows too
+                raise
 
     # Ask the peers at once; apply their answers in directory order. Any other
     # error still fails the listing, the first peer's in that order.
     answers = await asyncio.gather(*(listing(peer_id) for peer_id in peers), return_exceptions=True)
-    for answer in answers:
+    for peer_id, answer in zip(peers, answers):
         if isinstance(answer, BaseException):
             raise answer
-    for peer_id, answer in zip(peers, answers):
         if answer is None:
             continue
         result = [row for row in result if row.get("placement_device_id") != peer_id]

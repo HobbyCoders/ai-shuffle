@@ -243,11 +243,11 @@ def test_unscoped_api_user_sees_every_origin(client, mock_db, tmp_path):
     assert origins == {ORIGIN, OTHER_ORIGIN}
 
 
+
 def test_networked_catalog_bounds_a_silent_peer(client, mock_db, monkeypatch):
     """Owners are asked at once; a failed peer or one that never answers lists
-    nothing, and the silent one costs the short bound, not the request timeout."""
+    nothing, and the silent one makes the answer ``incomplete``."""
     import asyncio
-    import time
 
     from app.api import cluster as cluster_api
     from app.network import engine, git as network_git
@@ -256,29 +256,47 @@ def test_networked_catalog_bounds_a_silent_peer(client, mock_db, monkeypatch):
     other = projects_v2.upsert_project(OTHER_ORIGIN, name="Other")
     installs = [
         {"id": runner, "device_name": runner, "online": True, "approved": True}
-        for runner in ("slow-a", "slow-b", "down", "silent")
+        for runner in ("owner-a", "owner-b", "down", "silent")
     ]
-    replies = {"slow-a": (0.5, [shared["id"]]), "slow-b": (0.3, [shared["id"]]),
-               "silent": (30, [other["id"]])}
+    asking: set[str] = set()
+    gate: dict[str, asyncio.Event] = {}  # one per request: each may run on its own loop
+    abandoned: list[str] = []
 
     async def catalog(runner_id):
         if runner_id == "down":
             raise RuntimeError("peer refused")
-        delay, ids = replies[runner_id]
-        await asyncio.sleep(delay)
-        return ids
+        if runner_id == "silent":
+            try:
+                await asyncio.Event().wait()  # never answers
+            except asyncio.CancelledError:
+                abandoned.append(runner_id)
+                raise
+            return [other["id"]]
+        # Each owner answers only once both are asking: a one-at-a-time list
+        # would run the first into the bound and leave it out.
+        asking.add(runner_id)
+        both_asking = gate.setdefault("both", asyncio.Event())
+        if asking == {"owner-a", "owner-b"}:
+            both_asking.set()
+        await both_asking.wait()
+        return [shared["id"]]
 
     monkeypatch.setattr(engine, "context", lambda: object())
     monkeypatch.setattr(database, "get_installs", lambda: installs)
     monkeypatch.setattr(network_git, "catalog", catalog)
-    monkeypatch.setattr(cluster_api, "CATALOG_TIMEOUT_SECONDS", 0.8)
+    monkeypatch.setattr(cluster_api, "CATALOG_TIMEOUT_SECONDS", 1.0)
 
-    started = time.monotonic()
     resp = client.get("/api/v1/cluster/projects")
-    elapsed = time.monotonic() - started
 
-    assert resp.status_code == 200
-    assert elapsed < 2.5
+    assert resp.status_code == 200 and resp.json()["incomplete"] is True
+    assert abandoned == ["silent"]
     rows = resp.json()["projects"]
     assert [row["origin"] for row in rows] == [ORIGIN]
-    assert [runner["install_id"] for runner in rows[0]["eligible"]] == ["slow-a", "slow-b"]
+    assert [runner["install_id"] for runner in rows[0]["eligible"]] == ["owner-a", "owner-b"]
+
+    # A refused read is a failure, not a slow owner: the answer stays complete.
+    installs.pop()
+    asking.clear()
+    gate.clear()
+    resp = client.get("/api/v1/cluster/projects")
+    assert resp.status_code == 200 and resp.json()["incomplete"] is False

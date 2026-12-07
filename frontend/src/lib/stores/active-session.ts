@@ -1512,7 +1512,9 @@ export const activeSession = {
 	 * A new session's project was deleted, here or on another tab or worker:
 	 * leave the compose without it rather than send into a project no
 	 * selector lists any more (#434). Only an answered catalog can say a
-	 * project is gone. An open chat keeps its binding and still opens.
+	 * project is gone. An open chat keeps its binding and still opens. A
+	 * cluster catalog that left out a slow worker cannot prove a remote-only
+	 * project gone either; the send's own preflight still checks it.
 	 */
 	dropMissingProject() {
 		if (_state.sessionId || composerBusy()) return;
@@ -1524,7 +1526,8 @@ export const activeSession = {
 			_update(s => ({ ...s, workspaceProjectIds: (s.workspaceProjectIds ?? []).filter(live) }));
 		}
 		const { project, projectV2Id } = _state;
-		if (project ? live(project) : !projectV2Id || clusterProjects.some(p => p.project_v2_id === projectV2Id)) return;
+		if (project ? live(project) : !projectV2Id || appData.clusterCatalogIncomplete
+			|| clusterProjects.some(p => p.project_v2_id === projectV2Id)) return;
 		activeSession.clearProject();
 	},
 

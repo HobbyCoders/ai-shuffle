@@ -36,7 +36,7 @@ async def list_watches() -> dict[str, Any]:
     from app.db import database
 
     return {
-        "watches": await watch_placement.rows(),
+        "watches": await watch_placement.rows(watch_placement.PEER_LIST_TIMEOUT_SECONDS),
         "preferred_worker_id": await run_sync(
             database.get_system_setting, watch_placement.PREFERENCE
         ),

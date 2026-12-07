@@ -429,55 +429,56 @@ async def test_confirm_only_never_starts_a_transfer(
     assert store.get(wid)["status"] == "active"
 
 
+
+def peer_directory(monkeypatch: MonkeyPatch, peers: list[str], cached: list[dict[str, Any]],
+                   local: list[dict[str, Any]] | None = None, extra: list[dict[str, Any]] | None = None) -> None:
+    monkeypatch.setattr(runners, "directory", lambda: {"runners": [
+        *(dict(id=peer, online=True, is_self=False) for peer in peers), *(extra or [])]})
+    monkeypatch.setattr(placement, "cached_rows", lambda: cached)
+    monkeypatch.setattr(placement, "canonical", lambda worker: "dev_self")
+    monkeypatch.setattr(watches, "panel_rows", lambda: local or [])
+
+
 @pytest.mark.asyncio
 async def test_listing_asks_peers_at_once_and_keeps_order_dedupe_and_fallback(
     monkeypatch: MonkeyPatch,
 ) -> None:
     import asyncio
-    import time
 
     peers = ["dev_a", "dev_b", "dev_down"]
-    monkeypatch.setattr(runners, "directory", lambda: {"runners": [
-        dict(id="dev_self", online=True, is_self=True),
-        *(dict(id=peer, online=True, is_self=False) for peer in peers),
-        dict(id="dev_off", online=False, is_self=False),
-    ]})
-    monkeypatch.setattr(placement, "cached_rows", lambda: [
+    peer_directory(monkeypatch, peers, cached=[
         {"id": "stale", "placement_device_id": "dev_a"},
         {"id": "kept", "placement_device_id": "dev_down"},
         {"id": "off", "placement_device_id": "dev_off"},
+    ], local=[{"id": "local"}], extra=[
+        dict(id="dev_self", online=True, is_self=True),
+        dict(id="dev_off", online=False, is_self=False),
     ])
-    monkeypatch.setattr(placement, "canonical", lambda worker: "dev_self")
-    monkeypatch.setattr(watches, "panel_rows", lambda: [{"id": "local"}])
-    # B answers first, but A comes first in the directory: answers apply in
-    # directory order, so B's copy of the moved watch still wins the dedupe.
-    replies = {"dev_a": (0.6, ["a1", "moved"]), "dev_b": (0.3, ["moved", "b1"])}
-    calls: list[str] = []
-    in_flight = peak = 0
+    # Every peer waits until all three are asking, which a one-at-a-time
+    # listing never reaches. B then answers before A, but A comes first in the
+    # directory: answers apply in directory order, so B's copy of the moved
+    # watch still wins the dedupe.
+    replies = {"dev_a": ["a1", "moved"], "dev_b": ["moved", "b1"]}
+    asking: set[str] = set()
+    everyone_asking, b_answered = asyncio.Event(), asyncio.Event()
 
     async def call(device: str, operation: str, **body: Any) -> dict[str, Any]:
-        nonlocal in_flight, peak
         assert operation == "list"
-        calls.append(device)
-        in_flight += 1
-        peak = max(peak, in_flight)
-        try:
-            if device == "dev_down":
-                await asyncio.sleep(0.2)
-                raise control.RunnerUnreachable("offline")
-            delay, ids = replies[device]
-            await asyncio.sleep(delay)
-            return {"watches": [{"id": wid, "from": device} for wid in ids]}
-        finally:
-            in_flight -= 1
+        asking.add(device)
+        if asking == set(peers):
+            everyone_asking.set()
+        await everyone_asking.wait()
+        if device == "dev_down":
+            raise control.RunnerUnreachable("offline")
+        if device == "dev_a":
+            await b_answered.wait()
+        else:
+            b_answered.set()
+        return {"watches": [{"id": wid, "from": device} for wid in replies[device]]}
 
     monkeypatch.setattr(placement, "call", call)
-    started = time.monotonic()
-    listed = await placement.rows()
-    elapsed = time.monotonic() - started
+    listed = await asyncio.wait_for(placement.rows(), timeout=30)  # watchdog only
 
-    assert sorted(calls) == sorted(peers) and peak == 3
-    assert elapsed < 1.0  # near the slowest reply (0.6 s), not the sum (1.1 s)
     assert [(row["id"], row["placement_device_id"]) for row in listed] == [
         ("kept", "dev_down"), ("off", "dev_off"), ("local", "dev_self"), ("a1", "dev_a"),
         ("moved", "dev_b"), ("b1", "dev_b"),
@@ -485,53 +486,93 @@ async def test_listing_asks_peers_at_once_and_keeps_order_dedupe_and_fallback(
 
 
 @pytest.mark.asyncio
-async def test_listing_bounds_a_silent_peer_and_concurrency(monkeypatch: MonkeyPatch) -> None:
+async def test_panel_bound_skips_a_silent_peer_and_concurrency_is_capped(
+    monkeypatch: MonkeyPatch,
+) -> None:
     import asyncio
-    import time
 
-    peers = ["dev_silent", "dev_a", "dev_b"]
-    monkeypatch.setattr(runners, "directory", lambda: {"runners": [
-        dict(id=peer, online=True, is_self=False) for peer in peers]})
-    monkeypatch.setattr(placement, "cached_rows", lambda: [
-        {"id": "cached", "placement_device_id": "dev_silent"}])
-    monkeypatch.setattr(placement, "canonical", lambda worker: "dev_self")
-    monkeypatch.setattr(watches, "panel_rows", lambda: [])
-    monkeypatch.setattr(placement, "PEER_LIST_TIMEOUT_SECONDS", 0.3)
+    peer_directory(monkeypatch, ["dev_silent", "dev_a", "dev_b"],
+                   cached=[{"id": "cached", "placement_device_id": "dev_silent"}])
     monkeypatch.setattr(placement, "PEER_LIST_CONCURRENCY", 2)
     in_flight = peak = 0
+    abandoned: list[str] = []
 
     async def call(device: str, operation: str, **body: Any) -> dict[str, Any]:
         nonlocal in_flight, peak
         in_flight += 1
         peak = max(peak, in_flight)
         try:
-            await asyncio.sleep(30 if device == "dev_silent" else 0.05)
+            if device == "dev_silent":
+                await asyncio.Event().wait()  # never answers
             return {"watches": [{"id": device}]}
+        except asyncio.CancelledError:
+            abandoned.append(device)
+            raise
         finally:
             in_flight -= 1
 
     monkeypatch.setattr(placement, "call", call)
-    started = time.monotonic()
-    listed = await placement.rows()
+    listed = await asyncio.wait_for(placement.rows(timeout=0.2), timeout=30)  # watchdog only
 
-    assert time.monotonic() - started < 2.0
-    assert peak == 2
+    assert peak == 2 and abandoned == ["dev_silent"]
     assert [(row["id"], row["placement_device_id"]) for row in listed] == [
         ("cached", "dev_silent"), ("dev_a", "dev_a"), ("dev_b", "dev_b"),
     ]
 
 
 @pytest.mark.asyncio
-async def test_listing_still_fails_on_a_peer_error(monkeypatch: MonkeyPatch) -> None:
-    monkeypatch.setattr(runners, "directory", lambda: {"runners": [
-        dict(id=peer, online=True, is_self=False) for peer in ("dev_a", "dev_b")]})
-    monkeypatch.setattr(placement, "cached_rows", lambda: [])
-    monkeypatch.setattr(placement, "canonical", lambda worker: "dev_self")
-    monkeypatch.setattr(watches, "panel_rows", lambda: [])
+async def test_panel_route_passes_the_bound(monkeypatch: MonkeyPatch) -> None:
+    from app.api import watches as watches_api
+
+    seen: list[float | None] = []
+
+    async def rows(timeout: float | None = None) -> list[dict[str, Any]]:
+        seen.append(timeout)
+        return []
+
+    monkeypatch.setattr(placement, "rows", rows)
+    monkeypatch.setattr(database, "get_system_setting", lambda key: None)
+    assert (await watches_api.list_watches())["watches"] == []
+    assert seen == [placement.PEER_LIST_TIMEOUT_SECONDS]
+
+
+@pytest.mark.asyncio
+async def test_control_lookup_waits_past_the_panel_bound(monkeypatch: MonkeyPatch) -> None:
+    """Pause finds a watch the cache has not synced yet even when its owner
+    answers ``list`` slower than the panel would wait."""
+    import asyncio
+
+    peer_directory(monkeypatch, ["dev_a"], cached=[])
+    monkeypatch.setattr(placement, "PEER_LIST_TIMEOUT_SECONDS", 0.01)
 
     async def call(device: str, operation: str, **body: Any) -> dict[str, Any]:
-        raise control.ControlRefused(f"refused by {device}")
+        if operation == "list":
+            await asyncio.sleep(0.2)
+            return {"watches": [{"id": "new"}]}
+        assert (device, operation, body) == ("dev_a", "status", {"watch_id": "new", "status": "paused"})
+        return {"watch": {"id": "new", "status": "paused"}}
 
     monkeypatch.setattr(placement, "call", call)
-    with pytest.raises(control.ControlRefused, match="dev_a"):
+    assert await placement.change("new", "paused") == {"id": "new", "status": "paused"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first, error", [
+    ({"error": control.ControlRefused("refused by dev_a")}, control.ControlRefused),
+    ({"answer": {}}, KeyError),  # a malformed success from the first peer
+])
+async def test_listing_fails_on_the_first_peer_error_in_directory_order(
+    monkeypatch: MonkeyPatch, first: dict[str, Any], error: type[Exception],
+) -> None:
+    peer_directory(monkeypatch, ["dev_a", "dev_b"], cached=[])
+
+    async def call(device: str, operation: str, **body: Any) -> dict[str, Any]:
+        if device == "dev_b":
+            raise control.ControlRefused("refused by dev_b")
+        if "error" in first:
+            raise first["error"]
+        return first["answer"]
+
+    monkeypatch.setattr(placement, "call", call)
+    with pytest.raises(error):
         await placement.rows()

@@ -4,12 +4,13 @@ const mocks = vi.hoisted(() => ({
  prefixes: new Map<string, any>(),
  catalog: { projects: [] as {id: string}[], clusterProjects: [] as Record<string, unknown>[], profiles: [], sessions: [] },
  catalogLoaded: false,
+ catalogIncomplete: false,
 }));
 vi.mock('$lib/services/preferences', () => ({ preferenceSync: {
  register: (key: string, adapter: { apply(value: unknown): void }) => mocks.adapters.set(key, adapter),
  save: vi.fn(), registerPrefix: (key:string, factory:any) => mocks.prefixes.set(key,factory), reconnect: vi.fn(async () => {}),
 } }));
-vi.mock('./app-data.svelte', () => ({ appData: { get current() { return mocks.catalog; }, get projectCatalogLoaded() { return mocks.catalogLoaded; } } }));
+vi.mock('./app-data.svelte', () => ({ appData: { get current() { return mocks.catalog; }, get projectCatalogLoaded() { return mocks.catalogLoaded; }, get clusterCatalogIncomplete() { return mocks.catalogIncomplete; } } }));
 vi.mock('./git.svelte', () => ({git:{get current() { return {projectId:'local-clone', hydrated:true, stale:false, status:{is_git_repo:true}}; }, subscribe:vi.fn()}}));
 vi.mock('./session/ws-connection', () => ({ createWsConnection: () => ({
  connect: vi.fn(), disconnect: vi.fn(), send: vi.fn(), isConnected: () => false,
@@ -19,7 +20,7 @@ let active: (typeof import('./active-session'))['activeSession'];
 const linked = { project_v2_id: 'repo', local_project_id: 'local-clone', remote_only: false, origin:'https://example.com/repo' };
 beforeEach(async () => {
  vi.resetModules(); localStorage.clear(); sessionStorage.clear(); mocks.adapters.clear();
- mocks.catalog.projects = []; mocks.catalog.clusterProjects = []; mocks.catalogLoaded = false;
+ mocks.catalog.projects = []; mocks.catalog.clusterProjects = []; mocks.catalogLoaded = false; mocks.catalogIncomplete = false;
  active = (await import('./active-session')).activeSession;
  Object.assign(active.current, { mode: 'code', sessionId: null, draft: '', worktreeBranch: '' });
 });
@@ -90,6 +91,22 @@ it.each([
  active.dropMissingProject();
 
  expect(active.current).toMatchObject({ project: '', projectV2Id: null, draft: 'typed for the old project' });
+});
+// A remote-only project's sole owner answered too slowly: the catalog that
+// omits it is marked incomplete and proves nothing, so the binding stays.
+it('keeps a remote-only project a partial cluster catalog leaves out', async () => {
+ const remote = { project_v2_id: 'repo', local_project_id: null, remote_only: true, origin:'https://example.com/repo' };
+ mocks.catalog.clusterProjects = [remote]; mocks.catalogLoaded = true;
+ active.setProject('', 'repo');
+ active.setDraft('for the remote project');
+
+ mocks.catalog.clusterProjects = []; mocks.catalogIncomplete = true;
+ active.dropMissingProject();
+ expect(active.current).toMatchObject({ project: '', projectV2Id: 'repo', draft: 'for the remote project' });
+
+ mocks.catalogIncomplete = false; // A complete answer that still omits it does.
+ active.dropMissingProject();
+ expect(active.current).toMatchObject({ project: '', projectV2Id: null, draft: 'for the remote project' });
 });
 it('keeps a project that is still listed, and waits for the catalog before judging', async () => {
  mocks.catalog.projects = [{ id: 'local-clone' }]; mocks.catalog.clusterProjects = [linked]; mocks.catalogLoaded = true;
