@@ -289,6 +289,24 @@ def test_a_project_install_after_a_failed_refresh_is_not_a_permanent_miss(svc, t
     assert not isinstance(raised.value, PluginNotInMarketplace)
 
 
+def test_a_project_install_from_a_missing_local_folder_is_not_a_permanent_miss(svc, tmp_path):
+    """A registered folder source that was moved or unmounted cannot prove the plugin is unlisted."""
+    from app.core.plugin_install import PluginNotInMarketplace
+
+    data = svc._read_json_file(svc.MARKETPLACES_FILE, {})
+    data["local"] = {
+        "source": {"source": "directory", "path": str(tmp_path / "gone")},
+        "installLocation": str(tmp_path / "gone"),
+        "lastUpdated": "2026-01-01T00:00:00Z",
+    }
+    svc._write_json_file(svc.MARKETPLACES_FILE, data)
+    project = tmp_path / "proj"
+    project.mkdir()
+    with pytest.raises(ValueError, match="Plugin not found in marketplace") as raised:
+        PluginService(project_dir=project).install_plugin_to_project("unslop@local", PluginScope.LOCAL)
+    assert not isinstance(raised.value, PluginNotInMarketplace)
+
+
 def test_auto_update_leaves_alone_a_plugin_its_marketplace_stopped_listing(svc, monkeypatch):
     """Scheduled updates never retry a plugin the catalog no longer lists (the sync path's root cause)."""
     from app.core.plugin_models import AutoUpdateSettings
