@@ -1782,6 +1782,7 @@ def create_builtin_tools_server(
     workflow_guidance: bool = False,
     runtime_model_supplier: Callable[[], tuple[str | None, str | None]] | None = None,
     park_in_prompt: bool | None = None,
+    owner_session: bool | None = None,
 ) -> Optional[Any]:
     """
     Build the ``mcp__builtins__*`` MCP server for a session.
@@ -1812,6 +1813,9 @@ def create_builtin_tools_server(
             "# Background work" block, so Monitor and Swarm omit its park
             sentence. ``None`` follows ``workflow_guidance``; pass False where a
             resumed session can gain Monitor without a new system prompt.
+        owner_session: Whether the session is the owner's top-level chat.
+            False omits WorkingRecord, which refuses every other session;
+            ``None`` (no session, e.g. the catalog inventory) keeps it.
 
     Returns:
         In-process MCP server config, or ``None`` if the tool helpers are
@@ -2016,6 +2020,9 @@ def create_builtin_tools_server(
                 # Fluid file/plugin definitions have no DB provider map. They
                 # remain a fallback and borrow this exact caller binding.
                 agent_registry=agent_registry,
+                # Only the delegated bridge calls this copy (native shadows
+                # Task): name the task tools as the bridged caller calls them.
+                tool_prefix="mcp__fluid_bundled__",
             )
         import json as _json
 
@@ -3104,7 +3111,8 @@ def create_builtin_tools_server(
     all_tools.append(hand_off_session_tool)
 
     from app.mcp.working_record_tools import build_tools as build_working_record_tools
-    all_tools.extend(build_working_record_tools(tool, is_admin=is_admin, session_id=session_id))
+    all_tools.extend(build_working_record_tools(
+        tool, is_admin=is_admin, session_id=session_id, owner_session=owner_session))
 
     # Plugins: find one, check one, install one switched off for the owner
     # to review and enable in Settings (app/mcp/plugin_tools.py).

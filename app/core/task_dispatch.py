@@ -1793,6 +1793,7 @@ async def _dispatch_task_tool(
     launch_tool_use_id: Optional[str] = None,
     agent_registry: Optional[Dict[str, Any]] = None,
     roster: Optional[Sequence[Any]] = None,
+    tool_prefix: str = "",
 ) -> Dict[str, Any]:
     """Dispatch through the exact provider-scoped subagent roster.
 
@@ -1807,6 +1808,10 @@ async def _dispatch_task_tool(
     targets each PIN their own leg (``provider_pinned``): the worker then runs
     on the target's provider/model, not on whatever funds the caller. Chat
     Task uses the same pin when an Agents-tab assignment names another leg.
+
+    ``tool_prefix`` is how the caller's model reaches the app's builtins
+    (``mcp__fluid_bundled__`` over the delegated bridge), so the receipt names
+    TaskList/TaskGet exactly as the caller can call them.
     """
     from app.core import provider_agent
     from app.core.config import settings
@@ -2283,7 +2288,7 @@ async def _dispatch_task_tool(
             "Worker dispatched in the background. End the turn now unless you "
             "have genuinely disjoint work — you will be woken with the report "
             "when it completes. Never re-derive the worker's brief yourself; "
-            "mcp__builtins__TaskList and mcp__builtins__TaskGet are for "
+            f"{tool_prefix}mcp__builtins__TaskList and {tool_prefix}mcp__builtins__TaskGet are for "
             "explicit inspection, not polling. Before the next fan-out, "
             "resolve any ambiguity in the user's report that would change a "
             "worker's brief — ask them; a worker sent on the wrong premise "

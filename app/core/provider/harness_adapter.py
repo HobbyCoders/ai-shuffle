@@ -9480,7 +9480,7 @@ def _app_guidance_blocks(
 # a disabled beta, none of which the app can see): there is no ToolSearch.
 DELEGATED_DEFERRED_RULE = (
     "If a tool named here or later is not in your tool list but ToolSearch is, "
-    "call ToolSearch `select:<name>`."
+    "call ToolSearch `select:<its full mcp__ name>`."
 )
 # App tools the harness names outside the "App tools" block: the context
 # window, planning, memory, past-session and verification sections, the memory
@@ -9615,12 +9615,14 @@ def _delegated_tool_blocks(
             f"{prefer}If Claude Code's own {own} {verb} not in your tool list, use "
             + _joined([_bundled_cli_name(tool) for tool in search]) + "."
         )
+    # Exact callable names, never a suffix to compose: "ending in __Task" was
+    # composed onto the wrong prefix (mcp__fluid_bundled__mcp__builtins__
+    # mcp__builtins__Task, session 189cdd87), and the bare tools' prefix differs.
     if tasks:
         named.extend(tasks)
-        suffixes = ", ".join(f"__{t}" for t in tasks)
         notes.append(
-            f"{', '.join(tasks)} in this prompt mean the app's tools ending "
-            f"in {suffixes}. Claude Code's own are not available"
+            f"{', '.join(tasks)} in this prompt mean the app's "
+            f"{_joined([_bundled_cli_name(t) for t in tasks])}. Claude Code's own are not available"
             + (", and Bash cannot run in the background" if plan.shell else "")
             + ": hand long-running work to the app's Monitor or Task."
         )
@@ -9628,11 +9630,9 @@ def _delegated_tool_blocks(
         shown = [t for t in app_tools if offered(t)]
         if shown:
             named.extend(shown)
-            suffixes = _joined([f"__{t}" for t in shown])
             notes.append(
-                f"For {purpose}, use the app's tools ending in "
-                f"{suffixes}. Claude Code's own {_joined(list(cli_tools))} are "
-                "not available."
+                f"For {purpose}, use {_joined([_bundled_cli_name(t) for t in shown])}. "
+                f"Claude Code's own {_joined(list(cli_tools))} are not available."
             )
     if leg == "claude" and _delegated_names_deferred(options, offered, named, external_servers):
         notes.append(DELEGATED_DEFERRED_RULE)

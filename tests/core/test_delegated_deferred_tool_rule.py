@@ -35,6 +35,23 @@ def test_native_prompt_has_no_cli_toolsearch_line():
     assert ha.DELEGATED_DEFERRED_RULE not in native_text
 
 
+def test_every_tool_name_in_the_delegated_prompt_is_callable():
+    """The full owner surface's compiled delegated prompt names app tools only
+    by their exact callable names, never as a suffix to compose: "the app's
+    tools ending in __Task" became mcp__fluid_bundled__mcp__builtins__
+    mcp__builtins__Task (2026-12-07), and the bare tools' prefix differs."""
+    import re
+    compiled, _, specs = compile_fixture(native=False)
+    callable_names = {ha._BUNDLED_CLI_PREFIX + spec.name for spec in specs}
+    named = set(re.findall(r"mcp__[\w-]+", compiled.text))
+    # The browser server is the CLI's own --mcp-config connection, not bridged.
+    bridged = {name for name in named if not name.startswith("mcp__browser__")}
+    assert {ha._bundled_cli_name(t) for t in ("Task", "Monitor", "Glob")} <= bridged
+    assert bridged <= callable_names, sorted(bridged - callable_names)
+    assert not re.search(r"(?<![\w])__[A-Z]", compiled.text), "a composable suffix"
+    assert "select:<its full mcp__ name>" in compiled.text
+
+
 def _offering(*tools):
     return lambda tool: tool in tools
 
@@ -104,7 +121,8 @@ async def test_restricted_profile_gets_the_line_for_the_stand_ins_it_names(deleg
     SendMessage, both deferred, so it must say how to load them."""
     options, registry = await delegated_registry(["ToolSearch", "ListAgents", "SendMessage"])
     block = _app_tools_block(options, registry)
-    assert "__ListAgents and __SendMessage" in block
+    assert ("mcp__fluid_bundled__mcp__builtins__ListAgents and "
+            "mcp__fluid_bundled__mcp__builtins__SendMessage") in block
     assert ha.DELEGATED_DEFERRED_RULE in block
     # Antigravity reaches deferred tools through the bridge's own proxies,
     # not the CLI's ToolSearch: no line on that leg.

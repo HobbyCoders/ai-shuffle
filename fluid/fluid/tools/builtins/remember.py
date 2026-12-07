@@ -96,7 +96,7 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
         phrase = task_progress(text, when)
         if phrase and not user_requested:
             raise ValueError(f"{_progress_reason(phrase)}. Keep it in the working record "
-                             "(WorkingRecord) or session notes (Note). A lasting rule that "
+                             "(WorkingRecord, if offered) or session notes (Note). A lasting rule that "
                              "cites a PR saves; state the rule, not the work's status.")
         if phrase:
             noted.append(phrase)
@@ -142,7 +142,7 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
     text += _act_note(saved)
     if noted:
         text += (f"\nKept because the user asked, but {_progress_reason(noted[0])}: task progress "
-                 "belongs in the working record (WorkingRecord) or session notes (Note).")
+                 "belongs in the working record (WorkingRecord, if offered) or session notes (Note).")
     if saved.protected:
         try:
             text += await asyncio.to_thread(_conflict_note, store, saved,

@@ -1266,7 +1266,10 @@ def build_options_from_profile(
     from app.core.session_orchestration import is_owner_session
     # A no-project chat that keeps the ceiling but is the owner's (a preview
     # cookie's or a watch investigation's): read-only coordination tools.
-    owner_coordinator = session_mode == "chat" and is_owner_session(_binding_row)
+    # Owner top-level authority, read once: WorkingRecord is registered only
+    # where it can run (it refuses children, workers and API-key sessions).
+    owner_session = is_owner_session(_binding_row)
+    owner_coordinator = session_mode == "chat" and owner_session
     # The owner's own no-project chat: a normal (code-lane) session (#641)
     # that still carries its working record, as a coordinator does.
     owner_chat = session_mode == "code" and owner_workspace_chat(
@@ -2046,6 +2049,7 @@ def build_options_from_profile(
             profile_id=profile.get("id"),
             project_id=project.get("id") if project else None,
             is_admin=not api_user_id,
+            owner_session=owner_session,
             model=model_to_use,
             provider_id=provider_id,
             # This server may outlive newer, equivalent MCP instances on reuse.
