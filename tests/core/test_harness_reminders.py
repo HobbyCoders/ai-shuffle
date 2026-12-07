@@ -178,6 +178,9 @@ OUTER_FENCE_EXAMPLE = FENCED_EXAMPLE.replace("?\n```\n", "?\n````markdown\n```\n
 # A just-in-time memory note, the real reminder the tests append.
 _OPEN_TAG, _CLOSE_TAG = MEMORY.split("\n", 1)[0], MEMORY.rsplit("\n", 1)[1]
 JIT_4417 = f"{_OPEN_TAG}\n# Memory for this step\n- 4417\n{_CLOSE_TAG}"
+# A turn that ends inside a ~~~ fence it never closes, on a whole pasted
+# reminder example.
+UNCLOSED_TILDE_EXAMPLE = f"Why is this hidden?\n~~~\n{_OPEN_TAG}\n# Memory\n- unclosedtilde8812\n{_CLOSE_TAG}"
 
 
 def search_corpus() -> list[str]:
@@ -193,6 +196,8 @@ def search_corpus() -> list[str]:
         _note(MEMORY), PROMPT, FENCED_EXAMPLE, FENCED_EXAMPLE + "\n\n" + MEMORY,
         TILDE_EXAMPLE + "\n\n" + MEMORY, OUTER_FENCE_EXAMPLE + "\n\n" + MEMORY,
         "```python\nprint(1)\n\n" + MEMORY, MEMORY, PROMPT + "\n" + MEMORY + " inline",
+        UNCLOSED_TILDE_EXAMPLE + "\n\n" + MEMORY, JIT_4417 + "\n" + UNCLOSED_TILDE_EXAMPLE + "\n\n" + MEMORY,
+        JIT_4417 + "\n~~~\n" + JIT_4417 + "\n~~~\n" + JIT_4417 + "\n\n" + MEMORY,
         "Please explain:\n<system-reminder>\nmy own note\n</system-reminder>",
         "Why does <system-reminder>\n# Memory\nfoo\n</system-reminder> fail? 100% sure",
         *("".join(rng.choices(pieces, k=rng.randrange(1, 10))) for _ in range(600)),
@@ -232,12 +237,21 @@ def test_search_keeps_a_fenced_example_and_drops_the_real_reminder_after_it(exam
     assert "4417" not in visible and "10.0.0.9" not in visible
 
 
-def test_search_drops_tail_reminders_after_an_unclosed_fence():
-    """The harness notes end the text even when the person left a fence open."""
+def test_search_keeps_everything_after_a_fence_left_open_at_the_end():
+    """Inside a fence still open where the harness notes would start, typed
+    text and injected notes look alike: everything from there to the end is
+    kept, the real note included, so the typed example is never dropped."""
     from app.core.harness_reminders import search_visible_text
 
     visible = search_visible_text("```python\nprint(1)\n\n" + MEMORY)
-    assert "print(1)" in visible and "10.0.0.9" not in visible
+    assert visible == "```python\nprint(1)\n\n" + MEMORY
+    # The reviewer's case: a ~~~ fence, never closed, ending with a whole
+    # reminder example, then the note the harness appended.
+    visible = search_visible_text(UNCLOSED_TILDE_EXAMPLE + "\n\n" + MEMORY)
+    assert "unclosedtilde8812" in visible and "10.0.0.9" in visible
+    # A note before the typed text's fence is opened is still dropped.
+    visible = search_visible_text(JIT_4417 + "\n" + UNCLOSED_TILDE_EXAMPLE + "\n\n" + MEMORY)
+    assert "4417" not in visible and "unclosedtilde8812" in visible
 
 
 def test_search_rule_agrees_with_the_display_rule_without_fences():

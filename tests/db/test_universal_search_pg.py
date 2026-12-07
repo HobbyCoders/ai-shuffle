@@ -220,6 +220,38 @@ def test_other_fenced_examples_stay_searchable_in_claude_code_chats(example):
             cur.execute('DELETE FROM agents WHERE id = %s', (profile,))
 
 
+def test_example_in_a_fence_left_open_at_the_end_stays_searchable_in_claude_code_chats():
+    """A Claude Code turn ends inside a ``~~~`` fence it never closed, on a
+    whole reminder example, and the harness appends its note: a stored entry
+    has no prompt boundary, so the example (and the note) stay searchable."""
+    from app.db import sessions, profiles, base
+    from tests.core.test_harness_reminders import MEMORY, UNCLOSED_TILDE_EXAMPLE
+
+    token = uuid4().hex
+    profile, sid, store = 'open-fence-profile-' + token, 'open-fence-cli-' + token, 'ses_of' + token
+    needle = 'openfence' + token
+    typed = UNCLOSED_TILDE_EXAMPLE.replace('unclosedtilde8812', needle)
+    profiles.create_profile(profile, 'Search test', '', {})
+    sessions.create_session(sid, profile, title='Unrelated title')
+    sessions.update_session(sid, sdk_session_id=store)
+    try:
+        with base.get_db() as conn:
+            entry = {'type': 'user', 'message': {'role': 'user', 'content': typed + '\n\n' + MEMORY}}
+            conn.cursor().execute(
+                'INSERT INTO session_store_entries (project_key, session_id, subpath, entry) '
+                'VALUES (%s, %s, NULL, %s::jsonb)', ('search-test', store, json.dumps(entry)))
+        row = next(r for r in sessions.search_sessions(needle) if r['id'] == sid)
+        assert needle in row['match_snippet']
+        paged, count = sessions.search_sessions_paginated(needle)
+        assert [r['id'] for r in paged] == [sid] and count == 1
+    finally:
+        sessions.delete_session(sid)
+        with base.get_db() as conn:
+            cur = conn.cursor()
+            cur.execute('DELETE FROM session_store_entries WHERE session_id = %s', (store,))
+            cur.execute('DELETE FROM agents WHERE id = %s', (profile,))
+
+
 def test_native_search_agrees_with_and_without_the_recall_projection(monkeypatch):
     """The indexed prefilter never drops a turn the final check would match.
 
