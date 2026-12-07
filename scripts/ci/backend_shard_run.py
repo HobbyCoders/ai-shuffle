@@ -9,7 +9,8 @@ error, more than local_ci.MAX_RETRIED failures, or a test that fails twice
 fails the shard.
 
 The shard plugin (scripts/ci/backend_shards.py) writes its receipt for a
-complete run whose only fault was failed tests, listing them under ``failed``.
+complete run whose only fault was failed tests, listing them under ``failed``;
+a test whose xdist worker crashed counts as failed when xdist named it.
 scripts/ci/record_failures.py lists them for the rerun only after that pytest
 process, its config cleanup included, returned normally. After the rerun this
 marks the receipt with ``rerun_passed``, and only when the rerun was a

@@ -68,10 +68,17 @@ def check_gate(needs, receipts, head, shards=None, event="push", selection="all"
         raise ValueError("inconsistent partition receipts")
     # A shard whose tests failed counts only when exactly those tests passed
     # their one rerun (scripts/ci/backend_shard_run.py marks the receipt).
+    # A crashed worker counts only when each crash named the test it was
+    # running and that test is one of the failed tests that passed the rerun.
     for r in receipts:
         failed, passed = r.get("failed", []), r.get("rerun_passed", [])
         if not isinstance(failed, list) or not isinstance(passed, list) or sorted(failed) != sorted(passed):
             raise ValueError(f"backend shard {r['shard']} has failed tests without a passing rerun")
+        crashed, crashes = r.get("crashed", []), r.get("worker_crashes", 0)
+        if (not isinstance(crashed, list) or not all(isinstance(test, str) for test in crashed)
+                or type(crashes) is not int or crashes != len(crashed) or len(set(crashed)) != len(crashed)
+                or not set(crashed) <= set(failed)):
+            raise ValueError(f"backend shard {r['shard']} has a worker crash without a named test that passed its rerun")
     return full
 
 
