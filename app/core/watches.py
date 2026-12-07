@@ -319,14 +319,17 @@ def tools(session_id: str) -> list[Any]:
 
     @tool(
         "ListWatches",
-        "List the owner watches, including paused/stopped rows, costs and reasons.",
+        "List the owner watches, including paused/stopped rows, costs and reasons. While a"
+        " worker is not answering, its rows may be stale (last cached) or missing.",
         {},
     )
     async def listing(args: Any) -> dict[str, Any]:
         await run_sync(owner_session, session_id)
-        from app.core.watch_placement import rows
+        from app.core.watch_placement import PEER_LIST_TIMEOUT_SECONDS, rows
 
-        return wrap(await rows())
+        # Read-only, so it takes the panel's per-peer bound and cached rows;
+        # Pause/Stop/Move keep waiting for the live row.
+        return wrap(await rows(PEER_LIST_TIMEOUT_SECONDS))
 
     result = [create, listing]
     for name, status in [("PauseWatch", "paused"), ("StopWatch", "stopped")]:
