@@ -108,6 +108,27 @@ it('keeps a remote-only project a partial cluster catalog leaves out', async () 
  active.dropMissingProject();
  expect(active.current).toMatchObject({ project: '', projectV2Id: null, draft: 'for the remote project' });
 });
+// The same, idle: live sync's `projects` tick runs applyComposerDefaults()
+// before dropMissingProject(), and an empty composer takes those defaults.
+it('keeps an idle remote-only pick through a live-sync tick on a partial catalog', async () => {
+ const remote = { project_v2_id: 'repo', local_project_id: null, remote_only: true, origin:'https://example.com/repo' };
+ const tick = () => { active.applyComposerDefaults(); active.dropMissingProject(); };
+ mocks.catalog.clusterProjects = [remote]; mocks.catalogLoaded = true;
+ active.setProject('', 'repo', { user: true });
+ expect(active.current).toMatchObject({ mode: 'code', project: '', projectV2Id: 'repo', draft: '' });
+
+ mocks.catalog.clusterProjects = []; mocks.catalogIncomplete = true;
+ tick();
+ expect(active.current).toMatchObject({ mode: 'code', project: '', projectV2Id: 'repo', draft: '' });
+
+ mocks.catalog.clusterProjects = [remote]; mocks.catalogIncomplete = false; // The owner answers again.
+ tick();
+ expect(active.current).toMatchObject({ mode: 'code', project: '', projectV2Id: 'repo' });
+
+ mocks.catalog.clusterProjects = []; // A complete answer without it: gone.
+ tick();
+ expect(active.current).toMatchObject({ mode: 'chat', project: '', projectV2Id: null });
+});
 it('keeps a project that is still listed, and waits for the catalog before judging', async () => {
  mocks.catalog.projects = [{ id: 'local-clone' }]; mocks.catalog.clusterProjects = [linked]; mocks.catalogLoaded = true;
  active.setProject('local-clone', 'repo');
