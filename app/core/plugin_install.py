@@ -108,13 +108,14 @@ def _confirmed_listing(mp_data: Dict[str, Any], mp_path: Path, plugin_name: str)
     Unsure (an ordinary miss, retried soon): the last refresh failed or the
     source is being removed; a git checkout lacks a catalog its current
     commit carries (an incomplete download), or is not a git checkout at all
-    (only a local folder or a Claude-managed copy is read as it is); the
-    catalog in use cannot be read or its ``plugins`` is not a list; or it
+    (only a local folder or a Claude-managed copy is read as it is); a
+    Claude-managed copy has no catalog; the catalog in use cannot be read or its ``plugins`` is not a list; or it
     lists the plugin with a source this install cannot use.
     """
     if mp_data.get("syncError") or mp_data.get("removing"):
         return None
-    if (mp_data.get("source") or {}).get("source") != "directory" and not (mp_path / ".gcs-sha").is_file():
+    claude_copy = (mp_path / ".gcs-sha").is_file()
+    if (mp_data.get("source") or {}).get("source") != "directory" and not claude_copy:
         if not (mp_path / ".git").exists():
             return None
         try:
@@ -128,7 +129,8 @@ def _confirmed_listing(mp_data: Dict[str, Any], mp_path: Path, plugin_name: str)
             return None
     present = [rel for rel in _CATALOG_FILES if (mp_path / rel).is_file()]
     if not present:
-        return []
+        # A Claude-managed copy always has a catalog: without one it is damaged.
+        return None if claude_copy else []
     # The file read_marketplace uses, checked as written: its reader turns a
     # malformed "plugins" into an empty list.
     try:

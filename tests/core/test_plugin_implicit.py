@@ -310,6 +310,12 @@ def test_a_catalog_whose_plugins_is_not_a_list_is_not_a_permanent_miss(svc):
     _unsure_miss(svc, "unslop@community")
 
 
+def test_a_claude_managed_copy_without_its_catalog_is_not_a_permanent_miss(svc):
+    clone = _register_marketplace(svc, "community")
+    (clone / ".gcs-sha").write_text("abc123", encoding="utf-8")  # catalog lost
+    _unsure_miss(svc, "unslop@community")
+
+
 def test_a_missing_preferred_catalog_is_not_hidden_by_its_fallback(svc):
     clone = _register_marketplace(svc, "community")
     (clone / ".claude-plugin").mkdir()
