@@ -178,7 +178,9 @@ class CSRFProtectionMiddleware(BaseHTTPMiddleware):
         # Passwordless LAN ownership needs its own strict boundary even when
         # development CORS is wildcard. A fabricated bearer disables local auth
         # entirely, so it cannot skip these checks and retain owner authority.
-        if owner_auth.local_access(request) and request.method in _UNSAFE_METHODS:
+        # The method comes first: local access reads the trusted-LAN setting,
+        # which can query the database, and safe methods never need it here.
+        if request.method in _UNSAFE_METHODS and owner_auth.local_access(request):
             try:
                 owner_auth.same_origin(request)
             except Exception:

@@ -532,14 +532,18 @@ class AuthService:
             # Local mode: each instance needs its own workspace path because
             # home directories differ per machine.
             instance_key = f"workspace_path:{settings.effective_instance_id}"
-            if not database.get_system_setting(instance_key):
+            instance_row = database.get_system_setting_snapshot(instance_key)
+            if not (instance_row and instance_row.value):
                 # No instance-scoped workspace path. Check if there's a legacy
                 # global one that matches this machine (backward compat).
                 global_path = database.get_system_setting("workspace_path")
                 if global_path:
                     if os.path.exists(global_path):
-                        # Legacy path exists on this machine — migrate it to instance-scoped
-                        database.set_system_setting(instance_key, global_path)
+                        # Legacy path exists on this machine — migrate it to
+                        # instance-scoped, only over the row as read: a folder
+                        # the owner saves meanwhile wins, and either way this
+                        # instance now has a workspace path.
+                        database.set_system_setting_if_unchanged(instance_key, global_path, instance_row)
                         return True
                 # No workspace for this instance — force setup
                 return False

@@ -70,6 +70,28 @@ def _agent_gate_safe(cli: dict) -> dict:
                 "any_provider_ready": False, "ready_providers": []}
 
 
+def _owner_session_username(request: Request, token: str) -> tuple[bool, str | None]:
+    """Whether ``token`` is a signed-in owner session here, and the owner's
+    name if so. Both are database reads: callers run this off the loop."""
+    if not owner_auth.owner_session(request, token):
+        return False, None
+    return True, auth_service.get_admin_username()
+
+
+def _status_settings(provider_credential_needed: bool) -> dict:
+    """The ``/auth/status`` fields read from the settings store and the mobile
+    hub binding, read fresh in one off-loop hop (nothing here is cached).
+    The provider-credential count runs only when the gate has not already
+    answered ``has_any_credential``."""
+    return {
+        "owner_linked": owner_auth.linked_binding() is not None,
+        "setup_required": auth_service.is_setup_required(),
+        "provider_credential": provider_credential_needed and _has_provider_credential_safe(),
+        "gitlab_authenticated": _gitlab_connected_safe(),
+        "onboarding_complete": auth_service.is_onboarding_complete(),
+    }
+
+
 def get_session_token(request: Request) -> Optional[str]:
     """Extract session token from cookie"""
     return request.cookies.get("session")
@@ -399,9 +421,8 @@ async def get_auth_status(request: Request, response: Response = None):
             is_paired_authenticated = True
             is_admin_authenticated = paired_client.get('account_owner_admin') is True
             username = paired_client.get("device_name") or "Paired device"
-        elif owner_auth.owner_session(request, token):
-            is_admin_authenticated = True
-            username = auth_service.get_admin_username()
+        else:
+            is_admin_authenticated, username = await run_sync(_owner_session_username, request, token)
 
     # The phone UI in the Android/iOS apps sends its paired session as a
     # Bearer and omits cookies. Match require_auth's cookie-first, Bearer-fallback order so a
@@ -414,11 +435,12 @@ async def get_auth_status(request: Request, response: Response = None):
             is_paired_authenticated = True
             is_admin_authenticated = paired_client.get('account_owner_admin') is True
             username = paired_client.get("device_name") or "Paired device"
-        elif await run_sync(owner_auth.owner_session, request, api_key):
-            is_admin_authenticated = True
-            username = auth_service.get_admin_username()
+        else:
+            is_admin_authenticated, username = await run_sync(_owner_session_username, request, api_key)
 
-    local = owner_auth.local_access(request) and not is_paired_authenticated
+    # The trusted-LAN setting behind this is memoized but reads PostgreSQL
+    # when the memo is cold, so it runs off the loop like the reads above.
+    local = not is_paired_authenticated and await run_sync(owner_auth.local_access, request)
     preview_grant = preview_access.grant(request)
     if preview_grant is not None and not (local or is_paired_authenticated):
         # The agent browser holding this session's preview cookie sees the UI
@@ -437,7 +459,8 @@ async def get_auth_status(request: Request, response: Response = None):
             await run_sync(cluster.observe_local_advertise_url, request)
         except Exception:
             logger.warning("Could not learn the local worker address", exc_info=True)
-        if token and not owner_auth.local_session(token) and response is not None:
+        if (token and response is not None
+                and not await run_sync(owner_auth.local_session, token)):
             # Retired cookies must not strand the local browser's WebSocket.
             response.delete_cookie('session')
     # The stock CLI's own answer (`claude auth status`, briefly cached). The CLI
@@ -473,26 +496,29 @@ async def get_auth_status(request: Request, response: Response = None):
         agent_gate = {k: agent_gate.get(k) for k in ("ready", "mode", "claude_credential_ready",
                                                        "any_provider_ready")}
 
+    gate_has_credential = (bool(agent_gate.get("any_provider_ready"))
+                           or bool(agent_gate["claude_credential_ready"]))
+    stored = await run_sync(_status_settings, not gate_has_credential)
+
     return {
         "authenticated": is_admin_authenticated or is_paired_authenticated,
         "local_access": local,
         "preview_access": preview_grant is not None,
         "auth_mode": 'local' if local else 'account',
-        "owner_linked": owner_auth.linked_binding() is not None,
+        "owner_linked": stored["owner_linked"],
         "credential_storage": owner_auth.storage_status(),
         "is_admin": is_admin_authenticated,
         "paired_client": is_paired_authenticated,
         "preference_identity": {
             "user_type": pref_identity[0], "user_id": pref_identity[1],
         } if pref_identity else None,
-        "setup_required": auth_service.is_setup_required(),
+        "setup_required": stored["setup_required"],
         "claude_authenticated": claude_authenticated,
         # "Does this install have ANY usable credential": any agent provider
         # (Claude's active mode, or an enabled model-provider row with a stored
         # credential). Kept for older clients; ``agent_gate.any_provider_ready``
         # is the same answer from the gate.
-        "has_any_credential": bool(agent_gate.get("any_provider_ready"))
-        or bool(agent_gate["claude_credential_ready"]) or _has_provider_credential_safe(),
+        "has_any_credential": gate_has_credential or stored["provider_credential"],
         # The one credential gate: ``ready`` is the license plus at least one
         # usable agent provider (``ready_providers``); when false, ``reason``
         # says why. Claude's own answer is ``claude_credential_ready``. See
@@ -502,8 +528,8 @@ async def get_auth_status(request: Request, response: Response = None):
         "claude_token_valid": claude_authenticated,
         "claude_cli": cli,
         "github_authenticated": github_authenticated,
-        "gitlab_authenticated": await run_sync(_gitlab_connected_safe),
-        "onboarding_complete": auth_service.is_onboarding_complete(),
+        "gitlab_authenticated": stored["gitlab_authenticated"],
+        "onboarding_complete": stored["onboarding_complete"],
         "username": username,
     }
 
