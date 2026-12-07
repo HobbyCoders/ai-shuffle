@@ -62,6 +62,12 @@ HARNESS_REMINDER_OPENERS = (
     "The owner declined this request:",
     # app.core.turn_scheduler.RESTART_STOP_HEADER
     "The app restarted and stopped these background tasks before they finished.",
+    # app.core.working_record.HEADER (turn_note): every live chat's title.
+    "Owner working record (",
+    # fluid.codemode.jit_delivery.HEADING: saved facts the turn's words match.
+    "# Memory for this step\n",
+    # fluid.tools.builtins.plan.render_reminder
+    "# Session plan (",
     # fluid native lane: ledger, notes, runtime facts, environment, catalog
     "Session ledger (",
     "# Harness scratch\n",
@@ -118,6 +124,32 @@ def strip_harness_reminders(text: Any) -> Any:
         return text
     kept.append(text[cursor:])
     return "".join(kept).strip()
+
+
+def _regex_literal(text: str) -> str:
+    """``text`` as a PostgreSQL ARE literal: every other character escaped."""
+    return "".join(ch if ch.isalnum() or ch in " \n" else "\\" + ch for ch in text)
+
+
+# The module rule as one PostgreSQL ARE: the first quantifier is lazy, so the
+# whole expression is (each block ends at its first line-ending close).
+_SQL_PATTERN = (
+    "(?:^|\n)" + _regex_literal(_OPEN_LINE)
+    + "(?:" + "|".join(_regex_literal(h) for h in HARNESS_REMINDER_OPENERS) + ")"
+    + ".*?" + _regex_literal(_CLOSE_LINE) + "(?=\n|$)"
+)
+
+
+def sql_strip_harness_reminders(expression: str) -> str:
+    """SQL for the text ``expression`` with harness reminder blocks removed.
+
+    For search, which matches stored transcripts in SQL: a block is replaced
+    by a space under the same rule as :func:`strip_harness_reminders`, so a
+    query cannot match (or quote) what the harness appended. ``%`` is doubled
+    for the ``%s`` parameter style the queries are executed with.
+    """
+    pattern = _SQL_PATTERN.replace("%", "%%")
+    return f"regexp_replace({expression}, $hr${pattern}$hr$, ' ', 'g')"
 
 
 def strip_harness_reminders_from_content(content: Any) -> Any:

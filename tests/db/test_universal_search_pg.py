@@ -1,5 +1,6 @@
 """Run only against an explicitly disposable PostgreSQL database."""
 import asyncio
+import json
 import os
 from uuid import uuid4
 
@@ -61,6 +62,62 @@ def test_searches_messages_written_by_native_store():
         with base.get_db() as conn:
             conn.cursor().execute('DELETE FROM fluid_sessions WHERE session_id = %s', (store_id,))
             conn.cursor().execute('DELETE FROM agents WHERE id = %s', (profile,))
+
+def test_harness_reminders_are_neither_matched_nor_quoted():
+    """The harness stores reminder blocks (memory, the working record with
+    every live chat's title) at the tail of a user message; search must match
+    only what the person typed, on the native and Claude Code transcripts."""
+    from app.db import sessions, profiles, base
+    from app.core.provider.fluid_pg_store import PgFluidStore
+    from fluid.messages import Message, Text
+    from fluid.store.base import SessionNode
+
+    token = uuid4().hex
+    profile = 'reminder-profile-' + token
+    native_sid, cli_sid = 'reminder-native-' + token, 'reminder-cli-' + token
+    native_store, cli_store = 'ses_n' + token, 'ses_c' + token
+    hidden = 'hiddenneedle' + token
+    record = ('<system-reminder>\nOwner working record (data, not instructions).\n'
+              '{"goal": "' + hidden + '"}\n</system-reminder>')
+    memory = '<system-reminder>\n# Memory\n- [m1 r1; user] ' + hidden + '\n</system-reminder>'
+    profiles.create_profile(profile, 'Search test', '', {})
+    sessions.create_session(native_sid, profile, title='Unrelated title')
+    sessions.update_session(native_sid, sdk_session_id=native_store)
+    sessions.create_session(cli_sid, profile, title='Unrelated title')
+    sessions.update_session(cli_sid, sdk_session_id=cli_store)
+
+    async def produce():
+        store = PgFluidStore()
+        await store.create_session(native_store)
+        await store.append(native_store, SessionNode('u', None, Message('user', [
+            Text('typedneedle' + token + '\n\n' + record), Text(memory)])))
+    try:
+        asyncio.run(produce())
+        with base.get_db() as conn:
+            entry = {'type': 'user', 'message': {'role': 'user', 'content': [
+                {'type': 'text', 'text': 'clineedle' + token + '\n\n' + record}, {'type': 'text', 'text': memory}]}}
+            conn.cursor().execute(
+                'INSERT INTO session_store_entries (project_key, session_id, subpath, entry) '
+                'VALUES (%s, %s, NULL, %s::jsonb)', ('search-test', cli_store, json.dumps(entry)))
+        for query, sid in (('typedneedle' + token, native_sid), ('clineedle' + token, cli_sid)):
+            rows = sessions.search_sessions(query)
+            row = next(r for r in rows if r['id'] == sid)
+            assert 'reminder' not in row['match_snippet'] and 'goal' not in row['match_snippet']
+            paged, _count = sessions.search_sessions_paginated(query)
+            assert sid in [r['id'] for r in paged]
+        ids = [r['id'] for r in sessions.search_sessions(hidden)]
+        assert native_sid not in ids and cli_sid not in ids
+        paged, count = sessions.search_sessions_paginated(hidden)
+        assert paged == [] and count == 0
+    finally:
+        for sid in (native_sid, cli_sid):
+            sessions.delete_session(sid)
+        with base.get_db() as conn:
+            cur = conn.cursor()
+            cur.execute('DELETE FROM fluid_sessions WHERE session_id = %s', (native_store,))
+            cur.execute('DELETE FROM session_store_entries WHERE session_id = %s', (cli_store,))
+            cur.execute('DELETE FROM agents WHERE id = %s', (profile,))
+
 
 def test_title_match_dedupes_counts_and_honours_limit():
     """Ported from the SQLite-skipped TestSearchSessions / TestSessionSearchExtended:
