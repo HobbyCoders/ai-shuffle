@@ -250,6 +250,17 @@ class GitBranchMixin:
             return next(iter(owners))[0], None
         return next(iter(owners))
 
+    def _remote_tracking_refs(self, working_dir: str) -> set:
+        """Every ref under ``refs/remotes/``, from one ``for-each-ref``, for a
+        branch list that hides remote rows. A failed listing reads as no refs,
+        as a failed per-ref ``rev-parse --verify`` did."""
+        result = self._run_git(
+            working_dir, ["for-each-ref", "--format=%(refname)", "refs/remotes/"], timeout=10
+        )
+        if result.returncode != 0:
+            return set()
+        return {line for line in result.stdout.splitlines() if line}
+
     def _list_branches_cli(
         self,
         working_dir: str,
@@ -279,9 +290,18 @@ class GitBranchMixin:
             # fetch refspecs (a remote's name may hold "/", and a refspec may
             # map anywhere), so the picker never guesses from the ref's path.
             remote_maps = self._remote_fetch_maps(working_dir) if include_remote else {}
+            lines = result.stdout.strip().split("\n")
+            # Which remote-tracking refs exist, for the counterpart check
+            # below: one inventory instead of a ``rev-parse`` per branch. With
+            # remote rows shown the listing above already holds every one;
+            # otherwise they are listed once, on first need.
+            remote_tracking_refs: set | None = (
+                {line.split("|", 1)[0] for line in lines if line.startswith("refs/remotes/")}
+                if include_remote else None
+            )
 
             branches = []
-            for line in result.stdout.strip().split("\n"):
+            for line in lines:
                 if not line:
                     continue
 
@@ -343,12 +363,9 @@ class GitBranchMixin:
                     # and check if the branch's own remote counterpart exists.
                     remote_name = upstream.split("/")[0] if "/" in upstream else "origin"
                     own_remote_ref = f"{remote_name}/{name}"
-                    check = self._run_git(
-                        working_dir,
-                        ["rev-parse", "--verify", "--quiet", f"refs/remotes/{own_remote_ref}"],
-                        timeout=3
-                    )
-                    if check.returncode == 0:
+                    if remote_tracking_refs is None:
+                        remote_tracking_refs = self._remote_tracking_refs(working_dir)
+                    if f"refs/remotes/{own_remote_ref}" in remote_tracking_refs:
                         # Own remote counterpart exists — compute ahead/behind
                         # against it instead of the configured upstream.
                         effective_upstream = own_remote_ref

@@ -486,6 +486,79 @@ def test_list_branches_upstreams_and_ordering(svc, tmp_path, repo):
     assert by_name["main"]["remote"] is None
 
 
+def _counted_git(svc, monkeypatch):
+    """Record the git subcommand of every call ``svc`` makes."""
+    calls = []
+    real = svc._run_git
+
+    def run_git(working_dir, args, *a, **k):
+        calls.append(args[0])
+        return real(working_dir, args, *a, **k)
+
+    monkeypatch.setattr(svc, "_run_git", run_git)
+    return calls
+
+
+def test_list_branches_counterpart_check_is_one_inventory(svc, tmp_path, repo, monkeypatch):
+    """The branch picker learns which base-tracking branches were pushed from
+    one ref inventory, not a ``rev-parse`` per branch; only a branch with a
+    real counterpart costs a ``rev-list``. Labels and counts are unchanged."""
+    make_origin(tmp_path, repo)
+    pushed, unpushed = [], []
+    for i in range(12):
+        name = f"feat-{i:02d}"
+        git(repo, "checkout", "-q", "-b", name, "--track", "origin/main")
+        commit_file(repo, f"{name}.txt", "x\n", f"work {i}")
+        if i % 2 == 0:
+            git(repo, "push", "-q", "origin", name)  # counterpart exists; upstream stays origin/main
+            commit_file(repo, f"{name}.txt", "y\n", f"unpushed {i}")
+            pushed.append(name)
+        else:
+            unpushed.append(name)
+    # #2134: a remote with a fixed-prefix refspec, and a branch tracking it.
+    up = tmp_path / "up.git"
+    git(tmp_path, "init", "-q", "--bare", str(up))
+    git(repo, "push", "-q", str(up), "main:refs/heads/releases/1.0")
+    git(repo, "remote", "add", "up", str(up))
+    git(repo, "config", "--replace-all", "remote.up.fetch", "+refs/heads/releases/*:refs/remotes/up/releases/*")
+    git(repo, "fetch", "-q", "up")
+    git(repo, "branch", "-q", "rel", "--track", "up/releases/1.0")
+    git(repo, "checkout", "-q", "main")
+    calls = _counted_git(svc, monkeypatch)
+
+    def listed(include_remote):
+        calls.clear()
+        rows = {b["name"]: b for b in svc.list_branches(str(repo), include_remote=include_remote)
+                if not b["is_remote"]}
+        return rows, sorted(calls)
+
+    for include_remote, inventory in ((True, ["config", "for-each-ref"]),
+                                      (False, ["for-each-ref", "for-each-ref"])):
+        rows, made = listed(include_remote)
+        assert made == sorted(inventory + ["rev-list"] * len(pushed)), include_remote
+        for name in pushed:
+            assert (rows[name]["upstream"], rows[name]["ahead"], rows[name]["behind"]) == (f"origin/{name}", 1, 0)
+        for name in unpushed:
+            assert (rows[name]["upstream"], rows[name]["ahead"], rows[name]["behind"]) == (None, 0, 0)
+        # No "up/rel" counterpart: unpushed, as before.
+        assert (rows["rel"]["upstream"], rows["rel"]["ahead"]) == (None, 0)
+        assert rows["main"]["upstream"] == "origin/main"
+
+    # Detached HEAD lists the same branches at the same cost, none current.
+    git(repo, "checkout", "-q", "--detach", "HEAD")
+    rows, made = listed(False)
+    assert made == sorted(["for-each-ref", "for-each-ref"] + ["rev-list"] * len(pushed))
+    assert not any(b["is_current"] for b in rows.values())
+
+    # An unborn repository has nothing to inventory.
+    empty = tmp_path / "unborn"
+    empty.mkdir()
+    git(empty, "init", "-q", "-b", "main")
+    calls.clear()
+    assert svc.list_branches(str(empty)) == []
+    assert sorted(calls) == ["config", "for-each-ref"]
+
+
 def add_nested_remote(repo, name, url):
     """Configure remote ``name`` as ``git remote add`` would, writing the config
     directly. Newer Git's ``git remote add`` refuses a name nested under an
