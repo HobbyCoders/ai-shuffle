@@ -6,6 +6,7 @@
 	 */
 	import { onMount } from 'svelte';
 	import { ExternalLink, RefreshCw } from 'lucide-svelte';
+	import { getErrorMessage } from '$lib/api/client';
 	import { providers } from '$lib/stores/providers.svelte';
 	import { remainingFromUsedPct, windowLabel, windowRolledOver } from '$lib/stores/rate-limit';
 	import RowGroup from '../../rows/RowGroup.svelte';
@@ -16,18 +17,22 @@
 	let { rowId }: { rowId: string } = $props();
 
 	let busy = $state(false);
+	let error = $state('');
 	let now = $state(Date.now());
 	let destroyed = false;
 
 	async function refresh() {
 		busy = true;
+		error = '';
 		try {
-			await providers.loadUsage(true);
+			await providers.readUsage(true);
 			const deadline = Date.now() + 30_000;
 			while (!destroyed && providers.current.usage?.provider_refreshing && Date.now() < deadline) {
 				await new Promise((r) => setTimeout(r, 1_000));
-				await providers.loadUsage();
+				await providers.readUsage();
 			}
+		} catch (e) {
+			if (!destroyed) error = `Refresh failed: ${getErrorMessage(e)}`;
 		} finally {
 			busy = false;
 		}
@@ -84,3 +89,4 @@
 	{/if}
 	<button type="button" class="st-btn" disabled={busy} onclick={refresh}><RefreshCw />{busy ? 'Reading' : 'Refresh'}</button>
 </div>
+{#if error}<p class="pv-msg err" role="alert">{error}</p>{/if}

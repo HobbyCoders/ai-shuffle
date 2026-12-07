@@ -647,13 +647,18 @@ export const providers = {
 	/** Subscription windows, credits and balances; the reading, or null. Never throws. */
 	async loadUsage(refresh = false): Promise<UsageLimitsSnapshot | null> {
 		try {
-			const usage = await getUsageLimits(refresh);
-			_update((s) => ({ ...s, usage }));
-			return usage;
+			return await providers.readUsage(refresh);
 		} catch {
 			// Optional detail: Settings > Usage says "Not reported yet".
 			return null;
 		}
+	},
+
+	/** As loadUsage, but throws on failure, for a Refresh the user clicked and must hear about. */
+	async readUsage(refresh = false): Promise<UsageLimitsSnapshot> {
+		const usage = await getUsageLimits(refresh);
+		_update((s) => ({ ...s, usage }));
+		return usage;
 	},
 
 	/** Reset the whole store (test/teardown helper). */
