@@ -257,6 +257,67 @@ def test_a_plugin_a_catalog_free_source_does_not_list_is_a_permanent_miss(svc):
     assert str(raised.value) == "Plugin not found in marketplace: unslop"
 
 
+def test_a_project_install_of_an_unlisted_plugin_is_the_same_permanent_miss(svc, tmp_path):
+    """Installing to a project reports the same typed miss as the user-scope install."""
+    from app.core.plugin_install import PluginNotInMarketplace
+
+    clone = _register_marketplace(svc, "community")
+    (clone / "SKILL.md").write_text("---\nname: unslop\ndescription: x\n---\n", encoding="utf-8")
+    _commit(clone)
+    project = tmp_path / "proj"
+    project.mkdir()
+    with pytest.raises(PluginNotInMarketplace) as raised:
+        PluginService(project_dir=project).install_plugin_to_project("unslop@community", PluginScope.LOCAL)
+    assert (raised.value.marketplace_id, raised.value.listed) == ("community", ())
+    assert str(raised.value) == "Plugin not found in marketplace: unslop"
+    assert not (project / ".fluid" / "plugins").exists()  # refused before anything is written
+
+
+def test_a_project_install_after_a_failed_refresh_is_not_a_permanent_miss(svc, tmp_path):
+    from app.core.plugin_install import PluginNotInMarketplace
+
+    clone = _register_marketplace(svc, "community")
+    (clone / "SKILL.md").write_text("---\nname: unslop\ndescription: x\n---\n", encoding="utf-8")
+    _commit(clone)
+    data = svc._read_json_file(svc.MARKETPLACES_FILE, {})
+    data["community"]["syncError"] = "the download failed; check your connection and source URL"
+    svc._write_json_file(svc.MARKETPLACES_FILE, data)
+    project = tmp_path / "proj"
+    project.mkdir()
+    with pytest.raises(ValueError, match="Plugin not found in marketplace") as raised:
+        PluginService(project_dir=project).install_plugin_to_project("unslop@community", PluginScope.LOCAL)
+    assert not isinstance(raised.value, PluginNotInMarketplace)
+
+
+def test_auto_update_leaves_alone_a_plugin_its_marketplace_stopped_listing(svc, monkeypatch):
+    """Scheduled updates never retry a plugin the catalog no longer lists (the sync path's root cause)."""
+    from app.core.plugin_models import AutoUpdateSettings
+
+    clone = _register_marketplace(svc, "community")
+    (clone / "unslop" / ".claude-plugin").mkdir(parents=True)
+    (clone / "unslop" / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": "unslop", "version": "1.0.0"}), encoding="utf-8")
+    _write_skill(clone / "unslop" / "skills", "unslop")
+    catalog = clone / ".claude-plugin" / "marketplace.json"
+    catalog.parent.mkdir()
+    catalog.write_text(json.dumps({"name": "community", "plugins": [{"name": "unslop", "source": "./unslop"}]}),
+                       encoding="utf-8")
+    _commit(clone)
+    svc.install_plugin("unslop@community")
+    catalog.write_text(json.dumps({"name": "community", "plugins": []}), encoding="utf-8")
+    _write_skill(clone / "unslop" / "skills", "unslop", "Changed upstream")
+
+    attempts = []
+    monkeypatch.setattr(svc, "sync_all_marketplaces", lambda: {"community": True})
+    monkeypatch.setattr(svc, "update_plugin", lambda plugin_id, **kw: attempts.append(plugin_id))
+    svc.save_auto_update_settings(AutoUpdateSettings(
+        enabled=True, auto_sync_marketplaces=True, auto_update_plugins=True,
+    ))
+    summary = svc.run_auto_update()
+    assert attempts == []
+    assert (summary["errors"], summary["updates_available"], summary["updated_plugins"]) == ([], [], [])
+
+
 def _commit(repo: Path) -> None:
     git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com"]
     subprocess.run([*git, "init", "-q"], check=True)

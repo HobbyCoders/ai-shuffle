@@ -1023,7 +1023,11 @@ def install_plugin_to_project(svc, plugin_id: str, scope: PluginScope = PluginSc
     # Look up plugin in marketplace.json
     entry = svc._find_plugin_in_manifest(marketplace_id, plugin_name)
     if not entry:
-        raise ValueError(f"Plugin not found in marketplace: {plugin_name}")
+        # Same rule as install_plugin: typed only when the listing is certain.
+        listed = _confirmed_listing(marketplaces[marketplace_id], mp_path, plugin_name)
+        if listed is None:
+            raise ValueError(f"Plugin not found in marketplace: {plugin_name}")
+        raise PluginNotInMarketplace(plugin_name, marketplace_id, listed)
 
     source = entry.get("source", "")
     manifest = svc._get_marketplace_manifest(mp_path)
