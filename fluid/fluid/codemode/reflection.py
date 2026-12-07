@@ -132,7 +132,7 @@ def reflection_mode() -> bool:
 _CODE_RE = re.compile(r"```.*?```|`[^`\n]*`", re.DOTALL)
 _REMEMBER_RE = re.compile(
     r"\b(?:remember\s+(?:this|that|it|to)|don'?t\s+forget|do\s+not\s+forget"
-    r"|keep\s+(?:this|that|it\s+)?in\s+mind|make\s+a\s+note|note\s+(?:this|that)\s+(?:down|for)"
+    r"|keep\s+(?:(?:this|that|it)\s+)?in\s+mind|make\s+a\s+note|note\s+(?:this|that)\s+(?:down|for)"
     r"|for\s+future\s+reference)\b",
     re.IGNORECASE,
 )
@@ -147,6 +147,30 @@ _CORRECTION_RE = re.compile(
 
 def _user_text(entry: dict) -> str:
     return _CODE_RE.sub(" ", str(entry.get("text") or ""))[:4_000]
+
+
+def actionable_user_entry(entry: Any, *, replied: bool = False) -> str | None:
+    """Why :func:`gate` would act on this user line, or None: ``frustration``
+    (a turn stamped as frustrated), ``remember`` (a request to remember) or,
+    only when ``replied`` (an assistant reply of the same chat comes before
+    it, as the gate requires), ``correction``. The journal's backlog reap
+    drops these lines last (``skills.journal_drop_tier``)."""
+    if not isinstance(entry, dict) or entry.get("kind") != "user":
+        return None
+    if entry.get("frustration"):
+        return "frustration"
+    if _REMEMBER_RE.search(_user_text(entry)):
+        return "remember"
+    if replied and reads_as_correction(entry):
+        return "correction"
+    return None
+
+
+def reads_as_correction(entry: Any) -> bool:
+    """A user line that corrects or redirects the agent, whatever else it
+    says; :func:`gate` counts it only after a reply."""
+    return (isinstance(entry, dict) and entry.get("kind") == "user"
+            and bool(_CORRECTION_RE.search(_user_text(entry))))
 
 
 def gate(entries: Iterable[dict], *, continued: bool = False) -> list[str]:

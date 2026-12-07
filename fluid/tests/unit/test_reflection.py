@@ -104,6 +104,8 @@ def test_gate_needs_a_signal_and_makes_no_call_without_one():
     assert reflection.gate([{"kind": "user", "text": "fix it"}, {"kind": "assistant", "text": "ok"},
                             {"kind": "user", "text": "No, that's wrong, use the other file"}]) == ["correction"]
     assert reflection.gate([{"kind": "user", "text": "Remember this: the staging box is 192.168.1.20"}]) == ["remember"]
+    for phrase in ("Keep this in mind", "keep that in mind", "Keep it in mind", "keep in mind"):
+        assert reflection.gate([{"kind": "user", "text": f"{phrase}: builds use pnpm"}]) == ["remember"], phrase
     assert reflection.gate([{"kind": "user", "text": "ugh", "frustration": "profanity"}]) == ["frustration"]
     friction = {"kind": "friction", "signal": "repeat_work", "name": "Read", "text": "Read twice"}
     assert reflection.gate([friction]) == []
