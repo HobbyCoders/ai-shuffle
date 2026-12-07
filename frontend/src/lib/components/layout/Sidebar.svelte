@@ -91,6 +91,7 @@
 		projects,
 		clusterProjects,
 		projectCatalogReady,
+		clusterCatalogIncomplete,
 		sessionsHasMore,
 		settledTotal
 	} from '$lib/stores/app-data.svelte';
@@ -269,9 +270,10 @@
 	// Every session, with or without a project, is listed together. This is
 	// the one place rows are excluded (hidden rows): the
 	// filter options, `rows`, the three groups and the PR-branch fetch set all
-	// derive from `sidebarSessions`.
+	// derive from `sidebarSessions`. A catalog that left out a slow worker
+	// cannot prove another worker's project removed.
 	const sidebarSessions = $derived(
-		$sessions.filter((s) => isVisibleSidebarSession(s, liveKeys))
+		$sessions.filter((s) => isVisibleSidebarSession(s, liveKeys, $clusterCatalogIncomplete))
 	);
 
 	// A row's right-click menu. It reads the live row, so a chat deleted or

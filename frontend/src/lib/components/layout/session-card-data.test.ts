@@ -192,6 +192,18 @@ describe('isRemovedProjectSession', () => {
 			project_v2_id: 'pv2-gone', origin: 'git:gone.git' }), liveProjectKeys([], []))).toBe(true);
 	});
 
+	// A catalog that left out a slow worker cannot prove a peer's project gone;
+	// this worker's own chats still follow its complete local list.
+	it('keeps a remote chat but not a local one while the cluster catalog is incomplete', () => {
+		const empty = liveProjectKeys([], []);
+		const remote = session({ is_remote: true, project_id: 'peer-1', project_v2_id: 'pv2-peer', origin: 'git:peer.git' });
+		expect(isRemovedProjectSession(remote, empty, true)).toBe(false);
+		expect(isRemovedProjectSession(remote, empty, false)).toBe(true);
+		expect(isRemovedProjectSession(session({ project_id: 'deleted-1', origin: 'git:gone.git' }), empty, true)).toBe(true);
+		expect(isVisibleSidebarSession({ ...remote, device_name: '' }, empty, true)).toBe(false);
+		expect(isVisibleSidebarSession({ ...remote, hidden: true }, empty, true)).toBe(false);
+	});
+
 	it('hides a chat whose project is gone from both catalogs', () => {
 		expect(isRemovedProjectSession(session({
 			project_id: 'deleted-1',
