@@ -159,6 +159,27 @@ describe('status', () => {
 		await fireEvent.click(getByRole('button', { name: 'Try again' }));
 		await waitFor(() => expect(getByText('Launch bonus')).toBeTruthy());
 	});
+
+	it('a retry that loads takes the failure out of the live region', async () => {
+		mocks.get.mockRejectedValueOnce(new Error('Connection lost')).mockResolvedValueOnce(status());
+		const { getByText, getByRole, container } = mount();
+		const live = () => container.querySelector('[aria-live="polite"]')?.textContent ?? '';
+		await waitFor(() => expect(live()).toBe('Claude resets could not be loaded. Connection lost'));
+		await fireEvent.click(getByRole('button', { name: 'Try again' }));
+		await waitFor(() => expect(getByText('Launch bonus')).toBeTruthy());
+		expect(live()).toBe('');
+	});
+
+	it('a second failure with the same message is announced again', async () => {
+		mocks.get.mockRejectedValue(new Error('Connection lost'));
+		const resets = new ClaudeResets();
+		await resets.load();
+		const retry = resets.load();
+		// Cleared while the retry runs, so the region changes when it fails again.
+		expect(resets.liveMessage).toBe('');
+		await retry;
+		expect(resets.liveMessage).toBe('Claude resets could not be loaded. Connection lost');
+	});
 });
 
 describe('weekly', () => {
@@ -172,7 +193,7 @@ describe('weekly', () => {
 			weekly_resets_at: null,
 			cooldown_until: null
 		});
-		const { getByRole, getByText, getAllByText } = mount();
+		const { getByRole, getByText, getAllByText, container } = mount();
 		await waitFor(() => expect(getByRole('button', { name: 'Use' })).toBeTruthy());
 		await fireEvent.click(getByRole('button', { name: 'Use' }));
 		expect(getByText('Can’t be undone')).toBeTruthy();
@@ -180,8 +201,12 @@ describe('weekly', () => {
 		await fireEvent.click(getByRole('button', { name: 'Use' }));
 		await waitFor(() => expect(getAllByText('Weekly limit reset. 1 reset left.').length).toBeGreaterThan(0));
 		expect(mocks.weekly).toHaveBeenCalledWith({ grant_id: 'launch', idempotency_key: 'uuid-1' });
-		expect(mocks.get).toHaveBeenCalledTimes(2);
+		await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
 		expect(mocks.loadUsage).toHaveBeenCalledOnce();
+		// The re-read after the claim has finished and left the outcome in the live region.
+		await mocks.get.mock.results[1].value;
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(container.querySelector('[aria-live="polite"]')?.textContent).toBe('Weekly limit reset. 1 reset left.');
 	});
 
 	it('the armed confirm names the account the resets were read for', async () => {
@@ -416,6 +441,21 @@ describe('5-hour', () => {
 		await fireEvent.click(getByRole('button', { name: 'Reset' }));
 		await waitFor(() => expect(getByRole('alert').textContent).toContain('Run a Claude turn'));
 		expect(mocks.loadUsage).not.toHaveBeenCalled();
+	});
+
+	it('opening the confirm again after a failed claim takes the failure out of the live region', async () => {
+		mocks.get.mockResolvedValue(status());
+		mocks.session.mockRejectedValue(new Error('Connection lost'));
+		const { getByRole, queryByRole, container } = mount();
+		const live = () => container.querySelector('[aria-live="polite"]')?.textContent ?? '';
+		await waitFor(() => expect(getByRole('button', { name: 'Reset' })).toBeTruthy());
+		await fireEvent.click(getByRole('button', { name: 'Reset' }));
+		await fireEvent.click(getByRole('button', { name: 'Reset' }));
+		await waitFor(() => expect(live()).toBe('The reset could not be used. Connection lost'));
+		// The alert goes when the row is armed again; the live text goes with it.
+		await fireEvent.click(getByRole('button', { name: 'Reset' }));
+		expect(queryByRole('alert')).toBeNull();
+		expect(live()).toBe('');
 	});
 });
 

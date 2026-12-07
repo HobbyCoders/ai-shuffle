@@ -145,6 +145,19 @@ export class ClaudeResets {
 	 */
 	#pending = new SvelteMap<string, string>();
 
+	/**
+	 * The live text of the load error and the claim error shown now. Clearing
+	 * an error takes its text out of the live region too, so a screen reader
+	 * does not find a failure the page no longer shows (and a repeat of the
+	 * same failure changes the region again, so it is announced again).
+	 */
+	#loadFailure = '';
+	#claimFailure = '';
+
+	#unsay(failure: string): void {
+		if (failure && this.liveMessage === failure) this.liveMessage = '';
+	}
+
 	get weekly(): ClaudeWeeklyResets | null {
 		return this.status?.weekly ?? null;
 	}
@@ -235,6 +248,7 @@ export class ClaudeResets {
 		if (this.busy || this.loading) return;
 		this.loading = true;
 		this.loadError = null;
+		this.#unsay(this.#loadFailure);
 		try {
 			const listed = this.hasLoaded;
 			const before = this.accountKey;
@@ -247,11 +261,12 @@ export class ClaudeResets {
 				this.armed = null;
 				this.#pending.clear();
 				this.claimError = null;
+				this.#unsay(this.#claimFailure);
 				this.outcomeMessage = null;
 			}
 		} catch (error) {
 			this.loadError = getErrorMessage(error);
-			this.liveMessage = `Claude resets could not be loaded. ${this.loadError}`;
+			this.liveMessage = this.#loadFailure = `Claude resets could not be loaded. ${this.loadError}`;
 		} finally {
 			this.loading = false;
 		}
@@ -266,6 +281,7 @@ export class ClaudeResets {
 		if (this.busy) return;
 		this.armed = id;
 		this.claimError = null;
+		this.#unsay(this.#claimFailure);
 	}
 
 	cancel(id: string): void {
@@ -273,6 +289,7 @@ export class ClaudeResets {
 		if (this.armed === id) this.armed = null;
 		this.#pending.delete(id);
 		this.claimError = null;
+		this.#unsay(this.#claimFailure);
 	}
 
 	async useWeekly(grantId: string): Promise<void> {
@@ -305,7 +322,7 @@ export class ClaudeResets {
 			this.armed = null;
 		} catch (error) {
 			this.claimError = getErrorMessage(error);
-			this.liveMessage = `The reset could not be used. ${this.claimError}`;
+			this.liveMessage = this.#claimFailure = `The reset could not be used. ${this.claimError}`;
 			return;
 		} finally {
 			this.claiming = null;
