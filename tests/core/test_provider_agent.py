@@ -1651,13 +1651,11 @@ class TestWorkerWakesItsCaller:
         assert frame["summary"].startswith("worker failed")
         assert "provider blew up" in frame["summary"]
 
-    @pytest.mark.parametrize("when", ["before-submit", "during-submit"])
     def test_a_stop_after_registration_keeps_the_first_turn_from_running(
-        self, dispatch_env, monkeypatch, when
+        self, dispatch_env, monkeypatch
     ):
         """The card Stop finds the registered worker before its first turn is
-        submitted, or while the submit is in flight, and kills no live turn:
-        the dispatch must still end without that turn running."""
+        submitted and kills no live turn: the dispatch must not submit it."""
         from app.core import provider_agent_supervisor as sup
         from app.core import turn_manager as tm_mod
         from app.core.provider_agent_feed import WorkerFeed
@@ -1672,12 +1670,9 @@ class TestWorkerWakesItsCaller:
 
         async def started(feed):
             await real_started(feed)
-            if when == "before-submit":
-                await stop(feed.worker_session_id)
+            await stop(feed.worker_session_id)
 
         async def submit(session_id, source, **kwargs):
-            if when == "during-submit":
-                await stop(session_id)
             events.append("submitted")
             return "turn-1"
 
@@ -1695,31 +1690,30 @@ class TestWorkerWakesItsCaller:
 
         assert [s["ok"] for s in stops] == [True]
         assert outcome.killed and not outcome.ok
-        # No turn was submitted, or the one submitted was killed after it.
-        expected = ["killed"] if when == "before-submit" else ["killed", "submitted", "killed"]
-        assert events == expected
+        assert events == ["killed"]  # The Stop's own kill; no turn submitted.
         assert waited == []  # Nothing ever waited on a running worker turn.
         assert task_registry.get_task("parent-1", outcome.session_id)["status"] == "killed"
         assert dispatch_env.wakes == []
         assert sup.get_worker("parent-1", outcome.session_id) is None
         task_registry.clear_session("parent-1")
 
-    def test_a_stop_during_the_real_first_insert_never_lets_the_turn_start(
+    def test_a_stop_during_the_real_first_insert_waits_for_it_then_kills_the_turn(
         self, dispatch_env, monkeypatch
     ):
-        """The real insert is held while the card Stop runs and returns, then
-        released. With the real scheduler kick wired, the queued turn must be
-        retired, never claimed."""
+        """The card Stop lands while the real insert is held. It must not return
+        until the insert commits. The real claim pass then runs on the committed
+        row before submit returns, and the Stop still leaves the turn dead."""
         import threading
-        from unittest.mock import AsyncMock
-        from app.core import session_runtime, turn_scheduler
+        from app.core import provider_agent_supervisor as sup
+        from app.core import session_runtime, turn_claim, turn_scheduler
         from app.core import turn_manager as tm_mod
+        from app.core.config import settings
         from app.core.query_engine import stop_session_task
         from app.core.task_registry import task_registry
         from app.db import turns as turns_db
 
         inserting, release = threading.Event(), threading.Event()
-        real_blocking, stops, submitted = tm_mod._submit_blocking, [], []
+        real_blocking, seen, stop = tm_mod._submit_blocking, {}, []
 
         def blocking(*args, **kwargs):
             inserting.set()
@@ -1729,25 +1723,39 @@ class TestWorkerWakesItsCaller:
         async def submit(session_id, source, **kwargs):
             insert = asyncio.ensure_future(_real_submit_async(session_id, source, **kwargs))
             await asyncio.to_thread(inserting.wait, 5)
-            stops.append(await stop_session_task("parent-1", session_id))
+            stop.append(asyncio.ensure_future(stop_session_task("parent-1", session_id)))
+            await asyncio.wait(stop, timeout=0.5)
+            seen["stopped before the insert"] = stop[0].done()
+            assert sup.get_worker("parent-1", session_id).torn_down
             release.set()
-            submitted.append(await insert)
+            seen["turn"] = await insert
+            seen["claimed"] = await turn_claim.claim_once()
             await asyncio.gather(*turn_scheduler._kick_tasks)
-            return submitted[-1]
+            return seen["turn"]
 
-        execute = AsyncMock(return_value="completed")
+        async def execute(row):  # The scheduler's claim: the guarded start.
+            seen["started"] = turns_db.start_turn(row["id"], None, "runner-1") is not None
+
+        async def run():
+            outcome = await pa.dispatch_worker(
+                parent_session_id="parent-1", profile_id="default", provider_id="prov-openai",
+                model_id="gpt-5.5", prompt="do the thing", background=True,
+            )
+            return outcome, await stop[0]
+
+        monkeypatch.setattr(type(settings), "effective_instance_id", property(lambda self: "runner-1"))
         monkeypatch.setattr(tm_mod, "_submit_blocking", blocking)
         monkeypatch.setattr(tm_mod, "submit_async", submit)
         monkeypatch.setattr(tm_mod, "_kick_hook", turn_scheduler.kick)
         monkeypatch.setattr(session_runtime, "execute", execute)
 
-        outcome = _dispatch_bg()
+        outcome, stopped = asyncio.run(run())
 
-        assert [s["ok"] for s in stops] == [True]
-        assert outcome.killed and not outcome.ok
-        turn = turns_db.get_turn(submitted[0])
-        assert (turn["state"], turn["stop_reason"]) == ("aborted", "removed_from_queue")
-        execute.assert_not_awaited()
+        assert seen["stopped before the insert"] is False
+        # The claim pass found the committed row and started it; Stop killed it.
+        assert seen["claimed"] == 1 and seen["started"]
+        assert stopped["ok"] and outcome.killed and not outcome.ok
+        assert turns_db.get_turn(seen["turn"])["state"] not in ("queued", "running"), seen
         task_registry.clear_session("parent-1")
 
     def test_an_unstopped_first_turn_is_kicked_once_after_its_submit(

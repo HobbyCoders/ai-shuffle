@@ -3253,28 +3253,32 @@ async def _dispatch_worker(
         # Emit the card BEFORE the turn is submitted so a submit failure still
         # renders as a failed worker rather than as silence.
         await feed.started()
-        worker_turn_id = None if supervised.torn_down else await turn_manager.submit_async(
-            worker_session_id,
-            WORKER_TURN_SOURCE,
-            prompt=prompt,
-            profile_id=profile_id,
-            project_id=project_id,
-            worktree_id=worktree_id,
-            overrides=overrides,
-            explicit_permission=True,
-            # SessionRuntime runs the turn as the payload's principal; with
-            # none it runs as the key that owns the worker session (walking
-            # worker parents, ``api_user_scope.turn_api_user_id``), and only as
-            # the owner when no key owns it. Stamped explicitly anyway, so the
-            # worker never depends on that fallback.
-            payload=worker_payload or None,
-            # Unkicked, so a Stop that lands during the insert can retire it.
-            no_kick=True,
-        )
+        # A Stop during the insert waits on this, then kills the turn it finds.
+        submitting = supervised.first_submit = asyncio.get_running_loop().create_future()
+        try:
+            worker_turn_id = None if supervised.torn_down else await turn_manager.submit_async(
+                worker_session_id,
+                WORKER_TURN_SOURCE,
+                prompt=prompt,
+                profile_id=profile_id,
+                project_id=project_id,
+                worktree_id=worktree_id,
+                overrides=overrides,
+                explicit_permission=True,
+                # SessionRuntime runs the turn as the payload's principal; with
+                # none it runs as the key that owns the worker session (walking
+                # worker parents, ``api_user_scope.turn_api_user_id``), and only
+                # as the owner when no key owns it. Stamped explicitly anyway, so
+                # the worker never depends on that fallback.
+                payload=worker_payload or None,
+                no_kick=True,  # Kicked below, only if no Stop came first.
+            )
+        finally:
+            submitting.set_result(None)
         if supervised.torn_down:
-            # Stopped before or during the submit, so that Stop found no turn
-            # to kill. Removal and the scheduler's claim are both guarded on
-            # ``queued``; only if something else claimed it is it interrupted.
+            # Stopped before or during the submit. Teardown kills the turn
+            # once the insert commits; this covers a teardown whose wait for
+            # it timed out. Both kills are guarded, so they never double up.
             if worker_turn_id and await asyncio.to_thread(
                     turn_manager.remove_queued, worker_turn_id) is None:
                 reason = supervised.torn_down_reason or "stopped"
