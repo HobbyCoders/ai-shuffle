@@ -156,6 +156,17 @@ class TestProjectPlugins:
         assert r.status_code == 400
         assert r.json()["detail"] == detail
 
+    def test_install_of_a_plugin_the_marketplace_does_not_list_is_400(self, client, project, monkeypatch):
+        from app.core import plugin_service
+        from app.core.plugin_install import PluginNotInMarketplace
+
+        def unlisted(self, plugin_id, scope):
+            raise PluginNotInMarketplace("p", "mk", ["other"])
+
+        monkeypatch.setattr(plugin_service.PluginService, "install_plugin_to_project", unlisted)
+        r = client.post(f"/api/v1/projects/{PID}/plugins/install", json={"plugin_id": "p@mk"})
+        assert (r.status_code, r.json()["detail"]) == (400, "Plugin not found in marketplace: p")
+
 
     def test_install_returns_the_installed_plugin(self, client, project, monkeypatch):
         from app.core import plugin_service

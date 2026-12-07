@@ -106,13 +106,14 @@ def _confirmed_listing(mp_data: Dict[str, Any], mp_path: Path, plugin_name: str)
     """The plugin names the marketplace certainly lists, or ``None`` if that is unsure.
 
     Unsure (an ordinary miss, retried soon): the last refresh failed or the
-    source is being removed; a git checkout lacks a catalog its current
+    source is being removed; its folder is missing (a moved or unmounted
+    local folder); a git checkout lacks a catalog its current
     commit carries (an incomplete download), or is not a git checkout at all
     (only a local folder or a Claude-managed copy is read as it is); a
     Claude-managed copy has no catalog; the catalog in use cannot be read or its ``plugins`` is not a list; or it
     lists the plugin with a source this install cannot use.
     """
-    if mp_data.get("syncError") or mp_data.get("removing"):
+    if mp_data.get("syncError") or mp_data.get("removing") or not mp_path.is_dir():
         return None
     claude_copy = (mp_path / ".gcs-sha").is_file()
     if (mp_data.get("source") or {}).get("source") != "directory" and not claude_copy:
@@ -1023,7 +1024,11 @@ def install_plugin_to_project(svc, plugin_id: str, scope: PluginScope = PluginSc
     # Look up plugin in marketplace.json
     entry = svc._find_plugin_in_manifest(marketplace_id, plugin_name)
     if not entry:
-        raise ValueError(f"Plugin not found in marketplace: {plugin_name}")
+        # Same rule as install_plugin: typed only when the listing is certain.
+        listed = _confirmed_listing(marketplaces[marketplace_id], mp_path, plugin_name)
+        if listed is None:
+            raise ValueError(f"Plugin not found in marketplace: {plugin_name}")
+        raise PluginNotInMarketplace(plugin_name, marketplace_id, listed)
 
     source = entry.get("source", "")
     manifest = svc._get_marketplace_manifest(mp_path)
