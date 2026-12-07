@@ -230,6 +230,34 @@ def test_a_plugin_its_marketplace_does_not_list_is_reported_once_not_retried_hou
         monkeypatch.setattr(plugins_sync, "_retry", {})
         plugins_sync.reconcile_missing()
         assert reported()[0] == 2 and len(reported()[1]) == 2
+        # ...and changes back: that listing was already reported.
+        listing["names"] = ()
+        monkeypatch.setattr(plugins_sync, "_retry", {})
+        plugins_sync.reconcile_missing()
+        assert reported()[0] == 2 and len(reported()[1]) == 2
+
+
+def test_an_unlisted_plugin_is_reported_again_when_the_bell_item_was_not_saved(workers, monkeypatch):
+    from app.core.plugin_install import PluginNotInMarketplace
+    from app.db import notifications
+
+    a_service = Service([FakePlugin(PID, "2.3.0")], [mp("community", URL)])
+    b_service = Service([], [mp("community", URL)])
+
+    def install(plugin_id, scope="user", enable=True):
+        raise PluginNotInMarketplace(plugin_id.partition("@")[0], "community", ())
+
+    b_service.install_plugin = install
+    _, b, _ = network(workers, monkeypatch, a_service, b_service)
+    with b.active():
+        with monkeypatch.context() as patched:
+            patched.setattr(notifications, "create_notification",
+                            lambda *a, **k: (_ for _ in ()).throw(RuntimeError("database busy")))
+            plugins_sync.reconcile_missing()
+        assert b.sql("SELECT id FROM notifications WHERE category = 'plugin_sync'") == []
+        monkeypatch.setattr(plugins_sync, "_retry", {})  # a restart, or the long backoff has passed
+        plugins_sync.reconcile_missing()
+        assert len(b.sql("SELECT id FROM notifications WHERE category = 'plugin_sync'")) == 1
 
 
 def test_a_temporary_install_failure_still_retries_soon(workers, monkeypatch):

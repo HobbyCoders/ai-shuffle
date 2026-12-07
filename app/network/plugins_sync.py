@@ -68,9 +68,11 @@ _reconcile_again = False
 # a received change still waiting to be applied, and the scan leaves it alone.
 # Set wherever sync itself changes a plugin; never by the owner's own toggle.
 _SYNCED_PREFIX = "network_plugin_synced:"
-# The marketplace listing (a fingerprint) a plugin was last found missing from
-# here, so the owner hears about it once per listing, not once per restart.
+# The marketplace listings (fingerprints) a plugin was found missing from here
+# and the owner was told about, so each listing is reported once, not once per
+# restart. Only the latest few are kept.
 _UNLISTED_PREFIX = "network_plugin_unlisted:"
+_UNLISTED_KEPT = 16
 _resumed = False  # received changes a restart cut off are applied once per process
 
 
@@ -492,27 +494,39 @@ def _note_unlisted(plugin_id: str, exc: BaseException) -> bool:
         _retry[plugin_id] = (failures, time.monotonic() + _RETRY_MAX_SECONDS)
     listing = json.dumps([exc.marketplace_id, list(exc.listed)])
     fingerprint = hashlib.sha256(listing.encode()).hexdigest()[:16]
+    key = _UNLISTED_PREFIX + plugin_id
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT value FROM system_settings WHERE key = %s", (_UNLISTED_PREFIX + plugin_id,))
+        cursor.execute("SELECT value FROM system_settings WHERE key = %s", (key,))
         row = cursor.fetchone()
-        if row and row["value"] == fingerprint:
-            logger.debug("%s is still not listed in marketplace %s here", plugin_id, exc.marketplace_id)
-            return True
-        cursor.execute("""INSERT INTO system_settings (key, value, updated_at) VALUES (%s, %s, NOW())
-                          ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()""",
-                       (_UNLISTED_PREFIX + plugin_id, fingerprint))
+    try:
+        seen = json.loads(row["value"]) if row else []
+    except (TypeError, ValueError):
+        seen = []
+    seen = [fp for fp in seen if isinstance(fp, str)] if isinstance(seen, list) else []
+    if fingerprint in seen:
+        logger.debug("%s is still not listed in marketplace %s here", plugin_id, exc.marketplace_id)
+        return True
     message = (f"{plugin_id} is installed on another of your workers, but the plugin marketplace "
                f"\"{exc.marketplace_id}\" on this worker does not list it, so it cannot be installed here. "
                "Reinstall it from a marketplace that has it, or uninstall it on the other worker.")
     logger.warning("%s", message)
     try:
         from app.db import notifications
+        # Idempotent on the id, so a retry after a lost receipt adds no second item.
         notifications.create_notification(
             "admin", notification_id=f"plugin-unlisted-{plugin_id}-{fingerprint}", severity="warning",
             category="plugin_sync", title="A plugin could not be installed on this worker", message=message)
-    except Exception:  # noqa: BLE001 — the bell is best effort; the log line stands
-        logger.debug("Plugin sync notification failed for %s", plugin_id, exc_info=True)
+    except Exception:  # noqa: BLE001 — no receipt, so the next attempt tells the owner again
+        logger.warning("Could not add the plugin sync notification for %s", plugin_id, exc_info=True)
+        return True
+    # Every listing already reported (the latest few), so a listing that comes
+    # back after a change is not reported twice.
+    seen = (seen + [fingerprint])[-_UNLISTED_KEPT:]
+    with get_db() as conn:
+        conn.cursor().execute("""INSERT INTO system_settings (key, value, updated_at) VALUES (%s, %s, NOW())
+                                 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()""",
+                              (key, json.dumps(seen)))
     return True
 
 

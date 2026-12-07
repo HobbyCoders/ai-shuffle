@@ -7,7 +7,9 @@ plugin so it appears in the Available tab, installs, and its skills surface as
 `/<repo>:<skill>` in chat.
 """
 
+import json
 import os
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -247,8 +249,63 @@ def test_a_plugin_a_catalog_free_source_does_not_list_is_a_permanent_miss(svc):
 
     clone = _register_marketplace(svc, "community")
     (clone / "SKILL.md").write_text("---\nname: unslop\ndescription: x\n---\n", encoding="utf-8")
+    _commit(clone)
     with pytest.raises(PluginNotInMarketplace) as raised:
         svc.install_plugin("unslop@community")
     assert isinstance(raised.value, ValueError)  # callers that catch ValueError keep working
     assert (raised.value.marketplace_id, raised.value.listed) == ("community", ())
     assert str(raised.value) == "Plugin not found in marketplace: unslop"
+
+
+def _commit(repo: Path) -> None:
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "x"], check=True)
+
+
+def _unsure_miss(svc, plugin_id: str) -> None:
+    """A plain miss (retried soon), not a confirmed permanent one."""
+    from app.core.plugin_install import PluginNotInMarketplace
+
+    with pytest.raises(ValueError, match="Plugin not found in marketplace") as raised:
+        svc.install_plugin(plugin_id)
+    assert not isinstance(raised.value, PluginNotInMarketplace)
+
+
+def test_an_unreadable_catalog_is_not_a_permanent_miss(svc):
+    clone = _register_marketplace(svc, "community")
+    (clone / ".claude-plugin").mkdir()
+    (clone / ".claude-plugin" / "marketplace.json").write_text('{"plugins": [', encoding="utf-8")
+    _unsure_miss(svc, "unslop@community")
+
+
+def test_a_failed_refresh_is_not_a_permanent_miss(svc):
+    clone = _register_marketplace(svc, "community")
+    (clone / "SKILL.md").write_text("---\nname: unslop\ndescription: x\n---\n", encoding="utf-8")
+    _commit(clone)
+    data = svc._read_json_file(svc.MARKETPLACES_FILE, {})
+    data["community"]["syncError"] = "the download failed; check your connection and source URL"
+    svc._write_json_file(svc.MARKETPLACES_FILE, data)
+    _unsure_miss(svc, "unslop@community")
+
+
+def test_a_download_missing_its_committed_catalog_is_not_a_permanent_miss(svc):
+    clone = _register_marketplace(svc, "community")
+    (clone / ".claude-plugin").mkdir()
+    (clone / ".claude-plugin" / "marketplace.json").write_text(
+        json.dumps({"name": "community", "plugins": [{"name": "unslop", "source": "./unslop"}]}),
+        encoding="utf-8")
+    _commit(clone)
+    (clone / ".claude-plugin" / "marketplace.json").unlink()  # an interrupted checkout
+    _unsure_miss(svc, "unslop@community")
+
+
+def test_a_plugin_listed_with_an_unsupported_source_is_not_a_permanent_miss(svc):
+    clone = _register_marketplace(svc, "community")
+    (clone / ".agents" / "plugins").mkdir(parents=True)
+    (clone / ".agents" / "plugins" / "marketplace.json").write_text(
+        json.dumps({"name": "community", "plugins": [{"name": "unslop", "source": {"package": "unslop"}}]}),
+        encoding="utf-8")
+    _commit(clone)
+    _unsure_miss(svc, "unslop@community")

@@ -98,12 +98,43 @@ class PluginNotInMarketplace(ValueError):
         self.listed = tuple(listed)
 
 
-def _listed_plugin_names(manifest: Any) -> list:
-    plugins = manifest.get("plugins") if isinstance(manifest, dict) else None
-    if not isinstance(plugins, list):
+_CATALOG_FILES = (".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json")
+
+
+def _confirmed_listing(mp_data: Dict[str, Any], mp_path: Path, plugin_name: str) -> Optional[list]:
+    """The plugin names the marketplace certainly lists, or ``None`` if that is unsure.
+
+    Unsure (an ordinary miss, retried soon): the last refresh failed or the
+    source is being removed; a catalog file is there but cannot be read; the
+    catalog lists the plugin with a source this install cannot use; or a
+    source without a catalog cannot be shown to be a complete download (a git
+    checkout whose current commit carries no catalog, or a local folder).
+    """
+    if mp_data.get("syncError") or mp_data.get("removing"):
+        return None
+    if any((mp_path / rel).is_file() for rel in _CATALOG_FILES):
+        from fluid.context.plugin_formats import read_marketplace
+
+        catalog = read_marketplace(mp_path)
+        plugins = catalog.data.get("plugins") if catalog is not None else None
+        if not isinstance(plugins, list) or plugin_name in catalog.skipped:
+            return None
+        return sorted({entry["name"] for entry in plugins
+                       if isinstance(entry, dict) and isinstance(entry.get("name"), str)}
+                      | set(catalog.skipped))
+    if (mp_data.get("source") or {}).get("source") == "directory":
         return []
-    return sorted({entry["name"] for entry in plugins
-                   if isinstance(entry, dict) and isinstance(entry.get("name"), str)})
+    if not (mp_path / ".git").exists():
+        return None
+    try:
+        tree = subprocess.run(
+            ["git", "-C", str(mp_path), "ls-tree", "--name-only", "HEAD", "--", *_CATALOG_FILES],
+            capture_output=True, text=True, timeout=10, env=child_env(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    # A commit that carries a catalog the folder lacks is an incomplete download.
+    return [] if tree.returncode == 0 and not tree.stdout.strip() else None
 
 
 def _find_plugin_in_manifest(svc, marketplace_id: str, plugin_name: str) -> Optional[Dict[str, Any]]:
@@ -796,7 +827,10 @@ def install_plugin(
                 return _install_implicit_plugin(
                     svc, plugin_id, marketplace_id, mp_path, implicit, scope, enable, requested_by
                 )
-        raise PluginNotInMarketplace(plugin_name, marketplace_id, _listed_plugin_names(manifest))
+        listed = _confirmed_listing(marketplaces[marketplace_id], mp_path, plugin_name)
+        if listed is None:
+            raise ValueError(f"Plugin not found in marketplace: {plugin_name}")
+        raise PluginNotInMarketplace(plugin_name, marketplace_id, listed)
 
     source = entry.get("source", "")
     source_revision = None
