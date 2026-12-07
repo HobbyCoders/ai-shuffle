@@ -56,6 +56,7 @@ import { activeSession } from '$lib/stores/active-session';
 import { isAdmin } from '$lib/stores/auth.svelte';
 import { sessions as sessionList } from '$lib/stores/app-data.svelte';
 import { backgroundPermissions } from '$lib/stores/active-session';
+import { pendingSettingsLink } from '$lib/stores/pending-deep-link';
 const active = activeSession as unknown as Writable<{ sessionId: string | null; draft: string; project: null }>;
 const admin = isAdmin as unknown as Writable<boolean>;
 const views = activeView as unknown as Writable<ActiveView | null>;
@@ -230,10 +231,35 @@ describe('AppPage initial landing', () => {
   window.history.replaceState({}, '', '/?settings=memory');
   const view = render(AppPage, { shell });
   await waitFor(() => expect(mocks.init).toHaveBeenCalled());
+  expect(get(pendingSettingsLink)).toBe(true);
   await fireEvent.click(view.getByRole('button', { name: 'Open chat B' }));
   expect(mocks.openSession).toHaveBeenCalledWith('chat-b');
+  // The picked chat shows at once, not after the loads.
+  expect(get(pendingSettingsLink)).toBe(false);
   release(); await waitFor(() => expect(mocks.openSettingsAddress).toHaveBeenCalledWith('?settings=memory', true));
   expect(mocks.openSettingsAddress).not.toHaveBeenCalledWith('?settings=memory', false);
+ });
+ // The New Chat screen showed for the length of init and the first loads
+ // before a Settings link opened Settings over it.
+ it('keeps the chat surface off the page until a Settings link opens', async () => {
+  let release!: () => void;
+  mocks.init.mockImplementation(() => new Promise<void>(resolve => { release = resolve; }));
+  const heldWhenOpened: boolean[] = [];
+  mocks.openSettingsAddress.mockImplementation(() => { heldWhenOpened.push(get(pendingSettingsLink)); });
+  window.history.replaceState({}, '', '/?settings=memory');
+  render(AppPage, { shell });
+  expect(get(pendingSettingsLink)).toBe(true);
+  await waitFor(() => expect(mocks.init).toHaveBeenCalled());
+  release(); await waitFor(() => expect(mocks.openSettingsAddress).toHaveBeenCalledWith('?settings=memory', false));
+  // Held up to the moment Settings opens, then let go in the same update.
+  expect(heldWhenOpened).toEqual([true]);
+  expect(get(pendingSettingsLink)).toBe(false);
+ });
+ it.each(['/', '/?session=chat-b&settings=memory'])('holds nothing back without a Settings link to open (%s)', async address => {
+  window.history.replaceState({}, '', address);
+  render(AppPage, { shell });
+  expect(get(pendingSettingsLink)).toBe(false);
+  await waitFor(() => expect(mocks.initGlobalStt).toHaveBeenCalledOnce());
  });
  it('shows the linked chat from the first frame, never the chat the tab had open (#1923)', async () => {
   // The tab was last on chat A; the link names chat B.

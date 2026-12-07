@@ -19,6 +19,14 @@ export function deepLinkSessionId(search: string): string | null {
 }
 
 /**
+ * A Settings link (`/?settings=<page>`) that boot has read but not opened yet.
+ * Settings opens only once boot has settled the page (`openSettingsAddress`);
+ * until then the main panel shows no chat surface, so the New Chat screen
+ * never flashes before Settings replaces it. Navigating during boot drops it.
+ */
+export const pendingSettingsLink = writable(false);
+
+/**
  * Whether the chat surface should present as loading because of a pending
  * deep link: one is pending and the active session is not that session yet.
  */
