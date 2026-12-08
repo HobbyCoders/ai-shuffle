@@ -60,6 +60,13 @@
 	const PREPARATION_DEADLINE_MS = 4_000;
 	let bootstrapPreparation: Promise<unknown> | undefined;
 	let prepared = $state(false);
+	function prepareSignedIn(): Promise<void> {
+		let deadline: ReturnType<typeof setTimeout> | undefined;
+		return Promise.race([
+			Promise.allSettled([ensureModelRegistryHydrated(), notify.loadHistory()]),
+			new Promise((done) => { deadline = setTimeout(done, PREPARATION_DEADLINE_MS); })
+		]).then(() => { clearTimeout(deadline); prepared = true; });
+	}
 	// Notifications loaded after a reload get their buttons back
 	// ("Send report to support" on an error).
 	notify.setHistoryActions(historyNotificationActions);
@@ -137,10 +144,7 @@
 		if (status.authenticated && !mobileApp && currentPath === '/' && !status.setup_required
 			&& status.onboarding_complete !== false && !ownerPasswordBlocking) appData.prefetchSessions();
 		const preparation = status.authenticated
-			? (bootstrapPreparation ??= Promise.race([
-				Promise.allSettled([ensureModelRegistryHydrated(), notify.loadHistory()]),
-				new Promise((done) => setTimeout(done, PREPARATION_DEADLINE_MS))
-			]).then(() => { prepared = true; }))
+			? (bootstrapPreparation ??= prepareSignedIn())
 			: Promise.resolve();
 		void preparation.then(() => { if (current) initialized = true; });
 		// A newer auth check or unmount retires this bootstrap continuation.

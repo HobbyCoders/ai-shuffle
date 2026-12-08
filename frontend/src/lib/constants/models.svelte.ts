@@ -482,6 +482,14 @@ export function isRegistryHydrated(): boolean {
 	return _registry.hydrated;
 }
 
+/** True once the boot hydration's retries ran out without a catalog. */
+let _registryUnavailable = $state(false);
+
+/** The catalog's load state, so a picker can tell "not loaded" from "empty". */
+export function registryLoadState(): 'loading' | 'unavailable' | 'ready' {
+	return _registry.hydrated ? 'ready' : _registryUnavailable ? 'unavailable' : 'loading';
+}
+
 /**
  * Enabled non-Anthropic model gateways (admin-configured in "AI Providers").
  * Empty until hydration completes — there is no static fallback, since
@@ -1131,13 +1139,18 @@ function sleep(ms: number): Promise<void> {
  *
  * Resolves as soon as the immediate attempt settles; the retry chain is
  * fire-and-forget so callers (e.g. the layout's boot `Promise.all`) are never
- * blocked on it. Concurrent calls each perform their own immediate attempt
- * (idempotent — each issues one fetch and swaps state atomically) but only one
- * background chain ever exists.
+ * blocked on it. A call made while an immediate attempt is in flight joins it
+ * (the socket's connect during a slow boot read must not supersede that read
+ * with a second one), and only one background chain ever exists. Deliberate
+ * refreshes (Settings, live sync) call `hydrateModelRegistry` and stay fresh.
  */
+let _immediateAttempt: Promise<boolean> | null = null;
+
 export async function ensureModelRegistryHydrated(): Promise<void> {
 	if (_registry.hydrated) return;
-	if (await hydrateModelRegistry()) return;
+	_registryUnavailable = false;
+	const attempt = _immediateAttempt ??= hydrateModelRegistry().finally(() => { _immediateAttempt = null; });
+	if (await attempt) return;
 	// Another concurrent caller may have won the race while we were in flight.
 	if (_registry.hydrated) return;
 	if (_retryChainActive) return;
@@ -1151,6 +1164,7 @@ export async function ensureModelRegistryHydrated(): Promise<void> {
 				if (await hydrateModelRegistry()) return;
 			}
 			console.warn('[model-registry] hydration retries exhausted, keeping static fallback');
+			_registryUnavailable = true;
 		} finally {
 			_retryChainActive = false;
 		}
