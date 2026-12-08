@@ -1,12 +1,6 @@
 """
-Regression tests for the SDK MCP compat shim's content handling.
-
-``app.mcp.sdk_compat.patch_sdk_server`` re-registers the ``call_tool`` handler
-so tool results return a raw content list (mcp >=1.12 compat). It must:
-  - pass ``text`` items through as TextContent (unchanged behaviour),
-  - pass ``image`` items through as ImageContent (so computer-use screenshots
-    actually reach the model as images, not JSON-stringified base64),
-  - JSON-stringify any other content type into text (fallback behaviour).
+Regression test: tool results from an owned in-proc server keep their text,
+images, error flag and annotations when Fluid dispatches them.
 """
 
 import base64

@@ -211,15 +211,6 @@ def is_stopped(session_id: str | None = None) -> bool:
         return bool(_HALTED.get(_key(session_id), False))
 
 
-def any_stopped() -> bool:
-    """Return True if ANY session (or the global switch) is currently halted.
-
-    Diagnostic only: one stopped session must not hide another's overlay.
-    """
-    with _LOCK:
-        return any(_HALTED.values())
-
-
 def stop_active(reason: str = "escape", detail: str | None = None) -> int:
     """Physical Escape and the UI stop sessions currently using this host."""
     from app.mcp.computer_use import activity, access
