@@ -38,14 +38,6 @@ class SlashCommand:
         """Get display name with leading /"""
         return f"/{self.name}"
 
-    def get_description_with_source(self) -> str:
-        """Get description with source indicator"""
-        source_indicator = f"({self.source}"
-        if self.namespace:
-            source_indicator += f":{self.namespace}"
-        source_indicator += ")"
-        return f"{self.description} {source_indicator}"
-
     def expand_prompt(self, arguments: str = "") -> str:
         """
         Expand the command prompt with arguments.

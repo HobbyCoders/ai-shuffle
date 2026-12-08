@@ -7,18 +7,10 @@ with domain awareness, smart tool mapping, and interactive clarification.
 
 from app.core.generation.tool_mapping import (
     TOOL_CATEGORIES,
-    DOMAIN_TOOLS,
-    AI_TOOLS_BY_DOMAIN,
-    get_tools_for_domain,
-    get_ai_tools_for_domain,
-    detect_domain,
 )
 
 from app.core.generation.templates import (
     DOMAIN_TEMPLATES,
-    get_template,
-    get_template_by_keywords,
-    get_all_template_ids,
 )
 
 from app.core.generation.examples import (
@@ -42,16 +34,8 @@ from app.core.generation.clarification import (
 __all__ = [
     # Tool mapping
     "TOOL_CATEGORIES",
-    "DOMAIN_TOOLS",
-    "AI_TOOLS_BY_DOMAIN",
-    "get_tools_for_domain",
-    "get_ai_tools_for_domain",
-    "detect_domain",
     # Templates
     "DOMAIN_TEMPLATES",
-    "get_template",
-    "get_template_by_keywords",
-    "get_all_template_ids",
     # Examples
     "SUBAGENT_EXAMPLES",
     "PROFILE_EXAMPLES",
