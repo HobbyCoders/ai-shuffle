@@ -77,23 +77,6 @@ def system_message(system: Any) -> dict[str, Any] | None:
     return {"role": "system", "content": text}
 
 
-def tool_result_text(block: ToolResultBlock) -> str:
-    parts: list[str] = []
-    for c in block.content:
-        if isinstance(c, Text):
-            parts.append(c.text)
-        elif isinstance(c, Image):
-            # Never dump block dicts — a full base64 payload as text is worse
-            # than useless. Images ride the content array (see
-            # tool_result_content) when the leg carries them at all.
-            parts.append("[image attached]")
-        elif isinstance(c, UnknownBlock):
-            continue  # a block kind from a newer release renders nothing
-        else:
-            parts.append(json.dumps(c.to_dict(), separators=(",", ":"), ensure_ascii=False))
-    return "".join(parts)
-
-
 def tool_result_content(block: ToolResultBlock) -> str:
     """Content for a role:"tool" message — always a plain string.
 

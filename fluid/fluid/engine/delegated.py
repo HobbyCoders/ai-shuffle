@@ -1467,7 +1467,6 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         # every spawn reads the same bytes.
         self._prompt_file: str | None = None
         self._prompt_file_text: str | None = None
-        self._settings_path_logged = False
         # The steer check (see ``_scan_for_bash_first_steer``): armed on every
         # spawn, run once after that process's first terminal event.
         self._steer_scan_armed = False

@@ -38,7 +38,6 @@ OAUTH_BUSINESS = "oauth-business"
 GEMINI_API_KEY = "gemini-api-key"
 AGENT_PLATFORM = "agent-platform"
 TERMINAL_LOGIN = "terminal-login"
-AUTH_METHODS = (OAUTH_PERSONAL, OAUTH_BUSINESS, GEMINI_API_KEY, AGENT_PLATFORM, TERMINAL_LOGIN)
 # Methods whose sign-in the agent keeps itself (a person signed in once).
 STORED_SIGN_IN = (OAUTH_PERSONAL, OAUTH_BUSINESS, TERMINAL_LOGIN)
 # The agent's thought_level values we know, least thinking first. The agent

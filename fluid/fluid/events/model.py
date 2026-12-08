@@ -705,10 +705,6 @@ class FastModeOutcome(Event):
     speed_at_end: str | None = None
 
 
-#: ``GuardrailBlocked.outcome`` values.
-GUARDRAIL_OUTCOMES = ("continued", "stopped")
-
-
 @dataclass(frozen=True, kw_only=True)
 class GuardrailBlocked(Event):
     """A provider safety check declined a model call, and what happened next.
