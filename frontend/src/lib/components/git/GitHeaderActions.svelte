@@ -39,7 +39,7 @@
 	import { isCurrentHeadMerged } from '$lib/stores/derived/merged-pr';
 	import { computePrimaryAction, mergeBlockedByMergeability, type PrimaryGitAction } from '$lib/stores/derived/git-primary-action';
 	import { computeCompactBadge, computeHeaderSummary, computePipeline, computeUncommittedChanges, computeUnreadableCheckoutSummary } from '$lib/stores/derived/git-header-summary';
-	import { shouldShowGitPanelTrigger } from '$lib/components/layout/git-header-visibility';
+	import { gitWritesBlocked, shouldShowGitPanelTrigger } from '$lib/components/layout/git-header-visibility';
 	import GitActionOptionsDropdown from './GitActionOptionsDropdown.svelte';
 	import { computeShipItSteps } from '$lib/stores/derived/git-action-options';
 	import type {
@@ -118,7 +118,9 @@
 	// resolving for this context: what's rendered is the previous coherent
 	// action, greyed out, so the user can't fire it against state we haven't
 	// confirmed yet.
-	const primaryDisabled = $derived(actionsBusy || snapshotPending);
+	// An outage or an absent/refused checkout hides these actions outright (see
+	// the branches below); the shared gate keeps them off on every path anyway.
+	const primaryDisabled = $derived(actionsBusy || gitWritesBlocked({ ...snapshot, error }));
 
 	// The chat's checkout lives on another worker (or this one) and is absent or
 	// still being prepared there: an expected state, shown as a neutral line.

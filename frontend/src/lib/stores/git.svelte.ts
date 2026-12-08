@@ -370,6 +370,7 @@ function _refuseCheckout(scope: string, refusal: CheckoutRefusal): void {
 	if (_loadedKey) {
 		_cache.delete(_loadedKey);
 		_lastPrStateFetch.delete(_loadedKey);
+		_prFallback.delete(_loadedKey);
 	}
 }
 
@@ -389,6 +390,8 @@ function _awaitCheckout(state: CheckoutState): void {
 	// As with a refusal, the cached snapshot no longer describes a checkout that
 	// exists: a return to this chat must not restore its write actions.
 	if (key) {
+		// Keep only its last-known PR, for a failed lookup once it is back.
+		if (_cache.has(key)) _rememberPrFallback(key, _cache.get(key)!.prState);
 		_cache.delete(key);
 		_lastPrStateFetch.delete(key);
 	}
@@ -425,6 +428,17 @@ function _noteStatusFailure(key: string | null, message: string | null): void {
 	if (!key) return;
 	if (message) _statusFailure.set(key, message);
 	else _statusFailure.delete(key);
+}
+// checkout key → its last-known PR, kept when checkout_absent evicts its cache
+// entry. Read only by a load whose status has answered and whose PR lookup
+// failed, and only while there is no cache entry; never a source of status,
+// hydration or write actions.
+const _prFallback = new Map<string, gitApi.PrState>();
+function _rememberPrFallback(key: string, pr: gitApi.PrState | null): void {
+	_prFallback.delete(key);
+	if (!pr?.open_pr && !pr?.merged_head_sha) return;
+	_prFallback.set(key, pr);
+	if (_prFallback.size > MAX_CACHE_ENTRIES) _prFallback.delete(_prFallback.keys().next().value!);
 }
 // A base-folder non-repo answer survives per-checkout LRU eviction. It is only
 // a revalidating fallback, never a reason to skip the next status request.
@@ -586,6 +600,7 @@ function _checkWorktreeGone(e: unknown): boolean {
 		if (_loadedKey) {
 			_cache.delete(_loadedKey);
 			_lastPrStateFetch.delete(_loadedKey);
+			_prFallback.delete(_loadedKey);
 		}
 		return true;
 	}
@@ -665,6 +680,7 @@ async function _loadCore(
 	_clearServerBackoff(); // Reset backoff on context switch
 	let key = _identityFor(scope);
 	const cached = _restoreFromCache(key) ?? (!worktreeId && !_branchSessions.has(sessionId ?? '') ? _nonRepoProjects.get(projectId) : undefined);
+	const prFallback = cached ? null : (_prFallback.get(key) ?? null);
 	_loadedScope = scope;
 	_loadedKey = key;
 	_refusedScope = null; // Every load asks again (a manual Retry included).
@@ -741,7 +757,7 @@ async function _loadCore(
 			// A failed (or failing) PR lookup must NOT be read as "no open PR":
 			// keep whatever we knew for this checkout and flag it stale.
 			const prLookupFailed = !prState || prState.lookup_failed;
-			const previousPr = cached?.prState ?? null;
+			const previousPr = cached?.prState ?? prFallback;
 			const resolvedPr = prLookupFailed
 				? _keepPreviousPrState(previousPr, prState, status.current_branch)
 				: prState;
@@ -772,6 +788,7 @@ async function _loadCore(
 			_stopCheckoutRetry();
 
 			_saveToCache(key, newState);
+			_prFallback.delete(key); // The cache entry carries the PR from here.
 
 			// Either gate can block this optional mutation. Keep the retry until a
 			// fresh owner status and the live chat gate both say it is safe.
@@ -805,6 +822,7 @@ async function _loadCore(
 			_saveToCache(key, empty);
 			if (!worktreeId && !_branchSessions.has(sessionId ?? '')) _rememberNonRepo(projectId, empty);
 			_lastPrStateFetch.delete(key);
+			_prFallback.delete(key);
 		}
 	} catch (e) {
 		if (!isCurrent()) return;
@@ -1873,6 +1891,7 @@ export const git = {
 		_branchSessions.clear();
 		_scopeAlias.clear();
 		_lastPrStateFetch.clear();
+		_prFallback.clear();
 		_appliedSeq.clear();
 		_worktreeGone = false;
 		_stopCheckoutRetry();

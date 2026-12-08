@@ -424,6 +424,44 @@ describe('git store — owner stops answering a hydrated chat', () => {
 		await reload;
 		expect(git.current).toMatchObject({ hydrated: true, error: null, checkoutState: null });
 	});
+
+	it('keeps the last-known PR across checkout_absent when the next PR lookup fails', async () => {
+		const message = "This chat's checkout lives on worker-b. It isn't set up there right now.";
+		const absent = { status: 409, detail: message, body: { detail: { error_code: 'checkout_absent', worker_name: 'worker-b', error: message } } };
+		git.setRemoteSession('remote-session', true);
+		await git.loadRepository('p1', false, 'remote-session');
+		expect(git.current.prState?.open_pr?.number).toBe(7);
+
+		mocks.getGitStatus.mockRejectedValueOnce(absent);
+		await git.refreshStatus();
+		expect(git.current).toMatchObject({ hydrated: false, checkoutState: { code: 'checkout_absent' } });
+		// A second absent answer (the backoff's next look) must not lose it either.
+		mocks.getGitStatus.mockRejectedValueOnce(absent);
+		await git.retryLoad();
+		expect(git.current.hydrated).toBe(false);
+
+		// Recreated on the same branch, but the forge lookup fails: the header
+		// shows the last-known PR (stale), not Create PR.
+		mocks.getPrState.mockResolvedValueOnce(prState(null, { lookup_failed: true }));
+		await git.retryLoad();
+		expect(git.current).toMatchObject({ hydrated: true, checkoutState: null, prStateStale: true });
+		expect(git.current.prState?.open_pr?.number).toBe(7);
+	});
+
+	it('drops the remembered PR when the recreated checkout is on another branch', async () => {
+		const message = "This chat's checkout lives on worker-b. It isn't set up there right now.";
+		const absent = { status: 409, detail: message, body: { detail: { error_code: 'checkout_absent', worker_name: 'worker-b', error: message } } };
+		git.setRemoteSession('remote-session', true);
+		await git.loadRepository('p1', false, 'remote-session');
+		mocks.getGitStatus.mockRejectedValueOnce(absent);
+		await git.refreshStatus();
+
+		mocks.getGitStatus.mockResolvedValueOnce(status({ current_branch: 'feat/y' }));
+		mocks.getPrState.mockResolvedValueOnce(prState(null, { lookup_failed: true, current_branch: 'feat/y' }));
+		await git.retryLoad();
+		expect(git.current.hydrated).toBe(true);
+		expect(git.current.prState?.open_pr ?? null).toBeNull();
+	});
 });
 
 describe('git store — checkout-keyed cache (G4)', () => {
