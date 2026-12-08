@@ -46,7 +46,8 @@ vi.mock('$lib/api/git', async (importOriginal) => {
 });
 
 import { transformGitStatus, type GitStatus, type PrState } from '$lib/api/git';
-import { git } from './git.svelte';
+import { get } from 'svelte/store';
+import { git, gitSnapshot } from './git.svelte';
 
 /** A canonical status, freshly constructed each call — reference equality can
  *  never accidentally make two of these "equal". */
@@ -441,11 +442,18 @@ describe('git store — owner stops answering a hydrated chat', () => {
 		expect(git.current.hydrated).toBe(false);
 
 		// Recreated on the same branch, but the forge lookup fails: the header
-		// shows the last-known PR (stale), not Create PR.
+		// can name the last-known PR (stale) instead of offering Create PR. It is
+		// display-only: `prState`, which PR writes read, carries no open PR.
 		mocks.getPrState.mockResolvedValueOnce(prState(null, { lookup_failed: true }));
 		await git.retryLoad();
 		expect(git.current).toMatchObject({ hydrated: true, checkoutState: null, prStateStale: true });
-		expect(git.current.prState?.open_pr?.number).toBe(7);
+		expect(git.current.prState?.open_pr ?? null).toBeNull();
+		expect(get(gitSnapshot)).toMatchObject({ openPr: null, lastKnownPr: { number: 7 } });
+
+		// A lookup that answers replaces it, even with "no PR".
+		mocks.getPrState.mockResolvedValueOnce(prState(null));
+		await git.refreshPrState(true);
+		expect(get(gitSnapshot)).toMatchObject({ openPr: null, lastKnownPr: null, prStateStale: false });
 	});
 
 	it('drops the remembered PR when the recreated checkout is on another branch', async () => {
@@ -461,6 +469,7 @@ describe('git store — owner stops answering a hydrated chat', () => {
 		await git.retryLoad();
 		expect(git.current.hydrated).toBe(true);
 		expect(git.current.prState?.open_pr ?? null).toBeNull();
+		expect(get(gitSnapshot).lastKnownPr).toBeNull();
 	});
 });
 

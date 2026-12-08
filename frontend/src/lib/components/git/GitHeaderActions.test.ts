@@ -738,6 +738,37 @@ describe('GitHeaderActions failed PR lookup', () => {
 		expect(row('Ship It')).toBeTruthy();
 		expect(row('Ship It').title).toContain('last known state');
 	});
+
+	// S9: the PR remembered across an absent checkout is display-only. PR #7 may
+	// have closed while the checkout was gone; with the lookup still failing, the
+	// header names it as last known but offers nothing that would act on it.
+	it.each([
+		['clean, no diff from base', { ahead: 0, differs_from_base: false }],
+		['clean, ahead with a diff', { ahead: 2, differs_from_base: true }]
+	])('shows the remembered PR as a link with no runnable PR write (%s)', async (_label, head) => {
+		setSnapshot({
+			status: { current_branch: 'feature/x', default_branch: 'main', is_git_repo: true, ...head },
+			diffStats: { additions: 0, deletions: 0, files_changed: 0 },
+			changedFiles: [],
+			branches: [{ name: 'feature/x', current: true, remote: false, upstream: 'origin/feature/x', ahead: 0, behind: 0 }],
+			openPr: null,
+			lastKnownPr: { number: 7, title: 'Old PR', url: 'https://example.invalid/pr/7', mergeable: true },
+			prStateStale: true
+		});
+		renderHeader({ openPR: null, sessionId: 's1' });
+		await tick();
+
+		expect(screen.getByLabelText('Last known PR state — GitHub unreachable')).toBeTruthy();
+		await openPanel();
+		expect(within(panel()).getByRole('link', { name: 'Open PR #7 on GitHub (last known)' })).toBeTruthy();
+		// Neither Create PR nor Ship It, and none of the open-PR writes.
+		for (const name of ['Create PR', 'Ship It', 'Ship It options', 'Pull request options']) {
+			expect(queryRow(name)).toBeNull();
+		}
+		expect(within(panel()).queryAllByRole('switch')).toEqual([]);
+		const enabled = within(panel()).queryAllByRole('button').filter((b) => !(b as HTMLButtonElement).disabled);
+		expect(enabled.map((b) => b.getAttribute('aria-label') ?? b.textContent?.trim()).filter((n) => !/^Close Git panel/.test(n ?? ''))).toEqual([]);
+	});
 });
 
 // ── Open / close coordination ───────────────────────────────────────────────

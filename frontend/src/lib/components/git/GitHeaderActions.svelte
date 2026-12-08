@@ -310,6 +310,10 @@
 	// of the decision inputs.
 	const openPr = $derived(openPR ?? snapshot.openPr);
 	const isHeadMerged = $derived(!openPr && isCurrentHeadMerged(snapshot.status, snapshot.prState));
+	// The PR from before the checkout was absent, while every lookup since has
+	// failed. Display-only: it suppresses Create PR and Ship It (a PR likely
+	// exists and the forge is unreachable) but never feeds a PR write.
+	const lastKnownPr = $derived(!openPr && !snapshotPending ? (snapshot.lastKnownPr ?? null) : null);
 
 	// Upstream tracking branch state (for push/pull rows)
 	const currentBranchInfo = $derived(snapshot.branches.find(b => b.current));
@@ -329,7 +333,7 @@
 		computePrimaryAction({
 			hasChanges,
 			isHeadMerged,
-			hasOpenPr: !!openPr,
+			hasOpenPr: !!openPr || !!lastKnownPr,
 			commitsAhead,
 			differsFromBase: branchDiffersFromBase,
 			isOnDefaultBranch,
@@ -369,7 +373,9 @@
 	// (`pr_lookup_failed` + `stale`), and a `gh` transport failure surfaces as a
 	// 502 rather than an empty result. Either way the value shown is real but not
 	// freshly confirmed — say so, and never downgrade it to "Create PR".
-	const prIsLastKnown = $derived(snapshot.prStateStale && !!shownPr);
+	const prIsLastKnown = $derived((snapshot.prStateStale && !!shownPr) || !!lastKnownPr);
+	/** What the header names: the live PR, else the display-only last-known one. */
+	const namedPr = $derived(shownPr ?? lastKnownPr);
 	// Merge when green: the worker merges this PR once CI passes and the branch is idle.
 	const mergeWhenGreen = $derived(autoMerge.enabled(sessionId));
 	$effect(() => {
@@ -412,7 +418,7 @@
 	}));
 	// Ship It ends in a PR + merge, so it needs gh just as much as create-pr.
 	const showShipIt = $derived(
-		githubAvailable && (snapshotPending ? heldShowShipIt : computedShowShipIt)
+		githubAvailable && !lastKnownPr && (snapshotPending ? heldShowShipIt : computedShowShipIt)
 	);
 
 	// Remember the coherent decision so the next switch has something real to
@@ -441,7 +447,7 @@
 		filesChanged,
 		canPush,
 		commitsAheadUpstream,
-		prNumber: shownPr?.number ?? null,
+		prNumber: namedPr?.number ?? null,
 		defaultBranch
 	}));
 	const compactBadge = $derived(compact ? computeCompactBadge(summary, {
@@ -680,9 +686,9 @@
 				<div class="gp-sum">
 					<span class="light tone-{summary.tone}" class:pending={snapshotPending}></span>
 					<span class="gp-sum-text">{summary.summary}</span>
-					{#if shownPr}
-						<a class="pr-pill" class:conflict={mergeBlocked} href={shownPr.url} target="_blank" rel="noopener noreferrer" title={shownPr.title}>
-							PR #{shownPr.number} {mergeBlocked ? 'conflicts' : 'open'}{#if prIsLastKnown}?{/if}
+					{#if namedPr}
+						<a class="pr-pill" class:conflict={mergeBlocked} href={namedPr.url} target="_blank" rel="noopener noreferrer" title={namedPr.title}>
+							PR #{namedPr.number} {mergeBlocked ? 'conflicts' : 'open'}{#if prIsLastKnown}?{/if}
 						</a>
 					{/if}
 				</div>
@@ -882,6 +888,15 @@
 							</button>
 						</div>
 					{/if}
+				{:else if lastKnownPr}
+					<!-- Last-known PR only: a link, with no merge, watch or other write. -->
+					<div class="row-group">
+						<a class="row link" href={lastKnownPr.url} target="_blank" rel="noopener noreferrer" aria-label="Open {isGitlab ? 'MR !' : 'PR #'}{lastKnownPr.number} on {forgeName} (last known)" title={lastKnownPr.title}>
+							<GitPullRequest size={14} strokeWidth={1.5} />
+							<span class="row-text"><span class="row-title">{isGitlab ? 'Open merge request' : 'Open pull request'}</span><span class="row-sub">{isGitlab ? '!' : '#'}{lastKnownPr.number} · last known, {forgeName} unreachable</span></span>
+							<ExternalLink size={12} strokeWidth={1.5} class="row-trail" />
+						</a>
+					</div>
 				{:else}
 					<div class="row-group off">
 						<button class="row" aria-label="Create PR" disabled>

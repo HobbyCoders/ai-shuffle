@@ -84,6 +84,10 @@ interface GitState {
 	/** The last PR lookup did not complete (backend flag or transport error), so
 	 *  `prState.open_pr` is the previous known value, not a fresh verdict. */
 	prStateStale: boolean;
+	/** The PR this checkout had before the owner reported it absent, shown only
+	 *  while the PR lookup since its return has failed. Read-only by design: it
+	 *  is never `prState`, so nothing that decides a PR write can read it. */
+	lastKnownPr: LastKnownPr | null;
 	/** GitHub-backed features (PR / CI) are usable. Independent of whether LOCAL
 	 *  git works — see `setGithubAuth`. */
 	githubAvailable: boolean;
@@ -105,6 +109,13 @@ interface CachedState {
 	prState: gitApi.PrState | null;
 	changedFiles: gitApi.FileChangeInfo[] | null;
 	prStateStale: boolean;
+	lastKnownPr: LastKnownPr | null;
+}
+
+/** A PR remembered for a branch, kept apart from `prState` (see `lastKnownPr`). */
+interface LastKnownPr {
+	branch: string | null;
+	pr: gitApi.OpenPrInfo;
 }
 
 const EMPTY_STATE: GitState = {
@@ -127,6 +138,7 @@ const EMPTY_STATE: GitState = {
 	stale: false,
 	hydrated: false,
 	prStateStale: false,
+	lastKnownPr: null,
 	githubAvailable: true,
 	checkoutState: null,
 	checkoutRefusal: null
@@ -391,7 +403,7 @@ function _awaitCheckout(state: CheckoutState): void {
 	// exists: a return to this chat must not restore its write actions.
 	if (key) {
 		// Keep only its last-known PR, for a failed lookup once it is back.
-		if (_cache.has(key)) _rememberPrFallback(key, _cache.get(key)!.prState);
+		if (_cache.has(key)) _rememberPrFallback(key, _cache.get(key)!);
 		_cache.delete(key);
 		_lastPrStateFetch.delete(key);
 	}
@@ -431,13 +443,17 @@ function _noteStatusFailure(key: string | null, message: string | null): void {
 }
 // checkout key → its last-known PR, kept when checkout_absent evicts its cache
 // entry. Read only by a load whose status has answered and whose PR lookup
-// failed, and only while there is no cache entry; never a source of status,
-// hydration or write actions.
-const _prFallback = new Map<string, gitApi.PrState>();
-function _rememberPrFallback(key: string, pr: gitApi.PrState | null): void {
+// failed, and only while there is no cache entry. It lands in `lastKnownPr`,
+// never in `prState`: never a source of status, hydration or write actions.
+const _prFallback = new Map<string, LastKnownPr>();
+function _rememberPrFallback(key: string, cached: CachedState): void {
 	_prFallback.delete(key);
-	if (!pr?.open_pr && !pr?.merged_head_sha) return;
-	_prFallback.set(key, pr);
+	const open = cached.prState?.open_pr;
+	const known = open
+		? { branch: cached.prState?.current_branch ?? cached.status?.current_branch ?? null, pr: open }
+		: cached.lastKnownPr;
+	if (!known) return;
+	_prFallback.set(key, known);
 	if (_prFallback.size > MAX_CACHE_ENTRIES) _prFallback.delete(_prFallback.keys().next().value!);
 }
 // A base-folder non-repo answer survives per-checkout LRU eviction. It is only
@@ -561,7 +577,8 @@ function _cacheableSlice(s: GitState): CachedState {
 		diffStats: s.diffStats,
 		prState: s.prState,
 		changedFiles: s.changedFiles,
-		prStateStale: s.prStateStale
+		prStateStale: s.prStateStale,
+		lastKnownPr: s.lastKnownPr
 	};
 }
 
@@ -595,6 +612,7 @@ function _checkWorktreeGone(e: unknown): boolean {
 			stale: false,
 			hydrated: true,
 			prStateStale: false,
+			lastKnownPr: null,
 			error: null
 		}));
 		if (_loadedKey) {
@@ -757,10 +775,13 @@ async function _loadCore(
 			// A failed (or failing) PR lookup must NOT be read as "no open PR":
 			// keep whatever we knew for this checkout and flag it stale.
 			const prLookupFailed = !prState || prState.lookup_failed;
-			const previousPr = cached?.prState ?? prFallback;
 			const resolvedPr = prLookupFailed
-				? _keepPreviousPrState(previousPr, prState, status.current_branch)
+				? _keepPreviousPrState(cached?.prState ?? null, prState, status.current_branch)
 				: prState;
+			// The PR from before an absent checkout fills only the read-only
+			// `lastKnownPr`, and only when this lookup failed and found none.
+			const known = prLookupFailed && !resolvedPr?.open_pr ? (cached ? cached.lastKnownPr : prFallback) : null;
+			const lastKnownPr = known && (!known.branch || known.branch === status.current_branch) ? known : null;
 
 			const newState: CachedState = {
 				status,
@@ -770,7 +791,8 @@ async function _loadCore(
 				diffStats: diffStats ?? null,
 				prState: resolvedPr,
 				changedFiles: changedFilesResp?.files ?? null,
-				prStateStale: prLookupFailed
+				prStateStale: prLookupFailed,
+				lastKnownPr
 			};
 
 			// One atomic write — see the function docstring.
@@ -814,6 +836,7 @@ async function _loadCore(
 				stale: false,
 				hydrated: true,
 				prStateStale: false,
+				lastKnownPr: null,
 				error: null,
 				checkoutState: null
 			}));
@@ -1698,9 +1721,9 @@ export const git = {
 				return false;
 			}
 
-			if (gitApi.prStateEqual(prState, _state.prState) && !_state.prStateStale) return true;
-			_update((s) => ({ ...s, prState, prStateStale: false }));
-			_syncToCache({ prState, prStateStale: false });
+			if (gitApi.prStateEqual(prState, _state.prState) && !_state.prStateStale && !_state.lastKnownPr) return true;
+			_update((s) => ({ ...s, prState, prStateStale: false, lastKnownPr: null }));
+			_syncToCache({ prState, prStateStale: false, lastKnownPr: null });
 			return true;
 		} catch {
 			// PR state is advisory — a transport failure keeps the previous value and
@@ -2090,11 +2113,24 @@ export interface GitSnapshot {
 	defaultBranch: string | null;
 	openPr: gitApi.OpenPrInfo | null;
 	prStateStale: boolean;
+	/** Display-only: the PR from before an absent checkout, while the lookup
+	 *  since has failed and found none, on the branch it was for. Never feeds a
+	 *  write action (Ship It, merge, watch, auto-merge). */
+	lastKnownPr: gitApi.OpenPrInfo | null;
 	stale: boolean;
 	hydrated: boolean;
 	githubAvailable: boolean;
 	checkoutState: CheckoutState | null;
 	checkoutRefusal: CheckoutRefusal | null;
+}
+
+function _lastKnownPrFor(s: GitState): gitApi.OpenPrInfo | null {
+	const known = s.lastKnownPr;
+	if (!known || s.prState?.open_pr) return null;
+	const branch = s.status?.current_branch ?? null;
+	// The remembered PR belongs to its branch: another branch shows nothing.
+	if (known.branch && branch && known.branch !== branch) return null;
+	return known.pr;
 }
 
 export const gitSnapshot = createDerived<GitSnapshot>(() => ({
@@ -2108,6 +2144,7 @@ export const gitSnapshot = createDerived<GitSnapshot>(() => ({
 	defaultBranch: _state.status?.default_branch ?? null,
 	openPr: _state.prState?.open_pr ?? null,
 	prStateStale: _state.prStateStale,
+	lastKnownPr: _lastKnownPrFor(_state),
 	stale: _state.stale,
 	hydrated: _state.hydrated,
 	githubAvailable: _state.githubAvailable,

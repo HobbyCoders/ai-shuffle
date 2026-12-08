@@ -35,7 +35,9 @@ const mocks = vi.hoisted(() => {
 		stageFiles: vi.fn(),
 		unstageFiles: vi.fn(),
 		discardChanges: vi.fn(),
-		refreshChangedFiles: vi.fn()
+		refreshChangedFiles: vi.fn(),
+		/** The file the stubbed review list selects. */
+		reviewPick: 'src/staged.ts'
 	};
 });
 
@@ -51,10 +53,10 @@ vi.mock('$lib/stores/git.svelte', () => ({
 	changedFilesLoading: mocks.changedFilesLoading
 }));
 vi.mock('$lib/stores/notifications', () => ({ notify: vi.fn() }));
-// The review layout's diff list: select the first file, as a click would.
+// The review layout's diff list: select `mocks.reviewPick`, as a click would.
 vi.mock('./ReviewDiffPanel.svelte', () => ({
 	default: (_anchor: unknown, props: { files: FileChangeInfo[]; onSelect: (f: FileChangeInfo) => void }) => {
-		queueMicrotask(() => props.onSelect(props.files[0]));
+		queueMicrotask(() => props.onSelect(props.files.find((f) => f.file === mocks.reviewPick)!));
 	}
 }));
 
@@ -84,6 +86,7 @@ function writeButtons(): HTMLButtonElement[] {
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	mocks.reviewPick = 'src/staged.ts';
 	setGit(healthy);
 	mocks.changedFiles.set(files);
 	mocks.stageFiles.mockResolvedValue(undefined);
@@ -145,17 +148,34 @@ describe('ChangedFilesPanel — Git write gate', () => {
 		expect(screen.getByRole('alert').textContent).toMatch(/Git/);
 	});
 
-	it('disables the review footer (Accept, Unstage, Decline) during an outage', async () => {
+	it.each([
+		['Accept', 'src/modified.ts'],
+		['Unstage', 'src/staged.ts']
+	])('disables the review footer (%s, Decline) during an outage', async (action, file) => {
+		mocks.reviewPick = file;
 		setGit(outage);
 		render(ChangedFilesPanel, { projectId: 'p1', open: true, reviewMode: true, embedded: true, onClose: vi.fn(), onViewDiff: vi.fn() });
 		await tick();
 		await Promise.resolve();
 		await tick();
-		const unstage = screen.getByRole('button', { name: /Unstage/ }) as HTMLButtonElement;
-		const decline = screen.getByRole('button', { name: /Decline/ }) as HTMLButtonElement;
-		expect(unstage.disabled).toBe(true);
+		const write = screen.getByRole('button', { name: action }) as HTMLButtonElement;
+		const decline = screen.getByRole('button', { name: 'Decline' }) as HTMLButtonElement;
+		expect(write.disabled).toBe(true);
 		expect(decline.disabled).toBe(true);
-		await fireEvent.click(unstage);
+		await fireEvent.click(write);
+		await fireEvent.click(decline);
+		expect(mocks.stageFiles).not.toHaveBeenCalled();
 		expect(mocks.unstageFiles).not.toHaveBeenCalled();
+		expect(mocks.discardChanges).not.toHaveBeenCalled();
+	});
+
+	it('runs the review Accept once Git answers', async () => {
+		mocks.reviewPick = 'src/modified.ts';
+		render(ChangedFilesPanel, { projectId: 'p1', open: true, reviewMode: true, embedded: true, onClose: vi.fn(), onViewDiff: vi.fn() });
+		await tick();
+		await Promise.resolve();
+		await tick();
+		await fireEvent.click(screen.getByRole('button', { name: 'Accept' }));
+		expect(mocks.stageFiles).toHaveBeenCalledWith(['src/modified.ts']);
 	});
 });
