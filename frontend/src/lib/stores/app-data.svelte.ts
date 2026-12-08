@@ -95,6 +95,19 @@ const INITIAL_SESSION_PAGES = 1;
 const MAX_RELOAD_SESSION_PAGES = 10;
 
 /**
+ * Deadline for one sidebar list attempt: the Active, snoozed and first history
+ * pages (read in parallel) and the settled count. A refresh that re-fetches
+ * older pages reads them one after another, so each extra page adds
+ * `SESSION_LIST_PAGE_DEADLINE_MS` (65 s at the 10-page cap). A healthy page
+ * answers in well under a second on a LAN and in a few seconds on a slow phone
+ * connection; the deadline only ends a read that has stopped answering, so the
+ * queued refresh behind it (or a retry) can run. "Load older" reads one page
+ * and gets the base budget.
+ */
+export const SESSION_LIST_DEADLINE_MS = 20_000;
+export const SESSION_LIST_PAGE_DEADLINE_MS = 5_000;
+
+/**
  * Bounded settled history is separate from the complete Active working set.
  * Keep the retired archive query flag for older servers; upgraded servers
  * canonicalise legacy archive metadata before applying these visibility rules.
@@ -533,7 +546,7 @@ function commitSessions(rows: Session[], meta: SessionsPageMeta): void {
  * below the first page of the recency-ordered list. One extra request (in
  * PARALLEL with the first page, and filtered server-side) keeps it complete.
  */
-async function fetchActiveSessions(tagId?: string | null, membership: 'active' | 'snoozed' = 'active'): Promise<Session[]> {
+async function fetchActiveSessions(tagId: string | null | undefined, membership: 'active' | 'snoozed', signal: AbortSignal): Promise<Session[]> {
 	const rows = new Map<string, Session>();
 	let cursor: string | null = null;
 	let cursorId: string | null = null;
@@ -542,7 +555,7 @@ async function fetchActiveSessions(tagId?: string | null, membership: 'active' |
 		let url = SESSION_LIST_BASE.replace('membership=settled', filter);
 		if (tagId) url += `&tag_id=${encodeURIComponent(tagId)}`;
 		if (cursor && cursorId) url += `&cursor=${encodeURIComponent(cursor)}&cursor_id=${encodeURIComponent(cursorId)}`;
-		const result = await api.get<CursorPaginatedSessions>(url);
+		const result = await api.get<CursorPaginatedSessions>(url, { signal });
 		for (const row of result.items) rows.set(row.id, row);
 		if (!result.has_more) return [...rows.values()];
 		if (!result.next_cursor || !result.next_cursor_id ||
@@ -561,6 +574,9 @@ let sessionLoad: Promise<void> | null = null;
 type SessionLoadRequest = { tagId: string | null; pages: number | undefined };
 let pendingSessionLoad: SessionLoadRequest | null = null;
 let runningSessionTag: string | null = null;
+// The running attempt's reads, so a filter change or account switch ends them
+// at once instead of waiting out the deadline behind them.
+let sessionAttempt: AbortController | null = null;
 
 /**
  * Performance kill switch VITE_PERF_EARLY_SESSION_LIST (default on; see
@@ -605,7 +621,10 @@ function loadSessionsInternal(tagId?: string | null, pages?: number): Promise<vo
 	const tag = tagId ?? null;
 	pendingSessionLoad = { tagId: tag, pages };
 	if (sessionLoad) {
-		if (runningSessionTag !== tag) ++_loadSessionsRequestId;
+		if (runningSessionTag !== tag) {
+			++_loadSessionsRequestId;
+			sessionAttempt?.abort();
+		}
 		return sessionLoad;
 	}
 	sessionLoad = Promise.resolve().then(async () => {
@@ -626,6 +645,16 @@ async function fetchSessionList(tagId?: string | null, requestedPages?: number) 
 	// Resolved when the fetch starts, not when it was queued, so a page the
 	// user appended in between is included.
 	const pages = requestedPages ?? refreshPageCount(tagId ?? null);
+	// One deadline for every read of this attempt. A read that stops answering
+	// fails the attempt through the error path below (warm rows stay) instead of
+	// holding the queued refresh behind it forever.
+	const attempt = new AbortController();
+	sessionAttempt = attempt;
+	const { signal } = attempt;
+	const deadline = setTimeout(() => attempt.abort(),
+		SESSION_LIST_DEADLINE_MS + SESSION_LIST_PAGE_DEADLINE_MS * (Math.max(1, pages) - 1));
+	let committed = false;
+	let countPromise: Promise<void> = Promise.resolve();
 	// A retry after a failed first read stays 'failed' until it lands, so the
 	// sidebar keeps its retry button (and the keyboard focus on it) mounted.
 	_update(s => ({ ...s, sessionsLoading: true }));
@@ -633,15 +662,24 @@ async function fetchSessionList(tagId?: string | null, requestedPages?: number) 
 		// Snoozed chats are their own small, complete list: the settled history
 		// pages leave them out, like the Active set.
 		const activeRowsPromise = Promise.all([
-			fetchActiveSessions(tagId),
-			fetchActiveSessions(tagId, 'snoozed'),
+			fetchActiveSessions(tagId, 'active', signal),
+			fetchActiveSessions(tagId, 'snoozed', signal),
 		]).then(([active, snoozed]) => [...active, ...snoozed]);
+		// Attach the rejection handler before the sequential history page requests.
+		void activeRowsPromise.catch(() => {});
+		// The count only labels the Settled header, so it never holds up the rows:
+		// they commit with whatever total has arrived (null reads "Settled ·
+		// loaded"), and a later answer lands only while this attempt's list is the
+		// committed one and nothing newer has started.
+		let knownTotal: number | null = null;
 		const countUrl = '/sessions/count?admin_only=true&exclude_archived=true&membership=settled' +
 			(tagId ? `&tag_id=${encodeURIComponent(tagId)}` : '');
-		const countPromise = api.get<{ total: number }>(countUrl).catch(() => null);
-		// Attach rejection handlers before the sequential history page requests.
-		const workingSet = Promise.all([activeRowsPromise, countPromise]);
-		void workingSet.catch(() => {});
+		countPromise = api.get<{ total: number }>(countUrl, { signal }).then(count => {
+			knownTotal = count.total;
+			if (committed && requestId === _loadSessionsRequestId && sessionListCommitRequest === requestId) {
+				_update(s => ({ ...s, settledTotal: count.total }));
+			}
+		}, () => {});
 		const all: Session[] = [];
 		let cursor: string | null = null;
 		let cursorId: string | null = null;
@@ -660,7 +698,7 @@ async function fetchSessionList(tagId?: string | null, requestedPages?: number) 
 				url += `&cursor_id=${encodeURIComponent(cursorId)}`;
 			}
 
-			const result = await api.get<CursorPaginatedSessions>(url);
+			const result = await api.get<CursorPaginatedSessions>(url, { signal });
 
 			// A newer load superseded this one while we were fetching — discard.
 			if (requestId !== _loadSessionsRequestId) return;
@@ -683,7 +721,7 @@ async function fetchSessionList(tagId?: string | null, requestedPages?: number) 
 		// Fold in any Active row the capped page missed. They go on the END so the
 		// leading rows stay strictly most-recent-first (consumers that take the
 		// first few as "latest" keep working); the sidebar sorts for itself.
-		const [activeRows, count] = await workingSet;
+		const activeRows = await activeRowsPromise;
 		if (requestId !== _loadSessionsRequestId) return;
 		const seen = new Set(all.map(row => row.id));
 		for (const row of activeRows) {
@@ -710,7 +748,8 @@ async function fetchSessionList(tagId?: string | null, requestedPages?: number) 
 			cursor,
 			cursorId,
 		});
-		_update(s => ({ ...s, sessionsLoading: false, sessionListStatus: 'ready', settledTotal: count?.total ?? null }));
+		committed = true;
+		_update(s => ({ ...s, sessionsLoading: false, sessionListStatus: 'ready', settledTotal: knownTotal }));
 	} catch (e) {
 		// Don't surface a stale error over a newer in-flight load.
 		if (requestId !== _loadSessionsRequestId) return;
@@ -720,6 +759,16 @@ async function fetchSessionList(tagId?: string | null, requestedPages?: number) 
 			sessionsLoading: false,
 			sessionListStatus: s.sessionListStatus === 'ready' ? 'ready' : 'failed',
 		}));
+	} finally {
+		if (sessionAttempt === attempt) sessionAttempt = null;
+		if (committed) {
+			// The count keeps the rest of the deadline, then is dropped.
+			void countPromise.finally(() => clearTimeout(deadline));
+		} else {
+			// Failed or superseded: nothing still out can land, so end it.
+			clearTimeout(deadline);
+			attempt.abort();
+		}
 	}
 }
 
@@ -737,6 +786,9 @@ async function loadMoreSessionsInternal() {
 	// "load more" is in flight (e.g. the settle reconciliation) invalidates the
 	// captured cursor, and appending the response would duplicate/stale rows.
 	const requestId = _loadSessionsRequestId;
+	// One page, one base budget: a page that stops answering frees the shelf.
+	const attempt = new AbortController();
+	const deadline = setTimeout(() => attempt.abort(), SESSION_LIST_DEADLINE_MS);
 	_update(s => ({ ...s, sessionsLoadingMore: true }));
 	try {
 		let url = SESSION_LIST_BASE;
@@ -749,7 +801,7 @@ async function loadMoreSessionsInternal() {
 		if (capturedTagFilter) {
 			url += `&tag_id=${encodeURIComponent(capturedTagFilter)}`;
 		}
-		const result = await api.get<CursorPaginatedSessions>(url);
+		const result = await api.get<CursorPaginatedSessions>(url, { signal: attempt.signal });
 
 		// Discard when superseded: a newer full reload bumped the request id,
 		// or the cursor/tag filter changed while we were fetching (e.g. user
@@ -788,6 +840,8 @@ async function loadMoreSessionsInternal() {
 	} catch (e) {
 		console.error('Failed to load more sessions:', e);
 		_update(s => ({ ...s, sessionsLoadingMore: false }));
+	} finally {
+		clearTimeout(deadline);
 	}
 }
 
@@ -1114,6 +1168,7 @@ export const appData = {
 	 */
 	resetSessionListForAccountChange(): void {
 		++_loadSessionsRequestId;
+		sessionAttempt?.abort();
 		sessionPrefetch = null;
 		pendingSessionLoad = null;
 		_loadedSessionPages = INITIAL_SESSION_PAGES;

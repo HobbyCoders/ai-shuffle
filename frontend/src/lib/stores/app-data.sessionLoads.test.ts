@@ -602,6 +602,211 @@ describe('first session-list load status (sidebar empty copy)', () => {
 	});
 });
 
+describe('sidebar reads have a deadline; the count never holds up the rows', () => {
+	type Options = { signal?: AbortSignal } | undefined;
+	type Get = (url: string, options?: Options) => Promise<unknown>;
+	/** Never answers; rejects like fetch once its signal aborts, if it got one. */
+	function hang(options: Options): Promise<never> {
+		return new Promise((_, reject) => {
+			options?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true });
+		});
+	}
+	const isHistory = (url: string) => url.startsWith('/sessions/cursor') && url.includes('membership=settled');
+	const countCall = () => mocks.get.mock.calls.find(([url]) => String(url).startsWith('/sessions/count'));
+
+	let store: typeof appData;
+	let lists: Get;
+	let DEADLINE: number;
+	let PAGE_DEADLINE: number;
+	const ids = () => store.current.sessions.map((s) => s.id);
+
+	beforeEach(async () => {
+		vi.useFakeTimers();
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		vi.resetModules();
+		const mod = await import('./app-data.svelte');
+		store = mod.appData;
+		DEADLINE = mod.SESSION_LIST_DEADLINE_MS;
+		PAGE_DEADLINE = mod.SESSION_LIST_PAGE_DEADLINE_MS;
+		lists = mocks.get.getMockImplementation()!;
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.restoreAllMocks();
+	});
+
+	it('commits usable rows while the count never answers, and a new tag still loads', async () => {
+		// Ignores its signal too: the rows must not depend on the count ending.
+		mocks.get.mockImplementation((url: string) =>
+			url.startsWith('/sessions/count') ? new Promise(() => {}) : lists(url));
+		void store.loadSessions(null);
+		await vi.waitFor(() => expect(store.current.sessionListStatus).toBe('ready'));
+		expect(store.current.sessions).toHaveLength(101);
+		expect(store.current.sessionsLoading).toBe(false);
+		expect(store.current.settledTotal).toBeNull();
+
+		void store.loadSessions('tag-b');
+		await vi.waitFor(() => expect(store.current.sessionsTagFilter).toBe('tag-b'));
+		expect(store.current.sessionsLoading).toBe(false);
+	});
+
+	it('bounds the count with the attempt deadline and drops it', async () => {
+		mocks.get.mockImplementation((url: string, options?: Options) =>
+			url.startsWith('/sessions/count') ? hang(options) : lists(url));
+		await store.loadSessions(null);
+		const signal = (countCall()![1] as Options)?.signal;
+		expect(signal?.aborted).toBe(false);
+		await vi.advanceTimersByTimeAsync(DEADLINE);
+		expect(signal?.aborted).toBe(true);
+		expect(store.current.settledTotal).toBeNull();
+		expect(store.current.sessions).toHaveLength(101);
+	});
+
+	it('a count that answers after the rows commit fills in the total', async () => {
+		let answer!: (value: unknown) => void;
+		mocks.get.mockImplementation((url: string) =>
+			url.startsWith('/sessions/count') ? new Promise((resolve) => { answer = resolve; }) : lists(url));
+		await store.loadSessions(null);
+		expect(store.current.settledTotal).toBeNull();
+		answer({ total: 138 });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(store.current.settledTotal).toBe(138);
+	});
+
+	it('a late count for the old tag does not overwrite the new total', async () => {
+		let answerOld!: (value: unknown) => void;
+		let releaseNew!: () => void;
+		mocks.get.mockImplementation(async (url: string) => {
+			if (url.startsWith('/sessions/count')) {
+				if (url.includes('tag_id=old')) return new Promise((resolve) => { answerOld = resolve; });
+				return { total: 5 };
+			}
+			if (isHistory(url) && url.includes('tag_id=new')) await new Promise<void>((resolve) => { releaseNew = resolve; });
+			return lists(url);
+		});
+		void store.loadSessions('old');
+		await vi.waitFor(() => expect(store.current.sessionsTagFilter).toBe('old'));
+
+		// The filter changed while the old count was out: it is no longer wanted.
+		void store.loadSessions('new');
+		await vi.waitFor(() => expect(releaseNew).toBeTypeOf('function'));
+		answerOld({ total: 999 });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(store.current.settledTotal).toBeNull();
+
+		releaseNew();
+		await vi.waitFor(() => expect(store.current.sessionsTagFilter).toBe('new'));
+		expect(store.current.settledTotal).toBe(5);
+	});
+
+	it('a refresh whose page hangs gives up at the deadline and keeps the warm rows', async () => {
+		await store.loadSessions(null);
+		const warm = ids();
+		mocks.get.mockImplementation((url: string, options?: Options) =>
+			isHistory(url) ? hang(options) : lists(url));
+		void store.loadSessions(null);
+		await vi.advanceTimersByTimeAsync(DEADLINE - 1);
+		expect(store.current.sessionsLoading).toBe(true);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(store.current.sessionsLoading).toBe(false);
+		expect(store.current.sessionListStatus).toBe('ready');
+		expect(ids()).toEqual(warm);
+	});
+
+	it('a hung page is aborted at the deadline and unblocks the refresh queued behind it', async () => {
+		await store.loadSessions(null);
+		const warm = ids();
+		let hung: AbortSignal | undefined;
+		let hangNext = true;
+		mocks.get.mockImplementation(async (url: string, options?: Options) => {
+			if (isHistory(url) && hangNext) {
+				hangNext = false;
+				hung = options?.signal;
+				return hang(options);
+			}
+			const page = await lists(url);
+			if (!isHistory(url)) return page;
+			const { items } = page as { items: Row[] };
+			return { ...(page as object), items: [{ id: 'fresh', title: 'Fresh', is_active: false }, ...items] };
+		});
+		void store.loadSessions(null);
+		await vi.advanceTimersByTimeAsync(0);
+		const queued = store.loadSessions(null);
+		await vi.advanceTimersByTimeAsync(DEADLINE - 1);
+		// Serialized behind the hung read, which has not been given up yet.
+		expect(mocks.get.mock.calls.filter(([url]) => isHistory(String(url)))).toHaveLength(2);
+		expect(ids()).toEqual(warm);
+
+		await vi.advanceTimersByTimeAsync(1);
+		expect(hung?.aborted).toBe(true);
+		await queued;
+		expect(ids()).toContain('fresh');
+		expect(store.current.sessionListStatus).toBe('ready');
+	});
+
+	it('a hung Active page fails the first load instead of committing history without it', async () => {
+		mocks.get.mockImplementation((url: string, options?: Options) =>
+			url.includes('membership=active') ? hang(options) : lists(url));
+		void store.loadSessions(null);
+		await vi.advanceTimersByTimeAsync(DEADLINE);
+		expect(store.current.sessionListStatus).toBe('failed');
+		expect(store.current.sessions).toEqual([]);
+
+		mocks.get.mockImplementation(lists);
+		await store.loadSessions(null);
+		expect(store.current.sessionListStatus).toBe('ready');
+		expect(store.current.sessions).toHaveLength(101);
+	});
+
+	it('a tag change does not wait out a hung page for the old tag', async () => {
+		mocks.get.mockImplementation((url: string, options?: Options) =>
+			isHistory(url) && url.includes('tag_id=old') ? hang(options) : lists(url));
+		void store.loadSessions('old');
+		await vi.advanceTimersByTimeAsync(0);
+		void store.loadSessions('new');
+		await vi.advanceTimersByTimeAsync(0);
+		expect(store.current.sessionsTagFilter).toBe('new');
+		expect(store.current.sessionListStatus).toBe('ready');
+	});
+
+	it('a healthy but slow multi-page refresh gets a page budget for every page', async () => {
+		await store.loadSessions(null);
+		await store.loadMoreSessions();
+		expect(store.current.sessions).toHaveLength(140);
+		// Two sequential pages, each slower than half the base deadline.
+		const slow = DEADLINE / 2 + PAGE_DEADLINE / 4;
+		mocks.get.mockImplementation(async (url: string) => {
+			if (isHistory(url)) await new Promise((resolve) => setTimeout(resolve, slow));
+			return lists(url);
+		});
+		const refresh = store.loadSessions(null);
+		await vi.advanceTimersByTimeAsync(2 * slow);
+		await refresh;
+		expect(mocks.get.mock.calls.filter(([url]) => isHistory(String(url)) && String(url).includes('cursor=c1')))
+			.toHaveLength(2);
+		expect(store.current.sessions).toHaveLength(140);
+		expect(store.current.sessionsHasMore).toBe(false);
+	});
+
+	it('a hung "Load older" page is aborted at the deadline and the shelf works again', async () => {
+		await store.loadSessions(null);
+		const warm = ids();
+		mocks.get.mockImplementation((url: string, options?: Options) =>
+			isHistory(url) && url.includes('cursor=c1') ? hang(options) : lists(url));
+		void store.loadMoreSessions();
+		await vi.advanceTimersByTimeAsync(DEADLINE - 1);
+		expect(store.current.sessionsLoadingMore).toBe(true);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(store.current.sessionsLoadingMore).toBe(false);
+		expect(store.current.sessionsHasMore).toBe(true);
+		expect(ids()).toEqual(warm);
+
+		mocks.get.mockImplementation(lists);
+		await store.loadMoreSessions();
+		expect(store.current.sessions).toHaveLength(140);
+	});
+});
+
 describe('early sidebar list (VITE_PERF_EARLY_SESSION_LIST)', () => {
 	const listCalls = () => mocks.get.mock.calls.filter(([url]) => String(url).startsWith('/sessions/cursor')).length;
 	afterEach(() => vi.unstubAllEnvs());
