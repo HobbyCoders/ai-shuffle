@@ -199,6 +199,37 @@ def test_rich_local_sources_keep_their_full_reader_and_exact_windows(chat, api, 
                 assert response.headers["x-message-total"] == "4"
 
 
+def test_store_backfill_folds_the_main_transcript_into_its_summary():
+    """The backfill's summary fold: first prompt kept, watermark on the last main row."""
+    from uuid import uuid4
+    from app.core.pg_session_store import _backfill_entries_sync
+    from app.db.base import get_db
+
+    sdk = str(uuid4())
+    key = {"project_key": "fold-project", "session_id": sdk}
+    _backfill_entries_sync(key, [
+        {"type": "user", "uuid": f"{sdk}-0", "message": {"role": "user", "content": "hello"}},
+        {"type": "assistant", "uuid": f"{sdk}-1", "message": {"role": "assistant", "content": "hi"}}])
+    _backfill_entries_sync({**key, "subpath": "subagents/agent-fold"}, [
+        {"type": "user", "uuid": f"{sdk}-s", "message": {"role": "user", "content": "subagent prompt"}}])
+    try:
+        with get_db() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT data, folded_through_id FROM session_store_summaries "
+                        "WHERE session_id = %s", (sdk,))
+            summary = cur.fetchone()
+            cur.execute("SELECT MAX(id) AS last_main FROM session_store_entries "
+                        "WHERE session_id = %s AND subpath IS NULL", (sdk,))
+            last_main = cur.fetchone()["last_main"]
+        assert summary["data"]["first_prompt"] == "hello"
+        assert int(summary["folded_through_id"]) == int(last_main)
+    finally:
+        with get_db() as conn:
+            cur = conn.cursor()
+            cur.execute("DELETE FROM session_store_entries WHERE session_id = %s", (sdk,))
+            cur.execute("DELETE FROM session_store_summaries WHERE session_id = %s", (sdk,))
+
+
 def test_sdk_alias_keeps_full_path_metadata_compatibility(chat, api):
     from uuid import uuid4
     from app.db.analytics import log_usage
