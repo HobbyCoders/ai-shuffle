@@ -65,7 +65,7 @@ async def _query_agen(route):
         "_stream_query_with_failover",
         new=_inner_factory({"type": "text", "content": "partial"}),
     ):
-        response = await route(request=request, api_user=api_user, _=None)
+        response = await route(request=request, api_user=api_user)
         agen = response.body_iterator
         first = await agen.__anext__()  # first data frame -> parked at that yield
     assert first.startswith("event: text")

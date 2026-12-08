@@ -73,7 +73,7 @@ async def _sse(route, request, api_user, tmp_path):
         stack.enter_context(patch.object(qe, "run_sync", new=run_sync))
         stack.enter_context(patch.object(qe, "resolve_note_references", new=real_resolve))
         _common(stack)
-        await _drain(await route(request, api_user=api_user, _=None))
+        await _drain(await route(request, api_user=api_user))
     bounds.adapter.send_query.assert_awaited_once()
     [user] = [r for r in session_events.get_events(bounds.sync_engine.broadcast_message_added.await_args.kwargs["session_id"])
               if r["event_type"] == "message.user"]
@@ -113,7 +113,7 @@ async def test_conversation_start_expands_as_the_caller(notes, api_user):
         stack.enter_context(patch.object(qb, "get_profile", return_value={"id": "default"}))
         _common(stack)
         result = await query_api.start_conversation(
-            ConversationRequest(prompt=PROMPT, profile="default"), api_user=api_user, _=None,
+            ConversationRequest(prompt=PROMPT, profile="default"), api_user=api_user,
         )
         task = qb._pending_background_tasks.get(result["session_id"])
         if task is not None:
