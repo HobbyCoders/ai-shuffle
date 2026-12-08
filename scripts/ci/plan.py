@@ -123,7 +123,7 @@ AREAS = {
                     "scripts/__init__.py", "scripts/ci/test_scratch.py", "scripts/ci/bounded_apt.py",
                     "scripts/ci/fetch_claude_fixture.py", "scripts/ci/publication_read_retry.py",
                     "scripts/devloop/__init__.py", "scripts/devloop/fake_wire.py",
-                    "scripts/benchmark_compaction_target.py", "scripts/measure_learner_yield.py"),
+                    "scripts/benchmark_compaction_target.py"),
     },
     "windows": {"jobs": ("windows",), **DESKTOP},
     "desktop": {"jobs": ("desktop",), **DESKTOP},
