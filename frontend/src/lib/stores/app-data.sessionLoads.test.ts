@@ -488,6 +488,73 @@ describe('"Load older sessions" paging', () => {
 	});
 });
 
+describe('first session-list load status (sidebar empty copy)', () => {
+	/** A fresh store, so the first load really is the first. */
+	async function freshStore() {
+		vi.resetModules();
+		return (await import('./app-data.svelte')).appData;
+	}
+
+	it('is loading before any request and ready once a list commits, even an empty one', async () => {
+		const store = await freshStore();
+		expect(store.current.sessionListStatus).toBe('loading');
+		mocks.get.mockImplementation(async (url: string) =>
+			url.startsWith('/sessions/count') ? { total: 0 } : NO_SNOOZED);
+		const load = store.loadSessions(null);
+		expect(store.current.sessionListStatus).toBe('loading');
+		await load;
+		expect(store.current.sessionListStatus).toBe('ready');
+		expect(store.current.sessions).toEqual([]);
+	});
+
+	it('a failed first load reports failed, and a retry that succeeds reports ready', async () => {
+		const store = await freshStore();
+		const lists = mocks.get.getMockImplementation()!;
+		mocks.get.mockImplementation(async () => { throw new Error('offline'); });
+		await store.loadSessions(null);
+		expect(store.current.sessionListStatus).toBe('failed');
+
+		mocks.get.mockImplementation(lists);
+		const retry = store.loadSessions(null);
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(store.current.sessionListStatus).toBe('loading');
+		await retry;
+		expect(store.current.sessionListStatus).toBe('ready');
+		expect(store.current.sessions.length).toBeGreaterThan(0);
+	});
+
+	it('a superseded load failing late does not undo a newer success', async () => {
+		const store = await freshStore();
+		const lists = mocks.get.getMockImplementation()!;
+		let fail!: (e: Error) => void;
+		mocks.get.mockImplementation((url: string) => {
+			if (url.includes('tag_id=old') && url.includes('membership=settled')) {
+				return new Promise((_, reject) => { fail = reject; });
+			}
+			return lists(url);
+		});
+		const first = store.loadSessions('old');
+		await Promise.resolve();
+		const second = store.loadSessions('new');
+		fail(new Error('late'));
+		await Promise.all([first, second]);
+		expect(store.current.sessionListStatus).toBe('ready');
+	});
+
+	it('a failed refresh after a good load keeps ready and the rows', async () => {
+		const store = await freshStore();
+		const lists = mocks.get.getMockImplementation()!;
+		await store.loadSessions(null);
+		const held = store.current.sessions.length;
+		mocks.get.mockImplementation(async () => { throw new Error('offline'); });
+		await store.loadSessions(null);
+		expect(store.current.sessionListStatus).toBe('ready');
+		expect(store.current.sessions).toHaveLength(held);
+		mocks.get.mockImplementation(lists);
+	});
+});
+
 describe('early sidebar list (VITE_PERF_EARLY_SESSION_LIST)', () => {
 	const listCalls = () => mocks.get.mock.calls.filter(([url]) => String(url).startsWith('/sessions/cursor')).length;
 	afterEach(() => vi.unstubAllEnvs());

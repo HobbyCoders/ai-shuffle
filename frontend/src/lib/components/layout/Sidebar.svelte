@@ -93,7 +93,8 @@
 		projectCatalogReady,
 		clusterCatalogIncomplete,
 		sessionsHasMore,
-		settledTotal
+		settledTotal,
+		sessionListStatus
 	} from '$lib/stores/app-data.svelte';
 	import { groups as userGroups, organizeByGroups } from '$lib/stores/groups.svelte';
 	import { activeSession, streamingSessions, compactingSessions, backgroundPermissions } from '$lib/stores/active-session';
@@ -1524,7 +1525,17 @@
 			{@render sect('active', 'Active', activeRows.length)}
 			{#if !collapsedGroups.active}
 				{#if activeRows.length === 0}
-					<p class="empty">{settledLaneShown ? 'Nothing active. Swipe a settled session left to bring it back.' : emptyLabel}</p>
+					{#if $sessionListStatus === 'ready'}
+						<p class="empty">{settledLaneShown ? 'Nothing active. Swipe a settled session left to bring it back.' : emptyLabel}</p>
+					{:else if $sessionListStatus === 'failed'}
+						<!-- No list has arrived yet, so "No chats yet" would be a guess. -->
+						<div class="empty" role="alert">
+							Couldn't load your chats.
+							<button type="button" class="shelf" onclick={() => void appData.loadSessions()}>Try again</button>
+						</div>
+					{:else}
+						<p class="empty" role="status">Loading chats…</p>
+					{/if}
 				{:else}
 					<div class="cards" data-group="active">
 						{@render laneRows('active', activeGroups)}
