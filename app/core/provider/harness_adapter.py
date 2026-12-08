@@ -7205,7 +7205,17 @@ def _valid_effort(value: Any) -> Optional[str]:
 # local Claude Code sessions. None of that shows up in app history or cost
 # accounting, and the app serves its own RemoteTrigger, NotifyDevices,
 # ListAgents and SendMessage over the bridge, so the CLI copies are banned.
+# DesignSync (Claude Design), SendToProject and SendToProjectContext (claude.ai
+# Projects) and McpTaskCheck (the CLI's own background MCP tasks) serve
+# products AI Shuffle does not have, and no delegated session called them in a
+# week of real use. They are deferred, so walling them only drops their names
+# from the CLI's deferred-tool list: on Claude Code 2.1.337 that list fell from
+# 160 to 82 tokens of every chat's first message (CLI context report).
 DELEGATED_BANNED_TOOLS = frozenset({
+    "DesignSync",
+    "SendToProject",
+    "SendToProjectContext",
+    "McpTaskCheck",
     "EnterWorktree",
     "ExitWorktree",
     "Task",

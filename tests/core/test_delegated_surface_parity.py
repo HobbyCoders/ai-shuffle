@@ -230,6 +230,16 @@ def test_cli_copies_of_app_tools_are_banned(tmp_path):
     assert {"RemoteTrigger", "PushNotification", "ListAgents", "SendMessage"} <= denied
 
 
+def test_cli_tools_for_products_the_app_lacks_are_walled(tmp_path):
+    """Measured on Claude Code 2.1.337 (CLI context report): walling these
+    deferred tools cut the deferred-tool list in the first message from 160 to
+    82 tokens. NotebookEdit, LSP and ReportFindings stay offered."""
+    argv = _loop(_options(tmp_path))._build_argv()
+    walled = set(_flag(argv, "--disallowed-tools"))
+    assert {"DesignSync", "SendToProject", "SendToProjectContext", "McpTaskCheck"} <= walled
+    assert not {"NotebookEdit", "LSP", "ReportFindings", "Skill", "ToolSearch"} & walled
+
+
 @pytest.mark.asyncio
 async def test_no_builtins_leaf_duplicates_a_cli_builtin(tmp_path, builtins_server):
     """Every app builtin named like a CLI built-in is either banned on the CLI

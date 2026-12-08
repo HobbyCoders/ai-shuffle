@@ -159,6 +159,56 @@ def test_the_skill_list_description_cap_is_a_default_the_host_can_change() -> No
     assert wide._setting_request("apply_flag_settings")["settings"]["skillListingMaxDescChars"] == 1536
 
 
+_KEPT_BUNDLED_SKILLS = ("code-review", "simplify", "security-review", "dataviz", "claude-api", "run")
+
+
+def test_bundled_skills_about_claude_code_itself_leave_the_model_list(tmp_path) -> None:
+    """Guard for the hidden bundled skills (HIDDEN_BUNDLED_SKILLS).
+
+    Measured on Claude Code 2.1.337 (one-word Haiku turn, CLI context report):
+    first-request input 9,733 -> 9,093 tokens with these hidden and the host's
+    four extra walled CLI tools; the skill listing alone 1,205 -> 543. Every
+    slash command, /init included, stayed in the CLI's init frame.
+    """
+    loop = DelegatedLoop(store=MemoryStore(), model="m", cwd=str(tmp_path),
+                         env={"CLAUDE_CONFIG_DIR": str(tmp_path / "config")})
+    expected = {name: "user-invocable-only" for name in delegated_mod.HIDDEN_BUNDLED_SKILLS}
+    assert set(expected) == {
+        "keybindings-help", "update-config", "fewer-permission-prompts", "claude-approvals",
+        "loop", "schedule", "workflow-authoring", "plugin-authoring", "init",
+    }
+    assert _settings(loop)["skillOverrides"] == expected
+    assert loop._setting_request("apply_flag_settings")["settings"]["skillOverrides"] == expected
+    assert not set(_KEPT_BUNDLED_SKILLS) & set(expected)
+
+
+def test_a_skill_state_the_user_set_is_not_overridden(tmp_path) -> None:
+    """The flag layer outranks settings files per skill (checked on 2.1.337),
+    so a skill any loaded settings source names is left out of ours."""
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "settings.json").write_text(json.dumps({"skillOverrides": {"loop": "off"}}))
+    project = tmp_path / "project" / ".claude"
+    project.mkdir(parents=True)
+    (project / "settings.json").write_text(json.dumps({"skillOverrides": {"init": "on"}}))
+    (project / "settings.local.json").write_text("not json")
+    env = {"CLAUDE_CONFIG_DIR": str(config)}
+    cwd = str(tmp_path / "project")
+
+    loop = DelegatedLoop(store=MemoryStore(), model="m", cwd=cwd, env=env,
+                         settings=json.dumps({"skillOverrides": {"schedule": "off", "mine": "off"}}))
+    sent = _settings(loop)["skillOverrides"]
+    assert sent["schedule"] == "off" and sent["mine"] == "off"
+    assert "loop" not in sent and "init" not in sent
+    assert sent["keybindings-help"] == "user-invocable-only"
+
+    # A source the CLI does not load here names nothing.
+    project_only = DelegatedLoop(store=MemoryStore(), model="m", cwd=cwd, env=env,
+                                 setting_sources=("project",))
+    sent = _settings(project_only)["skillOverrides"]
+    assert sent["loop"] == "user-invocable-only" and "init" not in sent
+
+
 def test_a_settings_env_block_cannot_undo_the_override() -> None:
     loop = DelegatedLoop(
         store=MemoryStore(), model="m",

@@ -1047,6 +1047,25 @@ def _cli_older_than(version: str | None, minimum: str) -> bool:
 #: does not change it. Only the host's own settings do.
 SKILL_LISTING_DESC_CHARS = 300
 
+#: Claude Code's bundled skills that set up or automate Claude Code itself
+#: (its settings file, key bindings, permission allowlists, approvals, cloud
+#: schedules and loops, workflow scripts, mods, CLAUDE.md). AI Shuffle has its
+#: own equivalent or they mean nothing here, so they leave the model's skill
+#: list. ``user-invocable-only`` is the CLI's ``skillOverrides`` state that
+#: hides a skill from the model but keeps its ``/name``; the app's own /init
+#: entry therefore still runs. A skill the host's settings, or a settings file
+#: the CLI loads, already gives a state keeps that state: the flag layer
+#: outranks those files per key, so sending ours would undo a user's choice.
+#: Measured on Claude Code 2.1.337 with a one-word turn: the first request's
+#: input fell from 9,733 to 9,093 tokens with these hidden and the CLI's
+#: DesignSync, SendToProject, SendToProjectContext and McpTaskCheck walled by
+#: the host (skill listing 1,205 -> 543, deferred-tool list 160 -> 82 by the
+#: CLI's own context report).
+HIDDEN_BUNDLED_SKILLS = (
+    "claude-approvals", "fewer-permission-prompts", "init", "keybindings-help",
+    "loop", "plugin-authoring", "schedule", "update-config", "workflow-authoring",
+)
+
 
 def _with_forced_env(settings: dict[str, Any]) -> dict[str, Any]:
     """``settings`` with ``FORCED_CHILD_ENV`` on top of its ``env`` block."""
@@ -1841,7 +1860,9 @@ class DelegatedLoop(BackgroundLifecycleMixin):
 
         The CLI accepts file paths too, but those cannot enforce this policy.
         The skill list's description cap (``SKILL_LISTING_DESC_CHARS``) is
-        sent unless the host's settings name their own value.
+        sent unless the host's settings name their own value, and so is the
+        ``skillOverrides`` state of each ``HIDDEN_BUNDLED_SKILLS`` entry that
+        no settings source names (``_hidden_skill_overrides``).
         """
         raw = getattr(self, "settings", None)
         try:
@@ -1857,12 +1878,53 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             **parsed,
             "attribution": cli_attribution(self.commit_attribution),
         }
+        given = parsed.get("skillOverrides")
+        given = given if isinstance(given, dict) else {}
+        hidden = self._hidden_skill_overrides(given)
+        if hidden:
+            settings["skillOverrides"] = {**hidden, **given}
         excludes = self._project_bound_excludes()
         if excludes:
             given = parsed.get("claudeMdExcludes")
             kept = [p for p in given if isinstance(p, str)] if isinstance(given, list) else []
             settings["claudeMdExcludes"] = [*kept, *(p for p in excludes if p not in kept)]
         return settings
+
+    def _hidden_skill_overrides(self, given: dict[str, Any]) -> dict[str, str]:
+        """``user-invocable-only`` for each hidden bundled skill nobody set.
+
+        A name in the host's own ``skillOverrides`` (``given``) or in the
+        ``skillOverrides`` of a settings file the CLI loads here (user,
+        project, local, as ``setting_sources`` allows) is left out, so the
+        user's own state for it stands. An unreadable file names nothing.
+        """
+        named = set(given)
+        config_dir = self._child_env().get("CLAUDE_CONFIG_DIR") or os.path.join(
+            os.path.expanduser("~"), ".claude",
+        )
+        project = os.path.join(self.cwd or os.getcwd(), ".claude")
+        files = {
+            "user": os.path.join(config_dir, "settings.json"),
+            "project": os.path.join(project, "settings.json"),
+            "local": os.path.join(project, "settings.local.json"),
+        }
+        sources = files if self.setting_sources is None else self.setting_sources
+        for source in sources:
+            path = files.get(source)
+            if path is None:
+                continue
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    data = json.load(fh)
+            except (OSError, ValueError):
+                continue
+            overrides = data.get("skillOverrides") if isinstance(data, dict) else None
+            if isinstance(overrides, dict):
+                named.update(overrides)
+        return {
+            name: "user-invocable-only"
+            for name in HIDDEN_BUNDLED_SKILLS if name not in named
+        }
 
     def _project_bound_excludes(self) -> list[str] | None:
         """Exclude patterns for the folders above ``project_bound``.
