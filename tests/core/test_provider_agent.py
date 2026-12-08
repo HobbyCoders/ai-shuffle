@@ -772,13 +772,12 @@ class TestDispatchWorker:
 
         def _on_wait(_sid):
             seen["pinned"] = task_registry.has_active_background_work("parent-1")
-            seen["agent"] = task_registry.has_active_background_agent("parent-1")
 
         dispatch_env.tm.on_wait = _on_wait
 
         outcome = _dispatch()
 
-        assert seen == {"pinned": True, "agent": True}
+        assert seen == {"pinned": True}
         record = task_registry.get_task("parent-1", outcome.session_id)
         assert record["kind"] == "agent"
         assert record["status"] == "completed"

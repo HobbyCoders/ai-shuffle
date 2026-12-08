@@ -534,7 +534,6 @@ def _begin_user_stop(session_id: str, receipt: Optional[dict] = None) -> _UserSt
 
 async def _begin_captured_user_stop(session_id: str, receipt: Optional[dict]) -> _UserStop:
     """Never install a late session latch on behalf of a superseded Stop."""
-    from app.core.task_registry import task_registry
     from app.db import turns as turns_db
 
     validated: Optional[_UserStop] = None

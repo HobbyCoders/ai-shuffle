@@ -154,35 +154,6 @@ class TestFilteringOrdering:
 
 
 # =============================================================================
-# has_active_background_agent (the session-pool busy signal)
-# =============================================================================
-
-class TestHasActiveBackgroundAgent:
-
-    def test_true_while_agent_running(self, reg):
-        reg.start_task("s1", "t1", "agent", "Background work")
-        assert reg.has_active_background_agent("s1") is True
-
-    def test_false_after_agent_completes(self, reg):
-        reg.start_task("s1", "t1", "agent", "Background work")
-        reg.complete_task("s1", "t1", "completed")
-        assert reg.has_active_background_agent("s1") is False
-
-
-    def test_shell_task_does_not_count(self, reg):
-        # Only kind=="agent" pins a session in the pool; a running shell
-        # subprocess (the Monitor tool family) is independent of the SDK client.
-        reg.start_task("s1", "sh1", "shell", "tail -f log")
-        assert reg.has_active_background_agent("s1") is False
-
-    def test_true_if_any_agent_running_among_finished(self, reg):
-        reg.start_task("s1", "done", "agent", "First")
-        reg.complete_task("s1", "done", "completed")
-        reg.start_task("s1", "live", "agent", "Second")
-        assert reg.has_active_background_agent("s1") is True
-
-
-# =============================================================================
 # SDK-backgrounded shells: _sdk_background_tasks + get/has_active_background_work
 # =============================================================================
 
@@ -190,8 +161,7 @@ class TestSdkBackgroundWork:
     """A backgrounded local_bash shell parks its parent and unparks via a terminal
     notification on the pooled SDK client — exactly like a background sub-agent — so
     it MUST pin the session and drive an unpark. ``mark_sdk_background_task`` records
-    it; ``get/has_active_background_work`` widen the busy signal to cover it while the
-    agent-only ``has_active_background_agent`` stays unchanged. App-managed Monitor
+    it; ``get/has_active_background_work`` widen the busy signal to cover it. App-managed Monitor
     shells (registered via ``start_task`` but NEVER marked) must NOT pin.
     """
 
@@ -216,7 +186,6 @@ class TestSdkBackgroundWork:
         reg.mark_monitor_shell_task("s1", "mon1", serves=serves)
         assert reg.get_active_background_work("s1") == []
         assert reg.has_active_background_work("s1") is False
-        assert reg.has_active_background_agent("s1") is False
         assert [r["id"] for r in reg.get_parking_background_work("s1")] == (
             [] if serves else ["mon1"]
         )
@@ -393,55 +362,6 @@ class TestWakeSuppressed:
         assert reg.is_wake_suppressed("s1", "t1") is False
 
 
-class TestChildOwnerLinkage:
-    """B-1: resolve a terminal grandchild task to its running owner sub-agent."""
-
-    def _wire(self, reg):
-        # Owner sub-agent A (its own launch tuid = tu-A) and a grandchild B it
-        # launched (child launch tuid = tu-B), linked child⇐owner.
-        reg.start_task("s1", "owner-A", "agent", "sub", tool_use_id="tu-A")
-        reg.start_task("s1", "child-B", "agent", "gc", tool_use_id="tu-B")
-        reg.link_child_to_owner("s1", "tu-B", "tu-A")
-
-    def test_resolves_owner_task(self, reg):
-        self._wire(reg)
-        assert reg.owner_task_for_child("s1", "child-B") == "owner-A"
-
-    def test_missing_linkage_returns_none(self, reg):
-        # child record exists but no linkage armed → unresolvable.
-        reg.start_task("s1", "child-B", "agent", "gc", tool_use_id="tu-B")
-        assert reg.owner_task_for_child("s1", "child-B") is None
-
-
-class TestStartedThisTurn:
-    """The per-turn scope set that suppresses spurious in-stream unparks.
-
-    A background agent's TaskStartedMessage in the CURRENT turn marks it
-    "started this turn"; a terminal notification for a task NOT in this set is a
-    prior-turn orphan and must NOT fire an in-stream unpark. The set is reset at
-    the start of every turn.
-    """
-
-    def test_mark_then_query_true(self, reg):
-        reg.mark_started_this_turn("s1", "t1")
-        assert reg.was_started_this_turn("s1", "t1") is True
-
-    def test_unknown_task_is_false(self, reg):
-        # Never marked -> a prior-turn orphan.
-        assert reg.was_started_this_turn("s1", "t1") is False
-        reg.mark_started_this_turn("s1", "t1")
-        # A DIFFERENT task in the same session is still unknown.
-        assert reg.was_started_this_turn("s1", "t2") is False
-
-    def test_reset_clears_only_that_session(self, reg):
-        reg.mark_started_this_turn("s1", "t1")
-        reg.mark_started_this_turn("s2", "t9")
-        reg.reset_started_this_turn("s1")
-        # s1 cleared (turn boundary), s2 untouched.
-        assert reg.was_started_this_turn("s1", "t1") is False
-        assert reg.was_started_this_turn("s2", "t9") is True
-
-
 class TestBackgroundLaunch:
     """The cross-turn set gating the unpark to genuinely-backgrounded sub-agents.
 
@@ -449,8 +369,8 @@ class TestBackgroundLaunch:
     tool_use_id; the at-rest TaskNotificationMessage's tool_use_id equals that id,
     so the unpark paths only fire for recorded launches. SYNCHRONOUS sub-agents
     (result already inline) and sub-agent-launched grandchildren (never recorded)
-    return False. UNLIKE started_this_turn, this set is NOT reset per turn — only
-    cleared on clear_session — because a turn-N launch notifies between turn N/N+1.
+    return False. This set is NOT reset per turn — only cleared on
+    clear_session — because a turn-N launch notifies between turn N/N+1.
     """
 
     def test_mark_then_query_true(self, reg):
@@ -464,13 +384,12 @@ class TestBackgroundLaunch:
         # A DIFFERENT launch id in the same session is still unrecorded.
         assert reg.was_background_launch("s1", "tool-2") is False
 
-
     def test_not_reset_per_turn(self, reg):
         # The legit slow path: a launch in turn N must still be recognized when its
-        # notification arrives between turn N and N+1. reset_started_this_turn (the
-        # per-turn scope reset) must NOT touch the background-launch set.
+        # notification arrives between turn N and N+1. The per-turn registry call
+        # every turn start makes (note_turn_live) must NOT touch the launch set.
         reg.mark_background_launch("s1", "tool-1")
-        reg.reset_started_this_turn("s1")
+        reg.note_turn_live("s1", 2)
         assert reg.was_background_launch("s1", "tool-1") is True
 
 

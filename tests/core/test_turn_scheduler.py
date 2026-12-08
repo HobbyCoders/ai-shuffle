@@ -1076,15 +1076,13 @@ def _child_of_running_owner(
     child_task="child-B", child_tuid="tu-B",
 ):
     """Owner = the parent's OWN background sub-agent (running); child = a
-    grandchild it launched, linked owner<-child. Returns the child terminal
-    frame. The linkage that used to route the child into the (deferred) PUMP
-    lane must now route it to the else-suppress branch."""
+    grandchild it launched. Returns the child terminal frame, which must route
+    to the else-suppress branch."""
     task_registry.start_task(session, owner_task, "agent", "sub",
                              tool_use_id=owner_tuid)
     task_registry.mark_background_launch(session, owner_tuid)
     task_registry.start_task(session, child_task, "agent", "gc",
                              tool_use_id=child_tuid)
-    task_registry.link_child_to_owner(session, child_tuid, owner_tuid)
     return {
         "task_id": child_task, "status": "completed", "tool_use_id": child_tuid,
         "summary": "step done", "output_file": "", "usage": {},
@@ -1100,7 +1098,6 @@ async def test_owner_own_lane_completion_one_notification(mock_db):
     task_registry.start_task("ow1", "owner-A", "agent", "sub", tool_use_id="tu-A")
     task_registry.mark_background_launch("ow1", "tu-A")
     task_registry.start_task("ow1", "child-B", "agent", "gc", tool_use_id="tu-B")
-    task_registry.link_child_to_owner("ow1", "tu-B", "tu-A")
     child = {"task_id": "child-B", "status": "completed", "tool_use_id": "tu-B",
              "summary": "child step", "output_file": "", "usage": {}}
     owner = {"task_id": "owner-A", "status": "completed", "tool_use_id": "tu-A",

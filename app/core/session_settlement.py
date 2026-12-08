@@ -161,7 +161,6 @@ async def dismiss_owner_waits(session_id: str, *, expected_revision=None) -> boo
     from app.core.permission_handler import permission_handler
     from app.core.sync_engine import sync_engine
     from app.core.user_question_handler import publish_session_attention
-    from app.db import session_events
     from app.network import catalog, engine
 
     from app.core.history_backfill import ensure_backfilled

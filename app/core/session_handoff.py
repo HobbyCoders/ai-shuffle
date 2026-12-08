@@ -1047,21 +1047,9 @@ def cancel(session_id: str) -> bool:
     """Cancel a queued hand-off; held messages are sent here. Sync.
 
     A move already under way is not cancelled. The caller kicks the turn
-    scheduler (``cancel_async`` does) so released messages start.
+    scheduler so released messages start.
     """
     return _cancel_counting(session_id) is not None
-
-
-async def cancel_async(session_id: str) -> bool:
-    pending = pending_for(session_id)
-    released = await asyncio.to_thread(_cancel_counting, session_id)
-    if released is not None:
-        from app.core import turn_manager
-
-        turn_manager._kick(session_id)
-        await _queue_changed(session_id)
-        await _report_unsent_here(session_id, released[1], pending.handoff_id if pending else None)
-    return released is not None
 
 
 async def _record(session_id: str, content: str, data: Dict[str, Any]) -> None:

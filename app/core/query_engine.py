@@ -313,13 +313,6 @@ def _record_task_message(session_id: Optional[str], message: Any) -> None:
                     # Subagent-lane backgrounded grandchild agent — same
                     # unpark-only marker as the shell branch above.
                     task_registry.mark_subagent_background_task(session_id, message.task_id)
-            # Scope the in-stream unpark stash to THIS turn: record that this
-            # background task's TaskStartedMessage arrived during the turn now
-            # streaming. Only a task in this set may fire an in-stream unpark when
-            # its terminal notification lands (the genuine FAST path). A terminal
-            # notification for a task NOT started this turn is a prior-turn orphan
-            # leaking from the pooled adapter's buffer and must be suppressed.
-            task_registry.mark_started_this_turn(session_id, message.task_id)
         elif isinstance(message, TaskProgressMessage):
             # Progress carries the latest description — surface it as the title.
             task_registry.update_task(
@@ -2041,7 +2034,6 @@ async def _stream_to_websocket_turn(
     # because this build is independent.
     from app.core.session_modes import (
         permission_mode_for_session_mode,
-        session_mode_of,
     )
 
     permission_mode = permission_mode_for_session_mode(
@@ -3823,11 +3815,6 @@ async def _stream_to_websocket_turn(
                             # stranding a sub-agent parked awaiting the task
                             # (the top-level-only gate above cannot see it).
                             task_registry.mark_subagent_background_launch(session_id, tool_id)
-                            # Link the child launch to its owner (the
-                            # sub-agent's own launch id = parent_tool_id).
-                            task_registry.link_child_to_owner(
-                                session_id, tool_id, parent_tool_id
-                            )
                             logger.info(
                                 "task-launch-classification session=%s tool_id=%s "
                                 "classification=background-flag-subagent-lane",
@@ -3848,11 +3835,6 @@ async def _stream_to_websocket_turn(
                             # CLI-owned (queue enqueue + self-dequeue) and the
                             # app must keep suppressing them.
                             task_registry.mark_subagent_background_launch(session_id, tool_id)
-                            # Link the child launch to its owner (the
-                            # sub-agent's own launch id = parent_tool_id).
-                            task_registry.link_child_to_owner(
-                                session_id, tool_id, parent_tool_id
-                            )
                             logger.info(
                                 "task-launch-classification session=%s tool_id=%s "
                                 "classification=background-builtin-subagent-lane",
