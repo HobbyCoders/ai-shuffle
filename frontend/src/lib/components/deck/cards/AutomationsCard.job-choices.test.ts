@@ -112,7 +112,7 @@ async function stageImagePick() {
 describe('creating an automation with a pinned generation choice', () => {
 	it('creates it paused, keeps the pick staged when its write fails, and retries on Save', async () => {
 		api.put.mockRejectedValueOnce({ detail: 'Worker offline.', status: 503 });
-		render(AutomationsCard, { props: { mobile: false } });
+		render(AutomationsCard);
 		await fireEvent.click((await screen.findAllByRole('button', { name: /New automation/ }))[0]);
 		await fireEvent.input(screen.getByPlaceholderText('e.g. Daily report generator'), { target: { value: 'Poster run' } });
 		await fireEvent.input(screen.getByPlaceholderText(/Enter the prompt template/), { target: { value: 'Make a poster' } });
@@ -186,7 +186,7 @@ describe('creating an automation with a pinned generation choice', () => {
 		});
 		const row = (kind: string) => document.querySelector<HTMLElement>(`.ajc-row[data-kind="${kind}"]`)!;
 
-		render(AutomationsCard, { props: { mobile: false } });
+		render(AutomationsCard);
 		await fireEvent.click(await screen.findByText('Poster run'));
  await fireEvent.click(screen.getByTitle('Edit'));
  await fireEvent.click(screen.getByRole('tab', {name:'Media generation'}));
@@ -225,7 +225,7 @@ describe('creating an automation with a pinned generation choice', () => {
 	});
 
 	it('writes nothing to the job API when no choice was staged', async () => {
-		render(AutomationsCard, { props: { mobile: false } });
+		render(AutomationsCard);
 		await fireEvent.click((await screen.findAllByRole('button', { name: /New automation/ }))[0]);
 		await fireEvent.input(screen.getByPlaceholderText('e.g. Daily report generator'), { target: { value: 'Poster run' } });
 		await fireEvent.input(screen.getByPlaceholderText(/Enter the prompt template/), { target: { value: 'Make a poster' } });

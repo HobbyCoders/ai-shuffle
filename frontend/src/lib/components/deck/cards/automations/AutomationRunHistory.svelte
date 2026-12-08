@@ -2,7 +2,6 @@
 	import { runTriggerLabel, type AutomationRun } from '$lib/api/automations';
 	import { RowGroup } from '$lib/components/layout/view';
 	import {
-		Loader2,
 		ChevronDown,
 		ChevronRight
 	} from 'lucide-svelte';
@@ -15,7 +14,6 @@
 		formatTime: (dateStr: string | null) => string;
 		formatCost: (cost: number) => string;
 		formatDuration: (ms: number) => string;
-		getRunStatusBadgeClass: (status: AutomationRun['status']) => string;
 	}
 
 	let {
@@ -25,8 +23,7 @@
 		onToggleRunExpanded,
 		formatTime,
 		formatCost,
-		formatDuration,
-		getRunStatusBadgeClass
+		formatDuration
 	}: Props = $props();
 </script>
 <RowGroup title="Run history" bare>

@@ -1,53 +1,27 @@
 <script lang="ts">
-	import { automationModelLabel, type Automation } from '$lib/api/automations';
+	import type { Automation } from '$lib/api/automations';
 	import { ListItem, EmptyDetail } from '$lib/components/layout/view';
 	import StatusDot from '$lib/components/settings/rows/StatusDot.svelte';
- import type { Profile } from '$lib/api/client';
 	import {
 		CalendarClock,
-		Plus,
-		Clock,
-		ChevronRight,
-		ToggleLeft,
-		ToggleRight,
-		Play,
-		Pencil,
-		Trash2,
-		Loader2
+		Plus
 	} from 'lucide-svelte';
 
 	interface Props {
  selectedId?: string | null;
- profiles?: Profile[];
 		automations: Automation[];
 		searchQuery: string;
-		triggeringId: string | null;
 		onOpenDetail: (automation: Automation) => void;
 		onOpenCreate: () => void;
-		onOpenEdit: (automation: Automation) => void;
-		onToggleEnabled: (automation: Automation) => void;
-		onTrigger: (id: string) => void;
-		onDelete: (id: string) => void;
-		formatTime: (dateStr: string | null) => string;
-		formatCost: (cost: number) => string;
 		triggerTypeLabel: (type: any) => string;
-		getStatusColor: (status: Automation['status']) => string;
 	}
 
 	let {
- selectedId = null, profiles = [],		automations,
+ selectedId = null,		automations,
 		searchQuery = $bindable(),
-		triggeringId,
 		onOpenDetail,
 		onOpenCreate,
-		onOpenEdit,
-		onToggleEnabled,
-		onTrigger,
-		onDelete,
-		formatTime,
-		formatCost,
-		triggerTypeLabel,
-		getStatusColor
+		triggerTypeLabel
 	}: Props = $props();
 
 	const filteredAutomations = $derived(() => {

@@ -3,7 +3,7 @@
 	import Banner from '$lib/components/Banner.svelte';
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { Link2, ShieldCheck, Smartphone } from 'lucide-svelte';
+	import { ShieldCheck, Smartphone } from 'lucide-svelte';
 	import { exchangePairingGrant } from '$lib/api/pairing';
 	import { getErrorMessage } from '$lib/api/client';
 	import { auth, isAdmin } from '$lib/stores/auth.svelte';

@@ -10,7 +10,6 @@
 	import { openHeaderDropdown } from '$lib/stores/header-dropdowns';
 	import { MediaQuery } from 'svelte/reactivity';
 	import { activeView, settingsTargetForView } from '$lib/stores/layout.svelte';
-	import type { ViewType } from '$lib/stores/layout.svelte';
 	import { projects, sessions } from '$lib/stores/app-data.svelte';
 	import { pendingDeepLink } from '$lib/stores/pending-deep-link';
 	import { activeSession } from '$lib/stores/active-session';

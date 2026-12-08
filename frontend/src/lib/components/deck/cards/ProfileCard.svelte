@@ -1058,14 +1058,12 @@
 				{selectedId}
 				loading={loading}
 				{noneOfYours}
-				{hasBuiltins}
 				{narrowed}
 				{query}
 				showYours={filter !== 'builtin'}
 				{metaOf}
 				onSelect={(p) => selectProfile(p)}
 				onSelectDraft={showDetail}
-				onNew={() => (showNewDialog = true)}
 				onClear={() => {
 					query = '';
 					filter = 'all';

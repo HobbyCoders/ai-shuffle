@@ -9,7 +9,6 @@
 	 * not read are listed under the results, with why.
 	 */
 	import { onMount } from 'svelte';
- import { platform } from '$lib/stores/platform.svelte';
 	import { GitPullRequest, GitPullRequestDraft, GitMerge, GitPullRequestClosed, RefreshCw, ListFilter, Check, X, MessageSquare, CircleCheck, CircleX, ExternalLink, Eye } from 'lucide-svelte';
 	import { prWatches, watchKey, watchSummary } from '$lib/stores/pr-watches.svelte';
 	import { ViewShell, ViewPanel, PanelIconButton, ListItem, Segmented, SettingRow, SelectField, Switch, DetailPane, EmptyDetail, InlineBanner } from '$lib/components/layout/view';

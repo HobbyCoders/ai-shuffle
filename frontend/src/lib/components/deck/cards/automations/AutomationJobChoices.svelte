@@ -44,7 +44,7 @@
 	} from '$lib/utils/generation-choice';
 	import AutomationGenerationPicker from './AutomationGenerationPicker.svelte';
 	import { getProviders, getModelLabel, decodeProviderModel } from '$lib/constants/models';
- import { RowGroup, SettingRow, InlineBanner } from '$lib/components/layout/view';
+ import { RowGroup } from '$lib/components/layout/view';
 	import { GENERATION_ICONS, GENERATION_NAMES } from '$lib/components/settings/models/icons';
 
 	interface Props {
@@ -351,7 +351,7 @@
 	{/if}
 
 	<ul class="ajc-list" aria-busy={loadState === 'loading'}>
-		{#each GENERATION_KINDS as kind, index (kind)}
+		{#each GENERATION_KINDS as kind (kind)}
 			{@const Icon = GENERATION_ICONS[kind]}
 			{@const job = jobChoice(kind)}
 			{@const tier = tierOf(kind)}

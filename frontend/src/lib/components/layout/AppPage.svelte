@@ -34,7 +34,7 @@
 	import { followChatHistory, openSession as handleOpenSession, openSessionFromList } from '$lib/services/session-navigation';
 	import { followOverlays } from '$lib/navigation/app-history.svelte';
 	import { installOverlayHistory, openSettingsAddress } from '$lib/navigation/overlay-history.svelte';
-	import { appData, profiles, projects, sessions, sessionsTagFilter } from '$lib/stores/app-data.svelte';
+	import { appData, sessions, sessionsTagFilter } from '$lib/stores/app-data.svelte';
 
 	import { layout, activeView, sidebarCollapsed, sidebarOverlay } from '$lib/stores/layout.svelte';
 	import type { ViewType } from '$lib/stores/layout.svelte';

@@ -1,14 +1,9 @@
 <script lang="ts">
 	import { automationWebhookUrl, type TriggerType, type TriggerItem } from '$lib/api/automations';
 	import type { Connector, ConnectorTypeInfo } from '$lib/api/connectors';
-	import { RowGroup, SettingRow, SelectField, Segmented } from '$lib/components/layout/view';
+	import { SettingRow, SelectField, Segmented } from '$lib/components/layout/view';
  import TextField from '$lib/components/settings/rows/TextField.svelte';
 	import {
-		Clock,
-		Timer,
-		Radio,
-		Zap,
-		Webhook,
 		Plus,
 		Trash2,
 		ChevronDown,
@@ -43,7 +38,6 @@
 
 	// Cron builder state
 	let cronMode: 'preset' | 'custom' = $state('preset');
-	let cronPreset = $state('0 9 * * *');
 	let cronMinute = $state('0');
 	let cronHour = $state('9');
 	let cronDayOfMonth = $state('*');
@@ -110,27 +104,6 @@
 		}
 	}
 
-	function getTriggerIcon(type: TriggerType) {
-		switch (type) {
-			case 'cron': return Clock;
-			case 'interval': return Timer;
-			case 'connector_event': return Radio;
-			case 'connector_trigger': return Zap;
-			case 'webhook': return Webhook;
-			default: return Clock;
-		}
-	}
-
-	function triggerTypeLabel(type: TriggerType): string {
-		switch (type) {
-			case 'cron': return 'Schedule';
-			case 'interval': return 'Interval';
-			case 'connector_event': return 'Event';
-			case 'connector_trigger': return 'Connector';
-			case 'webhook': return 'Webhook';
-		}
-	}
-
 	function getTriggersForConnector(connectorId: string) {
 		const connector = connectors.find(c => c.id === connectorId);
 		if (!connector) return [];
@@ -161,7 +134,6 @@
 		}
 		if (expr && CRON_PRESETS[expr.trim()]) {
 			cronMode = 'preset';
-			cronPreset = expr.trim();
 		} else {
 			cronMode = 'custom';
 		}

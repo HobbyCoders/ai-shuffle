@@ -76,7 +76,6 @@ function renderForm(overrides: Record<string, unknown> = {}) {
 		connectorsWithActions: [],
 		expandedTriggers: new Set<number>(),
 		expandedActions: new Set<number>([0]),
-		collapsedSections: new Set<string>(['budget']),
 		timezone: 'UTC',
 		onUpdateFormError: vi.fn(),
 		onUpdateFormName: vi.fn(),
@@ -96,7 +95,6 @@ function renderForm(overrides: Record<string, unknown> = {}) {
 		onUpdateFormRequiresApproval: vi.fn(),
 		onUpdateFormModel,
 		onUpdateFormActionSteps: vi.fn(),
-		onToggleSection: vi.fn(),
 		onToggleTriggerExpand: vi.fn(),
 		onToggleActionExpand: vi.fn(),
 		...overrides

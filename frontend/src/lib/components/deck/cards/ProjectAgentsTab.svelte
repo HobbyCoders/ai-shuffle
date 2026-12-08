@@ -8,7 +8,7 @@
 		projectAgentsError,
 		projectAgentCount
 	} from '$lib/stores/projectAgents.svelte';
-	import { Search, Bot, Trash2 } from 'lucide-svelte';
+	import { Trash2 } from 'lucide-svelte';
 	import { getModelLabel } from '$lib/constants/models';
 	import { RowGroup, SettingRow, PanelSearch, EmptyDetail, InlineBanner } from '$lib/components/layout/view';
 	import RowActionMenu from '$lib/components/ui/RowActionMenu.svelte';

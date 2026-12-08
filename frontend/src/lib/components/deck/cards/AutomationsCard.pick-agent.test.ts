@@ -77,7 +77,7 @@ describe.each([1280, 390])('list errors at %ipx', (width) => {
 		automationsApi.getAutomations.mockResolvedValueOnce([orphan])
 			.mockResolvedValue([{ ...orphan, is_enabled: true }]);
 		automationsApi.enableAutomation.mockResolvedValue({ ...orphan, is_enabled: true });
-		render(AutomationsCard, { props: { mobile: false } });
+		render(AutomationsCard);
 		await fireEvent.click(await screen.findByText('Nightly digest'));
 		await fireEvent.click(await screen.findByRole('switch', { name: 'Enable automation' }));
 		expect((await screen.findByRole('switch', { name: 'Disable automation' })).getAttribute('aria-checked')).toBe('true');
@@ -89,7 +89,7 @@ describe.each([1280, 390])('list errors at %ipx', (width) => {
 		automationsApi.getAutomations.mockResolvedValue([{ ...orphan, profile_id: null }]);
 		const message = 'Choose an agent before re-enabling this automation';
 		automationsApi.enableAutomation.mockRejectedValue({ detail: message });
-		render(AutomationsCard, { props: { mobile: false } });
+		render(AutomationsCard);
 		await fireEvent.click(await screen.findByText('Nightly digest'));
 			await fireEvent.click(await screen.findByRole('switch', { name: 'Enable automation' }));
 		expect(await screen.findByText(message)).toBeTruthy();
@@ -113,7 +113,7 @@ async function openOrphanDetail() {
 
 describe('Pick an agent', () => {
 	it('opens the editor with focus on the agent picker', async () => {
-		render(AutomationsCard, { props: { mobile: true } });
+		render(AutomationsCard);
 		await fireEvent.click(await openOrphanDetail());
 		const picker = await waitFor(() => {
 			const el = document.querySelector<HTMLSelectElement>('[data-agent-picker] select');

@@ -20,27 +20,13 @@ import AutomationModelError from './AutomationModelError.svelte';
 	import type { Project } from '$lib/stores/types';
 	import { groups, projectSelectGroups } from '$lib/stores/groups.svelte';
 	import type { Connector, ConnectorTypeInfo } from '$lib/api/connectors';
-	import { slide } from 'svelte/transition';
 	import {
 		Plus,
-		Trash2,
-		ChevronDown,
-		ChevronRight,
-		Zap,
-		CalendarClock,
-		Settings,
-		FileText,
-		DollarSign,
-		Sparkles,
-		TriangleAlert
+		Trash2
 	} from 'lucide-svelte';
 	import AutomationTriggerConfig from './AutomationTriggerConfig.svelte';
 	import AutomationJobChoices from './AutomationJobChoices.svelte';
-	import {
-		hasDraftChanges,
-		type JobChoiceCommit,
-		type JobChoiceDraft
-	} from '$lib/api/generation-job-choices';
+	import type { JobChoiceCommit, JobChoiceDraft } from '$lib/api/generation-job-choices';
 	import HelpTip from '$lib/components/settings/rows/HelpTip.svelte';
 	import { layout } from '$lib/stores/layout.svelte';
 	import { onMount } from 'svelte';
@@ -88,7 +74,6 @@ import AutomationModelError from './AutomationModelError.svelte';
 		connectorsWithActions: Connector[];
 		expandedTriggers: Set<number>;
 		expandedActions: Set<number>;
-		collapsedSections: Set<string>;
 		timezone: string;
 		onUpdateFormError: (val: string) => void;
 		onUpdateFormName: (val: string) => void;
@@ -109,7 +94,6 @@ import AutomationModelError from './AutomationModelError.svelte';
 		onUpdateFormModel: (val: string) => void;
 		onUpdateFormPermissionMode: (val: AutomationPermissionMode) => void;
 		onUpdateFormActionSteps: (val: ActionStep[]) => void;
-		onToggleSection: (id: string) => void;
 		onToggleTriggerExpand: (idx: number) => void;
 		onToggleActionExpand: (idx: number) => void;
 	}
@@ -148,7 +132,6 @@ import AutomationModelError from './AutomationModelError.svelte';
 		connectorsWithActions,
 		expandedTriggers,
 		expandedActions,
-		collapsedSections,
 		timezone,
 		onUpdateFormError,
 		onUpdateFormName,
@@ -169,7 +152,6 @@ import AutomationModelError from './AutomationModelError.svelte';
 		onUpdateFormModel,
 		onUpdateFormPermissionMode,
 		onUpdateFormActionSteps,
-		onToggleSection,
 		onToggleTriggerExpand,
 		onToggleActionExpand
 	}: Props = $props();

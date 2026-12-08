@@ -8,7 +8,6 @@
 	 * passes the sections in.
 	 */
 	import type { Profile } from '$lib/api/client';
-	import { Plus } from 'lucide-svelte';
 	import ListItem from '$lib/components/settings/rows/ListItem.svelte';
 	import ListGroupLabel from '$lib/components/settings/rows/ListGroupLabel.svelte';
  import EmptyDetail from '$lib/components/settings/shell/EmptyDetail.svelte';
@@ -23,8 +22,6 @@
 		loading: boolean;
 		/** No agents of your own at all (shows the "make one" card). */
 		noneOfYours: boolean;
-		/** The worker has built-in agents to start from (the "make one" card says so). */
-		hasBuiltins?: boolean;
 		/** Search or a filter narrows the list. */
 		narrowed: boolean;
 		query: string;
@@ -33,7 +30,6 @@
 		metaOf: (p: Profile) => string;
 		onSelect: (p: Profile) => void;
 		onSelectDraft: () => void;
-		onNew: () => void;
 		onClear: () => void;
 	}
 
@@ -43,14 +39,12 @@
 		selectedId,
 		loading,
 		noneOfYours,
-		hasBuiltins = true,
 		narrowed,
 		query,
 		showYours,
 		metaOf,
 		onSelect,
 		onSelectDraft,
-		onNew,
 		onClear
 	}: Props = $props();
 

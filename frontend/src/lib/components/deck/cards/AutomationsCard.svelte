@@ -18,7 +18,6 @@
 		AutomationUpdate,
 		AutomationRun,
 		AutomationApproval,
-		AutomationTestResult,
 		TriggerType,
 		OutputType,
 		ActionStep,
@@ -54,34 +53,17 @@
 	import { getConnectors, getConnectorTypes } from '$lib/api/connectors';
 	import type { Connector, ConnectorTypeInfo } from '$lib/api/connectors';
 	import { timezonePreference } from '$lib/stores/timezonePreference.svelte';
-	import { slide, fade } from 'svelte/transition';
 	import {
-		Search,
 		Loader2,
 		Plus,
-		CheckCircle,
-		XCircle,
-		ChevronLeft,
-		Shield,
 		Check,
 		CalendarClock
 	} from 'lucide-svelte';
 
-
 	// Sub-components
-	import Banner from '$lib/components/Banner.svelte';
-
 	import AutomationsStudio from './automations/AutomationsStudio.svelte';
 	import AutomationForm from './automations/AutomationForm.svelte';
 	import AutomationDetail from './automations/AutomationDetail.svelte';
-
-	interface Props {
-		mobile?: boolean;
-	}
-
-	let {
-		mobile = false
-	}: Props = $props();
 
 	// ── Data state ──────────────────────────────────────────────────────
 	let automations: Automation[] = $state([]);
@@ -101,7 +83,6 @@
 	// ── UI state ────────────────────────────────────────────────────────
 	type View = 'list' | 'create' | 'edit' | 'detail' | 'approvals';
 	let currentView: View = $state('list');
-	let searchQuery = $state('');
 	let selectedAutomation: Automation | null = $state(null);
 	let triggeringId: string | null = $state(null);
 
@@ -145,21 +126,9 @@
 	// shows what the server now holds before the staged entries are dropped.
 	let generationCommit: JobChoiceCommit | null = $state(null);
 
-	// Test result
-	let testResult: AutomationTestResult | null = $state(null);
-
 	// ── Section collapse state ──────────────────────────────────────────
-	let collapsedSections: Set<string> = $state(new Set(['budget']));
 	let expandedTriggers: Set<number> = $state(new Set([0]));
 	let expandedActions: Set<number> = $state(new Set());
-
-	function toggleSection(id: string) {
-		if (collapsedSections.has(id)) {
-			collapsedSections = new Set([...collapsedSections].filter(s => s !== id));
-		} else {
-			collapsedSections = new Set([...collapsedSections, id]);
-		}
-	}
 
 	function toggleTriggerExpand(idx: number) {
 		if (expandedTriggers.has(idx)) {
@@ -178,10 +147,6 @@
 	}
 
 	// ── Derived ─────────────────────────────────────────────────────────
-	const enabledCount = $derived(automations.filter((a) => a.is_enabled).length);
-	const runningCount = $derived(automations.filter((a) => a.status === 'running').length);
-	const approvalCount = $derived(pendingApprovals.length);
-
 	const connectorsWithTriggers = $derived(
 		connectors.filter(c => {
 			const typeInfo = connectorTypes.find(t => t.type === c.type);
@@ -250,7 +215,6 @@
 		generationDraft = {};
 		generationCommit = null;
 		formError = '';
-		testResult = null;
 	}
 
 	// The open form's identity for the detail's scroll reset. A new automation
@@ -309,7 +273,6 @@
 		generationDraft = {};
 		generationCommit = null;
 		formError = '';
-		testResult = null;
 		currentView = 'edit';
 		remoteBaseline = remoteSnapshot();
 		remoteChange = '';
@@ -317,7 +280,6 @@
 	/** "Pick an agent" (the detail's removed-agent warning): open the editor
 	 *  with the Agent section expanded and put keyboard focus on its picker. */
 	async function pickAgent(automation: Automation) {
-		if (collapsedSections.has('config')) toggleSection('config');
 		openEdit(automation);
 		await tick();
 		document.querySelector<HTMLSelectElement>('[data-agent-picker] select')?.focus();
@@ -545,36 +507,6 @@
 	}
 
 	// ── Helpers ─────────────────────────────────────────────────────────
-	function getStatusColor(status: Automation['status']): string {
-		switch (status) {
-			case 'running':
-				return 'var(--success)';
-			case 'error':
-				return 'var(--destructive)';
-			case 'paused':
-				return 'var(--warning)';
-			default:
-				return 'var(--muted-foreground)';
-		}
-	}
-
-	function getRunStatusBadgeClass(status: AutomationRun['status']): string {
-		switch (status) {
-			case 'completed':
-				return 'card-badge--success';
-			case 'running':
-			case 'approved':
-				return 'card-badge--info';
-			case 'failed':
-			case 'budget_exceeded':
-				return 'card-badge--warning';
-			case 'cancelled':
-				return 'card-badge--muted';
-			default:
-				return 'card-badge--muted';
-		}
-	}
-
 	function triggerTypeLabel(type: TriggerType): string {
 		switch (type) {
 			case 'cron':
@@ -646,12 +578,11 @@
 </script>
 <ViewShell label="Automations" detailOpen={currentView !== 'list'} {detailKey} onBack={backToList}>
  {#snippet panel()}
-  <AutomationsStudio {automations} {pendingApprovals} {profiles} {loading} error={currentView === 'list' ? error : ''} {triggeringId}
+  <AutomationsStudio {automations} {pendingApprovals} {loading} error={currentView === 'list' ? error : ''}
    selectedId={currentView === 'detail' || currentView === 'edit' ? selectedAutomation?.id : null}
-   onOpenCreate={openCreate} onOpenDetail={openDetail} onOpenEdit={(a) => openEdit(a)}
-   onToggleEnabled={handleToggleEnabled} onTrigger={handleTrigger} onDelete={handleDelete}
+   onOpenCreate={openCreate} onOpenDetail={openDetail}
    onApprove={handleApprove} onDeny={handleDeny} onClearError={() => error = ''}
-   {formatCost} {triggerTypeLabel} />
+   {triggerTypeLabel} />
  {/snippet}
  {#snippet main(back)}
    {#if remoteChange}<InlineBanner tone="info">{remoteChange}</InlineBanner>{/if}
@@ -697,7 +628,6 @@
 				{connectorsWithActions}
 				{expandedTriggers}
 				{expandedActions}
-				{collapsedSections}
 				timezone={timezonePreference.resolveTimezone()}
 				onUpdateFormError={(val) => formError = val}
 				onUpdateFormName={(val) => formName = val}
@@ -721,7 +651,6 @@
 				{generationDraft}
 				{generationCommit}
 				onUpdateGenerationDraft={(val) => generationDraft = val}
-				onToggleSection={toggleSection}
 				onToggleTriggerExpand={toggleTriggerExpand}
 				onToggleActionExpand={toggleActionExpand}
 			/>
@@ -734,7 +663,7 @@
      {runs} {runsLoading} {expandedRunIds} {detailStats} {triggeringId}
      onBack={back} onEdit={(a) => openEdit(a)} onPickAgent={pickAgent} onTrigger={handleTrigger}
      onDelete={handleDelete} onToggleEnabled={handleToggleEnabled} onToggleRunExpanded={toggleRunExpanded}
-     {formatTime} {formatCost} {formatDuration} {getStatusColor} {getRunStatusBadgeClass} {triggerTypeLabel} />
+     {formatTime} {formatCost} {formatDuration} {triggerTypeLabel} />
    {:else}
     <ViewMain width="reading"><EmptyDetail icon={CalendarClock} title={loading ? 'Loading automations…' : automations.length ? 'Choose an automation' : 'No automations yet'}
      message={automations.length ? 'Run AI tasks on a schedule or in response to events.' : 'Create a scheduled or event-driven task.'}>

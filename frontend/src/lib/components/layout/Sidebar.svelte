@@ -108,7 +108,6 @@
 	import { preloadPanelForView } from '$lib/components/deck/lazy/panels';
 	import { terminals } from '$lib/stores/terminals.svelte';
 	import { terminalAccess } from '$lib/terminal/gating';
-	import type { SessionMode } from '$lib/stores/sessionMode.svelte';
 	import { platform } from '$lib/stores/platform.svelte';
 	import { notify } from '$lib/stores/notifications';
 	import { splitWorkspaceItems, workspacePrefs } from '$lib/stores/sidebar-prefs.svelte';
@@ -160,8 +159,6 @@
 		/** `itemId` is the page's one-shot deep link (a Settings target, see encodeTarget). */
 		onOpenFeature: (type: ViewType, itemId?: string | null) => void;
 		onOpenSpotlight?: () => void;
-		/** Retired with the chat/code switch (#371 step 4); kept so callers compile. */
-		onSelectMode?: (mode: SessionMode) => void;
 		/** Extra control for the header row (the drawer's close button). */
 		headerAction?: Snippet;
 		/** Leave a page for the chats. The phone's drawer also closes itself. */
@@ -177,7 +174,6 @@
 		onOpenSession,
 		onOpenFeature,
 		onOpenSpotlight,
-		onSelectMode,
 		headerAction,
 		onBackToChats,
 		panelHost = false
@@ -1114,23 +1110,6 @@
 			{ severity: 'error' }
 		);
 	}
-
-	function offerUndo(message: string, undo: () => Promise<unknown>) {
-		const id = notify.banner(message, {
-			severity: 'info',
-			persist: false,
-			duration_ms: 6000,
-			action: {
-				label: 'Undo',
-				onClick: () => {
-					notify.dismissLive(id);
-					undo().catch(() => notify('Failed to undo', { severity: 'error' }));
-				}
-			}
-		});
-	}
-
-	const plural = (n: number) => `${n} session${n === 1 ? '' : 's'}`;
 
 	async function runBulk(kind: 'settle' | 'activate') {
 		const targets = selectedRows.filter((r) =>

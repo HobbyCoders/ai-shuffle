@@ -9,7 +9,7 @@
 	import RowActionMenu from '$lib/components/ui/RowActionMenu.svelte';
 	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
 	import { RowGroup, SettingRow, PanelSearch, EmptyDetail, InlineBanner } from '$lib/components/layout/view';
-	import { Search, Server, Globe, FolderGit2, FolderLock, Download, Trash2, Pencil, Plus } from 'lucide-svelte';
+	import { Trash2, Pencil, Plus } from 'lucide-svelte';
 	import './project-tabs.css';
 
 	interface Props {

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { getShortcutsByCategory, formatShortcut, type KeyboardShortcut } from '$lib/services/keyboard';
+	import { getShortcutsByCategory, formatShortcut } from '$lib/services/keyboard';
 	import UniversalModal from './UniversalModal.svelte';
 
 	interface Props {

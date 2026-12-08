@@ -4,7 +4,7 @@
 	import { ViewShell, ViewPanel, ViewMain, PanelSearch, PanelIconButton, DetailPane, EmptyDetail, ListItem, Segmented, InlineBanner } from '$lib/components/layout/view';
 	import { groups as groupsStore } from '$lib/stores/groups.svelte';
 	import { platform } from '$lib/stores/platform.svelte';
-	import { appData as tabs, projects } from '$lib/stores/app-data.svelte';
+	import { projects } from '$lib/stores/app-data.svelte';
 	import { loadProjectsOverview, projectsOverview, projectsOverviewSupported } from '$lib/stores/projects-overview';
 	import { Plus, FolderOpen, FolderGit2 } from 'lucide-svelte';
 	import ProjectWorkersTab from './ProjectWorkersTab.svelte';

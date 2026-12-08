@@ -19,8 +19,7 @@ function renderRuns(runs: AutomationRun[]) {
 		onToggleRunExpanded: () => {},
 		formatTime: () => 'time',
 		formatCost: () => '$0',
-		formatDuration: () => '0s',
-		getRunStatusBadgeClass: () => ''
+		formatDuration: () => '0s'
 	});
 }
 

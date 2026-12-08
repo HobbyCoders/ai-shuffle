@@ -518,39 +518,6 @@
 		}
 	}
 
-	// Toggle pin status
-	async function togglePin(note: Note, e: Event) {
-		e.stopPropagation();
-
-		try {
-			await updateNote(note.id, { is_pinned: !note.is_pinned });
-			loadData();
-		} catch (e) {
-			// Silent fail for pin toggle
-		}
-	}
-
-	// Delete a note from list view
-	function handleDeleteFromList(note: Note, e: Event) {
-		e.stopPropagation();
-		pendingConfirm = {
-			title: 'Delete note',
-			message: 'Delete this note? This cannot be undone.',
-			confirmLabel: 'Delete',
-			danger: true,
-			action: () => doDeleteFromList(note)
-		};
-	}
-
-	async function doDeleteFromList(note: Note) {
-		try {
-			await deleteNote(note.id);
-			loadData();
-		} catch (e) {
-			error = e instanceof Error ? e.message : 'Failed to delete note';
-		}
-	}
-
 	// Auto-resize textarea to fit content (desktop only)
 	function autoResizeTextarea() {
 		if (!textareaEl) return;
