@@ -28,7 +28,7 @@ popover keeps the rows it already shows.
 
 | Source id | Endpoint | Credential | Scope | Measures | Collection / minimum interval | Support label | Dashboard |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `anthropic_headers` | `anthropic-ratelimit-*` response headers | Anthropic API key | Organization | Request/token rate limits | Passive; **not wired yet** (normalizer only) | Response metadata | [Limits](https://console.anthropic.com/settings/limits) |
+| `anthropic_headers` | `anthropic-ratelimit-*` response headers | Anthropic API key | Organization | Request/token rate limits | Passive; **not wired yet** | Response metadata | [Limits](https://console.anthropic.com/settings/limits) |
 | `openai_headers` | `x-ratelimit-*` response headers | OpenAI API key | Project | Request/token rate limits | Passive; stored, hidden in the popover | Response metadata | [Limits](https://platform.openai.com/settings/organization/limits) |
 | `compatible_headers` | `x-ratelimit-*` from xAI and custom OpenAI-compatible hosts | Provider API key | API key | Request/token rate limits | Passive; stored, hidden | Response metadata | [xAI console](https://console.x.ai/) |
 | `codex_headers` | `x-codex-*` headers on Codex inference responses | ChatGPT sign-in | Subscription | Subscription allowance | Passive; stored, hidden in the popover | Unofficial, subscription-specific | [Codex usage](https://chatgpt.com/codex/settings/usage) |

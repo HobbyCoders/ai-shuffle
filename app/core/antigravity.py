@@ -54,8 +54,6 @@ PROVIDER_TYPE = agy_spec.PROVIDER
 #: Presence capability a worker advertises once it can run Antigravity rows.
 CAPABILITY = "antigravity_acp_v1"
 
-#: ACP auth method ids a row may hold in ``auth_mode``.
-AUTH_MODES = (agy_spec.OAUTH_PERSONAL, agy_spec.OAUTH_BUSINESS, agy_spec.GEMINI_API_KEY)
 #: Sign-ins the binary keeps in its own home (no key on the row).
 STORED_SIGN_IN = (agy_spec.OAUTH_PERSONAL, agy_spec.OAUTH_BUSINESS)
 #: Auth modes under the interactive-only guard.

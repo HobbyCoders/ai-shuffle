@@ -318,13 +318,6 @@ def is_off() -> bool:
     return current_mode() == MODE_OFF
 
 
-def is_explicit() -> bool:
-    try:
-        return stored_mode() is not None
-    except Exception:  # noqa: BLE001
-        return False
-
-
 def _read_selection() -> tuple[Optional[dict], Optional[database.SystemSettingSnapshot]]:
     snapshot = database.get_system_setting_snapshot(SELECTION_SETTING)
     return _decode_selection(snapshot.value if snapshot is not None else None, for_write=True), snapshot
@@ -333,8 +326,6 @@ def _read_selection() -> tuple[Optional[dict], Optional[database.SystemSettingSn
 def _publish(mode: str, *, subscription: Optional[str], key_id: Optional[str],
              snapshot: Optional[database.SystemSettingSnapshot], defer_key_pin: bool = False,
              local_choice: tuple[str, str] | None = None) -> None:
-    from app.core import claude_accounts
-
     # The list and choice replicate independently. The reader must find this
     # exact member in the list or refuse, never substitute the scalar.
     selection = {"mode": mode, "subscription": subscription}

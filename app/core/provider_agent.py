@@ -871,11 +871,6 @@ def _caller_speed(caller_row: Optional[Mapping[str, Any]], *, live_only: bool = 
     return None if value is None else resolve_speed(value, row.get("speed"))
 
 
-def _caller_fast(caller_row: Optional[Mapping[str, Any]]) -> Optional[bool]:
-    """The direct caller's fast mode (on for Fast and Ultrafast), or ``None``."""
-    return speed_is_fast(_caller_speed(caller_row))
-
-
 def speed_is_fast(speed: Optional[str]) -> Optional[bool]:
     """The ``fast`` flag a tier implies; ``None`` stays ``None``."""
     from app.core.model_speed import STANDARD

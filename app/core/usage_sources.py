@@ -114,10 +114,6 @@ class UsageSource:
     def min_interval(self) -> int:
         return max((e.min_interval for e in self.endpoints), default=0)
 
-    @property
-    def subscription_specific(self) -> bool:
-        return self.support == UNOFFICIAL_SUBSCRIPTION
-
     def public(self) -> dict[str, Any]:
         """JSON-safe description for the usage API and docs."""
         return {

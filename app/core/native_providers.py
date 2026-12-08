@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import httpx
 
-from fluid.providers.compatible import PROVIDERS, endpoint_root
+from fluid.providers.compatible import PROVIDERS, endpoint_root  # noqa: F401 (PROVIDERS is re-exported)
 
 # Sources: platform.kimi.ai/docs/api/messages; MiniMax text-anthropic-api;
 # opencode.ai/v2/docs/console/{go,models,api/inference} (2026-11-05).
@@ -30,10 +30,6 @@ def workers_requiring_update() -> list[str]:
     from app.core import provider_capability
 
     return provider_capability.workers_requiring_update(CAPABILITY)
-
-
-def is_plan_key(row) -> bool:
-    return row.get("provider_type") in PROVIDERS and row.get("auth_mode") == "plan_key"
 
 
 def usage_meter_available(provider: str, mode: str | None) -> bool:

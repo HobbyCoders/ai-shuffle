@@ -253,8 +253,6 @@ MODEL_FAST_PREFIX = "composer.modelFast."
 #: refines a ``composer.modelFast`` record that is on, so a client that knows
 #: only Fast keeps reading that one and runs the model on Fast.
 MODEL_SPEED_PREFIX = "composer.modelSpeed."
-#: Per-model composer records whose clears are kept as replicated nulls.
-MODEL_PREFERENCE_PREFIXES = (MODEL_EFFORT_PREFIX, MODEL_FAST_PREFIX, MODEL_SPEED_PREFIX)
 
 
 def fast_preference_key(model: str | None) -> str:
