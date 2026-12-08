@@ -29,8 +29,6 @@ from typing import Any
 
 #: The bridge route the mod posts to.
 USAGE_PATH = "/claude-mod/usage"
-#: Largest body the route reads. A report of eight windows is under 1 KiB.
-MAX_BODY_BYTES = 8 * 1024
 #: Most windows one report may carry (the CLI has three kinds today).
 MAX_WINDOWS = 8
 #: A reading measured longer ago than this is not news any more.

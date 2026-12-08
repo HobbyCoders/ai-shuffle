@@ -139,13 +139,6 @@ async def test_a_session_started_in_ask_mode_switches_to_bypass(tmp_path) -> Non
         await loop.aclose()
 
 
-class _NoBypassFlag(DelegatedLoop):
-    """What the loop spawned before the fix: no way into Bypass later."""
-
-    def _build_argv(self) -> list[str]:
-        return [a for a in super()._build_argv() if a != _ALLOW_BYPASS]
-
-
 # ─── --settings carries the forced env ──────────────────────────────────────
 
 

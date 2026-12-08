@@ -164,10 +164,6 @@ def _mode_rank(mode_id: str | None) -> int:
     return _MODE_RANK.get(mode_id or "", len(_MODE_RANK))
 
 
-class AcpAuthRequired(RuntimeError):
-    """The agent refused a session because it is not signed in."""
-
-
 class AcpModeRejected(ValueError):
     """The agent did not take a mode change (it refused ``session/set_mode``,
     or offers neither the mode nor its normal one). The previous mode stays;
@@ -512,7 +508,6 @@ class AcpLoop:
         # The agent's latest ``usage_update`` context reading: (used, size,
         # the model it was taken on). See ``get_context_usage``.
         self._context_reading: tuple[int, int | None, str] | None = None
-        self.last_init: dict[str, Any] | None = None
 
     # ─── ExecutionEngine surface ────────────────────────────────────────
 
@@ -1125,7 +1120,6 @@ class AcpLoop:
         await conn.start()
         self._conn = conn
         info = await conn.initialize(self.spec.client_capabilities(), self.spec.client_info)
-        self.last_init = info.raw
         self.cli_version = info.version or None
         if self.spec.auth_method:
             await conn.request("authenticate", self.spec.authenticate_params(), timeout=CONTROL_TIMEOUT)
