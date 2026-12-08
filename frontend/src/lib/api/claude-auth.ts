@@ -16,8 +16,6 @@ import { api, isApiError, type AgentGateStatus } from './client';
 
 export type ClaudeAuthMode = 'subscription' | 'cloud' | 'off';
 
-export const CLAUDE_AUTH_MODES: readonly ClaudeAuthMode[] = ['subscription', 'cloud', 'off'];
-
 /** The removed API key mode, still reported by workers not yet updated. */
 const LEGACY_API_KEY_MODE = 'api_key';
 

@@ -1,6 +1,5 @@
 import { readFile } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { defineConfig, mergeConfig, searchForWorkspaceRoot } from 'vite';
 import base from '../vite.config.js';
 

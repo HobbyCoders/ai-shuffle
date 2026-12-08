@@ -335,12 +335,6 @@ export function retryImages(root: HTMLElement) {
 	return { destroy: retryImagesWithin(root) };
 }
 
-export interface ResultMedia {
-	kind: MediaKind;
-	src: string;
-	filename?: string;
-}
-
 /** A generated output named by a tool result: playable media, or a plain file (3D model, other). */
 export interface ToolResultMediaItem {
 	kind: MediaKind | 'file';
@@ -468,15 +462,6 @@ export function toolResultMediaLabel(items: readonly ToolResultMediaItem[]): str
 	if (kinds.size > 1) return `${items.length} outputs generated`;
 	const [one, many] = KIND_WORDS[items[0].kind];
 	return items.length === 1 ? `${one} generated` : `${items.length} ${many} generated`;
-}
-
-/**
- * The first embeddable media of an AI-tool JSON result string, or null.
- * Prefers explicit *_url fields, falling back to inline base64.
- */
-export function extractToolResultMedia(content: string): ResultMedia | null {
-	const first = toolResultMedia(content).find((item) => item.kind !== 'file');
-	return first ? { kind: first.kind as MediaKind, src: first.src, filename: first.filename } : null;
 }
 
 // A single complete media-markdown token (image or link syntax). Used to keep

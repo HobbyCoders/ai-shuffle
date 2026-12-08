@@ -71,15 +71,6 @@ export function reloadFavoriteModels(): void {
 	favorites = load();
 }
 
-/**
- * Pull the server list into local state. Server wins when it has a list; a
- * fresh account with none pushes the device's existing pins up instead, so
- * pre-sync-era pins aren't lost. Safe to call repeatedly (idempotent after
- * the first successful sync).
- */
-export async function syncFavoriteModels(): Promise<void> {
- await preferenceSync.refresh(SERVER_PREFERENCE_KEY);
-}
 preferenceSync.register(SERVER_PREFERENCE_KEY, {
  read: () => favorites,
  apply(value) { favorites = Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []; persist(); }

@@ -1299,11 +1299,3 @@ export const CATEGORY_LABELS: Record<string, string> = {
 	'text-to-speech': 'Text \u2192 Speech',
 	'audio-to-audio': 'Audio \u2192 Audio',
 };
-
-/** Maps tool_type to a display-friendly icon */
-export const OUTPUT_TYPE_ICONS: Record<string, string> = {
-	'image': '\uD83D\uDDBC\uFE0F',
-	'video': '\uD83C\uDFAC',
-	'3d': '\uD83E\uDDCA',
-	'audio': '\uD83D\uDD0A',
-};

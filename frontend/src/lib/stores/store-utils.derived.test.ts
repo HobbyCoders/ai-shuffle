@@ -8,7 +8,7 @@
  */
 
 import { describe, it, expect, vi } from 'vitest';
-import { createStore, shallowEqual } from './store-utils';
+import { createStore } from './store-utils';
 
 interface S {
 	messages: string[];
@@ -42,40 +42,5 @@ describe('createDerived equality short-circuit', () => {
 
 		store.update((s) => ({ ...s, isStreaming: true, title: 'again' }));
 		expect(seen).toHaveBeenCalledTimes(2);
-	});
-
-	it('a getter that BUILDS an object needs shallowEqual to short-circuit', () => {
-		const store = makeStore();
-		const identity = (s: S) => ({ title: s.title, streaming: s.isStreaming });
-
-		const naive = store.createDerived(identity);
-		const shallow = store.createDerived(identity, shallowEqual);
-		const naiveSeen = vi.fn();
-		const shallowSeen = vi.fn();
-		naive.subscribe(naiveSeen);
-		shallow.subscribe(shallowSeen);
-
-		for (let i = 0; i < 10; i++) {
-			store.update((s) => ({ ...s, tokens: s.tokens + 1 }));
-		}
-		// A fresh object is never Object.is-equal, so the default check cannot
-		// help — which is exactly why the equality predicate is pluggable.
-		expect(naiveSeen).toHaveBeenCalledTimes(11);
-		expect(shallowSeen).toHaveBeenCalledTimes(1);
-
-		store.update((s) => ({ ...s, title: 'changed' }));
-		expect(shallowSeen).toHaveBeenCalledTimes(2);
-	});
-});
-
-describe('shallowEqual', () => {
-	it('compares own keys by identity', () => {
-		expect(shallowEqual({ a: 1, b: 'x' }, { a: 1, b: 'x' })).toBe(true);
-		expect(shallowEqual({ a: 1 }, { a: 2 })).toBe(false);
-		expect(shallowEqual({ a: 1 }, { a: 1, b: 2 })).toBe(false);
-		expect(shallowEqual({ a: 1, b: 2 }, { a: 1 })).toBe(false);
-		const arr = [1];
-		expect(shallowEqual({ a: arr }, { a: arr })).toBe(true);
-		expect(shallowEqual({ a: [1] }, { a: [1] })).toBe(false); // nested identity
 	});
 });

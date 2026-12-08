@@ -2,9 +2,7 @@
  * Request-shape tests for the worker-network API client.
  *
  * The `api` client is mocked: each function must hit the documented path with
- * the documented verb and body. Admission calls carry an empty body (the
- * one-time code or the account is the authorization; nothing is compared)
- * and the join grant MUST be minted with `purpose: 'network:join'`.
+ * the documented verb and body.
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -19,11 +17,7 @@ const api = vi.hoisted(() => ({
 vi.mock('./client', () => ({ api }));
 
 import {
-	approveJoin,
-	createNetworkJoinGrant,
-	createRecoveryKey,
 	getNetworkStatus,
-	rejectJoin,
 	renameNetworkMember,
 	revokeNetworkMember,
 	startEnrollment
@@ -51,32 +45,6 @@ describe('status / members', () => {
 		const result = await revokeNetworkMember('d2');
 		expect(api.delete).toHaveBeenCalledWith('/network/members/d2');
 		expect(result.rotate_provider_keys_recommended).toBe(true);
-	});
-});
-
-describe('recovery key', () => {
-	it('POSTs to create and returns the one-time key untouched', async () => {
-		api.post.mockResolvedValue({ recovery_key: 'A1-AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-F', created_at: 'x', key_version: 1 });
-		const created = await createRecoveryKey();
-		expect(api.post).toHaveBeenCalledWith('/network/recovery', {});
-		expect(created.recovery_key).toBe('A1-AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-F');
-	});
-
-});
-
-describe('inviting (this worker is the inviter)', () => {
-	it('mints a network:join pairing grant bound to the chosen endpoint', async () => {
-		api.post.mockResolvedValue({ code: 'x', join: null });
-		await createNetworkJoinGrant('https://10.0.0.5:8000');
-		expect(api.post).toHaveBeenCalledWith('/pairing/grants', { purpose: 'network:join', endpoint_url: 'https://10.0.0.5:8000' });
-	});
-
-	it('admits a parked join and rejects, both with an empty body', async () => {
-		api.post.mockResolvedValue({ status: 'approved' });
-		await approveJoin('j 1');
-		expect(api.post).toHaveBeenCalledWith('/network/joins/j%201/approve', {});
-		await rejectJoin('j1');
-		expect(api.post).toHaveBeenLastCalledWith('/network/joins/j1/reject', {});
 	});
 });
 

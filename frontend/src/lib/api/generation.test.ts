@@ -7,9 +7,7 @@ import {
 	generateProfile,
 	generateSubagent,
 	continueGeneration,
-	generateProfileDirect,
 	type AgentExport,
-	type SubagentExport,
 	type GenerationResponse
 } from './client';
 
@@ -45,20 +43,6 @@ describe('AI Generation API', () => {
 			include_partial_messages: true,
 			app_config_tools: null,
 			env: null
-		}
-	};
-
-	const mockSubagentExport: SubagentExport = {
-		version: '1.0',
-		type: 'ai-shuffle-subagent',
-		exported_at: '2024-01-15T12:00:00Z',
-		subagent: {
-			id: 'code-reviewer',
-			name: 'Code Reviewer',
-			description: 'Use this agent to review code for bugs and style issues',
-			prompt: 'You are an expert code reviewer...',
-			tools: ['Read', 'Glob', 'Grep'],
-			model: 'sonnet'
 		}
 	};
 
@@ -197,27 +181,6 @@ describe('AI Generation API', () => {
 				})
 			});
 			expect(result.status).toBe('complete');
-		});
-	});
-
-	describe('generateProfileDirect (legacy)', () => {
-		it('should call POST /api/v1/generate/profile/direct', async () => {
-			fetchMock.mockResolvedValueOnce({
-				ok: true,
-				json: () => Promise.resolve(mockProfileExport)
-			});
-
-			const result = await generateProfileDirect('A Python developer profile');
-
-			expect(fetchMock).toHaveBeenCalledWith('/api/v1/generate/profile/direct', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				redirect: 'error', credentials: 'include',
-				body: JSON.stringify({ description: 'A Python developer profile' })
-			});
-			expect(result.version).toBe('1.0');
-			expect(result.type).toBe('ai-shuffle-agent');
-			expect(result.agent.name).toBe('Python Developer');
 		});
 	});
 

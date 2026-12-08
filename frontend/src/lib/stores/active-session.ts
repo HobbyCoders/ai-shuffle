@@ -66,7 +66,7 @@ import { type SessionMode } from './sessionMode.svelte';
 import { noProjectPermission } from '$lib/components/chat/session-scope';
 import { git } from './git.svelte';
 import { untrack } from 'svelte';
-import { createStore, createSubscribers, shallowEqual } from './store-utils';
+import { createStore, createSubscribers } from './store-utils';
 import { ensureModelRegistryHydrated } from '$lib/constants/models.svelte';
 import { clampStandardCap, contextWindowForChoice, contextChoiceFromWindow, getModelContextControl, type ContextWindowChoice } from '$lib/constants/model-context';
 import { standardContextCap } from './session/context-window';
@@ -74,7 +74,7 @@ import { clearSentQuestions } from './session/sent-questions';
 import { getDefaultModel, isFastModeCapable, isUltrafastCapable } from '$lib/constants/models';
 // Shared types
 import type {
-	ChatMessage, MessageType,
+	ChatMessage,
 	QueuedMessage, PendingPeerMessage, ExecutionMode, DeviceIntent, Task
 } from './types';
 
@@ -1935,14 +1935,7 @@ export const activeSession = {
 // These derived stores subscribe to the same notifications but re-invoke their
 // own subscriber ONLY when the value they select actually changed (the equality
 // short-circuit in store-utils' createDerived). A component that needs just the
-// streaming flag, or just the header metadata, does zero work while text
-// streams in.
-//
-// PURELY ADDITIVE: `activeSession` itself is unchanged, so consumers migrate one
-// at a time. Migration guide — replace `$activeSession.messages` with
-// `$activeSessionMessages`, `$activeSession.isStreaming` with
-// `$activeSessionStreaming`, and a header/title/profile read with
-// `$activeSessionMeta`.
+// streaming flag, or just the session id, does zero work while text streams in.
 
 // An update never reloads the page over what the user is typing (app-update.ts).
 registerReloadBlocker(() => (hasComposerDraft(_state.draft) ? 'composer-draft' : null));
@@ -1952,53 +1945,9 @@ export const activeWsConnected = createDerived(() => _state.wsConnected);
 /** The active session's id (null on a New Chat compose screen). */
 export const activeSessionId = createDerived(() => _state.sessionId);
 
-/** The transcript. Reference-stable between folds that did not change it, so
- *  the identity check alone is the right equality here. */
-export const activeSessionMessages = createDerived(() => _state.messages);
-
 /** Whether a turn is live — the reducer's value, already unioned with the
  *  optimistic flip by the fold (see ActiveSessionState.isStreaming). */
 export const activeSessionStreaming = createDerived(() => _state.isStreaming);
-
-/** Header/identity metadata: everything a title bar or a tab needs, and nothing
- *  that changes while a turn streams. */
-export const activeSessionMeta = createDerived(
-	() => ({
-		sessionId: _state.sessionId,
-		title: _state.title,
-		profile: _state.profile,
-		sessionProfileId: _state.sessionProfileId,
-		project: _state.project,
-		projectV2Id: _state.projectV2Id,
-	}),
-	shallowEqual
-);
-
-/** Hydration state of the session surface: whether history is still loading and
- *  whether that load has gone abnormally slow (S1). */
-export const activeSessionLoading = createDerived(
-	() => ({
-		isLoadingSession: _state.isLoadingSession,
-		isRestoringSession: _state.isRestoringSession,
-		isHydrationSlow: _state.isHydrationSlow,
-		historyStall: _state.historyStall,
-	}),
-	shallowEqual
-);
-
-/** Token / context gauge inputs, for the context bar only. */
-export const activeSessionUsage = createDerived(
-	() => ({
-		totalTokensIn: _state.totalTokensIn,
-		totalTokensOut: _state.totalTokensOut,
-		totalCacheCreationTokens: _state.totalCacheCreationTokens,
-		totalCacheReadTokens: _state.totalCacheReadTokens,
-		contextUsed: _state.contextUsed,
-		contextMax: _state.contextMax,
-		liveContextUsage: _state.liveContextUsage,
-	}),
-	shallowEqual
-);
 
 composerPreferences.onRemote(() => activeSession.applyComposerDefaults());
 // Git loads independently of the catalog. Resolve a saved On once this project's
