@@ -33,14 +33,44 @@ export interface CommitOptions {
  * when the user explicitly chose it: either a new branch or an explicit
  * "push to <default>". Anything else is refused, never silently downgraded
  * to a push (#1659). `blocked` carries the reason to show inline.
+ *
+ * `prPending` is a PR for this branch that is only last known (its forge has
+ * not confirmed it since the checkout came back). A PR step on the same
+ * branch then stops after the push and `prSkipped` says why: opening one
+ * could duplicate that PR. A new branch has no PR, so its step still runs.
  */
-export function resolveCommitPlan(input: {
+export function resolveCommitPlan(input: CommitPlanInput & { prPending?: PendingPr | null }): CommitPlan & { prSkipped: string | null } {
+	const plan = commitPlanFor(input);
+	if (!input.prPending || plan.blocked || plan.nextStep !== 'pr' || plan.newBranch !== null) return { ...plan, prSkipped: null };
+	return { ...plan, nextStep: 'push', prSkipped: pendingPrNotice(input.prPending) };
+}
+
+/** A PR known only from before the checkout went away (`gitSnapshot.lastKnownPr`). */
+export interface PendingPr {
+	number: number;
+	provider?: 'github' | 'gitlab';
+}
+
+/** Why no PR is opened while one is only last known. */
+export function pendingPrNotice(pr: PendingPr): string {
+	const gitlab = pr.provider === 'gitlab';
+	return `Waiting for ${gitlab ? 'GitLab' : 'GitHub'} to confirm ${gitlab ? 'MR !' : 'PR #'}${pr.number}, so no new ${gitlab ? 'merge request' : 'pull request'} is opened.`;
+}
+
+interface CommitPlanInput {
 	requested: CommitNextStep;
 	isOnDefaultBranch: boolean;
 	needsPull: boolean;
 	newBranch?: string;
 	pushToDefaultBranch?: boolean;
-}): { nextStep: CommitNextStep; newBranch: string | null; blocked: string | null } {
+}
+interface CommitPlan {
+	nextStep: CommitNextStep;
+	newBranch: string | null;
+	blocked: string | null;
+}
+
+function commitPlanFor(input: CommitPlanInput): CommitPlan {
 	const newBranch = input.isOnDefaultBranch && input.newBranch !== undefined ? input.newBranch.trim() : null;
 	if (newBranch !== null) return { nextStep: input.requested, newBranch, blocked: null };
 	if (input.needsPull) return { nextStep: 'commit', newBranch: null, blocked: null };

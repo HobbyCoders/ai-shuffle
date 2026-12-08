@@ -34,6 +34,8 @@
 		/** Why submitting is blocked right now (merge conflicts, state still
 		 *  loading). Only the submit button disables; options stay editable. */
 		submitBlocked?: string | null;
+		/** Why "Commit + push + PR" will stop after the push (a PR is only last known). */
+		prPendingNote?: string | null;
 		onClose: () => void;
 		onCommit?: (o: CommitOptions) => void;
 		onPush?: (o: PushOptions) => void;
@@ -55,6 +57,7 @@
 		canCommitOnNewBranch = true,
 		busy = false,
 		submitBlocked = null,
+		prPendingNote = null,
 		onClose,
 		onCommit,
 		onPush,
@@ -309,6 +312,9 @@
 					</button>
 				{/each}
 			</fieldset>
+			{#if prPendingNote && prefs.nextStep === 'pr' && !committingOnNewBranch}
+				<p class="opt-warning" role="note">{prPendingNote}</p>
+			{/if}
 		{/if}
 
 		<button type="button" class="opt-submit" class:warn={onDefaultBranch && !committingOnNewBranch && defaultStep === 'push'} disabled={cannotSubmit} onclick={submitCommit}>{commitSubmitLabel}</button>

@@ -107,6 +107,15 @@ describe('commit options', () => {
 		await fireEvent.click(submit('Commit'));
 		expect(onCommit).toHaveBeenCalledWith({ message: undefined, includeUnstaged: false, nextStep: 'pr' });
 	});
+
+	it('says why the PR step stops after the push while a PR is only last known', async () => {
+		const note = 'Waiting for GitHub to confirm PR #7, so no new pull request is opened.';
+		mount('commit', { prPendingNote: note });
+		expect(screen.queryByText(note)).toBeNull(); // saved flow is "Commit + push"
+		await fireEvent.click(screen.getByRole('button', { name: 'Commit + push + PR' }));
+		expect(screen.getByRole('note').textContent).toBe(note);
+		expect(submit('Commit').disabled).toBe(false);
+	});
 });
 
 describe('push / pull options', () => {

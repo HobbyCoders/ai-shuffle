@@ -41,7 +41,7 @@
 	import { computeCompactBadge, computeHeaderSummary, computePipeline, computeUncommittedChanges, computeUnreadableCheckoutSummary } from '$lib/stores/derived/git-header-summary';
 	import { gitWritesBlocked, shouldShowGitPanelTrigger } from '$lib/components/layout/git-header-visibility';
 	import GitActionOptionsDropdown from './GitActionOptionsDropdown.svelte';
-	import { computeShipItSteps } from '$lib/stores/derived/git-action-options';
+	import { computeShipItSteps, pendingPrNotice } from '$lib/stores/derived/git-action-options';
 	import type {
 		CommitOptions,
 		PushOptions,
@@ -711,6 +711,7 @@
 							: awaitsPrConfirmation(`git-${activeEditor}` as GitActionDropdownId)
 							? `Waiting for ${forgeName} to confirm ${isGitlab ? 'MR !' : 'PR #'}${lastKnownPr?.number}. Your settings are kept; submit once it answers.`
 							: snapshotPending ? 'Checking the latest Git state…' : null}
+						prPendingNote={lastKnownPr ? pendingPrNotice(lastKnownPr) : null}
 						onClose={() => leaveEditor(`git-${activeEditor}` as GitActionDropdownId)}
 						onCommit={(o) => submitEditor('git-commit', onClickCommit, o)} onPush={(o) => submitEditor('git-push', onClickPush, o)}
 						onPull={(o) => submitEditor('git-pull', onClickPull, o)} onCreatePR={(o) => submitEditor('git-pr', onClickCreatePR, o)}

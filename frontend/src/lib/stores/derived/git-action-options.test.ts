@@ -77,10 +77,10 @@ describe('resolveCommitPlan (#1659)', () => {
 		expect(resolveCommitPlan({ ...base, requested: 'push' }).blocked).not.toBeNull();
 	});
 	it('allows an explicit push to the default branch', () => {
-		expect(resolveCommitPlan({ ...base, requested: 'push', pushToDefaultBranch: true })).toEqual({ nextStep: 'push', newBranch: null, blocked: null });
+		expect(resolveCommitPlan({ ...base, requested: 'push', pushToDefaultBranch: true })).toEqual({ nextStep: 'push', newBranch: null, blocked: null, prSkipped: null });
 	});
 	it('commits on a new branch and keeps the PR step', () => {
-		expect(resolveCommitPlan({ ...base, requested: 'pr', newBranch: ' feat/x ' })).toEqual({ nextStep: 'pr', newBranch: 'feat/x', blocked: null });
+		expect(resolveCommitPlan({ ...base, requested: 'pr', newBranch: ' feat/x ' })).toEqual({ nextStep: 'pr', newBranch: 'feat/x', blocked: null, prSkipped: null });
 	});
 	it('a new branch skips the pull-first downgrade (it has no upstream yet)', () => {
 		expect(resolveCommitPlan({ ...base, needsPull: true, requested: 'push', newBranch: '' }).nextStep).toBe('push');
@@ -88,5 +88,38 @@ describe('resolveCommitPlan (#1659)', () => {
 	it('feature branches keep the saved flow; behind still means commit only', () => {
 		expect(resolveCommitPlan({ isOnDefaultBranch: false, needsPull: false, requested: 'pr' }).nextStep).toBe('pr');
 		expect(resolveCommitPlan({ isOnDefaultBranch: false, needsPull: true, requested: 'pr' }).nextStep).toBe('commit');
+	});
+});
+
+describe('resolveCommitPlan with a PR that is only last known', () => {
+	const feature = { isOnDefaultBranch: false, needsPull: false };
+	it('commits and pushes but never opens a second PR on the same branch', () => {
+		expect(resolveCommitPlan({ ...feature, requested: 'pr', prPending: { number: 7, provider: 'github' } })).toEqual({
+			nextStep: 'push',
+			newBranch: null,
+			blocked: null,
+			prSkipped: 'Waiting for GitHub to confirm PR #7, so no new pull request is opened.'
+		});
+	});
+	it('names a GitLab merge request as one', () => {
+		expect(resolveCommitPlan({ ...feature, requested: 'pr', prPending: { number: 7, provider: 'gitlab' } }).prSkipped).toBe(
+			'Waiting for GitLab to confirm MR !7, so no new merge request is opened.'
+		);
+	});
+	it('leaves commit-only, push and behind-the-remote flows unchanged', () => {
+		const prPending = { number: 7 };
+		expect(resolveCommitPlan({ ...feature, requested: 'push', prPending })).toMatchObject({ nextStep: 'push', prSkipped: null });
+		expect(resolveCommitPlan({ ...feature, requested: 'commit', prPending })).toMatchObject({ nextStep: 'commit', prSkipped: null });
+		expect(resolveCommitPlan({ ...feature, needsPull: true, requested: 'pr', prPending })).toMatchObject({ nextStep: 'commit', prSkipped: null });
+	});
+	it('a new branch has no PR yet, so its PR step still runs', () => {
+		expect(resolveCommitPlan({ isOnDefaultBranch: true, needsPull: false, requested: 'pr', newBranch: 'feat/x', prPending: { number: 7 } })).toMatchObject({
+			nextStep: 'pr',
+			newBranch: 'feat/x',
+			prSkipped: null
+		});
+	});
+	it('the default-branch refusal still wins', () => {
+		expect(resolveCommitPlan({ isOnDefaultBranch: true, needsPull: false, requested: 'pr', prPending: { number: 7 } }).blocked).toMatch(/default branch/);
 	});
 });

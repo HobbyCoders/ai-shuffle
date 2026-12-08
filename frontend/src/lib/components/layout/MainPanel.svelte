@@ -21,6 +21,7 @@
 		git,
 		gitStatus,
 		gitPrState,
+		gitSnapshot,
 		githubFeaturesAvailable,
 		branches as branchStore,
 		deferGitOnOpen,
@@ -780,12 +781,15 @@
 		// Never push while behind, and never push to the default branch unless
 		// the user explicitly chose it (#1659): a saved PR flow on the default
 		// branch is refused here rather than silently downgraded to a push.
+		// A PR that is only last known stops a same-branch PR step after the
+		// push: opening one could duplicate it, or replace one that closed.
 		const plan = resolveCommitPlan({
 			requested: opts.nextStep ?? prefs.nextStep,
 			isOnDefaultBranch,
 			needsPull,
 			newBranch: opts.newBranch,
-			pushToDefaultBranch: opts.pushToDefaultBranch
+			pushToDefaultBranch: opts.pushToDefaultBranch,
+			prPending: get(gitSnapshot).lastKnownPr
 		});
 		if (plan.blocked) {
 			gitOperations.report('Commit', plan.blocked);
@@ -799,7 +803,7 @@
 		if (plan.newBranch !== null) steps.push({ id: 'branch', label: 'Create branch' });
 		steps.push({ id: 'commit', label: 'Commit changes' });
 		if (nextStep === 'push' || nextStep === 'pr') steps.push({ id: 'push', label: 'Push to remote' });
-		if (nextStep === 'pr') steps.push({ id: 'pr', label: 'Open pull request' });
+		if (nextStep === 'pr' || plan.prSkipped) steps.push({ id: 'pr', label: 'Open pull request' });
 
 		gitOperations.begin('Commit', steps);
 		try {
@@ -838,6 +842,13 @@
 				if (activeSessionId === (target.sessionId ?? null)) git.refreshPrState(true).catch(() => {});
 			}
 
+			if (plan.prSkipped) {
+				// Stays until Dismiss: the PR the user chose was not opened.
+				gitOperations.setStep('pr', 'skipped', { detail: plan.prSkipped });
+				gitOperations.succeed(null, { pin: true });
+				notify(`Committed and pushed. ${plan.prSkipped}`, { severity: 'warning' });
+				return;
+			}
 			gitOperations.succeed();
 			if (prInfo) {
 				const url = prInfo.url;
