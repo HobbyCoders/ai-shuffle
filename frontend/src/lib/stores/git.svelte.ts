@@ -386,6 +386,12 @@ function _awaitCheckout(state: CheckoutState): void {
 	_noteStatusFailure(_loadedKey, null);
 	_update((s) => ({ ...s, status: null, loading: false, hydrated: false, stale: true, error: null, checkoutState: state }));
 	const key = _loadedKey;
+	// As with a refusal, the cached snapshot no longer describes a checkout that
+	// exists: a return to this chat must not restore its write actions.
+	if (key) {
+		_cache.delete(key);
+		_lastPrStateFetch.delete(key);
+	}
 	const now = Date.now();
 	if (!_checkoutWait || _checkoutWait.key !== key) _checkoutWait = { key, startedAt: now, attempt: 0 };
 	if (_checkoutRetry !== null) clearTimeout(_checkoutRetry);
