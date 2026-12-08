@@ -29,6 +29,8 @@ const mocks = vi.hoisted(() => {
 		sessions: store<unknown[]>([]),
 		sessionsHasMore: store(false),
 		sessionsLoadingMore: store(false),
+		sessionListStatus: store<'loading' | 'ready' | 'failed'>('ready'),
+		loadSessions: vi.fn(),
 		loadMoreSessions: vi.fn(),
 		projects: store<unknown[]>([]),
 		clusterProjects: store<unknown[]>([]),
@@ -61,12 +63,13 @@ vi.mock('$lib/stores/app-data.svelte', () => ({
 	sessionsHasMore: mocks.sessionsHasMore,
 	settledTotal: { subscribe: (run: (count: number) => void) => mocks.sessions.subscribe(rows => run(rows.filter((row: any) => !row.hidden && !row.is_active && row.status !== 'archived').length)) },
 	sessionsLoadingMore: mocks.sessionsLoadingMore,
+	sessionListStatus: mocks.sessionListStatus,
 	appData: {
 		setSessionActive: mocks.setSessionActive,
 		setSessionArchived: mocks.setSessionArchived,
 		deleteSession: vi.fn(),
 		renameSession: vi.fn(),
-		loadSessions: vi.fn(),
+		loadSessions: mocks.loadSessions,
 		loadMoreSessions: mocks.loadMoreSessions,
 	},
 }));
@@ -390,6 +393,8 @@ beforeEach(() => {
 	vi.mocked(sessionTimestamp).mockClear();
 	mocks.sessionsHasMore.set(false);
 	mocks.sessionsLoadingMore.set(false);
+	mocks.sessionListStatus.set('ready');
+	mocks.loadSessions.mockReset().mockResolvedValue(undefined);
 	mocks.loadMoreSessions.mockReset().mockResolvedValue(undefined);
 	mocks.activeSession.set({ sessionId: null, isStreaming: false, activeTasks: [] });
 	mocks.streamingSessions.set(new Set());
@@ -1279,6 +1284,73 @@ describe('Sidebar Snoozed lane', () => {
 
 // Each test renders the full sidebar and clicks through a multi-page run; the
 // default 5 s budget is too tight when the whole suite shares the CPU.
+describe('Sidebar before the first session list arrives', () => {
+	it('says it is loading, not "No chats yet", until a list commits', async () => {
+		mocks.sessions.set([]);
+		mocks.sessionListStatus.set('loading');
+		render(Sidebar, { props: sidebarProps });
+
+		expect(screen.getByRole('status').textContent).toContain('Loading chats');
+		expect(screen.queryByText('No chats yet')).toBeNull();
+
+		mocks.sessionListStatus.set('ready');
+		await tick();
+		expect(screen.getByText('No chats yet')).toBeTruthy();
+		expect(screen.queryByText(/Loading chats/)).toBeNull();
+	});
+
+	it('says the list could not load, with a retry, when the first read fails', async () => {
+		mocks.sessions.set([]);
+		mocks.sessionListStatus.set('failed');
+		render(Sidebar, { props: sidebarProps });
+
+		// A polite, text-only status: the button is not part of what is announced.
+		const status = screen.getByRole('status');
+		expect(status.textContent?.trim()).toBe("Couldn't load your chats.");
+		expect(within(status).queryByRole('button')).toBeNull();
+		expect(screen.queryByRole('alert')).toBeNull();
+		expect(screen.queryByText('No chats yet')).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+		expect(mocks.loadSessions).toHaveBeenCalledTimes(1);
+	});
+
+	it('keeps the focused retry button through a failed retry and ignores presses meanwhile', async () => {
+		mocks.sessions.set([]);
+		mocks.sessionListStatus.set('failed');
+		let settle!: () => void;
+		mocks.loadSessions.mockImplementationOnce(() => new Promise<void>((r) => { settle = r; }));
+		render(Sidebar, { props: sidebarProps });
+
+		const retry = screen.getByRole('button', { name: 'Try again' });
+		retry.focus();
+		await fireEvent.click(retry);
+		await tick();
+		expect(retry.isConnected).toBe(true);
+		expect(document.activeElement).toBe(retry);
+		expect(retry.getAttribute('aria-disabled')).toBe('true');
+		await fireEvent.click(retry);
+		expect(mocks.loadSessions).toHaveBeenCalledTimes(1);
+
+		// The retry failed too: the same button, still focused, retries again.
+		settle();
+		await tick();
+		await tick();
+		expect(screen.getByRole('button', { name: 'Try again' })).toBe(retry);
+		expect(document.activeElement).toBe(retry);
+		expect(retry.getAttribute('aria-disabled')).toBe('false');
+		await fireEvent.click(retry);
+		expect(mocks.loadSessions).toHaveBeenCalledTimes(2);
+	});
+
+	it('shows rows that arrive before the list (a chat just created) instead of a hint', () => {
+		mocks.sessionListStatus.set('loading');
+		render(Sidebar, { props: sidebarProps });
+
+		expect(screen.getByText('Active chat')).toBeTruthy();
+		expect(screen.queryByText(/Loading chats/)).toBeNull();
+	});
+});
+
 describe('Sidebar load-more shelf (W1)', { timeout: 20_000 }, () => {
 	const older = (n: number, extra: Record<string, unknown> = {}) =>
 		session(`old-${n}`, `Older chat ${n}`, 'visible-project', false, false, {

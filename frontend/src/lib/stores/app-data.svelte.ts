@@ -39,6 +39,11 @@ interface AppDataState {
 	sessions: Session[];
 	// Loading state
 	sessionsLoading: boolean;
+	/** Whether the sidebar may call an empty list empty: `loading` until the
+	 *  first session list commits (also before any request starts), `ready`
+	 *  from then on, `failed` while no list has ever committed and the latest
+	 *  attempt failed. A later failed refresh keeps `ready` and the rows held. */
+	sessionListStatus: 'loading' | 'ready' | 'failed';
 	// Tag filter state
 	sessionsTagFilter: string | null;
 	// Pagination state for sessions
@@ -108,6 +113,7 @@ let _state = $state<AppDataState>({
 	clusterCatalogIncomplete: false,
 	sessions: [],
 	sessionsLoading: false,
+	sessionListStatus: 'loading',
 	sessionsTagFilter: null,
 	sessionsTotal: 0,
 	settledTotal: null,
@@ -620,6 +626,8 @@ async function fetchSessionList(tagId?: string | null, requestedPages?: number) 
 	// Resolved when the fetch starts, not when it was queued, so a page the
 	// user appended in between is included.
 	const pages = requestedPages ?? refreshPageCount(tagId ?? null);
+	// A retry after a failed first read stays 'failed' until it lands, so the
+	// sidebar keeps its retry button (and the keyboard focus on it) mounted.
 	_update(s => ({ ...s, sessionsLoading: true }));
 	try {
 		// Snoozed chats are their own small, complete list: the settled history
@@ -702,12 +710,16 @@ async function fetchSessionList(tagId?: string | null, requestedPages?: number) 
 			cursor,
 			cursorId,
 		});
-		_update(s => ({ ...s, sessionsLoading: false, settledTotal: count?.total ?? null }));
+		_update(s => ({ ...s, sessionsLoading: false, sessionListStatus: 'ready', settledTotal: count?.total ?? null }));
 	} catch (e) {
 		// Don't surface a stale error over a newer in-flight load.
 		if (requestId !== _loadSessionsRequestId) return;
 		console.error('Failed to load sessions:', e);
-		_update(s => ({ ...s, sessionsLoading: false }));
+		_update(s => ({
+			...s,
+			sessionsLoading: false,
+			sessionListStatus: s.sessionListStatus === 'ready' ? 'ready' : 'failed',
+		}));
 	}
 }
 
@@ -1095,6 +1107,23 @@ export const appData = {
 		void promise.catch(() => {}).finally(() => { entry.settledAt = performance.now(); });
 	},
 
+	/**
+	 * Sign-out or a different account: the list belongs to the previous one.
+	 * Fence its prefetched, queued and in-flight reads, drop its rows, and wait
+	 * for this account's first read before the sidebar may call the list empty.
+	 */
+	resetSessionListForAccountChange(): void {
+		++_loadSessionsRequestId;
+		sessionPrefetch = null;
+		pendingSessionLoad = null;
+		_loadedSessionPages = INITIAL_SESSION_PAGES;
+		commitSessions([], {
+			total: 0, offset: 0, hasMore: false,
+			tagFilter: _state.sessionsTagFilter, cursor: null, cursorId: null,
+		});
+		_update(s => ({ ...s, sessionsLoading: false, sessionsLoadingMore: false, sessionListStatus: 'loading', settledTotal: null }));
+	},
+
 	async loadMoreSessions() {
 		await loadMoreSessionsInternal();
 	},
@@ -1233,5 +1262,6 @@ export const sessionsTagFilter = createDerived(() => _state.sessionsTagFilter);
  *  the sidebar's explicit "load more" shelf now that the initial load is capped. */
 export const sessionsHasMore = createDerived(() => _state.sessionsHasMore);
 export const settledTotal = createDerived(() => _state.settledTotal);
+export const sessionListStatus = createDerived(() => _state.sessionListStatus);
 export const sessionsLoadingMore = createDerived(() => _state.sessionsLoadingMore);
 export const apiUserSessions = createDerived(() => _state.apiUserSessions);
