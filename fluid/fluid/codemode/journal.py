@@ -444,6 +444,22 @@ class ToolJournal:
                 pass
 
 
+class LearnerDrain:
+    """A learner's drain in the shape :func:`start_drain` takes, for a session
+    that journals without a :class:`ToolJournal` (code mode's
+    ``CodeModeSession``), so its close is tracked the same way."""
+
+    def __init__(self, synthesizer: Any | None) -> None:
+        self._synthesizer = synthesizer
+
+    async def aclose(self) -> None:
+        if self._synthesizer is not None:
+            try:
+                await self._synthesizer.drain()
+            except Exception:
+                pass
+
+
 #: Learner drains started by :func:`start_drain`, held until they finish: an
 #: engine that closed is dropped, and nothing else keeps its drain's task.
 _DRAINS: set[asyncio.Task] = set()

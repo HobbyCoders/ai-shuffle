@@ -1648,14 +1648,15 @@ class HarnessAdapter(ProviderAdapter):
         (session reflection), and nothing else of the session is still open.
         A timeout earlier in the close (the CLI still stopping, a steer check,
         a bridge request still being answered) is not that, even if
-        reflection has already started."""
+        reflection has already started. A code-mode native engine keeps its
+        drain on its ``CodeModeSession`` instead of a journal."""
         try:
             from fluid.codemode.journal import close_waiting_on_drain
 
-            return (
-                close_waiting_on_drain(getattr(engine, "_journal", None))
-                and self.bridge_work_age() is None
-            )
+            drain = getattr(engine, "_journal", None)
+            if drain is None:
+                drain = getattr(getattr(engine, "_codemode", None), "learner_drain", None)
+            return close_waiting_on_drain(drain) and self.bridge_work_age() is None
         except Exception:  # noqa: BLE001
             return False
 
