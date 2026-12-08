@@ -1911,6 +1911,14 @@ async def test_delegated_search_guidance_names_only_permitted_bridge_tools(cli_l
     ]
 
 
+# ─── Delegated tool-use guidance (Bash-first behaviour, session 42595afe) ────
+
+
+# Every variant of the delegated file-tool rule (full, one search tool, no
+# search tool) opens with this.
+FILE_RULE_OPENING = "# Tool use on this session\nUse Claude Code's dedicated tools for file work:"
+
+
 # ─── Native-leg code-mode + continual harness ────────────────────────────────
 
 
