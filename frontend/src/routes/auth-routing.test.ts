@@ -246,6 +246,8 @@ it('shows the owner-password sign-in to a LAN browser and enters the app after i
 	await waitFor(() => expect(mocks.init).toHaveBeenCalledOnce());
 	expect(login).toHaveBeenCalledOnce();
 	expect(view.queryByRole('heading', { name: 'Sign in to AI Shuffle' })).toBeNull();
+	// The signed-out boot skipped the signed-in preparation; the sign-in runs it.
+	expect(mocks.hydrate).toHaveBeenCalledOnce(); expect(mocks.history).toHaveBeenCalledOnce();
 });
 
 it('blocks an owner without a password on the set-password step', async () => {
@@ -306,4 +308,46 @@ it('keeps the phone UI page unmounted while a signed-out retry is pending, then 
 	retry.resolve(Response.json(signedIn));
 	await waitFor(() => expect(mounts).toHaveBeenCalledOnce());
 	expect(mounts).toHaveBeenCalledWith(true);
+});
+
+it('loads the model registry and notifications once when the phone UI signs in after a signed-out boot', async () => {
+	// The signed-out boot owes nothing; the sign-in owes the signed-in boot's
+	// preparation, and the page waits for it as on a signed-in boot.
+	const mounts = vi.fn();
+	statusRequests.mockResolvedValueOnce(Response.json(anonymous));
+	const MobileHarness = (await import('$lib/test-stubs/MobileAuthHarness.svelte')).default;
+	const view = render(MobileHarness, { mounts });
+	await waitFor(() => expect(view.getByText('Your session on this worker has expired.')).toBeTruthy());
+	expect(mocks.hydrate).not.toHaveBeenCalled(); expect(mocks.history).not.toHaveBeenCalled();
+	let finishRegistry!: () => void;
+	const registry = new Promise<void>((done) => { finishRegistry = done; });
+	mocks.hydrate.mockImplementation(() => registry);
+	statusRequests.mockResolvedValueOnce(Response.json(signedIn));
+	await fireEvent.click(view.getByRole('button', { name: 'Try again' }));
+	await waitFor(() => expect(mocks.hydrate).toHaveBeenCalledOnce());
+	expect(mocks.history).toHaveBeenCalledOnce();
+	await new Promise(resolve => setTimeout(resolve, 0));
+	expect(mounts).not.toHaveBeenCalled();
+	finishRegistry();
+	await waitFor(() => expect(mounts).toHaveBeenCalledOnce());
+	expect(mounts).toHaveBeenCalledWith(true);
+	// Later auth checks while signed in do not run it again.
+	statusRequests.mockResolvedValueOnce(Response.json(signedIn)); resume();
+	await waitFor(() => expect(statusRequests).toHaveBeenCalledTimes(3));
+	await waitFor(() => expect(auth.current.loading).toBe(false));
+	expect(mocks.hydrate).toHaveBeenCalledOnce(); expect(mocks.history).toHaveBeenCalledOnce();
+});
+
+it('prepares a signed-in phone UI boot once, not again on later auth checks', async () => {
+	const mounts = vi.fn();
+	statusRequests.mockImplementation(async () => Response.json(signedIn));
+	const MobileHarness = (await import('$lib/test-stubs/MobileAuthHarness.svelte')).default;
+	render(MobileHarness, { mounts });
+	await waitFor(() => expect(mounts).toHaveBeenCalledOnce());
+	resume();
+	await waitFor(() => expect(statusRequests).toHaveBeenCalledTimes(2));
+	await waitFor(() => expect(auth.current.loading).toBe(false));
+	await new Promise(resolve => setTimeout(resolve, 0));
+	expect(mocks.hydrate).toHaveBeenCalledOnce(); expect(mocks.history).toHaveBeenCalledOnce();
+	expect(mounts).toHaveBeenCalledOnce();
 });
