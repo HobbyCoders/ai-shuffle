@@ -745,6 +745,10 @@ class TestUserCredentials:
         assert result["credential_type"] == "openai_api_key"
         assert result["encrypted_value"] == "enc:encrypted_value"
 
+    def test_get_user_credential_missing_row(self, mock_db, setup_api_user):
+        """get_user_credential returns None when nothing is stored."""
+        assert db.get_user_credential("user-1", "openai_api_key") is None
+
 
 # =============================================================================
 # Template Categories Tests
