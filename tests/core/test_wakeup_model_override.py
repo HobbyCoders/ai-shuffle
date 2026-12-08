@@ -6,7 +6,6 @@ on the wrong model. The scheduling turn's effective model is now persisted on th
 wakeup row and replayed as the wake TURN's ``overrides={"model": ...}``.
 """
 
-from tests.conftest import async_twin
 import json
 import time
 from unittest.mock import patch
@@ -14,6 +13,7 @@ from unittest.mock import patch
 import pytest
 
 from app.core.config import settings
+from tests.core.test_durable_wakeups import _capture_submit
 
 
 @pytest.fixture(autouse=True)
@@ -59,21 +59,6 @@ async def test_schedule_persists_model(mock_db, monkeypatch):
 # ---------------------------------------------------------------------------
 # firing: the override replay
 # ---------------------------------------------------------------------------
-
-def _capture_submit(monkeypatch):
-    """Spy on ``turn_manager.submit`` — the seam a wake now fires through."""
-    from app.core import turn_manager
-
-    calls = []
-
-    def _fake_submit(session_id, source, **kwargs):
-        calls.append({"session_id": session_id, "source": source, **kwargs})
-        return f"turn-{len(calls)}"
-
-    monkeypatch.setattr(turn_manager, "submit", _fake_submit)
-    monkeypatch.setattr(turn_manager, "submit_async", async_twin(_fake_submit))
-    return calls
-
 
 async def test_fire_with_model_passes_override(mock_db, monkeypatch):
     from app.core import wakeup_service

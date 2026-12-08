@@ -18,7 +18,7 @@ import tempfile
 import dataclasses
 from contextlib import ExitStack
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from fluid.events import model as lm
@@ -29,9 +29,9 @@ import app.core.query_engine as qe
 from app.core.provider.harness_adapter import _PERMISSION_POLICY, HarnessAdapter
 from app.core.provider.types import PermissionRequestEvent, SessionOptions
 from app.core.session_modes import COMPUTER_USE_REQUEST_ACCESS
-from app.core.session_pool import SessionState
 from tests.core.engine_harness import StubPool, collect
 from tests.core.test_busy_write_guard_engine import _chat_patches
+from tests.core.test_model_switch_reuse import _pooled
 
 FSID = "ses_reuse"
 APP_SID = "sess-mode-reuse"
@@ -85,21 +85,6 @@ async def _connected_adapter(engine, mode):
             "app.core.pending_reconcile.reconcile_engine_pending", AsyncMock()))
         await adapter.connect_with_sdk_options(sdk_options)
     return adapter, sdk_options
-
-
-def _pooled(adapter, sdk_options) -> SessionState:
-    """The pool entry query_engine creates after a connect, ready for reuse."""
-
-    async def _no_events():
-        if False:  # pragma: no cover — empty async generator
-            yield None
-
-    # A watched (WS) client: an approver is wired, so the turn reuses it.
-    adapter._can_use_tool = AsyncMock()
-    adapter.is_alive = MagicMock(return_value=True)
-    adapter.send_query = AsyncMock()
-    adapter.receive_events = MagicMock(side_effect=lambda: _no_events())
-    return SessionState(adapter=adapter, is_connected=True, connect_options=sdk_options)
 
 
 async def _turns(state, modes, *, expect_error=False, before_run=None):
