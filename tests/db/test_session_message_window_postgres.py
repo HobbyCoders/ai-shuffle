@@ -168,12 +168,12 @@ def test_rich_local_sources_keep_their_full_reader_and_exact_windows(chat, api, 
     sdk = "ses_" + uuid4().hex[:12] if source == "fluid" else str(uuid4())
     database.update_session(chat, sdk_session_id=sdk)
     if source == "store":
-        from app.core.pg_session_store import PgSessionStore
+        from app.core.pg_session_store import _backfill_entries_sync
         entries = [{"type": role, "uuid": f"{sdk}-{i}", "message": {"role": role, "content": content}}
                    for i, (role, content) in enumerate([
                        ("user", "one"), ("assistant", "first answer"),
                        ("user", "two"), ("assistant", "last answer")])]
-        asyncio.run(PgSessionStore().append({"project_key": "window-project", "session_id": sdk}, entries))
+        _backfill_entries_sync({"project_key": "window-project", "session_id": sdk}, entries)
     else:
         from app.core.provider.fluid_pg_store import PgFluidStore
         from fluid.messages import Message, Text

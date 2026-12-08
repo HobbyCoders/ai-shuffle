@@ -236,46 +236,6 @@ class TestBackfill:
         assert pss.lazy_backfill_session_from_jsonl(SID) == 0
 
 
-class TestLoadSyncSelfHeal:
-    """SDK resume seam: _load_sync returning None hands the SDK a blank
-    context. A main-transcript miss must attempt the lazy backfill and
-    re-read."""
-
-    def test_main_miss_heals_and_rereads(self, monkeypatch):
-        loads: list = [[], [{"uuid": "u0"}]]
-        monkeypatch.setattr(
-            pss, "_load_entries_by_session_id_sync", lambda sid, sp: loads.pop(0)
-        )
-        heal = MagicMock(return_value=2)
-        monkeypatch.setattr(pss, "lazy_backfill_session_from_jsonl", heal)
-
-        rows = pss._load_sync({"project_key": "pk", "session_id": SID})
-
-        assert rows == [{"uuid": "u0"}]
-        heal.assert_called_once_with(SID)
-
-    def test_main_miss_without_heal_stays_none(self, monkeypatch):
-        monkeypatch.setattr(
-            pss, "_load_entries_by_session_id_sync", lambda sid, sp: []
-        )
-        heal = MagicMock(return_value=0)
-        monkeypatch.setattr(pss, "lazy_backfill_session_from_jsonl", heal)
-
-        assert pss._load_sync({"project_key": "pk", "session_id": SID}) is None
-        heal.assert_called_once()
-
-    def test_subpath_miss_does_not_backfill(self, monkeypatch):
-        monkeypatch.setattr(
-            pss, "_load_entries_by_session_id_sync", lambda sid, sp: []
-        )
-        heal = MagicMock()
-        monkeypatch.setattr(pss, "lazy_backfill_session_from_jsonl", heal)
-
-        key = {"project_key": "pk", "session_id": SID, "subpath": "subagents/agent-1"}
-        assert pss._load_sync(key) is None
-        heal.assert_not_called()
-
-
 class TestParseViaStoreHook:
     """HTTP read seam: parse_session_history_via_store serves BOTH
     GET /sessions/{id} and /live under postgres_only — a store miss must

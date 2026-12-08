@@ -242,7 +242,7 @@ async def test_real_store_and_event_writers_feed_stored_text_recall(monkeypatch)
     from fluid.messages import Message, Text
     from fluid.store.base import SessionNode
 
-    from app.core.pg_session_store import PgSessionStore
+    from app.core.pg_session_store import _backfill_entries_sync
     from app.core.provider import fluid_pg_store as recall
     from app.db import base, session_events
 
@@ -260,10 +260,9 @@ async def test_real_store_and_event_writers_feed_stored_text_recall(monkeypatch)
     store = recall.PgFluidStore()
     await store.create_session(native)
     await store.append(native, SessionNode(node_id="0", parent_id=None, message=Message("user", [Text(body)])))
-    cli = PgSessionStore()
     key = {"project_key": "producer", "session_id": sdk}
-    await cli.append(key, [{"type": "user", "message": {"content": body}}])
-    await cli.append({**key, "subpath": "subagent.jsonl"}, [
+    _backfill_entries_sync(key, [{"type": "user", "message": {"content": body}}])
+    _backfill_entries_sync({**key, "subpath": "subagent.jsonl"}, [
         {"type": "user", "message": {"content": "sidechainonly"}},
     ])
     session_events.append_events(remote, [

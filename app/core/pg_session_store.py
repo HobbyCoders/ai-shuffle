@@ -1,47 +1,29 @@
 """
 Postgres tables for Claude-format transcript entries and their folded summaries.
 
-:class:`PgSessionStore` keeps the ``SessionStore`` protocol shape of the retired
-Claude Agent SDK. ``query_options`` still attaches it as
-``AgentOptions.session_store``, but ``HarnessAdapter`` ignores that option, so
-:meth:`PgSessionStore.append` has no live caller. Rows are written by the lazy
-JSONL backfill (:func:`lazy_backfill_session_from_jsonl`, called on a store
-miss from the history read path), and read for session history, export,
-rewind and deletion. Native fluid sessions persist separately
-(``app.core.provider.fluid_pg_store``).
+Rows are written by the lazy JSONL backfill
+(:func:`lazy_backfill_session_from_jsonl`, called on a store miss from the
+history read path), and read for session history, export, rewind and deletion.
+Native fluid sessions persist separately (``app.core.provider.fluid_pg_store``).
 
 Tables
 ------
 ``session_store_entries``
     Append-only log of transcript entries. ``subpath IS NULL`` means main
     transcript; non-NULL is a subagent transcript (e.g. ``"subagents/agent-1"``).
-    Per-session order is by the ``BIGSERIAL`` ``id`` column, which preserves
-    append-call order within a single process and storage commit order across
-    concurrent processes — exactly what the ``SessionStore`` contract requires.
+    Per-session order is by the ``BIGSERIAL`` ``id`` column.
 
 ``session_store_summaries``
-    Incrementally-folded ``SessionSummaryEntry`` sidecar, one row per
+    Folded ``SessionSummaryEntry`` sidecar, one row per
     (project_key, session_id), plus a ``folded_through_id`` watermark naming
     the highest ``session_store_entries.id`` already folded into ``data``.
     Updated by :func:`_fold_summary_sync` under a per-session
     ``SELECT ... FOR UPDATE``.
 
-    The fold is COALESCED: it runs at most once per
-    ``_SUMMARY_FOLD_INTERVAL_S`` inside the append path, and on demand from the
-    two readers that actually consume summaries (``list_sessions`` /
-    ``list_session_summaries``) and from :func:`flush_summary_folds`.
-
-    Correctness does not depend on the in-process timer: the summary is a pure
-    fold of the entries and the watermark lives in the DATABASE, so whatever a
-    crash (or a rollback, or another install) left unfolded is folded by the
-    next append or read from exactly where the last one stopped. The in-memory
-    state is a rate limiter, nothing more.
-
 Blocking I/O
 ------------
-The :class:`PgSessionStore` methods are coroutines. psycopg2 is synchronous,
-so every DB operation is dispatched to a worker thread via
-``asyncio.to_thread``.
+psycopg2 is synchronous, so the async entry points dispatch every DB operation
+to a worker thread via ``asyncio.to_thread``.
 """
 
 from __future__ import annotations
@@ -49,7 +31,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-import threading
 import time
 from contextlib import nullcontext
 from typing import Any
@@ -58,7 +39,6 @@ from app.core.cli_sessions import (
     SessionKey,
     SessionListSubkeysKey,
     SessionStoreEntry,
-    SessionStoreListEntry,
     SessionSummaryEntry,
 )
 from app.core.cli_sessions import fold_session_summary
@@ -123,97 +103,17 @@ def _scrub_pg_illegal(value: Any) -> Any:
 # ---------------------------------------------------------------------------
 
 
-# ---------------------------------------------------------------------------
-# Coalesced summary fold
-# ---------------------------------------------------------------------------
-
-#: Minimum wall-clock gap between two summary folds for the same session inside
-#: the append path. A streaming mirror appends many times a second, and folding
-#: on each append would rewrite the whole summary JSONB row every time. Readers
-#: flush on demand, so the delay is never visible to them.
-_SUMMARY_FOLD_INTERVAL_S = 2.0
-
-#: session_id -> {"project_key": str, "last_fold": monotonic, "pending": bool}.
-#: Purely an in-process rate limiter + "who owes a fold" list: the authoritative
-#: watermark is ``session_store_summaries.folded_through_id`` in the database,
-#: so losing this dict (crash, restart, another install) costs nothing but a
-#: slightly later fold.
-_fold_state: dict[str, dict[str, Any]] = {}
-_fold_state_lock = threading.Lock()
-
-#: Bound on the rate-limiter dict. A long-lived process would otherwise keep one
-#: small entry per session it has ever mirrored; above this many entries the
-#: settled (non-pending) ones older than the interval are dropped, which costs
-#: nothing but an extra first fold if such a session streams again.
-_FOLD_STATE_SOFT_CAP = 512
-
-
-def _forget_fold_state(session_id: str) -> None:
-    """Drop a session's fold bookkeeping (called when its store rows go away).
-
-    Without this, a pending fold recorded before a delete/truncate would be
-    replayed by the next flush against a row that no longer exists. The fold
-    itself refuses to recreate a missing summary row, so this is belt and
-    braces — but it also stops the flush list growing without bound.
-    """
-    with _fold_state_lock:
-        _fold_state.pop(session_id, None)
-
-
-def _reset_fold_state() -> None:
-    """Test helper — drop every session's fold bookkeeping."""
-    with _fold_state_lock:
-        _fold_state.clear()
-        _last_repair.clear()
-
-
-def _claim_fold(session_id: str, project_key: str, now: float) -> bool:
-    """Decide whether THIS append should fold, marking the session pending if not.
-
-    Returns True when the caller should fold now (first append for the session
-    in this process, or the interval has elapsed). The claim is recorded
-    optimistically: if the surrounding transaction later rolls back, the DB
-    watermark is unchanged and the next fold simply picks the same entries up
-    again, so the only cost of a wrong guess is a slightly later fold.
-    """
-    with _fold_state_lock:
-        if len(_fold_state) > _FOLD_STATE_SOFT_CAP:
-            for sid in [
-                sid
-                for sid, st in _fold_state.items()
-                if not st["pending"]
-                and now - st["last_fold"] > _SUMMARY_FOLD_INTERVAL_S
-                and sid != session_id
-            ]:
-                _fold_state.pop(sid, None)
-        state = _fold_state.get(session_id)
-        if state is None:
-            _fold_state[session_id] = {
-                "project_key": project_key,
-                "last_fold": now,
-                "pending": False,
-            }
-            return True
-        state["project_key"] = project_key
-        if now - state["last_fold"] >= _SUMMARY_FOLD_INTERVAL_S:
-            state["last_fold"] = now
-            state["pending"] = False
-            return True
-        state["pending"] = True
-        return False
-
-
 def _fold_summary_sync(cur, project_key: str, session_id: str) -> bool:
     """Fold every not-yet-folded main-transcript entry into the summary sidecar.
 
-    Reads the row ``FOR UPDATE`` (serializing concurrent folders exactly as the
-    old per-append fold did), then folds the entries with
-    ``id > folded_through_id`` and advances the watermark to the last one.
+    Reads the row ``FOR UPDATE`` (serializing concurrent folders), then folds
+    the entries with ``id > folded_through_id`` and advances the watermark to
+    the last one.
 
     Deliberately does NOT create the summary row: the row is a tombstone meaning
     "this session WAS store-recorded" (see :func:`_has_summary_by_session_id_sync`)
     and recreating it here would resurrect a session that was just deleted or
-    rewound to empty. The append path creates it before folding.
+    rewound to empty. The backfill creates it before folding.
 
     Entries are matched by ``session_id`` alone, like every other read in this
     module — the stored ``project_key`` is the on-disk folder name and diverges
@@ -259,9 +159,7 @@ def _fold_summary_sync(cur, project_key: str, session_id: str) -> bool:
     key: SessionKey = {"project_key": project_key, "session_id": session_id}
     folded = fold_session_summary(prev_summary, key, entries)
 
-    # mtime_ms is generated Postgres-side (same formula as _list_sessions_sync's
-    # MAX(created_at)) so the SDK's fast-path staleness check sees a single
-    # shared clock — otherwise app↔DB drift breaks list_sessions_from_store.
+    # mtime_ms is generated Postgres-side, on the same clock as created_at.
     cur.execute(
         "UPDATE session_store_summaries "
         "SET data = %s, "
@@ -276,166 +174,6 @@ def _fold_summary_sync(cur, project_key: str, session_id: str) -> bool:
         ),
     )
     return True
-
-
-def flush_summary_folds(session_id: str | None = None) -> int:
-    """Fold every summary this process still owes, now.
-
-    Call this wherever a reader needs an up-to-date sidecar (the two list
-    readers below do) or at turn end. Never raises: a failed flush leaves the
-    work pending, and the DB watermark means the next attempt picks up exactly
-    where this one stopped. Returns the number of summaries rewritten.
-    """
-    with _fold_state_lock:
-        if session_id is not None:
-            state = _fold_state.get(session_id)
-            targets = (
-                [(session_id, state["project_key"])]
-                if state is not None and state["pending"]
-                else []
-            )
-        else:
-            targets = [
-                (sid, st["project_key"])
-                for sid, st in _fold_state.items()
-                if st["pending"]
-            ]
-        now = time.monotonic()
-        for sid, _pk in targets:
-            st = _fold_state.get(sid)
-            if st is not None:
-                st["pending"] = False
-                st["last_fold"] = now
-
-    folded = 0
-    for sid, pk in targets:
-        try:
-            with get_db() as conn:
-                if _fold_summary_sync(conn.cursor(), pk, sid):
-                    folded += 1
-        except Exception:
-            # Re-arm so the next flush retries; the watermark makes the retry
-            # idempotent.
-            with _fold_state_lock:
-                st = _fold_state.get(sid)
-                if st is not None:
-                    st["pending"] = True
-            logger.warning(
-                "Deferred session-summary fold failed for %s", sid, exc_info=True
-            )
-    return folded
-
-
-#: How often the crash-recovery sweep may run per project_key. The sweep probes
-#: the entries table once per summary row, so it must not ride on every read —
-#: but it MUST run the first time a process reads a project (that is the
-#: post-restart case it exists for), which a monotonic "never run yet" naturally
-#: gives.
-_SUMMARY_REPAIR_INTERVAL_S = 300.0
-_last_repair: dict[str, float] = {}
-
-
-def _claim_repair(project_key: str, now: float) -> bool:
-    with _fold_state_lock:
-        last = _last_repair.get(project_key)
-        if last is not None and now - last < _SUMMARY_REPAIR_INTERVAL_S:
-            return False
-        _last_repair[project_key] = now
-        return True
-
-
-def _repair_stale_summaries_sync(project_key: str, limit: int = 100) -> int:
-    """Fold summaries left behind by a process that died mid-turn.
-
-    The in-process pending list does not survive a restart, so a summary whose
-    session is never appended to again could otherwise stay at its last
-    watermark forever. This finds rows in ``project_key`` that have entries
-    beyond ``folded_through_id`` and folds them — the crash-recovery half of
-    the coalesced fold (the summary is a pure function of the entries, so
-    nothing is lost, only late). Bounded by ``limit`` so a first run against a
-    large project cannot turn one read into an unbounded repair loop, and
-    throttled per project so a steady-state reader does not pay for it.
-    """
-    if not _claim_repair(project_key, time.monotonic()):
-        return 0
-    repaired = 0
-    try:
-        with get_db() as conn:
-            cur = conn.cursor()
-            cur.execute(
-                "SELECT s.session_id FROM session_store_summaries s "
-                "WHERE s.project_key = %s AND EXISTS ("
-                "    SELECT 1 FROM session_store_entries e "
-                "    WHERE e.session_id = s.session_id AND e.subpath IS NULL "
-                "    AND e.id > s.folded_through_id) "
-                "LIMIT %s",
-                (project_key, limit),
-            )
-            stale = [r["session_id"] for r in (cur.fetchall() or [])]
-            for sid in stale:
-                if _fold_summary_sync(cur, project_key, sid):
-                    repaired += 1
-    except Exception:
-        logger.warning(
-            "Stale session-summary repair failed for project %s",
-            project_key,
-            exc_info=True,
-        )
-    return repaired
-
-
-def _append_sync(key: SessionKey, entries: list[SessionStoreEntry]) -> None:
-    """Insert entries and (for main transcripts) keep the summary sidecar fresh.
-
-    The insert always happens. The summary fold is coalesced to at most one per
-    ``_SUMMARY_FOLD_INTERVAL_S`` per session — see the module
-    docstring for why that is safe — and is serialized per
-    (project_key, session_id) via ``SELECT ... FOR UPDATE`` on the summaries
-    row, which is created on first append (INSERT ... ON CONFLICT DO NOTHING)
-    so the lock target always exists.
-    """
-    if not entries:
-        return
-
-    project_key = key["project_key"]
-    session_id = key["session_id"]
-    subpath = _subpath_of(key)
-
-    with get_db() as conn:
-        cur = conn.cursor()
-
-        # Bulk insert entries. executemany is fine here — batches are ~100ms
-        # cadence with a handful of rows each.
-        cur.executemany(
-            "INSERT INTO session_store_entries "
-            "(project_key, session_id, subpath, entry) "
-            "VALUES (%s, %s, %s, %s)",
-            [
-                (project_key, session_id, subpath, Json(_scrub_pg_illegal(dict(e))))
-                for e in entries
-            ],
-        )
-
-        # Subagent appends MUST NOT touch the main session's summary.
-        if subpath is not None:
-            return
-
-        should_fold = _claim_fold(session_id, project_key, time.monotonic())
-
-        # Ensure the summary row exists. Cheap (one ON CONFLICT DO NOTHING) and
-        # kept on EVERY append rather than only on the folding ones: the row
-        # doubles as the "this session was store-recorded" tombstone the lazy
-        # JSONL backfill checks, so it must not wait for the first fold.
-        cur.execute(
-            "INSERT INTO session_store_summaries "
-            "(project_key, session_id, data, mtime_ms, folded_through_id) "
-            "VALUES (%s, %s, %s, 0, 0) "
-            "ON CONFLICT (project_key, session_id) DO NOTHING",
-            (project_key, session_id, Json({})),
-        )
-
-        if should_fold:
-            _fold_summary_sync(cur, project_key, session_id)
 
 
 def _count_entries_sync(key: SessionKey, _conn=None) -> int:
@@ -481,19 +219,15 @@ def _backfill_entries_sync(
     batch_size: int = 500,
     _conn=None,
 ) -> int:
-    """Insert ``entries`` for ``key`` using the SAME row shape as
-    :func:`_append_sync`, batched, and update the summary sidecar for main
-    transcripts.
+    """Insert ``entries`` for ``key``, batched, and update the summary sidecar
+    for main transcripts.
 
-    Returns the number of rows written. This deliberately reuses the exact
-    column set / ``Json(dict(e))`` encoding ``_append_sync`` uses so backfilled
-    rows are shape-identical to appended rows.
+    Returns the number of rows written.
 
     Caller is responsible for the idempotency pre-check (see
     :func:`_count_entries_sync`) — this function unconditionally inserts.
-    Insertion order is preserved by the ``BIGSERIAL id`` exactly as live
-    appends are, because rows are inserted in list order within one
-    transaction.
+    Insertion order is preserved by the ``BIGSERIAL id``, because rows are
+    inserted in list order within one transaction.
 
     ``_conn``: optional open connection (the app's ``transaction()`` idiom).
     The lazy backfill passes the connection holding its advisory xact lock so
@@ -524,17 +258,15 @@ def _backfill_entries_sync(
             )
             written += len(chunk)
 
-        # Subagent transcripts MUST NOT touch the main session's summary —
-        # identical guard to _append_sync.
+        # Subagent transcripts MUST NOT touch the main session's summary.
         if subpath is not None:
             return written
 
-        # Fold the whole transcript into the summary sidecar in one shot,
-        # mirroring _append_sync's create-then-fold flow. The shared fold reads
-        # the rows back from this same transaction (id > folded_through_id, so
-        # exactly what was just inserted), seeds created_at / is_sidechain from
-        # the first entry, and stamps mtime_ms Postgres-side with the same
-        # NOW()-epoch-ms formula as live appends.
+        # Fold the whole transcript into the summary sidecar in one shot. The
+        # fold reads the rows back from this same transaction
+        # (id > folded_through_id, so exactly what was just inserted), seeds
+        # created_at / is_sidechain from the first entry, and stamps mtime_ms
+        # Postgres-side.
         cur.execute(
             "INSERT INTO session_store_summaries "
             "(project_key, session_id, data, mtime_ms, folded_through_id) "
@@ -940,148 +672,17 @@ def lazy_backfill_session_from_jsonl(
     return written
 
 
-def _list_subpaths_by_session_id_sync(session_id: str) -> list[str]:
-    """Distinct non-null subpaths for ``session_id`` (matched by id alone).
-
-    Like :func:`_load_entries_by_session_id_sync`, this drops the ``project_key``
-    predicate — see that function for the rationale.
-    """
-    with get_db() as conn:
-        cur = conn.cursor()
-        cur.execute(
-            "SELECT DISTINCT subpath FROM session_store_entries "
-            "WHERE session_id = %s AND subpath IS NOT NULL",
-            (session_id,),
-        )
-        rows = cur.fetchall()
-    return [r["subpath"] for r in rows]
-
-
-def _load_sync(key: SessionKey) -> list[SessionStoreEntry] | None:
-    # Match on (session_id, subpath) ONLY — the project_key the SDK passes in
-    # via load(key) is derived from cwd and DIVERGES from the on-disk folder
-    # name stored at write time (Windows, /workspace, worktrees, symlinks).
-    # SDK session UUIDs are globally unique, so this is correct and makes resume
-    # robust. See _load_entries_by_session_id_sync for the full rationale.
-    session_id = key["session_id"]
-    subpath = _subpath_of(key)
-
-    rows = _load_entries_by_session_id_sync(session_id, subpath)
-    if not rows and subpath is None:
-        # Main-transcript miss: almost always a pre-cutover session whose JSONL
-        # was never bulk-backfilled. Returning None here would seed the SDK
-        # resume with a BLANK context — heal from the local JSONL first (guarded
-        # inside; a no-op for genuinely new sessions).
-        if lazy_backfill_session_from_jsonl(session_id):
-            rows = _load_entries_by_session_id_sync(session_id, subpath)
-    if not rows:
-        return None
-    return rows
-
-
-def _list_sessions_sync(project_key: str) -> list[SessionStoreListEntry]:
-    """Return main-transcript session IDs with storage-time mtime (epoch ms).
-
-    ``mtime`` is derived from MAX(created_at) of the entries table, converted
-    to epoch milliseconds. This shares a clock with the summary sidecar's
-    ``mtime_ms`` (both are Postgres-side NOW() timestamps) so the fast-path
-    staleness check in ``list_sessions_from_store`` sees sidecars as fresh.
-
-    Flushes any deferred summary fold first: this listing is half of the SDK's
-    freshness comparison, so it must not report entry mtimes newer than the
-    sidecars it is about to be compared against.
-    """
-    flush_summary_folds()
-    with get_db() as conn:
-        cur = conn.cursor()
-        cur.execute(
-            "SELECT session_id, "
-            "       (EXTRACT(EPOCH FROM MAX(created_at)) * 1000)::BIGINT AS mtime "
-            "FROM session_store_entries "
-            "WHERE project_key = %s AND subpath IS NULL "
-            "GROUP BY session_id",
-            (project_key,),
-        )
-        rows = cur.fetchall()
-    return [{"session_id": r["session_id"], "mtime": int(r["mtime"])} for r in rows]
-
-
-def _list_session_summaries_sync(project_key: str) -> list[SessionSummaryEntry]:
-    """Return every folded summary for ``project_key``.
-
-    The summary sidecar is folded lazily, so this — the only place
-    the folded ``data`` is actually consumed — brings it current first: it
-    flushes what this process still owes, then repairs anything a previous
-    process left unfolded when it died mid-turn.
-    """
-    flush_summary_folds()
-    _repair_stale_summaries_sync(project_key)
-    with get_db() as conn:
-        cur = conn.cursor()
-        cur.execute(
-            "SELECT session_id, data, mtime_ms "
-            "FROM session_store_summaries "
-            "WHERE project_key = %s",
-            (project_key,),
-        )
-        rows = cur.fetchall()
-    return [
-        {
-            "session_id": r["session_id"],
-            "mtime": int(r["mtime_ms"]),
-            "data": dict(r["data"]) if r["data"] else {},
-        }
-        for r in rows
-    ]
-
-
-def _delete_sync(key: SessionKey) -> None:
-    """Delete one session or subkey.
-
-    Main-key delete (no subpath) cascades to every subpath + the summary
-    sidecar. Subpath delete removes only that one transcript.
-    """
-    project_key = key["project_key"]
-    session_id = key["session_id"]
-    subpath = _subpath_of(key)
-
-    if subpath is None:
-        _forget_fold_state(session_id)
-
-    with get_db() as conn:
-        cur = conn.cursor()
-        if subpath is None:
-            cur.execute(
-                "DELETE FROM session_store_entries "
-                "WHERE project_key = %s AND session_id = %s",
-                (project_key, session_id),
-            )
-            cur.execute(
-                "DELETE FROM session_store_summaries "
-                "WHERE project_key = %s AND session_id = %s",
-                (project_key, session_id),
-            )
-        else:
-            cur.execute(
-                "DELETE FROM session_store_entries "
-                "WHERE project_key = %s AND session_id = %s AND subpath = %s",
-                (project_key, session_id, subpath),
-            )
-
-
 def _delete_session_data_by_session_id_sync(session_id: str) -> int:
     """Delete EVERY store row for ``session_id``: all transcript entries (main
     + every subagent subpath) and the summary sidecar, matched by
     ``session_id`` ALONE — the stored ``project_key`` is the on-disk folder
     name and cannot be reconstructed by the app (see
-    :func:`_load_entries_by_session_id_sync`), so the SDK-key
-    :func:`_delete_sync` is unusable here. Returns rows removed.
+    :func:`_load_entries_by_session_id_sync`). Returns rows removed.
 
     Used by the session-delete endpoint's background cleanup: ``sessions`` has
     NO foreign key into the store tables, so without this every deleted
     session leaked its full transcript forever.
     """
-    _forget_fold_state(session_id)
     with get_db() as conn:
         cur = conn.cursor()
         cur.execute(
@@ -1104,13 +705,6 @@ async def delete_session_data_by_session_id(session_id: str) -> int:
     )
 
 
-def _list_subkeys_sync(key: SessionListSubkeysKey) -> list[str]:
-    # Match on session_id ONLY (drop the project_key predicate) so the SDK's
-    # resume subkey materialization works regardless of the cwd-derived
-    # project_key it passes in. See _load_entries_by_session_id_sync.
-    return _list_subpaths_by_session_id_sync(key["session_id"])
-
-
 class RewindTargetNotFound(Exception):
     """Raised when a rewind target uuid is absent from the session store."""
 
@@ -1128,16 +722,13 @@ def _truncate_main_transcript_to_keep_count_sync(
     no longer references them, so they are inert, and mapping each subagent
     transcript back to the turn that spawned it is not worth the risk here.
 
-    Drops any deferred summary fold for the session first: the entries it was
-    going to fold may be the ones being deleted here. The summary ``data``
-    itself is left exactly as the pre-rewind behaviour left it (it is advisory
-    metadata, and the watermark only ever moves forward — BIGSERIAL never
-    reissues an id, so entries appended after a rewind are still strictly above
-    it and cannot be skipped).
+    The summary ``data`` is left exactly as the pre-rewind behaviour left it (it
+    is advisory metadata, and the watermark only ever moves forward — BIGSERIAL
+    never reissues an id, so entries appended after a rewind are still strictly
+    above it and cannot be skipped).
     """
     from app.db import turns as turns_db
 
-    _forget_fold_state(session_id)
     with get_db() as conn:
         cur = conn.cursor()
         cur.execute(
@@ -1243,109 +834,7 @@ async def main_transcript_is_empty(session_id: str) -> bool:
     return count == 0
 
 
-# ---------------------------------------------------------------------------
-# Async SessionStore adapter (duck-typed; no Protocol subclass needed).
-# ---------------------------------------------------------------------------
-
-
-class PgSessionStore:
-    """Postgres-backed app-owned CLI transcript store implementation.
-
-    See module docstring for the full design. Implements all four optional
-    methods (``list_sessions``, ``list_session_summaries``, ``delete``,
-    ``list_subkeys``) for fast-path resume and summary reads without falling
-    back to per-session ``load()``.
-
-    All methods are coroutines wrapping synchronous psycopg2 work via
-    ``asyncio.to_thread``. Exceptions raised by ``append`` are logged and
-    re-raised to the caller; persistence failures are never silently accepted.
-    """
-
-    async def append(
-        self, key: SessionKey, entries: list[SessionStoreEntry]
-    ) -> None:
-        await asyncio.to_thread(_append_sync, key, entries)
-
-    async def load(self, key: SessionKey) -> list[SessionStoreEntry] | None:
-        return await asyncio.to_thread(_load_sync, key)
-
-    async def list_sessions(self, project_key: str) -> list[SessionStoreListEntry]:
-        return await asyncio.to_thread(_list_sessions_sync, project_key)
-
-    async def list_session_summaries(
-        self, project_key: str
-    ) -> list[SessionSummaryEntry]:
-        return await asyncio.to_thread(_list_session_summaries_sync, project_key)
-
-    async def delete(self, key: SessionKey) -> None:
-        await asyncio.to_thread(_delete_sync, key)
-
-    async def list_subkeys(self, key: SessionListSubkeysKey) -> list[str]:
-        return await asyncio.to_thread(_list_subkeys_sync, key)
-
-    # ------------------------------------------------------------------
-    # App-facing read API.
-    #
-    # NOT part of the SDK SessionStore protocol. The backend has a
-    # ``session_id`` (the SDK session UUID), not an SDK key dict, and must NOT
-    # reconstruct a project_key from cwd (it diverges from the on-disk folder
-    # name stored at write time). These methods match on ``session_id`` (+
-    # ``subpath``) alone so reads are correct regardless of cwd encoding.
-    # ------------------------------------------------------------------
-
-    async def load_entries_by_session_id(
-        self, session_id: str, subpath: str | None = None
-    ) -> list[dict]:
-        """Return raw ``entry`` JSONB dicts for ``session_id`` (+``subpath``).
-
-        Ordered by ``id ASC``. ``subpath IS NULL`` when ``subpath is None``;
-        otherwise an exact subpath match. Matched by ``session_id`` alone (no
-        project_key predicate) — see :func:`_load_entries_by_session_id_sync`.
-        """
-        return await asyncio.to_thread(
-            _load_entries_by_session_id_sync, session_id, subpath
-        )
-
-    async def load_entries_window_by_session_id(
-        self,
-        session_id: str,
-        subpath: str | None = None,
-        *,
-        limit: int,
-        before_seq: int | None = None,
-        context: int | None = None,
-    ) -> dict:
-        """One WINDOW of ``session_id``'s transcript, newest-first by default.
-
-        See :func:`_load_entries_window_by_session_id_sync` for the seq-space
-        contract and the returned dict. Use this instead of
-        :meth:`load_entries_by_session_id` whenever the caller only intends to
-        display a page: it reads the window's rows and nothing else, where the
-        full loader materialises the entire transcript.
-        """
-        return await asyncio.to_thread(
-            _load_entries_window_by_session_id_sync,
-            session_id,
-            subpath,
-            limit=limit,
-            before_seq=before_seq,
-            context=context,
-        )
-
-    async def list_subpaths_by_session_id(self, session_id: str) -> list[str]:
-        """Distinct non-null subpaths for ``session_id`` (subagent transcripts).
-
-        Matched by ``session_id`` alone — see
-        :func:`_list_subpaths_by_session_id_sync`.
-        """
-        return await asyncio.to_thread(
-            _list_subpaths_by_session_id_sync, session_id
-        )
-
-
 __all__ = [
-    "PgSessionStore",
     "RewindTargetNotFound",
-    "flush_summary_folds",
     "truncate_session_store_to_checkpoint",
 ]
