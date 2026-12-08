@@ -5,8 +5,7 @@ Hue is a non-messaging connector, so its gateway pair (``hue_actions`` /
 connector is running (there is no session/channel binding to scope to).
 
 Legacy action ids (``set_light``, ``turn_on``, ``turn_off``, ``list_lights``)
-and the legacy ``hue_control`` tool id are preserved so existing automations
-keep working unchanged.
+are preserved so existing automations keep working unchanged.
 """
 
 from __future__ import annotations

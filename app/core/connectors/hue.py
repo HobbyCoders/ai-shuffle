@@ -779,19 +779,6 @@ class HueConnector(BaseConnector):
             "before acting on them."
         )
 
-    async def execute_tool(self, tool_id: str, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Execute a Hue tool call by routing to the appropriate action."""
-        if tool_id != "hue_control":
-            return {"success": False, "error": f"Unknown tool: {tool_id}"}
-
-        command = params.get("command")
-        if not command:
-            return {"success": False, "error": "command is required"}
-
-        # Route the tool command to the corresponding action
-        action_params = {k: v for k, v in params.items() if k != "command"}
-        return await self.execute_action(command, action_params)
-
     # ------------------------------------------------------------------
     # Test
     # ------------------------------------------------------------------

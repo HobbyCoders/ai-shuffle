@@ -22,7 +22,6 @@ from app.core.connectors.base import (
     PermissionPrompt,
     IncomingMessageCallback,
     PermissionResponseCallback,
-    ToolDef,
     TriggerDef,
     chunk_text,
 )
@@ -489,12 +488,6 @@ class LINEConnector(BaseConnector):
     ) -> Dict[str, Any]:
         """Execute a catalog action (see line_actions.py)."""
         return await line_actions.execute(self, action_id, params, context)
-
-    async def execute_tool(self, tool_id: str, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Legacy tool entry point — kept for back-compat with old callers."""
-        if tool_id == "line_send":
-            return await self.execute_action("send_message", params)
-        return {"success": False, "error": f"Unknown tool: {tool_id}"}
 
     # ------------------------------------------------------------------
     # Action gateway hooks

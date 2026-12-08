@@ -648,20 +648,6 @@ class SpotifyConnector(BaseConnector):
             "and ask the user to open Spotify on a device if none are active."
         )
 
-    async def execute_tool(self, tool_id: str, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Legacy tool entry point — kept for back-compat with old callers."""
-        if tool_id == "spotify_playback":
-            command = params.get("command", "")
-            if not command:
-                return {"success": False, "error": "Missing required parameter: command"}
-            action_params = {k: v for k, v in params.items() if k != "command"}
-            return await self.execute_action(command, action_params)
-
-        if tool_id == "spotify_search":
-            return await self.execute_action("search_tracks", params)
-
-        return {"success": False, "error": f"Unknown tool: {tool_id}"}
-
     # ------------------------------------------------------------------
     # Test
     # ------------------------------------------------------------------

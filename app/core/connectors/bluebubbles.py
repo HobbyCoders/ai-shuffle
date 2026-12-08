@@ -1,11 +1,10 @@
 """BlueBubblesConnector — iMessage via BlueBubbles REST API (macOS server)."""
 
 import asyncio
-import json
 import logging
 import re
 import uuid
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 import httpx
 
@@ -20,7 +19,6 @@ from app.core.connectors.base import (
     PermissionPrompt,
     IncomingMessageCallback,
     PermissionResponseCallback,
-    ToolDef,
     TriggerDef,
     chunk_text,
 )
@@ -485,12 +483,6 @@ class BlueBubblesConnector(BaseConnector):
     ) -> Dict[str, Any]:
         """Execute a catalog action (see bluebubbles_actions.py)."""
         return await bluebubbles_actions.execute(self, action_id, params, context)
-
-    async def execute_tool(self, tool_id: str, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Legacy tool entry point — kept for back-compat with old callers."""
-        if tool_id == "bluebubbles_send":
-            return await self.execute_action("send_message", params)
-        return {"success": False, "error": f"Unknown tool: {tool_id}"}
 
     # ------------------------------------------------------------------
     # Action gateway hooks

@@ -409,16 +409,6 @@ class TestMisc:
         conn._on_incoming_message.side_effect = RuntimeError("bus down")
         assert await conn.send_notification("chat-9", "e", {}) is False
 
-    async def test_execute_tool_legacy_shim(self):
-        conn = make_spotify()
-        conn.execute_action = AsyncMock(return_value={"success": True})
-        assert (await conn.execute_tool("spotify_playback", {}))["error"] == "Missing required parameter: command"
-        await conn.execute_tool("spotify_playback", {"command": "set_volume", "volume": 20})
-        conn.execute_action.assert_awaited_with("set_volume", {"volume": 20})
-        await conn.execute_tool("spotify_search", {"query": "x"})
-        conn.execute_action.assert_awaited_with("search_tracks", {"query": "x"})
-        assert (await conn.execute_tool("nope", {}))["error"] == "Unknown tool: nope"
-
     async def test_test_connection(self, monkeypatch):
         patch_async_client(monkeypatch, FakeSpotify())
         conn = make_spotify()

@@ -377,23 +377,6 @@ class TestNotifications:
 
 
 class TestToolAndTest:
-    async def test_execute_tool_mapping(self):
-        conn = make_ha()
-        conn.execute_action = AsyncMock(return_value={"success": True})
-        assert (await conn.execute_tool("x", {}))["error"] == "Unknown tool: x"
-        assert (await conn.execute_tool("homeassistant_control", {}))["error"] == "command is required"
-        assert (await conn.execute_tool("homeassistant_control", {"command": "dance"}))["error"] == "Unknown command: dance"
-        await conn.execute_tool("homeassistant_control", {
-            "command": "call_service", "domain": "light", "service": "turn_on", "entity_id": "light.a", "data": {"x": 1},
-        })
-        conn.execute_action.assert_awaited_with("call_service", {
-            "domain": "light", "service": "turn_on", "entity_id": "light.a", "data": {"x": 1},
-        })
-        await conn.execute_tool("homeassistant_control", {"command": "toggle", "entity_id": "light.a"})
-        conn.execute_action.assert_awaited_with("toggle_entity", {"entity_id": "light.a"})
-        await conn.execute_tool("homeassistant_control", {"command": "get_states"})
-        conn.execute_action.assert_awaited_with("get_states", {})
-
     @pytest.mark.parametrize("route,expected", [
         ((200, {"version": "2026.9.1", "location_name": "Home"}),
          {"success": True, "message": "Connected to Home Assistant 2026.9.1 (location: Home)"}),

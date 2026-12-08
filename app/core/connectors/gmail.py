@@ -654,13 +654,6 @@ class GmailConnector(BaseConnector):
             "reversible via untrash_message; nothing permanently deletes mail."
         )
 
-    async def execute_tool(self, tool_id: str, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Execute a Gmail tool call by routing to the appropriate action."""
-        if tool_id != "gmail_send":
-            return {"success": False, "error": f"Unknown tool: {tool_id}"}
-
-        return await self.execute_action("send_email", params)
-
     # ------------------------------------------------------------------
     # Test
     # ------------------------------------------------------------------

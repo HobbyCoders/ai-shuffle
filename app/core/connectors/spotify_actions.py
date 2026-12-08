@@ -8,8 +8,7 @@ should call ``list_devices`` first when playback actions fail.
 
 Legacy action ids (``play``, ``pause``, ``play_track``, ``skip_next``,
 ``skip_previous``, ``set_volume``, ``get_now_playing``, ``search_tracks``)
-and the legacy ``spotify_playback`` / ``spotify_search`` tool ids are
-preserved so existing automations keep working unchanged.
+are preserved so existing automations keep working unchanged.
 """
 
 from __future__ import annotations

@@ -379,15 +379,6 @@ class TestMisc:
         await settle_replies(conn)
         assert len(replies(conn)) == 3
 
-    async def test_execute_tool_routes_to_actions(self):
-        conn = make_hue()
-        conn.execute_action = AsyncMock(return_value={"success": True})
-        assert (await conn.execute_tool("nope", {}))["error"] == "Unknown tool: nope"
-        assert (await conn.execute_tool("hue_control", {}))["error"] == "command is required"
-        await conn.execute_tool("hue_control", {"command": "turn_on", "light_id": "1"})
-        conn.execute_action.assert_awaited_once_with("turn_on", {"light_id": "1"})
-
-
     async def test_test_connection(self, monkeypatch):
         patch_async_client(monkeypatch, Bridge())
         res = await make_hue().test_connection()

@@ -194,7 +194,7 @@ def proxy_class(kind, path, spec):
     bundled = get_bundled_connector_class(kind)
     attrs = {key: getattr(bundled, key) for key in ("CAPABILITIES", "MAX_MESSAGE_LENGTH", "TRIGGERS", "ACTIONS", "TOOLS", "SUPPORTS_ACTION_GATEWAY")}
     attrs.update(PACKAGE_PATH=path, PACKAGE_SPEC=spec, __module__=__name__)
-    for method in ("send_typing_indicator", "send_ack_reaction", "mark_as_read", "execute_action", "execute_tool",
+    for method in ("send_typing_indicator", "send_ack_reaction", "mark_as_read", "execute_action",
                    "get_action_availability", "request_action_approval", "handle_webhook_payload", "handle_webhook_activity"):
         def forward(name):
             async def call(self, *args, **kwargs):

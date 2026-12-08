@@ -114,14 +114,6 @@ class TestTeamsHandlers:
 
 
     @pytest.mark.asyncio
-    async def test_legacy_execute_tool_maps_to_send(self):
-        conn = make_msteams()
-        res = await conn.execute_tool(
-            "msteams_send", {"platform_chat_id": BOUND_CHAT, "text": "hi"},
-        )
-        assert res["success"] is True
-
-    @pytest.mark.asyncio
     async def test_category_gating(self):
         conn = make_msteams(config={
             "app_id": "a", "app_password": "p", "enabled_action_categories": ["messages"],

@@ -7,7 +7,6 @@ from typing import Any, Dict, Optional
 
 from app.core.connectors import imessage_actions
 from app.core.connectors.base import (
-    ActionDef,
     BaseConnector,
     ConnectorCapabilities,
     ConnectorStatus,
@@ -16,7 +15,6 @@ from app.core.connectors.base import (
     PermissionPrompt,
     IncomingMessageCallback,
     PermissionResponseCallback,
-    ToolDef,
     TriggerDef,
 )
 from app.core.detached_tasks import spawn_detached
@@ -439,12 +437,6 @@ class IMessageConnector(BaseConnector):
     ) -> Dict[str, Any]:
         """Execute a catalog action (see imessage_actions.py)."""
         return await imessage_actions.execute(self, action_id, params, context)
-
-    async def execute_tool(self, tool_id: str, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Legacy tool entry point — kept for back-compat with old callers."""
-        if tool_id == "imessage_send":
-            return await self.execute_action("send_message", params)
-        return {"success": False, "error": f"Unknown tool: {tool_id}"}
 
     # ------------------------------------------------------------------
     # Action gateway hooks

@@ -762,33 +762,6 @@ class HomeAssistantConnector(BaseConnector):
             "with list_services for anything without a dedicated action."
         )
 
-    async def execute_tool(self, tool_id: str, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Execute a Home Assistant tool call by routing to the appropriate action."""
-        if tool_id != "homeassistant_control":
-            return {"success": False, "error": f"Unknown tool: {tool_id}"}
-
-        command = params.get("command")
-        if not command:
-            return {"success": False, "error": "command is required"}
-
-        if command == "call_service":
-            return await self.execute_action("call_service", {
-                "domain": params.get("domain"),
-                "service": params.get("service"),
-                "entity_id": params.get("entity_id"),
-                "data": params.get("data"),
-            })
-
-        if command == "toggle":
-            return await self.execute_action("toggle_entity", {
-                "entity_id": params.get("entity_id"),
-            })
-
-        if command == "get_states":
-            return await self.execute_action("get_states", {})
-
-        return {"success": False, "error": f"Unknown command: {command}"}
-
     # ------------------------------------------------------------------
     # Test
     # ------------------------------------------------------------------

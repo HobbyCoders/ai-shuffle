@@ -23,7 +23,7 @@ HOST_CALL_TIMEOUT = 180
 UNBOUNDED_CALLBACKS = {"incoming"}
 METHODS = {"poll_watch", "connect", "disconnect", "send_message",
            "send_permission_prompt", "send_notification",
-           "send_typing_indicator", "send_ack_reaction", "mark_as_read", "execute_action", "execute_tool",
+           "send_typing_indicator", "send_ack_reaction", "mark_as_read", "execute_action",
            "get_action_availability", "request_action_approval", "handle_webhook_payload", "handle_webhook_activity"}
 
 

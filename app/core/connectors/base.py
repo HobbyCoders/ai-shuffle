@@ -634,10 +634,6 @@ class BaseConnector(ABC):
         """
         return False, "This connector does not support interactive approval."
 
-    async def execute_tool(self, tool_id: str, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Execute a named tool call.  Override in subclasses that declare TOOLS."""
-        raise NotImplementedError(f"Tool '{tool_id}' not implemented by {self.connector_type}")
-
     async def emit_durable_trigger(self, trigger_id: str, payload: dict[str, Any]) -> None:
         """Do not release a non-replayable update until the host commits ingress.
 

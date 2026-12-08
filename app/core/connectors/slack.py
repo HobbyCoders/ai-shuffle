@@ -485,12 +485,6 @@ class SlackConnector(BaseConnector):
         """Execute a catalog action (see slack_actions.py)."""
         return await slack_actions.execute(self, action_id, params, context)
 
-    async def execute_tool(self, tool_id: str, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Legacy tool entry point — kept for back-compat with old callers."""
-        if tool_id == "slack_send":
-            return await self.execute_action("send_message", params)
-        return {"success": False, "error": f"Unknown tool: {tool_id}"}
-
     # ------------------------------------------------------------------
     # Action gateway hooks
     # ------------------------------------------------------------------
