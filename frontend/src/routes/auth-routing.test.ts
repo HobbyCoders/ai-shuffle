@@ -338,6 +338,58 @@ it('loads the model registry and notifications once when the phone UI signs in a
 	expect(mocks.hydrate).toHaveBeenCalledOnce(); expect(mocks.history).toHaveBeenCalledOnce();
 });
 
+it('mounts the phone UI page after a sign-in even if the notification history never answers', async () => {
+	const mounts = vi.fn();
+	statusRequests.mockResolvedValueOnce(Response.json(anonymous));
+	const MobileHarness = (await import('$lib/test-stubs/MobileAuthHarness.svelte')).default;
+	const view = render(MobileHarness, { mounts });
+	await waitFor(() => expect(view.getByText('Your session on this worker has expired.')).toBeTruthy());
+	mocks.history.mockImplementation(() => new Promise(() => {}));
+	vi.useFakeTimers({ shouldAdvanceTime: true });
+	try {
+		statusRequests.mockResolvedValueOnce(Response.json(signedIn));
+		await fireEvent.click(view.getByRole('button', { name: 'Try again' }));
+		await waitFor(() => expect(mocks.history).toHaveBeenCalledOnce());
+		expect(mounts).not.toHaveBeenCalled();
+		// The page stops waiting; the history read goes on in the background.
+		await vi.advanceTimersByTimeAsync(10_000);
+		await waitFor(() => expect(mounts).toHaveBeenCalledOnce());
+		expect(mounts).toHaveBeenCalledWith(true);
+		expect(mocks.history).toHaveBeenCalledOnce();
+	} finally { vi.useRealTimers(); }
+});
+
+it('mounts a signed-in phone UI boot even if the notification history never answers', async () => {
+	const mounts = vi.fn();
+	mocks.history.mockImplementation(() => new Promise(() => {}));
+	statusRequests.mockResolvedValueOnce(Response.json(signedIn));
+	vi.useFakeTimers({ shouldAdvanceTime: true });
+	try {
+		const MobileHarness = (await import('$lib/test-stubs/MobileAuthHarness.svelte')).default;
+		render(MobileHarness, { mounts });
+		await waitFor(() => expect(mocks.history).toHaveBeenCalledOnce());
+		expect(mounts).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(10_000);
+		await waitFor(() => expect(mounts).toHaveBeenCalledOnce());
+	} finally { vi.useRealTimers(); }
+});
+
+it('opens setup after a sign-in even if the notification history never answers', async () => {
+	statusRequests.mockResolvedValueOnce(Response.json(anonymous));
+	const view = render(Harness);
+	await waitFor(() => expect(view.getByText(DENIED)).toBeTruthy());
+	mocks.history.mockImplementation(() => new Promise(() => {}));
+	vi.useFakeTimers({ shouldAdvanceTime: true });
+	try {
+		statusRequests.mockResolvedValueOnce(Response.json({ ...signedIn, setup_required: true }));
+		resume();
+		await waitFor(() => expect(router.page.url.pathname).toBe('/setup'));
+		await vi.advanceTimersByTimeAsync(10_000);
+		await waitFor(() => expect(view.getByText('Setup fixture')).toBeTruthy());
+		expect(mocks.history).toHaveBeenCalledOnce();
+	} finally { vi.useRealTimers(); }
+});
+
 it('prepares a signed-in phone UI boot once, not again on later auth checks', async () => {
 	const mounts = vi.fn();
 	statusRequests.mockImplementation(async () => Response.json(signedIn));

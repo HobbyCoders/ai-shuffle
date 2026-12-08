@@ -54,7 +54,10 @@
 	const currentPath = $derived<string>(page.url.pathname);
 	let mounted = $state(false);
 	// The signed-in preparation (model registry, notification history): runs
-	// once, at boot or at the first sign-in after a signed-out boot.
+	// once, at boot or at the first sign-in after a signed-out boot. The page
+	// waits for it at most PREPARATION_DEADLINE_MS; a read still pending then
+	// finishes in the background and its store updates the page.
+	const PREPARATION_DEADLINE_MS = 4_000;
 	let bootstrapPreparation: Promise<unknown> | undefined;
 	let prepared = $state(false);
 	// Notifications loaded after a reload get their buttons back
@@ -134,8 +137,10 @@
 		if (status.authenticated && !mobileApp && currentPath === '/' && !status.setup_required
 			&& status.onboarding_complete !== false && !ownerPasswordBlocking) appData.prefetchSessions();
 		const preparation = status.authenticated
-			? (bootstrapPreparation ??= Promise.allSettled([ensureModelRegistryHydrated(), notify.loadHistory()])
-				.then(() => { prepared = true; }))
+			? (bootstrapPreparation ??= Promise.race([
+				Promise.allSettled([ensureModelRegistryHydrated(), notify.loadHistory()]),
+				new Promise((done) => setTimeout(done, PREPARATION_DEADLINE_MS))
+			]).then(() => { prepared = true; }))
 			: Promise.resolve();
 		void preparation.then(() => { if (current) initialized = true; });
 		// A newer auth check or unmount retires this bootstrap continuation.
