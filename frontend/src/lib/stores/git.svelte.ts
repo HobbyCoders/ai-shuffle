@@ -559,7 +559,8 @@ function _checkWorktreeGone(e: unknown): boolean {
 			loading: false,
 			stale: false,
 			hydrated: true,
-			prStateStale: false
+			prStateStale: false,
+			error: null
 		}));
 		if (_loadedKey) {
 			_cache.delete(_loadedKey);
@@ -663,7 +664,9 @@ async function _loadCore(
 		stale: true,
 		hydrated: cached ? true : s.contextKey === key && s.hydrated,
 		loading: true,
-		error: null,
+		// A Retry of the same checkout keeps its error, and so its write gate,
+		// until a read answers: the snapshot on screen is still unconfirmed.
+		error: s.contextKey === key ? s.error : null,
 		checkoutState: s.contextKey === key ? s.checkoutState : null,
 		checkoutRefusal: null
 	}));
@@ -741,6 +744,7 @@ async function _loadCore(
 				stale: false,
 				hydrated: true,
 				loading: false,
+				error: null,
 				checkoutState: null
 			}));
 			_stopCheckoutRetry();
@@ -771,6 +775,7 @@ async function _loadCore(
 				stale: false,
 				hydrated: true,
 				prStateStale: false,
+				error: null,
 				checkoutState: null
 			}));
 			_stopCheckoutRetry();

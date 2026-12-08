@@ -327,6 +327,40 @@ describe('git store — owner stops answering a hydrated chat', () => {
 		expect(git.current.error).toBeNull();
 		expect(git.current.status?.current_branch).toBe('feat/x');
 	});
+
+	it('keeps the error, and so the write gate, through a Retry until a read succeeds', async () => {
+		git.setRemoteSession('remote-session', true);
+		await git.loadRepository('p1', false, 'remote-session');
+		const healthy = git.current.status;
+		mocks.getGitStatus.mockRejectedValueOnce({ status: 503, detail: 'The owning worker did not answer this Git read.' });
+		await git.refreshStatus();
+		expect(git.current.error).toBe('The owning worker did not answer this Git read.');
+
+		let answer!: (value: unknown) => void;
+		mocks.getGitStatus.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+		const retry = git.retryLoad();
+		await Promise.resolve();
+		// The owner is still silent: the cached snapshot must not offer writes.
+		expect(git.current.error).toBe('The owning worker did not answer this Git read.');
+		expect(git.current.status?.is_git_repo).toBe(true);
+
+		answer(healthy);
+		await retry;
+		expect(git.current.error).toBeNull();
+		expect(git.current).toMatchObject({ hydrated: true, stale: false });
+	});
+
+	it('keeps the error when the Retry also gets no answer', async () => {
+		git.setRemoteSession('remote-session', true);
+		await git.loadRepository('p1', false, 'remote-session');
+		mocks.getGitStatus.mockRejectedValueOnce({ status: 503, detail: 'The owning worker did not answer this Git read.' });
+		await git.refreshStatus();
+
+		mocks.getGitStatus.mockRejectedValueOnce({ status: 503, detail: 'The owning worker did not answer this Git read.' });
+		await git.retryLoad();
+		expect(git.current.error).toBe('The owning worker did not answer this Git read.');
+		expect(git.current.status?.current_branch).toBe('feat/x');
+	});
 });
 
 describe('git store — checkout-keyed cache (G4)', () => {
