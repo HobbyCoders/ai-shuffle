@@ -200,17 +200,9 @@ class AuditGuard:
             for p in (sys.path if roots is None else roots) if p
         )
         # Kept only so the standalone ``__call__`` (exercised by unit tests) has
-        # a re-entrancy flag and an attribution depth. The installed hook uses
-        # its own closure state instead; see :func:`install`.
+        # a re-entrancy flag. The installed hook uses its own closure state
+        # instead; see :func:`install`.
         self._busy = False
-        self._attributed_depth = 0
-
-    def enter_attributed(self) -> None:
-        self._attributed_depth += 1
-
-    def exit_attributed(self) -> None:
-        if self._attributed_depth > 0:
-            self._attributed_depth -= 1
 
     # ── decision, split out so it is testable without installing anything ──
 
@@ -238,8 +230,6 @@ class AuditGuard:
     def from_cell(self, frame):
         """True when a cell frame is anywhere below ``frame`` on the stack, or
         the current thread is not the runner's main thread."""
-        if self._attributed_depth > 0:
-            return True
         if threading.get_ident() != self._main_thread:
             return True
         while frame is not None:

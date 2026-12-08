@@ -93,12 +93,6 @@ OWNER_PREFERENCE = "owner_preference"
 OWNER_FACT = "owner_fact"
 PROJECT = "project"
 PROPOSAL_KINDS = (OWNER_PREFERENCE, OWNER_FACT, PROJECT)
-KIND_LABELS = {
-    OWNER_RULE: "Owner rule",
-    OWNER_PREFERENCE: "Owner preference",
-    OWNER_FACT: "Owner fact",
-    PROJECT: "Project knowledge",
-}
 OPEN, ACCEPTED, DISMISSED = "open", "accepted", "dismissed"
 DECISIONS = (ACCEPTED, DISMISSED)
 _DEFAULT_WHEN = {

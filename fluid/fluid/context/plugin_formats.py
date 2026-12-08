@@ -60,7 +60,6 @@ log = logging.getLogger(__name__)
 
 FORMAT_CLAUDE = "claude"
 FORMAT_AGENT_PLUGINS = "agent-plugins"
-FORMAT_SHUFFLE = "shuffle"
 
 SUPPORT_LOADED = "loaded"
 SUPPORT_UNSUPPORTED = "unsupported"
@@ -201,11 +200,6 @@ def find_manifest(root: Path) -> tuple[Path | None, str]:
         if candidate.is_file():
             return candidate, fmt
     return None, FORMAT_CLAUDE
-
-
-def detect_format(root: Path) -> str:
-    """``claude`` or ``agent-plugins``, from which manifest file is present."""
-    return find_manifest(root)[1]
 
 
 def read_manifest(root: Path) -> dict[str, Any]:

@@ -95,11 +95,6 @@ log = logging.getLogger(__name__)
 DEFAULT_MARKETPLACE = "claude-plugins-official"
 
 
-def _raw_mcp_servers(root: Path, manifest: dict[str, Any]) -> dict[str, Any]:
-    """Claude-format server declarations (kept for existing callers)."""
-    return raw_mcp_servers(root, manifest, FORMAT_CLAUDE)
-
-
 # ─── records ─────────────────────────────────────────────────────────────────
 
 

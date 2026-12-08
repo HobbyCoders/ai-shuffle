@@ -197,7 +197,7 @@ def test_mcp_map_call_result_keeps_images() -> None:
 
 
 def test_trimmer_counts_and_trims_image_results() -> None:
-    from fluid.context.trim import ToolResultTrimmer, TrimConfig, _block_chars
+    from fluid.context.trim import ToolResultTrimmer, TrimConfig, block_chars
     from fluid.messages import Image, Message, Text, ToolResultBlock
     from fluid.store.base import SessionNode
 
@@ -205,7 +205,7 @@ def test_trimmer_counts_and_trims_image_results() -> None:
         tool_use_id="t1",
         content=[Text("[image]"), Image(media_type="image/png", data="aGk=")],
     )
-    assert _block_chars(block) >= 6_000  # image weight makes it trim-eligible
+    assert block_chars(block) >= 6_000  # image weight makes it trim-eligible
 
     nodes = [
         SessionNode(
