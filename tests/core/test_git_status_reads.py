@@ -157,3 +157,29 @@ def test_current_branch_from_files_matches_git(svc, repo, tmp_path, monkeypatch)
     unborn = init_repo(tmp_path / "unborn", commit=False)
     assert svc.get_current_branch(str(unborn)) is None
     assert calls == [str(repo / "sub"), str(unborn)]
+
+
+def test_current_branch_from_git_is_the_branch_when_a_tag_shares_its_name(
+        svc, repo, tmp_path, monkeypatch):
+    """git's abbreviated HEAD is ``heads/<name>`` when a tag has the branch's
+    name; the fallback (here, a subfolder) must still return ``<name>`` so a
+    strict comparison with the bound branch matches."""
+    calls = []
+    real = svc._get_current_branch_cli
+    monkeypatch.setattr(svc, "_get_current_branch_cli",
+                        lambda path: calls.append(path) or real(path))
+    git(repo, "checkout", "-q", "-b", "release")
+    git(repo, "tag", "release")
+    sub = repo / "sub"
+    sub.mkdir()
+    assert git(sub, "rev-parse", "--abbrev-ref", "HEAD").strip() == "heads/release"
+
+    assert svc.get_current_branch(str(repo)) == "release"  # the root reads files
+    assert calls == []
+    assert svc.get_current_branch(str(sub)) == "release"
+    git(repo, "checkout", "-q", "--detach")
+    assert svc.get_current_branch(str(sub)) is None
+    unborn = init_repo(tmp_path / "unborn", commit=False)
+    (unborn / "sub").mkdir()
+    assert svc.get_current_branch(str(unborn / "sub")) is None
+    assert calls == [str(sub), str(sub), str(unborn / "sub")]
