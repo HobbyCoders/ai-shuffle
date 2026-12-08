@@ -1103,6 +1103,22 @@ export const git = {
 			base: _state.status?.default_branch };
 	},
 
+	/**
+	 * The PR that the checkout an action captured knows only from before it
+	 * went away (see `lastKnownPr`), on `target.head`. It reads that checkout's
+	 * own state, live when it is still the current one, otherwise its cache
+	 * entry. It never reads another chat's state. A write runs this check again
+	 * at its last step, since the checkout can come back while the write runs.
+	 */
+	lastKnownPrFor(target: GitActionTarget): LastKnownPrView | null {
+		const s = _targetIsCurrent(target)
+			? _state
+			: _cache.get(_identityFor(_scopeKey(target.projectId, target.worktreeId, target.sessionId)));
+		const known = s && !s.prState?.open_pr ? s.lastKnownPr : null;
+		if (!known || (known.branch && target.head && known.branch !== target.head)) return null;
+		return { ...known.pr, provider: known.provider };
+	},
+
 	get current() {
 		return _state;
 	},
