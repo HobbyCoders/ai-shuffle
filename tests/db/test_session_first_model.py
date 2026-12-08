@@ -13,68 +13,16 @@ happens to be first and no later write can move it.
 
 from __future__ import annotations
 
-import sqlite3
-
 import pytest
 
 import app.db.sessions as sessions_mod
 
 
-def _create_schema(cursor):
-    cursor.execute(
-        """
-        CREATE TABLE sessions (
-            id TEXT PRIMARY KEY,
-            profile_id TEXT,
-            title TEXT,
-            status TEXT DEFAULT 'active',
-            sdk_session_id TEXT,
-            total_cost_usd REAL DEFAULT 0,
-            total_tokens_in BIGINT DEFAULT 0,
-            total_tokens_out BIGINT DEFAULT 0,
-            total_cache_read_tokens BIGINT DEFAULT 0,
-            total_cache_creation_tokens BIGINT DEFAULT 0,
-            last_input_tokens INTEGER DEFAULT 0,
-            cache_creation_tokens INTEGER DEFAULT 0,
-            cache_read_tokens INTEGER DEFAULT 0,
-            turn_count INTEGER DEFAULT 0,
-            total_model_calls INTEGER DEFAULT 0,
-            launched_model TEXT,
-            first_model TEXT,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-        """
-    )
-
-
 @pytest.fixture
-def test_db():
-    conn = sqlite3.connect(":memory:", check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    _create_schema(conn.cursor())
-    conn.commit()
-    yield conn
-    conn.close()
-
-
-@pytest.fixture
-def db(test_db, monkeypatch):
-    """Point ``app.db.sessions`` at the in-memory schema above."""
-    class _Ctx:
-        def __enter__(self):
-            return test_db
-
-        def __exit__(self, *a):
-            test_db.commit()
-            return False
-
-    monkeypatch.setattr(sessions_mod, "get_db", lambda: _Ctx())
-    monkeypatch.setattr(sessions_mod, "get_cursor", lambda conn: conn.cursor())
-    monkeypatch.setattr(sessions_mod, "ph", lambda: "?")
-    test_db.execute("INSERT INTO sessions (id) VALUES ('s1')")
-    test_db.commit()
-    return test_db
+def db(mock_db, session_factory):
+    """The suite's canonical-schema database with session ``s1`` seeded."""
+    session_factory("s1")
+    return mock_db
 
 
 def _row(db):
