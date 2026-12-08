@@ -18,9 +18,8 @@ from __future__ import annotations
 # Read/Edit/Write — the read-before-write license, stated once.
 READ_BEFORE_EDIT = (
     "A file must have been Read earlier in this session before Edit can "
-    "modify it, and old_string must be copied verbatim out of that Read's "
-    "output (without its line-number prefix) — a Read whose text you discard "
-    "unlocks the gate and leaves you nothing to copy."
+    "modify it; copy old_string verbatim from that Read's output (a Read "
+    "whose text you discard leaves nothing to copy)."
 )
 
 # Edit/Write — writes confirm themselves; a verification Read is waste.
@@ -32,24 +31,19 @@ NO_VERIFY_READBACK = (
 # One CI recipe, shared by the native and delegated Monitor descriptions.
 CI_WAIT_GUIDANCE = (
     "Give CI time to register after a push: sleep 20 && gh pr checks <PR> --watch "
-    "--fail-fast, all inside Monitor. Preserve the exit code: failed or cancelled "
-    "checks must return non-zero; never mask it with a pipe, trailing command or "
-    "`|| true`. An immediate 'no checks reported' means not started yet, never "
-    "as success."
+    "--fail-fast, all inside Monitor. Failed or cancelled checks must exit "
+    "non-zero; never mask that with a pipe, trailing command or `|| true`. An "
+    "immediate 'no checks reported' means not started yet, never success."
 )
 
 # Bash/Monitor — process isolation between calls.
 FRESH_PROCESS = (
-    "Each call is a fresh process: environment variables, shell functions, "
-    "and `cd` do NOT persist between calls. Pass `cwd` (or absolute paths) "
-    "instead of relying on an earlier `cd`."
+    "Each call is a fresh process: environment variables, shell functions and "
+    "`cd` do NOT persist. Pass `cwd` or absolute paths instead."
 )
 
 # Bash/Monitor — the shared ``cwd`` parameter description.
-CWD_PARAM = (
-    "Working directory for this command (default: the session cwd). Set it "
-    "instead of prefixing the command with cd."
-)
+CWD_PARAM = "Working directory (default: the session cwd); use it instead of cd."
 
 # Task/Swarm/base prompt — route planned batches through the coordinator.
 SWARM_ROUTING_SUMMARY = (
@@ -88,15 +82,13 @@ _SWARM_TASK_FIT = (
 # routing in its prompt can keep this part in Swarm's own (deferred) docs.
 SWARM_SCOPE_RULES = (
     "When the user asks for a swarm, the graph must cover the whole requested "
-    "job, including integration, verification, and review (inside task "
-    "briefs or as a final task), not just a small initial slice. Coverage "
-    "comes from what each task includes, not from the number of tasks. "
-    "max_parallel limits concurrent tasks, not total workflow scope; nesting "
-    "depth limits delegation chains, not how many tasks a workflow holds. "
-    "If the work still exceeds a limit after grouping related units, explain "
-    "the limit and the complete staged plan rather than silently dropping "
-    "scope. Add adaptive follow-ups only for genuinely new information or "
-    "decisions."
+    "job, including integration, verification and review (in task briefs or a "
+    "final task), not a small initial slice. Coverage comes from what each "
+    "task includes, not from the number of tasks. max_parallel and nesting "
+    "depth limit concurrency and delegation chains, not workflow scope. If the "
+    "work still exceeds a limit after grouping related units, explain the "
+    "limit and the complete staged plan rather than silently dropping scope. "
+    "Add adaptive follow-ups only for genuinely new information or decisions."
 )
 SWARM_ROUTING = (
     SWARM_ROUTING_SUMMARY + " " + _SWARM_BATCH_RULE + " "
@@ -142,8 +134,7 @@ END_TURN_ON_BACKGROUND = (
 
 # Task/Monitor — pending results are never authored by the model.
 DONT_PREDICT_PENDING = (
-    "Never predict or fabricate a pending result — the completion arrives "
-    "in a later turn and is never something you write yourself."
+    "Never predict or fabricate a pending result; it arrives in a later turn."
 )
 
 # Code-mode contracts: shared by the app prompt and the run_python schema.

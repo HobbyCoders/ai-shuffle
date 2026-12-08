@@ -342,7 +342,6 @@ def test_mixed_roster_keeps_mode_and_names_the_targets_that_ignore_it(mock_db):
     assert mode["enum"] == ["sync", "background"]
     # #408: background is the default for every agent; sync is opt-in and a
     # sync worker at the time limit moves rather than being re-dispatched.
-    assert "Omit for background, the default for every agent" in mode["description"]
     assert "sync for every other agent" not in mode["description"]
     assert "never re-dispatch it" in mode["description"]
     assert "cannot take a single further step" in mode["description"]

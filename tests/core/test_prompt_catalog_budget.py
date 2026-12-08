@@ -43,3 +43,35 @@ def test_vault_guidance_has_one_owner(native):
     ):
         assert rule in request, rule
         assert rule not in system, rule
+
+
+# Tool-side ceilings (Dec 2026 tool diet). Measured chars of the docs each leg
+# sends; each ceiling is the measured size plus a small allowance for text that
+# varies by install. A description that grows past one is a cost every request
+# (eager/loaded tiers) or every load (deferred docs) pays: trim, don't raise.
+NATIVE_EAGER_TOOLS_BUDGET = 18_400  # measured 17,979; was 25,750
+DELEGATED_LOADED_TOOLS_BUDGET = 5_150  # measured 4,949 JSON chars; was 7,141
+# Native rendered docs of the descriptions this diet shortened; was 30,512 total.
+DEFERRED_DOC_BUDGETS = {
+    "mcp__chat-access__RequestChatAccess": 4_200,
+    "mcp__chat-access__ChatHttpRequest": 1_550,
+    "StartSession": 2_500, "Swarm": 2_200, "SendMessage": 1_850,
+    "MessageSession": 1_330, "ListSessions": 1_330, "SessionSearch": 1_280,
+    "SessionView": 1_480, "Ledger": 1_160,
+    "mcp__builtins__GetAppErrors": 1_850, "mcp__builtins__GetAppLogs": 1_680,
+}
+
+
+def test_tool_docs_stay_within_their_ceilings():
+    from app.core.provider.fluid_tool_bridge import NATIVE_EAGER_TOOLS
+    from scripts.measure_prompt_catalog import measure
+
+    native = measure(native=True)
+    tools = native["tools"]
+    eager = {name: tools[name] for name in NATIVE_EAGER_TOOLS if name in tools}
+    assert sum(eager.values()) <= NATIVE_EAGER_TOOLS_BUDGET, eager
+    for name, ceiling in DEFERRED_DOC_BUDGETS.items():
+        assert tools[name] <= ceiling, (name, tools[name])
+    delegated = measure(native=False)
+    loaded = delegated["totals"]["delegated_loaded_tools"]
+    assert loaded <= DELEGATED_LOADED_TOOLS_BUDGET, delegated["delegated_loaded_tools"]

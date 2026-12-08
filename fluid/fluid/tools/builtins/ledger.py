@@ -44,23 +44,13 @@ def _replace_text(path: Path, text: str) -> None:
 SPEC = ToolSpec(
     name="Ledger",
     description=(
-        "The session ledger: pinned state that survives all history "
-        "compaction verbatim — the whole ledger is re-shown on every user "
-        "turn, so you are always holding the current copy. Use it for "
-        "user-stated constraints, decisions made, current task state, and "
-        "open threads.\n"
-        "\n"
-        "Actions: 'add' appends an entry to a section (section + text); "
-        "'remove' deletes the one entry in a section whose text matches "
-        "exactly (section + text); 'replace' swaps a section's entire "
-        "contents for `entries` (section + entries) — use it to roll task "
-        "state forward in ONE call instead of a remove-per-line then an "
-        "add-per-line; 'show' re-renders the ledger.\n"
-        "\n"
-        "add/remove/replace answer with a one-line delta, not the ledger — "
-        "the copy on this turn is still accurate apart from that delta, so "
-        "'show' is only worth a call when you have lost track. Keep entries "
-        "terse: every entry costs context on every turn."
+        "The session ledger: pinned state re-shown verbatim on every user turn and "
+        "kept through all compaction. Use it for user-stated constraints, decisions, "
+        "current task state and open threads. 'add' appends (section + text); 'remove' "
+        "deletes the entry whose text matches exactly; 'replace' swaps a section for "
+        "`entries` in ONE call (roll state forward this way); 'show' re-renders. Edits "
+        "answer with a one-line delta, so 'show' is only for when you lost track. Keep "
+        "entries terse: each costs context every turn."
     ),
     input_schema={
         "type": "object",

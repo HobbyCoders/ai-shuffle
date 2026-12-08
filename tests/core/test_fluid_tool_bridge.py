@@ -62,35 +62,35 @@ def test_real_vault_access_tools_have_serializable_provider_schemas():
             "purpose": {"type": "string"},
             "saved_id": {
                 "type": "string",
-                "description": "Saved connection ID from ChatResources, of the requested kind. Preselects the private approval card; never grants access. Pass saved_id alone, without connection hints or plugin/service. Blank or known placeholder hints are ignored; other conflicting hints are refused with the field named.",
+                "description": "Saved connection ID from ChatResources, of the requested kind; pass it alone. Preselects the approval card, never grants access.",
             },
             "suggested_host": {
                 "type": "string", "maxLength": 64,
-                "description": "Machine only: known unicast IPv4 or IPv6 literal, editable for review. Hostnames are not supported; pass the machine IP. No URLs, credentials or interface scope; omit when unknown.",
+                "description": "Machine only: known unicast IPv4 or IPv6 literal. Hostnames are not supported; pass the machine IP. No URLs, credentials or interface scope; omit when unknown.",
             },
             "suggested_port": {
                 "type": "integer", "minimum": 1, "maximum": 65535,
-                "description": "Machine only: known SSH port, editable for review. Omit when unknown.",
+                "description": "Machine only: known SSH port; omit when unknown.",
             },
             "suggested_username": {
                 "type": "string", "maxLength": 128,
-                "description": "Machine only: known POSIX username, editable for review. Never passwords, keys or credentials; omit when unknown.",
+                "description": "Machine only: known POSIX username, never a password, key or credential; omit when unknown.",
             },
             "suggested_path": {
                 "type": "string",
-                "description": "Folder only: known absolute path on the owning worker, prefilled for user review. Omit when unknown.",
+                "description": "Folder only: known absolute path on this worker; omit when unknown.",
             },
             "service_provider": {
                 "type": "string", "enum": ["cloudflare", "custom"],
-                "description": "Service only: known provider preset, or custom. Omit for other kinds.",
+                "description": "Service only: known provider preset, or custom.",
             },
             "suggested_url": {
                 "type": "string",
-                "description": "Service only: known public HTTPS API base, without credentials, query or fragment. Never private connection details; omit when unknown.",
+                "description": "Service only: known public HTTPS API base, without credentials, query or fragment; omit when unknown.",
             },
             "plugin": {
                 "type": "string",
-                "description": "Service only: id (name@source) of an installed plugin that declares a sign-in for the service. Use with service; omit the hints. Blank or known placeholder hints are ignored; other conflicting hints are refused with the field named.",
+                "description": "Service only: id (name@source) of an installed plugin declaring a sign-in for the service. Use with service; omit the hints.",
             },
             "service": {
                 "type": "string",

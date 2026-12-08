@@ -201,18 +201,13 @@ def _expand_plugin_body(body: str, path: str, plugins: Any, cwd: Any, sources: A
 SPEC = ToolSpec(
     name="Skill",
     description=(
-        "Load the full instructions of an installed skill by name. When any "
-        "skills are installed they appear under '# Available skills' in the "
-        "system prompt (name + description only — bodies load on demand "
-        "here); no such section means none are installed. When the task at "
-        "hand is one a listed skill covers, call this first and follow the "
-        "loaded instructions in place of your default approach. Plugin "
-        "skills are listed as '<plugin>:<name>' and are opt-in: load one "
-        "only when the user asks for it or the task is mainly its job. "
-        "Either spelling resolves while it is unambiguous. Calling with an unknown name returns the "
-        "list of known skills and the searched roots. In code mode reach it "
-        "with `from tools.Skill import Skill` and `Skill(name=\"<skill>\")` "
-        "inside run_python."
+        "Load an installed skill's full instructions by name. Installed skills "
+        "are listed under '# Available skills' in the system prompt (no such "
+        "section means none). When a listed skill covers the task, call this "
+        "first and follow it in place of your default approach. Plugin skills "
+        "('<plugin>:<name>') are opt-in: load one only when the user asks or "
+        "the task is mainly its job; the bare name also resolves while "
+        "unambiguous."
     ),
     input_schema={
         "type": "object",

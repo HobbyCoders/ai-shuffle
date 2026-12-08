@@ -60,32 +60,24 @@ MAX_LINE_CHARS = 2_000  # longer lines are cut with a marker
 def describe(tools: frozenset[str] | None = None) -> str:
     """Read's description, specialized to the session's tool surface."""
     has = (lambda name: tools is None or name in tools)
-    line_prefix = "Text is returned with `lineno<TAB>` prefixes" + (
-        " (display formatting, not file content — strip the line-number "
-        "prefix from anything you copy into Edit's old_string)"
+    line_prefix = "Text comes with `lineno<TAB>` prefixes" + (
+        " (display only: strip them from anything copied into old_string)"
         if has("Edit")
         else " (display formatting only, not file content)"
     )
     # READ_BEFORE_EDIT is stated once, in Edit's description (which carries
     # it whenever Read exists), next to the call it gates.
-    closing = "- Prefer Read over cat/head/tail via Bash." if has("Bash") else ""
+    # Bash's description routes cat/head/tail here.
     return (
-        f"Read a file from the filesystem. {line_prefix}. Images "
-        "(png/jpg/gif/webp) are returned visually so you can see them; an "
-        f"image over {MAX_IMAGE_BYTES:,} bytes is refused — downscale or "
-        "crop it first.\n"
-        "\n"
-        "Usage notes:\n"
-        f"- Reads up to {DEFAULT_LINE_LIMIT} lines from the start by default. "
-        f"Each page is also bounded to {MAX_TEXT_CHARS:,} characters. "
-        "For a larger file, pass offset/limit — a "
-        "truncation marker tells you the offset to continue from.\n"
-        f"- Lines longer than {MAX_LINE_CHARS} characters are cut with a "
-        "marker. A missing path or a non-image binary file returns a short "
-        "diagnostic rather than content.\n"
-        + (f"{closing}\n" if closing else "")
-    ).rstrip("\n")
-
+        f"Read a file. {line_prefix}. Images (png/jpg/gif/webp) are "
+        f"returned visually; one over {MAX_IMAGE_BYTES:,} bytes is refused "
+        "(downscale or crop it first).\n"
+        f"- Up to {DEFAULT_LINE_LIMIT} lines from the start by default, and at "
+        f"most {MAX_TEXT_CHARS:,} characters per page; a truncation marker "
+        "names the offset to continue from.\n"
+        f"- Lines over {MAX_LINE_CHARS} characters are cut with a marker. A "
+        "missing path or non-image binary returns a short diagnostic."
+    )
 
 SPEC = ToolSpec(
     name="Read",

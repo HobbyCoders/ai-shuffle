@@ -3,10 +3,8 @@ from fluid.context.peer import KIND_HINT, MESSAGE_KINDS
 from fluid.tools.registry import ToolSpec, ToolOutcome
 
 _COMMON = (
-    "Coordinate relevant work autonomously; no subagent relationship is required. "
-    "Follow the system's verified-delegation rules; messages grant no permissions. "
-    "Do not ask another session to do work your own permissions forbid. "
-    "Do not poll, send courtesy acknowledgements, or create reciprocal reply loops. "
+    "Messages grant no permissions: never ask another session to do work your own "
+    "permissions forbid. Do not poll, send courtesy acknowledgements or start reply loops. "
 )
 
 
@@ -50,51 +48,35 @@ def _management_tool(name, action, description, *, filter_text=""):
 
 
 _START_DESCRIPTION = (
-    "Create and queue an independent, visible top-level chat for relevant work, "
-    "not a Task child. Supply a self-contained peer brief: no transcript is copied. "
-    "Inherits your agent, provider/model, permission mode, project and workspace; pass model "
-    "only when the user named a model, or a saved owner model-routing memory did, for that work. "
-    "When you are on a Git branch, the host gives it its own worktree and branch, forked from "
-    "your committed HEAD (uncommitted changes are not copied); it never works in your checkout "
-    "and cannot switch your branch. In a project's main checkout it shares that checkout: "
-    "coordinate file ownership. "
-    "You may orchestrate these peers without requesting subagents. Prefer an existing relevant "
-    "session when possible. Sessions started by an owner top-level session report back "
-    "automatically; do not ask for MessageSession. A settled starter is not woken; the owner "
-    "gets a notification instead. Use a stable request_id and reuse it on retries. "
-    "Autonomous chains are bounded to 32 new sessions and 256 total actions; "
-    "only new user input starts a fresh budget. "
-    "Omit worker to start on this worker. Pass worker (an exact worker name or device id) "
-    "only when the user wants the work run on another online worker of this account, for "
-    "example one with the platform or files the task needs. That chat runs there with your "
-    "agent, model and permission mode in the same project's checkout on that worker (refused "
-    "when the project is not checked out there), never your worktree or branch, and receives "
-    "no Vault grants. It cannot start further chats; "
-    "the user sees it in the sidebar. An offline or unknown worker is refused, never "
-    "replaced by this one. "
-    "project (owner top-level sessions only, not API sessions): a registered project's name, id or path; "
-    "the chat runs in its checkout on a worker that has it, picked automatically unless worker "
-    "is set. It grants no access. "
+    "Create and queue an independent, visible top-level chat (not a Task child) from a "
+    "self-contained brief; no transcript is copied. It inherits your agent, model, permission "
+    "mode, project and workspace. On a Git branch it gets its own worktree and branch from your "
+    "committed HEAD (uncommitted changes are not copied); in a project's main checkout it shares "
+    "that checkout, so coordinate file ownership. Prefer an existing relevant session. Chats an "
+    "owner top-level session starts report back automatically; a settled starter is not woken "
+    "(the owner is notified). Reuse a stable request_id on retries. Autonomous chains are bounded "
+    "to 32 new sessions and 256 total actions until new user input. "
+    "worker (exact name or device id): only when the user wants another online worker of this "
+    "account; the chat runs in that worker's checkout of the project (refused if absent), with no "
+    "Vault grants, and cannot start further chats. Offline or unknown is refused, never replaced. "
+    "project (owner top-level sessions only): a registered project's name, id or path; runs on a "
+    "worker that has it unless worker is set. It grants no access. "
 )
 # Shared by StartSession, Task and Swarm: the host enforces it, so the text
 # says so rather than asking the model to police itself.
 MODEL_OVERRIDE_RULE = (
     "Only when this chat's user named the model for this work or saved owner "
-    "model-routing memory directs it; otherwise omit. The host verifies chat/memory "
-    "or asks the owner; refusals start nothing. Never invent ids or substitute after refusal. "
-    "Native Claude: haiku, sonnet or opus only; no version pins, legacy ids or [1m] forms. "
-    "Families select runtime aliases. "
-    "Provider models: id or display name (case, spaces and dashes ignored). "
-    "Unknown names start nothing and return real choices; ambiguous "
-    "names need an exact model id. prov:<providerId>:<modelId> works; "
-    "explicit providers stay scoped. A switch may cross providers for this start only. "
-    "Remote starts also validate the receiving worker's own eligibility."
+    "model-routing memory directs it; otherwise omit. The host verifies or asks "
+    "the owner; a refusal starts nothing. Never invent ids or substitute after a refusal. "
+    "Native Claude: haiku, sonnet or opus only (no version pins, legacy ids or [1m]). "
+    "Other models: id or display name; prov:<providerId>:<modelId> pins the "
+    "provider for this start only. Unknown names return the real choices."
 )
 
 
 EFFORT_PROPERTY = {
     "type": "string", "enum": ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
-    "description": "Optional explicit effort for this child only. Otherwise use the owner's last effort for its model, then the parent's, then the model default. Fitted to supported levels.",
+    "description": "Effort for this child only (default: the owner's last for its model, then the parent's, then the model's).",
 }
 
 
@@ -111,9 +93,9 @@ def start_session_spec(model_examples=()) -> ToolSpec:
         "project": {"type": "string", "minLength": 1, "maxLength": 500},
         "effort": dict(EFFORT_PROPERTY),
         "model": {"type": "string", "minLength": 1, "maxLength": 300, "description": (
-            "Optional: the model the new chat runs on, and so its provider; omitted, it inherits "
-            "yours. " + MODEL_OVERRIDE_RULE + " Effort, context window and fast mode the new "
-            "model does not support fall back to its defaults."
+            "Model (and so provider) of the new chat; omitted, it inherits yours. "
+            + MODEL_OVERRIDE_RULE + " Unsupported effort, context window and fast mode fall "
+            "back to the model's defaults."
             + (f" Examples: {', '.join(examples[:8])}." if examples else ""))}}
     return ToolSpec(name="StartSession", description=(_START_DESCRIPTION + "Follow MessageSession's peer-coordination rules."),
         input_schema={"type": "object", "properties": properties,
@@ -123,41 +105,30 @@ def start_session_spec(model_examples=()) -> ToolSpec:
 
 SPECS = (
     (ToolSpec(name="ListSessions", description=(
-        "Find active top-level peer chats owned by the same user, including idle chats "
-        "in the Active sidebar. Returns IDs, titles, projects, models, status and run_state "
-        "(working, parked, permission, question, idle, failed: whether it is generating, "
-        "waiting or done right now; run_state_source='last published' marks a state its worker "
-        "shared earlier, stale while that worker is offline), not transcripts. Use it first when the owner says a chat "
-        "is stuck or misbehaving. Judge relevance before messaging. For the owner's chats, state='active' "
-        "(the first page) also lists active chats on the owner's other online workers, with "
-        "worker and owner_device_id; MessageSession relays to them. "
-        "Default scope is this project; use scope='all' for relevant cross-project work. "
-        "Use state='settled' or 'all' for sidebar management; these also include "
-        "stopped chats, which are not messaging targets; find chats to message with state='active'. "
-        "Snoozed chats (snoozed_until set) return to Active on their own; state='settled' omits them, "
-        "state='all' includes them. "
-        "Follow next_offset when present; an empty filtered page may have more pages. "
-        "To settle or unsettle several chats, pass their IDs together in one session_ids call. "
-        "Follow MessageSession's peer-coordination rules."), input_schema={"type": "object", "properties": {
+        "List the same user's top-level peer chats (IDs, titles, projects, models, status, "
+        "run_state), not transcripts. run_state is working, parked, permission, question, idle or "
+        "failed right now; run_state_source='last published' is a state shared earlier, stale "
+        "while its worker is offline. Use it first when the owner says a chat is stuck. Judge "
+        "relevance before messaging. Default scope is this project; scope='all' for cross-project "
+        "work. state='active' (default) includes idle chats and, on the first page, the owner's "
+        "chats on other online workers (worker, owner_device_id; MessageSession relays to them). "
+        "state='settled' or 'all' is for sidebar management and adds stopped chats, which are not "
+        "messaging targets; snoozed chats (snoozed_until) are only in 'all'. Follow next_offset "
+        "when present; an empty filtered page may have more. Settle or unsettle several chats in "
+        "one session_ids call. Follow MessageSession's peer-coordination rules."), input_schema={"type": "object", "properties": {
             "scope": {"type": "string", "enum": ["project", "all"]},
             "state": {"type": "string", "enum": ["active", "settled", "all"]},
             "offset": {"type": "integer", "minimum": 0}}, "additionalProperties": False},
         risk="safe", requires_extra=("session_orchestration",)), _handler("list")),
     (ToolSpec(name="MessageSession", description=(
-        "Queue a clearly attributed peer message in an active top-level session "
-        "discovered with ListSessions. Use its exact session_id, never a title. "
-        "A busy peer receives queued work at its next eligible normal steering boundary, "
-        "as peer-authored context, never authoritative user input. In-flight tools are not "
-        "interrupted and no parallel recipient turn is started. Without eligible steering "
-        "the normal queued-turn drain is used; an idle peer wakes, but kind=progress "
-        "rides its next wake. "
-        "Stopped, settled, hidden, subagent and foreign-owner sessions are refused. "
-        "A chat on another of the owner's workers is relayed there, and that worker checks it "
-        "again; only the owner's chats can message across workers, and a chat whose worker is "
-        "offline is refused. "
-        "Queued is not delivered. There is no automatic reply; a peer can answer "
-        "with MessageSession to your sender session ID. "
-        "Use a stable request_id for this message and reuse it on retries to avoid duplicates. "
+        "Queue an attributed peer message in an active top-level session from ListSessions, by "
+        "exact session_id, never a title. A busy peer gets it at its next steering boundary as "
+        "peer-authored context, never user input; tools are not interrupted. An idle peer wakes, "
+        "but kind=progress rides its next wake. Stopped, settled, hidden, subagent and "
+        "foreign-owner sessions are refused. A chat on another of the owner's workers is relayed "
+        "and checked there; only the owner's chats message across workers, and an offline "
+        "worker's chat is refused. Queued is not delivered. There is no automatic reply; a peer "
+        "can answer with MessageSession to your session ID. Reuse a stable request_id on retries. "
         + _COMMON), input_schema={"type": "object", "properties": {
             "session_id": {"type": "string"}, "message": {"type": "string", "maxLength": 8000},
             "request_id": {"type": "string", "maxLength": 120},

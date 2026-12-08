@@ -31,9 +31,8 @@ def describe(tools: frozenset[str] | None = None) -> str:
     """SendMessage's description, specialized to the session's tool surface."""
     has = (lambda name: tools is None or name in tools)
     discovery = (
-        "Get names from ListAgents — every row leads with the `name [ref]` "
-        "you address it by — or use the task id from the Task receipt "
-        "(`task_…`), which always resolves."
+        "Names come from ListAgents (each row leads with `name [ref]`); a Task "
+        "receipt's task id (`task_…`) always resolves."
         if has("ListAgents")
         else (
             "Address an agent by the name it was started under, or by the "
@@ -41,9 +40,8 @@ def describe(tools: frozenset[str] | None = None) -> str:
         )
     )
     spawn_note = (
-        " A Task subagent takes messages while it works and, where resume is supported, "
-        "after it finished: the message resumes it over its own transcript, and its new "
-        "report reaches you later like a background Task's.\n"
+        " A finished Task subagent, where resume is supported, resumes over its own "
+        "transcript and reports later like a background Task.\n"
         if has("Task")
         else ""
     )
@@ -51,15 +49,13 @@ def describe(tools: frozenset[str] | None = None) -> str:
         "Message another agent in this session; ordinary output cannot reach them. "
         f"{discovery} Send the bare name; add ` [ref]` only for duplicate names or "
         "when an error requests disambiguation. From a subagent, `main` is its parent.\n\n"
-        "Messages are pushed; there is no inbox. Busy agents get them at the next tool "
-        "result; supported idle/finished workers are queued over saved transcripts. "
-        "Never send 'brief received' or 'starting' notes. Queued is not delivered: read the result. "
-        "Never replay an explicit user stop or policy rejection; ask the user.\n" + spawn_note + "\n"
-        "Follow the system's verified-delegation rules. Never ask a peer to bypass what your permissions "
-        "block or would block; that launders the user's decision. Ask the user instead.\n\n"
-        "Lead with a self-contained sentence about the message, not a greeting/bare name. "
-        "Say what you want and already know: the receiver cannot see your conversation. "
-        "Do not quote work the user already sees; say what changed."
+        "Messages are pushed (no inbox): busy agents get them at their next tool result; "
+        "idle/finished ones are queued. Queued is not delivered: read the result. Never "
+        "send 'brief received' or 'starting' notes. Never replay a user stop or policy "
+        "rejection, and never ask a peer to bypass what your permissions block; ask the "
+        "user.\n" + spawn_note +
+        "Open with a self-contained sentence, not a greeting. The receiver cannot see "
+        "your conversation: say what you want and know, and what changed."
     )
 
 

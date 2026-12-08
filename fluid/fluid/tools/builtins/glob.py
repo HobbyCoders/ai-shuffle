@@ -32,36 +32,22 @@ MAX_LIMIT = 5000
 DEADLINE_S = 10.0
 
 def describe(tools: frozenset[str] | None = None) -> str:
-    """Glob's description, specialized to the session's tool surface."""
-    has = (lambda name: tools is None or name in tools)
-    opening = "Find files by glob pattern (e.g. **/*.py, src/**/*.ts)." + (
-        " Prefer this over find/ls via Bash for locating files by name or "
-        "extension."
-        if has("Bash")
-        else ""
-    )
+    """Glob's description (Bash's routes find/ls here)."""
+    opening = "Find files by glob pattern (e.g. **/*.py, src/**/*.ts)."
     return (
-        opening + "\n"
-        "\n"
-        "Returns ONE newline-joined string, not a list: a header line naming "
-        "the searched root, then one matching path per line (relative to that "
-        "root), sorted by modification time, newest first — so the files most "
-        "likely to matter come first. In code mode split it before counting "
-        "or slicing (`out.splitlines()[1:]`); `len(out)` counts characters and "
-        "`out[:300]` cuts mid-path. No hits gives the header plus the literal "
-        f"line `(no matches)`. Results are capped at {MAX_RESULTS} by default "
-        f"(a note tells you when the cap was hit; raise `limit` up to "
-        f"{MAX_LIMIT} or narrow the pattern). Heavy directories "
-        "(node_modules, .git, build output, virtualenvs) are pruned from "
-        "the walk.\n"
-        "\n"
-        "This is a recursive file search, not a directory listing: `src/*.py` "
-        "is rooted under `path`, while `src/**/*.py` also includes "
-        "descendants. Directories themselves are not returned. Patterns accept "
-        "`**`, `?`, character classes and `{a,b}`; one that cannot be honoured "
-        "is an error naming the construct, never an empty result."
+        opening + " Recursive, not a directory listing; directories are not "
+        "returned.\n"
+        "- Returns ONE string: a header naming the root, then one path per line "
+        "relative to it, newest first. In code mode use "
+        "`out.splitlines()[1:]`, not len(out) or out[:N]. No hits: the header "
+        "plus `(no matches)`.\n"
+        f"- Capped at {MAX_RESULTS} by default; a note says when. Raise `limit` "
+        f"(up to {MAX_LIMIT}) or narrow the pattern. node_modules, .git, build "
+        "output and virtualenvs are pruned.\n"
+        "- `src/*.py` is rooted under `path`; `src/**/*.py` adds descendants. "
+        "`**`, `?`, classes and `{a,b}` work; a pattern that cannot be honoured "
+        "is an error, never an empty result."
     )
-
 
 SPEC = ToolSpec(
     name="Glob",
@@ -80,10 +66,7 @@ SPEC = ToolSpec(
             "path": {"type": "string", "description": "Directory to search (default cwd)."},
             "limit": {
                 "type": "integer",
-                "description": (
-                    f"Maximum matches to return (default {MAX_RESULTS}). Raise it "
-                    "or narrow the pattern when you expect many results."
-                ),
+                "description": f"Maximum matches (default {MAX_RESULTS}, up to {MAX_LIMIT}).",
             },
         },
         "required": ["pattern"],

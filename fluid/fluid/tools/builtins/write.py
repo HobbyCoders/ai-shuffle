@@ -13,38 +13,31 @@ def describe(tools: frozenset[str] | None = None) -> str:
     """Write's description, specialized to the session's tool surface."""
     has = (lambda name: tools is None or name in tools)
     edit_routing = (
-        "Use Write for new files or complete rewrites; use Edit for partial "
-        "changes to an existing file (overwriting a large file to change a "
-        "few lines wastes tokens and risks losing content)."
+        " Use Edit for partial changes to an existing file."
         if has("Edit")
-        else "Use Write for new files or complete rewrites."
+        else ""
     )
     overwrite_clause = (
-        " Overwriting is destructive: for a file you did not create this "
-        "session, Read it first so you know what you are replacing.\n"
+        " Overwriting is destructive: Read a file you did not create this "
+        "session first."
         if has("Read")
         else " Overwriting is destructive: be sure you know what you are "
-        "replacing.\n"
+        "replacing."
     )
     verify_clause = (
-        f"A successful Write is confirmed by its result: {NO_VERIFY_READBACK}"
+        f" A successful Write is confirmed by its result: {NO_VERIFY_READBACK}"
         if has("Read")
-        else "A successful Write is confirmed by its result; a failure would "
+        else " A successful Write is confirmed by its result; a failure would "
         "have returned an error instead."
     )
     return (
-        "Create a new file or fully overwrite an existing one; parent "
-        "directories are created as needed. When you say you will create or "
-        "write file content, invoke Write immediately — do not draft the "
-        "content only in reasoning or route it through shell redirection.\n"
-        "\n"
-        + edit_routing + overwrite_clause +
-        "\n"
-        + verify_clause +
+        "Create a file or fully overwrite one; parent directories are created "
+        "as needed. When you say you will write file content, invoke Write "
+        "immediately, not via reasoning drafts or shell redirection."
+        + edit_routing + overwrite_clause + verify_clause +
         " Never create documentation files (*.md, README) unless the user "
         "explicitly asked for one."
     )
-
 
 SPEC = ToolSpec(
     name="Write",
@@ -54,7 +47,7 @@ SPEC = ToolSpec(
         "properties": {
             "file_path": {
                 "type": "string",
-                "description": "Absolute or cwd-relative path of the file to write.",
+                "description": "Absolute or cwd-relative path.",
             },
             "content": {
                 "type": "string",
