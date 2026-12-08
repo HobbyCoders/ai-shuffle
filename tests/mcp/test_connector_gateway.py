@@ -19,7 +19,6 @@ from app.mcp.connector_gateway_sdk import build_gateway_tools
 from tests.mcp.tool_helpers import tool_result_json
 
 BOUND_CHAT = 1472821837229723766
-EXTRA_CHAT = 2222222222222222222
 FORBIDDEN_CHAT = 9999999999999999999
 
 

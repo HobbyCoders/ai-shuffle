@@ -12,19 +12,13 @@ from app.core.docs_content import DocsIndex
 
 ROOT = Path(__file__).resolve().parents[1]
 BUYER = ROOT / "docs/content/getting-started"
-FRONTEND_BUYER = ROOT / "frontend/src/lib/docs/content/getting-started"
 
 REQUIRED = {
     "_index", "overview", "requirements", "installation", "install-docker-compose",
     "first-run", "modes-and-costs", "quick-start", "remote-access", "updates", "cloud",
     "troubleshooting", "faq", "changelog",
 }
-# The changelog remains available in the app, but is intentionally not published
-# or advertised in Start Here (the website generator also omits this page).
-IN_APP_ONLY = {"changelog"}
 FRONTMATTER = re.compile(r"^<!--\n((?:[\w-]+: .+\n)+)-->\n")
-MODEL_NAMES = re.compile(r"\b(opus|sonnet|haiku|fable|gpt-?\d|gemini|grok-\d|o\d-mini)\b", re.IGNORECASE)
-DOC_LINK = re.compile(r"\(/docs/getting-started/([\w-]+)\)")
 
 
 def pages() -> dict[str, str]:

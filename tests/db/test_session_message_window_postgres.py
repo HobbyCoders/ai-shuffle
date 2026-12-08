@@ -12,7 +12,6 @@ from app.api.sessions import router
 from app.db import database
 from scripts.devloop.seed import ensure_dev_agent
 from tests.db.postgres_harness import pg_schema, requires_real_pg  # noqa: F401
-from tests.performance.metrics import RequestMeasurements
 
 pytestmark = requires_real_pg
 
@@ -22,7 +21,7 @@ def api():
     app = FastAPI()
     app.include_router(router)
     app.dependency_overrides[require_auth] = lambda: "test-token"
-    return RequestMeasurements(app)
+    return app
 
 
 @pytest.fixture

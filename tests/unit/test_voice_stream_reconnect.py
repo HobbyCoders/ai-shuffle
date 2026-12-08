@@ -369,23 +369,6 @@ async def test_an_expiry_right_after_start_counts_as_a_failure(harness, monkeypa
     assert harness.browser.events("error") == [{"type": "error", "message": voice_stream.DROPPED_MESSAGE}]
 
 
-class SlowToStop(FakeProvider):
-    """A provider socket whose reader takes a moment to stop when cancelled."""
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.stopping = asyncio.Event()
-        self.release = asyncio.Event()
-
-    async def _frames(self):
-        try:
-            async for item in super()._frames():
-                yield item
-        finally:
-            self.stopping.set()
-            await self.release.wait()
-
-
 @pytest.mark.asyncio
 async def test_typed_messages_are_deduped_apart_from_the_handoff_bound(harness, monkeypatch):
     from tests.unit.test_voice_stream import Upstream

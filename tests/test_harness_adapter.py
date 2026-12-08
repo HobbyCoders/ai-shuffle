@@ -1911,18 +1911,6 @@ async def test_delegated_search_guidance_names_only_permitted_bridge_tools(cli_l
     ]
 
 
-# ─── Delegated tool-use guidance (Bash-first behaviour, session 42595afe) ────
-
-
-# Every variant of the delegated file-tool rule (full, one search tool, no
-# search tool) opens with this.
-FILE_RULE_OPENING = "# Tool use on this session\nUse Claude Code's dedicated tools for file work:"
-
-
-def _has_file_rule(blocks) -> bool:
-    return FILE_RULE_OPENING in "\n\n".join(blocks)
-
-
 # ─── Native-leg code-mode + continual harness ────────────────────────────────
 
 
@@ -2037,7 +2025,6 @@ async def test_native_leg_continual_model_pins_synthesis(monkeypatch, tmp_path):
 async def test_native_leg_code_mode_failure_degrades_to_none(monkeypatch, tmp_path):
     """A broken skill store must never fail the connect — the leg falls back to
     plain JSON tool calling."""
-    import app.core.provider.harness_adapter as ha
 
     def _boom(*args, **kwargs):
         raise OSError("no such volume")
@@ -2171,7 +2158,6 @@ async def _connect_code_mode(monkeypatch, workspace):
 async def test_code_mode_section_is_priced_as_a_section(monkeypatch, agent_workspace):
     """The block rides ``system_sections`` too, so get_context_usage() prices
     it instead of seeing a prompt longer than the sections it was given."""
-    import app.core.provider.harness_adapter as ha
 
     captured = await _connect_code_mode(monkeypatch, agent_workspace)
     compiled = captured["system_sections"]
@@ -2179,78 +2165,6 @@ async def test_code_mode_section_is_priced_as_a_section(monkeypatch, agent_works
     assert sum(s.text.startswith("# Code mode") for s in compiled.sections) == 1
     # The two views never drift: joined sections ARE the prompt.
     assert compiled.text == captured["system"]
-
-
-# The catalog section's heading, anchored to a line start so a "# Tools"
-# inside some tool's own description cannot satisfy the assertion.
-_TOOLS_HEADING = "\n# Tools\n"
-
-
-class _FakeCodeMode:
-    """A codemode session that is nothing but its projection.
-
-    The catalog is built from ``_projection()`` — the same snapshot behind
-    ``list_tools`` and the VFS stubs — so a real ``Projection`` over hand-built
-    specs exercises the real leaf naming, ordering and signature rules.
-    """
-
-    def __init__(self, specs):
-        self._specs = list(specs)
-
-    def _projection(self):
-        from fluid.codemode.projection import Projection
-
-        return Projection(self._specs)
-
-
-class _FakeRegistry:
-    """Just enough registry for the prompt: which specs exist, and which of
-    them sit in the deferred tier (schemas never loaded into the prefix)."""
-
-    def __init__(self, specs, deferred=()):
-        self._specs = list(specs)
-        self._deferred = set(deferred)
-
-    def list_tools(self, loaded_only: bool = True):
-        return [s for s in self._specs if not loaded_only or s.name not in self._deferred]
-
-    def get(self, name):
-        return next((s for s in self._specs if s.name == name), None)
-
-    def deferred_tools(self):
-        return [s for s in self._specs if s.name in self._deferred]
-
-
-def _catalog_spec(name: str):
-    from fluid.tools.registry import ToolSpec
-
-    return ToolSpec(
-        name=name,
-        description=(
-            f"{name.split('__')[-1]}: manage the record and return it as JSON.\n"
-            "\n"
-            "Use this when the user asks to inspect or change configuration. "
-            "The response is a JSON object; parse it before reporting values, "
-            "and never invent an id that a previous call did not return.\n"
-            "Errors come back as {\"error\": ...} rather than raising."
-        ),
-        input_schema={
-            "type": "object",
-            "properties": {
-                "record_id": {"type": "string", "description": "Id of the record to act on."},
-                "name": {"type": "string", "description": "Human-readable name."},
-                "enabled": {"type": "boolean", "description": "Whether it is active."},
-                "mode": {
-                    "type": "string",
-                    "description": "How to apply the change.",
-                    "enum": ["replace", "merge", "append"],
-                    "default": "merge",
-                },
-                "payload": {"type": "object", "description": "Fields to write."},
-            },
-            "required": ["record_id"],
-        },
-    )
 
 
 @pytest.mark.asyncio
@@ -2658,20 +2572,6 @@ async def test_set_model_canonicalizes_on_the_anthropic_leg(monkeypatch, tmp_pat
     assert adapter.engine.model == "claude-sonnet-5-5"
 
 
-def _plan_registry(with_plan: bool):
-    from fluid.tools.registry import ToolOutcome, ToolRegistry, ToolSpec
-
-    async def handler(input, ctx):
-        return ToolOutcome(text="ok")
-
-    registry = ToolRegistry()
-    if with_plan:
-        registry.register_builtin(
-            ToolSpec(name="Plan", description="Plan", input_schema={}), handler,
-        )
-    return registry
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mod, compaction, allow, recall", [
     (True, True, None, True),
@@ -2711,25 +2611,6 @@ async def test_delegated_context_block_matches_the_recall_tools_the_session_offe
     assert ha._spell_bundled(ha.CONTEXT_BLOCK, history) not in system
     assert (ha.CONTEXT_BLOCK_NO_RECALL in system) is not recall
     assert system.count("# Context window") == 1
-
-
-def _assert_unique_headings(system):
-    headings = [line for line in system.splitlines() if line.startswith("# ")]
-    assert len(headings) == len(set(headings)), headings
-
-
-async def _delegated_system(monkeypatch, tmp_path, system_prompt):
-    import app.core.provider.harness_adapter as ha
-
-    monkeypatch.setattr(ha, "DelegatedLoop", _CapturingLoop)
-    await ha.HarnessAdapter().connect(
-        SessionOptions(
-            model="fable", system_prompt=system_prompt, cwd=str(tmp_path),
-            extra={"fluid_registry": _plan_registry(True)},
-        )
-    )
-    assert _CapturingLoop.captured["append_system_prompt"] is None
-    return _CapturingLoop.captured["system"]
 
 
 @pytest.mark.asyncio
@@ -4296,19 +4177,6 @@ async def test_monitor_spawn_rejects_an_empty_command(monkeypatch, tmp_path):
 # rather than "tool that errors".
 
 
-class _SearchableStore(MemoryStore):
-    """A store that CAN answer recall — stands in for PgFluidStore here."""
-
-    async def search(self, terms, *, limit=5, exclude_session_id=None):
-        return []
-
-    async def recent_sessions(self, *, limit=10, exclude_session_id=None):
-        return []
-
-    async def session_slice(self, session_id, *, start=-10, count=10):
-        return None
-
-
 @pytest.mark.asyncio
 async def test_native_leg_omits_recall_hooks_for_a_store_without_them(
     monkeypatch, tmp_path
@@ -5487,40 +5355,6 @@ async def test_native_file_agents_reach_dispatch_but_plugins_stay_inert(monkeypa
 # its own prompt, so the app injects nothing and the one leg that never learned
 # which agents exist was the subscription one — it could not name a target for
 # the Task tool at all. The block now rides whichever prompt part the CLI reads.
-
-
-def _registry_with_bridged_task(*, swarm=False):
-    """A delegated registry carrying the app's bridged Task, as production has.
-
-    The delegated prompt advertises agents only when the bridge serves
-    ``mcp__builtins__Task``; ``swarm`` adds the bridged ``mcp__builtins__Swarm``.
-    """
-    from fluid.tools.registry import ToolRegistry, ToolSpec
-
-    async def _unused(inp, ctx):  # pragma: no cover — never dispatched here
-        return ""
-
-    registry = ToolRegistry()
-    names = ["mcp__builtins__Task"] + (["mcp__builtins__Swarm"] if swarm else [])
-    for name in names:
-        registry.register_builtin(
-            ToolSpec(name=name, description="Dispatch agents.",
-                     input_schema={"type": "object"}, risk="write"),
-            _unused,
-        )
-    return registry
-
-
-def _delegated_agents_options(cwd, declared=None):
-    extra = {"fluid_registry": _registry_with_bridged_task()}
-    if declared is not None:
-        extra["declared_agents"] = declared
-    return SessionOptions(
-        model="fable",
-        system_prompt={"type": "preset", "append": "APPEND TEXT"},
-        cwd=str(cwd),
-        extra=extra,
-    )
 
 
 # ─── No "# Project memory" section (2026-08-31 decision) ─────────────────────
@@ -6834,15 +6668,6 @@ async def test_build_provider_client_bound_row_carries_configured_timeouts(
             await http_client.aclose()
 
 
-_OK_SSE = (
-    'data: {"id":"c","object":"chat.completion.chunk","model":"m","choices":'
-    '[{"index":0,"delta":{"role":"assistant","content":"OK"},"finish_reason":null}]}\n\n'
-    'data: {"id":"c","object":"chat.completion.chunk","model":"m","choices":'
-    '[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'
-    "data: [DONE]\n\n"
-)
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "kind,base_url",
@@ -6921,20 +6746,6 @@ async def test_build_provider_client_pre_content_budget_reaches_responses_only(m
 
 
 # ── A local server (Ollama, vLLM) gets the local first-byte bound, off by default ──
-
-_LOCAL_BASE_URLS = [
-    "http://localhost:11434",
-    "http://127.0.0.1:8000/v1",
-    "http://[::1]:8000",
-    "http://192.168.1.20:11434",
-    "http://10.0.0.5:8000/v1",
-    "http://172.17.0.1:11434",
-    "http://ollama.local:11434",
-    "http://host.docker.internal:11434",
-    "localhost:11434",
-]
-_REMOTE_BASE_URLS = ["https://api.x.ai", "https://openrouter.ai/api", "https://8.8.8.8", "https://local.example.com"]
-
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
