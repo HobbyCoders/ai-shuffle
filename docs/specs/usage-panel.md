@@ -102,7 +102,7 @@ Group and row expand state and hidden providers are account-synced preferences
 - **Claude usage between sessions**: Claude figures update only from a running
   CLI's rate-limit events, so usage spent in claude.ai or another tool shows up
   after the next agent turn. There is no polled Claude source by design.
-- **Anthropic API key headers** are normalized but not wired into the panel yet
+- **Anthropic API key headers** are not collected yet
   (`anthropic_headers` in the sources doc).
 - **Visual regression coverage**: `frontend/tests/visual-regression.mjs
   usage-rows` renders the provider rows fixture at desktop, phone and Z Fold 6
