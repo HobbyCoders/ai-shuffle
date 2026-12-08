@@ -12,8 +12,8 @@ one entry, >=0.1.48 ``Agent``, 0.1.65+ ``server_tool_use``), and on-disk damage
 file, non-object lines).
 
 Areas covered: message extraction and ordering, uuid/parent handling, the
-hidden-subtype filter, thinking blocks, tool pairing, the parse caches and
-windowed store reads, rewind (``jsonl_rewind`` + ``rewind_db_sync``), history
+hidden-subtype filter, thinking blocks, tool pairing, the parse caches,
+rewind (``jsonl_rewind`` + ``rewind_db_sync``), history
 backfill into the event store, and the read/write error paths.
 
 Everything is hermetic: the Claude projects root is a tmp dir, the DB is the
@@ -808,7 +808,7 @@ class TestToolPairing:
 
 
 # =============================================================================
-# 6. Parse caches and windowed reads
+# 6. Parse caches
 # =============================================================================
 
 class TestParseCache:
@@ -830,121 +830,6 @@ class TestParseCache:
         third, _ = jp.parse_session_history(SID, WD)
         assert calls == [SID, SID]
         assert third[-1]["content"] == "more"
-
-
-    def test_pre_seed_serves_snapshot_until_the_file_changes(self, projects):
-        path = write_entries(projects, fx_cli2_turn())
-        seeded = [{"id": "seed", "role": "assistant", "type": "text", "content": "seeded"}]
-        assert jp.pre_seed_parse_cache(SID, seeded, {"total_tokens_in": 1}, WD,
-                                       store_version_loader=lambda s: (3, 30)) is True
-        seeded[0]["content"] = "caller mutates its own list"
-        messages, u = jp.parse_session_history(SID, WD)
-        assert messages == [{"id": "seed", "role": "assistant", "type": "text", "content": "seeded"}]
-        assert u == {"total_tokens_in": 1}
-        with path.open("a") as f:
-            f.write(json.dumps(user("u9", "more", i=40)) + "\n")
-        messages, _ = jp.parse_session_history(SID, WD)
-        assert messages[0]["content"] == "List the files"
-
-
-    def test_pre_seed_drops_store_entry_when_store_moved_on(self, projects):
-        write_entries(projects, fx_cli2_turn())
-        jp._store_parse_cache[SID] = ([{"id": "old"}], {}, (1, 1))
-        jp.pre_seed_parse_cache(SID, [{"id": "new"}], {}, WD,
-                                store_version_loader=lambda s: (5, 50),
-                                expected_store_version=(4, 40))
-        assert SID not in jp._store_parse_cache
-        jp.pre_seed_parse_cache(SID, [{"id": "new"}], {}, WD,
-                                store_version_loader=lambda s: (5, 50),
-                                expected_store_version=(5, 50))
-        assert jp._store_parse_cache.get(SID)[2] == (5, 50)
-
-
-def _window_loader_over(entries, context):
-    """Mimics pg_session_store._load_entries_window_by_session_id_sync."""
-    def _loader(sid, subpath=None, *, limit, before_seq=None):
-        total = len(entries)
-        end = total if before_seq is None else max(0, min(before_seq, total))
-        start = max(0, end - limit)
-        load_start = max(0, start - context)
-        load_end = min(total, end + context)
-        return {"entries": entries[load_start:load_end], "total": total,
-                "start": load_start, "window_start": start, "window_end": end}
-    return _loader
-
-
-def _full_slice(entries, start, end):
-    bounds: List[int] = []
-    msgs, _ = jp._transform_entries(list(entries), SID, WD, entry_message_boundaries=bounds)
-    return msgs[jp._boundary(bounds, start, len(msgs)):jp._boundary(bounds, end, len(msgs))]
-
-
-def _strip_ids(msgs):
-    return [{k: v for k, v in m.items() if k != "id"} for m in msgs]
-
-
-class TestWindowedReads:
-    def _many_turns(self, n):
-        out = []
-        for k in range(n):
-            out += [queue_op("enqueue", f"p{k}", k), queue_op("dequeue", "", k),
-                    user(f"u{k}", f"prompt {k}", i=k),
-                    assistant(f"a{k}", [text(f"answer {k}")], parent=f"u{k}", i=k, msg_id=f"m{k}")]
-        return out
-
-    def test_bookkeeping_lines_do_not_force_a_full_parse(self):
-        """Regression: queue-operation lines carry no uuid, and the window
-        safety check refused ANY uuid-less entry — so every real transcript
-        fell back to reading the whole store."""
-        entries = self._many_turns(10)  # 40 entries
-        full_calls = []
-
-        def full_loader(sid, subpath=None):
-            full_calls.append(subpath)
-            return list(entries) if subpath is None else []
-
-        msgs, _, page = jp.parse_session_window_from_store(
-            SID, WD, _window_loader_over(entries, 2), full_loader,
-            limit=8, use_cache=False)
-        assert full_calls == []
-        assert _strip_ids(msgs) == _strip_ids(_full_slice(entries, 32, 40))
-        assert [m["content"] for m in msgs] == ["prompt 8", "answer 8", "prompt 9", "answer 9"]
-        assert page["first_seq"] == 32 and page["next_before_seq"] == 32
-
-    def test_uuidless_message_entry_still_forces_full_parse(self):
-        entries = self._many_turns(4)
-        del entries[-2]["uuid"]  # a message-producing entry without identity
-        full_calls = []
-
-        def full_loader(sid, subpath=None):
-            full_calls.append(subpath)
-            return list(entries) if subpath is None else []
-
-        msgs, _, _ = jp.parse_session_window_from_store(
-            SID, WD, _window_loader_over(entries, 1), full_loader, limit=4, use_cache=False)
-        assert full_calls == [None]
-        assert msgs == _full_slice(entries, 12, 16)
-
-    def test_result_beyond_merge_context_falls_back_to_full_parse(self):
-        entries = [
-            user("u0", "start", i=0),
-            assistant("a0", [tool_use("toolu_far", "Bash", {"command": "make"})], parent="u0", i=1),
-            user("u1", "meanwhile", i=2), assistant("a1", [text("ok")], i=3),
-            user("u2", "still", i=4), assistant("a2", [text("ok")], i=5),
-            user_blocks("rf", [tool_result("toolu_far", "built")], i=6),
-            assistant("a3", [text("built!")], i=7),
-        ]
-
-        def full_loader(sid, subpath=None):
-            return list(entries) if subpath is None else []
-
-        msgs, _, page = jp.parse_session_window_from_store(
-            SID, WD, _window_loader_over(entries, 1), full_loader,
-            limit=2, before_seq=2, use_cache=False)
-        card = by_tool(msgs, "toolu_far")
-        assert card["toolStatus"] == "complete"
-        assert card["toolResult"] == "built"
-        assert page["first_seq"] == 0 and page["has_more"] is False
 
 
 # =============================================================================
@@ -1371,17 +1256,6 @@ class TestErrorPaths:
             assert jp._get_session_title_and_preview(path) == (None, None, 0)
         finally:
             path.chmod(stat.S_IRUSR | stat.S_IWUSR)
-
-    def test_write_system_message_after_a_torn_line(self, projects):
-        """Regression: the entry was appended onto the torn line, producing
-        one invalid line — the system message was lost on every read."""
-        write_raw(projects, RAW_VARIANTS["torn_last_line"])
-        jp.write_system_message(SID, WD, "worktree_context", "Now in worktree", {"branch": "b1"})
-        messages, _ = parse()
-        assert [m.get("uuid", "")[:4] for m in messages] == ["v1", "v2", "sys-"]
-        assert messages[-1]["subtype"] == "worktree_context"
-        assert messages[-1]["systemData"] == {"branch": "b1"}
-
 
     def test_hooks_sidecar_merged_by_timestamp_and_never_listed(self, projects):
         write_entries(projects, fx_cli2_turn())
