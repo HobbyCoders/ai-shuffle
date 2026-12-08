@@ -83,6 +83,27 @@ export function shouldShowGitPanelTrigger(input: GitPanelTriggerInput): boolean 
 	return !input.error && (input.isGitRepo || input.worktreeMode);
 }
 
+export interface GitWriteGateInput {
+	/** The git store's status-read error ("Git unavailable · Retry"). */
+	error: string | null | undefined;
+	/** A coherent load has landed for the current checkout. */
+	hydrated: boolean;
+	/** The checkout is absent or being set up on its owner. */
+	checkoutState: unknown;
+	/** The owner refused the checkout for good. */
+	checkoutRefusal: unknown;
+}
+
+/**
+ * Whether Git writes on the current checkout are off for its state alone: a
+ * status read failed, the checkout is absent, being set up or refused, or no
+ * coherent load has landed for it yet. The header's actions and the changed
+ * files panel's per-file writes (stage, unstage, discard) share this rule.
+ */
+export function gitWritesBlocked(input: GitWriteGateInput): boolean {
+	return !!input.error || !input.hydrated || !!input.checkoutState || !!input.checkoutRefusal;
+}
+
 /**
  * Whether the account for THIS checkout's forge is signed in. pr-state names
  * the forge (`provider`); a GitLab sign-in must not enable Create PR on a

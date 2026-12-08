@@ -14,6 +14,7 @@
 		FileText, Loader2
 	} from 'lucide-svelte';
 	import { git, changedFiles, changedFilesLoading } from '$lib/stores/git.svelte';
+	import { gitWritesBlocked } from '$lib/components/layout/git-header-visibility';
 	import type { FileChangeInfo } from '$lib/api/git';
 	import { platform } from '$lib/stores/platform.svelte';
 	import ReviewDiffPanel from './ReviewDiffPanel.svelte';
@@ -92,6 +93,18 @@
 		notify(message, { severity: 'error' });
 	}
 
+	// ── Git write gate ──────────────────────────────────────────────────
+	// The header's rule: during "Git unavailable", an absent or refused
+	// checkout, or before this checkout has loaded, nothing here writes. The
+	// buttons disable; a confirm opened earlier is refused the same way.
+	const writesBlocked = $derived(gitWritesBlocked($git));
+
+	function refuseWrite(): boolean {
+		if (!writesBlocked) return false;
+		actionError = 'Git is unavailable right now, so nothing was changed. Try again once Git answers.';
+		return true;
+	}
+
 	// ── Discard / delete confirmation (shared modal) ────────────────────
 	// All destructive file ops (per-file discard/delete, group discard-all/
 	// delete-all, review-mode decline) route through one ConfirmDialog driven
@@ -165,7 +178,7 @@
 
 
 	async function reviewAccept() {
-		if (!reviewSelectedFile || reviewActionInFlight) return;
+		if (!reviewSelectedFile || reviewActionInFlight || refuseWrite()) return;
 		reviewActionInFlight = true;
 		actionError = null;
 		const unstaging = reviewSelectedFile.category === 'staged';
@@ -185,7 +198,7 @@
 	}
 
 	async function reviewDecline() {
-		if (!reviewSelectedFile || reviewActionInFlight) return;
+		if (!reviewSelectedFile || reviewActionInFlight || refuseWrite()) return;
 		reviewActionInFlight = true;
 		actionError = null;
 		try {
@@ -218,6 +231,7 @@
 	// ── Actions ─────────────────────────────────────────────────────────
 
 	async function stageFile(file: FileChangeInfo) {
+		if (refuseWrite()) return;
 		markInFlight(file.file);
 		actionError = null;
 		try {
@@ -230,6 +244,7 @@
 	}
 
 	async function unstageFile(file: FileChangeInfo) {
+		if (refuseWrite()) return;
 		markInFlight(file.file);
 		actionError = null;
 		try {
@@ -242,6 +257,7 @@
 	}
 
 	async function discardFile(file: FileChangeInfo) {
+		if (refuseWrite()) return;
 		markInFlight(file.file);
 		actionError = null;
 		try {
@@ -254,6 +270,7 @@
 	}
 
 	async function stageAll(files: FileChangeInfo[]) {
+		if (refuseWrite()) return;
 		const paths = files.map(f => f.file);
 		for (const p of paths) markInFlight(p);
 		actionError = null;
@@ -267,6 +284,7 @@
 	}
 
 	async function unstageAll(files: FileChangeInfo[]) {
+		if (refuseWrite()) return;
 		const paths = files.map(f => f.file);
 		for (const p of paths) markInFlight(p);
 		actionError = null;
@@ -280,6 +298,7 @@
 	}
 
 	async function discardAll(files: FileChangeInfo[]) {
+		if (refuseWrite()) return;
 		const paths = files.map(f => f.file);
 		for (const p of paths) markInFlight(p);
 		actionError = null;
@@ -450,7 +469,7 @@
 					class="action-btn"
 					title="Unstage"
 					onclick={() => unstageFile(file)}
-					disabled={isInFlight}
+					disabled={isInFlight || writesBlocked}
 				>
 					<Minus size={14} strokeWidth={1.5} />
 				</button>
@@ -466,7 +485,7 @@
 					class="action-btn"
 					title="Stage"
 					onclick={() => stageFile(file)}
-					disabled={isInFlight}
+					disabled={isInFlight || writesBlocked}
 				>
 					<Plus size={14} strokeWidth={1.5} />
 				</button>
@@ -474,7 +493,7 @@
 					class="action-btn action-btn-danger"
 					title="Discard changes"
 					onclick={() => confirmDiscardFile(file, group)}
-					disabled={isInFlight}
+					disabled={isInFlight || writesBlocked}
 				>
 					<Undo2 size={14} strokeWidth={1.5} />
 				</button>
@@ -490,7 +509,7 @@
 					class="action-btn"
 					title="Stage"
 					onclick={() => stageFile(file)}
-					disabled={isInFlight}
+					disabled={isInFlight || writesBlocked}
 				>
 					<Plus size={14} strokeWidth={1.5} />
 				</button>
@@ -498,7 +517,7 @@
 					class="action-btn action-btn-danger"
 					title="Delete file"
 					onclick={() => confirmDiscardFile(file, group)}
-					disabled={isInFlight}
+					disabled={isInFlight || writesBlocked}
 				>
 					<Trash2 size={14} strokeWidth={1.5} />
 				</button>
@@ -552,6 +571,7 @@
 				{#if groupActions.type === 'staged'}
 					<button
 						class="group-action-btn"
+						disabled={writesBlocked}
 						onclick={() => unstageAll(groupActions.files)}
 					>
 						Unstage All
@@ -559,12 +579,14 @@
 				{:else if groupActions.type === 'modified'}
 					<button
 						class="group-action-btn"
+						disabled={writesBlocked}
 						onclick={() => stageAll(groupActions.files)}
 					>
 						Stage All
 					</button>
 					<button
 						class="group-action-btn group-action-danger"
+						disabled={writesBlocked}
 						onclick={() => confirmDiscardGroup(groupActions.files, 'modified')}
 					>
 						Discard All
@@ -572,12 +594,14 @@
 				{:else if groupActions.type === 'untracked'}
 					<button
 						class="group-action-btn"
+						disabled={writesBlocked}
 						onclick={() => stageAll(groupActions.files)}
 					>
 						Stage All
 					</button>
 					<button
 						class="group-action-btn group-action-danger"
+						disabled={writesBlocked}
 						onclick={() => confirmDiscardGroup(groupActions.files, 'untracked')}
 					>
 						Delete All
@@ -742,17 +766,17 @@
 					</div>
 					<div class="review-footer-actions">
 						{#if reviewSelectedFile.category === 'staged'}
-							<button class="review-btn review-btn-unstage" onclick={reviewAccept} disabled={reviewActionInFlight}>
+							<button class="review-btn review-btn-unstage" onclick={reviewAccept} disabled={reviewActionInFlight || writesBlocked}>
 								{#if reviewActionInFlight}<Loader2 size={14} strokeWidth={2} class="animate-spin" />{:else}<Undo2 size={14} strokeWidth={2} />{/if}
 								Unstage
 							</button>
 						{:else}
-							<button class="review-btn review-btn-accept" onclick={reviewAccept} disabled={reviewActionInFlight}>
+							<button class="review-btn review-btn-accept" onclick={reviewAccept} disabled={reviewActionInFlight || writesBlocked}>
 								{#if reviewActionInFlight}<Loader2 size={14} strokeWidth={2} class="animate-spin" />{:else}<Check size={14} strokeWidth={2} />{/if}
 								Accept
 							</button>
 						{/if}
-						<button class="review-btn review-btn-decline" onclick={confirmReviewDecline} disabled={reviewActionInFlight}>
+						<button class="review-btn review-btn-decline" onclick={confirmReviewDecline} disabled={reviewActionInFlight || writesBlocked}>
 							<X size={14} strokeWidth={2} />
 							Decline
 						</button>
@@ -1225,9 +1249,14 @@
 		white-space: nowrap;
 	}
 
-	.group-action-btn:hover {
+	.group-action-btn:hover:not(:disabled) {
 		background: color-mix(in oklch, var(--border) 80%, transparent);
 		color: var(--foreground);
+	}
+
+	.group-action-btn:disabled {
+		opacity: 0.4;
+		cursor: not-allowed;
 	}
 
 	.group-action-danger {
@@ -1235,7 +1264,7 @@
 		border-color: color-mix(in oklch, var(--destructive) 30%, transparent);
 	}
 
-	.group-action-danger:hover {
+	.group-action-danger:hover:not(:disabled) {
 		background: color-mix(in oklch, var(--destructive) 15%, transparent);
 		color: var(--destructive);
 	}

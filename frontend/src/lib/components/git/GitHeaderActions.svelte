@@ -39,7 +39,7 @@
 	import { isCurrentHeadMerged } from '$lib/stores/derived/merged-pr';
 	import { computePrimaryAction, mergeBlockedByMergeability, type PrimaryGitAction } from '$lib/stores/derived/git-primary-action';
 	import { computeCompactBadge, computeHeaderSummary, computePipeline, computeUncommittedChanges, computeUnreadableCheckoutSummary } from '$lib/stores/derived/git-header-summary';
-	import { shouldShowGitPanelTrigger } from '$lib/components/layout/git-header-visibility';
+	import { gitWritesBlocked, shouldShowGitPanelTrigger } from '$lib/components/layout/git-header-visibility';
 	import GitActionOptionsDropdown from './GitActionOptionsDropdown.svelte';
 	import { computeShipItSteps } from '$lib/stores/derived/git-action-options';
 	import type {
@@ -118,7 +118,9 @@
 	// resolving for this context: what's rendered is the previous coherent
 	// action, greyed out, so the user can't fire it against state we haven't
 	// confirmed yet.
-	const primaryDisabled = $derived(actionsBusy || snapshotPending);
+	// An outage or an absent/refused checkout hides these actions outright (see
+	// the branches below); the shared gate keeps them off on every path anyway.
+	const primaryDisabled = $derived(actionsBusy || gitWritesBlocked({ ...snapshot, error }));
 
 	// The chat's checkout lives on another worker (or this one) and is absent or
 	// still being prepared there: an expected state, shown as a neutral line.
@@ -308,6 +310,10 @@
 	// of the decision inputs.
 	const openPr = $derived(openPR ?? snapshot.openPr);
 	const isHeadMerged = $derived(!openPr && isCurrentHeadMerged(snapshot.status, snapshot.prState));
+	// The PR from before the checkout was absent, while every lookup since has
+	// failed. Display-only: it suppresses Create PR and Ship It (a PR likely
+	// exists and the forge is unreachable) but never feeds a PR write.
+	const lastKnownPr = $derived(!openPr && !snapshotPending ? (snapshot.lastKnownPr ?? null) : null);
 
 	// Upstream tracking branch state (for push/pull rows)
 	const currentBranchInfo = $derived(snapshot.branches.find(b => b.current));
@@ -327,7 +333,7 @@
 		computePrimaryAction({
 			hasChanges,
 			isHeadMerged,
-			hasOpenPr: !!openPr,
+			hasOpenPr: !!openPr || !!lastKnownPr,
 			commitsAhead,
 			differsFromBase: branchDiffersFromBase,
 			isOnDefaultBranch,
@@ -367,7 +373,9 @@
 	// (`pr_lookup_failed` + `stale`), and a `gh` transport failure surfaces as a
 	// 502 rather than an empty result. Either way the value shown is real but not
 	// freshly confirmed — say so, and never downgrade it to "Create PR".
-	const prIsLastKnown = $derived(snapshot.prStateStale && !!shownPr);
+	const prIsLastKnown = $derived((snapshot.prStateStale && !!shownPr) || !!lastKnownPr);
+	/** What the header names: the live PR, else the display-only last-known one. */
+	const namedPr = $derived(shownPr ?? lastKnownPr);
 	// Merge when green: the worker merges this PR once CI passes and the branch is idle.
 	const mergeWhenGreen = $derived(autoMerge.enabled(sessionId));
 	$effect(() => {
@@ -381,7 +389,9 @@
 		if (watchRepo && shownPr?.number) void prWatches.load();
 	});
 	// GitLab projects say "GitLab" and "merge request"; everything else is GitHub.
-	const isGitlab = $derived(snapshot.prState?.provider === 'gitlab');
+	// A last-known PR names the forge it was remembered from: a failed lookup may
+	// carry no provider of its own.
+	const isGitlab = $derived((lastKnownPr ? lastKnownPr.provider : snapshot.prState?.provider) === 'gitlab');
 	const forgeName = $derived(isGitlab ? 'GitLab' : 'GitHub');
 	const lastKnownSuffix = $derived(prIsLastKnown ? ` (last known state — ${forgeName} unreachable)` : '');
 
@@ -410,7 +420,7 @@
 	}));
 	// Ship It ends in a PR + merge, so it needs gh just as much as create-pr.
 	const showShipIt = $derived(
-		githubAvailable && (snapshotPending ? heldShowShipIt : computedShowShipIt)
+		githubAvailable && !lastKnownPr && (snapshotPending ? heldShowShipIt : computedShowShipIt)
 	);
 
 	// Remember the coherent decision so the next switch has something real to
@@ -439,7 +449,7 @@
 		filesChanged,
 		canPush,
 		commitsAheadUpstream,
-		prNumber: shownPr?.number ?? null,
+		prNumber: namedPr?.number ?? null,
 		defaultBranch
 	}));
 	const compactBadge = $derived(compact ? computeCompactBadge(summary, {
@@ -499,10 +509,13 @@
 		await focusOverview(id);
 	}
 
+	/** Ship It and Create PR wait while the PR on screen is only last known: an
+	 *  editor left open across an absent checkout must not submit either. */
+	const awaitsPrConfirmation = (id: GitActionDropdownId) => !!lastKnownPr && (id === 'git-shipit' || id === 'git-pr');
 	/** Submit from an editor: run the action, then focus the overview the way
 	 *  Back does. A busy submit falls through to the editor's close (leaveEditor). */
 	function submitEditor<T>(id: GitActionDropdownId, fn: ((opts?: T) => void) | undefined, opts: T) {
-		if (actionsBusy || error) return;
+		if (actionsBusy || error || awaitsPrConfirmation(id)) return;
 		fire(fn, opts);
 		void focusOverview(id);
 	}
@@ -678,9 +691,9 @@
 				<div class="gp-sum">
 					<span class="light tone-{summary.tone}" class:pending={snapshotPending}></span>
 					<span class="gp-sum-text">{summary.summary}</span>
-					{#if shownPr}
-						<a class="pr-pill" class:conflict={mergeBlocked} href={shownPr.url} target="_blank" rel="noopener noreferrer" title={shownPr.title}>
-							PR #{shownPr.number} {mergeBlocked ? 'conflicts' : 'open'}{#if prIsLastKnown}?{/if}
+					{#if namedPr}
+						<a class="pr-pill" class:conflict={mergeBlocked} href={namedPr.url} target="_blank" rel="noopener noreferrer" title={namedPr.title}>
+							PR #{namedPr.number} {mergeBlocked ? 'conflicts' : 'open'}{#if prIsLastKnown}?{/if}
 						</a>
 					{/if}
 				</div>
@@ -695,6 +708,8 @@
 						submitBlocked={error ? 'Git is unavailable right now. Your text is kept; submit once Git answers again.'
 							: activeEditor === 'shipit' && mergeBlocked
 							? `PR #${shownPr?.number} has merge conflicts. Resolve them before shipping; you can still change these settings.`
+							: awaitsPrConfirmation(`git-${activeEditor}` as GitActionDropdownId)
+							? `Waiting for ${forgeName} to confirm ${isGitlab ? 'MR !' : 'PR #'}${lastKnownPr?.number}. Your settings are kept; submit once it answers.`
 							: snapshotPending ? 'Checking the latest Git state…' : null}
 						onClose={() => leaveEditor(`git-${activeEditor}` as GitActionDropdownId)}
 						onCommit={(o) => submitEditor('git-commit', onClickCommit, o)} onPush={(o) => submitEditor('git-push', onClickPush, o)}
@@ -751,7 +766,7 @@
 						</button>
 					</div>
 				{:else}
-					<span class="ship-off">{githubAvailable ? 'Nothing to ship' : 'Needs GitHub or GitLab'}</span>
+					<span class="ship-off">{!githubAvailable ? 'Needs GitHub or GitLab' : lastKnownPr ? `Waiting for ${forgeName}` : 'Nothing to ship'}</span>
 				{/if}
 			</div>
 
@@ -880,6 +895,15 @@
 							</button>
 						</div>
 					{/if}
+				{:else if lastKnownPr}
+					<!-- Last-known PR only: a link, with no merge, watch or other write. -->
+					<div class="row-group">
+						<a class="row link" href={lastKnownPr.url} target="_blank" rel="noopener noreferrer" aria-label="Open {isGitlab ? 'MR !' : 'PR #'}{lastKnownPr.number} on {forgeName} (last known)" title={lastKnownPr.title}>
+							<GitPullRequest size={14} strokeWidth={1.5} />
+							<span class="row-text"><span class="row-title">{isGitlab ? 'Open merge request' : 'Open pull request'}</span><span class="row-sub">{isGitlab ? '!' : '#'}{lastKnownPr.number} · last known, {forgeName} unreachable</span></span>
+							<ExternalLink size={12} strokeWidth={1.5} class="row-trail" />
+						</a>
+					</div>
 				{:else}
 					<div class="row-group off">
 						<button class="row" aria-label="Create PR" disabled>

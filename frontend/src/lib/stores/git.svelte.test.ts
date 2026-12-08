@@ -46,7 +46,8 @@ vi.mock('$lib/api/git', async (importOriginal) => {
 });
 
 import { transformGitStatus, type GitStatus, type PrState } from '$lib/api/git';
-import { git } from './git.svelte';
+import { get } from 'svelte/store';
+import { git, gitSnapshot } from './git.svelte';
 
 /** A canonical status, freshly constructed each call — reference equality can
  *  never accidentally make two of these "equal". */
@@ -423,6 +424,68 @@ describe('git store — owner stops answering a hydrated chat', () => {
 		answer(status());
 		await reload;
 		expect(git.current).toMatchObject({ hydrated: true, error: null, checkoutState: null });
+	});
+
+	it('keeps the last-known PR across checkout_absent when the next PR lookup fails', async () => {
+		const message = "This chat's checkout lives on worker-b. It isn't set up there right now.";
+		const absent = { status: 409, detail: message, body: { detail: { error_code: 'checkout_absent', worker_name: 'worker-b', error: message } } };
+		git.setRemoteSession('remote-session', true);
+		await git.loadRepository('p1', false, 'remote-session');
+		expect(git.current.prState?.open_pr?.number).toBe(7);
+
+		mocks.getGitStatus.mockRejectedValueOnce(absent);
+		await git.refreshStatus();
+		expect(git.current).toMatchObject({ hydrated: false, checkoutState: { code: 'checkout_absent' } });
+		// A second absent answer (the backoff's next look) must not lose it either.
+		mocks.getGitStatus.mockRejectedValueOnce(absent);
+		await git.retryLoad();
+		expect(git.current.hydrated).toBe(false);
+
+		// Recreated on the same branch, but the forge lookup fails: the header
+		// can name the last-known PR (stale) instead of offering Create PR. It is
+		// display-only: `prState`, which PR writes read, carries no open PR.
+		mocks.getPrState.mockResolvedValueOnce(prState(null, { lookup_failed: true }));
+		await git.retryLoad();
+		expect(git.current).toMatchObject({ hydrated: true, checkoutState: null, prStateStale: true });
+		expect(git.current.prState?.open_pr ?? null).toBeNull();
+		expect(get(gitSnapshot)).toMatchObject({ openPr: null, lastKnownPr: { number: 7 } });
+
+		// A lookup that answers replaces it, even with "no PR".
+		mocks.getPrState.mockResolvedValueOnce(prState(null));
+		await git.refreshPrState(true);
+		expect(get(gitSnapshot)).toMatchObject({ openPr: null, lastKnownPr: null, prStateStale: false });
+	});
+
+	it('remembers which forge the PR came from when the lookup fails in transport', async () => {
+		const message = "This chat's checkout lives on worker-b. It isn't set up there right now.";
+		const absent = { status: 409, detail: message, body: { detail: { error_code: 'checkout_absent', worker_name: 'worker-b', error: message } } };
+		git.setRemoteSession('remote-session', true);
+		mocks.getPrState.mockResolvedValueOnce(prState(7, { provider: 'gitlab' }));
+		await git.loadRepository('p1', false, 'remote-session');
+		mocks.getGitStatus.mockRejectedValueOnce(absent);
+		await git.refreshStatus();
+
+		// /pr-state fails outright: no prState, so no provider of its own.
+		mocks.getPrState.mockRejectedValueOnce(new Error('network down'));
+		await git.retryLoad();
+		expect(git.current).toMatchObject({ hydrated: true, prState: null, prStateStale: true });
+		expect(get(gitSnapshot).lastKnownPr).toMatchObject({ number: 7, provider: 'gitlab' });
+	});
+
+	it('drops the remembered PR when the recreated checkout is on another branch', async () => {
+		const message = "This chat's checkout lives on worker-b. It isn't set up there right now.";
+		const absent = { status: 409, detail: message, body: { detail: { error_code: 'checkout_absent', worker_name: 'worker-b', error: message } } };
+		git.setRemoteSession('remote-session', true);
+		await git.loadRepository('p1', false, 'remote-session');
+		mocks.getGitStatus.mockRejectedValueOnce(absent);
+		await git.refreshStatus();
+
+		mocks.getGitStatus.mockResolvedValueOnce(status({ current_branch: 'feat/y' }));
+		mocks.getPrState.mockResolvedValueOnce(prState(null, { lookup_failed: true, current_branch: 'feat/y' }));
+		await git.retryLoad();
+		expect(git.current.hydrated).toBe(true);
+		expect(git.current.prState?.open_pr ?? null).toBeNull();
+		expect(get(gitSnapshot).lastKnownPr).toBeNull();
 	});
 });
 
