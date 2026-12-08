@@ -158,6 +158,7 @@ class ResponsesAuth(Protocol):
 
 class OpenAIResponsesClient(InjectedClientMixin):
     name = "openai_responses"
+    _client_log, _client_label = log, "openai_responses"
     caps = ProviderCaps(
         stateful_reasoning=True,
         explicit_cache_breakpoints=False,

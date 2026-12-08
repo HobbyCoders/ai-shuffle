@@ -389,9 +389,12 @@ def is_usable_client(client: Any) -> bool:
 
 class InjectedClientMixin:
     """``_pick_client`` for a provider client that may be handed a host-owned
-    httpx client (``_http``), else makes its own with ``_timeout``."""
+    httpx client (``_http``), else makes its own with ``_timeout``. The class
+    names the logger (``_client_log``, its own module's) and the provider label
+    (``_client_label``) the closed-client warning is logged with."""
 
-    name: str
+    _client_log: logging.Logger
+    _client_label: str
     _http: httpx.AsyncClient | None
     _timeout: Any
 
@@ -410,9 +413,9 @@ class InjectedClientMixin:
             assert self._http is not None
             return self._http, owned
         if self._http is not None:
-            log.warning(
+            self._client_log.warning(
                 "injected http client is closed; falling back to a per-call "
-                "client for %s", self.name,
+                "client for " + self._client_label
             )
             self._http = None
         if not is_usable_client(owned):

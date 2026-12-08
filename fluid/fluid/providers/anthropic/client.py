@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import math
 import os
 import time
@@ -54,6 +55,8 @@ from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 
 API_URL = "https://api.anthropic.com/v1/messages"
 API_VERSION = "2023-06-01"
+
+log = logging.getLogger(__name__)
 
 
 _PROMPT_KEYS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
@@ -108,6 +111,8 @@ def _compatible_usage(payload: dict, provider: str, plan_key: bool, state: dict 
 
 class AnthropicClient(InjectedClientMixin):
     name = "anthropic"
+    # "anthropic" even when a compatible endpoint renames ``self.name``.
+    _client_log, _client_label = log, "anthropic"
     caps = ProviderCaps(
         explicit_cache_breakpoints=True,
         max_cache_breakpoints=4,

@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import time
 from collections.abc import AsyncIterator, Iterable
@@ -58,6 +59,8 @@ from fluid.providers.gemini.serialize import (
 
 API_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 
+log = logging.getLogger(__name__)
+
 
 def http_refusal(
     status: int, text: str, retry_after: str | None, *, secrets: Iterable[str] = (),
@@ -88,6 +91,7 @@ def http_refusal(
 
 class GeminiClient(InjectedClientMixin):
     name = "gemini"
+    _client_log, _client_label = log, "gemini"
     # Parallel function calls arrive as separate function_call steps. No
     # explicit cache markers: these models cache implicitly.
     caps = ProviderCaps(parallel_tool_calls=True)
