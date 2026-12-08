@@ -5,6 +5,7 @@ import { activeSession } from '$lib/stores/active-session';
 import { api } from '$lib/api/client';
 import { appData } from '$lib/stores/app-data.svelte';
 import { auth } from '$lib/stores/auth.svelte';
+import { composerPreferences } from '$lib/stores/composer-preferences';
 import { notifications, notify } from '$lib/stores/notifications';
 import '$lib/test-stubs/composer-dom';
 
@@ -325,11 +326,12 @@ describe('a file attached to a kept draft before its first send', () => {
 describe('a reload whose typed draft was saved in a project', () => {
 	let preferencesAnswer!: () => void;
 	let booting: Promise<void>;
-	/** Reload: the saved compose and its draft are in the tab, and the preference read is slow. */
+	/** Reload: the saved compose and its draft are in the tab, and preferences do not answer until told to. */
 	function reload() {
+		dismissBanners();
 		sessionStorage.setItem('ai-shuffle-active-session', JSON.stringify({ sessionId: null, mode: 'code', profile: 'coding', project: 'local-clone', projectV2Id: 'repo' }));
 		sessionStorage.setItem('__aihub_draft_new', DRAFT);
-		vi.spyOn(api, 'get').mockImplementation(() => new Promise((_, reject) => { preferencesAnswer = () => reject(new Error('offline')); }));
+		vi.spyOn(composerPreferences, 'hydrate').mockImplementation(() => new Promise<void>(resolve => { preferencesAnswer = resolve; }));
 		Object.assign(activeSession.current, { sessionId: null, mode: 'chat', project: '', projectV2Id: null, profile: 'coding', worktreeIntent: 'local', deviceIntent: null });
 		booting = activeSession.init();
 	}
@@ -366,9 +368,12 @@ describe('a reload whose typed draft was saved in a project', () => {
 		vi.useFakeTimers({ shouldAdvanceTime: true });
 		try {
 			reload();
+			let booted = false;
+			void booting.then(() => { booted = true; });
 			await submit();
 			await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Loading projects…'));
 			await vi.advanceTimersByTimeAsync(10_000); // Neither preferences nor the catalog answered.
+			expect(booted).toBe(false);
 			await waitFor(() => expect(notices()).toContain(UNCHECKED));
 			expect(screen.queryByRole('status')?.textContent ?? '').not.toBe('Loading projects…');
 			expect(sends).not.toHaveBeenCalled();
@@ -382,9 +387,9 @@ describe('a reload whose typed draft was saved in a project', () => {
 		reload();
 		await submit();
 		await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Loading projects…'));
-		activeSession.setProject('other', null, { user: true });
+		activeSession.setProject('picked-during-wait', null, { user: true });
 		await waitFor(() => expect(sends).toHaveBeenCalledOnce());
-		expect(sentTo[0]).toMatchObject({ project: 'other' });
+		expect(sentTo[0]).toMatchObject({ project: 'picked-during-wait' });
 	});
 
 	it('ends the wait at once when another chat opens, and sends nothing', async () => {
