@@ -32,9 +32,6 @@ export const SERVERS: { value: LocalServer; label: string }[] = [
 	{ value: 'vllm', label: 'vLLM' }
 ];
 
-export const serverLabel = (server: LocalServer | undefined) =>
-	SERVERS.find((s) => s.value === server)?.label ?? 'Not set';
-
 export interface PresetInfo {
 	value: LocalPreset;
 	label: string;
@@ -139,11 +136,6 @@ export function parseSampling(field: SamplingField, raw: string): ParsedSampling
 		return { ok: false, error: `${field.label} must be ${field.range.toLowerCase()}.` };
 	}
 	return { ok: true, value: n };
-}
-
-/** What the server receives for a field: the explicit value, else the preset's, else null (server default). */
-export function effectiveSampling(settings: LocalModelSettings | null | undefined, key: LocalSamplingKey): number | null {
-	return settings?.sampling?.[key] ?? presetOf(settings?.preset)?.sampling[key] ?? null;
 }
 
 /** The reasoning switch the server receives; null keeps the template default. */

@@ -14,12 +14,11 @@
 		label: string;
 		target?: SettingsTarget;
 		onclick?: () => void;
-		mono?: boolean;
 		/** Accessible name when the label alone is unclear, e.g. "Open Devices". */
 		ariaLabel?: string;
 	}
 
-	let { label, target, onclick, mono = false, ariaLabel }: Props = $props();
+	let { label, target, onclick, ariaLabel }: Props = $props();
 
 	function go() {
 		if (onclick) onclick();
@@ -31,7 +30,6 @@
 	role="button"
 	tabindex="0"
 	class="st-vlink"
-	class:st-mono={mono}
 	aria-label={ariaLabel}
 	onclick={go}
 	onkeydown={(e) => {
@@ -63,9 +61,6 @@
 	.st-vlink > span {
 		overflow: hidden;
 		text-overflow: ellipsis;
-	}
-	.st-vlink.st-mono > span {
-		font-size: 12px;
 	}
 	.st-vlink:hover {
 		color: var(--st-fg);

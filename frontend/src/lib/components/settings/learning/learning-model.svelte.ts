@@ -93,7 +93,6 @@ export const SETUP = 'setup';
 export const ACTIVITY = 'activity';
 export const GUIDANCE = 'guidance';
 export const NEW_RULE = 'new-rule';
-export const FIXED_ITEMS = [SETUP, ACTIVITY, GUIDANCE, NEW_RULE];
 
 const iso = (seconds: number) => new Date(seconds * 1000).toISOString();
 export const agoText = (seconds: number | null): string => (seconds ? relativeAgo(iso(seconds)) : '');

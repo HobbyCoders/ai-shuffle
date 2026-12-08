@@ -8,11 +8,10 @@
 	interface Props {
 		code: string;
 		prompt?: boolean;
-		copy?: boolean;
 		label?: string;
 	}
 
-	let { code, prompt = false, copy = true, label = 'Copy' }: Props = $props();
+	let { code, prompt = false, label = 'Copy' }: Props = $props();
 	let copied = $state(false);
 
 	async function doCopy() {
@@ -28,11 +27,9 @@
 
 <div class="st-code">
 	<pre>{#if prompt}<span class="p">$ </span>{/if}{code}</pre>
-	{#if copy}
-		<button type="button" class="st-btn icon sm ghost" aria-label={copied ? 'Copied' : label} onclick={doCopy}>
-			{#if copied}<Check />{:else}<Copy />{/if}
-		</button>
-	{/if}
+	<button type="button" class="st-btn icon sm ghost" aria-label={copied ? 'Copied' : label} onclick={doCopy}>
+		{#if copied}<Check />{:else}<Copy />{/if}
+	</button>
 </div>
 
 <style>

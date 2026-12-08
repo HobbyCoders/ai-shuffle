@@ -562,13 +562,6 @@
 .settings-shell[data-stacked] .st-page {
 	padding: 12px 16px 100px;
 }
-.settings-shell[data-stacked] .st-page-h {
-	min-height: 30px;
-	gap: 12px;
-}
-.settings-shell[data-stacked] .st-page-h h1 {
-	font-size: 24px;
-}
 /*
  * SettingRow on the phone: label and control share a line while they fit and
  * the control drops under the label (still right-aligned) when it does not.

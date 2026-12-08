@@ -28,11 +28,10 @@
 
 	interface Props {
 		items?: DangerAction[];
-		title?: string;
 		children?: Snippet;
 	}
 
-	let { items = [], title = 'Danger zone', children }: Props = $props();
+	let { items = [], children }: Props = $props();
 
 	/** The last failure per action, keyed like the rows. */
 	let errors = $state<Record<string, string>>({});
@@ -57,7 +56,7 @@
 </script>
 
 {#if items.length || children}
-	<RowGroup {title} tone="danger">
+	<RowGroup title="Danger zone" tone="danger">
 		{#each items as item (keyOf(item))}
 			<SettingRow id={item.id} label={item.label} hint={item.hint}>
 				<InlineConfirm

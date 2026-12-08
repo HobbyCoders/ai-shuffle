@@ -55,10 +55,6 @@ export function parseProviderItem(item: string | null | undefined): ProviderId |
 	return item.slice('provider:'.length) as ProviderId;
 }
 
-export function parseRowItem(item: string | null | undefined): string | null {
-	return item?.startsWith('mp:') ? item.slice(3) : null;
-}
-
 // ============================================================================
 // Credential kinds
 // ============================================================================
