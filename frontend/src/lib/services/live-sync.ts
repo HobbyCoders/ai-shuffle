@@ -219,6 +219,8 @@ export function startLiveSync() {
   syncedBefore = false;
   // Cached transcripts belong to the account that loaded them.
   feedController.invalidate();
+  // So is the sidebar list; the first bind keeps the list its boot read started.
+  if (previous !== undefined) appData.resetSessionListForAccountChange();
   if (!owner) return;
   preferenceSync.start(!!cachedOwner && cachedOwner !== owner, owner, writable);
   try { localStorage.setItem('ai-shuffle-preferences-owner', owner); } catch { /* no cache */ }

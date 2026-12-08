@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-const m = vi.hoisted(() => ({ bindings:new Set<string>(),listener: undefined as undefined | ((s: any)=>void), start:vi.fn(),setWritable:vi.fn(),stop:vi.fn(),reconnect:vi.fn(),hydrate:vi.fn(),refresh:vi.fn(),invalidate:vi.fn(),clear:vi.fn(),handle:vi.fn(),unsubscribe:vi.fn(),check:vi.fn().mockResolvedValue(undefined),loadProjects:vi.fn(),loadClusterProjects:vi.fn(),loadProjectCatalog:vi.fn(),loadSessions:vi.fn(),
+const m = vi.hoisted(() => ({ bindings:new Set<string>(),listener: undefined as undefined | ((s: any)=>void), start:vi.fn(),setWritable:vi.fn(),stop:vi.fn(),reconnect:vi.fn(),hydrate:vi.fn(),refresh:vi.fn(),invalidate:vi.fn(),clear:vi.fn(),handle:vi.fn(),unsubscribe:vi.fn(),check:vi.fn().mockResolvedValue(undefined),loadProjects:vi.fn(),loadClusterProjects:vi.fn(),loadProjectCatalog:vi.fn(),loadSessions:vi.fn(),resetList:vi.fn(),
  feed:{invalidate:vi.fn(),invalidateUnverified:vi.fn(),isFeeding:vi.fn(()=>false),hasLogEpoch:vi.fn(()=>false),restart:vi.fn(),revive:vi.fn(),resyncPending:vi.fn()} }));
 vi.mock('$lib/stores/auth.svelte',()=>({auth:{current:{status:{preview_access:false}},subscribe:(fn:(s:any)=>void)=>{m.listener=fn;return m.unsubscribe;},checkAuth:m.check}}));
 vi.mock('./preferences',()=>({preferenceSync:{start:m.start,setWritable:m.setWritable,stop:m.stop,reconnect:m.reconnect,hydrate:m.hydrate,refresh:m.refresh,register:(key:string)=>m.bindings.add(key),registerPrefix:vi.fn()}}));
@@ -11,7 +11,7 @@ vi.mock('./resource-sync', async (importOriginal) => {
  return { ...actual, resourceSync: { subscribe: vi.fn(sync.subscribe.bind(sync)), invalidate: m.invalidate, clear: m.clear } };
 });
 vi.mock('$lib/stores/active-session',()=>({handleGlobalUserEvent:m.handle,activeSession:{current:{sessionId:null},applyComposerDefaults:vi.fn(),dropMissingProject:vi.fn(),adoptAttachedProject:vi.fn(),reconcileOwner:vi.fn(),revalidateStoredProject:vi.fn(),resetForAccountChange:vi.fn()}}));
-vi.mock('$lib/stores/app-data.svelte',()=>({appData:{current:{sessions:[]},loadProfiles:vi.fn().mockResolvedValue(undefined),loadProjects:m.loadProjects,loadClusterProjects:m.loadClusterProjects,loadProjectCatalog:m.loadProjectCatalog,loadSessions:m.loadSessions}}));
+vi.mock('$lib/stores/app-data.svelte',()=>({appData:{current:{sessions:[]},loadProfiles:vi.fn().mockResolvedValue(undefined),loadProjects:m.loadProjects,loadClusterProjects:m.loadClusterProjects,loadProjectCatalog:m.loadProjectCatalog,loadSessions:m.loadSessions,resetSessionListForAccountChange:m.resetList}}));
 vi.mock('$lib/stores/notifications',()=>({notify:{resetLocal:vi.fn()}}));
 vi.mock('$lib/constants/models',()=>({hydrateModelRegistry:vi.fn().mockResolvedValue(true)}));
 vi.mock('$lib/stores/session/v2/feed-controller',()=>({feedController:m.feed}));
@@ -153,6 +153,14 @@ describe('root authenticated live-sync lifecycle',()=>{
   stop=startLiveSync();account('alice');
   Socket.all[0].emit({type:'sync_ready'});Socket.all[0].emit({type:'sync_ready'});
   expect(m.feed.restart).toHaveBeenCalledExactlyOnceWith('s1');expect(m.feed.revive).not.toHaveBeenCalled();
+ });
+ it('resets the sidebar list on sign-out and an account change, not on the first bind',()=>{
+  stop=startLiveSync();account('alice');
+  expect(m.resetList).not.toHaveBeenCalled();
+  account(null);
+  expect(m.resetList).toHaveBeenCalledOnce();
+  account('alice');
+  expect(m.resetList).toHaveBeenCalledTimes(2);
  });
  it('drops cached transcripts on an owner change and treats the next sync_ready as the first',()=>{
   (activeSession.current as {sessionId:string|null}).sessionId='s1';

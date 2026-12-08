@@ -1304,11 +1304,42 @@ describe('Sidebar before the first session list arrives', () => {
 		mocks.sessionListStatus.set('failed');
 		render(Sidebar, { props: sidebarProps });
 
-		const alert = screen.getByRole('alert');
-		expect(alert.textContent).toContain("Couldn't load your chats");
+		// A polite, text-only status: the button is not part of what is announced.
+		const status = screen.getByRole('status');
+		expect(status.textContent?.trim()).toBe("Couldn't load your chats.");
+		expect(within(status).queryByRole('button')).toBeNull();
+		expect(screen.queryByRole('alert')).toBeNull();
 		expect(screen.queryByText('No chats yet')).toBeNull();
-		await fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
 		expect(mocks.loadSessions).toHaveBeenCalledTimes(1);
+	});
+
+	it('keeps the focused retry button through a failed retry and ignores presses meanwhile', async () => {
+		mocks.sessions.set([]);
+		mocks.sessionListStatus.set('failed');
+		let settle!: () => void;
+		mocks.loadSessions.mockImplementationOnce(() => new Promise<void>((r) => { settle = r; }));
+		render(Sidebar, { props: sidebarProps });
+
+		const retry = screen.getByRole('button', { name: 'Try again' });
+		retry.focus();
+		await fireEvent.click(retry);
+		await tick();
+		expect(retry.isConnected).toBe(true);
+		expect(document.activeElement).toBe(retry);
+		expect(retry.getAttribute('aria-disabled')).toBe('true');
+		await fireEvent.click(retry);
+		expect(mocks.loadSessions).toHaveBeenCalledTimes(1);
+
+		// The retry failed too: the same button, still focused, retries again.
+		settle();
+		await tick();
+		await tick();
+		expect(screen.getByRole('button', { name: 'Try again' })).toBe(retry);
+		expect(document.activeElement).toBe(retry);
+		expect(retry.getAttribute('aria-disabled')).toBe('false');
+		await fireEvent.click(retry);
+		expect(mocks.loadSessions).toHaveBeenCalledTimes(2);
 	});
 
 	it('shows rows that arrive before the list (a chat just created) instead of a hint', () => {

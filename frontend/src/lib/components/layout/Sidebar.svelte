@@ -1269,6 +1269,14 @@
 		onOpenFeature(type);
 	}
 
+	// The first list read failed: one retry at a time, without unmounting the button.
+	let retryingList = $state(false);
+	async function retryList() {
+		if (retryingList) return;
+		retryingList = true;
+		try { await appData.loadSessions(); } finally { retryingList = false; }
+	}
+
 	/**
 	 * Pull older pages until one adds a settled row this list shows, or the
 	 * server runs out, then reveal the new rows in place. The visible limit only
@@ -1529,9 +1537,14 @@
 						<p class="empty">{settledLaneShown ? 'Nothing active. Swipe a settled session left to bring it back.' : emptyLabel}</p>
 					{:else if $sessionListStatus === 'failed'}
 						<!-- No list has arrived yet, so "No chats yet" would be a guess. -->
-						<div class="empty" role="alert">
-							Couldn't load your chats.
-							<button type="button" class="shelf" onclick={() => void appData.loadSessions()}>Try again</button>
+						<!-- Stays mounted through a retry so the button keeps keyboard focus;
+						     a background refresh that fails again does not re-announce it. -->
+						<div class="empty">
+							<p class="empty-line" role="status">Couldn't load your chats.</p>
+							<button type="button" class="shelf" aria-disabled={retryingList} aria-busy={retryingList} onclick={retryList}>
+								{#if retryingList}<Loader2 class="shelf-spin" size={14} strokeWidth={2} />{/if}
+								Try again
+							</button>
 						</div>
 					{:else}
 						<p class="empty" role="status">Loading chats…</p>
@@ -1980,7 +1993,8 @@
 		cursor: pointer;
 	}
 	.shelf:hover:not(:disabled) { background: var(--sidebar-accent); color: var(--muted-foreground); }
-	.shelf:disabled { cursor: default; opacity: 0.7; }
+	.shelf:disabled, .shelf[aria-disabled='true'] { cursor: default; opacity: 0.7; }
+	.empty-line { margin: 0; }
 
 	/* Selection bar */
 	.selbar {

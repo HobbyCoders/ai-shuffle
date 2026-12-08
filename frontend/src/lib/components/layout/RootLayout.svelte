@@ -244,7 +244,9 @@
 </svelte:head>
 
 {#if mobileApp && initialized && !$auth.loading && !$auth.error && $auth.status?.authenticated === false}
-	<!-- The phone UI cannot sign in by itself: the app minted the session. -->
+	<!-- The phone UI cannot sign in by itself: the app minted the session. Its
+	     page stays unmounted until auth is verified (the loading branch below
+	     covers a pending retry), so the page's one-shot boot load runs signed in. -->
 	<div class="min-h-screen flex items-center justify-center">
 		<div class="text-center">
 			<p role="status" class="text-muted-foreground mb-4">Your session on this worker has expired.</p>
@@ -258,7 +260,7 @@
 {:else if ownerPasswordBlocking && initialized && !$auth.loading}
 	<!-- The blocking "set an owner password" step. -->
 	<OwnerAccessGate status={ownerAccess.status} authenticated={true} firstRun={$auth.status?.onboarding_complete === false} onDone={refreshAuth} onRetry={() => void refreshAuth()} />
-{:else if (mobileApp && !initialized) || (!mobileApp && currentPath !== '/pair' && (!initialized || authDestination || (currentPath !== '/setup' && !$isAuthenticated)))}
+{:else if (mobileApp && (!initialized || !$isAuthenticated)) || (!mobileApp && currentPath !== '/pair' && (!initialized || authDestination || (currentPath !== '/setup' && !$isAuthenticated)))}
 	<div class="min-h-screen flex items-center justify-center">
 		<div class="text-center">
 			{#if $auth.error && !$auth.loading}

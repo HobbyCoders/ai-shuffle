@@ -5,7 +5,7 @@ import type { Component } from 'svelte';
 const mocks = vi.hoisted(() => ({ goto: vi.fn(), init: vi.fn(), destroy: vi.fn(), hydrate: vi.fn(), history: vi.fn() }));
 vi.mock('$app/navigation', () => ({ goto: mocks.goto }));
 vi.mock('$lib/stores/theme.svelte', () => ({ theme: { init: vi.fn() } }));
-vi.mock('$lib/stores/pwa.svelte', () => ({ pwa: { init: vi.fn(), current: { updateReady: false } } }));
+vi.mock('$lib/stores/pwa.svelte', () => ({ pwa: { init: vi.fn(), removeAppServiceWorkers: vi.fn(async () => {}), current: { updateReady: false } } }));
 vi.mock('$lib/constants/models', () => ({ ensureModelRegistryHydrated: mocks.hydrate, setReadyProviders: vi.fn() }));
 vi.mock('$lib/stores/notifications', () => ({ notify: { loadHistory: mocks.history, banner: vi.fn(), setHistoryActions: vi.fn() } }));
 vi.mock('$lib/services/error-reporter', () => ({ installGlobalErrorHandlers: () => () => {} }));
@@ -286,4 +286,24 @@ it('shows a fresh install the wizard welcome, then the owner password step, befo
 	await waitFor(() => expect(create).toHaveBeenCalledOnce());
 	await waitFor(() => expect(view.queryByRole('heading', { name: 'Set an owner password' })).toBeNull());
 	expect(sessionStorage.getItem('ai-shuffle.setup.welcome-seen')).toBe('1');
+});
+
+it('keeps the phone UI page unmounted while a signed-out retry is pending, then mounts it signed in', async () => {
+	// A page mounted before auth is verified runs its one-shot boot load signed
+	// out, and that same instance never reloads the chat list after sign-in.
+	const mounts = vi.fn();
+	statusRequests.mockResolvedValueOnce(Response.json(anonymous));
+	const MobileHarness = (await import('$lib/test-stubs/MobileAuthHarness.svelte')).default;
+	const view = render(MobileHarness, { mounts });
+	await waitFor(() => expect(view.getByText('Your session on this worker has expired.')).toBeTruthy());
+	const retry = deferred();
+	statusRequests.mockReturnValueOnce(retry.promise);
+	await fireEvent.click(view.getByRole('button', { name: 'Try again' }));
+	await waitFor(() => expect(auth.current.loading).toBe(true));
+	await new Promise(resolve => setTimeout(resolve, 0));
+	expect(view.queryByText('Protected page')).toBeNull();
+	expect(mounts).not.toHaveBeenCalled();
+	retry.resolve(Response.json(signedIn));
+	await waitFor(() => expect(mounts).toHaveBeenCalledOnce());
+	expect(mounts).toHaveBeenCalledWith(true);
 });

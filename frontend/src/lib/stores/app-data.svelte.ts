@@ -626,11 +626,9 @@ async function fetchSessionList(tagId?: string | null, requestedPages?: number) 
 	// Resolved when the fetch starts, not when it was queued, so a page the
 	// user appended in between is included.
 	const pages = requestedPages ?? refreshPageCount(tagId ?? null);
-	_update(s => ({
-		...s,
-		sessionsLoading: true,
-		sessionListStatus: s.sessionListStatus === 'failed' ? 'loading' : s.sessionListStatus,
-	}));
+	// A retry after a failed first read stays 'failed' until it lands, so the
+	// sidebar keeps its retry button (and the keyboard focus on it) mounted.
+	_update(s => ({ ...s, sessionsLoading: true }));
 	try {
 		// Snoozed chats are their own small, complete list: the settled history
 		// pages leave them out, like the Active set.
@@ -1107,6 +1105,23 @@ export const appData = {
 		const entry: SessionPrefetch = { promise, tagId, request: pendingSessionLoad, commitsBefore };
 		sessionPrefetch = entry;
 		void promise.catch(() => {}).finally(() => { entry.settledAt = performance.now(); });
+	},
+
+	/**
+	 * Sign-out or a different account: the list belongs to the previous one.
+	 * Fence its prefetched, queued and in-flight reads, drop its rows, and wait
+	 * for this account's first read before the sidebar may call the list empty.
+	 */
+	resetSessionListForAccountChange(): void {
+		++_loadSessionsRequestId;
+		sessionPrefetch = null;
+		pendingSessionLoad = null;
+		_loadedSessionPages = INITIAL_SESSION_PAGES;
+		commitSessions([], {
+			total: 0, offset: 0, hasMore: false,
+			tagFilter: _state.sessionsTagFilter, cursor: null, cursorId: null,
+		});
+		_update(s => ({ ...s, sessionsLoading: false, sessionsLoadingMore: false, sessionListStatus: 'loading', settledTotal: null }));
 	},
 
 	async loadMoreSessions() {
