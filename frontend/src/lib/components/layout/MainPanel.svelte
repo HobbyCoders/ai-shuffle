@@ -30,15 +30,12 @@
 	import { githubAuthenticated as githubSignedIn, gitlabAuthenticated } from '$lib/stores/auth.svelte';
 	import { githubRepoInfo } from '$lib/stores/github.svelte';
 	import { gitControlsStreaming } from '$lib/stores/derived/active-streaming.svelte';
-	import { createPullRequest } from '$lib/api/github';
+	import { createPrForTarget, runCommitChain } from './git-commit-flow';
 	import {
-		generateCommitMessage,
-		generatePRDescription,
 		startShipOperation,
 		type GitOperation
 	} from '$lib/api/git';
 	import type {
-		CommitNextStep,
 		CommitOptions,
 		PushOptions,
 		PullOptions,
@@ -46,7 +43,7 @@
 		ShipItOptions,
 		OperationOrigin
 	} from '$lib/stores/derived/git-action-options';
-	import { computeOperationSideEffects, resolveCommitPlan, branchNameFromMessage } from '$lib/stores/derived/git-action-options';
+	import { computeOperationSideEffects, resolveCommitPlan } from '$lib/stores/derived/git-action-options';
 	import { isApiError } from '$lib/api/client';
 	import { notify } from '$lib/stores/notifications';
 	import { pullConflicts, pullNotification, resolveConflictsPrompt, resolveWithAgentReason } from './git-pull-notification';
@@ -745,34 +742,10 @@
 		window.open(url, '_blank', 'noopener');
 	}
 
-	/**
-	 * Push the current branch, then generate a title/description (unless
-	 * overridden) and open a PR into the repo's default branch. Shared by
-	 * handleCreatePR and Commit's "next step = PR" path. Assumes the caller has
-	 * already pushed if it drives its own push step.
-	 */
-	async function runCreatePR(opts: CreatePROptions, target = git.captureTarget()): Promise<{ url: string; number: number }> {
-		if (target.workerTarget) throw new Error('Create a session on the selected worker before opening a pull request');
-		const { projectId, worktreeId, sessionId } = target;
-		const base = opts.base ?? target.base ?? 'main';
-		const head = target.head;
-		if (!head) throw new Error('No current branch to open a pull request from');
-		let title = opts.title?.trim();
-		let body = opts.body;
-		if (!title) {
-			const gen = await generatePRDescription(projectId, { base_branch: base, model: opts.generationModel }, worktreeId, sessionId);
-			title = gen.title;
-			body = body ?? gen.body;
-		}
-		const pr = await createPullRequest(projectId, { title, body: body ?? '', head, base, draft: opts.draft ?? false, session_id: sessionId });
-		return { url: pr.url, number: pr.number };
-	}
-
 	async function handleCommit(opts: CommitOptions = {}) {
 		if (gitActionsBlocked()) return;
 		markGitActivity(); // user git action → responsive poll cadence
 		const target = git.captureTarget();
-		const projectId = target.projectId;
 		const prefs = gitActionPreferences.current;
 		const includeUnstaged = opts.includeUnstaged ?? prefs.includeUnstaged;
 		const userMessage = opts.message?.trim();
@@ -780,71 +753,33 @@
 		// Never push while behind, and never push to the default branch unless
 		// the user explicitly chose it (#1659): a saved PR flow on the default
 		// branch is refused here rather than silently downgraded to a push.
+		// A PR that is only last known stops a same-branch PR step after the
+		// push: opening one could duplicate it, or replace one that closed.
 		const plan = resolveCommitPlan({
 			requested: opts.nextStep ?? prefs.nextStep,
 			isOnDefaultBranch,
 			needsPull,
 			newBranch: opts.newBranch,
-			pushToDefaultBranch: opts.pushToDefaultBranch
+			pushToDefaultBranch: opts.pushToDefaultBranch,
+			prPending: git.lastKnownPrFor(target)
 		});
 		if (plan.blocked) {
 			gitOperations.report('Commit', plan.blocked);
 			notify(plan.blocked, { severity: 'warning' }); // bell history only
 			return;
 		}
-		const nextStep: CommitNextStep = plan.nextStep;
-
-		const steps: { id: string; label: string }[] = [];
-		if (!userMessage) steps.push({ id: 'message', label: 'Generate commit message' });
-		if (plan.newBranch !== null) steps.push({ id: 'branch', label: 'Create branch' });
-		steps.push({ id: 'commit', label: 'Commit changes' });
-		if (nextStep === 'push' || nextStep === 'pr') steps.push({ id: 'push', label: 'Push to remote' });
-		if (nextStep === 'pr') steps.push({ id: 'pr', label: 'Open pull request' });
-
-		gitOperations.begin('Commit', steps);
 		try {
-			let message = userMessage;
-			if (!message) {
-				gitOperations.setStep('message', 'running');
-				const gen = await generateCommitMessage(projectId, { include_unstaged: includeUnstaged, model: opts.generationModel }, target.worktreeId, target.sessionId ?? target.workerTarget);
-				message = gen.message;
-				gitOperations.setStep('message', 'done');
-			}
-
-			let commitTarget = target;
-			let newBranch: string | undefined;
-			if (plan.newBranch !== null) {
-				newBranch = plan.newBranch || branchNameFromMessage(message ?? '');
-				gitOperations.setStep('branch', 'running', { detail: newBranch });
-				commitTarget = { ...target, head: newBranch };
-			}
-
-			gitOperations.setStep('commit', 'running');
-			await git.commitChanges(message, includeUnstaged, target, newBranch);
-			if (newBranch) gitOperations.setStep('branch', 'done', { detail: newBranch });
-			gitOperations.setStep('commit', 'done');
-
-			if (nextStep === 'push' || nextStep === 'pr') {
-				gitOperations.setStep('push', 'running');
-				await git.pushCommits(newBranch, true, false, commitTarget);
-				gitOperations.setStep('push', 'done');
-			}
-
-			let prInfo: { url: string; number: number } | null = null;
-			if (nextStep === 'pr') {
-				gitOperations.setStep('pr', 'running');
-				prInfo = await runCreatePR({ generationModel: opts.generationModel }, commitTarget);
-				gitOperations.setStep('pr', 'done', { detail: `#${prInfo.number}` });
-				if (activeSessionId === (target.sessionId ?? null)) git.refreshPrState(true).catch(() => {});
-			}
-
-			gitOperations.succeed();
-			if (prInfo) {
-				const url = prInfo.url;
-				notify(`Opened pull request #${prInfo.number}`, { severity: 'success', action: { label: 'View PR', onClick: () => openPRUrl(url) } });
-			} else {
-				notify('Committed changes', { severity: 'success' });
-			}
+			// The PR step checks the captured checkout's last-known PR again:
+			// it can come back while the commit or the generation is pending.
+			await runCommitChain({
+				target,
+				plan,
+				userMessage,
+				includeUnstaged,
+				generationModel: opts.generationModel,
+				isTargetActive: () => activeSessionId === (target.sessionId ?? null),
+				openPr: openPRUrl
+			});
 		} catch (e) {
 			gitOperations.failCurrent(errText(e));
 		}
@@ -968,7 +903,7 @@
 			gitOperations.setStep('push', 'done');
 
 			gitOperations.setStep('pr', 'running');
-			const prInfo = await runCreatePR(opts, target);
+			const prInfo = await createPrForTarget(opts, target);
 			gitOperations.setStep('pr', 'done', { detail: `#${prInfo.number}` });
 
 			if (activeSessionId === (target.sessionId ?? null)) git.refreshPrState(true).catch(() => {});

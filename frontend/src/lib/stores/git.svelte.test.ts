@@ -456,6 +456,24 @@ describe('git store — owner stops answering a hydrated chat', () => {
 		expect(get(gitSnapshot)).toMatchObject({ openPr: null, lastKnownPr: null, prStateStale: false });
 	});
 
+	it('lastKnownPrFor reads only the captured checkout and its branch', async () => {
+		const message = "This chat's checkout lives on worker-b. It isn't set up there right now.";
+		const absent = { status: 409, detail: message, body: { detail: { error_code: 'checkout_absent', worker_name: 'worker-b', error: message } } };
+		git.setRemoteSession('remote-session', true);
+		await git.loadRepository('p1', false, 'remote-session');
+		const target = git.captureTarget();
+		expect(git.lastKnownPrFor(target)).toBeNull(); // a confirmed open PR is not "last known"
+		mocks.getGitStatus.mockRejectedValueOnce(absent);
+		await git.refreshStatus();
+		mocks.getPrState.mockResolvedValueOnce(prState(null, { lookup_failed: true }));
+		await git.retryLoad();
+
+		expect(git.lastKnownPrFor(target)).toMatchObject({ number: 7 });
+		expect(git.lastKnownPrFor({ ...target, head: 'feat/other-branch' })).toBeNull();
+		// Another chat's check never sees this chat's PR, even while it is open.
+		expect(git.lastKnownPrFor({ projectId: 'p1', sessionId: 'other-session', head: target.head })).toBeNull();
+	});
+
 	it('remembers which forge the PR came from when the lookup fails in transport', async () => {
 		const message = "This chat's checkout lives on worker-b. It isn't set up there right now.";
 		const absent = { status: 409, detail: message, body: { detail: { error_code: 'checkout_absent', worker_name: 'worker-b', error: message } } };
