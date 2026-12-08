@@ -83,7 +83,6 @@ class McpClient:
         # tools as a whole). Claude Code puts them in the system prompt; a host
         # that drops them leaves the model with per-tool descriptions only.
         self.instructions: str | None = None
-        self.list_fetches: int = 0  # underlying tools/list round-trips (test/obs hook)
         # Why the last tools/list stopped short of the server's whole catalog
         # (a page cap, the deadline, a failed page), or None when it was whole.
         self.catalog_incomplete: str | None = None
@@ -324,7 +323,6 @@ class McpClient:
         now = time.monotonic()
         if self._cache is not None and self._cache.expires_at is not None and now < self._cache.expires_at:
             return self._cache.tools
-        self.list_fetches += 1
         # Every page of a paginated catalog, under one deadline and a page
         # cap. The first page failing (or not arriving by the deadline) fails
         # the listing, as before; a later page failing (or the deadline or
