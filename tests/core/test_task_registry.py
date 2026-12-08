@@ -384,6 +384,14 @@ class TestBackgroundLaunch:
         # A DIFFERENT launch id in the same session is still unrecorded.
         assert reg.was_background_launch("s1", "tool-2") is False
 
+    def test_not_reset_per_turn(self, reg):
+        # The legit slow path: a launch in turn N must still be recognized when its
+        # notification arrives between turn N and N+1. The per-turn registry call
+        # every turn start makes (note_turn_live) must NOT touch the launch set.
+        reg.mark_background_launch("s1", "tool-1")
+        reg.note_turn_live("s1", 2)
+        assert reg.was_background_launch("s1", "tool-1") is True
+
 
 class TestParkGateLaunchResolution:
     """The ``_finalize`` park gate reads ``has_unresolved_background_launches``
