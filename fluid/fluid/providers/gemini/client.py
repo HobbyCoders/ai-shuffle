@@ -18,7 +18,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import logging
 import os
 import time
 from collections.abc import AsyncIterator, Iterable
@@ -33,11 +32,11 @@ from fluid.providers._transport import (
     DEFAULT_FIRST_BYTE_TIMEOUT_S,
     DEFAULT_STREAM_DEADLINE_S,
     FirstByteTimeout,
+    InjectedClientMixin,
     StreamDeadlineExceeded,
     StreamDiagnostics,
     deadline_error_payload,
     is_closed_client_error,
-    is_usable_client,
     open_stream,
     redact_errors,
     refusal_payload,
@@ -58,8 +57,6 @@ from fluid.providers.gemini.serialize import (
 )
 
 API_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
-
-log = logging.getLogger(__name__)
 
 
 def http_refusal(
@@ -89,7 +86,7 @@ def http_refusal(
     return payload
 
 
-class GeminiClient:
+class GeminiClient(InjectedClientMixin):
     name = "gemini"
     # Parallel function calls arrive as separate function_call steps. No
     # explicit cache markers: these models cache implicitly.
@@ -120,20 +117,6 @@ class GeminiClient:
     def estimate_cost(self, model: str, usage: dict) -> float | None:
         """Optional engine cost hook: list-price estimate for one model call."""
         return _estimate_cost(model, usage)
-
-    def _pick_client(
-        self, owned: httpx.AsyncClient | None
-    ) -> tuple[httpx.AsyncClient, httpx.AsyncClient | None]:
-        if is_usable_client(self._http):
-            assert self._http is not None
-            return self._http, owned
-        if self._http is not None:
-            log.warning("injected http client is closed; falling back to a per-call client for gemini")
-            self._http = None
-        if not is_usable_client(owned):
-            owned = httpx.AsyncClient(timeout=self._timeout)
-        assert owned is not None
-        return owned, owned
 
     def _headers(self) -> dict[str, str]:
         headers = {
