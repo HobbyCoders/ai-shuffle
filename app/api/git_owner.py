@@ -31,8 +31,8 @@ _FORWARD_FAILURE_LIMIT = 2048
 # A forwarded Git call at least this slow (round trip or owner side) is logged
 # at INFO with its inner action; the access log only names the control URL.
 _SLOW_GIT_MS = float(os.environ.get("ACCESS_LOG_SLOW_MS", "1500"))
-# A chat's forwarded status read, end to end. Healthy owners answer in about
-# two seconds; a silent one must not hold the read for the transport timeout.
+# A chat's forwarded status read, end to end. It sits under the Git store's
+# 8 s poll abort so the retryable 503 reaches the chat instead of a silent abort.
 STATUS_FORWARD_SECONDS = 5.0
 
 
