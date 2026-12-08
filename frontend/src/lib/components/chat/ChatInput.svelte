@@ -1355,15 +1355,15 @@
 		// A kept draft's project is checked against the catalog before its first
 		// send, waiting for it if it has not answered. Nothing goes out to a place
 		// the check could not confirm, and never without a project instead.
+		const restore = activeSession.keptDraftRestore;
+		if (restore && !(await holdForKeptRestore(restore))) return;
 		const keptPlace = activeSession.keptDraftPlace;
 		if (keptPlace) {
 			if (keptPlace === 'unjudged' && !appData.projectCatalogLoaded && !(await holdForProjectCatalog(true))) return;
 			const verdict = activeSession.settleKeptDraftPlace();
 			if (verdict !== 'send') {
 				if (verdict === 'unchecked') refuseSend(KEPT_PLACE_UNCHECKED, 'warning');
-				// Sending without a project is the user's explicit choice, never a fallback.
-				else notify.banner(KEPT_PLACE_GONE, { severity: 'warning', persist: false, duration_ms: 10_000,
-					action: { label: 'Continue without a project', onClick: () => { if (activeSession.keptDraftPlace) activeSession.clearProject({ user: true }); } } });
+				else refuseKeptPlace();
 				return;
 			}
 		} else if (projectLane !== 'chat' && !catalogHoldWaived && activeSession.composerAwaitingProjectCatalog) {
@@ -1476,6 +1476,26 @@
 		]);
 		clearTimeout(timer);
 		return loaded;
+	}
+
+	/** Boot is putting a reload's draft back in its project: wait for it. True when this same compose is still open. */
+	async function holdForKeptRestore(restore: Promise<void>): Promise<boolean> {
+		const navigation = getInitGeneration();
+		heldForCatalog = true;
+		await restore;
+		heldForCatalog = false;
+		return ownsComposer() && !mobileComposerDestroyed && getInitGeneration() === navigation && !get(activeSession).sessionId;
+	}
+
+	/** The kept draft's project is gone. Sending without one is the user's explicit choice, never a fallback. */
+	function refuseKeptPlace() {
+		const navigation = getInitGeneration();
+		notify.banner(KEPT_PLACE_GONE, { severity: 'warning', persist: false, duration_ms: 10_000,
+			action: { label: 'Continue without a project', onClick: () => {
+				// Only for this refusal, in the composer and compose it was shown for.
+				if (ownsComposer() && !mobileComposerDestroyed && getInitGeneration() === navigation
+					&& activeSession.keptDraftPlace === 'needsPick') activeSession.clearProject({ user: true });
+			} } });
 	}
 
 	async function holdForProjectCatalog(kept = false): Promise<boolean> {
@@ -1923,6 +1943,8 @@
 		// A kept draft's project is checked before a file goes to it, as before
 		// its first send: a stale local ID would take the upload to a checkout
 		// that is gone.
+		const restore = activeSession.keptDraftRestore;
+		if (restore && !((await holdForKeptRestore(restore)) && originIsOpen(origin))) throw { detail: UPLOAD_CHAT_CHANGED };
 		const keptPlace = activeSession.keptDraftPlace;
 		if (keptPlace) {
 			if (keptPlace === 'unjudged' && !appData.projectCatalogLoaded) {

@@ -65,7 +65,7 @@ import { selectedContextWindow, standardContextCap } from './session/context-win
 import { appMode } from './sessionMode.svelte';
 import { bindSessionOwner } from './session-owner';
 import { finishBootReconciliation, getInitGeneration, hasBootProjectPick } from './session/session-init';
-import { writeDraft } from './session/draft-persistence';
+import { markNewChatDraftNeedsPick, writeDraft } from './session/draft-persistence';
 import { captureDestination, stillAtDestination } from '$lib/components/chat/send-destination';
 import { composerUploadTarget } from '$lib/components/chat/attach-disable';
 
@@ -623,8 +623,9 @@ describe('a project picked while boot loads (#930)', () => {
 describe("a reload's kept draft place", () => {
 	afterEach(() => {
 		activeSession.destroy();
-		for (const key of ['__aihub_skipSessionRestore', 'ai-shuffle-active-session', '__aihub_draft_new', '__aihub_draft_new_needs_pick']) sessionStorage.removeItem(key);
 		vi.restoreAllMocks();
+		markNewChatDraftNeedsPick(false);
+		for (const key of ['__aihub_skipSessionRestore', 'ai-shuffle-active-session', '__aihub_draft_new', '__aihub_draft_new_needs_pick']) sessionStorage.removeItem(key);
 	});
 
 	async function reloadCompose(draft: string) {
@@ -681,6 +682,23 @@ describe("a reload's kept draft place", () => {
 		activeSession.newChat();
 		expect(activeSession.keptDraftPlace).toBe('needsPick');
 		// Discarding the draft discards its refusal.
+		writeDraft(null, '');
+		expect(activeSession.keptDraftPlace).toBeNull();
+	});
+
+	it('keeps a refusal whose storage write failed, and drops it on discard when removal fails', async () => {
+		await reloadCompose('still typing');
+		catalogAnswers([], []);
+		const quota = () => { throw new DOMException('full', 'QuotaExceededError'); };
+		const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(quota);
+		expect(activeSession.settleKeptDraftPlace()).toBe('removed');
+		expect(sessionStorage.getItem('__aihub_draft_new_needs_pick')).toBeNull(); // Still readable, but stale.
+		expect(activeSession.keptDraftPlace).toBe('needsPick');
+		expect(activeSession.settleKeptDraftPlace()).toBe('removed');
+		setItem.mockRestore();
+		markNewChatDraftNeedsPick(true);
+		expect(sessionStorage.getItem('__aihub_draft_new_needs_pick')).toBe('1');
+		vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(quota);
 		writeDraft(null, '');
 		expect(activeSession.keptDraftPlace).toBeNull();
 	});

@@ -16,6 +16,8 @@
  * never break the composer — all helpers degrade to silent no-ops.
  */
 
+import { hasComposerDraft } from './composer-suggestion';
+
 const PREFIX = '__aihub_draft_';
 /** Slot used before a real session id exists (the "new chat" composer). */
 const NEW_KEY = '__aihub_draft_new';
@@ -45,12 +47,13 @@ export function readDraft(sessionId: string | null): string | null {
  * a real session can opt out: the New Chat slot is then an unrelated draft.
  */
 export function writeDraft(sessionId: string | null, text: string, options: { preserveNewChat?: boolean } = {}): void {
+	// An emptied New Chat editor (an empty document, not '') discarded its draft.
+	if (!sessionId && !hasComposerDraft(text)) markNewChatDraftNeedsPick(false);
 	try {
 		if (typeof sessionStorage === 'undefined') return;
 		const key = draftKey(sessionId);
 		if (!text || !text.trim()) {
 			sessionStorage.removeItem(key);
-			if (!sessionId) markNewChatDraftNeedsPick(false);
 		} else {
 			sessionStorage.setItem(key, text);
 		}
@@ -85,10 +88,10 @@ export function flushPendingDraft(): void {
 
 /** Remove a persisted draft (message sent, or draft intentionally cleared). */
 export function clearDraft(sessionId: string | null): void {
+	if (!sessionId) markNewChatDraftNeedsPick(false);
 	try {
 		if (typeof sessionStorage === 'undefined') return;
 		sessionStorage.removeItem(draftKey(sessionId));
-		if (!sessionId) markNewChatDraftNeedsPick(false);
 	} catch {
 		// Storage unavailable — silent no-op.
 	}
@@ -102,8 +105,12 @@ export function clearDraft(sessionId: string | null): void {
  */
 const NEW_NEEDS_PICK_KEY = '__aihub_draft_new_needs_pick';
 let newChatNeedsPick = false;
+// A write or removal that failed (quota) leaves storage stale while it still
+// reads: this tab's own decision answers until a later one is stored.
+let needsPickStorageStale = false;
 
 export function newChatDraftNeedsPick(): boolean {
+	if (needsPickStorageStale) return newChatNeedsPick;
 	try {
 		if (typeof sessionStorage !== 'undefined') return sessionStorage.getItem(NEW_NEEDS_PICK_KEY) === '1';
 	} catch {
@@ -118,7 +125,8 @@ export function markNewChatDraftNeedsPick(needsPick: boolean): void {
 		if (typeof sessionStorage === 'undefined') return;
 		if (needsPick) sessionStorage.setItem(NEW_NEEDS_PICK_KEY, '1');
 		else sessionStorage.removeItem(NEW_NEEDS_PICK_KEY);
+		needsPickStorageStale = false;
 	} catch {
-		// Storage unavailable — the in-memory copy stands.
+		needsPickStorageStale = true;
 	}
 }

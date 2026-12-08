@@ -123,6 +123,12 @@ function savedTabCompose(): PersistedSession | null {
 	}
 }
 
+/** This tab's saved compose was in a project: boot puts that place back (savedComposePlace). */
+export function tabComposeHasProject(): boolean {
+	const saved = savedTabCompose();
+	return !!(saved?.project || saved?.projectV2Id);
+}
+
 export function tabWillRestoreChat(): boolean {
 	return tabRestoreTarget() !== null;
 }

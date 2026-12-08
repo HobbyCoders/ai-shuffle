@@ -179,6 +179,38 @@ describe('first send from a kept draft whose place the catalog has not judged', 
 		expect(activeSession.keptDraftPlace).toBe('needsPick');
 	});
 
+	it('honours the banner\'s choice only for its own refusal, in a composer that shows it', async () => {
+		await refusedOnce();
+		const banner = notifications.current.live.find(n => n.message === REMOVED)!;
+		const clear = vi.spyOn(activeSession, 'clearProject');
+		cleanup(); // A panel without the composer, still on this New Chat.
+		banner.action!.onClick();
+		expect(clear).not.toHaveBeenCalled();
+		// Another project picked, then back to New Chat with the old banner still up.
+		activeSession.setProject('other', null, { user: true });
+		activeSession.switchSession('other-chat');
+		activeSession.newChat();
+		render(ChatInput);
+		banner.action!.onClick();
+		expect(clear).not.toHaveBeenCalled();
+		expect(activeSession.current).toMatchObject({ project: 'other' });
+	});
+
+	it('drops the refusal when the editor is emptied, so a new message is not refused', async () => {
+		const { container, editor } = await refusedOnce();
+		const tiptap = (editor as HTMLElement & { editor: { commands: { selectAll(): boolean; deleteSelection(): boolean; insertContent(text: string): boolean } } }).editor;
+		tiptap.commands.selectAll();
+		tiptap.commands.deleteSelection();
+		// The emptied editor saves an empty document, not ''.
+		await waitFor(() => expect(activeSession.keptDraftPlace).toBeNull());
+		expect(sessionStorage.getItem('__aihub_draft_new')).toContain('"type":"doc"');
+		tiptap.commands.insertContent('a different message');
+		dismissBanners();
+		await fireEvent.submit(container.querySelector('form')!);
+		await waitFor(() => expect(sends).toHaveBeenCalledOnce());
+		expect(notices()).not.toContain(REMOVED);
+	});
+
 	it('keeps the refusal with the draft after leaving New Chat and coming back', async () => {
 		await refusedOnce();
 		cleanup();
@@ -287,6 +319,51 @@ describe('a file attached to a kept draft before its first send', () => {
 		await waitFor(() => expect(upload).toHaveBeenCalledOnce());
 		expect(upload.mock.calls[0][0]).toBe('/projects/local-clone/upload');
 		expect(activeSession.keptDraftPlace).toBeNull();
+	});
+});
+
+describe('a reload whose typed draft was saved in a project', () => {
+	let preferencesAnswer!: () => void;
+	let booting: Promise<void>;
+	/** Reload: the saved compose and its draft are in the tab, and the preference read is slow. */
+	function reload() {
+		sessionStorage.setItem('ai-shuffle-active-session', JSON.stringify({ sessionId: null, mode: 'code', profile: 'coding', project: 'local-clone', projectV2Id: 'repo' }));
+		sessionStorage.setItem('__aihub_draft_new', DRAFT);
+		vi.spyOn(api, 'get').mockImplementation(() => new Promise((_, reject) => { preferencesAnswer = () => reject(new Error('offline')); }));
+		Object.assign(activeSession.current, { sessionId: null, mode: 'chat', project: '', projectV2Id: null, profile: 'coding', worktreeIntent: 'local', deviceIntent: null });
+		booting = activeSession.init();
+	}
+	afterEach(async () => {
+		preferencesAnswer?.();
+		await booting.catch(() => {});
+		activeSession.destroy();
+	});
+
+	it('holds Send until boot puts the draft back in its project, then checks that project', async () => {
+		reload();
+		await submit();
+		await new Promise(resolve => setTimeout(resolve, 20));
+		expect(sends).not.toHaveBeenCalled();
+		expect(posts).toEqual([]);
+		preferencesAnswer();
+		await booting;
+		expect(activeSession.current).toMatchObject({ project: 'local-clone', projectV2Id: 'repo' });
+		await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Loading projects…'));
+		expect(sends).not.toHaveBeenCalled();
+		catalogAnswers([{ id: 'local-clone' }], [{ ...ON_B, local_project_id: 'local-clone', remote_only: false }]);
+		await waitFor(() => expect(sends).toHaveBeenCalledOnce());
+		expect(sentTo[0]).toMatchObject({ project: 'local-clone', projectV2Id: 'repo' });
+	});
+
+	it('sends at once to a project picked by hand while boot loads', async () => {
+		reload();
+		activeSession.setProject('other', null, { user: true });
+		await submit();
+		await waitFor(() => expect(sends).toHaveBeenCalledOnce());
+		expect(sentTo[0]).toMatchObject({ project: 'other' });
+		preferencesAnswer();
+		await booting;
+		expect(activeSession.current).toMatchObject({ project: 'other' });
 	});
 });
 

@@ -40,7 +40,7 @@ import {
 import type { SendReservation } from './session/send-order';
 import type { Creation } from './session/message-sender';
 import { resolveSessionProject } from './session/session-project';
-import { createSessionInit, setSkipRestore, bumpInitGeneration, getInitGeneration, tabWillRestoreChat, noteBootProjectPick, hasBootProjectPick } from './session/session-init';
+import { createSessionInit, setSkipRestore, bumpInitGeneration, getInitGeneration, tabWillRestoreChat, noteBootProjectPick, hasBootProjectPick, tabComposeHasProject } from './session/session-init';
 import { holdsDispatchedOpening } from './session/worktree-opening';
 // V2 Phase 1: SSE-fed reducer store for v2_stream sessions (single writer).
 import { markChatUnavailable, clearUnavailableChat } from './unavailable-chat';
@@ -1114,6 +1114,9 @@ function sameCheckout(a: CheckoutSnapshot, b: CheckoutSnapshot) {
  * A place picked by hand clears both.
  */
 let _keptPlace: 'unjudged' | null = null;
+// A reload's typed draft saved in a project: its send and upload wait for init
+// to put that place back, or they would go out with none (keptDraftRestore).
+let _bootKeptRestore: { generation: number; restored: Promise<void> } | null = null;
 function noteKeptPlace(kept: boolean) {
 	_keptPlace = kept && !_state.sessionId && !!(_state.project || _state.projectV2Id) ? 'unjudged' : null;
 	// No New Chat draft came back: a refusal left behind has nothing to hold.
@@ -1206,11 +1209,22 @@ export const activeSession = {
 	subscribe: _subscribe,
 
 	init: async (options?: { deepLinkSessionId?: string | null }) => {
-		await sessionInitModule.init(options);
-		// A reload's typed draft keeps the place it was typed in (applyComposerDefaults);
-		// a place picked by hand while boot loaded needs no check.
-		noteKeptPlace(hasComposerDraft(readDraft(null) ?? '') && !hasBootProjectPick(getInitGeneration()));
-		activeSession.applyComposerDefaults();
+		// Seen before the first await (the init call bumps the generation synchronously).
+		const holdsKept = hasComposerDraft(readDraft(null) ?? '') && tabComposeHasProject();
+		let restored = () => {};
+		const loading = sessionInitModule.init(options);
+		const hold = holdsKept ? { generation: getInitGeneration(), restored: new Promise<void>(resolve => { restored = resolve; }) } : null;
+		_bootKeptRestore = hold;
+		try {
+			await loading;
+			// A reload's typed draft keeps the place it was typed in (applyComposerDefaults);
+			// a place picked by hand while boot loaded needs no check.
+			noteKeptPlace(hasComposerDraft(readDraft(null) ?? '') && !hasBootProjectPick(getInitGeneration()));
+			activeSession.applyComposerDefaults();
+		} finally {
+			if (_bootKeptRestore === hold) _bootKeptRestore = null;
+			restored();
+		}
 	},
 	destroy: sessionInitModule.destroy,
 	resetForAccountChange() {
@@ -1252,6 +1266,12 @@ export const activeSession = {
 	/** A kept draft's place still waits on the catalog's verdict, or on the user's pick after the project was gone. */
 	get keptDraftPlace(): 'unjudged' | 'needsPick' | null {
 		return _state.sessionId ? null : newChatDraftNeedsPick() ? 'needsPick' : _keptPlace;
+	},
+
+	/** Settles once boot has put a reload's draft back in its saved project (null when nothing waits). */
+	get keptDraftRestore(): Promise<void> | null {
+		const hold = _bootKeptRestore;
+		return hold && hold.generation === getInitGeneration() && !_state.sessionId ? hold.restored : null;
 	},
 
 	/**
@@ -1555,7 +1575,7 @@ export const activeSession = {
 		// fix-up clearing a deleted project is not a choice.
 		if (projectId || nextV2 || (user && !_state.sessionId)) composerPreferences.set('project', {projectId, projectV2Id:nextV2});
 		// A place picked by hand ("No project" included) answers a kept draft's check.
-		if (user && !_state.sessionId) { _keptPlace = null; markNewChatDraftNeedsPick(false); }
+		if (user && !_state.sessionId) { _keptPlace = null; _bootKeptRestore = null; markNewChatDraftNeedsPick(false); }
 		// On a new session the project decides its kind (#371 step 4): picking
 		// one makes it a project session, clearing it makes it one without.
 		const nextMode: SessionMode = _state.sessionId ? _state.mode : (projectId || nextV2 ? 'code' : 'chat');
