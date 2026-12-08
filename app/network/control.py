@@ -79,6 +79,10 @@ class UnknownControlAction(LookupError):
 class ControlRefused(RuntimeError):
     """The owner answered with an error (4xx)."""
 
+    # That answer's HTTP status; None for a refusal raised here (no route
+    # qualifies, an incapable owner) rather than answered by the owner.
+    status: Optional[int] = None
+
 
 class InsecureRoute(ControlRefused):
     """A request that must not travel in the clear has no HTTPS route to the peer."""
@@ -210,7 +214,9 @@ def _refusal(exc: "transport.PeerError") -> Exception:
     """The owner answered the action itself with an error."""
     message = str(exc)
     if message.startswith("HTTP 4"):
-        return ControlRefused(message.split(" ", 2)[-1] if " " in message else message)
+        refused = ControlRefused(message.split(" ", 2)[-1] if " " in message else message)
+        refused.status = exc.status
+        return refused
     # A server error can come after the handler did its work.
     return MaybeApplied(message)
 

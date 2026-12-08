@@ -288,16 +288,16 @@ async def list_cluster_projects(
                     async with deadline:
                         ids = await network_git.catalog(install["id"])
                     return [{"project_id": pid, "runner_id": install["id"]} for pid in ids]
-                except control.ControlRefused as exc:
-                    # The owner answered with a refusal (an older worker without
-                    # this action): a lasting answer, not a gap in the list.
-                    control.log_peer_read_failure(
-                        logger, exc, "Cannot read project catalog from worker %s", install["id"])
-                    return []
                 except Exception as exc:
-                    # No answer at all (the bound, an unreachable or dropped
-                    # peer): it may still own projects this list now omits.
-                    unanswered.append(install["id"])
+                    # Only an owner too old to have this action answers for its
+                    # projects: none to list, now or on the next read. It says so
+                    # with a 404, which git-catalog never answers otherwise. Any
+                    # other failure (the bound, an unreachable or dropped peer,
+                    # a 429 or 403 from a proxy) says nothing about what it owns,
+                    # so the list may omit its projects.
+                    unsupported = isinstance(exc, control.ControlRefused) and exc.status == 404
+                    if not unsupported:
+                        unanswered.append(install["id"])
                     control.log_peer_read_failure(
                         logger, exc, "Cannot read project catalog from worker %s", install["id"])
                     return []

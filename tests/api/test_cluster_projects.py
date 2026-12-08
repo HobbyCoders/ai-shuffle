@@ -265,7 +265,10 @@ def test_networked_catalog_bounds_a_silent_peer(client, mock_db, monkeypatch):
     async def catalog(runner_id):
         assert runner_id not in ("asleep", "pending"), "offline or unapproved owners are not asked"
         if runner_id == "down":
-            raise control.ControlRefused("Unknown control action: git-catalog")
+            # An older owner's answer: it has no git-catalog action (HTTP 404).
+            refused = control.ControlRefused("Unknown control action")
+            refused.status = 404
+            raise refused
         if runner_id == "silent":
             try:
                 await asyncio.Event().wait()  # never answers
@@ -295,7 +298,7 @@ def test_networked_catalog_bounds_a_silent_peer(client, mock_db, monkeypatch):
     assert [row["origin"] for row in rows] == [ORIGIN]
     assert [runner["install_id"] for runner in rows[0]["eligible"]] == ["owner-a", "owner-b"]
 
-    # The owner's refusal is an answer, not a gap, and an offline or unapproved
+    # An older owner's refusal is an answer, not a gap, and an offline or unapproved
     # owner is skipped without asking: the list stays complete.
     installs.pop()
     installs += [{"id": "asleep", "device_name": "asleep", "online": False, "approved": True},

@@ -129,7 +129,6 @@ def test_catalog_discovers_clone_less_viewer_project_from_owner(
     ("unreachable", True),  # no route answered at once
     ("dropped", True),      # dispatched, then the connection broke
     ("deadline", True),     # still online, never answered in the bound
-    ("refused", False),     # the owner answered: it has no such action
     ("empty", False),       # the owner answered: it has no projects
     ("rows", False),        # the owner answered with its projects
 ])
@@ -154,8 +153,6 @@ def test_catalog_is_incomplete_only_when_an_online_owner_does_not_answer(
             raise control.MaybeApplied("B dropped the connection")
         if outcome == "deadline":
             await asyncio.Event().wait()
-        if outcome == "refused":
-            raise control.ControlRefused("Unknown control action: git-catalog")
         return {"project_ids": [project["pv2"]["id"]] if outcome == "rows" else []}
 
     monkeypatch.setattr(control, "call", call)
@@ -198,6 +195,48 @@ def test_catalog_read_that_cannot_connect_is_incomplete(workers, monkeypatch, tm
         transport.note_contact(b.device_id)
         with TestClient(_cluster_app()) as client:
             assert client.get("/api/v1/cluster/projects").json() == {"projects": [], "incomplete": True}
+
+
+@pytest.mark.parametrize("answer, incomplete", [
+    ("legacy", False),  # the owner's own "Unknown control action" 404: it has no catalog
+    (429, True),        # a proxy before the owner throttled the read
+    (403, True),        # a proxy before the owner forbade it
+])
+def test_catalog_refusal_is_complete_only_from_an_owner_without_the_action(
+    workers, monkeypatch, tmp_path, answer, incomplete
+):
+    """An owner's refusal reaches the catalog through the real transport. Only
+    the unknown-action reply of an older owner says it owns nothing to list;
+    any other refused read says nothing, and the owner is never eligible."""
+    from app.network import control
+
+    a, b = _join_with_distinct_legacy_ids(workers, monkeypatch)
+    _seed_project(b, tmp_path)
+    from tests.core.network.harness import exchange
+    with b.active():
+        engine.scan_all()
+    exchange(b, a)
+    served = _serve_peer(monkeypatch, b)
+    if answer == "legacy":
+        # B's real endpoint, as a worker built before git-catalog existed.
+        monkeypatch.delitem(control._LAZY_HANDLERS, "git-catalog")
+    else:
+        owner = served.handler
+
+        def handler(request):
+            if request.url.path == "/api/v1/network/peer/control/git-catalog":
+                served.requests.append(("POST", request.url.path))
+                return httpx.Response(answer, json={"detail": "Refused by proxy"})
+            return owner(request)
+
+        monkeypatch.setattr(served, "handler", handler)
+    with a.active():
+        store.touch_member(b.device_id, endpoints=["http://peer.local:8000"])
+        transport.note_contact(b.device_id)
+        with TestClient(_cluster_app()) as client:
+            body = client.get("/api/v1/cluster/projects").json()
+    assert ("POST", "/api/v1/network/peer/control/git-catalog") in served.requests
+    assert body == {"projects": [], "incomplete": incomplete}
 
 
 def test_catalog_batch_matches_owner_eligibility(workers, monkeypatch, tmp_path):

@@ -503,6 +503,9 @@ class PeerError(RuntimeError):
     # (HTTP 530), or, from ``authenticate``, every address failed that way or
     # failed to connect. The snooze wake gate reads this as offline.
     worker_down = False
+    # The HTTP status the peer (or a proxy before it) answered with, when the
+    # failure was an error response; None for every other failure.
+    status: Optional[int] = None
 
 
 class PeerTokenRejected(PeerError):
@@ -546,9 +549,12 @@ class PeerStateUnavailable(PeerError):
 def _peer_error(status: int, detail: str) -> PeerError:
     message = f"HTTP {status} {detail}".strip()
     if status == 409 and "still receiving" in detail:
-        return PeerStateUnavailable(message)
+        error = PeerStateUnavailable(message)
+        error.status = status
+        return error
     error = PeerError(message)
     error.worker_down = status == TUNNEL_WORKER_DOWN_STATUS
+    error.status = status
     return error
 
 
