@@ -1015,20 +1015,15 @@ class TestExecuteRewindInvalidatesParseCache:
         from app.core import jsonl_parser
 
         sdk_sid = "sdk-session-cache"
-        # Warm the store-backed parse cache with a pre-rewind transcript, exactly
-        # as the turn-end reseed (pre_seed_parse_cache) would leave it.
+        # Warm the store-backed parse cache with a stamped pre-rewind transcript,
+        # the (messages, usage, (count, max_id)) entry a store read leaves behind.
         pre_rewind = [
             {"id": "m1", "role": "user", "type": "text", "content": "first"},
             {"id": "m2", "role": "assistant", "type": "text", "content": "reply"},
             {"id": "m3", "role": "user", "type": "text", "content": "SECOND (to be rewound away)"},
         ]
-        # pre_seed refuses to write an UNSTAMPED entry (it would be untrusted on
-        # read), so supply the (count, max_id) store version the reseed would
-        # resolve from the DB.
-        jsonl_parser.pre_seed_parse_cache(
-            sdk_sid, pre_rewind, {}, "/workspace",
-            store_version_loader=lambda _sid: (3, 42),
-        )
+        with jsonl_parser._store_parse_cache_lock:
+            jsonl_parser._store_parse_cache[sdk_sid] = (pre_rewind, {}, (3, 42))
 
         # Sanity: the cache is primed and would serve the pre-rewind transcript.
         with jsonl_parser._store_parse_cache_lock:
