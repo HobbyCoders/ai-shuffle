@@ -5,7 +5,7 @@
  * key it runs on, else the paid API its tools last billed. The account the
  * chat uses is tagged "in use" inside an open group.
  */
-import { render, cleanup, fireEvent } from '@testing-library/svelte';
+import { render, cleanup, fireEvent, screen } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ContextUsageBar from './ContextUsageBar.svelte';
 import { rateLimit, type ProviderUsageEntry, type ProviderUsageLinkEntry, type UsageSourceInfo } from '$lib/stores/rate-limit';
@@ -265,6 +265,23 @@ describe('usage groups', () => {
 		// The chat runs on Claude, so the collapsed API group shows it.
 		await fireEvent.click(apis.header);
 		expect(apis.summary()).toMatch(/^Claude/);
+	});
+
+	it('each group header announces its account count once, singular for one', async () => {
+		snapshot();
+		const container = await open();
+		const names: string[] = [];
+		screen.queryAllByRole('button', {
+			name: (name, el) => el.classList.contains('group-header') && names.push(name) > 0,
+		});
+		const subs = names.find((n) => n.startsWith('Subscriptions'));
+		const apis = names.find((n) => n.startsWith('API keys'));
+		expect(group(container, 'group:subscriptions').el.querySelectorAll('.group-count').length).toBe(1);
+		expect(subs).toMatch(/^Subscriptions 1 account(?!s)/);
+		expect(apis).toMatch(/^API keys 3 accounts/);
+		// The visible digit is not read a second time.
+		expect(subs!.match(/1/g)).toHaveLength(1);
+		expect(apis!.match(/3/g)).toHaveLength(1);
 	});
 
 	it('a chat on an API key shows that key, not a tool account, and no plan', async () => {
