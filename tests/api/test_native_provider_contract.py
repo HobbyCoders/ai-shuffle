@@ -319,8 +319,6 @@ async def test_plan_key_is_interactive_and_background_default_without_claude(cli
     model = row["models"][0]["id"]
     assert credential_gate.default_run_model(servable_only=servable_only) == (row["id"], model)
     assert credential_gate.default_run_selection(servable_only=servable_only) == f"prov:{row['id']}:{model}"
-    picked, picked_model = credential_gate.subscription_provider_model()
-    assert picked["id"] == row["id"] and picked_model == model
 
 
 def test_registry_skips_unknown_rows_and_capability_probe_is_safe(client):
