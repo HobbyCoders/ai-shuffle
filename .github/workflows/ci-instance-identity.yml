@@ -38,6 +38,10 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
+      # Standard library only: a stale reducer fails here, naming the rebuild
+      # command, instead of in the projection step after the installs.
+      - name: Check the transcript reducer matches its sources
+        run: python -m scripts.ci.transcript_reducer_preflight
       - name: Install isolated identity test dependencies
         # Requirement files contain extras and cannot be used as pip constraints.
         # Select the existing pins rather than duplicating them in this workflow.

@@ -113,6 +113,11 @@ jobs:
             requirements-voice.lock
             fluid/pyproject.toml
 
+      # Standard library only: a reducer source edited without the rebuild
+      # fails here in seconds, naming the command, before the install.
+      - name: Check the transcript reducer matches its sources
+        run: python -m scripts.ci.transcript_reducer_preflight
+
       - name: Install dependencies
         # The fluid harness (fluid/) must be importable or tests/core's fluid
         # modules fail at COLLECTION, aborting the whole run before any test
@@ -273,6 +278,10 @@ jobs:
             requirements*.txt
             requirements-voice.lock
             fluid/pyproject.toml
+
+      # Same reducer preflight as backend-shard, before the install.
+      - name: Check the transcript reducer matches its sources
+        run: python -m scripts.ci.transcript_reducer_preflight
 
       - name: Install dependencies
         # The fluid harness (fluid/) must be importable or tests/core's fluid

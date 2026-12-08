@@ -427,7 +427,10 @@ the producer, and these tables are not replicated.
 Run `npm run transcript:build` in `frontend/` after editing the shared reducer,
 its transitive helpers, the private Node entry point or canonical Python replay
 helpers. Commit the generated `app/core/transcript_views/reducer.cjs` and
-`manifest.json`; the frontend bundle test rejects stale output in CI. The runtime
+`manifest.json`; the frontend bundle test rejects stale output in CI. Before
+installing dependencies, the backend shard, backend-contracts and Windows
+identity jobs run `python -m scripts.ci.transcript_reducer_preflight`, the
+runtime hash check alone, and fail with that rebuild command. The runtime
 checks artifact and canonical-source hashes, uses a credential-free child
 environment, and bounds IPC size, heap, deadlines, carry and each work quantum.
 
