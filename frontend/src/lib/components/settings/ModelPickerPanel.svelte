@@ -97,6 +97,12 @@
 		sheet?: boolean;
 		/** With `sheet`: the element that scrolls the panel. */
 		scrollRoot?: HTMLElement | null;
+		/**
+		 * The options come from the caller's own, already loaded catalog (a
+		 * voice or media list), not the chat model registry, so the registry's
+		 * loading or failed state says nothing about why the list is empty.
+		 */
+		catalogReady?: boolean;
 	}
 
 	let {
@@ -116,7 +122,8 @@
 		onRequestClose,
 		focusSearchOnOpen = false,
 		sheet = false,
-		scrollRoot = null
+		scrollRoot = null,
+		catalogReady = false
 	}: Props = $props();
 
 	let query = $state('');
@@ -146,7 +153,7 @@
 
 	const isSearching = $derived(query.trim().length > 0);
 	// An empty list before the catalog arrives is not an empty catalog.
-	const catalogState = $derived(registryLoadState());
+	const catalogState = $derived(catalogReady ? 'ready' : registryLoadState());
 
 	// Favorites that actually exist in this panel's catalog (a pin made in the
 	// chat dock for a provider this scoped picker can't offer is simply skipped).

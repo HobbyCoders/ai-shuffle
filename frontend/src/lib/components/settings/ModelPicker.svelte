@@ -307,6 +307,7 @@
 				{trailingRows}
 				onRequestClose={() => close(true)}
 				focusSearchOnOpen
+				catalogReady={!!catalogOverride}
 			/>
 		</div>
 	{/if}
