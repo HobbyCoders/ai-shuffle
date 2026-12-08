@@ -573,14 +573,14 @@ async def _cancel_worker_prompts(record: WorkerRecord) -> None:
     The parent id comes off the record rather than the approval-route registry:
     routes are never unregistered, so they identify no rows.
 
-    Off-loop (``to_thread``) because this is DB work on the ``_finalize`` hot
-    path, and best-effort like every other teardown leg.
+    The DB work runs off-loop (``to_thread``) because this is the
+    ``_finalize`` hot path; the open cards on the parent close too. Best-effort
+    like every other teardown leg.
     """
     try:
         from app.core import provider_agent_approvals
 
-        await asyncio.to_thread(
-            provider_agent_approvals.cancel_worker_prompts,
+        await provider_agent_approvals.dismiss_worker_prompts(
             record.worker_session_id,
             record.parent_session_id,
         )

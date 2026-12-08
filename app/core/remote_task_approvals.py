@@ -692,14 +692,17 @@ def _proxy_rows(root_session_id: str, worker_session_id: Optional[str] = None,
     return rows
 
 
-def _cancel_rows(root_session_id: str, rows: List[Dict[str, Any]]) -> int:
-    from app.core import interaction_wait
-    from app.db import interactions
+async def _dismiss_proxies(root_session_id: str, worker_session_id: str,
+                           approval_id: Optional[str] = None) -> int:
+    """Cancel a child's proxy prompts (one, given ``approval_id``) and close
+    their cards on the root's screens. Never raises."""
+    from app.core import provider_agent_approvals as approvals
 
-    cancelled = sum(1 for row in rows if interactions.cancel_interaction(row["id"]))
-    if cancelled:
-        interaction_wait.notify_changed(root_session_id)
-    return cancelled
+    def proxy(row: Dict[str, Any]) -> bool:
+        tagged = ((row.get("payload") or {}).get("provider_agent") or {}).get("remote_approval_id")
+        return bool(tagged) and approval_id in (None, tagged)
+
+    return await approvals.dismiss_worker_prompts(worker_session_id, root_session_id, proxy)
 
 
 async def handle_task_approval(body: Dict[str, Any], from_device: str) -> Dict[str, Any]:
@@ -710,9 +713,8 @@ async def handle_task_approval(body: Dict[str, Any], from_device: str) -> Dict[s
     request = await run_sync(accept_request, body, from_device)
     if body.get("op") == "withdraw":
         _note(_WITHDRAWN, request.approval_id)
-        rows = await run_sync(_proxy_rows, request.root_session_id, request.worker_session_id,
-                              request.approval_id)
-        return {"withdrawn": await run_sync(_cancel_rows, request.root_session_id, rows)}
+        return {"withdrawn": await _dismiss_proxies(
+            request.root_session_id, request.worker_session_id, request.approval_id)}
     await task_registry.ensure_hydrated(request.root_session_id)
     if not await run_sync(_still_running, request):
         raise PermissionError("This subagent is no longer running here (stopped or finished), "
@@ -782,13 +784,9 @@ async def restore_proxies(*, report_status: bool = False) -> int | ProxyRestorat
     return ProxyRestoration(restored, complete) if report_status else restored
 
 
-def drop_proxies(root_session_id: str, worker_session_id: str) -> int:
-    """Withdraw a finished child's leftover proxy prompts. Blocking; never raises."""
-    try:
-        return _cancel_rows(root_session_id, _proxy_rows(root_session_id, worker_session_id))
-    except Exception:  # noqa: BLE001 — their own TTL clears them otherwise
-        logger.debug("remote approvals: could not drop prompts of %s", worker_session_id, exc_info=True)
-        return 0
+async def drop_proxies(root_session_id: str, worker_session_id: str) -> int:
+    """Withdraw a finished child's leftover proxy prompts. Never raises."""
+    return await _dismiss_proxies(root_session_id, worker_session_id)
 
 
 def reset() -> None:

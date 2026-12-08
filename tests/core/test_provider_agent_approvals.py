@@ -463,11 +463,12 @@ class TestDeliveryToParent:
 # Killing a worker sweeps ITS prompts off the parent (and nothing else)
 # ---------------------------------------------------------------------------
 
-def _raise_worker_prompt(worker_session_id, request_id):
-    """A pending permission row on the PARENT, tagged with a worker — the exact
-    shape ``redirect_kwargs`` + ``_build_permission_payload`` persist."""
+def _raise_worker_prompt(worker_session_id, request_id, session_id=PARENT, **tag):
+    """A pending permission row on the PARENT (or ``session_id``), tagged with
+    a worker — the exact shape ``redirect_kwargs`` + ``_build_permission_payload``
+    persist. ``tag`` adds to the ``provider_agent`` tag (a remote proxy's id)."""
     return interactions.create_interaction(
-        PARENT,
+        session_id,
         "permission",
         {
             "request_id": request_id,
@@ -476,8 +477,9 @@ def _raise_worker_prompt(worker_session_id, request_id):
             "tool_input": {"command": "ls"},
             "provider_agent": {
                 "worker_session_id": worker_session_id,
-                "parent_session_id": PARENT,
+                "parent_session_id": session_id,
                 "label": "reviewer",
+                **tag,
             },
         },
         300,
@@ -538,6 +540,231 @@ class TestCancelWorkerPrompts:
 
         monkeypatch.setattr(interactions, "get_pending_interactions", _boom)
         assert approvals.cancel_worker_prompts(WORKER_A, PARENT) == 0
+
+
+class TestDismissWorkerPrompts:
+    """Cancelling the rows is not enough: the parent's open card for a stopped
+    worker must close too, on every device, without a reload."""
+
+    @pytest.fixture
+    def ui(self, monkeypatch):
+        from app.core import interaction_events
+        from app.core import sync_engine as se
+        from app.core import user_question_handler
+
+        legs = {
+            "socket": AsyncMock(), "fanout": AsyncMock(),
+            "expired": AsyncMock(), "attention": AsyncMock(),
+        }
+        monkeypatch.setattr(se.sync_engine, "broadcast_user_permission", legs["fanout"])
+        monkeypatch.setattr(interaction_events, "emit_interaction_expired", legs["expired"])
+        monkeypatch.setattr(user_question_handler, "publish_session_attention", legs["attention"])
+        return legs
+
+    async def test_the_parents_cards_close_for_the_stopped_worker_only(
+        self, mock_db, monkeypatch, ui
+    ):
+        monkeypatch.setattr(
+            approvals, "_parent_refs",
+            lambda sid: {"broadcast_func": ui["socket"], "user_id": "user-1"},
+        )
+        mine_1 = _raise_worker_prompt(WORKER_A, "r-a1")
+        mine_2 = _raise_worker_prompt(WORKER_A, "r-a2")
+        sibling = _raise_worker_prompt(WORKER_B, "r-b1")
+
+        assert await approvals.dismiss_worker_prompts(WORKER_A, PARENT) == 2
+
+        frame = {
+            "type": "permission_queue_update",
+            "session_id": PARENT,
+            "resolved_ids": ["r-a1", "r-a2"],
+            "remaining_count": 1,
+        }
+        ui["socket"].assert_awaited_once_with(frame)
+        ui["fanout"].assert_awaited_once_with("user-1", frame)
+        expired = sorted(c.args for c in ui["expired"].await_args_list)
+        assert expired == sorted([
+            (PARENT, mine_1["id"], "r-a1", "cancelled"),
+            (PARENT, mine_2["id"], "r-a2", "cancelled"),
+        ])
+        ui["attention"].assert_awaited_once_with(PARENT)
+        assert _state(sibling["id"]) == "pending"
+
+    async def test_an_unpooled_parent_still_reaches_the_owners_devices(
+        self, mock_db, monkeypatch, ui
+    ):
+        monkeypatch.setattr(approvals, "_parent_refs", lambda sid: {})
+        monkeypatch.setattr(
+            ph.permission_handler, "_resolve_user_id", AsyncMock(return_value="user-1"),
+        )
+        _raise_worker_prompt(WORKER_A, "r-a1")
+
+        assert await approvals.dismiss_worker_prompts(WORKER_A, PARENT) == 1
+
+        ui["fanout"].assert_awaited_once()
+        assert ui["fanout"].await_args.args[0] == "user-1"
+        assert ui["fanout"].await_args.args[1]["resolved_ids"] == ["r-a1"]
+
+    async def test_nothing_to_cancel_sends_nothing(self, mock_db, monkeypatch, ui):
+        monkeypatch.setattr(
+            approvals, "_parent_refs",
+            lambda sid: {"broadcast_func": ui["socket"], "user_id": "user-1"},
+        )
+        _raise_worker_prompt(WORKER_B, "r-b1")
+
+        assert await approvals.dismiss_worker_prompts(WORKER_A, PARENT) == 0
+
+        ui["socket"].assert_not_awaited()
+        ui["fanout"].assert_not_awaited()
+        ui["expired"].assert_not_awaited()
+
+    async def test_an_answer_that_wins_the_race_sends_no_dismissal(
+        self, mock_db, monkeypatch, ui
+    ):
+        """The owner answers between the pending read and the cancel: the
+        guarded cancel loses, and that row's card is not closed under them."""
+        monkeypatch.setattr(
+            approvals, "_parent_refs",
+            lambda sid: {"broadcast_func": ui["socket"], "user_id": "user-1"},
+        )
+        answered = _raise_worker_prompt(WORKER_A, "r-a1")
+        cancelled = _raise_worker_prompt(WORKER_A, "r-a2")
+        real_cancel = interactions.cancel_interaction
+
+        def _answer_first(interaction_id, **kw):
+            if interaction_id == answered["id"]:
+                assert interactions.answer_interaction(interaction_id, {"decision": "allow"})
+            return real_cancel(interaction_id, **kw)
+
+        monkeypatch.setattr(interactions, "cancel_interaction", _answer_first)
+
+        assert await approvals.dismiss_worker_prompts(WORKER_A, PARENT) == 1
+
+        assert _state(answered["id"]) == "answered"
+        assert ui["socket"].await_args.args[0]["resolved_ids"] == ["r-a2"]
+        assert [c.args for c in ui["expired"].await_args_list] == [
+            (PARENT, cancelled["id"], "r-a2", "cancelled"),
+        ]
+
+    async def test_the_only_row_answered_first_sends_nothing(
+        self, mock_db, monkeypatch, ui
+    ):
+        monkeypatch.setattr(
+            approvals, "_parent_refs",
+            lambda sid: {"broadcast_func": ui["socket"], "user_id": "user-1"},
+        )
+        _raise_worker_prompt(WORKER_A, "r-a1")
+        real_cancel = interactions.cancel_interaction
+
+        def _answer_first(interaction_id, **kw):
+            assert interactions.answer_interaction(interaction_id, {"decision": "deny"})
+            return real_cancel(interaction_id, **kw)
+
+        monkeypatch.setattr(interactions, "cancel_interaction", _answer_first)
+
+        assert await approvals.dismiss_worker_prompts(WORKER_A, PARENT) == 0
+        ui["socket"].assert_not_awaited()
+        ui["fanout"].assert_not_awaited()
+        ui["expired"].assert_not_awaited()
+
+    async def test_a_prompt_sent_up_to_the_assistants_home_chat_closes_there(
+        self, mock_db, monkeypatch, ui
+    ):
+        """In a chat the assistant started, a Task's prompt is held by the
+        assistant's home chat: it is swept and closed on that chat too."""
+        from app.core import session_orchestration
+
+        home = "assistant-home"
+        sockets = {PARENT: AsyncMock(), home: AsyncMock()}
+        monkeypatch.setattr(
+            approvals, "_parent_refs",
+            lambda sid: {"broadcast_func": sockets[sid], "user_id": "user-1"},
+        )
+        monkeypatch.setattr(
+            session_orchestration, "started_by_owner",
+            lambda sid: home if sid == PARENT else None,
+        )
+        on_parent = _raise_worker_prompt(WORKER_A, "r-a1")
+        on_home = _raise_worker_prompt(WORKER_A, "r-a2", session_id=home)
+        sibling = _raise_worker_prompt(WORKER_B, "r-b1", session_id=home)
+
+        assert await approvals.dismiss_worker_prompts(WORKER_A, PARENT) == 2
+
+        assert _state(on_parent["id"]) == _state(on_home["id"]) == "cancelled"
+        assert _state(sibling["id"]) == "pending"
+        sockets[PARENT].assert_awaited_once_with({
+            "type": "permission_queue_update", "session_id": PARENT,
+            "resolved_ids": ["r-a1"], "remaining_count": 0,
+        })
+        sockets[home].assert_awaited_once_with({
+            "type": "permission_queue_update", "session_id": home,
+            "resolved_ids": ["r-a2"], "remaining_count": 1,
+        })
+        assert sorted(c.args for c in ui["expired"].await_args_list) == sorted([
+            (PARENT, on_parent["id"], "r-a1", "cancelled"),
+            (home, on_home["id"], "r-a2", "cancelled"),
+        ])
+
+    async def test_a_home_chat_snoozed_after_the_prompt_still_has_it_closed(
+        self, mock_db, monkeypatch, ui
+    ):
+        """Real rows: the assistant's home started the launching chat, the
+        Task's prompt went up to the home, then the home was snoozed. New
+        prompts no longer route there, but the held one is still dismissed."""
+        from app.core import session_orchestration
+        from app.db import database, sessions, turns
+
+        home = "assistant-home"
+        database.create_profile("agent", "Agent", None, {"model": "sonnet"})
+        monkeypatch.setattr(session_orchestration, "_principal", lambda sid: None)
+        monkeypatch.setattr(
+            approvals, "_parent_refs",
+            lambda sid: {"broadcast_func": ui["socket"], "user_id": "user-1"},
+        )
+        for sid in (home, PARENT):
+            sessions.create_session(sid, "agent", title=sid, is_active=True,
+                                    model="sonnet", permission_mode="default")
+        turns.enqueue_turn(
+            PARENT, "orchestration", prompt="work", profile_id="agent",
+            payload={"orchestration_sender": home},
+            command_id="orchestration:start:" + "a" * 64,
+        )
+        on_home = _raise_worker_prompt(WORKER_A, "r-a1", session_id=home)
+        sessions.set_session_active(home, False, snoozed_until="2099-01-01T00:00:00+00:00")
+        assert session_orchestration.approval_starter(PARENT) is None
+
+        assert await approvals.dismiss_worker_prompts(WORKER_A, PARENT) == 1
+
+        assert _state(on_home["id"]) == "cancelled"
+        assert [c.args for c in ui["expired"].await_args_list] == [
+            (home, on_home["id"], "r-a1", "cancelled"),
+        ]
+
+    async def test_a_remote_withdrawal_closes_only_its_own_proxy_card(
+        self, mock_db, monkeypatch, ui
+    ):
+        """A single withdrawal keeps its approval-id filter; a finished child's
+        report drops the rest of its proxies — each closing the cards."""
+        from app.core import remote_task_approvals as relay
+
+        monkeypatch.setattr(
+            approvals, "_parent_refs",
+            lambda sid: {"broadcast_func": ui["socket"], "user_id": "user-1"},
+        )
+        withdrawn = _raise_worker_prompt(WORKER_A, "r-x", remote_approval_id="x" * 32)
+        other = _raise_worker_prompt(WORKER_A, "r-y", remote_approval_id="y" * 32)
+        local = _raise_worker_prompt(WORKER_A, "r-local")
+
+        assert await relay._dismiss_proxies(PARENT, WORKER_A, "x" * 32) == 1
+        assert _state(withdrawn["id"]) == "cancelled"
+        assert _state(other["id"]) == "pending"
+        ui["socket"].assert_awaited_once()
+        assert ui["socket"].await_args.args[0]["resolved_ids"] == ["r-x"]
+
+        assert await relay.drop_proxies(PARENT, WORKER_A) == 1
+        assert _state(other["id"]) == "cancelled"
+        assert _state(local["id"]) == "pending"
+        assert ui["socket"].await_args.args[0]["resolved_ids"] == ["r-y"]
 
 
 def approvals_wait_module():
