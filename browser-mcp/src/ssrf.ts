@@ -241,11 +241,6 @@ export function normalizeIp(ip: string): string {
   return ip.trim();
 }
 
-/** True when `host` is an IP literal (after bracket/zone stripping). */
-export function isIpLiteral(host: string): boolean {
-  return parseIp(normalizeHost(host)) !== null;
-}
-
 // ---------------------------------------------------------------------------
 // CIDR parsing + matching
 // ---------------------------------------------------------------------------

@@ -54,7 +54,6 @@ from __future__ import annotations
 import json
 import socket
 import threading
-import time
 from collections import deque
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -579,7 +578,6 @@ class FakeProviderServer:
         self.on_reply = on_reply
         self.exhausted = 0
         self._stopping = threading.Event()
-        self._arrived = threading.Condition(self._lock)
         self.script(*replies)
         self._httpd = _Server((host, port), _Handler)
         self._httpd.owner = self
@@ -640,20 +638,8 @@ class FakeProviderServer:
             return self.fallback
 
     def _record(self, recorded: Recorded) -> None:
-        with self._arrived:
+        with self._lock:
             self.requests.append(recorded)
-            self._arrived.notify_all()
-
-    def wait_requests(self, count: int, timeout: float = 5.0) -> bool:
-        """Block (thread-side) until ``count`` requests arrived."""
-        deadline = time.monotonic() + timeout
-        with self._arrived:
-            while len(self.requests) < count:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    return False
-                self._arrived.wait(remaining)
-        return True
 
     @property
     def pending(self) -> int:
