@@ -1020,6 +1020,22 @@ async def test_partial_streaming_dedupe() -> None:
         await loop.aclose()
 
 
+class _BatchingStore(MemoryStore):
+    """Records which store hook each event reached; batches nothing itself."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.streamed: list[int] = []
+        self.flushes = 0
+
+    async def append_stream_event(self, session_id, event) -> None:
+        self.streamed.append(event.seq)
+        await self.append_event(session_id, event)
+
+    async def flush_events(self, session_id) -> None:
+        self.flushes += 1
+
+
 # ─── Bundled MCP server ──────────────────────────────────────────────────────
 
 

@@ -23,6 +23,28 @@ from app.api.common import check_project_access
 router = APIRouter(prefix="/api/v1/hooks", tags=["Hooks"])
 
 
+def _require_project(project_id: str) -> dict:
+    """The project row, or 404. Blocking: call inside a ``run_sync`` hop."""
+    project = database.get_project(project_id)
+    if not project:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Project not found: {project_id}"
+        )
+    return project
+
+
+def _require_hook(hook_id: str) -> dict:
+    """The hook row, or 404. Blocking: call inside a ``run_sync`` hop."""
+    hook = database.get_hook(hook_id)
+    if not hook:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Hook not found: {hook_id}"
+        )
+    return hook
+
+
 def _validate_hook_data(hook_data: HookCreate | HookUpdate, is_create: bool = False) -> None:
     """Validate hook data"""
     if isinstance(hook_data, HookUpdate) and hook_data.clear_secret and hook_data.secret and hook_data.secret.strip():
@@ -113,13 +135,7 @@ async def get_project_hooks(
     check_project_access(request, project_id)
 
     def _load():
-        # Verify project exists
-        project = database.get_project(project_id)
-        if not project:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Project not found: {project_id}"
-            )
+        _require_project(project_id)
 
         return database.get_all_hooks_for_project(project_id)
 
@@ -142,13 +158,7 @@ async def create_project_hook(
         read-decide-write: split across hops, a project deleted in between
         would leave the insert pointing at a vanished project.
         """
-        # Verify project exists
-        project = database.get_project(project_id)
-        if not project:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Project not found: {project_id}"
-            )
+        _require_project(project_id)
 
         _validate_hook_data(hook_data, is_create=True)
 
@@ -181,12 +191,7 @@ async def get_hook(
     token: str = Depends(require_admin)
 ):
     """Get a hook by ID"""
-    hook = await run_sync(database.get_hook, hook_id)
-    if not hook:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Hook not found: {hook_id}"
-        )
+    hook = await run_sync(_require_hook, hook_id)
 
     # Only check project access for project-scoped hooks
     if hook.get("project_id"):
@@ -211,12 +216,7 @@ async def update_hook(
         read from the write would let a concurrent delete/re-scope land in
         between.
         """
-        existing = database.get_hook(hook_id)
-        if not existing:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Hook not found: {hook_id}"
-            )
+        existing = _require_hook(hook_id)
 
         if existing.get("project_id"):
             check_project_access(request, existing["project_id"])
@@ -249,12 +249,7 @@ async def delete_hook(
 
     def _delete():
         """read -> authorise -> delete, in ONE hop (see update_hook)."""
-        existing = database.get_hook(hook_id)
-        if not existing:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Hook not found: {hook_id}"
-            )
+        existing = _require_hook(hook_id)
 
         if existing.get("project_id"):
             check_project_access(request, existing["project_id"])
@@ -275,12 +270,7 @@ async def test_hook(
     token: str = Depends(require_admin)
 ):
     """Test a hook with sample event data"""
-    hook = await run_sync(database.get_hook, hook_id)
-    if not hook:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Hook not found: {hook_id}"
-        )
+    hook = await run_sync(_require_hook, hook_id)
 
     if hook.get("project_id"):
         check_project_access(request, hook["project_id"])

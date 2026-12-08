@@ -1,7 +1,16 @@
 """Store-side transcript pagination, parse-time screenshot substitution.
 
-Proved here: the unwindowed store parse still returns the whole transcript,
-and the store's window loader reads only the rows of the window it returns.
+Three things are proved here, in order of how badly they would hurt if wrong:
+
+1. **Equivalence.** A windowed read returns the same messages, in the same
+   order, that slicing a FULL read at the same entry range returns — including
+   across the window's edges, where a ``tool_result`` has to find the
+   ``tool_use`` card of an entry outside the window.
+2. **Cache separation.** A windowed result is never written to, or served from,
+   the full-transcript cache entry, and vice versa. Getting this wrong shows a
+   user a page of their session where the whole session should be.
+3. **The default is untouched.** No pagination arguments means the exact SQL
+   and the exact transcript the store served before any of this existed.
 
 Plus: a screenshot whose bytes are NOT in the artifact store still renders
 inline, so nothing can disappear from a transcript.
@@ -14,6 +23,7 @@ is what makes the window arithmetic testable at all.
 from __future__ import annotations
 
 import base64
+import re
 from contextlib import contextmanager
 from typing import Any, List, Optional
 
@@ -139,6 +149,42 @@ def _text_transcript(n_turns: int) -> List[dict]:
     return out
 
 
+def _tool_pair(i: int) -> List[dict]:
+    """An assistant tool_use entry followed by its tool_result entry."""
+    tool_id = f"toolu-{i}"
+    return [
+        {
+            "type": "assistant",
+            "uuid": f"t-{i}",
+            "timestamp": f"2024-01-02T00:{i:02d}:00Z",
+            "message": {
+                "role": "assistant",
+                "model": "claude-x",
+                "content": [{
+                    "type": "tool_use",
+                    "id": tool_id,
+                    "name": "Bash",
+                    "input": {"command": f"echo {i}"},
+                }],
+                "usage": {"input_tokens": 3, "output_tokens": 1},
+            },
+        },
+        {
+            "type": "user",
+            "uuid": f"r-{i}",
+            "timestamp": f"2024-01-02T00:{i:02d}:05Z",
+            "message": {
+                "role": "user",
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": tool_id,
+                    "content": f"out {i}",
+                }],
+            },
+        },
+    ]
+
+
 def _full_loader(entries):
     def _loader(session_id: str, subpath: Optional[str] = None):
         return list(entries) if subpath is None else []
@@ -149,6 +195,41 @@ def _version_loader(entries):
     def _loader(session_id: str):
         return (len(entries), len(entries))
     return _loader
+
+
+def _slice_of_full_parse(entries, start: int, end: int):
+    """The messages a FULL parse produces for entries[start:end]."""
+    boundaries: List[int] = []
+    messages, _usage = jp._transform_entries(
+        list(entries), "sess-window", "/workspace",
+        entry_message_boundaries=boundaries,
+    )
+    lo = jp._boundary(boundaries, start, len(messages))
+    hi = jp._boundary(boundaries, end, len(messages))
+    return messages[lo:hi]
+
+
+_COUNTER_ID = re.compile(r"^(text|thinking)-(?P<uuid>.+)-\d+$")
+
+
+def _identity(msg: dict) -> dict:
+    """A message with its parse-order-dependent id suffix normalised away.
+
+    ``text-<uuid>-<n>`` embeds the transform's running counter, which by
+    construction counts the whole transcript in a full parse and only the window
+    in a windowed one. Everything else — uuid, role, type, content, tool merges,
+    metadata, ordering — must match exactly, and that is what the comparison
+    below checks.
+    """
+    out = dict(msg)
+    m = _COUNTER_ID.match(str(out.get("id", "")))
+    if m:
+        out["id"] = f"<counter>-{m.group('uuid')}"
+    return out
+
+
+def _identities(msgs):
+    return [_identity(m) for m in msgs]
 
 
 def setup_function(_f):
@@ -217,7 +298,258 @@ def test_window_supports_subagent_subpaths(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# 3. Screenshots resolved at parse time
+# 3. Equivalence: a window == the same slice of a full parse
+# ---------------------------------------------------------------------------
+
+
+def _window_loader_over(entries):
+    """A window loader backed by the real store helper and the fake table."""
+    def _loader(session_id, subpath=None, *, limit, before_seq=None, context=None):
+        return pss._load_entries_window_by_session_id_sync(
+            session_id, subpath, limit=limit, before_seq=before_seq, context=context
+        )
+    return _loader
+
+
+def test_every_page_matches_the_same_slice_of_the_full_parse(monkeypatch):
+    """Walk a multi-page transcript backwards; each page equals its slice."""
+    entries = _text_transcript(30)  # 60 entries, 60 messages
+    _install_fake_db(monkeypatch, entries)
+    loader = _window_loader_over(entries)
+
+    cursor = None
+    seen_pages = 0
+    covered: List[dict] = []
+    while True:
+        messages, usage, pagination = jp.parse_session_window_from_store(
+            "sess-window", "/workspace", loader,
+            _full_loader(entries),
+            limit=13, before_seq=cursor,
+            store_version_loader=_version_loader(entries),
+        )
+        expected = _slice_of_full_parse(
+            entries, pagination["first_seq"] or 0, (pagination["last_seq"] or -1) + 1
+        )
+        assert _identities(messages) == _identities(expected)
+        assert usage["windowed"] is True
+        covered = list(messages) + covered
+        seen_pages += 1
+        if not pagination["has_more"]:
+            break
+        cursor = pagination["next_before_seq"]
+        assert seen_pages < 20, "cursor is not walking backwards"
+
+    assert seen_pages == 5  # 60 entries / 13 per page
+    full, _ = jp.parse_session_history_from_store(
+        "sess-window", "/workspace", _full_loader(entries),
+        store_version_loader=_version_loader(entries),
+    )
+    assert _identities(covered) == _identities(full)
+
+
+def test_tool_result_whose_tool_use_is_outside_the_window_still_merges(monkeypatch):
+    """The boundary case the merge context exists for.
+
+    Without context, the tool_result at the start of the window cannot find its
+    tool_use card and the transform emits a free-standing ``tool_result``
+    message that a full parse never produces.
+    """
+    entries: List[dict] = []
+    for i in range(12):
+        entries.extend(_tool_pair(i))
+    _install_fake_db(monkeypatch, entries)
+
+    # Window starts on a tool_RESULT entry (odd index), so its tool_use is out.
+    messages, _usage, pagination = jp.parse_session_window_from_store(
+        "sess-window", "/workspace", _window_loader_over(entries),
+        _full_loader(entries),
+        limit=7, before_seq=16,
+        store_version_loader=_version_loader(entries),
+    )
+    assert pagination["first_seq"] == 9  # a tool_result entry
+
+    expected = _slice_of_full_parse(entries, 9, 16)
+    assert _identities(messages) == _identities(expected)
+    # And concretely: no orphaned result card, and the truncated card is gone
+    # rather than duplicated.
+    assert not any(m.get("type") == "tool_result" for m in messages)
+
+
+def test_tool_use_at_the_newest_edge_gets_its_result_from_the_after_context(monkeypatch):
+    """An older page ending on a tool_use must still show it as complete."""
+    entries: List[dict] = []
+    for i in range(12):
+        entries.extend(_tool_pair(i))
+    _install_fake_db(monkeypatch, entries)
+
+    messages, _usage, _p = jp.parse_session_window_from_store(
+        "sess-window", "/workspace", _window_loader_over(entries),
+        _full_loader(entries),
+        limit=5, before_seq=13,  # ends on entry 12 == a tool_use
+        store_version_loader=_version_loader(entries),
+    )
+    last_tool = [m for m in messages if m.get("type") == "tool_use"][-1]
+    assert last_tool["toolStatus"] == "complete"
+    assert last_tool["toolResult"] == "out 6"
+    assert _identities(messages) == _identities(_slice_of_full_parse(entries, 8, 13))
+
+
+def test_uuidless_entries_fall_back_to_the_full_parse(monkeypatch):
+    """Slower-but-correct: an entry with no uuid gets the identity the full
+    parse would give it, because the whole transcript is parsed."""
+    entries = _text_transcript(8)
+    del entries[3]["uuid"]  # a legacy/hand-built entry
+    _install_fake_db(monkeypatch, entries)
+
+    messages, _usage, pagination = jp.parse_session_window_from_store(
+        "sess-window", "/workspace", _window_loader_over(entries),
+        _full_loader(entries),
+        limit=6,
+        store_version_loader=_version_loader(entries),
+    )
+    expected = _slice_of_full_parse(entries, 10, 16)
+    # Full-parse identities, including the counter-derived ids: no normalisation.
+    assert messages == expected
+    assert pagination["first_seq"] == 10
+
+
+def test_a_result_arriving_far_past_the_merge_context_takes_the_slow_path(monkeypatch):
+    """A backgrounded tool whose result lands beyond the context window.
+
+    The merge context cannot reach it, so the page must fall back to the whole
+    transcript rather than show a completed tool as still running.
+    """
+    entries: List[dict] = []
+    entries.append({
+        "type": "assistant",
+        "uuid": "bg-use",
+        "timestamp": "2024-01-04T00:00:00Z",
+        "message": {
+            "role": "assistant",
+            "content": [{
+                "type": "tool_use", "id": "toolu-bg",
+                "name": "Bash", "input": {"command": "sleep 999"},
+            }],
+        },
+    })
+    entries.extend(_text_transcript(200))  # 400 entries of unrelated traffic
+    entries.append({
+        "type": "user",
+        "uuid": "bg-result",
+        "timestamp": "2024-01-04T09:00:00Z",
+        "message": {
+            "role": "user",
+            "content": [{
+                "type": "tool_result", "tool_use_id": "toolu-bg",
+                "content": "finally done",
+            }],
+        },
+    })
+    _install_fake_db(monkeypatch, entries)
+
+    # An OLDER page containing the tool_use but not, within 200 entries, its
+    # result.
+    messages, _usage, pagination = jp.parse_session_window_from_store(
+        "sess-window", "/workspace", _window_loader_over(entries),
+        _full_loader(entries),
+        limit=5, before_seq=5,
+        store_version_loader=_version_loader(entries),
+    )
+    assert pagination["first_seq"] == 0
+    card = [m for m in messages if m.get("toolId") == "toolu-bg"][0]
+    assert card["toolStatus"] == "complete"
+    assert card["toolResult"] == "finally done"
+    assert messages == _slice_of_full_parse(entries, 0, 5)
+
+
+# ---------------------------------------------------------------------------
+# 4. The cache trap
+# ---------------------------------------------------------------------------
+
+
+def test_a_windowed_read_never_populates_the_full_transcript_entry(monkeypatch):
+    entries = _text_transcript(20)
+    _install_fake_db(monkeypatch, entries)
+
+    jp.parse_session_window_from_store(
+        "sess-window", "/workspace", _window_loader_over(entries),
+        _full_loader(entries),
+        limit=4,
+        store_version_loader=_version_loader(entries),
+    )
+
+    keys = jp._store_parse_cache.keys()
+    assert "sess-window" not in keys
+    assert ("window", "sess-window", 4, None) in keys
+
+    # A full read after it still gets the WHOLE transcript, not the page.
+    full, _ = jp.parse_session_history_from_store(
+        "sess-window", "/workspace", _full_loader(entries),
+        store_version_loader=_version_loader(entries),
+    )
+    assert len(full) == 40
+
+
+def test_a_full_read_is_never_served_to_a_windowed_reader(monkeypatch):
+    entries = _text_transcript(20)
+    _install_fake_db(monkeypatch, entries)
+
+    full, _ = jp.parse_session_history_from_store(
+        "sess-window", "/workspace", _full_loader(entries),
+        store_version_loader=_version_loader(entries),
+    )
+    assert len(full) == 40
+    assert "sess-window" in jp._store_parse_cache.keys()
+
+    messages, _usage, pagination = jp.parse_session_window_from_store(
+        "sess-window", "/workspace", _window_loader_over(entries),
+        _full_loader(entries),
+        limit=4,
+        store_version_loader=_version_loader(entries),
+    )
+    assert len(messages) == 4
+    assert pagination["returned"] == 4
+
+
+def test_a_windowed_hit_is_dropped_when_the_store_version_moves(monkeypatch):
+    entries = _text_transcript(20)
+    _install_fake_db(monkeypatch, entries)
+    loader = _window_loader_over(entries)
+
+    first, _u, _p = jp.parse_session_window_from_store(
+        "sess-window", "/workspace", loader,
+        _full_loader(entries), limit=4,
+        store_version_loader=lambda _sid: (40, 40),
+    )
+    # A turn lands: same call, newer version stamp -> re-read, not the old page.
+    entries.extend(_text_transcript(1))
+    _install_fake_db(monkeypatch, entries)
+    second, _u2, _p2 = jp.parse_session_window_from_store(
+        "sess-window", "/workspace", loader,
+        _full_loader(entries), limit=4,
+        store_version_loader=lambda _sid: (42, 42),
+    )
+    assert [m["uuid"] for m in second] != [m["uuid"] for m in first]
+    assert second[-1]["uuid"] == "a-0"  # the freshly appended turn
+
+
+def test_invalidate_drops_windowed_entries_too(monkeypatch):
+    entries = _text_transcript(20)
+    _install_fake_db(monkeypatch, entries)
+
+    jp.parse_session_window_from_store(
+        "sess-window", "/workspace", _window_loader_over(entries),
+        _full_loader(entries), limit=4,
+        store_version_loader=_version_loader(entries),
+    )
+    assert any(isinstance(k, tuple) for k in jp._store_parse_cache.keys())
+
+    jp.invalidate_parse_cache("sess-window")
+    assert not any(isinstance(k, tuple) for k in jp._store_parse_cache.keys())
+
+
+# ---------------------------------------------------------------------------
+# 5. Screenshots resolved at parse time
 # ---------------------------------------------------------------------------
 
 
@@ -322,7 +654,7 @@ def test_screenshot_lookup_failure_never_breaks_the_parse(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# 4. message_pagination on the response model
+# 6. message_pagination on the response model
 # ---------------------------------------------------------------------------
 
 
@@ -354,3 +686,8 @@ def test_message_pagination_accepts_the_dict_the_api_already_builds():
     assert model.message_pagination.has_more is True
     assert model.message_pagination.first_seq == 30
     assert model.message_pagination.next_before_seq == 30
+
+
+# ---------------------------------------------------------------------------
+# 7. The boundary tracker is observational only
+# ---------------------------------------------------------------------------

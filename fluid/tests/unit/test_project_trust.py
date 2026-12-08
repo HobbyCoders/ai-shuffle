@@ -259,6 +259,11 @@ def _args(cwd: Path, **extra) -> argparse.Namespace:
     return argparse.Namespace(cwd=str(cwd), **extra)
 
 
+def _printed_config(capsys) -> tuple[dict, str]:
+    captured = capsys.readouterr()
+    return json.loads(captured.out), captured.err
+
+
 class _Terminal(io.StringIO):
     def isatty(self) -> bool:
         return True

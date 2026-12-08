@@ -152,3 +152,85 @@ def test_unresolvable_version_declines_to_cache():
         store_version_loader=_boom_version,
     )
     assert calls["n"] == 1
+
+
+# ---------------------------------------------------------------------------
+# pre_seed writes a stamped entry the read path trusts (post-turn coherence)
+# ---------------------------------------------------------------------------
+
+
+def test_pre_seed_stamps_store_cache_entry():
+    """The post-turn pre-seed must stamp the store cache so a later read trusts it."""
+    sid = "preseed-stamp-1"
+    post = sdk_entries([("Hi", "Hello"), ("Bye", "Goodbye")])
+    post_loader, _ = _counting_loader(post)
+    version_loader, _ = _mutable_version_loader((4, 40))
+
+    post_msgs, post_usage = jp.parse_session_history_from_store(
+        "tmp-parse-only", "/workspace", post_loader, use_cache=False,
+    )
+
+    ok = jp.pre_seed_parse_cache(
+        sid, post_msgs, post_usage, working_dir="/workspace",
+        store_version_loader=version_loader,
+    )
+    assert ok is True
+
+    # The seeded entry is stamped, so an unchanged-version read hits it without
+    # consulting a (stale, different) loader.
+    sentinel_loader, sentinel_calls = _counting_loader(sdk_entries([("X", "SENTINEL")]))
+    served, _ = jp.parse_session_history_from_store(
+        sid, "/workspace", sentinel_loader, use_cache=True,
+        store_version_loader=version_loader,
+    )
+    assert sentinel_calls["n"] == 0, "pre-seeded entry was not trusted on read"
+    assert served == post_msgs
+
+    with jp._store_parse_cache_lock:
+        assert len(jp._store_parse_cache[sid]) == 3
+
+
+def test_pre_seed_drops_entry_when_store_moved_past_expected_version():
+    """TOCTOU regression: the turn-end reseed snapshots the live messages, then
+    resolves the store version at WRITE time. If the store mutated in between
+    (next turn appended entries, or a rewind deleted rows), the old snapshot
+    got stamped with the NEW version — a poisoned entry the read path's version
+    check could never catch. With the caller's pre-snapshot version passed as
+    ``expected_store_version``, the mismatch must DROP the entry instead."""
+    sid = "preseed-toctou-stale"
+    old = sdk_entries([("Hi", "Hello")])
+    old_loader, _ = _counting_loader(old)
+    version_loader, vstate = _mutable_version_loader((4, 40))
+
+    old_msgs, old_usage = jp.parse_session_history_from_store(
+        "tmp-parse-only", "/workspace", old_loader, use_cache=False,
+    )
+
+    # Warm the cache at the old version, as the previous turn's reseed would.
+    assert jp.pre_seed_parse_cache(
+        sid, old_msgs, old_usage, working_dir="/workspace",
+        store_version_loader=version_loader,
+        expected_store_version=(4, 40),
+    )
+
+    # The store moves on between the caller's snapshot and the write.
+    vstate["version"] = (6, 60)
+    jp.pre_seed_parse_cache(
+        sid, old_msgs, old_usage, working_dir="/workspace",
+        store_version_loader=version_loader,
+        expected_store_version=(4, 40),
+    )
+
+    with jp._store_parse_cache_lock:
+        assert sid not in jp._store_parse_cache, (
+            "stale snapshot was seeded despite the store version moving on"
+        )
+
+    # And the next read re-parses fresh from the store, not the stale seed.
+    fresh_loader, fresh_calls = _counting_loader(sdk_entries([("Hi", "Hello"), ("New", "Turn")]))
+    served, _ = jp.parse_session_history_from_store(
+        sid, "/workspace", fresh_loader, use_cache=True,
+        store_version_loader=version_loader,
+    )
+    assert fresh_calls["n"] == 1
+    assert len(served) == 4

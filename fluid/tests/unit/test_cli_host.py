@@ -171,6 +171,47 @@ async def test_one_shot_run_fails_when_a_worker_ending_cannot_be_saved(
     assert provider.calls == 2
 
 
+class _FirstTwiceSecondOnce:
+    """Refuses the first worker's ending twice and the second's once."""
+
+    def __init__(self) -> None:
+        self.order: list[str] = []
+        self.refused: dict[str, int] = {}
+
+    def __call__(self, event) -> bool:
+        if not _worker_ending(event):
+            return False
+        if event.task_id not in self.order:
+            self.order.append(event.task_id)
+        allowed = 2 if event.task_id == self.order[0] else 1
+        if self.refused.get(event.task_id, 0) >= allowed:
+            return False
+        self.refused[event.task_id] = self.refused.get(event.task_id, 0) + 1
+        return True
+
+
+class _SilentAt(ScriptedProvider):
+    """Call ``at`` starts its reply and then goes silent until cancelled."""
+
+    def __init__(self, scripts, at: int) -> None:
+        super().__init__(scripts)
+        self.at = at
+        self.cancelled = asyncio.Event()
+
+    async def stream(self, request: ProviderRequest) -> AsyncIterator[StreamChunk]:
+        if self.calls != self.at:
+            async for chunk in super().stream(request):
+                yield chunk
+            return
+        self.requests.append(request)
+        self.calls += 1
+        yield StreamChunk("message_start", {"usage": {"input_tokens": 10}})
+        try:
+            await asyncio.sleep(60)
+        finally:
+            self.cancelled.set()
+
+
 async def test_monitor_nonzero_exit_reports_failed(tmp_path) -> None:
     provider = ScriptedProvider([
         _monitor_call(f'"{PY}" -c "import sys; print(\'boom\'); sys.exit(3)"'),

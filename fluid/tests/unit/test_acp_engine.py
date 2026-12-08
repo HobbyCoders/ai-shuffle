@@ -169,6 +169,21 @@ class _Journal:
         self.events.append((kind, text, model))
 
 
+class _DrainingJournal(_Journal):
+    """A journal whose close is the learner's drain (session reflection)."""
+
+    def __init__(self, seconds: float) -> None:
+        super().__init__()
+        self.seconds = seconds
+        self.closes = 0
+        self.finished = False
+
+    async def aclose(self) -> None:
+        self.closes += 1
+        await asyncio.sleep(self.seconds)
+        self.finished = True
+
+
 async def test_context_usage_is_the_agents_own_usage_update(tmp_path: Path) -> None:
     # agy 1.5.13 sends usage_update {used, size} after each turn (live probe,
     # 2026-11-20); the fake's "stream" turn sends used=120, size=1000.
@@ -1345,6 +1360,23 @@ def _ended(pid: int) -> bool:
             return True
         return False
     return stat.rsplit(")", 1)[1].split()[0] in ("Z", "X")
+
+
+async def _wait_ended(pid: int, timeout: float = 5) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if _ended(pid):
+            return True
+        await asyncio.sleep(0.05)
+    return _ended(pid)
+
+
+async def _child_pid(pidfile: Path, timeout: float = 10) -> int:
+    deadline = time.monotonic() + timeout
+    while not (pidfile.exists() and pidfile.read_text().strip()):
+        assert time.monotonic() < deadline, "the agent never started its child"
+        await asyncio.sleep(0.05)
+    return int(pidfile.read_text())
 
 
 async def test_a_failed_turn_withdraws_a_peer_message_the_agent_never_answered(tmp_path: Path) -> None:

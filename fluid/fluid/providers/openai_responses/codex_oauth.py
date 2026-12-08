@@ -8,8 +8,8 @@ tests drive it with an ``httpx.MockTransport`` and never touch the network.
 
 Mechanics (verified against openai/codex ``main``):
 
-  * OAuth 2.0 authorization-code + PKCE (S256), through the device-code
-    variant, against ``https://auth.openai.com`` using the
+  * OAuth 2.0 authorization-code + PKCE (S256), with a browser-redirect variant
+    and a device-code variant, both against ``https://auth.openai.com`` using the
     official Codex CLI ``client_id`` (env-overridable). Reusing that id is what
     makes this a ChatGPT *subscription* login rather than a paid API key.
   * The refresh token ROTATES on every refresh — the whole rotated bundle is
@@ -43,6 +43,7 @@ import sys
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import urlencode
 
 import httpx
 
@@ -58,6 +59,7 @@ REFRESH_LOCK_WAIT = 30.0
 
 # Issuer / endpoints. One editable place if the undocumented backend shifts.
 ISSUER = "https://auth.openai.com"
+AUTHORIZE_URL = f"{ISSUER}/oauth/authorize"
 TOKEN_URL = f"{ISSUER}/oauth/token"
 DEVICE_USERCODE_URL = f"{ISSUER}/api/accounts/deviceauth/usercode"
 DEVICE_TOKEN_URL = f"{ISSUER}/api/accounts/deviceauth/token"
@@ -101,6 +103,17 @@ class DeviceCodeStart:
     code_verifier: str
     interval: int = 5
     expires_in: int = 900
+
+
+@dataclass
+class AuthorizationStart:
+    """A browser-redirect authorization-code start. Carry ``code_verifier`` and
+    ``state`` server-side (not to the browser) until the callback exchange."""
+
+    url: str
+    code_verifier: str
+    state: str
+    redirect_uri: str
 
 
 @dataclass
@@ -238,6 +251,33 @@ def _bundle_from_token_response(
         refresh_token=refresh_token,
         id_token=id_token,
         account_id=extract_account_id(id_token),
+    )
+
+
+# ─── authorization-code (browser redirect) flow ──────────────────────────────
+
+
+def build_authorize_url(
+    redirect_uri: str, *, client_id_override: str | None = None
+) -> AuthorizationStart:
+    """Build the ``/oauth/authorize`` URL for the PKCE browser-redirect flow."""
+    verifier, challenge = generate_pkce()
+    state = secrets.token_urlsafe(24)
+    params = {
+        "response_type": "code",
+        "client_id": client_id_override or client_id(),
+        "redirect_uri": redirect_uri,
+        "scope": SCOPE,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+        "state": state,
+        "prompt": "login",
+    }
+    return AuthorizationStart(
+        url=f"{AUTHORIZE_URL}?{urlencode(params)}",
+        code_verifier=verifier,
+        state=state,
+        redirect_uri=redirect_uri,
     )
 
 

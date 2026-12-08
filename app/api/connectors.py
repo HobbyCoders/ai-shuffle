@@ -594,10 +594,8 @@ async def get_connector_logs(connector_id: str, token: str = Depends(require_adm
 
 # ---- Triggers, Actions & Tools ----
 
-@router.get("/{connector_id}/triggers")
-async def get_connector_triggers(connector_id: str, token: str = Depends(require_admin)):
-    """Get available triggers for a connector."""
-    from dataclasses import asdict
+async def _connector_and_class(connector_id: str):
+    """The connector row and its class: 404 for no row, 400 for an unknown type."""
     from app.core.connectors.registry import get_connector_class
 
     connector = await run_sync(database.get_connector, connector_id)
@@ -611,6 +609,14 @@ async def get_connector_triggers(connector_id: str, token: str = Depends(require
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Unknown connector type: {connector['type']}",
         )
+    return connector, cls
+
+
+@router.get("/{connector_id}/triggers")
+async def get_connector_triggers(connector_id: str, token: str = Depends(require_admin)):
+    """Get available triggers for a connector."""
+    from dataclasses import asdict
+    connector, cls = await _connector_and_class(connector_id)
 
     return [asdict(t) for t in cls.TRIGGERS]
 
@@ -619,19 +625,7 @@ async def get_connector_triggers(connector_id: str, token: str = Depends(require
 async def get_connector_actions(connector_id: str, token: str = Depends(require_admin)):
     """Get available actions for a connector."""
     from dataclasses import asdict
-    from app.core.connectors.registry import get_connector_class
-
-    connector = await run_sync(database.get_connector, connector_id)
-    if not connector:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Connector not found: {connector_id}")
-
-    try:
-        cls = get_connector_class(connector["type"])
-    except ValueError:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unknown connector type: {connector['type']}",
-        )
+    connector, cls = await _connector_and_class(connector_id)
 
     return [asdict(a) for a in cls.ACTIONS]
 
@@ -640,19 +634,7 @@ async def get_connector_actions(connector_id: str, token: str = Depends(require_
 async def get_connector_tools(connector_id: str, token: str = Depends(require_admin)):
     """Get available tools for a connector."""
     from dataclasses import asdict
-    from app.core.connectors.registry import get_connector_class
-
-    connector = await run_sync(database.get_connector, connector_id)
-    if not connector:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Connector not found: {connector_id}")
-
-    try:
-        cls = get_connector_class(connector["type"])
-    except ValueError:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unknown connector type: {connector['type']}",
-        )
+    connector, cls = await _connector_and_class(connector_id)
 
     return [asdict(t) for t in cls.TOOLS]
 
@@ -666,20 +648,9 @@ async def execute_connector_action(
 ):
     """Execute a connector action directly."""
     from app.core.connectors.manager import connector_manager
-    from app.core.connectors.registry import get_connector_class
-
-    connector = await run_sync(database.get_connector, connector_id)
-    if not connector:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Connector not found: {connector_id}")
 
     # Validate that this action_id exists on the connector class
-    try:
-        cls = get_connector_class(connector["type"])
-    except ValueError:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unknown connector type: {connector['type']}",
-        )
+    connector, cls = await _connector_and_class(connector_id)
 
     valid_action_ids = [a.id for a in cls.ACTIONS]
     if action_id not in valid_action_ids:

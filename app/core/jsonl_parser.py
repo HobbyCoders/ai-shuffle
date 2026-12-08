@@ -24,10 +24,11 @@ import json
 import logging
 import threading
 import time
+import uuid
 from collections import OrderedDict
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Generator, Tuple
-from datetime import datetime
+from datetime import datetime, timezone
 
 from app.core.config import settings
 from app.core.harness_reminders import strip_harness_reminders
@@ -453,6 +454,58 @@ def get_hooks_jsonl_path(sdk_session_id: str, working_dir: str) -> Path:
     project_dir = claude_projects_dir / project_dir_name
 
     return project_dir / f"{sdk_session_id}.hooks.jsonl"
+
+
+def write_system_message(
+    sdk_session_id: str,
+    working_dir: str,
+    subtype: str,
+    content: str,
+    data: Optional[Dict[str, Any]] = None
+) -> None:
+    """
+    Append a system message to the session's main JSONL file.
+
+    This writes messages in Claude Code's JSONL format for system entries.
+    These messages are displayed in chat history and persist across session loads.
+
+    Args:
+        sdk_session_id: The Claude session ID (UUID)
+        working_dir: The working directory for the project
+        subtype: Message subtype (e.g., 'worktree_context', 'plugin_warning')
+        content: Human-readable message content
+        data: Optional structured data for the message
+    """
+    jsonl_path = get_session_jsonl_path(sdk_session_id, working_dir)
+    if not jsonl_path:
+        logger.warning(f"Cannot write system message - JSONL not found for session {sdk_session_id}")
+        return
+
+    entry = {
+        "type": "system",
+        "subtype": subtype,
+        "content": content,
+        "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "uuid": f"sys-{uuid.uuid4().hex[:12]}"
+    }
+
+    if data:
+        entry["data"] = data
+
+    try:
+        # A transcript whose last line was torn (writer died mid-line, no
+        # trailing newline) would otherwise swallow this entry into that
+        # invalid line, and both would be skipped on every read.
+        needs_newline = False
+        with open(jsonl_path, 'rb') as rf:
+            if rf.seek(0, 2) > 0:
+                rf.seek(-1, 2)
+                needs_newline = rf.read(1) != b'\n'
+        with open(jsonl_path, 'a', encoding='utf-8') as f:
+            f.write(('\n' if needs_newline else '') + json.dumps(entry) + '\n')
+        logger.debug(f"Wrote system message ({subtype}) to {jsonl_path}")
+    except Exception as e:
+        logger.error(f"Failed to write system message to {jsonl_path}: {e}")
 
 
 # ─── Inline screenshots → artifact URLs, at PARSE time ──────────────────────
@@ -1090,8 +1143,166 @@ def invalidate_parse_cache(sdk_session_id: str = None) -> None:
     with _store_parse_cache_lock:
         if sdk_session_id:
             _store_parse_cache.pop(sdk_session_id, None)
+            # Windowed pages live under composite keys in the same cache; the
+            # pop above cannot reach them, and a page that survived an
+            # invalidation would be a stale slice of a transcript we just
+            # declared untrustworthy.
+            _drop_window_cache_entries(sdk_session_id)
         else:
             _store_parse_cache.clear()
+
+
+def pre_seed_parse_cache(
+    sdk_session_id: str,
+    messages: List[Dict[str, Any]],
+    usage_data: Dict[str, Any],
+    working_dir: str = "/workspace",
+    store_version_loader=None,
+    expected_store_version=None,
+) -> bool:
+    """
+    Pre-seed the parse cache with an in-memory transcript snapshot.
+
+    Historically called at turn end to avoid JSONL re-parsing on the next
+    load. Instead of invalidating the cache (forcing an expensive JSONL
+    re-parse), we update it with the messages already in memory.
+
+    The cache entry is stored with the current JSONL file's mtime/size so it
+    will be treated as valid on the next read. If the JSONL file changes again
+    (e.g., another query starts), the mtime check will detect the change and
+    the cache will be re-populated normally.
+
+    Args:
+        sdk_session_id: The Claude session ID
+        messages: Final messages for the completed turn
+        usage_data: Usage data dict
+        working_dir: Working directory for finding the JSONL file
+        store_version_loader: Optional ``loader(session_id) -> (count, max_id)``
+            override for the store version probe (tests / callers with a handle)
+        expected_store_version: The ``(count, max_id)`` store version resolved
+            by the caller BEFORE it captured ``messages``. When provided and the
+            store has since moved on (new turn appended, rewind deleted rows),
+            the snapshot is already stale — the store entry is dropped instead
+            of written, closing the window where an old snapshot got stamped
+            with the store's NEW version and was then served verbatim.
+
+    Returns:
+        True if cache was pre-seeded, False on failure (falls back to invalidation)
+    """
+    # Snapshot once and reuse for both cache namespaces. The caller keeps
+    # ownership of its own list, so copy the top level (see _copy_messages);
+    # from here on the cached snapshot is immutable.
+    try:
+        cached_messages = _copy_messages(messages)
+        cached_usage = dict(usage_data or {})
+    except Exception as e:
+        logger.error(f"Failed to snapshot messages for pre-seed {sdk_session_id}: {e}")
+        invalidate_parse_cache(sdk_session_id)
+        return False
+
+    # Refresh the store-backed cache namespace (the postgres_only READ path).
+    # Unlike _parse_cache, _store_parse_cache has NO on-disk mtime to
+    # self-invalidate — once primed it is served verbatim until an explicit
+    # invalidate or LRU eviction. The run_query live-store seed reads the
+    # transcript through this SAME cache at stream START (before the new turn
+    # exists), so without refreshing it here the just-completed exchange
+    # "disappears" on the next session open (the newest turn missing) until the
+    # process restarts. Overwrite it with the post-turn transcript so store
+    # reads stay coherent after every turn. Done independently of JSONL presence
+    # — postgres_only machines may have no local JSONL file at all.
+    #
+    # Stamp the entry with the store's current (count, max_id) version so the
+    # READ path can validate it — matching the write in
+    # parse_session_history_from_store. If the version can't be resolved we must
+    # NOT leave an unstamped/stale entry behind (it would be served verbatim by a
+    # pre-stamp reader on other installs, or dropped-then-reparsed here); DROP any
+    # existing entry instead so the next read re-parses cleanly.
+    store_version = _resolve_store_version(sdk_session_id, store_version_loader)
+    if store_version is not None and expected_store_version is not None:
+        expected = (int(expected_store_version[0]), int(expected_store_version[1]))
+        if store_version != expected:
+            # The store mutated between the caller's snapshot and now (next
+            # turn started, or a rewind landed). Writing would stamp the OLD
+            # messages with the NEW version — a poisoned entry that read-path
+            # validation could never catch. Drop instead; the next read
+            # re-parses the store fresh.
+            logger.debug(
+                "Pre-seed store version moved for %s (expected %s, now %s); "
+                "dropping cache entry instead of seeding a stale snapshot",
+                sdk_session_id,
+                expected,
+                store_version,
+            )
+            store_version = None
+    with _store_parse_cache_lock:
+        if store_version is not None:
+            _store_parse_cache[sdk_session_id] = (
+                cached_messages,
+                cached_usage,
+                store_version,
+            )
+        else:
+            _store_parse_cache.pop(sdk_session_id, None)
+        # The turn that just ended appended entries, so every cached WINDOW of
+        # this session describes a shorter transcript: its seq cursors point at
+        # the wrong rows now. The version stamp would catch that on read, but
+        # dropping them here keeps "the pre-seed leaves this session's cache
+        # coherent" true for both namespaces rather than one.
+        _drop_window_cache_entries(sdk_session_id)
+
+    # JSONL cache namespace (legacy / non-postgres_only reads): validated by the
+    # JSONL file's mtime + size, so it needs a real file to stamp the entry.
+    try:
+        # Turn end is exactly when a transcript can have APPEARED on disk for a
+        # session that had none, so re-probe instead of trusting the negative
+        # memo. Once per turn, not once per poll.
+        _forget_jsonl_miss(sdk_session_id)
+        jsonl_path = get_session_jsonl_path(sdk_session_id, working_dir)
+        if not jsonl_path:
+            # No JSONL on this machine (expected under postgres_only). The store
+            # cache above is already fresh; there is nothing to seed for JSONL.
+            logger.debug(
+                f"Pre-seeded store parse cache for {sdk_session_id} "
+                f"with {len(messages)} messages (no JSONL file present)"
+            )
+            return True
+
+        stat = jsonl_path.stat()
+        with _parse_cache_lock:
+            _parse_cache[sdk_session_id] = (
+                stat.st_mtime,
+                stat.st_size,
+                cached_messages,
+                cached_usage,
+            )
+
+        logger.debug(f"Pre-seeded parse cache for session {sdk_session_id} with {len(messages)} messages")
+        return True
+
+    except Exception as e:
+        # The store cache is already refreshed and correct; only the JSONL
+        # mtime probe failed. Leave the store seed in place (do NOT invalidate,
+        # which would clobber it) — non-postgres_only reads simply re-parse JSONL.
+        logger.error(f"Failed to pre-seed JSONL parse cache for {sdk_session_id}: {e}")
+        return False
+
+
+def _track_entry_boundaries(entries, messages: list, out: list):
+    """Yield ``entries`` unchanged, recording the message count before each one.
+
+    ``out[i]`` ends up being the number of messages produced by ``entries[:i]``
+    — i.e. the index in ``messages`` where entry ``i``'s output begins. The
+    generator is pulled once per loop iteration, AFTER the previous entry's body
+    has fully run (``continue`` included), so this measures real per-entry
+    output without touching the transform body at all.
+
+    That mapping is what lets a WINDOWED parse hand back exactly the messages a
+    given range of entries produced, dropping the boundary context it had to
+    transform in order to merge correctly.
+    """
+    for entry in entries:
+        out.append(len(messages))
+        yield entry
 
 
 def _transform_entries(
@@ -1099,6 +1310,8 @@ def _transform_entries(
     sdk_session_id: str,
     working_dir: str,
     agent_children_loader=None,
+    *,
+    entry_message_boundaries: Optional[list] = None,
 ) -> tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """Transform raw transcript entries into chat messages + usage data.
 
@@ -1119,6 +1332,12 @@ def _transform_entries(
             subagent message), the loader is expected to return the children on
             the first call for an agent_id and ``[]`` (or already-consumed) on
             subsequent calls. When ``None``, subagent messages carry no children.
+        entry_message_boundaries: Optional list, filled in place with one int
+            per entry: the index in the returned ``messages`` where that entry's
+            output starts (see :func:`_track_entry_boundaries`). Purely
+            observational — passing it does not change a single produced
+            message — and used by the windowed store read to map an entry range
+            back to the messages it produced.
 
     Returns:
         Tuple of (messages, usage_data) — identical shape to the legacy parser.
@@ -1129,6 +1348,9 @@ def _transform_entries(
 
     messages: List[Dict[str, Any]] = []
     msg_counter = 0
+
+    if entry_message_boundaries is not None:
+        entries = _track_entry_boundaries(entries, messages, entry_message_boundaries)
 
     # Track tool names by ID for matching tool_result to tool_use
     tool_names_by_id: Dict[str, str] = {}
@@ -2032,6 +2254,346 @@ def parse_session_history_from_store(
             )
 
     return messages, usage_data
+
+
+# ─── Windowed store reads ───────────────────────────────────────────────────
+# Pagination used to live entirely in the API layer: the store materialised the
+# WHOLE transcript, this module transformed all of it, and only then was a
+# window sliced off the end and sent. A long session paid a full table read, a
+# full parse and a full transform to render its newest page — every open.
+#
+# ``parse_session_window_from_store`` pushes the window down to the SQL: it asks
+# the store for one page of ENTRIES (plus a small, constant merge context) and
+# transforms only those.
+#
+# The cache trap: ``_store_parse_cache`` is keyed by ``sdk_session_id`` and its
+# value is "the whole transcript". A windowed result put under that key would be
+# served to the next FULL reader as if it were the entire session — the
+# transcript would silently lose its history. And a full transcript served to a
+# windowed reader would defeat the point of the window. So windowed results live
+# under their own composite key, in the SAME cache (so they share its byte
+# budget and eviction), and the two shapes can never be confused:
+#
+#     full read   -> key  sdk_session_id            value (messages, usage, version)
+#     window read -> key  ("window", sid, limit, before_seq)
+#                                              value (messages, usage, pagination, version)
+#
+# Both are stamped with the same ``(count, max_id)`` store version, so a new turn
+# or a rewind (including one performed on another install) drops both.
+
+
+def _window_cache_key(sdk_session_id: str, limit: int, before_seq) -> tuple:
+    """Cache key for one windowed parse — never collides with the full-read key.
+
+    The full-transcript entry is keyed by the bare ``sdk_session_id`` (a str);
+    every windowed entry is keyed by a tuple whose first element is the literal
+    ``"window"``. A str and a tuple can never be equal, so no windowed result
+    can be served to (or evict-by-overwrite) the full-transcript entry.
+    """
+    return ("window", sdk_session_id, int(limit), before_seq)
+
+
+def _drop_window_cache_entries(sdk_session_id: Optional[str]) -> None:
+    """Drop windowed cache entries for one session (or all of them).
+
+    Call with the ``_store_parse_cache`` lock held. Windowed keys are tuples, so
+    they are not reachable by the bare-``sdk_session_id`` pop that clears the
+    full-transcript entry — they have to be swept explicitly or a stale page
+    would outlive the invalidation that dropped the full parse.
+    """
+    for key in _store_parse_cache.keys():
+        if not isinstance(key, tuple) or not key or key[0] != "window":
+            continue
+        if sdk_session_id is None or key[1] == sdk_session_id:
+            _store_parse_cache.pop(key, None)
+
+
+def _window_pagination(
+    total: int, window_start: int, window_end: int, page_limit: int, returned_messages: int
+) -> Dict[str, Any]:
+    """Build the window descriptor returned alongside a page.
+
+    UNITS: every ``seq`` here — ``total``, ``returned``, ``first_seq``,
+    ``next_before_seq`` — counts TRANSCRIPT ENTRIES, not rendered messages. That
+    is forced by where the window is now applied: the store can only page rows,
+    and one entry can produce zero, one or several messages (an assistant entry
+    with two text blocks and a tool call is three messages; a tool_result entry
+    that merges into an earlier card is none). Counting messages instead would
+    mean reading the whole transcript to find out how many there are, which is
+    exactly the cost being removed.
+
+    ``messages_returned`` carries the true message count for the page, and
+    ``unit`` names the space so a consumer never has to guess.
+    """
+    empty = window_end <= window_start
+    return {
+        "total": total,
+        "returned": max(0, window_end - window_start),
+        "limit": page_limit,
+        "has_more": window_start > 0,
+        "first_seq": None if empty else window_start,
+        "last_seq": None if empty else window_end - 1,
+        "next_before_seq": window_start if window_start > 0 else None,
+        "has_more_after": window_end < total,
+        "messages_returned": returned_messages,
+        "unit": "entries",
+    }
+
+
+#: Entry types whose output messages carry the entry's uuid (or, without one,
+#: the counter fallback) as their identity. See :func:`_entries_are_window_safe`.
+_WINDOW_ID_ENTRY_TYPES = frozenset({"user", "assistant", "system", "hook_event"})
+
+
+def _entries_are_window_safe(entries) -> bool:
+    """True when a windowed parse of ``entries`` yields trustworthy identities.
+
+    The transform falls back to ``msg-<running counter>`` for an entry with no
+    ``uuid``, and that counter depends on how many entries were processed
+    BEFORE it. In a full parse the fallback is stable; in a windowed parse the
+    same entry would be labelled differently, and ``uuid`` is the anchor a
+    REWIND resolves against — a mislabelled one could truncate a session at the
+    wrong point. Real CLI entries always carry a uuid; the pre-cutover and
+    hand-built ones that do not are rare and are worth the slower, whole-
+    transcript path.
+    """
+    for entry in entries:
+        if not isinstance(entry, dict):
+            return False
+        # Only entries that can PRODUCE a message take an identity from the
+        # counter. Bookkeeping lines the CLI writes without a uuid
+        # (queue-operation, last-prompt, custom-title, file-history-*) render
+        # nothing, so they cannot mislabel anything — refusing on them sent
+        # nearly every real transcript down the whole-transcript path.
+        if entry.get("type") in _WINDOW_ID_ENTRY_TYPES and not entry.get("uuid"):
+            return False
+    return True
+
+
+def _window_merges_are_provable(
+    page: List[Dict[str, Any]], load_start: int, load_end: int, total: int
+) -> bool:
+    """True when this page's tool cards cannot depend on unloaded entries.
+
+    The merge context (``_WINDOW_MERGE_CONTEXT_ENTRIES``) covers the distance
+    between a ``tool_use`` and its ``tool_result`` many times over, but "many
+    times over" is not "always" — a backgrounded command can return thousands of
+    entries later. This is the check that turns "almost certainly right" into
+    "right, or slower": it looks for the two shapes a missed merge produces and
+    reports whether the loaded range can account for them.
+
+    * A free-standing ``tool_result`` card means the transform never found a
+      matching ``tool_use``. That is genuine only if we read from the very
+      beginning of the transcript; otherwise the ``tool_use`` may be in an entry
+      we skipped, and a full parse would have MERGED the two — one card, not two.
+    * A tool card with no result yet is genuine only if we read to the very end;
+      otherwise its result may live past the entries we loaded, and a full parse
+      would show it complete instead of running.
+
+    Anything unproven sends the caller to the whole-transcript path, which is
+    slower and certainly correct.
+    """
+    for msg in page:
+        if not isinstance(msg, dict):
+            continue
+        if msg.get("type") == "tool_result" and load_start > 0:
+            return False
+        if load_end >= total:
+            continue
+        if msg.get("type") in ("tool_use", "subagent") and "toolResult" not in msg:
+            return False
+    return True
+
+
+def parse_session_window_from_store(
+    sdk_session_id: str,
+    working_dir: str,
+    window_loader,
+    store_loader,
+    *,
+    limit: int,
+    before_seq: Optional[int] = None,
+    use_cache: bool = True,
+    store_version_loader=None,
+) -> tuple[List[Dict[str, Any]], Dict[str, Any], Dict[str, Any]]:
+    """Parse ONE window of a store-backed transcript — newest page first.
+
+    The paginated counterpart of :func:`parse_session_history_from_store`, and
+    the reason a long session no longer pays for its whole history on every
+    open. Only the window's rows are read from Postgres and only they (plus a
+    small constant merge context) are transformed.
+
+    Args:
+        sdk_session_id: The Claude session ID.
+        working_dir: Passed through for context (never used to rebuild a
+            project_key — store reads match on session_id alone).
+        window_loader: ``loader(session_id, subpath=None, *, limit, before_seq)``
+            returning the dict described by
+            ``pg_session_store._load_entries_window_by_session_id_sync``:
+            ``entries`` (id ASC, INCLUDING boundary context), ``total``,
+            ``start``, ``window_start``, ``window_end``.
+        store_loader: ``loader(session_id, subpath=None) -> list[dict]``
+            returning a WHOLE transcript. Required, for two reasons: subagent
+            child transcripts are always read whole (they are small), and it is
+            the slower-but-correct path this function falls back to whenever a
+            window cannot be proved equivalent to slicing a full parse.
+        limit: Maximum ENTRIES in the window (>= 1).
+        before_seq: Entry-seq cursor; ``None`` means the newest window.
+        use_cache: Use the windowed namespace of ``_store_parse_cache``.
+        store_version_loader: ``loader(session_id) -> (count, max_id)`` — the
+            same cheap version stamp the full path uses.
+
+    Returns:
+        ``(messages, usage_data, pagination)``. ``messages`` is exactly the
+        window's messages, oldest→newest; ``pagination`` is the entry-space
+        descriptor from :func:`_window_pagination`.
+
+    Equivalence with slicing a full parse — what is guaranteed and what is not:
+
+    * Guaranteed: the page contains the same messages, in the same order, with
+      the same ``uuid``, role, type, content, tool merges and metadata that a
+      full parse of the whole transcript produces for that entry range. The
+      merge context is what buys this at the window's edges.
+    * NOT guaranteed: the synthesized ``id`` of assistant text/thinking cards
+      (``text-<uuid>-<n>``), where ``n`` is the transform's running counter and
+      therefore depends on how much transcript preceded the window. Ids stay
+      unique (they carry the entry ``uuid``), but the SAME message read through
+      a full parse and through a window gets different ``id`` values. Callers
+      must not merge results from the two paths into one view.
+
+    ``usage_data`` is likewise windowed: its cumulative totals cover the window
+    only, and it carries ``"windowed": True`` so a caller can tell and prefer
+    the session row's persisted totals.
+    """
+    page_limit = max(1, int(limit))
+    cursor = before_seq if isinstance(before_seq, int) and not isinstance(before_seq, bool) else None
+
+    current_version = None
+    cache_key = _window_cache_key(sdk_session_id, page_limit, cursor)
+    if use_cache:
+        current_version = _resolve_store_version(sdk_session_id, store_version_loader)
+        with _store_parse_cache_lock:
+            cached = _store_parse_cache.get(cache_key)
+            if cached is not None:
+                if (
+                    len(cached) == 4
+                    and current_version is not None
+                    and cached[3] == current_version
+                    and not isinstance(cached[0], str)
+                ):
+                    _store_parse_cache.move_to_end(cache_key)
+                    c_messages, c_usage, c_pagination, _ = cached
+                    return (
+                        _copy_messages(c_messages),
+                        dict(c_usage),
+                        dict(c_pagination),
+                    )
+                _store_parse_cache.pop(cache_key, None)
+
+    agent_children_loader = _make_store_agent_children_loader(
+        sdk_session_id, store_loader
+    )
+
+    def _full_parse_and_slice(reason: str):
+        """The slower-but-certainly-correct path: parse everything, cut the
+        same entry range out of it.
+
+        A fresh subagent-children loader is built here on purpose: the one the
+        fast path used has already CONSUMED the children of any subagent it
+        rendered, and consume-once means a second read would come back empty.
+        """
+        logger.debug(
+            "Windowed store parse for %s falling back to a full parse (%s)",
+            sdk_session_id, reason,
+        )
+        all_entries = list(store_loader(sdk_session_id, None) or [])
+        bounds: List[int] = []
+        all_msgs, usage = _transform_entries(
+            all_entries,
+            sdk_session_id,
+            working_dir,
+            agent_children_loader=(
+                _make_store_agent_children_loader(sdk_session_id, store_loader)
+            ),
+            entry_message_boundaries=bounds,
+        )
+        n = len(all_entries)
+        end = n if cursor is None else max(0, min(cursor, n))
+        start = max(0, end - page_limit)
+        page = all_msgs[
+            _boundary(bounds, start, len(all_msgs)):
+            _boundary(bounds, end, len(all_msgs))
+        ]
+        return page, dict(usage), n, start, end
+
+    window = window_loader(
+        sdk_session_id, None, limit=page_limit, before_seq=cursor
+    ) or {}
+    entries = list(window.get("entries") or [])
+    total = int(window.get("total") or 0)
+    load_start = int(window.get("start") or 0)
+    window_start = int(window.get("window_start") or 0)
+    window_end = int(window.get("window_end") or 0)
+
+    if entries and not _entries_are_window_safe(entries):
+        # An entry with no uuid takes its identity from a running counter, and
+        # that counter means something different inside a window.
+        messages, usage_data, total, window_start, window_end = _full_parse_and_slice(
+            "uuid-less entries"
+        )
+    else:
+        boundaries: List[int] = []
+        all_messages, usage_data = _transform_entries(
+            entries,
+            sdk_session_id,
+            working_dir,
+            agent_children_loader=agent_children_loader,
+            entry_message_boundaries=boundaries,
+        )
+        # Drop the merge context: it was transformed only so the window's own
+        # messages merge the way a full parse merges them.
+        messages = all_messages[
+            _boundary(boundaries, window_start - load_start, len(all_messages)):
+            _boundary(boundaries, window_end - load_start, len(all_messages))
+        ]
+        usage_data = dict(usage_data)
+
+        if not _window_merges_are_provable(
+            messages, load_start, load_start + len(entries), total
+        ):
+            messages, usage_data, total, window_start, window_end = (
+                _full_parse_and_slice("a tool card may merge outside the window")
+            )
+
+    usage_data["windowed"] = True
+    pagination = _window_pagination(
+        total, window_start, window_end, page_limit, len(messages)
+    )
+
+    if use_cache and current_version is not None:
+        with _store_parse_cache_lock:
+            _store_parse_cache[cache_key] = (
+                _copy_messages(messages),
+                dict(usage_data),
+                dict(pagination),
+                current_version,
+            )
+
+    return messages, usage_data, pagination
+
+
+def _boundary(boundaries: List[int], index: int, total_messages: int) -> int:
+    """Message index where entry ``index`` starts, clamped to the parse.
+
+    ``boundaries[i]`` is only defined for entries that were actually
+    transformed; ``index`` at or past the end means "everything that was
+    produced", and a negative index means "from the beginning".
+    """
+    if index <= 0:
+        return 0
+    if index >= len(boundaries):
+        return total_messages
+    return boundaries[index]
 
 
 def get_session_cost_from_jsonl(

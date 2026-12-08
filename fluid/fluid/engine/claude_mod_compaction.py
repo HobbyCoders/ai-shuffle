@@ -702,7 +702,7 @@ def _deep_history_end(view: list[SessionNode], tail: int, keep_chars: int) -> in
     return None
 
 
-def _opaque_nodes(nodes: list[SessionNode]) -> set[int]:
+def _opaque_nodes(nodes: list[SessionNode], owners: dict[str, int]) -> set[int]:
     """Stored nodes whose rows carry blocks Fluid cannot rebuild: an image, or
     the result of a tool whose result only Claude Code holds whole (a
     ToolSearch result's tool_reference blocks load the deferred tools later
@@ -898,7 +898,7 @@ def compact_messages(
     # own rows while untouched and rebuilt or folded from the stored nodes
     # once it is old, so it keeps a recall ref.
     owners = _tool_owners(nodes)
-    opaque = _opaque_nodes(nodes)
+    opaque = _opaque_nodes(nodes, owners)
     loose = []
     for start, end in _group_spans(rows):
         if any(anchor is None for anchor in anchors[start:end]):

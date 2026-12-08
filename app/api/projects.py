@@ -47,6 +47,17 @@ class ProjectLinkRequest(BaseModel):
 router = APIRouter(prefix="/api/v1/projects", tags=["Projects"])
 
 
+def _require_project(project_id: str) -> dict:
+    """The project row, or 404. Blocking: call inside a ``run_sync`` hop."""
+    project = database.get_project(project_id)
+    if not project:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Project not found: {project_id}"
+        )
+    return project
+
+
 def _needs_link_backfill(projects: List[dict]) -> List[dict]:
     """The rows a link-group backfill could still fix — a pure, in-memory check.
 
@@ -574,12 +585,7 @@ async def link_project(
         # existing settings/link groups decide the group id, and four writes
         # follow. Splitting the reads from the writes would let a concurrent
         # link (or an unlink) land in between and clobber the merged settings.
-        source = database.get_project(project_id)
-        if not source:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Project not found: {project_id}",
-            )
+        source = _require_project(project_id)
         target = database.get_project(request.target_project_id)
         if not target:
             raise HTTPException(
@@ -621,12 +627,7 @@ async def unlink_project(project_id: str, token: str = Depends(require_admin)):
         # Read-decide-write kept atomic: the row read supplies the settings dict
         # that is written back, so the clear and the re-derivation must not be
         # split across hops.
-        project = database.get_project(project_id)
-        if not project:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Project not found: {project_id}",
-            )
+        project = _require_project(project_id)
 
         merged = dict(project.get("settings") or {})
         merged.pop(LINK_LOCKED_KEY, None)
@@ -816,12 +817,7 @@ async def list_project_files(
             files = session_files.list_session_directory(session_cwd, path, show_hidden)
             return {"files": files, "path": path, "projectId": project_id}
 
-        project = database.get_project(project_id)
-        if not project:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Project not found: {project_id}"
-            )
+        project = _require_project(project_id)
 
         full_path, base_path = _resolve_in_project(project, path)
 
@@ -1020,12 +1016,7 @@ async def upload_file(
     _refuse_git_metadata(path, file.filename or "")
 
     def _load_project():
-        project = database.get_project(project_id)
-        if not project:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Project not found: {project_id}"
-            )
+        project = _require_project(project_id)
         # The destination may come from session_id / worktree_id; both must
         # belong to this project, or the file lands in another project's checkout.
         session = _get_project_session(session_id, project_id, api_user) if session_id else None
@@ -1098,12 +1089,7 @@ async def download_file(
         # ONE hop: the project read plus the exists/is_file stats. Only the
         # FileResponse object is built back on the loop (Starlette streams the
         # file off-loop itself).
-        project = database.get_project(project_id)
-        if not project:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Project not found: {project_id}"
-            )
+        project = _require_project(project_id)
 
         full_path, _ = _resolve_in_project(project, path)
 
@@ -1151,12 +1137,7 @@ async def create_folder(
     _refuse_git_metadata(path, folder_name)
 
     def _resolve():
-        project = database.get_project(project_id)
-        if not project:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Project not found: {project_id}"
-            )
+        project = _require_project(project_id)
 
         folder_path, base_path = _resolve_in_project(
             project, f"{path}/{folder_name}" if path else folder_name
@@ -1209,12 +1190,7 @@ async def rename_file_or_folder(
     _refuse_git_metadata(path, new_name)
 
     def _resolve():
-        project = database.get_project(project_id)
-        if not project:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Project not found: {project_id}"
-            )
+        project = _require_project(project_id)
 
         current_path, base_path = _resolve_leaf_in_project(project, path)
         if not current_path.exists() and not current_path.is_symlink():
@@ -1279,12 +1255,7 @@ async def delete_file_or_folder(
     _refuse_git_metadata(path)
 
     def _resolve():
-        project = database.get_project(project_id)
-        if not project:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Project not found: {project_id}"
-            )
+        project = _require_project(project_id)
 
         target_path, base_path = _resolve_leaf_in_project(project, path)
         if not target_path.exists() and not target_path.is_symlink():
@@ -1397,14 +1368,10 @@ async def list_chat_history(
             if worktree:
                 working_dir = get_worktree_working_dir(worktree)
             else:
-                project = database.get_project(project_id)
-                if not project:
-                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Project not found: {project_id}")
+                project = _require_project(project_id)
                 working_dir = get_project_working_dir(project)
         else:
-            project = database.get_project(project_id)
-            if not project:
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Project not found: {project_id}")
+            project = _require_project(project_id)
             working_dir = get_project_working_dir(project)
 
         # List chat history sessions
@@ -1561,12 +1528,7 @@ async def sync_project_sessions(
         # every JSONL session file under the Claude projects dir and inserts
         # rows for the new ones — all of it blocking.
         # Verify project exists
-        project = database.get_project(project_id)
-        if not project:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Project not found: {project_id}"
-            )
+        project = _require_project(project_id)
 
         # Run session sync
         return session_sync_service.sync_project_sessions(

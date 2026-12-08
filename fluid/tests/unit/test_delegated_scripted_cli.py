@@ -1101,6 +1101,23 @@ def _user_texts(run: Scripted) -> list[str]:
     return [f["message"]["content"][0]["text"] for f in run.stdin_frames("user")]
 
 
+async def _stop_after(run: Scripted, delay: float) -> None:
+    await asyncio.sleep(delay)
+    await run.loop.submit(Interrupt())
+
+
+def _record_order(run: Scripted) -> list[tuple[str, Any]]:
+    """The fake's applied switches and received user texts, in order."""
+    rows = [json.loads(line) for line in run.record_path.read_text().splitlines() if line]
+    order: list[tuple[str, Any]] = []
+    for row in rows:
+        if row["kind"] == "applied" and row["subtype"] == "set_model":
+            order.append(("model", row["value"]))
+        elif row["kind"] == "stdin" and row["frame"].get("type") == "user":
+            order.append(("user", row["frame"]["message"]["content"][0]["text"]))
+    return order
+
+
 # ─── A turn the host's storage cut off ──────────────────────────────────────
 
 

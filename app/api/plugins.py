@@ -121,6 +121,29 @@ class PluginDetailsResponse(PluginResponse):
     readme: Optional[str] = None
 
 
+def _plugin_response(plugin, model=PluginResponse, **extra) -> PluginResponse:
+    """An installed plugin as ``model`` (plus any ``extra`` fields)."""
+    return model(
+        id=plugin.id,
+        name=plugin.name,
+        marketplace=plugin.marketplace,
+        description=plugin.description,
+        version=plugin.version,
+        scope=plugin.scope,
+        install_path=plugin.install_path,
+        installed_at=plugin.installed_at,
+        enabled=plugin.enabled,
+        has_commands=plugin.has_commands,
+        has_agents=plugin.has_agents,
+        has_skills=plugin.has_skills,
+        has_hooks=plugin.has_hooks,
+        connector_type=plugin.connector_type,
+        has_mcp=plugin.has_mcp,
+        **_record_fields(plugin),
+        **extra,
+    )
+
+
 class AvailablePluginResponse(BaseModel):
     """Response model for available (not necessarily installed) plugin"""
     id: str
@@ -373,24 +396,7 @@ async def list_installed_plugins(token: str = Depends(require_auth)):
         service = await run_sync(get_plugin_service)
         plugins = await run_sync(service.get_installed_plugins)
         return [
-            PluginResponse(
-                id=p.id,
-                name=p.name,
-                marketplace=p.marketplace,
-                description=p.description,
-                version=p.version,
-                scope=p.scope,
-                install_path=p.install_path,
-                installed_at=p.installed_at,
-                enabled=p.enabled,
-                has_commands=p.has_commands,
-                has_agents=p.has_agents,
-                has_skills=p.has_skills,
-                has_hooks=p.has_hooks,
-                connector_type=p.connector_type,
-                has_mcp=p.has_mcp,
-                **_record_fields(p)
-            )
+            _plugin_response(p)
             for p in plugins
         ]
 
@@ -477,23 +483,7 @@ async def update_plugin(
         service = await run_sync(get_plugin_service)
         try:
             plugin = await run_sync(service.update_plugin, request.plugin_id)
-            return PluginResponse(
-                id=plugin.id,
-                name=plugin.name,
-                marketplace=plugin.marketplace,
-                description=plugin.description,
-                version=plugin.version,
-                scope=plugin.scope,
-                install_path=plugin.install_path,
-                installed_at=plugin.installed_at,
-                enabled=plugin.enabled,
-                has_commands=plugin.has_commands,
-                has_agents=plugin.has_agents,
-                has_skills=plugin.has_skills,
-                has_hooks=plugin.has_hooks,
-                connector_type=plugin.connector_type, has_mcp=plugin.has_mcp,
-                **_record_fields(plugin)
-            )
+            return _plugin_response(plugin)
         except ValueError as e:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -508,24 +498,7 @@ async def update_all_plugins(token: str = Depends(require_admin)):
         service = await run_sync(get_plugin_service)
         plugins = await run_sync(service.update_all_plugins)
         return [
-            PluginResponse(
-                id=p.id,
-                name=p.name,
-                marketplace=p.marketplace,
-                description=p.description,
-                version=p.version,
-                scope=p.scope,
-                install_path=p.install_path,
-                installed_at=p.installed_at,
-                enabled=p.enabled,
-                has_commands=p.has_commands,
-                has_agents=p.has_agents,
-                has_skills=p.has_skills,
-                has_hooks=p.has_hooks,
-                connector_type=p.connector_type,
-                has_mcp=p.has_mcp,
-                **_record_fields(p)
-            )
+            _plugin_response(p)
             for p in plugins
         ]
 
@@ -650,22 +623,8 @@ async def get_plugin_details(
             detail=f"Plugin not found: {plugin_id}"
         )
 
-    return PluginDetailsResponse(
-        id=plugin.id,
-        name=plugin.name,
-        marketplace=plugin.marketplace,
-        description=plugin.description,
-        version=plugin.version,
-        scope=plugin.scope,
-        install_path=plugin.install_path,
-        installed_at=plugin.installed_at,
-        enabled=plugin.enabled,
-        has_commands=plugin.has_commands,
-        has_agents=plugin.has_agents,
-        has_skills=plugin.has_skills,
-        has_hooks=plugin.has_hooks,
-        connector_type=plugin.connector_type, has_mcp=plugin.has_mcp,
-        **_record_fields(plugin),
+    return _plugin_response(
+        plugin, PluginDetailsResponse,
         commands=plugin.commands,
         agents=plugin.agents,
         skills=plugin.skills,
@@ -688,23 +647,7 @@ async def install_plugin(
         plugin = await run_sync(
             plugins_sync.install_plugin, service, request.plugin_id, request.scope, request.enable
         )
-        return PluginResponse(
-            id=plugin.id,
-            name=plugin.name,
-            marketplace=plugin.marketplace,
-            description=plugin.description,
-            version=plugin.version,
-            scope=plugin.scope,
-            install_path=plugin.install_path,
-            installed_at=plugin.installed_at,
-            enabled=plugin.enabled,
-            has_commands=plugin.has_commands,
-            has_agents=plugin.has_agents,
-            has_skills=plugin.has_skills,
-            has_hooks=plugin.has_hooks,
-            connector_type=plugin.connector_type, has_mcp=plugin.has_mcp,
-                **_record_fields(plugin)
-        )
+        return _plugin_response(plugin)
     except ValueError as e:
         logger.warning(f"Plugin install failed for {request.plugin_id}: {e}")
         raise HTTPException(
@@ -744,23 +687,7 @@ async def install_plugins_batch(
         logger.exception("Batch plugin install error")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
     return [
-        PluginResponse(
-            id=p.id,
-            name=p.name,
-            marketplace=p.marketplace,
-            description=p.description,
-            version=p.version,
-            scope=p.scope,
-            install_path=p.install_path,
-            installed_at=p.installed_at,
-            enabled=p.enabled,
-            has_commands=p.has_commands,
-            has_agents=p.has_agents,
-            has_skills=p.has_skills,
-            has_hooks=p.has_hooks,
-            connector_type=p.connector_type, has_mcp=p.has_mcp,
-                **_record_fields(p)
-        )
+        _plugin_response(p)
         for p in plugins
     ]
 

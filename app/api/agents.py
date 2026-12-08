@@ -114,6 +114,64 @@ def _check_profile_modified(profile: dict) -> None:
         profile["is_modified"] = modified
 
 
+def _require_profile_access(request: Request, profile_id: str) -> None:
+    """403 when an API user restricted to assigned agents asks for another one."""
+    api_user = get_api_user_from_request(request)
+    profile_ids = api_user.get("profile_ids") if api_user else None
+    if profile_ids and profile_id not in profile_ids:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied to this profile"
+        )
+
+
+def _require_profile(profile_id: str) -> dict:
+    """The profile row, or 404. Blocking: call inside a ``run_sync`` hop."""
+    profile = database.get_profile(profile_id)
+    if not profile:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Profile not found: {profile_id}"
+        )
+    return profile
+
+
+def _find_profile_subagent(profile: dict, agent_name: str) -> dict:
+    """A subagent by ID, else by name among the profile's enabled agents, or 404."""
+    subagent = database.get_subagent(agent_name)
+    if not subagent:
+        enabled_agent_ids = profile.get("config", {}).get("enabled_agents", [])
+        for agent_id in enabled_agent_ids:
+            s = database.get_subagent(agent_id)
+            if s and s.get("name") == agent_name:
+                subagent = s
+                break
+
+    if not subagent:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Subagent not found: {agent_name}"
+        )
+    return subagent
+
+
+def _subagent_response(subagent: dict) -> SubagentResponse:
+    return SubagentResponse(
+        id=subagent["id"],
+        name=subagent["name"],
+        description=subagent["description"],
+        prompt=subagent["prompt"],
+        tools=subagent.get("tools"),
+        model=subagent.get("model"),
+        skills=subagent.get("skills"),
+        memory=subagent.get("memory"),
+        mcp_servers=subagent.get("mcp_servers"),
+        is_builtin=subagent.get("is_builtin", False),
+        created_at=subagent["created_at"],
+        updated_at=subagent["updated_at"]
+    )
+
+
 @router.get("/templates")
 async def list_agent_templates(token: str = Depends(require_auth)):
     """System-prompt templates for agent creation.
@@ -193,28 +251,14 @@ async def install_starter_team_template(token: str = Depends(require_admin)):
 @router.get("/{profile_id}", response_model=Profile)
 async def get_profile(request: Request, profile_id: str, token: str = Depends(require_auth)):
     """Get a specific profile. API users can only access their assigned profiles."""
-    api_user = get_api_user_from_request(request)
-
-    # Check if API user is restricted to specific profiles
-    profile_ids = api_user.get("profile_ids") if api_user else None
-    if profile_ids:
-        if profile_id not in profile_ids:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access denied to this profile"
-            )
+    _require_profile_access(request, profile_id)
 
     def _load() -> dict:
         """Profile row + its session count in ONE hop.
 
         The 404 raised here propagates through ``to_thread`` unchanged.
         """
-        profile = database.get_profile(profile_id)
-        if not profile:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Profile not found: {profile_id}"
-            )
+        profile = _require_profile(profile_id)
         # Add session count and modification status
         profile["session_count"] = database.get_profile_session_count(profile_id)
         _check_profile_modified(profile)
@@ -223,18 +267,13 @@ async def get_profile(request: Request, profile_id: str, token: str = Depends(re
     return await run_sync(_load)
 
 
-def _require_rule_profile(profile_id: str) -> None:
-    if database.get_profile(profile_id) is None:
-        raise HTTPException(status_code=404, detail=f"Profile not found: {profile_id}")
-
-
 @router.get("/{profile_id}/permission-rules", response_model=list[PermissionRuleResponse])
 async def list_permission_rules(
     profile_id: str, token: str = Depends(require_admin),
 ) -> list[dict]:
     """List permanent saved decisions. A null pattern matches every tool call."""
     def _load() -> list[dict]:
-        _require_rule_profile(profile_id)
+        _require_profile(profile_id)
         return database.get_permission_rules(profile_id=profile_id)
 
     return await run_sync(_load)
@@ -246,7 +285,7 @@ async def delete_all_permission_rules(
 ) -> dict:
     """Revoke this agent's permanent rules, including on peer workers after sync."""
     def _delete() -> dict:
-        _require_rule_profile(profile_id)
+        _require_profile(profile_id)
         return {"deleted_count": database.delete_profile_permission_rules(profile_id)}
 
     return await run_sync(_delete)
@@ -258,7 +297,7 @@ async def delete_saved_permission_rule(
 ) -> None:
     """Revoke one rule without allowing cross-agent rule IDs."""
     def _delete() -> None:
-        _require_rule_profile(profile_id)
+        _require_profile(profile_id)
         if not database.delete_permission_rule(rule_id, profile_id=profile_id):
             raise HTTPException(status_code=404, detail="Permission rule not found")
 
@@ -275,28 +314,14 @@ async def get_profile_agents(
     Get the full subagent objects enabled for a profile.
     Returns the complete subagent data for each enabled agent ID.
     """
-    api_user = get_api_user_from_request(request)
-
-    # Check if API user is restricted to its assigned agents
-    profile_ids = api_user.get("profile_ids") if api_user else None
-    if profile_ids:
-        if profile_id not in profile_ids:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access denied to this profile"
-            )
+    _require_profile_access(request, profile_id)
 
     def _load() -> list[SubagentResponse]:
         """Profile row + one read per enabled subagent, in ONE hop.
 
         This was 1 + N blocking queries; N is the profile's enabled-agent count.
         """
-        profile = database.get_profile(profile_id)
-        if not profile:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Profile not found: {profile_id}"
-            )
+        profile = _require_profile(profile_id)
 
         # Get enabled agent IDs from profile config
         enabled_agent_ids = profile.get("config", {}).get("enabled_agents", [])
@@ -306,20 +331,7 @@ async def get_profile_agents(
         for agent_id in enabled_agent_ids:
             subagent = database.get_subagent(agent_id)
             if subagent:
-                agents.append(SubagentResponse(
-                    id=subagent["id"],
-                    name=subagent["name"],
-                    description=subagent["description"],
-                    prompt=subagent["prompt"],
-                    tools=subagent.get("tools"),
-                    model=subagent.get("model"),
-                    skills=subagent.get("skills"),
-                    memory=subagent.get("memory"),
-                    mcp_servers=subagent.get("mcp_servers"),
-                    is_builtin=subagent.get("is_builtin", False),
-                    created_at=subagent["created_at"],
-                    updated_at=subagent["updated_at"]
-                ))
+                agents.append(_subagent_response(subagent))
 
         return agents
 
@@ -347,16 +359,7 @@ async def get_all_available_subagents(
     Deduplication priority: profile > project > user > plugin (plugin agents
     are namespaced, so they never collide by name).
     """
-    api_user = get_api_user_from_request(request)
-
-    # Check if API user is restricted to specific profiles
-    profile_ids = api_user.get("profile_ids") if api_user else None
-    if profile_ids:
-        if profile_id not in profile_ids:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access denied to this profile"
-            )
+    _require_profile_access(request, profile_id)
 
     # A project-scoped API user may only read (and, through the legacy-agent
     # migration, write into) its own project.
@@ -372,12 +375,7 @@ async def get_all_available_subagents(
         body is straight-line synchronous work with no awaits, so it collapses
         into a single closure and the dedup/priority order is untouched.
         """
-        profile = database.get_profile(profile_id)
-        if not profile:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Profile not found: {profile_id}"
-            )
+        profile = _require_profile(profile_id)
 
         # Subagents "None": this agent can call no subagent, so there is
         # nothing to mention.
@@ -579,12 +577,7 @@ async def create_profile_agent(
         across awaits would let a concurrent create win the id between the probe
         and the insert, or clobber a concurrent enabled-agents edit.
         """
-        profile = database.get_profile(profile_id)
-        if not profile:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Profile not found: {profile_id}"
-            )
+        profile = _require_profile(profile_id)
 
         if not request.name:
             raise HTTPException(
@@ -622,20 +615,7 @@ async def create_profile_agent(
             config["enabled_agents"] = enabled_agents
             database.update_profile(profile_id=profile_id, config=config, allow_builtin=True)
 
-        return SubagentResponse(
-            id=subagent["id"],
-            name=subagent["name"],
-            description=subagent["description"],
-            prompt=subagent["prompt"],
-            tools=subagent.get("tools"),
-            model=subagent.get("model"),
-            skills=subagent.get("skills"),
-            memory=subagent.get("memory"),
-            mcp_servers=subagent.get("mcp_servers"),
-            is_builtin=subagent.get("is_builtin", False),
-            created_at=subagent["created_at"],
-            updated_at=subagent["updated_at"]
-        )
+        return _subagent_response(subagent)
 
     return await run_sync(_load)
 
@@ -657,29 +637,9 @@ async def update_profile_agent(
         Read-decide-write: which subagent row gets written is decided by the
         lookup-by-id-then-by-name walk just above the write.
         """
-        profile = database.get_profile(profile_id)
-        if not profile:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Profile not found: {profile_id}"
-            )
+        profile = _require_profile(profile_id)
 
-        # Try to find subagent by ID first, then by name
-        subagent = database.get_subagent(agent_name)
-        if not subagent:
-            # Try to find by name in the enabled agents
-            enabled_agent_ids = profile.get("config", {}).get("enabled_agents", [])
-            for agent_id in enabled_agent_ids:
-                s = database.get_subagent(agent_id)
-                if s and s.get("name") == agent_name:
-                    subagent = s
-                    break
-
-        if not subagent:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Subagent not found: {agent_name}"
-            )
+        subagent = _find_profile_subagent(profile, agent_name)
 
         # Update the subagent
         updated = database.update_subagent(
@@ -693,20 +653,7 @@ async def update_profile_agent(
             model=request.model
         )
 
-        return SubagentResponse(
-            id=updated["id"],
-            name=updated["name"],
-            description=updated["description"],
-            prompt=updated["prompt"],
-            tools=updated.get("tools"),
-            model=updated.get("model"),
-            skills=updated.get("skills"),
-            memory=updated.get("memory"),
-            mcp_servers=updated.get("mcp_servers"),
-            is_builtin=updated.get("is_builtin", False),
-            created_at=updated["created_at"],
-            updated_at=updated["updated_at"]
-        )
+        return _subagent_response(updated)
 
     return await run_sync(_load)
 
@@ -730,29 +677,9 @@ async def delete_profile_agent(
         await between the guard and the delete would let an automation start
         using the agent after it had been cleared to delete.
         """
-        profile = database.get_profile(profile_id)
-        if not profile:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Profile not found: {profile_id}"
-            )
+        profile = _require_profile(profile_id)
 
-        # Try to find subagent by ID first, then by name
-        subagent = database.get_subagent(agent_name)
-        if not subagent:
-            # Try to find by name in the enabled agents
-            enabled_agent_ids = profile.get("config", {}).get("enabled_agents", [])
-            for agent_id in enabled_agent_ids:
-                s = database.get_subagent(agent_id)
-                if s and s.get("name") == agent_name:
-                    subagent = s
-                    break
-
-        if not subagent:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Subagent not found: {agent_name}"
-            )
+        subagent = _find_profile_subagent(profile, agent_name)
 
         blocking = database.get_automations_for_profile(subagent["id"])
         if blocking:
@@ -827,12 +754,7 @@ async def update_profile(
     def _load() -> dict:
         """Existence check + update in ONE hop (the check gates the write).
         """
-        existing = database.get_profile(profile_id)
-        if not existing:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Profile not found: {profile_id}"
-            )
+        existing = _require_profile(profile_id)
 
         config = None
         if request.config:
@@ -864,12 +786,7 @@ async def delete_profile(profile_id: str, token: str = Depends(require_admin)):
 
         Read-decide-write: three reads gate the delete, so they stay atomic.
         """
-        existing = database.get_profile(profile_id)
-        if not existing:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Profile not found: {profile_id}"
-            )
+        existing = _require_profile(profile_id)
 
         if existing.get("is_builtin"):
             raise HTTPException(
@@ -903,12 +820,7 @@ async def restore_profile_defaults(
     _refuse_assistant_agent(profile_id)
     def _load() -> dict:
         """Existence/built-in checks and the restoring update in ONE hop."""
-        existing = database.get_profile(profile_id)
-        if not existing:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Profile not found: {profile_id}"
-            )
+        existing = _require_profile(profile_id)
 
         if not existing.get("is_builtin"):
             raise HTTPException(
@@ -944,24 +856,10 @@ async def get_enabled_agents(
     token: str = Depends(require_auth)
 ):
     """Get the list of enabled subagent IDs for a profile"""
-    api_user = get_api_user_from_request(request)
-
-    # Check if API user is restricted to its assigned agents
-    profile_ids = api_user.get("profile_ids") if api_user else None
-    if profile_ids:
-        if profile_id not in profile_ids:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access denied to this profile"
-            )
+    _require_profile_access(request, profile_id)
 
     # One isolated read — one thread hop, no closure needed.
-    profile = await run_sync(database.get_profile, profile_id)
-    if not profile:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Profile not found: {profile_id}"
-        )
+    profile = await run_sync(_require_profile, profile_id)
 
     return profile.get("config", {}).get("enabled_agents", [])
 
@@ -981,12 +879,7 @@ async def update_enabled_agents(
         verdict gates the write, and the config being written comes from the
         profile row read at the top of the same closure.
         """
-        profile = database.get_profile(profile_id)
-        if not profile:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Profile not found: {profile_id}"
-            )
+        profile = _require_profile(profile_id)
 
         # Validate that all subagent IDs exist
         all_subagents = database.get_all_subagents()
@@ -1027,12 +920,7 @@ async def enable_subagent(
         Read-decide-write: the enabled-agents list is read, appended to and
         written back — an await inside that would lose a concurrent edit.
         """
-        profile = database.get_profile(profile_id)
-        if not profile:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Profile not found: {profile_id}"
-            )
+        profile = _require_profile(profile_id)
 
         # Validate subagent exists
         subagent = database.get_subagent(subagent_id)
@@ -1071,12 +959,7 @@ async def disable_subagent(
     def _load() -> dict:
         """Profile read plus the read-modify-write of enabled_agents in ONE hop.
         """
-        profile = database.get_profile(profile_id)
-        if not profile:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Profile not found: {profile_id}"
-            )
+        profile = _require_profile(profile_id)
 
         # Update profile config
         config = profile.get("config", {})
@@ -1166,24 +1049,10 @@ async def export_profile(
     Returns a downloadable JSON file containing the agent's configuration.
     Sensitive data like paths and secrets are sanitized.
     """
-    api_user = get_api_user_from_request(request)
-
-    # Check if API user is restricted to its assigned agents
-    profile_ids = api_user.get("profile_ids") if api_user else None
-    if profile_ids:
-        if profile_id not in profile_ids:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access denied to this profile"
-            )
+    _require_profile_access(request, profile_id)
 
     # One isolated read — everything below is pure formatting of the row.
-    profile = await run_sync(database.get_profile, profile_id)
-    if not profile:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Profile not found: {profile_id}"
-        )
+    profile = await run_sync(_require_profile, profile_id)
 
     export_data = build_agent_export(profile, profile_id)
 

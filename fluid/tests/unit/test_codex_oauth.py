@@ -269,6 +269,14 @@ async def test_refresh_permanent_failure_is_flagged(tmp_path) -> None:
         await http.aclose()
 
 
+def test_build_authorize_url_has_pkce_challenge() -> None:
+    start = ox.build_authorize_url("http://localhost:1455/auth/callback")
+    assert start.url.startswith(ox.AUTHORIZE_URL + "?")
+    assert "code_challenge=" in start.url
+    assert "code_challenge_method=S256" in start.url
+    assert start.redirect_uri == "http://localhost:1455/auth/callback"
+
+
 # ─── the token store: atomic writes, one rotation across processes ───────────
 
 
