@@ -1572,7 +1572,9 @@
 						onclick={() => toggleGroup(group.id)}
 					>
 						<span class="group-title">{group.title}</span>
-						<span class="group-count" aria-label="{group.sections.length} accounts">{group.sections.length}</span>
+						<!-- The digit is for the eye; the button's name reads the count once, in words. -->
+						<span class="group-count" aria-hidden="true">{group.sections.length}</span>
+						<span class="sr-only">{group.sections.length} {group.sections.length === 1 ? 'account' : 'accounts'}</span>
 						{#if !groupOpen && group.live && liveHeadline}
 							<span class="group-summary">
 								<span class="group-who">{group.live.name}{liveHeadline.window ? ` · ${liveHeadline.window}` : ''}</span>
