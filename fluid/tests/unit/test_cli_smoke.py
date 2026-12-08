@@ -21,17 +21,7 @@ from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import MemoryStore
 from fluid.tools.inproc import create_inproc_server, tool
 from fluid.tools.registry import ToolRegistry
-
-
-def _text(text: str) -> list[StreamChunk]:
-    return [
-        StreamChunk("message_start", {"usage": {"input_tokens": 10}}),
-        StreamChunk("block_start", {"index": 0, "block_type": "text"}),
-        StreamChunk("text_delta", {"index": 0, "text": text}),
-        StreamChunk("block_stop", {"index": 0}),
-        StreamChunk("usage", {"usage": {"output_tokens": 5}, "stop_reason": "end_turn"}),
-        StreamChunk("message_stop", {}),
-    ]
+from tests.unit.test_tool_loop import _text
 
 
 def _tool(tuid: str, name: str, args_json: str) -> list[StreamChunk]:

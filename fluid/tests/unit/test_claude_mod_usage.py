@@ -35,12 +35,13 @@ from fluid.engine.delegated import (
     CLAUDE_MOD_URL_ENV,
     DelegatedLoop,
 )
-from fluid.events import ErrorEvent, TurnComplete, UserTurn
+from fluid.events import ErrorEvent, TurnComplete
 from fluid.events.model import Interrupted
 from fluid.store.base import MemoryStore
 from fluid.tools.mcp import bundled_server
 from fluid.tools.mcp.bundled_server import HTTP_MAX_BODY_BYTES, serve_registry_socket
 from fluid.tools.registry import ToolRegistry
+from tests.unit.test_claude_mod import _turn
 
 FAKE = Path(__file__).parent.parent / "fixtures" / "fake_claude_script.py"
 NOW = 1_800_000_000.0
@@ -293,24 +294,6 @@ def _loop(tmp_path: Path, version: str, **kwargs: Any) -> tuple[DelegatedLoop, P
         **kwargs,
     )
     return loop, record
-
-
-async def _turn(loop: DelegatedLoop) -> None:
-    if loop._session_id is None:
-        loop._session_id = (await loop.store.create_session()).session_id
-    sid = loop._session_id
-    start = loop.bus.last_seq(sid)
-
-    async def watch() -> None:
-        async for event in loop.bus.subscribe(sid, since_seq=start):
-            if isinstance(event, _TERMINALS):
-                return
-
-    watcher = asyncio.create_task(watch())
-    await asyncio.sleep(0)
-    await loop.submit(UserTurn(content="hi"))
-    await asyncio.wait_for(watcher, 20)
-    await asyncio.wait_for(loop.wait_turn(), 20)
 
 
 def _spawn_env(record: Path) -> dict[str, str]:

@@ -35,8 +35,8 @@ from fluid.providers.openai_responses.serialize import (
 )
 from fluid.store.base import MemoryStore, SessionNode
 from fluid.tools.builtins import plan, register_builtins
-from fluid.tools.inproc import create_inproc_server, tool
 from fluid.tools.registry import ToolRegistry
+from tests.unit.test_tool_loop import _text, _weather_server
 
 
 class ScriptedProvider:
@@ -67,17 +67,6 @@ def _tool_call(tuid: str, name: str, args: dict) -> list[StreamChunk]:
     ]
 
 
-def _text(text: str) -> list[StreamChunk]:
-    return [
-        StreamChunk("message_start", {"usage": {"input_tokens": 10}}),
-        StreamChunk("block_start", {"index": 0, "block_type": "text"}),
-        StreamChunk("text_delta", {"index": 0, "text": text}),
-        StreamChunk("block_stop", {"index": 0}),
-        StreamChunk("usage", {"usage": {"output_tokens": 5}, "stop_reason": "end_turn"}),
-        StreamChunk("message_stop", {}),
-    ]
-
-
 def _plan_update(revision: int, status: str) -> dict:
     args = {"action": "update", "request_id": f"r{revision}", "expected_revision": revision,
             "tasks": [{"id": "a", "title": "Implement the fix", "status": status}]}
@@ -98,14 +87,6 @@ class _PlanBackend:
             return {"plan": self.document, "status_source": "model_reported"}
         self.document, self.receipts, result, _ = plan.apply_update(self.document, self.receipts, args)
         return result
-
-
-def _weather_server():
-    @tool("get_weather", "Get weather", {"type": "object", "properties": {"city": {"type": "string"}}})
-    async def get_weather(args: dict) -> dict:
-        return {"content": [{"type": "text", "text": f"{args['city']}: sunny"}]}
-
-    return create_inproc_server("wx", [get_weather])
 
 
 async def _run(scripts: list[list[StreamChunk]], *, backend: _PlanBackend | None = None,
