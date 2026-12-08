@@ -27,18 +27,15 @@ from app.core.config import settings
 
 # Import shared database utilities from base module.
 # Re-exported here so existing ``from app.db.database import get_db`` still works.
-from app.db.base import (  # noqa: F401
+from app.db.base import (
     background_database_work,
     exempt_from_start_pressure,
     get_connection,
     get_db,
     _validate_identifier,
-    WorktreeStatus,
     column_exists,
     table_exists,
     column_is_not_null,
-    row_to_dict,
-    rows_to_list,
 )
 
 from app.db.sql_timeouts import analyze_timeouts, migration_timeouts, vacuum_timeouts
@@ -4210,11 +4207,7 @@ from app.db.sessions import (  # noqa: F401
     get_session_messages,
     add_session_message,
     add_session_messages_batch,
-    delete_session_message,
-    delete_orphan_user_turn,
-    discard_orphan_first_turn,
     clear_session_conversation,
-    delete_session_messages_after_jsonl_uuid,
     set_message_jsonl_uuid,
     search_sessions,
     search_sessions_paginated,
@@ -4244,18 +4237,12 @@ from app.db.api_users import (  # noqa: F401
     update_api_user_last_used,
     get_all_api_users,
     update_api_user,
-    get_all_credential_policies,
-    get_credential_policy,
-    update_credential_policy,
     get_user_credential_policy,
-    get_all_user_credential_policies,
     set_user_credential_policy,
-    delete_user_credential_policy,
     get_effective_credential_policy,
     get_user_credential,
     get_all_user_credentials,
     set_user_credential,
-    delete_user_credential,
 )
 
 from app.db.settings import (  # noqa: F401
@@ -4313,7 +4300,6 @@ from app.db.templates import (  # noqa: F401
     update_template,
     delete_template,
     get_template_categories,
-    set_template_builtin,
 )
 
 from app.db.connectors import (  # noqa: F401
@@ -4387,7 +4373,6 @@ from app.db.git import (  # noqa: F401
     get_active_worktrees_for_repository,
     create_worktree,
     update_worktree,
-    delete_worktree,
 )
 
 from app.db.notes import (  # noqa: F401
