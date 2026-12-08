@@ -119,10 +119,15 @@ class GitBranchMixin:
 
     def _get_current_branch_cli(self, working_dir: str) -> Optional[str]:
         try:
-            result = self._run_git(working_dir, ["rev-parse", "--abbrev-ref", "HEAD"], timeout=5)
+            # The full ref, not --abbrev-ref: a tag sharing the branch's name
+            # makes the abbreviation "heads/<name>". Detached HEAD prints "HEAD"
+            # and an unborn branch fails --verify; both are None.
+            result = self._run_git(
+                working_dir, ["rev-parse", "--verify", "--symbolic-full-name", "HEAD"], timeout=5)
             if result.returncode == 0:
-                branch = result.stdout.strip()
-                return branch if branch != "HEAD" else None
+                ref = result.stdout.strip()
+                if ref.startswith("refs/heads/") and len(ref) > len("refs/heads/"):
+                    return ref[len("refs/heads/"):]
             return None
         except (subprocess.SubprocessError, OSError) as e:
             logger.warning(f"get_current_branch failed for '{working_dir}': {e}")
