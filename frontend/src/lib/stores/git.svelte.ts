@@ -116,6 +116,8 @@ interface CachedState {
 interface LastKnownPr {
 	branch: string | null;
 	pr: gitApi.OpenPrInfo;
+	/** The forge it came from: the failed lookup that shows it may name none. */
+	provider: 'github' | 'gitlab';
 }
 
 const EMPTY_STATE: GitState = {
@@ -450,7 +452,11 @@ function _rememberPrFallback(key: string, cached: CachedState): void {
 	_prFallback.delete(key);
 	const open = cached.prState?.open_pr;
 	const known = open
-		? { branch: cached.prState?.current_branch ?? cached.status?.current_branch ?? null, pr: open }
+		? {
+			branch: cached.prState?.current_branch ?? cached.status?.current_branch ?? null,
+			pr: open,
+			provider: cached.prState?.provider ?? 'github'
+		}
 		: cached.lastKnownPr;
 	if (!known) return;
 	_prFallback.set(key, known);
@@ -2116,7 +2122,7 @@ export interface GitSnapshot {
 	/** Display-only: the PR from before an absent checkout, while the lookup
 	 *  since has failed and found none, on the branch it was for. Never feeds a
 	 *  write action (Ship It, merge, watch, auto-merge). */
-	lastKnownPr: gitApi.OpenPrInfo | null;
+	lastKnownPr: LastKnownPrView | null;
 	stale: boolean;
 	hydrated: boolean;
 	githubAvailable: boolean;
@@ -2124,13 +2130,15 @@ export interface GitSnapshot {
 	checkoutRefusal: CheckoutRefusal | null;
 }
 
-function _lastKnownPrFor(s: GitState): gitApi.OpenPrInfo | null {
+export type LastKnownPrView = gitApi.OpenPrInfo & { provider: 'github' | 'gitlab' };
+
+function _lastKnownPrFor(s: GitState): LastKnownPrView | null {
 	const known = s.lastKnownPr;
 	if (!known || s.prState?.open_pr) return null;
 	const branch = s.status?.current_branch ?? null;
 	// The remembered PR belongs to its branch: another branch shows nothing.
 	if (known.branch && branch && known.branch !== branch) return null;
-	return known.pr;
+	return { ...known.pr, provider: known.provider };
 }
 
 export const gitSnapshot = createDerived<GitSnapshot>(() => ({

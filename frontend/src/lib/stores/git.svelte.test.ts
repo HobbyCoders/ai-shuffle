@@ -456,6 +456,22 @@ describe('git store — owner stops answering a hydrated chat', () => {
 		expect(get(gitSnapshot)).toMatchObject({ openPr: null, lastKnownPr: null, prStateStale: false });
 	});
 
+	it('remembers which forge the PR came from when the lookup fails in transport', async () => {
+		const message = "This chat's checkout lives on worker-b. It isn't set up there right now.";
+		const absent = { status: 409, detail: message, body: { detail: { error_code: 'checkout_absent', worker_name: 'worker-b', error: message } } };
+		git.setRemoteSession('remote-session', true);
+		mocks.getPrState.mockResolvedValueOnce(prState(7, { provider: 'gitlab' }));
+		await git.loadRepository('p1', false, 'remote-session');
+		mocks.getGitStatus.mockRejectedValueOnce(absent);
+		await git.refreshStatus();
+
+		// /pr-state fails outright: no prState, so no provider of its own.
+		mocks.getPrState.mockRejectedValueOnce(new Error('network down'));
+		await git.retryLoad();
+		expect(git.current).toMatchObject({ hydrated: true, prState: null, prStateStale: true });
+		expect(get(gitSnapshot).lastKnownPr).toMatchObject({ number: 7, provider: 'gitlab' });
+	});
+
 	it('drops the remembered PR when the recreated checkout is on another branch', async () => {
 		const message = "This chat's checkout lives on worker-b. It isn't set up there right now.";
 		const absent = { status: 409, detail: message, body: { detail: { error_code: 'checkout_absent', worker_name: 'worker-b', error: message } } };

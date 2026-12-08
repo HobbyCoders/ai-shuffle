@@ -389,7 +389,9 @@
 		if (watchRepo && shownPr?.number) void prWatches.load();
 	});
 	// GitLab projects say "GitLab" and "merge request"; everything else is GitHub.
-	const isGitlab = $derived(snapshot.prState?.provider === 'gitlab');
+	// A last-known PR names the forge it was remembered from: a failed lookup may
+	// carry no provider of its own.
+	const isGitlab = $derived((lastKnownPr ? lastKnownPr.provider : snapshot.prState?.provider) === 'gitlab');
 	const forgeName = $derived(isGitlab ? 'GitLab' : 'GitHub');
 	const lastKnownSuffix = $derived(prIsLastKnown ? ` (last known state — ${forgeName} unreachable)` : '');
 
@@ -507,10 +509,13 @@
 		await focusOverview(id);
 	}
 
+	/** Ship It and Create PR wait while the PR on screen is only last known: an
+	 *  editor left open across an absent checkout must not submit either. */
+	const awaitsPrConfirmation = (id: GitActionDropdownId) => !!lastKnownPr && (id === 'git-shipit' || id === 'git-pr');
 	/** Submit from an editor: run the action, then focus the overview the way
 	 *  Back does. A busy submit falls through to the editor's close (leaveEditor). */
 	function submitEditor<T>(id: GitActionDropdownId, fn: ((opts?: T) => void) | undefined, opts: T) {
-		if (actionsBusy || error) return;
+		if (actionsBusy || error || awaitsPrConfirmation(id)) return;
 		fire(fn, opts);
 		void focusOverview(id);
 	}
@@ -703,6 +708,8 @@
 						submitBlocked={error ? 'Git is unavailable right now. Your text is kept; submit once Git answers again.'
 							: activeEditor === 'shipit' && mergeBlocked
 							? `PR #${shownPr?.number} has merge conflicts. Resolve them before shipping; you can still change these settings.`
+							: awaitsPrConfirmation(`git-${activeEditor}` as GitActionDropdownId)
+							? `Waiting for ${forgeName} to confirm ${isGitlab ? 'MR !' : 'PR #'}${lastKnownPr?.number}. Your settings are kept; submit once it answers.`
 							: snapshotPending ? 'Checking the latest Git state…' : null}
 						onClose={() => leaveEditor(`git-${activeEditor}` as GitActionDropdownId)}
 						onCommit={(o) => submitEditor('git-commit', onClickCommit, o)} onPush={(o) => submitEditor('git-push', onClickPush, o)}
@@ -759,7 +766,7 @@
 						</button>
 					</div>
 				{:else}
-					<span class="ship-off">{githubAvailable ? 'Nothing to ship' : 'Needs GitHub or GitLab'}</span>
+					<span class="ship-off">{!githubAvailable ? 'Needs GitHub or GitLab' : lastKnownPr ? `Waiting for ${forgeName}` : 'Nothing to ship'}</span>
 				{/if}
 			</div>
 

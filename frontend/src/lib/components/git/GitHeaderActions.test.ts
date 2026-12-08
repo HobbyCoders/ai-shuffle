@@ -768,6 +768,54 @@ describe('GitHeaderActions failed PR lookup', () => {
 		expect(within(panel()).queryAllByRole('switch')).toEqual([]);
 		const enabled = within(panel()).queryAllByRole('button').filter((b) => !(b as HTMLButtonElement).disabled);
 		expect(enabled.map((b) => b.getAttribute('aria-label') ?? b.textContent?.trim()).filter((n) => !/^Close Git panel/.test(n ?? ''))).toEqual([]);
+		// Ship It says why it is off rather than "Nothing to ship".
+		expect(within(panel()).getByText('Waiting for GitHub')).toBeTruthy();
+	});
+
+	it('names GitLab for a remembered merge request even when the lookup carried no provider', async () => {
+		cleanAheadBranch();
+		setSnapshot({
+			...mocks.gitSnapshot.value,
+			prState: null,
+			lastKnownPr: { number: 7, title: 'Old MR', url: 'https://example.invalid/mr/7', provider: 'gitlab' },
+			prStateStale: true
+		});
+		renderHeader({ openPR: null });
+		await tick();
+		expect(screen.getByLabelText('Last known PR state — GitLab unreachable')).toBeTruthy();
+		await openPanel();
+		expect(within(panel()).getByRole('link', { name: 'Open MR !7 on GitLab (last known)' })).toBeTruthy();
+	});
+
+	// An editor left open while the checkout was absent comes back when it
+	// returns; with the PR only last known, it must not submit.
+	it.each([
+		['Ship It', 'Ship It options', 'shipit', 'onClickShipIt'],
+		['Create PR', 'Pull request options', 'pr', 'onClickCreatePR']
+	] as const)('blocks the open %s editor after the checkout returns with a last-known PR', async (_label, chevron, action, handler) => {
+		cleanAheadBranch();
+		const healthy = mocks.gitSnapshot.value;
+		const { handlers } = renderHeader({ openPR: null, sessionId: 's1' });
+		await openPanel();
+		await fireEvent.click(row(chevron));
+		expect(popover(action)).toBeTruthy();
+
+		setSnapshot({ ...healthy, hydrated: false, stale: true, status: null, checkoutState: { code: 'checkout_absent', workerName: 'worker-b', message: 'x' } });
+		await tick();
+		expect(queryPopover(action)).toBeNull();
+
+		setSnapshot({
+			...healthy,
+			checkoutState: null,
+			lastKnownPr: { number: 7, title: 'Old PR', url: 'https://example.invalid/pr/7', provider: 'github' },
+			prStateStale: true
+		});
+		await tick();
+		const submit = popover(action).querySelector('button.opt-submit') as HTMLButtonElement;
+		expect(submit.disabled).toBe(true);
+		expect(within(popover(action)).getByRole('status').textContent).toContain('Waiting for GitHub to confirm PR #7');
+		await fireEvent.click(submit);
+		expect(handlers[handler]).not.toHaveBeenCalled();
 	});
 });
 
