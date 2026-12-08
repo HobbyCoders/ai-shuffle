@@ -123,12 +123,6 @@ function savedTabCompose(): PersistedSession | null {
 	}
 }
 
-/** This tab's saved compose was in a project: boot puts that place back (savedComposePlace). */
-export function tabComposeHasProject(): boolean {
-	const saved = savedTabCompose();
-	return !!(saved?.project || saved?.projectV2Id);
-}
-
 export function tabWillRestoreChat(): boolean {
 	return tabRestoreTarget() !== null;
 }
@@ -267,6 +261,14 @@ export function createSessionInit(deps: SessionInitDeps) {
 
 		const deepLinkSessionId = options.deepLinkSessionId || null;
 		const skipRestore = getSkipRestore() || deepLinkSessionId !== null;
+
+		// A reload's typed draft goes back to its saved place now, before anything
+		// awaits: a composer edit while preferences load would otherwise save the
+		// compose without it, and Send would go out with no project.
+		const keptCompose = deepLinkSessionId ? null : savedTabCompose();
+		if ((keptCompose?.project || keptCompose?.projectV2Id) && hasComposerDraft(readDraft(null) ?? '')) {
+			update(s => s.sessionId || s.project || s.projectV2Id ? s : { ...s, ...savedComposePlace(keptCompose!) });
+		}
 
 		if (deepLinkSessionId) {
 			// What a mounted composer holds has to be in the store before it moves.

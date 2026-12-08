@@ -1355,8 +1355,6 @@
 		// A kept draft's project is checked against the catalog before its first
 		// send, waiting for it if it has not answered. Nothing goes out to a place
 		// the check could not confirm, and never without a project instead.
-		const restore = activeSession.keptDraftRestore;
-		if (restore && !(await holdForKeptRestore(restore))) return;
 		const keptPlace = activeSession.keptDraftPlace;
 		if (keptPlace) {
 			if (keptPlace === 'unjudged' && !appData.projectCatalogLoaded && !(await holdForProjectCatalog(true))) return;
@@ -1468,23 +1466,24 @@
 	 * draft (`kept`), when the view stayed and its own check should judge.
 	 */
 	/** True once the project catalog answers; false if it has not within the bounded hold. */
-	async function projectCatalogAnswered(): Promise<boolean> {
+	/** Waits for the catalog, at most CATALOG_HOLD_MS, and no longer once `ended` says the wait lost its point. */
+	async function projectCatalogAnswered(ended?: () => boolean): Promise<boolean> {
 		let timer: ReturnType<typeof setTimeout> | undefined;
+		let unsubscribe = () => {};
 		const loaded = await Promise.race([
 			appData.whenProjectCatalogLoaded().then(() => true),
 			new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), CATALOG_HOLD_MS); }),
+			...(ended ? [new Promise<boolean>(resolve => { unsubscribe = activeSession.subscribe(() => { if (ended()) resolve(false); }); })] : []),
 		]);
 		clearTimeout(timer);
+		unsubscribe();
 		return loaded;
 	}
 
-	/** Boot is putting a reload's draft back in its project: wait for it. True when this same compose is still open. */
-	async function holdForKeptRestore(restore: Promise<void>): Promise<boolean> {
-		const navigation = getInitGeneration();
-		heldForCatalog = true;
-		await restore;
-		heldForCatalog = false;
-		return ownsComposer() && !mobileComposerDestroyed && getInitGeneration() === navigation && !get(activeSession).sessionId;
+	/** A kept draft's wait is over: its compose was left or replaced, or its place picked by hand. */
+	function keptWaitEnded(navigation: number): boolean {
+		return !ownsComposer() || mobileComposerDestroyed || getInitGeneration() !== navigation
+			|| !!get(activeSession).sessionId || activeSession.keptDraftPlace !== 'unjudged';
 	}
 
 	/** The kept draft's project is gone. Sending without one is the user's explicit choice, never a fallback. */
@@ -1501,7 +1500,7 @@
 	async function holdForProjectCatalog(kept = false): Promise<boolean> {
 		const navigation = getInitGeneration();
 		heldForCatalog = true;
-		const loaded = await projectCatalogAnswered();
+		const loaded = await projectCatalogAnswered(kept ? () => keptWaitEnded(navigation) : undefined);
 		heldForCatalog = false;
 		// The view moved on: the text stays with the view it was typed in.
 		if (!ownsComposer() || getInitGeneration() !== navigation || get(activeSession).sessionId) return false;
@@ -1943,13 +1942,11 @@
 		// A kept draft's project is checked before a file goes to it, as before
 		// its first send: a stale local ID would take the upload to a checkout
 		// that is gone.
-		const restore = activeSession.keptDraftRestore;
-		if (restore && !((await holdForKeptRestore(restore)) && originIsOpen(origin))) throw { detail: UPLOAD_CHAT_CHANGED };
 		const keptPlace = activeSession.keptDraftPlace;
 		if (keptPlace) {
 			if (keptPlace === 'unjudged' && !appData.projectCatalogLoaded) {
 				const navigation = getInitGeneration();
-				await projectCatalogAnswered();
+				await projectCatalogAnswered(() => !originIsOpen(origin) || keptWaitEnded(navigation));
 				// Only this same compose: another New chat is unbound too.
 				if (!ownsComposer() || getInitGeneration() !== navigation || !originIsOpen(origin)) throw { detail: UPLOAD_CHAT_CHANGED };
 			}

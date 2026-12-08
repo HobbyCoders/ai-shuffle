@@ -339,20 +339,63 @@ describe('a reload whose typed draft was saved in a project', () => {
 		activeSession.destroy();
 	});
 
-	it('holds Send until boot puts the draft back in its project, then checks that project', async () => {
+	const KEPT = [{ ...ON_B, local_project_id: 'local-clone', remote_only: false }];
+	const tabSlot = () => JSON.parse(sessionStorage.getItem('ai-shuffle-active-session') ?? '{}');
+
+	it('keeps the saved project through a model change while preferences load, and Send checks it', async () => {
 		reload();
+		// Back in its place before anything awaited, and unchecked.
+		expect(activeSession.current).toMatchObject({ project: 'local-clone', projectV2Id: 'repo', mode: 'code' });
+		expect(activeSession.keptDraftPlace).toBe('unjudged');
+		activeSession.setModelOverride('another-model');
+		await waitFor(() => expect(tabSlot().modelOverride).toBe('another-model'));
+		expect(tabSlot()).toMatchObject({ project: 'local-clone', projectV2Id: 'repo' });
 		await submit();
-		await new Promise(resolve => setTimeout(resolve, 20));
+		await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Loading projects…'));
 		expect(sends).not.toHaveBeenCalled();
 		expect(posts).toEqual([]);
+		catalogAnswers([{ id: 'local-clone' }], KEPT);
+		await waitFor(() => expect(sends).toHaveBeenCalledOnce());
+		expect(sentTo[0]).toMatchObject({ project: 'local-clone', projectV2Id: 'repo' });
 		preferencesAnswer();
 		await booting;
 		expect(activeSession.current).toMatchObject({ project: 'local-clone', projectV2Id: 'repo' });
+	});
+
+	it('settles Send through the bounded catalog check while preferences never answer', async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			reload();
+			await submit();
+			await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Loading projects…'));
+			await vi.advanceTimersByTimeAsync(10_000); // Neither preferences nor the catalog answered.
+			await waitFor(() => expect(notices()).toContain(UNCHECKED));
+			expect(screen.queryByRole('status')?.textContent ?? '').not.toBe('Loading projects…');
+			expect(sends).not.toHaveBeenCalled();
+			expect(activeSession.current).toMatchObject({ project: 'local-clone', projectV2Id: 'repo' });
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('ends the wait when a project is picked by hand, and sends there', async () => {
+		reload();
+		await submit();
 		await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Loading projects…'));
-		expect(sends).not.toHaveBeenCalled();
-		catalogAnswers([{ id: 'local-clone' }], [{ ...ON_B, local_project_id: 'local-clone', remote_only: false }]);
+		activeSession.setProject('other', null, { user: true });
 		await waitFor(() => expect(sends).toHaveBeenCalledOnce());
-		expect(sentTo[0]).toMatchObject({ project: 'local-clone', projectV2Id: 'repo' });
+		expect(sentTo[0]).toMatchObject({ project: 'other' });
+	});
+
+	it('ends the wait at once when another chat opens, and sends nothing', async () => {
+		reload();
+		await submit();
+		await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Loading projects…'));
+		activeSession.switchSession('other-chat');
+		await waitFor(() => expect(screen.queryByRole('status')?.textContent ?? '').not.toBe('Loading projects…'));
+		catalogAnswers([{ id: 'local-clone' }], KEPT);
+		await new Promise(resolve => setTimeout(resolve, 20));
+		expect(sends).not.toHaveBeenCalled();
 	});
 
 	it('sends at once to a project picked by hand while boot loads', async () => {
