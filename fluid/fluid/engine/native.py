@@ -2347,13 +2347,16 @@ class NativeLoop(BackgroundLifecycleMixin):
             with suppress(Exception, asyncio.TimeoutError):
                 await asyncio.wait_for(self._booking_task, 10)
         await self._emit_session_end()
-        if self._codemode is not None:
-            await self._codemode.aclose()
-        if self._journal is not None:
-            # Tracked, so app shutdown waits for every chat's reflection under
-            # one budget instead of one wait per chat (journal.finish_drains).
-            from fluid.codemode.journal import start_drain, wait_drain
+        # The learner's drain is tracked, in code mode and JSON mode alike, so
+        # app shutdown waits for every chat's reflection under one budget
+        # instead of one wait per chat (journal.finish_drains), and a host
+        # deadline that ends this wait is known to have left only reflection.
+        from fluid.codemode.journal import start_drain, wait_drain
 
+        if self._codemode is not None:
+            await wait_drain(start_drain(self._codemode.learner_drain))
+            await self._codemode.stop_kernel()
+        if self._journal is not None:
             await wait_drain(start_drain(self._journal))
         await self.bus.close()
 

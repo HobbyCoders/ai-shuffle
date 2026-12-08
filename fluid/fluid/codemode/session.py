@@ -44,7 +44,7 @@ from typing import Any
 
 from fluid.codemode.bridge import HostBridge
 from fluid.codemode.journal import (
-    FrictionDetector, append_friction, conversation_entry, notify_learner,
+    FrictionDetector, LearnerDrain, append_friction, conversation_entry, notify_learner,
 )
 from fluid.codemode.kernel import HostReply, current_host_call_salvage
 from fluid.codemode.projection import Projection, func_name
@@ -391,6 +391,9 @@ class CodeModeSession:
         self._vfs_signature: tuple | None = None
         self._skills = skills
         self._synthesizer = synthesizer
+        # The engine's close drains the learner through this with
+        # journal.start_drain / wait_drain, as it does a JSON-mode journal.
+        self.learner_drain = LearnerDrain(synthesizer)
         # Mechanical harness-friction detection over the turn's in-kernel calls
         # (the JSON surface has the same detector behind ToolJournal). Entries
         # are buffered per cell and journaled right after the cell they came
@@ -891,11 +894,10 @@ class CodeModeSession:
         notify_learner(self._synthesizer, entry)
 
     async def aclose(self) -> None:
-        if self._synthesizer is not None:
-            try:
-                await self._synthesizer.drain()
-            except Exception:
-                pass
+        await self.learner_drain.aclose()
+        await self.stop_kernel()
+
+    async def stop_kernel(self) -> None:
         if self._kernel is not None:
             await self._kernel.stop()
             self._kernel = None
