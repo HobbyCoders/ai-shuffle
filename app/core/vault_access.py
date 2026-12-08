@@ -2088,14 +2088,3 @@ async def _plugin_http(grant: Grant, request: tuple[str, str, str, str], *, also
     return await vault_services.perform_capturing(
         grant.origin, ("Authorization", f"Bearer {fresh}"), fresh, *request,
         also_redact=(token, *also_redact), capture=capture)
-
-
-async def _defer_if_away(session_id: str, action: str) -> None:
-    """Away mode never approves Vault access: refuse at once instead of waiting 4 minutes."""
-    try:
-        from app.core.away_mode import defer_if_away
-        deferred = await defer_if_away(session_id, action)
-    except Exception:  # noqa: BLE001 — fall back to asking as usual
-        return
-    if deferred:
-        raise AccessDenied(deferred)

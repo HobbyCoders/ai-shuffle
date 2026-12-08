@@ -1330,7 +1330,6 @@ def delegation(broker, monkeypatch, mock_db):
     monkeypatch.setattr(control, "owner_of", lambda row: row.get("owner_device_id") if row.get("owner_device_id") != "dev" else None)
     monkeypatch.setattr(vault_access, "session_owner", AsyncMock(return_value=_OWNER))
     monkeypatch.setattr(vault_access, "session_bypasses_confirmation", AsyncMock(return_value=False))
-    monkeypatch.setattr(vault_access, "_defer_if_away", AsyncMock())
     published = []
 
     async def publish(session_id, api_user_id, *, saved=False, pending=None):
