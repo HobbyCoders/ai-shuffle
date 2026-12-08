@@ -821,7 +821,6 @@ async def create_voice_session(
     the mint happens before the row is written, so neither a denied request nor
     a rejected mint leaves an orphaned session on the board.
     """
-    from app.api.settings import get_voice_settings
     from app.core import voice_bridge
 
     session_mode = (request.session_mode or "").strip().lower() or None

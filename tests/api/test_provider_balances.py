@@ -1,6 +1,5 @@
 """API balances: real producers, encrypted bindings, failures and precedence."""
 import asyncio
-import json
 import time
 from unittest.mock import Mock
 

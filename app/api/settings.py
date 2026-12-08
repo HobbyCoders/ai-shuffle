@@ -978,9 +978,6 @@ DEFAULT_VOICE_MODEL = LIVE_MODEL
 # New calls may choose only these engines; legacy bindings stay readable.
 VOICE_ENGINES = ENGINE_IDS
 
-# Voice names are validated per model by ``voices_for(model)``.
-DEFAULT_VOICE_VOICE = "marin"
-
 
 def _default_voice_for(model: str) -> str:
     return default_voice_for(model)

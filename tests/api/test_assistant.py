@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from app.api import agents, owner_services as assistant, auth, connectors, sessions
 from app.core import owner_services as service
 from app.core.config import settings
-from app.db import owner_state as store, database
+from app.db import database
 from tests.db.test_assistant_store import assistant_fixture
 
 

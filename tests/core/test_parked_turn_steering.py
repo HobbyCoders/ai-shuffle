@@ -255,7 +255,7 @@ async def test_rest_existing_completed_session_returns_new_parked_attempt(mock_d
             assert await session_runtime.SessionRuntime(second).execute() == "parked"
         return second["id"]
 
-    with patch("app.api.query.require_claude_auth"), patch(
+    with patch(
         "app.core.turn_manager.submit_async", side_effect=submit,
     ), patch("app.core.turn_manager.wait_session_idle", new=AsyncMock(return_value=True)):
         result = await conversation(

@@ -525,14 +525,13 @@ async def test_fresh_install_refuses_a_turn_from_every_source(mock_db, tmp_path,
 
 
 async def test_fresh_install_refuses_the_rest_query_paths(mock_db, tmp_path):
-    from app.api.query import _refuse_unready_leg, require_claude_auth
+    from app.api.query import _refuse_unready_leg
     from app.core import query_engine
     from fastapi import HTTPException
 
     database.create_profile("gate-profile", "Gate", None, {"cwd": str(tmp_path)})
-    # The route dependency checks only the license; the Claude credential is
-    # checked per leg once the route knows the agent (a Claude one here).
-    assert await require_claude_auth() is None
+    # The Claude credential is checked per leg once the route knows the agent
+    # (a Claude one here).
     with pytest.raises(HTTPException) as exc:
         await _refuse_unready_leg("gate-profile", None)
     assert exc.value.status_code == 503 and exc.value.detail == credential_gate.NO_CLI_MESSAGE
