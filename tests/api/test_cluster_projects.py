@@ -245,12 +245,12 @@ def test_unscoped_api_user_sees_every_origin(client, mock_db, tmp_path):
 
 
 def test_networked_catalog_bounds_a_silent_peer(client, mock_db, monkeypatch):
-    """Owners are asked at once; a failed peer or one that never answers lists
-    nothing, and the silent one makes the answer ``incomplete``."""
+    """Owners are asked at once; a refusing peer or one that never answers lists
+    nothing, and only the silent one makes the answer ``incomplete``."""
     import asyncio
 
     from app.api import cluster as cluster_api
-    from app.network import engine, git as network_git
+    from app.network import control, engine, git as network_git
 
     shared = projects_v2.upsert_project(ORIGIN, name="Shared")
     other = projects_v2.upsert_project(OTHER_ORIGIN, name="Other")
@@ -263,8 +263,12 @@ def test_networked_catalog_bounds_a_silent_peer(client, mock_db, monkeypatch):
     abandoned: list[str] = []
 
     async def catalog(runner_id):
+        assert runner_id not in ("asleep", "pending"), "offline or unapproved owners are not asked"
         if runner_id == "down":
-            raise RuntimeError("peer refused")
+            # An older owner's answer: it has no git-catalog action (HTTP 404).
+            refused = control.ControlRefused("Unknown control action")
+            refused.status, refused.unknown_action = 404, True
+            raise refused
         if runner_id == "silent":
             try:
                 await asyncio.Event().wait()  # never answers
@@ -294,8 +298,11 @@ def test_networked_catalog_bounds_a_silent_peer(client, mock_db, monkeypatch):
     assert [row["origin"] for row in rows] == [ORIGIN]
     assert [runner["install_id"] for runner in rows[0]["eligible"]] == ["owner-a", "owner-b"]
 
-    # A refused read is a failure, not a slow owner: the answer stays complete.
+    # An older owner's refusal is an answer, not a gap, and an offline or unapproved
+    # owner is skipped without asking: the list stays complete.
     installs.pop()
+    installs += [{"id": "asleep", "device_name": "asleep", "online": False, "approved": True},
+                 {"id": "pending", "device_name": "pending", "online": True, "approved": False}]
     asking.clear()
     gate.clear()
     resp = client.get("/api/v1/cluster/projects")
