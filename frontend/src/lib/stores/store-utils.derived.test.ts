@@ -43,4 +43,16 @@ describe('createDerived equality short-circuit', () => {
 		store.update((s) => ({ ...s, isStreaming: true, title: 'again' }));
 		expect(seen).toHaveBeenCalledTimes(2);
 	});
+
+	it('a getter that BUILDS an object notifies on every update (identity check)', () => {
+		const store = makeStore();
+		const seen = vi.fn();
+		store.createDerived((s: S) => ({ title: s.title, streaming: s.isStreaming })).subscribe(seen);
+
+		for (let i = 0; i < 10; i++) {
+			store.update((s) => ({ ...s, tokens: s.tokens + 1 }));
+		}
+		// A fresh object is never Object.is-equal, so every update notifies.
+		expect(seen).toHaveBeenCalledTimes(11);
+	});
 });
