@@ -108,6 +108,18 @@ describe('phone context line tools', () => {
   await fireEvent.click(screen.getByRole('button', { name: /^Setup: Agent/ }));
   expect(onOpenSheet.mock.calls).toEqual([['tasks'], ['setup']]);
  });
+ it('marks a chat under way icons only, but not a new chat or one Send waits on', () => {
+  const line = (props: Record<string, unknown>) => {
+   const { container } = render(ComposerContextLine, { sheetOpen: false, onOpen: vi.fn(), onOpenSheet: vi.fn(), ...props } as any);
+   const iconsOnly = container.querySelector('.composer-context-line')!.classList.contains('ccl-icons-only');
+   cleanup();
+   return iconsOnly;
+  };
+  expect(line({ newChat: false })).toBe(true);
+  expect(line({ newChat: true })).toBe(false);
+  session.set({ sessionId: 'saved', profile: null });
+  expect(line({ newChat: false, agentNeeded: 'Choose an agent to send' })).toBe(false);
+ });
  it('has no tool group when the chat has no tools', () => {
   render(ComposerContextLine, { newChat: true, sheetOpen: false, onOpen: vi.fn(), onOpenSheet: vi.fn() });
   expect(screen.queryByRole('group', { name: 'Chat tools' })).toBeNull();

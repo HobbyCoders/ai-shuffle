@@ -9,7 +9,8 @@
 	 * chat the header names the worker, so "Dev agent · Dev sandbox" or "Dev
 	 * agent · No project". Each name is its own button: a tap opens Setup straight
 	 * on that name's selector (the agent list, the project picker, Runs on).
-	 * "Setup" opens the whole Setup sheet.
+	 * "Setup" opens the whole Setup sheet. On a small phone screen a chat under
+	 * way shows no names, only the tool buttons and Setup's icon (iconsOnly).
 	 *
 	 * The tool buttons are the desktop composer's, one tap each: Browser and
 	 * Terminal toggle their panels, Vault opens its panel (shown, as on desktop,
@@ -139,6 +140,15 @@
 	 */
 	const GIVE_ORDER: ComposerSetupRow[] = ['branch', 'project', 'worker', 'agent'];
 	const giveOrder = $derived(GIVE_ORDER.filter((row) => parts.some((part) => part.row === row)));
+	const hasNeeded = $derived(!!agentNeeded && parts.some((part) => part.row === 'agent'));
+	/**
+	 * A chat under way on a small phone screen (480px or narrower, the phone
+	 * layout's own width) is icons only: the tool buttons and Setup's icon. The
+	 * names stay in a new chat, where they are how the chat gets set up, and
+	 * beside a reason Send waits for. Setup's accessible name and its sheet carry
+	 * the names.
+	 */
+	const iconsOnly = $derived(!newChat && !hasNeeded);
 
 	// The list names this worker. The new chat's picker that used to load it now
 	// lives in the sheet, which mounts when opened.
@@ -204,7 +214,7 @@
 	});
 </script>
 
-<section class="composer-context-line" bind:this={lineRef} data-fit={fit} aria-label={newChat && !sheetOpen ? 'New chat' : undefined}>
+<section class="composer-context-line" class:ccl-icons-only={iconsOnly} bind:this={lineRef} data-fit={fit} aria-label={newChat && !sheetOpen ? 'New chat' : undefined}>
 	<div class="ccl-side ccl-tools" role={toolsShown ? 'group' : undefined} aria-label={toolsShown ? 'Chat tools' : undefined}>
 		{#if tasks?.shown && onOpenSheet}
 			<button
@@ -282,7 +292,7 @@
 			</button>
 		{/if}
 	</div>
-	<div class="ccl-row" bind:this={rowRef} class:ccl-has-needed={!!agentNeeded && parts.some((part) => part.row === 'agent')} role="group" aria-label={`Chat context: ${label}`}>
+	<div class="ccl-row" bind:this={rowRef} class:ccl-has-needed={hasNeeded} role="group" aria-label={`Chat context: ${label}`}>
 		{#each parts as part, index (part.row)}
 			{@const needed = part.row === 'agent' && !!agentNeeded}
 			{#if index > 0}<span class="ccl-sep" aria-hidden="true">·</span>{/if}
@@ -471,6 +481,15 @@
 	.composer-context-line:is([data-fit='5'], [data-fit='6']) .ccl-btn:is([data-give='2'], [data-give='3']) { flex-shrink: 1; }
 	.composer-context-line[data-fit='6'] .ccl-btn:not(.ccl-first):not(.ccl-needed),
 	.composer-context-line[data-fit='6'] .ccl-sep { display: none; }
+
+	/* A chat under way on a small phone screen: icons only (iconsOnly above).
+	   480px is PHONE_LAYOUT_QUERY, so a wider phone-app screen (a tablet, a
+	   Fold's inner screen) keeps its names. */
+	@media (max-width: 480px) {
+		.ccl-icons-only .ccl-row { display: none; }
+		.ccl-icons-only .ccl-setup .ccl-word { display: none; }
+		.ccl-icons-only .ccl-setup { justify-content: center; }
+	}
 
 	@media (prefers-reduced-motion: reduce) {
 		.ccl-tool, .ccl-glyph, .ccl-btn { transition: none; }
