@@ -351,6 +351,7 @@ function _checkoutRefusalOf(e: unknown, fallback: string): CheckoutRefusal | nul
  *  this one's from before) so no diff, branch or PR poll keeps running on it. */
 function _refuseCheckout(scope: string, refusal: CheckoutRefusal): void {
 	_refusedScope = scope;
+	_noteStatusFailure(_loadedKey, null);
 	// A poll already in flight must not land over the refusal (nothing would
 	// correct it: polling stops here). Aborted requests exit silently.
 	_statusAbort?.abort();
@@ -382,6 +383,7 @@ function _stopCheckoutRetry(): void {
  *  checkout's status, and look again with backoff for the same context until
  *  the retry window closes. */
 function _awaitCheckout(state: CheckoutState): void {
+	_noteStatusFailure(_loadedKey, null);
 	_update((s) => ({ ...s, status: null, loading: false, hydrated: false, stale: true, error: null, checkoutState: state }));
 	const key = _loadedKey;
 	const now = Date.now();
@@ -409,6 +411,15 @@ function _leaveCheckoutState(): void {
 // ============================================================================
 
 const _cache = new Map<string, CachedState>();
+// checkout key → the last status read that failed for it. A return to that
+// checkout restores the outage with its cached snapshot (so cached write
+// actions stay gated); only a status answer for that checkout clears it.
+const _statusFailure = new Map<string, string>();
+function _noteStatusFailure(key: string | null, message: string | null): void {
+	if (!key) return;
+	if (message) _statusFailure.set(key, message);
+	else _statusFailure.delete(key);
+}
 // A base-folder non-repo answer survives per-checkout LRU eviction. It is only
 // a revalidating fallback, never a reason to skip the next status request.
 const _nonRepoProjects = new Map<string, CachedState>();
@@ -470,6 +481,8 @@ function _learnIdentity(scope: string, projectId: string, branch: string | null 
 	_scopeAlias.set(scope, canonical);
 
 	if (wasProvisional) {
+		const failure = _statusFailure.get(current);
+		if (failure) { _statusFailure.set(canonical, failure); _statusFailure.delete(current); }
 		const provisional = _cache.get(current);
 		if (provisional) {
 			_cache.set(canonical, { ...(_cache.get(canonical) ?? provisional), ...provisional });
@@ -494,6 +507,7 @@ function _saveToCache(key: string, state: CachedState) {
 		const oldest = _cache.keys().next().value;
 		if (oldest !== undefined) {
 			_cache.delete(oldest);
+			_statusFailure.delete(oldest);
 			_lastPrStateFetch.delete(oldest);
 		}
 	}
@@ -541,6 +555,7 @@ function _cacheableSlice(s: GitState): CachedState {
 function _checkWorktreeGone(e: unknown): boolean {
 	if (_state.worktreeId && isApiError(e) && e.status === 404) {
 		_worktreeGone = true;
+		_noteStatusFailure(_loadedKey, null);
 		console.warn(`[git] Worktree ${_state.worktreeId} no longer exists, stopping git polling`);
 		// Fail closed: drop any stale repo state (status/branches/diff) and evict
 		// the cache so restoreCacheImmediate() can't resurrect it on the next switch.
@@ -666,7 +681,7 @@ async function _loadCore(
 		loading: true,
 		// A Retry of the same checkout keeps its error, and so its write gate,
 		// until a read answers: the snapshot on screen is still unconfirmed.
-		error: s.contextKey === key ? s.error : null,
+		error: s.contextKey === key ? s.error : (_statusFailure.get(key) ?? null),
 		checkoutState: s.contextKey === key ? s.checkoutState : null,
 		checkoutRefusal: null
 	}));
@@ -681,6 +696,7 @@ async function _loadCore(
 		// branch, so sibling sessions on the same checkout share this entry.
 		key = _learnIdentity(scope, projectId, status.current_branch);
 		_loadedKey = key;
+		_noteStatusFailure(key, null);
 
 		if (!status.is_git_repo && (worktreeId || _branchSessions.has(sessionId ?? ''))) {
 			throw new Error('Git checkout is unavailable. Check again.');
@@ -806,13 +822,15 @@ async function _loadCore(
 		const errObj = e as { detail?: string; message?: string; status?: number };
 		console.error('Failed to load git repository:', errObj.detail || errObj.message || e, errObj.status ?? '');
 		const error = e as { detail?: string; message?: string };
+		const message = error.detail || error.message || 'Failed to load repository';
+		_noteStatusFailure(key, message);
 		// Keep whatever is on screen (stale) rather than blanking on a transient
 		// failure — the next poll cycle revalidates.
 		_update((s) => ({
 			...s,
 			loading: false,
 			stale: true,
-			error: error.detail || error.message || 'Failed to load repository'
+			error: message
 		}));
 	} finally {
 		if (isCurrent()) _loadInFlight = null;
@@ -1110,7 +1128,9 @@ export const git = {
 			sessionId: sessionId ?? null,
 			mode,
 			loading: true,
-			error: null,
+			// A checkout whose last status read failed comes back with that
+			// failure, so its cached write actions stay gated until it answers.
+			error: _statusFailure.get(key) ?? null,
 			contextKey: key,
 			githubAvailable: prev.githubAvailable,
 			checkoutState: sameCheckout ? prev.checkoutState : null,
@@ -1251,6 +1271,7 @@ export const git = {
 			_clearServerBackoff();
 			// Discard a response that a newer one has already superseded.
 			if (!_acceptSeq('status', seq)) return;
+			_noteStatusFailure(key, null);
 			// git init / clone changes the capability, not just the branch name.
 			// Reload coherently so branches, diffs and PR state return together.
 			// A positive non-repo answer clears state below immediately, without
@@ -1290,7 +1311,9 @@ export const git = {
 				// the error swaps them for "Git unavailable · Retry". The last status
 				// stays, so a silent owner never reads as "not a Git repository".
 				_recordServerError();
-				_update((s) => ({ ...s, error: (e as { detail?: string }).detail || 'Failed to refresh status' }));
+				const message = (e as { detail?: string }).detail || 'Failed to refresh status';
+				_noteStatusFailure(key, message);
+				_update((s) => ({ ...s, error: message }));
 				return;
 			}
 			const checkout = _checkoutStateOf(e);
@@ -1300,8 +1323,9 @@ export const git = {
 				_refuseCheckout(scope, refusal);
 				return;
 			}
-			const error = e as { detail?: string };
-			_update((s) => ({ ...s, error: error.detail || 'Failed to refresh status' }));
+			const message = (e as { detail?: string }).detail || 'Failed to refresh status';
+			_noteStatusFailure(key, message);
+			_update((s) => ({ ...s, error: message }));
 		} finally {
 			clearTimeout(timeout);
 			_statusInFlight = false;

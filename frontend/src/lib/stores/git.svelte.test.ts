@@ -361,6 +361,39 @@ describe('git store — owner stops answering a hydrated chat', () => {
 		expect(git.current.error).toBe('The owning worker did not answer this Git read.');
 		expect(git.current.status?.current_branch).toBe('feat/x');
 	});
+
+	it('brings the outage back with the cached snapshot on a return, and only a good read clears it', async () => {
+		const silent = { status: 503, detail: 'The owning worker did not answer this Git read.' };
+		git.setRemoteSession('remote-session', true);
+		await git.loadRepository('p1', false, 'remote-session');
+		mocks.getGitStatus.mockRejectedValueOnce(silent);
+		await git.refreshStatus();
+		expect(git.current.error).toBe(silent.detail);
+
+		// Away to a healthy local chat: it does not inherit the remote outage.
+		git.restoreCacheImmediate('p2', null, 'project', 'local-session');
+		await git.loadRepository('p2', false, 'local-session');
+		expect(git.current.error).toBeNull();
+
+		// Back, owner still silent: the cached snapshot returns WITH its outage.
+		git.restoreCacheImmediate('p1', null, 'project', 'remote-session');
+		expect(git.current).toMatchObject({ hydrated: true, error: silent.detail });
+		let answer!: (value: unknown) => void;
+		const healthy = { ...git.current.status };
+		mocks.getGitStatus.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+		const reload = git.loadRepository('p1', false, 'remote-session');
+		await Promise.resolve();
+		expect(git.current.error).toBe(silent.detail);
+
+		answer(healthy);
+		await reload;
+		expect(git.current.error).toBeNull();
+
+		// Cleared for good: the next return is clean.
+		git.restoreCacheImmediate('p2', null, 'project', 'local-session');
+		git.restoreCacheImmediate('p1', null, 'project', 'remote-session');
+		expect(git.current.error).toBeNull();
+	});
 });
 
 describe('git store — checkout-keyed cache (G4)', () => {
