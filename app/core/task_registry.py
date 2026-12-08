@@ -257,17 +257,6 @@ class TaskRegistry:
     def __init__(self) -> None:
         # session_id -> {task_id -> record}
         self._tasks: Dict[str, Dict[str, Dict[str, Any]]] = {}
-        # session_id -> set of task_ids whose TaskStartedMessage arrived during
-        # the CURRENT turn. Reset at the start of every turn (see
-        # ``reset_started_this_turn``). This scopes the in-stream "unpark" stash
-        # to the genuine FAST path — a background agent SPAWNED and COMPLETED
-        # before the parent's ResultMessage. A terminal notification for a task
-        # NOT in this set is a prior-turn orphan leaking from the pooled
-        # adapter's buffer; it must NOT fire a spurious in-stream unpark in this
-        # later, unrelated turn. (The slow path — a genuinely in-flight agent that
-        # completes AFTER its spawning turn — is handled by the drain-mode settle path,
-        # which is unaffected by this set.)
-        self._started_this_turn: Dict[str, set] = {}
         # session_id -> set of PARENT launch tool_use_ids that the parent issued
         # with run_in_background=true. This is the gate that distinguishes a
         # GENUINELY-backgrounded sub-agent from two look-alikes that must NEVER
@@ -282,7 +271,7 @@ class TaskRegistry:
         #      processed that launch tool_use, so its tool_use_id is absent here.
         # The terminal notification's tool_use_id equals the parent's launch
         # tool_use block id (see query_engine._task_notification_frame), so a simple
-        # membership test gates the unpark. UNLIKE _started_this_turn, this set is
+        # membership test gates the unpark. This set is
         # NOT reset per-turn — only cleared on clear_session — because the legit
         # slow path is a background agent launched in turn N whose notification
         # arrives between turn N and N+1.
@@ -384,15 +373,6 @@ class TaskRegistry:
         # session_id -> ``insert_order`` of the newest turn to go live here.
         self._turn_orders: Dict[str, int] = {}
         self._stop_supervisors: Dict[str, set] = {}
-        # session_id -> {child_launch_tuid -> owner_launch_tuid} (B-1). A grand-
-        # child background task's launch tool_use_id mapped to the launch
-        # tool_use_id of the SUB-AGENT that spawned it (its owner). Recorded when
-        # a subagent-lane run_in_background launch is seen (query_engine, both the
-        # in-stream ToolUseBlock branch and the between-turns drain). Lets the
-        # PUMP lane resolve which running sub-agent a terminal child belongs to,
-        # so a child step can be deferred against ITS owner's quiescence rather
-        # than pumped blindly. Cleared with the session.
-        self._child_owner: Dict[str, Dict[str, str]] = {}
         # Guaranteed terminal notification (lifecycle batch, item 4b): a
         # callback the chat layer registers ONCE at startup. ``complete_task``
         # fires it exactly once per task (see ``mark_terminal_notified``) when
@@ -915,90 +895,6 @@ class TaskRegistry:
             )
             return False
         return True
-
-    def link_child_to_owner(
-        self, session_id: str, child_launch_tuid: str, owner_launch_tuid: str
-    ) -> None:
-        """Record that a grandchild task launched by ``child_launch_tuid`` belongs
-        to the sub-agent whose launch is ``owner_launch_tuid`` (B-1).
-
-        Wired at every subagent-lane run_in_background launch site — a sub-agent's
-        inner ToolUseBlock carries the launched task's id (the child) while
-        ``parent_tool_use_id`` (in-stream ``tool_entry["parent_tool_id"]``) is the
-        sub-agent's OWN launch id (the owner). Defensive: missing ids are a no-op,
-        and self-links (child == owner) are ignored.
-        """
-        if not session_id or not child_launch_tuid or not owner_launch_tuid:
-            return
-        if child_launch_tuid == owner_launch_tuid:
-            return
-        self._child_owner.setdefault(session_id, {})[
-            child_launch_tuid
-        ] = owner_launch_tuid
-
-    def owner_task_for_child(
-        self, session_id: str, child_task_id: str
-    ) -> Optional[str]:
-        """Resolve a terminal child task to its OWNER's task_id, or ``None``.
-
-        child task → its registry record's launch ``tool_use_id`` → ``_child_owner``
-        → the owner's launch ``tool_use_id`` → reverse-lookup the owner's registry
-        record by that launch id → its task_id. Any missing hop (no child record,
-        no linkage, no owner record) yields ``None`` — the PUMP lane treats an
-        unresolvable child as "fire immediately" (never suppress blind). Read-only
-        and exception-free.
-        """
-        if not session_id or not child_task_id:
-            return None
-        try:
-            bucket = self._tasks.get(session_id, {})
-            child = bucket.get(child_task_id)
-            child_tuid = child.get("tool_use_id") if child else None
-            if not child_tuid:
-                return None
-            owner_tuid = self._child_owner.get(session_id, {}).get(child_tuid)
-            if not owner_tuid:
-                return None
-            for tid, rec in bucket.items():
-                if rec.get("tool_use_id") == owner_tuid:
-                    return tid
-        except Exception:  # noqa: BLE001 — a stray shape must never raise.
-            return None
-        return None
-
-    def reset_started_this_turn(self, session_id: str) -> None:
-        """Clear the "started this turn" set for a session.
-
-        Called at the start of every turn (``SessionRuntime``, alongside
-        ``stop_idle_reader``) so the
-        in-stream unpark stash only ever fires for a background agent that both
-        started AND finished within the turn currently streaming. Defensive: a
-        missing ``session_id`` is a no-op.
-        """
-        if not session_id:
-            return
-        self._started_this_turn.pop(session_id, None)
-
-    def mark_started_this_turn(self, session_id: str, task_id: str) -> None:
-        """Record that ``task_id`` was started (TaskStartedMessage) this turn.
-
-        Defensive: a missing ``session_id``/``task_id`` never records, so a stray
-        message can't strand state.
-        """
-        if not session_id or not task_id:
-            return
-        self._started_this_turn.setdefault(session_id, set()).add(task_id)
-
-    def was_started_this_turn(self, session_id: str, task_id: str) -> bool:
-        """True iff ``task_id``'s TaskStartedMessage arrived during the current turn.
-
-        Used by the in-stream stash to distinguish a genuine FAST sub-agent
-        (spawned+completed this turn → unpark) from a prior-turn orphan leaking
-        from the pooled-client buffer (→ suppress, no spurious unpark).
-        """
-        if not session_id or not task_id:
-            return False
-        return task_id in self._started_this_turn.get(session_id, set())
 
     def mark_background_launch(self, session_id: str, tool_use_id: str) -> None:
         """Record that the PARENT launched ``tool_use_id`` with run_in_background=true.
@@ -1566,41 +1462,10 @@ class TaskRegistry:
         merged.sort(key=lambda t: t.get("startedAt") or "", reverse=True)
         return merged
 
-    def has_active_background_agent(self, session_id: str) -> bool:
-        """True iff a background sub-agent (kind=="agent") is still running.
-
-        This is the single source of truth for "this session has in-flight
-        background work" — the busy signal the session pool honors so it never
-        evicts/disconnects a PARKED session out from under a live sub-agent.
-
-        A parked session looks idle to every other signal: its parent turn's
-        ``receive_events()`` already returned at the parent ResultMessage, so
-        ``is_streaming`` is False and there are no team members — yet a backgrounded
-        sub-agent is still executing and its terminal TaskNotificationMessage has
-        not yet arrived (the idle reader catches it). Evicting the
-        pooled adapter now would kill the sub-agent mid-run, strand its live-store
-        node "running", and wipe the unpark gate so the parent never resumes. Gating
-        eviction on this predicate closes that hole.
-
-        Only ``kind=="agent"`` counts: shell subprocesses (the Monitor tool family)
-        are independent of the pooled adapter's lifecycle and must not pin a
-        session in the pool.
-
-        Defensive: a missing ``session_id`` returns ``False``.
-        """
-        bucket = self._tasks.get(session_id)
-        if not bucket:
-            return False
-        return any(
-            r.get("kind") == "agent" and r.get("status") == "running"
-            for r in bucket.values()
-        )
-
     def get_active_background_work(self, session_id: str) -> List[Dict[str, Any]]:
         """Running tasks that pin the pooled adapter, newest-first as wire dicts.
 
-        Superset of the agent-only ``has_active_background_agent`` view: includes
-        BOTH background sub-agents (``kind=="agent"``) AND SDK-backgrounded shell
+        Includes BOTH background sub-agents (``kind=="agent"``) AND SDK-backgrounded shell
         commands (``kind=="shell"`` AND in ``_sdk_background_tasks`` — i.e. a
         ``local_bash`` ``run_in_background`` Bash/PowerShell command, NOT an
         app-managed Monitor shell). Both flavours are in-flight work whose terminal
@@ -1958,7 +1823,6 @@ class TaskRegistry:
         """
         self._tasks.pop(session_id, None)
         self._turn_orders.pop(session_id, None)
-        self._started_this_turn.pop(session_id, None)
         self._background_launches.pop(session_id, None)
         self._sdk_background_tasks.pop(session_id, None)
         self._monitor_shell_tasks.pop(session_id, None)
@@ -1970,7 +1834,6 @@ class TaskRegistry:
         self._wake_suppressed.pop(session_id, None)
         # ``_user_stopped`` is deliberately NOT cleared here: eviction/teardown
         # must not un-stop a session the user stopped (see mark_user_stopped).
-        self._child_owner.pop(session_id, None)
         self._terminal_notified.pop(session_id, None)
         self._hydrated.discard(session_id)
         self._prune_recent_terminal(session_id)
@@ -1978,7 +1841,6 @@ class TaskRegistry:
     def reset_all(self) -> None:
         """Drop all task state. Used on shutdown and between tests."""
         self._tasks.clear()
-        self._started_this_turn.clear()
         self._background_launches.clear()
         self._sdk_background_tasks.clear()
         self._monitor_shell_tasks.clear()
@@ -1993,7 +1855,6 @@ class TaskRegistry:
         self._stop_cutoffs.clear()
         self._stop_incomplete.clear()
         self._stop_supervisors.clear()
-        self._child_owner.clear()
         self._terminal_notified.clear()
         self._hydrated.clear()
         self._terminal_notification_callback = None

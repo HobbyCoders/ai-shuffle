@@ -1231,9 +1231,7 @@ class SessionRuntime:
             #     failure must never delay/kill the turn.
             await self._restore_working_set(sid)
 
-            # 4. Per-turn bookkeeping + acquire the reader token; stop any idle
-            #    reader so this pump is the session's single reader.
-            self._reset_started_this_turn(sid)
+            # 4. Stop any idle reader so this pump is the session's single reader.
             await stop_idle_reader(sid)
 
             # 4b. Self-heal: settle any STALE parked turn rows for this
@@ -4256,15 +4254,6 @@ class SessionRuntime:
     # ------------------------------------------------------------------
     # plumbing
     # ------------------------------------------------------------------
-
-    @staticmethod
-    def _reset_started_this_turn(session_id: str) -> None:
-        try:
-            from app.core.task_registry import task_registry
-
-            task_registry.reset_started_this_turn(session_id)
-        except Exception:
-            logger.debug("SessionRuntime: reset_started_this_turn failed for %s", session_id, exc_info=True)
 
     async def _renew_loop(self, run_id: str, runner_id: str, fence_token: int) -> None:
         """Heartbeat the run lease every ``RUN_LEASE_RENEW_SECONDS`` until

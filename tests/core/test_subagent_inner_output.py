@@ -146,8 +146,7 @@ class TestRecordTaskMessageUpdate:
 # pin (mark_sdk_background_task); a foreground shell's result returns inline, and
 # arming it made its at-rest notification pass the unpark gates and fire a stale
 # "<task-notification>" follow-up turn after the turn ended.
-# ``has_active_background_agent`` stays agent-kind only; ``has_active_background_work``
-# covers agents + genuinely backgrounded shells.
+# ``has_active_background_work`` covers agents + genuinely backgrounded shells.
 
 def _started(task_id, *, task_type=None, uuid="s-1", tool_use_id: Optional[str] = "tu-1"):
     """Build a real SDK TaskStartedMessage (so isinstance checks match)."""
@@ -180,7 +179,6 @@ class TestRecordTaskStartedKind:
         _record_task_message("sess-1", _started("t-bash", task_type="local_bash"))
         rec = task_registry.get_task("sess-1", "t-bash")
         assert rec["kind"] == "shell"
-        assert task_registry.has_active_background_agent("sess-1") is False
         assert task_registry.is_sdk_background_task("sess-1", "t-bash") is False
         assert task_registry.has_active_background_work("sess-1") is False
         # _record_task_message no longer arms the launch gate itself.
@@ -216,14 +214,6 @@ class TestRecordTaskStartedKind:
         _record_task_message("sess-1", _started("t-wf", task_type="local_workflow"))
         assert task_registry.get_task("sess-1", "t-remote")["kind"] == "agent"
         assert task_registry.get_task("sess-1", "t-wf")["kind"] == "agent"
-
-
-    def test_started_this_turn_marked_for_shell_too(self):
-        # started-this-turn is recorded uniformly across kinds — it feeds the
-        # in-stream latch's orphan guard (and the drain-pump diagnostics), so even
-        # a foreground shell's notification is classified against THIS turn.
-        _record_task_message("sess-1", _started("t-bash", task_type="local_bash"))
-        assert task_registry.was_started_this_turn("sess-1", "t-bash") is True
 
     # --- RC1 belt-and-braces: agent TaskStarted with a recorded background launch
     #     also arms mark_sdk_background_task (test E). The CLI now launches Agent
