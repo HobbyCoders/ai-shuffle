@@ -536,9 +536,13 @@ def cancel_worker_prompts(worker_session_id: str, parent_session_id: str) -> int
     return len(_sweep_worker_prompts(worker_session_id, parent_session_id))
 
 
-def _sweep_worker_prompts(worker_session_id: str, parent_session_id: str) -> list:
-    """:func:`cancel_worker_prompts`, returning ``(interaction id, request id)``
-    for each row whose guarded cancel won. Never raises."""
+def _sweep_worker_prompts(
+    worker_session_id: str, parent_session_id: str,
+    match: Optional[Callable[[Dict[str, Any]], bool]] = None,
+) -> list:
+    """:func:`cancel_worker_prompts` on any session holding the worker's
+    prompts, returning ``(interaction id, request id)`` for each row whose
+    guarded cancel won. ``match`` narrows the rows further. Never raises."""
     if not worker_session_id or not parent_session_id:
         return []
 
@@ -560,6 +564,8 @@ def _sweep_worker_prompts(worker_session_id: str, parent_session_id: str) -> lis
         if row.get("kind") != PERMISSION_KIND:
             continue
         if worker_id_of(row) != worker_session_id:
+            continue
+        if match is not None and not match(row):
             continue
         try:
             if interactions.cancel_interaction(row["id"]):
@@ -586,21 +592,49 @@ def _sweep_worker_prompts(worker_session_id: str, parent_session_id: str) -> lis
     return cancelled
 
 
-async def dismiss_worker_prompts(worker_session_id: str, parent_session_id: str) -> int:
-    """Cancel a stopped worker's prompts on its parent AND close their cards.
+def _prompt_holders(parent_session_id: str) -> list:
+    """Every session a worker's prompt can be held on: its parent, and the
+    assistant's home chat when the parent is a chat the assistant started
+    (:func:`assistant_route` sends a Task's prompt one level further up).
+    Blocking; never raises."""
+    try:
+        from app.core.session_orchestration import approval_starter
+
+        home = approval_starter(parent_session_id)
+    except Exception:  # noqa: BLE001 — the parent is still swept
+        home = None
+    return [parent_session_id] + ([home] if home and home != parent_session_id else [])
+
+
+async def dismiss_worker_prompts(
+    worker_session_id: str, parent_session_id: str,
+    match: Optional[Callable[[Dict[str, Any]], bool]] = None,
+) -> int:
+    """Cancel a stopped worker's prompts AND close their cards, on its parent
+    and on the assistant's home chat its prompts may have been sent up to.
 
     The cancel alone left the card open on every screen showing the parent
     (only a reload re-read the pending list), still offering Approve for a
     worker that no longer exists. Each cancelled row gets its durable
-    ``interaction.expired`` event, and the parent's sockets and the owner's
-    devices get the same ``permission_queue_update`` the other dismiss paths
-    send. Returns the number of rows cancelled. Never raises.
+    ``interaction.expired`` event, and the sockets of the session that held it
+    and the owner's devices get the same ``permission_queue_update`` the other
+    dismiss paths send. A row an answer won is left alone and sends nothing.
+    ``match`` narrows the rows (a remote child's proxy prompts). Returns the
+    number of rows cancelled. Never raises.
     """
-    cancelled = await asyncio.to_thread(
-        _sweep_worker_prompts, worker_session_id, parent_session_id,
-    )
-    if not cancelled:
-        return 0
+    total = 0
+    for holder in await asyncio.to_thread(_prompt_holders, parent_session_id):
+        cancelled = await asyncio.to_thread(
+            _sweep_worker_prompts, worker_session_id, holder, match,
+        )
+        if cancelled:
+            await _close_cards(worker_session_id, holder, cancelled)
+            total += len(cancelled)
+    return total
+
+
+async def _close_cards(worker_session_id: str, parent_session_id: str, cancelled: list) -> None:
+    """Tell ``parent_session_id``'s screens its cancelled rows are gone. Never raises."""
     try:
         from app.core import interaction_events
         from app.core.permission_handler import permission_handler
@@ -639,7 +673,6 @@ async def dismiss_worker_prompts(worker_session_id: str, parent_session_id: str)
         await publish_session_attention(parent_session_id)
     except Exception:  # noqa: BLE001 — teardown must never raise
         logger.warning(
-            "ProviderAgent approvals: closing stopped worker %s's cards on parent %s failed",
+            "ProviderAgent approvals: closing stopped worker %s's cards on %s failed",
             worker_session_id, parent_session_id, exc_info=True,
         )
-    return len(cancelled)

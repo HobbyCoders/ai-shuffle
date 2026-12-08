@@ -3812,6 +3812,14 @@ async def _dispatch_worker(
                         worker_session_id, "parent_cancelled"
                     )
                 )
+            if status != "completed":
+                # A worker stopped or failed here (Stop in its own transcript,
+                # a watchdog, parent cancellation) never went through the
+                # supervisor's teardown either: close the approval cards it
+                # left on the parent, which would otherwise still offer Approve.
+                await emit_shielded(provider_agent_approvals.dismiss_worker_prompts(
+                    worker_session_id, parent_session_id,
+                ))
             # ``status`` is the registry vocabulary (completed/error/killed), which
             # is also the reducer's terminal set for the settle frame.
             await emit_shielded(feed.completed(

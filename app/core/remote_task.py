@@ -1774,7 +1774,7 @@ async def handle_task_report(body: Dict[str, Any], from_device: str) -> Dict[str
         _finish_swarm_item(key, _SWARM_STATUS[report.status], report.report)
         from app.core import remote_task_approvals
 
-        await run_sync(remote_task_approvals.drop_proxies, report.dispatch["root_session_id"], key)
+        await remote_task_approvals.drop_proxies(report.dispatch["root_session_id"], key)
         return {"delivered": True, "duplicate": False}
 
 
@@ -2278,7 +2278,7 @@ async def notice_offline(dispatch: Mapping[str, Any], since: str, *, unknown_sta
         ) if unknown_start else _offline_text(name, since)
         logger.warning("remote_task: %s %s since %s; told %s to stop waiting for %s",
                        name, "start unconfirmed" if unknown_start else "quiet", since, owner, worker_id)
-        await asyncio.to_thread(remote_task_approvals.drop_proxies, root, worker_id)
+        await remote_task_approvals.drop_proxies(root, worker_id)
         notice = _Report(worker_id, "", "failed", text, False, [], dict(claimed), name)
         settled = await _settle_tracked(claimed, notice, None,
                                         reason=UNCONFIRMED_START_REASON if unknown_start else OFFLINE_REASON)
@@ -2364,7 +2364,7 @@ async def _finish_never_started(claimed: Mapping[str, Any]) -> bool:
             f"dispatched, and {name} has since confirmed it holds no such subagent and will not "
             "start it. Nothing ran there; dispatch it again if you still need it.")
     owner_row = await asyncio.to_thread(database.get_session, owner)
-    await asyncio.to_thread(remote_task_approvals.drop_proxies, root, worker_id)
+    await remote_task_approvals.drop_proxies(root, worker_id)
     await asyncio.to_thread(_forget_job, worker_id)
     notice = _Report(worker_id, "", "failed", text, False, [], dict(claimed), name)
     settled = await _settle_tracked(claimed, notice, None, noticed=noticed, reason=NEVER_STARTED_REASON)
@@ -2598,7 +2598,7 @@ async def stop_remote_child(worker_id: str, target_device_id: str, *, reason: st
         # their tool calls on the target are denied.
         from app.core import remote_task_approvals
 
-        await asyncio.to_thread(remote_task_approvals.drop_proxies, row["root_session_id"], worker_id)
+        await remote_task_approvals.drop_proxies(row["root_session_id"], worker_id)
     owner = (row or {}).get("owner_session_id")
     if owner and owner != (row or {}).get("root_session_id"):
         with contextlib.suppress(Exception):

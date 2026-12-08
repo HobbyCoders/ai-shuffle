@@ -1046,6 +1046,35 @@ class TestDispatchWorkerFailsClosed:
         assert not _dispatch().ok
         sup.reset()
 
+    @pytest.mark.parametrize("interrupted", [True, False])
+    def test_a_worker_stopped_outside_the_supervisor_closes_its_parent_cards(
+        self, dispatch_env, monkeypatch, interrupted
+    ):
+        """Stop in the worker's own transcript ends its turn without the
+        supervisor's teardown: the dispatch closes its approval cards on the
+        parent. A worker that finished has none to close."""
+        from app.core import provider_agent_approvals as approvals
+
+        swept = []
+
+        async def _dismiss(worker, parent, match=None):
+            swept.append((worker, parent))
+            return 1
+
+        monkeypatch.setattr(approvals, "dismiss_worker_prompts", _dismiss)
+        monkeypatch.setattr(
+            pa, "final_turn_outcome",
+            lambda sid: {
+                "usage": {}, "error": None, "interrupted": interrupted,
+                "terminal_found": True,
+            },
+        )
+
+        outcome = _dispatch()
+
+        assert outcome.ok is not interrupted
+        assert swept == ([(outcome.session_id, "parent-1")] if interrupted else [])
+
 
     def test_no_terminal_event_still_fails_when_the_turns_row_is_unreadable(
         self, dispatch_env, monkeypatch
@@ -1253,7 +1282,7 @@ class TestDispatchWorkerRateLimitFailFast:
         self._hanging_wait(monkeypatch)
         from app.core import provider_agent_approvals as approvals
 
-        async def _dismiss(worker, parent):
+        async def _dismiss(worker, parent, match=None):
             swept.append((worker, parent))
             return 1
 
