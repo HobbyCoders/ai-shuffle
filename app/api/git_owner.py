@@ -4,6 +4,7 @@ Only explicitly decorated endpoints are callable by peers. Both devices check
 the session/project binding; the owner supplies its own checkout identifiers.
 The regular endpoint remains the implementation for local and remote actions.
 """
+import asyncio
 import inspect
 import logging
 import os
@@ -30,6 +31,9 @@ _FORWARD_FAILURE_LIMIT = 2048
 # A forwarded Git call at least this slow (round trip or owner side) is logged
 # at INFO with its inner action; the access log only names the control URL.
 _SLOW_GIT_MS = float(os.environ.get("ACCESS_LOG_SLOW_MS", "1500"))
+# A chat's forwarded status read, end to end. Healthy owners answer in about
+# two seconds; a silent one must not hold the read for the transport timeout.
+STATUS_FORWARD_SECONDS = 5.0
 
 
 def _warn_forward_failure(target, action, values, status, detail):
@@ -227,6 +231,11 @@ def _check_project(session, project_id):
     raise HTTPException(403, "Project does not belong to this session")
 
 
+def _unanswered_read(who):
+    """The retryable answer for a forwarded Git read that got no reply."""
+    return f"The {who} did not answer this Git read. Try again in a moment."
+
+
 def _unconfirmed_detail(who, method, exc):
     """The text for a forwarded Git call whose answer never came back, or
     ``None`` when it never reached the worker. Such a write may have run there
@@ -234,7 +243,7 @@ def _unconfirmed_detail(who, method, exc):
     if not control.may_have_applied(exc):
         return None
     if method == "GET":
-        return f"The {who} did not answer this Git read. Try again in a moment."
+        return _unanswered_read(who)
     return f"The {who} did not confirm this Git action, so it may have run there. Refresh before trying again."
 
 
@@ -279,10 +288,22 @@ def session_git_action(endpoint):
         if session.get("project_v2_id"):
             params["project_id"] = session["project_v2_id"]
         started = time.monotonic()
+        # The chat polls status: an owner that stopped answering but still
+        # reads as online releases it on this bound, end to end (authentication
+        # and connection included), not on the 20 s transport timeout.
+        status_read = endpoint.__name__ == "get_git_status" and request.method == "GET"
+        timeout = STATUS_FORWARD_SECONDS if status_read else 20.0 if request.method == "GET" else 300.0
         try:
-            result = await control.call(owner, "session-git", {
-                "action": endpoint.__name__, "session_id": session_id, "params": params,
-            }, timeout=20.0 if request.method == "GET" else 300.0)
+            async with asyncio.timeout(timeout if status_read else None):
+                result = await control.call(owner, "session-git", {
+                    "action": endpoint.__name__, "session_id": session_id, "params": params,
+                }, timeout=timeout)
+        except TimeoutError as exc:
+            if not status_read:
+                raise
+            detail = _unanswered_read("owning worker")
+            _warn_forward_failure(owner, endpoint.__name__, values, 503, detail)
+            raise HTTPException(503, detail) from exc
         except control.RunnerUnreachable as exc:  # maybe-applied: _unconfirmed_detail words it
             detail = _unconfirmed_detail("owning worker", request.method, exc) or (
                 "Owning worker is unreachable. Reconnect it to use Git actions.")
