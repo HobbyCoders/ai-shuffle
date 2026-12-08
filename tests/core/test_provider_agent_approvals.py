@@ -681,7 +681,7 @@ class TestDismissWorkerPrompts:
             lambda sid: {"broadcast_func": sockets[sid], "user_id": "user-1"},
         )
         monkeypatch.setattr(
-            session_orchestration, "approval_starter",
+            session_orchestration, "started_by_owner",
             lambda sid: home if sid == PARENT else None,
         )
         on_parent = _raise_worker_prompt(WORKER_A, "r-a1")
@@ -704,6 +704,41 @@ class TestDismissWorkerPrompts:
             (PARENT, on_parent["id"], "r-a1", "cancelled"),
             (home, on_home["id"], "r-a2", "cancelled"),
         ])
+
+    async def test_a_home_chat_snoozed_after_the_prompt_still_has_it_closed(
+        self, mock_db, monkeypatch, ui
+    ):
+        """Real rows: the assistant's home started the launching chat, the
+        Task's prompt went up to the home, then the home was snoozed. New
+        prompts no longer route there, but the held one is still dismissed."""
+        from app.core import session_orchestration
+        from app.db import database, sessions, turns
+
+        home = "assistant-home"
+        database.create_profile("agent", "Agent", None, {"model": "sonnet"})
+        monkeypatch.setattr(session_orchestration, "_principal", lambda sid: None)
+        monkeypatch.setattr(
+            approvals, "_parent_refs",
+            lambda sid: {"broadcast_func": ui["socket"], "user_id": "user-1"},
+        )
+        for sid in (home, PARENT):
+            sessions.create_session(sid, "agent", title=sid, is_active=True,
+                                    model="sonnet", permission_mode="default")
+        turns.enqueue_turn(
+            PARENT, "orchestration", prompt="work", profile_id="agent",
+            payload={"orchestration_sender": home},
+            command_id="orchestration:start:" + "a" * 64,
+        )
+        on_home = _raise_worker_prompt(WORKER_A, "r-a1", session_id=home)
+        sessions.set_session_active(home, False, snoozed_until="2099-01-01T00:00:00+00:00")
+        assert session_orchestration.approval_starter(PARENT) is None
+
+        assert await approvals.dismiss_worker_prompts(WORKER_A, PARENT) == 1
+
+        assert _state(on_home["id"]) == "cancelled"
+        assert [c.args for c in ui["expired"].await_args_list] == [
+            (home, on_home["id"], "r-a1", "cancelled"),
+        ]
 
     async def test_a_remote_withdrawal_closes_only_its_own_proxy_card(
         self, mock_db, monkeypatch, ui

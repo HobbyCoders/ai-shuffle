@@ -596,11 +596,13 @@ def _prompt_holders(parent_session_id: str) -> list:
     """Every session a worker's prompt can be held on: its parent, and the
     assistant's home chat when the parent is a chat the assistant started
     (:func:`assistant_route` sends a Task's prompt one level further up).
-    Blocking; never raises."""
+    The durable starter, not ``approval_starter``: that one routes NEW prompts
+    and refuses a home chat snoozed or settled since, which can still hold one
+    sent up before. Blocking; never raises."""
     try:
-        from app.core.session_orchestration import approval_starter
+        from app.core.session_orchestration import started_by_owner
 
-        home = approval_starter(parent_session_id)
+        home = started_by_owner(parent_session_id)
     except Exception:  # noqa: BLE001 — the parent is still swept
         home = None
     return [parent_session_id] + ([home] if home and home != parent_session_id else [])
