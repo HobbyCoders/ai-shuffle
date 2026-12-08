@@ -1281,7 +1281,9 @@
 	 * Pull older pages until one adds a settled row this list shows, or the
 	 * server runs out, then reveal the new rows in place. The visible limit only
 	 * grows once rows actually arrived; growing it up front (the old behaviour)
-	 * turned an empty page into a "Show fewer" that collapsed nothing.
+	 * turned an empty page into a "Show fewer" that collapsed nothing. A page
+	 * that failed, timed out or was superseded ends the run: the cursor did not
+	 * move, so asking again would repeat the same read (the next click retries).
 	 */
 	async function loadMoreSessions() {
 		if (loadingOlder) return;
@@ -1289,7 +1291,7 @@
 		const before = settledRows.length;
 		try {
 			for (let page = 0; page < OLDER_PAGES_PER_CLICK && $sessionsHasMore; page++) {
-				await appData.loadMoreSessions();
+				if (!(await appData.loadMoreSessions())) break;
 				if (settledRows.length > before) break;
 			}
 			if (settledRows.length > before) {
