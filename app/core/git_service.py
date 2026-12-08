@@ -349,9 +349,6 @@ class GitService(
         a project directory sitting inside another repo (e.g. ai-shuffle)
         would incorrectly report as a git repo and show the parent's diff stats.
         """
-        return self._is_git_repo_cli(working_dir)
-
-    def _is_git_repo_cli(self, working_dir: str) -> bool:
         try:
             result = self._run_git(working_dir, ["rev-parse", "--show-toplevel"], timeout=5)
             if result.returncode != 0:
@@ -468,9 +465,6 @@ class GitService(
 
     def get_remote_url(self, working_dir: str) -> Optional[str]:
         """Get the remote URL for origin."""
-        return self._get_remote_url_cli(working_dir)
-
-    def _get_remote_url_cli(self, working_dir: str) -> Optional[str]:
         try:
             result = self._run_git(working_dir, ["remote", "get-url", "origin"], timeout=5)
             if result.returncode == 0:
@@ -552,14 +546,6 @@ class GitService(
             - parents: List of parent SHAs
             - refs: List of refs pointing to this commit
         """
-        return self._get_commit_graph_cli(working_dir, limit, branch)
-
-    def _get_commit_graph_cli(
-        self,
-        working_dir: str,
-        limit: int = 100,
-        branch: Optional[str] = None
-    ) -> List[Dict[str, Any]]:
         try:
             # Format: SHA|short SHA|message|author|email|timestamp|parents|refs
             format_str = "%H|%h|%s|%an|%ae|%aI|%P|%D"

@@ -188,30 +188,6 @@ class GitBranchMixin:
         _git_cache.put(f"default_branch:{working_dir}", branch)
         return branch
 
-    def list_branches(
-        self,
-        working_dir: str,
-        include_remote: bool = True
-    ) -> List[Dict[str, Any]]:
-        """
-        List all branches in the repository.
-
-        Args:
-            working_dir: Repository directory
-            include_remote: Include remote tracking branches
-
-        Returns:
-            List of branch dictionaries with:
-            - name: Branch name
-            - is_current: True if this is the current branch
-            - is_remote: True if this is a remote tracking branch
-            - commit: Short commit SHA
-            - commit_message: First line of commit message
-            - ahead: Commits ahead of tracking branch (local only)
-            - behind: Commits behind tracking branch (local only)
-        """
-        return self._list_branches_cli(working_dir, include_remote)
-
     def _remote_fetch_maps(self, working_dir: str) -> Dict[str, Dict[str, List[tuple]]]:
         """Each remote's fetch refspecs: ``{"maps": [(src, dst)], "excludes":
         [src]}`` per remote, from ``remote.<name>.fetch`` (``git remote add -t``
@@ -308,11 +284,28 @@ class GitBranchMixin:
             return set()
         return {line for line in result.stdout.split("\n") if line}
 
-    def _list_branches_cli(
+    def list_branches(
         self,
         working_dir: str,
         include_remote: bool = True
     ) -> List[Dict[str, Any]]:
+        """
+        List all branches in the repository.
+
+        Args:
+            working_dir: Repository directory
+            include_remote: Include remote tracking branches
+
+        Returns:
+            List of branch dictionaries with:
+            - name: Branch name
+            - is_current: True if this is the current branch
+            - is_remote: True if this is a remote tracking branch
+            - commit: Short commit SHA
+            - commit_message: First line of commit message
+            - ahead: Commits ahead of tracking branch (local only)
+            - behind: Commits behind tracking branch (local only)
+        """
         try:
             # Use for-each-ref for structured output.
             # Include %(refname) to reliably determine local vs remote.
