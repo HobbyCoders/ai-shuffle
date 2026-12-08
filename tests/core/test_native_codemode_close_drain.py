@@ -95,3 +95,33 @@ async def test_shutdown_waits_for_code_mode_reflection_once_not_per_chat():
     assert await journal.finish_drains(budget=2) == 0
     await releaser
     assert order[-1] == "drain finished" and not synth.cancelled
+
+
+@pytest.mark.asyncio
+async def test_shutdown_cutting_off_a_waiting_close_still_stops_the_kernel(monkeypatch):
+    """An eviction's close already waiting on reflection when shutdown's drain
+    budget runs out: the cutoff cancels the drain, and the close still tears
+    down the kernel and the bus."""
+    order: list[str] = []
+    loop, synth = _code_mode_loop(order)
+    bus_close = loop.bus.close
+
+    async def noted_bus_close() -> None:
+        order.append("bus closed")
+        await bus_close()
+
+    monkeypatch.setattr(loop.bus, "close", noted_bus_close)
+
+    closing = asyncio.create_task(loop.aclose())
+    for _ in range(100):
+        await asyncio.sleep(0.01)
+        if journal.close_waiting_on_drain(loop._codemode.learner_drain):
+            break
+    assert journal.close_waiting_on_drain(loop._codemode.learner_drain)
+
+    assert await journal.finish_drains(budget=0.2) == 1
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(closing, 2)
+    assert synth.cancelled
+    assert order == ["drain started", "kernel stopped", "bus closed"]
+    assert loop._codemode._kernel is None
