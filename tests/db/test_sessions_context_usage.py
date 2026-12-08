@@ -18,8 +18,8 @@ from app.db import sessions as sessions_mod
 
 @pytest.fixture
 def mock_db(mock_db, session_factory):
-    """The suite's canonical-schema database with session ``s1`` seeded."""
-    session_factory("s1")
+    """The suite's canonical-schema database with session ``s1`` seeded on the default profile."""
+    session_factory("s1", profile_id="default")
     return mock_db
 
 
@@ -35,3 +35,4 @@ class TestSessionContextUsageSnapshot:
         assert snap is not None
         assert snap["data"] == usage
         assert isinstance(snap["captured_at"], str) and snap["captured_at"]
+        assert sessions_mod.get_session("s1")["profile_id"] == "default"

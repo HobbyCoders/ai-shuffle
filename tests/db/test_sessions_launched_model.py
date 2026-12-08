@@ -17,8 +17,8 @@ from app.db import sessions as sessions_mod
 
 @pytest.fixture
 def mock_db(mock_db, session_factory):
-    """The suite's canonical-schema database with session ``s1`` seeded."""
-    session_factory("s1")
+    """The suite's canonical-schema database with session ``s1`` seeded on the default profile."""
+    session_factory("s1", profile_id="default")
     return mock_db
 
 
@@ -30,4 +30,6 @@ class TestUpdateSessionLaunchedModel:
         # A later unrelated update (launched_model omitted / None) keeps it.
         sessions_mod.update_session("s1", title="renamed")
 
-        assert sessions_mod.get_session("s1")["launched_model"] == "claude-fable-5"
+        row = sessions_mod.get_session("s1")
+        assert row["launched_model"] == "claude-fable-5"
+        assert row["profile_id"] == "default"
