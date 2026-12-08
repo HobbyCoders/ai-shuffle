@@ -929,6 +929,29 @@ describe('GitHeaderActions busy gating', () => {
 		expect(row('Commit options').disabled).toBe(true);
 	});
 
+	it('keeps a typed commit draft through a Git outage, with submit blocked meanwhile', async () => {
+		dirtyFeatureBranch();
+		const { handlers, rerender } = renderHeader();
+		await openPanel();
+		await fireEvent.click(row('Commit options'));
+		const message = within(popover('commit')).getByRole('textbox', { name: /message/i }) as HTMLTextAreaElement;
+		await fireEvent.input(message, { target: { value: 'Keep this draft' } });
+
+		// A status poll gets no answer: the store sets the retryable error.
+		await rerender({ error: 'The owning worker did not answer this Git read.' });
+		const held = popover('commit');
+		expect((within(held).getByRole('textbox', { name: /message/i }) as HTMLTextAreaElement).value).toBe('Keep this draft');
+		const submit = within(held).getByRole('button', { name: 'Commit' }) as HTMLButtonElement;
+		expect(submit.disabled).toBe(true);
+		await fireEvent.click(submit);
+		expect(handlers.onClickCommit).not.toHaveBeenCalled();
+
+		// The next poll answers: the same editor, the same text, submit back.
+		await rerender({ error: null });
+		expect((within(popover('commit')).getByRole('textbox', { name: /message/i }) as HTMLTextAreaElement).value).toBe('Keep this draft');
+		expect((within(popover('commit')).getByRole('button', { name: 'Commit' }) as HTMLButtonElement).disabled).toBe(false);
+	});
+
 	it('the chevron does not open a popover while an operation runs', async () => {
 		dirtyFeatureBranch();
 		renderHeader({ operationInProgress: true });

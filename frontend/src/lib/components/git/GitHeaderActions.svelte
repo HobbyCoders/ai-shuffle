@@ -171,6 +171,9 @@
 	});
 	const editorId = $props.id();
 	const activeEditor = $derived($openHeaderDropdown === 'git-commit' ? 'commit' : $openHeaderDropdown === 'git-push' ? 'push' : $openHeaderDropdown === 'git-pull' ? 'pull' : $openHeaderDropdown === 'git-pr' ? 'pr' : $openHeaderDropdown === 'git-shipit' ? 'shipit' : null);
+	// An open editor outlives a Git outage so its typed text survives; it stays
+	// with submit blocked until a read answers. Everything else shows Retry.
+	const editorHeld = $derived(!!error && !refusal && !!activeEditor && (isGitRepo || isWorktreeMode));
 	const progressActive = $derived($gitOperationState.active);
 	// Open the panel when an operation STARTS while this header is mounted, so
 	// its progress is visible. Never on mount: a failed operation stays active
@@ -499,7 +502,7 @@
 	/** Submit from an editor: run the action, then focus the overview the way
 	 *  Back does. A busy submit falls through to the editor's close (leaveEditor). */
 	function submitEditor<T>(id: GitActionDropdownId, fn: ((opts?: T) => void) | undefined, opts: T) {
-		if (actionsBusy) return;
+		if (actionsBusy || error) return;
 		fire(fn, opts);
 		void focusOverview(id);
 	}
@@ -572,7 +575,7 @@
 				<button class="git-btn" onclick={() => git.retryLoad()}>Retry</button>
 			</div>
 		</details>
-	{:else if error}
+	{:else if error && !editorHeld}
 		{#if compact}
 			<button class="git-btn compact-btn tone-blocked" title={error} aria-label="Git unavailable. Retry" onclick={() => git.retryLoad()}>
 				<span class="cg-glyph"><TriangleAlert size={20} strokeWidth={1.6} /></span>
@@ -602,7 +605,7 @@
 				Chat uses this project folder. Open the repository root as a project to use Git controls;
 				changes outside this folder are not shown or modified here.</p>
 		</details>
-	{:else if panelTriggerShown}
+	{:else if panelTriggerShown || editorHeld}
 	<button
 		class="git-btn trigger tone-{summary.tone}"
 		class:compact-btn={compact}
@@ -689,7 +692,8 @@
 						baseBranches={baseBranchNames} openPR={shownPr} {hasChanges} {isWorktreeMode}
 						canCommitOnNewBranch={!isWorktreeMode}
 						unpushed={snapshot.status?.unpushed} busy={actionsBusy}
-						submitBlocked={activeEditor === 'shipit' && mergeBlocked
+						submitBlocked={error ? 'Git is unavailable right now. Your text is kept; submit once Git answers again.'
+							: activeEditor === 'shipit' && mergeBlocked
 							? `PR #${shownPr?.number} has merge conflicts. Resolve them before shipping; you can still change these settings.`
 							: snapshotPending ? 'Checking the latest Git state…' : null}
 						onClose={() => leaveEditor(`git-${activeEditor}` as GitActionDropdownId)}

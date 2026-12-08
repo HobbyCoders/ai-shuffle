@@ -1,4 +1,6 @@
 """Session Git actions execute on their owner, never a viewer's checkout."""
+import asyncio
+import time
 from collections import OrderedDict
 from unittest.mock import AsyncMock
 
@@ -101,6 +103,55 @@ def test_a_lost_answer_to_a_forwarded_write_says_it_may_have_run(remote, monkeyp
     read = client.get("/api/v1/projects/pv2-shared/git/status?session_id=session-b")
     assert read.status_code == 503
     assert "did not answer this Git read" in read.json()["detail"]
+
+
+def test_a_silent_owner_releases_the_status_read_on_its_own_deadline(remote, monkeypatch):
+    # A peer still listed online that never answers: the chat's status read
+    # gives up on the status bound, not the 20 s transport timeout, with the
+    # same retryable read answer as a lost reply, never "not a Git repo".
+    _, client = remote
+    monkeypatch.setattr(git_owner, "STATUS_FORWARD_SECONDS", 0.2)
+    cancelled = []
+
+    async def silent(*args, **kwargs):
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+
+    call = AsyncMock(side_effect=silent)
+    monkeypatch.setattr(control, "call", call)
+    started = time.monotonic()
+    response = client.get("/api/v1/projects/pv2-shared/git/status?session_id=session-b")
+    assert time.monotonic() - started < 5
+    assert response.status_code == 503, response.text
+    assert "did not answer this Git read" in response.json()["detail"]
+    assert cancelled == [True]
+    assert call.call_args.kwargs["timeout"] == 0.2
+
+
+def test_only_the_status_deadline_itself_becomes_the_unanswered_read(remote, monkeypatch):
+    # Some other TimeoutError inside the call is a fault, not a silent owner.
+    _, client = remote
+    monkeypatch.setattr(control, "call", AsyncMock(side_effect=TimeoutError("elsewhere")))
+    with pytest.raises(TimeoutError, match="elsewhere"):
+        client.get("/api/v1/projects/pv2-shared/git/status?session_id=session-b")
+
+
+@pytest.mark.parametrize("method,path,body,timeout", [
+    ("GET", "changed-files", None, 20.0),
+    ("GET", "pr-state", None, 20.0),
+    ("POST", "push", {}, 300.0),
+])
+def test_other_forwarded_actions_keep_their_transport_timeouts(remote, monkeypatch, method, path, body, timeout):
+    _, client = remote
+    monkeypatch.setattr(git_owner, "STATUS_FORWARD_SECONDS", 0.01)
+    call = AsyncMock(return_value={"status": 409, "detail": "Owner guard"})
+    monkeypatch.setattr(control, "call", call)
+    response = client.request(method, f"/api/v1/projects/pv2-shared/git/{path}?session_id=session-b", json=body)
+    assert response.status_code == 409, response.text
+    assert call.call_args.kwargs["timeout"] == timeout
 
 
 def test_access_checked_before_forwarding(remote, monkeypatch):
