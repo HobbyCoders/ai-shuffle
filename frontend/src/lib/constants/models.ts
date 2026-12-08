@@ -37,6 +37,7 @@ export {
 	resolveDefaultModel,
 	providerOfModel,
 	isRegistryHydrated,
+	registryLoadState,
 	normalizeModel,
 	canonicalEffortModel,
 	isLegacyEffortAlias,

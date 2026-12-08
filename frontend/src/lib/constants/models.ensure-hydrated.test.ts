@@ -103,4 +103,19 @@ describe('ensureModelRegistryHydrated', () => {
 		expect(mocks.get).toHaveBeenCalledTimes(2);
 		expect(registry.isRegistryHydrated()).toBe(true);
 	});
+
+	it('joins the boot read still in flight instead of superseding it (chat socket connect)', async () => {
+		const registry = await loadRegistry();
+		let answerBoot!: (payload: typeof OK_PAYLOAD) => void;
+		mocks.get.mockReturnValueOnce(new Promise((done) => { answerBoot = done; }))
+			// A second read would never answer: superseding the boot read leaves the registry empty.
+			.mockReturnValue(new Promise(() => {}));
+		const boot = registry.ensureModelRegistryHydrated();
+		const socket = registry.ensureModelRegistryHydrated();
+		expect(mocks.get).toHaveBeenCalledTimes(1);
+		answerBoot(OK_PAYLOAD);
+		await Promise.all([boot, socket]);
+		expect(registry.isRegistryHydrated()).toBe(true);
+		expect(registry.getDefaultModel()).toBe('sonnet');
+	});
 });

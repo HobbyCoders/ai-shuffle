@@ -49,6 +49,7 @@
 		saveModelWindow
 	} from '$lib/stores/model-window';
 	import { canFocusModelSearch, keepFocusOnPanelPress, notePanelPointer } from './model-picker-focus';
+	import { registryLoadState } from '$lib/constants/models';
 
 	interface ExtraRow {
 		value: string;
@@ -144,6 +145,8 @@
 	});
 
 	const isSearching = $derived(query.trim().length > 0);
+	// An empty list before the catalog arrives is not an empty catalog.
+	const catalogState = $derived(registryLoadState());
 
 	// Favorites that actually exist in this panel's catalog (a pin made in the
 	// chat dock for a provider this scoped picker can't offer is simply skipped).
@@ -746,7 +749,9 @@
 			{/each}
 
 			{#if visibleOptions.length === 0 && visibleLeading.length === 0}
-				<div class="mpp-empty">{isSearching ? 'No models found' : 'No models available'}</div>
+				<div class="mpp-empty" role="status">{catalogState === 'loading' ? 'Loading models…'
+					: catalogState === 'unavailable' ? 'Models could not be loaded'
+					: isSearching ? 'No models found' : 'No models available'}</div>
 			{/if}
 
 			{#each visibleTrailing as r (r.value)}

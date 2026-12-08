@@ -53,7 +53,20 @@
 	let initialized = $state(false);
 	const currentPath = $derived<string>(page.url.pathname);
 	let mounted = $state(false);
+	// The signed-in preparation (model registry, notification history): runs
+	// once, at boot or at the first sign-in after a signed-out boot. The page
+	// waits for it at most PREPARATION_DEADLINE_MS; a read still pending then
+	// finishes in the background and its store updates the page.
+	const PREPARATION_DEADLINE_MS = 4_000;
 	let bootstrapPreparation: Promise<unknown> | undefined;
+	let prepared = $state(false);
+	function prepareSignedIn(): Promise<void> {
+		let deadline: ReturnType<typeof setTimeout> | undefined;
+		return Promise.race([
+			Promise.allSettled([ensureModelRegistryHydrated(), notify.loadHistory()]),
+			new Promise((done) => { deadline = setTimeout(done, PREPARATION_DEADLINE_MS); })
+		]).then(() => { clearTimeout(deadline); prepared = true; });
+	}
 	// Notifications loaded after a reload get their buttons back
 	// ("Send report to support" on an error).
 	notify.setHistoryActions(historyNotificationActions);
@@ -117,9 +130,12 @@
 
 	// Delay protected children until bootstrap has real auth evidence. A failed
 	// refresh after mounting retains the existing authenticated UI and its draft.
+	// A signed-out boot prepares nothing, so the first sign-in after it runs
+	// the signed-in preparation (and the protected page waits for it) once.
 	$effect(() => {
 		const { status, loading, error } = $auth;
-		if (!mounted || initialized || loading || error || typeof status?.authenticated !== 'boolean') return;
+		if (!mounted || loading || error || typeof status?.authenticated !== 'boolean') return;
+		if (initialized && (!status.authenticated || bootstrapPreparation)) return;
 		let current = true;
 		// Metadata failures can start another auth check through the 401 handler.
 		// Reuse this work so that confirmation cannot restart failing requests.
@@ -128,7 +144,7 @@
 		if (status.authenticated && !mobileApp && currentPath === '/' && !status.setup_required
 			&& status.onboarding_complete !== false && !ownerPasswordBlocking) appData.prefetchSessions();
 		const preparation = status.authenticated
-			? (bootstrapPreparation ??= Promise.allSettled([ensureModelRegistryHydrated(), notify.loadHistory()]))
+			? (bootstrapPreparation ??= prepareSignedIn())
 			: Promise.resolve();
 		void preparation.then(() => { if (current) initialized = true; });
 		// A newer auth check or unmount retires this bootstrap continuation.
@@ -260,7 +276,7 @@
 {:else if ownerPasswordBlocking && initialized && !$auth.loading}
 	<!-- The blocking "set an owner password" step. -->
 	<OwnerAccessGate status={ownerAccess.status} authenticated={true} firstRun={$auth.status?.onboarding_complete === false} onDone={refreshAuth} onRetry={() => void refreshAuth()} />
-{:else if (mobileApp && (!initialized || !$isAuthenticated)) || (!mobileApp && currentPath !== '/pair' && (!initialized || authDestination || (currentPath !== '/setup' && !$isAuthenticated)))}
+{:else if (mobileApp && (!initialized || !$isAuthenticated || !prepared)) || (!mobileApp && currentPath !== '/pair' && (!initialized || ($isAuthenticated && !prepared) || authDestination || (currentPath !== '/setup' && !$isAuthenticated)))}
 	<div class="min-h-screen flex items-center justify-center">
 		<div class="text-center">
 			{#if $auth.error && !$auth.loading}
