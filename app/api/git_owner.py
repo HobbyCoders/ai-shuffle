@@ -293,13 +293,14 @@ def session_git_action(endpoint):
         # and connection included), not on the 20 s transport timeout.
         status_read = endpoint.__name__ == "get_git_status" and request.method == "GET"
         timeout = STATUS_FORWARD_SECONDS if status_read else 20.0 if request.method == "GET" else 300.0
+        deadline = asyncio.timeout(timeout if status_read else None)
         try:
-            async with asyncio.timeout(timeout if status_read else None):
+            async with deadline:
                 result = await control.call(owner, "session-git", {
                     "action": endpoint.__name__, "session_id": session_id, "params": params,
                 }, timeout=timeout)
         except TimeoutError as exc:
-            if not status_read:
+            if not deadline.expired():  # only this read's own deadline becomes the 503
                 raise
             detail = _unanswered_read("owning worker")
             _warn_forward_failure(owner, endpoint.__name__, values, 503, detail)

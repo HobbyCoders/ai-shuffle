@@ -131,6 +131,14 @@ def test_a_silent_owner_releases_the_status_read_on_its_own_deadline(remote, mon
     assert call.call_args.kwargs["timeout"] == 0.2
 
 
+def test_only_the_status_deadline_itself_becomes_the_unanswered_read(remote, monkeypatch):
+    # Some other TimeoutError inside the call is a fault, not a silent owner.
+    _, client = remote
+    monkeypatch.setattr(control, "call", AsyncMock(side_effect=TimeoutError("elsewhere")))
+    with pytest.raises(TimeoutError, match="elsewhere"):
+        client.get("/api/v1/projects/pv2-shared/git/status?session_id=session-b")
+
+
 @pytest.mark.parametrize("method,path,body,timeout", [
     ("GET", "changed-files", None, 20.0),
     ("GET", "pr-state", None, 20.0),

@@ -295,6 +295,40 @@ describe('git store — initial owner failure recovery', () => {
 	});
 });
 
+describe('git store — owner stops answering a hydrated chat', () => {
+	it('shows the retryable error on a failed poll, keeps backoff, and clears on the next good poll', async () => {
+		git.setRemoteSession('remote-session', true);
+		await git.loadRepository('p1', false, 'remote-session');
+		expect(git.current).toMatchObject({ hydrated: true, error: null });
+
+		mocks.getGitStatus.mockRejectedValueOnce({ status: 503, detail: 'The owning worker did not answer this Git read.' });
+		await git.refreshStatus();
+
+		// The header swaps its write actions for "Git unavailable · Retry".
+		expect(git.current.error).toBe('The owning worker did not answer this Git read.');
+		// A missing answer is not a verdict: the checkout stays a repository.
+		expect(git.current.hydrated).toBe(true);
+		expect(git.current.status?.is_git_repo).toBe(true);
+		expect(git.current.status?.current_branch).toBe('feat/x');
+		expect(git.current.branches).toHaveLength(1);
+
+		// The next cycle inside the backoff window does not ask again.
+		const calls = mocks.getGitStatus.mock.calls.length;
+		await git.refreshStatus();
+		expect(mocks.getGitStatus).toHaveBeenCalledTimes(calls);
+
+		const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
+		try {
+			await git.refreshStatus();
+		} finally {
+			clock.mockRestore();
+		}
+		expect(mocks.getGitStatus).toHaveBeenCalledTimes(calls + 1);
+		expect(git.current.error).toBeNull();
+		expect(git.current.status?.current_branch).toBe('feat/x');
+	});
+});
+
 describe('git store — checkout-keyed cache (G4)', () => {
 	it('keeps a remote checkout separate from the same local project and branch', async () => {
 		await git.loadRepository('p1', false, 'local-session');

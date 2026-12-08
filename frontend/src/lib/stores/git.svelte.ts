@@ -1280,7 +1280,14 @@ export const git = {
 			if (controller.signal.aborted) return; // Timeout or manual abort — silently skip
 			if (_loadedKey !== key) return;
 			if (_checkWorktreeGone(e)) return; // Worktree deleted — stop polling
-			if (_isServerError(e)) { _recordServerError(); return; }
+			if (_isServerError(e)) {
+				// Back off, but stop offering actions on a snapshot nobody confirmed:
+				// the error swaps them for "Git unavailable · Retry". The last status
+				// stays, so a silent owner never reads as "not a Git repository".
+				_recordServerError();
+				_update((s) => ({ ...s, error: (e as { detail?: string }).detail || 'Failed to refresh status' }));
+				return;
+			}
 			const checkout = _checkoutStateOf(e);
 			if (checkout) { _awaitCheckout(checkout); return; }
 			const refusal = _checkoutRefusalOf(e, 'Failed to refresh status');
