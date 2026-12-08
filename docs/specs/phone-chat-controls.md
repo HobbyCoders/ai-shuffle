@@ -91,6 +91,8 @@ Today the line is the names, then the word "Controls". In this design it has thr
   - chat with no project: agent, worker.
 - **Right: "Setup"**, a labelled button with the sliders icon. It opens the Setup sheet. It is always there, so there is always a visible way to the agent, worker, project, branch and worktree, including the ones the line has no room to name.
 
+**On a small phone screen a chat under way is icons only.** At 480 px wide or less (the width at which the web UI switches to the phone composer), a chat that has started shows no names: the line is the tool buttons on the left and the icon of "Setup" on the right. "Setup" still names every value in its accessible name, and its sheet lists them. A new chat keeps its names, because they are how it gets set up, and so does any chat with a reason Send waits for. A wider screen in the phone app (a tablet, a Fold's inner screen) keeps the names.
+
 **A name does what its Setup row does today** (`openSetupRow`, issue #1888):
 
 - A row with a picker page (Agent, Runs on, and Project in a new chat that has none) opens that page straight away. The page has no back button, because the person came from the composer: a pick, Close, Escape or Android Back all return there.
@@ -335,7 +337,7 @@ The desktop composer does not change.
 - The usage ring is on the bar before the first message, with an unknown window, and over the limit, in today's colours at each level.
 - The Tasks button is there without any sheet having been opened: the watches load when the composer mounts.
 - Each tool button is on the line exactly when it has something to open: Tasks with a task, a watch or a saved watch worker (a new chat included), Browser in a chat under way, Terminal where this viewer can open one, Vault under the desktop chip's rule. Browser, Terminal and Vault open their panel in one tap; no sheet lists them.
-- The tool buttons are on the left, the names are centred between the sides, and "Setup" is on the right, in every chat.
+- The tool buttons are on the left, the names are centred between the sides, and "Setup" is on the right, in every chat. On a screen 480 px wide or less, a chat under way shows no names, only the tool buttons and the icon of "Setup".
 - A locked model's chip opens the Model sheet with "The model is locked for this chat." and nothing to pick.
 - No surface is named "Chat controls" or "Controls".
 - Each setting has one sheet. No setting appears in two sheets, and none has a popover.

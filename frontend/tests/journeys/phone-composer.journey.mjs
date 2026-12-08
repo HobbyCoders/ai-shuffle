@@ -12,10 +12,10 @@
 //   type-and-send        focus, type, send in an open chat; reply settles
 //   sheets               Model, Permissions, Context and usage and Setup: each opens
 //                        from its own control, fits the screen and closes with Escape
-//                        without moving the composer; a name opens its Setup page
-//   line-names           a chat with a project and a branch: nothing on the line
-//                        overlaps down to 320 px, and the branch shortens before
-//                        the project does
+//                        without moving the composer
+//   line-icons-only      a chat with a project and a branch: the line is the tool
+//                        buttons and Setup's icon, no names, nothing overlaps,
+//                        down to 320 px
 //   new-chat-needs-agent several agents, none picked: Send waits and the agent
 //                        word says why before any tap; pick one, send, text kept
 import { fakeAiTag, runJourney } from './runner.mjs';
@@ -162,59 +162,54 @@ await runJourney({
 					await closeSheet(title);
 				}
 
-				await mark('a name opens its Setup page');
-				// Each name on the line is its own way in: the sheet opens on that
-				// selector, and Escape leaves the whole sheet in at most two steps.
-				await line.locator('.ccl-btn[data-row]').first().tap();
-				const setup = page.locator('.mcp.shown[data-sheet="setup"]');
-				await setup.waitFor({ timeout: 10_000 });
-				for (let press = 0; press < 3 && (await setup.isVisible()); press++) {
-					await page.keyboard.press('Escape');
-					await setup.waitFor({ state: 'hidden', timeout: 2000 }).catch(() => {});
-				}
-				expect(!(await setup.isVisible()), 'Escape closes the Setup sheet opened from a name');
-				await page.waitForTimeout(300);
-				expectSameBottom(start, await composerGeometry(page), 'after the name sheet closed');
 			}
 		},
 		{
-			name: 'line-names',
+			name: 'line-icons-only',
 			viewports: ['phone'],
 			throttles: ['fast'],
 			setup: (ctx) => openSeededChat(ctx, 'worktree'),
 			async act({ page, mark }) {
-				// Every box on the line in reading order, and which names are cut.
+				// Every box on the line in reading order, and Setup's word and name.
 				const lineOf = () => page.evaluate(() => {
 					const line = document.querySelector('.composer-context-line');
+					const setup = line.querySelector('.ccl-setup');
 					const boxes = [...line.querySelectorAll('.ccl-tool, .ccl-btn[data-row], .ccl-setup')]
 						.filter((el) => el.getClientRects().length > 0)
 						.map((el) => {
 							const r = el.getBoundingClientRect();
-							const text = el.querySelector('.ccl-part');
 							return {
-								what: el.dataset.row ?? (el.classList.contains('ccl-setup') ? 'setup' : 'tool'),
-								left: Math.round(r.left), right: Math.round(r.right),
-								cut: text ? text.scrollWidth > text.clientWidth + 1 : false
+								what: el.dataset.row ?? (el.classList.contains('ccl-setup') ? 'setup' : el.dataset.tool),
+								left: Math.round(r.left), right: Math.round(r.right), w: Math.round(r.width), h: Math.round(r.height)
 							};
 						});
-					return { boxes, vw: innerWidth };
+					return {
+						boxes, vw: innerWidth,
+						setupWord: (setup?.querySelector('.ccl-word')?.getClientRects().length ?? 0) > 0,
+						setupLabel: setup?.getAttribute('aria-label') ?? ''
+					};
 				});
-				const expectOrdered = ({ boxes, vw }, where) => {
-					expect(boxes.some((box) => box.what === 'project') && boxes.some((box) => box.what === 'branch'), `${where}: the line names the project and the branch (${JSON.stringify(boxes)})`);
-					expect(boxes[0].left >= -1 && boxes.at(-1).right <= vw + 1, `${where}: the line fits the screen (${JSON.stringify(boxes)})`);
+				// A chat under way on a small phone screen: the tool buttons and
+				// Setup's icon, no names; Setup's accessible name carries them.
+				const expectIconsOnly = ({ boxes, vw, setupWord, setupLabel }, where) => {
+					const seen = JSON.stringify(boxes);
+					expect(!boxes.some((box) => ['agent', 'project', 'branch', 'worker'].includes(box.what)), `${where}: the line shows no names (${seen})`);
+					expect(boxes.length >= 2 && boxes.at(-1)?.what === 'setup', `${where}: the tool buttons, then Setup last (${seen})`);
+					expect(!setupWord, `${where}: Setup is its icon only`);
+					expect(setupLabel.includes(', branch '), `${where}: Setup's name carries the branch (${JSON.stringify(setupLabel)})`);
+					expect(boxes[0].left >= -1 && boxes.at(-1).right <= vw + 1, `${where}: the line fits the screen (${seen})`);
+					for (const box of boxes) expect(box.w >= 44 && box.h >= 44, `${where}: ${box.what} is a 44px target (${seen})`);
 					for (let i = 1; i < boxes.length; i++) {
-						expect(boxes[i].left >= boxes[i - 1].right - 1, `${where}: ${boxes[i - 1].what} and ${boxes[i].what} do not overlap (${JSON.stringify(boxes)})`);
+						expect(boxes[i].left >= boxes[i - 1].right - 1, `${where}: ${boxes[i - 1].what} and ${boxes[i].what} do not overlap (${seen})`);
 					}
-					const cut = (what) => boxes.find((box) => box.what === what)?.cut;
-					expect(!cut('project') || cut('branch'), `${where}: the branch shortens before the project (${JSON.stringify(boxes)})`);
 				};
 				await mark('the line at this size');
-				expectOrdered(await lineOf(), 'at this size');
+				expectIconsOnly(await lineOf(), 'at this size');
 				await mark('the line at 320 px');
 				const size = page.viewportSize();
 				await page.setViewportSize({ width: 320, height: size.height });
 				await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
-				expectOrdered(await lineOf(), 'at 320 px');
+				expectIconsOnly(await lineOf(), 'at 320 px');
 				await page.setViewportSize(size);
 			}
 		},
