@@ -1253,10 +1253,11 @@ class TestDispatchWorkerRateLimitFailFast:
         self._hanging_wait(monkeypatch)
         from app.core import provider_agent_approvals as approvals
 
-        monkeypatch.setattr(
-            approvals, "cancel_worker_prompts",
-            lambda worker, parent: swept.append((worker, parent)) or 1,
-        )
+        async def _dismiss(worker, parent):
+            swept.append((worker, parent))
+            return 1
+
+        monkeypatch.setattr(approvals, "dismiss_worker_prompts", _dismiss)
         circuit_breaker.record_rate_limited("prov-openai", "120")
 
         pool = MagicMock(name="session_pool")

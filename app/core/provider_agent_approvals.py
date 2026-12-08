@@ -531,9 +531,16 @@ def cancel_worker_prompts(worker_session_id: str, parent_session_id: str) -> int
     pure duplicate work.
 
     Returns the number of rows actually cancelled (0 when there were none).
+    Database only: :func:`dismiss_worker_prompts` also closes the open cards.
     """
+    return len(_sweep_worker_prompts(worker_session_id, parent_session_id))
+
+
+def _sweep_worker_prompts(worker_session_id: str, parent_session_id: str) -> list:
+    """:func:`cancel_worker_prompts`, returning ``(interaction id, request id)``
+    for each row whose guarded cancel won. Never raises."""
     if not worker_session_id or not parent_session_id:
-        return 0
+        return []
 
     from app.core import interaction_wait
     from app.core.permission_handler import PERMISSION_KIND
@@ -546,9 +553,9 @@ def cancel_worker_prompts(worker_session_id: str, parent_session_id: str) -> int
             "ProviderAgent approvals: pending-prompt read failed for parent %s",
             parent_session_id, exc_info=True,
         )
-        return 0
+        return []
 
-    cancelled = 0
+    cancelled = []
     for row in rows:
         if row.get("kind") != PERMISSION_KIND:
             continue
@@ -556,7 +563,7 @@ def cancel_worker_prompts(worker_session_id: str, parent_session_id: str) -> int
             continue
         try:
             if interactions.cancel_interaction(row["id"]):
-                cancelled += 1
+                cancelled.append((row["id"], (row.get("payload") or {}).get("request_id")))
         except Exception:  # noqa: BLE001
             logger.warning(
                 "ProviderAgent approvals: cancel failed for interaction %s",
@@ -574,6 +581,65 @@ def cancel_worker_prompts(worker_session_id: str, parent_session_id: str) -> int
         logger.info(
             "ProviderAgent approvals: cancelled %d pending prompt(s) of worker %s "
             "on parent %s",
-            cancelled, worker_session_id, parent_session_id,
+            len(cancelled), worker_session_id, parent_session_id,
         )
     return cancelled
+
+
+async def dismiss_worker_prompts(worker_session_id: str, parent_session_id: str) -> int:
+    """Cancel a stopped worker's prompts on its parent AND close their cards.
+
+    The cancel alone left the card open on every screen showing the parent
+    (only a reload re-read the pending list), still offering Approve for a
+    worker that no longer exists. Each cancelled row gets its durable
+    ``interaction.expired`` event, and the parent's sockets and the owner's
+    devices get the same ``permission_queue_update`` the other dismiss paths
+    send. Returns the number of rows cancelled. Never raises.
+    """
+    cancelled = await asyncio.to_thread(
+        _sweep_worker_prompts, worker_session_id, parent_session_id,
+    )
+    if not cancelled:
+        return 0
+    try:
+        from app.core import interaction_events
+        from app.core.permission_handler import permission_handler
+        from app.core.sync_engine import sync_engine
+        from app.core.user_question_handler import publish_session_attention
+
+        for interaction_id, request_id in cancelled:
+            await interaction_events.emit_interaction_expired(
+                parent_session_id, interaction_id, request_id, "cancelled",
+            )
+        frame = {
+            "type": "permission_queue_update",
+            "session_id": parent_session_id,
+            "resolved_ids": [rid for _, rid in cancelled if rid],
+            "remaining_count": await asyncio.to_thread(
+                permission_handler.get_queue_count, parent_session_id,
+            ),
+        }
+        refs = _parent_refs(parent_session_id)
+        origin = refs.get("broadcast_func")
+        if callable(origin):
+            try:
+                await origin(frame)
+            except Exception:  # noqa: BLE001 — the device leg still runs
+                logger.debug(
+                    "ProviderAgent approvals: dismiss to parent socket failed for %s",
+                    parent_session_id, exc_info=True,
+                )
+        # A parent whose turn has just ended may have left the pool, and a
+        # background worker's parent may never have been in it.
+        user_id = refs.get("user_id") or await permission_handler._resolve_user_id(
+            parent_session_id
+        )
+        if user_id:
+            await sync_engine.broadcast_user_permission(user_id, frame)
+        await publish_session_attention(parent_session_id)
+    except Exception:  # noqa: BLE001 — teardown must never raise
+        logger.warning(
+            "ProviderAgent approvals: closing stopped worker %s's cards on parent %s failed",
+            worker_session_id, parent_session_id, exc_info=True,
+        )
+    return len(cancelled)

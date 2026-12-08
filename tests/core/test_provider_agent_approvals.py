@@ -540,6 +540,83 @@ class TestCancelWorkerPrompts:
         assert approvals.cancel_worker_prompts(WORKER_A, PARENT) == 0
 
 
+class TestDismissWorkerPrompts:
+    """Cancelling the rows is not enough: the parent's open card for a stopped
+    worker must close too, on every device, without a reload."""
+
+    @pytest.fixture
+    def ui(self, monkeypatch):
+        from app.core import interaction_events
+        from app.core import sync_engine as se
+        from app.core import user_question_handler
+
+        legs = {
+            "socket": AsyncMock(), "fanout": AsyncMock(),
+            "expired": AsyncMock(), "attention": AsyncMock(),
+        }
+        monkeypatch.setattr(se.sync_engine, "broadcast_user_permission", legs["fanout"])
+        monkeypatch.setattr(interaction_events, "emit_interaction_expired", legs["expired"])
+        monkeypatch.setattr(user_question_handler, "publish_session_attention", legs["attention"])
+        return legs
+
+    async def test_the_parents_cards_close_for_the_stopped_worker_only(
+        self, mock_db, monkeypatch, ui
+    ):
+        monkeypatch.setattr(
+            approvals, "_parent_refs",
+            lambda sid: {"broadcast_func": ui["socket"], "user_id": "user-1"},
+        )
+        mine_1 = _raise_worker_prompt(WORKER_A, "r-a1")
+        mine_2 = _raise_worker_prompt(WORKER_A, "r-a2")
+        sibling = _raise_worker_prompt(WORKER_B, "r-b1")
+
+        assert await approvals.dismiss_worker_prompts(WORKER_A, PARENT) == 2
+
+        frame = {
+            "type": "permission_queue_update",
+            "session_id": PARENT,
+            "resolved_ids": ["r-a1", "r-a2"],
+            "remaining_count": 1,
+        }
+        ui["socket"].assert_awaited_once_with(frame)
+        ui["fanout"].assert_awaited_once_with("user-1", frame)
+        expired = sorted(c.args for c in ui["expired"].await_args_list)
+        assert expired == sorted([
+            (PARENT, mine_1["id"], "r-a1", "cancelled"),
+            (PARENT, mine_2["id"], "r-a2", "cancelled"),
+        ])
+        ui["attention"].assert_awaited_once_with(PARENT)
+        assert _state(sibling["id"]) == "pending"
+
+    async def test_an_unpooled_parent_still_reaches_the_owners_devices(
+        self, mock_db, monkeypatch, ui
+    ):
+        monkeypatch.setattr(approvals, "_parent_refs", lambda sid: {})
+        monkeypatch.setattr(
+            ph.permission_handler, "_resolve_user_id", AsyncMock(return_value="user-1"),
+        )
+        _raise_worker_prompt(WORKER_A, "r-a1")
+
+        assert await approvals.dismiss_worker_prompts(WORKER_A, PARENT) == 1
+
+        ui["fanout"].assert_awaited_once()
+        assert ui["fanout"].await_args.args[0] == "user-1"
+        assert ui["fanout"].await_args.args[1]["resolved_ids"] == ["r-a1"]
+
+    async def test_nothing_to_cancel_sends_nothing(self, mock_db, monkeypatch, ui):
+        monkeypatch.setattr(
+            approvals, "_parent_refs",
+            lambda sid: {"broadcast_func": ui["socket"], "user_id": "user-1"},
+        )
+        _raise_worker_prompt(WORKER_B, "r-b1")
+
+        assert await approvals.dismiss_worker_prompts(WORKER_A, PARENT) == 0
+
+        ui["socket"].assert_not_awaited()
+        ui["fanout"].assert_not_awaited()
+        ui["expired"].assert_not_awaited()
+
+
 def approvals_wait_module():
     """The ``interaction_wait`` module object ``cancel_worker_prompts`` imports."""
     from app.core import interaction_wait as iw
