@@ -290,12 +290,12 @@ async def list_cluster_projects(
                     return [{"project_id": pid, "runner_id": install["id"]} for pid in ids]
                 except Exception as exc:
                     # Only an owner too old to have this action answers for its
-                    # projects: none to list, now or on the next read. It says so
-                    # with a 404, which git-catalog never answers otherwise. Any
-                    # other failure (the bound, an unreachable or dropped peer,
-                    # a 429 or 403 from a proxy) says nothing about what it owns,
-                    # so the list may omit its projects.
-                    unsupported = isinstance(exc, control.ControlRefused) and exc.status == 404
+                    # projects: none to list, now or on the next read. Its control
+                    # endpoint says so as an unknown action. Any other failure (the
+                    # bound, an unreachable or dropped peer, a proxy's 404, 429 or
+                    # 403) says nothing about what it owns, so the list may omit
+                    # its projects.
+                    unsupported = isinstance(exc, control.ControlRefused) and exc.unknown_action
                     if not unsupported:
                         unanswered.append(install["id"])
                     control.log_peer_read_failure(

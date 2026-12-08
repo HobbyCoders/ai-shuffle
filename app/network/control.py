@@ -82,6 +82,8 @@ class ControlRefused(RuntimeError):
     # That answer's HTTP status; None for a refusal raised here (no route
     # qualifies, an incapable owner) rather than answered by the owner.
     status: Optional[int] = None
+    # The owner said it has no such action (see ``transport.PeerError.unknown_action``).
+    unknown_action = False
 
 
 class InsecureRoute(ControlRefused):
@@ -216,6 +218,7 @@ def _refusal(exc: "transport.PeerError") -> Exception:
     if message.startswith("HTTP 4"):
         refused = ControlRefused(message.split(" ", 2)[-1] if " " in message else message)
         refused.status = exc.status
+        refused.unknown_action = exc.unknown_action
         return refused
     # A server error can come after the handler did its work.
     return MaybeApplied(message)

@@ -706,7 +706,7 @@ async def peer_control(action: str, request: Request,
     if not isinstance(body, dict):
         raise HTTPException(400, "Body must be an object")
     if not control.known_action(action):
-        raise HTTPException(404, "Unknown control action")
+        raise HTTPException(404, transport.UNKNOWN_CONTROL_ACTION)
     endpoint = action if re.fullmatch(r"[a-z0-9-]{1,64}", action) else "unknown"
     if action == "handoff" and body.get("phase") == "status":
         # A status read is a long poll: it holds up to the poll wait while the
@@ -730,7 +730,7 @@ async def peer_control(action: str, request: Request,
         return result
     except control.UnknownControlAction:
         metric_status = 404
-        raise HTTPException(404, "Unknown control action") from None
+        raise HTTPException(404, transport.UNKNOWN_CONTROL_ACTION) from None
     except KeyError as exc:
         # A missing field inside a handler is a bad request, not an unknown action.
         logger.exception("Control action %s from %s failed on a missing field", action, device_id)

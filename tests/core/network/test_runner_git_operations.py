@@ -199,6 +199,7 @@ def test_catalog_read_that_cannot_connect_is_incomplete(workers, monkeypatch, tm
 
 @pytest.mark.parametrize("answer, incomplete", [
     ("legacy", False),  # the owner's own "Unknown control action" 404: it has no catalog
+    (404, True),        # a proxy or router 404 that never reached the owner's handler
     (429, True),        # a proxy before the owner throttled the read
     (403, True),        # a proxy before the owner forbade it
 ])
@@ -226,7 +227,7 @@ def test_catalog_refusal_is_complete_only_from_an_owner_without_the_action(
         def handler(request):
             if request.url.path == "/api/v1/network/peer/control/git-catalog":
                 served.requests.append(("POST", request.url.path))
-                return httpx.Response(answer, json={"detail": "Refused by proxy"})
+                return httpx.Response(answer, json={"detail": "Not Found" if answer == 404 else "Refused by proxy"})
             return owner(request)
 
         monkeypatch.setattr(served, "handler", handler)

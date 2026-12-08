@@ -267,7 +267,7 @@ def test_networked_catalog_bounds_a_silent_peer(client, mock_db, monkeypatch):
         if runner_id == "down":
             # An older owner's answer: it has no git-catalog action (HTTP 404).
             refused = control.ControlRefused("Unknown control action")
-            refused.status = 404
+            refused.status, refused.unknown_action = 404, True
             raise refused
         if runner_id == "silent":
             try:

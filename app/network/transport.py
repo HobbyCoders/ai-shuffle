@@ -506,6 +506,13 @@ class PeerError(RuntimeError):
     # The HTTP status the peer (or a proxy before it) answered with, when the
     # failure was an error response; None for every other failure.
     status: Optional[int] = None
+    # The peer's control endpoint said it has no such action: its own 404 with
+    # UNKNOWN_CONTROL_ACTION as the JSON detail. A proxy or router 404 is not this.
+    unknown_action = False
+
+
+# The JSON detail of /peer/control's 404 for an action it does not know.
+UNKNOWN_CONTROL_ACTION = "Unknown control action"
 
 
 class PeerTokenRejected(PeerError):
@@ -555,6 +562,7 @@ def _peer_error(status: int, detail: str) -> PeerError:
     error = PeerError(message)
     error.worker_down = status == TUNNEL_WORKER_DOWN_STATUS
     error.status = status
+    error.unknown_action = status == 404 and detail == UNKNOWN_CONTROL_ACTION
     return error
 
 
