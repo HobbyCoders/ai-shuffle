@@ -773,17 +773,30 @@ describe('sidebar reads have a deadline; the count never holds up the rows', () 
 		await store.loadSessions(null);
 		await store.loadMoreSessions();
 		expect(store.current.sessions).toHaveLength(140);
-		// Two sequential pages, each slower than half the base deadline.
+		// Two sequential pages, each slower than half the base deadline. Each
+		// honours its signal like fetch, so a deadline that fires early fails it.
 		const slow = DEADLINE / 2 + PAGE_DEADLINE / 4;
-		mocks.get.mockImplementation(async (url: string) => {
-			if (isHistory(url)) await new Promise((resolve) => setTimeout(resolve, slow));
+		mocks.get.mockImplementation(async (url: string, options?: Options) => {
+			if (isHistory(url)) {
+				await new Promise<void>((resolve, reject) => {
+					const timer = setTimeout(resolve, slow);
+					options?.signal?.addEventListener('abort', () => {
+						clearTimeout(timer);
+						reject(new DOMException('aborted', 'AbortError'));
+					}, { once: true });
+				});
+			}
 			return lists(url);
 		});
+		// A change on the second page that only a committed refresh can show (a
+		// refresh that gave up early keeps the warm rows, which look the same).
+		serverTitles = { s120: 'Renamed on the server' };
 		const refresh = store.loadSessions(null);
 		await vi.advanceTimersByTimeAsync(2 * slow);
 		await refresh;
 		expect(mocks.get.mock.calls.filter(([url]) => isHistory(String(url)) && String(url).includes('cursor=c1')))
 			.toHaveLength(2);
+		expect(store.current.sessions.find((s) => s.id === 's120')?.title).toBe('Renamed on the server');
 		expect(store.current.sessions).toHaveLength(140);
 		expect(store.current.sessionsHasMore).toBe(false);
 	});
@@ -793,17 +806,64 @@ describe('sidebar reads have a deadline; the count never holds up the rows', () 
 		const warm = ids();
 		mocks.get.mockImplementation((url: string, options?: Options) =>
 			isHistory(url) && url.includes('cursor=c1') ? hang(options) : lists(url));
-		void store.loadMoreSessions();
+		const append = store.loadMoreSessions();
 		await vi.advanceTimersByTimeAsync(DEADLINE - 1);
 		expect(store.current.sessionsLoadingMore).toBe(true);
 		await vi.advanceTimersByTimeAsync(1);
+		// Reports that pagination did not move, so the sidebar's click loop stops.
+		await expect(append).resolves.toBe(false);
 		expect(store.current.sessionsLoadingMore).toBe(false);
 		expect(store.current.sessionsHasMore).toBe(true);
 		expect(ids()).toEqual(warm);
 
 		mocks.get.mockImplementation(lists);
-		await store.loadMoreSessions();
+		await expect(store.loadMoreSessions()).resolves.toBe(true);
 		expect(store.current.sessions).toHaveLength(140);
+		// Nothing left to page: not an advance either.
+		await expect(store.loadMoreSessions()).resolves.toBe(false);
+	});
+
+	it('a "Load older" page superseded by a reload reports it did not advance', async () => {
+		await store.loadSessions(null);
+		let answer!: (value: unknown) => void;
+		mocks.get.mockImplementation((url: string) =>
+			isHistory(url) && url.includes('cursor=c1')
+				? new Promise((resolve) => { answer = resolve; })
+				: lists(url));
+		const append = store.loadMoreSessions();
+		await vi.advanceTimersByTimeAsync(0);
+		await store.loadSessions('other');
+		answer(await lists(`/sessions/cursor?membership=settled&cursor=c1`));
+		await expect(append).resolves.toBe(false);
+	});
+
+	it('a newer attempt aborts the previous attempt\'s count that is still out', async () => {
+		mocks.get.mockImplementation((url: string, options?: Options) =>
+			url.startsWith('/sessions/count') ? hang(options) : lists(url));
+		await store.loadSessions(null);
+		const first = (countCall()![1] as Options)?.signal;
+		expect(first?.aborted).toBe(false);
+
+		// A live-sync refresh well inside the deadline: the old count goes now.
+		await vi.advanceTimersByTimeAsync(1_000);
+		const refresh = store.loadSessions(null);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(first?.aborted).toBe(true);
+		await refresh;
+		const counts = mocks.get.mock.calls.filter(([url]) => String(url).startsWith('/sessions/count'));
+		expect(counts).toHaveLength(2);
+		expect((counts[1][1] as Options)?.signal?.aborted).toBe(false);
+	});
+
+	it('an account reset aborts the committed attempt\'s count that is still out', async () => {
+		mocks.get.mockImplementation((url: string, options?: Options) =>
+			url.startsWith('/sessions/count') ? hang(options) : lists(url));
+		await store.loadSessions(null);
+		const signal = (countCall()![1] as Options)?.signal;
+		expect(signal?.aborted).toBe(false);
+		store.resetSessionListForAccountChange();
+		expect(signal?.aborted).toBe(true);
+		expect(store.current.settledTotal).toBeNull();
 	});
 });
 

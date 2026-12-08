@@ -395,7 +395,7 @@ beforeEach(() => {
 	mocks.sessionsLoadingMore.set(false);
 	mocks.sessionListStatus.set('ready');
 	mocks.loadSessions.mockReset().mockResolvedValue(undefined);
-	mocks.loadMoreSessions.mockReset().mockResolvedValue(undefined);
+	mocks.loadMoreSessions.mockReset().mockResolvedValue(false);
 	mocks.activeSession.set({ sessionId: null, isStreaming: false, activeTasks: [] });
 	mocks.streamingSessions.set(new Set());
 	mocks.compactingSessions.set(new Set());
@@ -1365,6 +1365,7 @@ describe('Sidebar load-more shelf (W1)', { timeout: 20_000 }, () => {
 			const rows = pages[served++] ?? [];
 			mocks.sessions.set([...(mocks.sessions.current as unknown[]), ...rows]);
 			mocks.sessionsHasMore.set(served < pages.length);
+			return true;
 		});
 	}
 
@@ -1410,7 +1411,7 @@ describe('Sidebar load-more shelf (W1)', { timeout: 20_000 }, () => {
 	it('stops after a bounded run of empty pages and never turns into "Show fewer"', async () => {
 		mocks.sessionsHasMore.set(true);
 		// The store reports more but every page adds nothing visible.
-		mocks.loadMoreSessions.mockImplementation(async () => {});
+		mocks.loadMoreSessions.mockImplementation(async () => true);
 		render(Sidebar, { props: sidebarProps });
 
 		await fireEvent.click(screen.getByRole('button', { name: /Load older sessions/ }));
@@ -1424,6 +1425,54 @@ describe('Sidebar load-more shelf (W1)', { timeout: 20_000 }, () => {
 		mocks.sessionsHasMore.set(false);
 		await tick();
 		expect(shelf(/Load older sessions|Show fewer|more/)).toBeNull();
+	});
+
+	it('a page that times out ends the click after one read; the next click retries', async () => {
+		// The store's append gives up at its deadline and reports it did not
+		// advance; the cursor and has-more stay as they were.
+		mocks.sessionsHasMore.set(true);
+		let giveUp: (advanced: boolean) => void = () => {};
+		mocks.loadMoreSessions.mockImplementation(() => new Promise<boolean>((done) => { giveUp = done; }));
+		render(Sidebar, { props: sidebarProps });
+
+		await fireEvent.click(screen.getByRole('button', { name: /Load older sessions/ }));
+		await tick();
+		expect(shelf(/Loading older sessions/)?.hasAttribute('disabled')).toBe(true);
+
+		giveUp(false);
+		await settle();
+
+		// One read, not five against the same cursor, and the shelf is back.
+		expect(mocks.loadMoreSessions).toHaveBeenCalledTimes(1);
+		expect(shelf(/Loading older sessions/)).toBeNull();
+		const retry = shelf(/Load older sessions/);
+		expect(retry?.hasAttribute('disabled')).toBe(false);
+
+		serverPages([[older(1)]]);
+		await fireEvent.click(retry!);
+		await settle();
+		expect(mocks.loadMoreSessions).toHaveBeenCalledTimes(2);
+		expect(screen.getByText('Older chat 1')).toBeTruthy();
+	});
+
+	it('a superseded or failed page part-way through a run stops the run there', async () => {
+		const gone = (n: number) => older(n, { project_id: 'deleted-project', project_name: null });
+		mocks.sessionsHasMore.set(true);
+		// One empty-but-advancing page, then a page that did not advance.
+		mocks.loadMoreSessions
+			.mockImplementationOnce(async () => {
+				mocks.sessions.set([...(mocks.sessions.current as unknown[]), gone(1)]);
+				return true;
+			})
+			.mockImplementationOnce(async () => false);
+		render(Sidebar, { props: sidebarProps });
+
+		await fireEvent.click(screen.getByRole('button', { name: /Load older sessions/ }));
+		await settle();
+
+		expect(mocks.loadMoreSessions).toHaveBeenCalledTimes(2);
+		expect(shelf(/Load older sessions/)).toBeTruthy();
+		expect(shelf(/Show fewer/)).toBeNull();
 	});
 });
 

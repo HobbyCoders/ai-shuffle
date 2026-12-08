@@ -574,8 +574,10 @@ let sessionLoad: Promise<void> | null = null;
 type SessionLoadRequest = { tagId: string | null; pages: number | undefined };
 let pendingSessionLoad: SessionLoadRequest | null = null;
 let runningSessionTag: string | null = null;
-// The running attempt's reads, so a filter change or account switch ends them
-// at once instead of waiting out the deadline behind them.
+// The latest attempt's reads, so a filter change or account switch ends them at
+// once instead of waiting out the deadline behind them. A committed attempt
+// stays here until its optional count settles: the next attempt (or an account
+// reset) aborts that count rather than leaving it to hold a connection.
 let sessionAttempt: AbortController | null = null;
 
 /**
@@ -649,6 +651,8 @@ async function fetchSessionList(tagId?: string | null, requestedPages?: number) 
 	// fails the attempt through the error path below (warm rows stay) instead of
 	// holding the queued refresh behind it forever.
 	const attempt = new AbortController();
+	// A previous attempt's count still out would only be discarded on arrival.
+	sessionAttempt?.abort();
 	sessionAttempt = attempt;
 	const { signal } = attempt;
 	const deadline = setTimeout(() => attempt.abort(),
@@ -760,20 +764,31 @@ async function fetchSessionList(tagId?: string | null, requestedPages?: number) 
 			sessionListStatus: s.sessionListStatus === 'ready' ? 'ready' : 'failed',
 		}));
 	} finally {
-		if (sessionAttempt === attempt) sessionAttempt = null;
 		if (committed) {
-			// The count keeps the rest of the deadline, then is dropped.
-			void countPromise.finally(() => clearTimeout(deadline));
+			// The count keeps the rest of the deadline, then is dropped; until it
+			// settles a newer attempt or an account reset can still end it.
+			void countPromise.finally(() => {
+				clearTimeout(deadline);
+				if (sessionAttempt === attempt) sessionAttempt = null;
+			});
 		} else {
 			// Failed or superseded: nothing still out can land, so end it.
+			if (sessionAttempt === attempt) sessionAttempt = null;
 			clearTimeout(deadline);
 			attempt.abort();
 		}
 	}
 }
 
-async function loadMoreSessionsInternal() {
-	if (_state.sessionsLoadingMore || !_state.sessionsHasMore) return;
+/**
+ * Append the next cursor page. Resolves true when the page landed and the
+ * cursor moved on (even if it added no row a list shows), false when nothing
+ * advanced: another append is running, nothing is left, the read failed or
+ * timed out, or a reload or filter change superseded it. A caller paging in a
+ * loop stops on false instead of asking for the same cursor again.
+ */
+async function loadMoreSessionsInternal(): Promise<boolean> {
+	if (_state.sessionsLoadingMore || !_state.sessionsHasMore) return false;
 
 	// Capture cursor and tag filter before the async fetch so we can
 	// detect if a concurrent reset (e.g. tag change, reload) invalidated
@@ -809,7 +824,7 @@ async function loadMoreSessionsInternal() {
 		if (requestId !== _loadSessionsRequestId ||
 			_state.sessionsCursor !== capturedCursor || _state.sessionsCursorId !== capturedCursorId || _state.sessionsTagFilter !== capturedTagFilter) {
 			_update(s => ({ ...s, sessionsLoadingMore: false }));
-			return;
+			return false;
 		}
 
 		// The appended page goes through the same optimistic-edit re-apply as a
@@ -837,9 +852,11 @@ async function loadMoreSessionsInternal() {
 			sessionsCursor: result.next_cursor,
 			sessionsCursorId: result.next_cursor_id,
 		}));
+		return true;
 	} catch (e) {
 		console.error('Failed to load more sessions:', e);
 		_update(s => ({ ...s, sessionsLoadingMore: false }));
+		return false;
 	} finally {
 		clearTimeout(deadline);
 	}
@@ -1179,8 +1196,9 @@ export const appData = {
 		_update(s => ({ ...s, sessionsLoading: false, sessionsLoadingMore: false, sessionListStatus: 'loading', settledTotal: null }));
 	},
 
-	async loadMoreSessions() {
-		await loadMoreSessionsInternal();
+	/** True when the page landed and pagination moved on; see loadMoreSessionsInternal. */
+	loadMoreSessions(): Promise<boolean> {
+		return loadMoreSessionsInternal();
 	},
 
 	async loadApiUserSessions() {
