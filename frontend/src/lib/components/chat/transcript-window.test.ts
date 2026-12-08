@@ -1,19 +1,10 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
-	TRANSCRIPT_WINDOW_SIZE,
 	TRANSCRIPT_WINDOW_CAP,
-	clampWindowStart,
-	createWindowBackfill,
 	createTranscriptWindow,
 	classifyTurnEntry,
-	expandedWindowStart,
-	initialWindowStart,
-	isLiveTailIndex,
-	scrollTopPreservingBottom,
 	settleSkippedTurns,
-	shouldExpandOnScroll,
 	turnTopsFromVisibility,
-	windowStartForItem,
 	type TurnVisibility
 } from './transcript-window';
 import { resolveCurrentTurnIndex } from '$lib/utils/transcript-navigation';
@@ -85,92 +76,6 @@ describe('bounded transcript range controller', () => {
 		const single = createTranscriptWindow({ cap: 1 });
 		single.setItemCount(3);
 		expect(single.loadOlder()).toEqual({ start: 1, end: 2 });
-	});
-});
-
-describe('background transcript mounting', () => {
-	it('checks visibility, streaming and idle budget before producing each chunk', () => {
-		let callback!: IdleRequestCallback;
-		const request = vi.fn((cb: IdleRequestCallback) => { callback = cb; return 1; });
-		vi.stubGlobal('requestIdleCallback', request);
-		vi.stubGlobal('cancelIdleCallback', vi.fn());
-		let hidden = true, streaming = false, start = initialWindowStart(500);
-		const backfill = createWindowBackfill(() => !hidden && !streaming && start > 0,
-			() => { start = expandedWindowStart(start); });
-		backfill.schedule();
-		expect(request).not.toHaveBeenCalled();
-		hidden = false; backfill.schedule();
-		callback({ didTimeout: true, timeRemaining: () => 0 });
-		expect(start).toBe(440);
-		callback({ didTimeout: false, timeRemaining: () => 2 });
-		expect(start).toBe(440);
-		streaming = true;
-		callback({ didTimeout: false, timeRemaining: () => 20 });
-		expect(start).toBe(440);
-		streaming = false; backfill.schedule();
-		callback({ didTimeout: false, timeRemaining: () => 20 });
-		expect(start).toBe(410);
-		hidden = true;
-		callback({ didTimeout: false, timeRemaining: () => 20 });
-		expect(start).toBe(410);
-		hidden = false; backfill.schedule();
-		while (start > 0) callback({ didTimeout: false, timeRemaining: () => 20 });
-		expect(start).toBe(0);
-		backfill.cancel();
-	});
-});
-
-describe('transcript window', () => {
-	it('mounts only a trailing window of a long transcript', () => {
-		expect(initialWindowStart(500, 60)).toBe(440);
-		expect(initialWindowStart(500)).toBe(500 - TRANSCRIPT_WINDOW_SIZE);
-	});
-
-	it('mounts everything for a transcript shorter than the window', () => {
-		expect(initialWindowStart(12, 60)).toBe(0);
-		expect(initialWindowStart(0, 60)).toBe(0);
-	});
-
-	it('never un-mounts rows as new messages arrive', () => {
-		// Reader expanded back to item 100; appending must not push the window
-		// forward and destroy what they are reading.
-		expect(clampWindowStart(100, 500, 60)).toBe(100);
-		expect(clampWindowStart(100, 900, 60)).toBe(100);
-		expect(clampWindowStart(0, 900, 60)).toBe(0);
-	});
-
-	it('clamps back into range when the transcript shrinks (rewind/clear)', () => {
-		expect(clampWindowStart(440, 100, 60)).toBe(40);
-		expect(clampWindowStart(440, 10, 60)).toBe(0);
-	});
-
-	it('mounts far enough back to reach a jump target, with lead-in', () => {
-		expect(windowStartForItem(440, 120, 8)).toBe(112);
-		expect(windowStartForItem(440, 3, 8)).toBe(0);
-		// Already mounted: the window never moves forward.
-		expect(windowStartForItem(100, 300, 8)).toBe(100);
-	});
-
-	it('expands on scroll-up only while history is still unmounted', () => {
-		expect(shouldExpandOnScroll(120, 440, 900)).toBe(true);
-		expect(shouldExpandOnScroll(4000, 440, 900)).toBe(false);
-		expect(shouldExpandOnScroll(0, 0, 900)).toBe(false);
-	});
-
-	it('keeps the reader in place when prepending (distance from bottom held)', () => {
-		// Before: 5000px tall, scrolled to 3000 → 2000px below the fold.
-		const distanceFromBottom = 5000 - 3000;
-		// Prepending 1200px of history grows the content to 6200px.
-		expect(scrollTopPreservingBottom(6200, distanceFromBottom)).toBe(4200);
-		// Bottom-pinned readers stay pinned.
-		expect(scrollTopPreservingBottom(6200, 0)).toBe(0 + 6200);
-	});
-
-	it('marks the live tail by GLOBAL index, not window-relative index', () => {
-		// 500 items, window starts at 440, LIVE_TAIL 8 → items 492..499.
-		expect(isLiveTailIndex(440 + 51, 500, 8)).toBe(false);
-		expect(isLiveTailIndex(440 + 52, 500, 8)).toBe(true);
-		expect(isLiveTailIndex(499, 500, 8)).toBe(true);
 	});
 });
 

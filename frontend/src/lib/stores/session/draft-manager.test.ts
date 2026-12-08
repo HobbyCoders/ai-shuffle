@@ -1,6 +1,6 @@
 /**
- * Draft manager — ephemeral composer state, system-message injection, reload
- * and the session-takeover handshake. Pure factory, driven with a fake store.
+ * Draft manager — ephemeral composer state, system-message injection and
+ * reload. Pure factory, driven with a fake store.
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -10,14 +10,12 @@ import { createDraftManager } from './draft-manager';
 function harness(initial: Partial<ActiveSessionState> = {}) {
 	let state = {
 		sessionId: 'S1', messages: [], draft: '', scrollTop: 0, error: null, forkOfferSessionId: null,
-		worktreeError: null, sessionLocked: false, sessionLockedBy: undefined, pendingRestorePrompt: null,
+		worktreeError: null, pendingRestorePrompt: null,
 		...initial
 	} as unknown as ActiveSessionState;
 	const deps = {
 		update: vi.fn((fn: (s: ActiveSessionState) => ActiveSessionState) => { state = fn(state); }),
 		getState: () => state,
-		wsSend: vi.fn(() => true),
-		wsIsConnected: vi.fn(() => true),
 		feedRestart: vi.fn(),
 		feedRevive: vi.fn()
 	};
@@ -103,7 +101,7 @@ describe('draft manager — system messages', () => {
 	});
 });
 
-describe('draft manager — reload and takeover', () => {
+describe('draft manager — reload', () => {
 	it('mirror freshness leaves the existing reducer and reader untouched', () => {
 		const h = harness();
 		h.dm.reloadSession(false, 'mirror-caught-up');
@@ -121,27 +119,4 @@ describe('draft manager — reload and takeover', () => {
 		expect(none.deps.feedRestart).not.toHaveBeenCalled();
 	});
 
-	it('takeover unlocks, sends a forced load and resumes the feed without a reset', () => {
-		const h = harness({ sessionLocked: true, sessionLockedBy: 'phone', error: 'locked' } as Partial<ActiveSessionState>);
-		h.dm.takeOverSession();
-		expect(h.state).toMatchObject({ sessionLocked: false, sessionLockedBy: undefined, error: null });
-		expect(h.deps.wsSend).toHaveBeenCalledWith({ type: 'load_session', session_id: 'S1', force: true });
-		expect(h.deps.feedRevive).toHaveBeenCalledWith('S1');
-		expect(h.deps.feedRestart).not.toHaveBeenCalled();
-	});
-
-	it('takeover still resumes the feed when the socket is down', () => {
-		const h = harness({ sessionLocked: true } as Partial<ActiveSessionState>);
-		h.deps.wsIsConnected.mockReturnValue(false);
-		h.dm.takeOverSession();
-		expect(h.deps.wsSend).not.toHaveBeenCalled();
-		expect(h.deps.feedRevive).toHaveBeenCalledWith('S1');
-	});
-
-	it('takeover without a session does nothing', () => {
-		const h = harness({ sessionId: null, sessionLocked: true } as Partial<ActiveSessionState>);
-		h.dm.takeOverSession();
-		expect(h.state.sessionLocked).toBe(true);
-		expect(h.deps.feedRevive).not.toHaveBeenCalled();
-	});
 });

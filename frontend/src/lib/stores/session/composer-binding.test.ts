@@ -118,8 +118,6 @@ function parentState(overrides: Partial<ActiveSessionState> = {}): ActiveSession
 		isCreatingWorktree: false,
 		worktreeError: null,
 		worktreeDeleted: false,
-		sessionLocked: false,
-		sessionLockedBy: undefined,
 		pendingRestorePrompt: null,
 		isRestoringSession: false,
 		isLoadingSession: false,

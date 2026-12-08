@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { readDraft, writeDraft, clearDraft } from './draft-persistence';
+import { readDraft, writeDraft } from './draft-persistence';
 
 /**
  * Composer draft persistence — per-tab sessionStorage mirror of the debounced
@@ -44,14 +44,6 @@ describe('draft-persistence · write / read', () => {
 		expect(readDraft('sess-real')).toBe('now on a real session');
 		// The stale _new slot is removed so it can't leak back.
 		expect(sessionStorage.getItem('__aihub_draft_new')).toBeNull();
-	});
-});
-
-describe('draft-persistence · clearDraft', () => {
-	it('removes a session draft', () => {
-		writeDraft('sess-4', 'bye');
-		clearDraft('sess-4');
-		expect(readDraft('sess-4')).toBeNull();
 	});
 });
 

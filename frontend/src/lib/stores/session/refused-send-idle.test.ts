@@ -70,7 +70,7 @@ function baseState(): ActiveSessionState {
 		activeTasks: [], draft: '', scrollTop: 0, streamStartTime: null, worktreeIntent: 'local',
 		deviceIntent: null, worktreeBranch: '', worktreeBaseBranch: '', worktreeCreateNewBranch: true,
 		worktreeId: null, worktreeMode: 'new', selectedWorktreeBranch: null, isCreatingWorktree: false,
-		worktreeError: null, worktreeDeleted: false, sessionLocked: false, sessionLockedBy: undefined,
+		worktreeError: null, worktreeDeleted: false,
 		pendingRestorePrompt: null, isRestoringSession: false, isLoadingSession: false,
 	};
 }

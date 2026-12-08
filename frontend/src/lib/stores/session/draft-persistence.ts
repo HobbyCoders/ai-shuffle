@@ -81,13 +81,3 @@ export function flushPendingDraft(): void {
 	pendingSave = null;
 	save?.();
 }
-
-/** Remove a persisted draft (message sent, or draft intentionally cleared). */
-export function clearDraft(sessionId: string | null): void {
-	try {
-		if (typeof sessionStorage === 'undefined') return;
-		sessionStorage.removeItem(draftKey(sessionId));
-	} catch {
-		// Storage unavailable — silent no-op.
-	}
-}

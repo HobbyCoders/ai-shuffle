@@ -1063,19 +1063,9 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 				break;
 			}
 
-			// hook_event: the ungated WS append was removed — the SSE feed replays
-			// hook events from the session's event log, so appending here would
-			// double-render. Folded into the no-op group below.
-			case 'hook_event':
-			case 'subagent_start':
-			case 'subagent_chunk':
-			case 'subagent_done':
-			case 'plugin_message':
-				break;
-
-			case 'stream_message_delta':
-				break;
-
+			// hook_event, subagent_*, plugin_message and stream_message_delta fall
+			// to the default no-op: the SSE feed replays them from the session's
+			// event log, so handling them here would double-render.
 			case 'tool_use': {
 				const tuSessionId = data.session_id as string | undefined;
 				if (!tuSessionId || tuSessionId !== getState().sessionId) break;
@@ -1122,12 +1112,6 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 				handleDone(data);
 				break;
 
-			// Acks of the retired two-phase interrupt-and-query handshake. A send
-			// during a live turn is a plain `query` now, so nothing waits on them.
-			case 'interrupt_confirmed':
-			case 'interrupt_failed':
-				break;
-
 			case 'stopped':
 			case 'interrupted':
 				handleStoppedOrInterrupted(data);
@@ -1148,23 +1132,6 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 					stopTimedOutTurnId: s.stopTimedOutTurnId === turnId ? null : s.stopTimedOutTurnId,
 					error: typeof data.message === 'string' && data.message ? data.message : s.error,
 				}));
-				break;
-			}
-
-			case 'user_message_discarded': {
-				// The user pressed Stop before any assistant output. The backend
-				// removed the orphan user message from the live store (so the
-				// turn isn't shown as a saved-but-empty exchange) and sent its
-				// text back so we can restore it to the input box for editing or
-				// resending. Set pendingRestorePrompt (ChatInput watches it and
-				// repopulates the editor); the SSE feed drops the now-removed user
-				// message from the transcript.
-				const discardedSessionId = data.session_id as string | undefined;
-				const prompt = typeof data.prompt === 'string' ? data.prompt : '';
-				const discardState = getState();
-				if (discardedSessionId && discardedSessionId === discardState.sessionId) {
-					update(s => ({ ...s, pendingRestorePrompt: prompt }));
-				}
 				break;
 			}
 
@@ -1359,35 +1326,6 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 				// streaming map (`turn.*` sync events own that). The pending bubble
 				// itself is driven by the separate `queue_updated` broadcast.
 				break;
-
-			case 'message_queued':
-			case 'queued_message_processing':
-				// Legacy — replaced by queue_updated
-				break;
-
-			case 'session_locked': {
-				const lockedBy = data.locked_by as string;
-				console.warn(`[ActiveSession] Session locked by device ${lockedBy}`);
-				update(s => ({
-					...s,
-					error: 'This session is already open on another device. Click "Take Over" to use it here.',
-					sessionLocked: true,
-					sessionLockedBy: lockedBy,
-				}));
-				break;
-			}
-
-			case 'session_takeover': {
-				const newDevice = data.new_device as string;
-				console.warn(`[ActiveSession] Session taken over by device ${newDevice}`);
-				update(s => ({
-					...s,
-					error: 'This session was taken over by another device.',
-					sessionLocked: false,
-					sessionLockedBy: undefined,
-				}));
-				break;
-			}
 
 			case 'ping': {
 				wsSend({ type: 'pong' });

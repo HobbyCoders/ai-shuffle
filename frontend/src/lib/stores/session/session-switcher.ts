@@ -816,8 +816,6 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			...restoredDraftFields({}, pendingQueue.takeWithdrawnRestore(sessionId)),
 			isCreatingWorktree: false,
 			worktreeError: null,
-			sessionLocked: false,
-			sessionLockedBy: undefined,
 			// Per-session runtime state — MUST be reset on every switch so the
 			// leaving session's values never bleed into the target. These mirror
 			// the resets in newChat()/defaultState(); omitting them caused e.g. the
@@ -1363,8 +1361,6 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			isCreatingWorktree: false,
 			worktreeError: null,
 			worktreeDeleted: false,
-			sessionLocked: false,
-			sessionLockedBy: undefined,
 		}));
 
 		// Where the kept compose runs: project, worktree and branch. New

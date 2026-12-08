@@ -84,7 +84,6 @@ describe('mirrored chat sync drains (#2227)', () => {
 		feedController.stop();
 		const dm = createDraftManager({
 			update: () => {}, getState: () => deps.state,
-			wsSend: () => true, wsIsConnected: () => true,
 			feedRestart: id => feedController.restart(id), feedRevive: id => feedController.revive(id),
 		});
 		feedController.start('s1');

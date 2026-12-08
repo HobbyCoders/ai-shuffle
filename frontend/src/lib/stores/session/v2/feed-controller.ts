@@ -496,11 +496,6 @@ function presentsSettled(entry: CachedTranscript, sessionId: string): boolean {
 	);
 }
 
-/** Test/diagnostic hook: how many sessions currently hold a cached transcript. */
-export function cachedTranscriptCount(): number {
-	return transcriptCache.size;
-}
-
 // ─── Optimistic-message seeding ───────────────────────────────────────────────
 
 // Local sends replace the app's message array. Already-inspected arrays and our

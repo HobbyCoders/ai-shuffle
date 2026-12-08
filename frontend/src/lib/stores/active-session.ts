@@ -13,7 +13,7 @@
  * - session-init.ts      — init/destroy lifecycle
  * - message-sender.ts    — sendMessage, worktree creation, message queue
  * - permission-handler.ts — permission/question responses
- * - draft-manager.ts     — draft, scroll, error, system messages, rewind, takeover
+ * - draft-manager.ts     — draft, scroll, error, system messages, reload
  */
 
 import type { PermissionRequest as PermissionRequestType, UserQuestionRequest, Profile } from '$lib/api/client';
@@ -330,12 +330,9 @@ export interface ActiveSessionState {
 	isCreatingWorktree: boolean;
 	worktreeError: string | null;
 	worktreeDeleted: boolean;
-	sessionLocked: boolean;
-	sessionLockedBy: string | undefined;
 	/** User prompt text waiting to be restored into the composer so the user
-	 *  can edit or resend it. Set when a stopped turn's orphan message is
-	 *  discarded (`user_message_discarded`) and when a rewind removes the
-	 *  target user message. ChatInput refills an EMPTY editor and clears this,
+	 *  can edit or resend it. Set when a rewind removes the target user
+	 *  message. ChatInput refills an EMPTY editor and clears this,
 	 *  so it fires exactly once and never clobbers typed text. */
 	pendingRestorePrompt: string | null;
 	pendingRestoreUploadPaths?: string[];
@@ -508,8 +505,6 @@ function defaultState(): ActiveSessionState {
 		isCreatingWorktree: false,
 		worktreeError: null,
 		worktreeDeleted: false,
-		sessionLocked: false,
-		sessionLockedBy: undefined,
 		pendingRestorePrompt: null,
 		isRestoringSession: false,
 		isLoadingSession: false,
@@ -850,8 +845,6 @@ const permissionHandler = createPermissionHandler({
 const draftManager = createDraftManager({
 	update: _update,
 	getState: () => _state,
-	wsSend: (data) => wsConn.send(data),
-	wsIsConnected: () => wsConn.isConnected(),
 	feedRestart: (id) => feedController.restart(id),
 	feedRevive: (id) => {
 		feedController.revive(id);
@@ -1704,8 +1697,6 @@ export const activeSession = {
 	catchUpTranscript: draftManager.catchUpTranscript,
 	reloadSession: draftManager.reloadSession,
 	addSystemMessage: draftManager.addSystemMessage,
-	rewindToMessage: draftManager.rewindToMessage,
-	takeOverSession: draftManager.takeOverSession,
 
 	// ── Execution Mode & Worktree ───────────────────────────────────
 
@@ -1882,14 +1873,6 @@ export const activeSession = {
 	},
 
 	// ── System Messages & Error Handling (delegated to draft-manager) ──
-
-	// (already delegated above)
-
-	// ── Rewind (delegated to draft-manager) ─────────────────────────
-
-	// (already delegated above)
-
-	// ── Session Takeover (delegated to draft-manager) ───────────────
 
 	// (already delegated above)
 

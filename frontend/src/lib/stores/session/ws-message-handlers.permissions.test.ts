@@ -30,8 +30,6 @@ function harness(initial: Partial<ActiveSessionState> = {}) {
 	let state = {
 		sessionId: 'current',
 		error: null,
-		sessionLocked: false,
-		sessionLockedBy: undefined,
 		pendingPermissions: [],
 		deferredPermissions: [],
 		pendingQuestions: [],
@@ -198,19 +196,5 @@ describe('permission queue frames', () => {
 		expect(h.state().pendingQuestions).toHaveLength(1);
 		h.handleMessage({ type: 'user_question_response_ack', session_id: 'current', request_id: 'q1', success: false, reason: 'not_pending' });
 		expect(h.state().pendingQuestions).toHaveLength(0);
-	});
-});
-
-describe('session lock frames', () => {
-	it('locks on session_locked and clears the lock (keeping an explanation) on session_takeover', () => {
-		const h = harness();
-		h.handleMessage({ type: 'session_locked', locked_by: 'phone-1' });
-		expect(h.state()).toMatchObject({ sessionLocked: true, sessionLockedBy: 'phone-1' });
-		expect(h.state().error).toMatch(/Take Over/);
-
-		h.handleMessage({ type: 'session_takeover', new_device: 'laptop-2' });
-		expect(h.state().sessionLocked).toBe(false);
-		expect(h.state().sessionLockedBy).toBeUndefined();
-		expect(h.state().error).toBe('This session was taken over by another device.');
 	});
 });

@@ -169,8 +169,6 @@ function mockState(): ActiveSessionState {
 		isCreatingWorktree: false,
 		worktreeError: null,
 		worktreeDeleted: false,
-		sessionLocked: false,
-		sessionLockedBy: undefined,
 		pendingRestorePrompt: null,
 		isRestoringSession: false,
 		isLoadingSession: false,
@@ -590,32 +588,6 @@ describe('ws-message-handlers', () => {
 
 			expect(deps.internal.pendingTools.has('tool-y')).toBe(false);
 			expect(deps.clearStopTimeout).toHaveBeenCalled();
-		});
-	});
-
-	describe('user_message_discarded handler', () => {
-		it('should stash the discarded prompt for the active session', () => {
-			const state = mockState();
-			state.sessionId = 'session-1';
-			let captured: string | null = '__unset__';
-
-			deps = createMockDeps({
-				getState: vi.fn(() => state),
-				update: vi.fn((fn) => {
-					captured = fn(state).pendingRestorePrompt;
-				}),
-			});
-			handlers = createMessageHandlers(deps);
-
-			handlers.handleMessage({
-				type: 'user_message_discarded',
-				session_id: 'session-1',
-				prompt: 'write me a haiku',
-			});
-
-			// Prompt is stashed so ChatInput can restore it to the editor. The SSE
-			// feed drops the now-removed orphan user message from the transcript.
-			expect(captured).toBe('write me a haiku');
 		});
 	});
 

@@ -544,9 +544,8 @@
 	});
 
 	// Restore a removed user prompt back into the editor so the user can edit or
-	// resend it. Set by the backend's `user_message_discarded` event when a turn
-	// is stopped before any assistant output, by a successful rewind that
-	// truncated away the target user message, and by unsending a pending
+	// resend it. Set by a successful rewind that truncated away the target
+	// user message, and by unsending a pending
 	// message. An empty editor takes the prompt as is; text the user already
 	// typed is kept and the recovered prompt is appended, so neither is lost.
 	// Either way clear the pending prompt so it fires exactly once.

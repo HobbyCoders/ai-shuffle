@@ -1,12 +1,11 @@
 /**
- * Draft Manager — Ephemeral UI state, system messages, rewind, and session takeover.
+ * Draft Manager — Ephemeral UI state, system messages and reload.
  *
  * Handles:
  * - Draft text, scroll position, error clearing
  * - System message injection
  * - Pending interrupt prompt clearing
- * - Session rewind and reload
- * - Session takeover (lock acquisition)
+ * - Session reload
  *
  * Plain .ts file — no $state/$derived/$effect runes (rune-free so it can be imported before component init).
  */
@@ -19,8 +18,6 @@ import type { MessageType } from '../types';
 interface DraftManagerDeps {
 	update: (fn: (s: ActiveSessionState) => ActiveSessionState) => void;
 	getState: () => ActiveSessionState;
-	wsSend: (data: Record<string, unknown>) => boolean;
-	wsIsConnected: () => boolean;
 	/** Explicit full from_seq=0 hydration for user-requested reloads. */
 	feedRestart: (sessionId: string) => void;
 	/** Gap-free resume at the current cursor; does not reset transcript state. */
@@ -34,7 +31,7 @@ interface DraftManagerDeps {
 let systemMessageSeq = 0;
 
 export function createDraftManager(deps: DraftManagerDeps) {
-	const { update, getState, wsSend, wsIsConnected, feedRestart, feedRevive } = deps;
+	const { update, getState, feedRestart, feedRevive } = deps;
 
 	return {
 		setDraft(text: string) {
@@ -104,31 +101,6 @@ export function createDraftManager(deps: DraftManagerDeps) {
 					systemSubtype: subtype,
 				}]
 			}));
-		},
-
-		/** Rewind session to a specific message. The rewind command is executed
-		 * externally (via MessageActions → executeRewind HTTP), and the backend
-		 * emits a `rewound` event on the session's SSE event log; the live feed's
-		 * reducer folds that truncation into the transcript. No client-side
-		 * truncation or reload is required here (catchUpTranscript covers a
-		 * feed that went quiet). */
-		rewindToMessage(_messageId: string) {
-			// Intentionally a no-op: truncation arrives via the live SSE `rewound`
-			// event. Kept for API compatibility.
-		},
-
-		/** Take over a locked session from another device. */
-		takeOverSession() {
-			const state = getState();
-			if (!state.sessionId) return;
-			update(s => ({ ...s, error: null, sessionLocked: false, sessionLockedBy: undefined }));
-			// Send takeover via WS to acquire the lock. SSE is already the transcript
-			// authority, so resume it at lastSeq instead of resetting and replaying the
-			// same session from zero a second time.
-			if (wsIsConnected()) {
-				wsSend({ type: 'load_session', session_id: state.sessionId, force: true });
-			}
-			feedRevive(state.sessionId);
 		},
 	};
 }
