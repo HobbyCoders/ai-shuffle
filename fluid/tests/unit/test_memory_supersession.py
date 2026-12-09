@@ -1,5 +1,4 @@
 """Supersession is retained evidence, not deletion or last-write-wins."""
-import json
 from pathlib import Path
 
 import pytest

@@ -263,12 +263,6 @@ def version(coll):
         yield
 
 
-def old_policy(modern):
-    return replace(modern, fields=tuple(f for f in modern.fields if f not in BILLING),
-                   encrypted=tuple(f for f in modern.encrypted if f not in SECRETS),
-                   local_fields=(*modern.local_fields, *BILLING))
-
-
 @pytest.mark.parametrize("storage", ["locked", "corrupt"])
 def test_explicit_clear_advances_stream_with_unreadable_local_secrets(workers, storage):
     a, b = pair(workers)

@@ -38,10 +38,6 @@ def test_authoritative_user_revision_and_event_sequences_replicate(workers):
         assert [e["seq"] for e in session_events.get_events("revision-sync", 0)] == [1, 2]
 
 
-def _skills_root(worker):
-    return worker.data_dir / "fluid" / "skills"
-
-
 @pytest.mark.parametrize("kind", ["approval", "named"])
 def test_network_sync_cannot_mint_model_consent_on_an_owned_chat(workers, kind):
     from app.core import model_override as mo

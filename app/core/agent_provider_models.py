@@ -488,23 +488,19 @@ def host_worker_limits_text() -> str:
 
     parts = [
         f"at most {max_workers} live workers per root session tree, nested "
-        "workers included",
-        (
-            f"at most {per_parent} concurrent workers per parent session"
-            if per_parent > 0
-            else "no separate per-parent concurrency limit"
-        ),
-        f"agent-invokes-agent nesting at most {max_depth} levels deep",
+        "included",
+        f"nesting at most {max_depth} levels deep",
     ]
+    if per_parent > 0:
+        parts.insert(1, f"at most {per_parent} concurrent workers per parent session")
     if per_provider > 0:
         parts.append(f"at most {per_provider} concurrent workers per provider")
     # Stated as ceilings so a model reading "64" does not plan 64 workers;
     # the sizing guidance in SWARM_ROUTING, just before this, sets the count.
     return (
         "Host safety ceilings (from configuration): " + "; ".join(parts) + ". "
-        "They protect the host and are not targets or a recommended worker "
-        "count; they cap concurrency and delegation depth, not how many tasks "
-        "a Swarm may declare."
+        "They are not targets or a recommended worker count, nor a cap on "
+        "Swarm tasks."
     )
 
 
@@ -768,8 +764,8 @@ def build_task_contract(
 
         routing = routing_block(session_id, cwd) if session_id else ""
         availability = (
-            "Available subagents on this provider (descriptions are under "
-            "'# Available agent types' in the system prompt):\n"
+            "Subagents on this provider (described under '# Available agent "
+            "types' in the system prompt):\n"
             f"{roster}\n"
             + (
                 f"The owner's subagent default: {default_model}.\n"
@@ -804,37 +800,36 @@ def build_task_contract(
     if offer_mode:
         mode_text = (
             "Dispatches run in the background unless mode='sync' (which waits "
-            "for the report): the result is a worker session ID and "
-            "completion is push-based, so do not busy-poll."
+            "for the report) and return a worker session ID; completion is "
+            "pushed, so do not poll."
         )
         if background_only_ids:
             mode_text += (
-                " These targets always run in the background and ignore mode "
-                "entirely: " + ", ".join(background_only_ids) + "."
+                " These targets always run in the background and ignore mode: "
+                + ", ".join(background_only_ids) + "."
             )
     else:
         mode_text = (
-            "Every target on this roster is a read-only research agent, so "
-            "every dispatch runs in the background and there is no mode "
-            "parameter. The worker's completion is announced to you; do not "
-            "busy-poll."
+            "Every target here is a read-only research agent, so every "
+            "dispatch runs in the background and there is no mode parameter. "
+            "Completion is pushed; do not poll."
         )
 
     # Documented once, here, because delegating sessions otherwise burn turns
     # rediscovering it by KeyError.
     sync_shape = (
-        "Sync JSON: report_head (bounded prefix), report_chars (full length), "
-        "report_path (full file). NO 'report' key unless writing failed (then it "
-        "has the full text and a note). Only if report_head "
-        "is insufficient, read report_path via Read(offset=..., limit=...) in ONE cell; never "
-        "print the whole file. Background returns worker_session_id/task_id, "
-        "no report; completion arrives later."
+        "Sync JSON: report_head (bounded), report_chars, report_path (full "
+        "file); 'report' (full text and a note) only if writing failed. Only "
+        "if report_head falls short, read report_path via Read(offset=..., "
+        "limit=...) in ONE cell; never print it whole. Background returns "
+        "worker_session_id/task_id, no report; completion arrives later."
     )
 
     limits = host_worker_limits_text()
     description = (
         "Delegate independent or context-heavy work, not quick lookups. The "
-        "subagent has its own session, prompt, memory and tools, not your conversation. "
+        "subagent has its own session, prompt, memory and tools, not your "
+        "conversation. "
         + ("Follow the system prompt's delegation and checkout rules."
            if workflow_guidance else SWARM_ROUTING)
         + (f" {limits}" if limits else "")
@@ -844,7 +839,7 @@ def build_task_contract(
 
     agent_property: dict[str, Any] = {
         "type": "string",
-        "description": "Target subagent ID from the provider-scoped roster above.",
+        "description": "Subagent ID from the roster above.",
     }
     # A session's published schema can outlive this roster (including a
     # createSubagent call in the same model turn). Do not freeze IDs in a
@@ -856,9 +851,8 @@ def build_task_contract(
         "prompt": {
             "type": "string",
             "description": (
-                "Self-contained assignment: objective, relevant paths/data, "
-                "constraints, verification, and expected report. The subagent "
-                "does not see the parent conversation."
+                "Self-contained brief: objective, paths/data, constraints, "
+                "verification, expected report."
             ),
         },
     }
@@ -867,8 +861,8 @@ def build_task_contract(
     properties["project"] = {
         "type": "string", "minLength": 1, "maxLength": 500,
         "description": (
-            "Registered project name/id/path; the subagent gets its own checkout of it. "
-            "Omit to work where you are."
+            "Registered project name/id/path for the subagent's own checkout; "
+            "omit to work where you are."
         ),
     }
     properties["branch"] = {
@@ -878,9 +872,9 @@ def build_task_contract(
         "type": "string",
         "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
         "description": (
-            "Optional full commit SHA for a local review checkout. Fetch the PR head "
-            "first; it must already exist in the caller's repository. Omitted: caller's "
-            "committed HEAD. Never inferred from the brief. Not supported with worker."
+            "Full SHA, already in the caller's repository (fetch a PR head "
+            "first), for a local review checkout. Default: the caller's "
+            "committed HEAD; never inferred from the brief. Not with worker."
         ),
     }
     properties["effort"] = dict(EFFORT_PROPERTY)
@@ -889,21 +883,18 @@ def build_task_contract(
         "minLength": 1,
         "maxLength": 300,
         "description": (
-            "Optional: the model this subagent runs on, for this task only. "
-            "Omitted, the agent runs on its own pinned model, else on the "
-            "owner's subagent default; it never runs on this session's model. "
+            "Model for this task only; default: the agent's pinned model, else "
+            "the owner's subagent default (never this session's). "
             + MODEL_OVERRIDE_RULE
-            + " A bare id that is not a Claude name means a model of the "
-            "agent's own provider."
+            + " A bare non-Claude id means a model of the agent's own provider."
         ),
     }
     if offer_mode:
         mode_description = (
-            "Omit for background, the default for every agent: returns the "
-            "worker session ID immediately. Pass sync only when you cannot "
-            "take a single further step without the report; it blocks this "
-            "turn until the report or the time limit, where a still-running "
-            "worker moves to the background (never re-dispatch it)."
+            "sync only when you cannot take a single further step without the "
+            "report; it blocks this turn until the report or the time limit, "
+            "where a still-running worker moves to the background (never "
+            "re-dispatch it)."
         )
         if background_only_ids:
             mode_description += (
@@ -918,7 +909,7 @@ def build_task_contract(
         }
     properties["label"] = {
         "type": "string",
-        "description": "Optional short progress label.",
+        "description": "Short progress label.",
     }
     worker_property = task_worker_property()
     if worker_property is not None:

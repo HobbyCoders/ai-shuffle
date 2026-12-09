@@ -978,23 +978,6 @@ def test_rule3_a_held_message_supersedes_wakes_only_before_transfer(moving):
         sh.cancel("s1")
 
 
-class _SendsOnExit:
-    """``lock``, but the first time it is left ``send`` runs (another thread's send)."""
-
-    def __init__(self, lock, send):
-        self.lock, self.send, self.sent = lock, send, False
-
-    def __enter__(self):
-        return self.lock.__enter__()
-
-    def __exit__(self, *exc):
-        result = self.lock.__exit__(*exc)
-        if not self.sent:
-            self.sent = True
-            self.send()
-        return result
-
-
 async def test_a_cancel_landing_as_the_wait_ends_stops_the_move():
     """N7: the cancel comes after the last busy check but before the move starts."""
     _chat()
@@ -1558,12 +1541,6 @@ async def test_1419_deleting_the_chat_with_the_notice_pending_leaves_nothing():
 # turn exists, and is placed against the Stop at the time of the request.
 
 _IDLE = {"running": False, "tasks": [], "queued": 0, "wake": False}
-
-
-def _expire_queued_move():
-    from app.db.base import get_db
-    with get_db() as conn:
-        conn.cursor().execute("UPDATE session_moves SET expires_at=1 WHERE session_id=%s", ("s1",))
 
 
 async def test_1419_a_notice_interrupted_before_its_turn_exists_is_delivered_once():
