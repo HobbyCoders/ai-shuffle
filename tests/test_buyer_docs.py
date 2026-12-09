@@ -11,24 +11,12 @@ import re
 from app.core.docs_content import DocsIndex
 
 ROOT = Path(__file__).resolve().parents[1]
-BUYER = ROOT / "docs/content/getting-started"
 
 REQUIRED = {
     "_index", "overview", "requirements", "installation", "install-docker-compose",
     "first-run", "modes-and-costs", "quick-start", "remote-access", "updates", "cloud",
     "troubleshooting", "faq", "changelog",
 }
-FRONTMATTER = re.compile(r"^<!--\n((?:[\w-]+: .+\n)+)-->\n")
-
-
-def pages() -> dict[str, str]:
-    return {path.stem: path.read_text(encoding="utf-8") for path in sorted(BUYER.glob("*.md"))}
-
-
-def meta(text: str) -> dict[str, str]:
-    match = FRONTMATTER.match(text)
-    assert match, "missing <!-- title/description/order --> frontmatter"
-    return dict(line.split(": ", 1) for line in match.group(1).splitlines())
 
 
 def test_frontend_bundles_the_same_docs_everywhere():

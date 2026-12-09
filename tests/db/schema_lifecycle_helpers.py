@@ -187,16 +187,6 @@ def schema(raw: sqlite3.Connection) -> dict:
     return out
 
 
-def dump(raw: sqlite3.Connection) -> dict:
-    """Every row of every table, order-independent."""
-    tables = [r[0] for r in raw.execute(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")]
-    return {
-        t: sorted(repr(tuple(r)) for r in raw.execute(f'SELECT * FROM "{t}"'))
-        for t in tables
-    }
-
-
 # ---------------------------------------------------------------------------
 # A private real PostgreSQL 16 cluster (for the concurrent-start test)
 # ---------------------------------------------------------------------------

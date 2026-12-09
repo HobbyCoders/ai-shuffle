@@ -21,33 +21,6 @@ from fastapi.testclient import TestClient
 from app.api.git import router, require_auth
 
 
-def _enter_git_patches(
-    stack,
-    mock_git_service=None,
-    mock_worktree_manager=None,
-    mock_database=None,
-    mock_settings=None,
-    mock_api_user_return=...,
-):
-    """Push standard git-dependency patches onto an ``ExitStack``.
-
-    After splitting git.py into sub-modules, shared dependencies must be
-    patched in every module that imports them.
-    """
-    if mock_git_service is not None:
-        for m in ("app.api.git", "app.api.git_worktrees", "app.api.git_ai"):
-            stack.enter_context(patch(f"{m}.git_service", mock_git_service))
-    if mock_worktree_manager is not None:
-        stack.enter_context(patch("app.api.git_worktrees.worktree_manager", mock_worktree_manager))
-    if mock_database is not None:
-        for m in ("app.api.git", "app.api.git_helpers", "app.api.git_worktrees"):
-            stack.enter_context(patch(f"{m}.database", mock_database))
-    if mock_api_user_return is not ...:
-        stack.enter_context(
-            patch("app.api.git.get_api_user_from_request", return_value=mock_api_user_return)
-        )
-
-
 # =============================================================================
 # Fixtures
 # =============================================================================

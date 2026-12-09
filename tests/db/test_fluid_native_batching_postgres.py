@@ -4,15 +4,13 @@ The pg_shim suite (``tests/core/test_fluid_pg_store.py``) pins the store's
 batching and paging logic; these cases drive a real ``NativeLoop`` turn, with
 a scripted streaming provider, against PostgreSQL itself. They cover what the
 shim cannot: real transactions per batch, replay beyond the bounded cache,
-sequence continuity across a fresh process, abrupt producer exit at buffered,
-batch and terminal boundaries (``native_crash_producer.py``), and failures
-raised by PostgreSQL's own COMMIT through a deferred constraint trigger.
+sequence continuity across a fresh process, and failures raised by
+PostgreSQL's own COMMIT through a deferred constraint trigger.
 """
 
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -25,8 +23,6 @@ from tests.db.postgres_harness import (  # noqa: F401  (pg_schema: autouse fixtu
 
 pytestmark = requires_real_pg
 
-ROOT = Path(__file__).resolve().parents[2]
-PRODUCER = Path(__file__).with_name("native_crash_producer.py")
 MODEL = "scripted-native"
 
 

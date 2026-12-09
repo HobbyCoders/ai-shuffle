@@ -5,7 +5,6 @@ import sys
 import threading
 from unittest.mock import AsyncMock
 
-import pytest
 
 from app.core import history_backfill
 from app.core.permission_handler import PermissionHandler

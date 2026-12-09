@@ -4,7 +4,6 @@ machine (v2 core, Phase 2)."""
 from sqlite3 import Connection
 
 import pytest
-import asyncio
 
 from app.db import turns
 from app.db import runs

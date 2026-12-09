@@ -1,7 +1,6 @@
 """Atomic hand-off import and opt-in 20k-row benchmark on disposable PostgreSQL."""
 import json
 import random
-import time
 
 import pytest
 
@@ -279,41 +278,3 @@ def chat():
         cur.execute("DELETE FROM session_event_counters WHERE session_id=%s", (sid,))
         for table in ("fluid_sessions", "fluid_session_nodes", "fluid_session_events", "session_store_entries"):
             cur.execute(f"DELETE FROM {table} WHERE session_id IN (%s,%s)", (sdk, "ses_lab-source"))
-
-
-def _merge_between_turns(chat: str) -> dict[str, int]:
-    """Startup's own pass and gate, with durable run rows opening and closing it."""
-    import threading
-
-    from app.core.startup import _no_foreground_turn
-    from app.db import history_indexing
-
-    stop = threading.Event()
-    turns = 0
-
-    def run_turns() -> None:
-        nonlocal turns
-        while not stop.wait(7.0):
-            turns += 1
-            run = f"history-lab-run-{turns}"
-            with base.get_db() as conn:
-                conn.cursor().execute(
-                    "INSERT INTO runs(id,session_id,runner_id,fence_token,state,lease_expires_at) "
-                    "VALUES (%s,%s,'lab',1,'active',NOW() + interval '1 minute')", (run, chat))
-            stop.wait(3.0)
-            with base.get_db() as conn:
-                conn.cursor().execute("DELETE FROM runs WHERE id=%s", (run,))
-
-    driver = threading.Thread(target=run_turns)
-    driver.start()
-    passes = 1
-    try:
-        deadline = time.monotonic() + 1800
-        while not history_indexing.run_pass(can_work=_no_foreground_turn):
-            assert time.monotonic() < deadline, "merge exceeded the lab time budget"
-            passes += 1
-            time.sleep(5)
-    finally:
-        stop.set()
-        driver.join()
-    return {"gated_passes": passes, "turns_started": turns}

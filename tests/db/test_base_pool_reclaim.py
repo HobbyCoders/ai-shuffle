@@ -256,20 +256,6 @@ class _RollbackFailsPool:
             self._used.pop(k, None)
 
 
-class _AlwaysFailsPool:
-    """putconn always raises — forces the last-resort bookkeeping cleanup."""
-
-    def __init__(self, conn):
-        self._lock = threading.Lock()
-        self._used = {1: conn}
-        self._rused = {id(conn): 1}
-        self.calls = []
-
-    def putconn(self, conn=None, key=None, close=False):
-        self.calls.append(close)
-        raise psycopg2.OperationalError("boom")
-
-
 def test_close_connection_reclaims_slot_when_rollback_fails(monkeypatch):
     conn = _FakeConn()
     pool = _RollbackFailsPool(conn)

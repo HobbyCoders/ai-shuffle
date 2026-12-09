@@ -16,8 +16,6 @@ Regenerate it with ``UPDATE_REPLAY_FIXTURE=1``.
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
-
 
 from app.api.events import event_stream
 from app.core.turn_recorder import TurnRecorder
@@ -25,11 +23,6 @@ from app.db import session_events as se
 from app.db import sessions as sessions_db
 from tests.api.sse_helpers import parse_frame
 from tests.shared_fixtures import reset_backfill_memo  # noqa: F401  (autouse fixture)
-
-FIXTURE_PATH = (
-    Path(__file__).resolve().parents[2]
-    / "frontend/src/lib/stores/session/v2/__fixtures__/replay-usage-bloat.json"
-)
 
 TURNS = 24
 USAGE_CALLS_PER_TURN = 3

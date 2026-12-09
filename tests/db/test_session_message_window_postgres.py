@@ -279,47 +279,6 @@ def test_differential_adversarial_boundary_grammar(chat, api):
             assert_route_parity(client, chat, limit, before)
 
 
-# Each event is outside the selected suffix: checking only its identities must
-# not hide a full-fold failure (or a different _parse_payload interpretation).
-_MALFORMED_PREFIXES = [
-    pytest.param(kind, {"subtype": "notice" if kind == "system.note" else "compact_boundary", "data": value},
-                 id=f"{kind}-data-{label}")
-    for kind in ("system.note", "system.compaction_boundary")
-    for label, value in (("string", "scalar-not-an-object"), ("array", ["item"]),
-                         ("number", 7), ("boolean", True), ("empty-array", []))
-] + [
-    pytest.param(kind, {"tool_use_id": "prefix-tool", field: value}, id=f"{kind}-{field}-{label}")
-    for kind, field, values in (
-        ("tool.use", "screenshot", (("number", 7), ("array", ["image"]), ("object", {"image": "x"}))),
-        ("tool.input_delta", "partial_json", (("number", 7), ("array", ["json"]), ("object", {"a": 1}))),
-        ("tool.result", "artifact_hashes", (("number", 7), ("boolean", True),
-                                           ("string", "not-an-array"), ("object", {"hash": "x"}))),
-    )
-    for label, value in values
-] + [
-    pytest.param("tool.result", {"tool_use_id": value}, id=f"tool.result-id-{label}")
-    for label, value in (("array", ["prefix-tool"]), ("object", {"id": "prefix-tool"}), ("number", 7))
-] + [
-    pytest.param("system.note", payload, id=f"payload-{label}")
-    for label, payload in (("encoded-object", '{"subtype":"model_info"}'),
-                           ("string", "not-an-object"), ("array", ["item"]),
-                           ("number", 7), ("boolean", True), ("null", None))
-] + [
-    # The existing scalar guards get prefix differentials too, not just suffix
-    # tests where a fold error would already force the compatibility path.
-    pytest.param(kind, payload, id=f"existing-{kind}-{field}")
-    for kind, field, payload in (
-        ("message.user", "content", {"content": {"text": "not text"}}),
-        ("message.assistant", "content", {"content": ["not text"]}),
-        ("assistant.text_delta", "text", {"text": 7}),
-        ("assistant.thinking_delta", "text", {"text": {"thought": "x"}}),
-        ("assistant.thinking_delta", "subtype", {"text": "x", "subtype": ["reasoning"]}),
-        ("tool.use", "tool_use_id", {"tool_use_id": ["prefix-tool"]}),
-        ("tool.input_delta", "tool_use_id", {"tool_use_id": {"id": "prefix-tool"}}),
-    )
-]
-
-
 @pytest.mark.parametrize("kind,payload", [
     ("system.note", {"subtype": "model_info", "data": "ignored"}),
     ("system.note", {"subtype": "background_tasks_changed", "data": ["ignored"]}),
