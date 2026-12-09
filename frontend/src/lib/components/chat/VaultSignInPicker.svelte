@@ -8,10 +8,9 @@
 	 */
 	import './vault.css';
 	type Option = { id: string; label: string; target: string; fingerprint?: string };
-	let { options, value = $bindable(''), legend = 'Sign in with', pinLabel = 'Host key', disabled = false }: {
+	let { options, value = $bindable(''), pinLabel = 'Host key', disabled = false }: {
 		options: Option[];
 		value?: string;
-		legend?: string;
 		/** What a pinned fingerprint is: an SSH host key, or a service's certificate. */
 		pinLabel?: string;
 		disabled?: boolean;
@@ -20,7 +19,7 @@
 </script>
 
 <div class="pa-pick" role="radiogroup" aria-labelledby="{uid}-legend">
-	<span class="pa-pick-legend" id="{uid}-legend">{legend}</span>
+	<span class="pa-pick-legend" id="{uid}-legend">Sign in with</span>
 	{#each options as option (option.id)}
 		<label class="pa-pick-row" class:selected={value === option.id}>
 			<input type="radio" name={uid} value={option.id} {disabled} bind:group={value} />

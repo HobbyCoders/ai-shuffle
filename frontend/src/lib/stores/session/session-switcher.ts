@@ -1388,7 +1388,6 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			ultrafastMode:!!savedDraft.fastMode && savedDraft.ultrafastMode === true,
 			contextWindowChoice:savedDraft.contextWindowChoice ?? DEFAULT_CONTEXT_WINDOW_CHOICE,
 		}));
-		const afterState = getState();
 		// newChat complete
 
 		// Persist immediately (not debounced)

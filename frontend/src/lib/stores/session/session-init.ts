@@ -217,7 +217,7 @@ function draftForAdoptedChat(sessionId: string, composed: string): string {
 
 export function createSessionInit(deps: SessionInitDeps) {
 	const {
-		update, getState, notifySubscribers, defaultState, setState,
+		update, notifySubscribers, defaultState, setState,
 		wsConn, switcher,
 		disconnect: disconnectFn, persistTimer,
 	} = deps;

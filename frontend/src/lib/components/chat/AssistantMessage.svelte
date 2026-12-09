@@ -72,8 +72,6 @@
 	interface Props {
 		content: string;
 		gallerySources?: ReadonlySet<string>;
-		/** Real-time WS stream buffer — updates every delta, not just every poll */
-		wsContent?: string;
 		timestamp?: Date | string;
 		messageUuid?: string | null;  // UUID from JSONL for direct rewind
 		sessionId?: string | null;
@@ -92,7 +90,6 @@
 
 	let {
 		content,
-		wsContent = '',
 		gallerySources,
 		timestamp,
 		messageUuid = null,  // UUID from JSONL for direct rewind
@@ -160,18 +157,10 @@
 	// Smoothly reveals streaming content char-by-char via rAF instead of
 	// showing chunky 150ms poll bursts. Purely presentational — does not
 	// modify the data pipeline, WS buffer, or single-writer pattern.
-	//
-	// Uses wsContent (WS buffer, updates every ~50-100ms) when available
-	// and longer than poller content, giving sub-poll-interval granularity.
 	let _twLength = $state(0);
 	const _tw = new Typewriter((len) => { _twLength = len; });
 
-	/** Best available content: WS buffer if ahead, otherwise poller content */
-	const _twBestContent = $derived(
-		streaming && wsContent && wsContent.length > (content || '').length
-			? wsContent
-			: (content || '')
-	);
+	const _twBestContent = $derived(content || '');
 
 	$effect(() => { _tw.setTarget(_twBestContent, streaming); });
 

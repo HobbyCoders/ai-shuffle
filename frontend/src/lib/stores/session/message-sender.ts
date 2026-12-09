@@ -7,7 +7,6 @@
 
 import type { ActiveSessionState } from '../active-session';
 import type { InternalMutableState } from './ws-message-handlers';
-import type { ExecutionMode } from '../types';
 import { api } from '$lib/api/client';
 import { compactSession } from '$lib/api/limit-resume';
 import { compactRetryId, clearCompactRetry } from './compact-first-retry';

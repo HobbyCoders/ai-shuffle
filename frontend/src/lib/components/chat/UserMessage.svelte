@@ -22,7 +22,6 @@
 		messageUuid?: string | null;  // UUID from JSONL for direct rewind
 		userPromptOccurrence?: number | null;  // 0-based occurrence among identical-content user prompts — rewind fallback when uuid is absent
 		rewindEligible?: boolean;
-		streaming?: boolean;
 		onRewindComplete?: (warning?: string, rewoundPrompt?: string, uploadPaths?: string[], unsentRestored?: boolean, uploadReferences?: import('$lib/api/rewind').UploadReference[]) => void;  // Optional warning for partial success
 		notSent?: boolean;
 		notSentMessageId?: string | null;
@@ -33,7 +32,7 @@
 		questionAnswers?: QuestionAnswerMessage | null;
 	}
 
-	let { content, timestamp, sessionId = null, rowId = null, messageUuid = null, userPromptOccurrence = null, rewindEligible = true, streaming = false, onRewindComplete, midTurn = false, notSent = false, notSentMessageId = null, uploadPaths = [], uploadReferences = [], questionAnswers = null }: Props = $props();
+	let { content, timestamp, sessionId = null, rowId = null, messageUuid = null, userPromptOccurrence = null, rewindEligible = true, onRewindComplete, midTurn = false, notSent = false, notSentMessageId = null, uploadPaths = [], uploadReferences = [], questionAnswers = null }: Props = $props();
 
 	let isHovered = $state(false);
 	let expanded = $state(false);
@@ -42,7 +41,7 @@
 	// Only paths the send recorded become chips; older messages stay plain text.
 	const parts = $derived(userBubbleParts(content, uploadPaths));
 	// A not-sent row's restore is the point of the row, so it never hides behind hover.
-	const showActions = $derived((isHovered || notSent) && !streaming);
+	const showActions = $derived(isHovered || notSent);
 	// A message with recorded uploads keeps its attachment chips: a tray answer has none.
 	const answers = $derived(uploadPaths.length ? null : questionAnswers);
 </script>
@@ -91,7 +90,6 @@
 				{userPromptOccurrence}
 				{rewindEligible}
 				{onRewindComplete}
-				visible={!streaming}
 			/>
 		</div>
 	</div>
