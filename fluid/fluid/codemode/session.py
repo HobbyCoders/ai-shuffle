@@ -378,7 +378,6 @@ class CodeModeSession:
         registry: ToolRegistry,
         *,
         config: KernelConfig | None = None,
-        exec_timeout: float = 30.0,
         skills: SkillStore | None = None,
         synthesizer: Any | None = None,  # fluid.codemode.continual.Synthesizer
         tool_filter: Callable[[str], bool] | None = None,
@@ -386,7 +385,7 @@ class CodeModeSession:
     ) -> None:
         self._registry = registry
         self._config = config or KernelConfig()
-        self._exec_timeout = exec_timeout
+        self._exec_timeout = 30.0
         self._kernel: SubprocessKernel | None = None
         self._vfs_signature: tuple | None = None
         self._skills = skills

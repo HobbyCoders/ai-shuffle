@@ -175,7 +175,7 @@ class FrictionDetector:
         The call failed with a not-found diagnostic about a path. The model
         constructed that path; the harness knows it was wrong.
     ``error_streak``
-        ``fail_streak`` consecutive failed calls to the SAME tool in one turn
+        ``FAIL_STREAK_N`` consecutive failed calls to the SAME tool in one turn
         (a success by that tool resets its counter).
     ``repeat_work``
         The result carried one of the harness's own repeat-work notes: an
@@ -195,14 +195,9 @@ class FrictionDetector:
     any of it generalizes.
     """
 
-    def __init__(
-        self,
-        *,
-        max_per_turn: int = MAX_FRICTION_PER_TURN,
-        fail_streak: int = FAIL_STREAK_N,
-    ) -> None:
-        self._max = max(0, max_per_turn)
-        self._streak_n = max(2, fail_streak)
+    def __init__(self) -> None:
+        self._max = MAX_FRICTION_PER_TURN
+        self._streak_n = FAIL_STREAK_N
         self._recorded = 0
         self._fails: dict[str, int] = {}
         self._empty: dict[str, str] = {}

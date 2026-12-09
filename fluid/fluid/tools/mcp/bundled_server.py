@@ -895,7 +895,6 @@ def write_bundled_config(
     path: str,
     *,
     socket_path: str,
-    server_name: str = _BUNDLED_SERVER_NAME,
     user_servers: dict[str, Any] | None = None,
     token: str | None = None,
     tool_filter: Callable[[str], bool] | None = None,
@@ -913,7 +912,7 @@ def write_bundled_config(
         if s.source in ("inproc", "builtin") and _permitted(tool_filter, s.name)
     ]
     if specs:
-        servers[server_name] = bundled_server_config(socket_path, token)
+        servers[_BUNDLED_SERVER_NAME] = bundled_server_config(socket_path, token)
     for name, server in (user_servers or {}).items():
         servers[name] = cli_server_entry(server)
     if cli_env is not None:

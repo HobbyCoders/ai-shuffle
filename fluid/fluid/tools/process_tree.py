@@ -144,7 +144,6 @@ async def kill_tree(
     proc: asyncio.subprocess.Process,
     job: int | None = None,
     *,
-    reap_timeout: float = REAP_TIMEOUT_S,
     confirm: bool = False,
 ) -> bool:
     """Kill ``proc`` and every descendant, whether or not ``proc`` has exited.
@@ -152,7 +151,7 @@ async def kill_tree(
     ``proc`` must have been spawned with ``start_new_session`` on POSIX;
     ``job`` is the handle :func:`spawn_tree` returned (consumed here). The
     signals go out before the first await, so a second cancellation cannot
-    skip them; reaping the root then waits at most ``reap_timeout`` seconds,
+    skip them; reaping the root then waits at most ``REAP_TIMEOUT_S`` seconds,
     because a descendant that left the group can hold the pipes that
     ``proc.wait()`` also waits for.
 
@@ -187,7 +186,7 @@ async def kill_tree(
         with contextlib.suppress(ProcessLookupError):
             proc.kill()
     try:
-        await asyncio.wait_for(proc.wait(), reap_timeout)
+        await asyncio.wait_for(proc.wait(), REAP_TIMEOUT_S)
     except TimeoutError:
         log.warning("process %s did not exit after kill", proc.pid)
     return confirmed

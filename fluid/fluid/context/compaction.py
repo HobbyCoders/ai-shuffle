@@ -3245,7 +3245,6 @@ class Compactor:
         context_window: int | None = None,
         output_reserve_tokens: int = 0,
         scale: float = 1.0,
-        pending_summary: tuple[str, str, str] | None = None,
     ) -> list[Promotion]:
         """Compact on request (a host's "compact now"), with the guarded ladder.
 
@@ -3260,7 +3259,7 @@ class Compactor:
         """
         if not self.active:
             return []
-        promotions = self.escalate(
+        return self.escalate(
             nodes,
             overhead_tokens=overhead_tokens,
             context_window=context_window,
@@ -3270,12 +3269,6 @@ class Compactor:
             stop_tokens=self._deep_target(context_window, scale),
             decision_reason="manual",
         )
-        if pending_summary is not None:
-            promo = self.apply_summary(nodes, pending_summary, overhead_tokens=overhead_tokens,
-                                       decision_reason="manual")
-            if promo is not None:
-                promotions.append(promo)
-        return promotions
 
     def _checkpoint_pin(
         self, start: str, end: str, nodes: list[SessionNode],
