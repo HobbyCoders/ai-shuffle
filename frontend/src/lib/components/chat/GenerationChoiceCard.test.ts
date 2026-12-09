@@ -415,21 +415,6 @@ describe('GenerationChoiceCard save-time quote', () => {
 		expect(screen.queryByRole('button', { name: 'Hide' })).toBeNull();
 		expect((screen.getByRole('button', { name: 'Use this' }) as HTMLButtonElement).disabled).toBe(false);
 	});
-
-	it('shows a handed-off pin warning, and nothing for a staged pick', async () => {
-		const onpick = vi.fn().mockResolvedValue({ choice: {}, ...SAVED_TIMEOUT });
-		card({ variant: 'settings', answeredBy: undefined, toolId: '', onpick, pickLabel: 'Pin to this job' });
-		await fireEvent.click(screen.getByRole('button', { name: /Pin to this job/ }));
-		const alert = await screen.findByRole('alert');
-		expect(alert.textContent).toContain('Pinned to this job:');
-		expect(alert.textContent).toContain('timed out');
-		expect(mocks.put).not.toHaveBeenCalled();
-		cleanup();
-		card({ variant: 'settings', answeredBy: undefined, toolId: '', onpick: vi.fn().mockResolvedValue(undefined), pickLabel: 'Pin to this job' });
-		await fireEvent.click(screen.getByRole('button', { name: /Pin to this job/ }));
-		await waitFor(() => expect((screen.getByRole('button', { name: /Pin to this job/ }) as HTMLButtonElement).disabled).toBe(false));
-		expect(notice()).toBeNull();
-	});
 });
 
 describe('GenerationChoiceCard: provider, then any model, then its options', () => {

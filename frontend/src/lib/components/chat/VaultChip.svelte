@@ -12,9 +12,6 @@
 	import { vaultSummary } from '$lib/stores/vault';
 	import { openHeaderDropdown } from '$lib/stores/header-dropdowns';
 
-	/** `dock`: the desktop composer's icon row. (The phone has its own Vault button on the line under the composer.) */
-	let { variant = 'dock' }: { variant?: 'dock' } = $props();
-
 	// The store describes the one mounted panel (the open chat's), which clears
 	// its entry when it unmounts: the chip always controls the panel on screen.
 	const summary = $derived($vaultSummary);
@@ -34,7 +31,7 @@
 {#if summary?.manageable && summary.toggle}
 	<button
 		type="button"
-		class="vault-chip {variant}"
+		class="vault-chip dock"
 		class:open
 		data-vault-chip
 		data-state={state}

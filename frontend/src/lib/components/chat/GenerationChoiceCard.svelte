@@ -42,14 +42,12 @@
 		sameChoice,
 		sourceLabel,
 		workerLabel,
-		type GenerationChoice,
 		type GenerationKind,
 		type GenerationOption,
 		type GenerationPrice,
 		type ModelRow,
 		type NativeValue,
 		type SaveOutcome,
-		type SaveQuote,
 		type SchemaField
 	} from '$lib/utils/generation-choice';
 
@@ -68,16 +66,6 @@
 		answeredBy?: string | null;
 		/** Settings: called after a pick is saved. */
 		onsaved?: (choice: GenerationOption) => void;
-		/**
-		 * Settings variant only: hand the pick to the caller instead of saving it
-		 * as a remembered/last choice (an automation's pinned job choice). A
-		 * rejection is shown on the card like a failed save. Resolve with the
-		 * server's save-time quote to show it here; resolve empty when the pick
-		 * was only staged.
-		 */
-		onpick?: (choice: GenerationChoice) => Promise<Partial<SaveQuote> | void>;
-		/** The settings variant's button text when `onpick` is set. */
-		pickLabel?: string;
 		/** What the call does (`image-to-video`...): the model browser lists models that fit it. */
 		operation?: string;
 	}
@@ -93,8 +81,6 @@
 		rememberedUnpriced = false,
 		answeredBy = undefined,
 		onsaved,
-		onpick,
-		pickLabel = 'Use this choice',
 		operation = undefined
 	}: Props = $props();
 
@@ -184,8 +170,6 @@
 	const remembered = $derived(generationChoices.remembered[kind]);
 	// Nothing unpriced runs unasked, so an unpriced pick is never remembered.
 	const remember = $derived(currentPrice.priced && (rememberTouched ? rememberPick : currentPrice.total === 0));
-	// A caller-owned pick (automation job choice) never touches remembered/last picks.
-	const handoff = $derived(variant === 'settings' && !!onpick);
 
 	// Options are spread across accounts and the workers holding them. An option
 	// held by another worker names it, so the same plan on two workers differs.
@@ -499,7 +483,7 @@
 	// the owner approves that one run on the permission prompt, shown fal's raw
 	// rate (generation_resolver.INTERACTIVE_UNPRICED_APPROVAL).
 	const approvable = $derived(
-		variant === 'chat' && !handoff && !!current && current.source === 'fal' && !currentPrice.priced && !!currentPrice.approvable && !elsewhere(current)
+		variant === 'chat' && !!current && current.source === 'fal' && !currentPrice.priced && !!currentPrice.approvable && !elsewhere(current)
 	);
 	// While a browsed model's detail loads, the user has moved on from the
 	// current selection, so it cannot be used either.
@@ -523,10 +507,7 @@
 		// reply still goes in that place if the card unmounts meanwhile.
 		const turn = variant === 'chat' ? activeSession.reserveSend() : null;
 		try {
-			const result =
-				handoff && onpick
-					? await onpick(choiceOf(option, chosen))
-					: await generationChoices.save(kind, choiceOf(option, chosen), keep, variant === 'settings' ? 'settings' : 'card', operation);
+			const result = await generationChoices.save(kind, choiceOf(option, chosen), keep, variant === 'settings' ? 'settings' : 'card', operation);
 			// A chat card that unmounted while saving still sends its reply (#1444).
 			if (variant === 'chat' ? !canAct(sourceSessionId) : destroyed) return;
 			// The server remembers a pick only once its own quote priced it.
@@ -552,7 +533,6 @@
 	}
 
 	function savedVerb(keep: boolean): string {
-		if (handoff) return 'Pinned to this job';
 		if (variant === 'settings') return keep ? 'Remembered' : 'Not remembered';
 		return keep ? 'Saved and remembered' : 'Saved as your last choice';
 	}
@@ -882,8 +862,6 @@
 			<button type="button" class="gcc-use" disabled={!canUse} onclick={use}>
 				{#if saving}
 					<span class="gcc-spinner" aria-hidden="true"></span>Saving
-				{:else if handoff}
-					<Sparkles aria-hidden="true" />{pickLabel}
 				{:else if variant === 'settings'}
 					<Sparkles aria-hidden="true" />Remember this
 				{:else}
