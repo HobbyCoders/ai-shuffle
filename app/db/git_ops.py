@@ -33,7 +33,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from app.db.base import get_db, parse_jsonb as _parse_json
+from app.db.base import fetch_all, fetch_one, get_db, parse_jsonb as _parse_json
 
 logger = logging.getLogger(__name__)
 
@@ -216,10 +216,7 @@ def insert_op(
 
 
 def get_op(op_id: str) -> Optional[Dict[str, Any]]:
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM git_ops WHERE id = %s", (op_id,))
-        return _row(cursor.fetchone())
+    return fetch_one(get_db, "SELECT * FROM git_ops WHERE id = %s", (op_id,), convert=_row)
 
 
 def claim_op(op_id: str, runner_id: str) -> Optional[Dict[str, Any]]:
@@ -230,28 +227,26 @@ def claim_op(op_id: str, runner_id: str) -> Optional[Dict[str, Any]]:
     caller gets the row back, every loser gets ``None``. This is what lets the
     claim loop and the spawn-path inline claim compete for the same op safely.
     """
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "UPDATE git_ops SET status = 'running', updated_at = NOW() "
-            "WHERE id = %s AND runner_id = %s AND status = 'queued' "
-            "RETURNING *",
-            (op_id, runner_id),
-        )
-        return _row(cursor.fetchone())
+    return fetch_one(
+        get_db,
+        "UPDATE git_ops SET status = 'running', updated_at = NOW() "
+        "WHERE id = %s AND runner_id = %s AND status = 'queued' "
+        "RETURNING *",
+        (op_id, runner_id),
+        convert=_row,
+    )
 
 
 def complete_op(op_id: str, result: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     """Settle a running op as ``done`` with its ``result`` payload."""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "UPDATE git_ops SET status = 'done', result = %s, updated_at = NOW() "
-            "WHERE id = %s "
-            "RETURNING *",
-            (json.dumps(result or {}), op_id),
-        )
-        return _row(cursor.fetchone())
+    return fetch_one(
+        get_db,
+        "UPDATE git_ops SET status = 'done', result = %s, updated_at = NOW() "
+        "WHERE id = %s "
+        "RETURNING *",
+        (json.dumps(result or {}), op_id),
+        convert=_row,
+    )
 
 
 def fail_op(op_id: str, error: str, *, code: Optional[str] = None) -> Optional[Dict[str, Any]]:
@@ -263,27 +258,25 @@ def fail_op(op_id: str, error: str, *, code: Optional[str] = None) -> Optional[D
     result: Dict[str, Any] = {"error": str(error)}
     if code:
         result["error_code"] = code
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "UPDATE git_ops SET status = 'error', result = %s, updated_at = NOW() "
-            "WHERE id = %s "
-            "RETURNING *",
-            (json.dumps(result), op_id),
-        )
-        return _row(cursor.fetchone())
+    return fetch_one(
+        get_db,
+        "UPDATE git_ops SET status = 'error', result = %s, updated_at = NOW() "
+        "WHERE id = %s "
+        "RETURNING *",
+        (json.dumps(result), op_id),
+        convert=_row,
+    )
 
 
 def set_running_result(op_id: str, result: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Record interim ``result`` (progress) on a RUNNING op; also a heartbeat."""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "UPDATE git_ops SET result = %s, updated_at = NOW() "
-            "WHERE id = %s AND status = 'running' RETURNING *",
-            (json.dumps(result), op_id),
-        )
-        return _row(cursor.fetchone())
+    return fetch_one(
+        get_db,
+        "UPDATE git_ops SET result = %s, updated_at = NOW() "
+        "WHERE id = %s AND status = 'running' RETURNING *",
+        (json.dumps(result), op_id),
+        convert=_row,
+    )
 
 
 def cancel_queued(op_id: str, runner_id: str, message: str) -> Optional[Dict[str, Any]]:
@@ -293,61 +286,56 @@ def cancel_queued(op_id: str, runner_id: str, message: str) -> Optional[Dict[str
     either the cancel wins and nothing runs, or the claim won and the caller
     gets ``None`` (the op is already running or finished).
     """
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "UPDATE git_ops SET status = 'error', result = %s, updated_at = NOW() "
-            "WHERE id = %s AND runner_id = %s AND status = 'queued' RETURNING *",
-            (json.dumps({"error": message, "error_code": "cancelled"}), op_id, runner_id),
-        )
-        return _row(cursor.fetchone())
+    return fetch_one(
+        get_db,
+        "UPDATE git_ops SET status = 'error', result = %s, updated_at = NOW() "
+        "WHERE id = %s AND runner_id = %s AND status = 'queued' RETURNING *",
+        (json.dumps({"error": message, "error_code": "cancelled"}), op_id, runner_id),
+        convert=_row,
+    )
 
 
 def list_ops_for_runner(runner_id: str, op: str, limit: int = 200) -> List[Dict[str, Any]]:
     """Recent ops of one kind on one runner, newest first (settled ones included)."""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT * FROM git_ops WHERE runner_id = %s AND op = %s "
-            "ORDER BY created_at DESC, id DESC LIMIT %s",
-            (runner_id, op, limit),
-        )
-        return _rows(cursor.fetchall())
+    return fetch_all(
+        get_db,
+        "SELECT * FROM git_ops WHERE runner_id = %s AND op = %s "
+        "ORDER BY created_at DESC, id DESC LIMIT %s",
+        (runner_id, op, limit),
+        convert=_rows,
+    )
 
 
 def latest_session_op(runner_id: str, op: str, session_id: str) -> Optional[Dict[str, Any]]:
     """Newest op of one kind on one runner whose params name ``session_id``."""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT * FROM git_ops WHERE runner_id = %s AND op = %s AND params ->> 'session_id' = %s "
-            "ORDER BY created_at DESC, id DESC LIMIT 1",
-            (runner_id, op, session_id),
-        )
-        return _row(cursor.fetchone())
+    return fetch_one(
+        get_db,
+        "SELECT * FROM git_ops WHERE runner_id = %s AND op = %s AND params ->> 'session_id' = %s "
+        "ORDER BY created_at DESC, id DESC LIMIT 1",
+        (runner_id, op, session_id),
+        convert=_row,
+    )
 
 
 def touch_op(op_id: str) -> Optional[Dict[str, Any]]:
     """Heartbeat ``updated_at`` so a live executor is not treated as stale."""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "UPDATE git_ops SET updated_at = NOW() WHERE id = %s RETURNING *",
-            (op_id,),
-        )
-        return _row(cursor.fetchone())
+    return fetch_one(
+        get_db,
+        "UPDATE git_ops SET updated_at = NOW() WHERE id = %s RETURNING *",
+        (op_id,),
+        convert=_row,
+    )
 
 
 def list_queued_for_runner(runner_id: str, limit: int = 50) -> List[Dict[str, Any]]:
     """Queued ops targeted at ``runner_id``, oldest first (the loop's read)."""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT * FROM git_ops WHERE runner_id = %s AND status = 'queued' "
-            "ORDER BY created_at ASC, id ASC LIMIT %s",
-            (runner_id, limit),
-        )
-        return _rows(cursor.fetchall())
+    return fetch_all(
+        get_db,
+        "SELECT * FROM git_ops WHERE runner_id = %s AND status = 'queued' "
+        "ORDER BY created_at ASC, id ASC LIMIT %s",
+        (runner_id, limit),
+        convert=_rows,
+    )
 
 
 def find_queued(
@@ -441,14 +429,13 @@ def list_recent_for_project(
     project_v2_id: str, limit: int = 20
 ) -> List[Dict[str, Any]]:
     """Recent ops for a project across every runner (git-state visibility)."""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT * FROM git_ops WHERE project_v2_id = %s "
-            "ORDER BY created_at DESC LIMIT %s",
-            (project_v2_id, limit),
-        )
-        return _rows(cursor.fetchall())
+    return fetch_all(
+        get_db,
+        "SELECT * FROM git_ops WHERE project_v2_id = %s "
+        "ORDER BY created_at DESC LIMIT %s",
+        (project_v2_id, limit),
+        convert=_rows,
+    )
 
 
 def purge_terminal(older_than_days: int = 7, *, stop=None) -> int:

@@ -8,7 +8,7 @@ import time
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any, TypedDict
 
-from app.db.base import get_db, row_to_dict, rows_to_list
+from app.db.base import fetch_all, fetch_one, get_db, row_to_dict, rows_to_list
 
 
 # ============================================================================
@@ -347,41 +347,33 @@ def create_connector_session(
 
 def get_connector_session(connector_id: str, platform_chat_id: str) -> Optional[ConnectorSessionRow]:
     """Get a connector session by connector ID and platform chat ID."""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT * FROM connector_sessions WHERE connector_id = %s AND platform_chat_id = %s",
-            (connector_id, platform_chat_id)
-        )
-        return row_to_dict(cursor.fetchone())
+    return fetch_one(
+        get_db,
+        "SELECT * FROM connector_sessions WHERE connector_id = %s AND platform_chat_id = %s",
+        (connector_id, platform_chat_id)
+    )
 
 
 def get_connector_session_by_id(session_id: str) -> Optional[ConnectorSessionRow]:
     """Get a connector session by its ID."""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM connector_sessions WHERE id = %s", (session_id,))
-        return row_to_dict(cursor.fetchone())
+    return fetch_one(get_db, "SELECT * FROM connector_sessions WHERE id = %s", (session_id,))
 
 
 def get_connector_sessions_for_ai_session(ai_session_id: str) -> List[ConnectorSessionRow]:
     """Get all connector sessions linked to a given AI session."""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT * FROM connector_sessions WHERE session_id = %s AND is_active = TRUE",
-            (ai_session_id,)
-        )
-        return rows_to_list(cursor.fetchall())
+    return fetch_all(
+        get_db,
+        "SELECT * FROM connector_sessions WHERE session_id = %s AND is_active = TRUE",
+        (ai_session_id,)
+    )
 
 
 def list_connector_senders(connector_id: str, limit: int = 5) -> List[Dict[str, Any]]:
     """The newest distinct senders that started a chat with a connector:
     ``[{"platform_user_id", "platform_user_name", "last_seen"}]``."""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            """SELECT platform_user_id, MAX(platform_user_name) AS platform_user_name,
+    return fetch_all(
+        get_db,
+        """SELECT platform_user_id, MAX(platform_user_name) AS platform_user_name,
                       MAX(updated_at) AS last_seen
                FROM connector_sessions
                WHERE connector_id = %s AND platform_user_id IS NOT NULL
@@ -389,9 +381,8 @@ def list_connector_senders(connector_id: str, limit: int = 5) -> List[Dict[str, 
                GROUP BY platform_user_id
                ORDER BY last_seen DESC
                LIMIT %s""",
-            (connector_id, limit),
-        )
-        return rows_to_list(cursor.fetchall())
+        (connector_id, limit),
+    )
 
 
 def update_connector_session_ai_session(

@@ -13,7 +13,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from app.db.base import get_db, row_to_dict
+from app.db.base import fetch_one, get_db, row_to_dict
 
 STATUSES = ("active", "stopped", "ended")
 _JSON = ("state", "wakes")
@@ -65,20 +65,16 @@ def parse(row: Any) -> Optional[dict[str, Any]]:
 
 
 def get(wid: str) -> Optional[dict[str, Any]]:
-    with get_db() as conn:
-        c = conn.cursor()
-        c.execute("SELECT * FROM pr_watches WHERE id=%s", (wid,))
-        return parse(c.fetchone())
+    return fetch_one(get_db, "SELECT * FROM pr_watches WHERE id=%s", (wid,), convert=parse)
 
 
 def get_active(repo: str, pr_number: int) -> Optional[dict[str, Any]]:
-    with get_db() as conn:
-        c = conn.cursor()
-        c.execute(
-            "SELECT * FROM pr_watches WHERE LOWER(repo)=LOWER(%s) AND pr_number=%s AND status='active'",
-            (repo, int(pr_number)),
-        )
-        return parse(c.fetchone())
+    return fetch_one(
+        get_db,
+        "SELECT * FROM pr_watches WHERE LOWER(repo)=LOWER(%s) AND pr_number=%s AND status='active'",
+        (repo, int(pr_number)),
+        convert=parse,
+    )
 
 
 def create(

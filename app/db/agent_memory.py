@@ -16,7 +16,7 @@ from __future__ import annotations
 import uuid
 from typing import List, Optional, TypedDict
 
-from app.db.base import get_db, row_to_dict, rows_to_list, utc_now_iso as _now
+from app.db.base import fetch_all, fetch_one, get_db, utc_now_iso as _now
 
 
 class MemoryFileRow(TypedDict):
@@ -37,24 +37,20 @@ def get_memory_files(memory_key: str) -> List[MemoryFileRow]:
     Tombstones (``deleted = TRUE``) are included so the reconciler can apply
     remote deletions to the local filesystem.
     """
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT * FROM agent_memory_files WHERE memory_key = %s",
-            (memory_key,),
-        )
-        return rows_to_list(cursor.fetchall())
+    return fetch_all(
+        get_db,
+        "SELECT * FROM agent_memory_files WHERE memory_key = %s",
+        (memory_key,),
+    )
 
 
 def get_memory_file(memory_key: str, relative_path: str) -> Optional[MemoryFileRow]:
     """Return a single row by (memory_key, relative_path), or None."""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT * FROM agent_memory_files WHERE memory_key = %s AND relative_path = %s",
-            (memory_key, relative_path),
-        )
-        return row_to_dict(cursor.fetchone())
+    return fetch_one(
+        get_db,
+        "SELECT * FROM agent_memory_files WHERE memory_key = %s AND relative_path = %s",
+        (memory_key, relative_path),
+    )
 
 
 def upsert_memory_file(

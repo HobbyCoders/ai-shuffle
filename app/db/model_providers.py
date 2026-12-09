@@ -33,7 +33,7 @@ from uuid import uuid4
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, TypedDict
 
-from app.db.base import get_db, row_to_dict, rows_to_list
+from app.db.base import fetch_one, get_db, row_to_dict, rows_to_list
 from app.db.model_provider_slots import (
     clear_model_provider_slot, lock_model_provider_slots, model_provider_slot,
     reconcile_model_provider_slots, select_model_provider_slot,
@@ -712,15 +712,13 @@ def get_codex_tokens(provider_id: str) -> Optional[Dict[str, Any]]:
     analogue of ``get_model_provider(include_token=True)``. Returns ``None`` when
     the provider does not exist.
     """
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT auth_mode, codex_access_token, codex_refresh_token, "
-            "codex_account_id, codex_id_token_expires_at, codex_last_refresh, "
-            "needs_reauth FROM model_providers WHERE id = %s",
-            (provider_id,),
-        )
-        return row_to_dict(cursor.fetchone())
+    return fetch_one(
+        get_db,
+        "SELECT auth_mode, codex_access_token, codex_refresh_token, "
+        "codex_account_id, codex_id_token_expires_at, codex_last_refresh, "
+        "needs_reauth FROM model_providers WHERE id = %s",
+        (provider_id,),
+    )
 
 
 def try_claim_codex_refresh(

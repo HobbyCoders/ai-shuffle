@@ -16,7 +16,7 @@ import json
 from datetime import datetime, timezone
 from typing import Any, Optional, List, Dict, TypedDict
 
-from app.db.base import get_db, row_to_dict, rows_to_list
+from app.db.base import fetch_all, fetch_one, get_db, row_to_dict
 from app.db import profiles as _agents_db
 
 
@@ -399,10 +399,7 @@ def add_permission_rule(
 
 def get_permission_rule(rule_id: str) -> Optional[PermissionRuleRow]:
     """Get a permission rule by ID"""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM permission_rules WHERE id = %s", (rule_id,))
-        return row_to_dict(cursor.fetchone())
+    return fetch_one(get_db, "SELECT * FROM permission_rules WHERE id = %s", (rule_id,))
 
 
 def get_permission_rules(
@@ -422,10 +419,7 @@ def get_permission_rules(
 
     query += " ORDER BY created_at DESC"
 
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(query, params)
-        return rows_to_list(cursor.fetchall())
+    return fetch_all(get_db, query, params)
 
 
 def _delete_permission_rules(where: str, params: tuple[str, ...]) -> int:

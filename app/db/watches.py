@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from app.core.watch_values import at, encode, now
-from app.db.base import get_db, row_to_dict
+from app.db.base import fetch_one, get_db, row_to_dict
 
 
 def parse(row: dict[str, Any]) -> dict[str, Any] | None:
@@ -311,10 +311,7 @@ def complete_transfer(wid: str, target: str, token: str) -> None:
 
 
 def get(wid: str) -> dict[str, Any] | None:
-    with get_db() as conn:
-        c = conn.cursor()
-        c.execute("SELECT * FROM watches WHERE id=%s", (wid,))
-        return parse(c.fetchone())
+    return fetch_one(get_db, "SELECT * FROM watches WHERE id=%s", (wid,), convert=parse)
 
 
 def list_watches(owner: str = "admin", worker_id: str | None = None) -> list[dict[str, Any]]:

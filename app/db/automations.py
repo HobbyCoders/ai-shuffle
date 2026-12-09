@@ -6,7 +6,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from typing import Optional, List, Dict, Any, TypedDict
 
-from app.db.base import get_db, row_to_dict, rows_to_list
+from app.db.base import fetch_all, fetch_one, get_db, row_to_dict, rows_to_list
 
 
 # ============================================================================
@@ -537,24 +537,19 @@ def create_automation_approval(
 
 def get_automation_approval(approval_id: str) -> Optional[AutomationApprovalRow]:
     """Get an automation approval by ID."""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM automation_approvals WHERE id = %s", (approval_id,))
-        return row_to_dict(cursor.fetchone())
+    return fetch_one(get_db, "SELECT * FROM automation_approvals WHERE id = %s", (approval_id,))
 
 
 def get_pending_automation_approvals() -> List[AutomationApprovalWithName]:
     """Get all pending automation approvals."""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            """SELECT a.*, au.name as automation_name
+    return fetch_all(
+        get_db,
+        """SELECT a.*, au.name as automation_name
                FROM automation_approvals a
                JOIN automations au ON a.automation_id = au.id
                WHERE a.status = 'pending'
                ORDER BY a.created_at DESC"""
-        )
-        return rows_to_list(cursor.fetchall())
+    )
 
 
 def update_automation_approval(approval_id: str, status: str, decided_by: Optional[str] = None) -> Optional[AutomationApprovalRow]:

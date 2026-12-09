@@ -17,7 +17,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, TypedDict
 
-from app.db.base import get_db
+from app.db.base import fetch_one, get_db
 
 logger = logging.getLogger(__name__)
 
@@ -201,13 +201,12 @@ def get_install(install_id: str) -> Optional[InstallRow]:
             if row["id"] == device_id:
                 return row
         return None
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            f"SELECT *, {_ONLINE_EXPR} FROM installs WHERE id = %s",
-            (ONLINE_WINDOW_SECONDS, install_id),
-        )
-        return _row_to_install(cursor.fetchone())
+    return fetch_one(
+        get_db,
+        f"SELECT *, {_ONLINE_EXPR} FROM installs WHERE id = %s",
+        (ONLINE_WINDOW_SECONDS, install_id),
+        convert=_row_to_install,
+    )
 
 
 def _network_directory() -> Optional[List[InstallRow]]:

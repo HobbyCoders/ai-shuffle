@@ -7,7 +7,7 @@ import json
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any, TypedDict
 
-from app.db.base import get_db, row_to_dict, rows_to_list
+from app.db.base import fetch_all, fetch_one, get_db, row_to_dict, rows_to_list
 
 
 # ============================================================================
@@ -361,25 +361,21 @@ def create_note_attachment(
 
 def get_note_attachment(attachment_id: str) -> Optional[NoteAttachmentRow]:
     """Get a single attachment's metadata by ID (without the file bytes)."""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            f"SELECT {_ATTACHMENT_META_COLS} FROM note_attachments WHERE id = %s",
-            (attachment_id,),
-        )
-        return row_to_dict(cursor.fetchone())
+    return fetch_one(
+        get_db,
+        f"SELECT {_ATTACHMENT_META_COLS} FROM note_attachments WHERE id = %s",
+        (attachment_id,),
+    )
 
 
 def get_note_attachments(note_id: str) -> List[NoteAttachmentRow]:
     """List a note's attachment metadata, oldest first (without the file bytes)."""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            f"SELECT {_ATTACHMENT_META_COLS} FROM note_attachments "
-            "WHERE note_id = %s ORDER BY created_at ASC",
-            (note_id,),
-        )
-        return rows_to_list(cursor.fetchall())
+    return fetch_all(
+        get_db,
+        f"SELECT {_ATTACHMENT_META_COLS} FROM note_attachments "
+        "WHERE note_id = %s ORDER BY created_at ASC",
+        (note_id,),
+    )
 
 
 def get_note_attachment_data(attachment_id: str) -> Optional[bytes]:
@@ -410,12 +406,10 @@ def set_note_attachment_data(attachment_id: str, data: bytes) -> None:
 
 def get_attachments_missing_data() -> List[Dict[str, str]]:
     """Return {id, file_path} for attachments whose bytes are not yet in the DB."""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT id, file_path FROM note_attachments WHERE data IS NULL"
-        )
-        return rows_to_list(cursor.fetchall())
+    return fetch_all(
+        get_db,
+        "SELECT id, file_path FROM note_attachments WHERE data IS NULL"
+    )
 
 
 def delete_note_attachment(attachment_id: str) -> bool:

@@ -23,7 +23,7 @@ import uuid
 from typing import Any, Dict, List, Optional
 
 from app.core.config import settings
-from app.db.base import get_db, rows_to_list
+from app.db.base import fetch_all, get_db, rows_to_list
 from app.db.compat import ph
 
 logger = logging.getLogger(__name__)
@@ -63,15 +63,13 @@ def _ended_by_shutdown(snapshot: Dict[str, Any]) -> bool:
 def owed_restart_notes(session_id: str, limit: int = 500) -> List[Dict[str, Any]]:
     """The session's tasks a server shutdown stopped that it was not told of yet."""
     _ph = ph()
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            f"""SELECT task_id, kind, title, agent, roster_name FROM background_tasks
+    return fetch_all(
+        get_db,
+        f"""SELECT task_id, kind, title, agent, roster_name FROM background_tasks
                  WHERE session_id = {_ph} AND restart_note_owed AND status = 'killed'
                  ORDER BY updated_at, task_id LIMIT {_ph}""",
-            (session_id, int(limit)),
-        )
-        return rows_to_list(cursor.fetchall())
+        (session_id, int(limit)),
+    )
 
 
 def clear_restart_notes(session_id: str, task_ids: List[str]) -> None:
@@ -385,10 +383,9 @@ def list_session_terminal_background_tasks(
     """
     _ph = ph()
     terminal_list = ", ".join(f"'{s}'" for s in TERMINAL_STATUSES)
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            f"""SELECT task_id, session_id, kind, tool_use_id, title, status,
+    return fetch_all(
+        get_db,
+        f"""SELECT task_id, session_id, kind, tool_use_id, title, status,
                        started_at, updated_at, summary, reason, report_path,
                        report_chars, agent, roster_name, model, remote_device_id,
                        assignment_owner, terminal_notified, turn_order, turn_order_upper_bound, turn_order_incarnation, remote_stop_scope
@@ -397,9 +394,8 @@ def list_session_terminal_background_tasks(
                    AND (status IN ({terminal_list}) OR remote_device_id IS NOT NULL)
                  ORDER BY updated_at DESC
                  LIMIT {_ph}""",
-            (session_id, int(limit)),
-        )
-        return rows_to_list(cursor.fetchall())
+        (session_id, int(limit)),
+    )
 
 
 def list_stale_nonterminal_background_tasks(
@@ -421,18 +417,16 @@ def list_stale_nonterminal_background_tasks(
     # Safe literal join: TERMINAL_STATUSES is a module constant of trusted
     # string literals, never user input.
     terminal_list = ", ".join(f"'{s}'" for s in TERMINAL_STATUSES)
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            f"""SELECT task_id, session_id, tool_use_id, title, status
+    return fetch_all(
+        get_db,
+        f"""SELECT task_id, session_id, tool_use_id, title, status
                   FROM background_tasks
                  WHERE instance_id = {_ph}
                    AND status NOT IN ({terminal_list})
                    AND remote_device_id IS NULL
                    AND updated_at < NOW() - make_interval(secs => {_ph})""",
-            (instance_id, older_than_seconds),
-        )
-        return rows_to_list(cursor.fetchall())
+        (instance_id, older_than_seconds),
+    )
 
 
 def list_sessions_with_killed_swarms(
@@ -483,18 +477,16 @@ def list_session_nonterminal_background_tasks(
     # Safe literal join: TERMINAL_STATUSES is a module constant of trusted
     # string literals, never user input.
     terminal_list = ", ".join(f"'{s}'" for s in TERMINAL_STATUSES)
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            f"""SELECT task_id, session_id, tool_use_id, title, status, kind,
+    return fetch_all(
+        get_db,
+        f"""SELECT task_id, session_id, tool_use_id, title, status, kind,
                        remote_device_id
                   FROM background_tasks
                  WHERE instance_id = {_ph}
                    AND session_id = {_ph}
                    AND status NOT IN ({terminal_list})""",
-            (instance_id, session_id),
-        )
-        return rows_to_list(cursor.fetchall())
+        (instance_id, session_id),
+    )
 
 
 def worker_progress_evidence(

@@ -18,7 +18,7 @@ from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from app.db.base import background_database_work, get_db, row_to_dict, rows_to_list, utc_now_iso as _now
+from app.db.base import background_database_work, fetch_all, fetch_one, get_db, row_to_dict, rows_to_list, utc_now_iso as _now
 
 logger = logging.getLogger(__name__)
 
@@ -427,10 +427,7 @@ def get_state(_conn=None) -> Optional[dict]:
         cursor = _conn.cursor()
         cursor.execute("SELECT * FROM network_state WHERE id = 1")
         return _state_row(cursor.fetchone())
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM network_state WHERE id = 1")
-        return _state_row(cursor.fetchone())
+    return fetch_one(get_db, "SELECT * FROM network_state WHERE id = 1", convert=_state_row)
 
 
 def create_state(*, network_id: str, name: Optional[str], founder_device_id: str, keyring: Dict[str, Any],
@@ -556,10 +553,7 @@ def get_member(device_id: str, _conn=None) -> Optional[dict]:
         cursor = _conn.cursor()
         cursor.execute(sql, (device_id,))
         return _member_row(cursor.fetchone())
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(sql, (device_id,))
-        return _member_row(cursor.fetchone())
+    return fetch_one(get_db, sql, (device_id,), convert=_member_row)
 
 
 def list_members(_conn=None, *, include_revoked: bool = True) -> List[dict]:
@@ -1874,10 +1868,7 @@ def upsert_peer(device_id: str, *, base_url: Optional[str] = None, delivered: Op
 
 
 def list_peers() -> List[dict]:
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM sync_peers ORDER BY device_id")
-        return rows_to_list(cursor.fetchall())
+    return fetch_all(get_db, "SELECT * FROM sync_peers ORDER BY device_id")
 
 
 # ---------------------------------------------------------------------------
@@ -1908,10 +1899,7 @@ def create_join(join: dict) -> dict:
 
 
 def get_join(join_id: str) -> Optional[dict]:
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM network_joins WHERE id = %s", (join_id,))
-        return _join_row(cursor.fetchone())
+    return fetch_one(get_db, "SELECT * FROM network_joins WHERE id = %s", (join_id,), convert=_join_row)
 
 
 def update_join(join_id: str, **fields) -> Optional[dict]:

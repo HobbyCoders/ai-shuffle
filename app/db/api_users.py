@@ -7,7 +7,7 @@ from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any, TypedDict
 
-from app.db.base import get_db, row_to_dict, rows_to_list
+from app.db.base import fetch_all, fetch_one, get_db, row_to_dict, rows_to_list
 
 logger = logging.getLogger(__name__)
 
@@ -300,13 +300,11 @@ def update_api_user(user_id: str, **kwargs) -> Optional[ApiUserRow]:
 
 def get_user_credential_policy(api_user_id: str, credential_type: str) -> Optional[UserCredentialPolicyRow]:
     """Get a user's policy override for a specific credential type"""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT * FROM user_credential_policies WHERE api_user_id = %s AND credential_type = %s",
-            (api_user_id, credential_type)
-        )
-        return row_to_dict(cursor.fetchone())
+    return fetch_one(
+        get_db,
+        "SELECT * FROM user_credential_policies WHERE api_user_id = %s AND credential_type = %s",
+        (api_user_id, credential_type)
+    )
 
 
 def set_user_credential_policy(api_user_id: str, credential_type: str, policy: str) -> Optional[UserCredentialPolicyRow]:
@@ -380,24 +378,20 @@ def get_effective_credential_policy(api_user_id: str, credential_type: str) -> E
 
 def get_user_credential(api_user_id: str, credential_type: str) -> Optional[UserCredentialRow]:
     """Get a specific credential for a user (returns encrypted value)"""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT * FROM api_user_credentials WHERE api_user_id = %s AND credential_type = %s",
-            (api_user_id, credential_type)
-        )
-        return row_to_dict(cursor.fetchone())
+    return fetch_one(
+        get_db,
+        "SELECT * FROM api_user_credentials WHERE api_user_id = %s AND credential_type = %s",
+        (api_user_id, credential_type)
+    )
 
 
 def get_all_user_credentials(api_user_id: str) -> List[UserCredentialRow]:
     """Get all credentials for a user (returns encrypted values)"""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT * FROM api_user_credentials WHERE api_user_id = %s ORDER BY credential_type",
-            (api_user_id,)
-        )
-        return rows_to_list(cursor.fetchall())
+    return fetch_all(
+        get_db,
+        "SELECT * FROM api_user_credentials WHERE api_user_id = %s ORDER BY credential_type",
+        (api_user_id,)
+    )
 
 
 def set_user_credential(api_user_id: str, credential_type: str, encrypted_value: str) -> UserCredentialRow:

@@ -13,7 +13,7 @@ import uuid
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 
-from app.db.base import get_db, row_to_dict, column_exists
+from app.db.base import fetch_one, get_db, row_to_dict, column_exists
 
 ACCOUNT_ID = "owner"
 from app.core.owner_compat import RETIRED_AGENT_ID
@@ -83,10 +83,7 @@ def lock_state(conn, assistant_id):
 
 
 def get_state(assistant_id):
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM assistant_state WHERE id=%s", (assistant_id,))
-        return _parse(cursor.fetchone())
+    return fetch_one(get_db, "SELECT * FROM assistant_state WHERE id=%s", (assistant_id,), convert=_parse)
 
 
 def configure(assistant_id, changes, _conn=None):
@@ -207,11 +204,8 @@ def forget_remote_job(assistant_id, session_id):
 
 
 def get_remote_job(assistant_id, session_id):
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM assistant_remote_jobs WHERE assistant_id=%s AND session_id=%s",
-                       (assistant_id, session_id))
-        return row_to_dict(cursor.fetchone())
+    return fetch_one(get_db, "SELECT * FROM assistant_remote_jobs WHERE assistant_id=%s AND session_id=%s",
+                   (assistant_id, session_id))
 
 
 def _at(value):

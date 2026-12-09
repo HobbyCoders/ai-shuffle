@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Optional, List, TypedDict
 
-from app.db.base import get_db, row_to_dict, rows_to_list, logger
+from app.db.base import fetch_all, fetch_one, get_db, logger
 
 
 # ============================================================================
@@ -34,18 +34,12 @@ class TagSummary(TypedDict):
 
 def get_tag(tag_id: str) -> Optional[TagRow]:
     """Get a tag by ID"""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM tags WHERE id = %s", (tag_id,))
-        return row_to_dict(cursor.fetchone())
+    return fetch_one(get_db, "SELECT * FROM tags WHERE id = %s", (tag_id,))
 
 
 def get_all_tags() -> List[TagRow]:
     """Get all tags ordered by name"""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM tags ORDER BY name ASC")
-        return rows_to_list(cursor.fetchall())
+    return fetch_all(get_db, "SELECT * FROM tags ORDER BY name ASC")
 
 
 def create_tag(
@@ -113,16 +107,14 @@ def delete_tag(tag_id: str) -> bool:
 
 def get_session_tags(session_id: str) -> List[TagRow]:
     """Get all tags for a session"""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            """SELECT t.* FROM tags t
+    return fetch_all(
+        get_db,
+        """SELECT t.* FROM tags t
                INNER JOIN session_tags st ON t.id = st.tag_id
                WHERE st.session_id = %s
                ORDER BY t.name ASC""",
-            (session_id,)
-        )
-        return rows_to_list(cursor.fetchall())
+        (session_id,)
+    )
 
 
 def add_session_tag(session_id: str, tag_id: str) -> bool:

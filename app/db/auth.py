@@ -11,7 +11,7 @@ import json
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any, TypedDict
 
-from app.db.base import get_db, row_to_dict, rows_to_list, logger
+from app.db.base import fetch_one, get_db, rows_to_list, logger
 
 
 # ============================================================================
@@ -62,10 +62,7 @@ def is_setup_required() -> bool:
 
 def get_admin() -> Optional[AdminRow]:
     """Get admin user"""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM admin LIMIT 1")
-        return row_to_dict(cursor.fetchone())
+    return fetch_one(get_db, "SELECT * FROM admin LIMIT 1")
 
 
 def create_admin(username: str, password_hash: str) -> AdminCreateResult:

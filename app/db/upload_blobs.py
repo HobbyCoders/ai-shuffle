@@ -26,7 +26,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-from app.db.base import get_db, row_to_dict, rows_to_list
+from app.db.base import fetch_all, fetch_one, get_db, row_to_dict
 
 logger = logging.getLogger(__name__)
 
@@ -60,12 +60,10 @@ def create_blob(
 
 def get_blob(blob_id: str) -> Optional[Dict[str, Any]]:
     """One blob's METADATA (no bytes), or None."""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            f"SELECT {_META_COLS} FROM upload_blobs WHERE id = %s", (blob_id,)
-        )
-        return row_to_dict(cursor.fetchone())
+    return fetch_one(
+        get_db,
+        f"SELECT {_META_COLS} FROM upload_blobs WHERE id = %s", (blob_id,)
+    )
 
 
 def get_blobs(blob_ids: List[str]) -> List[Dict[str, Any]]:
@@ -91,14 +89,12 @@ def get_blobs(blob_ids: List[str]) -> List[Dict[str, Any]]:
 
 def list_blobs_for_session(session_id: str) -> List[Dict[str, Any]]:
     """Metadata (no bytes) for every blob lifted for a session, oldest first."""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            f"SELECT {_META_COLS} FROM upload_blobs WHERE session_id = %s "
-            "ORDER BY created_at ASC, id ASC",
-            (session_id,),
-        )
-        return rows_to_list(cursor.fetchall())
+    return fetch_all(
+        get_db,
+        f"SELECT {_META_COLS} FROM upload_blobs WHERE session_id = %s "
+        "ORDER BY created_at ASC, id ASC",
+        (session_id,),
+    )
 
 
 def get_blob_data(blob_id: str) -> Optional[bytes]:

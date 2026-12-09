@@ -24,7 +24,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Optional
 
-from app.db.base import get_db, parse_jsonb
+from app.db.base import fetch_one, get_db, parse_jsonb
 
 REQUEST_QUEUED_OFFLINE = "queued_offline"
 REQUEST_DISPATCHED = "dispatched"
@@ -70,25 +70,21 @@ def _row(row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
 def insert_request(op_id: str, project_v2_id: str, target_id: str, params: Dict[str, Any],
                    status: str, *, error_code: Optional[str] = None,
                    error: Optional[str] = None) -> Dict[str, Any]:
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "INSERT INTO project_setup_requests "
-            "(id, project_v2_id, target_id, params, status, error_code, error) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s) "
-            "ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, "
-            "error_code = EXCLUDED.error_code, error = EXCLUDED.error, updated_at = NOW() "
-            "RETURNING *",
-            (op_id, project_v2_id, target_id, json.dumps(params or {}), status, error_code, error),
-        )
-        return _row(cursor.fetchone())
+    return fetch_one(
+        get_db,
+        "INSERT INTO project_setup_requests "
+        "(id, project_v2_id, target_id, params, status, error_code, error) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s) "
+        "ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, "
+        "error_code = EXCLUDED.error_code, error = EXCLUDED.error, updated_at = NOW() "
+        "RETURNING *",
+        (op_id, project_v2_id, target_id, json.dumps(params or {}), status, error_code, error),
+        convert=_row,
+    )
 
 
 def get_request(op_id: str) -> Optional[Dict[str, Any]]:
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM project_setup_requests WHERE id = %s", (op_id,))
-        return _row(cursor.fetchone())
+    return fetch_one(get_db, "SELECT * FROM project_setup_requests WHERE id = %s", (op_id,), convert=_row)
 
 
 def set_request_status(op_id: str, status: str, *, expect: Optional[str] = None,

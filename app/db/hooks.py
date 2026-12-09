@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Optional, List, TypedDict
 
-from app.db.base import get_db, row_to_dict, rows_to_list
+from app.db.base import fetch_all, fetch_one, get_db
 
 
 # ============================================================================
@@ -33,64 +33,51 @@ class HookRow(TypedDict):
 
 def get_hook(hook_id: str) -> Optional[HookRow]:
     """Get a project hook by ID"""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM project_hooks WHERE id = %s", (hook_id,))
-        return row_to_dict(cursor.fetchone())
+    return fetch_one(get_db, "SELECT * FROM project_hooks WHERE id = %s", (hook_id,))
 
 
 def get_hooks_for_project(project_id: str) -> List[HookRow]:
     """Get all hooks for a project"""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT * FROM project_hooks WHERE project_id = %s ORDER BY created_at DESC",
-            (project_id,)
-        )
-        return rows_to_list(cursor.fetchall())
+    return fetch_all(
+        get_db,
+        "SELECT * FROM project_hooks WHERE project_id = %s ORDER BY created_at DESC",
+        (project_id,)
+    )
 
 
 def get_app_hooks() -> List[HookRow]:
     """Get all app-level hooks (project_id is NULL)"""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT * FROM project_hooks WHERE project_id IS NULL ORDER BY created_at DESC"
-        )
-        return rows_to_list(cursor.fetchall())
+    return fetch_all(
+        get_db,
+        "SELECT * FROM project_hooks WHERE project_id IS NULL ORDER BY created_at DESC"
+    )
 
 
 def get_all_hooks_for_project(project_id: str) -> List[HookRow]:
     """Get all hooks relevant to a project: project-scoped + app-level hooks."""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT * FROM project_hooks WHERE (project_id = %s OR project_id IS NULL) ORDER BY created_at DESC",
-            (project_id,)
-        )
-        return rows_to_list(cursor.fetchall())
+    return fetch_all(
+        get_db,
+        "SELECT * FROM project_hooks WHERE (project_id = %s OR project_id IS NULL) ORDER BY created_at DESC",
+        (project_id,)
+    )
 
 
 def get_hooks_for_project_and_event(project_id: str, event: str) -> List[HookRow]:
     """Get all enabled hooks for a project (+ app hooks) that match a specific event"""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT * FROM project_hooks WHERE (project_id = %s OR project_id IS NULL) AND event = %s AND enabled = TRUE ORDER BY created_at",
-            (project_id, event)
-        )
-        return rows_to_list(cursor.fetchall())
+    return fetch_all(
+        get_db,
+        "SELECT * FROM project_hooks WHERE (project_id = %s OR project_id IS NULL) AND event = %s AND enabled = TRUE ORDER BY created_at",
+        (project_id, event)
+    )
 
 
 def get_app_hooks_for_event(event: str) -> List[HookRow]:
     """Get all enabled app-level hooks that match a specific event"""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT * FROM project_hooks WHERE project_id IS NULL AND event = %s AND enabled = TRUE ORDER BY created_at",
-            (event,)
-        )
-        return rows_to_list(cursor.fetchall())
+    return fetch_all(
+        get_db,
+        "SELECT * FROM project_hooks WHERE project_id IS NULL AND event = %s AND enabled = TRUE ORDER BY created_at",
+        (event,)
+    )
 
 
 def create_hook(

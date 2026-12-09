@@ -6,7 +6,7 @@ import json
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any, TypedDict
 
-from app.db.base import get_db, parse_jsonb
+from app.db.base import fetch_one, get_db, parse_jsonb
 
 
 # ============================================================================
@@ -65,14 +65,11 @@ def _parse_mobile_device(row: Any) -> Optional[MobileDeviceRow]:
 
 def mobile_key_renewal_device(key_hash):
     """Previous keys are accepted ONLY by renewal, never ordinary API auth."""
-    with get_db() as conn:
-        c = conn.cursor()
-        c.execute("""SELECT d.* FROM mobile_key_renewals r
+    return fetch_one(get_db, """SELECT d.* FROM mobile_key_renewals r
             JOIN mobile_devices d ON d.device_id=r.device_id AND d.id=r.mobile_record_id
                 AND d.api_key_hash=r.current_hash
             WHERE r.previous_hash=%s AND r.previous_expires_at>%s""",
-            (key_hash, datetime.now(timezone.utc).isoformat()))
-        return _parse_mobile_device(c.fetchone())
+        (key_hash, datetime.now(timezone.utc).isoformat()), convert=_parse_mobile_device)
 
 
 def renew_mobile_key(device, presented_hash, new_key):
@@ -187,18 +184,12 @@ def create_mobile_device(
 
 def get_mobile_device(device_id: str) -> Optional[MobileDeviceRow]:
     """Get a mobile device by device_id"""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM mobile_devices WHERE device_id = %s", (device_id,))
-        return _parse_mobile_device(cursor.fetchone())
+    return fetch_one(get_db, "SELECT * FROM mobile_devices WHERE device_id = %s", (device_id,), convert=_parse_mobile_device)
 
 
 def get_mobile_device_by_api_key_hash(api_key_hash: str) -> Optional[MobileDeviceRow]:
     """Get a mobile device by API key hash"""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM mobile_devices WHERE api_key_hash = %s", (api_key_hash,))
-        return _parse_mobile_device(cursor.fetchone())
+    return fetch_one(get_db, "SELECT * FROM mobile_devices WHERE api_key_hash = %s", (api_key_hash,), convert=_parse_mobile_device)
 
 
 def get_all_mobile_devices() -> List[MobileDeviceRow]:

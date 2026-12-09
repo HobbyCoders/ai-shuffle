@@ -15,7 +15,7 @@ from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, TypedDict
 
-from app.db.base import get_db, row_to_dict, rows_to_list
+from app.db.base import fetch_one, get_db, row_to_dict, rows_to_list
 from app.db.device_identity import lock_device_identity
 
 
@@ -407,19 +407,18 @@ def exchange_grant_for_mobile(
 
 
 def get_paired_client_by_session_hash(token_hash: str) -> Optional[PairedClientRow]:
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            """
+    return fetch_one(
+        get_db,
+        """
             SELECT p.* FROM paired_clients p
             WHERE p.revoked_at IS NULL AND (
                 (p.session_token_hash = %s AND p.session_expires_at > NOW())
                 OR EXISTS (SELECT 1 FROM paired_client_native_sessions n
                     WHERE n.client_id = p.id AND n.token_hash = %s AND n.expires_at > NOW()))
             """,
-            (token_hash, token_hash),
-        )
-        return _client(cursor.fetchone())
+        (token_hash, token_hash),
+        convert=_client,
+    )
 
 
 # A paired client's last_seen only needs to be accurate to the minute; writing
@@ -461,10 +460,7 @@ def list_paired_clients(*, include_revoked: bool = False) -> List[PairedClientRo
 
 
 def get_paired_client(client_id: str) -> Optional[PairedClientRow]:
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM paired_clients WHERE id = %s", (client_id,))
-        return _client(cursor.fetchone())
+    return fetch_one(get_db, "SELECT * FROM paired_clients WHERE id = %s", (client_id,), convert=_client)
 
 
 def revoke_paired_client(client_id: str, *, _conn=None) -> bool:

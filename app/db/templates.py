@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Optional, List, TypedDict
 
-from app.db.base import get_db, row_to_dict, rows_to_list
+from app.db.base import fetch_all, fetch_one, get_db
 
 
 # ============================================================================
@@ -32,10 +32,7 @@ class TemplateRow(TypedDict):
 
 def get_template(template_id: str) -> Optional[TemplateRow]:
     """Get a template by ID"""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM templates WHERE id = %s", (template_id,))
-        return row_to_dict(cursor.fetchone())
+    return fetch_one(get_db, "SELECT * FROM templates WHERE id = %s", (template_id,))
 
 
 def get_all_templates(
@@ -57,10 +54,7 @@ def get_all_templates(
 
     query += " ORDER BY is_builtin DESC, category ASC, name ASC"
 
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(query, params)
-        return rows_to_list(cursor.fetchall())
+    return fetch_all(get_db, query, params)
 
 
 def create_template(

@@ -1406,6 +1406,26 @@ def rows_to_list(rows: list) -> List[Dict[str, Any]]:
     return [dict(row) for row in rows]
 
 
+def fetch_one(db, sql, *params, convert=row_to_dict):
+    """Run one statement on a ``db()`` connection; return ``convert(fetchone())``.
+
+    ``db`` is the calling module's own ``get_db``, so a test that patches that
+    module's ``get_db`` still supplies the connection.
+    """
+    with db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(sql, *params)
+        return convert(cursor.fetchone())
+
+
+def fetch_all(db, sql, *params, convert=rows_to_list):
+    """Like ``fetch_one``, returning ``convert(fetchall())``."""
+    with db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(sql, *params)
+        return convert(cursor.fetchall())
+
+
 def parse_jsonb(raw: Any) -> Any:
     """Decode a JSONB column that the test shim stores as TEXT (dict/list pass
     through untouched; None stays None)."""

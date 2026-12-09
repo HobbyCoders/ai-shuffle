@@ -6,7 +6,7 @@ import json
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any, TypedDict
 
-from app.db.base import get_db, row_to_dict, rows_to_list
+from app.db.base import fetch_all, fetch_one, get_db, row_to_dict, rows_to_list
 
 
 # ============================================================================
@@ -66,26 +66,17 @@ class WorktreeWithSessions(TypedDict):
 
 def get_git_repository(repository_id: str) -> Optional[GitRepositoryRow]:
     """Get a git repository by ID"""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM git_repositories WHERE id = %s", (repository_id,))
-        return row_to_dict(cursor.fetchone())
+    return fetch_one(get_db, "SELECT * FROM git_repositories WHERE id = %s", (repository_id,))
 
 
 def get_git_repository_by_project(project_id: str) -> Optional[GitRepositoryRow]:
     """Get a git repository by project ID"""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM git_repositories WHERE project_id = %s", (project_id,))
-        return row_to_dict(cursor.fetchone())
+    return fetch_one(get_db, "SELECT * FROM git_repositories WHERE project_id = %s", (project_id,))
 
 
 def get_all_git_repositories() -> List[GitRepositoryRow]:
     """Get all git repositories"""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM git_repositories ORDER BY created_at DESC")
-        return rows_to_list(cursor.fetchall())
+    return fetch_all(get_db, "SELECT * FROM git_repositories ORDER BY created_at DESC")
 
 
 def get_remote_urls_for_projects(project_ids: List[str]) -> Dict[str, Optional[str]]:
@@ -191,10 +182,7 @@ def update_git_repository_synced(repository_id: str) -> Optional[GitRepositoryRo
 
 def get_worktree(worktree_id: str) -> Optional[WorktreeRow]:
     """Get a worktree by ID"""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM worktrees WHERE id = %s", (worktree_id,))
-        return row_to_dict(cursor.fetchone())
+    return fetch_one(get_db, "SELECT * FROM worktrees WHERE id = %s", (worktree_id,))
 
 
 def get_worktree_by_session(session_id: str) -> Optional[WorktreeRow]:
@@ -222,13 +210,11 @@ def get_worktree_by_session(session_id: str) -> Optional[WorktreeRow]:
 
 def get_sessions_for_worktree(worktree_id: str) -> list[dict[str, Any]]:
     """Get all sessions that have used this worktree (current and historical)"""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT * FROM sessions WHERE worktree_id = %s ORDER BY updated_at DESC",
-            (worktree_id,)
-        )
-        return rows_to_list(cursor.fetchall())
+    return fetch_all(
+        get_db,
+        "SELECT * FROM sessions WHERE worktree_id = %s ORDER BY updated_at DESC",
+        (worktree_id,)
+    )
 
 
 def get_worktrees_with_sessions(repository_id: str) -> List[WorktreeWithSessions]:
@@ -323,24 +309,20 @@ def get_worktrees_with_sessions(repository_id: str) -> List[WorktreeWithSessions
 
 def get_worktrees_for_repository(repository_id: str) -> List[WorktreeRow]:
     """Get all worktrees for a repository"""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT * FROM worktrees WHERE repository_id = %s ORDER BY created_at DESC",
-            (repository_id,)
-        )
-        return rows_to_list(cursor.fetchall())
+    return fetch_all(
+        get_db,
+        "SELECT * FROM worktrees WHERE repository_id = %s ORDER BY created_at DESC",
+        (repository_id,)
+    )
 
 
 def get_active_worktrees_for_repository(repository_id: str) -> List[WorktreeRow]:
     """Get all active worktrees for a repository"""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT * FROM worktrees WHERE repository_id = %s AND status = 'active' ORDER BY created_at DESC",
-            (repository_id,)
-        )
-        return rows_to_list(cursor.fetchall())
+    return fetch_all(
+        get_db,
+        "SELECT * FROM worktrees WHERE repository_id = %s AND status = 'active' ORDER BY created_at DESC",
+        (repository_id,)
+    )
 
 
 def create_worktree(
