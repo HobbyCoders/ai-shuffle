@@ -15,7 +15,7 @@ from app.api.auth import require_admin
 
 logger = logging.getLogger(__name__)
 
-media_router = APIRouter(tags=["Settings"])
+media_router = APIRouter(tags=["Settings"], dependencies=[Depends(require_admin)])
 
 # ============================================================================
 # Pydantic Models
@@ -68,7 +68,6 @@ async def _update_model_setting(setting_name: str, body: ModelUpdateRequest):
 @media_router.patch("/integrations/image/model")
 async def update_image_model(
     request: ModelUpdateRequest,
-    token: str = Depends(require_admin)
 ):
     """Update the image generation model (admin only). Accepts any fal.ai model ID."""
     return await _update_model_setting("image_model", request)
@@ -77,7 +76,6 @@ async def update_image_model(
 @media_router.patch("/integrations/image/edit-model")
 async def update_image_edit_model(
     request: ModelUpdateRequest,
-    token: str = Depends(require_admin)
 ):
     """Update the image editing model (admin only). Accepts any fal.ai model ID."""
     return await _update_model_setting("image_edit_model", request)
@@ -86,7 +84,6 @@ async def update_image_edit_model(
 @media_router.patch("/integrations/video/model")
 async def update_video_model(
     request: ModelUpdateRequest,
-    token: str = Depends(require_admin)
 ):
     """Update the video generation model (admin only). Accepts any fal.ai model ID."""
     return await _update_model_setting("video_model", request)
@@ -95,7 +92,6 @@ async def update_video_model(
 @media_router.patch("/integrations/video/i2v-model")
 async def update_i2v_model(
     request: ModelUpdateRequest,
-    token: str = Depends(require_admin)
 ):
     """Update the image-to-video model (admin only). Accepts any fal.ai model ID."""
     return await _update_model_setting("i2v_model", request)
@@ -104,7 +100,6 @@ async def update_i2v_model(
 @media_router.patch("/integrations/3d/model")
 async def update_3d_model(
     request: ModelUpdateRequest,
-    token: str = Depends(require_admin)
 ):
     """Update the 3D model generation model (admin only). Accepts any fal.ai model ID."""
     return await _update_model_setting("model3d_model", request)
@@ -113,7 +108,6 @@ async def update_3d_model(
 @media_router.patch("/integrations/3d/i2-3d-model")
 async def update_image_to_3d_model(
     request: ModelUpdateRequest,
-    token: str = Depends(require_admin)
 ):
     """Update the image-to-3D model (admin only). Accepts any fal.ai model ID."""
     return await _update_model_setting("image_to_3d_model", request)
@@ -122,7 +116,6 @@ async def update_image_to_3d_model(
 @media_router.patch("/integrations/audio/generation-model")
 async def update_audio_generation_model(
     request: ModelUpdateRequest,
-    token: str = Depends(require_admin)
 ):
     """Update the text-to-audio (music/sound) model. Accepts any fal.ai model ID."""
     return await _update_model_setting("audio_model", request)
@@ -131,7 +124,6 @@ async def update_audio_generation_model(
 @media_router.patch("/integrations/audio/audio-to-audio-model")
 async def update_audio_to_audio_model(
     request: ModelUpdateRequest,
-    token: str = Depends(require_admin)
 ):
     """Update the audio-to-audio (transform) model. Accepts any fal.ai model ID."""
     return await _update_model_setting("audio_to_audio_model", request)
@@ -145,7 +137,6 @@ async def update_audio_to_audio_model(
 @media_router.patch("/integrations/image/settings")
 async def update_image_settings(
     request: ImageSettingsRequest,
-    token: str = Depends(require_admin)
 ):
     """Update image generation defaults (aspect ratio, resolution)."""
     def _write() -> None:
@@ -161,7 +152,6 @@ async def update_image_settings(
 @media_router.patch("/integrations/video/settings")
 async def update_video_settings(
     request: VideoSettingsRequest,
-    token: str = Depends(require_admin)
 ):
     """Update video generation defaults (aspect ratio, duration, resolution)."""
     def _write() -> None:
@@ -179,7 +169,6 @@ async def update_video_settings(
 @media_router.patch("/integrations/stt/settings")
 async def update_stt_settings(
     request: STTSettingsRequest,
-    token: str = Depends(require_admin)
 ):
     """Update STT defaults (language)."""
     if request.language is not None:
@@ -222,7 +211,6 @@ def get_model_params(setting_key: str) -> dict:
 @media_router.get("/integrations/model-params")
 async def read_model_params(
     key: str = Query(..., description="Model-selection setting key, e.g. tts_model"),
-    token: str = Depends(require_admin),
 ):
     """Return the stored schema-driven params for a model-selection key."""
     return {"key": key, "params": await run_sync(get_model_params, key.strip())}
@@ -231,7 +219,6 @@ async def read_model_params(
 @media_router.patch("/integrations/model-params")
 async def update_model_params(
     request: ModelParamsRequest,
-    token: str = Depends(require_admin),
 ):
     """Replace the stored schema-driven params for a model-selection key.
 

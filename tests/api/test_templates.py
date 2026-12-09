@@ -79,7 +79,7 @@ class TestListTemplates:
         with patch("app.api.templates.database") as mock_database:
             mock_database.get_all_templates.return_value = [sample_template]
 
-            result = await list_templates(profile_id=None, category=None, token="test-token")
+            result = await list_templates(profile_id=None, category=None)
 
         assert len(result) == 1
         assert result[0]["id"] == sample_template["id"]
@@ -95,7 +95,7 @@ class TestListTemplates:
         with patch("app.api.templates.database") as mock_database:
             mock_database.get_all_templates.return_value = [sample_template]
 
-            await list_templates(profile_id="test-profile", category="coding", token="test-token")
+            await list_templates(profile_id="test-profile", category="coding")
 
         mock_database.get_all_templates.assert_called_once_with(profile_id="test-profile", category="coding")
 
@@ -129,7 +129,7 @@ class TestCreateTemplate:
                 category="coding"
             )
 
-            result = await create_template(template_data=template_data, token="test-token")
+            result = await create_template(template_data=template_data)
 
         assert result["name"] == sample_template["name"]
         mock_database.create_template.assert_called_once()
@@ -154,7 +154,7 @@ class TestCreateTemplate:
             )
 
             with pytest.raises(HTTPException) as exc_info:
-                await create_template(template_data=template_data, token="test-token")
+                await create_template(template_data=template_data)
 
         assert exc_info.value.status_code == 400
         assert "Profile not found" in exc_info.value.detail
@@ -175,7 +175,7 @@ class TestGetTemplate:
         with patch("app.api.templates.database") as mock_database:
             mock_database.get_template.return_value = sample_template
 
-            result = await get_template(template_id=sample_template["id"], token="test-token")
+            result = await get_template(template_id=sample_template["id"])
 
         assert result["id"] == sample_template["id"]
         assert result["name"] == sample_template["name"]
@@ -190,7 +190,7 @@ class TestGetTemplate:
             mock_database.get_template.return_value = None
 
             with pytest.raises(HTTPException) as exc_info:
-                await get_template(template_id="non-existent", token="test-token")
+                await get_template(template_id="non-existent")
 
         assert exc_info.value.status_code == 404
         assert "Template not found" in exc_info.value.detail
@@ -218,7 +218,6 @@ class TestUpdateTemplate:
             result = await update_template(
                 template_id=sample_template["id"],
                 template_data=update_data,
-                token="test-token"
             )
 
         assert result["name"] == "Updated Name"
@@ -239,7 +238,6 @@ class TestUpdateTemplate:
                 await update_template(
                     template_id=sample_builtin_template["id"],
                     template_data=update_data,
-                    token="test-token"
                 )
 
         assert exc_info.value.status_code == 403
@@ -263,7 +261,7 @@ class TestDeleteTemplate:
             mock_database.delete_template.return_value = True
 
             # Should not raise an exception
-            await delete_template(template_id=sample_template["id"], token="test-token")
+            await delete_template(template_id=sample_template["id"])
 
         mock_database.delete_template.assert_called_once_with(sample_template["id"])
 
@@ -277,7 +275,7 @@ class TestDeleteTemplate:
             mock_database.get_template.return_value = sample_builtin_template
 
             with pytest.raises(HTTPException) as exc_info:
-                await delete_template(template_id=sample_builtin_template["id"], token="test-token")
+                await delete_template(template_id=sample_builtin_template["id"])
 
         assert exc_info.value.status_code == 403
         assert "Cannot delete builtin templates" in exc_info.value.detail
