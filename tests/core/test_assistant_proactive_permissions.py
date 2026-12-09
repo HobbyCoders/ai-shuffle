@@ -899,6 +899,25 @@ async def test_the_marker_classifies_a_work_session_and_goes_with_it(
     assert store.work_session_marker(sid) is None
 
 
+def test_an_upgraded_install_gets_the_marker_table_at_startup(owner: dict[str, Any]) -> None:
+    from app.db.base import table_exists
+
+    with get_db() as conn:
+        cur = conn.cursor()
+        # An install from before the marker: sessions and the watches tables,
+        # no work_sessions. Its fingerprint differs, so startup runs the pass.
+        cur.execute("DROP TABLE work_sessions")
+        assert table_exists(cur, "sessions") and table_exists(cur, "watch_events")
+        assert not table_exists(cur, "work_sessions")
+        database._run_column_migrations(cur)
+        assert table_exists(cur, "work_sessions")
+    sid = modes.work_session_id("upgraded-event")
+    database.create_session(sid, owner["profile_id"], mode="chat",
+                            work_session={"watch_id": "upgraded-watch", "event_id": "upgraded-event"})
+    assert store.work_session_marker(sid) == {
+        "session_id": sid, "watch_id": "upgraded-watch", "event_id": "upgraded-event"}
+
+
 async def test_a_redirected_scratch_folder_is_refused_before_use(
     admitted: Any, workspace: Path, tmp_path: Path
 ) -> None:

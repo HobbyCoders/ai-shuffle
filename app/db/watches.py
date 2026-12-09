@@ -68,11 +68,18 @@ def create_schema(cursor: Any) -> None:
     cursor.execute(
         "CREATE INDEX IF NOT EXISTS idx_watch_events_pending ON watch_events(watch_id,status)"
     )
-    # The local marker of a background work run's own session (#2261). Only
-    # ``create_session(work_session=...)`` writes it, in the row's own
-    # transaction; it is in no sync collection, so peers, catalog replication
-    # and imports never write it. It goes with its session, not its watch:
-    # a deleted watch's work session stays a work session (and allows nothing).
+
+
+def create_work_sessions_schema(cursor: Any) -> None:
+    """The local marker of a background work run's own session (#2261).
+
+    Only ``create_session(work_session=...)`` writes it, in the row's own
+    transaction; it is in no sync collection, so peers, catalog replication
+    and imports never write it. It goes with its session, not its watch: a
+    deleted watch's work session stays a work session (and allows nothing).
+    It references ``sessions``, so the schema passes call it after that table
+    exists, not from :func:`create_schema` (which runs without it).
+    """
     cursor.execute("""CREATE TABLE IF NOT EXISTS work_sessions (
         session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
         watch_id TEXT NOT NULL, event_id TEXT NOT NULL,
