@@ -164,6 +164,7 @@
 		<button
 			type="button"
 			class="st-btn icon ghost sm"
+			class:spin={loading}
 			class:pv-cm-spin={loading}
 			aria-label="Refresh model list"
 			aria-busy={loading}
