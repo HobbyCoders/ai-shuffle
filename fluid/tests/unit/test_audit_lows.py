@@ -28,7 +28,7 @@ from tests.unit.test_tool_loop import ScriptedProvider, _text
 
 
 def test_env_templates_are_read_without_a_prompt() -> None:
-    from fluid.config.loader import _sensitive_file_rules
+    from fluid.config.loader import sensitive_file_rules as _sensitive_file_rules
     from fluid.permissions.engine import PermissionEngine
     from fluid.tools.builtins.read import SPEC as read_spec
 

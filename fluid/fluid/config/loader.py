@@ -693,9 +693,6 @@ def sensitive_file_rules(active=None):
     return asks
 
 
-_sensitive_file_rules = sensitive_file_rules
-
-
 def _session_settings(config: HarnessConfig) -> dict[str, Any]:
     """The merged settings.json stack for this session's cwd and sources."""
     from fluid.context.settings_stack import load_settings_stack

@@ -52,6 +52,7 @@ from fluid.engine.acp.client import (
 )
 from fluid.engine.acp.mapping import KIND_TOOL_NAMES, TurnMapper, safe_server_name
 from fluid.context.usage import CATEGORY_COLORS, FREE_SPACE, MESSAGES
+from fluid.engine.background import BackgroundLifecycleMixin
 from fluid.engine.base import EngineCaps
 from fluid.engine.recorder import EventNotSaved, Outcome, SessionRecorder
 from fluid.events.bus import EventBus
@@ -541,14 +542,9 @@ class AcpLoop:
                 self.ctx.session_id = self._session.session_id
         return self._session
 
-    async def _seed_bus_seq(self, sid: str) -> None:
-        last_event_seq = getattr(self.store, "last_event_seq", None)
-        if callable(last_event_seq):
-            last = int(await last_event_seq(sid))
-        else:
-            events = await self.store.events_since(sid, 0)
-            last = max((e.seq for e in events), default=0)
-        self.bus.seed(sid, last)
+    # The same resume numbering as the native and delegated engines (it reads
+    # only ``self.store`` and ``self.bus``).
+    _seed_bus_seq = BackgroundLifecycleMixin._seed_bus_seq
 
     def events(self, *, since_seq: int = 0) -> AsyncIterator[Event]:
         assert self._session is not None, "no session yet — submit a turn first"
