@@ -18,6 +18,8 @@ from fluid.events import ErrorEvent, ProviderRetry, TurnComplete, UserTurn
 from fluid.messages import Message, Reasoning, Text, block_from_dict
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import MemoryStore
+from tests.unit.test_hardening import _error
+from tests.unit.test_tool_loop import _text
 
 INVALID_ENCRYPTED_BODY = (
     'status 400: {"error": {"message": "The encrypted content RJO1nVP2 could '
@@ -61,24 +63,6 @@ def _reasoning_then_text(text: str) -> list[StreamChunk]:
         StreamChunk("block_stop", {"index": 1}),
         StreamChunk("usage", {"usage": {}, "stop_reason": "end_turn"}),
         StreamChunk("message_stop", {}),
-    ]
-
-
-def _text(text: str) -> list[StreamChunk]:
-    return [
-        StreamChunk("message_start", {"usage": {"input_tokens": 10}}),
-        StreamChunk("block_start", {"index": 0, "block_type": "text"}),
-        StreamChunk("text_delta", {"index": 0, "text": text}),
-        StreamChunk("block_stop", {"index": 0}),
-        StreamChunk("usage", {"usage": {"output_tokens": 5}, "stop_reason": "end_turn"}),
-        StreamChunk("message_stop", {}),
-    ]
-
-
-def _error(message: str) -> list[StreamChunk]:
-    return [
-        StreamChunk("message_start", {"usage": {}}),
-        StreamChunk("error", {"message": message, "retriable": False}),
     ]
 
 

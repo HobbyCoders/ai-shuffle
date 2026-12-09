@@ -12,7 +12,6 @@ probe's verdict.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
 
 import pytest
 
@@ -21,8 +20,9 @@ from fluid.context.compiler import CompiledPrompt, PromptSection
 from fluid.engine.native import NativeLoop
 from fluid.events import Usage, UserTurn
 from fluid.messages import Message, Text
-from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
+from fluid.providers.base import ProviderCaps
 from fluid.store.base import MemoryStore
+from tests.unit.test_cache_probe import _ScriptedProvider
 
 
 def _messages(n: int) -> list[Message]:
@@ -167,25 +167,6 @@ async def test_stored_cache_reports_are_recomputed_on_replay(tmp_path, fresh, ca
     assert replayed.raw["other"] == "preserved"
     assert original.raw["cache_read_report"] == historical
     assert original.raw["cache_read_report"]["verdict"] == "full_hit"
-
-
-class _ScriptedProvider:
-    name = "anthropic"
-    caps = ProviderCaps(explicit_cache_breakpoints=True, max_cache_breakpoints=4)
-
-    def __init__(self, usages: list[dict]) -> None:
-        self.usages = usages
-        self.calls = 0
-
-    async def stream(self, request: ProviderRequest) -> AsyncIterator[StreamChunk]:
-        usage = self.usages[min(self.calls, len(self.usages) - 1)]
-        self.calls += 1
-        yield StreamChunk("message_start", {"usage": usage})
-        yield StreamChunk("block_start", {"index": 0, "block_type": "text"})
-        yield StreamChunk("text_delta", {"index": 0, "text": "ok"})
-        yield StreamChunk("block_stop", {"index": 0})
-        yield StreamChunk("usage", {"usage": {"output_tokens": 5}, "stop_reason": "end_turn"})
-        yield StreamChunk("message_stop", {})
 
 
 async def test_usage_carries_cache_read_report_and_a_system_diff_across_engines() -> None:

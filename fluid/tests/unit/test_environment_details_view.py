@@ -40,6 +40,7 @@ from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import MemoryStore, SessionNode
 from fluid.tools.inproc import create_inproc_server, tool
 from fluid.tools.registry import ToolCtx, ToolRegistry
+from tests.unit.test_tool_loop import _text
 
 _OPEN = "<system" + "-reminder>\n"
 _CLOSE = "\n</system" + "-reminder>"
@@ -74,17 +75,6 @@ def _call(tool_name: str, tuid: str, args: dict) -> list[StreamChunk]:
         StreamChunk("tool_args_delta", {"index": 0, "partial_json": json.dumps(args)}),
         StreamChunk("block_stop", {"index": 0}),
         StreamChunk("usage", {"usage": {"output_tokens": 5}, "stop_reason": "tool_use"}),
-        StreamChunk("message_stop", {}),
-    ]
-
-
-def _text(text: str) -> list[StreamChunk]:
-    return [
-        StreamChunk("message_start", {"usage": {"input_tokens": 10}}),
-        StreamChunk("block_start", {"index": 0, "block_type": "text"}),
-        StreamChunk("text_delta", {"index": 0, "text": text}),
-        StreamChunk("block_stop", {"index": 0}),
-        StreamChunk("usage", {"usage": {"output_tokens": 5}, "stop_reason": "end_turn"}),
         StreamChunk("message_stop", {}),
     ]
 

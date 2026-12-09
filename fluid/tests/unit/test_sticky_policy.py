@@ -20,6 +20,7 @@ from fluid.providers.base import ProviderRequest, StreamChunk
 from fluid.providers.openai_responses.client import OpenAIResponsesClient
 from fluid.providers.openrouter.client import OpenRouterClient
 from fluid.store.base import MemoryStore
+from tests.unit.test_tool_loop import _text
 
 
 def _empty() -> list[StreamChunk]:
@@ -27,17 +28,6 @@ def _empty() -> list[StreamChunk]:
         StreamChunk("message_start", {"usage": {"input_tokens": 0}}),
         StreamChunk("usage", {"usage": {"input_tokens": 0, "output_tokens": 0},
                               "stop_reason": "end_turn"}),
-        StreamChunk("message_stop", {}),
-    ]
-
-
-def _text(text: str) -> list[StreamChunk]:
-    return [
-        StreamChunk("message_start", {"usage": {"input_tokens": 10}}),
-        StreamChunk("block_start", {"index": 0, "block_type": "text"}),
-        StreamChunk("text_delta", {"index": 0, "text": text}),
-        StreamChunk("block_stop", {"index": 0}),
-        StreamChunk("usage", {"usage": {"output_tokens": 5}, "stop_reason": "end_turn"}),
         StreamChunk("message_stop", {}),
     ]
 
