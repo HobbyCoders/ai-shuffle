@@ -7,6 +7,7 @@
  */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cleanup, render, waitFor } from '@testing-library/svelte';
+import '$lib/test-stubs/composer-fetch';
 import { tick } from 'svelte';
 import ChatInput from './ChatInput.svelte';
 import { activeSession } from '$lib/stores/active-session';
@@ -15,16 +16,6 @@ import '$lib/test-stubs/composer-dom';
 import '$lib/test-stubs/composer-range';
 import { readDraft, writeDraft } from '$lib/stores/session/draft-persistence';
 import { bindSessionOwner } from '$lib/stores/session-owner';
-
-vi.hoisted(() => {
-	vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
-		const url = String(input);
-		const data = url.includes('/auth/status')
-			? { authenticated: true, has_any_credential: true, onboarding_complete: true }
-			: url.includes('/commands') ? { commands: [] } : [];
-		return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
-	}));
-});
 
 const TEXT = 'typed right after boot';
 

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import '$lib/test-stubs/composer-fetch';
 import { tick } from 'svelte';
 import ChatInput from './ChatInput.svelte';
 import { activeSession } from '$lib/stores/active-session';
@@ -10,15 +11,6 @@ import type { InternalMutableState } from '$lib/stores/session/ws-message-handle
 import '$lib/test-stubs/composer-dom';
 import '$lib/test-stubs/composer-range';
 
-vi.hoisted(() => {
-	vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
-		const url = String(input);
-		const data = url.includes('/auth/status')
-			? { authenticated: true, has_any_credential: true, onboarding_complete: true }
-			: url.includes('/commands') ? { commands: [] } : [];
-		return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
-	}));
-});
 let stopTimer: ReturnType<typeof setTimeout> | null = null;
 
 beforeEach(async () => {

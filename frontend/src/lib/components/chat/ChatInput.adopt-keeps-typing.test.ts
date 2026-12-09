@@ -2,6 +2,7 @@
  *  navigation. What the user typed after Send stays in the editor. */
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from 'vitest';
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/svelte';
+import '$lib/test-stubs/composer-fetch';
 import ChatInput from './ChatInput.svelte';
 import { activeSession } from '$lib/stores/active-session';
 import { appData } from '$lib/stores/app-data.svelte';
@@ -10,16 +11,6 @@ import { readDraft } from '$lib/stores/session/draft-persistence';
 import type { Editor } from '@tiptap/core';
 import '$lib/test-stubs/composer-dom';
 import '$lib/test-stubs/composer-range';
-
-vi.hoisted(() => {
-	vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
-		const url = String(input);
-		const data = url.includes('/auth/status')
-			? { authenticated: true, has_any_credential: true, onboarding_complete: true }
-			: url.includes('/commands') ? { commands: [] } : [];
-		return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
-	}));
-});
 
 const FIRST = 'first message';
 const TYPED = 'queued words';

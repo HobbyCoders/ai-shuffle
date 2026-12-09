@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/svelte';
+import '$lib/test-stubs/composer-fetch';
 import ChatInput from './ChatInput.svelte';
 import { activeSession } from '$lib/stores/active-session';
 import { auth } from '$lib/stores/auth.svelte';
@@ -16,15 +17,6 @@ import '$lib/test-stubs/composer-range';
 // a restored tab, `/live` slow or failing), its legacy project id may name an
 // unrelated project on this worker. No upload may go to that folder then.
 vi.mock('./ContextPillBar.svelte', () => import('$lib/test-stubs/EmptyRouteDependency.svelte'));
-vi.hoisted(() => {
-	vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
-		const url = String(input);
-		const data = url.includes('/auth/status')
-			? { authenticated: true, has_any_credential: true, onboarding_complete: true }
-			: url.includes('/commands') ? { commands: [] } : [];
-		return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
-	}));
-});
 
 const row = (is_remote: boolean) => ({
 	id: 'owned', mode: 'code', project_id: 'app', project_v2_id: 'pv2-theirs', permission_mode: 'default', is_remote,
