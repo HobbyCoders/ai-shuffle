@@ -7,7 +7,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Install } from '$lib/api/installs';
 import type { PairedClient } from '$lib/api/pairing';
-import type { NetworkMember, NetworkStatus } from '$lib/api/network';
+import type { NetworkStatus } from '$lib/api/network';
 
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn() }));
 const appData = vi.hoisted(() => ({ dropDeviceSessions: vi.fn() }));
@@ -22,77 +22,13 @@ vi.mock('$lib/stores/auth.svelte', async () => {
 
 import { DevicesModel, clientKind } from './devices-model.svelte';
 import { resourceSync } from '$lib/services/resource-sync';
+import { fingerprint, member, install, client, enrolled as baseEnrolled } from './test-fixtures';
 
-const fingerprint = 'abcd-'.repeat(7) + 'abcd';
-const member = (device_id: string, extra: Partial<NetworkMember> = {}): NetworkMember => ({
-	device_id,
-	name: 'Laptop',
-	kind: 'worker',
-	platform: 'macos',
-	status: 'active',
-	generation: 1,
-	is_self: false,
-	fingerprint,
-	added_by: 'self',
-	created_at: null,
-	last_seen: '2026-09-01T10:00:00Z',
-	endpoints: [],
-	capabilities: {},
-	version: '1.0',
-	online: true,
-	legacy_instance_id: null,
-	...extra
-});
-const install = (id: string, extra: Partial<Install> = {}): Install => ({
-	id,
-	device_name: 'Shared worker',
-	base_url: null,
-	platform: 'linux',
-	version: '1.0',
-	capabilities: {},
-	last_seen: null,
-	online: true,
-	approved: true,
-	...extra
-});
-const client = (id: string, extra: Partial<PairedClient> = {}): PairedClient => ({
-	id,
-	device_id: id,
-	device_name: 'My phone',
-	platform: 'android',
-	client_type: 'mobile',
-	scopes: ['controller'],
-	session_expires_at: null,
-	paired_at: '2026-09-01T10:00:00Z',
-	last_seen: null,
-	revoked_at: null,
-	created_at: '',
-	updated_at: '',
-	...extra
-});
-const enrolled = (): NetworkStatus => ({
-	device: { device_id: 'self', fingerprint },
-	enrolled: true,
-	platform: 'linux',
-	version: '1.0',
-	instance_id: 'self',
-	network: {
-		network_id: 'n',
-		name: 'Home',
-		device_id: 'self',
-		fingerprint,
-		founder_device_id: 'self',
-		generation: 1,
-		key_version: 1,
-		bootstrap_state: 'ready',
-		member_count: 2
-	},
-	members: [member('self', { name: 'Desk', is_self: true, platform: 'linux' }), member('laptop')],
-	pending_joins: [],
-	sync: { records: {}, ops: 3, holes: [], peers: [], conflicts: 0 },
-	recovery: { configured: false, created_at: null, key_version: null },
-	hub: { linked: false }
-});
+const enrolled = () =>
+	baseEnrolled({
+		sync: { records: {}, ops: 3, holes: [], peers: [], conflicts: 0 },
+		recovery: { configured: false, created_at: null, key_version: null }
+	});
 let status: NetworkStatus;
 let installs: Install[];
 let clients: PairedClient[];

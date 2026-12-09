@@ -26,22 +26,7 @@ import {
 	sessionLabel,
 	relativeAgo
 } from './api-users.svelte';
-
-const user = (over: Partial<ApiUser> = {}): ApiUser => ({
-	id: 'u1',
-	name: 'Discord Bot',
-	username: null,
-	description: 'Server bot',
-	project_id: 'p1',
-	profile_ids: ['a1'],
-	is_active: true,
-	model: null,
-	effort: null,
-	created_at: '2026-01-01T00:00:00Z',
-	updated_at: '2026-01-01T00:00:00Z',
-	last_used_at: null,
-	...over
-});
+import { user } from './test-fixtures';
 
 let model: ApiUsersModel;
 beforeEach(async () => {
