@@ -234,11 +234,6 @@ export async function activateModelProvider(id: string): Promise<ModelProvider> 
 	return api.post(`/model-providers/${id}/activate`);
 }
 
-/** Flip a provider's `enabled` flag; returns the updated row. */
-export async function toggleModelProvider(id: string): Promise<ModelProvider> {
-	return api.post(`/model-providers/${id}/toggle`);
-}
-
 /**
  * Result of a catalog fetch for a provider (phase-2 Chunk D).
  *

@@ -11,8 +11,7 @@
 import type {
 	ProjectAgent,
 	ProjectAgentDetail,
-	CreateProjectAgentRequest,
-	UpdateProjectAgentRequest
+	CreateProjectAgentRequest
 } from '$lib/api/projectAgents';
 import * as projectAgentsApi from '$lib/api/projectAgents';
 import { getErrorMessage } from '$lib/api/client';

@@ -549,14 +549,6 @@ export async function attachProject(
 	return api.post<AttachProjectResponse>(`/sessions/${encodeURIComponent(sessionId)}/attach-project`, target);
 }
 
-/**
- * Interrupt another chat's running turn (the assistant's background-work
- * Stop for a chat it started). Rejects when nothing is running there.
- */
-export async function interruptSession(sessionId: string): Promise<{ status: string; session_id: string }> {
-	return api.post(`/session/${encodeURIComponent(sessionId)}/interrupt`);
-}
-
 export interface StopSessionResponse {
 	status: 'stopped' | 'stopping';
 	session_id: string;

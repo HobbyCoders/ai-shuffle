@@ -20,7 +20,7 @@ const api = vi.hoisted(() => ({
 
 vi.mock('$lib/api/mcp', () => api);
 
-import { mcp, mcpDisplayStats, mcpError, mcpLoading, projectMcpServers } from './mcp.svelte';
+import { mcp, mcpError, mcpLoading, projectMcpServers } from './mcp.svelte';
 
 function server(name: string, scope: McpServerInfo['scope'] = 'user', enabled = true): McpServerInfo {
 	return { name, type: 'stdio', command: 'npx', args: [name], scope, enabled };
@@ -54,7 +54,6 @@ describe('mcp store — global servers', () => {
 		api.removeGlobalMcpServer.mockResolvedValue(undefined);
 		await mcp.removeGlobalServer('a');
 		expect(mcp.current.globalServers.map((s) => s.name)).toEqual(['b']);
-		expect(mcpDisplayStats.current.globalCount).toBe(1);
 		expect(mcpLoading.current).toBe(false);
 	});
 });

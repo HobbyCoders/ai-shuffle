@@ -8,7 +8,7 @@
  * compatibility with $storeName auto-subscription in .svelte files.
  */
 
-import type { Session, Profile, PaginatedSessions, CursorPaginatedSessions, SessionSearchResult, PaginatedSessionSearchResults } from '$lib/api/client';
+import type { Session, Profile, PaginatedSessions, CursorPaginatedSessions, SessionSearchResult } from '$lib/api/client';
 import { feedController } from './session/v2/feed-controller';
 import { api, searchSessionsPaginated, renameSession as apiRenameSession, setSessionActive as apiSetSessionActive } from '$lib/api/client';
 import { listClusterProjects, type ClusterProject } from '$lib/api/installs';

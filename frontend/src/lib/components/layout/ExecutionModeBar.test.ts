@@ -32,7 +32,6 @@ const mocks = vi.hoisted(() => {
 		loadWorktrees: vi.fn().mockResolvedValue(undefined),
 		loadBranches: vi.fn().mockResolvedValue(undefined),
 		createBranch: vi.fn().mockResolvedValue(undefined),
-		syncWorktrees: vi.fn().mockResolvedValue({}),
 		forgetWorktree: vi.fn().mockResolvedValue(undefined)
 	};
 });
@@ -44,11 +43,6 @@ vi.hoisted(() => {
 		status: 404,
 		json: vi.fn().mockResolvedValue({})
 	}));
-});
-
-vi.mock('$lib/api/git', async (importOriginal) => {
-	const actual = await importOriginal<Record<string, unknown>>();
-	return { ...actual, syncWorktrees: mocks.syncWorktrees };
 });
 
 vi.mock('$lib/stores/project-setup', async (importOriginal) => {
@@ -83,6 +77,12 @@ import { composerPreferences } from '$lib/stores/composer-preferences';
 import { getPersistedWorktreeIntent } from '$lib/stores/session/session-switcher';
 import { tick } from 'svelte';
 import { refreshWorkerPresence, resetWorkerPresence } from '$lib/stores/worker-presence';
+
+/** POSTs to the destructive worktree-sync endpoint since the fetch stub was last cleared. */
+function syncWorktreePosts() {
+	return vi.mocked(fetch).mock.calls.filter(([url, init]) =>
+		String(url).includes('/sync-worktrees') && (init as RequestInit | undefined)?.method === 'POST');
+}
 
 afterEach(() => {
 	cleanup();
@@ -159,12 +159,12 @@ describe('automatic non-git fallback', () => {
 
 	it('uses canonical eligibility for an adopted session and never syncs its foreign legacy project', async () => {
 		Object.assign(activeSession.current, { sessionId: 'adopted', project: 'foreign-legacy', projectV2Id: 'pv2-shared' });
-		mocks.syncWorktrees.mockClear();
+		vi.mocked(fetch).mockClear();
 		vi.mocked(getClusterGitState).mockClear();
 		render(ExecutionModeBar);
 		await fireEvent.click(screen.getByRole('button', { name: /runner: local/i }));
 		expect(getClusterGitState).toHaveBeenCalledWith(null, 'pv2-shared');
-		expect(mocks.syncWorktrees).not.toHaveBeenCalled();
+		expect(syncWorktreePosts()).toEqual([]);
 	});
 
 	const nonGit = { projectId: 'repo', worktreeId: null, sessionId: null,
@@ -355,10 +355,10 @@ describe('ExecutionModeBar merged worktree branch chip', () => {
 	});
 
 	it('opens one dropdown with Auto, New branch, and the base-branch picker without destructive sync', async () => {
-		mocks.syncWorktrees.mockClear();
+		vi.mocked(fetch).mockClear();
 		render(ExecutionModeBar);
 		await tick();
-		expect(mocks.syncWorktrees).not.toHaveBeenCalled();
+		expect(syncWorktreePosts()).toEqual([]);
 
 		await fireEvent.click(screen.getByRole('button', { name: /worktree branch:/i }));
 
@@ -368,7 +368,7 @@ describe('ExecutionModeBar merged worktree branch chip', () => {
 		expect(screen.getAllByText('develop').length).toBeGreaterThan(0);
 		activeSession.setProject('another-project', null);
 		await tick();
-		expect(mocks.syncWorktrees).not.toHaveBeenCalled();
+		expect(syncWorktreePosts()).toEqual([]);
 	});
 
 	it('holds one placeholder through a first send whose generated name collides', async () => {

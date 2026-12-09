@@ -265,22 +265,6 @@ export function hasLinkedSubagent(
 	return model.subagentToolIds.has(toolId ?? NO_TOOL_ID);
 }
 
-/**
- * Reference implementation of the per-row prompt-occurrence scan, kept as the
- * oracle the model is tested against. Not used at render time — O(N) per row.
- */
-export function userPromptOccurrenceAt(messages: ChatMessage[], index: number): number {
-	const want = (messages[index]?.content ?? '').trim();
-	let occurrence = 0;
-	for (let k = 0; k < index; k++) {
-		const m = messages[k];
-		if (m.role === 'user' && m.type !== 'command' && (m.content ?? '').trim() === want) {
-			occurrence++;
-		}
-	}
-	return occurrence;
-}
-
 /** Low-signal system messages that may collapse when consecutive. */
 const GROUPABLE_SYSTEM_SUBTYPES = new Set([
 	'hook_started',

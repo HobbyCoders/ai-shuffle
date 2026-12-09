@@ -19,33 +19,6 @@ import { untrack } from 'svelte';
 
 type Subscriber<T> = (value: T) => void;
 type Unsubscribe = () => void;
-/** Equality predicate a derived store uses to decide whether to notify. */
-export type Equals<D> = (a: D, b: D) => boolean;
-
-// ─── Equality helpers ────────────────────────────────────────────────────────
-
-/**
- * Shallow (own enumerable keys, `Object.is` per value) equality.
- *
- * Pass this to `createDerived` for a getter that BUILDS an object or array —
- * `{ sessionId, title }`, a filtered list — where a fresh reference is produced
- * on every read and the default identity check could never short-circuit.
- */
-export function shallowEqual<D>(a: D, b: D): boolean {
-	if (Object.is(a, b)) return true;
-	if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
-	if (Array.isArray(a) !== Array.isArray(b)) return false;
-	const ak = Object.keys(a as Record<string, unknown>);
-	const bk = Object.keys(b as Record<string, unknown>);
-	if (ak.length !== bk.length) return false;
-	for (const k of ak) {
-		if (!Object.prototype.hasOwnProperty.call(b, k)) return false;
-		if (!Object.is((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])) {
-			return false;
-		}
-	}
-	return true;
-}
 
 // ─── withLoading ─────────────────────────────────────────────────────────────
 
@@ -151,11 +124,10 @@ export function createSubscribers<T>(
 	 * only when its OWN value actually changed, so a component subscribed to
 	 * `activeSessionStreaming` does no work while message text streams in.
 	 *
-	 * Defaults to `Object.is`, which is the right check for the common
-	 * scalar/reference-stable getter. Pass `shallowEqual` (or a custom
-	 * predicate) for a getter that builds a fresh object or array each read.
+	 * The check is `Object.is`, so the getter should return a scalar or a
+	 * reference-stable value, never a freshly built object.
 	 */
-	function createDerived<D>(getter: () => D, equals: Equals<D> = Object.is) {
+	function createDerived<D>(getter: () => D) {
 		return {
 			get current(): D {
 				return getter();
@@ -166,7 +138,7 @@ export function createSubscribers<T>(
 				let last = untrack(() => getter());
 				const handler: Subscriber<T> = () => {
 					const next = getter();
-					if (equals(last, next)) return;
+					if (Object.is(last, next)) return;
 					last = next;
 					fn(next);
 				};
@@ -197,7 +169,7 @@ interface Store<T> {
 	subscribe: (fn: Subscriber<T>) => Unsubscribe;
 	update: (fn: (s: T) => T) => void;
 	set: (value: T) => void;
-	createDerived: <D>(getter: (s: T) => D, equals?: Equals<D>) => {
+	createDerived: <D>(getter: (s: T) => D) => {
 		readonly current: D;
 		subscribe: (fn: Subscriber<D>) => Unsubscribe;
 	};
@@ -240,8 +212,8 @@ export function createStore<T>(initial: T): Store<T> {
 		(v) => { state = v; }
 	);
 
-	function createDerived<D>(getter: (s: T) => D, equals?: Equals<D>) {
-		return createDerivedInternal(() => getter(state), equals);
+	function createDerived<D>(getter: (s: T) => D) {
+		return createDerivedInternal(() => getter(state));
 	}
 
 	return {

@@ -168,27 +168,3 @@ export async function continueGeneration(
 	}
 	return api.post<GenerationResponse>('/generate/continue', body);
 }
-
-/**
- * Generate a profile configuration directly (no clarification)
- * Legacy function for backward compatibility
- */
-export async function generateProfileDirect(description: string, model?: string): Promise<AgentExport> {
-	const body: GenerateProfileRequest = { description };
-	if (model) {
-		body.model = model;
-	}
-	return api.post<AgentExport>('/generate/profile/direct', body);
-}
-
-/**
- * Generate a subagent configuration directly (no clarification)
- * Legacy function for backward compatibility
- */
-export async function generateSubagentDirect(description: string, model?: string): Promise<SubagentExport> {
-	const body: GenerateSubagentRequest = { description };
-	if (model) {
-		body.model = model;
-	}
-	return api.post<SubagentExport>('/generate/subagent/direct', body);
-}

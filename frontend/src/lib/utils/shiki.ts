@@ -299,11 +299,6 @@ function cacheSet(key: string, value: string) {
 	}
 }
 
-/** Test hook — drops every cached entry. */
-export function clearHighlightCache() {
-	_cache.clear();
-}
-
 /**
  * Highlight `code` as `lang`, returning the inner HTML of the `<code>` element
  * (spans only — the caller owns the `<pre>`/`<code>` wrapper and its chrome).
