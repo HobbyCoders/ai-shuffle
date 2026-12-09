@@ -203,7 +203,10 @@ def _classify_app_config(name: str) -> str:
     return "write"
 
 
-APP_CONFIG_RISK_MAP: Mapping[str, str] = {
+# Per operation, keyed by the old tool names (the hidden aliases still carry
+# them). The merged tools (one per resource, ``app.mcp.tool_aliases``) take
+# each action's risk from its old tool: ``_APP_CONFIG_ACTION_RISK``.
+_APP_CONFIG_OPERATION_RISK: Mapping[str, str] = {
     name: _classify_app_config(name)
     for name in (
         "getConfigCapabilities", "listHooks", "getHook", "createHook",
@@ -219,6 +222,47 @@ APP_CONFIG_RISK_MAP: Mapping[str, str] = {
         "listSubagents", "getSubagent", "createSubagent", "updateSubagent",
         "deleteSubagent",
     )
+}
+
+_RISK_RANK = {"safe": 0, "write": 1, "destructive": 2}
+
+
+def _app_config_action_risk(tool: str, data: dict) -> str:
+    """One merged app-config call's risk: its action's old tool's, exactly.
+
+    An unknown action is the tool's ceiling; the tool refuses it anyway.
+    """
+    from fluid.tools import aliases
+
+    alias = aliases.action_alias(f"mcp__app-config__{tool}", data)
+    if alias is None:
+        return APP_CONFIG_RISK_MAP.get(tool, "write")
+    old = alias.legacy.rpartition("__")[2]
+    return _APP_CONFIG_OPERATION_RISK.get(old, "write")
+
+
+def _app_config_merged_risks() -> dict[str, str]:
+    from app.mcp.tool_aliases import APP_CONFIG_MERGES
+
+    out: dict[str, str] = {}
+    for tool, actions in APP_CONFIG_MERGES.items():
+        risks = [
+            _APP_CONFIG_OPERATION_RISK.get(old if isinstance(old, str) else old[0], "write")
+            for old in actions.values()
+        ]
+        # The static risk is the ceiling a per-call class can only lower.
+        out[tool] = max(risks, key=lambda r: _RISK_RANK[r])
+    return out
+
+
+APP_CONFIG_RISK_MAP: Mapping[str, str] = {
+    **_APP_CONFIG_OPERATION_RISK,
+    **_app_config_merged_risks(),
+}
+
+APP_CONFIG_RISK_CLASSIFIERS: Mapping[str, Callable[[dict], str]] = {
+    tool: (lambda data, tool=tool: _app_config_action_risk(tool, data))
+    for tool in _app_config_merged_risks()
 }
 
 AI_TOOLS_RISK_MAP: Mapping[str, str] = {
@@ -266,6 +310,12 @@ SERVER_RISK_MAPS: Mapping[str, Mapping[str, str]] = {
         # Asked on the Vault card in every permission mode.
         "ChatCopySecret": "safe",
     },
+}
+
+# Per-call risk for tools whose actions differ (``register_sdk_tools``).
+SERVER_RISK_CLASSIFIERS: Mapping[str, Mapping[str, Callable[[dict], str]]] = {
+    "builtins": BUILTINS_RISK_CLASSIFIERS,
+    "app-config": APP_CONFIG_RISK_CLASSIFIERS,
 }
 
 SERVER_DEFAULT_RISK: Mapping[str, str] = {
@@ -620,7 +670,7 @@ def register_recorded_sdk_servers(
             default_risk=SERVER_DEFAULT_RISK.get(name, "write"),
             defer=name in (defer_servers or ()),
             call_timeouts=call_timeouts,
-            risk_classifiers=BUILTINS_RISK_CLASSIFIERS if name == "builtins" else None,
+            risk_classifiers=SERVER_RISK_CLASSIFIERS.get(name),
         )
         registered.append(name)
     return registered

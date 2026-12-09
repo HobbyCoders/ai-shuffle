@@ -477,6 +477,8 @@ class ToolRegistry:
         own deadline (a synchronous subagent dispatch), which the registry's
         hang guard would otherwise cancel mid-run.
         """
+        from fluid.tools import aliases
+
         timeouts = dict(call_timeouts or {})
         for tool in server.tools:
             name = f"mcp__{server.name}__{tool.name}"
@@ -484,6 +486,9 @@ class ToolRegistry:
                 name=name, description=tool.description, input_schema=tool.input_schema,
                 risk=tool.risk, source="inproc",
                 classify_risk=getattr(tool, "classify_risk", None),
+                # A tool merged from several (one ``action`` per old tool):
+                # an "allow always" covers one action's old tool, not all.
+                session_scope=aliases.session_scope(name),
                 discoverable=getattr(tool, "discoverable", True),
             )
             self._entries[name] = _Entry(

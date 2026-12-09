@@ -705,18 +705,35 @@ def canonical(name: Any) -> str:
 
 
 def declared(name: Any) -> bool:
-    """Whether ``name`` has a declared level (tests guard the built-ins)."""
-    return canonical(name) in TOOL_LEVELS
+    """Whether ``name`` has a declared level (tests guard the built-ins).
+
+    A tool merged from several (``app.mcp.tool_aliases``) is declared when
+    every old tool it replaces is: each action is rated as its old tool.
+    """
+    from app.mcp.tool_aliases import aliases
+
+    key = canonical(name)
+    if key in TOOL_LEVELS:
+        return True
+    old = aliases.legacy_of(key)
+    return bool(old) and all(n in TOOL_LEVELS for n in old)
 
 
 def level(name: Any, tool_input: Any, scope: Scope, *, spec_risk: Optional[str] = None) -> str:
     """``low`` or ``high`` for one call in an assistant session.
 
     ``spec_risk`` is accepted for caller compatibility, but cannot lower the
-    cell-content rating. Never raises: a rule that fails answers high.
+    cell-content rating. Never raises: a rule that fails answers high. A call
+    of a merged tool is rated as the old tool of its action, with that tool's
+    input; an unknown action is high.
     """
+    from app.mcp.tool_aliases import aliases
+
     key = canonical(name)
     data = tool_input if isinstance(tool_input, Mapping) else {}
+    legacy = aliases.to_legacy(key, data)
+    if legacy is not None:
+        key, data = legacy
     try:
         if key == "run_python":
             return _python_level(data.get("code"), scope)
