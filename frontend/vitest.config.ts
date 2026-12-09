@@ -55,6 +55,8 @@ export default defineConfig({
 				'src/**/*.d.ts',
 				'src/**/*.test.ts',
 				'src/**/*.spec.ts',
+				'src/lib/test-stubs/composer-range.ts',
+				'src/lib/test-stubs/composer-fetch.ts',
 				'.svelte-kit/',
 				'build/'
 			]
