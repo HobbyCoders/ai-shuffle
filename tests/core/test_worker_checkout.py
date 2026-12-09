@@ -52,6 +52,9 @@ def test_python_and_frontend_receipt_uses_local_checkout_without_copying(repo):
     assert not (Path(checkout.path) / "frontend" / "node_modules").exists()
     receipt = json.loads(checkout.instructions().splitlines()[1])
     assert receipt["runtime"]["python"] == str(interpreter)
+    # Setup may build a checkout-local venv with the branch's own
+    # dependencies; once it has, that venv wins over the recorded one.
+    assert "once setup completes, prefer the checkout-local venv" in checkout.instructions()
 
 
 def test_setup_spawn_failure_reports_status_without_leaking_command(repo, monkeypatch):

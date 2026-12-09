@@ -2711,8 +2711,16 @@ def make_fluid_dispatcher(
     return _dispatch
 
 
-def subagent_system_prompt(session_id: Optional[str], *, task_available: bool = True) -> Optional[str]:
-    """Return the model-facing role block for a Task-created worker."""
+def subagent_system_prompt(
+    session_id: Optional[str], *, task_available: bool = True,
+    background_block: bool = False,
+) -> Optional[str]:
+    """Return the model-facing role block for a Task-created worker.
+
+    ``background_block`` says the same prompt carries "# Background work",
+    which states the park, wake and no-poll rules; the role then keeps only
+    the worker's own final-report rule.
+    """
     if not session_id or not _is_worker_session(session_id):
         return None
     from app.core.config import settings
@@ -2732,8 +2740,16 @@ def subagent_system_prompt(session_id: Optional[str], *, task_available: bool = 
             "delegate further."
         )
     # The checkout rules live here once: the host's checkout receipt
-    # (WorkerCheckout.instructions) carries only what is specific to it, and
-    # the "# Background work" block the worker also gets states the park rule.
+    # (WorkerCheckout.instructions) carries only what is specific to it.
+    report_rule = (
+        "An ended worker with uncollected background work has failed; never "
+        "report 'X is running; I will report later'.\n"
+    )
+    background = report_rule if background_block else (
+        "While background tests or builds run, end the turn (their completion "
+        "resumes you; do not poll), but parking is not your final report: "
+        "collect and inspect every completion first. " + report_rule
+    )
     return (
         "# Subagent context\n"
         "You are a subagent, not the main agent. The first user message is your "
@@ -2742,12 +2758,8 @@ def subagent_system_prompt(session_id: Optional[str], *, task_available: bool = 
         "ask the owner to repeat scope changes or relayed decisions. Stay in "
         "scope and verify the result; do not start a conversation with the user "
         "or take unrelated side work.\n"
-        "While background tests or builds run, end the turn (their completion "
-        "resumes you; do not poll), but parking is not your final report: "
-        "collect and inspect every completion first; an ended worker with "
-        "uncollected work has failed. Never report 'X is running; I will report "
-        "later'.\n"
-        "Top-level session orchestration is unavailable to workers: use your "
+        + background
+        + "Top-level session orchestration is unavailable to workers: use your "
         "parent-report channel when exposed, otherwise put the result or blocker "
         "in your final response; do not rediscover or bypass a denied top-level "
         "scope.\n"

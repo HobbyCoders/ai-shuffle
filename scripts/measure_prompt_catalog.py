@@ -22,12 +22,14 @@ sys.path[:0] = [str(ROOT), str(ROOT / "fluid")]
 
 
 def compile_fixture(*, native=True, environment_text=None, leg=None, disallowed_tools=None,
-                    full_system=False):
+                    full_system=False, worker=False, workspace_card=None):
     """Compile the fixed owner fixture on one engine path.
 
     ``leg`` ("native", "claude", "antigravity") overrides ``native``;
     ``full_system`` sends the base as the profile's whole system prompt
-    instead of a preset-shape append; ``disallowed_tools`` is the deny list.
+    instead of a preset-shape append; ``disallowed_tools`` is the deny list;
+    ``worker`` compiles the same surface as a Task worker (role block added);
+    ``workspace_card`` is the session's "# Workspace facts" text.
     Presence tests (tests/core/test_prompt_plan.py) vary these; the budget
     measures the defaults.
     """
@@ -57,7 +59,8 @@ def compile_fixture(*, native=True, environment_text=None, leg=None, disallowed_
             "app.core.agent_provider_models.task_worker_property": None,
             "app.core.subagent_default.effective": SimpleNamespace(model="sonnet"),
             "app.core.model_override.owner_memories": [],
-            "app.core.task_dispatch._is_worker_session": False,
+            "app.core.task_dispatch._is_worker_session": worker,
+            "app.core.task_dispatch.caller_chain": ("root", "root", 1),
             "app.mcp.builtin_tools._discover_agent_registry": {},
             "fluid.context.agents.discover_agents": [],
             "fluid.context.compiler.build_instruction_blocks": [],
@@ -120,20 +123,22 @@ def compile_fixture(*, native=True, environment_text=None, leg=None, disallowed_
         system, append = (base, None) if full_system else (None, base)
         if native:
             compiled = ha.HarnessAdapter._compile_prompt_sections(
-                base, None, options, code_mode=True, codemode=codemode, registry=registry)
+                base, None, options, code_mode=True, codemode=codemode, registry=registry,
+                workspace_card=workspace_card)
         elif leg == "antigravity":
             # ``agy acp`` takes only an append: the profile text, then the app's.
-            appended = ha._delegated_append_text(append, options, registry)
+            appended = ha._delegated_append_text(append, options, registry,
+                                                 workspace_card=workspace_card)
             compiled = SimpleNamespace(
                 text="\n\n".join(part for part in (system, appended) if part))
         elif full_system:
             compiled = SimpleNamespace(text=ha.HarnessAdapter._compile_prompt(
-                system, None, options, registry=registry))
+                system, None, options, registry=registry, workspace_card=workspace_card))
         else:
             # The claude CLI's --system-prompt for a preset-shape profile (no
             # base; its append rides as a block): the actual host compile path.
             compiled = SimpleNamespace(text=ha.HarnessAdapter._compile_prompt(
-                None, base, options, registry=registry))
+                None, base, options, registry=registry, workspace_card=workspace_card))
         assert compiled is not None and compiled.text, "Prompt compilation failed"
         db_guard.assert_not_called()
         full = ha._code_mode_tool_sections(codemode, deferred=frozenset(), registry=registry)
@@ -148,7 +153,9 @@ def measure_worker_sections():
     with patch.object(task_dispatch, "_is_worker_session", return_value=True), \
          patch.object(task_dispatch, "caller_chain", return_value=("root", "root", 1)), \
          patch.object(settings, "task_tool_max_depth", 5):
-        role = task_dispatch.subagent_system_prompt("fixture")
+        # The owner fixture's surface has Task and Monitor, so its prompt
+        # carries "# Background work" and the role omits the park fallback.
+        role = task_dispatch.subagent_system_prompt("fixture", background_block=True)
     receipt = WorkerCheckout("/fixture/worker", "chore/fixture", "0" * 40,
                              "fixture-project", "main").instructions()
     return {"subagent_role": len(role), "checkout_receipt": len(receipt)}

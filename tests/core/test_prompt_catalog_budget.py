@@ -8,8 +8,8 @@ import pytest
 from scripts.measure_prompt_catalog import compile_fixture, measure
 
 
-def _system_text(native):
-    compiled, _, _ = compile_fixture(native=native)
+def _system_text(native, **fixture):
+    compiled, _, _ = compile_fixture(native=native, **fixture)
     return ("\n\n".join(s.text for s in compiled.sections if s.kind != "tools")
             if native else compiled.text)
 
@@ -17,11 +17,12 @@ def _system_text(native):
 # Harness prompt sections, measured by scripts/measure_prompt_catalog.py on
 # its fixed owner/code fixture. Tightened in Dec 2026 from native 24,115 /
 # delegated 21,874 system chars and 2,712 + 1,240 worker chars; each ceiling is
-# the tightened size plus a small allowance. Raise one only for a rule that
-# changes behaviour, and say which in the PR; tool-side numbers are budgeted
-# separately.
-SYSTEM_CEILINGS = {True: 21_400, False: 19_900}
-WORKER_CEILINGS = {"subagent_role": 2_350, "checkout_receipt": 800}
+# the tightened size (native 21,318 / delegated 19,664; role 2,088 with
+# "# Background work" present, receipt 735) plus a small allowance. Raise one
+# only for a rule that changes behaviour, and say which in the PR; tool-side
+# numbers are budgeted separately.
+SYSTEM_CEILINGS = {True: 21_500, False: 19_900}
+WORKER_CEILINGS = {"subagent_role": 2_200, "checkout_receipt": 800}
 
 
 @pytest.mark.parametrize("native", [True, False], ids=["native", "delegated"])
@@ -32,15 +33,28 @@ def test_harness_sections_stay_within_budget(native):
         assert result["worker_sections"][name] <= ceiling, (name, result["worker_sections"])
 
 
+@pytest.mark.parametrize("worker", [False, True], ids=["owner", "worker"])
 @pytest.mark.parametrize("native", [True, False], ids=["native", "delegated"])
-def test_harness_prompt_states_each_rule_once(native):
+def test_harness_prompt_states_each_rule_once(native, worker):
     """A rule restated in a second section is paid for on every model call.
 
     Clauses (split at sentence and clause ends) of 40+ characters must not
     repeat anywhere in the compiled system text; keep a shared rule in the one
-    section where a model would look for it.
+    section where a model would look for it. The worker prompt (same surface
+    plus the Task role block) is checked too.
     """
-    system = _system_text(native)
+    system = _system_text(native, worker=worker)
+    if worker:
+        assert "# Subagent context" in system
+    # Paraphrased repeats the clause check cannot see: the park/no-poll rule
+    # and the rendered-UI rule each appear once.
+    from app.core.agent_provider_models import UI_RENDER_CHECK_RULE
+    from fluid.tools.fragments import END_TURN_ON_BACKGROUND
+
+    assert system.count(END_TURN_ON_BACKGROUND) == 1
+    assert "end the turn (their completion resumes you" not in system
+    assert system.count("Check rendered UI") <= 1
+    assert system.count(UI_RENDER_CHECK_RULE) <= 1
     paragraphs = [p.strip() for p in system.split("\n\n") if p.strip()]
     assert len(paragraphs) == len(set(paragraphs))
     clauses = collections.Counter(
@@ -89,3 +103,91 @@ def test_vault_guidance_has_one_owner(native):
     ):
         assert rule in request, rule
         assert rule not in system, rule
+
+
+def test_worker_role_keeps_park_rule_only_without_background_block():
+    """The role states parking only where "# Background work" is absent; the
+    worker's own final-report rule rides either way."""
+    from unittest.mock import patch
+
+    from app.core import task_dispatch
+
+    with patch.object(task_dispatch, "_is_worker_session", return_value=True), \
+         patch.object(task_dispatch, "caller_chain", return_value=("root", "root", 1)):
+        fallback = task_dispatch.subagent_system_prompt("w", task_available=False)
+        lean = task_dispatch.subagent_system_prompt("w", background_block=True)
+    for role in (fallback, lean):
+        assert "never report 'X is running; I will report later'" in role
+        assert "An ended worker with uncollected background work has failed" in role
+    assert "end the turn (their completion resumes you; do not poll)" in fallback
+    assert "parking is not your final report" in fallback
+    assert "end the turn" not in lean and "poll" not in lean
+
+
+_BROWSER_TOOLS = ("browser_navigate", "browser_snapshot", "browser_eval",
+                  "browser_act", "browser_screenshot", "browser_resize")
+
+
+@pytest.mark.parametrize(("lane", "edit", "fallback"), [
+    ("code", False, True),    # browser + Bash, neither Edit nor Write
+    ("chat", True, True),     # another lane: no "# Verification" at all
+    ("code", True, False),    # "# Verification" carries the rule
+])
+def test_rendered_ui_rule_reaches_every_browser_session_once(lane, edit, fallback):
+    """A browser-capable session is told to render-check UI changes whether
+    or not it compiles "# Verification", and never twice."""
+    from app.core.agent_provider_models import UI_RENDER_CHECK_RULE
+    from app.core.provider import harness_adapter as ha
+    from app.core.provider.types import SessionOptions
+
+    permitted = frozenset({"Bash", "Read", "Task", "Monitor",
+                           *(f"mcp__browser__{t}" for t in _BROWSER_TOOLS),
+                           *(("Edit", "Write") if edit else ())})
+    options = SessionOptions(model="fake", cwd="/fixture",
+                             extra={"automatic_workflows": True, "session_mode": lane})
+    workflow = "\n\n".join(ha._workflow_prompt_blocks(options, permitted))
+    applies = ha._verification_applies(options, native=True, permitted=permitted)
+    assert applies is not fallback
+    verification = ha._verification_section(permitted) if applies else ""
+    assert ("# Verifying a UI change" in workflow) is fallback
+    assert (workflow + verification).count(UI_RENDER_CHECK_RULE) == 1
+    # Without the browser there is nothing to render-check in.
+    no_browser = frozenset(n for n in permitted if not n.startswith("mcp__browser__"))
+    assert UI_RENDER_CHECK_RULE not in "\n\n".join(
+        ha._workflow_prompt_blocks(options, no_browser))
+
+
+@pytest.mark.parametrize("leg", ["native", "claude", "antigravity"])
+def test_branch_preview_recipe_survives_a_card_without_it(tmp_path, leg):
+    """A session rooted below an AI Shuffle checkout gets a "# Workspace
+    facts" card without the branch-preview recipe; "# Verification" then keeps
+    its short stamp-and-isolate copy. A card that has the recipe owns it."""
+    from app.core.environment import workspace_facts_card
+    from app.core.provider import harness_adapter as ha
+
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "preview.py").write_text("")
+    (tmp_path / "fluid").mkdir()
+    (tmp_path / "frontend").mkdir()
+    root_card = workspace_facts_card(str(tmp_path), browser_host="192.168.1.20")
+    sub_card = workspace_facts_card(str(tmp_path / "frontend"), browser_host="192.168.1.20")
+    assert "python -m app.preview stamp" in root_card
+    assert "python -m app.preview stamp" not in sub_card
+
+    def compiled(card):
+        result, _, _ = compile_fixture(leg=leg, workspace_card=card)
+        return (result.text if leg != "native" else
+                "\n\n".join(s.text for s in result.sections if s.kind != "tools"))
+
+    for card in (None, sub_card):
+        text = compiled(card)
+        assert "# Verification" in text
+        # The fixture serves the browser natively only; without it the whole
+        # browser paragraph (recipe included) gives way to the gap rule.
+        assert ("Budget, per changed surface" in text) is (leg == "native")
+        if leg == "native":
+            assert ha.BRANCH_PREVIEW_RECIPE in text
+            assert "AI_SHUFFLE_PREVIEW=1" in text
+    text = compiled(root_card)
+    assert ha.BRANCH_PREVIEW_RECIPE not in text
+    assert text.count("python -m app.preview stamp") == 1

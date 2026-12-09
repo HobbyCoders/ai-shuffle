@@ -978,20 +978,30 @@ def file_subagent_targets(
 # Every session waits for the user to authorize subagents.
 DELEGATE_WHEN_AUTHORIZED = "Delegate only when the user authorizes subagents. "
 
+# The rendered-UI rule, written once. "# Verification" carries it in its
+# browser paragraph; a browser-capable session without that section (another
+# lane, or no Edit/Write) gets it as "# Verifying a UI change" instead.
+UI_RENDER_CHECK_RULE = (
+    "Check rendered UI (frontend/, .svelte, .css, viewport meta) in the "
+    "browser at each affected viewport before the PR, not with unit tests alone."
+)
+
 
 def parent_subagent_guidance(
     *, task_available: bool = True, swarm_available: bool = True,
     monitor_available: bool = True, browser_available: bool = True,
+    verification_present: bool = False,
 ) -> str:
-    """Describe only workflows exposed by this session's effective surface."""
+    """Describe only workflows exposed by this session's effective surface.
+
+    ``verification_present`` says the compiled prompt also carries
+    "# Verification", which already states the rendered-UI rule.
+    """
     from fluid.tools.fragments import (
         DELEGATION_SIZING_BRIEF, END_TURN_ON_BACKGROUND, SUBAGENT_WORKTREE_BRIEF,
         SWARM_ROUTING_BRIEF,
     )
 
-    # ``browser_available`` is accepted for callers but renders nothing: the
-    # rendered-UI rule lives once, in the code lane's "# Verification"
-    # section, whose browser part is present exactly when the tools are.
     parts = []
     if task_available:
         parts.append(
@@ -1024,4 +1034,6 @@ def parent_subagent_guidance(
             "subagents included; inspect it before calling the work done "
             "(parking is not a final report)."
         )
+    if browser_available and not verification_present:
+        parts.append("# Verifying a UI change\n" + UI_RENDER_CHECK_RULE)
     return "\n\n".join(parts)

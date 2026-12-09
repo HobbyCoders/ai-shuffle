@@ -109,6 +109,7 @@ from app.core.guardrail_prompt import (
     GUARDRAIL_TOOL,
     guardrail_blocked_note,
 )
+from app.core.agent_provider_models import UI_RENDER_CHECK_RULE
 from app.core.provider.protocol import ProviderAdapter
 from app.core.provider.session_admission import SessionReplacedError, raw_engine_events
 from app.db.async_database import run_sync
@@ -6185,7 +6186,11 @@ class HarnessAdapter(ProviderAdapter):
                 permitted = _wired_tool_names(registry, permitted, wired)
             if native or registry is None:
                 workflow_blocks = guarded(
-                    "workflow", lambda: _workflow_prompt_blocks(options, permitted), [],
+                    "workflow", lambda: _workflow_prompt_blocks(
+                        options, permitted, verification=_verification_applies(
+                            options, native=native, permitted=permitted,
+                        ),
+                    ), [],
                 )
                 task_offered = permitted is None or "Task" in permitted
             else:
@@ -6195,6 +6200,7 @@ class HarnessAdapter(ProviderAdapter):
                     options, _delegated_permitted_names(options, registry),
                     swarm_available=offered("Swarm"), task_available=task_offered,
                     monitor_available=offered("Monitor"),
+                    verification=_verification_applies(options, native=False),
                 ), [])
             # ``memories_dir=None``, always: the continual learner's
             # ``# Memory`` snapshot no longer belongs to the system prompt.
@@ -6297,7 +6303,7 @@ class HarnessAdapter(ProviderAdapter):
                 options, leg="native" if native else "claude",
                 permitted=permitted, registry=registry,
                 commit_attribution=commit_attribution,
-                external_servers=external_servers,
+                external_servers=external_servers, workspace_card=workspace_card,
             ), []):
                 sections.append(PromptSection(kind="extra", text=block))
             if code_mode:
@@ -6817,6 +6823,7 @@ def _workflow_prompt_blocks(
     swarm_available: Optional[bool] = None,
     task_available: Optional[bool] = None,
     monitor_available: Optional[bool] = None,
+    verification: Optional[bool] = None,
 ) -> List[str]:
     """App-owned additions, generated from the same final manifest as schemas.
 
@@ -6825,7 +6832,9 @@ def _workflow_prompt_blocks(
     surface, while delegated compilation supplies its CLI permission surface.
     ``permitted=None`` means every tool is available. The keyword overrides,
     when given, replace that inference for one tool: the delegated leg decides
-    Swarm, Task and Monitor from what its bridge serves.
+    Swarm, Task and Monitor from what its bridge serves. ``verification``
+    says whether the same compile carries "# Verification" (None: the native
+    gate over ``permitted``, see ``_verification_applies``).
     """
     extra = getattr(options, "extra", None) or {}
     if not extra.get("automatic_workflows", False):
@@ -6850,9 +6859,15 @@ def _workflow_prompt_blocks(
             "browser_navigate", "browser_snapshot", "browser_eval", "browser_act",
             "browser_screenshot", "browser_resize",
         )),
+        verification_present=(
+            _verification_applies(options, native=True, permitted=permitted)
+            if verification is None else verification
+        ),
     )
     worker = subagent_system_prompt(
-        extra.get("app_session_id"), task_available=available("Task")
+        extra.get("app_session_id"), task_available=available("Task"),
+        # parent_subagent_guidance's "# Background work" has the same gate.
+        background_block=available("Task") or available("Monitor"),
     )
     return [text for text in (parent, worker) if text]
 
@@ -8778,10 +8793,22 @@ cannot start without a config value, say so.
 # surfaces; temp fixtures inside the typechecked tree; "562 tests passed" in a
 # PR body for a feature that never worked. Fixed text, so the prefix stays
 # cache-stable.
-# The rendered-UI rule (formerly its own "# Verifying a UI change" section)
-# sits in the browser paragraph, so it goes wherever the browser tools do.
-# The "# Workspace facts" card carries the addresses, the preview link and
-# the branch-preview recipe; this block points there instead of restating them.
+# The rendered-UI rule (UI_RENDER_CHECK_RULE, written once) sits in the
+# browser paragraph, so it goes wherever the browser tools do; a
+# browser-capable session without this section gets it from the workflow
+# blocks instead (parent_subagent_guidance).
+# Session addresses, tokens and the preview link stay in the "# Workspace
+# facts" card. The short branch-preview recipe stays here unless that card
+# already carries the full one (_verification_section's ``card``): a session
+# rooted below the checkout gets a card without it.
+BRANCH_PREVIEW_RECIPE = (
+    "; for a branch build, build the frontend, run `python -m app.preview "
+    "stamp` and start an isolated AI_SHUFFLE_PREVIEW=1 instance "
+    "(preview-branch skill)"
+)
+# What a card that already carries the full recipe contains
+# (environment._shuffle_facts' "Branch UI preview" fact).
+_CARD_PREVIEW_MARKER = "python -m app.preview stamp"
 VERIFICATION_BLOCK = """# Verification
 A change the user will see is verified only when you watched it work in the \
 running app: a real session, the real UI, driven through the browser tools. \
@@ -8794,10 +8821,9 @@ Budget, per changed surface: one browser_navigate and one browser_snapshot \
 (filter="interactive" or scope_ref after the first full one), browser_eval to \
 read state, browser_act only for the interaction the change is about, \
 browser_screenshot only when layout or rendering IS the claim; never \
-re-snapshot an unchanged page. Check rendered UI (frontend/, .svelte, .css, \
-viewport meta) at each affected viewport before the PR. Reach the UI as \
-"# Workspace facts" says (servers bound to 0.0.0.0; this app's UI once, at its \
-preview-access URL; branch builds: preview-branch skill); never hand-roll a \
+re-snapshot an unchanged page. """ + UI_RENDER_CHECK_RULE + """ Reach the UI \
+as "# Workspace facts" says (servers bound to 0.0.0.0; this app's UI once, at \
+its preview-access URL)""" + BRANCH_PREVIEW_RECIPE + """; never hand-roll a \
 server or mount components by hand in browser_eval.
 
 An ops or performance question needs a measurement (GetAppLogs, GetAppErrors, \
@@ -8812,14 +8838,39 @@ it applies to. Keep scratch fixtures and temp servers out of the typechecked \
 and tested tree, and delete them before handing the work back."""
 
 
-def _verification_section(tools: Optional[frozenset[str]] = None) -> str:
-    """Unavailable browser access is a verification gap, never an escape hatch."""
+def _verification_applies(
+    options: SessionOptions, *, native: bool, permitted: Optional[frozenset] = None,
+) -> bool:
+    """Whether "# Verification" is compiled: code lane, an agent that can edit.
+
+    The one gate for every leg, and for the workflow blocks that must know
+    whether the section (and its rendered-UI rule) is present. ``permitted``
+    is the native surface; the delegated legs read their own CLI predicate.
+    """
+    if _session_mode(options) != "code":
+        return False
+    if native:
+        return permitted is None or bool({"Edit", "Write"} & set(permitted))
+    permit = _delegated_tool_predicate(options)
+    return permit is None or permit("Edit") or permit("Write")
+
+
+def _verification_section(
+    tools: Optional[frozenset[str]] = None, card: Optional[str] = None,
+) -> str:
+    """Unavailable browser access is a verification gap, never an escape hatch.
+
+    ``card`` is the session's "# Workspace facts" text; when it already holds
+    the full branch-preview recipe, the short copy here is dropped.
+    """
     browser_tools = {
         "browser_navigate", "browser_snapshot", "browser_eval", "browser_act",
         "browser_screenshot", "browser_resize",
     }
     leaves = {name.rsplit("__", 1)[-1] for name in tools} if tools is not None else None
     if leaves is None or browser_tools <= leaves:
+        if card and _CARD_PREVIEW_MARKER in card:
+            return VERIFICATION_BLOCK.replace(BRANCH_PREVIEW_RECIPE, "", 1)
         return VERIFICATION_BLOCK
     start = VERIFICATION_BLOCK.index("Budget, per changed surface:")
     end = VERIFICATION_BLOCK.index("An ops or performance question")
@@ -9236,6 +9287,7 @@ def _antigravity_guidance_blocks(
     commit_attribution: bool = True,
     host_servers: Any = (),
     plan: Optional[PromptPlan] = None,
+    workspace_card: Optional[str] = None,
 ) -> List[str]:
     """App rules for an agent that keeps its own system prompt and tools.
 
@@ -9312,17 +9364,19 @@ def _antigravity_guidance_blocks(
         permits("Bash") or permits("PowerShell") or offered("Monitor")
     ):
         blocks.append("# Worktree safety\n" + WORKTREE_REMOVAL_RULE)
-    if _session_mode(options) == "code" and (permits("Edit") or permits("Write")):
-        blocks.append(_delegated_verification(options, "antigravity", registry, host_servers))
+    if _verification_applies(options, native=False):
+        blocks.append(_delegated_verification(
+            options, "antigravity", registry, host_servers, card=workspace_card,
+        ))
     return blocks
 
 
 def _delegated_verification(
     options: SessionOptions, leg: str, registry: Any, host_servers: Any,
-    external_servers: Optional[Dict[str, Any]] = None,
+    external_servers: Optional[Dict[str, Any]] = None, *, card: Optional[str] = None,
 ) -> str:
     prefix = _delegated_browser_prefix(options, leg, registry, host_servers, external_servers)
-    text = _verification_section(None if prefix is not None else frozenset())
+    text = _verification_section(None if prefix is not None else frozenset(), card=card)
     if prefix:
         text = re.sub(
             r"(?<!\w)(" + "|".join(_VERIFICATION_BROWSER_TOOLS) + r")\b",
@@ -9345,6 +9399,7 @@ def _app_guidance_blocks(
     commit_attribution: bool = True,
     host_servers: Any = (),
     external_servers: Optional[Dict[str, Any]] = None,
+    workspace_card: Optional[str] = None,
 ) -> List[str]:
     """App guidance for the paths that replace their base prompt.
 
@@ -9362,7 +9417,7 @@ def _app_guidance_blocks(
     if leg == "antigravity":
         return _antigravity_guidance_blocks(
             options, registry, commit_attribution=commit_attribution, host_servers=host_servers,
-            plan=plan,
+            plan=plan, workspace_card=workspace_card,
         )
     native = leg == "native"
     blocks: List[str] = []
@@ -9446,15 +9501,15 @@ def _app_guidance_blocks(
         # command-line tool would describe something a Bash-less agent
         # cannot call (``PromptPlan.shell``).
         blocks.append(GITHUB_BLOCK)
-    lane = (options.extra or {}).get("session_mode") or "code"
-    if lane == "code" and (permits("Edit") or permits("Write")):
+    if _verification_applies(options, native=native, permitted=permitted):
         # What "verified" has to mean (see VERIFICATION_BLOCK). Code lane only,
         # and only for an agent that can edit.
         if native:
-            blocks.append(_verification_section(permitted))
+            blocks.append(_verification_section(permitted, card=workspace_card))
         else:
             blocks.append(_delegated_verification(
                 options, leg, registry, host_servers, external_servers,
+                card=workspace_card,
             ))
     return blocks
 
@@ -9827,6 +9882,7 @@ def _delegated_append_text(
         options, _delegated_permitted_names(options, registry),
         swarm_available=offered("Swarm"), task_available=task_offered,
         monitor_available=offered("Monitor"),
+        verification=_verification_applies(options, native=False),
     ), []))
     for name, build in (
         ("instructions", _delegated_instructions_block), ("skills", _delegated_fluid_skills_block),
@@ -9837,6 +9893,7 @@ def _delegated_append_text(
     parts.extend(guarded("guidance", lambda: _app_guidance_blocks(
         options, leg="antigravity", registry=registry,
         commit_attribution=commit_attribution, host_servers=host_servers,
+        workspace_card=workspace_card,
     ), []))
     if degraded:
         logger.warning(
