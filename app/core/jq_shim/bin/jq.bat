@@ -5,15 +5,11 @@
 # python on Windows is often the Store stub), else python: for /f skips the
 # leading "|" of an empty variable. %* stays outside any parenthesised block,
 # where an unquoted ")" in a jq argument would end the block.
-import os, sys, types
+import os, sys
 sys.dont_write_bytecode = True
 root = os.path.realpath(__file__)
 for _ in range(5):
     root = os.path.dirname(root)  # bin, jq_shim, core, app, install root
-sys.path[:0] = [root, os.path.join(root, "fluid")]
-import fluid
-tools = sys.modules["fluid.tools"] = types.ModuleType("fluid.tools")
-tools.__path__ = [os.path.join(os.path.dirname(fluid.__file__), "tools")]
-from app.core.jq_shim.__main__ import _configure_console_encoding, main
-_configure_console_encoding()
-sys.exit(main())
+sys.path.insert(0, root)
+from app.core.jq_shim.launch import run
+run()

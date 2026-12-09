@@ -3,8 +3,7 @@
 # file belongs to, with nothing but a Python standard library, from any working
 # directory and without PYTHONPATH. find_real_jq skips files carrying that phrase.
 # JQ_SHIM_PYTHON is exported by the app (see _get_jq_shim_env) and points at
-# the backend's own interpreter, which can import fluid even where it is not
-# shipped beside app/ (the Docker image installs it into that interpreter only).
+# the backend's own interpreter; any other python3 works too (see launch.py).
 py="${JQ_SHIM_PYTHON:-}"
 self="${BASH_SOURCE[0]}"
 # On Windows (Git Bash / MSYS with a native Python), `python3` is typically a
@@ -23,19 +22,18 @@ case "${OSTYPE:-}" in
         self=$(cygpath -w "$self" 2>/dev/null || printf '%s' "$self")
         ;;
 esac
-# -I: nothing is imported from the working directory, PYTHONPATH or user site.
-# -I also ignores PYTHONDONTWRITEBYTECODE, so writing is switched off here: an
-# installed tree gets no new files. The fluid.tools stub skips that package's
-# __init__ (asyncio and the tool registry): the shim needs only child_env.py.
-exec "${py:-python3}" -I -c 'import os, sys, types
+# python -c puts the working directory ("") first on sys.path: drop it before
+# any import, so its modules cannot shadow the shim's. PYTHON* settings
+# (PYTHONIOENCODING, PYTHONUTF8, PYTHONPATH) apply as for any script. Bytecode
+# writing is off so an installed tree gets no new files.
+exec "${py:-python3}" -c 'import sys
+if sys.path and sys.path[0] == "":
+    del sys.path[0]
 sys.dont_write_bytecode = True
+import os
 root = os.path.realpath(sys.argv.pop(1))
 for _ in range(5):
     root = os.path.dirname(root)  # bin, jq_shim, core, app, install root
-sys.path[:0] = [root, os.path.join(root, "fluid")]
-import fluid
-tools = sys.modules["fluid.tools"] = types.ModuleType("fluid.tools")
-tools.__path__ = [os.path.join(os.path.dirname(fluid.__file__), "tools")]
-from app.core.jq_shim.__main__ import _configure_console_encoding, main
-_configure_console_encoding()
-sys.exit(main())' "$self" "$@"
+sys.path.insert(0, root)
+from app.core.jq_shim.launch import run
+run()' "$self" "$@"
