@@ -8,7 +8,7 @@ import logging
 
 import pytest
 
-from app.core import provider_agent_supervisor, remote_task, scoped_remote_stop, swarm, turn_scheduler
+from app.core import provider_agent_supervisor, remote_task, scoped_remote_stop, swarm
 from app.core.provider_agent_feed import reset_feed_groups
 from app.core.query_session_lifecycle import stop_all_background_tasks, stop_session_task
 from app.core.task_registry import task_registry
@@ -18,14 +18,7 @@ from tests.core.network.harness import converge, join
 from tests.core.network.test_remote_task_control import (
     UNRAID_URL, all_turns, finish_child, network, started_child, wakes,
 )
-
-
-@pytest.fixture
-def kicks(monkeypatch):
-    seen = []
-    monkeypatch.setattr(turn_scheduler, "kick", seen.append)
-    monkeypatch.setattr(turn_scheduler, "_kick_after_batch_window", lambda sid: None)
-    return seen
+from tests.core.network.test_remote_task_control import kicks  # noqa: F401
 
 
 @pytest.fixture(autouse=True)

@@ -25,15 +25,8 @@ from tests.core.network.harness import converge
 from tests.core.network.test_remote_task_control import (
     UNRAID_URL, all_turns, dispatch, finish_child, network, started_child, wakes,
 )
+from tests.core.network.test_remote_task_control import kicks  # noqa: F401
 from tests.core.network.test_transport import ServedBy
-
-
-@pytest.fixture
-def kicks(monkeypatch):
-    seen = []
-    monkeypatch.setattr(turn_scheduler, "kick", seen.append)
-    monkeypatch.setattr(turn_scheduler, "_kick_after_batch_window", lambda sid: None)
-    return seen
 
 
 @pytest.fixture(autouse=True)

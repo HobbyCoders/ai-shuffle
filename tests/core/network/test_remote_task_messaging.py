@@ -18,16 +18,9 @@ from app.network import control
 from tests.core.network.test_remote_task_control import (
     UNRAID_URL, WINDOWS_URL, all_turns, finish_child, network, started_child, wakes,
 )
+from tests.core.network.test_remote_task_control import kicks  # noqa: F401
 
 MESSAGE_PATH = ("POST", "/api/v1/network/peer/control/task-message")
-
-
-@pytest.fixture
-def kicks(monkeypatch):
-    seen = []
-    monkeypatch.setattr(turn_scheduler, "kick", seen.append)
-    monkeypatch.setattr(turn_scheduler, "_kick_after_batch_window", lambda sid: None)
-    return seen
 
 
 @pytest.fixture(autouse=True)
