@@ -9,12 +9,15 @@ error flags, token counts and the LENGTH of each tool input and result.
 
 It prints counts and sizes only. It never prints or writes tool inputs, tool
 outputs, prompts, titles or any other session content, so its output is safe
-to paste into a PR or a report. Keep it that way: an export holds private
-conversation data and must never be committed.
+to paste into a PR or a report. Tool names are content too: a custom MCP
+server's name can carry a private project name, and a model can call a name
+it made up. Only public tool names (this app's own catalog, the Claude CLI's
+built-ins and the bundled browser server) are printed; every other name gets
+an anonymous label such as ``other-mcp-1``. Keep it that way: an export holds
+private conversation data and must never be committed.
 
-Columns: calls, sessions using the tool, errors, calls refused because the
-schema was not loaded ("noschema"), total result chars, share of all result
-chars, p50 / p90 / max result chars and p50 input chars.
+Columns: calls, sessions using the tool, errors, total result chars, share of
+all result chars, p50 / p90 / max result chars and p50 input chars.
 """
 from __future__ import annotations
 
@@ -22,9 +25,27 @@ import argparse
 import collections
 import json
 from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
 
 _PREFIXES = ("mcp__fluid_bundled__", "mcp__builtins__")
 _TOKEN_KEYS = ("input_tokens", "cache_read_tokens", "cache_creation_tokens")
+
+#: The Claude Code CLI's own tools, as a delegated session names them.
+CLAUDE_CLI_TOOLS = frozenset({
+    "Agent", "AskUserQuestion", "Bash", "BashOutput", "Edit", "EnterPlanMode",
+    "ExitPlanMode", "Glob", "Grep", "KillBash", "KillShell", "LS",
+    "ListMcpResourcesTool", "Monitor", "MultiEdit", "NotebookEdit", "NotebookRead",
+    "Read", "ReadMcpResourceTool", "Skill", "SlashCommand", "Task", "TaskCreate",
+    "TaskGet", "TaskList", "TaskOutput", "TaskStop", "TaskUpdate", "TodoWrite",
+    "ToolSearch", "WebFetch", "WebSearch", "Write",
+})
+#: The bundled browser MCP server (browser-mcp/src).
+BROWSER_TOOLS = frozenset(f"mcp__browser__browser_{name}" for name in (
+    "act", "batch", "console", "eval", "find", "navigate", "network", "read_text",
+    "record", "resize", "screenshot", "snapshot", "status", "tabs", "upload", "wait",
+))
 
 
 def short(name) -> str:
@@ -34,6 +55,45 @@ def short(name) -> str:
         if name.startswith(prefix):
             name = name[len(prefix):]
     return name
+
+
+def app_tool_names() -> frozenset:
+    """This app's own tool names on both engine legs (owner fixture), plus
+    every app builtin. Empty when the app cannot be imported here: then every
+    name outside the static lists is anonymised, never printed."""
+    sys.path[:0] = [str(ROOT), str(ROOT / "fluid")]
+    try:
+        from app.mcp.builtin_tools import get_builtin_tool_names
+        from scripts.measure_prompt_catalog import compile_fixture
+
+        names = {short(n) for n in get_builtin_tool_names()}
+        for native in (True, False):
+            names |= {short(spec.name) for spec in compile_fixture(native=native)[2]}
+        return frozenset(names)
+    except Exception as exc:  # noqa: BLE001 — anonymise rather than fail
+        print(f"note: app tool catalog unavailable ({type(exc).__name__}); "
+              "app tools are anonymised too", file=sys.stderr)
+        return frozenset()
+
+
+class Labels:
+    """Public tool names pass through; every other name gets a stable
+    anonymous label for this run (``other-mcp-N`` for MCP tools, else
+    ``other-tool-N``)."""
+
+    def __init__(self, known):
+        self.known = frozenset(known) | CLAUDE_CLI_TOOLS | BROWSER_TOOLS
+        self.assigned: dict = {}
+
+    def __call__(self, raw) -> str:
+        name = short(raw)
+        if name in self.known:
+            return name
+        if name not in self.assigned:
+            kind = "mcp" if name.startswith("mcp__") else "tool"
+            count = sum(1 for label in self.assigned.values() if label.startswith(f"other-{kind}-"))
+            self.assigned[name] = f"other-{kind}-{count + 1}"
+        return self.assigned[name]
 
 
 def pct(values, q: float) -> int:
@@ -52,12 +112,15 @@ def _events(path: Path):
                 continue
 
 
-def aggregate(root: Path) -> dict:
-    """Counts and sizes for every session directory under ``root``."""
+def aggregate(root: Path, known=None) -> dict:
+    """Counts and sizes for every session directory under ``root``.
+
+    ``known``: public tool names to print as-is (default: :func:`app_tool_names`).
+    """
+    label = Labels(app_tool_names() if known is None else known)
     calls = collections.Counter()
     sessions_using = collections.defaultdict(set)
     errors = collections.Counter()
-    not_loaded = collections.Counter()
     out_sizes = collections.defaultdict(list)
     in_sizes = collections.defaultdict(list)
     first_prefix = collections.defaultdict(list)  # engine -> first-request input tokens
@@ -99,15 +162,15 @@ def aggregate(root: Path) -> dict:
             first_prefix[engine].append(first_usage)
         if surface is not None:
             surface_sizes[engine].append(len(surface))
-            for tool in set(surface):
-                offered[short(tool)] += 1
+            for tool in {label(t) for t in surface}:
+                offered[tool] += 1
         seen = set()
         for ev in rows:
             key = (ev.get("_cls"), ev.get("tool_use_id"))
             if key in seen:
                 continue
             seen.add(key)
-            name = short(ev.get("name"))
+            name = label(ev.get("name"))
             if ev.get("_cls") == "ToolUse":
                 calls[name] += 1
                 sessions_using[name].add(d.name)
@@ -119,13 +182,9 @@ def aggregate(root: Path) -> dict:
             total_out[engine] += len(text)
             if ev.get("is_error"):
                 errors[name] += 1
-                # Only a classification; the text itself is never kept.
-                if ("input schema was not in your prompt" in text[:600]
-                        or "InputValidationError" in text[:300]):
-                    not_loaded[name] += 1
     return {
         "sessions": sessions, "engines": dict(engines), "usage": dict(usage),
-        "calls": dict(calls), "errors": dict(errors), "not_loaded": dict(not_loaded),
+        "calls": dict(calls), "errors": dict(errors),
         "sessions_using": {k: len(v) for k, v in sessions_using.items()},
         "out_total": {k: sum(v) for k, v in out_sizes.items()},
         "out_p50": {k: pct(v, .5) for k, v in out_sizes.items()},
@@ -134,6 +193,7 @@ def aggregate(root: Path) -> dict:
         "in_p50": {k: pct(v, .5) for k, v in in_sizes.items()},
         "offered": dict(offered),
         "never_called": sorted(t for t in offered if t not in calls),
+        "anonymised_names": len(label.assigned),
         "first_prefix": {k: {"n": len(v), "p50": pct(v, .5), "p90": pct(v, .9), "max": max(v)}
                          for k, v in first_prefix.items()},
         "surface": {k: {"n": len(v), "p50": pct(v, .5), "max": max(v)}
@@ -160,15 +220,16 @@ def render(stats: dict) -> str:
     calls, out_total = stats["calls"], stats["out_total"]
     total_chars = sum(out_total.values())
     lines.append(f"tool calls={sum(calls.values()):,} result chars={total_chars:,} "
-                 f"distinct tools called={len(calls)}")
+                 f"distinct tools called={len(calls)}; non-public names anonymised="
+                 f"{stats['anonymised_names']}")
     lines.append("")
-    lines.append(f"{'tool':52} {'calls':>7} {'sess':>5} {'err':>5} {'noschema':>8} "
+    lines.append(f"{'tool':52} {'calls':>7} {'sess':>5} {'err':>5} "
                  f"{'out_total':>12} {'share':>6} {'p50':>7} {'p90':>7} {'max':>9} {'in_p50':>6}")
     for name, count in sorted(calls.items(), key=lambda kv: -out_total.get(kv[0], 0)):
         total = out_total.get(name, 0)
         lines.append(
             f"{name[:52]:52} {count:7,} {stats['sessions_using'].get(name, 0):5} "
-            f"{stats['errors'].get(name, 0):5} {stats['not_loaded'].get(name, 0):8} "
+            f"{stats['errors'].get(name, 0):5} "
             f"{total:12,} {100 * total / max(total_chars, 1):5.1f}% "
             f"{stats['out_p50'].get(name, 0):7,} {stats['out_p90'].get(name, 0):7,} "
             f"{stats['out_max'].get(name, 0):9,} {stats['in_p50'].get(name, 0):6,}")
@@ -178,12 +239,12 @@ def render(stats: dict) -> str:
     return "\n".join(lines)
 
 
-def main(argv=None) -> int:
+def main(argv=None, *, known=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("export_dir", type=Path, help="session-audit export directory")
     parser.add_argument("--json", type=Path, help="also write the aggregate (sizes only) here")
     args = parser.parse_args(argv)
-    stats = aggregate(args.export_dir)
+    stats = aggregate(args.export_dir, known)
     print(render(stats))
     if args.json:
         args.json.write_text(json.dumps(stats, indent=1))
