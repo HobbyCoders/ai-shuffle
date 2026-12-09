@@ -1974,7 +1974,6 @@ def parse_session_history_from_store(
     — including a rewind performed on a DIFFERENT install. Install B therefore
     stops serving a pre-rewind transcript on the very next read instead of only
     after LRU eviction / restart (the cross-install "rewind still broken" bug).
-    Entries primed before stamping existed (legacy 2-tuples) are treated stale.
     """
     # Resolve the current store version ONCE per call. Reused to (a) validate a
     # cache hit and (b) stamp a fresh write, so both see the same snapshot.
@@ -1984,27 +1983,15 @@ def parse_session_history_from_store(
         with _store_parse_cache_lock:
             cached = _store_parse_cache.get(sdk_session_id)
             if cached is not None:
-                # Only a stamped 3-tuple whose version still matches the store is
-                # safe to serve verbatim. Legacy 2-tuples carry no stamp (may hold
-                # a pre-rewind transcript) and an unresolvable/mismatched version
-                # both mean "cannot prove fresh" — drop and re-parse in every such
-                # case so a stale entry can never be served again.
-                if (
-                    len(cached) == 3
-                    and current_version is not None
-                    and cached[2] == current_version
-                ):
+                # Only an entry whose version still matches the store is safe to
+                # serve verbatim. An unresolvable or mismatched version means
+                # "cannot prove fresh": drop and re-parse so a stale entry can
+                # never be served again.
+                if current_version is not None and cached[2] == current_version:
                     _store_parse_cache.move_to_end(sdk_session_id)
                     c_messages, c_usage, _ = cached
-                    # Legacy JSON-string entries (older build, or a test
-                    # planting the old shape) are re-parsed rather than
-                    # served: the value shape is part of the cache contract.
-                    if isinstance(c_messages, str) or isinstance(c_usage, str):
-                        _store_parse_cache.pop(sdk_session_id, None)
-                    else:
-                        return _copy_messages(c_messages), dict(c_usage)
-                else:
-                    _store_parse_cache.pop(sdk_session_id, None)
+                    return _copy_messages(c_messages), dict(c_usage)
+                _store_parse_cache.pop(sdk_session_id, None)
 
     main_entries = store_loader(sdk_session_id, None) or []
 
