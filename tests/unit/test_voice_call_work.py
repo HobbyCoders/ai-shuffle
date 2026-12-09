@@ -72,7 +72,7 @@ async def test_firm_yes_answers_the_named_request_through_the_tap_path(monkeypat
     outcome = await desk.hear("Yes, go ahead.")
     assert outcome.final and outcome.verdict == YES
     assert calls == [{"request_id": "req-1", "session_id": "s", "decision": "allow",
-                      "remember": None, "broadcast_func": None, "shown_scope": None}]
+                      "remember": None, "broadcast_func": None}]
     assert "approved" in outcome.text
     # One yes covers one request: nothing is waiting any more.
     assert not desk.awaiting and await desk.hear("yes") is None

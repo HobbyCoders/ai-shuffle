@@ -17,7 +17,11 @@
 //   queued      a watch queued behind a started chat's request: Allow All
 //               approves that request, skips the watch, and the watch's own
 //               card then shows the scope headline; Deny
-//   deny        Deny on the daily watch creates no watch
+//   during-call a watch asked for on a call (fake voice): the voice sends the
+//               caller to the card after the call and asks no yes or no; no
+//               card covers the call; after hanging up the card shows the
+//               scope headline; Deny
+//   deny       Deny on the daily watch creates no watch
 //
 // The headline checks run at desktop and phone widths on the shared UI.
 // `--mobile-shell` opens the phone variants in the separately built /mobile/
@@ -26,6 +30,7 @@
 import { runJourney, fakeAiTag } from './runner.mjs';
 import { CHAT, api, chatIdByToken, expect, openNewChat, pickAccess, typeAndSend, uniq, waitTurnSettled } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
+import { callButton, callSession, endCall, fakeVoiceLog, spokenNotes, startCall, voiceBrowser } from './lib/voice.mjs';
 
 const mobileShell = process.argv.includes('--mobile-shell');
 const inMobileShell = (variant) => mobileShell && variant.viewport === 'phone';
@@ -320,6 +325,58 @@ const queuedCase = {
 	}
 };
 
+/**
+ * A watch asked for on a call (the fake voice provider): nothing checks what
+ * the voice says, so no spoken answer decides a watch. The voice is told to
+ * send the caller to the card after the call; the card is hidden while the
+ * call runs, like every card (VM23), and comes up with the scope once it ends.
+ */
+const duringCallCase = {
+	name: 'during-call',
+	viewports: ['desktop'],
+	throttles: ['fast'],
+	async setup(ctx) {
+		const { page, status, deferCleanup } = ctx;
+		if (inMobileShell(ctx.variant)) return;
+		await openNewChat(ctx);
+		const before = await watchIds(page);
+		const origin = `http://127.0.0.1:${status.app.local_port}`;
+		deferCleanup(() => stopWatches(origin, before));
+		// Bypass: the chat's own CreateWatch call does not ask; its confirmation does.
+		await pickAccess(page, 'Bypass');
+		await typeAndSend(page, `[voice:watch-ci] call-${uniq()}`);
+		await waitTurnSettled(page, { messagesAtLeast: 2 });
+		await callButton(page).first().waitFor({ timeout: 30_000 });
+		Object.assign(ctx, { before });
+	},
+	async act(ctx) {
+		const { page, mark, status, log, variant } = ctx;
+		if (inMobileShell(variant)) return;
+		const voice = fakeVoiceLog(status);
+		const seq = voice.mark();
+		await mark('start the call; the caller asks for a CI watch');
+		await startCall(page, { timeout: 45_000 });
+		const session = await callSession(voice, seq, 'watch-ci');
+		await voice.waitFor(seq, (es) => es.find((e) => e.kind === 'handoff'), 'the hand-off to the chat agent');
+		const said = await voice.waitFor(seq, (es) => spokenNotes(es, session).find((e) => e.text.includes('watch is waiting')),
+			'the watch line said aloud', { timeout: 90_000 });
+		log(`said: ${said.text}`);
+		expect(said.text.includes('approve or decline it on its card on screen after this call'), `the voice sends the caller to the card after the call (${said.text})`);
+		expect(!/Approval needed/.test(said.text), 'the voice asks no yes-or-no question for a watch');
+		// While the call runs: no card, no watch, and a spoken yes decides nothing.
+		await page.waitForTimeout(3000);
+		expect(await panels(page, variant).count() === 0, 'no permission card over the call controls');
+		expect((await api(page, 'GET', '/watches')).watches.filter((row) => !ctx.before.has(row.id)).length === 0, 'no watch during the call');
+		await mark('end the call');
+		await endCall(page);
+		// The confirmation is still pending: its card comes up with the whole scope.
+		await prompt(page, variant).waitFor({ timeout: 30_000 });
+		await page.waitForTimeout(800);
+		await checkPrompt(ctx, 'When a CI run on branch "main" in example/project fails, tell you about it.', 'The agent calls this "CI on main".');
+		await denyAndCheck(ctx, 'The CI watch is set up.', true);
+	}
+};
+
 const denyCase = {
 	name: 'deny',
 	viewports: ['desktop'],
@@ -333,6 +390,8 @@ const denyCase = {
 
 await runJourney({
 	name: 'watch-confirm',
-	cases: [dailyCase, ciCase, misleadingCase, queuedCase, denyCase],
+	// The during-call case needs the fake microphone; the others ignore it.
+	browser: voiceBrowser,
+	cases: [dailyCase, ciCase, misleadingCase, queuedCase, duringCallCase, denyCase],
 	allow: [...DEV_INSTANCE_NOISE]
 });

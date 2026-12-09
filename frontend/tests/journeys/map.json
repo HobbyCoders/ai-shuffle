@@ -490,12 +490,15 @@
 			]
 		},
 		{
-			"why": "asking a chat for a watch: the app's checked scope heads the prompt whole at desktop and phone widths, the agent's words after it; Approve creates the watch with its next check, Deny creates none; Allow All skips a queued watch and leaves it for its own card",
+			"why": "asking a chat for a watch: the app's checked scope heads the prompt whole at desktop and phone widths, the agent's words after it; Approve creates the watch with its next check, Deny creates none; Allow All skips a queued watch and leaves it for its own card; on a call the voice sends the caller to the card, which comes up after the call",
 			"journeys": ["watch-confirm"],
 			"globs": [
 				"app/core/watches.py",
 				"app/core/watch_sources.py",
+				"app/core/voice_approval.py",
 				"scripts/devloop/scenarios/watch-*.json",
+				"scripts/devloop/voice_scenarios/watch-*.json",
+				"frontend/src/lib/components/layout/ChatView.svelte",
 				"frontend/src/lib/components/PermissionRequest.svelte",
 				"frontend/src/lib/components/PermissionQueue.svelte",
 				"frontend/src/lib/components/permission-summary.ts",

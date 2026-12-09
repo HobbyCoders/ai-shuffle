@@ -1,8 +1,9 @@
 """A watch confirmation is approved only where its whole scope was shown.
 
 Every way a pending ``ConfirmWatch`` can be answered yes either showed the
-owner the server-written scope (the payload's ``title``) and sends it back, or
-cannot approve it: ``permission_handler.scope_was_shown`` refuses the Allow and
+owner the server-written scope (the payload's ``title``) and sends it back (its
+card on the desktop or the phone), or cannot approve it: voice, Allow All, a
+linked chat app. ``permission_handler.scope_was_shown`` refuses the Allow and
 the request stays pending for its card. A tool server's ``mcp__x__ConfirmWatch``
 is an ordinary request.
 """
@@ -100,32 +101,51 @@ def _voice_request(title, tool="ConfirmWatch"):
 
 
 @pytest.mark.asyncio
-async def test_voice_sends_a_watch_whose_scope_does_not_fit_to_the_screen(monkeypatch):
-    from app.core.voice_approval import SUMMARY_MAX_CHARS
+@pytest.mark.parametrize("scope", [
+    "Every day at 7:00 AM UTC, tell you about it. It may search the web, up to $1.00 a day.",
+    # A valid 120-character `contains` filter: far past what a voice may say.
+    'When a CI run on branch "main" in example/project fails mentioning "' + "x" * 120
+    + '", tell you about it. It may only read the event, up to $1.00 a day.',
+])
+async def test_voice_sends_every_watch_to_its_card_after_the_call(monkeypatch, scope):
+    from app.core.voice_approval import WATCH_AFTER_CALL
 
-    # The review's case: a valid 120-character `contains` filter pushes the
-    # action, access, cap and worker past what the voice may say.
-    long = ('When a CI run on branch "main" in example/project fails mentioning "'
-            + "x" * 120 + '", tell you about it. It may only read the event, up to $1.00 a day.')
-    assert len(long) > SUMMARY_MAX_CHARS
+    # Nothing checks what the voice says, so however short the scope, no
+    # spoken question is put and no spoken answer decides it.
     desk, calls = _desk(monkeypatch)
-    note = desk.offer(_voice_request(long))
-    assert "cannot be answered by voice" in note and "on screen" in note
-    assert long[:40] not in note  # nothing cut short is read out as if it were the watch
-    assert not desk.awaiting and await desk.hear("Yes, go ahead.") is None
+    assert desk.offer(_voice_request(scope)) == WATCH_AFTER_CALL
+    assert "after this call" in WATCH_AFTER_CALL and "cannot be answered by voice" in WATCH_AFTER_CALL
+    assert not desk.awaiting
+    assert await desk.hear("Yes, go ahead.") is None and await desk.hear("No.") is None
     assert calls == []
 
 
 @pytest.mark.asyncio
-async def test_voice_says_a_short_scope_whole_and_sends_it_with_the_yes(monkeypatch):
-    short = "Every day at 7:00 AM UTC, tell you about it. It runs on Home server."
-    desk, calls = _desk(monkeypatch)
-    note = desk.offer(_voice_request(short))
-    assert f"{short} {WORDS}" in note  # all of it fits, the agent's words too
-    desk.delivered("watch-v")
+async def test_a_spoken_yes_never_approves_a_watch_and_it_stays_for_its_card(monkeypatch):
+    from app.core.voice_approval import Ask, SpokenApprovals, needs_screen
+
+    from app.core.permission_handler import permission_handler
+
+    short = "Every day at 7:00 AM UTC, tell you about it. It may search the web, up to $1.00 a day."
+    row = _watch("s-voice", title=short)
+    desk = SpokenApprovals("s-voice", marker=lambda: 0)
+    monkeypatch.setattr(desk, "_refusal", lambda request_id: None)
+    # The pending row as the call reads it: however short its scope, no
+    # question is put to the caller, so a yes answers nothing.
+    (pending,) = permission_handler.get_pending_requests("s-voice")
+    desk.offer(pending)
+    desk.delivered("watch-1")
+    assert await desk.hear("Yes, go ahead.") is None
+    assert needs_screen(pending)
+    # Even a yes forced past that, as if the voice had asked anyway, carries
+    # no scope, so the server refuses it.
+    desk.current = Ask("watch-1", "Should I set up that daily alert?", delivered=True)
     outcome = await desk.hear("Yes, go ahead.")
-    assert outcome is not None and outcome.verdict == "yes"
-    assert calls[0]["decision"] == "allow" and calls[0]["shown_scope"] == short
+    assert outcome is not None and "approved" not in outcome.text
+    assert _state(row) == "pending"
+    # The call path never settles it: when the call ends its card approves it.
+    assert (await PermissionHandler().respond("watch-1", "s-voice", "allow", shown_scope=short))["resolved"]
+    assert interactions.get_interaction(row["id"])["answer"]["decision"] == "allow"
 
 
 def test_voice_never_carries_a_yes_to_a_watch_as_a_retry():

@@ -1,0 +1,8 @@
+{
+  "description": "The caller asks for a CI watch on main; the voice hands it to the chat agent (fake AI [script:watch-ci-main]). The watch's confirmation is never answered by voice: the app tells the voice to send the caller to its card after the call.",
+  "steps": [
+    {"wait_audio_ms": 300},
+    {"caller": "Tell me when CI fails on main. [script:watch-ci-main]"},
+    {"handoff": true, "ack": "I'll set that up."}
+  ]
+}
