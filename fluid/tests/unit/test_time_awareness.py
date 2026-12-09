@@ -1,6 +1,5 @@
 """Owner-local clock, immutable history times and the internal delegated-wake path."""
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from zoneinfo import ZoneInfoNotFoundError
 
 import pytest

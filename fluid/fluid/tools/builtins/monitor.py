@@ -118,8 +118,8 @@ def describe(
     has = lambda name: tools is None or name in tools
     budget = budget_seconds_of(budget_seconds)
     wait_here = (
-        "Waiting happens here, never in Bash. Keep sleeping, retrying and watching "
-        "inside one Monitor command, not a foreground Bash call. "
+        "Waiting happens here, never in Bash: keep sleeping, retrying and "
+        "watching inside one Monitor command. "
         if has("Bash") else
         "Keep sleeping, retrying and watching inside one Monitor command. "
     )
@@ -137,32 +137,31 @@ def describe(
     )
     park = "" if park_in_prompt else " " + END_TURN_ON_BACKGROUND
     return (
-        "Run a long-running shell command in the background; return task_id immediately. "
-        "On termination a later turn receives its exit code and BOUNDED summary "
-        "(head/tail of merged stdout/stderr, a few thousand characters), not the full buffer. "
-        "TaskOutput has the full buffer: retrieve it only if failure details were cut; "
-        "an exit code of 0 needs no TaskOutput pull. No polling. " + DONT_PREDICT_PENDING + "\n\n"
-        + USE_FOR_ATTENDED + "Continue useful disjoint "
-        "work and inspect completion before reporting. " + wait_here +
-        "Start every known independent job before ending the turn (one park can cover several); "
-        "do not start a Monitor then wait yourself: end the turn." + park + "\n\n"
-        "The command must exit unless serves=true. Completion fires only on exit: "
-        "unbounded tail -f, inotifywait -m or bare while true holds the session parked "
-        "until it ends. For 'tell me when X is ready', use a self-terminating job wait "
-        "subcommand when available, without a custom loop. Otherwise bound both the "
-        "watch condition and total time." + budget_note + "\n\n"
+        "Run a shell command in the background; returns task_id at once. When "
+        "it exits, a later turn gets its exit code and a BOUNDED head/tail "
+        "summary of merged stdout/stderr, not the full buffer. Pull TaskOutput "
+        "for the full buffer only if failure details were cut; exit 0 needs none. "
+        "No polling. " + DONT_PREDICT_PENDING + "\n\n"
+        + USE_FOR_ATTENDED + "Continue useful disjoint work; inspect completion "
+        "before reporting. " + wait_here +
+        "Start every known independent job before ending the turn (one park "
+        "covers several); do not start a Monitor then wait yourself: end the "
+        "turn." + park + "\n\n"
+        "The command must exit unless serves=true; completion fires only on "
+        "exit: an unbounded tail -f, inotifywait -m or while true keeps the "
+        "session parked. For 'tell me when X is ready', use a self-terminating "
+        "job wait subcommand when available, not a custom loop; otherwise bound "
+        "both the watch condition and the total time."
+        + budget_note + "\n\n"
         + CI_WAIT_GUIDANCE + " Silence is not success: cover EVERY terminal state "
-        "(succeeded, failed, cancelled, timed out), not just a success marker. Ask whether "
-        "the command would end if the job died now; handle crashes, hangs and unexpected "
-        "exits and cap total wait. Remote API watches should survive one failed request "
-        "and check at human intervals (tens of seconds), not spin.\n\n"
-        "serves: true (see the parameter) keeps a process MEANT to stay up running "
-        "instead of making it exit; it never counts as pending awaited work.\n\n"
-        "Output merges stdout/stderr; summaries keep head/tail and drop the middle. "
-        "Filter noisy commands to actionable lines INCLUDING failure signatures, not "
-        "only good news." + pipe_note + "\n\n"
-        + ("The command runs in the same shell environment as Bash, with the same "
-           "fresh-process and `cwd` rules." if has("Bash") else FRESH_PROCESS)
+        "(succeeded, failed, cancelled, timed out), not just a success marker; "
+        "handle crashes, hangs and unexpected exits and cap the total wait. Remote "
+        "API watches should survive one failed request and check every few tens of "
+        "seconds, not spin. "
+        "Filter noisy output to actionable lines, failure signatures "
+        "included." + pipe_note + " "
+        + ("Same shell environment, fresh-process and `cwd` rules as Bash."
+           if has("Bash") else FRESH_PROCESS)
     )
 
 
@@ -174,7 +173,7 @@ SPEC = ToolSpec(
         "properties": {
             "command": {
                 "type": "string",
-                "description": "The command to run in the background.",
+                "description": "The shell command.",
             },
             "cwd": {
                 "type": "string",
@@ -183,11 +182,10 @@ SPEC = ToolSpec(
             "serves": {
                 "type": "boolean",
                 "description": (
-                    "Set true for a process that is MEANT to stay up — a dev "
-                    "server, a tunnel, a queue worker. The task is registered "
-                    "and you are notified if it dies, but the session never "
-                    "parks on it, so the turn that starts it can end "
-                    "normally. Never set it for a job whose result you want."
+                    "True for a process MEANT to stay up (dev server, tunnel, "
+                    "queue worker): it is registered and you are notified if "
+                    "it dies, but the session never parks on it, so the turn "
+                    "can end normally. Never for a job whose result you want."
                 ),
             },
         },

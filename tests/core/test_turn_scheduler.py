@@ -1071,24 +1071,6 @@ async def test_unknown_task_with_active_agent_suppressed(mock_db):
 # child notifies only its owning agent.
 
 
-def _child_of_running_owner(
-    session, *, owner_task="owner-A", owner_tuid="tu-A",
-    child_task="child-B", child_tuid="tu-B",
-):
-    """Owner = the parent's OWN background sub-agent (running); child = a
-    grandchild it launched. Returns the child terminal frame, which must route
-    to the else-suppress branch."""
-    task_registry.start_task(session, owner_task, "agent", "sub",
-                             tool_use_id=owner_tuid)
-    task_registry.mark_background_launch(session, owner_tuid)
-    task_registry.start_task(session, child_task, "agent", "gc",
-                             tool_use_id=child_tuid)
-    return {
-        "task_id": child_task, "status": "completed", "tool_use_id": child_tuid,
-        "summary": "step done", "output_file": "", "usage": {},
-    }
-
-
 async def test_owner_own_lane_completion_one_notification(mock_db):
     # #690: the parent's OWN background sub-agent (the owner) coming to rest is
     # the ONLY path that wakes the parent -- exactly ONE unpark. A grandchild

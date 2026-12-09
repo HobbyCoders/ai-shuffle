@@ -1105,39 +1105,6 @@ def _parity_ladder() -> CompactionConfig:
     )
 
 
-_PARITY_SCENARIOS = {
-    # The full ladder on an absolute trigger: trims, digests, epoch folds,
-    # consumed images, retry watermarks.
-    "ladder": (_parity_session, _parity_ladder, {}),
-    # A known window with the measured basis: window scaling and calibration.
-    "windowed_measured": (
-        _parity_session,
-        lambda: CompactionConfig(trigger_tokens=10_000, trigger_window_ratio=0.3,
-                                 keep_recent_turns=2, **_LEGACY_FLAGS),
-        {"window": 40_000, "measured": True},
-    ),
-    # One 50-call turn, the shape the redesign targets. On a small window it
-    # runs window protection and the guarded escalation; on a large one the
-    # optional mid-turn batches and their retry watermark.
-    "mega_turn_window_protection": (
-        lambda: _growing_turn(50), lambda: CompactionConfig(**_LEGACY_FLAGS),
-        {"window": 100_000, "measured": True},
-    ),
-    "mega_turn_optional": (
-        lambda: _growing_turn(50), lambda: CompactionConfig(**_LEGACY_FLAGS),
-        {"window": 200_000, "measured": True},
-    ),
-    # The trim-only contract host apps rely on.
-    "trim_only": (
-        _parity_session,
-        lambda: CompactionConfig(enabled=False, render_version=1, trim=TrimConfig(
-            enabled=True, trigger_tokens=12_000, keep_recent_tool_results=3,
-            min_result_chars=500)),
-        {},
-    ),
-}
-
-
 async def test_provider_overflow_runs_the_unguarded_rungs_and_recovers(tmp_path) -> None:
     """The escalate path has never run in production. The provider rejects a
     prompt whose only bulk is the in-flight turn, which every guarded rung
