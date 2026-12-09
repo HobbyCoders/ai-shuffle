@@ -621,11 +621,43 @@ def _small_fast_model(provider: Optional[ModelProviderRow]) -> Optional[str]:
     )
 
 
+# Provider ``extra_env`` names a background work run (#2261) never passes on:
+# variables that load code into, or change how, the process (and the
+# processes it starts) runs: the dynamic loaders, interpreter start-up and
+# option variables, shell start-up, path-search overrides and the config homes
+# that decide which settings files load. A DENYLIST: ``extra_env`` is a free
+# owner-written map (proxies, CA bundles, timeouts, custom headers...) with no
+# fixed set of names the app writes, so an allowlist would break a provider
+# that needs one to reach its endpoint. The run engine must tighten this
+# against a real launch.
+_WORK_RUN_ENV_DENIED_NAMES = frozenset({
+    "NODE_OPTIONS", "NODE_PATH", "NODE_REPL_EXTERNAL_MODULE",
+    "BASH_ENV", "ENV", "ZDOTDIR", "PROMPT_COMMAND", "SHELLOPTS", "BASHOPTS", "PS4", "IFS",
+    "CDPATH", "SHELL", "COMSPEC", "PATH", "PATHEXT", "LIBPATH", "SHLIB_PATH",
+    "GCONV_PATH", "LOCPATH", "NLSPATH",
+    "PERL5OPT", "PERL5LIB", "PERLLIB", "PERL5DB", "RUBYOPT", "RUBYLIB",
+    "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "CLASSPATH",
+    "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+    "CLAUDE_CONFIG_DIR", "CLAUDE_ENV_FILE", "CLAUDE_CODE_GIT_BASH_PATH",
+})
+_WORK_RUN_ENV_DENIED_PREFIXES = (
+    "LD_", "DYLD_", "PYTHON", "BUN_", "BASH_FUNC_", "GIT_", "CLAUDE_CODE_SHELL",
+)
+
+
+def work_run_env_denied(name: Any) -> bool:
+    """Whether a background work run drops provider ``extra_env`` var ``name``."""
+    upper = str(name).upper()
+    return upper in _WORK_RUN_ENV_DENIED_NAMES or upper.startswith(_WORK_RUN_ENV_DENIED_PREFIXES)
+
+
 def apply_provider_env(
     env: Dict[str, str],
     provider_id: str,
     model: Optional[str],
     session_id: Optional[str] = None,
+    *,
+    work_run: bool = False,
 ) -> Dict[str, str]:
     """Overlay a non-Anthropic model-provider's env vars onto ``env`` (in place)
     so the Claude Code CLI talks to that provider's endpoint instead of
@@ -648,6 +680,10 @@ def apply_provider_env(
     wins) and pinned to the window resolved FOR ``model`` by
     ``model_registry.resolve_provider_context_window``; see the inline comments.
     With no known window, none is set and the CLI defaults apply.
+
+    ``work_run``: a background work run's spawn. The row's ``extra_env`` then
+    loses every variable :func:`work_run_env_denied` names; the rest, and
+    every forced value below, apply as for any session.
 
     Translated rows (``provider_type`` openai/chatgpt/xai/grok or ``auth_mode``
     chatgpt/grok) do not speak the Anthropic wire protocol: the fluid native leg
@@ -735,6 +771,8 @@ def apply_provider_env(
     extra_env = provider.get("extra_env_json") or {}
     if isinstance(extra_env, dict):
         for k, v in extra_env.items():
+            if work_run and work_run_env_denied(k):
+                continue
             env[str(k)] = str(v)
 
     # Forced overlay values LAST (extra_env cannot override these).

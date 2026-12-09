@@ -2038,7 +2038,10 @@ def build_options_from_profile(
     # 1. MCP server creation (so Node.js tool subprocesses get the keys)
     # 2. AgentOptions env (so the Claude CLI subprocess also gets them)
     full_env = _build_env_with_ai_tools(
-        config.get("env"),
+        # A work run takes none of the profile's own variables: it has no
+        # tool that reads the environment (no shell; Read only in scratch),
+        # and a profile variable can load code at process start.
+        None if work_turn else config.get("env"),
         _ai_tools_credential_config(ai_tools_config, ai_tool_names),
         api_user_id,
         provider_id,
@@ -2055,6 +2058,7 @@ def build_options_from_profile(
             provider_id,
             model_to_use,
             session_id=session_id,
+            work_run=work_turn,
         )
 
     if context_window is not None:

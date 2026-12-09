@@ -798,7 +798,17 @@ class HarnessAdapter:
             # AI Shuffle's Claude Code mod (--plugin-dir on CLI 2.1.287+);
             # FLUID_CLAUDE_MOD=false turns it off. Not on a one-shot
             # generation: the mod's guidance and hooks are session machinery.
-            claude_mod_on = settings.fluid_claude_mod and not one_shot
+            # Nor on a background work run (#2261): it starts from as little
+            # as possible, and nothing it needs rides the mod. Its cost comes
+            # from the CLI's result frames; the mod reports only the plan's
+            # rate-limit windows, which the stream's rate_limit events also
+            # carry; without the mod the CLI compacts on its own.
+            work_run = _work_run(options)
+            claude_mod_on = settings.fluid_claude_mod and not one_shot and not work_run
+            if work_run:
+                # Claude Code's own MEMORY.md stays off whatever the worker's
+                # environment says (an overlay value wins over inheritance).
+                cli_env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
             # HistoryExpand/HistorySearch join the registry now, from the same
             # switches the loop gets, so the prompt's context block (compiled
             # below) and the bridge's listing read one registry.

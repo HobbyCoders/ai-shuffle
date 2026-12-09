@@ -917,6 +917,81 @@ async def test_a_redirected_scratch_folder_is_refused_before_use(
     assert not any(elsewhere.iterdir())  # Nothing was created at the target.
 
 
+async def delegated_engine(profile: dict[str, Any], session_id: str, overrides: dict[str, Any]) -> Any:
+    """The real options builder, then a real delegated connect: the CLI loop
+    exactly as it would spawn (nothing is started until a turn runs)."""
+    from app.core.query_options import build_options_from_profile
+
+    opt, _ = build_options_from_profile(profile, session_id=session_id, overrides=overrides)
+    adapter = ha.HarnessAdapter()
+    await adapter.connect_with_sdk_options(opt)
+    engine = adapter._engine
+    engine.cli_version = "9.9.9"  # Every version-gated flag and the mod apply.
+    return adapter, engine
+
+
+async def test_a_work_turn_starts_its_cli_from_as_little_as_possible(
+    admitted: Any, workspace: Path, monkeypatch: MonkeyPatch
+) -> None:
+    from app.core.config import settings
+    from app.db import model_providers
+
+    monkeypatch.setattr(ha, "_decide_provider_kind", lambda *_: "delegated")
+    monkeypatch.setattr(ha, "_resolve_claude_cmd", lambda: ["unused-claude"])
+    monkeypatch.setattr(settings, "fluid_claude_mod", True)
+    for name in ("LD_PRELOAD", "NODE_OPTIONS", "PROFILE_FLAG", "HTTPS_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "0")  # The worker turned it on.
+    model_providers.create_model_provider(
+        "work-prov", "Gateway", "custom", "https://gateway.example/v1", auth_token="row-token",
+        models=[{"id": "gw-model", "label": "gw"}], default_model="gw-model",
+        extra_env={"GATEWAY_API_KEY": "gw-key", "HTTPS_PROXY": "http://proxy.example:3128",
+                   "NODE_OPTIONS": "--require /tmp/provider.js"},
+    )
+    watch, _event, _turn, _connector = admitted
+    profile = database.get_profile(watch["agent_id"])
+    profile["config"]["env"] = {"LD_PRELOAD": "/tmp/profile.so", "PROFILE_FLAG": "1"}
+
+    # An ordinary session on the same profile and provider: unchanged.
+    database.create_session("plain-env", watch["agent_id"], title="Plain", is_active=True,
+                            target_instance_id=watch["worker_id"], provider_id="work-prov")
+    adapter, plain = await delegated_engine(profile, "plain-env", {})
+    try:
+        env = plain._child_env()
+        assert env["LD_PRELOAD"] == "/tmp/profile.so" and env["PROFILE_FLAG"] == "1"
+        assert env["NODE_OPTIONS"] == "--require /tmp/provider.js"
+        assert env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "0"
+        assert plain.claude_mod and "--plugin-dir" in plain._build_argv()
+    finally:
+        await adapter.disconnect()
+
+    # The work turn: no profile variable, no loader variable from the
+    # provider; the provider's own auth and proxy variables still apply.
+    # (Its row token and URL never ride the env: the adapter strips Claude
+    # auth names from every session's env, and a provider row runs natively.)
+    watch, event, _meta = make_work(admitted, ["web.search"], provider_id="work-prov")
+    overrides = turns.get_turn(event["turn_id"])["overrides"]
+    adapter, work = await delegated_engine(profile, event["session_id"], overrides)
+    try:
+        # The CLI child's final environment, and the env every other leg
+        # and child process of this session reads (SessionOptions.env).
+        for env in (work._child_env(), adapter._options.env):
+            assert not {"LD_PRELOAD", "PROFILE_FLAG", "NODE_OPTIONS"} & set(env)
+            assert env["GATEWAY_API_KEY"] == "gw-key"
+            assert env["HTTPS_PROXY"] == "http://proxy.example:3128"
+        env = work._child_env()
+        assert env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1"
+        # Exactly what the CLI is started with: no mod, no plugin, no extra
+        # folder, no settings file but the host's flag settings.
+        argv = work._build_argv()
+        assert not work.claude_mod and work._claude_mod_argv() == []
+        assert "--plugin-dir" not in argv and "--add-dir" not in argv
+        assert argv[argv.index("--setting-sources") + 1] == ""
+        assert work.cwd == str(Path(_meta["scratch_dir"]))
+    finally:
+        await adapter.disconnect()
+
+
 def json_dumps(value: Any) -> str:
     import json
 
