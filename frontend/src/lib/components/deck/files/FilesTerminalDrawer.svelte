@@ -70,7 +70,6 @@
 	.error { flex-direction: column; align-items: flex-start; }
 	/* lucide's LoaderCircle is a still arc; it has to turn to read as working. */
 	.message :global(.ftd-spin) { flex: none; animation: spin 1s linear infinite; }
-	@keyframes spin { to { transform: rotate(360deg); } }
 	@media (prefers-reduced-motion: reduce) { .message :global(.ftd-spin) { animation: none; } }
 	.files-terminal :global(.tpanel) { flex: 1; min-height: 0; }
 	@media (max-width: 700px) { .files-terminal { inset: 52px 0 0; width: 100%; padding-bottom: env(safe-area-inset-bottom); } }

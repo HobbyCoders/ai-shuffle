@@ -16,6 +16,7 @@
 	 */
 	import { onMount, tick } from 'svelte';
 	import { obscuresTranscript } from '$lib/components/chat/transcript-reading-area';
+	import { portal } from '$lib/components/ui/portal';
 	import { Check, Info, LoaderCircle, Server, Settings, Smartphone, X } from 'lucide-svelte';
 	import { listInstalls, type Install } from '$lib/api/installs';
 	import { isBundledMobile, nativeCapability } from '$lib/api/runtime';
@@ -259,13 +260,6 @@
 		</div>
 	</div>
 {/if}
-
-<script module lang="ts">
-	function portal(node: HTMLElement) {
-		document.body.appendChild(node);
-		return { destroy() { node.remove(); } };
-	}
-</script>
 
 <style>
 	/* A 44px-tall tap target whose dot + name ride on the bar's second line

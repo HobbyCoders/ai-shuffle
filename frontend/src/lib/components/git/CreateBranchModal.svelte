@@ -8,6 +8,7 @@
 	import { GitBranch, X } from 'lucide-svelte';
 	import { git } from '$lib/stores/git.svelte';
 	import { focusTrap } from '$lib/components/ui/focus-trap';
+	import { portal } from '$lib/components/ui/portal';
 
 	interface Props {
 		open: boolean;
@@ -114,22 +115,6 @@
 			e.preventDefault();
 			onClose();
 		}
-	}
-
-	/**
-	 * Render at <body>. The composer mounts this modal from its chip row, which
-	 * paints below the editor row (chip row z 10 < input area z 20), so the
-	 * modal's own z-index only competed inside that row and the editor covered
-	 * the dialog. Reparenting escapes every ancestor stacking context and
-	 * containing block. (Same idiom as ConfirmDialog and MediaLightbox.)
-	 */
-	function portal(node: HTMLElement) {
-		document.body.appendChild(node);
-		return {
-			destroy() {
-				node.remove();
-			}
-		};
 	}
 
 	function handleInputKeydown(e: KeyboardEvent) {

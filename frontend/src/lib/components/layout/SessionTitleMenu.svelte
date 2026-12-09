@@ -23,6 +23,7 @@
 	import { ChevronDown, ChevronLeft, Copy, GitFork, Pencil, Trash2, X } from 'lucide-svelte';
 	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
 	import { focusTrap } from '$lib/components/ui/focus-trap';
+	import { portal } from '$lib/components/ui/portal';
 	import { sessions } from '$lib/stores/app-data.svelte';
 	import { workerInstalls, refreshWorkerPresence } from '$lib/stores/worker-presence';
 	import { forkTargets, type ForkTarget } from './fork-targets';
@@ -386,14 +387,6 @@
 	onConfirm={confirmDelete}
 	onCancel={cancelDelete}
 />
-
-<script module lang="ts">
-	/** The sheet leaves the bar's stacking context so it covers the whole page. */
-	function portal(node: HTMLElement) {
-		document.body.appendChild(node);
-		return { destroy() { node.remove(); } };
-	}
-</script>
 
 <style>
 	.title-menu {
