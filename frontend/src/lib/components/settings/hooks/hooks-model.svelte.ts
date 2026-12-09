@@ -15,6 +15,7 @@ import { hooks } from '$lib/stores/hooks.svelte';
 import type { Hook, HookCreate, HookEventType, HookTestResult, HookType, HookUpdate, PluginHookInfo } from '$lib/api/hooks';
 import { isForbidden } from '$lib/settings/access.svelte';
 import type { SettingsIcon } from '$lib/settings/categories';
+import { EditableCollection, message } from '../shell/editable-collection.svelte';
 
 export const DRAFT_ID = 'new-hook';
 export const DEFAULT_TIMEOUT_MS = 30_000;
@@ -68,8 +69,6 @@ export interface HookForm {
 	/** Only used by the draft; existing hooks toggle at once. */
 	enabled: boolean;
 }
-
-export type RemoteChange = 'changed' | 'deleted';
 
 export interface PluginHookRow extends PluginHookInfo {
 	id: string;
@@ -171,29 +170,16 @@ export function hookSummary(h: { event: string; tool_matcher?: string | null }):
 	return isToolEvent(h.event) && h.tool_matcher ? `${h.event}, ${h.tool_matcher}` : h.event;
 }
 
-function message(e: unknown, fallback: string): string {
-	if (e && typeof e === 'object') {
-		const detail = (e as { detail?: unknown; message?: unknown }).detail ?? (e as { message?: unknown }).message;
-		if (typeof detail === 'string' && detail) return detail;
-	}
-	return fallback;
-}
-
-export class HooksModel {
+export class HooksModel extends EditableCollection<Hook, HookForm> {
 	/** The project whose hooks are listed; null lists app hooks only. */
 	projectId = $state<string | null>(null);
-	loading = $state(false);
-	loaded = $state(false);
-	forbidden = $state(false);
-	loadError = $state('');
-	forms = $state<Record<string, HookForm>>({});
-	private baselines: Record<string, string> = {};
-	errors = $state<Record<string, string[]>>({});
-	remote = $state<Record<string, RemoteChange>>({});
-	saving = $state<string | null>(null);
 	testing = $state<string | null>(null);
 	results = $state<Record<string, HookTestResult>>({});
-	draft = $state<HookForm | null>(null);
+	protected readonly draftId = DRAFT_ID;
+	protected row = (id: string) => this.hook(id);
+	protected toForm = (h: Hook, previous?: HookForm) => formFromHook(h, previous?.hasSecret);
+	protected snapshot = editable;
+	protected emptyForm = () => emptyForm(null);
 
 	get all(): Hook[] {
 		return hooks.current.hooks ?? [];
@@ -249,54 +235,6 @@ export class HooksModel {
 		void this.load();
 	}
 
-	/** The form for a hook or the draft. Call outside rendering (component init). */
-	ensure(id: string): HookForm | undefined {
-		if (id === DRAFT_ID) return this.draft ?? undefined;
-		if (this.forms[id]) return this.forms[id];
-		const h = this.hook(id);
-		if (!h) return undefined;
-		this.forms[id] = formFromHook(h);
-		this.baselines[id] = editable(this.forms[id]);
-		return this.forms[id];
-	}
-
-	form(id: string): HookForm | undefined {
-		return id === DRAFT_ID ? (this.draft ?? undefined) : this.forms[id];
-	}
-
-	dirty(id: string): boolean {
-		if (id === DRAFT_ID) return this.draft !== null;
-		const f = this.forms[id];
-		return !!f && editable(f) !== this.baselines[id];
-	}
-
-	addDraft(): string {
-		if (!this.draft) this.draft = emptyForm(null);
-		return DRAFT_ID;
-	}
-
-	discardDraft(): void {
-		this.draft = null;
-		delete this.errors[DRAFT_ID];
-	}
-
-	discard(id: string): void {
-		const h = this.hook(id);
-		delete this.errors[id];
-		delete this.remote[id];
-		if (!h) {
-			delete this.forms[id];
-			delete this.baselines[id];
-			return;
-		}
-		this.forms[id] = formFromHook(h, this.forms[id]?.hasSecret);
-		this.baselines[id] = editable(this.forms[id]);
-	}
-
-	loadLatest(id: string): void {
-		this.discard(id);
-	}
-
 	/** Saves the form. Returns the hook id on success. */
 	async save(id: string): Promise<string | null> {
 		const f = this.form(id);
@@ -318,8 +256,7 @@ export class HooksModel {
 				const created = f.projectId ? await hooks.createHook(f.projectId, body) : await hooks.createAppHook(body);
 				if (id === DRAFT_ID) this.draft = null;
 				else {
-					delete this.forms[id];
-					delete this.baselines[id];
+					this.drop(id);
 					delete this.remote[id];
 				}
 				this.forms[created.id] = formFromHook(created);
@@ -353,8 +290,7 @@ export class HooksModel {
 					f.enabled = saved.enabled;
 					f.hasSecret ||= saved.has_secret;
 				} else {
-					this.forms[id] = formFromHook(saved, f.hasSecret);
-					this.baselines[id] = editable(this.forms[id]);
+					this.adopt(id, saved);
 				}
 			}
 			return true;
@@ -387,8 +323,7 @@ export class HooksModel {
 	async remove(id: string): Promise<boolean> {
 		try {
 			await hooks.deleteHook(id);
-			delete this.forms[id];
-			delete this.baselines[id];
+			this.drop(id);
 			delete this.errors[id];
 			delete this.remote[id];
 			delete this.results[id];
@@ -401,33 +336,14 @@ export class HooksModel {
 		}
 	}
 
-	private reconcile(): void {
-		for (const id of Object.keys(this.forms)) {
-			const h = this.hook(id);
-			if (!this.dirty(id)) {
-				if (h) {
-					this.forms[id] = formFromHook(h, this.forms[id].hasSecret);
-					this.baselines[id] = editable(this.forms[id]);
-				} else {
-					delete this.forms[id];
-					delete this.baselines[id];
-				}
-				delete this.remote[id];
-				continue;
-			}
-			if (h) {
-				this.forms[id].enabled = h.enabled;
-				// Never lose an observed signing requirement while keeping dirty edits.
-				this.forms[id].hasSecret ||= h.has_secret;
-				if (editable(formFromHook(h)) !== this.baselines[id]) this.remote[id] = 'changed';
-			} else if (this.belongsToLoadedScope(id)) {
-				this.remote[id] = 'deleted';
-			}
-		}
+	/** A dirty form keeps its edits but follows Enabled, and never loses an observed signing requirement. */
+	protected keepDirty(form: HookForm, h: Hook): void {
+		form.enabled = h.enabled;
+		form.hasSecret ||= h.has_secret;
 	}
 
 	/** A dirty form for another project's hook is not "deleted" just because it isn't listed. */
-	private belongsToLoadedScope(id: string): boolean {
+	protected inLoadedScope(id: string): boolean {
 		const f = this.forms[id];
 		return !!f && (f.projectId === null || f.projectId === this.projectId);
 	}

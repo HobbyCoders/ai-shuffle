@@ -22,6 +22,7 @@ import {
 } from '$lib/api/mcp';
 import { isForbidden } from '$lib/settings/access.svelte';
 import type { SettingsIcon } from '$lib/settings/categories';
+import { EditableCollection, message } from '../shell/editable-collection.svelte';
 
 /**
  * The draft's item id. Servers are keyed by name, and a name is only letters,
@@ -46,8 +47,6 @@ export interface McpForm {
 	env: Pair[];
 	headers: Pair[];
 }
-
-export type RemoteChange = 'changed' | 'deleted';
 
 export const TYPE_OPTIONS: { value: McpServerType; label: string }[] = [
 	{ value: 'stdio', label: 'Local process' },
@@ -119,31 +118,16 @@ export function detailLine(s: McpServerInfo): string {
 	return getServerTypeLabel(s.type);
 }
 
-function snapshot(f: McpForm): string {
-	return JSON.stringify(f);
-}
+export class McpModel extends EditableCollection<McpServerInfo, McpForm> {
+	protected readonly draftId = DRAFT_ID;
+	protected row = (name: string) => this.server(name);
+	protected toForm = formFromServer;
+	protected snapshot = (f: McpForm) => JSON.stringify(f);
+	protected emptyForm = emptyForm;
 
-function message(e: unknown, fallback: string): string {
-	if (e && typeof e === 'object') {
-		const detail = (e as { detail?: unknown; message?: unknown }).detail ?? (e as { message?: unknown }).message;
-		if (typeof detail === 'string' && detail) return detail;
+	protected canEdit(s: McpServerInfo): boolean {
+		return !s.builtin;
 	}
-	return fallback;
-}
-
-export class McpModel {
-	loading = $state(false);
-	loaded = $state(false);
-	forbidden = $state(false);
-	loadError = $state('');
-	/** Forms by server name (or DRAFT_ID). */
-	forms = $state<Record<string, McpForm>>({});
-	/** Server values each form started from. */
-	private baselines: Record<string, string> = {};
-	errors = $state<Record<string, string[]>>({});
-	remote = $state<Record<string, RemoteChange>>({});
-	saving = $state<string | null>(null);
-	draft = $state<McpForm | null>(null);
 
 	get servers(): McpServerInfo[] {
 		return mcp.current.globalServers ?? [];
@@ -177,51 +161,6 @@ export class McpModel {
 		}
 	}
 
-	/** The form for a server or the draft. Call outside rendering (component init). */
-	ensure(id: string): McpForm | undefined {
-		if (id === DRAFT_ID) return this.draft ?? undefined;
-		if (this.forms[id]) return this.forms[id];
-		const s = this.server(id);
-		if (!s || s.builtin) return undefined;
-		this.forms[id] = formFromServer(s);
-		this.baselines[id] = snapshot(this.forms[id]);
-		return this.forms[id];
-	}
-
-	form(id: string): McpForm | undefined {
-		return id === DRAFT_ID ? (this.draft ?? undefined) : this.forms[id];
-	}
-
-	dirty(id: string): boolean {
-		if (id === DRAFT_ID) return this.draft !== null;
-		const f = this.forms[id];
-		return !!f && snapshot(f) !== this.baselines[id];
-	}
-
-	addDraft(): string {
-		if (!this.draft) this.draft = emptyForm();
-		return DRAFT_ID;
-	}
-
-	discardDraft(): void {
-		this.draft = null;
-		delete this.errors[DRAFT_ID];
-	}
-
-	/** Back to the server's current values. */
-	discard(id: string): void {
-		const s = this.server(id);
-		delete this.errors[id];
-		delete this.remote[id];
-		if (!s) {
-			delete this.forms[id];
-			delete this.baselines[id];
-			return;
-		}
-		this.forms[id] = formFromServer(s);
-		this.baselines[id] = snapshot(this.forms[id]);
-	}
-
 	/** Saves the form. Returns the server name on success. */
 	async save(id: string): Promise<string | null> {
 		const f = this.form(id);
@@ -243,8 +182,7 @@ export class McpModel {
 				const created = await mcp.addGlobalServer(config);
 				this.draft = null;
 				const name = created?.name ?? config.name;
-				this.forms[name] = formFromServer(created ?? { ...config, scope: 'user', enabled: true } as McpServerInfo);
-				this.baselines[name] = snapshot(this.forms[name]);
+				this.adopt(name, created ?? { ...config, scope: 'user', enabled: true } as McpServerInfo);
 				return name;
 			}
 			const { name: _name, ...update } = config;
@@ -254,7 +192,7 @@ export class McpModel {
 				: await mcp.addGlobalServer({ ...update, name: id });
 			const fresh = saved ?? this.server(id);
 			if (fresh) this.forms[id] = formFromServer(fresh);
-			this.baselines[id] = snapshot(this.forms[id]);
+			this.baselines[id] = this.snapshot(this.forms[id]);
 			delete this.remote[id];
 			return id;
 		} catch (e) {
@@ -269,8 +207,7 @@ export class McpModel {
 	async remove(id: string): Promise<boolean> {
 		try {
 			await mcp.removeGlobalServer(id);
-			delete this.forms[id];
-			delete this.baselines[id];
+			this.drop(id);
 			delete this.errors[id];
 			delete this.remote[id];
 			return true;
@@ -279,32 +216,6 @@ export class McpModel {
 			return false;
 		} finally {
 			mcp.clearError();
-		}
-	}
-
-	/** Load the latest server values over the user's edits. */
-	loadLatest(id: string): void {
-		this.discard(id);
-	}
-
-	/** After a reload: clean forms follow the server; dirty forms get flagged. */
-	private reconcile(): void {
-		for (const id of Object.keys(this.forms)) {
-			const s = this.server(id);
-			const isDirty = this.dirty(id);
-			if (!isDirty) {
-				if (s) {
-					this.forms[id] = formFromServer(s);
-					this.baselines[id] = snapshot(this.forms[id]);
-				} else {
-					delete this.forms[id];
-					delete this.baselines[id];
-				}
-				delete this.remote[id];
-				continue;
-			}
-			if (!s) this.remote[id] = 'deleted';
-			else if (snapshot(formFromServer(s)) !== this.baselines[id]) this.remote[id] = 'changed';
 		}
 	}
 }
