@@ -17,11 +17,11 @@ def _system_text(native, **fixture):
 # Harness prompt sections, measured by scripts/measure_prompt_catalog.py on
 # its fixed owner/code fixture. Tightened in Dec 2026 from native 24,115 /
 # delegated 21,874 system chars and 2,712 + 1,240 worker chars; each ceiling is
-# the tightened size (native 21,318 / delegated 19,664; role 2,088 with
+# the tightened size (native 21,412 / delegated 19,901; role 2,088 with
 # "# Background work" present, receipt 735) plus a small allowance. Raise one
 # only for a rule that changes behaviour, and say which in the PR; tool-side
 # numbers are budgeted separately.
-SYSTEM_CEILINGS = {True: 21_500, False: 19_900}
+SYSTEM_CEILINGS = {True: 21_600, False: 20_100}
 WORKER_CEILINGS = {"subagent_role": 2_200, "checkout_receipt": 800}
 
 
@@ -48,13 +48,12 @@ def test_harness_prompt_states_each_rule_once(native, worker):
         assert "# Subagent context" in system
     # Paraphrased repeats the clause check cannot see: the park/no-poll rule
     # and the rendered-UI rule each appear once.
-    from app.core.agent_provider_models import UI_RENDER_CHECK_RULE
     from fluid.tools.fragments import END_TURN_ON_BACKGROUND
 
     assert system.count(END_TURN_ON_BACKGROUND) == 1
     assert "end the turn (their completion resumes you" not in system
-    assert system.count("Check rendered UI") <= 1
-    assert system.count(UI_RENDER_CHECK_RULE) <= 1
+    assert system.count(_UI_RULE) <= 1
+    assert system.count("affected viewport") <= 1
     paragraphs = [p.strip() for p in system.split("\n\n") if p.strip()]
     assert len(paragraphs) == len(set(paragraphs))
     clauses = collections.Counter(
@@ -126,6 +125,9 @@ def test_worker_role_keeps_park_rule_only_without_background_block():
 
 _BROWSER_TOOLS = ("browser_navigate", "browser_snapshot", "browser_eval",
                   "browser_act", "browser_screenshot", "browser_resize")
+# "# Verifying a UI change", the one place the per-viewport rule lives.
+_UI_RULE = ("Verify rendered UI (frontend/, .svelte, .css or viewport meta) "
+            "in the browser at the affected viewport before the PR")
 
 
 def _main_emitted_ui_rule(options, permitted):
@@ -142,13 +144,20 @@ def _main_emitted_ui_rule(options, permitted):
     return all(available(name) for name in _BROWSER_TOOLS)
 
 
+def _section(text, heading):
+    start = text.find(heading + "\n")
+    if start < 0:
+        return ""
+    end = text.find("\n# ", start + len(heading))
+    return text[start:] if end < 0 else text[start:end]
+
+
 @pytest.mark.parametrize("lane", ["code", "chat"])
 @pytest.mark.parametrize("edit", [False, True], ids=["no-edit", "edit"])
 @pytest.mark.parametrize("browser", ["browser", "qa_browser", "partial", "none", "unrestricted"])
-def test_rendered_ui_rule_reaches_every_browser_session_once(lane, edit, browser):
-    """Wherever main told a session to render-check UI changes, the branch
-    does too, exactly once, whether or not "# Verification" carries it."""
-    from app.core.agent_provider_models import UI_RENDER_CHECK_RULE
+def test_rendered_ui_rule_matches_main(lane, edit, browser):
+    """The rule rides exactly where main's gate put it, once, and never in
+    "# Verification"."""
     from app.core.provider import harness_adapter as ha
     from app.core.provider.types import SessionOptions
 
@@ -168,47 +177,55 @@ def test_rendered_ui_rule_reaches_every_browser_session_once(lane, edit, browser
     workflow = "\n\n".join(ha._workflow_prompt_blocks(options, permitted))
     applies = ha._verification_applies(options, native=True, permitted=permitted)
     verification = ha._verification_section(permitted) if applies else ""
-    count = (workflow + verification).count(UI_RENDER_CHECK_RULE)
-    assert count == (1 if _main_emitted_ui_rule(options, permitted) else 0)
-    # The fallback rides only where "# Verification" lacks the rule.
-    in_verification = UI_RENDER_CHECK_RULE in verification
-    assert in_verification is ha._verification_carries_ui_rule(
-        options, leg="native", permitted=permitted)
-    assert ("# Verifying a UI change" in workflow) is (count == 1 and not in_verification)
+    assert "affected viewport" not in verification
+    assert (workflow + verification).count(_UI_RULE) == (
+        1 if _main_emitted_ui_rule(options, permitted) else 0)
 
 
 _QA_ALLOWLIST = ["Edit", "ToolSearch", *(f"mcp__qa_browser__{t}" for t in _BROWSER_TOOLS)]
+_CLAUDE_BROWSER_ALLOWLIST = ["Edit", *(f"mcp__browser__{t}" for t in _BROWSER_TOOLS)]
 
 
-@pytest.mark.parametrize(("leg", "browser_server", "allowlist", "paragraph"), [
+@pytest.mark.parametrize(("leg", "browser_server", "allowlist", "main_emits"), [
     ("native", None, None, True),
     ("native", "qa_browser", None, True),
-    ("claude", None, None, False),
+    ("claude", None, None, True),
     ("claude", "browser", None, True),
-    ("claude", "qa_browser", None, False),
-    ("antigravity", None, None, False),
+    ("claude", "qa_browser", None, True),
+    # The CLI connects ``browser`` itself: its tools are allowed but are not
+    # app registry tools, so main's gate is false (round-3 review case).
+    ("claude", "browser", _CLAUDE_BROWSER_ALLOWLIST, False),
+    ("antigravity", None, None, True),
     ("antigravity", "browser", None, True),
-    ("antigravity", "qa_browser", None, False),
-    # The review case: the shipped browser MCP connected host-side under
-    # another name, its tools allowed but not the built-in browser's.
-    ("antigravity", "qa_browser", _QA_ALLOWLIST, False),
+    ("antigravity", "qa_browser", None, True),
+    # The shipped browser MCP connected host-side under another name, its
+    # tools allowed but not the built-in browser's.
+    ("antigravity", "qa_browser", _QA_ALLOWLIST, True),
 ])
-def test_assembled_prompt_keeps_the_ui_rule_once(leg, browser_server, allowlist, paragraph):
-    """Every fixture here is one where main's gate (all six browser tools by
-    leaf name, unrestricted or allowed) emitted "# Verifying a UI change". The
-    assembled prompt carries the rule exactly once: in "# Verification" when
-    that keeps its browser paragraph, else as the fallback section, beside the
-    gap text exactly as main had it."""
-    from app.core.agent_provider_models import UI_RENDER_CHECK_RULE
+def test_assembled_prompt_ui_rule_matches_main(leg, browser_server, allowlist, main_emits):
+    """The assembled prompt carries the rule once where main's gate, run on
+    the surface this compile hands the workflow blocks, emitted it, and
+    otherwise not at all; "# Verification" never states it."""
+    from unittest.mock import patch
 
-    result, _, _ = compile_fixture(leg=leg, browser_server=browser_server,
-                                   tool_allowlist=allowlist)
+    from app.core.provider import harness_adapter as ha
+
+    real = ha._workflow_prompt_blocks
+    gates = []
+
+    def spy(options, permitted, **kwargs):
+        gates.append(_main_emitted_ui_rule(options, permitted))
+        return real(options, permitted, **kwargs)
+
+    with patch.object(ha, "_workflow_prompt_blocks", spy):
+        result, _, _ = compile_fixture(leg=leg, browser_server=browser_server,
+                                       tool_allowlist=allowlist)
     text = (result.text if leg != "native" else
             "\n\n".join(s.text for s in result.sections if s.kind != "tools"))
+    assert gates and set(gates) == {main_emits}
     assert "# Verification" in text
-    assert text.count(UI_RENDER_CHECK_RULE) == 1
-    assert ("Budget, per changed surface" in text) is paragraph
-    assert ("# Verifying a UI change" in text) is (not paragraph)
+    assert "affected viewport" not in _section(text, "# Verification")
+    assert text.count(_UI_RULE) == (1 if main_emits else 0)
 
 
 @pytest.mark.parametrize("leg", ["native", "claude", "antigravity"])

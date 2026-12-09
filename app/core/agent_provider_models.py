@@ -978,26 +978,12 @@ def file_subagent_targets(
 # Every session waits for the user to authorize subagents.
 DELEGATE_WHEN_AUTHORIZED = "Delegate only when the user authorizes subagents. "
 
-# The rendered-UI rule, written once. "# Verification" carries it in its
-# browser paragraph; a browser-capable session without that section (another
-# lane, or no Edit/Write) gets it as "# Verifying a UI change" instead.
-UI_RENDER_CHECK_RULE = (
-    "Check rendered UI (frontend/, .svelte, .css, viewport meta) in the "
-    "browser at each affected viewport before the PR, not with unit tests alone."
-)
-
 
 def parent_subagent_guidance(
     *, task_available: bool = True, swarm_available: bool = True,
     monitor_available: bool = True, browser_available: bool = True,
-    ui_rule_elsewhere: bool = False,
 ) -> str:
-    """Describe only workflows exposed by this session's effective surface.
-
-    ``ui_rule_elsewhere`` says the compiled "# Verification" already states
-    the rendered-UI rule (it does only with its browser paragraph); otherwise
-    a browser-capable session gets "# Verifying a UI change" here.
-    """
+    """Describe only workflows exposed by this session's effective surface."""
     from fluid.tools.fragments import (
         DELEGATION_SIZING_BRIEF, END_TURN_ON_BACKGROUND, SUBAGENT_WORKTREE_BRIEF,
         SWARM_ROUTING_BRIEF,
@@ -1035,6 +1021,12 @@ def parent_subagent_guidance(
             "subagents included; inspect it before calling the work done "
             "(parking is not a final report)."
         )
-    if browser_available and not ui_rule_elsewhere:
-        parts.append("# Verifying a UI change\n" + UI_RENDER_CHECK_RULE)
+    if browser_available:
+        parts.append(
+            "# Verifying a UI change\n"
+            "Verify rendered UI (frontend/, .svelte, .css or viewport meta) "
+            "in the browser at the affected viewport before the PR, not "
+            "with unit tests alone. Discover the browser "
+            "tools from the effective catalog when needed."
+        )
     return "\n\n".join(parts)
