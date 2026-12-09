@@ -1,8 +1,7 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
-import { afterEach, expect, it } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/svelte';
+import { expect, it } from 'vitest';
 import UpdateCheckResults from './UpdateCheckResults.svelte';
 
-afterEach(cleanup);
 it('shows each worker’s metadata without borrowing local identity or allowing remote refresh', async () => {
   render(UpdateCheckResults, { running: false, rows: [
     { id: 'self', name: 'Local worker', tone: 'ok', text: 'Up to date', runtime: {

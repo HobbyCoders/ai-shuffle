@@ -1,10 +1,8 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { flushSync } from 'svelte';
 import DangerZone from './DangerZone.svelte';
 import { FEATURE_PANEL_CONTEXT } from '../../layout/feature-panel-context';
-
-afterEach(cleanup);
 
 const panel = $state({ active: true });
 

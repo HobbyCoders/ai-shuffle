@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import type { CliConversation } from '$lib/api/cli-history';
 
 const listCliConversations = vi.fn<() => Promise<CliConversation[]>>();
@@ -25,7 +25,6 @@ beforeEach(() => {
 	listCliConversations.mockReset();
 	importCliConversation.mockReset();
 });
-afterEach(cleanup);
 
 describe('CliHistoryImport', () => {
 	it('stays hidden when the listing is refused', async () => {

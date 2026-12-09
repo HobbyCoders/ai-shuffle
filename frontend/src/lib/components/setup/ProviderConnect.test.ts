@@ -5,8 +5,8 @@
  * replaced on the same row, a timeout or server error offers Retry, and a
  * gateway with no model list offers Remove.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 
 const mocks = vi.hoisted(() => ({
 	post: vi.fn(),
@@ -77,7 +77,6 @@ beforeEach(() => {
 	providerDrafts.gateways = [];
 	recommended = ['model-a'];
 });
-afterEach(cleanup);
 
 describe('setup: connecting an API key', () => {
 	it('a rejected key shows the reason, keeps the key form and never says Connected', async () => {

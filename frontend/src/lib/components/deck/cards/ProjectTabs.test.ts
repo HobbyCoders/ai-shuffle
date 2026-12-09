@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/svelte';
 import { writable } from 'svelte/store';
 const actions = vi.hoisted(() => ({ load: vi.fn(), save: vi.fn(), remove: vi.fn(), toggle: vi.fn(), test: vi.fn(), preview: vi.fn() }));
 vi.mock('$lib/services/watch-resources', () => ({ watchResources: vi.fn() }));
@@ -22,7 +22,6 @@ import { allMemoryFiles } from '$lib/stores/projectMemory.svelte';
 import { projectHooks } from '$lib/stores/hooks.svelte';
 const set = (store: any, value: any) => store.set(value);
 beforeEach(() => { vi.clearAllMocks(); actions.load.mockResolvedValue(undefined); set(projectAgentsLoading, false); set(projectAgentsError, null); });
-afterEach(cleanup);
 describe('Project tab row grammar', () => {
  it('renders agent rows and preserves the inline delete confirmation', async () => {
   set(allProjectAgents, [{ name: 'Reviewer', description: 'Review changes', model: null, tools: ['Read'] }]);

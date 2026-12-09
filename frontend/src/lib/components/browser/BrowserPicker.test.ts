@@ -1,11 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/svelte';
+import { describe, expect, it, vi } from 'vitest';
 import BrowserPicker from './BrowserPicker.svelte';
 import type { BrowserEditor } from '$lib/browser-panel/workspace';
 import type { BrowserChoices } from '$lib/browser-panel/pickers';
-
-afterEach(cleanup);
 
 const select: BrowserEditor = { id: 'sel-1', type: 'select', label: 'Country', value: 'Belgium', x: 10, y: 20, width: 160, height: 28 };
 const choices: BrowserChoices = { selected: 1, groups: [], options: [{ label: 'Austria', disabled: false }, { label: 'Belgium', disabled: false }] };

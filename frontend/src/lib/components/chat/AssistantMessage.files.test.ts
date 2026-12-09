@@ -1,8 +1,7 @@
-import { cleanup, render, waitFor } from '@testing-library/svelte';
-import { afterEach, describe, expect, it } from 'vitest';
+import { render, waitFor } from '@testing-library/svelte';
+import { describe, expect, it } from 'vitest';
 import AssistantMessage from './AssistantMessage.svelte';
 
-afterEach(cleanup);
 describe('chat file routing', () => {
  it('routes produced markdown links and invalidates cached routing on session changes', async () => {
   const content = '[Report](/api/files/by-path?path=%2Flinux%2Freport.zip)';

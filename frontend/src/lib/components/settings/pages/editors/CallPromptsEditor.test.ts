@@ -1,8 +1,6 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
-import { afterEach, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { expect, it, vi } from 'vitest';
 import CallPromptsEditor from './CallPromptsEditor.svelte';
-
-afterEach(cleanup);
 
 const details = {
 	model: 'gpt-live-1',

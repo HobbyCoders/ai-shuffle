@@ -1,8 +1,6 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/svelte';
 import WorkerMenuList from './WorkerMenuList.svelte';
-
-afterEach(cleanup);
 
 const rows = [
 	{ id: 'local', label: 'Local', online: true, disabled: false, title: 'Run here', checked: true },

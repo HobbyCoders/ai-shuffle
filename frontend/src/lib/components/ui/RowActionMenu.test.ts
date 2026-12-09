@@ -9,8 +9,8 @@
  *  - tapping the toggle calls onToggle AND stops propagation, so the row-level
  *    click (open the item) never also fires
  */
-import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/svelte';
+import { describe, it, expect, vi } from 'vitest';
+import { render, screen, fireEvent } from '@testing-library/svelte';
 import { createRawSnippet } from 'svelte';
 import RowActionMenu from './RowActionMenu.svelte';
 
@@ -18,8 +18,6 @@ import RowActionMenu from './RowActionMenu.svelte';
 const actions = createRawSnippet(() => ({
 	render: () => `<span><button title="Rename">R</button><button title="Delete">D</button></span>`
 }));
-
-afterEach(() => cleanup());
 
 describe('RowActionMenu', () => {
 	it('calls onToggle and stops the click from bubbling to the row', async () => {

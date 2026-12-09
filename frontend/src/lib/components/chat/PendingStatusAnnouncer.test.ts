@@ -3,8 +3,8 @@
  * verdicts (#2275). It sits outside the transcript log, so it must announce
  * each transition itself — including a withdrawal, whose chip disappears.
  */
-import { describe, it, expect, afterEach } from 'vitest';
-import { render, cleanup } from '@testing-library/svelte';
+import { describe, it, expect } from 'vitest';
+import { render } from '@testing-library/svelte';
 import PendingStatusAnnouncer from './PendingStatusAnnouncer.svelte';
 import type { QueuedMessage } from '$lib/stores/types';
 import { pendingQueue } from '$lib/stores/session/pending-queue';
@@ -15,8 +15,6 @@ const msg = (id: string, status?: QueuedMessage['status']): QueuedMessage => ({
 	queuedAt: 1,
 	status
 });
-
-afterEach(() => cleanup());
 
 function setup(initial: QueuedMessage[], sessionId = 's1') {
 	const view = render(PendingStatusAnnouncer, { props: { messages: initial, sessionId } });

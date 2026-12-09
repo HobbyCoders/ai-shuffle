@@ -4,7 +4,7 @@
  * saved entries keep context_window, pricing and reasoning metadata.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import type { ModelProvider, ProviderModelEntry } from '$lib/api/model-providers';
 
 const mocks = vi.hoisted(() => ({
@@ -100,7 +100,6 @@ beforeEach(() => {
 	providerDrafts.gateways = [];
 	settingsNav.reset();
 });
-afterEach(cleanup);
 
 it('can re-enable the fixed Kimi Code model after disabling it and reopening Manage models', async () => {
 	const model = entry('kimi-for-coding');

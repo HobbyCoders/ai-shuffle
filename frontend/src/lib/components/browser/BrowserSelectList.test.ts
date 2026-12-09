@@ -1,10 +1,8 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/svelte';
+import { describe, expect, it, vi } from 'vitest';
 import BrowserSelectList from './BrowserSelectList.svelte';
 import type { BrowserChoices } from '$lib/browser-panel/pickers';
-
-afterEach(cleanup);
 
 const choices: BrowserChoices = {
 	selected: 2,

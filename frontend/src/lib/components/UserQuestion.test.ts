@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, cleanup, fireEvent } from '@testing-library/svelte';
+import { describe, it, expect, vi } from 'vitest';
+import { render, screen, fireEvent } from '@testing-library/svelte';
 import UserQuestion, { type UserQuestionData, type Question } from './UserQuestion.svelte';
 
 // The owner's model list, as the pickers build it from the hydrated registry.
@@ -20,7 +20,6 @@ const question = (over: Partial<Question> = {}): Question => ({
 	options: [{ label: 'Postgres', description: 'Relational' }, { label: 'SQLite', description: 'Embedded' }], ...over
 });
 const data = (questions = [question()]): UserQuestionData => ({ request_id: 'q-1', tool_use_id: 'tool-1', questions, nonblocking: true });
-afterEach(cleanup);
 
 describe('UserQuestion — nonmodal answer form', () => {
 	it('submits a selected answer using full question text as its key', async () => {

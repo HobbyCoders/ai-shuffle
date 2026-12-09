@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
-import { render, fireEvent, waitFor, cleanup } from '@testing-library/svelte';
-import { afterEach, expect, it, vi } from 'vitest';
+import { render, fireEvent, waitFor } from '@testing-library/svelte';
+import { expect, it, vi } from 'vitest';
 import BrowserFileInput from './BrowserFileInput.svelte';
-afterEach(cleanup);
 const field = { id:'file-one', type:'file', label:'Documents', value:'', x:10, y:20, width:240, height:32, accept:'.txt', multiple:true, chooser:true };
 it('captures the original picker callback and delivers every selected file', async () => {
   const send = vi.fn().mockResolvedValue(undefined), onActive = vi.fn();

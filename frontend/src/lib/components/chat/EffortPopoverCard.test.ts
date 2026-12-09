@@ -1,9 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/svelte';
 import EffortPopoverCard from './EffortPopoverCard.svelte';
 import { EFFORT_OPTIONS } from '$lib/constants/model-effort';
-
-afterEach(() => cleanup());
 
 const options = [
 	{ value: 'low', label: 'Low', description: 'Quick, minimal reasoning' },
