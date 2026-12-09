@@ -48,6 +48,49 @@ def _ok(payload: Dict[str, Any]) -> Dict[str, Any]:
     return {"content": [{"type": "text", "text": _json.dumps({"success": True, **payload}, default=_json_default)}]}
 
 
+def _ok_compact(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """:func:`_ok` without the spaces after ``,`` and ``:``.
+
+    For the reads whose results are large and frequent (TaskGet, TaskList,
+    GetAppErrors, GetAppLogs, GetUsage): the same JSON, ~10% fewer chars.
+    """
+    import json as _json
+    text = _json.dumps({"success": True, **payload}, default=_json_default, separators=(",", ":"))
+    return {"content": [{"type": "text", "text": text}]}
+
+
+#: Task wire fields a TaskList/TaskGet reader never acts on: the launch
+#: tool_use id only matches a /live row to its subagent card in the UI.
+_TASK_UI_ONLY_FIELDS = ("toolUseId",)
+
+
+def _drop_task_report_echo(out: Dict[str, Any]) -> None:
+    """Leave out of ``out["task"]`` what TaskGet's report fields already say.
+
+    ``reportPath``/``reportChars`` repeat ``report_path``/``report_chars``, and
+    a finished worker's ``summary`` is its report's first line, which
+    ``report_head`` starts with. Nothing is lost: each value is still in ``out``.
+    """
+    task = out.get("task")
+    if not isinstance(task, dict):
+        return
+    if out.get("report_path") and task.get("reportPath") == out["report_path"]:
+        task.pop("reportPath", None)
+    if "report_chars" in out and task.get("reportChars") == out["report_chars"]:
+        task.pop("reportChars", None)
+    head, summary = out.get("report_head"), task.get("summary")
+    if isinstance(head, str) and isinstance(summary, str) and summary:
+        line = summary[:-1] if summary.endswith("\u2026") else summary
+        if line and line in " ".join(head[:1000].split()):
+            task.pop("summary", None)
+
+
+def _task_for_reader(task: Dict[str, Any]) -> Dict[str, Any]:
+    """A task wire dict as TaskList/TaskGet return it: no null fields and no
+    UI-only fields. The /live response keeps the full wire shape."""
+    return {k: v for k, v in task.items() if v is not None and k not in _TASK_UI_ONLY_FIELDS}
+
+
 # Chars of TaskList's task entries. Whole task dicts carry prompts and report
 # heads; thirty of them reached 38k chars in one call. Running tasks always
 # show; older finished ones past the budget are named by id only (TaskGet
@@ -65,8 +108,9 @@ def _bound_task_list(tasks: List[Dict[str, Any]], budget: int = TASK_LIST_CHAR_B
     import json as _json
 
     def size(task: Dict[str, Any]) -> int:
-        return len(_json.dumps(task, default=_json_default)) + 2
+        return len(_json.dumps(task, default=_json_default, separators=(",", ":"))) + 1
 
+    tasks = [_task_for_reader(t) for t in tasks]
     kept: List[Dict[str, Any]] = []
     omitted: List[str] = []
     used = sum(size(t) for t in tasks if t.get("status") == "running")
@@ -122,31 +166,21 @@ def _monitor_description(*, park_in_prompt: bool = False) -> str:
     from fluid.tools.fragments import CI_WAIT_GUIDANCE
 
     return (
-        "Run a long-running shell command in the background and be woken when "
-        "it finishes. Returns a task_id immediately; when the command exits "
-        "you receive its exit code and an output summary (the last ~4,000 "
-        "chars, verdict lines rescued) as a notification in a later turn. "
-        "TaskOutput returns the last 150 lines by default (lines=N, "
-        "full=true for more); cancel with TaskStop.\n"
+        "Run a shell command in the background; returns a task_id at once. "
+        "When it exits, a later turn gets its exit code and an output summary "
+        "(last ~4,000 chars, verdict lines rescued). TaskOutput returns the last "
+        "150 lines (lines=N or full=true for more); TaskStop cancels one task.\n"
         "\n"
-        "USE IT FOR ANY COMMAND EXPECTED TO OUTLAST A BASH CALL — a test "
-        "suite, a build or type-check, an install, a CI wait, a deploy — not "
-        "just for servers. Waiting happens inside the Monitor command, never "
-        "in a foreground Bash call: no sleep loops, no polling with `wait`, no "
-        "re-running the check to see if it is done yet."
+        "Use it for ANY command expected to outlast a Bash call (a test suite, "
+        "build, type-check, install, CI wait or deploy), not just servers. Wait "
+        "inside the Monitor command, never in a foreground Bash call: no sleep "
+        "loops, no polling with `wait`, no re-running the check to see if it is done."
         + ("" if park_in_prompt else f" {_park_doctrine()}") + "\n"
         "\n"
-        "The command must exit for a completion to fire, so give a watch its "
-        "own end condition and time budget. "
-        f"{CI_WAIT_GUIDANCE} Pass wait_seconds for work that will probably be "
-        "quick: if it finishes inside the wait you get the result right here "
-        "and nothing parks at all. A non-zero exit comes back as an ordinary "
-        "result with failed: true and exit_code — a failing test run is an "
-        "answer, not a tool error, and nothing is raised.\n"
-        "\n"
-        "Use serves for a process meant to stay up; the session does not park "
-        "on it and you are notified if it exits. User Stop ends the session's "
-        "background work, including serving tasks. TaskStop ends one task."
+        "The command must exit for a completion to fire: give a watch its own "
+        f"end condition and time budget. {CI_WAIT_GUIDANCE} A non-zero exit is "
+        "an ordinary result with failed: true and exit_code, not a tool error. User Stop ends the session's "
+        "background work, including serving tasks."
     )
 
 
@@ -324,13 +358,13 @@ def _cap_app_errors(rows: List[Dict[str, Any]]) -> tuple:
     used = 0
     detail_clipped = 0
     for row in rows:
-        entry = dict(row or {})
+        entry = {k: v for k, v in dict(row or {}).items() if v is not None}
         detail = entry.get("detail")
         if isinstance(detail, str) and len(detail) > _APP_ERRORS_MAX_DETAIL_CHARS:
             entry["detail"] = _clip(detail, _APP_ERRORS_MAX_DETAIL_CHARS)
             detail_clipped += 1
         try:
-            size = len(_json.dumps(entry, default=_json_default))
+            size = len(_json.dumps(entry, default=_json_default, separators=(",", ":")))
         except Exception:  # noqa: BLE001 — sizing must never fail the tool
             size = _APP_ERRORS_MAX_DETAIL_CHARS
         if capped and used + size > _APP_ERRORS_MAX_CHARS:
@@ -347,7 +381,8 @@ def _cap_app_errors(rows: List[Dict[str, Any]]) -> tuple:
     if detail_clipped:
         notes.append(
             f"{detail_clipped} stack trace(s) clipped to "
-            f"{_APP_ERRORS_MAX_DETAIL_CHARS} characters"
+            f"{_APP_ERRORS_MAX_DETAIL_CHARS} characters (pass its id as error_id "
+            "for the full trace)"
         )
     if not notes:
         return capped, None
@@ -467,13 +502,16 @@ async def _read_app_logs(args: Dict[str, Any]) -> Dict[str, Any]:
             continue
         message = _clip(record.message, _APP_LOGS_MAX_LINE_CHARS)
         used += len(message)
-        lines.append({
-            "record_id": _log_record_id(record),
+        line = {
             "timestamp": record.timestamp,
             "level": record.level,
             "logger": record.logger_name,
             "message": message,
-        })
+        }
+        if message is not record.message:
+            # Only a clipped line has more to read: its id pages the rest.
+            line = {"record_id": _log_record_id(record), **line}
+        lines.append(line)
     payload: Dict[str, Any] = {
         "lines": lines,
         "count": len(lines),
@@ -555,7 +593,7 @@ async def _app_read_on_worker(kind: str, args: Dict[str, Any], session_id: Optio
         return _err(f"failed to read {name}: {exc}", worker=name)
     if not isinstance(payload, dict):
         return _err(f"{name} sent an unreadable answer; nothing was read.", worker=name)
-    return _ok({"worker": name, **payload})
+    return _ok_compact({"worker": name, **payload})
 
 
 async def handle_peer_app_logs(body: Dict[str, Any], from_device: str) -> Dict[str, Any]:
@@ -2346,13 +2384,9 @@ def create_builtin_tools_server(
                 "command": {"type": "string"},
                 "cwd": {
                     "type": "string",
-                    "description": (
-                        "Working directory for this command (default: the "
-                        "session's own working directory). Set it instead of "
-                        "prefixing the command with cd."
-                    ),
+                    "description": "Working directory for this command (default: the session's own); use it instead of cd.",
                 },
-                "serves": {"type": "boolean", "description": "A process meant to stay up; no command deadline or park."},
+                "serves": {"type": "boolean", "description": "A process meant to stay up: no deadline, no park; you are notified if it exits."},
                 "wait_seconds": {
                     "type": "integer",
                     "minimum": 0,
@@ -2624,7 +2658,7 @@ def create_builtin_tools_server(
             # at the top of the result so the answer to "should I call this
             # again?" is in the same breath as the empty answer.
             payload = {"note": _PARK_NUDGE, **payload}
-        return _ok(payload)
+        return _ok_compact(payload)
 
     all_tools.append(task_list)
 
@@ -2693,7 +2727,7 @@ def create_builtin_tools_server(
                 return _foreign_task_error(tid, owner_session_id)
             return _task_not_found(tid, session_id)
 
-        out: Dict[str, Any] = {"task": record}
+        out: Dict[str, Any] = {"task": _task_for_reader(record) if record is not None else None}
         if relation == "lineage":
             out["owner_session_id"] = owner_session_id
         # Enrich with live process detail for Monitor shell tasks.
@@ -2716,6 +2750,7 @@ def create_builtin_tools_server(
             # caller's `j['report_path']` never raises KeyError (which, in a
             # code cell, would take the rest of the cell with it).
             out.setdefault("report_path", None)
+            _drop_task_report_echo(out)
         still_running = (
             out.get("running") if shell is not None else _all_still_running([record])
         )
@@ -2729,7 +2764,7 @@ def create_builtin_tools_server(
                 ),
                 **out,
             }
-        return _ok(out)
+        return _ok_compact(out)
 
     all_tools.append(task_get)
 
@@ -2799,24 +2834,17 @@ def create_builtin_tools_server(
     # ------------------------------------------------------------------
     @tool(
         "GetAppErrors",
-        "Read recent application errors (frontend, backend, API, and WebSocket) "
-        "from AI Shuffle's error log so you can debug what the user just hit. Use "
-        "this when the user says something like 'I got an error, check the logs and "
-        "fix it'. Each entry has source, level, message, detail (stack trace), url, "
-        "status_code, occurrence_count, and timestamps.\n"
-        "\n"
-        "An empty result means no ERROR-level record matched — NOT that nothing "
-        "went wrong. Plenty of real failures (provider polls, auth refusals, "
-        "degraded fallbacks) are logged at WARNING. If you are chasing something "
-        "the user saw and this comes back empty, retry with min_level: "
-        "\"WARNING\" before concluding the app is healthy.\n"
-        "\n"
-        "Output is capped server-side: stack traces are clipped and the entry "
-        "list is cut off once the payload gets large. A `truncated` field says "
-        "so — narrow with source / since_minutes / this_session_only rather "
-        "than raising limit. For a clipped trace, pass its error_id with offset "
-        "and max_chars to retrieve a bounded detail page. Pass worker to read "
-        "another of the owner's online workers.",
+        "Read AI Shuffle's durable error log (frontend, backend, API, WebSocket) to "
+        "debug what the user just hit. Entries carry id, source, level, message, "
+        "occurrence_count and timestamps, plus detail (stack trace), url and "
+        "status_code when available.\n"
+        "Empty means no ERROR-level match, NOT that nothing went wrong: many real "
+        "failures log at WARNING, so retry with min_level: \"WARNING\" before "
+        "calling the app healthy.\n"
+        "Output is capped: `truncated` flags clipped traces or omitted entries. "
+        "For omitted entries narrow with source / since_minutes / this_session_only "
+        "rather than raising limit; page a clipped trace with error_id, offset and "
+        "max_chars.",
         {
             "type": "object",
             "properties": {
@@ -2827,11 +2855,7 @@ def create_builtin_tools_server(
                 "min_level": {
                     "type": "string",
                     "enum": ["ERROR", "WARNING"],
-                    "description": (
-                        "Lowest level to include. ERROR (default) returns "
-                        "ERROR and CRITICAL only; WARNING adds warnings — "
-                        "where silently-degraded behaviour usually lands."
-                    ),
+                    "description": "Lowest level: ERROR (default; with CRITICAL) or WARNING (adds warnings).",
                 },
                 "source": {"type": "string", "description": "Filter by source: frontend, backend, ws, or api."},
                 "this_session_only": {"type": "boolean", "description": "Only errors tied to this chat session."},
@@ -2839,9 +2863,9 @@ def create_builtin_tools_server(
                 "worker": {
                     "type": "string",
                     "description": (
-                        "Another of the owner's workers to read, by exact name "
-                        "or device id. Omit for this worker. An offline or "
-                        "unknown worker is refused, never read here instead."
+                        "Another of the owner's online workers (exact name or device "
+                        "id); omitted, this one. Offline or unknown is refused, "
+                        "never read here instead."
                     ),
                 },
             },
@@ -2854,7 +2878,7 @@ def create_builtin_tools_server(
         if args.get("worker") is not None:
             return await _app_read_on_worker("errors", args, session_id)
         try:
-            return _ok(await _read_app_errors(args, session_id))
+            return _ok_compact(await _read_app_errors(args, session_id))
         except ValueError as e:
             return _err(str(e))
         except Exception as e:
@@ -2868,23 +2892,14 @@ def create_builtin_tools_server(
     # ------------------------------------------------------------------
     @tool(
         "GetAppLogs",
-        "Read AI Shuffle's own runtime log — the same in-memory ring buffer "
-        "the admin Logs view shows, every level including INFO and DEBUG. Use "
-        "it to see what the SERVER did: which code path ran, what a background "
-        "task or a wake did, why a request took the branch it took.\n"
-        "\n"
-        "GetAppErrors is the durable ERROR/WARNING table; this is the live "
-        "narrative around them, and it is where anything logged below WARNING "
-        "lives. Reach for it when GetAppErrors comes back empty but something "
-        "clearly happened. The buffer holds the most recent ~5000 lines and "
-        "does not survive a restart.\n"
-        "\n"
-        "Filter before you read: `search` is a case-insensitive substring "
-        "(a session id, a task id, a function name) and is by far the best "
-        "way to make the answer small. Output is capped server-side. Pass a "
-        "record_id with offset and max_chars to read a clipped line in bounded "
-        "pages; an evicted record is reported as unavailable. Pass worker to "
-        "read another of the owner's online workers.",
+        "Read AI Shuffle's own live runtime log (the admin Logs view's in-memory ring "
+        "buffer, every level including INFO and DEBUG) to see what the server did: "
+        "which code path ran, what a background task or wake did. Use it when "
+        "GetAppErrors (durable ERROR/WARNING) is empty but something happened. It "
+        "holds the last ~5000 lines and does not survive a restart.\n"
+        "Filter first: `search` (a session id, task id or function name) keeps the "
+        "answer small. Output is capped; page a clipped line with record_id, offset "
+        "and max_chars (an evicted record is reported unavailable).",
         {
             "type": "object",
             "properties": {
@@ -2908,10 +2923,7 @@ def create_builtin_tools_server(
                 },
                 "search": {
                     "type": "string",
-                    "description": (
-                        "Case-insensitive substring the line must contain — a "
-                        "session id, task id, logger name or message fragment."
-                    ),
+                    "description": "Case-insensitive substring the line must contain (session id, task id, logger name or message fragment).",
                 },
                 "since_minutes": {
                     "type": "number",
@@ -2920,9 +2932,9 @@ def create_builtin_tools_server(
                 "worker": {
                     "type": "string",
                     "description": (
-                        "Another of the owner's workers to read, by exact name "
-                        "or device id. Omit for this worker. An offline or "
-                        "unknown worker is refused, never read here instead."
+                        "Another of the owner's online workers (exact name or device "
+                        "id); omitted, this one. Offline or unknown is refused, "
+                        "never read here instead."
                     ),
                 },
             },
@@ -2935,7 +2947,7 @@ def create_builtin_tools_server(
         if args.get("worker") is not None:
             return await _app_read_on_worker("logs", args, session_id)
         try:
-            return _ok(await _read_app_logs(args))
+            return _ok_compact(await _read_app_logs(args))
         except ValueError as e:
             return _err(str(e))
         except Exception as e:
@@ -2971,7 +2983,7 @@ def create_builtin_tools_server(
             from fluid.tools.builtins.usage import _payload as format_usage_payload
 
             raw = await with_assistant_spend(await get_cached_usage_payload(), session_id)
-            return _ok(format_usage_payload(raw))
+            return _ok_compact(format_usage_payload(raw))
         except Exception:  # noqa: BLE001 — usage is informational
             logger.debug("GetUsage failed", exc_info=True)
             return _ok({

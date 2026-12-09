@@ -7,17 +7,8 @@ import pytest
 from app.db import database
 from app.db import network as store
 from app.db import session_events as events_db
-from app.network import catalog, engine, startup, transport
+from app.network import catalog, engine, startup
 from tests.core.network.harness import converge, join, owner_pref, set_owner_pref
-
-
-@pytest.fixture
-def session_hook(monkeypatch):
-    """Install the production post-commit hook for one test."""
-    monkeypatch.setattr(events_db, "_session_write_hook", None)
-    startup._install_session_write_hook()
-    yield
-    transport.reset_for_tests()
 
 
 def _session(sid, *, owner=None):

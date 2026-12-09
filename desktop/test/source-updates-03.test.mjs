@@ -83,7 +83,7 @@ test('a first start that never reached attach is put back by the launcher, then 
 });
 
 test('restore journal: signed download to snapshot to migrated crash to previous source and floor', async t => {
- const { f, u, db, calls, phases, journal, factory } = await rollbackFixture(t);
+ const { f, u, calls, phases, journal, factory } = await rollbackFixture(t);
  await u.prepareRollback(factory); assert.equal((await journal()).phase, 'ready');
  await u.select(); const child=f.create(); await child.attach(B); await child.requireRestorePoint(); await child.databaseStarting();
  const restart=f.create(); await restart.load(); assert.equal(restart.blocked,true);

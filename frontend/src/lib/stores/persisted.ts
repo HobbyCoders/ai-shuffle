@@ -15,7 +15,6 @@
  * Every storage access is wrapped: private mode, a full quota or SSR only cost the cache.
  * Plain .ts on purpose (no runes), so it is safe to import from anywhere — see store-utils.ts.
  */
-import { preferenceSync } from '$lib/services/preferences';
 import type { PreferenceSync } from '$lib/services/preference-sync';
 import { compatible } from '$lib/services/preference-values';
 import { createStore } from './store-utils';
@@ -142,13 +141,4 @@ export function createPersistedStore<T>(options: PersistedOptions<T>, sync: Pers
 		update: fn => set(fn(state.current)),
 		reset: () => set(clone(initial))
 	};
-}
-
-function browserStorage(): Storage | undefined {
-	try { return globalThis.localStorage; } catch { return undefined; }
-}
-
-/** `createPersistedStore` wired to the account sync engine and this browser's localStorage. */
-export function persisted<T>(options: PersistedOptions<T>): PersistedStore<T> {
-	return createPersistedStore(options, preferenceSync, browserStorage());
 }

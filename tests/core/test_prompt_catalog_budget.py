@@ -43,3 +43,140 @@ def test_vault_guidance_has_one_owner(native):
     ):
         assert rule in request, rule
         assert rule not in system, rule
+
+
+# Tool-side ceilings (Dec 2026 tool diet). Measured chars of the docs each leg
+# sends; each ceiling is the measured size plus a small allowance for text that
+# varies by install. A description that grows past one is a cost every request
+# (eager/loaded tiers) or every load (deferred docs) pays: trim, don't raise.
+NATIVE_EAGER_TOOLS_BUDGET = 20_900  # measured 20,452; was 25,750
+DELEGATED_LOADED_TOOLS_BUDGET = 6_000  # measured 5,815 JSON chars; was 7,141
+# Native rendered docs of the descriptions this diet shortened; was 30,512 total.
+DEFERRED_DOC_BUDGETS = {
+    "mcp__chat-access__RequestChatAccess": 4_550,
+    "mcp__chat-access__ChatHttpRequest": 1_550,
+    "StartSession": 3_250, "Swarm": 2_450, "SendMessage": 2_150,
+    "MessageSession": 1_650, "ListSessions": 1_450, "SessionSearch": 1_550,
+    "SessionView": 1_620, "Ledger": 1_280,
+    "mcp__builtins__GetAppErrors": 1_850, "mcp__builtins__GetAppLogs": 1_720,
+}
+
+
+def test_tool_docs_stay_within_their_ceilings():
+    from app.core.provider.fluid_tool_bridge import NATIVE_EAGER_TOOLS
+    from scripts.measure_prompt_catalog import measure
+
+    native = measure(native=True)
+    tools = native["tools"]
+    eager = {name: tools[name] for name in NATIVE_EAGER_TOOLS if name in tools}
+    assert sum(eager.values()) <= NATIVE_EAGER_TOOLS_BUDGET, eager
+    for name, ceiling in DEFERRED_DOC_BUDGETS.items():
+        assert tools[name] <= ceiling, (name, tools[name])
+    delegated = measure(native=False)
+    loaded = delegated["totals"]["delegated_loaded_tools"]
+    assert loaded <= DELEGATED_LOADED_TOOLS_BUDGET, delegated["delegated_loaded_tools"]
+
+
+# Rules a shortened description must keep (Dec 2026 tool diet review). Each
+# phrase prevents a wrong call; a size win never pays for losing one. Checked
+# in the description plus its parameter descriptions, on every leg that sends
+# the tool (keys are bare tool names; "native"/"delegated" limit a leg).
+TOOL_RULE_PHRASES = {
+    "StartSession": (
+        "Started on this worker from a Git branch",
+        "it never works in your checkout and cannot switch your branch",
+        "never your branch or worktree",
+        "ambiguous name needs an exact model id",
+        "explicit providers stay scoped",
+        "Remote starts also validate the receiving worker's own eligibility",
+        "not API sessions",
+        "Use a stable request_id and reuse it on retries",
+    ),
+    "SendMessage": (
+        "Follow the system's verified-delegation rules",
+        "block or would block",
+        "Do not quote work the user already sees",
+    ),
+    "MessageSession": ("verified-delegation rules", "no parallel recipient turn starts",
+                       "next eligible normal steering boundary",
+                       "Use a stable request_id for this message and reuse it on retries"),
+    "ListSessions": ("return to Active on their own",),
+    "RequestChatAccess": (
+        "never private connection details",
+        "machine hints use only host/port/username",
+        "commands run only on SSH machine grants",
+        "Omit for other kinds",
+        "known absolute path on the owning worker",
+    ),
+    "AskUser": (
+        "batch a task's independent decisions",
+        "ask a dependent one after its prerequisite is answered",
+        "end your turn only when blocked",
+        "Do not use it for facts a tool could establish",
+        "Users can always answer in their own text",
+    ),
+    "Bash": ("the program with what it ran", "run it bare", "`out or fallback`",
+             "Working directory for this command"),
+    ("Monitor", "native"): (
+        "Continue useful disjoint work; inspect completion before reporting",
+        "Use for work worth overlapping",
+        "Prefer it for waits over a few seconds",
+        "use a self-terminating job wait subcommand when available",
+        "API watches should survive one failed request",
+        "No polling",
+        "do not start a Monitor then wait yourself: end the turn",
+        "never a reason to wait in Bash",
+        "cap the total wait",
+    ),
+    ("Monitor", "delegated"): (
+        "TaskOutput returns the last 150 lines",
+        "never in a foreground Bash call",
+        "User Stop ends the session's background work",
+        "Working directory for this command",
+    ),
+    "SessionView": ("text_offset=0 starts one message", "the returned text_offset continues it",
+                    "verify current files"),
+    "SessionSearch": ("Scoped to this project by default",),
+    "Task": (
+        "Dispatches run in the background unless mode='sync'",
+        "blocks this turn until the report",
+        "in ONE cell",
+        "subagent default on the Agents page",
+    ),
+    "Swarm": ("each worker keeps the normal dispatch and permissions",
+              "For long reports, ask for concise findings and artifact paths"),
+    "Remember": ("kept until they change it", "saving renews"),
+    "Skill": ("An unknown name returns the known skills",),
+    "Grep": ("ripgrep when installed", "an error naming the construct"),
+    ("Grep", "native"): ("Always prefer it over grep/rg through Bash",),
+    ("Write", "native"): ("do not leave the content only in reasoning",),
+    "Glob": ("an error naming the construct",),
+    "Ledger": ("(section + text)",),
+    "GetAppErrors": ("url and status_code when available",
+                     "`truncated` flags clipped traces or omitted entries",
+                     "page a clipped trace with error_id"),
+    "GetAppLogs": ("AI Shuffle's own live runtime log",),
+}
+
+
+@pytest.mark.parametrize("native", [True, False], ids=["native", "delegated"])
+def test_shortened_tool_descriptions_keep_their_rules(native):
+    import json
+
+    leg = "native" if native else "delegated"
+    _, _, specs = compile_fixture(native=native)
+    texts = {
+        spec.name.split("__")[-1]: spec.description + json.dumps(spec.input_schema, ensure_ascii=False)
+        for spec in specs
+    }
+    checked = 0
+    for key, phrases in TOOL_RULE_PHRASES.items():
+        name, only = key if isinstance(key, tuple) else (key, None)
+        if only not in (None, leg) or name not in texts:
+            continue
+        checked += 1
+        for phrase in phrases:
+            assert phrase in texts[name], (leg, name, phrase)
+    # Both legs send most of these; a fixture change that silently drops
+    # them would otherwise pass this test by checking nothing.
+    assert checked >= (18 if native else 14), checked

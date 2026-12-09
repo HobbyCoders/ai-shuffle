@@ -7,9 +7,6 @@
 import { describe, expect, it } from "vitest";
 import { TOTAL_BUDGET, SERVER_INSTRUCTIONS } from "../src/instructions.js";
 
-const coreEnd = SERVER_INSTRUCTIONS.indexOf("\n\nACT RESULT\n");
-const core = SERVER_INSTRUCTIONS.slice(0, coreEnd);
-
 describe("server instructions budget", () => {
   it("fits whole under the CLI cut and ends complete", () => {
     expect(TOTAL_BUDGET).toBeLessThan(4096);

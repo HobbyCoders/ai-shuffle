@@ -4,7 +4,7 @@
  * through a real Session (auto marks, throttling, keyframes, expiry).
  * Skipped when no Chromium is discoverable, like the other *.browser tests.
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createServer } from "node:net";
 import { createServer as createHttpServer, type Server } from "node:http";
@@ -336,17 +336,9 @@ describe.skipIf(!browserPath)("flight recorder in a real browser", () => {
       expect(bodyOf(await run(session, "browser_navigate", { url: `${base}/app` })).ok).toBe(true);
     });
     afterEach(async () => {
-      // A failed spied test must not leave a release parked on a held clear.
-      cdpSpy?.letClear();
-      cdpSpy = undefined;
-      vi.restoreAllMocks();
       if (activeRecording(session)) await run(session, "browser_record", { action: "stop" });
       await manager.cleanup();
     });
-
-    const fetchMs = (path = "/ok") => run(session, "browser_eval", {
-      code: `(async () => { const s = performance.now(); await fetch(${JSON.stringify(path)}); return Math.round(performance.now() - s); })()`,
-    }).then((r) => Number(bodyOf(r).value));
 
     it("records a flicker under 4x CPU throttle with keyframes, marking each step", async () => {
       const started = bodyOf(await run(session, "browser_record", { action: "start", cpu_throttle: 4, keyframes: true }));
@@ -380,58 +372,6 @@ describe.skipIf(!browserPath)("flight recorder in a real browser", () => {
       expect(timeline).toContain("* full page load /next?token=…");
       expect(JSON.stringify(stopped)).not.toContain("s3cret");
     });
-
-    // slow-3g makes Chromium hold every request for at least 2000 ms, so a
-    // throttled fetch cannot finish sooner than that on any machine: a slow
-    // runner only adds time. One fetch under that floor therefore proves
-    // throttling is off, and no reading of a throttled fetch can pass for a
-    // released one. The 50 ms margin covers timer granularity, and the same
-    // line is used both ways. A fixed 400 ms bound failed on a busy runner with
-    // throttling correctly released (#1325).
-    const SLOW_3G_FLOOR_MS = 2000 - 50;
-    const expectThrottled = (ms: number) => expect(ms).toBeGreaterThanOrEqual(SLOW_3G_FLOOR_MS);
-    const expectReleased = async () => {
-      // A loaded runner can stall one fetch past the floor; take the fastest
-      // of up to three.
-      let fastest = Infinity;
-      for (let i = 0; i < 3 && fastest >= SLOW_3G_FLOOR_MS; i++) fastest = Math.min(fastest, await fetchMs());
-      expect(fastest).toBeLessThan(SLOW_3G_FLOOR_MS);
-    };
-    /** What release must send on the recorder's own CDP session, in order. */
-    const RELEASE_SEQUENCE = ["clear network", "Network.disable", "detach"];
-
-    /**
-     * Wraps the CDP session browser_record opens, logging what it sends, and
-     * can hold the network-throttle clear until the test lets it through. That
-     * makes "release ran to completion" observable without timing anything.
-     */
-    let cdpSpy: { log: string[]; holdClear(): void; letClear(): void } | undefined;
-    const spyRecorderCdp = async () => {
-      const context = (await session.ensurePage()).context();
-      const newSession = context.newCDPSession.bind(context);
-      const log: string[] = [];
-      let held = false;
-      let letClear!: () => void;
-      const gate = new Promise<void>((resolve) => { letClear = resolve; });
-      vi.spyOn(context, "newCDPSession").mockImplementation(async (target) => {
-        const cdp = await newSession(target);
-        const send = cdp.send.bind(cdp);
-        const detach = cdp.detach.bind(cdp);
-        Object.assign(cdp, {
-          send: async (method: string, params?: Record<string, unknown>) => {
-            const clearing = method === "Network.emulateNetworkConditions" && params?.latency === 0;
-            log.push(clearing ? "clear network" : method);
-            if (clearing && held) await gate;
-            return send(method as never, params as never);
-          },
-          detach: async () => { log.push("detach"); return detach(); },
-        });
-        return cdp;
-      });
-      cdpSpy = { log, holdClear: () => { held = true; }, letClear };
-      return cdpSpy;
-    };
-    const releaseSent = (log: string[]) => log.slice(log.indexOf("clear network"));
 
     it("marks only steps on the recorded tab and reports the others as tab_changed", async () => {
       const recorded = bodyOf(await run(session, "browser_tabs", { op: "list" })).current;

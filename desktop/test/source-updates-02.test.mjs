@@ -154,7 +154,7 @@ test('automatic checks and downloads use the public source transport without acc
  */
 
 test('restore journal: snapshot errors never select the update and retain a clear failure reason', async t => {
- const { f, u, db, calls, factory } = await rollbackFixture(t);
+ const { u, db, calls, factory } = await rollbackFixture(t);
  db.snapshot=async()=>{throw Error('disk full');};
  await u.prepareRollback(factory);
  assert.equal((await u.select()).revision,A); assert.deepEqual(calls,['discard']);

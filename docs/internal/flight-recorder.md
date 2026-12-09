@@ -144,9 +144,11 @@ FLIGHT_RECORDER_VERBOSE=1 SCREENSHOT_DIR=/tmp/fr node tests/verify-flight-record
 
 ### 3. Ad hoc, when the browser tool is older than `browser_record`
 
-The recorder is one self-contained script:
-`browser-mcp/src/recorder/flight-recorder.js`. Pass its whole text as the
-`code` of `browser_eval`. The app's CSP blocks loading it from a URL or with
+The recorder is one self-contained script, composed from
+`browser-mcp/src/recorder/flight-recorder.js` and `analyze.js` by
+`recorderSource()`. Print it from the repo root with
+`node -e "import('./browser-mcp/src/recorder/driver.js').then((m) => process.stdout.write(m.recorderSource()))"`
+and pass that whole text as the `code` of `browser_eval`. The app's CSP blocks loading it from a URL or with
 `eval`, but `browser_eval` is not subject to the page's CSP. Then:
 
 ```js
@@ -253,6 +255,5 @@ as part of the app.
    `DEFAULT_SCOPE_FIELDS`.
 
 The detectors live in `browser-mcp/src/recorder/analyze.js`. The recorder
-embeds a copy of it, so after editing it run
-`node browser-mcp/scripts/sync-recorder.mjs`; a test fails while the copy is
-stale.
+runs them in the page too: `recorderSource()` splices analyze.js into
+flight-recorder.js when it loads the script.

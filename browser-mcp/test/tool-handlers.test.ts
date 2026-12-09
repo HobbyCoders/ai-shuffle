@@ -364,8 +364,6 @@ describe("browser_act outcomes", () => {
     const res = await runAct(actSession({ [method]: fail, count: async () => 1 }), { ...input, ref: "e7" } as ActInput);
     expect(bodyOf(res)).toMatchObject({ ok: false, code: "not_actionable", outcome: "not_executed" });
   });
-  const chordFirst = (chord: string) => { let key = ""; for (const char of chord) { if (char === "+" && key) break; key += char; } return key; };
-  const stepLike = "\n  - performing click action\n";
   // The keys before the unknown one are already down.
   it.each<[string, Record<string, unknown>]>([
     ["a modifier", { key: "Foo", modifiers: ["Control"] }],
@@ -376,9 +374,6 @@ describe("browser_act outcomes", () => {
     expect(bodyOf(res)).toMatchObject({ ok: false, code: "outcome_unknown", outcome: "unknown" });
     expect(String(bodyOf(res).error)).toContain("Unknown key");
   });
-  // A failed key press releases the keys whose keydown it sent, and only those
-  // (#1423). A release that fails does not replace the press's own error.
-  const focusTimeout = ["locator.pressSequentially: Timeout 2000ms exceeded.", "Call log:", "  - waiting for locator('aria-ref=e7')", '  - elementHandle.type("")'].join("\n");
   it("presses a chord on a ref down in order and up in reverse, all at page level", async () => {
     const keyboard = fakeKeyboard();
     const order: string[] = [];

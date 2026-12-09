@@ -368,10 +368,5 @@ def test_allow_mode_walls_only_names_this_cli_can_show(tmp_path):
     assert "mcp__someone_elses_server__query" not in denied
 
 
-def _verification(blocks):
-    [block] = [b for b in blocks if b.startswith("# Verification\n")]
-    return block
-
-
 UNAVAILABLE = "The browser verification surface is unavailable"
 BROWSER = {"command": "node", "args": ["browser-mcp.js"]}

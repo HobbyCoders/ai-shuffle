@@ -34,13 +34,6 @@ export interface CreateProjectAgentRequest {
 	tools?: string[];
 }
 
-export interface UpdateProjectAgentRequest {
-	description?: string;
-	prompt?: string;
-	model?: string | null;
-	tools?: string[];
-}
-
 // ============================================================================
 // API Functions
 // ============================================================================

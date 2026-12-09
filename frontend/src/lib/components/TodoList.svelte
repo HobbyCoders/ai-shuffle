@@ -11,11 +11,9 @@
 
 	interface Props {
 		todos: TodoItem[];
-		/** Override the default expand state */
-		initialExpanded?: boolean;
 	}
 
-	let { todos, initialExpanded }: Props = $props();
+	let { todos }: Props = $props();
 
 	const prefs = $derived(chatPreferences.current);
 
@@ -23,13 +21,7 @@
 	let userToggled = $state(false);
 	let userExpandedChoice = $state(false);
 
-	const isExpanded = $derived(
-		initialExpanded !== undefined
-			? initialExpanded
-			: userToggled
-				? userExpandedChoice
-				: prefs.todosStartExpanded
-	);
+	const isExpanded = $derived(userToggled ? userExpandedChoice : prefs.todosStartExpanded);
 
 	function toggleExpanded() {
 		userToggled = true;
