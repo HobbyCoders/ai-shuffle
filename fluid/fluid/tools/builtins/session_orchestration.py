@@ -59,7 +59,7 @@ _START_DESCRIPTION = (
     "file ownership. You may orchestrate these peers without requesting subagents; prefer an "
     "existing relevant session. Chats an owner top-level session starts report back "
     "automatically; do not ask for MessageSession. A settled starter is not woken (the owner is "
-    "notified). Reuse a stable request_id on retries. Autonomous chains are bounded to 32 new "
+    "notified). Use a stable request_id and reuse it on retries. Autonomous chains are bounded to 32 new "
     "sessions and 256 total actions; only new user input starts a fresh budget. "
     "Omit worker to start here. worker (exact name or device id): only when the user wants "
     "another online worker of this account; the chat runs there with your agent, model and "
@@ -143,7 +143,7 @@ SPECS = (
         "on another of the owner's workers is relayed and checked again there; only the owner's "
         "chats message across workers, and an offline worker's chat is refused. Queued is not "
         "delivered. There is no automatic reply; a peer can answer with MessageSession to your "
-        "sender session ID. Reuse a stable request_id on retries to avoid duplicates. "
+        "sender session ID. Use a stable request_id for this message and reuse it on retries to avoid duplicates. "
         + _COMMON), input_schema={"type": "object", "properties": {
             "session_id": {"type": "string"}, "message": {"type": "string", "maxLength": 8000},
             "request_id": {"type": "string", "maxLength": 120},

@@ -49,8 +49,8 @@ def describe(tools: frozenset[str] | None = None, *, attended: bool = True) -> s
         "Ask only when blocked on a decision that is genuinely the user's: not "
         "resolvable from the request, the code or sensible defaults, and "
         "changing what you do next. With an obvious conventional reversible "
-        "default, take it, say so, and keep going. Never ask for facts a tool "
-        "could establish or permission the harness gates; this grants no "
+        "default, take it, say so, and keep going. Do not use it for facts a "
+        "tool could establish or for permission the harness already gates; this grants no "
         "permission and does not replace the harness permission prompt. For a "
         "blocking decision call AskUser, not prose or a guess, and hold "
         "dependent work until it is answered.\n"
@@ -70,8 +70,8 @@ def describe(tools: frozenset[str] | None = None, *, attended: bool = True) -> s
         f"- Concrete choices go ONLY in options (2–{MAX_OPTIONS}; omit for an "
         "open question; one option is not a choice), never listed in the "
         "question text. Put a recommended option first, its label ending "
-        "\"(recommended)\". multiSelect: true allows several answers. A "
-        "free-text answer overrides the options."
+        "\"(recommended)\". multiSelect: true allows several answers. Users can "
+        "always answer in their own text, which overrides the options."
     )
 
 SPEC = ToolSpec(

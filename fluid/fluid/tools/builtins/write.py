@@ -33,7 +33,7 @@ def describe(tools: frozenset[str] | None = None) -> str:
     return (
         "Create a file or fully overwrite one; parent directories are created "
         "as needed. When you say you will write file content, invoke Write "
-        "immediately, not via reasoning drafts or shell redirection."
+        "immediately; do not leave the content only in reasoning or route it through shell redirection."
         + edit_routing + overwrite_clause + verify_clause +
         " Never create documentation files (*.md, README) unless the user "
         "explicitly asked for one."

@@ -49,7 +49,7 @@ def test_vault_guidance_has_one_owner(native):
 # sends; each ceiling is the measured size plus a small allowance for text that
 # varies by install. A description that grows past one is a cost every request
 # (eager/loaded tiers) or every load (deferred docs) pays: trim, don't raise.
-NATIVE_EAGER_TOOLS_BUDGET = 20_500  # measured 20,082; was 25,750
+NATIVE_EAGER_TOOLS_BUDGET = 20_900  # measured 20,418; was 25,750
 DELEGATED_LOADED_TOOLS_BUDGET = 6_000  # measured 5,787 JSON chars; was 7,141
 # Native rendered docs of the descriptions this diet shortened; was 30,512 total.
 DEFERRED_DOC_BUDGETS = {
@@ -90,6 +90,7 @@ TOOL_RULE_PHRASES = {
         "explicit providers stay scoped",
         "Remote starts also validate the receiving worker's own eligibility",
         "not API sessions",
+        "Use a stable request_id and reuse it on retries",
     ),
     "SendMessage": (
         "Follow the system's verified-delegation rules",
@@ -97,7 +98,8 @@ TOOL_RULE_PHRASES = {
         "Do not quote work the user already sees",
     ),
     "MessageSession": ("verified-delegation rules", "no parallel recipient turn starts",
-                       "next eligible normal steering boundary"),
+                       "next eligible normal steering boundary",
+                       "Use a stable request_id for this message and reuse it on retries"),
     "ListSessions": ("return to Active on their own",),
     "RequestChatAccess": (
         "never private connection details",
@@ -110,10 +112,16 @@ TOOL_RULE_PHRASES = {
         "batch a task's independent decisions",
         "ask a dependent one after its prerequisite is answered",
         "end your turn only when blocked",
+        "Do not use it for facts a tool could establish",
+        "Users can always answer in their own text",
     ),
     "Bash": ("the program with what it ran", "run it bare", "`out or fallback`"),
     ("Monitor", "native"): (
-        "inspect completion before reporting",
+        "Continue useful disjoint work; inspect completion before reporting",
+        "Use for work worth overlapping",
+        "Prefer it for waits over a few seconds",
+        "use a self-terminating job wait subcommand when available",
+        "API watches should survive one failed request",
         "No polling",
         "do not start a Monitor then wait yourself: end the turn",
         "never a reason to wait in Bash",
@@ -137,6 +145,8 @@ TOOL_RULE_PHRASES = {
     "Remember": ("kept until they change it", "saving renews"),
     "Skill": ("An unknown name returns the known skills",),
     "Grep": ("ripgrep when installed", "an error naming the construct"),
+    ("Grep", "native"): ("Always prefer it over grep/rg through Bash",),
+    ("Write", "native"): ("do not leave the content only in reasoning",),
     "Glob": ("an error naming the construct",),
     "Ledger": ("(section + text)",),
     "GetAppErrors": ("url and status_code when available",

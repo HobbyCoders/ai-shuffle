@@ -56,7 +56,8 @@ def describe(tools: frozenset[str] | None = None) -> str:
     """Grep's description, specialized to the session's tool surface."""
     has = (lambda name: tools is None or name in tools)
     opening = "Search file contents by regular expression." + (
-        " Bounded; it cannot hang the session."
+        " Always prefer it over grep/rg through Bash: bounded, it cannot hang "
+        "the session." if has("Bash") else " Bounded; it cannot hang the session."
     )
     read_route = "Read the file" if has("Read") else "Open the file"
     return (

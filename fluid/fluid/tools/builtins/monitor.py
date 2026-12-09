@@ -82,8 +82,9 @@ def budget_seconds_of(value: Any) -> int | None:
 # work with other work; an unattended one-shot run needs the result of a
 # build or install before its next step, so it runs those in the foreground.
 USE_FOR_ATTENDED = (
-    "Use it for any wait over a few seconds: CI, builds, type-checks, long "
-    "test suites, installs, training jobs. "
+    "Use for work worth overlapping: CI, release/frontend builds, long test suites, "
+    "training jobs. Prefer it for waits over a few seconds: project type-checks, "
+    "webpack/vite/cargo builds, full suites and installs. "
 )
 USE_FOR_UNATTENDED = (
     "Use for servers, watchers and jobs that outlast a foreground Bash call. Run "
@@ -141,20 +142,21 @@ def describe(
         "summary of merged stdout/stderr, not the full buffer. Pull TaskOutput "
         "for the full buffer only if failure details were cut; exit 0 needs none. "
         "No polling. " + DONT_PREDICT_PENDING + "\n\n"
-        + USE_FOR_ATTENDED + "Continue disjoint work; inspect completion before "
-        "reporting. " + wait_here +
+        + USE_FOR_ATTENDED + "Continue useful disjoint work; inspect completion "
+        "before reporting. " + wait_here +
         "Start every known independent job before ending the turn (one park "
         "covers several); do not start a Monitor then wait yourself: end the "
         "turn." + park + "\n\n"
         "The command must exit unless serves=true; completion fires only on "
         "exit: an unbounded tail -f, inotifywait -m or while true keeps the "
-        "session parked. Prefer a self-terminating wait subcommand over a custom "
-        "loop; else bound both the watch condition and the total time."
+        "session parked. For 'tell me when X is ready', use a self-terminating "
+        "job wait subcommand when available, not a custom loop; otherwise bound "
+        "both the watch condition and the total time."
         + budget_note + "\n\n"
         + CI_WAIT_GUIDANCE + " Silence is not success: cover EVERY terminal state "
         "(succeeded, failed, cancelled, timed out), not just a success marker; "
         "handle crashes, hangs and unexpected exits and cap the total wait. Remote "
-        "API watches survive one failed request and check every few tens of "
+        "API watches should survive one failed request and check every few tens of "
         "seconds, not spin. "
         "Filter noisy output to actionable lines, failure signatures "
         "included." + pipe_note + " "
