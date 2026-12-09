@@ -10,6 +10,7 @@ import { LARGE_PASTE_BYTES } from './tiptap/large-paste';
 import { bumpInitGeneration } from '$lib/stores/session/session-init';
 import { ATTACHMENTS_REMOTE_UNLINKED } from './attach-disable';
 import '$lib/test-stubs/composer-dom';
+import '$lib/test-stubs/composer-range';
 
 // #1659. Until the page knows who runs the open chat (a reload, a deep link,
 // a restored tab, `/live` slow or failing), its legacy project id may name an
@@ -23,10 +24,6 @@ vi.hoisted(() => {
 			: url.includes('/commands') ? { commands: [] } : [];
 		return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
 	}));
-});
-Object.defineProperties(Range.prototype, {
-	getClientRects: { configurable: true, value: () => [] },
-	getBoundingClientRect: { configurable: true, value: () => new DOMRect() }
 });
 
 const row = (is_remote: boolean) => ({

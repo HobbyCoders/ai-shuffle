@@ -8,6 +8,7 @@ import { initialState, reduce } from '$lib/stores/session/v2/reducer';
 import { createMessageSender } from '$lib/stores/session/message-sender';
 import type { InternalMutableState } from '$lib/stores/session/ws-message-handlers';
 import '$lib/test-stubs/composer-dom';
+import '$lib/test-stubs/composer-range';
 
 vi.hoisted(() => {
 	vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
@@ -17,10 +18,6 @@ vi.hoisted(() => {
 			: url.includes('/commands') ? { commands: [] } : [];
 		return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
 	}));
-});
-Object.defineProperties(Range.prototype, {
-	getClientRects: { configurable: true, value: () => [] },
-	getBoundingClientRect: { configurable: true, value: () => new DOMRect() }
 });
 let stopTimer: ReturnType<typeof setTimeout> | null = null;
 

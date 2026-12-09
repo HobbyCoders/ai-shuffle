@@ -12,6 +12,7 @@ import ChatInput from './ChatInput.svelte';
 import { activeSession } from '$lib/stores/active-session';
 import { auth } from '$lib/stores/auth.svelte';
 import '$lib/test-stubs/composer-dom';
+import '$lib/test-stubs/composer-range';
 import { readDraft, writeDraft } from '$lib/stores/session/draft-persistence';
 import { bindSessionOwner } from '$lib/stores/session-owner';
 
@@ -23,10 +24,6 @@ vi.hoisted(() => {
 			: url.includes('/commands') ? { commands: [] } : [];
 		return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
 	}));
-});
-Object.defineProperties(Range.prototype, {
-	getClientRects: { configurable: true, value: () => [] },
-	getBoundingClientRect: { configurable: true, value: () => new DOMRect() }
 });
 
 const TEXT = 'typed right after boot';

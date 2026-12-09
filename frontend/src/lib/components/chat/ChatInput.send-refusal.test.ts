@@ -6,6 +6,7 @@ import { auth } from '$lib/stores/auth.svelte';
 import { appData } from '$lib/stores/app-data.svelte';
 import { notifications, notify } from '$lib/stores/notifications';
 import '$lib/test-stubs/composer-dom';
+import '$lib/test-stubs/composer-range';
 
 // A send refused on the new-session screen (no agent picked yet) used to put
 // "Select an agent first." in the notification bell only: the bell's count
@@ -20,10 +21,6 @@ vi.hoisted(() => {
 			: url.includes('/commands') ? { commands: [] } : [];
 		return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
 	}));
-});
-Object.defineProperties(Range.prototype, {
-	getClientRects: { configurable: true, value: () => [] },
-	getBoundingClientRect: { configurable: true, value: () => new DOMRect() }
 });
 
 const TEXT = 'hello without an agent';

@@ -6,6 +6,7 @@ import { appData } from '$lib/stores/app-data.svelte';
 import { auth } from '$lib/stores/auth.svelte';
 import { notifications } from '$lib/stores/notifications';
 import '$lib/test-stubs/composer-dom';
+import '$lib/test-stubs/composer-range';
 
 // #1636 review: a new chat's remembered project and branch resolve against the
 // project catalog. A send before it answers is held with the text in place,
@@ -18,10 +19,6 @@ vi.hoisted(() => {
 			: url.includes('/commands') ? { commands: [] } : [];
 		return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
 	}));
-});
-Object.defineProperties(Range.prototype, {
-	getClientRects: { configurable: true, value: () => [] },
-	getBoundingClientRect: { configurable: true, value: () => new DOMRect() }
 });
 
 const TEXT = 'held until the projects load';

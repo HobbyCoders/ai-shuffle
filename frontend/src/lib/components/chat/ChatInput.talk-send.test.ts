@@ -12,6 +12,7 @@ import { auth } from '$lib/stores/auth.svelte';
 import { initialState, reduce } from '$lib/stores/session/v2/reducer';
 import { bumpInitGeneration } from '$lib/stores/session/session-init';
 import '$lib/test-stubs/composer-dom';
+import '$lib/test-stubs/composer-range';
 
 const voice = vi.hoisted(() => ({ enabled: true }));
 vi.hoisted(() => {
@@ -29,11 +30,6 @@ vi.mock('$lib/api/voice', async (importOriginal) => {
 });
 
 import ChatInput from './ChatInput.svelte';
-
-Object.defineProperties(Range.prototype, {
-	getClientRects: { configurable: true, value: () => [] },
-	getBoundingClientRect: { configurable: true, value: () => new DOMRect() }
-});
 
 beforeEach(async () => {
 	voice.enabled = true;
