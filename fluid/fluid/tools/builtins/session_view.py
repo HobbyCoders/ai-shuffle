@@ -35,16 +35,17 @@ def describe(tools: frozenset[str] | None = None) -> str:
     """SessionView's description, specialized to the session's surface."""
     has = (lambda name: tools is None or name in tools)
     find_route = (
-        " Session ids come from SessionSearch."
+        " Session ids come from SessionSearch (no query lists recent sessions)."
         if has("SessionSearch")
         else ""
     )
     return (
         "Open a past session's title, date and message window (one line per tool call); "
         "defaults to the TAIL (final delivery, open work). Use it for 'continue where we "
-        "left off' or before redoing earlier work. Text previews cap at 700 chars: read "
-        "one message in full with offset and text_offset=0. Page with offset/count; "
-        "footers give the next offset. Accepts store or app session IDs across the "
+        "left off' or to check how something was done before redoing it. Text previews cap "
+        "at 700 chars: offset with text_offset=0 starts one message, and the returned "
+        "text_offset continues it within the page budget. Page messages with offset/count; "
+        "output-budget footers give the next message offset. Accepts store or app session IDs across the "
         "owner's workers. This is recall, not live state: verify files before acting."
         + find_route
     )

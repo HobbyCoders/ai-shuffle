@@ -35,8 +35,8 @@ def describe(tools: frozenset[str] | None = None) -> str:
     """Glob's description (Bash's routes find/ls here)."""
     opening = "Find files by glob pattern (e.g. **/*.py, src/**/*.ts)."
     return (
-        opening + " Recursive, not a directory listing; directories are not "
-        "returned.\n"
+        opening + " A recursive file search, not a directory listing. "
+        "Directories themselves are not returned.\n"
         "- Returns ONE string: a header naming the root, then one path per line "
         "relative to it, newest first. In code mode use "
         "`out.splitlines()[1:]`, not len(out) or out[:N]. No hits: the header "
@@ -46,7 +46,7 @@ def describe(tools: frozenset[str] | None = None) -> str:
         "output and virtualenvs are pruned.\n"
         "- `src/*.py` is rooted under `path`; `src/**/*.py` adds descendants. "
         "`**`, `?`, classes and `{a,b}` work; a pattern that cannot be honoured "
-        "is an error, never an empty result."
+        "is an error naming the construct, never an empty result."
     )
 
 SPEC = ToolSpec(

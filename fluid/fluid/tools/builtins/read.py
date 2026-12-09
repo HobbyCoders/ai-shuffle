@@ -73,8 +73,8 @@ def describe(tools: frozenset[str] | None = None) -> str:
         f"returned visually; one over {MAX_IMAGE_BYTES:,} bytes is refused "
         "(downscale or crop it first).\n"
         f"- Up to {DEFAULT_LINE_LIMIT} lines from the start by default, and at "
-        f"most {MAX_TEXT_CHARS:,} characters per page; a truncation marker "
-        "names the offset to continue from.\n"
+        f"most {MAX_TEXT_CHARS:,} characters per page. For a larger file pass "
+        "offset/limit; a truncation marker names the offset to continue from.\n"
         f"- Lines over {MAX_LINE_CHARS} characters are cut with a marker. A "
         "missing path or non-image binary returns a short diagnostic."
     )

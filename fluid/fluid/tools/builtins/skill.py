@@ -202,12 +202,13 @@ SPEC = ToolSpec(
     name="Skill",
     description=(
         "Load an installed skill's full instructions by name. Installed skills "
-        "are listed under '# Available skills' in the system prompt (no such "
-        "section means none). When a listed skill covers the task, call this "
-        "first and follow it in place of your default approach. Plugin skills "
-        "('<plugin>:<name>') are opt-in: load one only when the user asks or "
-        "the task is mainly its job; the bare name also resolves while "
-        "unambiguous."
+        "are listed under '# Available skills' in the system prompt (name and "
+        "description only; bodies load here; no such section means none). When "
+        "a listed skill covers the task, call this first and follow it in place "
+        "of your default approach. Plugin skills ('<plugin>:<name>') are "
+        "opt-in: load one only when the user asks or the task is mainly its "
+        "job; the bare name also resolves while unambiguous. An unknown name "
+        "returns the known skills and the searched roots."
     ),
     input_schema={
         "type": "object",

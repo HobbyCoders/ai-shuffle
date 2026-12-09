@@ -82,11 +82,11 @@ def test_real_vault_access_tools_have_serializable_provider_schemas():
             },
             "service_provider": {
                 "type": "string", "enum": ["cloudflare", "custom"],
-                "description": "Service only: known provider preset, or custom.",
+                "description": "Service only: known provider preset, or custom. Omit for other kinds.",
             },
             "suggested_url": {
                 "type": "string",
-                "description": "Service only: known public HTTPS API base, without credentials, query or fragment; omit when unknown.",
+                "description": "Service only: known public HTTPS API base, without credentials, query or fragment; never private connection details; omit when unknown.",
             },
             "plugin": {
                 "type": "string",

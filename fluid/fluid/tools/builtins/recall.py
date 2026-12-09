@@ -31,7 +31,8 @@ def describe(tools: frozenset[str] | None = None) -> str:
     """Recall's description, specialized to the session's surface."""
     has = (lambda name: tools is None or name in tools)
     session_route = (
-        " Past conversations are SessionSearch's."
+        " For past conversations use SessionSearch; Recall returns facts and "
+        "skills, not transcripts."
         if has("SessionSearch")
         else ""
     )
@@ -59,7 +60,7 @@ SPEC = ToolSpec(
             },
             "ids": {
                 "type": "array", "items": {"type": "string"},
-                "description": "Up to 10 memory IDs to return in full.",
+                "description": "Up to 10 memory IDs to return in full (trimmed; blanks and duplicates ignored).",
             },
         },
     },

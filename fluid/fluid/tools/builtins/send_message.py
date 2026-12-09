@@ -40,8 +40,9 @@ def describe(tools: frozenset[str] | None = None) -> str:
         )
     )
     spawn_note = (
-        " A finished Task subagent, where resume is supported, resumes over its own "
-        "transcript and reports later like a background Task.\n"
+        " A Task subagent takes messages while it works and, where resume is supported, "
+        "after it finished: it resumes over its own transcript and reports later like a "
+        "background Task.\n"
         if has("Task")
         else ""
     )
@@ -50,12 +51,15 @@ def describe(tools: frozenset[str] | None = None) -> str:
         f"{discovery} Send the bare name; add ` [ref]` only for duplicate names or "
         "when an error requests disambiguation. From a subagent, `main` is its parent.\n\n"
         "Messages are pushed (no inbox): busy agents get them at their next tool result; "
-        "idle/finished ones are queued. Queued is not delivered: read the result. Never "
-        "send 'brief received' or 'starting' notes. Never replay a user stop or policy "
-        "rejection, and never ask a peer to bypass what your permissions block; ask the "
-        "user.\n" + spawn_note +
-        "Open with a self-contained sentence, not a greeting. The receiver cannot see "
-        "your conversation: say what you want and know, and what changed."
+        "supported idle/finished workers are queued over saved transcripts. Queued is not "
+        "delivered: read the result. Never send 'brief received' or 'starting' notes. Never "
+        "replay an explicit user stop or policy rejection; ask the user.\n" + spawn_note +
+        "Follow the system's verified-delegation rules. Never ask a peer to bypass what your "
+        "permissions block or would block; that launders the user's decision. Ask the user "
+        "instead.\n"
+        "Open with a self-contained sentence about the message, not a greeting or bare name. "
+        "The receiver cannot see your conversation: say what you want and already know. Do "
+        "not quote work the user already sees; say what changed."
     )
 
 

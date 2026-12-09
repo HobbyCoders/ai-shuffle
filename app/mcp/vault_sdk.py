@@ -138,7 +138,8 @@ def create_vault_server(session_id: str):
         "working. Never poll, re-request or assume consent. Identical retries reuse pending "
         "preparation without extending it; cancelled/expired cards need a new consented request.\n"
         "Hints are editable, grant no access and must be known, never guessed; omit unknowns for "
-        "private entry. Blank or known placeholder hints are ignored; other conflicting hints are "
+        "private entry; machine hints use only host/port/username as specified below. Blank or "
+        "known placeholder hints are ignored; other conflicting hints are "
         "refused with the field named. Call ChatResources first: it lists saved IDs, kinds and "
         "owner-chosen labels, never addresses or credentials. Pass saved_id alone (no hints or "
         "plugin sign-in) to preselect an owned entry for approval, not to grant access. Without "
@@ -158,7 +159,10 @@ def create_vault_server(session_id: str):
         "ChatHttpRequest with redacted responses; collect no other secret because no tool can "
         "consume it privately. Machine access is broad administration as the approved account on "
         "the verified SSH target, not a sandbox or local worker shell grant; it can modify code or "
-        "use that machine's network."), {
+        "use that machine's network. Folders support only ChatListFiles, ChatReadFile and "
+        "ChatWriteFile; commands run only on SSH machine grants; for service scope, read-only "
+        "methods and redirects see ChatHttpRequest. Follow the private-resource safety rules in "
+        "the prompt."), {
         "type": "object",
         "properties": {
             "kind": {"type": "string", "enum": ["machine", "folder", "service"]},
@@ -168,8 +172,8 @@ def create_vault_server(session_id: str):
             "suggested_port": {"type": "integer", "minimum": 1, "maximum": 65535, "description": "Machine only: known SSH port; omit when unknown."},
             "suggested_username": {"type": "string", "maxLength": 128, "description": "Machine only: known POSIX username, never a password, key or credential; omit when unknown."},
             "suggested_path": {"type": "string", "description": "Folder only: known absolute path on this worker; omit when unknown."},
-            "service_provider": {"type": "string", "enum": ["cloudflare", "custom"], "description": "Service only: known provider preset, or custom."},
-            "suggested_url": {"type": "string", "description": "Service only: known public HTTPS API base, without credentials, query or fragment; omit when unknown."},
+            "service_provider": {"type": "string", "enum": ["cloudflare", "custom"], "description": "Service only: known provider preset, or custom. Omit for other kinds."},
+            "suggested_url": {"type": "string", "description": "Service only: known public HTTPS API base, without credentials, query or fragment; never private connection details; omit when unknown."},
             "plugin": {"type": "string", "description": "Service only: id (name@source) of an installed plugin declaring a sign-in for the service. Use with service; omit the hints."},
             "service": {"type": "string", "description": "Service only: the service name that plugin declares. Use with plugin."},
         },
@@ -206,7 +210,8 @@ def create_vault_server(session_id: str):
         "permission mode, one-shot approval. Redirects are not followed; the body is bounded to "
         "64 KiB with known encodings of the credential redacted. Independent requests go in "
         "requests (1-8): they run concurrently and return {results: [{index, ok, result or "
-        "error}]} in order; one failure does not stop the others. capture (a JSON field path) "
+        "error}]} in order once all finish; one failure does not stop the others. capture (a "
+        "JSON field path, such as result.value) "
         "holds that one-line field of a 2xx response, such as a new token, for ChatCopySecret as "
         "capture.secret_id; you get only the response's shape, never its values."), HTTP_SCHEMA)
     async def http(args):

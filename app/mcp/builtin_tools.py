@@ -124,12 +124,13 @@ def _monitor_description(*, park_in_prompt: bool = False) -> str:
     return (
         "Run a shell command in the background; returns a task_id at once. "
         "When it exits, a later turn gets its exit code and an output summary "
-        "(last ~4,000 chars, verdict lines rescued). TaskOutput reads more; "
-        "TaskStop cancels.\n"
+        "(last ~4,000 chars, verdict lines rescued). TaskOutput returns the last "
+        "150 lines (lines=N or full=true for more); TaskStop cancels one task.\n"
         "\n"
         "Use it for ANY command expected to outlast a Bash call (a test suite, "
-        "build, type-check, install, CI wait or deploy), not just servers. Wait inside the Monitor command, never in a foreground Bash "
-        "call: no sleep loops, polling or re-checking."
+        "build, type-check, install, CI wait or deploy), not just servers. Wait "
+        "inside the Monitor command, never in a foreground Bash call: no sleep "
+        "loops, no polling with `wait`, no re-running the check to see if it is done."
         + ("" if park_in_prompt else f" {_park_doctrine()}") + "\n"
         "\n"
         "The command must exit for a completion to fire: give a watch its own "
@@ -2785,8 +2786,9 @@ def create_builtin_tools_server(
     @tool(
         "GetAppErrors",
         "Read AI Shuffle's durable error log (frontend, backend, API, WebSocket) to "
-        "debug what the user just hit. Entries carry source, level, message, detail "
-        "(stack trace), url, status_code, occurrence_count and timestamps.\n"
+        "debug what the user just hit. Entries carry id, source, level, message, "
+        "occurrence_count and timestamps, plus detail (stack trace), url and "
+        "status_code when available.\n"
         "Empty means no ERROR-level match, NOT that nothing went wrong: many real "
         "failures log at WARNING, so retry with min_level: \"WARNING\" before "
         "calling the app healthy.\n"
@@ -2871,7 +2873,7 @@ def create_builtin_tools_server(
                 },
                 "search": {
                     "type": "string",
-                    "description": "Case-insensitive substring the line must contain.",
+                    "description": "Case-insensitive substring the line must contain (session id, task id, logger name or message fragment).",
                 },
                 "since_minutes": {
                     "type": "number",

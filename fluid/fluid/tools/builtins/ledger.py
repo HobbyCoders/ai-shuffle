@@ -47,9 +47,11 @@ SPEC = ToolSpec(
         "The session ledger: pinned state re-shown verbatim on every user turn and "
         "kept through all compaction. Use it for user-stated constraints, decisions, "
         "current task state and open threads. 'add' appends (section + text); 'remove' "
-        "deletes the entry whose text matches exactly; 'replace' swaps a section for "
-        "`entries` in ONE call (roll state forward this way); 'show' re-renders. Edits "
-        "answer with a one-line delta, so 'show' is only for when you lost track. Keep "
+        "deletes the one entry in a section whose text matches exactly (section + text); "
+        "'replace' swaps a section's contents for `entries` (section + entries) in ONE call, "
+        "not a remove and add per line; 'show' re-renders. Edits answer with a one-line "
+        "delta, not the ledger; your copy stays accurate apart from it, so 'show' is only "
+        "for when you lost track. Keep "
         "entries terse: each costs context every turn."
     ),
     input_schema={

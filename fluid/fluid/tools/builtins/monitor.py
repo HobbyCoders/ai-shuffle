@@ -138,19 +138,24 @@ def describe(
     return (
         "Run a shell command in the background; returns task_id at once. When "
         "it exits, a later turn gets its exit code and a BOUNDED head/tail "
-        "summary. Pull TaskOutput for the full buffer only if failure details "
-        "were cut; exit 0 needs none. " + DONT_PREDICT_PENDING + "\n\n"
-        + USE_FOR_ATTENDED + wait_here +
+        "summary of merged stdout/stderr, not the full buffer. Pull TaskOutput "
+        "for the full buffer only if failure details were cut; exit 0 needs none. "
+        "No polling. " + DONT_PREDICT_PENDING + "\n\n"
+        + USE_FOR_ATTENDED + "Continue disjoint work; inspect completion before "
+        "reporting. " + wait_here +
         "Start every known independent job before ending the turn (one park "
-        "covers several); never wait on a Monitor yourself." + park + "\n\n"
-        "The command must exit unless serves=true: an unbounded tail -f, "
-        "inotifywait -m or while true keeps the session parked. Prefer a "
-        "self-terminating wait subcommand; else bound both the watch "
-        "condition and the total time." + budget_note + "\n\n"
+        "covers several); do not start a Monitor then wait yourself: end the "
+        "turn." + park + "\n\n"
+        "The command must exit unless serves=true; completion fires only on "
+        "exit: an unbounded tail -f, inotifywait -m or while true keeps the "
+        "session parked. Prefer a self-terminating wait subcommand over a custom "
+        "loop; else bound both the watch condition and the total time."
+        + budget_note + "\n\n"
         + CI_WAIT_GUIDANCE + " Silence is not success: cover EVERY terminal state "
-        "(succeeded, failed, cancelled, timed out), crashes and hangs. Remote "
+        "(succeeded, failed, cancelled, timed out), not just a success marker; "
+        "handle crashes, hangs and unexpected exits and cap the total wait. Remote "
         "API watches survive one failed request and check every few tens of "
-        "seconds. "
+        "seconds, not spin. "
         "Filter noisy output to actionable lines, failure signatures "
         "included." + pipe_note + " "
         + ("Same shell environment, fresh-process and `cwd` rules as Bash."
@@ -176,9 +181,9 @@ SPEC = ToolSpec(
                 "type": "boolean",
                 "description": (
                     "True for a process MEANT to stay up (dev server, tunnel, "
-                    "queue worker): you are notified if it dies, but the "
-                    "session never parks on it. Never for a job whose result "
-                    "you want."
+                    "queue worker): it is registered and you are notified if "
+                    "it dies, but the session never parks on it, so the turn "
+                    "can end normally. Never for a job whose result you want."
                 ),
             },
         },

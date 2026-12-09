@@ -53,7 +53,7 @@ def describe(tools: frozenset[str] | None = None) -> str:
     """SessionSearch's description, specialized to the session's surface."""
     has = (lambda name: tools is None or name in tools)
     open_route = (
-        " Open a match with SessionView."
+        " Open a match with SessionView to see what was actually done there."
         if has("SessionView")
         else ""
     )
@@ -65,12 +65,14 @@ def describe(tools: frozenset[str] | None = None) -> str:
     )
     return (
         "Search past sessions across the owner's workers (remote ones marked [on <worker>]). "
-        "With a query: ranked snippets with session IDs and titles. Without: recent "
-        "sessions, newest first, for 'what were we working on?'. Search before asking "
-        "the user to repeat earlier work. This is recall, not live state: verify files "
-        "before acting. A large raw hit count in the header is no reason to change "
-        "keywords; raise limit to continue the ranking. Other projects are hidden "
-        "unless scope='all'."
+        "With a query: keyword snippets with session IDs and titles, ranked by query terms "
+        "co-occurring in one message, then total hits. Without: recent sessions, newest first, "
+        "with titles and last-reply previews; start there for 'what were we working on?'. "
+        "Search before asking the user to repeat earlier work. This is recall, not live state: "
+        "verify current files before acting. The header gives matched/shown counts; a large raw "
+        "hit count is no reason to change keywords; raise limit to continue the ranking. "
+        "Scoped to this project by default (legacy project-less sessions follow its hits); "
+        "other projects are hidden unless scope='all'."
         + open_route + recall_route
     )
 

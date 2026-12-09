@@ -59,9 +59,10 @@ def describe(tools: frozenset[str] | None = None, *, attended: bool = True) -> s
         "independent work or end your turn. Answers arrive automatically; "
         "never poll or wait.\n"
         f"- 1–{MAX_QUESTIONS} questions per call share one form and one "
-        "response: gather a task's owner decisions into ONE call, not a chain.\n"
-        "- One plain-language sentence per question or option description, no "
-        "jargon. Check a gate or term against the current code first; do not "
+        "response: batch a task's independent decisions into ONE call, not a "
+        "chain; ask a dependent one after its prerequisite is answered.\n"
+        "- For a non-specialist: one plain-language sentence per question or "
+        "option description on what it changes, no jargon. Check a gate or term against the current code first; do not "
         "present retired features as blockers.\n"
         '- Each question: {"question": "...?", "header": "Topic", "options": '
         '[{"label": "A", "description": "What it means"}, {"label": "B"}], '

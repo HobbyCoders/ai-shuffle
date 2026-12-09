@@ -764,15 +764,16 @@ def build_task_contract(
 
         routing = routing_block(session_id, cwd) if session_id else ""
         availability = (
-            "Subagents on this provider:\n"
+            "Subagents on this provider (described under '# Available agent "
+            "types' in the system prompt):\n"
             f"{roster}\n"
             + (
                 f"The owner's subagent default: {default_model}.\n"
                 if default_model else ""
             )
             + (f"{routing}\n" if routing else "")
-            # TASK_MODEL_SETTINGS_HINT rides every model refusal instead.
-            + "Use only these agent IDs; do not invent an agent, model or provider."
+            + "Use only these agent IDs; do not invent an agent, model or provider. "
+            + TASK_MODEL_SETTINGS_HINT
         )
     else:
         availability = (
@@ -798,8 +799,9 @@ def build_task_contract(
 
     if offer_mode:
         mode_text = (
-            "Dispatches run in the background unless mode='sync' and return a "
-            "worker session ID; completion is pushed, so do not poll."
+            "Dispatches run in the background unless mode='sync' (which waits "
+            "for the report) and return a worker session ID; completion is "
+            "pushed, so do not poll."
         )
         if background_only_ids:
             mode_text += (
@@ -817,15 +819,18 @@ def build_task_contract(
     # rediscovering it by KeyError.
     sync_shape = (
         "Sync JSON: report_head (bounded), report_chars, report_path (full "
-        "file); 'report' only if writing failed. Read report_path with "
-        "offset/limit only if report_head falls short; never print it whole."
+        "file); 'report' (full text and a note) only if writing failed. Only "
+        "if report_head falls short, read report_path via Read(offset=..., "
+        "limit=...) in ONE cell; never print it whole. Background returns "
+        "worker_session_id/task_id, no report; completion arrives later."
     )
 
     limits = host_worker_limits_text()
     description = (
         "Delegate independent or context-heavy work, not quick lookups. The "
-        "subagent does not see your conversation. "
-        + ("Follow the system prompt's delegation rules."
+        "subagent has its own session, prompt, memory and tools, not your "
+        "conversation. "
+        + ("Follow the system prompt's delegation and checkout rules."
            if workflow_guidance else SWARM_ROUTING)
         + (f" {limits}" if limits else "")
         + ("" if workflow_guidance else f"\n\n{SUBAGENT_WORKTREE_GUIDANCE}")
@@ -861,7 +866,7 @@ def build_task_contract(
         ),
     }
     properties["branch"] = {
-        "type": "string", "description": "Source branch of a project target (default: its default branch).",
+        "type": "string", "description": "Target-only project's source branch (default: worker's default).",
     }
     properties["base_commit"] = {
         "type": "string",
@@ -887,8 +892,9 @@ def build_task_contract(
     if offer_mode:
         mode_description = (
             "sync only when you cannot take a single further step without the "
-            "report; at the time limit a still-running worker moves to the "
-            "background (never re-dispatch it)."
+            "report; it blocks this turn until the report or the time limit, "
+            "where a still-running worker moves to the background (never "
+            "re-dispatch it)."
         )
         if background_only_ids:
             mode_description += (

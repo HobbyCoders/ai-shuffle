@@ -61,9 +61,10 @@ def describe(tools: frozenset[str] | None = None) -> str:
     read_route = "Read the file" if has("Read") else "Open the file"
     return (
         opening + " Results are `path:line:content` under a header naming the "
-        "engine: ripgrep (Rust regex; escape literal braces, e.g. "
-        "interface\\{\\}) or a bounded Python re fallback. Stick to their "
-        "shared core for portable patterns.\n"
+        "engine: ripgrep when installed (Rust regex; escape literal braces, "
+        "e.g. interface\\{\\}), else a bounded Python re fallback. Stick to "
+        "their shared core (alternation, classes, quantifiers) for portable "
+        "patterns.\n"
         f"- Capped at {MAX_MATCHES} matches by default; a note says when. Raise "
         f"`limit` (up to {MAX_LIMIT}) or narrow the pattern.\n"
         "- Ignored and hidden files are skipped unless no_ignore; node_modules, "
@@ -72,10 +73,12 @@ def describe(tools: frozenset[str] | None = None) -> str:
         "- Matches in credential-pattern files (.env, keys) are withheld with "
         f"a note; {read_route} explicitly if its content is genuinely needed.\n"
         "- No hits returns the header plus `(no matches)`, a NON-EMPTY string: "
-        "test `'(no matches)' in out`, never `if out:`.\n"
-        "- `glob` accepts `**`, `?`, classes and `{a,b}`; with `/` it is "
-        "anchored at `path`, without it matches the file name at any depth. "
-        "One that cannot be honoured is an error, never an empty result."
+        "test `'(no matches)' in out`, never `if out:` or `out or fallback`.\n"
+        "- `glob` accepts `**`, `?`, classes and `{a,b}` (e.g. *.{py,ts}) on "
+        "either engine; with `/` it is anchored at `path` (src/**/*.ts means "
+        "src/ directly under it), without it matches the file name at any "
+        "depth. One that cannot be honoured is an error naming the construct, "
+        "never an empty result."
     )
 
 SPEC = ToolSpec(

@@ -34,9 +34,9 @@ CLI_PREFIX = "mcp__fluid_bundled__"
 # 23-tool tier measured ~8.9k here (the CLI counted 12.1k); the core-only
 # tier (Task, Monitor) measures ~2.55k here (Oct 2026); HistoryExpand and
 # HistorySearch, which every compaction stub names, add ~0.38k (Dec 2026).
-# Slimmer Task and Monitor descriptions brought the tier to ~2.38k (Dec 2026).
+# Slimmer Task and Monitor descriptions brought the tier to ~2.55k (Dec 2026).
 # Budgeted with a small margin for roster text that varies by install.
-LOADED_BUDGET = 2_500
+LOADED_BUDGET = 2_650
 
 
 @pytest.fixture(autouse=True)

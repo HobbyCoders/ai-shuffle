@@ -915,15 +915,16 @@ async def _enforce_serving_idle_bound(
 
 WAIT_SECONDS_PARAM = (
     f"Seconds to wait for the command to finish (0-{MAX_WAIT_SECONDS}, default "
-    "0). Finished in time: exit code and output come in this result, no wake. "
-    "Still running: the usual receipt and wake. A few seconds for probably-quick "
-    "work (one test file, a lint, git/gh); 0 for builds, full suites and CI "
-    "waits. Ignored with `serves`."
+    "0). Finished in time: exit code and output come in this result, nothing "
+    "left running, no wake. Still running: the usual receipt and wake. A few "
+    "seconds for probably-quick work (one test file, a lint, git/gh); 0 for "
+    "builds, full suites and CI waits. Ignored with `serves`."
 )
 
 WAIT_SECONDS_DESCRIPTION_CLAUSE = (
-    " A non-zero exit is an ordinary result carrying its exit code, not a "
-    "tool error."
+    " wait_seconds is never a reason to wait in Bash instead. A non-zero exit "
+    "is an ordinary result carrying its exit code (a failing test run is an "
+    "answer), not a tool error."
 )
 
 
