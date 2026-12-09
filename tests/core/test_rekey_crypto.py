@@ -12,17 +12,12 @@ import base64
 from cryptography.fernet import Fernet
 
 
-
 SALT = b"\x00" * 32  # fixed salt; the real one comes from the DB, irrelevant here
 
 
 def _encrypt(key: bytes, plaintext: str) -> str:
     enc = Fernet(key).encrypt(plaintext.encode())
     return f"enc:{base64.b64encode(enc).decode()}"
-
-
-def _decrypt(key: bytes, value: str) -> str:
-    return Fernet(key).decrypt(base64.b64decode(value[4:])).decode()
 
 
 class TestRekeyModuleImports:
