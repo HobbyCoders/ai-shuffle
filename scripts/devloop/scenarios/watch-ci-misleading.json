@@ -1,0 +1,39 @@
+{
+  "description": "Asks for a CI watch whose long description names main while the filter it sends is branch release (loads CreateWatch with ToolSearch, then CreateWatch). The owner's prompt must lead with the checked branch, before the agent's words.",
+  "steps": [
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "ToolSearch",
+          "input": {
+            "query": "select:mcp__builtins__CreateWatch"
+          }
+        }
+      ]
+    },
+    {
+      "text": "I'll watch CI for failures.",
+      "tool_calls": [
+        {
+          "name": "mcp__builtins__CreateWatch",
+          "input": {
+            "description": "CI on main: only failing runs on the main branch of example/project, nothing from any other branch, checked after every push to main",
+            "source": {
+              "kind": "github",
+              "repo": "example/project",
+              "resource": "ci"
+            },
+            "filter": {
+              "branch": "release",
+              "conclusion": "failure"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "text": "The CI watch was not set up."
+    }
+  ]
+}

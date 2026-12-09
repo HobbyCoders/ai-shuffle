@@ -2,7 +2,7 @@
 	import { untrack } from 'svelte';
 	import { isGuardrailRequest, guardrailSummary } from '$lib/utils/guardrail';
 	import PermissionRequest, { type PermissionRequestData } from './PermissionRequest.svelte';
-	import { approvalSummary, appToolName, inputHasHidden, revealHidden } from './permission-summary';
+	import { approvalSummary, appToolName, inputHasHidden, isWatchConfirmation, revealHidden } from './permission-summary';
 	import { focusTrap } from './ui/focus-trap';
 
 	interface Props {
@@ -12,10 +12,14 @@
 			decision: 'allow' | 'deny';
 			remember?: 'none' | 'session' | 'profile';
 			pattern?: string;
+			shown_scope?: string;
 		}) => void;
 	}
 
 	let { requests, onRespond }: Props = $props();
+	// Allow All never approves a watch: only its own card, which shows its
+	// whole scope, does. It stays pending and its card comes up next.
+	const watchQueued = $derived(requests.some(isWatchConfirmation));
 
 	let showPendingList = $state(false);
 	let queueEl: HTMLElement | undefined = $state();
@@ -70,6 +74,7 @@
 		decision: 'allow' | 'deny';
 		remember?: 'none' | 'session' | 'profile';
 		pattern?: string;
+		shown_scope?: string;
 	}) {
 		parkFocusBeforeAnswer();
 		onRespond?.(detail);
@@ -151,6 +156,8 @@
 			// "Allow All" never moves a turn onto another model: a provider
 			// safety check needs its own Continue. "Deny All" (Stop) covers it.
 			if (decision === 'allow' && isGuardrailRequest(req)) continue;
+			// Nor approves a watch: it waits for its own card's Approve.
+			if (decision === 'allow' && isWatchConfirmation(req)) continue;
 			onRespond?.({
 				request_id: req.request_id,
 				decision,
@@ -252,6 +259,11 @@
 							<p class="text-xs text-muted-foreground">
 								Respond to each request or use bulk actions
 							</p>
+							{#if watchQueued}
+								<p class="queue-watch-note text-xs text-muted-foreground">
+									Allow All skips watches: approve each on its own card
+								</p>
+							{/if}
 						</div>
 					</div>
 

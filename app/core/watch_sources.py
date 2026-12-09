@@ -8,8 +8,10 @@ import hashlib
 import json
 import math
 import re
-from datetime import timedelta
+import unicodedata
+from datetime import datetime, time, timedelta, timezone
 from urllib.parse import urlencode
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.db import database, watches as store
 from app.db.async_database import run_sync
@@ -17,14 +19,103 @@ from app.core import watch_values as values
 from app.db.base import get_db
 
 KINDS = ("connector", "github", "session", "usage", "schedule")
+# Exact-match filter keys; `contains` is a case-folded substring of the payload.
+EXACT_FILTERS = ("event_type", "state", "number", "branch", "conclusion")
+DAILY_AT = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
+FILTER_TEXT_MAX = 200
 
 
-def validate(source: dict[str, Any], filter: dict[str, Any]) -> dict[str, Any]:
+def printable(text: str, *, newlines: bool = False) -> bool:
+    """No control, format (bidirectional, zero-width) or line-separator characters.
+
+    Approval text quotes these values; a right-to-left override or a hidden
+    character there could make the sentence read differently from what is stored.
+    """
+    return not any(
+        not (newlines and c in "\n\t")
+        and unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp", "Cs", "Co")
+        for c in text
+    )
+
+
+def validate_filter(source: dict[str, Any], filter: dict[str, Any]) -> dict[str, Any]:
+    """Types, and only the filters the source's events can ever satisfy. Pure."""
+    if set(filter) - {"contains", *EXACT_FILTERS}:
+        raise ValueError(
+            "Unsupported filter; use contains, event_type, state, number, branch or conclusion"
+        )
+    kind = source.get("kind")
+    if kind == "schedule" and filter:
+        raise ValueError("A schedule has no events to filter; leave filter out")
+    ci = kind == "github" and source.get("resource") == "ci"
+    if not ci and {"branch", "conclusion"} & set(filter):
+        raise ValueError("branch and conclusion filters are only for GitHub CI watches")
+    for key, value in filter.items():
+        if key == "number":
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError("filter number must be a whole number")
+        elif (
+            not isinstance(value, str)
+            or not value.strip()
+            or len(value) > FILTER_TEXT_MAX
+            or not printable(value)
+        ):
+            raise ValueError(
+                f"filter {key} must be 1-{FILTER_TEXT_MAX} printable characters of text"
+            )
+    return filter
+
+
+def daily_time(source: dict[str, Any]) -> tuple[time, ZoneInfo]:
+    """The wall-clock time and zone of a ``daily_at`` schedule."""
+    match = DAILY_AT.fullmatch(str(source.get("daily_at", "")))
+    if not match:
+        raise ValueError("daily_at must be a 24-hour time such as 07:00")
+    try:
+        zone = ZoneInfo(str(source.get("timezone", "")))
+    except (ValueError, ZoneInfoNotFoundError):
+        raise ValueError("timezone must be an IANA zone such as America/New_York") from None
+    return time(int(match[1]), int(match[2])), zone
+
+
+def next_daily(source: dict[str, Any], after: datetime) -> datetime:
+    """The first occurrence of the wall-clock time strictly after ``after``, in UTC.
+
+    Built from the local date each time, so it stays at the same wall-clock time
+    across daylight-saving changes. A time that does not exist on a spring-forward
+    day fires once, an hour later; a repeated fall-back time fires once, the first time.
+    """
+    at_time, zone = daily_time(source)
+    day = values.at(after).astimezone(zone).date()
+    while True:
+        # Compare in UTC: aware datetimes sharing a tzinfo compare as naive.
+        candidate = datetime.combine(day, at_time, tzinfo=zone).astimezone(timezone.utc)
+        if candidate > values.at(after):
+            return candidate
+        day += timedelta(days=1)
+
+
+def next_due(watch: dict[str, Any]) -> datetime | None:
+    """When a schedule watch fires next; None for event sources (polled continuously)."""
+    source = watch["source"]
+    if source.get("kind") != "schedule":
+        return None
+    if watch.get("cursor", {}).get("next_at"):
+        return values.at(watch["cursor"]["next_at"])
+    if source.get("daily_at"):
+        return next_daily(source, values.at(source.get("starts_at") or watch["created_at"]))
+    return values.at(source.get("starts_at") or watch["created_at"])
+
+
+def validate(
+    source: dict[str, Any], filter: dict[str, Any], *, existing: bool = False,
+) -> dict[str, Any]:
+    """``existing``: a move or import keeps the filter the row was created with."""
     kind = source.get("kind")
     if kind not in KINDS:
         raise ValueError("Unsupported watch source")
-    if set(filter) - {"contains", "event_type", "state", "number"}:
-        raise ValueError("Unsupported filter; use contains, event_type, state or number")
+    if not existing:
+        validate_filter(source, filter)
     if kind == "connector":
         connector = database.get_connector(source.get("connector_id"))
         if not connector:
@@ -63,20 +154,25 @@ def validate(source: dict[str, Any], filter: dict[str, Any]) -> dict[str, Any]:
         if source.get("metric") == "credit_remaining" and not source.get("provider_id"):
             raise ValueError("Credit threshold requires provider_id")
     elif kind == "schedule":
-        interval = source.get("interval_seconds")
-        if (
-            isinstance(interval, bool)
-            or not isinstance(interval, int)
-            or not 60 <= interval <= 31536000
-        ):
-            raise ValueError("Schedule interval_seconds must be 60-31536000")
+        if "daily_at" in source:
+            if "interval_seconds" in source:
+                raise ValueError("A schedule takes either interval_seconds or daily_at, not both")
+            daily_time(source)
+        else:
+            interval = source.get("interval_seconds")
+            if (
+                isinstance(interval, bool)
+                or not isinstance(interval, int)
+                or not 60 <= interval <= 31536000
+            ):
+                raise ValueError("Schedule interval_seconds must be 60-31536000")
         if source.get("starts_at"):
             values.at(source["starts_at"])
     return source
 
 
 def matches(filter: dict[str, Any], payload: dict[str, Any]) -> bool:
-    for key in ("event_type", "state", "number"):
+    for key in EXACT_FILTERS:
         if key in filter and payload.get(key) != filter[key]:
             return False
     return str(filter.get("contains", "")).casefold() in values.encode(payload).casefold()
@@ -167,6 +263,7 @@ async def github_poll(
                     title=row.get("title", row.get("name", "")),
                     state=row.get("state", row.get("status")),
                     conclusion=row.get("conclusion"),
+                    branch=row.get("head_branch"),
                     url=row.get("html_url"),
                     updated_at=stamp,
                 ),
@@ -356,6 +453,16 @@ async def poll(watch: dict[str, Any]) -> tuple[list[tuple[str, dict[str, Any]]],
         return await run_sync(session_poll, watch)
     if kind == "usage":
         return await usage_poll(watch)
+    if source.get("daily_at"):
+        # Fire once for the latest missed occurrence; a worker that was down for
+        # three days does not catch up with three morning runs.
+        due = next_due(watch)
+        if due > values.now():
+            return [], dict(next_at=due.isoformat())
+        while (following := next_daily(source, due)) <= values.now():
+            due = following
+        event = dict(event_type="schedule", scheduled_at=due.isoformat())
+        return [(due.isoformat(), event)], dict(next_at=following.isoformat())
     due = values.at(cursor.get("next_at") or source.get("starts_at") or watch["created_at"])
     events = []
     for _ in range(100):

@@ -202,8 +202,10 @@ async def move(wid: str, target: str, *, confirm_only: bool = False) -> dict[str
 
 
 def execution_row(
-    row: dict[str, Any], *, stopped_connector: bool = False,
+    row: dict[str, Any], *, stopped_connector: bool = False, existing: bool = False,
 ) -> dict[str, Any]:
+    """``existing``: a move or import of a row created earlier keeps its stored
+    description and filter; only new watches and replacements get the new rules."""
     from app.core import watches
 
     if not database.get_profile(row["agent_id"]):
@@ -215,7 +217,7 @@ def execution_row(
     return watches.prepare(
         row.get("creating_session_id"), data,
         _session={"profile_id": row["agent_id"]}, _worker=assistant_id(),
-        _allow_stopped_connector=stopped_connector,
+        _allow_stopped_connector=stopped_connector, _existing=existing,
     )
 
 
@@ -236,9 +238,11 @@ async def handle(body: dict[str, Any], from_device: str) -> dict[str, Any]:
             store.set_status, body["watch_id"], "admin", body["status"]
         )}
     if operation == "validate":
-        row = await run_sync(execution_row, body["row"], stopped_connector=bool(
-            body.get("moving") or body.get("stopped_connector")
-        ))
+        # Moving (the panel) or stopped_connector (a chat's move): an existing row.
+        moving = bool(body.get("moving") or body.get("stopped_connector"))
+        row = await run_sync(
+            execution_row, body["row"], stopped_connector=moving, existing=moving,
+        )
         if body.get("moving"):
             prepared = await journal_transfer.prepare(
                 row | {"id": body["row"]["id"]}, body["source"], exporting=False, fence=False,
@@ -247,19 +251,28 @@ async def handle(body: dict[str, Any], from_device: str) -> dict[str, Any]:
                 raise ValueError(
                     "Telegram transfer requires the same bot credential on both workers"
                 )
-        return {"row": row}
-    if operation == "create":
+        return {"row": row, "connector_label": await run_sync(watches.connector_label, row)}
+    if operation in ("create", "replace"):
         row = await run_sync(execution_row, body["row"])
         existing = await run_sync(store.get, body["watch_id"])
         if existing:
             return {"watch": existing}
+        if row["action"] == "investigate":
+            # An older chat worker may still offer it; existing rows keep running.
+            raise ValueError(watches.INVESTIGATE_GONE)
         cursor: dict[str, Any] = {}
         if row["source"]["kind"] == "connector":
             _, cursor = await watch_sources.poll(dict(row, cursor={}))
-        wid = await run_sync(
-            store.create, **row, cursor=cursor, watch_id=body["watch_id"],
-            creating_device_id=from_device,
-        )
+        if operation == "replace":
+            wid = await run_sync(
+                store.replace, body["replace_watch_id"], **row, cursor=cursor,
+                watch_id=body["watch_id"], creating_device_id=from_device,
+            )
+        else:
+            wid = await run_sync(
+                store.create, **row, cursor=cursor, watch_id=body["watch_id"],
+                creating_device_id=from_device,
+            )
         return {"watch": await run_sync(store.get, wid)}
     if operation == "prepare_export":
         watch = await run_sync(store.get, body["watch_id"])
@@ -272,7 +285,7 @@ async def handle(body: dict[str, Any], from_device: str) -> dict[str, Any]:
         if not local(await run_sync(resolve, snapshot["target"])):
             raise ValueError("Watch transfer is addressed to another worker")
         row = await run_sync(execution_row, snapshot["watch"],
-                             stopped_connector="journal" in snapshot)
+                             stopped_connector="journal" in snapshot, existing=True)
         source = await run_sync(canonical, body.get("source") or from_device)
         await journal_transfer.prepare(
             row | {"id": snapshot["watch"]["id"]}, source, exporting=False,

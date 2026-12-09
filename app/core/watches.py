@@ -3,6 +3,7 @@
 from __future__ import annotations
 from typing import Any
 
+import json
 import math
 import uuid
 from datetime import timedelta
@@ -13,7 +14,41 @@ from app.db.base import get_db
 from app.core import watch_sources as sources
 
 READ_TOOLS = {"WebSearch", "WebFetch"}
+# A third action next to alert and investigate: a background run does the work.
 ACTION_WORK = "work"
+# Off until the run engine lands; tests flip it with monkeypatch.
+WORK_ACTION_ENABLED = False
+WORK_DISABLED = "Duties that do work are not available yet; use action alert"
+# New watches are alerts or duties. Existing investigate rows keep running and
+# can still move between workers, so prepare() still accepts them.
+NEW_ACTIONS = ("alert", ACTION_WORK)
+# A duty's run instruction may be far longer than the 200-character description.
+INSTRUCTION_MAX = 4000
+INVESTIGATE_GONE = "action investigate is no longer offered; use action alert"
+# The owner's yes/no prompt for a watch. The model has no tool by this name, so
+# a prompt with it always comes from create_from_conversation.
+CONFIRM_TOOL = "ConfirmWatch"
+
+
+def owner_zone(session_id: str | None) -> str:
+    """The zone the chat's time context shows the owner (the browser's on "Local").
+
+    A peer prepares rows that already carry their zone, so it never reaches the
+    fallback. Blocking.
+    """
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    from app.core.spending_limits import owner_timezone
+    from app.core.time_awareness import session_zone
+
+    zone = session_zone(session_id) if session_id else None
+    if zone:
+        try:
+            ZoneInfo(zone)
+            return zone
+        except (ValueError, ZoneInfoNotFoundError):
+            pass
+    return owner_timezone()[1]
 
 
 def owner_session(session_id: str) -> dict[str, Any]:
@@ -33,21 +68,49 @@ def owner_session(session_id: str) -> dict[str, Any]:
 def prepare(
     session_id: str | None, data: dict[str, Any], *,
     _session: dict[str, Any] | None = None, _worker: str | None = None,
-    _allow_stopped_connector: bool = False,
+    _allow_stopped_connector: bool = False, _existing: bool = False,
 ) -> dict[str, Any]:
+    """Validate a watch row. ``_existing``: an authenticated move or import of a
+    row created earlier keeps the description and filter it was created with,
+    under the rules of the build that created it; grants and placement are
+    still checked."""
     from app.core.owner_services import assistant_id
 
     from app.core import watch_placement
 
     session = _session if _session is not None else owner_session(session_id)
-    worker = _worker or watch_placement.resolve(data.get("worker_id"))
+    action = data.get("action", "alert")
+    if action not in ("alert", "investigate", ACTION_WORK):
+        raise ValueError("action must be alert or work")
+    if action == ACTION_WORK:
+        if not WORK_ACTION_ENABLED:
+            raise ValueError(WORK_DISABLED)
+        if _worker:
+            # Only a peer places a row with _worker (remote create, move, import).
+            raise ValueError("A duty stays on its agent's worker and cannot move")
+        worker = data.get("worker_id") or assistant_id()
+        if not watch_placement.local(worker):
+            raise ValueError("A duty runs on its agent's worker; leave worker_id out")
+        worker = assistant_id()
+    else:
+        worker = _worker or watch_placement.resolve(data.get("worker_id"))
     description = str(data.get("description", "")).strip()
-    if not description or len(description) > 200 or any(ord(c) < 32 for c in description):
+    shown = (
+        not any(ord(c) < 32 for c in description) if _existing
+        else sources.printable(description)
+    )
+    if not description or len(description) > 200 or not shown:
         raise ValueError("description must be 1-200 printable characters")
     source = dict(data.get("source") or {})
     filter = dict(data.get("filter") or {})
+    if source.get("kind") == "schedule" and source.get("daily_at") and not source.get("timezone"):
+        # Stored with the row, so the sentence the owner approved stays true.
+        source["timezone"] = owner_zone(session_id)
+    if not _existing:
+        # On every worker: the sentence the owner approves must render each condition.
+        sources.validate_filter(source, filter)
     if worker == assistant_id():
-        sources.validate(source, filter)
+        sources.validate(source, filter, existing=_existing)
     budget = data.get("daily_budget_usd", 1.0)
     if (
         isinstance(budget, bool)
@@ -56,10 +119,10 @@ def prepare(
         or not 0.25 <= budget <= 100
     ):
         raise ValueError("daily_budget_usd must be between 0.25 and 100")
-    action = data.get("action", "alert")
-    if action not in ("alert", "investigate"):
-        raise ValueError("action must be alert or investigate")
     permissions = dict(data.get("permissions") or {})
+    if action == ACTION_WORK and permissions.get("tools"):
+        raise ValueError("A duty's access is its duty.capabilities; leave permissions out")
+    # Only the host writes permissions.capabilities (from duty.capabilities, below).
     if (
         set(permissions) - {"tools"}
         or not isinstance(permissions.get("tools", []), list)
@@ -69,6 +132,17 @@ def prepare(
             "Background permissions are read-only: tools may only contain WebSearch and WebFetch"
         )
     permissions = dict(tools=sorted(set(permissions.get("tools", []))), read_only=True)
+    duty = None
+    if action == ACTION_WORK:
+        duty = prepare_duty(data.get("duty"), float(budget))
+        # The grant's one stored copy, server-written from the validated list:
+        # the confirmation scope and the work-run ceiling (``metadata``) both
+        # read it here. A caller's permissions.capabilities is refused above.
+        # (The ceiling ignores permissions.read_only; a work run's read_only is
+        # set from its action in ``metadata``.)
+        permissions["capabilities"] = duty.pop("capabilities")
+    elif "duty" in data:
+        raise ValueError("duty is only for action work")
     ends_at = data.get("ends_at")
     if ends_at and store.at(ends_at) <= store.now():
         raise ValueError("ends_at must be in the future")
@@ -87,37 +161,260 @@ def prepare(
     )
     if source["kind"] == "connector" and worker == assistant_id():
         sources.connector_allowed(row, allow_stopped=_allow_stopped_connector)
+    if duty is not None:
+        row["duty"] = duty  # The caller stores it in agent_duties, not in watches.
     return row
 
 
-def confirmation(row: dict[str, Any], worker_name: str | None = None) -> str:
-    scope = ", ".join(row["permissions"]["tools"]) or "event context only"
-    until = f" until {row['ends_at']}" if row.get("ends_at") else ""
-    source = row["source"]
-    target = (
-        f"{source['repo']} GitHub {source['resource']}"
-        if source["kind"] == "github"
-        else (
-            f"connector {source['connector_id']}"
-            if source["kind"] == "connector"
-            else (
-                f"session {source.get('session_id','states')} {source.get('state','')}"
-                if source["kind"] == "session"
-                else (
-                    f"usage {source.get('metric','')}"
-                    if source["kind"] == "usage"
-                    else f"a schedule every {source['interval_seconds']} seconds"
-                )
-            )
+def prepare_duty(raw: Any, daily_budget: float) -> dict[str, Any]:
+    """Validate what a duty's run gets: instruction, one model, capabilities, a cap."""
+    from app.core import duty_capabilities
+    from app.core.automation_service import normalize_model_choice
+
+    if not isinstance(raw, dict):
+        raise ValueError(
+            "action work needs duty {agent_id, instruction, model, capabilities, per_run_cap_usd}"
         )
+    if set(raw) - {"agent_id", "instruction", "model", "provider_id", "capabilities",
+                   "per_run_cap_usd"}:
+        raise ValueError(
+            "duty takes agent_id, instruction, model, provider_id, capabilities and per_run_cap_usd"
+        )
+    agent_id = raw.get("agent_id")
+    if not isinstance(agent_id, str) or not agent_id.strip() or len(agent_id) > 200:
+        raise ValueError("duty.agent_id must name the agent the duty belongs to")
+    instruction = raw.get("instruction")
+    instruction = instruction.strip() if isinstance(instruction, str) else ""
+    if (
+        not instruction
+        or len(instruction) > INSTRUCTION_MAX
+        or not sources.printable(instruction, newlines=True)
+    ):
+        raise ValueError(f"duty.instruction must be 1-{INSTRUCTION_MAX} printable characters")
+    if not isinstance(raw.get("model"), str) or not raw["model"].strip():
+        raise ValueError("duty.model is required: each duty runs on one model")
+    provider_id = raw.get("provider_id")
+    if provider_id is not None and (not isinstance(provider_id, str) or not provider_id.strip()):
+        raise ValueError("duty.provider_id must be a provider id")
+    model, _ = normalize_model_choice(raw["model"], provider_id)
+    cap = raw.get("per_run_cap_usd")
+    if (
+        isinstance(cap, bool)
+        or not isinstance(cap, (int, float))
+        or not math.isfinite(cap)
+        or not 0.01 <= cap <= daily_budget
+    ):
+        raise ValueError("duty.per_run_cap_usd must be at least 0.01 and at most the daily budget")
+    return dict(
+        agent_id=agent_id.strip(),
+        instruction=instruction,
+        model=model,
+        capabilities=duty_capabilities.validate(raw.get("capabilities", [])),
+        per_run_cap_usd=float(cap),
     )
-    return (
-        f"May I watch {row['description']} ({target}) on worker "
-        f"{worker_name or row['worker_id']}{until},"
-        f" {row['action']} when"
-        f" it matches {store.encode(row['filter'])}, with read-only {scope} and a"
-        f" ${row['daily_budget_usd']:g} daily cap?"
-    )
+
+
+def _clock(hour: int, minute: int) -> str:
+    return f"{hour % 12 or 12}:{minute:02d} {'AM' if hour < 12 else 'PM'}"
+
+
+def _date(value: Any, zone: str) -> str:
+    from zoneinfo import ZoneInfo
+
+    local = store.at(value).astimezone(ZoneInfo(zone))
+    return f"{local:%b} {local.day}, {local.year} at {_clock(local.hour, local.minute)}"
+
+
+def _quote(value: Any) -> str:
+    """A stored value in quotes. Quote marks inside it are escaped, so it cannot
+    end the quote early, and hidden characters are written out (as on a row from
+    an earlier build, which may also hold any JSON value here)."""
+    text = str(value)
+    return json.dumps(text, ensure_ascii=not sources.printable(text))
+
+
+CONNECTOR_KINDS = {"gmail": "Gmail", "slack": "Slack", "discord": "Discord",
+                   "telegram": "Telegram"}
+
+
+def connector_label(row: dict[str, Any]) -> str | None:
+    """The validated connector, as its owner named it, on the worker that runs it.
+
+    When another connector of the same kind on this worker has the same name, a
+    short id tells them apart. Blocking.
+    """
+    from app.db.connectors import get_all_connectors
+
+    source = row["source"]
+    if source.get("kind") != "connector":
+        return None
+    connector = database.get_connector(source.get("connector_id")) or {}
+    if not connector.get("name"):
+        return None
+    kind = CONNECTOR_KINDS.get(connector.get("type"), "")
+    label = f"the {kind} connector {_quote(connector['name'])}".replace("the  ", "the ")
+    if any(
+        other["id"] != connector["id"] and other.get("name") == connector["name"]
+        and other.get("type") == connector.get("type")
+        and other.get("runner_id") == connector.get("runner_id")
+        for other in get_all_connectors()
+    ):
+        label += f" (id {str(connector['id'])[:8]})"
+    return label
+
+
+def _every(seconds: int) -> str:
+    for unit, size in (("day", 86400), ("hour", 3600), ("minute", 60)):
+        if seconds % size == 0:
+            count = seconds // size
+            return f"every {unit}" if count == 1 else f"every {count} {unit}s"
+    return f"every {seconds} seconds"
+
+
+def _money(amount: float) -> str:
+    return f"${amount:,.2f}"
+
+
+def _model_label(selection: str) -> str:
+    from app.core.automation_service import split_model_selection
+    from app.core.model_registry import display_provider_model_label, get_model
+
+    model_id, provider_id = split_model_selection(selection)
+    if provider_id:
+        return str(display_provider_model_label(None, None, model_id))
+    option = get_model(selection)
+    return option.label if option else selection
+
+
+CONCLUSION_VERBS = {
+    "failure": "fails", "success": "succeeds", "cancelled": "is cancelled",
+    "timed_out": "times out",
+}
+
+
+def trigger_phrase(
+    source: dict[str, Any], filter: dict[str, Any], *, zone: str = "UTC",
+    connector: str | None = None,
+) -> str:
+    """'every 15 minutes' or 'when a CI run on branch "main" in owner/repo fails'.
+
+    Every filter the row stores appears here with its literal value, so the
+    sentence is never broader than what fires. Blocking.
+    """
+    kind = source["kind"]
+    shown: set[str] = set()
+    if kind == "schedule":
+        if source.get("daily_at"):
+            at_time, _ = sources.daily_time(source)
+            name = str(source["timezone"])
+            place = "UTC" if name == "UTC" else name.rsplit("/", 1)[-1].replace("_", " ") + " time"
+            phrase = f"every day at {_clock(at_time.hour, at_time.minute)} {place}"
+        else:
+            phrase = _every(source["interval_seconds"])
+        if source.get("starts_at"):
+            phrase += f", starting {_date(source['starts_at'], source.get('timezone') or zone)}"
+        # New schedules take no filter; a row from an earlier build may have one.
+    elif kind == "github":
+        resource = source["resource"]
+        thing = {"ci": "a CI run", "pulls": "a pull request", "issues": "an issue"}[resource]
+        if "number" in filter:
+            thing += f" #{filter['number']}"
+        if "branch" in filter:
+            thing += f" on branch {_quote(filter['branch'])}"
+        thing += f" in {source['repo']}"
+        shown |= {"number", "branch"}
+        conclusion = filter.get("conclusion")
+        if isinstance(conclusion, str) and conclusion in CONCLUSION_VERBS and "state" not in filter:
+            verb = CONCLUSION_VERBS[conclusion]
+            shown.add("conclusion")
+        else:
+            verb = "starts or changes" if resource == "ci" else "opens or changes"
+        phrase = f"when {thing} {verb}"
+    elif kind == "usage":
+        if source["metric"] == "utilization":
+            phrase = f"when usage passes {source['threshold']:g}%"
+            if source.get("window"):
+                phrase += f" of the {str(source['window']).replace('_', ' ')} window"
+            if source.get("provider_id"):
+                phrase += f" on {source['provider_id']}"
+        else:
+            phrase = (
+                f"when the credit left on {source['provider_id']} drops to"
+                f" {source['threshold']:g}"
+            )
+    elif kind == "session":
+        chat = "the chat " + source["session_id"][:8] if source.get("session_id") else "a chat"
+        phrase = {
+            "stuck": f"when {chat} is stuck for {source.get('stuck_seconds', 900) // 60} minutes",
+            "waiting_on_owner": f"when {chat} is waiting for you",
+            "finished": f"when {chat} finishes",
+        }[source["state"]]
+    else:
+        # The caller passes the label the executing worker validated; without
+        # one, the exact id, never a guess or the model's description.
+        label = connector or f"the connector {_quote(source.get('connector_id'))}"
+        phrase = f"when a new message arrives in {label}"
+        if source.get("channel_id"):
+            phrase += f" channel {_quote(source['channel_id'])}"
+    conditions = [
+        f"{key.replace('_', ' ')} {filter[key] if key == 'number' else _quote(filter[key])}"
+        for key in sources.EXACT_FILTERS if key in filter and key not in shown
+    ]
+    if conditions:
+        phrase += " with " + " and ".join(conditions)
+    if "contains" in filter:
+        phrase += f" mentioning {_quote(filter['contains'])}"
+    return phrase
+
+
+def confirmation_parts(
+    row: dict[str, Any], worker_name: str | None = None, *, zone: str | None = None,
+    connector: str | None = None,
+) -> tuple[str, str]:
+    """``(scope, words)`` for the owner's yes or no. No JSON. Blocking.
+
+    ``scope`` is only what the host validated and stores: the trigger, what
+    happens, access, cost and worker. ``words`` is the agent's own text (its
+    description and a duty's instruction), always after the scope, so nothing
+    that shortens the prompt can hide the scope behind it.
+    """
+    zone = zone or owner_zone(row.get("creating_session_id"))
+    trigger = trigger_phrase(row["source"], row["filter"], zone=zone, connector=connector)
+    trigger = trigger[:1].upper() + trigger[1:]
+    budget = _money(row["daily_budget_usd"]) + " a day"
+    duty = row.get("duty")
+    words = []
+    if row["action"] == ACTION_WORK and duty:
+        from app.core.duty_capabilities import describe
+
+        may = describe(row["permissions"]["capabilities"])
+        parts = [
+            f"{trigger}, run a duty on {_model_label(duty['model'])}, up to"
+            f" {_money(duty['per_run_cap_usd'])} a run and {budget}.",
+            ("It may " + may if may else "It uses no tools") + ".",
+        ]
+        words.append(f"Its instructions: {_quote(' '.join(duty['instruction'].split()))}.")
+    else:
+        what = ("look into it in a short chat" if row["action"] == "investigate"
+                else "tell you about it")
+        tools = row["permissions"]["tools"]
+        extra = [w for t, w in (("WebSearch", "search the web"), ("WebFetch", "fetch web pages"))
+                 if t in tools]
+        parts = [
+            f"{trigger}, {what}.",
+            ("It may read the event and " + " and ".join(extra) if extra
+             else "It may only read the event") + f", up to {budget}.",
+        ]
+    parts.append(f"It runs on {worker_name or row['worker_id']}.")
+    if row.get("ends_at"):
+        parts.append(f"It stops on {_date(row['ends_at'], zone)}.")
+    words.append(f"The agent calls this {_quote(row['description'])}.")
+    return " ".join(parts), " ".join(words)
+
+
+def confirmation(row: dict[str, Any], worker_name: str | None = None, **kwargs: Any) -> str:
+    """The whole sentence: the validated scope, then the agent's words. Blocking."""
+    return " ".join(confirmation_parts(row, worker_name, **kwargs))
 
 
 async def create_from_conversation(session_id: str, data: dict[str, Any]) -> dict[str, Any]:
@@ -129,33 +426,84 @@ async def create_from_conversation(session_id: str, data: dict[str, Any]) -> dic
     from app.core import watch_placement
 
     move_id = data.get("move_watch_id")
+    replace_id = data.get("replace_watch_id")
+    if move_id and replace_id:
+        raise ValueError("Use move_watch_id or replace_watch_id, not both")
     if move_id:
         await run_sync(owner_session, session_id)
         existing = next((w for w in await watch_placement.rows() if w["id"] == move_id), None)
         if not existing or "source" not in existing:
             raise ValueError("Watch is not available for moving")
+        if existing.get("action") == ACTION_WORK:
+            raise ValueError("A duty stays on its agent's worker and cannot move")
         if not data.get("worker_id"):
             raise ValueError("Moving a watch requires worker_id")
         data = dict(existing, worker_id=data["worker_id"], permissions={
             "tools": existing["permissions"]["tools"]
         })
-    row = await run_sync(prepare, session_id, data, _allow_stopped_connector=bool(move_id))
+    elif data.get("action") == "investigate":
+        # Existing investigate watches keep running; new ones are alerts or duties.
+        raise ValueError(INVESTIGATE_GONE)
+    old = await _replaceable(session_id, replace_id) if replace_id else None
+    if old and data.get("action") != ACTION_WORK:
+        # The executor stops the old row and creates its successor in one transaction.
+        # (A duty always runs here; the same-worker check below explains a mismatch.)
+        data = dict(data, worker_id=data.get("worker_id") or old["placement_device_id"])
+    # Resolved once; the approved row carries it, so approval never recomputes it.
+    zone = await run_sync(owner_zone, session_id)
+    source = data.get("source")
+    if (
+        isinstance(source, dict) and source.get("kind") == "schedule"
+        and source.get("daily_at") and not source.get("timezone")
+    ):
+        data = dict(data, source=dict(source, timezone=zone))
+    row = await run_sync(
+        prepare, session_id, data, _allow_stopped_connector=bool(move_id),
+        _existing=bool(move_id),
+    )
     target = row["worker_id"]
-    if not watch_placement.local(target):
-        await watch_placement.call(target, "validate", row=row, stopped_connector=bool(move_id))
+    if old and old["placement_device_id"] != await run_sync(watch_placement.canonical, target):
+        raise ValueError(
+            "A replacement runs on the same worker as the watch it replaces; leave worker_id"
+            " out, or move the old watch first"
+        )
+    if watch_placement.local(target):
+        label = await run_sync(connector_label, row)
+    else:
+        validated = await watch_placement.call(
+            target, "validate", row=row, stopped_connector=bool(move_id)
+        )
+        label = validated.get("connector_label")  # None from an older peer: the exact id.
     worker_name = await run_sync(watch_placement.label, target)
-    sentence = ("Move this existing watch? " if move_id else "") + confirmation(row, worker_name)
+    scope, words = await run_sync(
+        confirmation_parts, row, worker_name, zone=zone, connector=label
+    )
+    if move_id:
+        scope = "Move this existing watch: " + scope
+    elif old:
+        scope = "Replace an existing watch with this: " + scope
+        words = f"It replaces {_quote(old['description'])}. " + words
+    # The prompt's headline is the scope alone, written here and never cut on
+    # desktop or phone; the description adds the agent's words after it.
+    sentence = f"{scope} {words}"
 
     async def broadcast(event: dict[str, Any]) -> None:
         pass  # permission_handler also broadcasts to the authenticated owner.
 
+    # One id per approval: it names the new watch, so retrying a create or a
+    # replace with it is a no-op rather than a second watch.
+    request = str(uuid.uuid4())
     decision = await permission_handler.request_permission(
-        request_id="watch-" + str(uuid.uuid4()),
+        request_id="watch-" + request,
         session_id=session_id,
         profile_id=row["agent_id"],
-        tool_name="CreateWatch",
+        # Not a tool the model can call: the prompt shows this host-written
+        # title as its headline (permission-summary.ts, CONFIRM_WATCH).
+        tool_name=CONFIRM_TOOL,
         tool_input=data,
         broadcast_func=broadcast,
+        title=scope,
+        display_name="Watch",
         description=sentence,
         skip_saved_rules=True,
         safety_check=True,
@@ -165,28 +513,59 @@ async def create_from_conversation(session_id: str, data: dict[str, Any]) -> dic
         raise PermissionError("Watch not created: owner confirmation was not granted")
     # Grants and ownership may have changed while the owner was answering.
     row = await run_sync(
-        prepare, session_id, dict(data, worker_id=target), _allow_stopped_connector=bool(move_id),
+        prepare, session_id, dict(data, worker_id=target, source=row["source"]),
+        _allow_stopped_connector=bool(move_id), _existing=bool(move_id),
     )
     if move_id:
         return {"watch": await watch_placement.move(move_id, target)}
+    duty = row.pop("duty", None)
+    done = "Watching " + row["description"] + "."
+    if old:
+        done = f"Replaced {_quote(old['description'])}: watching {row['description']}."
     if not watch_placement.local(target):
+        # The executor re-checks that the old watch is still running, under its row lock.
+        extra = {"replace_watch_id": replace_id} if replace_id else {}
         result = await watch_placement.call(
-            target, "create", row=row, watch_id=str(uuid.uuid4())
+            target, "replace" if replace_id else "create", row=row, watch_id=request, **extra
         )
-        return dict(result, confirmation="Watching " + row["description"] + ".")
+        return dict(result, confirmation=done)
     # Connector baselines are captured at approval, not on the first loop.
     cursor = {}
     if row["source"]["kind"] == "connector":
         _, cursor = await sources.poll(dict(row, cursor={}))
-    wid = await run_sync(
-        store.create, **row, cursor=cursor,
-        creating_device_id=await run_sync(
-            watch_placement.canonical, watch_placement.assistant_id()
-        ),
-    )
-    return dict(
-        watch=await run_sync(store.get, wid), confirmation="Watching " + row["description"] + "."
-    )
+    device = await run_sync(watch_placement.canonical, watch_placement.assistant_id())
+    wid = await run_sync(_create_local, row, duty, cursor, device, request, replace_id)
+    return dict(watch=await run_sync(store.get, wid), confirmation=done)
+
+
+def _create_local(
+    row: dict[str, Any], duty: dict[str, Any] | None, cursor: dict[str, Any], device: str,
+    watch_id: str, replace_id: str | None = None,
+) -> str:
+    from app.db import agent_duties
+
+    if replace_id:
+        return store.replace(
+            replace_id, watch_id=watch_id, duty=duty, **row, cursor=cursor,
+            creating_device_id=device,
+        )
+    with get_db() as conn:  # The watch and its duty commit together.
+        wid = store.create(
+            **row, cursor=cursor, creating_device_id=device, watch_id=watch_id, conn=conn,
+        )
+        if duty is not None:
+            agent_duties.create(conn, wid, duty)
+    return wid
+
+
+async def _replaceable(session_id: str, watch_id: str) -> dict[str, Any]:
+    from app.core import watch_placement
+
+    await run_sync(owner_session, session_id)
+    old = next((w for w in await watch_placement.rows() if w["id"] == watch_id), None)
+    if not old or old.get("status") == "stopped":
+        raise ValueError(store.REPLACE_GONE)
+    return old
 
 
 def metadata(watch: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
@@ -310,17 +689,24 @@ def tool_surface(meta: dict[str, Any]) -> list[str] | None:
 
 
 def panel_rows(owner: str = "admin") -> list[dict[str, Any]]:
-    return [
-        dict(
+    from app.db import agent_duties
+
+    rows = [row for row in store.list_watches(owner) if row.get("reason") != "Transferred"]
+    duties = agent_duties.for_watches([r["id"] for r in rows if r["action"] == ACTION_WORK])
+    result = []
+    for row in rows:
+        due = sources.next_due(row) if row["status"] == "active" else None
+        extra = {"duty": duties[row["id"]]} if row["id"] in duties else {}
+        result.append(dict(
             row,
             kind="watch",
             what=row["description"],
             can_pause=row["status"] == "active",
             can_stop=row["status"] != "stopped",
-        )
-        for row in store.list_watches(owner)
-        if row.get("reason") != "Transferred"
-    ]
+            next_check_at=due.isoformat() if due else None,
+            **extra,
+        ))
+    return result
 
 
 def tools(session_id: str) -> list[Any]:
@@ -330,34 +716,57 @@ def tools(session_id: str) -> list[Any]:
     def wrap(value: Any) -> dict[str, Any]:
         return {"content": [{"type": "text", "text": store.encode(value)}]}
 
+    properties: dict[str, Any] = {
+        "description": {
+            "type": "string",
+            "description": "What is checked, as a short phrase, e.g. 'the support inbox'.",
+        },
+        "worker_id": {"type": "string"},
+        "move_watch_id": {"type": "string"},
+        "replace_watch_id": {"type": "string"},
+        "source": {"type": "object"},
+        "filter": {"type": "object"},
+        "action": {"type": "string", "enum": list(NEW_ACTIONS) if WORK_ACTION_ENABLED
+                   else ["alert"]},
+        "permissions": {"type": "object"},
+        "daily_budget_usd": {"type": "number"},
+        "ends_at": {"type": "string"},
+    }
+    work = ""
+    if WORK_ACTION_ENABLED:
+        from app.core.duty_capabilities import CAPABILITIES
+
+        properties["duty"] = {"type": "object"}
+        work = (
+            " Action work runs a background duty and needs duty {agent_id, instruction (up to"
+            f" {INSTRUCTION_MAX} characters), model (a Claude model or 'prov:<providerId>:"
+            "<modelId>'), provider_id?, capabilities, per_run_cap_usd}; capabilities are "
+            + ", ".join(CAPABILITIES)
+            + "; mail.read or mail.draft cannot be combined with web.fetch. A duty stays on"
+            " this worker."
+        )
+
     @tool(
         "CreateWatch",
         "Create a durable watch, defaulting to an available always-on worker. Override worker_id."
         " To move an existing watch, provide move_watch_id; the host confirms placement."
-        " It asks one"
+        " To change a watch, create its replacement with replace_watch_id: the old one stops"
+        " only after the owner says yes. It asks one"
         " plain confirmation sentence; the owner must answer yes, even in bypass mode. Never invent"
         " a confirmed flag. No inference while polling. Source kinds:"
         " connector {connector_id,channel_id?};"
         " github {repo,resource:issues|pulls|ci}; session"
         " {state:stuck|waiting_on_owner|finished,session_id?,stuck_seconds?}; usage"
         " {metric:utilization|credit_remaining,threshold,provider_id?,window?,credit_field?};"
-        " schedule {interval_seconds,starts_at?}. Filter: contains/event_type/state/number."
+        " schedule {interval_seconds,starts_at?} or {daily_at:'HH:MM' 24-hour,timezone?} (IANA"
+        " zone, default the owner's). Filter: contains, or exact event_type/state/number/branch/"
+        "conclusion (CI failing on main: branch 'main', conclusion 'failure')."
         " Permissions tools are WebSearch/WebFetch only; omitted means event context only. Requests"
         " beyond scope require the owner in the resulting chat. Daily budgets include in-flight"
-        " reservations.",
+        " reservations." + work,
         {
             "type": "object",
-            "properties": {
-                "description": {"type": "string"},
-                "worker_id": {"type": "string"},
-                "move_watch_id": {"type": "string"},
-                "source": {"type": "object"},
-                "filter": {"type": "object"},
-                "action": {"type": "string", "enum": ["alert", "investigate"]},
-                "permissions": {"type": "object"},
-                "daily_budget_usd": {"type": "number"},
-                "ends_at": {"type": "string"},
-            },
+            "properties": properties,
             "required": ["description", "source"],
             "additionalProperties": False,
         },

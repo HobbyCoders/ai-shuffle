@@ -47,6 +47,27 @@ class _DeferSentinel:
     into a PreToolUse ``defer`` decision."""
 
 
+WATCH_NEEDS_CARD = (
+    "Approve this watch on its own card, which shows everything it will check and do."
+)
+
+
+def scope_was_shown(payload: Dict[str, Any], shown_scope: Optional[str]) -> bool:
+    """Whether an Allow may resolve ``payload``.
+
+    A watch confirmation (the exact host tool id, never a tool server's
+    ``mcp__x__ConfirmWatch``) is approved only by a surface that showed the
+    owner its whole server-written scope, the payload's ``title``, and says so
+    by sending it back. Every other request: always True.
+    """
+    from app.core.watches import CONFIRM_TOOL
+
+    if payload.get("tool_name") != CONFIRM_TOOL:
+        return True
+    scope = str(payload.get("title") or "").strip()
+    return bool(scope) and isinstance(shown_scope, str) and shown_scope.strip() == scope
+
+
 def is_deferrable(tool_name: Optional[str]) -> bool:
     """Whether a prompt for ``tool_name`` may be answered "defer".
 
@@ -692,6 +713,7 @@ class PermissionHandler:
         pattern: Optional[str],
         broadcast_func: Optional["callable"],
         answered_by_device: Optional[str],
+        shown_scope: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Table-backed respond. Resolves against the shared row so any install
         can answer relay-free."""
@@ -711,6 +733,10 @@ class PermissionHandler:
         payload = row.get("payload") or {}
         if decision not in ("allow", "deny", "defer"):
             return {"error": "Invalid permission decision"}
+        if decision == "allow" and not scope_was_shown(payload, shown_scope):
+            # Left pending: bulk allow, voice that could not say it all, a chat
+            # reply and an older client all send the owner to the card instead.
+            return {"error": WATCH_NEEDS_CARD, "needs_card": True}
         if self._one_shot_only(payload):
             # These prompts always need their own explicit decision. An older
             # client's "Always" must neither save a rule nor answer other prompts.
@@ -1188,6 +1214,7 @@ class PermissionHandler:
         pattern: Optional[str] = None,
         broadcast_func: Optional[callable] = None,
         answered_by_device: Optional[str] = None,
+        shown_scope: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Respond to a permission request.
@@ -1203,6 +1230,9 @@ class PermissionHandler:
             pattern: Optional pattern for the rule (ignored when decision == "defer")
             broadcast_func: Function to broadcast queue updates
             answered_by_device: Device id of the answering install.
+            shown_scope: the whole scope the answering surface showed (a watch
+                confirmation's own card, or voice that said all of it). An
+                Allow of a watch confirmation without it is refused.
 
         Returns:
             Info about resolved requests
@@ -1215,6 +1245,7 @@ class PermissionHandler:
             pattern=pattern,
             broadcast_func=broadcast_func,
             answered_by_device=answered_by_device,
+            shown_scope=shown_scope,
         )
 
     def saved_rule(

@@ -63,6 +63,18 @@ describe('permission prompt', () => {
 		expect(await screen.findByRole('status')).toBeTruthy();
 	});
 
+	it('approves a watch with the whole scope it showed as its headline', async () => {
+		const scope = 'When a CI run on branch "release" in example/project fails, tell you about it.';
+		const watch = {
+			request_id: 'w1', tool_name: 'ConfirmWatch', tool_input: { description: 'CI on main' },
+			title: scope, description: `${scope} The agent calls this "CI on main".`
+		};
+		const { onPermission } = renderDock({ permissions: [watch] });
+		expect(document.querySelector('.p-headline')?.textContent?.trim()).toBe(scope);
+		await slide(160);
+		expect(onPermission).toHaveBeenCalledExactlyOnceWith({ request_id: 'w1', decision: 'allow', remember: 'none', shown_scope: scope });
+	});
+
 	it('answers once: a second slide on the same request does nothing', async () => {
 		const { onPermission } = renderDock();
 		await slide(160);

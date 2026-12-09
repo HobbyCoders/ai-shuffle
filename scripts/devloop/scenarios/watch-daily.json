@@ -1,0 +1,43 @@
+{
+  "description": "Asks for a watch every day at 7:00 AM (loads CreateWatch and ListWatches with ToolSearch, then CreateWatch with daily_at). The owner sees one plain confirmation sentence; after Approve it lists the watches (ListWatches) so the new row and its next check are in the reply.",
+  "steps": [
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "ToolSearch",
+          "input": {
+            "query": "select:mcp__builtins__CreateWatch,mcp__builtins__ListWatches"
+          }
+        }
+      ]
+    },
+    {
+      "text": "I'll set up the morning check.",
+      "tool_calls": [
+        {
+          "name": "mcp__builtins__CreateWatch",
+          "input": {
+            "description": "the morning brief",
+            "source": {
+              "kind": "schedule",
+              "daily_at": "07:00"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "text": "Here is what I'm watching now.",
+      "tool_calls": [
+        {
+          "name": "mcp__builtins__ListWatches",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "text": "The morning check is set up."
+    }
+  ]
+}

@@ -273,8 +273,12 @@ async def test_confirmation_is_host_owned_and_skip_saved_rules(
     assert result["watch"]["creating_session_id"] == owner["id"]
     kwargs = request.call_args.kwargs
     assert kwargs["skip_saved_rules"] is True
-    assert kwargs["assistant_confirm"]["question"].count("?") == 1
-    assert "daily cap" in kwargs["assistant_confirm"]["question"]
+    question = kwargs["assistant_confirm"]["question"]
+    assert question == kwargs["description"]
+    assert question.startswith("Every minute, tell you about it.")
+    assert question.endswith('The agent calls this "my schedule".')
+    assert "up to $1.00 a day" in question
+    assert "{" not in question  # Plain words, never the filter as JSON.
     request.return_value = PermissionResultDeny(message="No")
     with pytest.raises(PermissionError):
         await watches.create_from_conversation(
@@ -805,3 +809,439 @@ async def test_repeated_delivery_failure_and_unknown_summary_never_rebills(
     await manager.WatchManager().run_once()
     assert summary.await_count == 1
     assert store.get(watch["id"])["cost_usd"] == 0.25  # unknown is conservatively booked
+
+
+async def _confirmed(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch, data: dict[str, Any]
+) -> tuple[dict[str, Any], str]:
+    """Create through the conversation path; return the watch and the sentence asked."""
+    from app.core.permission_handler import permission_handler
+    from app.core.agent_types import PermissionResultAllow
+
+    request = AsyncMock(return_value=PermissionResultAllow())
+    monkeypatch.setattr(permission_handler, "request_permission", request)
+    result = await watches.create_from_conversation(owner["id"], data)
+    kwargs = request.call_args.kwargs
+    question = kwargs["assistant_confirm"]["question"]
+    assert question == kwargs["description"]
+    assert "{" not in question and "[" not in question
+    # The headline is the validated scope alone; the agent's words come after it.
+    assert kwargs["tool_name"] == watches.CONFIRM_TOOL
+    assert question.startswith(kwargs["title"] + " The agent calls this ")
+    return result["watch"], question
+
+
+def _sentence(question: str) -> str:
+    # The worker label depends on the test network; the rest is pinned exactly.
+    return question.split(" It runs on ")[0]
+
+
+@pytest.mark.asyncio
+async def test_every_day_at_7_am_uses_the_owner_zone_and_lists_its_next_check(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch
+) -> None:
+    database.set_user_preference("admin", "admin", "timezone", "America/New_York")
+    watch, question = await _confirmed(owner, monkeypatch, {
+        "description": "the morning brief", "source": {"kind": "schedule", "daily_at": "07:00"},
+    })
+    assert watch["source"] == {
+        "kind": "schedule", "daily_at": "07:00", "timezone": "America/New_York",
+    }
+    assert watch["filter"] == {}
+    assert _sentence(question) == (
+        "Every day at 7:00 AM New York time, tell you about it."
+        " It may only read the event, up to $1.00 a day."
+    )
+    assert question.endswith(' The agent calls this "the morning brief".')
+    listing = next(t for t in watches.tools(owner["id"]) if t.name == "ListWatches")
+    import json
+
+    row = json.loads((await listing.handler({}))["content"][0]["text"])[0]
+    due = store.at(row["next_check_at"])
+    from zoneinfo import ZoneInfo
+
+    local = due.astimezone(ZoneInfo("America/New_York"))
+    assert (local.hour, local.minute) == (7, 0)
+    assert store.at(watch["created_at"]) < due <= store.at(watch["created_at"]) + timedelta(days=1)
+    utc = dict(watch, source=dict(watch["source"], timezone="UTC"))
+    assert watches.confirmation(utc, "Home server").startswith(
+        "Every day at 7:00 AM UTC, tell you"
+    )
+
+
+@pytest.mark.asyncio
+async def test_when_ci_fails_on_main_filters_branch_and_conclusion(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch
+) -> None:
+    watch, question = await _confirmed(owner, monkeypatch, {
+        "description": "CI on main",
+        "source": {"kind": "github", "repo": "example/project", "resource": "ci"},
+        "filter": {"branch": "main", "conclusion": "failure"},
+    })
+    assert watch["source"] == {"kind": "github", "repo": "example/project", "resource": "ci"}
+    assert watch["filter"] == {"branch": "main", "conclusion": "failure"}
+    assert _sentence(question) == (
+        'When a CI run on branch "main" in example/project fails, tell you about it.'
+        " It may only read the event, up to $1.00 a day."
+    )
+    runs = [
+        dict(id=1, head_branch="main", status="completed", conclusion="failure"),
+        dict(id=2, head_branch="feature", status="completed", conclusion="failure"),
+        dict(id=3, head_branch="main", status="completed", conclusion="success"),
+        dict(id=4, head_branch="main", status="in_progress", conclusion=None),
+    ]
+    for run in runs:
+        run.update(updated_at="2026-12-01T10:00:00Z", html_url="https://example.test/run")
+    monkeypatch.setattr(sources, "gh_api", AsyncMock(return_value={"workflow_runs": runs}))
+    observed, _ = await sources.poll(watch)
+    assert {payload["id"]: payload["branch"] for _, payload in observed}[2] == "feature"
+    hits = [p["id"] for _, p in observed if sources.matches(watch["filter"], p)]
+    assert hits == [1]
+
+
+@pytest.mark.asyncio
+async def test_when_usage_passes_70_percent(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch
+) -> None:
+    watch, question = await _confirmed(owner, monkeypatch, {
+        "description": "my plan usage",
+        "source": {"kind": "usage", "metric": "utilization", "threshold": 70},
+    })
+    assert watch["source"] == {"kind": "usage", "metric": "utilization", "threshold": 70}
+    assert watch["filter"] == {}
+    assert _sentence(question) == (
+        "When usage passes 70%, tell you about it."
+        " It may only read the event, up to $1.00 a day."
+    )
+
+
+def test_unknown_filter_keys_are_still_refused(owner: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match="branch or conclusion"):
+        make_watch(
+            owner, source={"kind": "github", "repo": "example/project", "resource": "ci"},
+            filter={"actor": "someone"},
+        )
+
+
+NEW_YORK = {"daily_at": "07:00", "timezone": "America/New_York"}
+
+
+@pytest.mark.parametrize(("after", "expected"), [
+    # Spring forward (2026-03-08): 07:00 EST is 12:00 UTC, 07:00 EDT is 11:00 UTC.
+    ("2026-03-07T12:00:00+00:00", "2026-03-08T11:00:00+00:00"),
+    ("2026-03-08T11:00:00+00:00", "2026-03-09T11:00:00+00:00"),
+    # Fall back (2026-11-01): 07:00 EDT is 11:00 UTC, 07:00 EST is 12:00 UTC.
+    ("2026-10-31T11:00:00+00:00", "2026-11-01T12:00:00+00:00"),
+    ("2026-11-01T12:00:00+00:00", "2026-11-02T12:00:00+00:00"),
+    # Before today's time it is today; at it, tomorrow.
+    ("2026-12-08T11:59:00+00:00", "2026-12-08T12:00:00+00:00"),
+])
+def test_daily_schedule_keeps_the_wall_clock_across_daylight_saving(
+    after: str, expected: str
+) -> None:
+    assert sources.next_daily(NEW_YORK, store.at(after)) == store.at(expected)
+
+
+def test_daily_time_missing_or_repeated_by_a_clock_change_fires_once() -> None:
+    gap = {"daily_at": "02:30", "timezone": "America/New_York"}
+    # 02:30 does not exist on 2026-03-08; it fires an hour later (03:30 EDT).
+    assert sources.next_daily(gap, store.at("2026-03-07T07:30:00+00:00")) == store.at(
+        "2026-03-08T07:30:00+00:00"
+    )
+    repeated = {"daily_at": "01:30", "timezone": "America/New_York"}
+    first = sources.next_daily(repeated, store.at("2026-10-31T05:30:00+00:00"))
+    assert first == store.at("2026-11-01T05:30:00+00:00")  # The first 01:30 (EDT).
+    assert sources.next_daily(repeated, first) == store.at("2026-11-02T06:30:00+00:00")
+
+
+@pytest.mark.asyncio
+async def test_daily_poll_fires_once_for_missed_days_then_waits(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    watch = dict(
+        source=dict(NEW_YORK, kind="schedule"), created_at="2026-03-01T00:00:00+00:00",
+        cursor={"next_at": "2026-03-06T12:00:00+00:00"},
+    )
+    monkeypatch.setattr(sources.values, "now", lambda: store.at("2026-03-08T11:30:00+00:00"))
+    events, cursor = await sources.poll(watch)
+    assert events == [("2026-03-08T11:00:00+00:00", {
+        "event_type": "schedule", "scheduled_at": "2026-03-08T11:00:00+00:00",
+    })]
+    assert cursor == {"next_at": "2026-03-09T11:00:00+00:00"}
+    assert await sources.poll(dict(watch, cursor=cursor)) == ([], cursor)
+
+
+def test_daily_schedule_validation(owner: dict[str, Any]) -> None:
+    for source, message in (
+        ({"kind": "schedule", "daily_at": "7am"}, "24-hour"),
+        ({"kind": "schedule", "daily_at": "07:00", "timezone": "Mars/Base"}, "IANA"),
+        ({"kind": "schedule", "daily_at": "07:00", "interval_seconds": 60}, "not both"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            make_watch(owner, source=source)
+
+
+@pytest.mark.asyncio
+async def test_investigate_is_not_offered_for_new_watches_but_old_rows_still_fire(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch
+) -> None:
+    from app.core.permission_handler import permission_handler
+
+    request = AsyncMock()
+    monkeypatch.setattr(permission_handler, "request_permission", request)
+    with pytest.raises(ValueError, match="investigate is no longer offered"):
+        await watches.create_from_conversation(owner["id"], {
+            "description": "dig in", "action": "investigate",
+            "source": {"kind": "schedule", "interval_seconds": 3600},
+        })
+    request.assert_not_awaited()
+    create = next(t for t in watches.tools(owner["id"]) if t.name == "CreateWatch")
+    assert "investigate" not in create.input_schema["properties"]["action"]["enum"]
+    assert store.list_watches() == []
+    # A row that already exists (as an earlier build created it) keeps running.
+    existing = make_watch(owner, action="investigate")
+    database.set_session_active(owner["id"], False)
+    monkeypatch.setattr(manager, "notify", AsyncMock())
+    await manager.WatchManager().run_once()
+    event = store.events(existing["id"])[0]
+    assert event["route"] == "investigate"
+    assert turns.get_turn_by_command(event["session_id"], event["id"])
+
+
+@pytest.mark.asyncio
+async def test_daily_time_follows_the_browser_zone_on_local_and_is_not_recomputed(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch
+) -> None:
+    from app.core.permission_handler import permission_handler
+    from app.core.agent_types import PermissionResultAllow
+
+    from app.core.preference_identity import principal_preference_identity
+
+    # "Local" (the default) means the browser's zone, saved as timezone_resolved.
+    identity = principal_preference_identity({"kind": "admin"})
+    database.set_user_preference(*identity, "timezone", "local")
+    database.set_user_preference(*identity, "timezone_resolved", "America/New_York")
+
+    async def moved_while_asking(**kwargs: Any) -> Any:
+        database.set_user_preference(*identity, "timezone_resolved", "Europe/Paris")
+        return PermissionResultAllow()
+
+    request = AsyncMock(side_effect=moved_while_asking)
+    monkeypatch.setattr(permission_handler, "request_permission", request)
+    result = await watches.create_from_conversation(owner["id"], {
+        "description": "the morning brief", "source": {"kind": "schedule", "daily_at": "07:00"},
+    })
+    assert "7:00 AM New York time" in request.call_args.kwargs["description"]
+    # The zone the owner approved is the one stored.
+    assert result["watch"]["source"]["timezone"] == "America/New_York"
+
+
+@pytest.mark.asyncio
+async def test_a_second_approval_to_replace_the_same_watch_leaves_one_successor(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch
+) -> None:
+    from app.core.permission_handler import permission_handler
+    from app.core.agent_types import PermissionResultAllow
+
+    old = make_watch(owner, description="the old check")
+    replace = {
+        "description": "the new check", "replace_watch_id": old["id"],
+        "source": {"kind": "schedule", "interval_seconds": 600},
+    }
+    nested: list[Any] = []
+
+    async def both_approved(**kwargs: Any) -> Any:
+        if not nested:  # The second approval lands while the first card is open.
+            nested.append(None)
+            nested[0] = await watches.create_from_conversation(owner["id"], replace)
+        return PermissionResultAllow()
+
+    monkeypatch.setattr(
+        permission_handler, "request_permission", AsyncMock(side_effect=both_approved)
+    )
+    with pytest.raises(ValueError, match="already stopped"):
+        await watches.create_from_conversation(owner["id"], replace)
+    rows = store.list_watches()
+    assert sorted((w["description"], w["status"]) for w in rows) == [
+        ("the new check", "active"), ("the old check", "stopped"),
+    ]
+    # Retrying the same approval's replace is a no-op, not a second watch.
+    successor = nested[0]["watch"]
+    row = watches.prepare(owner["id"], replace)
+    assert store.replace(old["id"], watch_id=successor["id"], **row) == successor["id"]
+    assert len(store.list_watches()) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_replacement_on_another_worker_is_refused(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch
+) -> None:
+    from app.core import watch_placement
+    from app.core.permission_handler import permission_handler
+
+    old = make_watch(owner, description="the old check")
+    request = AsyncMock()
+    monkeypatch.setattr(permission_handler, "request_permission", request)
+    monkeypatch.setattr(watch_placement, "resolve", lambda requested=None: "peer-worker")
+    with pytest.raises(ValueError, match="same worker as the watch it replaces"):
+        await watches.create_from_conversation(owner["id"], {
+            "description": "the new check", "replace_watch_id": old["id"],
+            "worker_id": "peer-worker", "source": {"kind": "schedule", "interval_seconds": 600},
+        })
+    request.assert_not_awaited()
+    assert store.get(old["id"])["status"] == "active"
+
+
+@pytest.mark.parametrize(("validated", "named"), [
+    ({"connector_label": 'the Gmail connector "Work mail"'}, 'the Gmail connector "Work mail"'),
+    ({}, 'the connector "conn-on-peer"'),  # An older peer: the exact id, never a guess.
+])
+@pytest.mark.asyncio
+async def test_a_remote_connector_is_named_by_the_worker_that_validated_it(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch, validated: dict[str, Any], named: str
+) -> None:
+    from app.core import watch_placement
+    from app.core.permission_handler import permission_handler
+    from app.core.agent_types import PermissionResultDeny
+
+    async def call(target: str, operation: str, **body: Any) -> dict[str, Any]:
+        assert (target, operation) == ("peer-worker", "validate")
+        return dict(validated, row=body["row"])
+
+    monkeypatch.setattr(watch_placement, "resolve", lambda requested=None: "peer-worker")
+    monkeypatch.setattr(watch_placement, "call", call)
+    request = AsyncMock(return_value=PermissionResultDeny(message="No"))
+    monkeypatch.setattr(permission_handler, "request_permission", request)
+    with pytest.raises(PermissionError):
+        await watches.create_from_conversation(owner["id"], {
+            "description": "the support inbox",
+            "source": {"kind": "connector", "connector_id": "conn-on-peer"},
+        })
+    kwargs = request.call_args.kwargs
+    assert kwargs["title"] == (
+        f"When a new message arrives in {named}, tell you about it."
+        " It may only read the event, up to $1.00 a day. It runs on peer-worker."
+    )
+    assert kwargs["description"] == kwargs["title"] + ' The agent calls this "the support inbox".'
+
+
+@pytest.mark.asyncio
+async def test_the_validated_scope_comes_before_any_words_the_agent_wrote(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch
+) -> None:
+    from app.core.permission_handler import permission_handler
+    from app.core.agent_types import PermissionResultDeny
+
+    # A long description that names a different branch than the one stored.
+    misleading = "CI on main " + "and only on main, nothing else " * 4
+    request = AsyncMock(return_value=PermissionResultDeny(message="No"))
+    monkeypatch.setattr(permission_handler, "request_permission", request)
+    with pytest.raises(PermissionError):
+        await watches.create_from_conversation(owner["id"], {
+            "description": misleading.strip(), "source": CI, "filter": {"branch": "release"},
+        })
+    kwargs = request.call_args.kwargs
+    # The prompt's headline (never cut) is the host's scope, with no agent text.
+    assert kwargs["tool_name"] == watches.CONFIRM_TOOL
+    assert kwargs["title"].startswith(
+        'When a CI run on branch "release" in example/project starts or changes, tell you'
+    )
+    assert "main" not in kwargs["title"]
+    # Even the plain sentence (a chat's yes/no, an older app) leads with the scope.
+    assert kwargs["description"].index('"release"') < kwargs["description"].index("CI on main")
+    assert kwargs["description"].index('"release"') < 120
+
+
+@pytest.mark.parametrize("description", [
+    "the inbox ‮niam no‬",  # A right-to-left override.
+    "the inbox​",  # A zero-width space.
+    "two lines",  # A line separator.
+])
+def test_descriptions_that_display_differently_are_refused(
+    owner: dict[str, Any], description: str
+) -> None:
+    with pytest.raises(ValueError, match="printable"):
+        make_watch(owner, description=description)
+
+
+def test_a_quoted_value_cannot_end_its_quote_early() -> None:
+    phrase = watches.trigger_phrase(CI, {"branch": 'main" in another/repo, and "x'})
+    assert phrase == (
+        'when a CI run on branch "main\\" in another/repo, and \\"x" in example/project'
+        " starts or changes"
+    )
+
+
+def test_same_named_connectors_on_one_worker_get_a_short_id(owner: dict[str, Any]) -> None:
+    from app.db import connectors
+
+    first = connectors.create_connector(
+        str(uuid.uuid4()), "gmail", "Work mail", {}, [], runner_id="watch-test"
+    )
+    row = {"source": {"kind": "connector", "connector_id": first["id"]}}
+    assert watches.connector_label(row) == 'the Gmail connector "Work mail"'
+    # The same name on another worker does not make this one ambiguous.
+    connectors.create_connector(
+        str(uuid.uuid4()), "gmail", "Work mail", {}, [], runner_id="other-worker"
+    )
+    assert watches.connector_label(row) == 'the Gmail connector "Work mail"'
+    connectors.create_connector(
+        str(uuid.uuid4()), "gmail", "Work mail", {}, [], runner_id="watch-test"
+    )
+    assert watches.connector_label(row) == (
+        f'the Gmail connector "Work mail" (id {first["id"][:8]})'
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_peer_refuses_new_investigate_watches_but_keeps_existing_ones(
+    owner: dict[str, Any],
+) -> None:
+    from app.core import watch_placement
+
+    row = watches.prepare(owner["id"], {
+        "description": "dig in", "action": "investigate",
+        "source": {"kind": "schedule", "interval_seconds": 3600},
+    })
+    with pytest.raises(ValueError, match="investigate is no longer offered"):
+        await watch_placement.handle(
+            {"operation": "create", "row": row, "watch_id": str(uuid.uuid4())}, "dev_old_chat",
+        )
+    assert store.list_watches() == []
+    existing = make_watch(owner, action="investigate")
+    again = await watch_placement.handle(
+        {"operation": "create", "row": row, "watch_id": existing["id"]}, "dev_old_chat",
+    )
+    assert again["watch"]["id"] == existing["id"]
+    assert store.get(existing["id"])["status"] == "active"
+
+
+CI = {"kind": "github", "repo": "example/project", "resource": "ci"}
+
+
+@pytest.mark.parametrize(("source", "filter", "message"), [
+    # A daily schedule's event is only the time, so contains could never match.
+    ({"kind": "schedule", "daily_at": "07:00", "timezone": "UTC"}, {"contains": "refund"},
+     "no events to filter"),
+    (CI, {"conclusion": ["failure"]}, "printable characters of text"),
+    (CI, {"number": "12"}, "whole number"),
+    ({"kind": "github", "repo": "example/project", "resource": "issues"}, {"branch": "main"},
+     "only for GitHub CI"),
+])
+def test_filters_that_could_not_fire_as_written_are_refused(
+    owner: dict[str, Any], source: dict[str, Any], filter: dict[str, Any], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        make_watch(owner, source=source, filter=filter)
+
+
+def test_the_sentence_names_every_stored_condition(owner: dict[str, Any]) -> None:
+    row = watches.prepare(owner["id"], {
+        "description": "CI", "source": CI, "filter": {
+            "state": "queued", "conclusion": "failure", "contains": "deploy",
+        },
+    })
+    assert watches.trigger_phrase(row["source"], row["filter"]) == (
+        'when a CI run in example/project starts or changes with state "queued" and'
+        ' conclusion "failure" mentioning "deploy"'
+    )

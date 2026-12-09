@@ -381,13 +381,14 @@
 		decision: 'allow' | 'deny';
 		remember?: 'none' | 'session' | 'profile';
 		pattern?: string;
+		shown_scope?: string;
 	}) {
-		const { request_id, decision, remember, pattern } = detail;
+		const { request_id, decision, remember, pattern, shown_scope } = detail;
 		const sessionId =
 			$activeSession.pendingPermissions.find(req => req.request_id === request_id)?.session_id ??
 			$activeSession.sessionId ??
 			undefined;
-		activeSession.sendPermissionResponse(request_id, decision, remember, pattern, sessionId);
+		activeSession.sendPermissionResponse(request_id, decision, remember, pattern, sessionId, shown_scope);
 	}
 
 	// Handle question response

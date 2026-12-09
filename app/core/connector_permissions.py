@@ -48,6 +48,12 @@ from typing import Any, Dict, Optional, Union
 logger = logging.getLogger(__name__)
 
 _IN_THE_APP = "Answer it in the app."
+# app/core/watches.py CONFIRM_TOOL, exactly (not a tool server's mcp__x__ConfirmWatch).
+_WATCH_TOOL = "ConfirmWatch"
+_WATCH_IN_THE_APP = (
+    "The agent wants to set up a watch. Review it in the app, which shows everything it will"
+    " check and do."
+)
 _NOT_CONFIRMED = "Couldn't confirm that answer. Send a new reply or answer it in the app."
 #: "yes 4821" in any case, with any spacing, and nothing else.
 _CODED_REPLY = re.compile(r"\s*(yes|no)\s*([0-9]{4})\s*", re.ASCII | re.IGNORECASE)
@@ -94,7 +100,10 @@ async def deliver_permission_prompt(
         if not connector_id or not platform_chat_id:
             continue
         try:
-            action = await asyncio.to_thread(_action_to_offer, cs, tool_name, tool_input)
+            # A watch is approved only where its whole scope is shown: no code,
+            # so no reply in a chat can answer it.
+            watch = tool_name == _WATCH_TOOL
+            action = None if watch else await asyncio.to_thread(_action_to_offer, cs, tool_name, tool_input)
             instance = connector_manager.get_running_instance(connector_id)
             if instance is None:
                 logger.debug(
@@ -102,13 +111,13 @@ async def deliver_permission_prompt(
                     "skipping prompt delivery", connector_id,
                 )
                 continue
-            text = waiting_for_owner_text(tool_name)
+            text = _WATCH_IN_THE_APP if watch else waiting_for_owner_text(tool_name)
             if action is not None:
                 # A command prefix makes the adapter drop "yes 4821" before it gets here.
                 codeable = None if instance.config.get("command_prefix") else interaction_id
                 text = await asyncio.to_thread(
                     _question_text, codeable, _chat_key(connector_id, platform_chat_id), action)
-            elif await asyncio.to_thread(_owner_cannot_be_verified, connector_id):
+            elif not watch and await asyncio.to_thread(_owner_cannot_be_verified, connector_id):
                 text = f"{text} {_IN_THE_APP}"
             sent = await instance.send_message(
                 OutgoingMessage(platform_chat_id=platform_chat_id, text=text)

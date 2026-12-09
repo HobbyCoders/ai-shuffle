@@ -309,7 +309,7 @@ async def test_owner_confirmed_move_keeps_scope(
     result = await watches.create_from_conversation(owner["id"], {
         "move_watch_id": watch["id"], "worker_id": "ServerWorker"
     })
-    assert "Move this existing watch?" in approve.call_args.kwargs["description"]
+    assert approve.call_args.kwargs["title"].startswith("Move this existing watch: Every hour")
     assert result["watch"]["source"] == watch["source"]
     assert result["watch"]["permissions"] == watch["permissions"]
     assert result["watch"]["id"] == watch["id"]
@@ -654,3 +654,112 @@ async def test_listing_fails_on_the_first_peer_error_in_directory_order(
     monkeypatch.setattr(placement, "call", call)
     with pytest.raises(error):
         await placement.rows()
+
+
+@pytest.mark.asyncio
+async def test_remote_replace_is_one_transaction_so_a_lost_reply_keeps_one_watch(
+    owner: dict[str, Any], network: Any, monkeypatch: MonkeyPatch
+) -> None:
+    from app.core.permission_handler import permission_handler
+    from app.core.agent_types import PermissionResultAllow
+
+    monkeypatch.setattr(
+        permission_handler, "request_permission",
+        AsyncMock(return_value=PermissionResultAllow()),
+    )
+    schedule = {"kind": "schedule", "interval_seconds": 60}
+    old = (await watches.create_from_conversation(owner["id"], {
+        "description": "old check", "source": schedule,
+    }))["watch"]
+    rpc = control.call
+
+    async def lost_reply(device: str, action: str, body: dict[str, Any]) -> dict[str, Any]:
+        result = await rpc(device, action, body)
+        if body["operation"] in ("replace", "status"):  # Committed; the answer is lost.
+            raise control.MaybeApplied("ServerWorker did not answer in time")
+        return result
+
+    monkeypatch.setattr(control, "call", lost_reply)
+    with pytest.raises(control.MaybeApplied):
+        await watches.create_from_conversation(owner["id"], {
+            "description": "new check", "source": schedule, "replace_watch_id": old["id"],
+        })
+    monkeypatch.setattr(control, "call", rpc)
+    with network("ServerWorker"):
+        rows = {w["description"]: w for w in store.list_watches()}
+    assert {name: w["status"] for name, w in rows.items()} == {
+        "old check": "stopped", "new check": "active",
+    }
+    # Resending the same approval's replace returns the same successor.
+    new = rows["new check"]
+    body = {key: new[key] for key in (
+        "owner", "creating_session_id", "worker_id", "agent_id", "description", "source",
+        "filter", "action", "permissions", "daily_budget_usd", "ends_at",
+    )}
+    again = await placement.call(
+        "dev_server", "replace", row=body, watch_id=new["id"], replace_watch_id=old["id"],
+    )
+    assert again["watch"]["id"] == new["id"]
+    with network("ServerWorker"):
+        assert len(store.list_watches()) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_watch_from_an_earlier_build_keeps_its_filter_when_it_moves(
+    owner: dict[str, Any], network: Any, monkeypatch: MonkeyPatch
+) -> None:
+    """An interval watch filtered on event_type "schedule" fires normally; the new
+    rules refuse that filter for new watches, but moving it must not strand it."""
+    from app.core.permission_handler import permission_handler
+    from app.core.agent_types import PermissionResultAllow
+
+    legacy = {"event_type": "schedule"}
+    row = watches.prepare(owner["id"], {
+        "description": "hourly reminder", "worker_id": "DesktopWorker",
+        "source": {"kind": "schedule", "interval_seconds": 3600},
+    })
+    wid = store.create(**dict(row, filter=legacy))
+    with pytest.raises(ValueError, match="no events to filter"):
+        watches.prepare(owner["id"], dict(row, filter=legacy))  # A new one is refused.
+    # The panel's move: the import does not reach the server, so the source is
+    # left fenced; the retry must import the stored row as it is.
+    dispatch = placement.call
+    unreached = False
+
+    async def call(worker_id: str, operation: str, **body: Any) -> dict[str, Any]:
+        nonlocal unreached
+        if operation == "import" and not unreached:
+            unreached = True
+            raise control.RunnerUnreachable("ServerWorker is offline")
+        return await dispatch(worker_id, operation, **body)
+
+    monkeypatch.setattr(placement, "call", call)
+    with pytest.raises(control.RunnerUnreachable):
+        await placement.move(wid, "ServerWorker")
+    assert store.get(wid)["worker_id"] == "transfer:dev_server"
+    moved = await placement.move(wid, "ServerWorker")
+    assert moved["worker_id"] == "ServerWorker" and moved["filter"] == legacy
+    # A chat's move back, confirmed by the owner, renders the stored filter.
+    approve = AsyncMock(return_value=PermissionResultAllow())
+    monkeypatch.setattr(permission_handler, "request_permission", approve)
+    back = await watches.create_from_conversation(owner["id"], {
+        "move_watch_id": wid, "worker_id": "DesktopWorker",
+    })
+    assert back["watch"]["worker_id"] == "DesktopWorker"
+    assert back["watch"]["filter"] == legacy
+    assert approve.call_args.kwargs["title"].startswith(
+        'Move this existing watch: Every hour with event type "schedule", tell you about it.'
+    )
+
+
+def test_the_sentence_never_crashes_on_a_stored_filter_the_new_rules_refuse() -> None:
+    ci = {"kind": "github", "repo": "example/project", "resource": "ci"}
+    odd = {"conclusion": ["failure"], "state": 3, "number": "7", "contains": "x"}
+    assert watches.trigger_phrase(ci, odd) == (
+        'when a CI run #7 in example/project starts or changes with state "3" and'
+        ' conclusion "[\'failure\']" mentioning "x"'
+    )
+    schedule = {"kind": "schedule", "interval_seconds": 60}
+    assert watches.trigger_phrase(schedule, {"contains": "refund"}) == (
+        'every minute mentioning "refund"'
+    )

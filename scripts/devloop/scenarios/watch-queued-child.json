@@ -1,0 +1,21 @@
+{
+  "description": "The child chat in watch-queued: one SendMessage (a write tool a no-project chat has, so it asks first) to a recipient that does not exist, which changes nothing once allowed.",
+  "steps": [
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "SendMessage",
+          "input": {
+            "to": "nobody-here",
+            "message": "Queue check.",
+            "summary": "Queue check"
+          }
+        }
+      ]
+    },
+    {
+      "text": "The child is done."
+    }
+  ]
+}
