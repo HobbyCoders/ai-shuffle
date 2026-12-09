@@ -73,8 +73,9 @@ describe('sidebar-prefs editing', () => {
 		expect(sidebarWorkspace.current.shown).toEqual(['file-browser', 'notes', 'automations', 'project', 'prs']);
 	});
 
-	it('drops a dragged row in front of its target', () => {
-		sidebarWorkspace.reorder('docs', 'file-browser');
+	it('shows a hidden row at its dragged position, not its default one', () => {
+		// Drag hidden Docs to the top, as Customize does through arrange().
+		sidebarWorkspace.arrange(['docs', ...sidebarWorkspace.current.order.filter((id) => id !== 'docs')]);
 		expect(sidebarWorkspace.current.order.slice(0, 3)).toEqual(['docs', 'file-browser', 'notes']);
 		// Shown follows the new order.
 		expect(sidebarWorkspace.current.shown).toEqual(['file-browser', 'notes', 'build', 'project', 'prs']);

@@ -157,8 +157,6 @@ export function createSubscribers<T>(
 		update,
 		set,
 		createDerived,
-		/** Expose the raw subscriber set for edge cases (e.g. notify without untrack) */
-		_subscribers: subscribers,
 	};
 }
 
@@ -174,10 +172,6 @@ interface Store<T> {
 		subscribe: (fn: Subscriber<D>) => Unsubscribe;
 	};
 	notifySubscribers: () => void;
-	/** Direct state access for stores that need mutation outside update() */
-	_getState: () => T;
-	_setState: (s: T) => void;
-	_subscribers: Set<Subscriber<T>>;
 }
 
 /**
@@ -206,7 +200,6 @@ export function createStore<T>(initial: T): Store<T> {
 		update,
 		set,
 		createDerived: createDerivedInternal,
-		_subscribers,
 	} = createSubscribers<T>(
 		() => state,
 		(v) => { state = v; }
@@ -223,8 +216,5 @@ export function createStore<T>(initial: T): Store<T> {
 		set,
 		createDerived,
 		notifySubscribers,
-		_getState: () => state,
-		_setState: (s: T) => { state = s; },
-		_subscribers,
 	};
 }

@@ -164,49 +164,6 @@ describe('providers store — Anthropic API key integration', () => {
 		vi.unstubAllGlobals();
 	});
 
-	it('setAnthropicKey POSTs the key then reloads the integration state', async () => {
-		const fetchMock = vi
-			.fn()
-			// 1) POST /anthropic
-			.mockResolvedValueOnce({ ok: true, json: async () => ({ masked_key: 'sk-ant-…new' }) })
-			// 2) reload GET /integrations
-			.mockResolvedValueOnce({
-				ok: true,
-				json: async () => ({
-					anthropic_api_key_set: true,
-					anthropic_api_key_masked: 'sk-ant-…new',
-					claude_code_auth_method: 'account'
-				})
-			});
-		vi.stubGlobal('fetch', fetchMock);
-
-		await providers.setAnthropicKey('sk-ant-secret');
-
-		expect(fetchMock).toHaveBeenCalledTimes(2);
-		expect(fetchMock.mock.calls[0][0]).toBe('/api/v1/settings/integrations/anthropic');
-		expect(fetchMock.mock.calls[0][1].method).toBe('POST');
-		// State reflects the reload, not a local write.
-		expect(providers.current.anthropicKeySet).toBe(true);
-		expect(providers.current.anthropicKeyMasked).toBe('sk-ant-…new');
-		expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ api_key: 'sk-ant-secret' });
-		expect(providers.current.claudeCodeAuthMethod).toBe('account');
-
-		vi.unstubAllGlobals();
-	});
-
-	it('setAnthropicKey throws the server message on failure', async () => {
-		const fetchMock = vi
-			.fn()
-			.mockResolvedValueOnce({ ok: false, status: 400, json: async () => ({ detail: 'bad key' }) });
-		vi.stubGlobal('fetch', fetchMock);
-
-		await expect(providers.setAnthropicKey('sk-ant-secret')).rejects.toThrow('bad key');
-		// No reload happened after a failed save.
-		expect(fetchMock).toHaveBeenCalledTimes(1);
-
-		vi.unstubAllGlobals();
-	});
-
 	it('clearAnthropicKey DELETEs then reloads the integration state', async () => {
 		const fetchMock = vi
 			.fn()

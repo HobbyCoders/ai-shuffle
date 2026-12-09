@@ -317,31 +317,6 @@ export const providers = {
 		}
 	},
 
-	/**
-	 * Store an Anthropic API key, then reload the integration status (callers
-	 * re-read the Claude summary). The key is the "Claude API" provider; saving
-	 * it never changes the Claude mode. Throws with the server's message.
-	 */
-	async setAnthropicKey(key: string) {
-		const trimmed = key.trim();
-		if (!trimmed) return;
-		let res: Response;
-		try {
-			res = await fetch(`${apiBase()}/settings/integrations/anthropic`, withAuth({
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ api_key: trimmed })
-			}));
-		} catch (e) {
-			throw new Error(e instanceof Error ? e.message : 'Network error');
-		}
-		if (!res.ok) {
-			const body = await res.json().catch(() => ({}));
-			throw new Error(body.detail ?? `Save failed (${res.status})`);
-		}
-		await providers.loadIntegrations();
-	},
-
 	/** Remove the stored Anthropic key, then reload status. Throws on failure. */
 	async clearAnthropicKey() {
 		let res: Response;

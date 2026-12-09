@@ -1205,24 +1205,6 @@ export const appData = {
 		await loadApiUserSessionsInternal();
 	},
 
-	async clearSession(sessionId: string) {
-		// Clear a session's conversation IN PLACE — the backend wipes its
-		// transcript/messages but KEEPS the session row, so (unlike deleteSession)
-		// there is nothing to splice out of the list here. The row stays; only its
-		// conversation is reset.
-		await api.post(`/sessions/${sessionId}/clear`);
-		// R3, and load-bearing: the row survives with the same id but an emptied
-		// event log, so a resume at from_seq=lastSeq matches nothing and would
-		// leave the cached transcript on screen. Drop it so the next open replays
-		// from seq 0. (The server also fans out `user_session_cleared`, which
-		// repeats this invalidation on every device — including this one, where
-		// it additionally restarts the feed if the session is open. Keeping the
-		// local drop makes the clearing tab correct even with its WS down.)
-		feedController.invalidate(sessionId);
-		// Refresh the row so its updated_at / turn_count / cost reflect the reset.
-		await appData.loadSessions();
-	},
-
 	async deleteSession(sessionId: string) {
 		// Optimistic removal: the row leaves at once, and only it comes back if the
 		// server refuses.

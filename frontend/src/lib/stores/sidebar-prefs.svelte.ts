@@ -189,19 +189,6 @@ export const sidebarWorkspace = {
 	},
 
 	/**
-	 * Drag path: lift `id` out and drop it where `beforeId` currently sits.
-	 * `shown` is re-derived from the new order so the inline rows follow it.
-	 */
-	reorder(id: WorkspaceItemId, beforeId: WorkspaceItemId) {
-		if (!isKnown(id) || !isKnown(beforeId) || id === beforeId) return;
-		const order = _prefs.order.filter((x) => x !== id);
-		const at = order.indexOf(beforeId);
-		if (at < 0) return;
-		order.splice(at, 0, id);
-		commit({ ..._prefs, order, shown: order.filter((x) => _prefs.shown.includes(x)) });
-	},
-
-	/**
 	 * Put the listed ids in the given sequence. Ids not listed (destinations
 	 * this role cannot see) keep their slots, so a member's reorder never
 	 * shuffles an admin-only page they were never shown.
