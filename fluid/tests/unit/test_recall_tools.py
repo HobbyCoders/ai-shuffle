@@ -6,6 +6,7 @@ result, so tier 1 trims it later (recall cannot leak context)."""
 
 from fluid.context.compaction import CompactionConfig, Compactor
 from fluid.context.recall import (
+    MAX_EXPAND_CHARS,
     HistoryRecall,
     calling_node_ids,
     expand_ref,
@@ -58,8 +59,6 @@ def test_an_expansion_at_the_maximum_survives_native_intake() -> None:
     """The whole result fits max_chars, so a maximum-size expansion is not
     stubbed by the tool-result intake and paging still reaches every
     character."""
-    from fluid.context.recall import MAX_EXPAND_CHARS
-
     body = "".join(f"{i:07d}" for i in range(20_000))  # 140k distinct chars
     nodes = [_node("node_aa22", "user", [Text(body)])]
     seen, offset = "", 0

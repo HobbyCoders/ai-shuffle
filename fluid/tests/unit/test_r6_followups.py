@@ -23,7 +23,7 @@ from typing import Any
 import pytest
 
 from fluid.context.compiler import PromptInputs, compile_prompt
-from fluid.engine.native import NativeLoop
+from fluid.engine.native import NativeLoop, _read_ledger_window
 from fluid.events import RespondQuestion
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import MemoryStore
@@ -137,7 +137,6 @@ async def test_the_indentation_fallback_is_gated_too(tmp_path: Path) -> None:
 
 
 async def test_replay_rebuilds_windows_from_read_inputs(tmp_path: Path) -> None:
-    from fluid.engine.native import _read_ledger_window
     from fluid.messages import ToolUseBlock
 
     assert _read_ledger_window(

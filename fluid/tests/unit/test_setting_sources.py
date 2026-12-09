@@ -17,7 +17,9 @@ import pytest
 from fluid.config.loader import load_config
 from fluid.config.model import HarnessConfig
 from fluid.context.agents import discover_agents
-from fluid.context.compiler import PromptInputs, compile_prompt
+from fluid.context.compiler import (
+    PLUGIN_SKILLS_NOTE, SKILLS_HEADER, PromptInputs, compile_prompt, skills_index,
+)
 from fluid.context.instructions import discover_commands, discover_skills
 from tests.unit.test_agents import _set_home, _write
 
@@ -194,8 +196,6 @@ def test_plugin_skills_are_listed_as_opt_in(tmp_path, monkeypatch) -> None:
     step wrote a README. The opt-in note follows the header only when a plugin
     skill is listed, so a catalog without one is byte-identical to before and
     user/project skills keep the header's rule."""
-    from fluid.context.compiler import PLUGIN_SKILLS_NOTE, SKILLS_HEADER
-
     proj = _layout(tmp_path, monkeypatch)
     plain = compile_prompt(PromptInputs(cwd=proj, include_env=False)).text or ""
     assert SKILLS_HEADER in plain
@@ -215,7 +215,6 @@ async def test_disable_model_invocation_hides_a_skill_from_the_index_only(tmp_pa
     """Claude Code's ``disable-model-invocation: true`` keeps a skill out of
     the model's index (plugin or not); the Skill tool still loads it by name,
     so a user who asks for it gets it."""
-    from fluid.context.compiler import PLUGIN_SKILLS_NOTE
     from fluid.tools.builtins.skill import handler
     from fluid.tools.registry import ToolCtx
 
@@ -238,8 +237,6 @@ async def test_disable_model_invocation_hides_a_skill_from_the_index_only(tmp_pa
 
 
 def test_index_is_omitted_when_every_skill_opts_out(tmp_path, monkeypatch) -> None:
-    from fluid.context.compiler import SKILLS_HEADER, skills_index
-
     home = tmp_path / "home"
     _set_home(monkeypatch, home)
     proj = tmp_path / "proj"

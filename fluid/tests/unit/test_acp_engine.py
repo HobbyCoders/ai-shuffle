@@ -20,8 +20,8 @@ from typing import Any
 
 import pytest
 
-from fluid.engine.acp.antigravity import AntigravitySpec, offered_models
-from fluid.engine.acp.loop import AcpLoop
+from fluid.engine.acp.antigravity import AntigravitySpec, agent_env, listed_models, offered_models
+from fluid.engine.acp.loop import AcpLoop, _session_gone
 from fluid.engine.acp.mapping import TurnMapper
 from fluid.events.model import (
     DelegatedDiagnostic,
@@ -1069,7 +1069,6 @@ async def test_a_resume_that_keeps_failing_gives_the_session_up(tmp_path: Path) 
 ])
 def test_a_message_that_the_session_itself_is_gone_counts_as_gone(code: int, message: str) -> None:
     from fluid.engine.acp.client import AcpError
-    from fluid.engine.acp.loop import _session_gone
 
     assert _session_gone(AcpError(code, message))
 
@@ -1092,7 +1091,6 @@ def test_a_message_that_the_session_itself_is_gone_counts_as_gone(code: int, mes
 def test_another_resource_that_is_missing_is_not_a_gone_session(message: str) -> None:
     """Only the session itself missing replaces its handle at the first failure."""
     from fluid.engine.acp.client import AcpError
-    from fluid.engine.acp.loop import _session_gone
 
     assert not _session_gone(AcpError(-32603, message))
     assert not _session_gone(AcpError(-32603, message), "1f2e3d4c-5b6a")
@@ -1102,7 +1100,6 @@ def test_a_message_naming_the_saved_handle_counts_as_gone() -> None:
     """A handle with no digit in it reads as a session id only when it is the
     one this chat saved."""
     from fluid.engine.acp.client import AcpError
-    from fluid.engine.acp.loop import _session_gone
 
     message = "conversation chat-alpha not found"
     assert _session_gone(AcpError(-32603, message), "chat-alpha")
@@ -1129,7 +1126,6 @@ def test_a_message_about_another_session_or_more_than_the_session_is_not_gone(
     """The whole message, wrappers aside, must say the saved session is
     missing; an id it names must be the saved handle as a whole token."""
     from fluid.engine.acp.client import AcpError
-    from fluid.engine.acp.loop import _session_gone
 
     assert not _session_gone(AcpError(-32603, message), handle)
 
@@ -1668,8 +1664,6 @@ def test_listed_models_reads_agy_models_output() -> None:
     fold into one model per base with its levels, the "(Level)" leaves the
     label, an id with no level suffix keeps unknown levels, and every model
     the agent lists is kept (not only Gemini)."""
-    from fluid.engine.acp.antigravity import listed_models
-
     text = (Path(FAKE).parent / "agy_models_1.5.9.tsv").read_text(encoding="utf-8")
     listed = listed_models(text)
     assert [(m["id"], m["label"], m["levels"]) for m in listed] == [
@@ -1688,8 +1682,6 @@ def test_listed_models_reads_agy_models_output() -> None:
 
 
 def test_agent_env_passes_only_its_own_settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    from fluid.engine.acp.antigravity import agent_env
-
     env = agent_env("/h", api_key="k", source={"PATH": "/bin", "DATABASE_URL": "x", "OPENAI_API_KEY": "y"})
     assert env["HOME"] == "/h" and env["GEMINI_API_KEY"] == "k" and env["PATH"] == "/bin"
     assert "DATABASE_URL" not in env and "OPENAI_API_KEY" not in env
@@ -1699,8 +1691,6 @@ def test_agent_env_keeps_windows_app_data_in_the_rows_home(monkeypatch: pytest.M
     """On Windows the agent's APPDATA and LOCALAPPDATA live in the row's own
     home, so one row's sign-in never lands in another's (or the user's) profile."""
     import os
-
-    from fluid.engine.acp.antigravity import agent_env
 
     home = str(tmp_path / "row-1")
     source = {"PATH": "/bin", "APPDATA": "C:/Users/someone/AppData/Roaming",
@@ -1718,8 +1708,6 @@ def test_agent_env_keeps_windows_app_data_in_the_rows_home(monkeypatch: pytest.M
 def test_agent_env_turns_off_agys_own_updater_on_windows(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     """On Windows agy's detached self-updater flashes a terminal window; the app
     updates agy itself. agy honours only "true" (1.5.17 ignores "1")."""
-    from fluid.engine.acp.antigravity import agent_env
-
     home = str(tmp_path / "row-1")
     monkeypatch.setattr(sys, "platform", "win32")
     assert agent_env(home, source={"PATH": "/bin"})["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true"
@@ -1735,8 +1723,6 @@ def test_agent_env_keeps_the_windows_sign_in_in_the_rows_home_and_opens_no_brows
     (one for every row) and opens a browser on the worker with each sign-in
     link. It is told to use its token file, and that it runs over SSH: the one
     marker that stops the browser. "true" is the value seen to work."""
-    from fluid.engine.acp.antigravity import agent_env
-
     home = str(tmp_path / "row-1")
     monkeypatch.setattr(sys, "platform", "win32")
     env = agent_env(home, source={"PATH": "/bin", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "false"})

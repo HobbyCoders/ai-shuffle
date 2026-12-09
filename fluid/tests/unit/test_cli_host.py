@@ -21,7 +21,7 @@ from fluid.cli.config import host_of, make_engine
 from fluid.cli.host import GENERIC_SUBAGENT_PROMPT, Worker
 from fluid.config.loader import BUILTIN_DEFAULTS, deep_merge
 from fluid.config.model import HarnessConfig
-from fluid.events import PermissionRequest, SubagentEvent, UserTurn
+from fluid.events import PermissionRequest, QuestionRequest, SubagentEvent, UserTurn
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import MemoryStore
 from tests.fixtures.faulty_store import FaultyStore
@@ -229,7 +229,6 @@ async def test_task_background_child_text_reaches_parent_wake(tmp_path) -> None:
 
 
 async def test_task_child_of_unattended_run_answers_askuser_in_turn(tmp_path, monkeypatch) -> None:
-    from fluid.events import QuestionRequest
     from fluid.tools.builtins import ask_user
 
     monkeypatch.setattr(sys, "stdin", io.StringIO())  # a piped one-shot run

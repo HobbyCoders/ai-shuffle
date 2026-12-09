@@ -22,7 +22,7 @@ from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import MemoryStore
 from fluid.tools.builtins import register_builtins
 from fluid.tools.builtins.tool_search import handler as tool_search_handler
-from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
+from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec, _Entry
 from tests.unit.test_hardening import _reminder_texts as _turn_texts
 from tests.unit.test_m6_seam_wiring import _text, _tool_call
 
@@ -56,8 +56,6 @@ def _loop(provider: ScriptedProvider | None = None, **kw: Any) -> NativeLoop:
 
 def _deferred_registry() -> ToolRegistry:
     """Builtins plus two known-but-unloaded MCP tools (the ToolSearch tier)."""
-    from fluid.tools.registry import _Entry
-
     reg = ToolRegistry()
     register_builtins(reg)
     for server, tool in (("browser", "click"), ("secrets", "read_vault")):

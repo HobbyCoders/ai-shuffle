@@ -23,9 +23,9 @@ from fluid.codemode.jit_delivery import (
     SessionDelivery,
 )
 from fluid.codemode.memory_health import check as health_check
-from fluid.codemode.skills import SkillStore
+from fluid.codemode.skills import SkillStore, checkout_identity
 from fluid.tools.builtins.remember import handler as remember
-from fluid.tools.registry import ToolCtx
+from fluid.tools.registry import ToolCtx, ToolRegistry
 from tests.fixtures.memory_doc import read_doc
 from tests.unit.test_memory_replaces import ctx
 
@@ -303,7 +303,6 @@ async def test_native_post_tool_context_reaches_the_next_request():
     from fluid.permissions.engine import PermissionEngine
     from fluid.store.base import MemoryStore
     from fluid.tools.inproc import create_inproc_server, tool
-    from fluid.tools.registry import ToolRegistry
 
     from tests.unit.test_tool_loop import ScriptedProvider, _text, _tool
 
@@ -401,8 +400,6 @@ def test_a_skipped_match_keeps_room_for_the_overflow_line(tmp_path, third):
 
 
 def test_setup_receipts_for_another_checkout_are_left_out(tmp_path):
-    from fluid.codemode.skills import checkout_identity
-
     store = SkillStore(tmp_path)
     receipt = store.save_memory("feat/alpha has a .venv with pytest installed; run tests there.",
                                 durable=True, when="When running tests in this project",
@@ -478,7 +475,6 @@ async def test_code_mode_cell_result_carries_the_fact_even_when_it_prints_nothin
     from fluid.permissions.engine import PermissionEngine
     from fluid.store.base import MemoryStore
     from fluid.tools.builtins import bash as bash_tool
-    from fluid.tools.registry import ToolRegistry
 
     from tests.unit.test_codemode import ScriptedProvider, _run_python, _text
 

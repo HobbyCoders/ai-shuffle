@@ -15,6 +15,7 @@ from fluid.engine.native import NativeLoop
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.providers.openai_responses.client import OpenAIResponsesClient
 from fluid.providers.openai_responses.serialize import (
+    SYSTEM_IN_INPUT_NOTE,
     ResponsesStreamNormalizer,
     build_request_body,
 )
@@ -185,8 +186,6 @@ def test_system_prompt_is_a_leading_developer_message_from_gpt_6_2(
     # the system prompt is sent as the first input item for them. Every other
     # model keeps the old body byte for byte.
     from dataclasses import replace
-
-    from fluid.providers.openai_responses.serialize import SYSTEM_IN_INPUT_NOTE
 
     request = replace(_request_with_history(), model=model)
     body = build_request_body(request)
@@ -415,8 +414,6 @@ async def test_codex_backend_request_carries_no_output_ceiling(
     bodies: list[dict[str, Any]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        import json as _json
-
         bodies.append(_json.loads(request.content))
         return httpx.Response(
             200,

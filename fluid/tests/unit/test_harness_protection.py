@@ -69,8 +69,6 @@ def test_screen_blocks_marker_and_invisible_payloads() -> None:
 
 
 def test_memory_rejects_credentials(tmp_path) -> None:
-    import pytest
-
     store = SkillStore(tmp_path)
     with pytest.raises(ValueError, match="credential"):
         store.save_memory("deploy key is sk-ant-abc123def456ghi789")
@@ -199,8 +197,6 @@ async def test_webfetch_strips_invisible_text() -> None:
 
 async def test_steer_still_rejected_when_idle(tmp_path) -> None:
     # Regression guard: the spoofing fix must not change Steer semantics.
-    import pytest
-
     loop = NativeLoop(provider=_NullProvider(), store=JsonlStore(tmp_path), model="m")
     with pytest.raises(RuntimeError):
         await loop.submit(Steer(text="x"))

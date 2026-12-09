@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from fluid.context.settings_stack import default_permission_mode, layered_env, load_settings_stack, mcp_toggles, parse_permission_entry, permission_rules
-from fluid.permissions.rules import evaluate_rules
+from fluid.permissions.rules import Rule, evaluate_rules
 from tests.unit.test_instructions import _set_home
 
 # These tests are about what a project's own files do once they load.
@@ -361,8 +361,6 @@ def test_prefix_permission_entries_match_the_prefix_and_its_arguments() -> None:
     assert not status.matches("Bash", {"command": "git status && rm -rf x"})
 
     # The same text in a config.toml [[permission.rules]] input glob behaves alike.
-    from fluid.permissions.rules import Rule
-
     toml_rule = Rule(tool="Bash", decision="deny", input_globs={"command": "curl:*"})
     assert toml_rule.matches("Bash", {"command": "curl http://evil"})
     assert not toml_rule.matches("Bash", {"command": "curlx"})

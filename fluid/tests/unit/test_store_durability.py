@@ -28,7 +28,7 @@ from fluid.permissions.engine import PermissionEngine
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import CorruptSession, SessionNode
 from fluid.store.jsonl import JsonlStore
-from fluid.tools.registry import ToolRegistry
+from fluid.tools.registry import ToolCtx, ToolRegistry
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -482,7 +482,6 @@ def test_list_sessions_tolerates_torn_lines_and_ranks_head_only_moves(tmp_path) 
 
 async def test_ledger_write_leaves_no_temp_file(tmp_path) -> None:
     from fluid.tools.builtins.ledger import handler
-    from fluid.tools.registry import ToolCtx
 
     ctx = ToolCtx(cwd=str(tmp_path), session_id="ses_l")
     out = await handler({"action": "add", "section": "state", "text": "step one"}, ctx)

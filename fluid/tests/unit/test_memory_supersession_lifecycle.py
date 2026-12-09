@@ -1,7 +1,7 @@
 """Supersession lifecycle and replication use real save/curate/merge paths."""
 import pytest
 from fluid.codemode.skills import SkillStore
-from fluid.codemode.facts import global_id
+from fluid.codemode.facts import _wire_barrier, global_id
 from fluid.codemode.continual import Synthesizer
 from fluid.tools.builtins.recall import handler as recall
 from fluid.tools.registry import ToolCtx
@@ -307,7 +307,6 @@ def test_forgotten_link_rejects_invalid_replica_metadata(tmp_path, bad_link):
 
 @pytest.mark.parametrize("cycle", ["self", "pair"])
 def test_peer_deletion_bridge_cycle_restores_once(tmp_path, cycle):
-    from fluid.codemode.facts import _wire_barrier
     a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
     old = a.save_memory(OLD)
     middle = a.save_memory(NEW)

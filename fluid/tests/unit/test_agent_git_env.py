@@ -18,14 +18,14 @@ from pathlib import Path
 
 import pytest
 from fluid.tools import child_env
-from fluid.tools.builtins.bash import handler as bash_handler
+from fluid.tools.builtins.bash import SPEC as BASH_SPEC, handler as bash_handler
 from fluid.tools.child_env import (
     AGENT_GIT_CONFIG,
     claude_cli_env_with_overlay,
     git_version_supports_hardening,
     harden_git_env,
 )
-from fluid.tools.registry import ToolCtx
+from fluid.tools.registry import ToolCtx, ToolRegistry
 
 
 def _config(env: dict[str, str]) -> list[tuple[str, str]]:
@@ -167,7 +167,6 @@ def test_rating_a_call_starts_no_process(
     the policy and the rules, deciding a git command starts nothing."""
     from fluid.permissions.engine import PermissionEngine
     from fluid.permissions.rules import Rule
-    from fluid.tools.builtins.bash import SPEC as BASH_SPEC
     from fluid.tools.builtins.bash_risk import classify
     from fluid.tools.builtins.monitor import SPEC as MONITOR_SPEC
 
@@ -256,7 +255,6 @@ def test_a_session_start_is_where_git_is_asked(git_probe, tmp_path: Path) -> Non
     from fluid.permissions.engine import PermissionEngine
     from fluid.store.base import MemoryStore
     from fluid.tools.mcp.bundled_server import serve_registry_socket
-    from fluid.tools.registry import ToolRegistry
 
     calls, _ = git_probe
     NativeLoop(provider=None, store=MemoryStore(), model="m", registry=ToolRegistry(),
@@ -284,7 +282,6 @@ def test_nothing_is_asked_under_cmd_exe(git_probe, monkeypatch, tmp_path: Path) 
     from fluid.permissions.engine import PermissionEngine
     from fluid.store.base import MemoryStore
     from fluid.tools import shell
-    from fluid.tools.registry import ToolRegistry
 
     calls, _ = git_probe
     cmd = shell.ShellInfo(name="cmd", path="cmd.exe", argv_prefix=("cmd.exe", "/d", "/s", "/c"))
@@ -357,7 +354,6 @@ def test_settings_that_choose_the_programs_leave_nothing_read_only(git_probe, na
     or git runs first, is not running the programs the check knows. Nothing
     is started to find out; every command of that session asks."""
     from fluid.permissions.engine import PermissionEngine
-    from fluid.tools.builtins.bash import SPEC as BASH_SPEC
     from fluid.tools.builtins.monitor import SPEC as MONITOR_SPEC
 
     calls, _ = git_probe
@@ -520,7 +516,6 @@ def test_a_denied_git_command_starts_nothing_the_session_chose(
     start that git, not even to ask its version."""
     from fluid.permissions.engine import PermissionEngine
     from fluid.permissions.rules import Rule
-    from fluid.tools.builtins.bash import SPEC as BASH_SPEC
     from fluid.tools.builtins.monitor import SPEC as MONITOR_SPEC
 
     overlay, ran = _recording_git(tmp_path / "other-git")
@@ -557,7 +552,6 @@ def test_a_git_in_a_folder_the_agent_can_write_is_not_started_by_rating(
     does not start that git: its commands ask until a session next starts."""
     from fluid.permissions.engine import PermissionEngine
     from fluid.permissions.rules import Rule
-    from fluid.tools.builtins.bash import SPEC as BASH_SPEC
     from fluid.tools.builtins.monitor import SPEC as MONITOR_SPEC
 
     child_env._GIT_ANSWERS.clear()

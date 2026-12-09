@@ -20,11 +20,11 @@ import pytest
 from fluid.messages import Message, Text, ToolResultBlock, ToolUseBlock
 from fluid.store.base import SessionNode, new_id
 from fluid.tools import view
-from fluid.tools.builtins import glob as glob_tool
+from fluid.tools.builtins import glob as glob_tool, register_builtins
 from fluid.tools.builtins import grep as grep_tool
 from fluid.tools.builtins import read as read_tool
 from fluid.tools.builtins import skill as skill_tool
-from fluid.tools.registry import ToolCtx
+from fluid.tools.registry import ToolCtx, ToolRegistry
 
 
 def _native(ctx: ToolCtx, call_id: str, in_view: set[str] | frozenset[str]) -> ToolCtx:
@@ -356,8 +356,6 @@ async def test_native_loop_points_only_at_a_result_its_request_carries(
     from fluid.events import UserTurn
     from fluid.permissions.engine import PermissionEngine
     from fluid.store.base import MemoryStore
-    from fluid.tools.builtins import register_builtins
-    from fluid.tools.registry import ToolRegistry
 
     if not still_in_view:
         # Stands in for a trim or fold that rewrote the earlier result.
@@ -395,8 +393,6 @@ async def test_a_gone_pointer_keeps_the_steer_and_blocks_riding_on_it(source, mo
     from fluid.events.ops import Steer
     from fluid.permissions.engine import PermissionEngine
     from fluid.store.base import MemoryStore
-    from fluid.tools.builtins import register_builtins
-    from fluid.tools.registry import ToolRegistry
 
     real_view = native.verbatim_tool_results
     computed = []
@@ -461,8 +457,6 @@ async def test_a_read_interrupted_during_its_hook_is_never_pointed_at(source):
     from fluid.hooks.bus import POST_TOOL_USE, HookBus
     from fluid.permissions.engine import PermissionEngine
     from fluid.store.base import MemoryStore
-    from fluid.tools.builtins import register_builtins
-    from fluid.tools.registry import ToolRegistry
 
     hook_running = asyncio.Event()
 

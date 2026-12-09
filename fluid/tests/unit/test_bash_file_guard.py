@@ -6,10 +6,10 @@ import pytest
 
 from fluid.codemode.bridge import HostBridge
 from fluid.engine.native import NativeLoop
-from fluid.events import ErrorEvent, ToolResult, TurnComplete, UserTurn
+from fluid.events import ErrorEvent, Resume, ToolResult, TurnComplete, UserTurn
 from fluid.permissions.engine import PermissionEngine
 from fluid.store.base import MemoryStore
-from fluid.tools.bash_file_guard import classify, explicitly_requested, refusal
+from fluid.tools.bash_file_guard import classify, explicitly_requested, guard_input, refusal
 from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
 
 from fluid.providers.base import ProviderCaps, StreamChunk
@@ -242,8 +242,6 @@ async def test_path_permission_is_checked_on_both_native_legs(tmp_path, tool, co
 @pytest.mark.parametrize("source", ["system", "agent_message", "unpark"])
 @pytest.mark.parametrize("requested", [False, True])
 async def test_native_resume_uses_original_user_source_not_notices(source, requested):
-    from fluid.events import Resume
-
     store = MemoryStore()
     registry, ran = registry_with_tools()
     error = [StreamChunk("error", {"message": "fixture failure", "retriable": False})]
@@ -279,7 +277,6 @@ async def test_native_resume_uses_original_user_source_not_notices(source, reque
 
 @pytest.mark.parametrize("origin", ["user", "system"])
 async def test_native_resume_restores_only_delivered_user_steer(origin):
-    from fluid.events import Resume
     from fluid.events.ops import Steer
 
     registry = ToolRegistry()
@@ -317,7 +314,6 @@ async def test_native_resume_restores_only_delivered_user_steer(origin):
 
 def test_last_match_path_allow_is_honored_without_permission_side_effects(tmp_path):
     from fluid.permissions.rules import Rule
-    from fluid.tools.bash_file_guard import guard_input
 
     registry, _ = registry_with_tools()
     rules = [Rule(tool="Read", decision="deny", input_globs={"file_path": "*"}),

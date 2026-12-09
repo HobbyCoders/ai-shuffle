@@ -26,7 +26,7 @@ from fluid.codemode import (
     validate_skill,
 )
 from fluid.codemode.session import CodeModeSession, register_code_mode_tools
-from fluid.codemode.skills import referenced_skills
+from fluid.codemode.skills import journal_lock, referenced_skills
 from fluid.permissions.engine import PermissionEngine
 from fluid.providers.base import StreamChunk
 from fluid.tools.registry import ToolCtx, ToolRegistry
@@ -475,7 +475,6 @@ async def test_synthesis_is_single_flight_across_processes(tmp_path) -> None:
     the same store (another process, or a worker) skips the slice instead of
     paying for it again and writing duplicate memories."""
     from fluid.codemode.continual import SYNTHESIS_LOCK
-    from fluid.codemode.skills import journal_lock
 
     store = SkillStore(tmp_path)
     _journal(store, 3)

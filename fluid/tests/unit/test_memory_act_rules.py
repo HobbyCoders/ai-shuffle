@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 
 import pytest
-from fluid.codemode import facts, skills
+from fluid.codemode import Synthesizer, facts, skills
 from fluid.codemode.facts import MAX_SUMMARY_CHARS, derived_summary, validate_summary
 from fluid.codemode.jit_delivery import SessionDelivery
 from fluid.codemode.memory_health import check as health_check
@@ -318,7 +318,6 @@ def test_native_compaction_keeps_the_index(tmp_path):
 
 @pytest.mark.memory_reflection
 async def test_reflection_saves_a_fact_with_its_summary(tmp_path):
-    from fluid.codemode import Synthesizer
     from fluid.providers.base import StreamChunk
 
     class Scripted:

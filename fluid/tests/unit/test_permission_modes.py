@@ -15,7 +15,7 @@ from fluid.permissions.engine import PermissionEngine
 from fluid.permissions.modes import ACCEPT_EDITS_TOOLS, mode_rules
 from fluid.permissions.rules import Rule
 from fluid.store.base import MemoryStore
-from fluid.tools.registry import ToolSpec
+from fluid.tools.registry import ToolCtx, ToolSpec
 
 
 def _spec(name: str, risk: str = "write") -> ToolSpec:
@@ -98,7 +98,6 @@ async def test_accept_edits_covers_the_sessions_own_scratch_folder_only(tmp_path
     allow. Another session's folder beside it still asks, and so does this
     one's before the session has an id."""
     from fluid.state import scratch_dir
-    from fluid.tools.registry import ToolCtx
 
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))

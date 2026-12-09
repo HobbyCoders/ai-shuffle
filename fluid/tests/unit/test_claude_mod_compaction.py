@@ -10,7 +10,7 @@ from fluid.engine.claude_mod_compaction import (
     COMPACT_PATH, MAX_COMPACT_BODY_BYTES, compact_messages, project,
 )
 from fluid.context.compaction import CompactionConfig
-from fluid.context.recall import expand_ref
+from fluid.context.recall import expand_ref, parse_ref
 from fluid.context.trim import TrimConfig
 from fluid.engine.delegated import CLAUDE_MOD_COMPACT_URL_ENV, DelegatedLoop
 from fluid.messages import Message, Text, ToolResultBlock, ToolUseBlock
@@ -46,7 +46,6 @@ def recoverable(nodes, rows, needle):
     covers, read back verbatim through that ref (paging by node)."""
     import re
 
-    from fluid.context.recall import parse_ref
     index = {n.node_id: i for i, n in enumerate(nodes)}
     for row in rows:
         for ref in re.findall(r'HistoryExpand\("([^"]+)"', row['text']):

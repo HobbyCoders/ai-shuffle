@@ -8,11 +8,14 @@ The stored tree is never mutated; every tier is a view transform.
 
 import asyncio
 
-from fluid.context.compaction import CompactionConfig, Compactor, is_turn_start, render_span_digest, split_spans
+from fluid.context.compaction import (
+    EPOCH_STUB, CompactionConfig, Compactor, Promotion, completed_segments, is_turn_start,
+    measurement_scale, render_span_digest, split_spans,
+)
 from fluid.context.steer_render import CURRENT_RENDER_VERSION, RENDER_VERSION_V2
-from fluid.context.trim import TrimConfig
+from fluid.context.trim import TrimConfig, estimate_tokens_of_messages
 from fluid.engine.native import NativeLoop, repair_dangling_tool_calls
-from fluid.events import ContextCompaction, UserTurn
+from fluid.events import ContextCompaction, ErrorEvent, SetModel, TurnComplete, UserTurn
 from fluid.messages import Image, Message, Text, ToolResultBlock, ToolUseBlock
 from fluid.providers.base import ProviderRequest, StreamChunk
 from fluid.store.base import SessionNode
@@ -129,8 +132,6 @@ def test_later_crossing_fires_at_once() -> None:
     # and its reclaimable chars stay the same. The crossing builds its batch
     # on that call. With the legacy arming the same call waited for
     # reclaimable growth that never came.
-    from fluid.context.trim import estimate_tokens_of_messages
-
     nodes = _history(6)
     size = estimate_tokens_of_messages(Compactor(config=_cfg()).view(nodes))
     trigger = size + 1_000
@@ -158,8 +159,6 @@ def test_later_crossing_fires_at_once() -> None:
 
 
 def test_optional_rejection_rolls_back_and_window_protection_keeps_the_floor() -> None:
-    from fluid.context.trim import estimate_tokens_of_messages
-
     nodes = _growing_turn(50, metadata=False)
     # Plan item 2 replaced keep_recent_tool_results with a token tail when the
     # window is known, and waived the floor at 90% of the window, where this
@@ -230,8 +229,6 @@ def test_long_turn_segments_preserve_pairing_steers_and_replay() -> None:
 
 
 def test_segments_do_not_cross_errors_unpaired_calls_or_untyped_results() -> None:
-    from fluid.context.compaction import completed_segments
-
     assert not completed_segments(_growing_turn(16, metadata=False))
     nodes = _growing_turn(16)
     nodes[2].message.content[0].is_error = True
@@ -455,8 +452,6 @@ def _image_then_turns(turns: int) -> list[SessionNode]:
 def _due_only_before_images(nodes: list[SessionNode]) -> tuple[int, int, int]:
     """(prompt estimate, image reclaim, trigger) with the trigger placed so the
     prompt is over it before the images leave and under it after."""
-    from fluid.context.trim import estimate_tokens_of_messages
-
     probe = Compactor(config=_cfg())
     before = estimate_tokens_of_messages(probe.view(nodes))
     assert probe.trimmer.consume_images(nodes)
@@ -671,7 +666,6 @@ def test_digests_and_stubs_drop_the_recall_route_when_the_tools_are_absent() -> 
     )
     from fluid.messages import Message
     from fluid.messages.content import Text
-    from fluid.store.base import SessionNode
 
     span = [
         SessionNode(node_id="n1", parent_id=None,
@@ -722,9 +716,6 @@ def test_a_current_measurement_above_the_estimate_drives_window_protection() -> 
     # The provider counts far more than chars/4 (code, JSON). A measurement
     # taken of the view as it is decided now is the truth about the next
     # prompt: it must raise the pressure, not be clamped to the estimate.
-    from fluid.context.compaction import measurement_scale
-    from fluid.context.trim import estimate_tokens_of_messages
-
     nodes = _history(6)
     reserve = 4_000
     estimate = estimate_tokens_of_messages(Compactor(config=_cfg()).view(nodes))
@@ -759,8 +750,6 @@ def test_window_protection_never_digests_inflight_tail() -> None:
     # or digesting the newest result is for a prompt the provider rejected.
     # In the verified incident that result carried the user's steer and the
     # model spent a call recovering it with HistoryExpand.
-    from fluid.context.trim import estimate_tokens_of_messages
-
     steer = "rensaio wont connect either"
     cfg = _cfg(headroom_tokens=1_000, keep_recent_turns=1)
     nodes = _history(6) + _live_turn(3, result_chars=24_000, steer=steer)
@@ -820,8 +809,6 @@ def test_verified_false_window_protection_passes_no_longer_compact() -> None:
     # prompt sat at 55-64% of a 256k window, and 4 of the 5 that stopped at the
     # candidate reclaimed under 5% of the prompt, a cache-breaking rewrite for
     # 3-5% of it. Replayed with the measurement: none of the eight compacts.
-    from fluid.context.trim import estimate_tokens_of_messages
-
     window, reserve = 256_000, 32_000  # limit 208k: every estimate above is over it
     nodes = _history(4) + _live_turn(2, result_chars=4_000)
     history_tokens = estimate_tokens_of_messages(Compactor().view(nodes))
@@ -857,8 +844,6 @@ def test_measured_calibration_sizes_the_optional_trigger_and_the_stop_target() -
     # optional meaningful_reclaim trigger and the ladder's stop target still
     # read raw chars/4, so a real batch such as 63844 (211.9k estimated,
     # 140.5k billed) could still compact mid-turn, as meaningful_reclaim.
-    from fluid.context.trim import estimate_tokens_of_messages
-
     # Trimming off, so only the digest rung reclaims, one turn at a time: its
     # stop target decides how much history goes.
     # Isolate calibration of the trigger-relative target, not the new deep target.
@@ -914,9 +899,6 @@ async def test_window_protection_ignores_a_measurement_from_another_model(tmp_pa
     # A billed count is in the tokenizer of the model that billed it. After a
     # switch, live or across an engine rebuild, the window decision falls back
     # to the estimate until the new model's first call is measured.
-    from fluid.context.trim import estimate_tokens_of_messages
-    from fluid.events import SetModel
-
     def script(billed: int) -> list[StreamChunk]:
         return [
             StreamChunk("message_start", {"usage": {"input_tokens": billed}}),
@@ -1045,8 +1027,6 @@ def _drive_legacy(compactor: Compactor, nodes: list[SessionNode], *,
     import hashlib
     import json
 
-    from fluid.context.trim import estimate_tokens_of_messages
-
     digest = hashlib.sha256()
     promotions = []
     for end, node in enumerate(nodes, start=1):
@@ -1112,7 +1092,6 @@ async def test_provider_overflow_runs_the_unguarded_rungs_and_recovers(tmp_path)
     first retry, digest(0) on the second. The third request goes through."""
     import json
 
-    from fluid.events import ErrorEvent, TurnComplete
     from fluid.permissions.engine import PermissionEngine
     from fluid.tools.inproc import create_inproc_server, tool
     from fluid.tools.registry import ToolRegistry
@@ -1373,8 +1352,6 @@ def test_hard_zone_batch_that_misses_the_trigger_escalates() -> None:
 
 
 def test_shortfall_watermark_holds_mid_turn_and_yields_to_boundaries() -> None:
-    from fluid.context.trim import estimate_tokens_of_messages
-
     nodes = _floor_heavy_turn(60)
     c = Compactor(config=CompactionConfig())
     kw = dict(overhead_tokens=130_000, context_window=_W,
@@ -1448,8 +1425,6 @@ def _steer_turn(calls: int, *, arg: int) -> list[SessionNode]:
 
 
 def _measured_after(rendered: list[Message], overhead: int, ratio: float) -> int:
-    from fluid.context.trim import estimate_tokens_of_messages
-
     return int((overhead + estimate_tokens_of_messages(rendered)) * ratio)
 
 
@@ -1458,8 +1433,6 @@ def _drive_steer_turn(config: CompactionConfig, *, overhead: int,
         Compactor, list[SessionNode], list[dict], list[int], list[list]]:
     """Every model call of the turn, with the billed prompt running at
     ``ratio`` of the chars/4 estimate."""
-    from fluid.context.trim import estimate_tokens_of_messages
-
     c = Compactor(config=config)
     nodes = _steer_turn(46, arg=arg)
     decisions, prompts, batches = [], [], []
@@ -1543,8 +1516,6 @@ def test_turn_already_over_the_limit_is_reclaimed_below_it() -> None:
 
 
     def run(**flags) -> tuple[Compactor, list[Message], list]:
-        from fluid.context.trim import estimate_tokens_of_messages
-
         c = Compactor(config=CompactionConfig(recency_tail_tokens=40_000,
                                              recency_tail_window_ratio=0.15, **flags))
         estimate = overhead + estimate_tokens_of_messages(c.view(nodes))
@@ -1579,8 +1550,6 @@ def test_window_protection_floor_is_waived_near_the_window() -> None:
     # the window and above, any reclaim of 2k tokens or more commits instead
     # (the 33dc66c6 turn rejected 13 candidates of 7k to 16k units that way
     # while the prompt climbed to 98.5% of the window).
-    from fluid.context.trim import estimate_tokens_of_messages
-
     nodes = _growing_turn(50, metadata=False)
     no_tail = {**_ITEM2_OFF}
     no_tail.pop("window_floor_waiver_ratio")
@@ -1652,9 +1621,6 @@ def test_repeated_native_compaction_stays_bounded_without_summaries() -> None:
     merging the epoch stubs piled up (173 after 70 cycles) and the floor grew
     until a model-written summary rescued it. Merged mechanically, persisted,
     and replayed to the same view."""
-    from fluid.context.compaction import EPOCH_STUB, Promotion
-    from fluid.context.trim import estimate_tokens_of_messages
-
     cfg = _cfg()
     assert cfg.max_resident_epochs > 0
     compactor = Compactor(config=cfg)

@@ -12,7 +12,7 @@ import pytest
 from fluid.codemode import HostBridge, Projection, SubprocessKernel
 from fluid.permissions.engine import PermissionEngine
 from fluid.tools.inproc import create_inproc_server, tool
-from fluid.tools.registry import ToolRegistry, ToolSpec
+from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
 
 
 def _wx_registry() -> ToolRegistry:
@@ -48,7 +48,6 @@ async def test_missing_read_returns_a_falsy_sentinel_and_the_cell_keeps_running(
     # raises, so a missing file is never parsed as an empty one.
     from fluid.codemode import SubprocessKernel
     from fluid.tools.builtins import read, grep, glob, edit
-    from fluid.tools.registry import ToolCtx
 
     registry = ToolRegistry()
     for module in (read, grep, glob, edit):
@@ -91,7 +90,6 @@ async def test_missing_read_returns_a_falsy_sentinel_and_the_cell_keeps_running(
 @pytest.mark.parametrize("kind", ["mutation", "denial", "invalid_glob"])
 async def test_missing_path_recovery_does_not_swallow_other_failures(tmp_path, kind):
     from fluid.tools.builtins import glob, read, edit
-    from fluid.tools.registry import ToolCtx
 
     registry = ToolRegistry()
     for module in (glob, read, edit):
@@ -119,7 +117,6 @@ async def test_missing_path_recovery_does_not_swallow_other_failures(tmp_path, k
 
 async def test_read_directory_is_not_a_recoverable_missing_path(tmp_path):
     from fluid.tools.builtins import read
-    from fluid.tools.registry import ToolCtx
 
     registry = ToolRegistry()
     registry.register_builtin(read.SPEC, read.handler)
@@ -241,7 +238,6 @@ async def test_ask_permission_deny_raises_in_kernel() -> None:
 
 async def test_session_permission_applies_approved_rewrite() -> None:
     from fluid.codemode.session import CodeModeSession
-    from fluid.tools.registry import ToolCtx
 
     registry = _wx_registry()
     session = CodeModeSession(registry)
@@ -358,7 +354,6 @@ async def test_structured_permission_deny_or_invalid_rewrite_skips_dispatch() ->
 async def test_relative_path_permission_uses_context_cwd(tmp_path) -> None:
     from fluid.permissions.rules import Rule
     from fluid.tools.builtins import read
-    from fluid.tools.registry import ToolCtx
 
     target = tmp_path / "blocked.txt"
     target.write_text("secret", encoding="utf-8")
@@ -409,9 +404,7 @@ async def test_host_bridge_honours_hook_stop_and_permission_decisions(tmp_path) 
     feedback rides back on the result."""
     from fluid.codemode.bridge import HostBridge
     from fluid.hooks.bus import POST_TOOL_USE, PRE_TOOL_USE, HookBus, HookDecision
-    from fluid.permissions.engine import PermissionEngine
     from fluid.tools.builtins import register_builtins
-    from fluid.tools.registry import ToolCtx, ToolRegistry
 
     reg = ToolRegistry()
     register_builtins(reg)
@@ -463,9 +456,7 @@ async def test_a_hook_stop_skips_the_rest_of_the_cell(tmp_path, stop_event: str)
     just the JSON path's skipped-call result."""
     from fluid.codemode.bridge import HostBridge
     from fluid.hooks.bus import HOOK_STOP_SKIP, HookBus, HookDecision
-    from fluid.permissions.engine import PermissionEngine
     from fluid.tools.inproc import create_inproc_server, tool
-    from fluid.tools.registry import ToolCtx, ToolRegistry
 
     ran: list[int] = []
 
@@ -536,8 +527,6 @@ def _raw_shell_command(exit_code: int) -> str:
 
 @pytest.mark.parametrize("exit_code", [0, 3])
 async def test_bash_result_exposes_raw_output_and_exit_code(tmp_path, exit_code):
-    from fluid.tools.registry import ToolCtx
-
     registry = _shell_registry()
     bridge = HostBridge(
         registry, PermissionEngine("never_ask"), ctx=ToolCtx(cwd=str(tmp_path)),
@@ -569,7 +558,6 @@ async def test_bash_result_exposes_raw_output_and_exit_code(tmp_path, exit_code)
 
 def _fenced_tool(name: str, raw: str, *, fields: dict, exit_code: int | None):
     from fluid.tools.hardening import fence_shell_output
-    from fluid.tools.registry import ToolOutcome
 
     async def handler(_input, _ctx):
         return ToolOutcome(
@@ -611,8 +599,6 @@ async def test_fenced_result_keeps_its_fence_while_output_is_raw() -> None:
 
 
 async def test_failed_shell_call_still_raises_and_names_the_calls_not_run(tmp_path) -> None:
-    from fluid.tools.registry import ToolCtx, ToolOutcome
-
     async def broken(_input, _ctx):
         return ToolOutcome(text="spawn failed", is_error=True,
                            result_fields={"output": "", "exit_code": 1})

@@ -5,7 +5,9 @@ from zoneinfo import ZoneInfoNotFoundError
 import pytest
 
 from fluid.context import time_awareness as clock
-from fluid.context.compaction import CompactionConfig, render_span_digest
+from fluid.context.compaction import (
+    CompactionConfig, Compactor, Promotion, _clip_verbatim, render_span_digest,
+)
 from fluid.context.environment import environment_block, environment_note
 from fluid.messages import Message, Text
 from fluid.store.base import SessionNode
@@ -145,7 +147,6 @@ def test_v4_all_interjection_lanes_have_stable_times_and_old_versions_do_not():
 @pytest.mark.parametrize("budget", [512, 4096])
 def test_legacy_checkpoint_promotion_dates_reachable_and_windowed_words(reachable, budget):
     import json
-    from fluid.context.compaction import Compactor, Promotion
     from fluid.messages.content import SteerDelivery, ToolResultBlock, ToolUseBlock
     first = node("Opening tomorrow")
     tool = SessionNode("node_111111111111", first.node_id,
@@ -324,7 +325,6 @@ def test_delegated_clock_keeps_the_host_pin_and_original_content(layout):
 @pytest.mark.parametrize("multiple", [False, True])
 def test_clipped_legacy_pin_dates_its_carrier_without_restoring_the_full_text(reachable, multiple):
     from copy import deepcopy
-    from fluid.context.compaction import Compactor, Promotion, _clip_verbatim
     from fluid.messages.content import SteerDelivery, ToolResultBlock, ToolUseBlock
 
     first = node("Opening request")
@@ -379,7 +379,6 @@ def test_clipped_legacy_pin_dates_its_carrier_without_restoring_the_full_text(re
 
 @pytest.mark.parametrize("case", ["three_clips_shared_prefix", "genuine_ellipsis_at_default_budget", "early_ellipsis_still_distinguishes"])
 def test_repeated_clips_never_borrow_a_time_and_keep_genuine_ellipses(case):
-    from fluid.context.compaction import Compactor, Promotion
     from fluid.messages.content import SteerDelivery, ToolResultBlock, ToolUseBlock
 
     sent = dt("2026-11-09T04:55:00Z").timestamp()

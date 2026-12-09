@@ -24,10 +24,10 @@ from fluid.context.compaction import CompactionConfig, Compactor
 from fluid.context.trim import TrimConfig, estimate_tokens_of_messages
 from fluid.engine.native import NativeLoop
 from fluid.events import ContextCompaction, Usage, UserTurn
-from fluid.events.model import event_from_dict, event_to_dict
+from fluid.events.model import TurnStarted, event_from_dict, event_to_dict
 from fluid.messages import Text, ToolResultBlock, ToolUseBlock
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
-from fluid.store.base import SessionNode
+from fluid.store.base import SessionNode, persist_event
 from fluid.store.jsonl import JsonlStore
 from tests.unit.test_compaction_render import _node
 
@@ -443,8 +443,6 @@ async def test_resumed_engine_seeds_p_cold_from_persisted_usage(tmp_path, monkey
 async def test_a_measurement_is_current_until_a_rewrite_follows_it(tmp_path) -> None:
     """Window protection may let a measurement raise the estimate only when it
     was taken of the view as decided now. Live and resumed engines agree."""
-    from fluid.store.base import persist_event
-
     loop, events = await _run_engine(tmp_path, hit=0.0)
     sid = loop.session_id
     # The last call ran after the last compaction of the turn.
@@ -482,7 +480,6 @@ async def test_compaction_rehydration_retries_and_is_never_lost(tmp_path, monkey
     """One failed read of the persisted decisions must not leave the engine
     without them for its whole life."""
     import fluid.engine.native as native_mod
-    from fluid.store.base import persist_event
 
     store = JsonlStore(tmp_path)
     sid = (await store.create_session()).session_id
@@ -518,9 +515,6 @@ async def test_compaction_rehydration_retries_and_is_never_lost(tmp_path, monkey
 
 @pytest.mark.parametrize("gap,reason", [(20, ""), (400, "gap")])
 async def test_unpark_cache_signal_uses_known_gap(tmp_path, monkeypatch, gap, reason) -> None:
-    from fluid.events.model import TurnStarted
-    from fluid.store.base import persist_event
-
     loop = NativeLoop(provider=_UsageProvider(0, 0.0), store=JsonlStore(tmp_path), model="m")
     sid = (await loop.store.create_session()).session_id
     now = 1_000.0
@@ -552,8 +546,6 @@ async def test_unpark_cache_signal_uses_known_gap(tmp_path, monkeypatch, gap, re
 async def test_fresh_cache_signal_seeds_newest_measured_usage(
     tmp_path, monkeypatch, events, expected_gap, reason,
 ) -> None:
-    from fluid.store.base import persist_event
-
     store = JsonlStore(tmp_path)
     sid = (await store.create_session()).session_id
     for seq, (ts, tokens, *source) in enumerate(events, start=1):

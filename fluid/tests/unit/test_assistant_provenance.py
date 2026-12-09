@@ -4,7 +4,7 @@ import pytest
 from fluid.engine.native import NativeLoop
 from fluid.events import UserTurn
 from fluid.messages import Message, Text, Thinking
-from fluid.store.base import MemoryStore
+from fluid.store.base import MemoryStore, SessionNode
 from tests.unit.test_tool_loop import ScriptedProvider, _text
 
 
@@ -115,7 +115,6 @@ def test_legacy_assistant_history_is_sanitized_but_host_role_is_untouched():
 
 def test_legacy_prose_is_quoted_before_compaction_changes_its_role():
     from fluid.context.compaction import CompactionConfig, render_span_digest
-    from fluid.store.base import SessionNode
     node = SessionNode(node_id="legacy", parent_id=None,
                        message=Message(role="assistant", content=[Text(FAKE)]))
     clean = NativeLoop._sanitize_context_nodes([node])

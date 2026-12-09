@@ -7,12 +7,12 @@ import asyncio
 import httpx
 import pytest
 
-from fluid.context.steering import STEER_CLOSE, STEER_OPEN
+from fluid.context.steering import NOTICE_OPEN, STEER_CLOSE, STEER_OPEN
 from fluid.events.ops import Steer, UserTurn
 from fluid.providers.base import ProviderCaps, StreamChunk
 from fluid.tools.builtins.web import BlockedAddress, PinnedTransport, check_url, fetch_handler, html_to_text, search_handler
 from fluid.tools.hardening import UNTRUSTED_TAG
-from fluid.tools.registry import ToolCtx
+from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry
 
 
 # ─── URL guarding ────────────────────────────────────────────────────────────
@@ -273,7 +273,6 @@ async def test_nested_tool_delivery_metadata_accumulates_each_steer() -> None:
     from fluid.permissions.engine import PermissionEngine
     from fluid.store.base import MemoryStore
     from fluid.tools.inproc import create_inproc_server, tool
-    from fluid.tools.registry import ToolOutcome, ToolRegistry
 
     @tool("outer", "nested work", {"type": "object"})
     async def outer(args):
@@ -306,7 +305,6 @@ async def test_steer_with_id_is_receipted_after_the_tool_result() -> None:
     from fluid.permissions.engine import PermissionEngine
     from fluid.store.base import MemoryStore
     from fluid.tools.inproc import create_inproc_server, tool
-    from fluid.tools.registry import ToolRegistry
 
     holder: dict = {}
 
@@ -359,7 +357,6 @@ async def test_two_steers_are_receipted_together_in_submission_order(tmp_path) -
     from fluid.engine.native import NativeLoop
     from fluid.events.model import SteerDelivered, ToolResult
     from fluid.store.jsonl import JsonlStore
-    from fluid.tools.registry import ToolOutcome
 
     loop = NativeLoop(provider=_NullProvider(), store=JsonlStore(tmp_path), model="m")
     await loop._ensure_session()
@@ -423,7 +420,6 @@ async def test_cancel_steer_before_delivery_removes_it_without_a_receipt(
     from fluid.engine.native import NativeLoop
     from fluid.events.model import SteerDelivered
     from fluid.store.jsonl import JsonlStore
-    from fluid.tools.registry import ToolOutcome
 
     loop = NativeLoop(provider=_NullProvider(), store=JsonlStore(tmp_path), model="m")
     await loop._ensure_session()
@@ -453,7 +449,6 @@ async def test_cancel_steer_before_delivery_removes_it_without_a_receipt(
 async def test_cancel_steer_after_delivery_is_false(tmp_path) -> None:
     from fluid.engine.native import NativeLoop
     from fluid.store.jsonl import JsonlStore
-    from fluid.tools.registry import ToolOutcome
 
     loop = NativeLoop(provider=_NullProvider(), store=JsonlStore(tmp_path), model="m")
     await loop._ensure_session()
@@ -474,11 +469,9 @@ async def test_cancel_steer_after_delivery_is_false(tmp_path) -> None:
 async def test_a_system_origin_steer_is_delivered_as_a_notice_not_as_the_user() -> None:
     """A <task-notification> is machine-generated: it must not arrive wearing
     the marker that grants the user's authority."""
-    from fluid.context.steering import NOTICE_OPEN
     from fluid.engine.native import NativeLoop
     from fluid.events.model import SteerDelivered
     from fluid.store.base import MemoryStore
-    from fluid.tools.registry import ToolOutcome
 
     loop = NativeLoop(provider=_NullProvider(), store=MemoryStore(), model="m")
     await loop._ensure_session()
@@ -510,7 +503,6 @@ async def test_a_notice_body_cannot_forge_the_user_marker() -> None:
     in: closing the notice and opening the user's marker must not work."""
     from fluid.engine.native import NativeLoop
     from fluid.store.base import MemoryStore
-    from fluid.tools.registry import ToolOutcome
 
     loop = NativeLoop(provider=_NullProvider(), store=MemoryStore(), model="m")
     await loop._ensure_session()
