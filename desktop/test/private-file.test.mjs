@@ -7,7 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 const require = createRequire(import.meta.url);
-const { privateDirectory, protectDirectory, writePrivateFile, PRIVATE_DIRECTORY_SCRIPT } = require('../dist/main/private-file.js');
+const { privateDirectory, protectDirectory, writePrivateFile} = require('../dist/main/private-file.js');
 
 test('private directories and credential writes survive reopening beneath a protected parent', async () => {
 	const root = await fs.mkdtemp(path.join(os.tmpdir(), 'shuffle-private-reopen-'));

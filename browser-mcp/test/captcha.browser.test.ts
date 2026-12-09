@@ -71,16 +71,10 @@ const page = (html: string) => "data:text/html," + encodeURIComponent(`<!doctype
 const WITHHELD = page(
   '<div role="dialog" style="width:300px;height:120px"><h2>Captcha required</h2><div class="body"></div><button>Cancel</button></div>',
 );
-/** A widget placeholder whose script adds the challenge frame after a moment. */
-const LATE = page(
-  '<div class="g-recaptcha" data-sitekey="k" style="width:304px;height:78px"></div>' +
-    '<script>setTimeout(()=>{const f=document.createElement("iframe");f.src="about:blank#recaptcha/api2/anchor";document.querySelector(".g-recaptcha").appendChild(f)},700)</script>',
-);
 /** A button that opens the empty dialog, as "Create group" did. */
 const OPENS = page(
   '<button onclick="document.body.insertAdjacentHTML(\'beforeend\',\'<div role=dialog style=width:300px;height:120px>Please complete the captcha</div>\')">Create</button>',
 );
-const PLAIN = page("<p>No captcha here</p><button>Go</button>");
 
 const browserPath = findBrowser();
 

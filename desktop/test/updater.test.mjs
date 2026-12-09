@@ -468,7 +468,7 @@ test('restarting into an update says the new version is starting before the wind
  assert.equal(second.calls.at(-1),'quit');
 });
 test('the restore point is made after the update is pending and before the restart, and discarded if the install then fails', async () => {
- const {updater,calls,app}=fixture();
+ const {updater,calls}=fixture();
  updater.useApplications(source({check:async()=>ready,prepareInstall:async()=>calls.push('pending'),cancelInstall:async()=>calls.push('cancel')}),'C:/Programs/AI Shuffle/AI Shuffle.exe');
  updater.onBeforeInstall(async()=>calls.push('stop'));
  updater.onInstallPrepared(async()=>calls.push('point'),async()=>calls.push('discard'));

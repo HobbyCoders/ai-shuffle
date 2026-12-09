@@ -7,7 +7,7 @@ import vm from 'node:vm';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
 const require = createRequire(import.meta.url);
-const { InstallerUpdates, installerPlatform, isNewerVersion, verifyInstallerEntry, INSTALLERS_URL } = require('../dist/main/installer-updates.js');
+const { InstallerUpdates, verifyInstallerEntry, INSTALLERS_URL } = require('../dist/main/installer-updates.js');
 
 const REVISION = 'b'.repeat(40);
 const { privateKey, publicKey: key } = generateKeyPairSync('ed25519');

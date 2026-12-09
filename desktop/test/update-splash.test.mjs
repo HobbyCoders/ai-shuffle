@@ -7,7 +7,7 @@ import vm from 'node:vm';
 import { test } from 'node:test';
 const require = createRequire(import.meta.url);
 const helpers = require('../dist/main/update-splash.js');
-const { splashPhase, launchUpdateSplash, imageRunning, launcherGaveUp, launcherImage, SPLASH_LIMIT_MS, STARTING_LIMIT_MS } = helpers;
+const { splashPhase, launchUpdateSplash, imageRunning, launcherGaveUp, launcherImage, SPLASH_LIMIT_MS} = helpers;
 const A = 'a'.repeat(40), B = 'b'.repeat(40);
 
 test('the window follows checking, starting, attachment and launcher failure', () => {

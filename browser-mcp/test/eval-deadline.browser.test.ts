@@ -1,6 +1,5 @@
 /** The disclosed deadline stops waiting, not the page's work (#683). */
 import { it, expect, vi, afterEach } from "vitest";
-import { existsSync } from "node:fs";
 import { Session, EVAL_TIMEOUT_MS, EvalTimeoutError } from "../src/session.js";
 import { runEval } from "../src/tools/eval.js";
 import type { McpToolResult } from "../src/tools/result.js";
@@ -36,8 +35,3 @@ it("does not mislabel page closure as a deadline", async () => {
   expect(result).toMatchObject({ ok: false, error: "Page closed" });
   expect(result.timed_out).toBeUndefined();
 });
-
-const browserPath = process.env.CHROMIUM_PATH || [
-  "/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome-stable",
-  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-].find(path => existsSync(path));

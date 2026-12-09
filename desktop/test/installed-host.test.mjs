@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 const require=createRequire(import.meta.url);
-const {readInstalledHostSync,saveInstalledHost,sourceLaunch,installedLaunchArgs,installedExecutable,requireInstalledElectron,InstallerRequired,launcherVersion}=require('../dist/main/installed-host.js');
+const {readInstalledHostSync,saveInstalledHost,sourceLaunch,installedExecutable,requireInstalledElectron,InstallerRequired,launcherVersion}=require('../dist/main/installed-host.js');
 test('installed source versions preserve the original profile and EXE across restarts',async t=>{
  const userData=await fs.mkdtemp(path.join(os.tmpdir(),'shuffle-installed-test-'));t.after(()=>fs.rm(userData,{recursive:true,force:true,maxRetries:10,retryDelay:100}));
  const root=path.join(userData,'updates');await fs.mkdir(root);
