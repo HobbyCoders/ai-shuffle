@@ -159,6 +159,62 @@ def test_the_skill_list_description_cap_is_a_default_the_host_can_change() -> No
     assert wide._setting_request("apply_flag_settings")["settings"]["skillListingMaxDescChars"] == 1536
 
 
+_KEPT_BUNDLED_SKILLS = (
+    "code-review", "simplify", "security-review", "dataviz", "claude-api", "run",
+    "init", "loop", "schedule", "update-config",
+)
+
+
+def test_bundled_skills_about_claude_code_itself_leave_the_model_list() -> None:
+    """Guard for the hidden bundled skills (HIDDEN_BUNDLED_SKILLS).
+
+    Measured on Claude Code 2.1.337 (one-word Haiku turn, CLI context report):
+    first-request input 9,733 -> 9,347 tokens with these hidden and the host's
+    four extra walled CLI tools; the skill listing alone 1,205 -> 829. Every
+    slash command stayed in the CLI's init frame.
+    """
+    loop = DelegatedLoop(store=MemoryStore(), model="m")
+    expected = {name: "user-invocable-only" for name in delegated_mod.HIDDEN_BUNDLED_SKILLS}
+    assert set(expected) == {
+        "keybindings-help", "fewer-permission-prompts", "claude-approvals",
+        "workflow-authoring", "plugin-authoring",
+    }
+    assert _settings(loop)["skillOverrides"] == expected
+    assert loop._setting_request("apply_flag_settings")["settings"]["skillOverrides"] == expected
+    assert not set(_KEPT_BUNDLED_SKILLS) & set(expected)
+
+
+def test_only_the_hosts_own_skill_overrides_turn_a_hide_off(tmp_path) -> None:
+    """Owner decision (2026-12-08): a Claude settings file's entry for a
+    hidden name does not change what is sent (the flag layer outranks it);
+    the host's own ``skillOverrides`` does, and its other entries ride along."""
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "settings.json").write_text(json.dumps({"skillOverrides": {"plugin-authoring": "on"}}))
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "settings.json").write_text(
+        json.dumps({"skillOverrides": {"workflow-authoring": "on"}}))
+    loop = DelegatedLoop(store=MemoryStore(), model="m", cwd=str(tmp_path),
+                         env={"CLAUDE_CONFIG_DIR": str(config)},
+                         settings=json.dumps({"skillOverrides": {"claude-approvals": "on", "mine": "off"}}))
+    sent = _settings(loop)["skillOverrides"]
+    assert sent["claude-approvals"] == "on" and sent["mine"] == "off"
+    assert sent["plugin-authoring"] == sent["workflow-authoring"] == "user-invocable-only"
+
+
+def test_an_acknowledged_run_setting_does_not_freeze_the_skill_overrides() -> None:
+    """Only Fast and effort join the host's settings; the overrides are
+    derived again for every payload, not saved as the host's own entries."""
+    loop = DelegatedLoop(store=MemoryStore(), model="m")
+    asyncio.run(loop.set_run_settings(effort="high", fast=True))
+    saved = json.loads(loop.settings)
+    assert saved["effortLevel"] == "high" and saved["fastMode"] is True
+    assert "skillOverrides" not in saved
+    sent = _settings(loop)
+    assert sent["fastMode"] is True
+    assert sent["skillOverrides"]["keybindings-help"] == "user-invocable-only"
+
+
 def test_a_settings_env_block_cannot_undo_the_override() -> None:
     loop = DelegatedLoop(
         store=MemoryStore(), model="m",

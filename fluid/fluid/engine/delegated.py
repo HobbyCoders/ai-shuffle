@@ -1047,6 +1047,29 @@ def _cli_older_than(version: str | None, minimum: str) -> bool:
 #: does not change it. Only the host's own settings do.
 SKILL_LISTING_DESC_CHARS = 300
 
+#: Claude Code's bundled skills that configure or automate Claude Code itself
+#: (key bindings, permission allowlists, Claude Approvals, workflow scripts,
+#: mods) and mean nothing inside AI Shuffle. Owner decision (2026-12-08):
+#: these five are hidden from the model's skill list in every AI Shuffle
+#: Claude chat, sent as the CLI's ``skillOverrides`` state
+#: ``user-invocable-only``, so a typed ``/name`` still works where the CLI
+#: offers one (keybindings-help has none and becomes unreachable). This
+#: deliberately outranks a Claude settings file's entry for the same name
+#: (the flag layer wins per key), and a custom skill with one of these exact
+#: names is hidden too; only the host's own ``skillOverrides`` entry turns
+#: one back on. No settings file or skill folder is read for this. Generic
+#: names a project could reuse for its own skill (init, loop, schedule,
+#: update-config) are left listed on purpose.
+#: Measured on Claude Code 2.1.337 with a one-word turn: the first request's
+#: input fell from 9,733 to 9,347 tokens with these hidden and the CLI's
+#: DesignSync, SendToProject, SendToProjectContext and McpTaskCheck walled by
+#: the host (skill listing 1,205 -> 829, deferred-tool list 160 -> 82 by the
+#: CLI's own context report).
+HIDDEN_BUNDLED_SKILLS = (
+    "claude-approvals", "fewer-permission-prompts", "keybindings-help",
+    "plugin-authoring", "workflow-authoring",
+)
+
 
 def _with_forced_env(settings: dict[str, Any]) -> dict[str, Any]:
     """``settings`` with ``FORCED_CHILD_ENV`` on top of its ``env`` block."""
@@ -1810,10 +1833,16 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                 "cannot be merged into them"
             )
         settings = _with_forced_env({**base, "effortLevel": effort, "fastMode": fast})
+        # Only the run settings join the host's own: what _settings_object
+        # derives (skill overrides from the settings files, attribution, ...)
+        # is derived again for every payload, so a later file edit still counts.
+        saved = _with_forced_env(
+            {**(self._host_settings() or {}), "effortLevel": effort, "fastMode": fast},
+        )
 
         def acknowledged(sent_at: int) -> None:
             self.effort = effort
-            self.settings = _settings_json(settings)
+            self.settings = _settings_json(saved)
             live = self._live_mapper
             if live is None:
                 return
@@ -1834,21 +1863,28 @@ class DelegatedLoop(BackgroundLifecycleMixin):
 
     def _fast_setting(self) -> bool:
         """The Fast setting a turn sent now starts with."""
-        return (self._settings_object() or {}).get("fastMode") is True
+        return (self._host_settings() or {}).get("fastMode") is True
+
+    def _host_settings(self) -> dict[str, Any] | None:
+        """The host's settings JSON object as given, or None for non-object input."""
+        raw = getattr(self, "settings", None)
+        try:
+            parsed = json.loads(raw) if raw else {}
+        except (TypeError, ValueError):
+            return None
+        return parsed if isinstance(parsed, dict) else None
 
     def _settings_object(self) -> dict[str, Any] | None:
         """Host settings with owned attribution, or None for non-object input.
 
         The CLI accepts file paths too, but those cannot enforce this policy.
         The skill list's description cap (``SKILL_LISTING_DESC_CHARS``) is
-        sent unless the host's settings name their own value.
+        sent unless the host's settings name their own value, and so is the
+        ``skillOverrides`` state of each ``HIDDEN_BUNDLED_SKILLS`` entry the
+        host's own ``skillOverrides`` does not name.
         """
-        raw = getattr(self, "settings", None)
-        try:
-            parsed = json.loads(raw) if raw else {}
-        except (TypeError, ValueError):
-            return None
-        if not isinstance(parsed, dict):
+        parsed = self._host_settings()
+        if parsed is None:
             return None
         from fluid.context.attribution import cli_attribution
 
@@ -1856,6 +1892,11 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             "skillListingMaxDescChars": SKILL_LISTING_DESC_CHARS,
             **parsed,
             "attribution": cli_attribution(self.commit_attribution),
+        }
+        given = parsed.get("skillOverrides")
+        settings["skillOverrides"] = {
+            **{name: "user-invocable-only" for name in HIDDEN_BUNDLED_SKILLS},
+            **(given if isinstance(given, dict) else {}),
         }
         excludes = self._project_bound_excludes()
         if excludes:
@@ -3032,7 +3073,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             self._session.session_id if self._session else None,
             self.model, self.permission_mode, bool(self._spawn_resume), self._proc.pid,
             ",".join(f"{k}={v}" for k, v in sorted(FORCED_CHILD_ENV.items())),
-            "forced" if self._settings_object() is not None else "not-json",
+            "forced" if self._host_settings() is not None else "not-json",
             self._claude_mod_state,
         )
         if self._cli_hook_events():
