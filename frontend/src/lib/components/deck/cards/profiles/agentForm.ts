@@ -88,10 +88,6 @@ export const AGENT_TABS = [
 ] as const;
 export type AgentTab = (typeof AGENT_TABS)[number]['id'];
 
-export function isAgentTab(value: unknown): value is AgentTab {
-	return AGENT_TABS.some((t) => t.id === value);
-}
-
 /**
  * Config keys the Agents page owns on save: the fields it edits (a cleared
  * one is left out, which the full-replace `PUT /agents/{id}` turns into a

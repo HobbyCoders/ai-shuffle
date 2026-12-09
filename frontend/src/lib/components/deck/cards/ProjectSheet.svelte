@@ -15,7 +15,6 @@
 
 	interface Props {
 		title: string;
-		subtitle?: string;
 		/** Focused when it opens; defaults to the first control. */
 		initial?: string;
 		onClose: () => void;
@@ -23,7 +22,7 @@
 		footer?: Snippet;
 	}
 
-	let { title, subtitle, initial, onClose, children, footer }: Props = $props();
+	let { title, initial, onClose, children, footer }: Props = $props();
 	const uid = $props.id();
 
 	function portal(node: HTMLElement) {
@@ -51,7 +50,6 @@
 			<header class="ui-dialog-header">
 				<div class="project-sheet-heading">
 					<h2 id="{uid}-title" class="ui-dialog-title">{title}</h2>
-					{#if subtitle}<p class="ui-dialog-subtitle">{subtitle}</p>{/if}
 				</div>
 				<button type="button" class="ui-button icon ghost" aria-label="Close {title}" title="Close" onclick={onClose}><X size={16} /></button>
 			</header>

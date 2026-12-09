@@ -216,7 +216,6 @@
 		for (let row = 0; row < buffer.length; row += 1) lines.push(buffer.getLine(row)?.translateToString(true) ?? '');
 		return lines.join('\n').replace(/\s+$/, '');
 	}
-	export function hintActive(): boolean { return hint !== null; }
 	/** True unless this view knows the prompt is empty. */
 	export function promptMayHoldText(): boolean { return hint !== null || promptDirty; }
 	/** The panel just opened this shell: nothing is at its prompt yet. */

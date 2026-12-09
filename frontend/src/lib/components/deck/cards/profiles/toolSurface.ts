@@ -11,7 +11,6 @@
  * testable on their own.
  */
 import type {
-	ToolSurface,
 	ToolSurfaceGroup,
 	ToolSurfaceTool,
 	ToolGroupKind
@@ -253,34 +252,6 @@ export function countAllowedTools(
 	if (mode === 'all') return rows.length;
 	if (mode === 'allow') return rows.filter((t) => listMatches(list, t.name)).length;
 	return rows.filter((t) => !listMatches(list, t.name)).length;
-}
-
-/**
- * The count badge on an agent card. Reads the stored mode and its list against
- * the live surface — no guessing at intent from list emptiness.
- */
-export function profileToolCount(
-	config: {
-		tool_selection_mode?: unknown;
-		allowed_tools?: string[] | null;
-		disallowed_tools?: string[] | null;
-	} | null | undefined,
-	surface: ToolSurface,
-	computerUseEnabled: boolean,
-	isAdmin: boolean
-): number {
-	const mode = resolveToolMode(config);
-	const ctx: SelectabilityContext = {
-		computerUseEnabled,
-		isAdmin
-	};
-	const list =
-		mode === 'allow'
-			? config?.allowed_tools ?? []
-			: mode === 'disallow'
-				? config?.disallowed_tools ?? []
-				: [];
-	return countAllowedTools(mode, surface.groups, list, ctx);
 }
 
 /** Case-insensitive name/description filter for the header search box. */

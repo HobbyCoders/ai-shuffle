@@ -421,19 +421,6 @@ export type GitStage =
 	| 'clean'
 	| 'none';
 
-/** Words for the git segment. Empty means the stage speaks through its glyph
- *  alone — a bare dot needs no caption. */
-export const GIT_STAGE_LABELS: Record<GitStage, string> = {
-	pr: 'PR open',
-	merged: 'merged',
-	closed: 'PR closed',
-	dirty: 'uncommitted',
-	committed: 'committed',
-	pushed: 'pushed',
-	clean: '',
-	none: ''
-};
-
 /** The line-two word for work that has no PR word to carry it. Uncommitted work
  *  speaks even on top of a PR: stray edits are still at risk. */
 export function gitProgressWord(stage: GitStage, hasChanges = false): string | null {
