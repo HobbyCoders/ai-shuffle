@@ -159,115 +159,60 @@ def test_the_skill_list_description_cap_is_a_default_the_host_can_change() -> No
     assert wide._setting_request("apply_flag_settings")["settings"]["skillListingMaxDescChars"] == 1536
 
 
-_KEPT_BUNDLED_SKILLS = ("code-review", "simplify", "security-review", "dataviz", "claude-api", "run")
+_KEPT_BUNDLED_SKILLS = (
+    "code-review", "simplify", "security-review", "dataviz", "claude-api", "run",
+    "init", "loop", "schedule", "update-config",
+)
 
 
-def test_bundled_skills_about_claude_code_itself_leave_the_model_list(tmp_path) -> None:
+def test_bundled_skills_about_claude_code_itself_leave_the_model_list() -> None:
     """Guard for the hidden bundled skills (HIDDEN_BUNDLED_SKILLS).
 
     Measured on Claude Code 2.1.337 (one-word Haiku turn, CLI context report):
-    first-request input 9,733 -> 9,093 tokens with these hidden and the host's
-    four extra walled CLI tools; the skill listing alone 1,205 -> 543. Every
-    slash command, /init included, stayed in the CLI's init frame.
+    first-request input 9,733 -> 9,347 tokens with these hidden and the host's
+    four extra walled CLI tools; the skill listing alone 1,205 -> 829. Every
+    slash command stayed in the CLI's init frame.
     """
-    loop = DelegatedLoop(store=MemoryStore(), model="m", cwd=str(tmp_path),
-                         env={"CLAUDE_CONFIG_DIR": str(tmp_path / "config")})
+    loop = DelegatedLoop(store=MemoryStore(), model="m")
     expected = {name: "user-invocable-only" for name in delegated_mod.HIDDEN_BUNDLED_SKILLS}
     assert set(expected) == {
-        "keybindings-help", "update-config", "fewer-permission-prompts", "claude-approvals",
-        "loop", "schedule", "workflow-authoring", "plugin-authoring", "init",
+        "keybindings-help", "fewer-permission-prompts", "claude-approvals",
+        "workflow-authoring", "plugin-authoring",
     }
     assert _settings(loop)["skillOverrides"] == expected
     assert loop._setting_request("apply_flag_settings")["settings"]["skillOverrides"] == expected
     assert not set(_KEPT_BUNDLED_SKILLS) & set(expected)
 
 
-def test_a_skill_state_the_user_set_is_not_overridden(tmp_path) -> None:
-    """The flag layer outranks settings files per skill (checked on 2.1.337),
-    so a skill any loaded settings source names is left out of ours."""
+def test_only_the_hosts_own_skill_overrides_turn_a_hide_off(tmp_path) -> None:
+    """Owner decision (2026-12-08): a Claude settings file's entry for a
+    hidden name does not change what is sent (the flag layer outranks it);
+    the host's own ``skillOverrides`` does, and its other entries ride along."""
     config = tmp_path / "config"
     config.mkdir()
-    (config / "settings.json").write_text(json.dumps({"skillOverrides": {"loop": "off"}}))
-    project = tmp_path / "project" / ".claude"
-    project.mkdir(parents=True)
-    (project / "settings.json").write_text(json.dumps({"skillOverrides": {"init": "on"}}))
-    (project / "settings.local.json").write_text("not json")
-    env = {"CLAUDE_CONFIG_DIR": str(config)}
-    cwd = str(tmp_path / "project")
-
-    loop = DelegatedLoop(store=MemoryStore(), model="m", cwd=cwd, env=env,
-                         settings=json.dumps({"skillOverrides": {"schedule": "off", "mine": "off"}}))
-    sent = _settings(loop)["skillOverrides"]
-    assert sent["schedule"] == "off" and sent["mine"] == "off"
-    assert "loop" not in sent and "init" not in sent
-    assert sent["keybindings-help"] == "user-invocable-only"
-
-    # A source the CLI does not load here names nothing.
-    project_only = DelegatedLoop(store=MemoryStore(), model="m", cwd=cwd, env=env,
-                                 setting_sources=("project",))
-    sent = _settings(project_only)["skillOverrides"]
-    assert sent["loop"] == "user-invocable-only" and "init" not in sent
-
-
-def test_a_settings_file_above_a_nested_chat_folder_counts(tmp_path) -> None:
-    """The CLI loads project and local settings from the parents of the chat
-    folder too; the walk stops at the repository root."""
-    repo = tmp_path / "repo"
-    (repo / ".git").mkdir(parents=True)
-    (repo / ".claude").mkdir()
-    (repo / ".claude" / "settings.local.json").write_text(
-        json.dumps({"skillOverrides": {"update-config": "on"}}))
+    (config / "settings.json").write_text(json.dumps({"skillOverrides": {"plugin-authoring": "on"}}))
     (tmp_path / ".claude").mkdir()
     (tmp_path / ".claude" / "settings.json").write_text(
-        json.dumps({"skillOverrides": {"loop": "on"}}))
-    nested = repo / "pkg" / "sub"
-    nested.mkdir(parents=True)
-    loop = DelegatedLoop(store=MemoryStore(), model="m", cwd=str(nested),
-                         env={"CLAUDE_CONFIG_DIR": str(tmp_path / "config")})
-    sent = _settings(loop)["skillOverrides"]
-    assert "update-config" not in sent
-    # Above the repository root nothing is read.
-    assert sent["loop"] == "user-invocable-only"
-
-
-def test_a_custom_skill_named_like_a_hidden_one_stays_listed(tmp_path) -> None:
-    """A project or user skill of a hidden name replaces the bundled one; the
-    override would hide the user's skill instead."""
-    repo = tmp_path / "repo"
-    (repo / ".git").mkdir(parents=True)
-    (repo / ".claude" / "skills" / "Init").mkdir(parents=True)
-    (repo / ".claude" / "skills" / "Init" / "SKILL.md").write_text("---\ndescription: x\n---\n")
-    synced = tmp_path / "config" / "skills" / "synced" / "bucket" / "my-schedule"
-    synced.mkdir(parents=True)
-    (synced / "SKILL.md").write_text("---\nname: \"schedule\"\ndescription: x\n---\nbody\n")
-    (tmp_path / "config" / "commands").mkdir()
-    (tmp_path / "config" / "commands" / "loop.md").write_text("Run it.")
-    env = {"CLAUDE_CONFIG_DIR": str(tmp_path / "config")}
-
-    sent = _settings(DelegatedLoop(store=MemoryStore(), model="m", cwd=str(repo), env=env))
-    assert not {"init", "schedule", "loop"} & set(sent["skillOverrides"])
-    assert sent["skillOverrides"]["update-config"] == "user-invocable-only"
-    # A source the CLI does not load claims nothing.
-    local_only = DelegatedLoop(store=MemoryStore(), model="m", cwd=str(repo), env=env,
-                               setting_sources=("local",))
-    assert {"init", "schedule", "loop"} <= set(_settings(local_only)["skillOverrides"])
-
-
-def test_an_acknowledged_run_setting_does_not_freeze_the_skill_overrides(tmp_path) -> None:
-    """Only Fast and effort join the host's settings; the overrides are read
-    again for every payload, so a later settings-file edit still counts."""
-    config = tmp_path / "config"
-    config.mkdir()
+        json.dumps({"skillOverrides": {"workflow-authoring": "on"}}))
     loop = DelegatedLoop(store=MemoryStore(), model="m", cwd=str(tmp_path),
-                         env={"CLAUDE_CONFIG_DIR": str(config)})
+                         env={"CLAUDE_CONFIG_DIR": str(config)},
+                         settings=json.dumps({"skillOverrides": {"claude-approvals": "on", "mine": "off"}}))
+    sent = _settings(loop)["skillOverrides"]
+    assert sent["claude-approvals"] == "on" and sent["mine"] == "off"
+    assert sent["plugin-authoring"] == sent["workflow-authoring"] == "user-invocable-only"
+
+
+def test_an_acknowledged_run_setting_does_not_freeze_the_skill_overrides() -> None:
+    """Only Fast and effort join the host's settings; the overrides are
+    derived again for every payload, not saved as the host's own entries."""
+    loop = DelegatedLoop(store=MemoryStore(), model="m")
     asyncio.run(loop.set_run_settings(effort="high", fast=True))
     saved = json.loads(loop.settings)
     assert saved["effortLevel"] == "high" and saved["fastMode"] is True
     assert "skillOverrides" not in saved
-    (config / "settings.json").write_text(json.dumps({"skillOverrides": {"update-config": "on"}}))
     sent = _settings(loop)
     assert sent["fastMode"] is True
-    assert "update-config" not in sent["skillOverrides"]
+    assert sent["skillOverrides"]["keybindings-help"] == "user-invocable-only"
 
 
 def test_a_settings_env_block_cannot_undo_the_override() -> None:

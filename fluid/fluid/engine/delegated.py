@@ -1047,143 +1047,28 @@ def _cli_older_than(version: str | None, minimum: str) -> bool:
 #: does not change it. Only the host's own settings do.
 SKILL_LISTING_DESC_CHARS = 300
 
-#: Claude Code's bundled skills that set up or automate Claude Code itself
-#: (its settings file, key bindings, permission allowlists, approvals, cloud
-#: schedules and loops, workflow scripts, mods, CLAUDE.md). AI Shuffle has its
-#: own equivalent or they mean nothing here, so they leave the model's skill
-#: list. ``user-invocable-only`` is the CLI's ``skillOverrides`` state that
-#: hides a skill from the model but keeps its ``/name``; the app's own /init
-#: entry therefore still runs. A skill the host's settings, or a settings file
-#: the CLI loads, already gives a state keeps that state: the flag layer
-#: outranks those files per key, so sending ours would undo a user's choice.
+#: Claude Code's bundled skills that configure or automate Claude Code itself
+#: (key bindings, permission allowlists, Claude Approvals, workflow scripts,
+#: mods) and mean nothing inside AI Shuffle. Owner decision (2026-12-08):
+#: these five are hidden from the model's skill list in every AI Shuffle
+#: Claude chat, sent as the CLI's ``skillOverrides`` state
+#: ``user-invocable-only``, so a typed ``/name`` still works where the CLI
+#: offers one (keybindings-help has none and becomes unreachable). This
+#: deliberately outranks a Claude settings file's entry for the same name
+#: (the flag layer wins per key), and a custom skill with one of these exact
+#: names is hidden too; only the host's own ``skillOverrides`` entry turns
+#: one back on. No settings file or skill folder is read for this. Generic
+#: names a project could reuse for its own skill (init, loop, schedule,
+#: update-config) are left listed on purpose.
 #: Measured on Claude Code 2.1.337 with a one-word turn: the first request's
-#: input fell from 9,733 to 9,093 tokens with these hidden and the CLI's
+#: input fell from 9,733 to 9,347 tokens with these hidden and the CLI's
 #: DesignSync, SendToProject, SendToProjectContext and McpTaskCheck walled by
-#: the host (skill listing 1,205 -> 543, deferred-tool list 160 -> 82 by the
+#: the host (skill listing 1,205 -> 829, deferred-tool list 160 -> 82 by the
 #: CLI's own context report).
 HIDDEN_BUNDLED_SKILLS = (
-    "claude-approvals", "fewer-permission-prompts", "init", "keybindings-help",
-    "loop", "plugin-authoring", "schedule", "update-config", "workflow-authoring",
+    "claude-approvals", "fewer-permission-prompts", "keybindings-help",
+    "plugin-authoring", "workflow-authoring",
 )
-
-#: Bounds for reading what the user claimed (``_hidden_skill_overrides``).
-#: Past a bound every hidden name counts as claimed, which only keeps the
-#: bundled skills listed.
-_PROJECT_WALK_MAX = 64
-_SETTINGS_FILE_MAX_BYTES = 1 << 20
-_SKILL_SCAN_MAX_ENTRIES = 2000
-_SKILL_SCAN_MAX_DEPTH = 3
-_SKILL_HEAD_BYTES = 4096
-
-
-def _project_dirs(cwd: str) -> list[str]:
-    """``cwd`` and each parent up to the repository root, nearest first.
-
-    The root is the first folder holding ``.git`` (a folder, or a worktree's
-    file); with none, the walk ends at the filesystem or drive root, and in
-    any case after ``_PROJECT_WALK_MAX`` folders. Each step only tests a path.
-    """
-    folders = []
-    folder = os.path.abspath(cwd)
-    for _ in range(_PROJECT_WALK_MAX):
-        folders.append(folder)
-        if os.path.exists(os.path.join(folder, ".git")):
-            break
-        parent = os.path.dirname(folder)
-        if parent == folder:
-            break
-        folder = parent
-    return folders
-
-
-def _settings_skill_names(path: str) -> set[str]:
-    """The skill names a settings file's ``skillOverrides`` sets."""
-    try:
-        with open(path, "rb") as fh:
-            raw = fh.read(_SETTINGS_FILE_MAX_BYTES + 1)
-    except OSError:
-        return set()
-    if len(raw) > _SETTINGS_FILE_MAX_BYTES:
-        return set(HIDDEN_BUNDLED_SKILLS)
-    try:
-        data = json.loads(raw.decode("utf-8"))
-    except ValueError:
-        return set()
-    overrides = data.get("skillOverrides") if isinstance(data, dict) else None
-    return {str(name) for name in overrides} if isinstance(overrides, dict) else set()
-
-
-def _skill_file_name(path: str) -> str | None:
-    """The ``name:`` in a SKILL.md frontmatter (first ``_SKILL_HEAD_BYTES``)."""
-    try:
-        with open(path, "rb") as fh:
-            head = fh.read(_SKILL_HEAD_BYTES).decode("utf-8", "replace")
-    except OSError:
-        return None
-    lines = head.lstrip("﻿").splitlines()
-    if not lines or lines[0].strip() != "---":
-        return None
-    for line in lines[1:]:
-        if line.strip() == "---":
-            break
-        key, sep, value = line.partition(":")
-        if sep and key.strip() == "name":
-            return value.strip().strip("'\"") or None
-    return None
-
-
-def _custom_skill_names(claude_dir: str) -> set[str]:
-    """Names of the skills and commands under one ``.claude`` folder.
-
-    A skill is a folder holding ``SKILL.md`` under ``skills`` (nested up to
-    ``_SKILL_SCAN_MAX_DEPTH``, which covers synced buckets), named by the
-    folder and by its frontmatter ``name``; a command is a ``commands/*.md``
-    file. Symlinks are followed; the depth and ``_SKILL_SCAN_MAX_ENTRIES``
-    bound a cycle or a huge folder, and running out of entries claims every
-    hidden name.
-    """
-    names: set[str] = set()
-    budget = _SKILL_SCAN_MAX_ENTRIES
-
-    def entries(folder: str) -> list[os.DirEntry]:
-        nonlocal budget
-        found: list[os.DirEntry] = []
-        try:
-            with os.scandir(folder) as it:
-                for entry in it:
-                    if budget <= 0:
-                        raise OverflowError
-                    budget -= 1
-                    found.append(entry)
-        except OSError:
-            pass
-        return found
-
-    def walk(folder: str, depth: int) -> None:
-        for entry in entries(folder):
-            try:
-                if not entry.is_dir():
-                    continue
-            except OSError:
-                continue
-            skill = os.path.join(entry.path, "SKILL.md")
-            if os.path.isfile(skill):
-                names.add(entry.name)
-                declared = _skill_file_name(skill)
-                if declared:
-                    names.add(declared)
-            elif depth < _SKILL_SCAN_MAX_DEPTH:
-                walk(entry.path, depth + 1)
-
-    try:
-        walk(os.path.join(claude_dir, "skills"), 1)
-        for entry in entries(os.path.join(claude_dir, "commands")):
-            stem, ext = os.path.splitext(entry.name)
-            if ext.lower() == ".md":
-                names.add(stem)
-    except OverflowError:
-        return set(HIDDEN_BUNDLED_SKILLS)
-    return names
 
 
 def _with_forced_env(settings: dict[str, Any]) -> dict[str, Any]:
@@ -1995,8 +1880,8 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         The CLI accepts file paths too, but those cannot enforce this policy.
         The skill list's description cap (``SKILL_LISTING_DESC_CHARS``) is
         sent unless the host's settings name their own value, and so is the
-        ``skillOverrides`` state of each ``HIDDEN_BUNDLED_SKILLS`` entry that
-        no settings source names (``_hidden_skill_overrides``).
+        ``skillOverrides`` state of each ``HIDDEN_BUNDLED_SKILLS`` entry the
+        host's own ``skillOverrides`` does not name.
         """
         parsed = self._host_settings()
         if parsed is None:
@@ -2009,58 +1894,16 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             "attribution": cli_attribution(self.commit_attribution),
         }
         given = parsed.get("skillOverrides")
-        given = given if isinstance(given, dict) else {}
-        hidden = self._hidden_skill_overrides(given)
-        if hidden:
-            settings["skillOverrides"] = {**hidden, **given}
+        settings["skillOverrides"] = {
+            **{name: "user-invocable-only" for name in HIDDEN_BUNDLED_SKILLS},
+            **(given if isinstance(given, dict) else {}),
+        }
         excludes = self._project_bound_excludes()
         if excludes:
             given = parsed.get("claudeMdExcludes")
             kept = [p for p in given if isinstance(p, str)] if isinstance(given, list) else []
             settings["claudeMdExcludes"] = [*kept, *(p for p in excludes if p not in kept)]
         return settings
-
-    def _hidden_skill_overrides(self, given: dict[str, Any]) -> dict[str, str]:
-        """``user-invocable-only`` for each hidden bundled skill nobody claims.
-
-        Left out, so the user's own state or skill stands: a name in the
-        host's own ``skillOverrides`` (``given``); a name in the
-        ``skillOverrides`` of a settings file the CLI may load here; and the
-        name of a custom skill or command the CLI may load, which replaces the
-        bundled one (the override would hide it instead). Read per enabled
-        source (``setting_sources``; None is all three): ``user`` is the config
-        dir; ``project`` and ``local`` are ``.claude`` in the chat folder and
-        each parent up to the repository root. Erring towards a name counts
-        as claimed, which only leaves a bundled skill listed. All reads are
-        bounded (``_project_dirs``, ``_custom_skill_names``); unreadable files
-        and folders name nothing.
-        """
-        sources = ("user", "project", "local") if self.setting_sources is None \
-            else tuple(self.setting_sources)
-        named = set(given)
-        claude_dirs = []
-        if "user" in sources:
-            config_dir = self._child_env().get("CLAUDE_CONFIG_DIR") or os.path.join(
-                os.path.expanduser("~"), ".claude",
-            )
-            claude_dirs.append((config_dir, True, False))
-        if "project" in sources or "local" in sources:
-            claude_dirs.extend(
-                (os.path.join(folder, ".claude"), "project" in sources, "local" in sources)
-                for folder in _project_dirs(self.cwd or os.getcwd())
-            )
-        for claude_dir, shared, local in claude_dirs:
-            files = (["settings.json"] if shared else []) + (["settings.local.json"] if local else [])
-            for name in files:
-                named |= _settings_skill_names(os.path.join(claude_dir, name))
-            if shared:
-                named |= _custom_skill_names(claude_dir)
-        # Case-blind, as a folder name on Windows or macOS is.
-        claimed = {name.lower() for name in named}
-        return {
-            name: "user-invocable-only"
-            for name in HIDDEN_BUNDLED_SKILLS if name not in claimed
-        }
 
     def _project_bound_excludes(self) -> list[str] | None:
         """Exclude patterns for the folders above ``project_bound``.
