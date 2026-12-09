@@ -25,7 +25,6 @@
 		onDismiss,
 		action,
 		secondaryAction,
-		icon = true,
 		element = $bindable<HTMLDivElement>(),
 		children,
 	}: {
@@ -40,7 +39,6 @@
 		action?: { label: string; onClick: () => void; disabled?: boolean; busy?: boolean };
 		/** A second, quieter action after `action`. */
 		secondaryAction?: { label: string; onClick: () => void };
-		icon?: boolean;
 		/** Bound by notices that need to detect focus anywhere in the card. */
 		element?: HTMLDivElement;
 		/** Optional rich content; overrides `message` when provided. */
@@ -63,9 +61,7 @@
 	class="banner sev-{severity} variant-{variant}"
 	role={severity === 'error' ? 'alert' : 'status'}
 >
-	{#if icon}
-		<span class="banner-icon" aria-hidden="true"><Icon size={variant === 'page' ? 18 : 15} /></span>
-	{/if}
+	<span class="banner-icon" aria-hidden="true"><Icon size={variant === 'page' ? 18 : 15} /></span>
 	<div class="banner-body">
 		{#if title}<span class="banner-title">{title}</span>{/if}
 		{#if children}

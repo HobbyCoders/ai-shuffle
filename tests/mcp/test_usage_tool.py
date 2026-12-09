@@ -52,8 +52,8 @@ def test_get_usage_returns_formatted_cached_payload():
         (body["accounts"][0]["windows"][0], 80),
         (body["providers"][0]["windows"][0], 60),
     ):
-        assert list(window)[:4] == ["type", "left_percent", "remaining_percent", "used_percent"]
-        assert window["left_percent"] == window["remaining_percent"] == left
+        assert list(window)[:3] == ["type", "left_percent", "used_percent"]
+        assert "remaining_percent" not in window and window["left_percent"] == left
         assert window["used_percent"] == 100 - left
     assert body["providers"][0]["credits"] == {
         "balance_remaining": 4.5, "limit_remaining": 2.5, "limit": 10,

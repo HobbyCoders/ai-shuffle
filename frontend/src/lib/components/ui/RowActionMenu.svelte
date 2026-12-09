@@ -21,15 +21,6 @@
 	 * Open/close state lives with the parent (one-open-at-a-time, outside-click and
 	 * Escape to close), which keeps this component presentational. Built on theme
 	 * tokens only.
-	 *
-	 * Optional `persistent` snippet — action(s) that must stay visible on the row
-	 * even where `children` collapse behind the ⋮. On desktop it renders inline at
-	 * the end of the rail with the same hover-reveal as `children` (via the shared
-	 * `--ram-reveal`), visually indistinguishable from a `children` button. On
-	 * touch / mobile it sits OUTSIDE the collapsing tray, always visible, just left
-	 * of the ⋮ toggle and sized to match it. Omit it and every existing consumer is
-	 * untouched. Use it for the one action a row can't afford to bury (e.g. a
-	 * session's Complete).
 	 */
 	import { EllipsisVertical } from 'lucide-svelte';
 	import type { Snippet } from 'svelte';
@@ -44,12 +35,9 @@
 		label?: string;
 		/** The action buttons. Each direct child animates independently. */
 		children: Snippet;
-		/** Optional always-visible action(s): inline in the rail on desktop, but
-		 *  kept OUT of the collapsing tray (always shown) on touch / mobile. */
-		persistent?: Snippet;
 	}
 
-	let { open, onToggle, label = 'Actions', children, persistent }: Props = $props();
+	let { open, onToggle, label = 'Actions', children }: Props = $props();
 
 	function handleToggle(e: MouseEvent | KeyboardEvent) {
 		e.stopPropagation();
@@ -58,9 +46,6 @@
 </script>
 
 <span class="ram" class:open>
-	{#if persistent}
-		<span class="ram-persistent">{@render persistent()}</span>
-	{/if}
 	<span class="ram-tray">{@render children()}</span>
 	<button
 		class="ram-toggle"
@@ -88,21 +73,10 @@
 		align-items: center;
 		gap: 2px;
 	}
-	/* The always-visible slot lives beside the tray. On desktop it's just another
-	   inline segment of the rail (same reveal below); on touch / mobile it's the one
-	   thing that stays put while the tray collapses (blocks further down). */
-	.ram-persistent {
-		display: inline-flex;
-		align-items: center;
-		gap: 2px;
-	}
-
 	/* Desktop reveal is the parent's call, signalled through the inherited
 	   `--ram-reveal` custom property; default 1 keeps buttons visible if a caller
-	   opts out of hover-reveal entirely. The persistent slot rides the same signal
-	   so it's indistinguishable from a tray button at rest and on hover. */
-	.ram-tray > :global(*),
-	.ram-persistent > :global(*) {
+	   opts out of hover-reveal entirely. */
+	.ram-tray > :global(*) {
 		opacity: var(--ram-reveal, 1);
 		transition: opacity 120ms ease, color 120ms ease, background-color 120ms ease;
 	}
@@ -136,14 +110,6 @@
 	   touch hardware, including touch laptops. */
 	@media (hover: none) {
 		.ram-toggle { display: flex; width: var(--ram-touch-size, 26px); height: var(--ram-touch-size, 26px); }
-
-		/* The persistent slot is NOT part of the collapsing tray: it stays in normal
-		   flow just left of the ⋮ and is always shown. There's no row hover on touch,
-		   so the desktop `--ram-reveal` (0 at rest) would otherwise hide it — pin it. */
-		.ram-persistent > :global(*) {
-			opacity: 1;
-			transform: none;
-		}
 
 		/* Float the tray out to the LEFT of the ⋮ so opening never reflows the
 		   row. top/bottom:0 against the stretched .ram makes the tray match the
@@ -207,8 +173,7 @@
 		   area grows (buttons centre their icon via grid/flex place-items). It's
 		   an idempotent min-size, so SessionsBoard's own 38px buttons here stay
 		   pixel-identical. */
-		.ram-tray > :global(button),
-		.ram-persistent > :global(button) {
+		.ram-tray > :global(button) {
 			min-width: var(--ram-touch-size, 38px);
 			min-height: var(--ram-touch-size, 38px);
 		}
@@ -224,8 +189,7 @@
 	@media (prefers-reduced-motion: reduce) {
 		/* Snap the rail in/out — no slide, no stagger. */
 		.ram-tray,
-		.ram-tray > :global(*),
-		.ram-persistent > :global(*) { transition: none; }
+		.ram-tray > :global(*) { transition: none; }
 		.ram-tray { transform: none; }
 		.ram.open .ram-tray > :global(*) { transform: none; transition-delay: 0s; }
 	}

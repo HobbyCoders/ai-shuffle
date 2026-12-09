@@ -130,19 +130,51 @@ def create_vault_server(session_id: str):
                            else {"index": index, "ok": False, "error": value})
         return {"content": [{"type": "text", "text": json.dumps({"results": results})}]}
 
-    @tool("RequestChatAccess", "Show a Vault card for an SSH machine, Linux/macOS folder or HTTPS service; explain why in purpose. Machine/folder requests wait up to four minutes and return an opaque handle. Service requests return awaiting_user at once, NOT access: preparation lasts 24 hours. Host posts the outcome here, or to a subagent's main chat: end your turn or keep working. Never poll, re-request or assume consent. Identical retries reuse pending preparation without extending it; cancelled/expired cards need a new request with user consent. Hints are editable, grant no access and must be known, never guessed; omit unknowns for private entry. Machine hints use only host/port/username as specified below. Call ChatResources first for saved connection IDs, kinds and labels. Pass saved_id alone (without hints or plugin sign-in) to preselect an owned entry for approval, not to grant access. Blank or known placeholder hints are ignored; other conflicting hints are refused with the field named. Without saved_id, machine hints preselect only when host and any supplied port/user match. Approved details stay private, never in results. Folder paths are on this worker (Docker: container path, not an unmounted host path); hints do not create folders. For services, explain the task and required read-only resources so the user can scope a token. Cloudflare prefills its official API endpoint. For a plugin-declared sign-in pass plugin and service instead of hints: ChatHttpRequest attaches its token only to the plugin's declared address. No generic OAuth: plugin-declared sign-ins are the only OAuth. Grants expose only temporary handles, resource kinds, permissions and expiry. ChatResources lists saved IDs, kinds and owner-chosen labels, never addresses or credentials. Reuse via saved_id; unrelated sessions need their own grant. Local Task descendants reuse ancestor handles with unchanged scope, expiry and revocation, under their own confirmation mode; never across workers. Scope, expiry and revocation apply in every permission mode. After a grant, writes, commands and non-GET/HEAD API requests skip confirmation only in bypass mode; otherwise each needs a one-shot card decision. A service grant holds one API key/token, attached privately by ChatHttpRequest with redacted responses; collect no other secret because no tool can consume it privately. Machine access is broad administration as the approved account on the verified SSH target, not a sandbox or local worker shell grant; it can modify code or use that machine's network. Folders support only ChatListFiles, ChatReadFile and ChatWriteFile; commands run only on SSH machine grants; for service scope, read-only methods and redirects see ChatHttpRequest. Follow the private-resource safety rules in the prompt.", {
+    @tool("RequestChatAccess", (
+        "Show a Vault card for an SSH machine, Linux/macOS folder or HTTPS service; explain why in "
+        "purpose. Machine/folder requests wait up to four minutes and return an opaque handle. "
+        "Service requests return awaiting_user at once, NOT access; preparation lasts 24 hours and "
+        "the host posts the outcome here (or to a subagent's main chat): end your turn or keep "
+        "working. Never poll, re-request or assume consent. Identical retries reuse pending "
+        "preparation without extending it; cancelled/expired cards need a new consented request.\n"
+        "Hints are editable, grant no access and must be known, never guessed; omit unknowns for "
+        "private entry; machine hints use only host/port/username as specified below. Blank or "
+        "known placeholder hints are ignored; other conflicting hints are "
+        "refused with the field named. Call ChatResources first: it lists saved IDs, kinds and "
+        "owner-chosen labels, never addresses or credentials. Pass saved_id alone (no hints or "
+        "plugin sign-in) to preselect an owned entry for approval, not to grant access. Without "
+        "saved_id, machine hints preselect only when host and any supplied port/user match. Folder "
+        "paths are on this worker (Docker: container path, not an unmounted host path); hints do not "
+        "create folders. For services, explain the task and required read-only resources so the "
+        "user can scope a token; Cloudflare prefills its official API endpoint. For a "
+        "plugin-declared sign-in pass plugin and service instead of hints; its token goes only to "
+        "the plugin's declared address. No generic OAuth: plugin-declared sign-ins are the only OAuth.\n"
+        "Approved details stay private, never in results; grants expose only temporary handles, "
+        "resource kinds, permissions and expiry. Reuse via saved_id; unrelated sessions need their "
+        "own grant. Local Task descendants reuse ancestor handles with unchanged scope, expiry and "
+        "revocation, under their own confirmation mode; never across workers. Scope, expiry and "
+        "revocation apply in every permission mode. After a grant, writes, commands and "
+        "non-GET/HEAD API requests skip confirmation only in bypass mode; otherwise each needs a "
+        "one-shot card decision. A service grant holds one API key/token, attached privately by "
+        "ChatHttpRequest with redacted responses; collect no other secret because no tool can "
+        "consume it privately. Machine access is broad administration as the approved account on "
+        "the verified SSH target, not a sandbox or local worker shell grant; it can modify code or "
+        "use that machine's network. Folders support only ChatListFiles, ChatReadFile and "
+        "ChatWriteFile; commands run only on SSH machine grants; for service scope, read-only "
+        "methods and redirects see ChatHttpRequest. Follow the private-resource safety rules in "
+        "the prompt."), {
         "type": "object",
         "properties": {
             "kind": {"type": "string", "enum": ["machine", "folder", "service"]},
             "purpose": {"type": "string"},
-            "saved_id": {"type": "string", "description": "Saved connection ID from ChatResources, of the requested kind. Preselects the private approval card; never grants access. Pass saved_id alone, without connection hints or plugin/service. Blank or known placeholder hints are ignored; other conflicting hints are refused with the field named."},
-            "suggested_host": {"type": "string", "maxLength": 64, "description": "Machine only: known unicast IPv4 or IPv6 literal, editable for review. Hostnames are not supported; pass the machine IP. No URLs, credentials or interface scope; omit when unknown."},
-            "suggested_port": {"type": "integer", "minimum": 1, "maximum": 65535, "description": "Machine only: known SSH port, editable for review. Omit when unknown."},
-            "suggested_username": {"type": "string", "maxLength": 128, "description": "Machine only: known POSIX username, editable for review. Never passwords, keys or credentials; omit when unknown."},
-            "suggested_path": {"type": "string", "description": "Folder only: known absolute path on the owning worker, prefilled for user review. Omit when unknown."},
+            "saved_id": {"type": "string", "description": "Saved connection ID from ChatResources, of the requested kind; pass it alone. Preselects the approval card, never grants access."},
+            "suggested_host": {"type": "string", "maxLength": 64, "description": "Machine only: known unicast IPv4 or IPv6 literal. Hostnames are not supported; pass the machine IP. No URLs, credentials or interface scope; omit when unknown."},
+            "suggested_port": {"type": "integer", "minimum": 1, "maximum": 65535, "description": "Machine only: known SSH port; omit when unknown."},
+            "suggested_username": {"type": "string", "maxLength": 128, "description": "Machine only: known POSIX username, never a password, key or credential; omit when unknown."},
+            "suggested_path": {"type": "string", "description": "Folder only: known absolute path on the owning worker; omit when unknown."},
             "service_provider": {"type": "string", "enum": ["cloudflare", "custom"], "description": "Service only: known provider preset, or custom. Omit for other kinds."},
-            "suggested_url": {"type": "string", "description": "Service only: known public HTTPS API base, without credentials, query or fragment. Never private connection details; omit when unknown."},
-            "plugin": {"type": "string", "description": "Service only: id (name@source) of an installed plugin that declares a sign-in for the service. Use with service; omit the hints. Blank or known placeholder hints are ignored; other conflicting hints are refused with the field named."},
+            "suggested_url": {"type": "string", "description": "Service only: known public HTTPS API base, without credentials, query or fragment; never private connection details; omit when unknown."},
+            "plugin": {"type": "string", "description": "Service only: id (name@source) of an installed plugin declaring a sign-in for the service. Use with service; omit the hints."},
             "service": {"type": "string", "description": "Service only: the service name that plugin declares. Use with plugin."},
         },
         "required": ["kind", "purpose"],
@@ -170,7 +202,18 @@ def create_vault_server(session_id: str):
     async def command(args):
         return await invoke("command", args)
 
-    @tool("ChatHttpRequest", "Send an HTTPS request to a granted API service. The worker attaches the private credential; you never see it. path starts with / and stays under the granted address (query allowed). method is GET, HEAD, POST, PUT, PATCH or DELETE; pass body and content_type as empty strings when unused. Read-only grants allow GET/HEAD only. Other methods need a writable grant and, outside bypass permission mode, wait for one-shot approval. Redirects are not followed; the body is bounded to 64 KiB with known encodings of the credential redacted. For independent requests, pass requests (1-8 items with these fields) instead: they run concurrently and return {results: [{index, ok, result or error}]} in order once all finish; one failure does not stop the others. capture (a JSON field path, such as result.value) holds that one-line field of a 2xx response, such as a token just created, for ChatCopySecret as capture.secret_id; you get only the response's shape, never its values.", HTTP_SCHEMA)
+    @tool("ChatHttpRequest", (
+        "Send an HTTPS request to a granted API service; the worker attaches the private "
+        "credential, which you never see. path starts with / and stays under the granted address "
+        "(query allowed); pass body and content_type as empty strings when unused. Read-only "
+        "grants allow GET/HEAD only; other methods need a writable grant and, outside bypass "
+        "permission mode, one-shot approval. Redirects are not followed; the body is bounded to "
+        "64 KiB with known encodings of the credential redacted. Independent requests go in "
+        "requests (1-8): they run concurrently and return {results: [{index, ok, result or "
+        "error}]} in order once all finish; one failure does not stop the others. capture (a "
+        "JSON field path, such as result.value) "
+        "holds that one-line field of a 2xx response, such as a new token, for ChatCopySecret as "
+        "capture.secret_id; you get only the response's shape, never its values."), HTTP_SCHEMA)
     async def http(args):
         try:
             batch = vault_http_batch.items(args)

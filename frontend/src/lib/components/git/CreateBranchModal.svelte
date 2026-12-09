@@ -12,7 +12,6 @@
 
 	interface Props {
 		open: boolean;
-		defaultName?: string;
 		/** When true, the modal does NOT create the branch itself — it just
 		 *  validates the name and hands it back via `onCreated`. Used by cloud
 		 *  mode, where the remote worker creates the branch on send. */
@@ -21,7 +20,7 @@
 		onCreated?: (branchName: string) => void;
 	}
 
-	let { open, defaultName = '', stageOnly = false, onClose, onCreated }: Props = $props();
+	let { open, stageOnly = false, onClose, onCreated }: Props = $props();
 
 	let branchName = $state('');
 	let showPrefix = $state(false);
@@ -35,14 +34,7 @@
 	// Reset state when modal opens
 	$effect(() => {
 		if (open) {
-			// Sanitize default name for branch format
-			const sanitized = (defaultName || '')
-				.toLowerCase()
-				.replace(/[^a-z0-9-]/g, '-')
-				.replace(/-+/g, '-')
-				.replace(/^-|-$/g, '')
-				.slice(0, 60);
-			branchName = sanitized;
+			branchName = '';
 			showPrefix = false;
 			prefix = 'codex/';
 			loading = false;

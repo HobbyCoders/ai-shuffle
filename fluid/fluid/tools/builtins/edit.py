@@ -40,10 +40,9 @@ def describe(tools: frozenset[str] | None = None) -> str:
         else ""
     )
     prefix_clause = (
-        " Do not include Read's line-number prefix (the leading number and "
-        "tab) — that is display formatting, not file content.\n"
+        ", without Read's line-number prefix"
         if has("Read")
-        else "\n"
+        else ""
     )
     verify_clause = (
         f"- After a successful Edit, {NO_VERIFY_READBACK}"
@@ -52,32 +51,20 @@ def describe(tools: frozenset[str] | None = None) -> str:
         "would have returned an error instead."
     )
     return (
-        "Perform an exact string replacement in an existing file. When you "
-        "say you will edit or update file content, invoke Edit immediately.\n"
-        "\n"
-        "Rules:\n"
+        "Exact string replacement in an existing file; when you say you will "
+        "edit file content, invoke Edit immediately.\n"
         + read_gate +
-        "- old_string must match the file byte-for-byte, including "
-        "indentation and line breaks."
-        + prefix_clause +
-        "- old_string must be unique in the file; if it matches more than "
-        "once the edit fails. Keep it minimal — the changed lines plus just "
-        "enough surrounding context to be unique; excess context wastes "
-        "tokens and multiplies mismatch risk. Pass replace_all=true to "
-        "change every occurrence instead (useful for renames).\n"
-        "- If old_string differs only by a uniform indentation offset or a "
-        "copied line-number prefix, Edit corrects it and tells you; any "
-        "other mismatch fails with a diagnostic.\n"
-        "- In code mode, a triple-quoted old_string must start at column 0: "
-        "the cell's own indentation becomes part of the string, and so does "
-        "the newline before the closing quotes.\n"
-        "- Edits to a .py file that currently parses are syntax-checked "
-        "before anything is written: a result that would not parse is "
-        "rejected, the file is left untouched, and the error names the "
-        "line.\n"
+        "- old_string must match byte-for-byte (indentation, line breaks)"
+        + prefix_clause + ", and be unique unless replace_all=true. Keep it "
+        "minimal: the changed lines plus enough context to be unique.\n"
+        "- A uniform indentation offset or copied line-number prefix is "
+        "corrected and reported; other mismatches fail with a diagnostic.\n"
+        "- In code mode a triple-quoted old_string must start at column 0; the "
+        "cell's indentation and the newline before the closing quotes count.\n"
+        "- A .py edit that would stop the file parsing is rejected, the file "
+        "untouched, the error naming the line.\n"
         + verify_clause
     )
-
 
 SPEC = ToolSpec(
     name="Edit",
@@ -87,7 +74,7 @@ SPEC = ToolSpec(
         "properties": {
             "file_path": {
                 "type": "string",
-                "description": "Absolute or cwd-relative path of the file to modify.",
+                "description": "Absolute or cwd-relative path.",
             },
             "old_string": {
                 "type": "string",
@@ -99,7 +86,7 @@ SPEC = ToolSpec(
             },
             "replace_all": {
                 "type": "boolean",
-                "description": "Replace every occurrence of old_string (default false).",
+                "description": "Replace every occurrence (default false).",
             },
         },
         "required": ["file_path", "old_string", "new_string"],

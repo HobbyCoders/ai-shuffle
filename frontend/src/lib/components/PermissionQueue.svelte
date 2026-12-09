@@ -13,10 +13,9 @@
 			remember?: 'none' | 'session' | 'profile';
 			pattern?: string;
 		}) => void;
-		onDismissAll?: () => void;
 	}
 
-	let { requests, onRespond, onDismissAll }: Props = $props();
+	let { requests, onRespond }: Props = $props();
 
 	let showPendingList = $state(false);
 	let queueEl: HTMLElement | undefined = $state();
@@ -144,8 +143,8 @@
 		return true;
 	}
 
-	function answerAll(decision: 'allow' | 'deny', e: MouseEvent): boolean {
-		if (!bulkActionAllowed(e)) return false;
+	function answerAll(decision: 'allow' | 'deny', e: MouseEvent) {
+		if (!bulkActionAllowed(e)) return;
 		armBulkAfter(BULK_RETRY_MS);
 		parkFocusBeforeAnswer();
 		for (const req of requests) {
@@ -158,11 +157,10 @@
 				remember: 'none'
 			});
 		}
-		return true;
 	}
 
 	function handleDenyAll(e: MouseEvent) {
-		if (answerAll('deny', e)) onDismissAll?.();
+		answerAll('deny', e);
 	}
 
 	function handleAllowAll(e: MouseEvent) {

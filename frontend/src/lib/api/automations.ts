@@ -258,27 +258,6 @@ function modelName(model: string | null | undefined, providerId: string | null |
 	return getModelLabel(providerId ? encodeProviderModel(providerId, model) : model);
 }
 
-/**
- * Short label for the model an automation's runs use, e.g. `Opus` for its own
- * choice, `Sonnet (worker default)` without one (the model the worker
- * reports for unattended runs, not the chat default), `GPT-5 (saved on agent)` when
- * the agent still carries a legacy model, and `Model unavailable` when the
- * stored choice is gone.
- */
-export function automationModelLabel(automation: Pick<
-	Automation,
-	'model' | 'effective_model' | 'effective_provider_id' | 'model_source' | 'model_error'
->): string {
-	if (automation.model_error) return 'Model unavailable';
-	if (automation.model) return getModelLabel(automation.model);
-	const name = modelName(automation.effective_model, automation.effective_provider_id);
-	if (automation.model_source === 'agent') return `${name} (saved on agent)`;
-	if (automation.model_source === 'default') {
-		return automation.effective_model ? `${name} (worker default)` : 'Worker default';
-	}
-	return name;
-}
-
 /** What runs use when an automation has no model of its own. */
 export interface AutomationFallbackModel {
 	/**
