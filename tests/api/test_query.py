@@ -23,11 +23,6 @@ from app.core.provider.session_admission import SessionBusyError, SessionReplace
 
 
 # =============================================================================
-# Test require_claude_auth Dependency
-# =============================================================================
-
-
-# =============================================================================
 # The Claude credential is checked per leg, not for every run
 # =============================================================================
 
@@ -64,10 +59,9 @@ class TestPerLegCredentialGate:
 
     @staticmethod
     async def _start(profile, overrides=None):
-        from app.api.query import require_claude_auth, start_conversation
+        from app.api.query import start_conversation
         from app.core.models import ConversationRequest, QueryOverrides
 
-        await require_claude_auth()
         request = ConversationRequest(
             prompt="Hi", profile=profile,
             overrides=QueryOverrides(**overrides) if overrides else None,
@@ -159,7 +153,6 @@ class TestOneShotQuery:
     def mock_dependencies(self):
         """Set up common mocks for query tests."""
         with patch("app.api.query.require_api_key") as mock_api_key, \
-             patch("app.api.query.require_claude_auth") as mock_claude, \
              patch("app.core.query_engine.execute_query") as mock_execute:
             mock_api_key.return_value = {
                 "id": "test-api-user-id",
@@ -167,7 +160,6 @@ class TestOneShotQuery:
                 "profile_ids": ["test-profile"],
                 "project_id": "test-project"
             }
-            mock_claude.return_value = None
             mock_execute.return_value = {
                 "response": "Test response",
                 "session_id": "test-session-123",
@@ -181,7 +173,6 @@ class TestOneShotQuery:
             }
             yield {
                 "api_key": mock_api_key,
-                "claude": mock_claude,
                 "execute": mock_execute
             }
 
@@ -302,14 +293,12 @@ class TestStreamOneShotQuery:
     def mock_stream_dependencies(self):
         """Set up mocks for streaming query tests."""
         with patch("app.api.query.require_api_key") as mock_api_key, \
-             patch("app.api.query.require_claude_auth") as mock_claude, \
              patch("app.api.query.stream_query") as mock_stream:
             mock_api_key.return_value = {
                 "id": "test-api-user-id",
                 "profile_ids": ["test-profile"],
                 "project_id": None
             }
-            mock_claude.return_value = None
 
             # Mock async generator
             async def mock_stream_gen(*args, **kwargs):
@@ -319,7 +308,6 @@ class TestStreamOneShotQuery:
             mock_stream.return_value = mock_stream_gen()
             yield {
                 "api_key": mock_api_key,
-                "claude": mock_claude,
                 "stream": mock_stream
             }
 
@@ -367,7 +355,6 @@ class TestConversation:
 
         claude_auth_mode.set_mode("cloud")
         with patch("app.api.query.require_api_key") as mock_api_key, \
-             patch("app.api.query.require_claude_auth") as mock_claude, \
              patch("app.core.turn_manager.submit_async",
                    new=AsyncMock(return_value="turn-1")) as mock_submit, \
              patch("app.core.turn_manager.wait_session_idle",
@@ -381,10 +368,8 @@ class TestConversation:
                 "id": None,
                 "profile_ids": ["default"]
             }
-            mock_claude.return_value = None
             yield {
                 "api_key": mock_api_key,
-                "claude": mock_claude,
                 "submit": mock_submit,
                 "wait": mock_wait,
             }
@@ -528,13 +513,11 @@ class TestStartConversation:
     def mock_start_dependencies(self):
         """Set up mocks for start conversation tests."""
         with patch("app.api.query.require_api_key") as mock_api_key, \
-             patch("app.api.query.require_claude_auth") as mock_claude, \
              patch("app.api.query.start_background_query") as mock_start:
             mock_api_key.return_value = {
                 "id": "test-api-user-id",
                 "profile_ids": ["test-profile"]
             }
-            mock_claude.return_value = None
             mock_start.return_value = {
                 "session_id": "new-session-123",
                 "status": "started",
@@ -542,7 +525,6 @@ class TestStartConversation:
             }
             yield {
                 "api_key": mock_api_key,
-                "claude": mock_claude,
                 "start": mock_start
             }
 
@@ -740,7 +722,6 @@ class TestStreamingGeneratorErrorHandling:
             yield {"type": "done", "session_id": "sess-123", "metadata": {}}
 
         with patch("app.api.query.require_api_key") as mock_api, \
-             patch("app.api.query.require_claude_auth"), \
              patch("app.api.query.stream_query", return_value=mock_stream_gen()):
 
             mock_api.return_value = {"id": "user1", "profile_ids": ["test-profile"]}
@@ -778,7 +759,6 @@ class TestApiUserConfigurationPrecedence:
         from app.core.models import QueryRequest
 
         with patch("app.api.query.require_api_key"), \
-             patch("app.api.query.require_claude_auth"), \
              patch("app.core.query_engine.execute_query") as mock_execute:
 
             mock_execute.return_value = {
@@ -1013,7 +993,6 @@ class TestSessionConflicts:
         from app.core.models import QueryRequest
 
         with patch("app.api.query.require_api_key"), \
-                patch("app.api.query.require_claude_auth"), \
                 patch("app.core.query_engine.execute_query", new=AsyncMock(side_effect=failure)):
             with pytest.raises(HTTPException) as exc_info:
                 await one_shot_query(
@@ -1029,7 +1008,6 @@ class TestSessionConflicts:
         from app.core.models import ConversationRequest
 
         with patch("app.api.query.require_api_key"), \
-                patch("app.api.query.require_claude_auth"), \
                 patch("app.api.query._check_continued_session", new=AsyncMock()), \
                 patch("app.api.query.start_background_query",
                       new=AsyncMock(side_effect=SessionBusyError())):
@@ -1054,7 +1032,6 @@ class TestSessionConflicts:
         from app.core.models import ConversationRequest
 
         with patch("app.api.query.require_api_key"), \
-                patch("app.api.query.require_claude_auth"), \
                 patch("app.core.turn_manager.submit_async", new=AsyncMock(return_value="t")), \
                 patch("app.core.turn_manager.wait_session_idle", new=AsyncMock(return_value=True)), \
                 patch("app.core.turn_outcome.final_turn_outcome",

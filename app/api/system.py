@@ -666,8 +666,6 @@ async def browse_filesystem(
 
 def browse_directories(path: Optional[str] = None) -> BrowseResponse:
     """List directories on this worker, applying the normal workspace boundary."""
-    import sys
-
     from app.core.config import settings as app_settings
     from app.core.platform import is_local_mode
 

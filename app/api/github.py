@@ -203,10 +203,6 @@ async def resolve_forge_for_project(request: Request, project_id: str) -> Tuple[
     return github_service, await get_repo_for_project(request, project_id)
 
 
-def forge_label(service: Any) -> str:
-    return "GitLab" if isinstance(service, GitLabService) else "GitHub"
-
-
 def _github_unavailable(action: str, exc: GitHubCliError) -> HTTPException:
     """Map a gh (or GitLab API) transport failure to 502: "unknown", not "no data"."""
     source = "GitLab" if isinstance(exc, GitLabApiError) else "GitHub CLI"

@@ -130,11 +130,6 @@ router.add_api_route(
 # Cross-device adopt ("Resume here")
 # ============================================================================
 
-def _refuse_archived(session: dict, action: str) -> None:
-    """Retired import seam. Ordinary access/Stop/admission checks still apply."""
-    return None
-
-
 def _adopt_device_name(instance_id: Optional[str]) -> Optional[str]:
     """Display name of the install owning a row, via the install registry.
 
@@ -263,7 +258,6 @@ async def adopt_session_endpoint(
 
     body = await _parse_adopt_request(request)
     session = await require_session(request, session_id)
-    _refuse_archived(session, "resume")
     # Resuming here commits, pushes and re-homes the checkout: owner Git.
     refuse_subagent_git(session)
 
@@ -384,7 +378,6 @@ async def move_session_to(session_id: str, session: dict, target_instance_id: st
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="target_instance_id is required",
         )
-    _refuse_archived({**session, "id": session_id}, "move")
 
     # Already there — nothing to write. The owner decides: instance_id is per
     # worker and can still name a worker that has passed the chat on, which is
@@ -2072,7 +2065,6 @@ async def resume_session(
     has no head node to hand back, so a non-fluid session is refused outright.
     """
     existing = await require_session(request, session_id)
-    _refuse_archived(existing, "resume")
 
     from app.core import turn_manager, turn_claim
     from app.db import turns as turns_db
@@ -2168,7 +2160,6 @@ async def compact_session(
     visible card.
     """
     existing = await require_session(request, session_id)
-    _refuse_archived(existing, "compact")
 
     from app.core import limit_resume
     from app.db import turns as turns_db

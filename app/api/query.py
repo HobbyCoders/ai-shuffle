@@ -110,31 +110,10 @@ async def _stream_query_with_failover(
     return
 
 
-async def require_claude_auth():
-    """Compatibility dependency; per-provider credentials are checked per turn.
-
-    Cloud account state never refuses a local query.
-    """
-    return None
-
-
 def _request_overrides(request) -> dict | None:
     if not request.overrides:
         return None
     return request.overrides.model_dump(exclude_none=True)
-
-
-def _request_leg(profile_id: str, overrides: dict | None, session_id: str | None) -> str | None:
-    """The harness leg a request will run on, or None when it cannot tell."""
-    binding = _request_binding(profile_id, overrides, session_id)
-    if binding is None:
-        return None
-    from types import SimpleNamespace
-
-    from app.core.provider.harness_adapter import provider_kind_for_sdk_options
-
-    provider_id, model = binding
-    return provider_kind_for_sdk_options(SimpleNamespace(model=model, aih_provider_id=provider_id))
 
 
 def _request_binding(
@@ -263,7 +242,6 @@ async def _refuse_unready_leg(
 async def one_shot_query(
     request: QueryRequest,
     api_user: dict = Depends(require_api_key),
-    _: None = Depends(require_claude_auth)
 ):
     """
     One-shot query - stateless, creates a new session each time.
@@ -317,7 +295,6 @@ async def one_shot_query(
 async def stream_one_shot_query(
     request: QueryRequest,
     api_user: dict = Depends(require_api_key),
-    _: None = Depends(require_claude_auth)
 ):
     """
     SSE streaming one-shot query.
@@ -402,7 +379,6 @@ async def _check_continued_session(api_user: dict, session_id: str | None) -> No
 async def conversation(
     request: ConversationRequest,
     api_user: dict = Depends(require_api_key),
-    _: None = Depends(require_claude_auth)
 ):
     """
     Multi-turn conversation - maintains context across messages.
@@ -598,7 +574,6 @@ async def conversation(
 async def stream_conversation(
     request: ConversationRequest,
     api_user: dict = Depends(require_api_key),
-    _: None = Depends(require_claude_auth)
 ):
     """
     SSE streaming conversation.
@@ -665,7 +640,6 @@ async def stream_conversation(
 async def start_conversation(
     request: ConversationRequest,
     api_user: dict = Depends(require_api_key),
-    _: None = Depends(require_claude_auth)
 ):
     """
     Start a conversation that runs in the background.
