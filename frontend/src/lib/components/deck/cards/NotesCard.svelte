@@ -39,11 +39,10 @@
 	import { escapeHtml } from '$lib/utils/escape-html';
 
 	interface Props {
-		mobile?: boolean;
 		initialItemId?: string | null;
 	}
 
-	let { mobile = false, initialItemId }: Props = $props();
+	let { initialItemId }: Props = $props();
 	let consumedItemId: string | null = null;
 
 	// State
@@ -523,7 +522,7 @@
 		if (!textareaEl) return;
 		// Skip auto-resize on mobile/touch — let the textarea scroll internally
 		// to prevent the view from jumping when the virtual keyboard is open
-		if (mobile || window.matchMedia('(pointer: coarse)').matches) return;
+		if (window.matchMedia('(pointer: coarse)').matches) return;
 		// Resize while preserving the editor column's scroll position, so typing
 		// past the viewport doesn't yank the view to the top (see helper docs).
 		const scroller = textareaEl.closest('.st-scroll') as HTMLElement | null;
