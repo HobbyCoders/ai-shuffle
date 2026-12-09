@@ -48,13 +48,6 @@
 	white-space: nowrap;
 	max-width: 220px;
 }
-.settings-shell .pv-chk {
-	width: 16px;
-	height: 16px;
-	accent-color: var(--st-primary);
-	margin: 0;
-}
-
 /* Inline flows (sign-in, setup) */
 .settings-shell .pv-flow {
 	display: grid;

@@ -15,7 +15,6 @@
 	import ValueText from '../../rows/ValueText.svelte';
 	import { antigravity } from '../antigravity.svelte';
 
-	let { isAdmin = true }: { isAdmin?: boolean } = $props();
 
 	const status = $derived(antigravity.status);
 	const job = $derived(status?.install);
@@ -30,7 +29,7 @@
 	// Always re-read on open and when the tab comes back: a job may have run
 	// from another tab, device or the startup check in the meantime.
 	function refresh() {
-		if (isAdmin && document.visibilityState === 'visible') void antigravity.load(true);
+		if (document.visibilityState === 'visible') void antigravity.load(true);
 	}
 
 	onMount(() => {
@@ -41,9 +40,7 @@
 </script>
 
 <RowGroup title="Antigravity agent" id="providers-antigravity-agent">
-	{#if !isAdmin}
-		<p class="pv-msg">The worker owner can install Antigravity here.</p>
-	{:else if !status}
+	{#if !status}
 		<SettingRow label="Version"><ValueText mono value={antigravity.error ? 'Unknown' : 'Checking'} /></SettingRow>
 	{:else if status.installed}
 		<SettingRow label="Version" hint={sourceHint}>

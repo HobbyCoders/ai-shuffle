@@ -19,24 +19,15 @@
 	interface Props {
 		value: string;
 		onCheck: (path: string) => Promise<PathCheck>;
-		oninput?: (value: string) => void;
 		placeholder?: string;
-		checkLabel?: string;
-		/** Width in px (default 280). */
-		width?: number;
 		disabled?: boolean;
-		label?: string;
 	}
 
 	let {
 		value = $bindable(''),
 		onCheck,
-		oninput,
 		placeholder = '/path/to/folder',
-		checkLabel = 'Check path',
-		width = 280,
-		disabled = false,
-		label
+		disabled = false
 	}: Props = $props();
 
 	const access = getSettingsAccess();
@@ -61,16 +52,15 @@
 
 <input
 	class="st-txt st-mono"
-	style:width="{width}px"
+	style:width="280px"
 	{placeholder}
 	autocomplete="off"
 	spellcheck="false"
 	bind:value
 	disabled={off}
-	{...controlAria(row, label)}
+	{...controlAria(row, undefined)}
 	oninput={() => {
 		result = null;
-		oninput?.(value);
 	}}
 	onkeydown={(e) => {
 		if (e.key === 'Enter') {
@@ -83,7 +73,7 @@
 	<span class="st-path-status" role="status"><StatusDot tone={result.ok ? 'ok' : 'err'} />{result.message}</span>
 {:else}
 	<button type="button" class="st-btn" disabled={off || checking || !value.trim()} onclick={check}>
-		{checking ? 'Checking…' : checkLabel}
+		{checking ? 'Checking…' : 'Check path'}
 	</button>
 {/if}
 

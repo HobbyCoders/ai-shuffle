@@ -19,13 +19,11 @@
 
 	interface Props {
 		category: CategoryId;
-		/** Defaults to the category label. */
-		title?: string;
 		children: Snippet;
 	}
 
-	let { category, title, children }: Props = $props();
-	const label = $derived(title ?? categoryById(category).label);
+	let { category, children }: Props = $props();
+	const label = $derived(categoryById(category).label);
 </script>
 
 <div class="st-pscroll st-scroll">

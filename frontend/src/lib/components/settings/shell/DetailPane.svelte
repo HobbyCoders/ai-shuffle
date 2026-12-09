@@ -41,8 +41,6 @@
 		contentFirst?: boolean;
 		/** Tight editorial header, e.g. a phone note with its metadata folded away. */
 		compactHeader?: boolean;
-		/** Only genuine identity art (a provider logo), never a generic decorative tile. */
-		identity?: boolean;
 		icon?: SettingsIcon;
 		/** Tile text instead of an icon (provider glyph). */
 		glyph?: string;
@@ -90,7 +88,6 @@
 		heading,
 		width = 'settings',
 		contentFirst = false, compactHeader = false,
-		identity = false,
 		icon,
 		glyph,
 		tile,
@@ -143,7 +140,7 @@
 				)
 	);
 	const showTabs = $derived(tabList.length > 1);
-	const hasIdentity = $derived(Boolean(tile || glyph || (identity && icon)));
+	const hasIdentity = $derived(Boolean(tile || glyph));
 	const catLabel = $derived(backLabel ?? categoryById(cat).label);
 
 	function selectTab(t: string) {
@@ -172,7 +169,7 @@
 		<div class="st-dh-main">
 			<div class="st-dhn">
 				{#if heading}{@render heading()}{:else}<h2 tabindex="-1" data-settings-heading="detail" title={primary ? name : undefined}>{name}</h2>{/if}
-				{#if status && !statusText && !tile && !identity && !glyph}<StatusDot tone={status} />{/if}
+				{#if status && !statusText && !tile && !glyph}<StatusDot tone={status} />{/if}
 				{#if badge}<span class="badge">{badge}</span>{/if}
 				{@render badges?.()}
 			</div>

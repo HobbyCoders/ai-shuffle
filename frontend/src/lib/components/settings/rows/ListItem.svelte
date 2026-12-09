@@ -43,11 +43,6 @@
 		icon?: SettingsIcon;
 		/** Opt in only when the icon carries information; custom marks use lead. Pinned notes keep their mark automatically. */
 		showIcon?: boolean;
-		/** Item rows stay 48px even without an excerpt; navigation rows are 34px (44px on phone). */
-		rowKind?: 'item' | 'navigation';
-		disabled?: boolean;
-		/** Tile text instead of an icon (provider glyph). */
-		glyph?: string;
 		status?: StatusTone;
 		/** Defaults to the current category. */
 		category?: CategoryId;
@@ -71,21 +66,18 @@
 		meta,
 		icon,
 		showIcon = false,
-		disabled = false,
-		glyph,
 		status,
 		category,
 		selected,
 		onselect,
 		mono = false,
 		variant = 'default',
-		rowKind,
 		lead,
 		badges
 	}: Props = $props();
 
 	const meaningfulIcon = $derived(showIcon || icon === Pin);
-	const hasLead = $derived(!!lead || variant === 'log' || (variant !== 'plain' && (!!glyph || meaningfulIcon || !!status)));
+	const hasLead = $derived(!!lead || variant === 'log' || (variant !== 'plain' && (meaningfulIcon || !!status)));
 	const cat = $derived(category ?? settingsNav.category);
 	const isSelected = $derived(selected ?? settingsNav.selectedItem(cat) === id);
 
@@ -103,9 +95,8 @@
 	class:value={variant === 'value'}
 	class:card={variant === 'card'}
 	class:plain={variant === 'plain'}
-	class:navigation={(rowKind ?? (variant === 'plain' ? 'navigation' : 'item')) === 'navigation'}
+	class:navigation={variant === 'plain'}
 	class:has-lead={hasLead}
-	{disabled}
 	aria-current={isSelected ? 'true' : undefined}
 	aria-label={ariaLabel}
 	data-settings-item={id}
@@ -124,8 +115,8 @@
 				{@render lead()}
 			{:else if variant === 'log'}
 				<StatusDot tone={status ?? 'off'} />
-			{:else if glyph || meaningfulIcon}
-				<Tile {icon} text={glyph} {status} ring={isSelected ? 'accent' : 'bg'} />
+			{:else if meaningfulIcon}
+				<Tile {icon} {status} ring={isSelected ? 'accent' : 'bg'} />
 			{:else}
 				<StatusDot tone={status ?? 'off'} />
 			{/if}

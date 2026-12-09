@@ -39,11 +39,9 @@
 	interface Props {
 		onFinish: (item: string) => void;
 		onCancel: () => void;
-		/** Poll interval for the saved-accounts list (tests shorten it). */
-		pollMs?: number;
 	}
 
-	let { onFinish, onCancel, pollMs = 3000 }: Props = $props();
+	let { onFinish, onCancel }: Props = $props();
 
 	const access = getSettingsAccess();
 	type Shell = 'powershell' | 'cmd' | 'posix';
@@ -167,7 +165,7 @@
 
 	function schedulePoll() {
 		clearTimeout(pollTimer);
-		if (!disposed) pollTimer = setTimeout(() => void poll(), pollMs);
+		if (!disposed) pollTimer = setTimeout(() => void poll(), 3000);
 	}
 
 	async function poll() {

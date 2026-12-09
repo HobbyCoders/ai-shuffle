@@ -26,10 +26,7 @@
 	import ListEmptyScope from './ListEmptyScope.svelte';
 
 	interface Props {
-		/** Settings category; pages outside Settings pass `title` instead. */
 		category?: CategoryId;
-		/** Defaults to the category label. */
-		title?: string;
 		/** Shown after the title ("4 connected"). */
 		count?: string | number;
 		addLabel?: string;
@@ -44,8 +41,6 @@
 		filter?: string;
 		/** Controls under the filter box (segmented filters, a folder select). */
 		filters?: Snippet;
-		/** Back button in stacked mode; null hides it (the list is the first step). */
-		onBack?: (() => void) | null;
 		/** Accessible name of the list region. */
 		listLabel?: string;
 		/**
@@ -59,7 +54,6 @@
 
 	let {
 		category,
-		title,
 		count,
 		addLabel,
 		onAdd,
@@ -69,7 +63,6 @@
 		filterIcon = 'filter',
 		filter = $bindable(''),
 		filters,
-		onBack,
 		listLabel,
 		replaceOnSelect = false,
 		list,
@@ -77,7 +70,7 @@
 	}: Props = $props();
 
 	const access = getSettingsAccess();
-	const label = $derived(title ?? (category ? categoryById(category).label : ''));
+	const label = $derived(category ? categoryById(category).label : '');
 	const placeholder = $derived(
 		filterPlaceholder === undefined ? `Filter ${label.toLowerCase()}` : filterPlaceholder
 	);
@@ -344,7 +337,7 @@
 	<ListDivider bind:width {containerWidth} onchange={(w) => (preferred = w)} />
 	<div class="st-lcol" bind:this={lcol}>
 		<div class="st-lhead">
-			{#if onBack !== null}<BackRow label="Settings" onclick={() => (onBack ? onBack() : settingsNav.back())} />{/if}
+			<BackRow label="Settings" onclick={() => settingsNav.back()} />
 			<PageTitle title={label} {count}>
 				{#snippet actions()}
 				{#if addLabel}

@@ -13,16 +13,15 @@
 	interface Props {
 		value: HotkeyConfig;
 		onchange: (config: HotkeyConfig) => void;
-		disabled?: boolean;
 		/** Accessible name when not inside a SettingRow. */
 		label?: string;
 	}
 
-	let { value, onchange, disabled = false, label }: Props = $props();
+	let { value, onchange, label }: Props = $props();
 
 	const access = getSettingsAccess();
 	const row = getRowContext();
-	const off = $derived(disabled || access.readOnly);
+	const off = $derived(access.readOnly);
 	const name = $derived(label ?? row?.label ?? 'Hotkey');
 	const keys = $derived(formatHotkeyConfig(value).split('+'));
 

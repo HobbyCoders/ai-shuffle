@@ -24,16 +24,13 @@
 		/** The current value shown on the button. */
 		value: string;
 		open: boolean;
-		onToggle?: (open: boolean) => void;
-		mono?: boolean;
-		label?: string;
 		/** The value is still loading: shown, but it cannot open yet. */
 		pending?: boolean;
 		/** The value could not be read: shown, but it cannot open. */
 		disabled?: boolean;
 	}
 
-	let { value, open = $bindable(false), onToggle, mono = false, label, pending = false, disabled = false }: Props = $props();
+	let { value, open = $bindable(false), pending = false, disabled = false }: Props = $props();
 
 	const row = getRowContext();
 	const uid = $props.id();
@@ -43,14 +40,8 @@
 		const id = row?.id;
 		if (id && !pending && !disabled && settingsNav.pendingOpen === id && settingsNav.consumeOpen(id) && !open) {
 			open = true;
-			onToggle?.(true);
 		}
 	});
-
-	function toggle() {
-		open = !open;
-		onToggle?.(open);
-	}
 </script>
 
 <button
@@ -58,14 +49,13 @@
 	class="st-vbtn"
 	aria-expanded={open}
 	aria-controls={open ? row?.expansionId : undefined}
-	aria-label={label ? `${label}: ${value}` : undefined}
-	aria-labelledby={!label && row ? `${row.labelId} ${valueId}` : undefined}
+	aria-labelledby={row ? `${row.labelId} ${valueId}` : undefined}
 	aria-describedby={row?.hintId}
 	aria-busy={pending || undefined}
 	disabled={pending || disabled}
-	onclick={toggle}
+	onclick={() => (open = !open)}
 >
-	<span id={valueId} class:st-mono={mono}>{value}</span><ChevronDown />
+	<span id={valueId}>{value}</span><ChevronDown />
 </button>
 
 <style>
