@@ -212,20 +212,6 @@ function filterNode(node: SnapNode): SnapNode | null {
 }
 
 /**
- * Normalize an accessible name into a "shape" so siblings that differ only in
- * their variable content (numbers, punctuation) collapse together:
- *   "Item 12"  -> "item #"
- *   "Item 305" -> "item #"
- */
-export function nameShape(name: string): string {
-  return name
-    .toLowerCase()
-    .replace(/\d+/g, "#")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-/**
  * Collapse long runs of similar siblings. When a parent has more than
  * `threshold` consecutive children sharing role + identical non-empty name, keep the first
  * `keep` and replace the rest with a self-describing marker pointing at a ref
