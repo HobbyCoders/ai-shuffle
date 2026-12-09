@@ -78,14 +78,6 @@ class GitDiffMixin(GitBaseDiffMixin):
         if cached is not None:
             return cached
 
-        return self._get_diff_stats_cli(working_dir, include_unstaged)
-
-    def _get_diff_stats_cli(
-        self,
-        working_dir: str,
-        include_unstaged: bool = True
-    ) -> Dict[str, Any]:
-        cache_key = f"diff_stats:{checkout_key(working_dir)}:{include_unstaged}"
         try:
             total_additions = 0
             total_deletions = 0
@@ -136,15 +128,6 @@ class GitDiffMixin(GitBaseDiffMixin):
         Returns:
             Dictionary with: file, diff, is_binary, truncated
         """
-        return self._get_file_diff_cli(working_dir, file_path, staged, max_chars)
-
-    def _get_file_diff_cli(
-        self,
-        working_dir: str,
-        file_path: str,
-        staged: bool = False,
-        max_chars: int = 50000,
-    ) -> Dict[str, Any]:
         result_data: Dict[str, Any] = {
             "file": file_path,
             "diff": "",
@@ -253,10 +236,6 @@ class GitDiffMixin(GitBaseDiffMixin):
         if cached is not None:
             return cached
 
-        return self._get_per_file_diff_stats_cli(working_dir)
-
-    def _get_per_file_diff_stats_cli(self, working_dir: str) -> List[Dict[str, Any]]:
-        cache_key = f"per_file_diff:{checkout_key(working_dir)}"
         files: List[Dict[str, Any]] = []
 
         try:
@@ -299,14 +278,6 @@ class GitDiffMixin(GitBaseDiffMixin):
         Returns:
             Combined diff text, truncated to max_chars
         """
-        return self._get_diff_text_cli(working_dir, include_unstaged, max_chars)
-
-    def _get_diff_text_cli(
-        self,
-        working_dir: str,
-        include_unstaged: bool = True,
-        max_chars: int = 8000
-    ) -> str:
         parts = []
 
         try:
@@ -347,14 +318,6 @@ class GitDiffMixin(GitBaseDiffMixin):
         Returns:
             Tuple of (commit_log, diff_stat) strings
         """
-        return self._get_branch_log_cli(working_dir, base_branch, max_commits)
-
-    def _get_branch_log_cli(
-        self,
-        working_dir: str,
-        base_branch: str = "main",
-        max_commits: int = 50
-    ) -> tuple:
         commit_log = ""
         diff_stat = ""
 
