@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-export const RECORDER_PATH = fileURLToPath(new URL('./flight-recorder.js', import.meta.url));
+const RECORDER_PATH =fileURLToPath(new URL('./flight-recorder.js', import.meta.url));
 const ANALYZE_PATH = fileURLToPath(new URL('./analyze.js', import.meta.url));
 const BEGIN = '  /* @generated-begin analyze.js: do not edit here; edit analyze.js and run `node browser-mcp/scripts/sync-recorder.mjs` */';
 const END = '  /* @generated-end analyze.js */';

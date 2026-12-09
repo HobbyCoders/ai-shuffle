@@ -70,7 +70,6 @@ export interface Throttle {
   network?: string;
 }
 
-export const RECORDER_PATH: string;
 export function recorderSource(): string;
 export function resumeScript(config: { id: string; startEpoch: number; opts?: Record<string, unknown> }): string;
 export const NETWORK_PROFILES: Record<string, { latency: number; downloadThroughput: number; uploadThroughput: number }>;
