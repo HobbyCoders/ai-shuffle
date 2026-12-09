@@ -70,6 +70,30 @@ def test_counts_and_sizes_without_content_or_private_names(tmp_path, capsys):
             assert marker not in text, marker
 
 
+def test_file_and_argument_errors_name_the_operation_not_the_path(tmp_path, capsys):
+    import pytest
+
+    missing = tmp_path / "acme-secret-proj-export"
+    assert main([str(missing)], known=set()) == 1
+    # Writing into a missing directory fails after a good read.
+    _export(tmp_path)
+    assert main([str(tmp_path), "--json", str(missing / "out.json")], known=set()) == 1
+    # Malformed rows (non-object lines, events and token counts) are skipped.
+    with (tmp_path / "a" / "events.jsonl").open("a") as fh:
+        fh.write('["acme-secret-proj"]\n{"event": "acme-secret-proj"}\n'
+                 '{"event": {"_cls": "Usage", "input_tokens": "acme-secret-proj"}}\n')
+    assert main([str(tmp_path)], known=set()) == 0
+    with pytest.raises(SystemExit) as exit_:
+        main([str(tmp_path), "--acme-secret-proj"], known=set())
+    assert exit_.value.code == 2
+    captured = capsys.readouterr()
+    assert "reading the export failed" in captured.err
+    assert "writing the JSON failed" in captured.err
+    assert "invalid arguments" in captured.err
+    for text in (captured.out, captured.err):
+        assert "acme-secret-proj" not in text and str(tmp_path) not in text
+
+
 def test_the_real_catalog_names_app_tools_and_nothing_private(tmp_path):
     known = app_tool_names()
     assert {"GetUsage", "TaskGet", "Monitor", "mcp__chat-access__RequestChatAccess"} <= known

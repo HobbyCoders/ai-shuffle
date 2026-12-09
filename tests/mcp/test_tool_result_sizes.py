@@ -175,7 +175,7 @@ def test_get_app_errors_result_is_bounded_and_keeps_ids(mock_db):
     with patch("app.db.error_logs.get_recent_errors", side_effect=lambda **kw: rows):
         result = asyncio.run(_handlers()["GetAppErrors"].handler({"limit": 5}))
     text = _text(result)
-    assert len(text) <= 11_000, len(text)  # 13,465 before, 10,580 after
+    assert len(text) <= 13_400, len(text)  # 13,465 on main, 13,195 after (traces clipped as on main)
     body = json.loads(text)
     assert [e["id"] for e in body["errors"]] == [r["id"] for r in rows]
     entry = body["errors"][0]
@@ -193,64 +193,34 @@ def _frames(n: int) -> str:
                    for j in range(n))
 
 
-def test_a_clipped_trace_keeps_a_long_final_exception_line():
-    from app.mcp.builtin_tools import _APP_ERRORS_MAX_DETAIL_CHARS as cap, _clip_trace
-
-    line = "RuntimeError: " + "provider said no; " * 46  # ~850 chars
-    out = _clip_trace("Traceback (most recent call last):\n" + _frames(60) + line, cap)
-    assert len(out) <= cap
-    assert out.endswith(line) and out.startswith("Traceback")
-
-    huge = "RuntimeError: " + "x" * 5_000
-    out = _clip_trace("Traceback (most recent call last):\n" + _frames(60) + huge, cap)
-    assert len(out) <= cap
-    assert "RuntimeError: xxxx" in out and out.endswith("[message clipped]")
+def _main_clip(text: str) -> str:
+    """main's (8d5fb40d) stack-trace clip, frozen here: 2,000 characters,
+    head and tail around one marker. The slimmed result must not change it."""
+    limit, marker = 2_000, "\n… [middle characters clipped] …\n"
+    if len(text) <= limit:
+        return text
+    available = limit - len(marker)
+    head = available // 2
+    return text[:head] + marker + text[-(available - head):]
 
 
-def test_stderr_after_the_traceback_does_not_push_the_exception_out():
-    from app.mcp.builtin_tools import _APP_ERRORS_MAX_DETAIL_CHARS as cap, _clip_trace
+def test_clipped_traces_are_byte_identical_to_main():
+    from app.mcp.builtin_tools import _cap_app_errors
 
-    stderr = "".join(f"cli stderr line {k}: retrying request\n" for k in range(200))
-    text = ("Traceback (most recent call last):\n" + _frames(40)
-            + "ValueError: bad provider frame\n" + stderr)
-    out = _clip_trace(text, cap)
-    assert len(out) <= cap
-    assert "ValueError: bad provider frame" in out
-    assert out.startswith("Traceback") and "cli stderr line 199" in out
-
-
-def test_a_chained_trace_keeps_the_exception_actually_raised():
-    from app.mcp.builtin_tools import _APP_ERRORS_MAX_DETAIL_CHARS as cap, _clip_trace
-
-    text = ("Traceback (most recent call last):\n" + _frames(30) + "KeyError: 'turn'\n\n"
-            "During handling of the above exception, another exception occurred:\n\n"
-            "Traceback (most recent call last):\n" + _frames(30)
-            + "RuntimeError: turn lookup failed")
-    out = _clip_trace(text, cap)
-    assert len(out) <= cap and out.endswith("RuntimeError: turn lookup failed")
-    assert "KeyError: 'turn'" in out  # the root cause survives too
-
-    # A twelve-link chain: root cause and final exception both survive.
-    link = "\n\nDuring handling of the above exception, another exception occurred:\n\n"
-    chain = link.join(f"Traceback (most recent call last):\n{_frames(10)}E{k}Error: link {k}"
-                      for k in range(12))
-    out = _clip_trace(chain, cap)
-    assert len(out) <= cap and "E0Error: link 0" in out and out.endswith("E11Error: link 11")
-
-
-def test_text_without_a_python_traceback_keeps_head_and_tail():
-    from app.mcp.builtin_tools import _APP_ERRORS_MAX_DETAIL_CHARS as cap, _clip_trace
-
-    # Non-Python error text, an exception group (indented header) and a
-    # traceback cut off before its exception line.
-    for text in ("npm ERR! code ELIFECYCLE\n" + "npm ERR! line\n" * 300 + "npm ERR! exit 1",
-                 "  + Exception Group Traceback (most recent call last):\n"
-                 + "  | frame\n" * 300 + "  | ExceptionGroup: two failed (2 sub-exceptions)",
-                 "Traceback (most recent call last):\n" + _frames(80)):
-        out = _clip_trace(text, cap)
-        assert len(out) <= cap
-        assert out.startswith(text[:40]) and out.endswith(text[-40:])
-    assert _clip_trace("short", cap) == "short"
+    long_line = "RuntimeError: " + "provider said no; " * 34  # ~600 chars
+    clean = "Traceback (most recent call last):\n" + _frames(60) + long_line
+    store_marker = "\n… [middle of stored traceback clipped] …\n"
+    pre_clipped = ("Traceback (most recent call last):\n" + _frames(40) + store_marker
+                   + _frames(40) + long_line)
+    stderr = "".join(f"cli stderr line {k}: retrying request\n" for k in range(120))
+    with_stderr = (clean + "\n\n[Captured CLI stderr]\nTraceback (most recent call last):\n"
+                   + _frames(5) + "OSError: pipe closed\n" + stderr)
+    traces = [clean, pre_clipped, with_stderr]
+    rows = [{"id": f"err-{k}", "detail": t} for k, t in enumerate(traces)]
+    capped, note = _cap_app_errors(rows)
+    assert [e["detail"] for e in capped] == [_main_clip(t) for t in traces]
+    assert all(len(t) > 2_000 for t in traces)
+    assert "3 stack trace(s) clipped to 2000 characters" in note and "error_id" in note
 
 
 # ─── GetAppLogs ──────────────────────────────────────────────────────────────

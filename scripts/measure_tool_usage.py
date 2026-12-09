@@ -104,12 +104,24 @@ def pct(values, q: float) -> int:
 
 
 def _events(path: Path):
+    """Each event row as a dict; malformed lines and non-object rows are skipped."""
     with path.open(encoding="utf-8", errors="replace") as fh:
         for line in fh:
             try:
-                yield json.loads(line)
+                row = json.loads(line)
             except ValueError:
                 continue
+            if isinstance(row, dict):
+                yield row
+
+
+def _num(value) -> int:
+    """A token count as an int; anything unparseable counts as 0 (never an
+    exception, whose message would quote the value)."""
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0
 
 
 def aggregate(root: Path, known=None) -> dict:
@@ -138,19 +150,22 @@ def aggregate(root: Path, known=None) -> dict:
         for row in _events(path):
             if row.get("src") == "session_events":
                 engine = "mirror"
-            ev = row.get("event") or {}
+            ev = row.get("event")
+            if not isinstance(ev, dict):
+                continue
             cls = ev.get("_cls")
             if cls == "DelegatedSurface":
                 if engine != "mirror":
                     engine = "delegated"
                 if surface is None:
-                    surface = ev.get("tools") or []
+                    tools = ev.get("tools")
+                    surface = tools if isinstance(tools, list) else []
             elif cls == "Usage":
-                total = sum(int(ev.get(k) or 0) for k in _TOKEN_KEYS)
+                total = sum(_num(ev.get(k)) for k in _TOKEN_KEYS)
                 if first_usage is None and total:
                     first_usage = total
                 for k in (*_TOKEN_KEYS, "output_tokens"):
-                    usage[k] += int(ev.get(k) or 0)
+                    usage[k] += _num(ev.get(k))
                 usage["calls"] += 1
             elif cls in ("ToolUse", "ToolResult"):
                 rows.append(ev)
@@ -166,7 +181,7 @@ def aggregate(root: Path, known=None) -> dict:
                 offered[tool] += 1
         seen = set()
         for ev in rows:
-            key = (ev.get("_cls"), ev.get("tool_use_id"))
+            key = (ev.get("_cls"), str(ev.get("tool_use_id")))
             if key in seen:
                 continue
             seen.add(key)
@@ -239,15 +254,39 @@ def render(stats: dict) -> str:
     return "\n".join(lines)
 
 
+class _Parser(argparse.ArgumentParser):
+    """argparse's errors quote the offending argument, which can be a private
+    path; say only that the arguments were wrong."""
+
+    def error(self, message):  # noqa: ARG002 — the message is not printed
+        self.print_usage(sys.stderr)
+        self.exit(2, "error: invalid arguments (see --help)\n")
+
+
+def _fail(operation: str, exc: BaseException) -> int:
+    # The operation and the exception type only: an OS error's text names the
+    # file, and other messages can quote export content.
+    print(f"error: {operation} failed ({type(exc).__name__})", file=sys.stderr)
+    return 1
+
+
 def main(argv=None, *, known=None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = _Parser(description=__doc__.splitlines()[0])
     parser.add_argument("export_dir", type=Path, help="session-audit export directory")
     parser.add_argument("--json", type=Path, help="also write the aggregate (sizes only) here")
     args = parser.parse_args(argv)
-    stats = aggregate(args.export_dir, known)
+    try:
+        stats = aggregate(args.export_dir, known)
+    except OSError as exc:
+        return _fail("reading the export", exc)
+    except Exception as exc:  # noqa: BLE001 — never a traceback quoting content
+        return _fail("aggregating the export", exc)
     print(render(stats))
     if args.json:
-        args.json.write_text(json.dumps(stats, indent=1))
+        try:
+            args.json.write_text(json.dumps(stats, indent=1))
+        except OSError as exc:
+            return _fail("writing the JSON", exc)
     return 0
 
 

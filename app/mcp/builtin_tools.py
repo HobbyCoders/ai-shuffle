@@ -19,7 +19,6 @@ from __future__ import annotations
 import asyncio
 import sys
 import logging
-import re
 import uuid
 from collections.abc import Callable
 from datetime import datetime, timezone, timedelta
@@ -278,13 +277,7 @@ _APP_ERRORS_MAX_LIMIT = 50
 _APP_ERRORS_MAX_CHARS = 20_000
 #: Per-entry ceiling on the stack trace, applied before the payload budget so
 #: one enormous traceback cannot crowd out every other entry.
-_APP_ERRORS_MAX_DETAIL_CHARS = 1_500
-#: Share of that ceiling the final exception line may take before its own
-#: message is clipped; the rest goes to the frames and any trailing stderr.
-_APP_ERRORS_EXCEPTION_SHARE = 2 / 3
-#: The start of a Python traceback, at the start of a line (an exception
-#: group's indented "+ Exception Group Traceback" header does not match).
-_TRACEBACK_HEADER = re.compile(r"^Traceback \(most recent call last\):$", re.MULTILINE)
+_APP_ERRORS_MAX_DETAIL_CHARS = 2_000
 
 #: ``min_level`` → the level set it selects. A "minimum" only reads as one
 #: because the table stores level names, not ordinals.
@@ -342,79 +335,6 @@ def _clip(text: Any, limit: int) -> Any:
     return text[:head] + marker + text[-(available - head):]
 
 
-def _exception_spans(text: str) -> List[tuple]:
-    """``(start, end)`` of each Python traceback's exception line, in order.
-
-    That is the first unindented line after a ``Traceback`` header: frames,
-    source lines and carets are indented. A chained traceback has one per
-    exception; the last belongs to the exception actually raised. Empty when
-    the text holds no recognisable traceback.
-    """
-    spans = []
-    for header in _TRACEBACK_HEADER.finditer(text):
-        pos = header.end()
-        while pos < len(text):
-            start = pos + 1
-            end = text.find("\n", start)
-            end = len(text) if end < 0 else end
-            line = text[start:end]
-            if line and not line[0].isspace():
-                if not spans or spans[-1][0] < start:
-                    spans.append((start, end))
-                break
-            pos = end
-    return spans
-
-
-def _clip_trace(text: Any, limit: int) -> Any:
-    """Clip a stack trace to ``limit`` chars, keeping its diagnosis.
-
-    Every exception line (type and message) is reserved before any frame is
-    clipped: the final one up to two thirds of ``limit``, earlier links of a
-    chain (the root cause and the last four) sharing a quarter. So neither a long message nor stderr
-    appended after the traceback can push the diagnosis out, and a line too
-    long for its share keeps its type and leading message. The text between
-    them keeps its head and tail, the part after the last exception line at
-    most a quarter of what is left. Text with no Python traceback falls back
-    to :func:`_clip` (head and tail).
-    """
-    if not isinstance(text, str) or len(text) <= limit:
-        return text
-    spans = _exception_spans(text)
-    if not spans:
-        return _clip(text, limit)
-    if len(spans) > 5:
-        # A long chain: the root cause and the last links; the rest is frames.
-        spans = spans[:1] + spans[-4:]
-    marker = " … [message clipped]"
-    earlier_cap = max(len(marker) + 20, (limit // 4) // max(1, len(spans) - 1))
-    lines = []
-    for i, (start, end) in enumerate(spans):
-        cap = int(limit * _APP_ERRORS_EXCEPTION_SHARE) if i == len(spans) - 1 else earlier_cap
-        line = text[start:end]
-        lines.append(line if len(line) <= cap else line[:max(0, cap - len(marker))] + marker)
-    bounds = [0] + [edge for span in spans for edge in span] + [len(text)]
-    gaps = [text[bounds[2 * k]:bounds[2 * k + 1]].strip("\n") for k in range(len(spans) + 1)]
-    rest = max(0, limit - sum(map(len, lines)) - 2 * len(spans))
-    after = gaps[-1]
-    earlier = sum(map(len, gaps[:-1]))
-    after_budget = min(len(after), max(rest // 4, rest - earlier))
-    spare = rest - after_budget
-
-    def fit(gap: str, budget: int) -> str:
-        if len(gap) <= budget:
-            return gap
-        return _clip(gap, budget) if budget > 40 else "…"[:budget]
-
-    parts = []
-    for k, gap in enumerate(gaps[:-1]):
-        parts.append(fit(gap, spare * len(gap) // earlier if earlier else 0))
-        parts.append(lines[k])
-    parts.append(fit(after, after_budget))
-    out = "\n".join(part for part in parts if part)
-    return out if len(out) <= limit else _clip(text, limit)
-
-
 def _detail_page(text: str, args: dict) -> Dict[str, Any]:
     """A bounded slice of one identified record, never an unbounded log dump."""
     offset = max(0, int(args.get("offset") or 0))
@@ -451,7 +371,7 @@ def _cap_app_errors(rows: List[Dict[str, Any]]) -> tuple:
         entry = {k: v for k, v in dict(row or {}).items() if v is not None}
         detail = entry.get("detail")
         if isinstance(detail, str) and len(detail) > _APP_ERRORS_MAX_DETAIL_CHARS:
-            entry["detail"] = _clip_trace(detail, _APP_ERRORS_MAX_DETAIL_CHARS)
+            entry["detail"] = _clip(detail, _APP_ERRORS_MAX_DETAIL_CHARS)
             detail_clipped += 1
         try:
             size = len(_json.dumps(entry, default=_json_default, separators=(",", ":")))
