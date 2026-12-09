@@ -3,10 +3,8 @@
  * Spending shows them. The server enforces both and refuses to switch the
  * spending limit off without an explicit confirmation.
  */
-import { getErrorMessage } from '$lib/api/client';
 import { getSpendingLimits, updateSpendingLimits, type SpendingLimits, type SpendingLimitsPatch } from '$lib/api/spending-limits';
-import { isForbidden } from '$lib/settings/access.svelte';
-import { flashSaved } from '$lib/settings/save-status.svelte';
+import { SettingsRecord } from './settings-record.svelte';
 
 export const SPEND_BOUNDS = { min: 0.5, max: 10000 } as const;
 const JOB_MINUTES = [30, 60, 120, 240, 480, 1440];
@@ -28,12 +26,14 @@ export function jobTimeOptions(current: number | null): number[] {
 		: JOB_MINUTES;
 }
 
-export class Spending {
-	limits = $state<SpendingLimits | null>(null);
-	loadError = $state('');
-	forbidden = $state(false);
-	saveError = $state('');
-	busy = $state(false);
+export class Spending extends SettingsRecord<SpendingLimits, SpendingLimitsPatch> {
+	constructor() {
+		super(() => getSpendingLimits(), (patch) => updateSpendingLimits(patch), 'spending limits');
+	}
+
+	get limits(): SpendingLimits | null {
+		return this.value;
+	}
 
 	/** Share of today's limit already spent, 0..1 (0 while the limit is off). */
 	get usedRatio(): number {
@@ -42,32 +42,8 @@ export class Spending {
 		return Math.min(1, l.spent_today_usd / l.daily_spend_limit_usd);
 	}
 
-	async load(): Promise<void> {
-		try {
-			this.limits = await getSpendingLimits();
-			this.loadError = '';
-			this.forbidden = false;
-		} catch (e) {
-			if (isForbidden(e)) this.forbidden = true;
-			else this.loadError = getErrorMessage(e, 'Could not read the spending limits.');
-		}
-	}
-
 	/** Resolves false when the save failed (a Switch then flips back). */
-	async save(patch: SpendingLimitsPatch): Promise<boolean> {
-		if (this.busy) return false;
-		this.busy = true;
-		this.saveError = '';
-		try {
-			this.limits = await updateSpendingLimits(patch);
-			flashSaved();
-			return true;
-		} catch (e) {
-			this.saveError = getErrorMessage(e, 'Could not save the spending limits.');
-			await this.load();
-			return false;
-		} finally {
-			this.busy = false;
-		}
+	save(patch: SpendingLimitsPatch): Promise<boolean> {
+		return this.write(patch);
 	}
 }
