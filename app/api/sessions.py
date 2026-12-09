@@ -582,31 +582,6 @@ async def cancel_queued_move(request: Request, session_id: str, token: str = Dep
 # CRUD / List endpoints (kept in this file)
 # ============================================================================
 
-async def _fetch_sessions(request, get_sessions, project_id, profile_id, status_filter, api_user_id,
-                          admin_only, api_users_only, active_only, tag_id, sync_claude_sessions, limit, offset):
-    """Apply the caller's session filters, then run ``get_sessions`` and enrich its rows."""
-    project_id, profile_id, filter_api_user_id, filter_api_users_only = await _apply_session_filters(
-        request, project_id, profile_id, api_user_id, admin_only, api_users_only, sync_claude_sessions
-    )
-
-    # Query + enrichment in ONE thread hop: both are synchronous psycopg2 work,
-    # and the enrichment pipeline (6-10 queries) on the event loop would stall
-    # every concurrent request on every sidebar poll.
-    return await run_sync(
-        fetch_and_enrich_sessions,
-        get_sessions,
-        project_id=project_id,
-        profile_id=profile_id,
-        status=status_filter,
-        api_user_id=filter_api_user_id,
-        api_users_only=filter_api_users_only,
-        active_only=active_only,
-        tag_id=tag_id,
-        limit=limit,
-        offset=offset
-    )
-
-
 @router.get("", response_model=List[Session])
 async def list_sessions(
     request: Request,
@@ -631,9 +606,25 @@ async def list_sessions(
     yet in the database. This ensures users see all their sessions regardless of whether they
     were created in Claude Code or AI Shuffle.
     """
-    return await _fetch_sessions(
-        request, database.get_sessions, project_id, profile_id, status_filter, api_user_id,
-        admin_only, api_users_only, active_only, tag_id, sync_claude_sessions, limit, offset,
+    project_id, profile_id, filter_api_user_id, filter_api_users_only = await _apply_session_filters(
+        request, project_id, profile_id, api_user_id, admin_only, api_users_only, sync_claude_sessions
+    )
+
+    # Query + enrichment in ONE thread hop: both are synchronous psycopg2 work,
+    # and the enrichment pipeline (6-10 queries) on the event loop would stall
+    # every concurrent request on every sidebar poll.
+    return await run_sync(
+        fetch_and_enrich_sessions,
+        database.get_sessions,
+        project_id=project_id,
+        profile_id=profile_id,
+        status=status_filter,
+        api_user_id=filter_api_user_id,
+        api_users_only=filter_api_users_only,
+        active_only=active_only,
+        tag_id=tag_id,
+        limit=limit,
+        offset=offset
     )
 
 
@@ -657,9 +648,23 @@ async def list_sessions_paginated(
     List sessions with pagination metadata (total count, has_more).
     Use this endpoint for infinite scroll UIs that need to know the total count.
     """
-    sessions, total = await _fetch_sessions(
-        request, database.get_sessions_paginated, project_id, profile_id, status_filter, api_user_id,
-        admin_only, api_users_only, active_only, tag_id, sync_claude_sessions, limit, offset,
+    project_id, profile_id, filter_api_user_id, filter_api_users_only = await _apply_session_filters(
+        request, project_id, profile_id, api_user_id, admin_only, api_users_only, sync_claude_sessions
+    )
+
+    # Query + enrichment in ONE thread hop (see list_sessions).
+    sessions, total = await run_sync(
+        fetch_and_enrich_sessions,
+        database.get_sessions_paginated,
+        project_id=project_id,
+        profile_id=profile_id,
+        status=status_filter,
+        api_user_id=filter_api_user_id,
+        api_users_only=filter_api_users_only,
+        active_only=active_only,
+        tag_id=tag_id,
+        limit=limit,
+        offset=offset
     )
 
     enriched = sessions
