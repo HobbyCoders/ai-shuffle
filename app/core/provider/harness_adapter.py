@@ -798,7 +798,17 @@ class HarnessAdapter:
             # AI Shuffle's Claude Code mod (--plugin-dir on CLI 2.1.287+);
             # FLUID_CLAUDE_MOD=false turns it off. Not on a one-shot
             # generation: the mod's guidance and hooks are session machinery.
-            claude_mod_on = settings.fluid_claude_mod and not one_shot
+            # Nor on a background work run (#2261): it starts from as little
+            # as possible, and nothing it needs rides the mod. Its cost comes
+            # from the CLI's result frames; the mod reports only the plan's
+            # rate-limit windows, which the stream's rate_limit events also
+            # carry; without the mod the CLI compacts on its own.
+            work_run = _work_run(options)
+            claude_mod_on = settings.fluid_claude_mod and not one_shot and not work_run
+            if work_run:
+                # Claude Code's own MEMORY.md stays off whatever the worker's
+                # environment says (an overlay value wins over inheritance).
+                cli_env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
             # HistoryExpand/HistorySearch join the registry now, from the same
             # switches the loop gets, so the prompt's context block (compiled
             # below) and the bridge's listing read one registry.
@@ -991,7 +1001,7 @@ class HarnessAdapter:
             native_ctx = self._with_away_hook(
                 ToolCtx(cwd=options.cwd or ".", session_id=fluid_session_id)
             )
-            if _session_mode(options) == "chat":
+            if _chat_file_lane(options):
                 from app.core.coordinator_files import DENIAL
                 native_ctx.extra["tool_surface_denial"] = DENIAL
             # GetUsage is deliberately cache-only: the tool may inspect the
@@ -1941,7 +1951,11 @@ class HarnessAdapter:
             ))
             row = await run_sync(interactions.get_interaction, interaction_id)
             if row is None:
-                if self._can_use_tool and hasattr(question, "schema"):
+                if _work_run(self._options) and hasattr(question, "schema"):
+                    # Never put a background work run's question to the owner.
+                    for translated in self._translate(question):
+                        await self._answer_work_run(translated)
+                elif self._can_use_tool and hasattr(question, "schema"):
                     for translated in self._translate(question):
                         await self._bridge_question(translated)
                 continue
@@ -3558,6 +3572,12 @@ class HarnessAdapter:
                     logger.warning("[HarnessAdapter] Away delivery receipt failed", exc_info=True)
 
             for translated in self._translate(event):
+                if isinstance(translated, PermissionRequestEvent) and _work_run(self._options):
+                    # A background work run has nobody to ask, whichever leg
+                    # and mode it runs in and whether or not an approver is
+                    # attached: its ceiling answers every prompt here.
+                    await self._answer_work_run(translated)
+                    continue
                 if isinstance(translated, PermissionRequestEvent) and self._can_use_tool:
                     # SDK parity: permission prompts (and fluid QuestionRequest
                     # events, which we translate as risk="question") run
@@ -4482,6 +4502,44 @@ class HarnessAdapter:
             await self.respond_to_permission(
                 ev.tool_use_id, allow, message=None if allow else message,
             )
+        except Exception:
+            logger.warning(
+                "[HarnessAdapter] failed to submit permission decision for %s",
+                ev.tool_use_id, exc_info=True,
+            )
+
+    async def _answer_work_run(self, ev: PermissionRequestEvent) -> None:
+        """Answer a background work run's prompt at the host, never the owner.
+
+        The same check as the registry fence and the CLI hook
+        (``session_modes.proactive_tool_denial``) on the call's own name and
+        arguments: allowed when the duty's ceiling and its provenance allow
+        it, denied otherwise. Saved rules and the permission mode play no
+        part, and nothing reaches the approver. A question gets an empty
+        answer and a safety-check prompt stops the turn, as with no approver.
+        """
+        if getattr(ev, "risk", None) == "question":
+            if not ev.input.get("_nonblocking"):
+                await self._submit_question_answer(ev, "")
+            return
+        if ev.name == GUARDRAIL_TOOL:
+            await self._deny_guardrail_without_approver(ev)
+            return
+        from app.core.session_modes import proactive_tool_denial
+
+        extra = (self._options.extra or {}) if self._options is not None else {}
+        try:
+            denial = await run_sync(
+                proactive_tool_denial, extra.get("assistant_proactive"),
+                extra.get("app_session_id"), ev.name, ev.input,
+            )
+        except Exception:  # the ceiling fails closed
+            logger.warning("[HarnessAdapter] work-run check failed for %s; denying", ev.name, exc_info=True)
+            denial = "Background work run authorization is unavailable; this tool is denied."
+        if denial:
+            logger.info("[HarnessAdapter] work run: denying %s: %s", ev.name, denial)
+        try:
+            await self.respond_to_permission(ev.tool_use_id, not denial, message=denial or None)
         except Exception:
             logger.warning(
                 "[HarnessAdapter] failed to submit permission decision for %s",
@@ -6704,6 +6762,10 @@ class HarnessAdapter:
 
         mode = options.permission_mode or "default"
         policy = _PERMISSION_POLICY.get(mode, "on_write")
+        if _work_run(options):
+            # A work run has nobody to ask: its registry fence decides every
+            # call (session_modes.work_run_ceiling), so the engine never prompts.
+            policy = _PERMISSION_POLICY["bypassPermissions"]
         scope = _assistant_scope(options)
         if scope is not None:
             engine: PermissionEngine = _AssistantPermissionEngine(
@@ -7442,11 +7504,11 @@ def _delegated_disallowed(options: SessionOptions, registry: Any = None) -> list
         # Exact CLI-native names only: never the MCP background TaskList/Get.
         banned.update({"TodoWrite", "TaskCreate", "TaskUpdate", "TaskGet", "TaskList"})
     if options.extra.get("assistant_proactive") is not None:
-        from app.core.session_modes import PROACTIVE_DENIED_TOOLS
-        banned.update(PROACTIVE_DENIED_TOOLS)
+        from app.core.session_modes import proactive_denied_tools
+        banned.update(proactive_denied_tools(options.extra["assistant_proactive"]))
         # Use our bounded/SSRF-guarded web readers, not arbitrary CLI copies.
         banned.update({"WebFetch", "WebSearch"})
-    if _session_mode(options) == "chat":
+    if _chat_file_lane(options):
         # Withholding auto-approval is insufficient: the CLI also auto-approves
         # cwd reads. Only our bundled, handle-confined attachment reader is safe.
         banned.update({"Read", "Bash", "PowerShell", "Grep", "Glob", "LSP", "Write",
@@ -7669,7 +7731,7 @@ def _delegated_tool_policy(
         from app.core.session_modes import proactive_tool_denial
         denial = proactive_tool_denial(
             options.extra.get("assistant_proactive"),
-            options.extra.get("app_session_id"), name,
+            options.extra.get("app_session_id"), name, tool_input,
         )
         if denial:
             return denial
@@ -7677,7 +7739,7 @@ def _delegated_tool_policy(
         denial = tool_denial(options.extra.get("app_session_id"), name, tool_input, shell_cwd)
         if denial:
             return denial
-        if _session_mode(options) == "chat" and name in {
+        if _chat_file_lane(options) and name in {
             "Write", "Edit", "NotebookEdit", "Bash", "PowerShell", "Monitor", "run_python",
             "save_skill", "delete_skill", "save_plugin",
         }:
@@ -7773,10 +7835,41 @@ def _session_mode(options: SessionOptions) -> str:
     return value if isinstance(value, str) and value else "code"
 
 
+def _chat_file_lane(options: SessionOptions) -> bool:
+    """Whether the Chat lane's file and tool fences apply to these options.
+
+    Every chat-lane session, except a background work run: its own lane
+    (``session_modes.work_lane_tool_access``, validated by the options
+    builder against the durable rows) is exactly its duty's ceiling, which
+    those fences would strip of Write, Edit and in-scratch Read. Everything
+    else the chat lane withholds (code mode, plugins, setting sources, MCP
+    servers, Task) still applies, and every call is still fenced and
+    revalidated (``session_modes.proactive_tool_denial``).
+    """
+    return _session_mode(options) == "chat" and not _work_run(options)
+
+
 def _assistant_scope(options: Optional[SessionOptions]) -> Optional[Dict[str, Any]]:
-    """The owner's-assistant scope stamped on these options, or None."""
-    scope = ((getattr(options, "extra", None) or {}) if options is not None else {}).get("assistant_scope")
+    """The owner's-assistant scope stamped on these options, or None.
+
+    None for a background work run: it never asks the owner. Its ceiling
+    (``session_modes.work_run_ceiling``) allows or denies each call, so a
+    denied call can never become an approval request."""
+    extra = (getattr(options, "extra", None) or {}) if options is not None else {}
+    if _work_run(options):
+        return None
+    scope = extra.get("assistant_scope")
     return scope if isinstance(scope, dict) and scope else None
+
+
+def _work_run(options: Optional[SessionOptions]) -> bool:
+    """Whether ``options`` run a background work duty (``session_modes.is_work_run``)."""
+    extra = (getattr(options, "extra", None) or {}) if options is not None else {}
+    proactive = extra.get("assistant_proactive")
+    if proactive is None:
+        return False
+    from app.core.session_modes import is_work_run
+    return is_work_run(proactive)
 
 
 class _AssistantPermissionEngine(PermissionEngine):
@@ -7816,7 +7909,7 @@ def _chat_mode_rules(options: SessionOptions) -> Optional[list]:
     never park on an approval prompt. Delegated sessions disable the CLI's Read
     and expose only the same broker through the bundled tool server.
     """
-    if _session_mode(options) != "chat":
+    if not _chat_file_lane(options):
         return None
     from app.core.session_modes import CHAT_MODE_READ_TOOLS, chat_mode_read_glob
 
@@ -7854,7 +7947,7 @@ def _delegated_allowed(options: SessionOptions) -> Optional[list]:
     through the bundled attachment reader, which stays on the list.
     """
     surface = _delegated_surface(options)
-    if surface is None or _session_mode(options) != "chat":
+    if surface is None or not _chat_file_lane(options):
         return surface
     # Returned even when empty: DelegatedLoop reads None as "serve every
     # bridge tool", and [] as "serve none".
@@ -8008,7 +8101,7 @@ def _tool_allowlist(options: SessionOptions) -> Optional[list]:
     names = [str(t).strip() for t in raw if str(t).strip()]
     if options.extra.get("worker_run"):
         names = shell_companion_tools(names, options.disallowed_tools)
-    if _session_mode(options) == "chat":
+    if _chat_file_lane(options):
         for name in ("Read", "Glob", "Grep"):
             broker = "mcp__attachments__" + name
             if name in names and broker not in names:

@@ -1110,6 +1110,14 @@ def attach_hooks_to_options(
     regardless of transport (issue #567). No-op when the options carry no
     working directory.
     """
+    from app.core.session_modes import is_work_run
+
+    if is_work_run(getattr(options, "aih_assistant_proactive", None)):
+        # A background work run (#2261) runs no hooks at all: no plugin's,
+        # no DB hook, not even the Stop handler. Its own ceiling fences every
+        # call; a hook command would run outside it.
+        options.hooks = None
+        return
     working_dir = getattr(options, "cwd", None)
     if not working_dir:
         return

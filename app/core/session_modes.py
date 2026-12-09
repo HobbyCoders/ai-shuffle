@@ -45,6 +45,8 @@ table); ``chat_uploads_dir`` imports settings lazily to avoid a cycle.
 
 from __future__ import annotations
 
+import json
+import re
 from pathlib import Path
 from typing import Any, List, Mapping, Optional, Tuple
 
@@ -203,6 +205,8 @@ def session_mode_of(session_row: Optional[Mapping[str, Any]]) -> str:
 #: ``investigate`` watch runs in (``watch-<event id>``). Nobody is watching
 #: those turns, so they keep the chat ceiling (#641).
 WATCH_SESSION_PREFIX = "watch-"
+#: Session ids a ``work`` duty's background run gets (``work_session_id``).
+WORK_SESSION_PREFIX = WATCH_SESSION_PREFIX + "work-"
 
 _NOT_TOP_LEVEL_OWNER_KEYS: Tuple[str, ...] = (
     "api_user_id", "is_worker", "parent_session_id", "automation_id", "hidden",
@@ -847,11 +851,16 @@ PROACTIVE_DENIED_TOOLS = [
 ]
 
 
-def proactive_tool_denial(metadata: dict[str, Any], session_id: str, name: str) -> Any:
+def proactive_tool_denial(
+    metadata: dict[str, Any], session_id: str, name: str, tool_input: Any = None
+) -> Any:
     """Checked by both CLI PreToolUse and bundled/native registry dispatch.
 
     Never trust a source's or child's proposed permission mode. Only durable
     owner policy plus matching admission provenance authorizes observation.
+    ``tool_input`` is the call's arguments: a work run's ceiling checks file
+    paths and Gmail actions in them (``work_run_ceiling``); a work-run call
+    whose arguments were not passed is judged as empty and fails closed.
     """
     if metadata is None:
         return None
@@ -859,11 +868,16 @@ def proactive_tool_denial(metadata: dict[str, Any], session_id: str, name: str) 
     # Decide by name first: most denials need no database round trip, which
     # matters because the delegated CLI hook calls this synchronously.
     leaf = name.removeprefix("mcp__fluid_bundled__")
-    from app.core.watches import tool_surface
+    if is_work_run(metadata):
+        denial = work_run_denial(metadata, name, tool_input)
+        if denial:
+            return denial
+    else:
+        from app.core.watches import tool_surface
 
-    watch_surface = tool_surface(metadata)
-    if leaf not in (watch_surface if watch_surface is not None else PROACTIVE_TOOL_SURFACE):
-        return "Background assistant observation is read-only; this tool is denied."
+        watch_surface = tool_surface(metadata)
+        if leaf not in (watch_surface if watch_surface is not None else PROACTIVE_TOOL_SURFACE):
+            return "Background assistant observation is read-only; this tool is denied."
     from app.core.owner_services import assert_proactive_allowed
     try:
         assert_proactive_allowed(metadata, session_id)
@@ -891,19 +905,64 @@ def narrow_tool_access_for_proactive(access: Any, metadata: dict[str, Any]) -> A
     )
     return ToolAccess(
         allowed=surface or None,
-        disallowed=[*(access.disallowed or []), *PROACTIVE_DENIED_TOOLS,
+        disallowed=[*(access.disallowed or []), *proactive_denied_tools(metadata),
                     *([] if surface else [DENY_ALL])],
     )
 
 
 def lane_tool_access(config: Optional[Mapping[str, Any]], session_mode: Any, *,
-                     owner_session: bool = False, proactive: Any = None) -> ToolAccess:
+                     owner_session: bool = False, proactive: Any = None,
+                     session_id: Optional[str] = None) -> ToolAccess:
     """An agent's own tool lists under its session's lane: what every turn starts from.
 
     ``build_options_from_profile`` and the permission callback both read this.
+    A work turn gets its own lane (:func:`work_lane_tool_access`) instead of
+    its session's.
     """
+    if is_work_run(proactive):
+        return work_lane_tool_access(config, proactive, session_id)
     access = narrow_tool_access_for_mode(resolve_tool_access(config), session_mode, owner_session=owner_session)
     return narrow_tool_access_for_proactive(access, proactive)
+
+
+def work_lane(proactive: Any, session_id: Optional[str]) -> bool:
+    """Whether a turn runs in the work lane: its provenance is a work run's AND
+    it holds against the durable rows for ``session_id`` right now
+    (``watches.assert_allowed``: the dedicated session on the work route, the
+    watch active with these capabilities, the event admitted or running).
+
+    Never the session id or the session's mode alone. False for any other
+    turn; a work turn that fails validation is not in the lane and callers
+    give it nothing (``work_lane_tool_access``, the options builder raises).
+    """
+    if not is_work_run(proactive) or not session_id:
+        return False
+    from app.core.owner_services import assert_proactive_allowed
+
+    try:
+        assert_proactive_allowed(proactive, session_id)
+    except Exception:  # noqa: BLE001 — anything unvouched-for is outside the lane
+        return False
+    return True
+
+
+def work_lane_tool_access(config: Optional[Mapping[str, Any]], proactive: Any,
+                          session_id: Optional[str]) -> ToolAccess:
+    """A validated work turn's tool lists: the agent's own, narrowed to exactly
+    its duty's ceiling (``work_run_ceiling``), with every background deny.
+
+    The Chat lane's tool and file ceiling is not applied on top: a work
+    session sits under the watch prefix (so it is not the owner's no-project
+    chat), but its surface is its duty's, which the Chat ceiling would strip
+    of Write, Edit and the Gmail pair. A work turn that does not validate
+    gets nothing at all, not the Chat surface.
+    """
+    if not work_lane(proactive, session_id):
+        return ToolAccess(allowed=None, disallowed=[DENY_ALL])
+    access = narrow_tool_access_for_proactive(resolve_tool_access(config), proactive)
+    blocked = list(access.disallowed or [])
+    blocked.extend(name for name in CHAT_MODE_DENIED_TOOLS if name not in blocked)
+    return ToolAccess(allowed=access.allowed, disallowed=blocked)
 
 
 def turn_tool_surface(allowed: Optional[List[str]], disallowed: Optional[List[str]],
@@ -956,9 +1015,403 @@ def install_proactive_registry_guard(
     dispatch = registry.dispatch
 
     async def guarded_dispatch(name, input, ctx=None, **kwargs):
-        denial = await asyncio.to_thread(proactive_tool_denial, metadata, session_id, name)
+        denial = await asyncio.to_thread(proactive_tool_denial, metadata, session_id, name, input)
         if denial:
             return ToolOutcome(text=denial, is_error=True)
         return await dispatch(name, input, ctx, **kwargs)
     registry.dispatch = guarded_dispatch
     return registry
+
+
+# ---------------------------------------------------------------------------
+# Work runs: the background run of a ``work`` duty
+# ---------------------------------------------------------------------------
+#
+# A work run is a watch run whose provenance says ``action="work"``
+# (``app.core.watches.metadata``). Alert and investigate runs keep the
+# read-only ceiling above. A work run's ceiling is built from the duty's
+# capability list instead, and everything a capability does not grant is
+# denied. It is enforced by the same fence as every proactive run: registry
+# dispatch on both legs and the delegated CLI's PreToolUse hook, on every
+# call, in every permission mode including Bypass. Nothing in a work run asks
+# the owner (``harness_adapter``): a call is allowed or it is denied.
+#
+# In phase 1 a work run never sends, posts or deletes anything outside the
+# app. It may read, and it may write only inside its own scratch folder.
+
+#: The tools each capability grants, by canonical name (transport prefixes
+#: off, see ``_work_tool_leaf``). The vocabulary is complete: a capability not
+#: listed here is refused, and so is every tool none of them grants.
+WORK_CAPABILITY_TOOLS: dict[str, Tuple[str, ...]] = {
+    # Exact paths only. Glob and Grep stay denied: they open whatever a
+    # search root holds, and a symlink or junction there reaches outside.
+    "files": ("Read", "Write", "Edit"),
+    "web.search": ("WebSearch",),
+    "web.fetch": ("WebFetch",),
+    "github.read": ("GitHubRead",),
+    "sessions.read": ("ListSessions", "SessionView", "SessionSearch"),
+    "usage.read": ("GetUsage",),
+    "mail.read": ("gmail_actions", "gmail_invoke"),
+    "mail.draft": ("gmail_actions", "gmail_invoke"),
+}
+WORK_FILE_TOOLS = frozenset(WORK_CAPABILITY_TOOLS["files"])
+
+#: Gmail is ONE generic tool whose ``action`` argument decides what it does,
+#: so sending cannot be blocked by tool name. Each mail capability is an
+#: explicit allow list of action ids: a new Gmail action is refused until it
+#: is added here. Send, reply, forward, trash, delete, label and modify are in
+#: none of them.
+WORK_MAIL_ACTIONS: dict[str, frozenset] = {
+    "mail.read": frozenset(
+        {"search_messages", "list_messages", "read_message", "get_profile", "list_labels"}
+    ),
+    "mail.draft": frozenset({"create_draft"}),
+}
+
+#: A fetched URL can carry mail text out, so a duty that reads or drafts mail
+#: may not also fetch web pages. Refused when the duty is created and again
+#: here, at the permission check.
+WORK_MAIL_EXCLUDES = frozenset({"web.fetch"})
+
+# Named on the deny list whatever the capabilities, unless one grants it: the
+# read-only ceiling's list, every orchestration tool, Cron and watch tools,
+# the Vault and chat-resource tools, and the delegated CLI's other file and
+# shell spellings. The allow list and the per-call check already refuse
+# anything else; this is the visible wall on top.
+_WORK_ALWAYS_DENIED: Tuple[str, ...] = (
+    *PROACTIVE_DENIED_TOOLS,
+    *CHAT_MODE_ORCHESTRATION_TOOLS,
+    "CronList", "CreateWatch", "ListWatches", "PauseWatch", "StopWatch",
+    "HandOffSession", "WorkingRecord", "InstallPlugin", "AndroidAction",
+    "ChatResources", "ChatListFiles", "ChatReadFile", "mcp__chat-access__*",
+    "MultiEdit", "NotebookRead", "LS", "LSP", "PowerShell",
+    "mcp__attachments__Read", "mcp__attachments__Glob", "mcp__attachments__Grep",
+)
+
+# Keys a file tool's path can arrive under (fluid and the CLI use
+# ``file_path`` and ``path``; the others are read defensively so a respelt
+# argument cannot slip past by presenting a key this check does not know).
+_WORK_PATH_KEYS: Tuple[str, ...] = ("file_path", "filePath", "path", "notebook_path")
+_WORK_DUTY_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+
+
+def is_work_run(metadata: Any) -> bool:
+    """Whether proactive ``metadata`` is a work run's (not alert/investigate)."""
+    from app.core.watches import ACTION_WORK
+
+    return (
+        isinstance(metadata, Mapping)
+        and metadata.get("kind") == "watch"
+        and metadata.get("action") == ACTION_WORK
+    )
+
+
+def work_scratch_dir(duty_id: str) -> Path:
+    """The scratch folder of duty ``duty_id``: ``<workspace>/agent/scratch/<id>``.
+
+    The workspace root is resolved, the three folders under it are not: if any
+    of them is replaced by a symlink, every resolved target lands outside this
+    path and the file check refuses it (the same choice as ``chat_uploads_dir``).
+    The run engine creates the folder; this only names it.
+    """
+    if not isinstance(duty_id, str) or not _WORK_DUTY_ID.fullmatch(duty_id):
+        raise ValueError("Invalid duty id for a scratch folder")
+    from app.core.config import settings
+
+    return settings.effective_workspace_dir.resolve() / "agent" / "scratch" / duty_id
+
+
+def prepare_work_scratch(scratch_dir: Any) -> Path:
+    """Create a work run's scratch folder and return it, refusing any redirection.
+
+    The folder must be its own resolution, before and after it is created: a
+    symlink (or, on Windows, a junction) anywhere under the workspace root,
+    ``agent``, ``scratch`` or the duty folder itself, would put the run's
+    folder and working directory somewhere the per-call file check then
+    refuses. Raises ``ValueError``; nothing is created through a redirected
+    parent, and a redirected folder is never used as the working directory.
+    """
+    if not isinstance(scratch_dir, (str, Path)) or not str(scratch_dir):
+        raise ValueError("A work run needs its scratch folder")
+    folder = Path(scratch_dir)
+    if not folder.is_absolute() or folder.resolve() != folder:
+        raise ValueError("The work scratch folder resolves outside its root")
+    folder.mkdir(parents=True, exist_ok=True)
+    if folder.resolve(strict=True) != folder or not folder.is_dir():
+        raise ValueError("The work scratch folder resolves outside its root")
+    return folder
+
+
+def _work_tool_leaf(name: Any) -> str:
+    """A tool name without the bundled bridge's and the app server's prefixes.
+
+    ``mcp__fluid_bundled__mcp__builtins__gmail_invoke`` and ``gmail_invoke``
+    are one tool. Each prefix comes off at most once, in this order; any
+    other ``mcp__<server>__`` name keeps its server and is never granted.
+    """
+    text = str(name or "")
+    text = text.removeprefix("mcp__fluid_bundled__")
+    return text.removeprefix("mcp__builtins__")
+
+
+class WorkRunCeiling:
+    """What a work run may call, built from a duty's capabilities and scratch folder.
+
+    ``surface``: the granted tools in every spelling a leg registers them
+    under (the allow list). ``denied``: the deny list. ``check(name, input)``:
+    the per-call decision, ``None`` to allow or the denial text.
+    ``mail_actions``: the Gmail action ids the capabilities allow.
+    """
+
+    def __init__(self, capabilities: frozenset, scratch: Path) -> None:
+        self.capabilities = capabilities
+        self.scratch = scratch
+        self.tools = frozenset(
+            tool for capability in capabilities for tool in WORK_CAPABILITY_TOOLS[capability]
+        )
+        self.mail_actions = frozenset().union(
+            *(WORK_MAIL_ACTIONS.get(capability, frozenset()) for capability in capabilities)
+        )
+        self.surface: Tuple[str, ...] = tuple(
+            spelling
+            for tool in sorted(self.tools)
+            for spelling in (tool, f"mcp__builtins__{tool}")
+        )
+        self.denied: Tuple[str, ...] = tuple(dict.fromkeys(
+            name for name in _WORK_ALWAYS_DENIED if name not in self.tools
+        ))
+
+    def check(self, name: Any, tool_input: Any) -> Optional[str]:
+        leaf = _work_tool_leaf(name)
+        if leaf not in self.tools:
+            return (
+                f"Background work runs may use only the tools their duty's capabilities "
+                f"grant; {name} is not one of them."
+            )
+        if leaf in WORK_FILE_TOOLS:
+            return self._file_denial(leaf, tool_input)
+        if leaf == "gmail_invoke":
+            return self._mail_denial(tool_input)
+        if leaf == "GitHubRead":
+            from app.core.github_read import problem
+
+            reason = problem(tool_input)
+            return f"GitHubRead refused: {reason}" if reason else None
+        return None
+
+    def _inside(self, raw: Any) -> bool:
+        """Whether ``raw`` names a path inside the scratch folder.
+
+        Absolute only: a relative path resolves against a working directory
+        this check cannot see. Surrounding whitespace is refused rather than
+        stripped, because the tool would not strip it. ``resolve()`` removes
+        ``..`` and follows symlinks before the comparison, and
+        ``is_relative_to`` compares whole path parts, so a sibling folder that
+        shares the name's prefix is outside.
+        """
+        if not isinstance(raw, str) or not raw or raw != raw.strip():
+            return False
+        try:
+            path = Path(raw)
+            if not path.is_absolute():
+                return False
+            target = path.resolve()
+        except (OSError, ValueError, RuntimeError):
+            return False
+        return target.is_relative_to(self.scratch)
+
+    def _file_denial(self, leaf: str, tool_input: Any) -> Optional[str]:
+        given = (
+            [tool_input[key] for key in _WORK_PATH_KEYS if key in tool_input]
+            if isinstance(tool_input, Mapping) else []
+        )
+        if not given or not all(self._inside(raw) for raw in given):
+            return (
+                f"Background work runs may use {leaf} only on a file inside "
+                f"{self.scratch}; pass its absolute path."
+            )
+        return None
+
+    def _mail_denial(self, tool_input: Any) -> Optional[str]:
+        action = tool_input.get("action") if isinstance(tool_input, Mapping) else None
+        # Exact ids only: the gateway compares the same string.
+        if isinstance(action, str) and action in self.mail_actions:
+            return None
+        allowed = ", ".join(sorted(self.mail_actions)) or "none"
+        return (
+            f"Background work runs may not use Gmail action {action!r}. "
+            f"Allowed by this duty: {allowed}. Describe anything else in the outcome."
+        )
+
+
+def work_run_ceiling(capabilities: Any, scratch_dir: Any) -> WorkRunCeiling:
+    """THE seam for work runs: a duty's capability list and scratch folder in,
+    its allowed tools, deny list and per-call check out.
+
+    Raises ValueError for anything it cannot vouch for: an unknown capability,
+    a capability list that is not a list of names, mail together with
+    ``web.fetch``, or a scratch folder that is not an absolute path.
+    """
+    if not isinstance(capabilities, (list, tuple)) or not all(
+        isinstance(capability, str) for capability in capabilities
+    ):
+        raise ValueError("Duty capabilities must be a list of capability names")
+    unknown = sorted(set(capabilities) - set(WORK_CAPABILITY_TOOLS))
+    if unknown:
+        raise ValueError(f"Unknown duty capability: {', '.join(unknown)}")
+    granted = frozenset(capabilities)
+    if granted & set(WORK_MAIL_ACTIONS) and granted & WORK_MAIL_EXCLUDES:
+        raise ValueError(
+            "A duty that reads or drafts mail cannot also fetch web pages (web.fetch)"
+        )
+    if not isinstance(scratch_dir, (str, Path)) or not str(scratch_dir):
+        raise ValueError("A work run needs its scratch folder")
+    scratch = Path(scratch_dir)
+    if not scratch.is_absolute() or ".." in scratch.parts:
+        raise ValueError("A work run's scratch folder must be an absolute path")
+    return WorkRunCeiling(granted, scratch)
+
+
+def _ceiling_from(metadata: Mapping[str, Any]) -> WorkRunCeiling:
+    return work_run_ceiling(metadata.get("capabilities"), metadata.get("scratch_dir"))
+
+
+def work_run_denial(metadata: Mapping[str, Any], name: str, tool_input: Any) -> Optional[str]:
+    """The name-and-arguments half of a work run's fence (no database read).
+
+    Provenance is rechecked after it by ``proactive_tool_denial``; a forged
+    capability list or scratch folder fails that recheck.
+    """
+    try:
+        ceiling = _ceiling_from(metadata)
+    except (ValueError, TypeError) as exc:
+        return f"Background work run refused: {exc}"
+    return ceiling.check(name, tool_input)
+
+
+def work_tool_surface(metadata: Mapping[str, Any]) -> List[str]:
+    """A work run's allow list; empty (deny all) when its ceiling is invalid."""
+    try:
+        return list(_ceiling_from(metadata).surface)
+    except (ValueError, TypeError):
+        return []
+
+
+def proactive_denied_tools(metadata: Any) -> List[str]:
+    """The deny list a proactive run adds: the read-only one for alert and
+    investigate, the capability-built one for a work run (everything, when
+    its ceiling is invalid)."""
+    if not is_work_run(metadata):
+        return list(PROACTIVE_DENIED_TOOLS)
+    try:
+        return list(_ceiling_from(metadata).denied)
+    except (ValueError, TypeError):
+        return [DENY_ALL]
+
+
+def work_session_id(event_id: str) -> str:
+    """The dedicated session the work run of watch event ``event_id`` runs in.
+
+    A work run runs nowhere else (``watches.assert_allowed``): never in the
+    duty creator's chat, never through cross-worker delivery. The id sits
+    under :data:`WATCH_SESSION_PREFIX`, so the session keeps the chat ceiling,
+    and event ids are hex digests, so it never equals an investigation's
+    ``watch-<event id>``.
+    """
+    return WORK_SESSION_PREFIX + str(event_id)
+
+
+def reserved_work_session_id(session_id: Any) -> bool:
+    """Whether ``session_id`` is under :data:`WORK_SESSION_PREFIX`.
+
+    A naming convention only, used by the admission refusals (no client or
+    peer may supply such an id). It classifies nothing: a row with such an id
+    that arrived any other way (catalog replication, a restore of a peer's
+    data) is an ordinary chat. :func:`is_work_session` decides.
+    """
+    return isinstance(session_id, str) and session_id.startswith(WORK_SESSION_PREFIX)
+
+
+def is_work_session(session_id: Any) -> bool:
+    """Whether ``session_id`` is a dedicated work-run session on this worker.
+
+    Decided by the durable LOCAL marker (``work_sessions``) that only the run
+    engine's creation path writes (``create_session(work_session=...)``), in
+    the same transaction as the row. Never synced or replicated, and removed
+    with its session. The id prefix is required too, but never enough.
+    Database errors propagate; callers refuse on them.
+    """
+    if not reserved_work_session_id(session_id):
+        return False
+    from app.db.watches import work_session_marker
+
+    return work_session_marker(session_id) is not None
+
+
+def work_run_for_session(
+    session_id: Optional[str], *, active_only: bool = False
+) -> Optional[dict[str, Any]]:
+    """The work-run provenance on ``session_id``'s newest work turn, or None.
+
+    ``active_only`` counts only turns that have not completed or aborted.
+    Database errors propagate; callers refuse on them.
+    """
+    if not session_id:
+        return None
+    from app.core.watches import ACTION_WORK
+    from app.db.base import get_db
+
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT payload, overrides FROM turns WHERE session_id=%s AND ("
+            "payload->'_assistant_proactive'->>'action'=%s OR "
+            "overrides->'_assistant_proactive'->>'action'=%s"
+            ")" + (" AND state NOT IN ('completed','aborted')" if active_only else "")
+            + " ORDER BY position DESC LIMIT 1",
+            (session_id, ACTION_WORK, ACTION_WORK),
+        )
+        row = cursor.fetchone()
+    if not row:
+        return None
+    for column in ("payload", "overrides"):
+        value = row[column]
+        if isinstance(value, str):
+            value = json.loads(value)
+        meta = (value or {}).get("_assistant_proactive")
+        if is_work_run(meta):
+            return dict(meta)
+    # The row matched on the action but carries no readable provenance.
+    return {"kind": "watch", "action": ACTION_WORK}
+
+
+def work_run_mail_actions(session_id: Optional[str]) -> Optional[frozenset]:
+    """The Gmail action ids ``session_id`` may invoke as a work run, or None
+    for a session that is not running one (ordinary Gmail access).
+
+    A dedicated work session (:func:`is_work_session`: the local marker, not
+    the id) is a work session for good, whatever its turns say, even after
+    its watch is deleted. Any other session counts as one only while
+    a turn carrying work provenance is still open in it: no route writes such
+    a turn there (``watches.assert_allowed`` refuses it), and a stray one must
+    not change the chat's Gmail access once it has ended.
+
+    The provenance is revalidated against the durable rows on every call
+    (watch status and capabilities, event, worker, session, deadline:
+    ``watches.assert_allowed``); stale or unreadable provenance allows no
+    action at all, never ordinary access.
+    """
+    try:
+        dedicated = is_work_session(session_id)
+    except Exception:  # noqa: BLE001 — an unreadable marker allows nothing
+        return frozenset()
+    meta = work_run_for_session(session_id, active_only=not dedicated)
+    if meta is None:
+        return frozenset() if dedicated else None
+    from app.core.owner_services import assert_proactive_allowed
+
+    try:
+        assert_proactive_allowed(meta, session_id)
+        return _ceiling_from(meta).mail_actions
+    except Exception:  # noqa: BLE001 — stale or unreadable provenance allows nothing
+        return frozenset()
