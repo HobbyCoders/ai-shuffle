@@ -95,7 +95,7 @@ def test_capabilities_are_checked_against_the_vocabulary() -> None:
     assert duty_capabilities.validate(["web.search", "files", "web.search"]) == [
         "files", "web.search",
     ]
-    with pytest.raises(ValueError, match="Unknown capabilities: gmail_invoke"):
+    with pytest.raises(ValueError, match="Unknown duty capability: gmail_invoke"):
         duty_capabilities.validate(["gmail_invoke"])
     for mail in ("mail.read", "mail.draft"):
         with pytest.raises(ValueError, match="cannot also fetch web pages"):
@@ -103,9 +103,21 @@ def test_capabilities_are_checked_against_the_vocabulary() -> None:
     assert duty_capabilities.validate(["mail.read", "web.search"]) == ["mail.read", "web.search"]
 
 
+def test_creation_and_the_ceiling_share_one_vocabulary(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.core import session_modes
+
+    # Every name the ceiling knows has plain words, and nothing else does.
+    assert set(duty_capabilities.WORDS) == set(session_modes.WORK_CAPABILITY_TOOLS)
+    assert duty_capabilities.CAPABILITIES == tuple(session_modes.WORK_CAPABILITY_TOOLS)
+    # The creation check IS the ceiling's: a rule added there applies here too.
+    monkeypatch.setattr(session_modes, "WORK_MAIL_EXCLUDES", frozenset({"web.search"}))
+    with pytest.raises(ValueError, match="cannot also fetch"):
+        duty_capabilities.validate(["mail.read", "web.search"])
+
+
 @pytest.mark.parametrize(("changes", "message"), [
     ({"capabilities": ["mail.read", "web.fetch"]}, "cannot also fetch"),
-    ({"capabilities": ["send_email"]}, "Unknown capabilities"),
+    ({"capabilities": ["send_email"]}, "Unknown duty capability"),
     ({"model": "not-a-real-model"}, "not a Claude model"),
     ({"model": ""}, "one model"),
     ({"per_run_cap_usd": 2}, "at most the daily budget"),

@@ -1244,13 +1244,12 @@ class WorkRunCeiling:
         )
 
 
-def work_run_ceiling(capabilities: Any, scratch_dir: Any) -> WorkRunCeiling:
-    """THE seam for work runs: a duty's capability list and scratch folder in,
-    its allowed tools, deny list and per-call check out.
+def work_capabilities(capabilities: Any) -> frozenset:
+    """The ONE check of a duty's capability list, used when the duty is created
+    (``app.core.duty_capabilities.validate``) and again by the ceiling.
 
-    Raises ValueError for anything it cannot vouch for: an unknown capability,
-    a capability list that is not a list of names, mail together with
-    ``web.fetch``, or a scratch folder that is not an absolute path.
+    Raises ValueError for an unknown capability, a capability list that is not
+    a list of names, or mail together with ``web.fetch``.
     """
     if not isinstance(capabilities, (list, tuple)) or not all(
         isinstance(capability, str) for capability in capabilities
@@ -1258,12 +1257,27 @@ def work_run_ceiling(capabilities: Any, scratch_dir: Any) -> WorkRunCeiling:
         raise ValueError("Duty capabilities must be a list of capability names")
     unknown = sorted(set(capabilities) - set(WORK_CAPABILITY_TOOLS))
     if unknown:
-        raise ValueError(f"Unknown duty capability: {', '.join(unknown)}")
+        raise ValueError(
+            f"Unknown duty capability: {', '.join(unknown)}."
+            f" Use {', '.join(WORK_CAPABILITY_TOOLS)}."
+        )
     granted = frozenset(capabilities)
     if granted & set(WORK_MAIL_ACTIONS) and granted & WORK_MAIL_EXCLUDES:
         raise ValueError(
             "A duty that reads or drafts mail cannot also fetch web pages (web.fetch)"
         )
+    return granted
+
+
+def work_run_ceiling(capabilities: Any, scratch_dir: Any) -> WorkRunCeiling:
+    """THE seam for work runs: a duty's capability list and scratch folder in,
+    its allowed tools, deny list and per-call check out.
+
+    Raises ValueError for anything it cannot vouch for: anything
+    :func:`work_capabilities` refuses, or a scratch folder that is not an
+    absolute path.
+    """
+    granted = work_capabilities(capabilities)
     if not isinstance(scratch_dir, (str, Path)) or not str(scratch_dir):
         raise ValueError("A work run needs its scratch folder")
     scratch = Path(scratch_dir)

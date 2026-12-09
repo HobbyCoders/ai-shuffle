@@ -1,17 +1,20 @@
-"""What a ``work`` duty's background run may do, named by what it allows.
+"""The plain words for a ``work`` duty's capabilities, for the owner's sentence.
 
-Names never mention a connector's action ids, so the mail connector can be
-swapped without renaming stored duties. This module is the one copy of the
-vocabulary: the duty creation path validates against it and the permission
-ceiling maps each name to tools.
+The vocabulary itself, and the rule that mail may not be combined with
+``web.fetch``, live in ONE place: ``app.core.session_modes``
+(``WORK_CAPABILITY_TOOLS`` and ``work_capabilities``), where the work-run
+ceiling enforces them. This module only validates through that check and
+words each name; a test keeps the two key sets equal.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+from app.core.session_modes import WORK_CAPABILITY_TOOLS, work_capabilities
+
 # Name -> the plain words the owner's confirmation sentence uses.
-CAPABILITIES: dict[str, str] = {
+WORDS: dict[str, str] = {
     "files": "use files in its own scratch folder",
     "web.search": "search the web",
     "web.fetch": "fetch web pages",
@@ -22,30 +25,20 @@ CAPABILITIES: dict[str, str] = {
     "mail.draft": "write drafts",
 }
 
-MAIL = frozenset({"mail.read", "mail.draft"})
-# A fetched URL can carry mail text out of the run.
-MAIL_WITH_FETCH = "A duty that reads or drafts mail cannot also fetch web pages"
+# The names, in the ceiling's order.
+CAPABILITIES: tuple[str, ...] = tuple(WORK_CAPABILITY_TOOLS)
 
 
 def validate(names: Any) -> list[str]:
-    """The sorted, de-duplicated capability list, or ValueError in plain words."""
-    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
-        raise ValueError("capabilities must be a list of names")
-    unknown = sorted(set(names) - set(CAPABILITIES))
-    if unknown:
-        raise ValueError(
-            "Unknown capabilities: " + ", ".join(unknown)
-            + ". Use " + ", ".join(CAPABILITIES) + "."
-        )
-    chosen = set(names)
-    if chosen & MAIL and "web.fetch" in chosen:
-        raise ValueError(MAIL_WITH_FETCH)
-    return sorted(chosen)
+    """The sorted, de-duplicated capability list, or the ceiling's ValueError."""
+    if not isinstance(names, list):
+        raise ValueError("Duty capabilities must be a list of capability names")
+    return sorted(work_capabilities(names))
 
 
 def describe(names: list[str]) -> str:
     """'read mail and write drafts' for the confirmation sentence."""
-    words = [CAPABILITIES[name] for name in CAPABILITIES if name in names]
+    words = [WORDS.get(name, name) for name in CAPABILITIES if name in names]
     if not words:
         return ""
     if len(words) == 1:
