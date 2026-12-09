@@ -134,7 +134,7 @@ async def test_retirement_preserves_real_writer_recall_and_both_session_lists(mo
     from fluid.messages import Message, Text
     from fluid.store.base import SessionNode
     from app.core.provider import fluid_pg_store as recall
-    from app.core.pg_session_store import PgSessionStore
+    from app.core.pg_session_store import _backfill_entries_sync
     from app.db import database, schema_postgres, session_events
 
     monkeypatch.setattr(recall, "_my_device_id", lambda: "test-local")
@@ -157,8 +157,8 @@ async def test_retirement_preserves_real_writer_recall_and_both_session_lists(mo
     # These must never become visible session-list matches.
     await store.append(sid, SessionNode(node_id="system", parent_id="two",
                                       message=Message("system", [Text("systemonlyneedle")])))
-    await PgSessionStore().append({"project_key": "retire", "session_id": "retire-sdk-sdk"},
-                                 [{"type": "user", "message": {"content": "needlealpha needlebeta 50%_done 東京"}}])
+    _backfill_entries_sync({"project_key": "retire", "session_id": "retire-sdk-sdk"},
+                           [{"type": "user", "message": {"content": "needlealpha needlebeta 50%_done 東京"}}])
     session_events.append_events("retire-remote", [
         {"type": "message.user", "payload": {"content": "needlealpha needlebeta 50%_done 東京"}},
     ])

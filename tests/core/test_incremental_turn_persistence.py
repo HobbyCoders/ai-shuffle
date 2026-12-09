@@ -38,8 +38,7 @@ of app logic under test):
   session_store_entries (project_key, session_id, subpath, entry)`` the real
   ``PgSessionStore._append_sync`` issues. The real ``_append_sync`` body can't
   run on the shim (psycopg2 ``Json`` params, ``FOR UPDATE``, ``EXTRACT(EPOCH
-  FROM NOW())``); real-PG write↔read parity is covered by the ALLOW_REAL_PG
-  conformance suite in tests/core/test_pg_session_store.py.
+  FROM NOW())``).
 - ``_load_entries_by_session_id_sync`` returns JSON strings under the shim
   (psycopg2 auto-decodes JSONB; sqlite doesn't) — the ``store_read`` fixture
   wraps the REAL function with a json.loads decode.

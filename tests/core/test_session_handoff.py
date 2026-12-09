@@ -291,7 +291,7 @@ async def test_owner_move_is_queued_while_running_and_runs_when_the_turn_ends():
 async def test_agent_move_starts_after_turn_finalization_without_more_input(draining, linger_run, monkeypatch, caplog):
     """Drive the durable turn state and real finalizer, not a fake idle flag."""
     import logging
-    from app.core import turn_finalize, session_pr_state, pg_session_store, streaming_status
+    from app.core import turn_finalize, session_pr_state, streaming_status
     from app.db import turns, runs
 
     _chat()
@@ -315,7 +315,6 @@ async def test_agent_move_starts_after_turn_finalization_without_more_input(drai
     monkeypatch.setattr(sh, "POLL_S", 0.01)
     monkeypatch.setattr(turn_finalize, "_write_parked_task_kind", AsyncMock())
     monkeypatch.setattr(session_pr_state, "schedule_session_pr_reconcile", lambda *a, **kw: None)
-    monkeypatch.setattr(pg_session_store, "flush_summary_folds", lambda *a: None)
     move = AsyncMock()
     with patch.object(sh, "_record", AsyncMock()), \
             patch.object(sh, "_open_prompt", return_value=False), \

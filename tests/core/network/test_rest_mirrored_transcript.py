@@ -279,12 +279,12 @@ def _populate_local_store(monkeypatch, suffix, text=None, entries=None):
     database.update_session("remote-chat", sdk_session_id=sdk_id)
     monkeypatch.setattr("app.core.message_resolver.resolve_working_dir", lambda session: "/missing")
     monkeypatch.setattr("app.core.provider.fluid_transcript.is_fluid_session", lambda sid: False)
-    asyncio.run(pss.PgSessionStore().append(
+    pss._backfill_entries_sync(
         {"project_key": "-missing", "session_id": sdk_id},
         entries or [{"type": "assistant", "uuid": "store-reply", "message": {
             "role": "assistant", "content": [{"type": "text", "text": text}],
         }}],
-    ))
+    )
 
 
 def _store_turn(prompt, reply, timestamp):

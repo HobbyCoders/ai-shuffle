@@ -185,9 +185,6 @@ async def test_turn_end_runs_the_resync_before_the_pr_reconcile(monkeypatch):
     monkeypatch.setattr(
         "app.db.database.set_session_parked_task_kind", lambda *a, **kw: None
     )
-    monkeypatch.setattr(
-        "app.core.pg_session_store.flush_summary_folds", lambda *a, **kw: None
-    )
 
     await turn_finalize.persist_turn_end_state("s-1")
     # The reconcile is fire-and-forget; let its task run.
@@ -217,7 +214,7 @@ async def test_a_failing_resync_never_breaks_turn_teardown(monkeypatch):
         "app.db.database.set_session_parked_task_kind", lambda *a, **kw: None
     )
     monkeypatch.setattr(
-        "app.core.pg_session_store.flush_summary_folds",
+        "app.core.session_handoff.schedule",
         lambda sid: flushed.append(sid),
     )
 
@@ -227,12 +224,11 @@ async def test_a_failing_resync_never_breaks_turn_teardown(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_checkout_refusal_does_not_adopt_a_different_head(scene, monkeypatch):
-    from app.core import pg_session_store, session_pr_state
+    from app.core import session_pr_state
 
     _git(scene["worktree"], "checkout", "-b", "fix/unrelated-task")
     before = checkouts_db.list_checkouts(scene["project"]["id"])
     monkeypatch.setattr(session_pr_state, "schedule_session_pr_reconcile", lambda *a, **kw: None)
-    monkeypatch.setattr(pg_session_store, "flush_summary_folds", lambda sid: None)
 
     await turn_finalize.persist_turn_end_state(scene["session_id"], resync_branch=False)
 

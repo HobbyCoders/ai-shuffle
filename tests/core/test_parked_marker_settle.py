@@ -302,9 +302,9 @@ async def test_a_held_idle_clear_cannot_undo_a_later_park(mock_db, test_db):
         "app.core.turn_finalize.close_park_work_time", new=held_close,
     ), patch("app.core.sync_engine.sync_engine") as sync, patch(
         "app.core.session_pr_state.schedule_session_pr_reconcile",
-    ), patch("app.core.session_handoff.schedule"), patch("app.core.pg_session_store.flush_summary_folds"):
+    ), patch("app.core.session_handoff.schedule"):
         sync.broadcast_user_session_updated = AsyncMock(side_effect=broadcast)
-        clear = asyncio.create_task(clear_parked_marker_if_idle(session_id))
+        clear =asyncio.create_task(clear_parked_marker_if_idle(session_id))
         try:
             await asyncio.wait_for(entered.wait(), 5)
             registry.get_parking_background_work.return_value = [{"id": "new-agent", "kind": "agent"}]
@@ -358,9 +358,9 @@ async def test_a_held_ownerless_turn_end_write_cannot_undo_a_later_one(mock_db, 
         database, "set_session_parked_task_kind", side_effect=write,
     ), patch("app.core.sync_engine.sync_engine") as sync, patch(
         "app.core.session_pr_state.schedule_session_pr_reconcile",
-    ), patch("app.core.session_handoff.schedule"), patch("app.core.pg_session_store.flush_summary_folds"):
+    ), patch("app.core.session_handoff.schedule"):
         sync.broadcast_user_session_updated = AsyncMock(side_effect=broadcast)
-        stale = asyncio.create_task(turn_finalize.persist_turn_end_state(session_id, resync_branch=False))
+        stale =asyncio.create_task(turn_finalize.persist_turn_end_state(session_id, resync_branch=False))
         try:
             assert await asyncio.to_thread(held.wait, 5)
             registry.get_parking_background_work.return_value = (
