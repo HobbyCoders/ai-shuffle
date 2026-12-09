@@ -8,10 +8,6 @@
  *  - a single ⋮ toggle renders with the given accessible name + aria-expanded
  *  - tapping the toggle calls onToggle AND stops propagation, so the row-level
  *    click (open the item) never also fires
- *  - an optional `persistent` action renders in its own slot OUTSIDE the
- *    collapsing tray (so it stays visible on touch/narrow) — asserted here by
- *    DOM placement, since jsdom doesn't evaluate the media query that does the
- *    collapsing; the placement is what guarantees the behavior in both modes.
  */
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/svelte';
@@ -23,11 +19,6 @@ const actions = createRawSnippet(() => ({
 	render: () => `<span><button title="Rename">R</button><button title="Delete">D</button></span>`
 }));
 
-// A snippet for the always-visible persistent slot.
-const persistentAction = createRawSnippet(() => ({
-	render: () => `<button title="Complete">C</button>`
-}));
-
 describe('RowActionMenu', () => {
 	it('calls onToggle and stops the click from bubbling to the row', async () => {
 		const onToggle = vi.fn();
@@ -35,35 +26,16 @@ describe('RowActionMenu', () => {
 		const rowClick = vi.fn();
 		document.body.addEventListener('click', rowClick);
 		try {
-			render(RowActionMenu, {
+			const { container } = render(RowActionMenu, {
 				props: { open: false, onToggle, label: 'Session actions', children: actions }
 			});
+			// The caller's actions live in the tray, so they collapse with it on touch.
+			expect(container.querySelector('.ram-tray [title="Rename"]')).toBeTruthy();
 			await fireEvent.click(screen.getByRole('button', { name: 'Session actions' }));
 			expect(onToggle).toHaveBeenCalledTimes(1);
 			expect(rowClick).not.toHaveBeenCalled();
 		} finally {
 			document.body.removeEventListener('click', rowClick);
 		}
-	});
-
-	it('renders persistent content in its own slot OUTSIDE the collapsing tray', () => {
-		const { container } = render(RowActionMenu, {
-			props: {
-				open: false,
-				onToggle: vi.fn(),
-				label: 'Session actions',
-				children: actions,
-				persistent: persistentAction
-			}
-		});
-		const complete = screen.getByTitle('Complete');
-		expect(complete).toBeTruthy();
-		// It lives in .ram-persistent, which is a sibling of the tray, NOT inside it —
-		// that placement is what keeps it visible while .ram-tray collapses on mobile.
-		expect(complete.closest('.ram-persistent')).toBeTruthy();
-		expect(complete.closest('.ram-tray')).toBeNull();
-		// The tray still holds only the caller's children.
-		expect(container.querySelector('.ram-tray [title="Rename"]')).toBeTruthy();
-		expect(container.querySelector('.ram-persistent [title="Rename"]')).toBeNull();
 	});
 });

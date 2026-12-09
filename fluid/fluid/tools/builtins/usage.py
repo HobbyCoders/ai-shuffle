@@ -197,7 +197,38 @@ def _freshness(fetched_at: Any, *, available: bool = True) -> str:
         return "unknown"
 
 
+def _reader_window(window: dict[str, Any]) -> dict[str, Any]:
+    """A window as the tool returns it. ``remaining_percent`` repeated
+    ``left_percent`` and ``source`` repeated what the containing row says
+    (top-level and account windows: the Claude subscription; provider
+    windows: that provider's snapshot)."""
+    return {k: v for k, v in window.items()
+            if v is not None and k not in ("remaining_percent", "source")}
+
+
+def _reader_row(row: dict[str, Any]) -> dict[str, Any]:
+    """An account or provider row without null fields, its constant
+    ``source`` label, or a ``status`` that only repeats ``freshness``."""
+    out = {k: v for k, v in row.items() if v is not None and k != "source"}
+    if out.get("status") == out.get("freshness"):
+        out.pop("status", None)
+    if isinstance(out.get("windows"), list):
+        out["windows"] = [_reader_window(w) for w in out["windows"] if isinstance(w, dict)]
+    return out
+
+
 def _payload(raw: Any) -> dict[str, Any]:
+    """The GetUsage result: every reading, without repeated labels or nulls."""
+    full = _full_payload(raw)
+    return {
+        **full,
+        "windows": [_reader_window(w) for w in full["windows"]],
+        "accounts": [_reader_row(a) for a in full["accounts"]],
+        "providers": [_reader_row(p) for p in full["providers"]],
+    }
+
+
+def _full_payload(raw: Any) -> dict[str, Any]:
     if hasattr(raw, "model_dump"):
         raw = raw.model_dump(mode="json")
     if not isinstance(raw, dict):

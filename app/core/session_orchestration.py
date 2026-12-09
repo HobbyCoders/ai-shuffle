@@ -127,12 +127,11 @@ def _list_entry(row):
 
 #: What ``run_state`` says, for the tool note: an agent asked about a "stuck"
 #: chat needs to know whether it is running, waiting or done before it digs.
+#: The states themselves are explained in the ListSessions description, which
+#: the caller already holds; the note adds only what it does not say.
 RUN_STATE_NOTE = (
-    "run_state is sampled now by the worker that runs the chat: working (a turn is running or queued), "
-    "parked (waiting on its background work or a scheduled wake), permission (waiting for the owner to "
-    "approve a tool), question (waiting for the owner's answer), idle (nothing running), failed (idle, "
-    "and its latest turn failed), unknown (not reported). An entry with run_state_source='last published' "
-    "shows the state its worker last shared instead, which goes stale while that worker is offline. "
+    "run_state is sampled now by the worker that runs the chat (working includes a queued turn; "
+    "failed is idle after a failed turn; unknown is not reported). "
     "Open one with SessionView; owner chats can read its worker's log with "
     "GetAppLogs(worker=..., search=<session id>).")
 
@@ -2933,6 +2932,27 @@ async def handle_forwarded_report(body, from_device):
     return {"delivered": False, "retry": True, "outcome": outcome}
 
 
+_FRACTIONAL_SECONDS = re.compile(r"(T\d\d:\d\d:\d\d)\.\d+")
+
+
+def _listing_text(result):
+    """ListSessions' model-facing text: the listing without null fields,
+    sub-second timestamps or JSON padding. A 100-chat page was ~37k chars.
+    The structured ``ui`` copy keeps the full rows."""
+    def slim(entry):
+        out = {}
+        for key, value in entry.items():
+            if value is None:
+                continue
+            if key in ("updated_at", "snoozed_until") and isinstance(value, str):
+                value = _FRACTIONAL_SECONDS.sub(r"\1", value, count=1)
+            out[key] = value
+        return out
+    slimmed = {**result, "sessions": [slim(e) if isinstance(e, dict) else e
+                                      for e in result.get("sessions") or ()]}
+    return json.dumps(slimmed, separators=(",", ":"))
+
+
 def make_handler(supplier):
     async def handle(action, data, ctx):
         from app.core import turn_scheduler
@@ -2943,6 +2963,7 @@ def make_handler(supplier):
             sender_id = supplier()
             if action == "list":
                 result = await list_everywhere(sender_id, data)
+                return ToolOutcome(text=_listing_text(result), ui=result)
             elif action in ("settle", "unsettle", "archive"):
                 from app.core.session_management import manage
                 result = await manage(sender_id, data, action)

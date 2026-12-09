@@ -7,18 +7,15 @@
 	 */
 	interface Props {
 		notes: string[];
-		/** Override the default expand state (expanded, so the scratchpad is readable). */
-		initialExpanded?: boolean;
 	}
 
-	let { notes, initialExpanded = true }: Props = $props();
+	let { notes }: Props = $props();
 
 	let userToggled = $state(false);
 	let userExpandedChoice = $state(false);
 
-	const isExpanded = $derived(
-		userToggled ? userExpandedChoice : initialExpanded
-	);
+	// Expanded by default, so the scratchpad is readable.
+	const isExpanded = $derived(userToggled ? userExpandedChoice : true);
 
 	function toggleExpanded() {
 		const next = !isExpanded;
