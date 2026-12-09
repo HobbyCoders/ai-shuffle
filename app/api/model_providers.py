@@ -1852,6 +1852,15 @@ _GROK_RESET = _ResetSpec(
 )
 
 
+# The routes call these by name (tests replace them per provider).
+async def _codex_reset_request_with_refresh(provider_id: str, request_call):
+    return await _reset_request_with_refresh(provider_id, _CODEX_RESET, request_call)
+
+
+async def _grok_reset_request_with_refresh(provider_id: str, request_call):
+    return await _reset_request_with_refresh(provider_id, _GROK_RESET, request_call)
+
+
 @router.get(
     "/{provider_id}/codex/rate-limit-reset-credits",
     response_model=CodexResetCreditsResponse,
@@ -1866,7 +1875,7 @@ async def codex_rate_limit_reset_credits(
             access_token, account_id, client=client
         )
 
-    return await _reset_request_with_refresh(provider_id, _CODEX_RESET, _request)
+    return await _codex_reset_request_with_refresh(provider_id, _request)
 
 
 @router.post(
@@ -1889,7 +1898,7 @@ async def codex_consume_rate_limit_reset_credit(
             client=client,
         )
 
-    result = await _reset_request_with_refresh(provider_id, _CODEX_RESET, _request)
+    result = await _codex_reset_request_with_refresh(provider_id, _request)
     # Show the exhausted window the reset refilled as refilled now, not after
     # the next reading.
     from app.core.provider_usage import note_banked_reset
@@ -1912,7 +1921,7 @@ async def grok_rate_limit_reset_credits(
             access_token, client=client
         )
 
-    return await _reset_request_with_refresh(provider_id, _GROK_RESET, _request)
+    return await _grok_reset_request_with_refresh(provider_id, _request)
 
 
 @router.post(
@@ -1934,7 +1943,7 @@ async def grok_consume_rate_limit_reset_credit(
             client=client,
         )
 
-    result = await _reset_request_with_refresh(provider_id, _GROK_RESET, _request)
+    result = await _grok_reset_request_with_refresh(provider_id, _request)
     # Show the exhausted window the reset refilled as refilled now, not after
     # the next reading.
     from app.core.provider_usage import note_banked_reset
