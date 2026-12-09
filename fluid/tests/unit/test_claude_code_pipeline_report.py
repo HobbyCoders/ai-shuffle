@@ -137,8 +137,6 @@ EXTRA = [
                  id="cli-joint-in-command"),
 ]
 
-TABLE_COMMANDS = {param.values[0] for param in TABLE}
-
 # Commands Python's ``_plain`` passes and the CLI's bash gate refuses (it may
 # refuse more, never less): under the CLI's line they run exactly as today.
 CLI_REFUSES = {

@@ -41,7 +41,6 @@ def _find_bash() -> str | None:
 
 
 BASH = _find_bash()
-DASH = None if IS_WINDOWS else shutil.which("dash")
 pytestmark = pytest.mark.skipif(
     BASH is None, reason="needs bash (on Windows, Git Bash; the WSL launcher does not count)"
 )

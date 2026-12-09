@@ -1,7 +1,6 @@
 """The runtime must use the installed revision, not hash/name ordering."""
 
 import json
-from pathlib import Path
 
 import pytest
 
