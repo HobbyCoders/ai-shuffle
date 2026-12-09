@@ -14,8 +14,8 @@ Cross-install cache-staleness bug (a recurring "rewind still broken" symptom):
 Fix: stamp each store cache entry with a cheap ``(count, max_id)`` store version
 captured at parse time and re-validate it on read. ``session_store_entries`` is
 an append-only log, so the pair changes on ANY insert (a new turn) or delete (a
-rewind) — including a rewind on a DIFFERENT install. On mismatch (or an
-unstamped legacy entry) the cache entry is dropped and a fresh parse is served.
+rewind) — including a rewind on a DIFFERENT install. On mismatch the cache
+entry is dropped and a fresh parse is served.
 
 The DB layer is mocked via an injected ``store_version_loader`` — there is no
 live Postgres in this env (the same approach neighboring store tests use).
@@ -110,11 +110,6 @@ def test_store_version_change_drops_stale_cache_and_reparses():
 
 # ---------------------------------------------------------------------------
 # (2) unchanged version -> cached entry served WITHOUT a full re-parse
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# (3) pre-change unstamped legacy entry -> treated stale
 # ---------------------------------------------------------------------------
 
 

@@ -251,9 +251,7 @@ def parse_session_history_via_store(
     ``(messages, usage_data)`` shape as ``parse_session_history``.
 
     ``use_cache=False`` forces a fresh parse straight from the store entries,
-    bypassing ``_store_parse_cache``. Used by the post-turn reseed to obtain an
-    authoritative, ``uuid``-bearing transcript (the in-memory live-store
-    messages carry no JSONL uuid, which breaks rewind anchoring).
+    bypassing ``_store_parse_cache``.
     ``heal_from_jsonl=False`` skips the store-miss JSONL backfill.
     """
     from app.core.pg_session_store import (
