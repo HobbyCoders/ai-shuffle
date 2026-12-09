@@ -1,5 +1,6 @@
 /*
- * UI flight recorder. Dependency-free; inject into any page (addInitScript,
+ * UI flight recorder. Dependency-free once recorderSource() in driver.js has
+ * spliced analyze.js in; inject that string into any page (addInitScript,
  * page.evaluate, browser_eval). Installs window.__flightRecorder:
  *
  *   start(opts)  begin recording            -> { ok, id, startedAt }
@@ -29,7 +30,7 @@
   var existing = root.__flightRecorder;
   if (existing && typeof existing.version === 'number' && existing.version >= VERSION) return;
 
-  /* @generated-begin analyze.js: do not edit here; edit analyze.js and run `node browser-mcp/scripts/sync-recorder.mjs` */
+  /* @generated-begin analyze.js: recorderSource() in driver.js splices analyze.js in here */
   /* @generated-end analyze.js */
 
   var KEY_PREFIX = '__flightRecorder:';

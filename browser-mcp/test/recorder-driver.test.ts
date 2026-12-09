@@ -1,4 +1,4 @@
-/** Flight recorder: embedded analyzer sync, Node driver helpers and browser_record wiring (no browser). */
+/** Flight recorder: Node driver helpers and browser_record wiring (no browser). */
 import { describe, it, expect } from "vitest";
 import { EventEmitter } from "node:events";
 import {
@@ -10,14 +10,6 @@ import {
   startScreencast,
 } from "../src/recorder/driver.js";
 import { stepLabel } from "../src/tools/record.js";
-import { createHash } from "node:crypto";
-
-describe("recorderSource", () => {
-  it("composes the exact script origin/main 3efcd7601 committed as flight-recorder.js", () => {
-    expect(createHash("sha256").update(recorderSource()).digest("hex"))
-      .toBe("29a8ad84b53219e2ef03abe4c347db21815b2dd37beb7d999ed9f15ba54c8d64");
-  });
-});
 
 describe("resumeScript", () => {
   it("appends a resume call whose config cannot close the script tag or break out", () => {

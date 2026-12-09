@@ -19,11 +19,9 @@
 // remounts are judged inside one step, so a test that deliberately goes
 // A -> B -> A with a mark at each action is not flagged.
 //
-// This file is also embedded verbatim (minus `export`) in flight-recorder.js
-// so the page can analyze itself. After editing it run
-//   node browser-mcp/scripts/sync-recorder.mjs
-// (a browser-mcp test fails until the embedded copy matches). Keep it free of
-// imports and of top-level statements other than declarations.
+// recorderSource() in driver.js also splices this file (minus `export`) into
+// flight-recorder.js so the page can analyze itself. Keep it free of imports
+// and of top-level statements other than declarations.
 
 export const ANALYZER_VERSION = 1;
 

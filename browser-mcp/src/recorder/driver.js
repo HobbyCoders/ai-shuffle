@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 const RECORDER_PATH =fileURLToPath(new URL('./flight-recorder.js', import.meta.url));
 const ANALYZE_PATH = fileURLToPath(new URL('./analyze.js', import.meta.url));
-const BEGIN = '  /* @generated-begin analyze.js: do not edit here; edit analyze.js and run `node browser-mcp/scripts/sync-recorder.mjs` */';
+const BEGIN = '  /* @generated-begin analyze.js: recorderSource() in driver.js splices analyze.js in here */';
 const END = '  /* @generated-end analyze.js */';
 
 /** analyze.js as a classic-script block: `var ANALYZER = (function () { ... })();`. */
