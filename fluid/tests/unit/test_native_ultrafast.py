@@ -20,7 +20,7 @@ from fluid.providers.openai_responses.client import OpenAIResponsesClient
 from fluid.store.base import MemoryStore
 from fluid.tools.registry import ToolRegistry
 from tests.unit.test_gemini_provider import _load_fake_server
-from tests.unit.test_gemini_provider import server  # noqa: F401  (pytest fixture)
+from tests.unit.test_gemini_provider import server as server  # pytest fixture
 
 
 fps = _load_fake_server()

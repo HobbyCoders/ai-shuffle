@@ -23,7 +23,7 @@ from fluid.codemode import SubprocessKernel
 from fluid.codemode.kernel import HostReply
 from fluid.codemode.projection import stub_source
 from fluid.tools.builtins.grep import SPEC as GREP_SPEC
-from tests.unit.test_codemode_error_hints import kernel  # noqa: F401  (pytest fixture)
+from tests.unit.test_codemode_error_hints import kernel as kernel  # pytest fixture
 
 
 async def _no_tools(name: str, kwargs: dict) -> HostReply:

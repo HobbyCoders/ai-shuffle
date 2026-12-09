@@ -32,7 +32,7 @@ from fluid.store.base import MemoryStore
 from fluid.tools.inproc import create_inproc_server, tool
 from fluid.tools.registry import ToolRegistry
 from tests.unit.test_gemini_provider import _load_fake_server
-from tests.unit.test_gemini_provider import server  # noqa: F401  (pytest fixture)
+from tests.unit.test_gemini_provider import server as server  # pytest fixture
 
 
 fps = _load_fake_server()

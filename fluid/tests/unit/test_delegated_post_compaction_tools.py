@@ -27,7 +27,7 @@ from fluid.tools.builtins import history_expand, history_search, plan
 from fluid.tools.registry import ToolRegistry
 from tests.unit.test_claude_mod_kept_tool_group import ScriptedProvider, _phase, _results
 from tests.unit.test_claude_mod_kept_tool_group import call
-from tests.unit.test_claude_mod_kept_tool_group import stock_cli  # noqa: F401  (pytest fixture)
+from tests.unit.test_claude_mod_kept_tool_group import stock_cli as stock_cli  # pytest fixture
 
 ALWAYS_LOADED = {"HistoryExpand", "HistorySearch"}
 PLAN = "mcp__fluid_bundled__Plan"
