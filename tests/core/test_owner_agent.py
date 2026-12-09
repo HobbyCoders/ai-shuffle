@@ -154,8 +154,10 @@ async def test_display_copy_is_published_as_a_shared_device_setting(
     assert published == [{
         "id": agent["id"], "name": "Agent",
         "conversation_session_id": agent["conversation_session_id"],
-        "home_device_id": agent["home_device_id"], "status": "idle", "waiting_count": 1,
+        "home_device_id": agent["home_device_id"], "created_at": agent["created_at"],
+        "status": "idle", "waiting_count": 1,
     }]
+    assert agent["created_at"]
     assert owner_agent.cached_entries() == [dict(published[0], placement_device_id="dev_home")]
 
 
@@ -313,7 +315,8 @@ def two_workers(test_db: Any, monkeypatch: MonkeyPatch) -> Iterator[Any]:
     remote.row_factory = sqlite3.Row
     test_db.backup(remote)
     shims = {"DesktopWorker": ShimConnection(test_db), "ServerWorker": ShimConnection(remote)}
-    devices = {"DesktopWorker": "dev_desktop", "ServerWorker": "dev_server"}
+    devices = {"DesktopWorker": "dev_desktop", "ServerWorker": "dev_server",
+               "AtticWorker": "dev_attic"}
     current = ["DesktopWorker"]
     monkeypatch.setattr(settings, "instance_id", current[0])
     monkeypatch.setattr(base, "get_connection", lambda: shims[current[0]])
@@ -336,12 +339,17 @@ def two_workers(test_db: Any, monkeypatch: MonkeyPatch) -> Iterator[Any]:
     # Workers that are offline, or still on a version without the agent.
     on.offline = set()  # type: ignore[attr-defined]
     on.older = set()  # type: ignore[attr-defined]
+    # The account's members, in directory order (AtticWorker has no database:
+    # only list it offline).
+    on.roster = ["DesktopWorker", "ServerWorker"]  # type: ignore[attr-defined]
+    platforms = {"DesktopWorker": "windows", "ServerWorker": "linux", "AtticWorker": "windows"}
 
     def directory() -> dict[str, Any]:
+        names = on.roster if current[0] in on.roster else [current[0]]
         return {"runners": [
             dict(id=devices[name], online=name not in on.offline, is_self=name == current[0],
-                 legacy_instance_id=name, platform=platform, capabilities={}, device_name=name)
-            for name, platform in [("DesktopWorker", "windows"), ("ServerWorker", "linux")]
+                 legacy_instance_id=name, platform=platforms[name], capabilities={}, device_name=name)
+            for name in names
         ]}
 
     async def rpc(device_id: str, action: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -453,6 +461,119 @@ async def test_an_older_home_worker_is_reported_as_needing_an_update(two_workers
     with pytest.raises(ValueError, match="ServerWorker needs an AI Shuffle update"):
         await owner_agent.ensure()
     assert _agent_rows() == 0
+
+
+def _set_created(agent_id: str, value: str) -> None:
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE owner_agents SET created_at=%s WHERE id=%s", (value, agent_id))
+
+
+def _sync_directories(on: Any) -> None:
+    """One round of settings sync for the agent display copies."""
+    values = {}
+    for name, device in (("DesktopWorker", "dev_desktop"), ("ServerWorker", "dev_server")):
+        with on(name):
+            owner_agent.publish()
+            values[device] = database.get_system_setting(owner_agent.DIRECTORY_PREFIX + device)
+    for name in ("DesktopWorker", "ServerWorker"):
+        with on(name):
+            for device, value in values.items():
+                if value is not None:
+                    database.set_system_setting(owner_agent.DIRECTORY_PREFIX + device, value)
+
+
+@pytest.mark.asyncio
+async def test_paired_workers_with_an_agent_each_agree_on_the_earliest(two_workers: Any) -> None:
+    # S1: two standalone workers each made an agent, then were paired. The
+    # earliest stored created_at is active everywhere; the other is set aside.
+    two_workers.roster = []
+    desktop = await owner_agent.ensure_here()
+    with two_workers("ServerWorker"):
+        server = await owner_agent.ensure_here()
+        _set_created(server["id"], "2026-01-01 08:00:00")
+    _set_created(desktop["id"], "2026-01-02 08:00:00")
+    two_workers.roster = ["DesktopWorker", "ServerWorker"]
+    _sync_directories(two_workers)
+    _sync_directories(two_workers)
+    for worker in ("DesktopWorker", "ServerWorker"):
+        with two_workers(worker):
+            assert (await owner_agent.read())["id"] == server["id"], worker
+            assert (await owner_agent.ensure())["id"] == server["id"], worker
+    # Desktop: its own agent is set aside, not deleted, and not presented.
+    assert database.get_system_setting("agent_directory:dev_desktop") == "[]"
+    kept = owner_agents.get(desktop["id"])
+    assert kept and database.get_session(kept["conversation_session_id"])
+    _no_quiet(desktop["id"])
+    post_id = agent_poster.enqueue_post(desktop["id"], "Stays in the outbox")
+    assert await agent_poster.run_once() == 0
+    assert agent_posts.get(post_id)["status"] == "pending"
+    assert not _events(kept["conversation_session_id"])
+    owner_agent.refuse_move(kept["conversation_session_id"])  # An ordinary chat now.
+    with pytest.raises(ValueError, match="agent's conversation"):
+        owner_agent.refuse_move(server["conversation_session_id"])
+    # The server leaves the account: the desktop's agent is active again.
+    two_workers.roster = ["DesktopWorker"]
+    assert (await owner_agent.read())["id"] == desktop["id"]
+    assert await agent_poster.run_once() == 1
+
+
+def test_the_active_agent_rule_compares_stored_values_only() -> None:
+    dated = {"id": "b", "created_at": "2026-01-01T09:00:00+01:00"}
+    same_moment = {"id": "a", "created_at": "2026-01-01 08:00:00"}
+    undated = {"id": "0", "created_at": None}
+    later = {"id": "0", "created_at": "2026-01-02T00:00:00+00:00"}
+    # Same instant in two spellings: the smaller id wins. No created_at ranks last.
+    assert owner_agent.earliest([dated, undated, later, same_moment]) is same_moment
+    assert owner_agent.earliest([undated, later]) is later
+
+
+@pytest.mark.asyncio
+async def test_an_offline_worker_does_not_hide_an_agent_another_worker_holds(
+    two_workers: Any,
+) -> None:
+    # S6: from the desktop, an unrelated worker listed first is offline while
+    # the server holds the agent.
+    with two_workers("ServerWorker"):
+        held = await owner_agent.ensure_here()
+    two_workers.roster = ["AtticWorker", "DesktopWorker", "ServerWorker"]
+    two_workers.offline.add("AtticWorker")
+    got = await owner_agent.ensure()
+    assert got["id"] == held["id"] and got["remote"] is True
+    assert _agent_rows() == 0
+
+
+@pytest.mark.asyncio
+async def test_first_creation_announces_the_new_chat(
+    agent_env: AsyncMock, monkeypatch: MonkeyPatch,
+) -> None:
+    # S7: the home worker's open sidebar learns about the new conversation.
+    announce = AsyncMock()
+    monkeypatch.setattr(owner_agent, "_broadcast_created", announce)
+    agent = await owner_agent.ensure()
+    announce.assert_awaited_once_with(agent["conversation_session_id"])
+    await owner_agent.ensure()
+    announce.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_crash_before_the_claim_records_its_chat_reuses_that_chat(
+    agent_env: AsyncMock, monkeypatch: MonkeyPatch,
+) -> None:
+    # S8: the chat was saved, then the worker died before the claim recorded it.
+    finish = owner_agents.finish_claim
+
+    def crash(*_args: Any, **_kwargs: Any) -> bool:
+        raise RuntimeError("worker stopped")
+
+    monkeypatch.setattr(owner_agents, "finish_claim", crash)
+    with pytest.raises(RuntimeError):
+        await owner_agent.ensure()
+    monkeypatch.setattr(owner_agents, "finish_claim", finish)
+    agent = await owner_agent.ensure()
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT id FROM sessions")
+        assert [row["id"] for row in c.fetchall()] == [agent["conversation_session_id"]]
 
 
 @pytest.mark.asyncio

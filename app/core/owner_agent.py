@@ -11,7 +11,9 @@ One agent per account: creation asks every worker on the account (control
 action ``owner-agent``, operation ``read``) and refuses while any of them
 cannot answer. Other workers show the agent from the display copy published as
 the shared setting ``agent_directory:<device_id>``; that copy is never taken as
-proof that no agent exists.
+proof that no agent exists. Accounts can still merge later (two standalone
+workers that each made an agent, then paired); then the active-agent rule
+below picks the same agent on every worker.
 """
 
 from __future__ import annotations
@@ -80,9 +82,9 @@ def _profile_id(preferred: str | None) -> str:
     return profiles[0]["id"]
 
 
-def _create_conversation(profile_id: str, name: str) -> str:
+def _create_conversation(profile_id: str, name: str, session_id: str | None = None) -> str:
     """A visible no-project owner chat pinned to this worker."""
-    session_id = str(uuid.uuid4())
+    session_id = session_id or str(uuid.uuid4())
     database.create_session(
         session_id,
         profile_id,
@@ -146,14 +148,23 @@ def _claim(name: str | None) -> dict[str, Any]:
     )
 
 
-def _finish_claim(claim: dict[str, Any]) -> None:
-    """Give a claim its conversation, making it the agent."""
+def claim_conversation_id(claim_id: str) -> str:
+    """The conversation id a claim always gets, so a retry after a crash reuses it."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, "ai-shuffle:owner-agent-conversation:" + claim_id))
+
+
+def _finish_claim(claim: dict[str, Any]) -> bool:
+    """Give a claim its conversation, making it the agent; True when it did."""
     profile_id = _profile_id(claim.get("profile_id"))
-    session_id = _create_conversation(profile_id, claim.get("name") or store.DEFAULT_NAME)
+    session_id = claim_conversation_id(claim["id"])
+    # A crash after the chat was saved but before the claim recorded it left
+    # this exact chat behind: reuse it rather than leave an untracked one.
+    if not database.get_session(session_id):
+        _create_conversation(profile_id, claim.get("name") or store.DEFAULT_NAME, session_id)
     if not store.finish_claim(claim["id"], session_id, profile_id):
-        database.delete_session(session_id)
-        return
+        return False
     logger.info("Created the owner agent %s with conversation %s", claim["id"], session_id)
+    return True
 
 
 def _ready_here() -> tuple[dict[str, Any], bool]:
@@ -165,14 +176,80 @@ def _ready_here() -> tuple[dict[str, Any], bool]:
     return store.get(agent["id"]), created
 
 
+# ---------------------------------------------------------------------------
+# Which agent is active
+# ---------------------------------------------------------------------------
+#
+# Creation checks every worker, but accounts can merge after creation
+# (pairing two standalone workers that each made an agent). Every worker then
+# applies one rule to the finished agents it knows: its own row and the
+# directory entries of workers that are still members. The active agent is the
+# one with the earliest stored ``created_at``, ties to the smaller id. Stored
+# values only, never "now", so a wrong clock cannot make workers disagree. A
+# worker whose own agent is not the active one sets it aside: the row and its
+# chat are kept, but nothing presents, protects or posts to it.
+
+def _stamp(value: Any) -> str | None:
+    """``created_at`` as one comparable UTC string; None when absent or unreadable."""
+    if value in (None, ""):
+        return None
+    if isinstance(value, datetime):
+        moment = value
+    else:
+        try:
+            moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc).isoformat(timespec="microseconds")
+
+
+def _rank(entry: dict[str, Any]) -> tuple[bool, str, str, bool]:
+    # An entry without created_at (an older build) ranks after every dated one.
+    stamp = _stamp(entry.get("created_at"))
+    return (stamp is None, stamp or "", str(entry.get("id") or ""), not entry.get("local"))
+
+
+def earliest(entries: list[dict[str, Any]]) -> dict[str, Any] | None:
+    return min(entries, key=_rank) if entries else None
+
+
+def _member_ids() -> set[str]:
+    from app.network import runners
+
+    return {row["id"] for row in runners.directory()["runners"] if not row.get("is_self")}
+
+
+def active_entry() -> dict[str, Any] | None:
+    """The active agent among those this worker knows; ``local`` marks its own."""
+    candidates = []
+    row = store.get_for_owner()
+    if row:
+        candidates.append({"id": row["id"], "created_at": row.get("created_at"),
+                           "conversation_session_id": row.get("conversation_session_id"),
+                           "local": True})
+    members = _member_ids()
+    candidates.extend(entry for entry in cached_entries()
+                      if entry["placement_device_id"] in members)
+    return earliest(candidates)
+
+
+def local_active() -> dict[str, Any] | None:
+    """This worker's own agent row when it is the active agent, else None."""
+    row = store.get_for_owner()
+    if row is None:
+        return None
+    active = active_entry()
+    return row if active and active.get("local") else None
+
+
 def is_conversation(session_id: str | None) -> bool:
-    """Whether ``session_id`` is the agent's conversation (here or published)."""
+    """Whether ``session_id`` is the active agent's conversation."""
     if not session_id:
         return False
-    agent = store.get_for_owner()
-    if agent and agent.get("conversation_session_id") == session_id:
-        return True
-    return any(entry.get("conversation_session_id") == session_id for entry in cached_entries())
+    active = active_entry()
+    return bool(active) and active.get("conversation_session_id") == session_id
 
 
 def refuse_move(session_id: str | None) -> None:
@@ -214,6 +291,8 @@ def directory_entry(agent: dict[str, Any]) -> dict[str, Any]:
         "name": agent["name"],
         "conversation_session_id": agent.get("conversation_session_id"),
         "home_device_id": agent.get("home_device_id"),
+        # Every worker picks the active agent by this stored value.
+        "created_at": _stamp(agent.get("created_at")),
         "status": status(agent),
         "waiting_count": waiting_count(agent),
     }
@@ -225,9 +304,9 @@ def view(agent: dict[str, Any]) -> dict[str, Any]:
         "id", "name", "profile_id", "conversation_session_id", "home_device_id",
         "quiet_start", "quiet_end", "triage_model", "draft_model", "daily_cap_usd",
     )}
-    for key in ("created_at", "updated_at"):
-        value = agent.get(key)
-        out[key] = value.isoformat() if isinstance(value, datetime) else value
+    out["created_at"] = entry["created_at"]
+    updated = agent.get("updated_at")
+    out["updated_at"] = updated.isoformat() if isinstance(updated, datetime) else updated
     out.update(status=entry["status"], waiting_count=entry["waiting_count"])
     return out
 
@@ -236,7 +315,8 @@ def publish() -> None:
     """Publish this worker's agent display copy as a shared setting.
 
     Dormant without an agent: nothing is written. Like ``watch_directory:``,
-    a standalone worker (no network context) publishes nothing.
+    a standalone worker (no network context) publishes nothing. An agent that
+    is set aside (another worker's is active) publishes an empty list.
     """
     from app.network import engine
 
@@ -246,7 +326,8 @@ def publish() -> None:
     ctx = engine.cached_context()
     if ctx is None:
         return
-    value = json.dumps([directory_entry(agent)], sort_keys=True)
+    entries = [directory_entry(agent)] if local_active() else []
+    value = json.dumps(entries, sort_keys=True)
     key = DIRECTORY_PREFIX + ctx.device_id
     if database.get_system_setting(key) != value:
         database.set_system_setting(key, value)
@@ -269,17 +350,6 @@ def cached_entries() -> list[dict[str, Any]]:
         device = str(row["key"])[len(DIRECTORY_PREFIX):]
         out.extend(dict(item, placement_device_id=device) for item in items if isinstance(item, dict))
     return out
-
-
-def _peer_entry() -> dict[str, Any] | None:
-    """An agent published by another current member of the network."""
-    from app.network import runners
-
-    members = {row["id"] for row in runners.directory()["runners"] if not row["is_self"]}
-    for entry in cached_entries():
-        if entry["placement_device_id"] in members:
-            return entry
-    return None
 
 
 # ---------------------------------------------------------------------------
@@ -317,21 +387,32 @@ def _local_answer() -> dict[str, Any]:
         return {"agent": None, "claiming": False}
     if store.is_claim(row):
         return {"agent": None, "claiming": True}
+    active = active_entry()
+    if active and not active.get("local"):
+        # Ours is set aside: name the agent this worker counts as active.
+        return {"agent": _public(active), "claiming": False}
     return {"agent": view(row), "claiming": False}
 
 
-async def _survey() -> dict[str, Any] | None:
+def _public(entry: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in entry.items() if key != "local"}
+
+
+async def _survey() -> dict[str, Any]:
     """Ask every other worker on the account whether it holds the agent.
 
-    Returns the first worker that holds the agent or a creation claim, as
-    ``{device_id, label, agent, claiming}``, or None when none does. Raises
-    ``ValueError`` naming a worker that cannot answer: creation must not go
-    ahead on a guess. A worker on an older version has no ``owner-agent``
-    action and so cannot hold an agent; its "unknown control action" counts
-    as no agent. The synced directory is display only and is not consulted.
+    Returns ``{agents, claims, failed}``: the agents reported (each with the
+    ``placement_device_id`` that reported it), the labels of workers holding
+    a creation claim, and a refusal message for each worker that could not
+    answer. Every worker is asked even after one fails, so an unrelated
+    offline worker never hides an agent that exists. A worker on an older
+    version has no ``owner-agent`` action and so cannot hold an agent; its
+    "unknown control action" counts as no agent. The synced directory is not
+    proof that no agent exists and is not consulted here.
     """
     from app.network import control, runners
 
+    out: dict[str, Any] = {"agents": [], "claims": [], "failed": []}
     listing = await run_sync(runners.directory)
     for row in listing["runners"]:
         if row.get("is_self"):
@@ -340,64 +421,80 @@ async def _survey() -> dict[str, Any] | None:
         offline = (f"Can't confirm no agent exists yet: {label} is offline. Bring it "
                    "online, or remove it from your account, then try again.")
         if not row.get("online"):
-            raise ValueError(offline)
+            out["failed"].append(offline)
+            continue
         try:
             answer = await control.call(row["id"], CONTROL_ACTION, {"operation": "read"})
         except control.ControlRefused as exc:
-            if exc.unknown_action:
-                continue
-            raise ValueError(f"Can't confirm no agent exists yet: {label} refused the check ({exc})") from exc
-        except control.RunnerUnreachable as exc:
-            raise ValueError(offline) from exc
-        if answer.get("agent") or answer.get("claiming"):
-            return {"device_id": row["id"], "label": label,
-                    "agent": answer.get("agent"), "claiming": bool(answer.get("claiming"))}
-    return None
+            if not exc.unknown_action:
+                out["failed"].append(f"Can't confirm no agent exists yet: {label} refused the check ({exc})")
+            continue
+        except control.RunnerUnreachable:
+            out["failed"].append(offline)
+            continue
+        agent = answer.get("agent")
+        if isinstance(agent, dict):
+            out["agents"].append(dict(agent, placement_device_id=agent.get("placement_device_id") or row["id"]))
+        elif answer.get("claiming"):
+            out["claims"].append({"device_id": row["id"], "label": label})
+    return out
 
 
 async def ensure_here(name: str | None = None) -> dict[str, Any]:
-    """Create the agent on THIS worker, or return the one that exists.
+    """Create the agent on THIS worker, or return the active one.
 
     Creation is claim, then check, then finish: a claim row (no conversation)
     is inserted, every other worker is asked whether it holds the agent or a
-    claim, and only when none does does the claim get its conversation. Of two
-    workers creating at once, at least one sees the other's claim and backs
-    off, so the account never ends with two agents. A claim left by a crash is
-    picked up by the next create here.
+    claim, and only when none does, and every worker answered, does the claim
+    get its conversation. Of two workers creating at once, at least one sees
+    the other's claim and backs off. A claim left by a crash is picked up by
+    the next create here. Agents that meet later (pairing) are settled by the
+    active-agent rule, not here.
     """
+    finished = False
     async with _creation_lock():
         row = await run_sync(store.get_any_for_owner)
         if row is None or store.is_claim(row):
             claim = row or await run_sync(_claim, name)
             try:
-                found = await _survey()
+                survey = await _survey()
             except Exception:
                 await run_sync(store.drop_claim, claim["id"])
                 raise
-            if found:
+            if survey["agents"] or survey["failed"] or survey["claims"]:
                 await run_sync(store.drop_claim, claim["id"])
-                if found["agent"]:
-                    return dict(found["agent"], remote=True)
-                raise ValueError(f"The agent is being created on {found['label']} right now; "
-                                 "try again in a moment")
-            await run_sync(_finish_claim, claim)
+                if survey["agents"]:
+                    return dict(earliest(survey["agents"]), remote=True)
+                if survey["failed"]:
+                    raise ValueError(survey["failed"][0])
+                raise ValueError(f"The agent is being created on {survey['claims'][0]['label']} "
+                                 "right now; try again in a moment")
+            finished = await run_sync(_finish_claim, claim)
+        else:
+            active = await run_sync(active_entry)
+            if active and not active.get("local"):
+                return dict(_public(active), remote=True)
         agent, created = await run_sync(_ready_here)
-    if created:
+    if created or finished:
+        # After the claim's transaction committed, so the sidebar can load it.
         await _broadcast_created(agent["conversation_session_id"])
     await run_sync(publish)
     return await run_sync(view, agent)
 
 
 async def read() -> dict[str, Any] | None:
-    """The agent: the full row here, a peer's display copy, or None."""
-    agent = await run_sync(store.get_for_owner)
-    if agent:
-        return await run_sync(view, agent)
-    entry = await run_sync(_peer_entry)
-    return dict(entry, remote=True) if entry else None
+    """The active agent: the full row here, a peer's display copy, or None."""
+    active = await run_sync(active_entry)
+    if active is None:
+        return None
+    if active.get("local"):
+        agent = await run_sync(store.get_for_owner)
+        return await run_sync(view, agent) if agent else None
+    return dict(_public(active), remote=True)
 
 
-async def _ensure_on(target: str) -> dict[str, Any]:
+async def _ensure_on(target: str, known: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Ask ``target`` to ensure the agent. ``known`` is the copy to return if it is offline."""
     from app.core import watch_placement
     from app.network import control
 
@@ -411,21 +508,31 @@ async def _ensure_on(target: str) -> dict[str, Any]:
                              "Update it, or choose another worker.") from exc
         raise ValueError(str(exc)) from exc
     except control.RunnerUnreachable as exc:
+        if known is not None:
+            return dict(_public(known), remote=True)
         label = await run_sync(watch_placement.label, target)
         raise ValueError(f"The agent's worker {label} is unavailable; try again when it is online") from exc
     return dict(answer["agent"], remote=True)
 
 
 async def ensure(worker_id: str | None = None) -> dict[str, Any]:
-    """Create the agent explicitly, or return the one that already exists."""
+    """Create the agent explicitly, or return the active one."""
     from app.core import watch_placement
 
     if await run_sync(store.get_any_for_owner):
         return await ensure_here()
-    found = await _survey()
-    if found:
-        # Its holder returns it, or finishes the claim it holds.
-        return await _ensure_on(found["device_id"])
+    known = await run_sync(active_entry)
+    if known:
+        # Its holder replaces a deleted conversation; offline, its copy is returned.
+        return await _ensure_on(known["placement_device_id"], known)
+    survey = await _survey()
+    if survey["agents"]:
+        return dict(earliest(survey["agents"]), remote=True)
+    if survey["failed"]:
+        raise ValueError(survey["failed"][0])
+    if survey["claims"]:
+        # Its holder finishes the claim it holds.
+        return await _ensure_on(survey["claims"][0]["device_id"])
     target = await run_sync(watch_placement.resolve, worker_id)
     if watch_placement.local(target):
         return await ensure_here()

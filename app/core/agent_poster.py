@@ -146,7 +146,9 @@ async def run_once() -> int:
     """One poster pass; returns how many posts were delivered."""
     from app.db.session_events import SessionMissingError
 
-    agent = await run_sync(owner_agents.get_for_owner)
+    # Only the active agent posts; one set aside (another worker's agent is
+    # active) keeps its posts as they are.
+    agent = await run_sync(owner_agent.local_active)
     if agent is None:
         return 0
     if await run_sync(owner_agent.in_quiet_hours, agent):
