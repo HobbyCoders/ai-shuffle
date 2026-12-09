@@ -13,6 +13,7 @@ from app.db.base import get_db
 from app.core import watch_sources as sources
 
 READ_TOOLS = {"WebSearch", "WebFetch"}
+ACTION_WORK = "work"
 
 
 def owner_session(session_id: str) -> dict[str, Any]:
@@ -189,7 +190,14 @@ async def create_from_conversation(session_id: str, data: dict[str, Any]) -> dic
 
 
 def metadata(watch: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
-    return dict(
+    """The provenance a watch run carries, rebuilt from durable rows on every check.
+
+    Alert and investigate runs are read-only. A work run is not, but it is
+    confined to its duty's capabilities (``permissions.capabilities``) and its
+    own scratch folder (``session_modes.work_run_ceiling``). Both are copied
+    here so ``assert_allowed`` refuses any run whose copy differs from the row.
+    """
+    meta = dict(
         version=1,
         kind="watch",
         watch_id=watch["id"],
@@ -198,17 +206,40 @@ def metadata(watch: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
         deadline_at=str(event["deadline_at"]),
         permissions=watch["permissions"],
     )
+    if watch.get("action") == ACTION_WORK:
+        from app.core.session_modes import work_scratch_dir
+
+        capabilities = (watch.get("permissions") or {}).get("capabilities")
+        meta.update(
+            read_only=False,
+            action=ACTION_WORK,
+            # Copied as stored; assert_allowed and the ceiling refuse a list
+            # they cannot vouch for, so a bad row never widens anything.
+            capabilities=list(capabilities) if isinstance(capabilities, list) else None,
+            scratch_dir=str(work_scratch_dir(watch["id"])),
+        )
+    return meta
 
 
 def assert_allowed(
     meta: dict[str, Any], session_id: str | None = None
 ) -> tuple[dict[str, Any], dict[str, Any]]:
+    work = isinstance(meta, dict) and meta.get("action") == ACTION_WORK
     if (
         not isinstance(meta, dict)
         or meta.get("kind") != "watch"
-        or meta.get("read_only") is not True
+        # Only a work run's provenance may drop the read-only flag, and only
+        # while it still equals the durable row's (checked below).
+        or meta.get("read_only") is not (not work)
     ):
         raise ValueError("Invalid watch provenance")
+    if work:
+        from app.core.session_modes import work_run_ceiling
+
+        if meta.get("delivery_device"):
+            raise ValueError("Work runs run on their duty's worker; they are never delivered")
+        # Unknown capabilities, mail with web.fetch, a missing scratch folder.
+        work_run_ceiling(meta.get("capabilities"), meta.get("scratch_dir"))
     if meta.get("delivery_device"):
         from app.core.watch_delivery import assert_allowed as remote_allowed
 
@@ -254,6 +285,10 @@ def assert_allowed(
 
 def tool_surface(meta: dict[str, Any]) -> list[str] | None:
     if isinstance(meta, dict) and meta.get("kind") == "watch":
+        if meta.get("action") == ACTION_WORK:
+            from app.core.session_modes import work_tool_surface
+
+            return work_tool_surface(meta)
         return sorted(READ_TOOLS.intersection((meta.get("permissions") or {}).get("tools", [])))
     return None
 

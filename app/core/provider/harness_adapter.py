@@ -6704,6 +6704,10 @@ class HarnessAdapter:
 
         mode = options.permission_mode or "default"
         policy = _PERMISSION_POLICY.get(mode, "on_write")
+        if _work_run(options):
+            # A work run has nobody to ask: its registry fence decides every
+            # call (session_modes.work_run_ceiling), so the engine never prompts.
+            policy = _PERMISSION_POLICY["bypassPermissions"]
         scope = _assistant_scope(options)
         if scope is not None:
             engine: PermissionEngine = _AssistantPermissionEngine(
@@ -7442,8 +7446,8 @@ def _delegated_disallowed(options: SessionOptions, registry: Any = None) -> list
         # Exact CLI-native names only: never the MCP background TaskList/Get.
         banned.update({"TodoWrite", "TaskCreate", "TaskUpdate", "TaskGet", "TaskList"})
     if options.extra.get("assistant_proactive") is not None:
-        from app.core.session_modes import PROACTIVE_DENIED_TOOLS
-        banned.update(PROACTIVE_DENIED_TOOLS)
+        from app.core.session_modes import proactive_denied_tools
+        banned.update(proactive_denied_tools(options.extra["assistant_proactive"]))
         # Use our bounded/SSRF-guarded web readers, not arbitrary CLI copies.
         banned.update({"WebFetch", "WebSearch"})
     if _session_mode(options) == "chat":
@@ -7669,7 +7673,7 @@ def _delegated_tool_policy(
         from app.core.session_modes import proactive_tool_denial
         denial = proactive_tool_denial(
             options.extra.get("assistant_proactive"),
-            options.extra.get("app_session_id"), name,
+            options.extra.get("app_session_id"), name, tool_input,
         )
         if denial:
             return denial
@@ -7774,9 +7778,26 @@ def _session_mode(options: SessionOptions) -> str:
 
 
 def _assistant_scope(options: Optional[SessionOptions]) -> Optional[Dict[str, Any]]:
-    """The owner's-assistant scope stamped on these options, or None."""
-    scope = ((getattr(options, "extra", None) or {}) if options is not None else {}).get("assistant_scope")
+    """The owner's-assistant scope stamped on these options, or None.
+
+    None for a background work run: it never asks the owner. Its ceiling
+    (``session_modes.work_run_ceiling``) allows or denies each call, so a
+    denied call can never become an approval request."""
+    extra = (getattr(options, "extra", None) or {}) if options is not None else {}
+    if _work_run(options):
+        return None
+    scope = extra.get("assistant_scope")
     return scope if isinstance(scope, dict) and scope else None
+
+
+def _work_run(options: Optional[SessionOptions]) -> bool:
+    """Whether ``options`` run a background work duty (``session_modes.is_work_run``)."""
+    extra = (getattr(options, "extra", None) or {}) if options is not None else {}
+    proactive = extra.get("assistant_proactive")
+    if proactive is None:
+        return False
+    from app.core.session_modes import is_work_run
+    return is_work_run(proactive)
 
 
 class _AssistantPermissionEngine(PermissionEngine):

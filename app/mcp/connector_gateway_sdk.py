@@ -118,6 +118,38 @@ async def _resolve_gateway(
     return instance, context, None
 
 
+async def _work_run_gate(
+    session_id: Optional[str], connector_type: str
+) -> Tuple[Optional[frozenset], Optional[Dict[str, Any]]]:
+    """``(allowed action ids, error)`` when a background work run is calling.
+
+    ``(None, None)`` for every other session. A work run may use only Gmail,
+    and only the action ids its duty's capabilities allow
+    (``session_modes.WORK_MAIL_ACTIONS``): send is a PARAMETER of the one
+    generic invoke tool, so it is refused here by action, not by tool name.
+    The run's tool fence checks the same list first; this is the gateway's
+    own check, independent of how the run's tools were wired. A lookup that
+    fails refuses.
+    """
+    from app.core.session_modes import work_run_mail_actions
+
+    try:
+        allowed = await asyncio.to_thread(work_run_mail_actions, session_id)
+    except Exception:
+        logger.warning("Work-run lookup failed for %s; refusing the gateway call", session_id,
+                       exc_info=True)
+        return frozenset(), _err(
+            "Could not check this session's background limits; the call was refused."
+        )
+    if allowed is None:
+        return None, None
+    if connector_type != "gmail":
+        return frozenset(), _err(
+            f"Background work runs cannot use the {connector_type} connector."
+        )
+    return allowed, None
+
+
 def _config_flag(config: Optional[Dict[str, Any]], key: str) -> bool:
     """Truthy config flag that treats 'false'/'0'/'no' strings as False."""
     value = (config or {}).get(key)
@@ -253,6 +285,9 @@ def _build_pair_for_type(
         **tool_kwargs,
     )
     async def gateway_actions(args: dict) -> dict:
+        work_actions, err = await _work_run_gate(session_id, connector_type)
+        if err:
+            return err
         instance, context, err = await _resolve_gateway(session_id, connector_type, allow_global)
         if err:
             return err
@@ -270,6 +305,8 @@ def _build_pair_for_type(
         for action in instance.ACTIONS:
             if category and action.category.lower() != category:
                 continue
+            if work_actions is not None and action.id not in work_actions:
+                continue  # A background work run is shown only what it may invoke.
             ok, reason = availability.get(action.id, (True, None))
             if ok:
                 available_out.append(_action_payload(action))
@@ -314,6 +351,17 @@ def _build_pair_for_type(
             return _err("action is required.")
         if not isinstance(params, dict):
             return _err("params must be an object.")
+
+        # Before anything reaches the connector: a work run's action allow list.
+        work_actions, err = await _work_run_gate(session_id, connector_type)
+        if err:
+            return err
+        if work_actions is not None and action_id not in work_actions:
+            allowed = ", ".join(sorted(work_actions)) or "none"
+            return _err(
+                f"Background work runs may not use {connector_type} action {action_id!r}. "
+                f"Allowed by this duty: {allowed}. Describe anything else in the outcome."
+            )
 
         instance, context, err = await _resolve_gateway(session_id, connector_type, allow_global)
         if err:
