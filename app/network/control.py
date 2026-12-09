@@ -532,30 +532,25 @@ async def hydrate(device_id: str, session_id: str) -> Dict[str, Any]:
 # Owner side (handlers behind /peer/control/{action})
 # ---------------------------------------------------------------------------
 
-def _lazy(module: str, name: str) -> Callable[[], Any]:
-    """A loader that runs ``from module import name`` only when the action is called.
+def _lazy(module: str, name: str, attr: str = "") -> Callable[[], Any]:
+    """A loader that runs ``from module import name`` (then ``name.attr``) only when the action is called.
 
-    The statement is compiled from the table's own literal strings, never from a
-    request, and the interpreter runs it, so every result and every import error
-    is exactly the statement's (an error's text reaches the peer in the 500 response).
+    The statements are compiled from the table's own literal strings, never from a
+    request, and the interpreter runs them, so every result and every import error
+    is exactly the statements' (an error's text reaches the peer in the 500 response).
+    The code is named after its target, so the error log groups each target's failure apart.
     """
-    if not (all(part.isidentifier() for part in module.split(".")) and name.isidentifier()):
-        raise ValueError(f"not an importable name: {module!r}, {name!r}")
-    code = compile(f"from {module} import {name} as handler", f"<control handler {module}.{name}>", "exec")
+    target = ".".join(filter(None, (module, name, attr)))
+    if not all(part.isidentifier() for part in target.split(".")) or not name.isidentifier():
+        raise ValueError(f"not an importable name: {target!r}")
+    source = f"from {module} import {name}\nhandler = {name}.{attr}" if attr else \
+        f"from {module} import {name} as handler"
+    code = compile(source, f"<control handler {target}>", "exec").replace(co_name=target, co_qualname=target)
 
     def load() -> Any:
         scope: Dict[str, Any] = {}
         exec(code, globals(), scope)
         return scope["handler"]
-
-    return load
-
-
-def _git(attr: str) -> Callable[[], Any]:
-    """Git handlers resolve through the ``app.network`` package attribute, as before."""
-    def load() -> Any:
-        from app.network import git
-        return getattr(git, attr)
 
     return load
 
@@ -610,10 +605,10 @@ _LAZY_HANDLERS = {
     "session-swarm-cancel": _lazy("app.api.task_stop_owner", "handle_swarm_cancel"),
     "session-paused-task-cancel": _lazy("app.api.task_stop_owner", "handle_paused_task_cancel"),
     "project-git": _lazy("app.api.git_owner", "handle_project_git"),
-    "git-state": _git("handle_state"),
-    "git-catalog": _git("handle_catalog"),
+    "git-state": _lazy("app.network", "git", "handle_state"),
+    "git-catalog": _lazy("app.network", "git", "handle_catalog"),
     "projects-changed": _lazy("app.network.project_catalog", "handle_changed"),
-    "git-op": _git("handle_op"),
+    "git-op": _lazy("app.network", "git", "handle_op"),
     "project-setup": _lazy("app.core.project_setup", "handle_control"),
 }
 

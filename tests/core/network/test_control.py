@@ -60,8 +60,8 @@ def test_lazy_control_action_targets(action, module, name):
 def _import_outcome(load):
     try:
         value = load()
-    except ImportError as exc:
-        return type(exc), str(exc), exc.name, exc.path, getattr(exc, "name_from", None)
+    except (ImportError, AttributeError) as exc:
+        return type(exc), str(exc), exc.name, getattr(exc, "path", None), getattr(exc, "name_from", None)
     return "loaded", getattr(value, "__name__", value)
 
 
@@ -105,25 +105,51 @@ def test_lazy_loader_matches_a_written_from_import(tmp_path, monkeypatch):
         from _control_probe_pkg import child  # type: ignore[import-not-found]
         return child
 
+    def missing_attribute():  # the Git actions' form: import, then an attribute
+        from json import decoder
+        return decoder.no_such_handler  # type: ignore[attr-defined]
+
     cases = [
-        (missing_name, "json", "no_such_handler", None),
-        (missing_module, "app.no_such_control_module", "handle", None),
-        (bare_module, "_control_probe_bare", "handle", None),
-        (package_child, "_control_probe_pkg", "child", child_not_loaded),
-        (package_child, "_control_probe_pkg", "child", child_blocked),
+        (missing_name, ("json", "no_such_handler"), None),
+        (missing_module, ("app.no_such_control_module", "handle"), None),
+        (bare_module, ("_control_probe_bare", "handle"), None),
+        (package_child, ("_control_probe_pkg", "child"), child_not_loaded),
+        (package_child, ("_control_probe_pkg", "child"), child_blocked),
+        (missing_attribute, ("json", "decoder", "no_such_handler"), None),
     ]
     try:
-        for written, module, name, setup in cases:
+        for written, target, setup in cases:
             setup = setup or (lambda: None)
             setup()
             expected = _import_outcome(written)
             setup()
-            assert _import_outcome(control._lazy(module, name)) == expected, (module, name, setup)
+            assert _import_outcome(control._lazy(*target)) == expected, (target, setup)
     finally:
         sys.modules.pop("_control_probe_pkg.child", None)
         sys.modules.pop("_control_probe_pkg", None)
     with pytest.raises(ValueError):
         control._lazy("json; import os", "loads")
+
+
+def test_each_lazy_action_failure_has_its_own_error_log_group():
+    """A missing export fails each action from its own code, so the error log keeps the faults apart."""
+    import logging
+
+    from app.core.error_log_handler import _group_key
+
+    keys = set()
+    for action, loader in control._LAZY_HANDLERS.items():
+        handler = loader()
+        with pytest.MonkeyPatch.context() as patch:
+            for module in [m for name, m in sys.modules.items() if name.startswith("app.") and m is not None]:
+                for export in [name for name, value in vars(module).items() if value is handler]:
+                    patch.delattr(module, export)
+            with pytest.raises((ImportError, AttributeError)) as failure:
+                loader()
+        record = logging.LogRecord("app.network.control", logging.ERROR, __file__, 1, "control action failed",
+                                   None, (failure.type, failure.value, failure.tb))
+        keys.add(_group_key(record))
+    assert len(keys) == len(control._LAZY_HANDLERS) == len(LAZY_ACTIONS)
 
 
 def test_git_actions_resolve_through_the_package_attribute(monkeypatch):
