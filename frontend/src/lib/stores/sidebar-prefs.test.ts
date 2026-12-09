@@ -73,6 +73,17 @@ describe('sidebar-prefs editing', () => {
 		expect(sidebarWorkspace.current.shown).toEqual(['file-browser', 'notes', 'automations', 'project', 'prs']);
 	});
 
+	it('shows a hidden row at its dragged position, not its default one', () => {
+		// Drag hidden Docs to the top, as Customize does through arrange().
+		sidebarWorkspace.arrange(['docs', ...sidebarWorkspace.current.order.filter((id) => id !== 'docs')]);
+		expect(sidebarWorkspace.current.order.slice(0, 3)).toEqual(['docs', 'file-browser', 'notes']);
+		// Shown follows the new order.
+		expect(sidebarWorkspace.current.shown).toEqual(['file-browser', 'notes', 'build', 'project', 'prs']);
+
+		sidebarWorkspace.setShown('docs', true);
+		expect(sidebarWorkspace.current.shown).toEqual(['docs', 'file-browser', 'notes', 'build', 'project', 'prs']);
+	});
+
 	it('arranges the listed ids in sequence and leaves unlisted slots alone', () => {
 		// A member's Customize lists no Automations; its slot (index 3) must stay put.
 		sidebarWorkspace.arrange(['notes', 'file-browser', 'project', 'build', 'prs', 'stats', 'docs']);
