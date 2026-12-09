@@ -313,6 +313,8 @@ async def test_plan_key_is_interactive_and_background_default_without_claude(cli
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, json={}))) as http:
         with patch("app.core.http_client.get_http_client", return_value=http):
+            # An older metered row: the plan row must still win as the subscription.
+            create(client, "kimi", "api_key")
             row = create(client, "kimi", "plan_key")
     monkeypatch.setattr(credential_gate, "_claude_ready_for_default", lambda probe: False)
     monkeypatch.setattr(credential_gate, "_most_used_ranking", lambda: [])

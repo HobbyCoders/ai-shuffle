@@ -188,6 +188,19 @@ class TestValidateProviderModel:
         assert pa.validate_provider_model("prov-openai", "gpt-5.5").ok
         assert seen == {"pid": "prov-openai", "include_token": False}
 
+    def test_lookup_failure_is_an_error_not_a_raise(self, monkeypatch):
+        from app.db import database as db
+
+        def _boom(*a, **k):
+            raise RuntimeError("db down")
+
+        monkeypatch.setattr(db, "resolve_model_provider", _boom)
+
+        result = pa.validate_provider_model("prov-openai", "gpt-5.5")
+
+        assert not result.ok
+        assert result.code == pa.PROVIDER_MISSING
+
 
 # ---------------------------------------------------------------------------
 # helpers
