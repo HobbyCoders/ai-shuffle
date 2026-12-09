@@ -18,7 +18,12 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.api.git import router, require_auth
+from app.api.git import (
+    router,
+    require_auth,
+    ensure_git_repository_record,
+    _convert_worktree_to_info,
+)
 
 
 # =============================================================================
@@ -1465,8 +1470,6 @@ class TestHelperFunctions:
 
     def test_ensure_git_repository_record_creates_record(self):
         """Should create repository record if it doesn't exist."""
-        from app.api.git import ensure_git_repository_record
-
         mock_git = MagicMock()
         mock_db = MagicMock()
         mock_settings_obj = MagicMock()
@@ -1496,8 +1499,6 @@ class TestHelperFunctions:
 
     def test_ensure_git_repository_record_returns_existing(self):
         """Should return existing repository record."""
-        from app.api.git import ensure_git_repository_record
-
         mock_git = MagicMock()
         mock_db = MagicMock()
 
@@ -1519,8 +1520,6 @@ class TestHelperFunctions:
 
     def test_ensure_git_repository_record_not_git_repo(self):
         """Should return None for non-git repository."""
-        from app.api.git import ensure_git_repository_record
-
         mock_git = MagicMock()
         mock_db = MagicMock()
 
@@ -1536,8 +1535,6 @@ class TestHelperFunctions:
 
     def test_ensure_git_repository_record_ssh_url(self):
         """Should parse SSH GitHub URL."""
-        from app.api.git import ensure_git_repository_record
-
         mock_git = MagicMock()
         mock_db = MagicMock()
 
@@ -1559,8 +1556,6 @@ class TestHelperFunctions:
 
     def test_ensure_git_repository_record_malformed_url(self):
         """Should handle malformed remote URL without crashing."""
-        from app.api.git import ensure_git_repository_record
-
         mock_git = MagicMock()
         mock_db = MagicMock()
 
@@ -1593,8 +1588,6 @@ class TestWorktreeConversion:
 
     def test_convert_worktree_legacy_session(self):
         """Should handle legacy single session field."""
-        from app.api.git import _convert_worktree_to_info
-
         worktree_dict = {
             "id": "wt-123",
             "repository_id": "repo-456",

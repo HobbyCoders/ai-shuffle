@@ -17,7 +17,7 @@ import pytest
 
 from app.api import git_helpers
 from app.api.auth import require_admin, require_auth
-from app.api.cluster import router as cluster_router
+from app.api.cluster import router as cluster_router, _build_cluster_catalog
 from app.api.projects import router as projects_router
 from app.core import project_resolver
 from app.db import database
@@ -75,8 +75,6 @@ def test_project_linked_to_its_remote_after_its_first_chat_is_listed_once(client
 
 def test_relinked_placeholder_hides_only_this_workers_checkout():
     """A peer's own remote-less project with the same id stays listed."""
-    from app.api.cluster import _build_cluster_catalog
-
     placeholder = {"id": "pv2-local", "origin": f"local:{PROJECT_ID}", "name": "Sandbox"}
     installs = [
         {"id": ME, "device_name": "This Mac", "approved": True, "online": True},

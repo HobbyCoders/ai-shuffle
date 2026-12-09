@@ -335,8 +335,6 @@ class TestPrStateOffLoop:
     def test_blocking_calls_run_in_worker_threads(
         self, pr_app, mock_git_service, mock_github_service
     ):
-        import threading
-        from contextlib import ExitStack
         from fastapi.testclient import TestClient
 
         threads = {}

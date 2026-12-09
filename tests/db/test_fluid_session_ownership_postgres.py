@@ -780,8 +780,6 @@ async def test_rewind_left_running_cannot_move_the_head_under_a_newer_connect(mo
 async def test_rewind_cancelled_before_its_claim_never_takes_the_session_back():
     """Its thread is still on the way when the request ends and a new engine connects.
     Landing now would make it the newest writer and move the head under that engine."""
-    import threading
-
     from app.core.provider import fluid_pg_store, fluid_transcript
     from app.core.provider.fluid_pg_store import PgFluidStore
 

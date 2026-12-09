@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from app.api import sessions_helpers
@@ -423,8 +423,6 @@ class TestLiveEndpointPayload:
 
 
     def test_binding_stays_behind_the_transcript_gate(self, api_client):
-        from fastapi import HTTPException
-
         async def denied(_request, _session):
             raise HTTPException(status_code=403, detail="no")
 

@@ -8,7 +8,14 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from app.core.generation_resolver import Candidate, INCLUDED_PRICE, Resolver, RunContext, UNKNOWN_PRICE
+from app.core.generation_resolver import (
+    Candidate,
+    INCLUDED_PRICE,
+    Resolver,
+    RunContext,
+    UNKNOWN_PRICE,
+    DO_NOT_RETRY,
+)
 from app.services.generation_sources import Sources
 from app.services.fal_schema import ModelSchema, ParamField
 
@@ -410,7 +417,6 @@ async def test_source_names_are_case_insensitive(backend, monkeypatch):
 
 
 async def test_remote_unknown_outcome_keeps_do_not_retry_instruction(backend, monkeypatch):
-    from app.core.generation_resolver import DO_NOT_RETRY
     from app.network import generation
     async def unreachable(*args, **kw):
         raise ValueError("The account-holding worker did not confirm the outcome. Do not automatically retry a generation submission.")

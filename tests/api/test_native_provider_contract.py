@@ -12,8 +12,16 @@ from app.core import encryption, native_providers
 from app.core.account_failover import _is_subscription_session
 from app.core.automation_service import resolve_automation_model
 from app.core.credential_gate import _default_candidate_rows
-from app.core.provider.fluid_credentials import resolve_provider_credentials
-from app.core.provider.harness_adapter import _provider_row_kind
+from app.core.provider.fluid_credentials import (
+    resolve_provider_credentials,
+    ProviderCredentialError,
+    _SUBSCRIPTION_AUTH_MODES,
+)
+from app.core.provider.harness_adapter import (
+    _provider_row_kind,
+    _native_api_model,
+    _build_provider_client,
+)
 from app.core.usage_attribution import provider_billing
 from app.db import database as db
 from app.db.model_provider_slots import model_provider_slot
@@ -106,8 +114,6 @@ def test_first_run_contract_and_unknown_modes(client):
 
 async def test_claude_subscription_guard_and_opencode_model_ids_unchanged(client):
     from types import SimpleNamespace
-    from app.core.provider.fluid_credentials import ProviderCredentialError, _SUBSCRIPTION_AUTH_MODES
-    from app.core.provider.harness_adapter import _native_api_model
 
     assert "plan_key" not in _SUBSCRIPTION_AUTH_MODES
     db.create_model_provider("claude-sub", "Claude", "anthropic", "https://api.anthropic.com",
@@ -174,7 +180,6 @@ async def test_catalog_urls_kinds_and_supported_rosters(client, provider, mode):
 async def test_session_client_builds_from_saved_row(client, provider, mode):
     """Chats build their client on a different path from the key check on save."""
     from app.core.config import settings
-    from app.core.provider.harness_adapter import _build_provider_client
     from app.core.provider.types import SessionOptions
     from fluid.providers.anthropic.client import AnthropicClient
 
@@ -343,7 +348,6 @@ def test_registry_skips_unknown_rows_and_capability_probe_is_safe(client):
 async def test_opencode_catalog_effort_reaches_wire_only_when_advertised(client):
     import json
     from app.core.model_effort import normalize_effort
-    from app.core.provider.harness_adapter import _build_provider_client
     from app.core.provider.types import SessionOptions
     from fluid.providers.base import ProviderRequest
 

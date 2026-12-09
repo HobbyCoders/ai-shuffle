@@ -1,6 +1,6 @@
 """User-message revisions are persisted and delivered without opening the chat."""
 from datetime import datetime, timedelta, timezone
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, patch, MagicMock
 
 import pytest
 
@@ -244,8 +244,6 @@ def test_http_payload_includes_persisted_revision(path):
 
 
 def test_commit_failure_does_not_publish(monkeypatch):
-    from unittest.mock import MagicMock
-
     conn = MagicMock()
     del conn._connection
     conn.commit.side_effect = RuntimeError("commit failed")
@@ -260,8 +258,6 @@ def test_commit_failure_does_not_publish(monkeypatch):
 
 
 def test_nested_transaction_callbacks_belong_to_their_connection(monkeypatch):
-    from unittest.mock import MagicMock
-
     outer, inner = MagicMock(), MagicMock()
     connections = iter((outer, inner))
     # Real psycopg connections have no _connection attribute.

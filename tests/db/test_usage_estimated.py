@@ -9,7 +9,7 @@ widget's totals; nothing is ever subtracted because of it.
 
 import pytest
 
-from app.core.cost_utils import attach_cost_metadata, invalidate_usage_cache
+from app.core.cost_utils import attach_cost_metadata, invalidate_usage_cache, get_cached_usage
 from app.db import database
 
 
@@ -71,7 +71,6 @@ def test_the_usage_cache_appends_the_flag_for_a_later_log_usage(mock_db):
     database.create_session(session_id=sid, profile_id="default")
     _book(sid, "k1", estimated=False)
     database.get_all_session_usage(sid)
-    from app.core.cost_utils import get_cached_usage
     get_cached_usage(sid)  # populate
     database.log_usage(sid, "default", "m", 1, 1, 0.001, 1, usage_estimated=True)
     assert [e["usage_estimated"] for e in get_cached_usage(sid)] == [False, True]

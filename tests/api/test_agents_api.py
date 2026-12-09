@@ -15,7 +15,7 @@ import pytest
 from tests.builtin_fixtures import create_unchanged_builtin
 from datetime import datetime, timezone
 from unittest.mock import patch, MagicMock
-from fastapi import Request
+from fastapi import Request, HTTPException
 
 
 @pytest.mark.parametrize("retired_id", ["Explore", "Plan", "general-purpose", "frontend-designer"])
@@ -173,7 +173,6 @@ class TestGetProfileEndpoint:
     async def test_get_profile_api_user_forbidden(self):
         """API user should not access profiles not in their list."""
         from app.api.agents import get_profile
-        from fastapi import HTTPException
 
         mock_request = create_mock_request()
         profile = sample_profile()
@@ -297,7 +296,6 @@ class TestCreateProfileEndpoint:
         """
         from app.api.agents import create_profile
         from app.core.models import ProfileCreate, ProfileConfig
-        from fastapi import HTTPException
 
         with patch("app.api.agents.database") as mock_db:
             mock_db.get_profile.return_value = sample_profile()  # always "exists"
@@ -440,7 +438,6 @@ class TestDeleteProfileEndpoint:
     async def test_delete_profile_blocked_by_automations(self):
         """An agent still referenced by an automation must 409, not blow up on the FK."""
         from app.api.agents import delete_profile
-        from fastapi import HTTPException
 
         profile = sample_profile()
 
@@ -491,7 +488,6 @@ class TestGetProfileAgentsEndpoint:
     async def test_get_profile_agents_api_user_restricted(self):
         """API user with profile_id restriction should be denied."""
         from app.api.agents import get_profile_agents
-        from fastapi import HTTPException
 
         mock_request = create_mock_request()
         profile = sample_profile()
@@ -557,7 +553,6 @@ class TestCreateProfileAgentEndpoint:
     async def test_create_profile_agent_conflict(self):
         """Creating a profile agent with existing ID should fail."""
         from app.api.agents import create_profile_agent, ProfileSubagentRequest
-        from fastapi import HTTPException
 
         profile = sample_profile()
         subagent = sample_subagent()
@@ -685,7 +680,6 @@ class TestDeleteProfileAgentEndpoint:
     async def test_delete_profile_agent_blocked_by_automation(self):
         """Subagent referenced by automations should raise 409 and leave everything untouched."""
         from app.api.agents import delete_profile_agent
-        from fastapi import HTTPException
 
         profile_with_agent = {
             "id": "test-profile",
@@ -744,7 +738,6 @@ class TestGetEnabledAgentsEndpoint:
     async def test_get_enabled_agents_api_user_restricted(self):
         """API user with profile_id restriction should be denied."""
         from app.api.agents import get_enabled_agents
-        from fastapi import HTTPException
 
         mock_request = create_mock_request()
         profile = sample_profile()
@@ -795,7 +788,6 @@ class TestUpdateEnabledAgentsEndpoint:
     async def test_update_enabled_agents_invalid_ids(self):
         """Updating with invalid agent IDs should fail."""
         from app.api.agents import update_enabled_agents, EnabledAgentsRequest
-        from fastapi import HTTPException
 
         profile = sample_profile()
 
@@ -982,7 +974,6 @@ class TestExportProfileEndpoint:
     async def test_export_profile_api_user_restricted(self):
         """API user with profile_id restriction should be denied."""
         from app.api.agents import export_profile
-        from fastapi import HTTPException
 
         mock_request = create_mock_request()
         profile = sample_profile()
@@ -1091,7 +1082,6 @@ class TestImportProfileEndpoint:
         """Importing with unsupported version should fail."""
         from app.api.agents import import_profile
         from app.core.models import AgentImportRequest, AgentImportData
-        from fastapi import HTTPException
 
         request = AgentImportRequest(
             version="99.0",
@@ -1642,7 +1632,6 @@ class TestAgentInvokeMode:
 async def test_assigned_agent_passes_the_access_check(endpoint):
     """An agent in the API user's ``profile_ids`` is reachable (here the
     missing profile then 404s — past the 403 gate)."""
-    from fastapi import HTTPException
     from app.api import agents
 
     with patch("app.api.agents.database") as mock_db, \

@@ -16,7 +16,11 @@ from app.api.auth import require_admin
 from app.core import encryption, gemini_provider
 from app.core.model_effort import effort_capabilities, effort_route
 from app.core.provider.fluid_credentials import ProviderCredentialError, resolve_provider_credentials
-from app.core.provider.harness_adapter import _interactions_url, _provider_row_kind
+from app.core.provider.harness_adapter import (
+    _interactions_url,
+    _provider_row_kind,
+    _build_provider_client,
+)
 from app.core.usage_attribution import provider_billing
 from app.db import database as db
 from app.db.model_provider_slots import model_provider_slot
@@ -84,7 +88,6 @@ def test_create_checks_the_key_against_the_free_models_list_and_routes_natively(
 
 async def test_credentials_and_session_client_use_the_interactions_endpoint(client):
     from app.core.config import settings
-    from app.core.provider.harness_adapter import _build_provider_client
     from app.core.provider.types import SessionOptions
     from fluid.providers.gemini.client import API_URL, GeminiClient
 

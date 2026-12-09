@@ -4,7 +4,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from app.api import git as git_api, git_helpers
@@ -166,8 +166,6 @@ def test_ship_cleanup_status_is_unavailable_and_resume_restores_it(checkout_clie
 
 @pytest.mark.parametrize("code", [403, 409, 503])
 def test_status_does_not_hide_other_resolution_errors(checkout_client, monkeypatch, code):
-    from fastapi import HTTPException
-
     client, _, _, _ = checkout_client
 
     async def fail(*args):

@@ -357,7 +357,6 @@ def stub_venv(directory, executable=None):
 
 
 def test_runtime_bootstrap_gate_and_signed_handover(feed):
-    from docker.application_updates import HANDOVER_FILES, handover_target
     updater = feed[0]
     artifact = runtime_artifact()
     offer_runtimes(feed, [artifact], entries={f"ai-shuffle-{B}/source.txt": "content", **{

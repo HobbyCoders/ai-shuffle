@@ -3,7 +3,7 @@
 from contextlib import contextmanager
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from app.api import voice_context
@@ -218,8 +218,6 @@ def test_owner_edits_a_key_owned_voice_session(context_client, monkeypatch):
 
 def _api_key_client(mock_db, api_user):
     """A context client whose caller authenticated with an API key."""
-    from fastapi import Request
-
     def _as_api_user(request: Request):
         request.state.api_user = api_user
         request.state.is_admin = False

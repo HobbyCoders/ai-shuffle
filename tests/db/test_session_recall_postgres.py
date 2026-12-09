@@ -14,6 +14,7 @@ import pytest
 from psycopg2.extras import Json, execute_values
 
 from tests.db.postgres_harness import pg_schema, requires_real_pg  # noqa: F401
+import psycopg2
 
 pytestmark = requires_real_pg
 
@@ -515,8 +516,6 @@ def _vacuum(*tables):
     """Fresh visibility map and statistics: dead rows other suites left in the
     shared database would otherwise inflate the buffer counts."""
     import os
-
-    import psycopg2
 
     conn = psycopg2.connect(os.environ["TEST_POSTGRES_DSN"])
     try:

@@ -2,7 +2,7 @@
 import subprocess
 
 import pytest
-from fastapi import HTTPException, Request
+from fastapi import HTTPException, Request, BackgroundTasks
 
 from app.api import git, git_helpers, git_owner, git_worktrees
 from app.api.common import require_origin_access
@@ -237,8 +237,6 @@ async def test_removing_a_reused_unlinked_id_keeps_the_earlier_projects_chat(
     project, retained_branch, tmp_path, monkeypatch, old_delete_without_provenance
 ):
     from unittest.mock import AsyncMock
-
-    from fastapi import BackgroundTasks
 
     from app.core import project_removal
 

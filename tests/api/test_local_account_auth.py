@@ -6,13 +6,13 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from fastapi import FastAPI, Depends, Request, WebSocket
+from fastapi import FastAPI, Depends, Request, WebSocket, HTTPException
 from fastapi.testclient import TestClient
 
 from app.api import auth, ws_auth
 from app.core import owner_auth, encryption, account_hub, pairing
 from app.core.config import settings
-from app.core.models import DeviceCapabilities
+from app.core.models import DeviceCapabilities, DeviceInfo, ApiUserCreate, ApiUserUpdate
 from app.db import database, mobile_hub
 
 SERVER = '11111111-1111-1111-1111-111111111111'
@@ -444,7 +444,6 @@ def test_owner_phone_refuses_untrusted_mirror_runner(app, monkeypatch, test_db, 
     with pytest.raises(PermissionError, match='Session principal mismatch'):
         identity.bind_session('untrusted-mirror', phone)
     assert provenance.read('untrusted-mirror') == before
-    from fastapi import HTTPException
     from app.core.artifact_access import authorize_session_artifact
     request = SimpleNamespace(state=SimpleNamespace(
         paired_client=auth.get_paired_client_from_token(token)))
@@ -470,7 +469,6 @@ def test_local_and_account_preference_identity_match_without_device_or_worker_ke
 
 def test_owner_browser_can_authorize_only_same_account_native_targets(app, monkeypatch):
     from app.core import mobile_tool_identity as identity
-    from app.core.models import DeviceInfo
     c = paired_browser(app, monkeypatch)
     token = c.cookies.get('session')
     browser = auth.get_paired_client_from_token(token)
@@ -510,7 +508,6 @@ def test_linked_worker_preferences_use_account_before_any_controller_enrolls(app
 
 @pytest.mark.parametrize("response", [{}, {"account": {}}, {"account": {"id": "invalid"}}])
 def test_linked_worker_does_not_fall_back_to_local_preferences_on_bad_profile(app, monkeypatch, response):
-    from fastapi import HTTPException
     from app.core import preference_identity as identity
     identity._owner_cache.clear()
     bind()
@@ -521,7 +518,6 @@ def test_linked_worker_does_not_fall_back_to_local_preferences_on_bad_profile(ap
 
 
 def test_api_user_web_login_cannot_be_enabled():
-    from app.core.models import ApiUserCreate, ApiUserUpdate
     from pydantic import ValidationError
     for schema, body in [(ApiUserCreate, {'name': 'integration', 'web_login_allowed': True}),
                          (ApiUserUpdate, {'web_login_allowed': True})]:

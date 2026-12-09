@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from app.api import auth, learner, memories
 from app.core import fluid_memory, owner_auth
 from app.core.provider import harness_adapter
-from fluid.codemode import behavior
+from fluid.codemode import behavior, Synthesizer
 from fluid.codemode.skills import SkillStore
 from fluid.codemode.transactions import suppress_changes
 
@@ -257,8 +257,6 @@ def test_activity_shows_what_the_rule_merge_archived(world):
     """The one-time merge's row names the rule kept and the duplicates
     archived into it, with their text, so the owner sees what was merged."""
     import asyncio
-
-    from fluid.codemode import Synthesizer
 
     client, store = world
     older = learned(store, "When a task notification arrives: check the result, then stop with a brief note.")

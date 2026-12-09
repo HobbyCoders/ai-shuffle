@@ -11,8 +11,8 @@ import uuid
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from app.core.connector_permissions import deliver_permission_prompt
-from app.core.connectors.base import OutgoingMessage
+from app.core.connector_permissions import deliver_permission_prompt, _action_to_offer
+from app.core.connectors.base import OutgoingMessage, IncomingMessage
 
 
 def _fake_instance(sent=True):
@@ -112,8 +112,6 @@ class TestDeliverPermissionPrompt:
 
 
 def _chat_message(text="yes 4821", user="owner-account", attachments=None, message_id=None, chat="chan-9"):
-    from app.core.connectors.base import IncomingMessage
-
     return IncomingMessage(
         connector_id="c1", platform_chat_id=chat, platform_user_id=user,
         platform_user_name="Someone", text=text, attachments=attachments or [],
@@ -417,8 +415,6 @@ class TestAnswerFromChat:
         assert held_by_the_turn.locked()
 
     def test_only_the_owners_own_chat_is_told_the_action(self):
-        from app.core.connector_permissions import _action_to_offer
-
         cs = {"connector_id": "c1", "platform_user_id": "owner-account"}
         with patch("app.core.connector_service.sender_is_owner", side_effect=lambda _c, user: user == "owner-account"):
             assert "ls" in _action_to_offer(cs, "Bash", {"command": "ls"})

@@ -9,7 +9,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from datetime import datetime, timedelta, timezone
 
-from app.core.automation_manager import AutomationManager
+from app.core.automation_manager import (
+    AutomationManager,
+    AutomationDisabledError,
+    DISABLED_TRIGGER_MESSAGE,
+)
 
 
 # =============================================================================
@@ -65,7 +69,6 @@ class TestTriggerManual:
         # run that never starts. Every manual entry point refuses instead.
         import json
 
-        from app.core.automation_manager import AutomationDisabledError, DISABLED_TRIGGER_MESSAGE
         from app.db import database
         from app.mcp.config_automations import _create_automation_tools
         from tests.api.test_api_user_scope_regressions import _builtins

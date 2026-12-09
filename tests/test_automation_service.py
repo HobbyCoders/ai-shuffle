@@ -11,6 +11,12 @@ from app.core.automation_service import (
     encrypt_webhook_secret,
     decrypt_webhook_secret,
     get_automation_stats,
+    create_automation,
+    should_run_scheduled_here,
+    render_action_params,
+    reveal_webhook_secrets,
+    update_automation,
+    delete_automation,
 )
 
 
@@ -157,7 +163,6 @@ class TestWebhookSecretEncryption:
 class TestCreateAutomation:
     @pytest.mark.asyncio
     async def test_create_basic(self, mock_db, mock_encryption):
-        from app.core.automation_service import create_automation
         from app.db import database
 
         # Create a profile first
@@ -185,8 +190,6 @@ class TestCreateAutomation:
         # mock_encryption: webhook triggers encrypt an auto-generated secret
         # before profile validation, so without it this test only passes when
         # an earlier test happens to initialize the process-global key.
-        from app.core.automation_service import create_automation
-
         with pytest.raises(ValueError, match="Profile not found"):
             await create_automation(
                 name="Test",
@@ -198,7 +201,6 @@ class TestCreateAutomation:
 
     @pytest.mark.asyncio
     async def test_create_interval_too_short(self, mock_db):
-        from app.core.automation_service import create_automation
         from app.db import database
 
         database.create_profile(
@@ -318,19 +320,16 @@ class TestShouldRunScheduledHere:
     # ── projectless arm (byte-equivalent to the pre-cutover behavior) ──────────
 
     def test_empty_registry_runs_locally(self, svc_env):
-        from app.core.automation_service import should_run_scheduled_here
         svc_env.get_installs_map.return_value = {}
         should_run, _ = should_run_scheduled_here(self._auto())
         assert should_run is True
 
     def test_registry_error_fails_open(self, svc_env):
-        from app.core.automation_service import should_run_scheduled_here
         svc_env.get_installs_map.side_effect = RuntimeError("db down")
         should_run, _ = should_run_scheduled_here(self._auto())
         assert should_run is True
 
     def test_projectless_lowest_online_install_wins(self, svc_env):
-        from app.core.automation_service import should_run_scheduled_here
         svc_env.get_installs_map.return_value = _installs((ME, True), (OTHER, True))
         should_run, _ = should_run_scheduled_here(self._auto())
         assert should_run is True  # "install-me" < "install-other"
@@ -342,7 +341,6 @@ class TestShouldRunScheduledHere:
 
     def test_projectless_counts_self_online_despite_stale_heartbeat(self, svc_env):
         """A stale own-heartbeat row must not make every install defer."""
-        from app.core.automation_service import should_run_scheduled_here
         svc_env.get_installs_map.return_value = _installs((ME, False), (OTHER, True))
         should_run, _ = should_run_scheduled_here(self._auto())
         assert should_run is True  # ME counts itself online and sorts first
@@ -352,7 +350,6 @@ class TestShouldRunScheduledHere:
     def test_pv2_unresolvable_elects_single_runner(self, svc_env):
         """A legacy project row missing / unresolvable to a project_v2 elects the
         lowest-id online install to surface the error, not all of them."""
-        from app.core.automation_service import should_run_scheduled_here
         svc_env.get_installs_map.return_value = _installs((ME, True), (OTHER, True))
         with patch("app.core.project_resolver.resolve_project_v2", return_value=None):
             should_run, _ = should_run_scheduled_here(self._auto("proj-gone"))
@@ -368,7 +365,6 @@ class TestShouldRunScheduledHere:
 
     def test_owner_online_preferred_over_lowest(self, svc_env):
         """When the legacy owner holds a checkout it wins even if ME sorts first."""
-        from app.core.automation_service import should_run_scheduled_here
         svc_env.get_project.return_value = _proj("proj-A", instance_id=OTHER)
         svc_env.get_installs_map.return_value = _installs((ME, True), (OTHER, True))
         with patch("app.core.project_resolver.resolve_project_v2", return_value=_pv2()), \
@@ -378,7 +374,6 @@ class TestShouldRunScheduledHere:
         assert OTHER in reason
 
     def test_owner_online_is_me_runs(self, svc_env):
-        from app.core.automation_service import should_run_scheduled_here
         svc_env.get_project.return_value = _proj("proj-A", instance_id=ME)
         svc_env.get_installs_map.return_value = _installs((ME, True), (OTHER, True))
         with patch("app.core.project_resolver.resolve_project_v2", return_value=_pv2()), \
@@ -389,7 +384,6 @@ class TestShouldRunScheduledHere:
     def test_owner_offline_lowest_candidate_wins(self, svc_env):
         """Owner holds no active checkout (offline) → the lowest-id capable runner
         is elected."""
-        from app.core.automation_service import should_run_scheduled_here
         svc_env.get_project.return_value = _proj("proj-A", instance_id=OTHER)
         svc_env.get_installs_map.return_value = _installs((ME, True), (EARLY, True), (OTHER, False))
         with patch("app.core.project_resolver.resolve_project_v2", return_value=_pv2()), \
@@ -399,7 +393,6 @@ class TestShouldRunScheduledHere:
         assert EARLY in reason
 
     def test_owner_offline_me_is_lowest_runs(self, svc_env):
-        from app.core.automation_service import should_run_scheduled_here
         svc_env.get_project.return_value = _proj("proj-A", instance_id=OTHER)
         svc_env.get_installs_map.return_value = _installs((ME, True), (OTHER, False))
         with patch("app.core.project_resolver.resolve_project_v2", return_value=_pv2()), \
@@ -410,7 +403,6 @@ class TestShouldRunScheduledHere:
     # ── zero capable runners → local-path fail-open + visibility ───────────────
 
     def test_no_candidates_local_path_exists_runs(self, svc_env, tmp_path):
-        from app.core.automation_service import should_run_scheduled_here
         svc_env.get_project.return_value = _proj("proj-A", path=str(tmp_path))
         svc_env.get_installs_map.return_value = _installs((ME, True), (OTHER, True))
         with patch("app.core.project_resolver.resolve_project_v2", return_value=_pv2()), \
@@ -421,7 +413,6 @@ class TestShouldRunScheduledHere:
         svc_env.update_automation.assert_not_called()
 
     def test_no_candidates_no_local_path_skips_and_records(self, svc_env, tmp_path):
-        from app.core.automation_service import should_run_scheduled_here
         missing = str(tmp_path / "nope")
         svc_env.get_project.return_value = _proj("proj-A", path=missing)
         svc_env.get_installs_map.return_value = _installs((ME, True), (OTHER, True))
@@ -458,8 +449,6 @@ class TestRenderEdgeCases:
         assert render_prompt("{{n}}/{{flag}}/{{s}}", {"n": 0, "flag": False, "s": ""}) == "0/False/"
 
     def test_action_params_render_strings_and_pass_other_types(self):
-        from app.core.automation_service import render_action_params
-
         params = {"text": "{{payload.ref}}: {{response}}", "count": 3, "tags": ["{{x}}"], "on": True}
         rendered = render_action_params(params, {"payload": {"ref": "main"}}, "shipped")
         assert rendered == {"text": "main: shipped", "count": 3, "tags": ["{{x}}"], "on": True}
@@ -500,15 +489,11 @@ class TestDailyCostLimit:
 
 class TestElectionOwnership:
     def test_network_ownership_decision_wins(self, svc_env):
-        from app.core.automation_service import should_run_scheduled_here
-
         with patch("app.network.ownership.decide_automation", return_value=(False, "owned by dev-2")):
             assert should_run_scheduled_here({"id": "auto-1"}) == (False, "owned by dev-2")
         svc_env.get_installs_map.assert_not_called()
 
     def test_network_ownership_error_fails_closed(self, svc_env):
-        from app.core.automation_service import should_run_scheduled_here
-
         with patch("app.network.ownership.decide_automation", side_effect=RuntimeError("no network state")):
             assert should_run_scheduled_here({"id": "auto-1"}) == (False, "network ownership unavailable")
         svc_env.get_installs_map.assert_not_called()
@@ -539,8 +524,6 @@ class TestWebhookSecretFailures:
 
 
     def test_reveal_decrypts_webhook_triggers_only(self, enc_prefix):
-        from app.core.automation_service import reveal_webhook_secrets
-
         automation = {
             "trigger_type": "webhook",
             "trigger_config": {"secret": "enc:terces"},
@@ -565,8 +548,6 @@ class TestWebhookSecretFailures:
 
 class TestCreateUpdateDeleteService:
     async def test_create_rejects_unknown_project(self, mock_db):
-        from app.core.automation_service import create_automation
-
         with pytest.raises(ValueError, match="Project not found"):
             await create_automation(
                 name="t", trigger_type="interval", trigger_config={"seconds": 60},
@@ -576,7 +557,6 @@ class TestCreateUpdateDeleteService:
 
     async def test_create_enabled_survives_a_scheduling_failure(self, mock_db):
         from app.core.automation_manager import automation_manager
-        from app.core.automation_service import create_automation
 
         with patch.object(automation_manager, "schedule_automation",
                           new=AsyncMock(side_effect=RuntimeError("scheduler down"))) as sched:
@@ -589,7 +569,6 @@ class TestCreateUpdateDeleteService:
 
     async def test_create_enabled_event_trigger_is_not_scheduled(self, mock_db, enc_prefix):
         from app.core.automation_manager import automation_manager
-        from app.core.automation_service import create_automation
 
         with patch.object(automation_manager, "schedule_automation", new=AsyncMock()) as sched:
             auto = await create_automation(
@@ -615,8 +594,6 @@ class TestCreateUpdateDeleteService:
         ({"triggers": [{"type": "interval", "config": {"seconds": 59}}]}, "at least 60 seconds"),
     ])
     async def test_update_validation(self, mock_db, kwargs, match):
-        from app.core.automation_service import update_automation
-
         await self._seed()
         with pytest.raises(ValueError, match=match):
             await update_automation("auto-u", **kwargs)
@@ -624,16 +601,12 @@ class TestCreateUpdateDeleteService:
         assert database.get_automation("auto-u")["triggers"] == [{"type": "interval", "config": {"seconds": 600}}]
 
     async def test_update_webhook_trigger_generates_and_encrypts_secret(self, mock_db, enc_prefix):
-        from app.core.automation_service import update_automation
-
         await self._seed()
         updated = await update_automation("auto-u", triggers=[{"type": "webhook", "config": {}}])
         secret = updated["triggers"][0]["config"]["secret"]
         assert secret.startswith("enc:") and len(secret) > len("enc:") + 20
 
     async def test_update_legacy_webhook_trigger_config_is_encrypted(self, mock_db, enc_prefix):
-        from app.core.automation_service import update_automation
-
         await self._seed()
         updated = await update_automation(
             "auto-u", trigger_type="webhook", trigger_config={"secret": "plain"},
@@ -648,7 +621,6 @@ class TestCreateUpdateDeleteService:
     ])
     async def test_update_reschedules_only_on_trigger_changes(self, mock_db, kwargs, reschedules):
         from app.core.automation_manager import automation_manager
-        from app.core.automation_service import update_automation
 
         await self._seed(enabled=True)
         with patch.object(automation_manager, "schedule_automation", new=AsyncMock()) as sched:
@@ -659,7 +631,6 @@ class TestCreateUpdateDeleteService:
     @pytest.mark.parametrize("enabled,unschedules", [(True, 1), (False, 0)])
     async def test_delete_unschedules_enabled_automations(self, mock_db, enabled, unschedules):
         from app.core.automation_manager import automation_manager
-        from app.core.automation_service import delete_automation
         from app.db import database
 
         await self._seed(enabled=enabled)
@@ -670,7 +641,6 @@ class TestCreateUpdateDeleteService:
 
     async def test_delete_proceeds_when_unschedule_fails(self, mock_db):
         from app.core.automation_manager import automation_manager
-        from app.core.automation_service import delete_automation
         from app.db import database
 
         await self._seed(enabled=True)

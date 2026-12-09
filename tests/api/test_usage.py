@@ -18,7 +18,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.api.usage import router
-from app.api.auth import require_auth
+from app.api.auth import require_auth, require_admin
 from app.core.config import settings
 
 
@@ -389,7 +389,6 @@ class TestUsageLimitsProviders:
     @pytest.mark.parametrize("provider_type", ["grok", "chatgpt", "openrouter"])
     def test_account_deletion_removes_usage_and_hides_late_poll(self, provider_type):
         from app.api.model_providers import router as providers_router
-        from app.api.auth import require_admin
         from app.db import database as db
 
         db.create_model_provider(

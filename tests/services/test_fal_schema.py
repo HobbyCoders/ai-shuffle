@@ -1,6 +1,6 @@
 """Unit tests for the fal.ai model schema normalization service."""
 
-from app.services.fal_schema import normalize_openapi, _pick_primary_text, ParamField
+from app.services.fal_schema import normalize_openapi, _pick_primary_text, ParamField, ModelSchema
 
 
 def _openapi_with_input(properties: dict, required: list[str], schema_name: str = "TextToSpeechInput") -> dict:
@@ -173,7 +173,6 @@ def test_tool_options_use_full_declared_nested_schema():
 
 def test_partial_saved_options_preserve_local_refs_and_nested_requirements():
     import pytest
-    from app.services.fal_schema import ModelSchema
 
     schema = ModelSchema("fake/model", fields=[
         ParamField("prompt", required=True), ParamField("image_url", required=True),
