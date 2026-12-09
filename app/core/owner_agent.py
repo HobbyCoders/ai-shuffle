@@ -517,7 +517,7 @@ async def ensure_here(name: str | None = None) -> dict[str, Any]:
             if survey["agents"] or survey["failed"] or survey["claims"]:
                 await run_sync(store.drop_claim, claim["id"])
                 if survey["agents"]:
-                    return dict(earliest(survey["agents"]), remote=True)
+                    return await _repaired(earliest(survey["agents"]))
                 if survey["failed"]:
                     raise ValueError(survey["failed"][0])
                 raise ValueError(f"The agent is being created on {survey['claims'][0]['label']} "
@@ -588,6 +588,14 @@ async def _ensure_on(target: str, known: dict[str, Any] | None = None) -> dict[s
     return dict(agent, remote=True) if isinstance(agent, dict) else None
 
 
+async def _repaired(found: dict[str, Any]) -> dict[str, Any]:
+    """An agent another worker reported, after its home repaired the chat.
+
+    Offline, or gone meanwhile: the reported view, as GET would show it.
+    """
+    return await _ensure_on(found["placement_device_id"], found) or dict(found, remote=True)
+
+
 async def ensure(worker_id: str | None = None) -> dict[str, Any]:
     """Create the agent explicitly, or return the active one."""
     from app.core import watch_placement
@@ -605,7 +613,7 @@ async def ensure(worker_id: str | None = None) -> dict[str, Any]:
             return repaired
     survey = await _survey()
     if survey["agents"]:
-        return dict(earliest(survey["agents"]), remote=True)
+        return await _repaired(earliest(survey["agents"]))
     if survey["failed"]:
         raise ValueError(survey["failed"][0])
     if survey["claims"]:

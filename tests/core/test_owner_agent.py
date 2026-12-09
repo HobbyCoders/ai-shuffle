@@ -667,6 +667,63 @@ async def test_create_forwarded_on_a_stale_copy_keeps_the_chosen_home(two_worker
         assert (await owner_agent.ensure("dev_desktop"))["id"] == created["id"]
 
 
+@pytest.mark.asyncio
+async def test_create_repairs_the_replacement_agent_the_survey_finds(two_workers: Any) -> None:
+    # S14: the attic still has B's retired agent; B now holds a replacement
+    # whose chat the owner deleted.
+    _retired, stale = await _stale_entry_of_a_set_aside_agent(two_workers)
+    with two_workers("ServerWorker"):
+        replacement = await owner_agent.ensure_here()
+        database.delete_session(replacement["conversation_session_id"])
+    _deliver_setting(two_workers, "ServerWorker", stale, "AtticWorker")
+    with two_workers("AtticWorker"):
+        got = await owner_agent.ensure()
+    assert got["id"] == replacement["id"] and got["remote"] is True
+    assert got["conversation_session_id"] != replacement["conversation_session_id"]
+    with two_workers("ServerWorker"):
+        assert database.get_session(got["conversation_session_id"])
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_peer_never_holds_up_the_watch_loop_or_the_poster(
+    two_workers: Any, monkeypatch: MonkeyPatch,
+) -> None:
+    # S13: the earlier agent's worker accepts the confirmation call and hangs.
+    import asyncio
+
+    from app.core.watch_manager import WatchManager
+    from app.network import control
+
+    two_workers.roster = []
+    desktop = await owner_agent.ensure_here()
+    _set_created(desktop["id"], "2026-01-02 08:00:00")
+    _no_quiet(desktop["id"])
+    with two_workers("ServerWorker"):
+        server = await owner_agent.ensure_here()
+        _set_created(server["id"], "2026-01-01 08:00:00")
+    two_workers.roster = ["DesktopWorker", "ServerWorker"]
+    _sync_directories(two_workers, ("DesktopWorker", "ServerWorker"))
+    agent_posts.insert(desktop["id"], "Not held up", post_id="on-time")
+    gate, answer = asyncio.Event(), control.call
+
+    async def stalled(device_id: str, action: str, body: dict[str, Any]) -> dict[str, Any]:
+        await gate.wait()
+        return await answer(device_id, action, body)
+
+    monkeypatch.setattr(control, "call", stalled)
+    manager = WatchManager()
+    await asyncio.wait_for(manager.run_agent(), timeout=2)
+    assert agent_posts.get("on-time")["status"] == "posted"
+    settling = manager._settle_task
+    await asyncio.wait_for(manager.run_agent(), timeout=2)  # The next pass: still one in flight.
+    assert manager._settle_task is settling and not settling.done()
+    gate.set()
+    await asyncio.wait_for(settling, timeout=2)
+    assert owner_agents.get(desktop["id"])["set_aside_at"]
+    assert (await owner_agent.read())["id"] == server["id"]
+    await manager.shutdown()
+
+
 def test_the_active_agent_rule_compares_stored_values_only() -> None:
     dated = {"id": "b", "created_at": "2026-01-01T09:00:00+01:00"}
     same_moment = {"id": "a", "created_at": "2026-01-01 08:00:00"}
