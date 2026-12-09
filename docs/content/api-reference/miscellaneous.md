@@ -18,6 +18,14 @@ These shared services use the owner-only `/api/v1/owner` prefix:
 - `GET /api/v1/owner/agents` lists the names of ordinary agents.
 - `PATCH /api/v1/owner/agents/{id}/identity` changes only the name, preserving
   the agent's prompts, tools, model and other configuration.
+- `GET /api/v1/owner/agent` returns the owner's always-on agent (name, conversation
+  session, quiet hours, models, daily cap, `status` and `waiting_count`), or `null`
+  when none has been created. On a worker other than the agent's own it returns the
+  published copy with `remote: true`.
+- `POST /api/v1/owner/agent` creates that agent on an always-on worker (optional
+  `worker_id`), with its conversation as a no-project chat pinned there, or returns the
+  existing one. A deleted conversation is replaced. Nothing else creates the agent.
+  `409` when no always-on worker is available.
 
 Both reads and writes require owner authentication (API keys are refused), and writes
 require same-origin CSRF validation. Installed clients and older workers can still use

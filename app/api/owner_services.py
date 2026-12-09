@@ -97,6 +97,37 @@ async def update_agent_identity(agent_id: str, body: AgentIdentity) -> Any:
     return await _value_error_call(service.update_agent_identity, agent_id, body.name)
 
 
+class OwnerAgentCreate(BaseModel):
+    """Create the owner's always-on agent; every field is optional."""
+    model_config = ConfigDict(extra="forbid")
+    # The worker it lives on; omitted, an always-on worker is chosen.
+    worker_id: str | None = Field(None, min_length=1, max_length=200)
+
+
+# The always-on agent (#2261) has no legacy alias: only /api/v1/owner/agent.
+_agent_routes = APIRouter(dependencies=[Depends(require_admin)])
+
+
+@_agent_routes.get("/agent")
+async def read_owner_agent() -> Any:
+    """The owner's agent, or null when none has been created."""
+    from app.core import owner_agent
+
+    return await owner_agent.read()
+
+
+@_agent_routes.post("/agent")
+async def create_owner_agent(body: OwnerAgentCreate | None = None) -> Any:
+    """Create the owner's agent and its conversation, or return the existing one."""
+    from app.core import owner_agent
+
+    try:
+        return await owner_agent.ensure(body.worker_id if body else None)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 router.include_router(_routes, prefix="/api/v1/owner")
+router.include_router(_agent_routes, prefix="/api/v1/owner")
 # Thin aliases for installed desktop/mobile clients and older workers.
 router.include_router(_routes, prefix=LEGACY_HTTP_PREFIX, include_in_schema=False)
