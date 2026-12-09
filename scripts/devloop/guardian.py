@@ -74,16 +74,15 @@ def alive(pid: int, start: str | None) -> bool:
 # ─── spawning ──────────────────────────────────────────────────────────────
 
 
-def spawn_guardian(status: Path, scratch: Path, *, launcher_pid: int | None = None,
-                   lease_fd: int | None = None) -> dict | None:
-    """Start the detached guardian for ``launcher_pid`` (default: this process).
+def spawn_guardian(status: Path, scratch: Path, *, lease_fd: int | None = None) -> dict | None:
+    """Start the detached guardian for this process.
 
     Returns its pid and identity, or None if it could not start. The optional
     lease fd is inherited at spawn, before the guardian can detach. Even if
     the launcher dies before collecting the pid, EOF on the harness's end
     proves neither process can still be using the private status directory.
     """
-    pid = launcher_pid or os.getpid()
+    pid = os.getpid()
     start = identity(pid)
     if start is None:
         return None

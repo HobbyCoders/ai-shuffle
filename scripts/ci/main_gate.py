@@ -40,7 +40,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 from ci import plan as ci_plan  # noqa: E402
-from ci.main_suite import LOOKUP, REQUIRED, aggregate  # noqa: E402
+from ci.main_suite import LOOKUP, aggregate  # noqa: E402
 
 API = "https://api.github.com"
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -73,7 +73,6 @@ MAX_FAILED_READS = 30
 # force-stops a cancelled job 5 minutes after the cancel, the gate included:
 # this wait and the reporting step after it must both fit well inside that.
 SETTLE_SECONDS = 90
-CANCELLED_JOB_LIMIT_SECONDS = 300
 # What one read of GitHub's API can raise while the next may still succeed: no
 # answer, an answer cut short mid-body (http.client.IncompleteRead, which is not
 # an OSError), or one that is not the JSON expected.
@@ -302,7 +301,7 @@ def chosen_values(slot, placed):
     return values
 
 
-def selected_members(plan, slot, placed):
+def selected_members(slot, placed):
     """The members an earlier job chose for this matrix, or None while unknown."""
     values = chosen_values(slot, placed)
     return None if values is None else [slot.member(value) for value in values]
@@ -358,7 +357,7 @@ def missing(plan, jobs):
             continue
         if slot.full in listed:
             continue  # the whole matrix was skipped
-        members = slot.members if slot.members is not None else selected_members(plan, slot, placed)
+        members = slot.members if slot.members is not None else selected_members(slot, placed)
         if members is None:
             absent.append(f"{slot.full} (its selection is not readable yet)")
             continue

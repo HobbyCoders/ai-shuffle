@@ -1,7 +1,6 @@
 """Static boundary check shared by focused tests; never reads process env."""
 import ast
 import re
-from pathlib import Path
 
 PREFIX = r"(?:AI_SHUFFLE_|FLUID_|SHUFFLE_|AIH_|AIHUB_|AIS_|_AIS_|VITE_)"
 NAME = re.compile(r"\b" + PREFIX + r"[A-Z][A-Z0-9_]*\b")
