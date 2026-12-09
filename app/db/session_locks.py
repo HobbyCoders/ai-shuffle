@@ -95,7 +95,6 @@ import threading
 import zlib
 from typing import Any, Iterable
 
-from app.db.compat import ph
 
 # Stable 64-bit namespace (ASCII "ASmultiS"), separate from schema/device locks.
 _MULTI_SESSION_LOCK_KEY = 4707226386630469971
@@ -131,9 +130,8 @@ def lock_handoff_history(cursor: Any, session_id: str) -> list:
     and release the hold runs. A header covers its token's chunk rows:
     nothing locks a chunk without it. Returns the locked tokens.
     """
-    placeholder = ph()
     cursor.execute(
-        f"SELECT token FROM handoff_history_chunks WHERE session_id = {placeholder} "
+        "SELECT token FROM handoff_history_chunks WHERE session_id = %s "
         "AND table_name = '' AND batch_no = 0 ORDER BY token FOR UPDATE",
         (session_id,),
     )
@@ -161,8 +159,7 @@ def lock_handoff_creation(cursor: Any, session_ids: Iterable[str]) -> None:
     keys = sorted({handoff_creation_key(sid) for sid in session_ids})
     if not keys:
         return
-    placeholder = ph()
-    cursor.execute("SELECT " + ", ".join([f"pg_advisory_xact_lock({placeholder})"] * len(keys)), tuple(keys))
+    cursor.execute("SELECT " + ", ".join(["pg_advisory_xact_lock(%s)"] * len(keys)), tuple(keys))
 
 
 def lock_handoff_holds(cursor: Any, tokens: Iterable[str], *, run_ids: Iterable[str] = ()) -> None:
@@ -179,13 +176,12 @@ def lock_handoff_holds(cursor: Any, tokens: Iterable[str], *, run_ids: Iterable[
     extra = sorted({str(run_id) for run_id in run_ids})
     if not holders and not extra:
         return
-    placeholder = ph()
     clauses, params = [], []
     if holders:
-        clauses.append(f"(runner_id IN ({', '.join([placeholder] * len(holders))}) AND state = 'active')")
+        clauses.append(f"(runner_id IN ({', '.join(["%s"] * len(holders))}) AND state = 'active')")
         params.extend(holders)
     if extra:
-        clauses.append(f"id IN ({', '.join([placeholder] * len(extra))})")
+        clauses.append(f"id IN ({', '.join(["%s"] * len(extra))})")
         params.extend(extra)
     cursor.execute(
         f"SELECT id FROM runs WHERE {' OR '.join(clauses)} ORDER BY session_id, id FOR UPDATE",
@@ -202,26 +198,25 @@ def lock_session_runtime(cursor: Any, session_id: str):
     admission first reverses the recorder's counter order. Return the locked
     session row (or None when deletion won). The caller owns the transaction.
     """
-    placeholder = ph()
     cursor.execute(
-        f"SELECT id FROM runs WHERE session_id = {placeholder} ORDER BY id FOR UPDATE",
+        "SELECT id FROM runs WHERE session_id = %s ORDER BY id FOR UPDATE",
         (session_id,),
     )
     cursor.fetchall()
     cursor.execute(
         "INSERT INTO session_event_counters (session_id, next_seq) "
-        f"SELECT id, 0 FROM sessions WHERE id = {placeholder} "
+        "SELECT id, 0 FROM sessions WHERE id = %s "
         "ON CONFLICT (session_id) DO UPDATE "
         "SET next_seq = session_event_counters.next_seq",
         (session_id,),
     )
-    cursor.execute(f"SELECT * FROM sessions WHERE id = {placeholder} FOR UPDATE", (session_id,))
+    cursor.execute("SELECT * FROM sessions WHERE id = %s FOR UPDATE", (session_id,))
     row = cursor.fetchone()
     if row is None:
         # With no run row to wait on, the INSERT's snapshot can predate a
         # delete whose counter lock it then waits behind. A no-op settlement
         # must not commit the counter that INSERT recreated after deletion.
-        cursor.execute(f"DELETE FROM session_event_counters WHERE session_id = {placeholder}", (session_id,))
+        cursor.execute("DELETE FROM session_event_counters WHERE session_id = %s", (session_id,))
     return row
 
 

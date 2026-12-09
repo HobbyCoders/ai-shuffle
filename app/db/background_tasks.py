@@ -24,7 +24,6 @@ from typing import Any, Dict, List, Optional
 
 from app.core.config import settings
 from app.db.base import get_db, rows_to_list
-from app.db.compat import ph
 
 logger = logging.getLogger(__name__)
 
@@ -62,13 +61,12 @@ def _ended_by_shutdown(snapshot: Dict[str, Any]) -> bool:
 
 def owed_restart_notes(session_id: str, limit: int = 500) -> List[Dict[str, Any]]:
     """The session's tasks a server shutdown stopped that it was not told of yet."""
-    _ph = ph()
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute(
-            f"""SELECT task_id, kind, title, agent, roster_name FROM background_tasks
-                 WHERE session_id = {_ph} AND restart_note_owed AND status = 'killed'
-                 ORDER BY updated_at, task_id LIMIT {_ph}""",
+            """SELECT task_id, kind, title, agent, roster_name FROM background_tasks
+                 WHERE session_id = %s AND restart_note_owed AND status = 'killed'
+                 ORDER BY updated_at, task_id LIMIT %s""",
             (session_id, int(limit)),
         )
         return rows_to_list(cursor.fetchall())
@@ -78,11 +76,10 @@ def clear_restart_notes(session_id: str, task_ids: List[str]) -> None:
     """Record that the session's next turn carried the note for ``task_ids``."""
     if not task_ids:
         return
-    _ph = ph()
     with get_db() as conn:
         conn.cursor().execute(
-            f"UPDATE background_tasks SET restart_note_owed = FALSE WHERE session_id = {_ph} "
-            f"AND task_id IN ({', '.join([_ph] * len(task_ids))})",
+            "UPDATE background_tasks SET restart_note_owed = FALSE WHERE session_id = %s "
+            f"AND task_id IN ({', '.join(["%s"] * len(task_ids))})",
             (session_id, *task_ids),
         )
 
@@ -156,7 +153,6 @@ def upsert_background_tasks(snapshots: List[Dict[str, Any]]) -> None:
         keep = 20_000 - len(marker)
         return text[:keep // 2] + marker + text[-(keep - keep // 2):]
 
-    _ph = ph()
     # Safe literal join: TERMINAL_STATUSES is a module constant.
     terminal_list = ", ".join(f"'{s}'" for s in TERMINAL_STATUSES)
     with get_db() as conn:
@@ -169,7 +165,7 @@ def upsert_background_tasks(snapshots: List[Dict[str, Any]]) -> None:
                     agent, roster_name, model, remote_device_id, assignment_owner, turn_order, turn_order_upper_bound,
                     turn_order_incarnation, turn_order_write_nonce, remote_stop_scope,
                     restart_note_owed
-                ) VALUES ({", ".join([_ph] * 26)})
+                ) VALUES ({", ".join(["%s"] * 26)})
                 ON CONFLICT (task_id, session_id) DO UPDATE SET
                     instance_id = EXCLUDED.instance_id,
                     kind = EXCLUDED.kind,
@@ -257,7 +253,7 @@ def get_stop_order_proofs(session_id: str, task_ids: List[str]) -> Dict[str, Dic
         cursor = conn.cursor()
         cursor.execute("SELECT task_id, started_at, turn_order, turn_order_upper_bound, turn_order_incarnation, remote_stop_scope "
                        "FROM background_tasks WHERE session_id=%s AND task_id IN (" +
-                       ",".join([ph()] * len(task_ids)) + ")", (session_id, *task_ids))
+                       ",".join(["%s"] * len(task_ids)) + ")", (session_id, *task_ids))
         return {row["task_id"]: dict(row) for row in cursor.fetchall()}
 
 
@@ -274,7 +270,6 @@ def get_running_task_presence(session_ids: List[str]) -> Dict[str, Dict[str, Any
     ids = list(dict.fromkeys(session_ids))
     if not ids:
         return {}
-    _ph = ph()
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute(
@@ -283,7 +278,7 @@ def get_running_task_presence(session_ids: List[str]) -> Dict[str, Dict[str, Any
                                 WHERE b.session_id = s.id AND b.status = 'running')
                         OR {armed_wake_sql('s.id')})
                            AS has_running_tasks
-                  FROM sessions s WHERE s.id IN ({', '.join([_ph] * len(ids))})""",
+                  FROM sessions s WHERE s.id IN ({', '.join(["%s"] * len(ids))})""",
             ids,
         )
         return {
@@ -383,7 +378,6 @@ def list_session_terminal_background_tasks(
     whereas a remote child keeps running across this worker's restart. Bounded
     so a long-lived session cannot pull its whole history into memory.
     """
-    _ph = ph()
     terminal_list = ", ".join(f"'{s}'" for s in TERMINAL_STATUSES)
     with get_db() as conn:
         cursor = conn.cursor()
@@ -393,10 +387,10 @@ def list_session_terminal_background_tasks(
                        report_chars, agent, roster_name, model, remote_device_id,
                        assignment_owner, terminal_notified, turn_order, turn_order_upper_bound, turn_order_incarnation, remote_stop_scope
                   FROM background_tasks
-                 WHERE session_id = {_ph}
+                 WHERE session_id = %s
                    AND (status IN ({terminal_list}) OR remote_device_id IS NOT NULL)
                  ORDER BY updated_at DESC
-                 LIMIT {_ph}""",
+                 LIMIT %s""",
             (session_id, int(limit)),
         )
         return rows_to_list(cursor.fetchall())
@@ -416,7 +410,6 @@ def list_stale_nonterminal_background_tasks(
     arrives. Returns dicts with
     ``task_id``, ``session_id``, ``tool_use_id``, ``title``, ``status``.
     """
-    _ph = ph()
     instance_id = settings.effective_instance_id
     # Safe literal join: TERMINAL_STATUSES is a module constant of trusted
     # string literals, never user input.
@@ -426,10 +419,10 @@ def list_stale_nonterminal_background_tasks(
         cursor.execute(
             f"""SELECT task_id, session_id, tool_use_id, title, status
                   FROM background_tasks
-                 WHERE instance_id = {_ph}
+                 WHERE instance_id = %s
                    AND status NOT IN ({terminal_list})
                    AND remote_device_id IS NULL
-                   AND updated_at < NOW() - make_interval(secs => {_ph})""",
+                   AND updated_at < NOW() - make_interval(secs => %s)""",
             (instance_id, older_than_seconds),
         )
         return rows_to_list(cursor.fetchall())
@@ -448,8 +441,7 @@ def list_sessions_with_killed_swarms(
     install's workflow is that install's to settle. Pass ``session_id`` to ask
     about one session. Read-only and bounded.
     """
-    _ph = ph()
-    scope = f" AND session_id = {_ph}" if session_id else ""
+    scope = " AND session_id = %s" if session_id else ""
     params: tuple = (settings.effective_instance_id, "swarm_%")
     if session_id:
         params += (session_id,)
@@ -457,11 +449,11 @@ def list_sessions_with_killed_swarms(
         cursor = conn.cursor()
         cursor.execute(
             f"""SELECT session_id FROM background_tasks
-                 WHERE instance_id = {_ph} AND task_id LIKE {_ph}
+                 WHERE instance_id = %s AND task_id LIKE %s
                    AND status = 'killed'{scope}
                  GROUP BY session_id
                  ORDER BY MAX(updated_at) DESC
-                 LIMIT {_ph}""",
+                 LIMIT %s""",
             (*params, int(limit)),
         )
         rows = rows_to_list(cursor.fetchall())
@@ -478,7 +470,6 @@ def list_session_nonterminal_background_tasks(
     are the tasks it is parked ON, and forcing their terminal frames is what
     wakes it. Read-only; instance-scoped like the other sweeps.
     """
-    _ph = ph()
     instance_id = settings.effective_instance_id
     # Safe literal join: TERMINAL_STATUSES is a module constant of trusted
     # string literals, never user input.
@@ -489,8 +480,8 @@ def list_session_nonterminal_background_tasks(
             f"""SELECT task_id, session_id, tool_use_id, title, status, kind,
                        remote_device_id
                   FROM background_tasks
-                 WHERE instance_id = {_ph}
-                   AND session_id = {_ph}
+                 WHERE instance_id = %s
+                   AND session_id = %s
                    AND status NOT IN ({terminal_list})""",
             (instance_id, session_id),
         )
@@ -523,15 +514,14 @@ def worker_progress_evidence(
     returns ``None`` and the watchdog settles the task as before. Instance-
     scoped where it reads task rows, like the other sweeps.
     """
-    _ph = ph()
     instance_id = settings.effective_instance_id
     terminal_list = ", ".join(f"'{s}'" for s in TERMINAL_STATUSES)
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute(
-            f"""SELECT created_at > NOW() - make_interval(secs => {_ph}) AS fresh
+            """SELECT created_at > NOW() - make_interval(secs => %s) AS fresh
                   FROM session_events
-                 WHERE session_id = {_ph}
+                 WHERE session_id = %s
                  ORDER BY seq DESC
                  LIMIT 1""",
             (int(window_seconds), worker_session_id),
@@ -542,7 +532,7 @@ def worker_progress_evidence(
         cursor.execute(
             f"""SELECT 1 AS parked
                   FROM turns t
-                 WHERE t.session_id = {_ph}
+                 WHERE t.session_id = %s
                    AND t.state = 'parked'
                    AND NOT EXISTS (
                          SELECT 1 FROM turns t2
@@ -551,7 +541,7 @@ def worker_progress_evidence(
                    AND EXISTS (
                          SELECT 1 FROM background_tasks b
                           WHERE b.session_id = t.session_id
-                            AND b.instance_id = {_ph}
+                            AND b.instance_id = %s
                             AND b.status NOT IN ({terminal_list}))
                  LIMIT 1""",
             (worker_session_id, instance_id),
@@ -575,16 +565,15 @@ def get_background_task(task_id: str, session_id: str) -> Optional[Dict[str, Any
     a parent asking about its own finished worker, and a record with no times on
     it reads as a task that never ran.
     """
-    _ph = ph()
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute(
-            f"""SELECT task_id, session_id, kind, tool_use_id, title, status,
+            """SELECT task_id, session_id, kind, tool_use_id, title, status,
                        started_at, updated_at, summary, reason, report_path, report_chars,
                        agent, roster_name, model, remote_device_id,
                        assignment_owner, terminal_notified, turn_order, turn_order_upper_bound, turn_order_incarnation, remote_stop_scope
                   FROM background_tasks
-                 WHERE task_id = {_ph} AND session_id = {_ph}""",
+                 WHERE task_id = %s AND session_id = %s""",
             (task_id, session_id),
         )
         row = cursor.fetchone()
@@ -600,14 +589,13 @@ def settle_background_task_row(task_id: str, session_id: str, status: str) -> bo
     """
     if status not in TERMINAL_STATUSES:
         raise ValueError(f"not a terminal status: {status!r}")
-    _ph = ph()
     terminal_list = ", ".join(f"'{s}'" for s in TERMINAL_STATUSES)
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute(
             f"""UPDATE background_tasks
-                   SET status = {_ph}, updated_at = CURRENT_TIMESTAMP, turn_order_write_nonce = {_ph}
-                 WHERE task_id = {_ph} AND session_id = {_ph}
+                   SET status = %s, updated_at = CURRENT_TIMESTAMP, turn_order_write_nonce = %s
+                 WHERE task_id = %s AND session_id = %s
                    AND status NOT IN ({terminal_list})""",
             (status, uuid.uuid4().hex, task_id, session_id),
         )
@@ -621,12 +609,11 @@ def mark_background_task_killed(task_id: str, session_id: str) -> None:
     ``stop_session_task`` durable force-settle fallback when it reaps a
     still-non-terminal row.
     """
-    _ph = ph()
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute(
-            f"""UPDATE background_tasks
-                   SET status = 'killed', updated_at = CURRENT_TIMESTAMP, turn_order_write_nonce = {_ph}
-                 WHERE task_id = {_ph} AND session_id = {_ph}""",
+            """UPDATE background_tasks
+                   SET status = 'killed', updated_at = CURRENT_TIMESTAMP, turn_order_write_nonce = %s
+                 WHERE task_id = %s AND session_id = %s""",
             (uuid.uuid4().hex, task_id, session_id),
         )

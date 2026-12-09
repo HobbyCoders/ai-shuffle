@@ -235,7 +235,7 @@ def get_session(session_id: str) -> Optional[SessionRow]:
     """Get a session by ID"""
     with get_db() as conn:
         cursor = get_cursor(conn)
-        cursor.execute(f"SELECT * FROM sessions WHERE id = {ph()}", (session_id,))
+        cursor.execute("SELECT * FROM sessions WHERE id = %s", (session_id,))
         return row_to_dict(cursor.fetchone())
 
 
@@ -243,7 +243,7 @@ def get_session_by_sdk_id(sdk_session_id: str) -> Optional[SessionRow]:
     """Get a session by SDK session ID (the Claude Code session ID)"""
     with get_db() as conn:
         cursor = get_cursor(conn)
-        cursor.execute(f"SELECT * FROM sessions WHERE sdk_session_id = {ph()}", (sdk_session_id,))
+        cursor.execute("SELECT * FROM sessions WHERE sdk_session_id = %s", (sdk_session_id,))
         return row_to_dict(cursor.fetchone())
 
 
@@ -498,7 +498,6 @@ def get_sessions_cursor(
     Returns:
         Tuple of (sessions, next_cursor, next_cursor_id, has_more)
     """
-    _ph = ph()
     base_query, params, col_prefix = _session_list_scope(
         project_id=project_id, profile_id=profile_id, status=status,
         api_user_id=api_user_id, api_users_only=api_users_only, active_only=active_only,
@@ -508,7 +507,7 @@ def get_sessions_cursor(
 
     # Cursor condition: seek past the last seen (updated_at, id)
     if cursor and cursor_id:
-        base_query += f" AND ({col_prefix}updated_at < {_ph} OR ({col_prefix}updated_at = {_ph} AND {col_prefix}id < {_ph}))"
+        base_query += f" AND ({col_prefix}updated_at < %s OR ({col_prefix}updated_at = %s AND {col_prefix}id < %s))"
         params.extend([cursor, cursor, cursor_id])
 
     with get_db() as conn:
@@ -517,9 +516,9 @@ def get_sessions_cursor(
         # Request limit+1 to detect has_more without a COUNT query
         fetch_limit = limit + 1
         if tag_id:
-            data_query = f"SELECT DISTINCT s.* {base_query} ORDER BY s.updated_at DESC, s.id DESC LIMIT {_ph}"
+            data_query = f"SELECT DISTINCT s.* {base_query} ORDER BY s.updated_at DESC, s.id DESC LIMIT %s"
         else:
-            data_query = f"SELECT * {base_query} ORDER BY updated_at DESC, id DESC LIMIT {_ph}"
+            data_query = f"SELECT * {base_query} ORDER BY updated_at DESC, id DESC LIMIT %s"
         db_cursor.execute(data_query, params + [fetch_limit])
         rows = rows_to_list(db_cursor.fetchall())
 
@@ -709,7 +708,6 @@ def create_session(
     # from every row written before modes existed; normalizing first means an
     # unknown string is filed as code rather than persisted verbatim.
     resolved_mode = storage_session_mode(normalize_session_mode(mode))
-    _ph = ph()
     # Worker network: the device this session executes on. A target that is
     # a network device id (the composer's runner picker) owns the row; a
     # legacy instance id maps through the network's legacy map; otherwise the
@@ -742,7 +740,7 @@ def create_session(
     # RETURNING * instead of a follow-up get_session(): one round trip, and the
     # row returned is exactly the one just written.
     sql = f"""INSERT INTO sessions ({", ".join(columns)})
-               VALUES ({", ".join([_ph] * len(columns))})
+               VALUES ({", ".join(["%s"] * len(columns))})
                RETURNING *"""
     params = tuple(params)
     if _conn is not None:
@@ -790,8 +788,7 @@ def create_session_with_stats(
     now = datetime.now(timezone.utc).isoformat()
     ts_created = created_at or now
     instance_id = settings.effective_instance_id
-    _ph = ph()
-    _phs13 = ", ".join([_ph] * 13)
+    _phs13 = ", ".join(["%s"] * 13)
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
@@ -851,21 +848,20 @@ def update_session(
             ``first_model`` on the FIRST write only (COALESCE) — that column
             records what the session started on and is never overwritten.
     """
-    _ph = ph()
-    updates = [f"updated_at = {_ph}"]
+    updates = ["updated_at = %s"]
     values = [datetime.now(timezone.utc).isoformat()]
 
     if sdk_session_id is not None:
-        updates.append(f"sdk_session_id = {_ph}")
+        updates.append("sdk_session_id = %s")
         # Empty string means clear (set to NULL) — used after a full rewind
         # empties the transcript, so the next turn starts a fresh SDK session
         # instead of resuming a conversation that no longer exists.
         values.append(sdk_session_id if sdk_session_id else None)
     if title is not None:
-        updates.append(f"title = {_ph}")
+        updates.append("title = %s")
         values.append(title)
     if status is not None:
-        updates.append(f"status = {_ph}")
+        updates.append("status = %s")
         values.append("active" if status == "archived" else status)
         if status == "archived":
             # The legacy archive form is a settle: it also ends a snooze.
@@ -876,48 +872,48 @@ def update_session(
     # broke GET /api/v1/sessions/cursor (pydantic float validation on
     # total_cost_usd) once a provider started reporting None usage/cost.
     if cost_increment:
-        updates.append(f"total_cost_usd = total_cost_usd + {_ph}")
+        updates.append("total_cost_usd = total_cost_usd + %s")
         values.append(cost_increment)
     if tokens_in_increment:
-        updates.append(f"total_tokens_in = total_tokens_in + {_ph}")
+        updates.append("total_tokens_in = total_tokens_in + %s")
         values.append(tokens_in_increment)
     if tokens_out_increment:
-        updates.append(f"total_tokens_out = total_tokens_out + {_ph}")
+        updates.append("total_tokens_out = total_tokens_out + %s")
         values.append(tokens_out_increment)
     if turn_increment:
-        updates.append(f"turn_count = turn_count + {_ph}")
+        updates.append("turn_count = turn_count + %s")
         values.append(turn_increment)
     if cache_read_increment:
         updates.append(
-            f"total_cache_read_tokens = COALESCE(total_cache_read_tokens, 0) + {_ph}"
+            "total_cache_read_tokens = COALESCE(total_cache_read_tokens, 0) + %s"
         )
         values.append(cache_read_increment)
     if cache_creation_increment:
         updates.append(
             f"total_cache_creation_tokens = "
-            f"COALESCE(total_cache_creation_tokens, 0) + {_ph}"
+            "COALESCE(total_cache_creation_tokens, 0) + %s"
         )
         values.append(cache_creation_increment)
     if model_calls_increment:
         updates.append(
-            f"total_model_calls = COALESCE(total_model_calls, 0) + {_ph}"
+            "total_model_calls = COALESCE(total_model_calls, 0) + %s"
         )
         values.append(model_calls_increment)
     if worktree_id is not None:
-        updates.append(f"worktree_id = {_ph}")
+        updates.append("worktree_id = %s")
         # Empty string means unlink (set to NULL)
         values.append(worktree_id if worktree_id else None)
     if last_input_tokens is not None:
-        updates.append(f"last_input_tokens = {_ph}")
+        updates.append("last_input_tokens = %s")
         values.append(last_input_tokens)
     if cache_creation_tokens is not None:
-        updates.append(f"cache_creation_tokens = {_ph}")
+        updates.append("cache_creation_tokens = %s")
         values.append(cache_creation_tokens)
     if cache_read_tokens is not None:
-        updates.append(f"cache_read_tokens = {_ph}")
+        updates.append("cache_read_tokens = %s")
         values.append(cache_read_tokens)
     if launched_model is not None:
-        updates.append(f"launched_model = {_ph}")
+        updates.append("launched_model = %s")
         values.append(launched_model)
         # Same write, second column, set-once semantics: COALESCE keeps the
         # FIRST value and ignores every later one, so no caller has to remember
@@ -926,10 +922,10 @@ def update_session(
         # persisted from four separate spawn/switch paths, and an attribution
         # column that depends on all of them remembering is one that will
         # eventually be wrong.
-        updates.append(f"first_model = COALESCE(first_model, {_ph})")
+        updates.append("first_model = COALESCE(first_model, %s)")
         values.append(launched_model)
     if v2_stream is not None:
-        updates.append(f"v2_stream = {_ph}")
+        updates.append("v2_stream = %s")
         values.append(bool(v2_stream))
 
     values.append(session_id)
@@ -948,7 +944,7 @@ def update_session(
             if cursor.fetchone():
                 session_active._record_active(cursor, session_id, False)
         cursor.execute(
-            f"UPDATE sessions SET {', '.join(updates)} WHERE id = {_ph} RETURNING *",
+            f"UPDATE sessions SET {', '.join(updates)} WHERE id = %s RETURNING *",
             values
         )
         return row_to_dict(cursor.fetchone())
@@ -1035,33 +1031,32 @@ def set_session_run_binding(
     ``fast_pinned`` marks a delegated worker whose fast mode the owner set in
     the worker's own chat, so a parent's later toggle leaves it alone.
     """
-    _ph = ph()
     updates: List[str] = []
     values: List[Any] = []
 
     clean_model = (model or "").strip()
     if clean_model:
-        updates.append(f"model = {_ph}")
+        updates.append("model = %s")
         values.append(clean_model)
         if not preserve_provider:
             rebound_provider, rebind = _provider_for_model_pick(session_id, clean_model)
             if rebind:
-                updates.append(f"provider_id = {_ph}")
+                updates.append("provider_id = %s")
                 values.append(rebound_provider)
     clean_effort = (effort or "").strip()
     if clean_effort or clear_effort:
-        updates.append(f"effort = {_ph}")
+        updates.append("effort = %s")
         values.append(clean_effort or None)
     clean_permission = (permission_mode or "").strip()
     if clean_permission:
-        updates.append(f"permission_mode = {_ph}")
+        updates.append("permission_mode = %s")
         values.append(clean_permission)
     try:
         clean_context_window = int(context_window) if context_window else None
     except (TypeError, ValueError):
         clean_context_window = None
     if clean_context_window is not None and clean_context_window > 0:
-        updates.append(f"context_window = {_ph}")
+        updates.append("context_window = %s")
         values.append(clean_context_window)
     # Boolean binding: False is a real pick ("turn fast mode off"), so it
     # must reach the row. Only an absent field (None) is a no-op.
@@ -1075,27 +1070,27 @@ def set_session_run_binding(
     speed_pick = normalize_speed(speed)
     if speed_pick is not None:
         pair = stored_pair(speed=speed_pick)
-        updates += [f"fast = {_ph}", f"speed = {_ph}"]
+        updates += ["fast = %s", "speed = %s"]
         values += [pair["fast"], pair["speed"]]
     elif fast:
-        updates += [f"fast = {_ph}",
+        updates += ["fast = %s",
                     "speed = CASE WHEN fast AND speed = 'ultrafast' THEN 'ultrafast' ELSE 'fast' END"]
         values.append(True)
     elif fast is not None:
-        updates += [f"fast = {_ph}", f"speed = {_ph}"]
+        updates += ["fast = %s", "speed = %s"]
         values += [False, "standard"]
     # Away mode is boolean the same way: False is "the owner is back".
     if away_mode is not None:
-        updates.append(f"away_mode = {_ph}")
+        updates.append("away_mode = %s")
         values.append(bool(away_mode))
     if fast_pinned is not None:
-        updates.append(f"fast_pinned = {_ph}")
+        updates.append("fast_pinned = %s")
         values.append(bool(fast_pinned))
 
     # An empty list explicitly removes every additional folder.
     if workspace_project_ids is not None:
         from app.core.workspace_folders import normalize_workspace_project_ids
-        updates.append(f"workspace_project_ids = {_ph}")
+        updates.append("workspace_project_ids = %s")
         values.append(json.dumps(normalize_workspace_project_ids(workspace_project_ids)))
 
     if not updates:
@@ -1104,7 +1099,7 @@ def set_session_run_binding(
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"UPDATE sessions SET {', '.join(updates)} WHERE id = {_ph}",
+            f"UPDATE sessions SET {', '.join(updates)} WHERE id = %s",
             values,
         )
 
@@ -1114,7 +1109,7 @@ def set_session_voice_binding(session_id: str, config: Dict[str, Any]) -> None:
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"UPDATE sessions SET voice_config = {ph()} WHERE id = {ph()}",
+            "UPDATE sessions SET voice_config = %s WHERE id = %s",
             (json.dumps(config), session_id),
         )
 
@@ -1140,12 +1135,11 @@ def patch_voice_session_context(session_id: str, changes: Dict[str, Any]) -> Non
         from app.core.model_speed import stored_pair
 
         changes = {**changes, **stored_pair(changes["fast"])}
-    placeholder = ph()
-    assignments = ", ".join([f"{field} = {placeholder}" for field in changes] + kept)
+    assignments = ", ".join([f"{field} = %s" for field in changes] + kept)
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"UPDATE sessions SET {assignments} WHERE id = {placeholder}",
+            f"UPDATE sessions SET {assignments} WHERE id = %s",
             [*changes.values(), session_id],
         )
 
@@ -1159,7 +1153,6 @@ def set_session_context_usage(session_id: str, data: Dict[str, Any]) -> None:
     snapshot. Serialized to a JSON string so the SQLite test shim (which stores
     JSONB columns as TEXT) round-trips identically to Postgres.
     """
-    _ph = ph()
     wrapped = {
         "captured_at": datetime.now(timezone.utc).isoformat(),
         "data": data,
@@ -1168,7 +1161,7 @@ def set_session_context_usage(session_id: str, data: Dict[str, Any]) -> None:
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"UPDATE sessions SET context_usage_json = {_ph} WHERE id = {_ph}",
+            "UPDATE sessions SET context_usage_json = %s WHERE id = %s",
             (payload_json, session_id),
         )
 
@@ -1180,11 +1173,10 @@ def get_session_context_usage_snapshot(session_id: str) -> Optional[Dict[str, An
     ``None`` when the column is empty / the session does not exist. Decodes the
     JSONB value (Postgres returns a dict; the SQLite test shim stores TEXT).
     """
-    _ph = ph()
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT context_usage_json FROM sessions WHERE id = {_ph}",
+            "SELECT context_usage_json FROM sessions WHERE id = %s",
             (session_id,),
         )
         row = cursor.fetchone()
@@ -1209,11 +1201,10 @@ def set_session_workspace_facts(session_id: str, snapshot: Dict[str, Any]) -> No
     (which stores JSONB as TEXT) round-trips the card's exact bytes, the same
     way ``set_session_context_usage`` does.
     """
-    _ph = ph()
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"UPDATE sessions SET workspace_facts = {_ph} WHERE id = {_ph}",
+            "UPDATE sessions SET workspace_facts = %s WHERE id = %s",
             (json.dumps(snapshot), session_id),
         )
 
@@ -1221,11 +1212,10 @@ def set_session_workspace_facts(session_id: str, snapshot: Dict[str, Any]) -> No
 def get_session_workspace_facts(session_id: str) -> Optional[Dict[str, Any]]:
     """The persisted "# Workspace facts" snapshot, or None when the column is
     empty, unreadable, or the session does not exist."""
-    _ph = ph()
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT workspace_facts FROM sessions WHERE id = {_ph}",
+            "SELECT workspace_facts FROM sessions WHERE id = %s",
             (session_id,),
         )
         row = cursor.fetchone()
@@ -1264,15 +1254,14 @@ def adopt_session(session_id: str, instance_id: str) -> Optional[SessionRow]:
     """
     from app.core.global_away_mode import release_session_after_commit
 
-    _ph = ph()
     now = datetime.now(timezone.utc).isoformat()
     placement_json = json.dumps({"where": f"runner:{instance_id}"})
     with get_db() as conn:
         release_session_after_commit(conn, session_id)
         cursor = get_cursor(conn)
         cursor.execute(
-            f"UPDATE sessions SET instance_id = {_ph}, placement = {_ph}, "
-            f"updated_at = {_ph} WHERE id = {_ph} RETURNING *",
+            "UPDATE sessions SET instance_id = %s, placement = %s, "
+            "updated_at = %s WHERE id = %s RETURNING *",
             (instance_id, placement_json, now, session_id),
         )
         return row_to_dict(cursor.fetchone())
@@ -1296,14 +1285,13 @@ def adopt_session_follow(session_id: str, instance_id: str) -> Optional[SessionR
     """
     from app.core.global_away_mode import release_session_after_commit
 
-    _ph = ph()
     now = datetime.now(timezone.utc).isoformat()
     with get_db() as conn:
         release_session_after_commit(conn, session_id)
         cursor = get_cursor(conn)
         cursor.execute(
-            f"UPDATE sessions SET instance_id = {_ph}, updated_at = {_ph} "
-            f"WHERE id = {_ph} RETURNING *",
+            "UPDATE sessions SET instance_id = %s, updated_at = %s "
+            "WHERE id = %s RETURNING *",
             (instance_id, now, session_id),
         )
         return row_to_dict(cursor.fetchone())
@@ -1320,14 +1308,13 @@ def unpin_session(session_id: str, instance_id: str) -> Optional[SessionRow]:
     """
     from app.core.global_away_mode import release_session_after_commit
 
-    _ph = ph()
     now = datetime.now(timezone.utc).isoformat()
     with get_db() as conn:
         release_session_after_commit(conn, session_id)
         cursor = get_cursor(conn)
         cursor.execute(
-            f"UPDATE sessions SET instance_id = {_ph}, placement = {_ph}, "
-            f"updated_at = {_ph} WHERE id = {_ph} RETURNING *",
+            "UPDATE sessions SET instance_id = %s, placement = %s, "
+            "updated_at = %s WHERE id = %s RETURNING *",
             (instance_id, None, now, session_id),
         )
         return row_to_dict(cursor.fetchone())
@@ -1355,14 +1342,13 @@ def pin_session_placement(session_id: str, runner_id: str) -> bool:
     """
     from app.core.global_away_mode import release_session_after_commit
 
-    _ph = ph()
     placement_json = json.dumps({"where": f"runner:{runner_id}"})
     with get_db() as conn:
         release_session_after_commit(conn, session_id)
         cursor = get_cursor(conn)
         cursor.execute(
-            f"UPDATE sessions SET placement = {_ph}, instance_id = {_ph} "
-            f"WHERE id = {_ph}",
+            "UPDATE sessions SET placement = %s, instance_id = %s "
+            "WHERE id = %s",
             (placement_json, runner_id, session_id),
         )
         return cursor.rowcount > 0
@@ -1380,13 +1366,12 @@ def set_session_project(session_id: str, project_id: str) -> Optional[SessionRow
     ``updated_at`` and nothing else. Returns the updated row, or ``None`` when
     no such session exists.
     """
-    _ph = ph()
     now = datetime.now(timezone.utc).isoformat()
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"UPDATE sessions SET project_id = {_ph}, updated_at = {_ph} "
-            f"WHERE id = {_ph} RETURNING *",
+            "UPDATE sessions SET project_id = %s, updated_at = %s "
+            "WHERE id = %s RETURNING *",
             (project_id, now, session_id),
         )
         return row_to_dict(cursor.fetchone())
@@ -1418,18 +1403,17 @@ def attach_session_project(
     lock, that this worker still runs the row: a hand-off that committed
     after the caller's own check raises :class:`AttachMoved`.
     """
-    _ph = ph()
     now = datetime.now(timezone.utc).isoformat()
     with get_db() as conn:
         cursor = get_cursor(conn)
-        cursor.execute(f"SELECT * FROM sessions WHERE id = {_ph} FOR UPDATE", (session_id,))
+        cursor.execute("SELECT * FROM sessions WHERE id = %s FOR UPDATE", (session_id,))
         locked = cursor.fetchone()
         if locked is None:
             return None
         if owned is not None and not owned(row_to_dict(locked)):
             raise AttachMoved(session_id)
         cursor.execute(
-            f"SELECT DISTINCT state FROM turns WHERE session_id = {_ph} AND state IN "
+            "SELECT DISTINCT state FROM turns WHERE session_id = %s AND state IN "
             "('queued','running','interrupting','draining','parked')",
             (session_id,),
         )
@@ -1437,8 +1421,8 @@ def attach_session_project(
         if states:
             raise AttachBusy(session_id, background_only=states == {"parked"})
         cursor.execute(
-            f"UPDATE sessions SET project_id = {_ph}, project_v2_id = {_ph}, mode = NULL, "
-            f"permission_mode = 'default', updated_at = {_ph} WHERE id = {_ph} AND mode = 'chat' "
+            "UPDATE sessions SET project_id = %s, project_v2_id = %s, mode = NULL, "
+            "permission_mode = 'default', updated_at = %s WHERE id = %s AND mode = 'chat' "
             f"AND project_id IS NULL AND project_v2_id IS NULL RETURNING *",
             (project_id, project_v2_id, now, session_id),
         )
@@ -1476,20 +1460,19 @@ def set_session_branch(
     column write (like :func:`set_session_project`), not a stats update. Returns the
     updated row, or ``None`` when no such session exists.
     """
-    _ph = ph()
     now = datetime.now(timezone.utc).isoformat()
     with get_db() as conn:
         cursor = get_cursor(conn)
         if project_v2_id is not None:
             cursor.execute(
-                f"UPDATE sessions SET branch = {_ph}, project_v2_id = {_ph}, "
-                f"updated_at = {_ph} WHERE id = {_ph} RETURNING *",
+                "UPDATE sessions SET branch = %s, project_v2_id = %s, "
+                "updated_at = %s WHERE id = %s RETURNING *",
                 (branch, project_v2_id, now, session_id),
             )
         else:
             cursor.execute(
-                f"UPDATE sessions SET branch = {_ph}, updated_at = {_ph} "
-                f"WHERE id = {_ph} RETURNING *",
+                "UPDATE sessions SET branch = %s, updated_at = %s "
+                "WHERE id = %s RETURNING *",
                 (branch, now, session_id),
             )
         return row_to_dict(cursor.fetchone())
@@ -1513,16 +1496,15 @@ def resync_session_branch(session_id: str, branch: str) -> Optional[SessionRow]:
     filling it in would make a v2 session look legacy. Returns the updated row,
     or ``None`` when no such session exists.
     """
-    _ph = ph()
     now = datetime.now(timezone.utc).isoformat()
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"UPDATE sessions SET branch = {_ph}, "
+            "UPDATE sessions SET branch = %s, "
             "worktree_branch = CASE "
             "WHEN worktree_branch IS NULL OR worktree_branch = '' "
-            f"THEN worktree_branch ELSE {_ph} END, "
-            f"updated_at = {_ph} WHERE id = {_ph} RETURNING *",
+            "THEN worktree_branch ELSE %s END, "
+            "updated_at = %s WHERE id = %s RETURNING *",
             (branch, branch, now, session_id),
         )
         return row_to_dict(cursor.fetchone())
@@ -1622,13 +1604,12 @@ def update_session_pr_state(
     single PR first, so no PR is forgotten. Returns the updated row, or None
     when no such session exists.
     """
-    _ph = ph()
     now = datetime.now(timezone.utc).isoformat()
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
             f"SELECT pr_number, pr_url, pr_state, pull_requests, branch, worktree_branch"
-            f" FROM sessions WHERE id = {_ph} FOR UPDATE",
+            " FROM sessions WHERE id = %s FOR UPDATE",
             (session_id,),
         )
         current = row_to_dict(cursor.fetchone())
@@ -1668,24 +1649,24 @@ def update_session_pr_state(
                     "source": pr_source,
                 })
 
-        updates = [f"updated_at = {_ph}"]
+        updates = ["updated_at = %s"]
         values: list = [now]
         if primary:
             for column, value in (
                 ("pr_number", pr_number), ("pr_url", pr_url), ("pr_state", pr_state)
             ):
                 if value is not None:
-                    updates.append(f"{column} = {_ph}")
+                    updates.append(f"{column} = %s")
                     values.append(value)
         if listed != decode_pull_requests(current.get("pull_requests")):
-            updates.append(f"pull_requests = {_ph}")
+            updates.append("pull_requests = %s")
             values.append(json.dumps(listed))
         if len(updates) == 1:
-            cursor.execute(f"SELECT * FROM sessions WHERE id = {_ph}", (session_id,))
+            cursor.execute("SELECT * FROM sessions WHERE id = %s", (session_id,))
             return row_to_dict(cursor.fetchone())
         values.append(session_id)
         cursor.execute(
-            f"UPDATE sessions SET {', '.join(updates)} WHERE id = {_ph} RETURNING *",
+            f"UPDATE sessions SET {', '.join(updates)} WHERE id = %s RETURNING *",
             values,
         )
         return row_to_dict(cursor.fetchone())
@@ -1693,11 +1674,10 @@ def update_session_pr_state(
 
 def list_sessions_by_pr_number(pr_number: int) -> list:
     """Sessions that already carry this pull-request number."""
-    _ph = ph()
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT * FROM sessions WHERE pr_number = {_ph}",
+            "SELECT * FROM sessions WHERE pr_number = %s",
             (pr_number,),
         )
         return [row_to_dict(r) for r in cursor.fetchall()]
@@ -1710,7 +1690,6 @@ def list_sessions_listing_pr(pr_number: int, pr_url: Optional[str] = None) -> li
     ``"number": 5,``; a compact JSON write reads ``"number":5,``); the
     decoded list decides.
     """
-    _ph = ph()
     number = int(pr_number)
     with get_db() as conn:
         cursor = get_cursor(conn)
@@ -1719,7 +1698,7 @@ def list_sessions_listing_pr(pr_number: int, pr_url: Optional[str] = None) -> li
         ]
         cursor.execute(
             "SELECT * FROM sessions WHERE pull_requests IS NOT NULL AND ("
-            + " OR ".join([f"CAST(pull_requests AS TEXT) LIKE {_ph}"] * len(patterns))
+            + " OR ".join(["CAST(pull_requests AS TEXT) LIKE %s"] * len(patterns))
             + ")",
             patterns,
         )
@@ -1743,17 +1722,16 @@ def list_sessions_for_cleanup(project_id: str,
     ``session_ids`` narrows it to those sessions (an activity check that
     already knows which sessions can be active); empty reads nothing.
     """
-    _ph = ph()
     v2_ids = ([project_v2_id] if isinstance(project_v2_id, str)
               else sorted(set(project_v2_id or ()))) or [project_id]
-    sql = (f"SELECT * FROM sessions WHERE (project_id = {_ph} "
-           f"OR project_v2_id IN ({', '.join([_ph] * len(v2_ids))}))")
+    sql = ("SELECT * FROM sessions WHERE (project_id = %s "
+           f"OR project_v2_id IN ({', '.join(["%s"] * len(v2_ids))}))")
     params: list = [project_id, *v2_ids]
     if session_ids is not None:
         ids = sorted(set(session_ids))
         if not ids:
             return []
-        sql += f" AND id IN ({', '.join([_ph] * len(ids))})"
+        sql += f" AND id IN ({', '.join(["%s"] * len(ids))})"
         params.extend(ids)
     with get_db() as conn:
         cursor = get_cursor(conn)
@@ -1765,12 +1743,11 @@ def list_sessions_for_cleanup(project_id: str,
 
 def list_sessions_for_branch(project_id: str, branch: str) -> list:
     """Sessions on this project whose logical branch matches ``branch``."""
-    _ph = ph()
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT * FROM sessions WHERE project_id = {_ph}"
-            f" AND (worktree_branch = {_ph} OR branch = {_ph})",
+            "SELECT * FROM sessions WHERE project_id = %s"
+            " AND (worktree_branch = %s OR branch = %s)",
             (project_id, branch, branch),
         )
         return [row_to_dict(r) for r in cursor.fetchall()]
@@ -1778,12 +1755,11 @@ def list_sessions_for_branch(project_id: str, branch: str) -> list:
 
 def list_sessions_for_v2_branch(project_v2_id: str, branch: str) -> list:
     """Sessions bound to ``branch`` of origin-keyed project ``project_v2_id``."""
-    _ph = ph()
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT * FROM sessions WHERE project_v2_id = {_ph}"
-            f" AND (worktree_branch = {_ph} OR branch = {_ph})",
+            "SELECT * FROM sessions WHERE project_v2_id = %s"
+            " AND (worktree_branch = %s OR branch = %s)",
             (project_v2_id, branch, branch),
         )
         return [row_to_dict(r) for r in cursor.fetchall()]
@@ -1795,21 +1771,20 @@ def latest_pr_number_for_branch(
     """Most recently updated PR number recorded on a session for ``branch``."""
     if not branch:
         return None
-    _ph = ph()
     with get_db() as conn:
         cursor = get_cursor(conn)
         if project_v2_id:
             cursor.execute(
                 f"SELECT pr_number FROM sessions WHERE pr_number IS NOT NULL "
-                f"AND (branch = {_ph} OR worktree_branch = {_ph}) "
-                f"AND project_v2_id = {_ph} "
+                "AND (branch = %s OR worktree_branch = %s) "
+                "AND project_v2_id = %s "
                 f"ORDER BY updated_at DESC LIMIT 1",
                 (branch, branch, project_v2_id),
             )
         else:
             cursor.execute(
                 f"SELECT pr_number FROM sessions WHERE pr_number IS NOT NULL "
-                f"AND (branch = {_ph} OR worktree_branch = {_ph}) "
+                "AND (branch = %s OR worktree_branch = %s) "
                 f"ORDER BY updated_at DESC LIMIT 1",
                 (branch, branch),
             )
@@ -1854,14 +1829,13 @@ def set_session_parked_task_kind(
     is still ordered by the lock. It must be synchronous and must not touch
     the database (it runs on this thread, before the connection is taken).
     """
-    _ph = ph()
     with _PARKED_MARKER_LOCKS[hash(session_id) % len(_PARKED_MARKER_LOCKS)]:
         if still_valid is not None and not still_valid():
             return False
         with get_db() as conn:
             cursor = get_cursor(conn)
             cursor.execute(
-                f"UPDATE sessions SET parked_task_kind = {_ph} WHERE id = {_ph}",
+                "UPDATE sessions SET parked_task_kind = %s WHERE id = %s",
                 (kind, session_id),
             )
             return cursor.rowcount > 0
@@ -1878,11 +1852,10 @@ def set_working_set_ref(session_id: str, value: Optional[str]) -> bool:
     ``updated_at`` — a working-set pointer write is machinery, not a
     user-visible edit, and must not reorder the sessions board. Returns True if
     a row was updated."""
-    _ph = ph()
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"UPDATE sessions SET working_set_ref = {_ph} WHERE id = {_ph}",
+            "UPDATE sessions SET working_set_ref = %s WHERE id = %s",
             (value, session_id),
         )
         return cursor.rowcount > 0
@@ -2050,7 +2023,6 @@ def _delete_session_rows(session_id: str, matches: Optional[Callable[[dict], boo
     (it now belongs to another project or worker); and whether the owner's
     tombstone waits to be published.
     """
-    _ph = ph()
     with get_db() as conn:
         cursor = get_cursor(conn)
         # Unlink touches surviving children too. Match multi-session writers'
@@ -2084,11 +2056,11 @@ def _delete_session_rows(session_id: str, matches: Optional[Callable[[dict], boo
         mark_sessions_deleted([session_id])
         cursor.execute(
             f"UPDATE sessions SET parent_session_id = NULL "
-            f"WHERE parent_session_id = {_ph}",
+            "WHERE parent_session_id = %s",
             (session_id,),
         )
         cursor.execute(
-            f"UPDATE usage_log SET session_id = NULL WHERE session_id = {_ph}",
+            "UPDATE usage_log SET session_id = NULL WHERE session_id = %s",
             (session_id,),
         )
         from app.db.stop_receipts import prune_consumed
@@ -2098,9 +2070,9 @@ def _delete_session_rows(session_id: str, matches: Optional[Callable[[dict], boo
         for table in _SESSION_RUNTIME_TABLES:
             # Table names are a module-level literal tuple, never user input.
             cursor.execute(
-                f"DELETE FROM {table} WHERE session_id = {_ph}", (session_id,)
+                f"DELETE FROM {table} WHERE session_id = %s", (session_id,)
             )
-        cursor.execute(f"DELETE FROM sessions WHERE id = {_ph}", (session_id,))
+        cursor.execute("DELETE FROM sessions WHERE id = %s", (session_id,))
         if cursor.rowcount <= 0:
             return None, False
         record_deleted_chat(cursor, session_id)
@@ -2127,18 +2099,17 @@ def record_deleted_chat(cursor: Any, session_id: str) -> None:
     Takes no lock beyond the new row and the rows it prunes."""
     from datetime import timedelta
     import uuid
-    _ph = ph()
     cutoff = datetime.now(timezone.utc) - timedelta(days=DELETED_CHAT_DAYS)
-    cursor.execute(f"DELETE FROM turns WHERE session_id = {_ph} AND created_at < {_ph}",
+    cursor.execute("DELETE FROM turns WHERE session_id = %s AND created_at < %s",
                    (DELETED_CHATS, cutoff))
-    cursor.execute(f"SELECT 1 FROM turns WHERE session_id = {_ph} AND command_id = {_ph} LIMIT 1",
+    cursor.execute("SELECT 1 FROM turns WHERE session_id = %s AND command_id = %s LIMIT 1",
                    (DELETED_CHATS, session_id))
     if cursor.fetchone() is not None:
         return
     cursor.execute(
         "INSERT INTO turns (id, session_id, state, source, command_id, position, "
         "started_at, ended_at, stop_reason) "
-        f"VALUES ({_ph}, {_ph}, 'completed', 'agent_message', {_ph}, 0, NOW(), NOW(), 'deleted_chat')",
+        "VALUES (%s, %s, 'completed', 'agent_message', %s, 0, NOW(), NOW(), 'deleted_chat')",
         (f"turn-{uuid.uuid4().hex}", DELETED_CHATS, session_id),
     )
 
@@ -2146,10 +2117,9 @@ def record_deleted_chat(cursor: Any, session_id: str) -> None:
 def chat_was_deleted(session_id: str) -> bool:
     """True when ``session_id`` was deleted here, or its deletion was applied
     here, in the last ``DELETED_CHAT_DAYS`` days."""
-    _ph = ph()
     with get_db() as conn:
         cursor = get_cursor(conn)
-        cursor.execute(f"SELECT 1 FROM turns WHERE session_id = {_ph} AND command_id = {_ph} LIMIT 1",
+        cursor.execute("SELECT 1 FROM turns WHERE session_id = %s AND command_id = %s LIMIT 1",
                        (DELETED_CHATS, session_id))
         return cursor.fetchone() is not None
 
@@ -2261,10 +2231,9 @@ def get_sessions_by_ids(session_ids: List[str]) -> Dict[str, SessionRow]:
     """Fetch many sessions in one query, keyed by id; unknown ids are absent."""
     if not session_ids:
         return {}
-    _ph = ph()
     with get_db() as conn:
         cursor = get_cursor(conn)
-        cursor.execute(f"SELECT * FROM sessions WHERE id IN ({', '.join([_ph] * len(session_ids))})",
+        cursor.execute(f"SELECT * FROM sessions WHERE id IN ({', '.join(["%s"] * len(session_ids))})",
                        tuple(session_ids))
         return {row["id"]: row for row in rows_to_list(cursor.fetchall())}
 
@@ -2302,12 +2271,11 @@ def set_session_hidden(session_id: str, hidden: bool) -> Optional[SessionRow]:
     """Set the list-visibility flag for a session and return the updated
     session. Hidden sessions drop out of the list queries but stay fully
     functional and fetchable by id."""
-    _ph = ph()
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"""UPDATE sessions SET hidden = {_ph}, updated_at = {_ph}
-               WHERE id = {_ph} RETURNING *""",
+            """UPDATE sessions SET hidden = %s, updated_at = %s
+               WHERE id = %s RETURNING *""",
             (hidden, datetime.now(timezone.utc).isoformat(), session_id)
         )
         return row_to_dict(cursor.fetchone())
@@ -2329,17 +2297,16 @@ def list_worker_children(session_id: str) -> List[Dict[str, Any]]:
     """
     from app.core.config import settings
 
-    _ph = ph()
     edge = ("SELECT 1 FROM background_tasks b WHERE b.task_id = s.id AND b.kind = 'agent' "
-            f"AND b.assignment_owner = TRUE AND b.instance_id = {_ph}")
+            "AND b.assignment_owner = TRUE AND b.instance_id = %s")
     instance = settings.effective_instance_id
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
             f"SELECT s.* FROM sessions s WHERE s.is_worker = TRUE AND ("
-            f"(s.parent_session_id = {_ph} AND NOT EXISTS ({edge} "
+            f"(s.parent_session_id = %s AND NOT EXISTS ({edge} "
             f"AND b.session_id <> s.parent_session_id AND b.session_id <> s.id)) "
-            f"OR (COALESCE(s.parent_session_id, '') <> {_ph} AND EXISTS ({edge} AND b.session_id = {_ph})))",
+            f"OR (COALESCE(s.parent_session_id, '') <> %s AND EXISTS ({edge} AND b.session_id = %s)))",
             (session_id, instance, session_id, instance, session_id),
         )
         return rows_to_list(cursor.fetchall())
@@ -2350,7 +2317,7 @@ def session_has_forks(session_id: str) -> bool:
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT COUNT(*) as count FROM sessions WHERE parent_session_id = {ph()}",
+            "SELECT COUNT(*) as count FROM sessions WHERE parent_session_id = %s",
             (session_id,)
         )
         row = cursor.fetchone()
@@ -2368,7 +2335,7 @@ def get_fork_info_for_sessions(session_ids: list[str]) -> dict[str, ForkInfo]:
     """
     if not session_ids:
         return {}
-    placeholders = ','.join([ph()] * len(session_ids))
+    placeholders = ','.join(["%s"] * len(session_ids))
 
     # Initialize defaults
     result: dict[str, ForkInfo] = {
@@ -2417,7 +2384,7 @@ def get_session_messages(session_id: str) -> List[SessionMessageRow]:
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT * FROM session_messages WHERE session_id = {ph()} ORDER BY created_at ASC, id ASC",
+            "SELECT * FROM session_messages WHERE session_id = %s ORDER BY created_at ASC, id ASC",
             (session_id,)
         )
         rows = rows_to_list(cursor.fetchall())
@@ -2451,8 +2418,8 @@ def _record_user_message(cursor, session_id: str, role: str, now: str, metadata=
         # Legacy rows have no event sequence. Preserve the last authoritative
         # sequence rather than clearing it or inventing a causal position.
         cursor.execute(
-            f"UPDATE sessions SET last_user_message_at = {ph()}, updated_at = {ph()} "
-            f"WHERE id = {ph()} AND (last_user_message_at IS NULL OR last_user_message_at < {ph()}) "
+            "UPDATE sessions SET last_user_message_at = %s, updated_at = %s "
+            "WHERE id = %s AND (last_user_message_at IS NULL OR last_user_message_at < %s) "
             "RETURNING api_user_id, updated_at, last_user_message_seq, last_user_message_epoch, "
             "last_assistant_question_seq, last_assistant_question_epoch",
             (now, now, session_id, now),
@@ -2467,18 +2434,18 @@ def _record_user_message(cursor, session_id: str, role: str, now: str, metadata=
         # Read the SSE log identity in the SAME transaction as the append and
         # stamp. Never derive it later for a delayed broadcast or snapshot.
         cursor.execute(
-            f"SELECT id FROM session_events WHERE session_id = {ph()} ORDER BY seq ASC LIMIT 1",
+            "SELECT id FROM session_events WHERE session_id = %s ORDER BY seq ASC LIMIT 1",
             (session_id,),
         )
         epoch = str(cursor.fetchone()["id"])
         # Event order is authoritative even if the wall clock moves backwards.
         # Keep any newer question revision stamped above in this transaction.
         cursor.execute(
-            f"UPDATE sessions SET last_user_message_at = {ph()}, last_user_message_seq = {ph()}, "
-            f"last_user_message_epoch = {ph()}, "
-            f"updated_at = CASE WHEN updated_at > {ph()} THEN updated_at ELSE {ph()} END WHERE id = {ph()} "
-            f"AND (last_user_message_seq IS NULL OR last_user_message_seq < {ph()} "
-            f"OR last_user_message_epoch IS NULL OR last_user_message_epoch != {ph()}) "
+            "UPDATE sessions SET last_user_message_at = %s, last_user_message_seq = %s, "
+            "last_user_message_epoch = %s, "
+            "updated_at = CASE WHEN updated_at > %s THEN updated_at ELSE %s END WHERE id = %s "
+            "AND (last_user_message_seq IS NULL OR last_user_message_seq < %s "
+            "OR last_user_message_epoch IS NULL OR last_user_message_epoch != %s) "
             "RETURNING api_user_id, updated_at, last_user_message_seq, last_user_message_epoch, "
             "last_assistant_question_seq, last_assistant_question_epoch",
             (now, seq, epoch, now, now, session_id, seq, epoch),
@@ -2544,8 +2511,7 @@ def add_session_message(
               profile_id,
               jsonl_uuid,
               now)
-    _ph = ph()
-    _phs9 = ", ".join([_ph] * 9)
+    _phs9 = ", ".join(["%s"] * 9)
     sql = f"""INSERT INTO session_messages
              (session_id, role, content, tool_name, tool_input, metadata, profile_id, jsonl_uuid, created_at)
              VALUES ({_phs9}) RETURNING id"""
@@ -2604,8 +2570,7 @@ def add_session_messages_batch(
         return []
 
     now = datetime.now(timezone.utc).isoformat()
-    _ph = ph()
-    _phs9 = ", ".join([_ph] * 9)
+    _phs9 = ", ".join(["%s"] * 9)
     sql = f"""INSERT INTO session_messages
              (session_id, role, content, tool_name, tool_input, metadata, profile_id, jsonl_uuid, created_at)
              VALUES ({_phs9}) RETURNING id"""
@@ -2684,7 +2649,6 @@ def clear_session_conversation(session_id: str) -> Optional[str]:
     Returns the previous ``sdk_session_id`` (or None) so the caller can
     background-clean its JSONL file / pooled subprocess.
     """
-    _ph = ph()
     with get_db() as conn:
         cursor = get_cursor(conn)
 
@@ -2700,17 +2664,17 @@ def clear_session_conversation(session_id: str) -> Optional[str]:
             # session_id-only match (the SDK UUID is unique per session); subagent
             # transcripts (subpath != NULL) for this session are swept too.
             cursor.execute(
-                f"DELETE FROM session_store_entries WHERE session_id = {_ph}",
+                "DELETE FROM session_store_entries WHERE session_id = %s",
                 (prev_sdk_sid,),
             )
             cursor.execute(
-                f"DELETE FROM session_store_summaries WHERE session_id = {_ph}",
+                "DELETE FROM session_store_summaries WHERE session_id = %s",
                 (prev_sdk_sid,),
             )
 
         # Drop the legacy chat-history rows for this session.
         cursor.execute(
-            f"DELETE FROM session_messages WHERE session_id = {_ph}",
+            "DELETE FROM session_messages WHERE session_id = %s",
             (session_id,),
         )
 
@@ -2734,18 +2698,18 @@ def clear_session_conversation(session_id: str) -> Optional[str]:
         # first row), which is how a tab resuming with ``from_seq`` + ``epoch``
         # learns its cursor is stale and gets a ``reset`` instead of silence.
         cursor.execute(
-            f"DELETE FROM session_events WHERE session_id = {_ph}",
+            "DELETE FROM session_events WHERE session_id = %s",
             (session_id,),
         )
         cursor.execute(
-            f"DELETE FROM session_event_counters WHERE session_id = {_ph}",
+            "DELETE FROM session_event_counters WHERE session_id = %s",
             (session_id,),
         )
         # The worker network publishes only ``seq > published_seq``; with the
         # log restarting at seq 1 the cursor must restart too, or mirrors stay
         # frozen until the new transcript outgrows the old one.
         cursor.execute(
-            f"DELETE FROM network_catalog_cursors WHERE session_id = {_ph}",
+            "DELETE FROM network_catalog_cursors WHERE session_id = %s",
             (session_id,),
         )
 
@@ -2761,7 +2725,7 @@ def clear_session_conversation(session_id: str) -> Optional[str]:
         # express the NULL (its ``sdk_session_id=None`` means "leave unchanged"),
         # so write it directly here alongside the counter reset.
         cursor.execute(
-            f"""UPDATE sessions
+            """UPDATE sessions
                    SET sdk_session_id = NULL,
                        last_user_message_seq = NULL,
                        last_user_message_epoch = NULL,
@@ -2771,8 +2735,8 @@ def clear_session_conversation(session_id: str) -> Optional[str]:
                        total_tokens_in = 0,
                        total_tokens_out = 0,
                        turn_count = 0,
-                       updated_at = {_ph}
-                 WHERE id = {_ph}""",
+                       updated_at = %s
+                 WHERE id = %s""",
             (datetime.now(timezone.utc).isoformat(), session_id),
         )
         # Tell every shared SSE reader (``app.api.events._SessionTail``, on any
@@ -2799,11 +2763,10 @@ def set_message_jsonl_uuid(message_id: int, jsonl_uuid: str) -> bool:
 
     Returns True if a row was updated, False if the id did not match.
     """
-    _ph = ph()
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"UPDATE session_messages SET jsonl_uuid = {_ph} WHERE id = {_ph}",
+            "UPDATE session_messages SET jsonl_uuid = %s WHERE id = %s",
             (jsonl_uuid, message_id)
         )
         return cursor.rowcount > 0
@@ -3274,8 +3237,7 @@ def add_sync_log(
 ) -> SyncLogRow:
     """Add an entry to the sync log for polling fallback"""
     now = datetime.now(timezone.utc).isoformat()
-    _ph = ph()
-    _phs6 = ", ".join([_ph] * 6)
+    _phs6 = ", ".join(["%s"] * 6)
     sql = f"""INSERT INTO sync_log (session_id, event_type, entity_type, entity_id, data, created_at)
                VALUES ({_phs6}) RETURNING id"""
     with get_db() as conn:
@@ -3303,14 +3265,13 @@ def get_sync_logs(
     limit: int = 100
 ) -> List[SyncLogRow]:
     """Get sync log entries for a session since a given ID"""
-    _ph = ph()
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"""SELECT * FROM sync_log
-               WHERE session_id = {_ph} AND id > {_ph}
+            """SELECT * FROM sync_log
+               WHERE session_id = %s AND id > %s
                ORDER BY id ASC
-               LIMIT {_ph}""",
+               LIMIT %s""",
             (session_id, since_id, limit)
         )
         rows = rows_to_list(cursor.fetchall())
@@ -3325,7 +3286,7 @@ def get_latest_sync_id(session_id: str) -> int:
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT MAX(id) as max_id FROM sync_log WHERE session_id = {ph()}",
+            "SELECT MAX(id) as max_id FROM sync_log WHERE session_id = %s",
             (session_id,)
         )
         row = cursor.fetchone()
