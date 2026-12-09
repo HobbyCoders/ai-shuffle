@@ -135,8 +135,8 @@ def _monitor_description(*, park_in_prompt: bool = False) -> str:
         "\n"
         "The command must exit for a completion to fire: give a watch its own "
         f"end condition and time budget. {CI_WAIT_GUIDANCE} A non-zero exit is "
-        "an ordinary result with failed: true and exit_code, not a tool error. User Stop ends all background work, "
-        "serving tasks included."
+        "an ordinary result with failed: true and exit_code, not a tool error. User Stop ends the session's "
+        "background work, including serving tasks."
     )
 
 
@@ -2336,7 +2336,7 @@ def create_builtin_tools_server(
                 "command": {"type": "string"},
                 "cwd": {
                     "type": "string",
-                    "description": "Working directory (default: the session's own); use it instead of cd.",
+                    "description": "Working directory for this command (default: the session's own); use it instead of cd.",
                 },
                 "serves": {"type": "boolean", "description": "A process meant to stay up: no deadline, no park; you are notified if it exits."},
                 "wait_seconds": {
@@ -2843,7 +2843,7 @@ def create_builtin_tools_server(
     # ------------------------------------------------------------------
     @tool(
         "GetAppLogs",
-        "Read AI Shuffle's live runtime log (the admin Logs view's in-memory ring "
+        "Read AI Shuffle's own live runtime log (the admin Logs view's in-memory ring "
         "buffer, every level including INFO and DEBUG) to see what the server did: "
         "which code path ran, what a background task or wake did. Use it when "
         "GetAppErrors (durable ERROR/WARNING) is empty but something happened. It "

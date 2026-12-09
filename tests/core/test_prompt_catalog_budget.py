@@ -49,8 +49,8 @@ def test_vault_guidance_has_one_owner(native):
 # sends; each ceiling is the measured size plus a small allowance for text that
 # varies by install. A description that grows past one is a cost every request
 # (eager/loaded tiers) or every load (deferred docs) pays: trim, don't raise.
-NATIVE_EAGER_TOOLS_BUDGET = 20_900  # measured 20,418; was 25,750
-DELEGATED_LOADED_TOOLS_BUDGET = 6_000  # measured 5,787 JSON chars; was 7,141
+NATIVE_EAGER_TOOLS_BUDGET = 20_900  # measured 20,452; was 25,750
+DELEGATED_LOADED_TOOLS_BUDGET = 6_000  # measured 5,815 JSON chars; was 7,141
 # Native rendered docs of the descriptions this diet shortened; was 30,512 total.
 DEFERRED_DOC_BUDGETS = {
     "mcp__chat-access__RequestChatAccess": 4_550,
@@ -115,7 +115,8 @@ TOOL_RULE_PHRASES = {
         "Do not use it for facts a tool could establish",
         "Users can always answer in their own text",
     ),
-    "Bash": ("the program with what it ran", "run it bare", "`out or fallback`"),
+    "Bash": ("the program with what it ran", "run it bare", "`out or fallback`",
+             "Working directory for this command"),
     ("Monitor", "native"): (
         "Continue useful disjoint work; inspect completion before reporting",
         "Use for work worth overlapping",
@@ -130,6 +131,8 @@ TOOL_RULE_PHRASES = {
     ("Monitor", "delegated"): (
         "TaskOutput returns the last 150 lines",
         "never in a foreground Bash call",
+        "User Stop ends the session's background work",
+        "Working directory for this command",
     ),
     "SessionView": ("text_offset=0 starts one message", "the returned text_offset continues it",
                     "verify current files"),
@@ -152,6 +155,7 @@ TOOL_RULE_PHRASES = {
     "GetAppErrors": ("url and status_code when available",
                      "`truncated` flags clipped traces or omitted entries",
                      "page a clipped trace with error_id"),
+    "GetAppLogs": ("AI Shuffle's own live runtime log",),
 }
 
 

@@ -43,7 +43,7 @@ FRESH_PROCESS = (
 )
 
 # Bash/Monitor — the shared ``cwd`` parameter description.
-CWD_PARAM = "Working directory (default: the session cwd); use it instead of cd."
+CWD_PARAM = "Working directory for this command (default: the session cwd); use it instead of cd."
 
 # Task/Swarm/base prompt — route planned batches through the coordinator.
 SWARM_ROUTING_SUMMARY = (
