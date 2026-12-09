@@ -24,6 +24,7 @@ from fluid.codemode.truncate import repeat_read_pointer
 from fluid.permissions.engine import PermissionEngine
 from fluid.tools.builtins import read as read_tool
 from fluid.tools.registry import ToolCtx, ToolRegistry
+from tests.unit.test_audit_kernel_hygiene import _as_builtins
 
 # ── 1. the calls the error cancelled ──────────────────────────────────────
 
@@ -121,28 +122,6 @@ def _bookkeeping_registry():
         return {"content": [{"type": "text", "text": "noted"}]}
 
     return _as_builtins(ToolRegistry(), [read, edit, note])
-
-
-def _as_builtins(registry, tools):
-    """Round 9: in-process server errors are soft results in code mode, so
-    the deliberately failing Edit below is registered as a BUILTIN, whose
-    error still aborts the cell (what the manifest is for)."""
-    from fluid.tools.registry import ToolOutcome, ToolSpec
-
-    for t in tools:
-        async def handler(input, ctx, _fn=t.handler):
-            raw = await _fn(input)
-            text = "".join(
-                part.get("text", "") for part in raw.get("content", [])
-                if isinstance(part, dict)
-            )
-            return ToolOutcome(text=text, is_error=bool(raw.get("is_error") or raw.get("isError")))
-        registry.register_builtin(
-            ToolSpec(name=t.name, description=t.description,
-                     input_schema=t.input_schema, risk=t.risk),
-            handler,
-        )
-    return registry
 
 
 async def test_an_aborted_cell_names_the_calls_it_never_attempted() -> None:

@@ -28,6 +28,7 @@ from fluid.messages import Message, Reasoning, Text, ToolResultBlock, ToolUseBlo
 from fluid.providers._retry import RetryPolicy
 from fluid.providers.base import ProviderRequest, WireState
 from fluid.providers.openai_responses.client import API_URL, CODEX_RESPONSES_URL, ROUTING_ARM_ENV, ROUTING_HINT_ENV, ROUTING_HINT_HEADER, OpenAIResponsesClient
+from tests.unit.test_openai_responses import _CodexAuth as _Auth, _send
 
 MODEL = "gpt-6-astra"
 IDENTITY = ("session-id", "thread-id", "x-client-request-id")
@@ -61,16 +62,6 @@ _OK = (
         "usage": {"input_tokens": 5, "output_tokens": 1},
     }})
 )
-
-
-class _Auth:
-    account_id = "acct_1"
-
-    async def get_access_token(self) -> str:
-        return "tok"
-
-    async def on_401(self) -> None:  # pragma: no cover - not hit here
-        pass
 
 
 class _Recorder:
@@ -144,11 +135,6 @@ def _request(
 
 def _hi() -> list[Message]:
     return [Message(role="user", content=[Text("hi")])]
-
-
-async def _send(client: OpenAIResponsesClient, request: ProviderRequest) -> None:
-    async for _ in client.stream(request):
-        pass
 
 
 # ─── Golden two-call wire ────────────────────────────────────────────────────

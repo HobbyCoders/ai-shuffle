@@ -25,16 +25,12 @@ from fluid.codemode import (
     Synthesizer,
     validate_skill,
 )
-from fluid.codemode.kernel import HostReply
 from fluid.codemode.session import CodeModeSession, register_code_mode_tools
 from fluid.codemode.skills import referenced_skills
 from fluid.permissions.engine import PermissionEngine
 from fluid.providers.base import StreamChunk
 from fluid.tools.registry import ToolCtx, ToolRegistry
-
-
-async def _no_tools(name: str, kwargs: dict) -> HostReply:
-    return HostReply(error=f"no tools available in this kernel: {name}")
+from tests.unit.test_codemode_kernel import _no_tools
 
 
 async def _exec(code: str, *, config: KernelConfig | None = None,

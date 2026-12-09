@@ -18,27 +18,16 @@ Four failures, all of them things the kernel knew and did not say:
 from __future__ import annotations
 
 
-import pytest
 
 from fluid.codemode import SubprocessKernel
 from fluid.codemode.kernel import HostReply
 from fluid.codemode.projection import stub_source
 from fluid.tools.builtins.grep import SPEC as GREP_SPEC
+from tests.unit.test_codemode_error_hints import kernel as kernel  # pytest fixture
 
 
 async def _no_tools(name: str, kwargs: dict) -> HostReply:
     return HostReply(result="ok")
-
-
-@pytest.fixture
-async def kernel():
-    k = SubprocessKernel()
-    await k.start()
-    await k.set_vfs({"Grep": stub_source(GREP_SPEC, "Grep")})
-    try:
-        yield k
-    finally:
-        await k.stop()
 
 
 # ─── 1. hints the kernel can give from what it already knows ────────────────

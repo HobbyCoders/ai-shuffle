@@ -18,14 +18,7 @@ from fluid.tools.builtins.grep import _drop_sensitive_matches
 from fluid.tools.builtins.web import FETCH_SPEC, fetch_handler
 from fluid.tools.hardening import defang_harness_markers, is_sensitive_path
 from fluid.tools.registry import ToolCtx, ToolOutcome, ToolSpec
-
-
-class _NullProvider:
-    name = "null"
-
-    async def stream(self, request):  # pragma: no cover
-        if False:
-            yield None
+from tests.unit.test_web_and_steering import _NullProvider
 
 
 def _config(**overrides) -> HarnessConfig:

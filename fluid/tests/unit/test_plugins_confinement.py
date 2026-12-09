@@ -10,12 +10,7 @@ import pytest
 
 from fluid.context import plugins as plugins_mod
 from fluid.context.plugins import Plugin, _plain_component, _skill_files, discover_plugins, load_plugin, plugin_mcp_servers, resolve_plugin_root
-
-
-def _write(path: Path, text: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-    return path
+from tests.unit.test_agents import _write
 
 
 def _evil_plugin(root: Path) -> Path:

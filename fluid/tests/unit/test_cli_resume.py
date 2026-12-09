@@ -15,16 +15,11 @@ import pytest
 from fluid.cli.__main__ import SessionNotFound, main, run_once
 from fluid.cli.config import latest_session_id, list_sessions, make_engine, make_store
 from fluid.cli.repl import Repl
-from fluid.config.loader import BUILTIN_DEFAULTS
-from fluid.config.model import HarnessConfig
 from fluid.events.model import ContextCompaction
 from fluid.tools.inproc import create_inproc_server, tool
 from fluid.tools.registry import ToolRegistry
 from tests.unit.test_tool_loop import ScriptedProvider, _text
-
-
-def _config() -> HarnessConfig:
-    return HarnessConfig.from_dict(BUILTIN_DEFAULTS)
+from tests.unit.test_cli_smoke import _config
 
 
 # ─── sessions listing ────────────────────────────────────────────────────────

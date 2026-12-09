@@ -24,7 +24,7 @@ from fluid.codemode.bridge import HostBridge
 from fluid.codemode.projection import Projection
 from fluid.codemode.subprocess_kernel import KernelConfig, SubprocessKernel
 from fluid.codemode.truncate import fair_share_stdout
-from fluid.context.compaction import CompactionConfig, Compactor
+from fluid.context.compaction import Compactor
 from fluid.context.trim import ToolResultTrimmer, TrimConfig, image_source_path
 from fluid.engine.background import BackgroundLifecycleMixin
 from fluid.events.ops import BackgroundTaskFinished
@@ -34,6 +34,7 @@ from fluid.store.base import SessionNode
 from fluid.tools.builtins import grep as grep_tool
 from fluid.tools.builtins import read as read_tool
 from fluid.tools.registry import ToolCtx, ToolRegistry
+from tests.unit.test_compaction import _armed
 
 # Comfortably past the 8192-byte ref threshold once line numbers are added.
 _BIG = "".join(f"line {i} " + "s" * 60 + "\n" for i in range(400))
@@ -199,13 +200,6 @@ def test_truncation_notice_names_the_budget_and_the_kernel_handles() -> None:
 
 
 # ── 4. images say what images need ────────────────────────────────────────
-
-
-def _armed() -> CompactionConfig:
-    """A ladder whose image rung is armed: consumption needs real pressure."""
-    return CompactionConfig(
-        trigger_tokens=1, trim=TrimConfig(trigger_tokens=1)
-    )
 
 
 def _image_path() -> list[SessionNode]:

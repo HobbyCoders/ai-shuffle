@@ -19,6 +19,7 @@ from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import MemoryStore
 from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
 from tests.unit.test_empty_completion_retry import _tool_call
+from tests.unit.test_tool_loop import _text as _text_reply
 
 
 # ── argument decoding ────────────────────────────────────────────────────
@@ -106,17 +107,6 @@ class _ScriptedProvider:
         self.calls += 1
         for chunk in script:
             yield chunk
-
-
-def _text_reply(text: str) -> list[StreamChunk]:
-    return [
-        StreamChunk("message_start", {"usage": {"input_tokens": 10}}),
-        StreamChunk("block_start", {"index": 0, "block_type": "text"}),
-        StreamChunk("text_delta", {"index": 0, "text": text}),
-        StreamChunk("block_stop", {"index": 0}),
-        StreamChunk("usage", {"usage": {"output_tokens": 5}, "stop_reason": "end_turn"}),
-        StreamChunk("message_stop", {}),
-    ]
 
 
 async def test_a_truncated_call_fails_alone_and_the_turn_finishes() -> None:

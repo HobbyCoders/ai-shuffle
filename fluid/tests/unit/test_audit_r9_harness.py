@@ -29,7 +29,7 @@ from fluid.context.trim import ToolResultTrimmer, TrimConfig
 from fluid.engine.native import NativeLoop
 from fluid.events import ErrorEvent, Interrupted, ToolResult, TurnComplete, Usage, UserTurn
 from fluid.events.ops import AgentMessage
-from fluid.messages import Message, Text, ToolResultBlock, ToolUseBlock
+from fluid.messages import Text, ToolResultBlock, ToolUseBlock
 from fluid.permissions.engine import PermissionEngine
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import MemoryStore, SessionNode
@@ -40,6 +40,8 @@ from fluid.tools.builtins import read as read_mod
 from fluid.tools.builtins import send_message as send_mod
 from fluid.tools.inproc import create_inproc_server, tool
 from fluid.tools.registry import BackgroundTaskReceipt, ToolCtx, ToolOutcome, ToolRegistry
+from tests.unit.test_audit_result_size_honesty import _node
+from tests.unit.test_friction import _ProbeLoop
 
 
 async def _run(registry, bridge, code, *, timeout=8, config=None):
@@ -74,21 +76,6 @@ def _inproc_registry(**kw) -> ToolRegistry:
 
 
 # ─── 6a: external calls are bounded and always produce a result ─────────────
-
-
-class _ProbeLoop:
-    def __init__(self, registry: ToolRegistry) -> None:
-        self.registry = registry
-        self.ctx = ToolCtx()
-        self.hooks = None
-        self.permissions = PermissionEngine("never_ask")
-        self.events: list = []
-
-    async def _emit(self, event) -> None:
-        self.events.append(event)
-
-    async def _await_permission(self, *args, **kwargs):  # pragma: no cover
-        return "allow", None, None
 
 
 @pytest.mark.asyncio
@@ -327,10 +314,6 @@ async def test_queued_peer_message_survives_engine_eviction() -> None:
 
 
 # ─── 9: compaction stubs ──────────────────────────────────────────────────────
-
-
-def _node(node_id: str, role: str, content: list) -> SessionNode:
-    return SessionNode(node_id=node_id, parent_id=None, message=Message(role=role, content=content))
 
 
 def test_trim_placeholder_carries_the_call_description() -> None:

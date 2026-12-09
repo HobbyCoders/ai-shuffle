@@ -26,6 +26,7 @@ import pytest
 from fluid.codemode import SubprocessKernel
 from fluid.codemode.kernel import HostReply
 from fluid.codemode.subprocess_kernel import KernelConfig
+from tests.unit.test_codemode_kernel import _no_tools
 
 
 # ─── fakes ───────────────────────────────────────────────────────────────────
@@ -49,10 +50,6 @@ class RecordingHost:
         if reply is None:
             return HostReply(error=f"no such tool: {name}")
         return reply(kwargs) if callable(reply) else reply
-
-
-async def _no_tools(name: str, kwargs: dict) -> HostReply:
-    return HostReply(error=f"no tools available in this kernel: {name}")
 
 
 def _echo_stub(name: str) -> dict:

@@ -8,7 +8,6 @@ UI card or background task on the id (Task, Monitor) had nothing to key on.
 
 from __future__ import annotations
 
-import inspect
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -24,12 +23,7 @@ from fluid.tools.registry import (
     ToolSpec,
     current_tool_use_id,
 )
-
-
-def _modern_server_api() -> bool:
-    from mcp.server import Server
-
-    return "on_list_tools" in inspect.signature(Server.__init__).parameters
+from tests.unit.test_bundled_bridge_images import _modern_server_api
 
 
 @asynccontextmanager
