@@ -2053,8 +2053,10 @@ async def _stream_to_websocket_turn(
             (session or {}).get("project_id") or (session or {}).get("project_v2_id"))
     from app.core.session_modes import lane_tool_access
     assistant_proactive = (overrides or {}).get("_assistant_proactive")
-    _tool_access = lane_tool_access(config, session_mode, owner_session=owner_coordinator,
-                                    proactive=assistant_proactive)
+    # Off the event loop: a work turn's lane reads the durable rows.
+    _tool_access = await async_database.run_sync(
+        lambda: lane_tool_access(config, session_mode, owner_session=owner_coordinator,
+                                 proactive=assistant_proactive, session_id=session_id))
     allowed_tools = list(_tool_access.allowed or [])
     disallowed_tools = list(_tool_access.disallowed or [])
 

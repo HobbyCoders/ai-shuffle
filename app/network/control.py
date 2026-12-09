@@ -1115,6 +1115,12 @@ async def _sessions(body: Dict[str, Any], from_device: str) -> Dict[str, Any]:
     session_id = str(session.get("id") or "")
     if not session_id:
         raise ValueError("session.id is required")
+    from app.core.session_modes import is_work_session
+
+    if is_work_session(session_id):
+        # Reserved for the run engine's own work sessions; refused before the
+        # existing-row lookup so a peer cannot open one either.
+        raise ValueError("Session ids under 'watch-work-' are reserved for background work runs")
     allowed = {"profile_id", "project_v2_id", "title", "model", "effort", "permission_mode",
                "context_window", "fast", "speed", "mode", "hidden"}
     fields = {k: v for k, v in session.items() if k in allowed}

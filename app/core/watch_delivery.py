@@ -90,6 +90,8 @@ async def handle(body: dict[str, Any], sender: str) -> dict[str, Any]:
         )
         if not watch or not event or await run_sync(delivery.origin, watch["id"]) != sender:
             raise PermissionError("Not the creating worker")
+        if watch.get("action") == watches.ACTION_WORK:
+            raise PermissionError("Work runs are never delivered to another worker")
         await run_sync(watches.assert_allowed, watches.metadata(watch, event))
         from app.core import spending_limits
 

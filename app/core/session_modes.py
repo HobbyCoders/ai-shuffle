@@ -911,13 +911,58 @@ def narrow_tool_access_for_proactive(access: Any, metadata: dict[str, Any]) -> A
 
 
 def lane_tool_access(config: Optional[Mapping[str, Any]], session_mode: Any, *,
-                     owner_session: bool = False, proactive: Any = None) -> ToolAccess:
+                     owner_session: bool = False, proactive: Any = None,
+                     session_id: Optional[str] = None) -> ToolAccess:
     """An agent's own tool lists under its session's lane: what every turn starts from.
 
     ``build_options_from_profile`` and the permission callback both read this.
+    A work turn gets its own lane (:func:`work_lane_tool_access`) instead of
+    its session's.
     """
+    if is_work_run(proactive):
+        return work_lane_tool_access(config, proactive, session_id)
     access = narrow_tool_access_for_mode(resolve_tool_access(config), session_mode, owner_session=owner_session)
     return narrow_tool_access_for_proactive(access, proactive)
+
+
+def work_lane(proactive: Any, session_id: Optional[str]) -> bool:
+    """Whether a turn runs in the work lane: its provenance is a work run's AND
+    it holds against the durable rows for ``session_id`` right now
+    (``watches.assert_allowed``: the dedicated session on the work route, the
+    watch active with these capabilities, the event admitted or running).
+
+    Never the session id or the session's mode alone. False for any other
+    turn; a work turn that fails validation is not in the lane and callers
+    give it nothing (``work_lane_tool_access``, the options builder raises).
+    """
+    if not is_work_run(proactive) or not session_id:
+        return False
+    from app.core.owner_services import assert_proactive_allowed
+
+    try:
+        assert_proactive_allowed(proactive, session_id)
+    except Exception:  # noqa: BLE001 — anything unvouched-for is outside the lane
+        return False
+    return True
+
+
+def work_lane_tool_access(config: Optional[Mapping[str, Any]], proactive: Any,
+                          session_id: Optional[str]) -> ToolAccess:
+    """A validated work turn's tool lists: the agent's own, narrowed to exactly
+    its duty's ceiling (``work_run_ceiling``), with every background deny.
+
+    The Chat lane's tool and file ceiling is not applied on top: a work
+    session sits under the watch prefix (so it is not the owner's no-project
+    chat), but its surface is its duty's, which the Chat ceiling would strip
+    of Write, Edit and the Gmail pair. A work turn that does not validate
+    gets nothing at all, not the Chat surface.
+    """
+    if not work_lane(proactive, session_id):
+        return ToolAccess(allowed=None, disallowed=[DENY_ALL])
+    access = narrow_tool_access_for_proactive(resolve_tool_access(config), proactive)
+    blocked = list(access.disallowed or [])
+    blocked.extend(name for name in CHAT_MODE_DENIED_TOOLS if name not in blocked)
+    return ToolAccess(allowed=access.allowed, disallowed=blocked)
 
 
 def turn_tool_surface(allowed: Optional[List[str]], disallowed: Optional[List[str]],

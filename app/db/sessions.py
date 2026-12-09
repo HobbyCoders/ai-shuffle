@@ -541,6 +541,15 @@ def get_sessions_cursor(
 _LOOKUP = object()
 
 
+def _refuse_reserved_session_id(session_id: Any, work_session: bool) -> None:
+    """Refuse a work-run session id to anyone but the run engine, and the
+    engine any other id."""
+    from app.core.session_modes import is_work_session
+
+    if is_work_session(session_id) != bool(work_session):
+        raise ValueError("Session ids under 'watch-work-' are reserved for background work runs")
+
+
 def create_session(
     session_id: str,
     profile_id: str,
@@ -570,6 +579,7 @@ def create_session(
     target_instance_id: Optional[str] = None,
     project_v2_id: Optional[str] = None,
     voice_config: Optional[Dict[str, Any]] = None,
+    work_session: bool = False,
     _conn=None,
     _self_device_id: Any = _LOOKUP,
 ) -> SessionRow:
@@ -641,9 +651,14 @@ def create_session(
             so the choice must survive sends from any other device (an implicit
             NULL-placement pin would be auto-adoptable). ``None`` (the default):
             this install owns the row and ``placement`` stays NULL.
+        work_session: The run engine creating a background work run's own
+            session. Ids under ``session_modes.WORK_SESSION_PREFIX`` are
+            reserved for it: every other caller (chat, REST, peers, imports)
+            is refused one, so no chat can pass for a work session.
         _conn: Optional existing DB connection for transaction grouping
     """
     from app.core.config import settings
+    _refuse_reserved_session_id(session_id, work_session)
     now = datetime.now(timezone.utc).isoformat()
     target_instance_id = (target_instance_id or "").strip() or None
     project_v2_id = (project_v2_id or "").strip() or None
@@ -785,6 +800,7 @@ def create_session_with_stats(
         created_at: Optional creation timestamp (ISO format), defaults to now
     """
     from app.core.config import settings
+    _refuse_reserved_session_id(session_id, False)
     now = datetime.now(timezone.utc).isoformat()
     ts_created = created_at or now
     instance_id = settings.effective_instance_id

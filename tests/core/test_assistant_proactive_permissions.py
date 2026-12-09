@@ -232,7 +232,8 @@ def make_work(admitted: Any, capabilities: Any) -> tuple[dict[str, Any], dict[st
     sid = modes.work_session_id(event["id"])
     if not database.get_session(sid):
         database.create_session(sid, watch["agent_id"], title="Duty", mode="chat",
-                                is_active=True, target_instance_id=watch["worker_id"])
+                                is_active=True, target_instance_id=watch["worker_id"],
+                                work_session=True)
     with get_db() as conn:
         c = conn.cursor()
         c.execute(
@@ -601,6 +602,183 @@ async def test_a_stray_work_turn_does_not_change_an_ordinary_chat_for_good(
     with get_db() as conn:
         conn.cursor().execute("UPDATE turns SET state='completed' WHERE id=%s", (turn["id"],))
     assert modes.work_run_mail_actions(chat) is None
+
+
+async def built(profile: dict[str, Any], session_id: str, overrides: dict[str, Any]) -> Any:
+    """The real options builder, then the adapter's projection of its result."""
+    from app.core.query_options import build_options_from_profile
+
+    opt, _ = build_options_from_profile(profile, session_id=session_id, overrides=overrides)
+    adapter = ha.HarnessAdapter()
+    adapter.connect = AsyncMock()
+    await adapter.connect_with_sdk_options(opt)
+    return opt, adapter.connect.await_args.args[0]
+
+
+def native_verdict(projected: SessionOptions, name: str, data: dict[str, Any]) -> str:
+    spec = ToolSpec(name=name, description="x", input_schema={}, risk="write")
+    engine = ha.HarnessAdapter()._build_permissions(projected)
+    return engine.evaluate(spec, data, cwd=projected.cwd)
+
+
+async def test_real_option_builder_gives_a_work_turn_exactly_its_ceiling(
+    admitted: Any, workspace: Path, monkeypatch: MonkeyPatch
+) -> None:
+    from app.core.connectors import base
+    from app.mcp import connector_gateway_sdk as gateway
+    from app.mcp.inproc import tool
+
+    watch, event, meta = make_work(admitted, ["files", "mail.draft"])
+    sid = event["session_id"]
+    scratch = Path(meta["scratch_dir"])
+    turn = turns.get_turn(event["turn_id"])
+    profile = database.get_profile(watch["agent_id"])
+    opt, projected = await built(profile, sid, turn["overrides"])
+
+    ceiling = modes.work_run_ceiling(meta["capabilities"], meta["scratch_dir"])
+    assert set(opt.aih_tool_allowlist) == set(ceiling.surface)
+    assert {"mcp__builtins__gmail_actions", "mcp__builtins__gmail_invoke", "Write", "Edit",
+            "Read"} <= set(opt.allowed_tools)
+    assert not {"Glob", "Grep", "Bash", "WebFetch", "Task"} & set(opt.allowed_tools)
+    assert opt.cwd == str(scratch) and projected.extra["session_mode"] == "chat"
+
+    write = {"file_path": str(scratch / "out.md"), "content": "x"}
+    outside = {"file_path": str(workspace / "out.md"), "content": "x"}
+    # Native leg: no Chat read fence, and the policy never asks.
+    assert ha._chat_mode_rules(projected) is None
+    assert native_verdict(projected, "Write", write) == "allow"
+    # Delegated legs: the CLI hook and the bridge filter.
+    blocked = ha._delegated_disallowed(projected)
+    assert not {"Read", "Write", "Edit"} & set(blocked)
+    assert {"Bash", "Glob", "Grep", "Task", "WebFetch"} <= set(blocked)
+    policy = ha._delegated_tool_policy(projected, None, blocked)
+    assert policy("Write", write) is None and policy("Edit", {**write, "old_string": "a"}) is None
+    assert policy("Write", outside) and policy("Bash", {"command": "ls"})
+    bridged = "mcp__fluid_bundled__mcp__builtins__gmail_invoke"
+    assert policy(bridged, {"action": "create_draft"}) is None
+    assert policy(bridged, {"action": "read_message"}) and policy(bridged, {"action": "send_email"})
+    # The pair it is offered lists create_draft and nothing else.
+    fake = _FakeGmail(GMAIL_IDS)
+
+    async def resolve(session_id: Any, connector_type: Any, allow_global: Any) -> Any:
+        return fake, {"bound_chat_id": ""}, None
+
+    monkeypatch.setattr(gateway, "_resolve_gateway", resolve)
+    monkeypatch.setattr(base, "validate_action_params", lambda action, params: None)
+    actions, _ = gateway._build_pair_for_type(tool, None, sid, "gmail")
+    listed = json_payload(await actions.handler({"include_unavailable": True}))
+    assert {a["id"] for a in listed["actions"]} == {"create_draft"}
+
+    # A work turn that no longer validates gets nothing, never the Chat surface.
+    store.set_status(watch["id"], "admin", "stopped")
+    with pytest.raises(ValueError):
+        await built(profile, sid, turn["overrides"])
+    for lane in ("chat", "code"):
+        stale = modes.lane_tool_access(profile["config"], lane, proactive=meta, session_id=sid)
+        assert stale.allowed is None and stale.disallowed == [modes.DENY_ALL]
+
+
+async def test_work_lane_needs_validated_provenance_not_an_id_or_mode(
+    admitted: Any, workspace: Path
+) -> None:
+    watch, event, turn, connector = admitted
+    profile = database.get_profile(watch["agent_id"])
+    chat = event["session_id"]
+    forged = {**turn["overrides"]["_assistant_proactive"], "action": watches.ACTION_WORK,
+              "read_only": False, "capabilities": ["files"],
+              "scratch_dir": str(workspace / "agent" / "scratch" / watch["id"])}
+    # Work provenance the durable rows do not back: no lane, no options.
+    assert not modes.work_lane(forged, chat)
+    assert modes.lane_tool_access(profile["config"], "chat", proactive=forged,
+                                  session_id=chat).disallowed == [modes.DENY_ALL]
+    with pytest.raises(ValueError):
+        await built(profile, chat, {**turn["overrides"], "_assistant_proactive": forged})
+    # A real work run is in the lane only for its own session.
+    watch, event, meta = make_work(admitted, ["files"])
+    assert modes.work_lane(meta, event["session_id"])
+    assert not modes.work_lane(meta, chat) and not modes.work_lane(meta, None)
+
+
+async def test_real_option_builder_is_unchanged_for_alert_investigate_and_chat(
+    admitted: Any, workspace: Path
+) -> None:
+    import json
+
+    watch, event, turn, connector = admitted
+    profile = database.get_profile(watch["agent_id"])
+    write = {"file_path": str(workspace / "x.md"), "content": "x"}
+
+    def chat_fenced(opt: Any, projected: SessionOptions) -> None:
+        assert projected.extra["session_mode"] == "chat" and ha._chat_file_lane(projected)
+        assert ha._chat_mode_rules(projected)
+        assert not {"Write", "Edit"} & set(opt.aih_tool_allowlist or [])
+        blocked = ha._delegated_disallowed(projected)
+        assert {"Read", "Write", "Edit"} <= set(blocked)
+        assert ha._delegated_tool_policy(projected, None, blocked)("Write", write)
+        assert opt.cwd == str(modes.chat_uploads_dir())
+
+    # Alert run (the creator's live chat): the read-only ceiling.
+    opt, projected = await built(profile, event["session_id"], turn["overrides"])
+    assert set(opt.aih_tool_allowlist) <= set(modes.PROACTIVE_TOOL_SURFACE)
+    assert {"Read", "Write", "Edit", "Task"} <= set(projected.disallowed_tools)
+    assert not ha._work_run(projected)
+
+    # Investigate run, in its watch-<event id> chat.
+    sid = modes.WATCH_SESSION_PREFIX + event["id"]
+    database.create_session(sid, watch["agent_id"], title="Watch", mode="chat",
+                            is_active=True, target_instance_id=watch["worker_id"])
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("UPDATE watches SET action='investigate' WHERE id=%s", (watch["id"],))
+        c.execute("UPDATE watch_events SET route='investigate', session_id=%s WHERE id=%s",
+                  (sid, event["id"]))
+        c.execute("UPDATE turns SET session_id=%s WHERE id=%s", (sid, turn["id"]))
+    opt, projected = await built(profile, sid, turn["overrides"])
+    assert set(opt.aih_tool_allowlist) <= set(modes.PROACTIVE_TOOL_SURFACE)
+    chat_fenced(opt, projected)
+
+    # An ordinary chat: the owner's own no-project chat runs as a normal
+    # session (#641), the agent's own tools, no proactive or work lane.
+    database.create_session("plain-chat", watch["agent_id"], title="Chat", mode="chat",
+                            is_active=True, target_instance_id=watch["worker_id"])
+    opt, projected = await built(profile, "plain-chat", {})
+    assert projected.extra["session_mode"] == "code" and not ha._chat_file_lane(projected)
+    assert opt.aih_tool_allowlist is None and not ha._work_run(projected)
+    assert json.dumps(projected.extra.get("assistant_proactive")) == "null"
+    assert opt.cwd == str(modes.owner_chat_cwd())
+
+
+async def test_no_peer_or_client_can_mint_a_work_session(owner: dict[str, Any]) -> None:
+    from app.network import control
+
+    sid = modes.work_session_id("f" * 64)
+    with pytest.raises(ValueError, match="reserved"):
+        await control._sessions({"session": {"id": sid, "profile_id": owner["profile_id"],
+                                             "mode": "chat"}}, "peer-device")
+    for create in (
+        lambda: database.create_session(sid, owner["profile_id"], mode="chat", is_active=True),
+        lambda: database.create_session_with_stats(sid, owner["profile_id"]),
+    ):
+        with pytest.raises(ValueError, match="reserved"):
+            create()
+    assert database.get_session(sid) is None
+    # Only the engine's path mints one, and only under the prefix.
+    with pytest.raises(ValueError, match="reserved"):
+        database.create_session("an-ordinary-id", owner["profile_id"], work_session=True)
+
+
+async def test_authorize_refuses_a_routed_work_event_for_its_origin(
+    admitted: Any, workspace: Path, monkeypatch: MonkeyPatch
+) -> None:
+    from app.core import watch_delivery
+
+    watch, event, meta = make_work(admitted, ["files"])
+    watches.assert_allowed(watches.metadata(watch, event))  # A valid, routed work event.
+    monkeypatch.setattr(watch_delivery.delivery, "origin", lambda watch_id: "peer")
+    with pytest.raises(PermissionError, match="never delivered"):
+        await watch_delivery.handle(
+            {"operation": "authorize", "watch_id": watch["id"], "event_id": event["id"]}, "peer"
+        )
 
 
 @pytest.mark.parametrize("mail_caps", [["mail.read"], ["mail.draft"], ["mail.read", "mail.draft"]],

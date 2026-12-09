@@ -347,6 +347,7 @@ def _append_system_block(prompt: Any, block: Optional[str]) -> Any:
 # ``session_modes`` imports, so neither can close a cycle.
 from app.core.session_modes import (
     ensure_chat_uploads_dir,
+    is_work_run,
     lane_tool_access,
     owner_chat_cwd,
     owner_workspace_chat,
@@ -1354,6 +1355,21 @@ def build_options_from_profile(
         # other path falls through to the callback that denies it.
         working_dir = str(ensure_chat_uploads_dir())
         working_dir_source = "chat uploads"
+    if is_work_run(overrides.get("_assistant_proactive")):
+        # A background work run (a ``work`` duty): its provenance must hold
+        # against the durable rows before anything is built, or the turn gets
+        # nothing (this raises). It then runs in its own lane and in its own
+        # scratch folder: the only files it may touch, so the delegated CLI's
+        # in-cwd shortcuts land on exactly those (every call is still fenced).
+        from app.core.owner_services import assert_proactive_allowed
+
+        work_meta = overrides["_assistant_proactive"]
+        assert_proactive_allowed(work_meta, session_id)
+        if not session_id:
+            raise ValueError("A work run needs its session")
+        Path(work_meta["scratch_dir"]).mkdir(parents=True, exist_ok=True)
+        working_dir = str(work_meta["scratch_dir"])
+        working_dir_source = "work scratch"
 
     # Fail fast when the resolved cwd doesn't exist: an invalid cwd otherwise
     # surfaces as an opaque OS-level spawn failure (WinError 267 "directory name
@@ -1812,7 +1828,7 @@ def build_options_from_profile(
     # row — the cwd-override spawn has no ``session_row`` but does have a
     # binding row, and both legs must agree on the lane.)
     access = lane_tool_access(config, session_mode, owner_session=owner_coordinator,
-                              proactive=assistant_proactive)
+                              proactive=assistant_proactive, session_id=session_id)
     allowed_tools = list(access.allowed or [])
     disallowed_tools = list(access.disallowed or [])
 
@@ -2484,7 +2500,7 @@ def build_options_from_profile(
     options.aih_session_mode = session_mode
     # An explicit no-project folder may sit inside an unrelated checkout.
     # Keep that session scope instead of inferring it from Git's ancestor search.
-    options.aih_no_project_cwd = working_dir_source in (OWNER_CHAT_SOURCE, "chat uploads")
+    options.aih_no_project_cwd = working_dir_source in (OWNER_CHAT_SOURCE, "chat uploads", "work scratch")
     options.aih_owner_coordinator = owner_coordinator
     options.aih_working_record = working_record_context
 

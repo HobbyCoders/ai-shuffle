@@ -991,7 +991,7 @@ class HarnessAdapter:
             native_ctx = self._with_away_hook(
                 ToolCtx(cwd=options.cwd or ".", session_id=fluid_session_id)
             )
-            if _session_mode(options) == "chat":
+            if _chat_file_lane(options):
                 from app.core.coordinator_files import DENIAL
                 native_ctx.extra["tool_surface_denial"] = DENIAL
             # GetUsage is deliberately cache-only: the tool may inspect the
@@ -7498,7 +7498,7 @@ def _delegated_disallowed(options: SessionOptions, registry: Any = None) -> list
         banned.update(proactive_denied_tools(options.extra["assistant_proactive"]))
         # Use our bounded/SSRF-guarded web readers, not arbitrary CLI copies.
         banned.update({"WebFetch", "WebSearch"})
-    if _session_mode(options) == "chat":
+    if _chat_file_lane(options):
         # Withholding auto-approval is insufficient: the CLI also auto-approves
         # cwd reads. Only our bundled, handle-confined attachment reader is safe.
         banned.update({"Read", "Bash", "PowerShell", "Grep", "Glob", "LSP", "Write",
@@ -7729,7 +7729,7 @@ def _delegated_tool_policy(
         denial = tool_denial(options.extra.get("app_session_id"), name, tool_input, shell_cwd)
         if denial:
             return denial
-        if _session_mode(options) == "chat" and name in {
+        if _chat_file_lane(options) and name in {
             "Write", "Edit", "NotebookEdit", "Bash", "PowerShell", "Monitor", "run_python",
             "save_skill", "delete_skill", "save_plugin",
         }:
@@ -7825,6 +7825,20 @@ def _session_mode(options: SessionOptions) -> str:
     return value if isinstance(value, str) and value else "code"
 
 
+def _chat_file_lane(options: SessionOptions) -> bool:
+    """Whether the Chat lane's file and tool fences apply to these options.
+
+    Every chat-lane session, except a background work run: its own lane
+    (``session_modes.work_lane_tool_access``, validated by the options
+    builder against the durable rows) is exactly its duty's ceiling, which
+    those fences would strip of Write, Edit and in-scratch Read. Everything
+    else the chat lane withholds (code mode, plugins, setting sources, MCP
+    servers, Task) still applies, and every call is still fenced and
+    revalidated (``session_modes.proactive_tool_denial``).
+    """
+    return _session_mode(options) == "chat" and not _work_run(options)
+
+
 def _assistant_scope(options: Optional[SessionOptions]) -> Optional[Dict[str, Any]]:
     """The owner's-assistant scope stamped on these options, or None.
 
@@ -7885,7 +7899,7 @@ def _chat_mode_rules(options: SessionOptions) -> Optional[list]:
     never park on an approval prompt. Delegated sessions disable the CLI's Read
     and expose only the same broker through the bundled tool server.
     """
-    if _session_mode(options) != "chat":
+    if not _chat_file_lane(options):
         return None
     from app.core.session_modes import CHAT_MODE_READ_TOOLS, chat_mode_read_glob
 
@@ -7923,7 +7937,7 @@ def _delegated_allowed(options: SessionOptions) -> Optional[list]:
     through the bundled attachment reader, which stays on the list.
     """
     surface = _delegated_surface(options)
-    if surface is None or _session_mode(options) != "chat":
+    if surface is None or not _chat_file_lane(options):
         return surface
     # Returned even when empty: DelegatedLoop reads None as "serve every
     # bridge tool", and [] as "serve none".
@@ -8077,7 +8091,7 @@ def _tool_allowlist(options: SessionOptions) -> Optional[list]:
     names = [str(t).strip() for t in raw if str(t).strip()]
     if options.extra.get("worker_run"):
         names = shell_companion_tools(names, options.disallowed_tools)
-    if _session_mode(options) == "chat":
+    if _chat_file_lane(options):
         for name in ("Read", "Glob", "Grep"):
             broker = "mcp__attachments__" + name
             if name in names and broker not in names:
