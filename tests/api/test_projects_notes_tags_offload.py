@@ -26,6 +26,7 @@ from fastapi.testclient import TestClient
 from app.api import projects as projects_module
 from app.api.auth import require_admin, require_auth
 from app.core import project_removal as project_removal_module
+from tests.api.helpers import sample_project  # noqa: F401  (fixture)
 
 # =============================================================================
 # Helpers
@@ -106,19 +107,6 @@ def recorder(sink, value=None, factory=None):
 # =============================================================================
 # Fixtures
 # =============================================================================
-
-
-@pytest.fixture
-def sample_project():
-    return {
-        "id": "test-project",
-        "name": "Test Project",
-        "description": "A test project",
-        "path": "test-project",
-        "settings": {},
-        "created_at": "2024-01-15T10:30:00",
-        "updated_at": "2024-01-15T10:30:00",
-    }
 
 
 @pytest.fixture

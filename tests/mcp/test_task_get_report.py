@@ -9,27 +9,9 @@ file), searched the filesystem, gave up, and redid ~30 minutes of research.
 
 import asyncio
 import json
-from unittest.mock import patch
 
 import pytest
-
-
-def _builtin_handlers(session_id="session-parent"):
-    import app.mcp.inproc as sdk
-
-    from app.mcp import builtin_tools
-
-    captured = {}
-    real_create = sdk.create_tool_server
-
-    def _spy(name, version, tools):
-        captured["tools"] = tools
-        return real_create(name=name, version=version, tools=tools)
-
-    with patch.object(sdk, "create_tool_server", side_effect=_spy):
-        builtin_tools.create_builtin_tools_server(session_id=session_id)
-
-    return {tool.name: tool for tool in captured["tools"]}
+from tests.mcp.tool_helpers import builtin_handlers as _builtin_handlers
 
 
 def _get(task_id="w-1", session_id="session-parent"):

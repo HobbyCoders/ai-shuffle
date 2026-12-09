@@ -14,22 +14,12 @@ from app.core import owner_auth, encryption, account_hub, pairing
 from app.core.config import settings
 from app.core.models import DeviceCapabilities, DeviceInfo, ApiUserCreate, ApiUserUpdate
 from app.db import database, mobile_hub
+from tests.api.helpers import Surface
 
 SERVER = '11111111-1111-1111-1111-111111111111'
 ACCOUNT = '22222222-2222-2222-2222-222222222222'
 DEVICE = '33333333-3333-3333-3333-333333333333'
 OTHER = '44444444-4444-4444-4444-444444444444'
-
-
-class Surface:
-    """Test-only trusted listener boundary. HTTP headers cannot set this mark."""
-    def __init__(self, app, ingress):
-        self.app, self.ingress = app, ingress
-
-    async def __call__(self, scope, receive, send):
-        if self.ingress is not None:
-            scope['shuffle.ingress'] = self.ingress
-        await self.app(scope, receive, send)
 
 
 @pytest.fixture

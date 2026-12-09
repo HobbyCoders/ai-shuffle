@@ -18,10 +18,10 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch, MagicMock
 
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 from app.api.projects import router, validate_project_path, normalize_docker_path, check_project_access
 from app.api.auth import require_auth, require_admin
+from tests.api.helpers import client, sample_project  # noqa: F401  (fixtures)
 
 
 # =============================================================================
@@ -75,27 +75,6 @@ def app(mock_database, mock_settings, mock_api_user):
         app.dependency_overrides[require_admin] = lambda: "test-admin-token"
 
         yield app
-
-
-@pytest.fixture
-def client(app):
-    """Create a test client with mocked dependencies."""
-    with TestClient(app) as test_client:
-        yield test_client
-
-
-@pytest.fixture
-def sample_project():
-    """Sample project data."""
-    return {
-        "id": "test-project",
-        "name": "Test Project",
-        "description": "A test project",
-        "path": "test-project",
-        "settings": {},
-        "created_at": "2024-01-15T10:30:00",
-        "updated_at": "2024-01-15T10:30:00"
-    }
 
 
 # =============================================================================

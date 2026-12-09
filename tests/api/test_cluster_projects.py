@@ -22,6 +22,7 @@ from app.db import projects as projects_db
 from app.db import projects_v2
 from app.db.base import get_db
 from tests.shared_fixtures import LOCAL_ME as ME, pin_runner  # noqa: F401  (autouse fixture)
+from tests.api.helpers import client  # noqa: F401  (fixture)
 
 
 PEER = "peer-install-1"
@@ -35,12 +36,6 @@ def app(mock_db):
     app.include_router(router)
     app.dependency_overrides[require_auth] = lambda: "test-session-token"
     return app
-
-
-@pytest.fixture
-def client(app):
-    with TestClient(app) as test_client:
-        yield test_client
 
 
 @pytest.fixture
@@ -241,7 +236,6 @@ def test_unscoped_api_user_sees_every_origin(client, mock_db, tmp_path):
         resp = client.get("/api/v1/cluster/projects")
     origins = {r["origin"] for r in resp.json()["projects"]}
     assert origins == {ORIGIN, OTHER_ORIGIN}
-
 
 
 def test_networked_catalog_bounds_a_silent_peer(client, mock_db, monkeypatch):

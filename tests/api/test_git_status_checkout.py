@@ -1,6 +1,5 @@
 """Git status must read a v2 session's actual checkout, not its dirty base."""
 
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -10,12 +9,7 @@ from fastapi.testclient import TestClient
 from app.api import git as git_api, git_helpers
 from app.core import checkout_manager, config
 from app.db import checkouts, database, projects_v2
-
-
-def _git(path, *args):
-    return subprocess.run(
-        ["git", *args], cwd=path, check=True, capture_output=True, text=True,
-    ).stdout.strip()
+from tests.helpers import git as _git
 
 
 @pytest.fixture

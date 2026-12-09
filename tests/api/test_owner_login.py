@@ -20,22 +20,12 @@ from app.core.config import settings
 from app.db import database
 from app.db.settings import invalidate_system_setting_memo
 from app.middleware.desktop_listener import DesktopListenerGate
+from tests.api.helpers import Surface
 
 PASSWORD = 'correct horse battery staple'
 LAN = ('192.168.1.50', 'http://192.168.1.20:8000')
 LOOPBACK = ('127.0.0.1', 'http://127.0.0.1:8000')
 LISTENER = 'a' * 64
-
-
-class Surface:
-    """Test-only trusted listener boundary. HTTP headers cannot set this mark."""
-    def __init__(self, app, ingress):
-        self.app, self.ingress = app, ingress
-
-    async def __call__(self, scope, receive, send):
-        if self.ingress is not None:
-            scope['shuffle.ingress'] = self.ingress
-        await self.app(scope, receive, send)
 
 
 @pytest.fixture

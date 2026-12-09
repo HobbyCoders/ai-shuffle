@@ -23,7 +23,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from app.api.sessions import check_session_access, enrich_sessions_with_tags
-from tests.api.helpers import app  # noqa: F401  (fixture)
+from tests.api.helpers import app, client  # noqa: F401  (fixture)
 
 
 # =============================================================================
@@ -80,13 +80,6 @@ def mock_api_user():
             patch("app.api.common.get_api_user_from_request", new=mock):
         mock.return_value = None  # Default to admin (no api user)
         yield mock
-
-
-@pytest.fixture
-def client(app):
-    """Create a test client with mocked dependencies."""
-    with TestClient(app) as test_client:
-        yield test_client
 
 
 @pytest.fixture

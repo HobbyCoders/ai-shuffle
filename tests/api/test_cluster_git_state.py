@@ -26,6 +26,7 @@ from app.db import checkouts as checkouts_db
 from app.db import database
 from app.db import git_ops as git_ops_db
 from tests.shared_fixtures import LOCAL_ME as ME, pin_runner  # noqa: F401  (autouse fixture)
+from tests.api.helpers import client  # noqa: F401  (fixture)
 
 PEER = "peer-install-1"
 BARE = "peer-install-2"  # registered, but never checked this project out
@@ -37,12 +38,6 @@ def app(mock_db):
     app.include_router(router)
     app.dependency_overrides[require_auth] = lambda: "test-session-token"
     return app
-
-
-@pytest.fixture
-def client(app):
-    with TestClient(app) as test_client:
-        yield test_client
 
 
 @pytest.fixture

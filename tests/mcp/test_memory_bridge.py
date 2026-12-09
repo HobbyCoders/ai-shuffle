@@ -9,9 +9,9 @@ tools end to end against a temp skills root; the session pair is registration-
 gated on a database, so only its wiring is asserted here.
 """
 
-from unittest.mock import patch
 
 import pytest
+from tests.mcp.tool_helpers import builtin_tools_by_name as _bridge_tools
 
 
 @pytest.fixture(autouse=True)
@@ -23,24 +23,6 @@ def _owner_session(monkeypatch):
 
     monkeypatch.setattr(fluid_memory, "session_memory", lambda _session_id, cwd=None: (
         fluid_memory.store_for_owner("local"), project_key_for(cwd)))
-
-
-def _bridge_tools(session_id="session-1", cwd=None):
-    import app.mcp.inproc as sdk
-
-    from app.mcp import builtin_tools
-
-    captured = {}
-    real_create = sdk.create_tool_server
-
-    def _spy(name, version, tools):
-        captured["tools"] = tools
-        return real_create(name=name, version=version, tools=tools)
-
-    with patch.object(sdk, "create_tool_server", side_effect=_spy):
-        builtin_tools.create_builtin_tools_server(session_id=session_id, cwd=cwd)
-
-    return {tool.name: tool for tool in captured["tools"]}
 
 
 # ─── registration gating ─────────────────────────────────────────────────────

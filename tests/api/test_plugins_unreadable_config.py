@@ -14,17 +14,10 @@ from fastapi.testclient import TestClient
 from app.api import plugins as plugins_api
 from app.api.auth import require_admin, require_auth
 from app.core.plugin_service import PluginService
+from tests.helpers import write_raw as _write_raw
 
 _BAD_BODIES = ["{broken", b"\xff\xfe{}", "[1, 2]"]
 _BAD_IDS = ["corrupt-json", "non-utf8", "list"]
-
-
-def _write_raw(path, body):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if isinstance(body, bytes):
-        path.write_bytes(body)
-    else:
-        path.write_text(body)
 
 
 @pytest.fixture

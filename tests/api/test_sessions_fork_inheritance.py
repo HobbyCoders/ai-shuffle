@@ -12,6 +12,7 @@ import pytest
 from psycopg2.extras import Json
 
 from app.db import sessions as sessions_db
+from tests.api.helpers import fork_client  # noqa: F401  (fixture)
 
 
 PARENT_SID = "sess-fork-parent"
@@ -76,21 +77,6 @@ def _seed_parent():
                 "(session_id,node_id,parent_id,ts,message) VALUES (%s,%s,%s,%s,%s)",
                 (PARENT_SDK, nid, pid, 1000.0 + i, Json(m)),
             )
-
-
-@pytest.fixture
-def fork_client(mock_db):
-    """TestClient over the sessions fork router with the real (shimmed) DB."""
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-    from app.api.auth import require_auth
-    from app.api.sessions_fork import fork_router
-
-    application = FastAPI()
-    application.include_router(fork_router)
-    application.dependency_overrides[require_auth] = lambda: "t"
-    with TestClient(application) as c:
-        yield c
 
 
 def test_fork_inherits_worktree_and_run_binding(fork_client):

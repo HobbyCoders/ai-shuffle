@@ -4,9 +4,15 @@ A plain module: a suite opts in with
 ``from tests.db.postgres_harness import pg_schema, requires_real_pg  # noqa: F401``
 and ``pytestmark = requires_real_pg``. The imported ``pg_schema`` is a
 module-scoped autouse fixture, so it builds the schema once per importing file.
+
+``pg`` and ``short_timeout`` serve suites that start their own private cluster:
+the importing file defines a ``cluster`` fixture that ``pg`` connects to.
 """
+from contextlib import contextmanager
 import os
 
+import psycopg2
+from psycopg2.extras import RealDictCursor
 import pytest
 
 requires_real_pg = pytest.mark.skipif(os.environ.get("ALLOW_REAL_PG") != "1",
@@ -41,3 +47,41 @@ def pg_schema():
     finally:
         history_indexing._volumes = measure_volumes
         base.close_pool()
+
+
+@pytest.fixture
+def pg(cluster, monkeypatch):
+    """Fresh ``sessions`` and ``fluid_session_events`` tables on the file's
+    ``cluster``, with retention reading through them; returns
+    ``(connect, open_connection)``."""
+    from app.db import fluid_events, retention
+    args = dict(host="127.0.0.1", port=cluster["port"], user=cluster["user"],
+                password=cluster["password"], dbname=cluster["database"],
+                cursor_factory=RealDictCursor)
+
+    def open_connection():
+        return psycopg2.connect(**args)
+
+    @contextmanager
+    def connect():
+        conn = open_connection()
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
+    with connect() as conn:
+        cur = conn.cursor()
+        cur.execute("DROP TABLE IF EXISTS fluid_session_events, sessions")
+        cur.execute("CREATE TABLE sessions(id TEXT PRIMARY KEY, sdk_session_id TEXT, updated_at TIMESTAMPTZ)")
+        cur.execute("CREATE TABLE fluid_session_events(session_id TEXT, seq BIGINT, event JSONB, "
+                    "PRIMARY KEY(session_id,seq))")
+    monkeypatch.setattr(retention, "get_db", connect)
+    monkeypatch.setattr(fluid_events, "BATCH_SIZE", 2)
+    return connect, open_connection
+
+
+def short_timeout(cur):
+    cur.execute("SET LOCAL statement_timeout = '100ms'")
+    cur.execute("SET LOCAL lock_timeout = 0")

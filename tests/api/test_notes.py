@@ -88,12 +88,6 @@ def app(mock_database, temp_data_dir):
 
 
 @pytest.fixture
-def client(app):
-    with TestClient(app) as test_client:
-        yield test_client
-
-
-@pytest.fixture
 def sample_note():
     return {
         "id": "note-abc123def456",
@@ -295,6 +289,7 @@ class TestDeleteNoteAttachment:
 
 import os
 import time as _time
+from tests.api.helpers import client  # noqa: F401  (fixture)
 
 
 class TestExternalEditReconciliation:
