@@ -338,45 +338,6 @@ def test_compact_posts_to_the_bridge_then_replays_the_answer_with_fresh_uuids(tm
     assert frames[-1]["type"] == "result" and frames[-1]["result"] == ""
 
 
-COMPACTION_HOOKS = {event: [{"matcher": None, "hookCallbackIds": [f"fluid_{event}"]}]
-                    for event in ("PreCompact", "SessionStart")}
-
-
-def _printed(frames: list[dict]) -> list[tuple]:
-    """What the CLI printed (and asked) around a compaction, in the
-    fixtures' vocabulary."""
-    shape = []
-    for f in frames:
-        kind = f.get("type")
-        if kind == "control_request" and f["request"].get("subtype") == "hook_callback":
-            shape.append(("hook", f["request"]["input"]["hook_event_name"]))
-        elif kind == "system" and f.get("subtype") in ("status", "compact_boundary"):
-            shape.append((kind, f["subtype"], f.get("status"), f.get("compact_result")))
-        elif kind in ("user", "assistant", "result"):
-            shape.append((kind,))
-    return shape
-
-
-def _listed(fixture: dict, replayed: int) -> list[tuple]:
-    """The same for what the fixture lists (``replayed``: rows of the answer)."""
-    shape = []
-    for step in fixture["sequence"]:
-        if "hook" in step:
-            shape.append(("hook", step["hook"]))
-        elif "frame" in step:
-            frame = step["frame"]
-            if frame["type"] == "system":
-                shape.append(("system", frame["subtype"], frame.get("status"),
-                              frame.get("compact_result")))
-            else:
-                shape.append((frame["type"],))
-        elif step.get("replay") == "answer":
-            shape += [("replayed",)] * replayed
-        elif "result" in step:
-            shape.append(("result",))
-    return shape
-
-
 def test_a_summarized_conversation_resumes_with_its_kept_rows(tmp_path):
     """--resume after Claude Code's summarizer: the summary, then the kept
     rows (looked up by uuid), then what came after; nothing is printed again."""

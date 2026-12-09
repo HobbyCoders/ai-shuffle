@@ -152,21 +152,6 @@ def test_backend_batches_cover_exact_original_files():
     assert all(len(batch) <= stages.BACKEND_BATCH_SIZE for batch in batches)
 
 
-@pytest.fixture
-def clock(monkeypatch):
-    now = [0.0]
-    monkeypatch.setattr(stages, "_clock", lambda: now[0])
-    return now
-
-
-def _timed(calls, clock, name, seconds):
-    def fake(*args, **kwargs):
-        clock[0] += seconds
-        calls.append(name if name != "backend" else ("backend", args[0].backend_selected))
-        return None
-    return fake
-
-
 def test_full_attest_accepts_a_completed_stage_set(gate, monkeypatch):
     calls, args = gate
     args.attest, args.budget = False, 40
@@ -248,14 +233,6 @@ def _fluid(costs_in_minutes):
 
 def _state():
     return json.loads(ci.records_path().with_name("full-stages.json").read_text())
-
-
-def _times():
-    return json.loads((ci.MAP_PATH.parent / "full-stage-times.json").read_text())
-
-
-class Killed(BaseException):
-    """An uncatchable stop (SIGKILL, TerminateProcess): no handler or finally runs."""
 
 
 def test_attest_refuses_receipts_that_do_not_cover_the_tree(gate, monkeypatch, tmp_path, capsys):
