@@ -1,10 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PreferenceAdapter } from '$lib/services/preference-sync';
-import { createPersistedStore, persisted } from './persisted';
+import { createPersistedStore } from './persisted';
 
-const singleton = vi.hoisted(() => ({ register: vi.fn(), save: vi.fn() }));
-vi.mock('$lib/services/preferences', () => ({ preferenceSync: singleton }));
-beforeEach(() => { localStorage.clear(); singleton.register.mockClear(); singleton.save.mockClear(); });
+beforeEach(() => { localStorage.clear(); });
 
 function fakeSync() {
 	const adapters = new Map<string, PreferenceAdapter>();
@@ -137,13 +135,14 @@ describe('persisted stores', () => {
 		sync.adapters.get('flag')!.apply(undefined);
 		expect(localStorage.getItem('flag')).toBe('1');
 	});
-	it('persisted() wires the singleton sync engine and this browser\'s localStorage', () => {
+	it('ui: true reads and writes the browser cache at ai-shuffle:ui:<key> and syncs as ui:<key>', () => {
 		localStorage.setItem('ai-shuffle:ui:pick', '"b"');
-		const store = persisted({ key: 'pick', ui: true, initial: 'a' });
+		const sync = fakeSync();
+		const store = createPersistedStore({ key: 'pick', ui: true, initial: 'a' }, sync, localStorage);
 		expect(store.current).toBe('b');
-		expect(singleton.register).toHaveBeenCalledExactlyOnceWith('ui:pick', expect.objectContaining({ read: expect.any(Function), apply: expect.any(Function) }));
+		expect(sync.register).toHaveBeenCalledExactlyOnceWith('ui:pick', expect.objectContaining({ read: expect.any(Function), apply: expect.any(Function) }));
 		store.set('c');
 		expect(localStorage.getItem('ai-shuffle:ui:pick')).toBe('"c"');
-		expect(singleton.save).toHaveBeenCalledExactlyOnceWith('ui:pick', 'c');
+		expect(sync.save).toHaveBeenCalledExactlyOnceWith('ui:pick', 'c');
 	});
 });
