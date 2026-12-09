@@ -13,7 +13,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import os
 import sys
 import time
 from pathlib import Path
@@ -1330,21 +1329,6 @@ async def test_an_upgraded_agent_gets_one_more_resume_after_the_streak_gave_up(t
         assert d.loop.cli_session_id == acp_sid
     finally:
         await d.close()
-
-
-def _ended(pid: int) -> bool:
-    """Whether ``pid`` is gone (a zombie waiting for its reaper counts)."""
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-    except FileNotFoundError:
-        return True
-    except OSError:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
-        return False
-    return stat.rsplit(")", 1)[1].split()[0] in ("Z", "X")
 
 
 async def test_a_failed_turn_withdraws_a_peer_message_the_agent_never_answered(tmp_path: Path) -> None:

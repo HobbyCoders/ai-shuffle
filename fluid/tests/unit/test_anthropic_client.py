@@ -3,6 +3,8 @@
 Offline: the Messages endpoint is an ``httpx.MockTransport``.
 """
 
+import logging
+
 import httpx
 
 from fluid.messages import Message, Text
@@ -157,3 +159,17 @@ async def test_exhausted_retries_surface_the_overload() -> None:
     assert [c.kind for c in chunks] == ["message_start", "error"]
     assert chunks[-1].payload["type"] == "overloaded_error"
     assert chunks[-1].payload["retriable"] is True
+
+
+async def test_a_closed_injected_client_is_replaced_and_warned_under_this_module(caplog):
+    http = httpx.AsyncClient()
+    await http.aclose()
+    client = AnthropicClient(api_key="sk-test", http_client=http, compatible_provider="minimax",
+                             user_agent="ai-shuffle/test")
+    with caplog.at_level(logging.WARNING):
+        picked, owned = client._pick_client(None)
+    await owned.aclose()
+    assert picked is owned and owned is not http and client._http is None
+    assert [(r.name, r.getMessage()) for r in caplog.records if r.msg.startswith("injected")] == [(
+        "fluid.providers.anthropic.client",
+        "injected http client is closed; falling back to a per-call client for anthropic")]

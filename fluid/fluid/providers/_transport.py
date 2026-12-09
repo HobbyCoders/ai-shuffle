@@ -387,6 +387,43 @@ def is_usable_client(client: Any) -> bool:
     return client is not None and not getattr(client, "is_closed", False)
 
 
+class InjectedClientMixin:
+    """``_pick_client`` for a provider client that may be handed a host-owned
+    httpx client (``_http``), else makes its own with ``_timeout``. The class
+    names the logger (``_client_log``, its own module's) and the provider label
+    (``_client_label``) the closed-client warning is logged with."""
+
+    _client_log: logging.Logger
+    _client_label: str
+    _http: httpx.AsyncClient | None
+    _timeout: Any
+
+    def _pick_client(
+        self, owned: httpx.AsyncClient | None
+    ) -> tuple[httpx.AsyncClient, httpx.AsyncClient | None]:
+        """The client for the next attempt, plus the one this call owns.
+
+        An injected client belongs to the host, which may have closed it
+        between calls — a parked session woken after its pool entry was
+        evicted is the shape that keeps happening. A closed client can never
+        send again, so it is dropped and this call falls back to one of its
+        own rather than raising a non-retriable ``RuntimeError``.
+        """
+        if is_usable_client(self._http):
+            assert self._http is not None
+            return self._http, owned
+        if self._http is not None:
+            self._client_log.warning(
+                "injected http client is closed; falling back to a per-call "
+                "client for " + self._client_label
+            )
+            self._http = None
+        if not is_usable_client(owned):
+            owned = httpx.AsyncClient(timeout=self._timeout)
+        assert owned is not None
+        return owned, owned
+
+
 # Request headers whose values are credentials.
 _CREDENTIAL_HEADER_RE = re.compile(r"auth|key|token|secret|cookie", re.IGNORECASE)
 

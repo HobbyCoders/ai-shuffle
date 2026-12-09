@@ -68,13 +68,13 @@ from fluid.providers._transport import (
     DEFAULT_FIRST_BYTE_TIMEOUT_S,
     DEFAULT_STREAM_DEADLINE_S,
     FirstByteTimeout,
+    InjectedClientMixin,
     StreamDiagnostics,
     StreamDeadlineExceeded,
     deadline_error_payload,
     first_byte_note,
     header_secrets,
     is_closed_client_error,
-    is_usable_client,
     open_stream,
     redact_errors,
     refusal_payload,
@@ -156,8 +156,9 @@ class ResponsesAuth(Protocol):
     async def on_401(self, rejected_token: str | None = None) -> None: ...
 
 
-class OpenAIResponsesClient:
+class OpenAIResponsesClient(InjectedClientMixin):
     name = "openai_responses"
+    _client_log, _client_label = log, "openai_responses"
     caps = ProviderCaps(
         stateful_reasoning=True,
         explicit_cache_breakpoints=False,
@@ -394,31 +395,6 @@ class OpenAIResponsesClient:
             "HTTP equivalent of generate:false (session=%s role=%s turn=%s model=%s)",
             wire.session_id, wire.role, wire.turn_marker, request.model,
         )
-
-    def _pick_client(
-        self, owned: httpx.AsyncClient | None
-    ) -> tuple[httpx.AsyncClient, httpx.AsyncClient | None]:
-        """The client for the next attempt, plus the one this call owns.
-
-        An injected client belongs to the host, which may have closed it
-        between calls — a parked session woken after its pool entry was
-        evicted is the shape that keeps happening. A closed client can never
-        send again, so it is dropped and this call falls back to one of its
-        own rather than raising a non-retriable ``RuntimeError``.
-        """
-        if is_usable_client(self._http):
-            assert self._http is not None
-            return self._http, owned
-        if self._http is not None:
-            log.warning(
-                "injected http client is closed; falling back to a per-call "
-                "client for openai_responses"
-            )
-            self._http = None
-        if not is_usable_client(owned):
-            owned = httpx.AsyncClient(timeout=self._timeout)
-        assert owned is not None
-        return owned, owned
 
     def stream(self, request: ProviderRequest) -> AsyncIterator[StreamChunk]:
         # Error chunks lose the request's own credential: an OAuth token is

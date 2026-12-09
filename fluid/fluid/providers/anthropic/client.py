@@ -37,11 +37,11 @@ from fluid.providers._transport import (
     DEFAULT_FIRST_BYTE_TIMEOUT_S,
     DEFAULT_STREAM_DEADLINE_S,
     FirstByteTimeout,
+    InjectedClientMixin,
     StreamDiagnostics,
     StreamDeadlineExceeded,
     deadline_error_payload,
     is_closed_client_error,
-    is_usable_client,
     open_stream,
     redact_errors,
     refusal_payload,
@@ -109,8 +109,10 @@ def _compatible_usage(payload: dict, provider: str, plan_key: bool, state: dict 
     return out
 
 
-class AnthropicClient:
+class AnthropicClient(InjectedClientMixin):
     name = "anthropic"
+    # "anthropic" even when a compatible endpoint renames ``self.name``.
+    _client_log, _client_label = log, "anthropic"
     caps = ProviderCaps(
         explicit_cache_breakpoints=True,
         max_cache_breakpoints=4,
@@ -175,29 +177,6 @@ class AnthropicClient:
 
             return compatible_cost(self._compatible_provider, model, usage)
         return _estimate_cost(model, usage)
-
-    def _pick_client(
-        self, owned: httpx.AsyncClient | None
-    ) -> tuple[httpx.AsyncClient, httpx.AsyncClient | None]:
-        """The client for the next attempt, plus the one this call owns.
-
-        A host-injected client may have been closed between calls; a closed
-        client can never send again, so it is dropped in favor of a per-call
-        one (see OpenAIResponsesClient._pick_client).
-        """
-        if is_usable_client(self._http):
-            assert self._http is not None
-            return self._http, owned
-        if self._http is not None:
-            log.warning(
-                "injected http client is closed; falling back to a per-call "
-                "client for anthropic"
-            )
-            self._http = None
-        if not is_usable_client(owned):
-            owned = httpx.AsyncClient(timeout=self._timeout)
-        assert owned is not None
-        return owned, owned
 
     def stream(self, request: ProviderRequest) -> AsyncIterator[StreamChunk]:
         # Upstream errors, and proxies in front of a compatible endpoint, can
