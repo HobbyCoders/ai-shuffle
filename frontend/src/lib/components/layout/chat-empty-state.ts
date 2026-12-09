@@ -169,11 +169,6 @@ export const HISTORY_STALL_MESSAGE: Record<HistoryStallKind, string> = {
 	error: 'Could not load the conversation.'
 };
 
-/** True only for a bound session, settled and empty — i.e. a cleared conversation. */
-export function isClearedSession(input: ChatSurfaceInput): boolean {
-	return classifyChatSurface(input) === 'cleared';
-}
-
 /** The title an unstarted or not-yet-named chat carries in the session store. */
 export const NEW_CHAT_TITLE = 'New Chat';
 /** How that placeholder reads on screen. The stored value above does not change. */

@@ -1,6 +1,5 @@
 <script lang="ts">
 	import '$lib/components/ui/surfaces.css';
-	import Checkbox from './Checkbox.svelte';
 	/**
 	 * ConfirmDialog — a lightweight confirm/cancel dialog.
 	 *
@@ -27,13 +26,6 @@
 		cancelLabel?: string;
 		/** Style the confirm action as destructive. */
 		danger?: boolean;
-		/** Optional opt-in checkbox rendered between the message and the actions.
-		 *  When set, a checkbox with this label appears; its state is exposed via
-		 *  the bindable `checkboxChecked` prop so the caller can branch on confirm.
-		 *  Omitted (undefined) → no checkbox, exactly as before. */
-		checkboxLabel?: string;
-		/** Two-way bound checked state for the optional opt-in checkbox. */
-		checkboxChecked?: boolean;
 		onConfirm: () => void;
 		onCancel: () => void;
 	}
@@ -45,8 +37,6 @@
 		confirmLabel = 'Confirm',
 		cancelLabel = 'Cancel',
 		danger = false,
-		checkboxLabel = undefined,
-		checkboxChecked = $bindable(false),
 		onConfirm,
 		onCancel
 	}: Props = $props();
@@ -110,13 +100,7 @@
 			class="ui-dialog"
 		>
 			<header class="ui-dialog-header"><h2 id="confirm-title" class="ui-dialog-title">{title}</h2></header>
-			<div class="ui-dialog-body"><p class="mt-2 text-sm text-muted-foreground whitespace-pre-line">{message}</p>
-
-			{#if checkboxLabel}
-<Checkbox bind:checked={checkboxChecked}>{checkboxLabel}</Checkbox>
-			{/if}
-
-			</div>
+			<div class="ui-dialog-body"><p class="mt-2 text-sm text-muted-foreground whitespace-pre-line">{message}</p></div>
 			<div class="ui-dialog-footer">
 				<button
 					onclick={onCancel}

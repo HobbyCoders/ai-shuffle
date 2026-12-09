@@ -35,8 +35,6 @@
 		sessionId?: string | null;
 		sidebarCollapsed?: boolean;
 		onToggleSidebar?: () => void;
-		/** Project crumb activation (returns to the sessions board). */
-		onOpenProject?: () => void;
 		/** The empty new chat: at phone width the bar titles it, like the phone app. */
 		newChat?: boolean;
 		/** Draw the rule under the bar. Off until a chat has a title of its own. */
@@ -51,7 +49,6 @@
 		sessionId = null,
 		sidebarCollapsed = false,
 		onToggleSidebar,
-		onOpenProject,
 		newChat = false,
 		rule = true,
 		actions
@@ -118,11 +115,11 @@
 	{:else if phoneWidth && sessionId}
 		<!-- An existing chat keeps the worker line, the same as the phone app's bar. -->
 		<div class="tb-newchat tb-chat">
-			<SessionBreadcrumbs {projectLabel} {title} {sessionId} {onOpenProject} />
+			<SessionBreadcrumbs {projectLabel} {title} {sessionId} />
 			{@render workerLine()}
 		</div>
 	{:else}
-		<div class="tb-page-label" aria-label={title ?? projectLabel ?? undefined}><SessionBreadcrumbs {projectLabel} {title} {sessionId} {onOpenProject} /></div>
+		<div class="tb-page-label" aria-label={title ?? projectLabel ?? undefined}><SessionBreadcrumbs {projectLabel} {title} {sessionId} /></div>
 	{/if}
 
 	<div class="tb-right">
