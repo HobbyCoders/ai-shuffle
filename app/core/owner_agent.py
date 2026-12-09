@@ -278,6 +278,7 @@ async def settle() -> bool:
             async with asyncio.timeout(PROBE_TIMEOUT_SECONDS):
                 answer = await control.call(device, CONTROL_ACTION, {"operation": "read"})
         except (control.ControlRefused, control.RunnerUnreachable, TimeoutError):
+            # maybe-applied: "read" writes nothing on the peer, so a lost answer changed nothing.
             continue  # Unknown, not "no agent": move on, decide nothing.
         held = answer.get("agent") if isinstance(answer, dict) else None
         if not isinstance(held, dict) or held.get("id") != entry["id"]:
@@ -493,6 +494,7 @@ async def _survey() -> dict[str, Any]:
                 out["failed"].append(f"Can't confirm no agent exists yet: {label} refused the check ({exc})")
             continue
         except control.RunnerUnreachable:
+            # maybe-applied: "read" writes nothing on the peer; a lost answer still refuses.
             out["failed"].append(offline)
             continue
         agent = answer.get("agent")
@@ -590,6 +592,8 @@ async def _ensure_on(target: str, known: dict[str, Any] | None = None) -> dict[s
                              "Update it, or choose another worker.") from exc
         raise ValueError(str(exc)) from exc
     except control.RunnerUnreachable as exc:
+        # maybe-applied: "ensure" is idempotent on the target (a retry returns the
+        # agent or claim it made), and every later create surveys that worker first.
         if known is not None:
             return dict(known, remote=True)
         label = await run_sync(watch_placement.label, target)
