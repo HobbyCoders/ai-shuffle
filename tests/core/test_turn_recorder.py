@@ -133,6 +133,13 @@ def _types(session_id: str = SID):
     return [r["event_type"] for r in _rows(session_id)]
 
 
+@pytest.fixture
+async def rec(mock_db):
+    """A recorder on a fresh SID session; the test still closes it."""
+    _mk_session()
+    return await _recorder()
+
+
 # ---------------------------------------------------------------------------
 # maybe_create — un-gated: a recorder is created for every session
 # ---------------------------------------------------------------------------
@@ -196,9 +203,7 @@ async def test_start_stamps_profile_id_on_both_events(mock_db):
 # ---------------------------------------------------------------------------
 
 
-async def test_tool_use_maps_to_tool_use(mock_db):
-    _mk_session()
-    rec = await _recorder()
+async def test_tool_use_maps_to_tool_use(mock_db, rec):
     await rec.on_event({
         "type": "tool_use", "name": "Bash", "id": "tu_1",
         "input": {"command": "ls"},
@@ -211,9 +216,7 @@ async def test_tool_use_maps_to_tool_use(mock_db):
     await rec.close()
 
 
-async def test_tool_result_maps_to_tool_result_with_truncation(mock_db):
-    _mk_session()
-    rec = await _recorder()
+async def test_tool_result_maps_to_tool_result_with_truncation(mock_db, rec):
     big = "x" * (tr.RESULT_TRUNCATE_CHARS + 500)
     await rec.on_event({
         "type": "tool_result", "name": "Bash", "tool_use_id": "tu_1",
@@ -227,9 +230,7 @@ async def test_tool_result_maps_to_tool_result_with_truncation(mock_db):
     await rec.close()
 
 
-async def test_subagent_start_maps_to_subagent_started(mock_db):
-    _mk_session()
-    rec = await _recorder()
+async def test_subagent_start_maps_to_subagent_started(mock_db, rec):
     await rec.on_event({
         "type": "subagent_start", "tool_id": "task_1", "agent_id": "task_1",
         "agent_type": "Explore", "description": "look around",
@@ -249,9 +250,7 @@ async def test_subagent_start_maps_to_subagent_started(mock_db):
     (False, "completed"),
     (True, "failed"),
 ])
-async def test_subagent_done_maps_to_subagent_completed(mock_db, is_error, status):
-    _mk_session()
-    rec = await _recorder()
+async def test_subagent_done_maps_to_subagent_completed(mock_db, is_error, status, rec):
     big = "r" * (tr.RESULT_TRUNCATE_CHARS + 10)
     await rec.on_event({
         "type": "subagent_done", "tool_id": "task_1", "agent_id": "task_1",
@@ -316,13 +315,11 @@ async def test_task_events_map_to_task_updated(
     # No status anywhere: generic "updated".
     ({"task_id": "t1"}, "updated"),
 ])
-async def test_system_task_updated_maps_to_task_updated(mock_db, data, state):
+async def test_system_task_updated_maps_to_task_updated(mock_db, data, state, rec):
     # A background task's terminal status crossing a turn boundary arrives as a
     # {"type": "system", "subtype": "task_updated"} chip. It must land as
     # task.updated — a system.note here leaves the replayed task strip stuck on
     # "running".
-    _mk_session()
-    rec = await _recorder()
     await rec.on_event({"type": "system", "subtype": "task_updated", "data": data})
     row = _rows()[-1]
     assert row["event_type"] == "task.updated"
@@ -374,9 +371,7 @@ async def test_system_task_updated_names_a_remote_childs_worker(mock_db):
     task_registry.reset_all()
 
 
-async def test_system_task_updated_without_task_id_falls_back_to_note(mock_db):
-    _mk_session()
-    rec = await _recorder()
+async def test_system_task_updated_without_task_id_falls_back_to_note(mock_db, rec):
     await rec.on_event({
         "type": "system", "subtype": "task_updated",
         "data": {"patch": {"status": "completed"}},
@@ -429,9 +424,7 @@ async def test_record_task_terminal_settles_a_shell_frame(mock_db):
     ("weird", "completed"),
     (None, "completed"),
 ])
-async def test_record_task_terminal_maps_frame_status(mock_db, status, state):
-    _mk_session()
-    rec = await _recorder()
+async def test_record_task_terminal_maps_frame_status(mock_db, status, state, rec):
     frame = {"task_id": "t1"}
     if status is not None:
         frame["status"] = status
@@ -494,12 +487,10 @@ async def test_record_task_terminal_settles_a_continuation_whose_row_closed(mock
     task_registry.reset_all()
 
 
-async def test_system_model_info_folds_top_level_keys_into_data(mock_db):
+async def test_system_model_info_folds_top_level_keys_into_data(mock_db, rec):
     # The pump yields model/requested_model nested under "data"; the recorder's
     # generic system-note fallback passes it through so the frontend sees
     # actual-vs-requested on the wire (model-rerouting detection).
-    _mk_session()
-    rec = await _recorder()
     await rec.on_event({
         "type": "system", "subtype": "model_info",
         "data": {"model": "claude-actual", "requested_model": "claude-requested"},
@@ -514,9 +505,7 @@ async def test_system_model_info_folds_top_level_keys_into_data(mock_db):
     await rec.close()
 
 
-async def test_system_compaction_boundary_passthrough(mock_db):
-    _mk_session()
-    rec = await _recorder()
+async def test_system_compaction_boundary_passthrough(mock_db, rec):
     await rec.on_event({
         "type": "system", "subtype": "compact_boundary",
         "data": {"trigger": "auto"},
@@ -528,11 +517,9 @@ async def test_system_compaction_boundary_passthrough(mock_db):
     await rec.close()
 
 
-async def test_compaction_progress_is_recorded_as_compaction_status(mock_db):
+async def test_compaction_progress_is_recorded_as_compaction_status(mock_db, rec):
     """"Compacting context..." is a contract event of its own, so a reload
     mid-compaction still shows it; a failure keeps its reason."""
-    _mk_session()
-    rec = await _recorder()
     await rec.on_event({
         "type": "system", "subtype": "compaction_status",
         "data": {"state": "started", "trigger": "auto"},
@@ -552,9 +539,7 @@ async def test_compaction_progress_is_recorded_as_compaction_status(mock_db):
     await rec.close()
 
 
-async def test_hook_event_maps_to_system_note(mock_db):
-    _mk_session()
-    rec = await _recorder()
+async def test_hook_event_maps_to_system_note(mock_db, rec):
     await rec.on_event({
         "type": "hook_event",
         "hook_event_name": "PreToolUse",
@@ -582,9 +567,7 @@ async def test_hook_event_maps_to_system_note(mock_db):
     await rec.close()
 
 
-async def test_turn_usage_maps_to_turn_usage(mock_db):
-    _mk_session()
-    rec = await _recorder()
+async def test_turn_usage_maps_to_turn_usage(mock_db, rec):
     await rec.on_event({"type": "turn_usage", "usage": {"input_tokens": 10}})
     row = _rows()[-1]
     assert row["event_type"] == "turn.usage"
@@ -592,11 +575,9 @@ async def test_turn_usage_maps_to_turn_usage(mock_db):
     await rec.close()
 
 
-async def test_provider_alive_is_recorded_once_while_the_log_is_busy(mock_db):
+async def test_provider_alive_is_recorded_once_while_the_log_is_busy(mock_db, rec):
     # fluid sends one per model call. A turn whose log keeps moving records
     # the first only; the rows around it already prove the stream is alive.
-    _mk_session()
-    rec = await _recorder()
     await rec.on_event({"type": "provider_alive", "signal": "accepted"})
     await rec.on_event({"type": "tool_use", "id": "t1", "name": "Read", "input": {}})
     await rec.on_event({"type": "provider_alive", "signal": "accepted"})
@@ -605,11 +586,9 @@ async def test_provider_alive_is_recorded_once_while_the_log_is_busy(mock_db):
     await rec.close()
 
 
-async def test_provider_alive_is_recorded_again_after_a_silent_gap(mock_db, monkeypatch):
+async def test_provider_alive_is_recorded_again_after_a_silent_gap(mock_db, monkeypatch, rec):
     # A reasoning stream that stays silent past the gap gets another row, so
     # the log can show it is still open.
-    _mk_session()
-    rec = await _recorder()
     await rec.on_event({"type": "provider_alive", "signal": "accepted"})
     monkeypatch.setattr(tr, "PROVIDER_ALIVE_MIN_GAP_SECONDS", 0.0)
     await rec.on_event({"type": "provider_alive", "signal": "keepalive"})
@@ -619,9 +598,7 @@ async def test_provider_alive_is_recorded_again_after_a_silent_gap(mock_db, monk
     await rec.close()
 
 
-async def test_indexed_model_call_usage_is_never_coalesced_and_keeps_request_ids(mock_db):
-    _mk_session()
-    rec = await _recorder()
+async def test_indexed_model_call_usage_is_never_coalesced_and_keeps_request_ids(mock_db, rec):
     for index in (1, 2):
         await rec.on_event({
             "type": "turn_usage",
@@ -642,12 +619,10 @@ async def test_indexed_model_call_usage_is_never_coalesced_and_keeps_request_ids
     await rec.close()
 
 
-async def test_coalescing_never_drops_a_context_snapshot(mock_db):
+async def test_coalescing_never_drops_a_context_snapshot(mock_db, rec):
     # Coalescing discards whole usage records. A snapshot that arrived on a
     # discarded one is still the newest truth about the context, so the event
     # that eventually flushes has to carry it.
-    _mk_session()
-    rec = await _recorder()
     snapshot = {"categories": [], "totalTokens": 99, "maxTokens": 200_000}
     # First record opens the coalescing window and is emitted immediately.
     await rec.on_event({"type": "turn_usage", "usage": {"input_tokens": 1}})
@@ -662,9 +637,7 @@ async def test_coalescing_never_drops_a_context_snapshot(mock_db):
     assert usage_rows[-1]["payload"]["context_usage"] == snapshot
 
 
-async def test_latest_context_snapshot_wins(mock_db):
-    _mk_session()
-    rec = await _recorder()
+async def test_latest_context_snapshot_wins(mock_db, rec):
     older = {"categories": [], "totalTokens": 10, "maxTokens": 200_000}
     newer = {"categories": [], "totalTokens": 20, "maxTokens": 200_000}
     for index, snap in ((1, older), (2, newer)):
@@ -677,11 +650,9 @@ async def test_latest_context_snapshot_wins(mock_db):
     await rec.close()
 
 
-async def test_usage_after_a_snapshot_still_reports_it(mock_db):
+async def test_usage_after_a_snapshot_still_reports_it(mock_db, rec):
     # A later plain usage record must not blank the breakdown — the context did
     # not stop existing just because this record had nothing to say about it.
-    _mk_session()
-    rec = await _recorder()
     snapshot = {"categories": [], "totalTokens": 55, "maxTokens": 200_000}
     await rec.on_event({
         "type": "turn_usage",
@@ -693,9 +664,7 @@ async def test_usage_after_a_snapshot_still_reports_it(mock_db):
     await rec.close()
 
 
-async def test_done_maps_to_turn_completed_with_usage_summary(mock_db):
-    _mk_session()
-    rec = await _recorder()
+async def test_done_maps_to_turn_completed_with_usage_summary(mock_db, rec):
     await rec.on_event({
         "type": "done", "session_id": SID,
         "metadata": {
@@ -718,13 +687,11 @@ async def test_done_maps_to_turn_completed_with_usage_summary(mock_db):
     await rec.close()
 
 
-async def test_done_with_api_error_status_carried_in_payload(mock_db):
+async def test_done_with_api_error_status_carried_in_payload(mock_db, rec):
     # A5 amendment (plan §1.6(1)): a usage-limit 429 settles as a normal
     # completion, so the terminal turn.completed payload must durably carry
     # the pump's api_error_status for the scheduler's failover derivation.
     # ResultMessage exposes only api_error_status — no message field exists.
-    _mk_session()
-    rec = await _recorder()
     await rec.on_event({
         "type": "done", "session_id": SID,
         "metadata": {
@@ -740,12 +707,10 @@ async def test_done_with_api_error_status_carried_in_payload(mock_db):
     await rec.close()
 
 
-async def test_done_carries_model_usage_in_usage_payload(mock_db):
+async def test_done_carries_model_usage_in_usage_payload(mock_db, rec):
     # Per-model usage rides on the turn.completed usage dict (open in the
     # contract) so it stays durable in session_events under postgres_only,
     # where the session_store final-row metadata path is gated off.
-    _mk_session()
-    rec = await _recorder()
     model_usage = {
         "claude-fable-5": {
             "inputTokens": 10, "outputTokens": 5, "provider": "firstParty",
@@ -764,9 +729,7 @@ async def test_done_carries_model_usage_in_usage_payload(mock_db):
     await rec.close()
 
 
-async def test_interrupted_maps_to_turn_aborted_interrupt(mock_db):
-    _mk_session()
-    rec = await _recorder()
+async def test_interrupted_maps_to_turn_aborted_interrupt(mock_db, rec):
     await rec.on_event({"type": "interrupted", "session_id": SID})
     row = _rows()[-1]
     assert row["event_type"] == "turn.aborted"
@@ -774,9 +737,7 @@ async def test_interrupted_maps_to_turn_aborted_interrupt(mock_db):
     await rec.close()
 
 
-async def test_error_maps_to_turn_aborted_error_with_message(mock_db):
-    _mk_session()
-    rec = await _recorder()
+async def test_error_maps_to_turn_aborted_error_with_message(mock_db, rec):
     await rec.on_event({"type": "error", "message": "boom"})
     row = _rows()[-1]
     assert row["event_type"] == "turn.aborted"
@@ -796,9 +757,7 @@ async def test_error_maps_to_turn_aborted_error_with_message(mock_db):
     {"type": "permission_request", "id": "p1"},
     {"type": "totally_unknown_frame"},
 ])
-async def test_not_recorded_rows_append_nothing(mock_db, event):
-    _mk_session()
-    rec = await _recorder()
+async def test_not_recorded_rows_append_nothing(mock_db, event, rec):
     await rec.on_event(event)
     assert _rows() == []
     await rec.close()
@@ -809,9 +768,7 @@ async def test_not_recorded_rows_append_nothing(mock_db, event):
 # ---------------------------------------------------------------------------
 
 
-async def test_deltas_flush_before_any_non_delta_event(mock_db):
-    _mk_session()
-    rec = await _recorder()
+async def test_deltas_flush_before_any_non_delta_event(mock_db, rec):
     await rec.on_event({"type": "stream_delta", "delta_type": "text", "content": "before "})
     await rec.on_event({"type": "stream_delta", "delta_type": "thinking", "content": "hmm"})
     await rec.on_event({"type": "tool_use", "name": "Read", "id": "tu_2", "input": {}})
@@ -864,17 +821,13 @@ async def test_steered_user_message_never_borrows_the_live_turns_command_id(mock
     await rec.close()
 
 
-async def test_steered_user_message_is_inert_after_close(mock_db):
+async def test_steered_user_message_is_inert_after_close(mock_db, rec):
     """The turn is over — nothing more may be appended under its lease."""
-    _mk_session()
-    rec = await _recorder()
     await rec.close()
     assert await rec.record_steered_user_message("too late") is False
 
 
-async def test_size_threshold_flushes_immediately(mock_db):
-    _mk_session()
-    rec = await _recorder()
+async def test_size_threshold_flushes_immediately(mock_db, rec):
     half = "a" * 1500
     await rec.on_event({"type": "stream_delta", "delta_type": "text", "content": half})
     assert _rows() == []
@@ -885,9 +838,7 @@ async def test_size_threshold_flushes_immediately(mock_db):
     await rec.close()
 
 
-async def test_tool_input_deltas_carry_open_block_tool_use_id(mock_db):
-    _mk_session()
-    rec = await _recorder()
+async def test_tool_input_deltas_carry_open_block_tool_use_id(mock_db, rec):
     await rec.on_event({
         "type": "stream_block_start", "block_type": "tool_use",
         "content_block": {"type": "tool_use", "id": "tu_open"},
@@ -902,10 +853,8 @@ async def test_tool_input_deltas_carry_open_block_tool_use_id(mock_db):
     await rec.close()
 
 
-async def test_tool_input_delta_name_falls_back_to_the_open_block(mock_db):
+async def test_tool_input_delta_name_falls_back_to_the_open_block(mock_db, rec):
     """The delegated CLI sends no name on the delta itself."""
-    _mk_session()
-    rec = await _recorder()
     await rec.on_event({
         "type": "stream_block_start", "block_type": "tool_use",
         "content_block": {"type": "tool_use", "id": "tu_open", "name": "Edit"},
@@ -919,9 +868,7 @@ async def test_tool_input_delta_name_falls_back_to_the_open_block(mock_db):
     await rec.close()
 
 
-async def test_close_flushes_buffered_deltas(mock_db):
-    _mk_session()
-    rec = await _recorder()
+async def test_close_flushes_buffered_deltas(mock_db, rec):
     await rec.on_event({"type": "stream_delta", "delta_type": "text", "content": "tail"})
     await rec.close()
     types = _types()
@@ -938,9 +885,7 @@ async def test_close_flushes_buffered_deltas(mock_db):
 # run lease
 # ---------------------------------------------------------------------------
 
-async def test_lease_run_id_stamped_on_rows_and_released_on_close(mock_db):
-    _mk_session()
-    rec = await _recorder()
+async def test_lease_run_id_stamped_on_rows_and_released_on_close(mock_db, rec):
     assert rec.run_id is not None
     await rec.start("hi")
     assert all(r["run_id"] == rec.run_id for r in _rows())
@@ -972,9 +917,7 @@ async def test_claim_conflict_records_unfenced(mock_db):
 # close() semantics (crash path + idempotence)
 # ---------------------------------------------------------------------------
 
-async def test_close_without_terminal_appends_turn_aborted(mock_db):
-    _mk_session()
-    rec = await _recorder()
+async def test_close_without_terminal_appends_turn_aborted(mock_db, rec):
     await rec.start("hi")
     await rec.on_event({"type": "chunk", "content": "partial"})
     await rec.close()
@@ -983,9 +926,7 @@ async def test_close_without_terminal_appends_turn_aborted(mock_db):
     assert _rows()[-1]["payload"]["reason"] == "error"
 
 
-async def test_close_after_done_appends_nothing(mock_db):
-    _mk_session()
-    rec = await _recorder()
+async def test_close_after_done_appends_nothing(mock_db, rec):
     await rec.on_event({"type": "done", "session_id": SID, "metadata": {}})
     n = len(_rows())
     await rec.close()
@@ -1025,9 +966,7 @@ async def test_record_parked_appends_turn_parked(mock_db):
 # never-propagate invariant
 # ---------------------------------------------------------------------------
 
-async def test_append_raises_does_not_propagate(mock_db, monkeypatch):
-    _mk_session()
-    rec = await _recorder()
+async def test_append_raises_does_not_propagate(mock_db, monkeypatch, rec):
 
     def _boom(*args, **kwargs):
         raise RuntimeError("db down")
@@ -1281,12 +1220,10 @@ async def test_record_voice_exchange_survives_side_effect_failure(mock_db, monke
     ]
 
 
-async def test_a_thinking_subtype_boundary_is_a_delta_boundary(mock_db):
+async def test_a_thinking_subtype_boundary_is_a_delta_boundary(mock_db, rec):
     """The provider's reasoning summary and its reasoning text are different
     voices: they never coalesce into one thinking delta, and each emitted
     delta carries the subtype the UI labels on."""
-    _mk_session()
-    rec = await _recorder()
     await rec.on_event({
         "type": "stream_delta", "delta_type": "thinking", "content": "sum ",
         "subtype": "reasoning_summary",
