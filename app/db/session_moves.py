@@ -18,7 +18,7 @@ import uuid
 from typing import Any, Callable, Dict, List, Optional
 
 from app.db.base import get_cursor, get_db, parse_jsonb, rows_to_list
-from app.db.compat import ph, phs
+from app.db.compat import phs
 
 _COLUMNS = ("session_id", "target_id", "label", "note", "requested_by", "requested_at", "expires_at", "handoff_id",
             "stop_seq")
@@ -61,7 +61,7 @@ def save(session_id: str, *, target_id: str, label: str, note: str, requested_by
 def get(session_id: str) -> Optional[Dict[str, Any]]:
     with get_db() as conn:
         cursor = get_cursor(conn)
-        cursor.execute(f"SELECT * FROM session_moves WHERE session_id={ph()}", (session_id,))
+        cursor.execute("SELECT * FROM session_moves WHERE session_id=%s", (session_id,))
         row = cursor.fetchone()
     return _parse(dict(row) if row else None)
 
@@ -82,14 +82,14 @@ def append_held(session_id: str, message: Dict[str, Any]) -> bool:
     """
     with get_db() as conn:
         cursor = get_cursor(conn)
-        cursor.execute(f"SELECT held FROM session_moves WHERE session_id={ph()}", (session_id,))
+        cursor.execute("SELECT held FROM session_moves WHERE session_id=%s", (session_id,))
         row = cursor.fetchone()
         if not row:
             return False
         held = parse_jsonb(row["held"])
         held = held if isinstance(held, list) else []
         held.append(message)
-        cursor.execute(f"UPDATE session_moves SET held={ph()}, wakes_superseded=TRUE WHERE session_id={ph()}",
+        cursor.execute("UPDATE session_moves SET held=%s, wakes_superseded=TRUE WHERE session_id=%s",
                        (json.dumps(held), session_id))
         return cursor.rowcount > 0
 
@@ -105,7 +105,7 @@ def set_resume_exported(session_id: str, handoff_id: str, target_id: str, export
 def set_wake_token(session_id: str, token: str) -> None:
     with get_db() as conn:
         cursor = get_cursor(conn)
-        cursor.execute(f"UPDATE session_moves SET wake_token={ph()} WHERE session_id={ph()}",
+        cursor.execute("UPDATE session_moves SET wake_token=%s WHERE session_id=%s",
                        (token, session_id))
 
 
@@ -113,8 +113,8 @@ def set_resume_attempted(session_id: str, handoff_id: str, attempted: bool) -> N
     """Record whether a send of the resume of move ``handoff_id`` may have arrived."""
     with get_db() as conn:
         cursor = get_cursor(conn)
-        cursor.execute(f"UPDATE session_moves SET resume_attempted={ph()} "
-                       f"WHERE session_id={ph()} AND handoff_id={ph()}",
+        cursor.execute("UPDATE session_moves SET resume_attempted=%s "
+                       "WHERE session_id=%s AND handoff_id=%s",
                        (bool(attempted), session_id, handoff_id))
 
 
@@ -126,7 +126,7 @@ def mark_held(session_id: str, held_id: str, key: str, on: bool = True) -> bool:
     ``append_held``."""
     with get_db() as conn:
         cursor = get_cursor(conn)
-        cursor.execute(f"SELECT held FROM session_moves WHERE session_id={ph()}", (session_id,))
+        cursor.execute("SELECT held FROM session_moves WHERE session_id=%s", (session_id,))
         row = cursor.fetchone()
         if not row:
             return False
@@ -141,7 +141,7 @@ def mark_held(session_id: str, held_id: str, key: str, on: bool = True) -> bool:
             entry[key] = True
         else:
             entry.pop(key, None)
-        cursor.execute(f"UPDATE session_moves SET held={ph()} WHERE session_id={ph()}",
+        cursor.execute("UPDATE session_moves SET held=%s WHERE session_id=%s",
                        (json.dumps(held), session_id))
         return cursor.rowcount > 0
 
@@ -150,7 +150,7 @@ def remove_held(session_id: str, held_id: str) -> bool:
     """Drop one held message by its id. False when it is not held."""
     with get_db() as conn:
         cursor = get_cursor(conn)
-        cursor.execute(f"SELECT held FROM session_moves WHERE session_id={ph()}", (session_id,))
+        cursor.execute("SELECT held FROM session_moves WHERE session_id=%s", (session_id,))
         row = cursor.fetchone()
         if not row:
             return False
@@ -172,7 +172,7 @@ def remove_held(session_id: str, held_id: str) -> bool:
             "command_id": removed.get("command_id"),
             "payload": {"message_id": held_id},
         }], _conn=conn)
-        cursor.execute(f"UPDATE session_moves SET held={ph()} WHERE session_id={ph()}",
+        cursor.execute("UPDATE session_moves SET held=%s WHERE session_id=%s",
                        (json.dumps(kept), session_id))
         return True
 
@@ -187,8 +187,8 @@ def held_withdrawal(
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT payload, command_id FROM session_events WHERE session_id={ph()} "
-            f"AND event_type='queued_message.withdrawn' AND {field}={ph()} LIMIT 1",
+            "SELECT payload, command_id FROM session_events WHERE session_id=%s "
+            f"AND event_type='queued_message.withdrawn' AND {field}=%s LIMIT 1",
             (session_id, value),
         )
         row = cursor.fetchone()
@@ -205,11 +205,11 @@ def take(session_id: str) -> Optional[Dict[str, Any]]:
 
 
 def _take(cursor: Any, session_id: str) -> Optional[Dict[str, Any]]:
-    cursor.execute(f"SELECT * FROM session_moves WHERE session_id={ph()}", (session_id,))
+    cursor.execute("SELECT * FROM session_moves WHERE session_id=%s", (session_id,))
     row = cursor.fetchone()
     if not row:
         return None
-    cursor.execute(f"DELETE FROM session_moves WHERE session_id={ph()}", (session_id,))
+    cursor.execute("DELETE FROM session_moves WHERE session_id=%s", (session_id,))
     return _parse(dict(row))
 
 
@@ -226,7 +226,7 @@ def take_ended(session_id: str, handoff_id: str, *, take: bool, wake: Optional[D
     row = notice = None
     with get_db() as conn:
         cursor = get_cursor(conn)
-        cursor.execute(f"SELECT handoff_id FROM session_moves WHERE session_id={ph()}", (session_id,))
+        cursor.execute("SELECT handoff_id FROM session_moves WHERE session_id=%s", (session_id,))
         queued = cursor.fetchone()
         if queued and queued["handoff_id"] != handoff_id:
             return None, None
@@ -234,10 +234,10 @@ def take_ended(session_id: str, handoff_id: str, *, take: bool, wake: Optional[D
         if wake:
             # Row-locked, as turn admission locks it: a delete or an ownership
             # change of the chat commits before this read or waits for this commit.
-            cursor.execute(f"SELECT * FROM sessions WHERE id={ph()} FOR UPDATE", (session_id,))
+            cursor.execute("SELECT * FROM sessions WHERE id=%s FOR UPDATE", (session_id,))
             session = cursor.fetchone()
             if session and still_here(dict(session)):
-                cursor.execute(f"SELECT * FROM pending_wakeups WHERE id={ph()}", (wake["id"],))
+                cursor.execute("SELECT * FROM pending_wakeups WHERE id=%s", (wake["id"],))
                 existing = cursor.fetchone()
                 notice = dict(existing) if existing else wakeups.create_wakeup(**wake, _conn=conn)
     return row, notice

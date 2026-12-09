@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 
-import pytest
 
 from fluid.codemode.session import CodeModeSession, register_code_mode_tools
 from fluid.engine.native import NativeLoop

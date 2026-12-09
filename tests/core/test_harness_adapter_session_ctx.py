@@ -10,7 +10,7 @@ overwrote each other's notes.
 """
 
 import pytest
-from fluid.tools.registry import ToolCtx
+from fluid.tools.registry import ToolCtx, ToolOutcome
 
 from app.core.provider.types import SessionOptions
 
@@ -113,8 +113,6 @@ async def test_native_orchestration_gets_current_runtime_binding(monkeypatch, tm
 ])
 async def test_delegated_orchestration_bridge_carries_runtime_binding(
         mock_db, monkeypatch, tmp_path, provider_id, model, expected):
-    from fluid.tools.registry import ToolOutcome
-
     from app.core import session_orchestration
     from app.mcp.builtin_tools import create_builtin_tools_server
 

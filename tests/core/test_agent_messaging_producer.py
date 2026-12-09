@@ -11,9 +11,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
-from fluid.events.ops import AgentMessage
+from fluid.events.ops import AgentMessage, UserTurn
 from fluid.tools.builtins import list_agents, send_message
-from fluid.tools.registry import ToolCtx
+from fluid.tools.registry import BackgroundTaskReceipt, ToolCtx, ToolOutcome
 
 from app.core import agent_messaging as messaging
 from app.core import (
@@ -274,7 +274,6 @@ async def test_native_adapter_injection_resolves_app_id_after_connect(
 @pytest.mark.asyncio
 async def test_real_swarm_binding_keeps_worker_scope_and_deduplicates_parent(workers):
     from fluid.swarm import SwarmCoordinator, current_launch
-    from fluid.tools.registry import BackgroundTaskReceipt, ToolOutcome
 
     workers.receiver("root")
     ordinary = await workers.start("ordinary-worker", name="a")
@@ -445,8 +444,6 @@ async def _message_main(text, *, urgent=False):
 
 
 async def _run_queued(engine, session_id):
-    from fluid.events.ops import UserTurn
-
     from app.db import turns as turns_db
 
     ran = []

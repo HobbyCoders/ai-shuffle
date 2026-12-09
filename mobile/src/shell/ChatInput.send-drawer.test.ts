@@ -6,6 +6,7 @@ import { activeSession } from '$lib/stores/active-session';
 import { auth } from '$lib/stores/auth.svelte';
 import { platform } from '$lib/stores/platform.svelte';
 import '$lib/test-stubs/composer-dom';
+import '$lib/test-stubs/composer-range';
 import { installMobileShell } from './register';
 import { api } from '$lib/api/client';
 import { createMessageSender } from '$lib/stores/session/message-sender';
@@ -22,12 +23,6 @@ vi.hoisted(() => {
 			status: 200, headers: { 'Content-Type': 'application/json' }
 		});
 	}));
-});
-
-// ProseMirror scrolls its selection after real DOM input; jsdom has no range layout.
-Object.defineProperties(Range.prototype, {
-	getClientRects: { configurable: true, value: () => [] },
-	getBoundingClientRect: { configurable: true, value: () => new DOMRect() }
 });
 
 const prompt = 'Check that the composer drawer closes after sending.';

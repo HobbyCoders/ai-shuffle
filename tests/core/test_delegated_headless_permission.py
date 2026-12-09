@@ -23,8 +23,9 @@ import pytest
 from fluid.tools.registry import ToolRegistry
 
 import app.core.provider.harness_adapter as ha
-from app.core.provider.events import ResultMessage
-from app.core.provider.types import SessionOptions
+from app.core.provider.events import AssistantMessage, ResultMessage, TextBlock
+from app.core.provider.types import PermissionRequestEvent, SessionOptions
+from tests.core.helpers import _isolated_home as _isolated_home
 
 FAKE = Path(__file__).resolve().parents[2] / "fluid" / "tests" / "fixtures" / "fake_claude.py"
 
@@ -32,18 +33,7 @@ FAKE = Path(__file__).resolve().parents[2] / "fluid" / "tests" / "fixtures" / "f
 TURN_BUDGET_SECONDS = 15.0
 
 
-@pytest.fixture(autouse=True)
-def _isolated_home(monkeypatch, tmp_path):
-    home = tmp_path / "home"
-    home.mkdir()
-    (tmp_path / ".git").mkdir()
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    monkeypatch.setenv("FLUID_GUIDANCE_HOME", str(home))
-
-
 async def _headless_turn_text(monkeypatch, tmp_path, mode: str) -> str:
-    from app.core.provider.events import AssistantMessage, TextBlock
-
     monkeypatch.setattr(ha, "_resolve_claude_cmd", lambda: [sys.executable, str(FAKE)])
     options = SessionOptions(
         model="fable",
@@ -130,8 +120,6 @@ def saved_rules():
 
 
 def _headless_adapter(mode: str):
-    from app.core.provider.types import PermissionRequestEvent
-
     adapter = ha.HarnessAdapter()
     adapter._options = SessionOptions(
         model="opus", permission_mode=mode,

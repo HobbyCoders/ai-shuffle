@@ -8,6 +8,7 @@ import { reloadBlockers } from '$lib/services/app-update';
 import { bindSessionOwner } from '$lib/stores/session-owner';
 import { sessionEphemeralCache } from '$lib/stores/session-cache';
 import '$lib/test-stubs/composer-dom';
+import '$lib/test-stubs/composer-range';
 
 // #1831: before a send into a large chat whose provider cache went cold, the
 // composer says what it costs and offers "Compact first" beside "Send anyway".
@@ -30,10 +31,6 @@ vi.hoisted(() => {
 					: url.includes('/commands') ? { commands: [] } : [];
 		return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
 	}));
-});
-Object.defineProperties(Range.prototype, {
-	getClientRects: { configurable: true, value: () => [] },
-	getBoundingClientRect: { configurable: true, value: () => new DOMRect() }
 });
 
 const TEXT = 'carry on';

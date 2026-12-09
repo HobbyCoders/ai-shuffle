@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import TurnNavigator from './TurnNavigator.svelte';
 import type { ChatMessage } from '$lib/stores/types';
@@ -15,8 +15,6 @@ const items = [
 	},
 	{ id: 'three', label: 'Run verification', title: 'Run verification', preview: '' }
 ];
-
-afterEach(cleanup);
 
 describe('TurnNavigator', () => {
 	// #2268: the rail counts turns. A steer carries its turn's id and has no

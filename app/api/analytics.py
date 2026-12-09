@@ -26,7 +26,7 @@ from app.db import database
 from app.db.async_database import run_sync
 from app.api.auth import require_auth
 
-router = APIRouter(prefix="/api/v1/analytics", tags=["Analytics"])
+router = APIRouter(prefix="/api/v1/analytics", tags=["Analytics"], dependencies=[Depends(require_auth)])
 
 
 def get_user_filter(request: Request) -> Optional[str]:
@@ -83,7 +83,6 @@ async def get_analytics_summary(
     request: Request,
     start_date: Optional[str] = Query(None, description="Start date (YYYY-MM-DD)"),
     end_date: Optional[str] = Query(None, description="End date (YYYY-MM-DD)"),
-    token: str = Depends(require_auth)
 ):
     """
     Get a comprehensive analytics summary including:
@@ -177,7 +176,6 @@ async def get_cost_breakdown(
     start_date: Optional[str] = Query(None, description="Start date (YYYY-MM-DD)"),
     end_date: Optional[str] = Query(None, description="End date (YYYY-MM-DD)"),
     group_by: str = Query("profile", description="Group by: profile, user, or date"),
-    token: str = Depends(require_auth)
 ):
     """
     Get cost breakdown grouped by profile, user, or date.
@@ -244,7 +242,6 @@ async def get_usage_trends(
     start_date: Optional[str] = Query(None, description="Start date (YYYY-MM-DD)"),
     end_date: Optional[str] = Query(None, description="End date (YYYY-MM-DD)"),
     interval: str = Query("day", description="Interval: day, week, or month"),
-    token: str = Depends(require_auth)
 ):
     """
     Get usage trends over time for charting.
@@ -307,7 +304,6 @@ async def get_top_sessions(
     start_date: Optional[str] = Query(None, description="Start date (YYYY-MM-DD)"),
     end_date: Optional[str] = Query(None, description="End date (YYYY-MM-DD)"),
     limit: int = Query(10, ge=1, le=100, description="Number of sessions to return"),
-    token: str = Depends(require_auth)
 ):
     """
     Get top sessions by cost.
@@ -357,7 +353,6 @@ async def get_provider_breakdown(
     request: Request,
     start_date: Optional[str] = Query(None, description="Start date (YYYY-MM-DD)"),
     end_date: Optional[str] = Query(None, description="End date (YYYY-MM-DD)"),
-    token: str = Depends(require_auth)
 ):
     """
     Usage per provider (Claude, ChatGPT/Codex, OpenAI, xAI/Grok, OpenRouter,
@@ -409,7 +404,6 @@ async def export_analytics_csv(
     request: Request,
     start_date: Optional[str] = Query(None, description="Start date (YYYY-MM-DD)"),
     end_date: Optional[str] = Query(None, description="End date (YYYY-MM-DD)"),
-    token: str = Depends(require_auth)
 ):
     """
     CSV of usage per provider for the date range: one ``day`` row per provider

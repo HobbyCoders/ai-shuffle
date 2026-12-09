@@ -5,12 +5,10 @@
  * went blank this way). Keyboard focus follows the slide instead, without
  * scrolling.
  */
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/svelte';
 
 import GroupedSelector from './GroupedSelector.svelte';
-
-afterEach(cleanup);
 
 // Svelte may set the property rather than the attribute; jsdom reflects neither way.
 const isInert = (el: HTMLElement) => el.hasAttribute('inert') || (el as { inert?: boolean }).inert === true;

@@ -6,8 +6,8 @@
  * can run, including a discard confirmed after the outage began.
  */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import type { FileChangeInfo } from '$lib/api/git';
 
@@ -94,7 +94,6 @@ beforeEach(() => {
 	mocks.discardChanges.mockResolvedValue(undefined);
 	mocks.refreshChangedFiles.mockResolvedValue(undefined);
 });
-afterEach(() => cleanup());
 
 function renderList() {
 	return render(ChangedFilesPanel, { projectId: 'p1', open: true, onClose: vi.fn(), onViewDiff: vi.fn() });

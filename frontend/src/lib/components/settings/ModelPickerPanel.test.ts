@@ -1,6 +1,6 @@
 import { tick } from 'svelte';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, within } from '@testing-library/svelte';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import ModelPickerPanel from './ModelPickerPanel.svelte';
 import { reloadFavoriteModels } from '$lib/stores/modelFavorites.svelte';
 import { hydrateModelRegistry } from '$lib/constants/models';
@@ -75,7 +75,6 @@ beforeEach(async () => {
 		path === '/model-providers' ? { providers: [openrouterRow()] } : mocks.registry);
 	await hydrateModelRegistry();
 });
-afterEach(() => cleanup());
 
 describe('ModelPickerPanel', () => {
 	it('draws legacy subscription artwork without changing the producer route IDs', async () => {

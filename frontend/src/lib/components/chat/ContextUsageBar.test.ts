@@ -9,8 +9,8 @@
  * The `rateLimit` store is a singleton; each test resets it via
  * `__resetForTests` and clears localStorage between tests.
  */
-import { render, cleanup, fireEvent, waitFor, screen } from '@testing-library/svelte';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { render, fireEvent, waitFor, screen } from '@testing-library/svelte';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import ContextUsageBar from './ContextUsageBar.svelte';
 import { tick } from 'svelte';
 import { get } from 'svelte/store';
@@ -124,7 +124,6 @@ beforeEach(() => {
 	mocks.claudeAuth = { auth_kind: null, plan_type: null };
 	mocks.claudeAuthenticated = false;
 });
-afterEach(() => cleanup());
 
 describe('ContextUsageBar — collapsed Claude row and passed resets', () => {
 	function threeLimits(fableReset: string) {

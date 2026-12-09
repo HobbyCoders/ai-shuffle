@@ -1,27 +1,12 @@
 """A peer's replacement credential invalidates only the old local verdict."""
-from contextlib import contextmanager
-from unittest.mock import patch
 
 import pytest
 
 from app.core import encryption
 from app.db import database as db
 from app.network import engine, policy
-from tests.core.network.harness import Worker, exchange, exchange_with_gap, join
-
-
-@pytest.fixture(autouse=True)
-def data_keys(monkeypatch):
-    original = Worker.active
-    keys = {}
-
-    @contextmanager
-    def active(worker):
-        key = keys.setdefault(worker.name, encryption.Fernet.generate_key())
-        with patch.object(encryption, "_encryption_key", key), original(worker):
-            yield worker
-
-    monkeypatch.setattr(Worker, "active", active)
+from tests.core.network.harness import data_keys as data_keys
+from tests.core.network.harness import exchange, exchange_with_gap, join
 
 
 def pair(workers):

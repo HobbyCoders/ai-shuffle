@@ -27,18 +27,12 @@ from fluid.codemode.skills import SkillStore
 from fluid.tools.builtins.remember import handler as remember
 from fluid.tools.registry import ToolCtx
 from tests.fixtures.memory_doc import read_doc
+from tests.unit.test_memory_replaces import ctx
 
 PUSH = "Pushes go through the merge queue; never push to main directly."
 PUSH_WHEN = "When publishing commits to the shared repository"
 HOLIDAY = "The team offsite is booked for the second week of March in Lisbon."
 HOLIDAY_WHEN = "When planning a team offsite dinner"
-
-
-def ctx(store, project=None):
-    extra = {"memory_store": store, "recall_store": store}
-    if project:
-        extra["memory_project"] = project
-    return ToolCtx(extra=extra)
 
 
 def bash(command):

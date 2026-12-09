@@ -1,8 +1,6 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/svelte';
+import { describe, expect, it, vi } from 'vitest';
 import HotkeyField from './HotkeyField.svelte';
-
-afterEach(cleanup);
 
 const value = { key: 's', cmdOrCtrl: true, shift: true, alt: false };
 

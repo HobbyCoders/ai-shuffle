@@ -17,42 +17,22 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
-import subprocess
 
-import pytest
 
-from fluid.engine.delegated import CLAUDE_MOD_SINCE, DelegatedLoop, _version_at_least
+from fluid.engine.delegated import DelegatedLoop
 from fluid.events.ops import UserTurn
 from fluid.hooks.bus import HookBus
 from fluid.store.base import MemoryStore
 from fluid.tools.builtins import history_expand, history_search, plan
 from fluid.tools.registry import ToolRegistry
 from tests.unit.test_claude_mod_kept_tool_group import ScriptedProvider, _phase, _results
+from tests.unit.test_claude_mod_kept_tool_group import call
+from tests.unit.test_claude_mod_kept_tool_group import stock_cli as stock_cli  # pytest fixture
 
 ALWAYS_LOADED = {"HistoryExpand", "HistorySearch"}
 PLAN = "mcp__fluid_bundled__Plan"
 HISTORY = ("mcp__fluid_bundled__HistoryExpand", "mcp__fluid_bundled__HistorySearch")
 BULK = "".join(f"fixture line {i:05d} " + "x" * 80 + "\n" for i in range(1500))
-
-
-@pytest.fixture
-def stock_cli(monkeypatch):
-    cli = os.environ.get("FLUID_TEST_CLAUDE_BIN")
-    if not cli:
-        pytest.skip("set FLUID_TEST_CLAUDE_BIN for the offline stock CLI contract check")
-    keep = {key: value for key, value in os.environ.items()
-            if key in {"PATH", "HOME", "USERPROFILE", "TMPDIR", "SYSTEMROOT", "WINDIR"}}
-    monkeypatch.setattr(os, "environ", keep)
-    version = subprocess.run([cli, "--version"], capture_output=True, text=True,
-                             timeout=60, env=keep).stdout.strip()
-    if not _version_at_least(version, CLAUDE_MOD_SINCE):
-        pytest.skip(f"CLI {version!r} predates the mod ({CLAUDE_MOD_SINCE})")
-    return cli
-
-
-def call(id: str, name: str, **input) -> dict:
-    return {"type": "tool_use", "id": id, "name": name, "input": input}
 
 
 def _tools(request: dict) -> dict[str, dict]:

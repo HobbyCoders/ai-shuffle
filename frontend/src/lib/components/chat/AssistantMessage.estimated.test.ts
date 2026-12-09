@@ -1,9 +1,7 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/svelte';
+import { describe, expect, it } from 'vitest';
+import { render, screen } from '@testing-library/svelte';
 import AssistantMessage from './AssistantMessage.svelte';
 import { USAGE_ESTIMATED_TITLE } from '$lib/components/UsageEstimatedBadge.svelte';
-
-afterEach(() => cleanup());
 
 describe('AssistantMessage estimated-usage marker', () => {
 	it('marks a turn whose token counts the harness estimated, with the reason on hover', () => {

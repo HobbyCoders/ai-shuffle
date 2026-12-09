@@ -1,7 +1,6 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/svelte';
 import TextField from './TextField.svelte';
-afterEach(cleanup);
 describe('TextField form keyboard paths', () => {
  it('preserves the real path while its resting display keeps the last segment', async () => {
   const path = '/workspace/a-very-long-project/location/final-directory';

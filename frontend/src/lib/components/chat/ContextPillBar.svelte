@@ -1111,12 +1111,6 @@
 		animation: spin 0.8s linear infinite;
 	}
 
-	@keyframes spin {
-		to {
-			transform: rotate(360deg);
-		}
-	}
-
 	/* A move/continue in flight: the chip carries the progress label and
 	   cannot be clicked again until the request settles. */
 	.ctx-chip.runner.busy {

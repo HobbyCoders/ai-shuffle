@@ -15,7 +15,7 @@ from dataclasses import replace
 from fluid.messages.content import Message, Text
 from fluid.store.base import SessionNode
 
-from app.core.provider.fluid_pg_store import PgFluidStore
+from app.core.provider.fluid_pg_store import PgFluidStore, TranscriptCycleError
 
 
 def node(key, parent=None, text=None, role="user"):
@@ -107,7 +107,6 @@ async def test_cached_walk_raises_on_a_parent_cycle(mock_db):
     """Duplicate ids (the lab's old seeding) overwrite a cached node with one
     whose parent is a later node; the walk must refuse, not append forever."""
     import pytest
-    from app.core.provider.fluid_pg_store import TranscriptCycleError
 
     store = PgFluidStore()
     await store.create_session("cyc")

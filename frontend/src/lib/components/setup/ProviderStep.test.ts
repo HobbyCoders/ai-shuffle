@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 
 const mocks = vi.hoisted(() => ({
 	status: {} as Record<string, unknown>,
@@ -49,7 +49,6 @@ beforeEach(() => {
 	mocks.refreshAll.mockResolvedValue(undefined);
 	mocks.fetchModels.mockResolvedValue({ source: 'upstream', models: [] });
 });
-afterEach(() => cleanup());
 
 const continueButton = () => screen.getByRole('button', { name: 'Continue' }) as HTMLButtonElement;
 

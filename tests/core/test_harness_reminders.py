@@ -9,17 +9,14 @@ text the user typed survives, and check every read path that uses it.
 from __future__ import annotations
 
 import json
-import os
 import random
 import re
-import subprocess
-import sys
 from collections import deque
-from pathlib import Path
 
 import pytest
 
 from app.core.harness_reminders import strip_harness_reminders, strip_harness_reminders_from_entry
+from app.core.harness_reminders import HARNESS_REMINDER_OPENERS, search_visible_text
 
 PROMPT = 'Run the Bash command "sleep 45 && echo first" in the foreground, then reply with just: finished'
 
@@ -100,7 +97,6 @@ def test_the_owners_answer_to_a_released_call_is_removed(decision: str, opener: 
     """#523: the note the owner's yes or no carries to the engine, about a
     call that was let go "not run yet", never reaches a client read."""
     from app.core import owner_confirm
-    from app.core.harness_reminders import HARNESS_REMINDER_OPENERS
 
     assert opener in HARNESS_REMINDER_OPENERS
     note = owner_confirm.engine_note({owner_confirm.ANSWER_KEY: {
@@ -211,23 +207,17 @@ def search_corpus() -> list[str]:
     "    ```\n", "```js`\n",
 ])
 def test_search_drops_a_reminder_after_a_closed_or_absent_fence(text):
-    from app.core.harness_reminders import search_visible_text
-
     assert "4417" not in search_visible_text(text + JIT_4417 + "\nmore")
 
 
 # Not closed: the other character, a shorter run, or text after the run.
 @pytest.mark.parametrize("text", ["~~~\n```\n", "```\n~~~\n", "````\n```\n", "```\n``` x\n"])
 def test_search_keeps_a_block_inside_a_fence_that_did_not_close(text):
-    from app.core.harness_reminders import search_visible_text
-
     assert "4417" in search_visible_text(text + JIT_4417 + "\nmore")
 
 
 @pytest.mark.parametrize("example", ["backticks", "tildes", "four-backtick-outer"])
 def test_search_keeps_a_fenced_example_and_drops_the_real_reminder_after_it(example):
-    from app.core.harness_reminders import search_visible_text
-
     typed = {"backticks": FENCED_EXAMPLE, "tildes": TILDE_EXAMPLE,
              "four-backtick-outer": OUTER_FENCE_EXAMPLE}[example]
 
@@ -241,7 +231,6 @@ def test_search_keeps_everything_after_a_fence_left_open_at_the_end():
     """Inside a fence still open where the harness notes would start, typed
     text and injected notes look alike: everything from there to the end is
     kept, the real note included, so the typed example is never dropped."""
-    from app.core.harness_reminders import search_visible_text
 
     visible = search_visible_text("```python\nprint(1)\n\n" + MEMORY)
     assert visible == "```python\nprint(1)\n\n" + MEMORY
@@ -255,8 +244,6 @@ def test_search_keeps_everything_after_a_fence_left_open_at_the_end():
 
 
 def test_search_rule_agrees_with_the_display_rule_without_fences():
-    from app.core.harness_reminders import search_visible_text
-
     assert search_visible_text(_note(MEMORY)).strip() == PROMPT
     for text in (PROMPT, "Please explain:\n<system-reminder>\nmy own note\n</system-reminder>",
                  "Why does <system-reminder>\n# Memory\nfoo\n</system-reminder> fail?"):
@@ -289,8 +276,6 @@ def test_unknown_reminder_at_line_start_is_kept():
 
 
 def test_reminder_scan_matches_legacy_output_on_bounded_corpus():
-    from app.core.harness_reminders import HARNESS_REMINDER_OPENERS
-
     # The old expression is a bounded compatibility oracle only, never used
     # for the large adversarial inputs below or by production code.
     legacy = re.compile(
@@ -319,19 +304,6 @@ def test_reminder_scan_matches_legacy_output_on_bounded_corpus():
         assert actual == expected
         if expected == text:
             assert actual is text
-
-
-def _run_reminder_probe(script: str, *, timeout: int, tmp_path: Path) -> None:
-    root = Path(__file__).resolve().parents[2]
-    # No credential-bearing parent environment is needed for a pure probe.
-    environment = {key: os.environ[key] for key in ("PATH", "SystemRoot", "WINDIR", "TMP", "TEMP")
-                   if key in os.environ}
-    environment.update(PYTHONPATH=os.pathsep.join((str(root), str(root / "fluid"))),
-                       TESTING="1", AI_SHUFFLE_ENV_FILE=os.devnull,
-                       DATA_DIR=str(tmp_path), HOME=str(tmp_path), USERPROFILE=str(tmp_path),
-                       CLAUDE_CONFIG_DIR=str(tmp_path / "claude"), CODEX_HOME=str(tmp_path / "codex"))
-    subprocess.run([sys.executable, "-c", script], cwd=root, env=environment,
-                   capture_output=True, check=True, timeout=timeout)
 
 
 def test_entry_copy_is_stripped_and_the_input_untouched():

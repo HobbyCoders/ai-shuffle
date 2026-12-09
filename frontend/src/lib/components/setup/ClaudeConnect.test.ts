@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import type { AgentCredentials, ClaudeAuthMode } from '$lib/api/agent-credentials';
 
 const mocks = vi.hoisted(() => ({ creds: vi.fn(), save: vi.fn(), setMode: vi.fn() }));
@@ -30,7 +30,6 @@ beforeEach(() => {
 	vi.resetAllMocks();
 	mocks.setMode.mockImplementation(async (mode: ClaudeAuthMode) => creds({ mode }));
 });
-afterEach(() => cleanup());
 
 describe('setup Claude connect flow', () => {
 	it('asks how to pay with nothing picked, and stores the pick as the Claude mode', async () => {

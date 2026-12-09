@@ -1,8 +1,6 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/svelte';
+import { describe, expect, it, vi } from 'vitest';
 import SettingRowHarness from '$lib/test-stubs/SettingRowHarness.svelte';
-
-afterEach(cleanup);
 
 describe('SettingRow', () => {
 	it('marks a changed value and resets it', async () => {

@@ -7,7 +7,6 @@ The stored tree is never mutated; every tier is a view transform.
 """
 
 import asyncio
-from collections.abc import AsyncIterator
 
 from fluid.context.compaction import CompactionConfig, Compactor, is_turn_start, render_span_digest, split_spans
 from fluid.context.steer_render import CURRENT_RENDER_VERSION, RENDER_VERSION_V2
@@ -15,14 +14,11 @@ from fluid.context.trim import TrimConfig
 from fluid.engine.native import NativeLoop, repair_dangling_tool_calls
 from fluid.events import ContextCompaction, UserTurn
 from fluid.messages import Image, Message, Text, ToolResultBlock, ToolUseBlock
-from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
+from fluid.providers.base import ProviderRequest, StreamChunk
 from fluid.store.base import SessionNode
 from fluid.store.jsonl import JsonlStore
-
-
-def _node(nid: str, role: str, blocks: list) -> SessionNode:
-    return SessionNode(node_id=nid, parent_id=None,
-                       message=Message(role=role, content=blocks))
+from tests.unit.test_arg_elision import _node
+from tests.unit.test_tool_loop import _text as _text_script, ScriptedProvider as _ScriptedProvider
 
 
 def _turn(t: int, *, result_chars: int = 4_000, error: bool = False) -> list[SessionNode]:
@@ -563,34 +559,6 @@ def test_oversize_user_text_stubs_from_first_render() -> None:
 
 
 # ─── Engine integration: rehydration and event durability ────────────────────
-
-
-class _ScriptedProvider:
-    name = "anthropic"
-    caps = ProviderCaps(explicit_cache_breakpoints=True, max_cache_breakpoints=4)
-
-    def __init__(self, scripts: list[list[StreamChunk]]) -> None:
-        self.scripts = scripts
-        self.calls = 0
-        self.requests: list[ProviderRequest] = []
-
-    async def stream(self, request: ProviderRequest) -> AsyncIterator[StreamChunk]:
-        self.requests.append(request)
-        script = self.scripts[min(self.calls, len(self.scripts) - 1)]
-        self.calls += 1
-        for chunk in script:
-            yield chunk
-
-
-def _text_script(text: str) -> list[StreamChunk]:
-    return [
-        StreamChunk("message_start", {"usage": {"input_tokens": 10}}),
-        StreamChunk("block_start", {"index": 0, "block_type": "text"}),
-        StreamChunk("text_delta", {"index": 0, "text": text}),
-        StreamChunk("block_stop", {"index": 0}),
-        StreamChunk("usage", {"usage": {"output_tokens": 5}, "stop_reason": "end_turn"}),
-        StreamChunk("message_stop", {}),
-    ]
 
 
 def _request_texts(request: ProviderRequest) -> str:
@@ -1135,39 +1103,6 @@ def _parity_ladder() -> CompactionConfig:
                         min_result_chars=500),
         **_LEGACY_FLAGS,
     )
-
-
-_PARITY_SCENARIOS = {
-    # The full ladder on an absolute trigger: trims, digests, epoch folds,
-    # consumed images, retry watermarks.
-    "ladder": (_parity_session, _parity_ladder, {}),
-    # A known window with the measured basis: window scaling and calibration.
-    "windowed_measured": (
-        _parity_session,
-        lambda: CompactionConfig(trigger_tokens=10_000, trigger_window_ratio=0.3,
-                                 keep_recent_turns=2, **_LEGACY_FLAGS),
-        {"window": 40_000, "measured": True},
-    ),
-    # One 50-call turn, the shape the redesign targets. On a small window it
-    # runs window protection and the guarded escalation; on a large one the
-    # optional mid-turn batches and their retry watermark.
-    "mega_turn_window_protection": (
-        lambda: _growing_turn(50), lambda: CompactionConfig(**_LEGACY_FLAGS),
-        {"window": 100_000, "measured": True},
-    ),
-    "mega_turn_optional": (
-        lambda: _growing_turn(50), lambda: CompactionConfig(**_LEGACY_FLAGS),
-        {"window": 200_000, "measured": True},
-    ),
-    # The trim-only contract host apps rely on.
-    "trim_only": (
-        _parity_session,
-        lambda: CompactionConfig(enabled=False, render_version=1, trim=TrimConfig(
-            enabled=True, trigger_tokens=12_000, keep_recent_tool_results=3,
-            min_result_chars=500)),
-        {},
-    ),
-}
 
 
 async def test_provider_overflow_runs_the_unguarded_rungs_and_recovers(tmp_path) -> None:

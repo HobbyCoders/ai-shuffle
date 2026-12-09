@@ -8,6 +8,7 @@ from fluid.context.instructions import (
     discover_skills,
     nested_instructions,
 )
+from tests.unit.test_agents import _write
 
 
 def _home(monkeypatch, path: Path) -> Path:
@@ -20,12 +21,6 @@ def _home(monkeypatch, path: Path) -> Path:
 def _project(path: Path) -> Path:
     path.mkdir(parents=True, exist_ok=True)
     (path / ".git").mkdir(exist_ok=True)
-    return path
-
-
-def _write(path: Path, text: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
     return path
 
 

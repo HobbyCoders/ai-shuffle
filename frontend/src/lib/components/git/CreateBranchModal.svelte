@@ -8,10 +8,10 @@
 	import { GitBranch, X } from 'lucide-svelte';
 	import { git } from '$lib/stores/git.svelte';
 	import { focusTrap } from '$lib/components/ui/focus-trap';
+	import { portal } from '$lib/components/ui/portal';
 
 	interface Props {
 		open: boolean;
-		defaultName?: string;
 		/** When true, the modal does NOT create the branch itself — it just
 		 *  validates the name and hands it back via `onCreated`. Used by cloud
 		 *  mode, where the remote worker creates the branch on send. */
@@ -20,7 +20,7 @@
 		onCreated?: (branchName: string) => void;
 	}
 
-	let { open, defaultName = '', stageOnly = false, onClose, onCreated }: Props = $props();
+	let { open, stageOnly = false, onClose, onCreated }: Props = $props();
 
 	let branchName = $state('');
 	let showPrefix = $state(false);
@@ -34,14 +34,7 @@
 	// Reset state when modal opens
 	$effect(() => {
 		if (open) {
-			// Sanitize default name for branch format
-			const sanitized = (defaultName || '')
-				.toLowerCase()
-				.replace(/[^a-z0-9-]/g, '-')
-				.replace(/-+/g, '-')
-				.replace(/^-|-$/g, '')
-				.slice(0, 60);
-			branchName = sanitized;
+			branchName = '';
 			showPrefix = false;
 			prefix = 'codex/';
 			loading = false;
@@ -114,22 +107,6 @@
 			e.preventDefault();
 			onClose();
 		}
-	}
-
-	/**
-	 * Render at <body>. The composer mounts this modal from its chip row, which
-	 * paints below the editor row (chip row z 10 < input area z 20), so the
-	 * modal's own z-index only competed inside that row and the editor covered
-	 * the dialog. Reparenting escapes every ancestor stacking context and
-	 * containing block. (Same idiom as ConfirmDialog and MediaLightbox.)
-	 */
-	function portal(node: HTMLElement) {
-		document.body.appendChild(node);
-		return {
-			destroy() {
-				node.remove();
-			}
-		};
 	}
 
 	function handleInputKeydown(e: KeyboardEvent) {

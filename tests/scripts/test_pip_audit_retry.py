@@ -85,19 +85,6 @@ def test_findings_after_transport_failure_still_fail(scenario, monkeypatch):
     assert data["attempts"] == 2 and READ_TIMEOUT in result.stderr
 
 
-def assert_resolver_descendant_stopped(status):
-    # A killed grandchild can briefly remain a zombie until init reaps it.
-    for _ in range(50):
-        try:
-            if status.read_text().rsplit(")", 1)[1].split()[0] == "Z":
-                break
-        except (FileNotFoundError, ProcessLookupError):
-            break
-        time.sleep(0.01)
-    else:
-        pytest.fail("resolver descendant survived the audit deadline")
-
-
 def test_expired_budget_does_not_launch_a_subprocess(scenario, monkeypatch):
     monkeypatch.setattr(audit, "TOTAL_TIMEOUT", 0)
     result, data, _ = invoke(scenario, [{"stdout": CLEAN}])

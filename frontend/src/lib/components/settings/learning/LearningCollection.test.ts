@@ -3,8 +3,8 @@
  * the New badge, undo, adding a rule, the on/off switch writing the owner
  * policy, pass summaries in plain words, and registry coverage with data.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 
 const http = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), post: vi.fn(), delete: vi.fn() }));
 vi.mock('$lib/api/client', async (importOriginal) => ({
@@ -90,7 +90,6 @@ beforeEach(() => {
 	http.post.mockResolvedValue({});
 	http.delete.mockResolvedValue(undefined);
 });
-afterEach(() => cleanup());
 
 describe('rules', () => {
 	it('undoes a rule the learner just added', async () => {

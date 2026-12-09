@@ -5,7 +5,6 @@ All HTTP goes through ``httpx.MockTransport``; nothing touches the network."""
 
 from __future__ import annotations
 
-import base64
 import json
 import logging
 import os
@@ -25,20 +24,13 @@ from fluid.providers.openai_responses.codex_oauth import (
     load_bundle,
     save_bundle,
 )
+from tests.unit.test_codex_oauth import _jwt
 
 POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
 
 ACCESS = "at-SECRET-access-0123456789"
 REFRESH = "rt-SECRET-refresh-0123456789"
 SECRETS = (ACCESS, REFRESH)
-
-
-def _b64url(obj: dict) -> str:
-    return base64.urlsafe_b64encode(json.dumps(obj).encode()).rstrip(b"=").decode()
-
-
-def _jwt(claims: dict) -> str:
-    return f"{_b64url({'alg': 'none'})}.{_b64url(claims)}.sig"
 
 
 def _client(handler) -> httpx.AsyncClient:

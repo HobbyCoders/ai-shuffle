@@ -13,11 +13,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import importlib.util
 import io
 import json
-import sys
-from pathlib import Path
 from typing import Any
 
 import fluid.engine.native as native_mod
@@ -34,19 +31,8 @@ from fluid.providers.openrouter.client import OpenRouterClient
 from fluid.store.base import MemoryStore
 from fluid.tools.inproc import create_inproc_server, tool
 from fluid.tools.registry import ToolRegistry
-
-
-def _load_fake_server():
-    name = "fake_provider_server"
-    if name in sys.modules:
-        return sys.modules[name]
-    path = Path(__file__).parent.parent / "fixtures" / "fake_provider_server.py"
-    spec = importlib.util.spec_from_file_location(name, path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
+from tests.unit.test_gemini_provider import _load_fake_server
+from tests.unit.test_gemini_provider import server as server  # pytest fixture
 
 
 fps = _load_fake_server()
@@ -134,15 +120,6 @@ def _text_values(value: Any):
             yield from _text_values(item)
     elif isinstance(value, str):
         yield value
-
-
-@pytest.fixture
-def server():
-    srv = fps.FakeProviderServer()
-    try:
-        yield srv
-    finally:
-        srv.close()
 
 
 @pytest.fixture(autouse=True)

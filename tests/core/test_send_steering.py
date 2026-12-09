@@ -22,6 +22,7 @@ import pytest
 from app.core import session_runtime
 from app.core.time_awareness import owner_message_receipt
 from app.db import turns as turns_db
+from tests.core.helpers import make_pump as _pump
 
 
 @pytest.fixture(autouse=True)
@@ -339,12 +340,6 @@ async def test_a_refused_steer_leaves_every_row_queued(mock_db):
 # ---------------------------------------------------------------------------
 # 2. The delivery receipt in the pump
 # ---------------------------------------------------------------------------
-
-def _pump(events):
-    async def _impl(**kwargs):
-        for e in events:
-            yield e
-    return _impl
 
 
 @contextmanager
@@ -1151,23 +1146,6 @@ async def test_a_steered_voice_handoff_carries_the_voice_note(mock_db):
     ]
     # The row keeps the caller's words; only the engine saw the note.
     assert turns_db.get_turn(voice["id"])["prompt"] == "user: also check the logs"
-
-
-# ---------------------------------------------------------------------------
-# 5. The steering prompt block
-# ---------------------------------------------------------------------------
-
-def _compiled_text(*, native):
-    from app.core.provider.harness_adapter import HarnessAdapter
-    from app.core.provider.types import SessionOptions
-
-    compiled = HarnessAdapter._compile_prompt_sections(
-        "You are a helpful agent.", None,
-        SessionOptions(model="m", cwd="."),
-        native=native,
-    )
-    assert compiled is not None
-    return compiled.text or ""
 
 
 # ---------------------------------------------------------------------------

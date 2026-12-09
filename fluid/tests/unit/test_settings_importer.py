@@ -8,17 +8,12 @@ from pathlib import Path
 import pytest
 
 from fluid.context.settings_import import apply_settings_import, preview_settings_import
+from tests.unit.test_agents import _write as write
 
 
 def posix(path: str | None) -> str:
     """Compare destinations with forward slashes so the asserts hold on Windows."""
     return (path or "").replace("\\", "/")
-
-
-def write(path: Path, text: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-    return path
 
 
 def ready(preview, kind: str):

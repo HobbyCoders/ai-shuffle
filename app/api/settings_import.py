@@ -15,7 +15,7 @@ from app.core.settings_import_service import (
     preview_import,
 )
 
-router = APIRouter(prefix="/api/settings/import", tags=["Settings import"])
+router = APIRouter(prefix="/api/settings/import", tags=["Settings import"], dependencies=[Depends(require_admin)])
 
 
 class SettingsImportPreviewRequest(BaseModel):
@@ -33,7 +33,6 @@ class SettingsImportApplyRequest(BaseModel):
 @router.post("/preview")
 async def preview_provider_settings(
     request: SettingsImportPreviewRequest,
-    _: str = Depends(require_admin),
 ):
     try:
         return preview_import(source_home=request.source_home, providers=request.providers)
@@ -44,7 +43,6 @@ async def preview_provider_settings(
 @router.post("/apply")
 async def apply_provider_settings(
     request: SettingsImportApplyRequest,
-    _: str = Depends(require_admin),
 ):
     try:
         return apply_import(
@@ -62,7 +60,6 @@ async def apply_provider_settings(
 @router.post("/claude/preview", include_in_schema=False)
 async def preview_claude_settings(
     request: SettingsImportPreviewRequest,
-    _: str = Depends(require_admin),
 ):
     try:
         return preview_import(source_home=request.source_home, providers=["claude"])
@@ -73,7 +70,6 @@ async def preview_claude_settings(
 @router.post("/claude/apply", include_in_schema=False)
 async def apply_claude_settings(
     request: SettingsImportApplyRequest,
-    _: str = Depends(require_admin),
 ):
     try:
         return apply_import(

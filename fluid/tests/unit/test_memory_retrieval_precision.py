@@ -1,5 +1,4 @@
 """Recall precision, scope, short-keyword and saved-skill ranking ratchets."""
-import pytest
 from fluid.codemode.skills import SkillStore
 from fluid.tools.builtins.recall import handler
 from fluid.tools.registry import ToolCtx

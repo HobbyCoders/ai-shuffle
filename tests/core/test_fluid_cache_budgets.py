@@ -3,7 +3,7 @@ import pytest
 
 from app.core.provider.fluid_pg_store import PgFluidStore
 from fluid.events import ToolResult
-from fluid.events.bus import _retained_size
+from fluid.events.bus import EventBus, _retained_size
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("path", ["events_page", "iter_events"])
@@ -65,7 +65,6 @@ async def test_live_replay_oversized_row_always_progresses(mock_db, monkeypatch)
 async def test_event_bus_catchup_drains_multiple_byte_bounded_pages(mock_db, monkeypatch):
     import asyncio
     from app.core.provider import fluid_pg_store as module
-    from fluid.events.bus import EventBus
     from fluid.store.base import replay_source
     monkeypatch.setattr(module, "EVENT_PAGE_BYTES", 2048)
     store = PgFluidStore()

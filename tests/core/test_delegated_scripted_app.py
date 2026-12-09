@@ -31,6 +31,7 @@ from app.core.provider.events import (
     UserMessage,
 )
 from app.core.provider.types import SessionOptions
+from tests.core.helpers import _isolated_home as _isolated_home
 
 FAKE = (
     Path(__file__).resolve().parents[2]
@@ -39,15 +40,6 @@ FAKE = (
 TURN_BUDGET = 20.0
 BRIDGED_RECALL = "mcp__fluid_bundled__mcp__builtins__Recall"
 BRIDGED_REMEMBER = "mcp__fluid_bundled__mcp__builtins__Remember"
-
-
-@pytest.fixture(autouse=True)
-def _isolated_home(monkeypatch, tmp_path):
-    home = tmp_path / "home"
-    home.mkdir()
-    (tmp_path / ".git").mkdir()
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    monkeypatch.setenv("FLUID_GUIDANCE_HOME", str(home))
 
 
 def _use_fake_cli(monkeypatch) -> list:

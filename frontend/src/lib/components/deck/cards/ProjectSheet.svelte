@@ -11,6 +11,7 @@
 	import type { Snippet } from 'svelte';
 	import { X } from 'lucide-svelte';
 	import { focusTrap } from '$lib/components/ui/focus-trap';
+	import { portal } from '$lib/components/ui/portal';
 	import '$lib/components/ui/surfaces.css';
 
 	interface Props {
@@ -24,11 +25,6 @@
 
 	let { title, initial, onClose, children, footer }: Props = $props();
 	const uid = $props.id();
-
-	function portal(node: HTMLElement) {
-		document.body.appendChild(node);
-		return { destroy() { node.remove(); } };
-	}
 
 	function onKeydown(e: KeyboardEvent) {
 		if (e.key !== 'Escape' || e.defaultPrevented) return;

@@ -17,13 +17,14 @@ from typing import Any
 from fluid.config.loader import build_engine, load_config
 from fluid.engine.native import NativeLoop
 from fluid.events import ToolResult, UserTurn
-from fluid.messages import Text
 from fluid.permissions.engine import PermissionEngine
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import MemoryStore
 from fluid.tools.builtins import register_builtins
 from fluid.tools.builtins.tool_search import handler as tool_search_handler
 from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
+from tests.unit.test_hardening import _reminder_texts as _turn_texts
+from tests.unit.test_m6_seam_wiring import _text, _tool_call
 
 
 class ScriptedProvider:
@@ -41,29 +42,6 @@ class ScriptedProvider:
         self.calls += 1
         for chunk in script:
             yield chunk
-
-
-def _text(text: str) -> list[StreamChunk]:
-    return [
-        StreamChunk("message_start", {"usage": {"input_tokens": 1}}),
-        StreamChunk("block_start", {"index": 0, "block_type": "text"}),
-        StreamChunk("text_delta", {"index": 0, "text": text}),
-        StreamChunk("block_stop", {"index": 0}),
-        StreamChunk("usage", {"usage": {"output_tokens": 1}, "stop_reason": "end_turn"}),
-        StreamChunk("message_stop", {}),
-    ]
-
-
-def _tool_call(tuid: str, name: str, args_json: str) -> list[StreamChunk]:
-    return [
-        StreamChunk("message_start", {"usage": {"input_tokens": 1}}),
-        StreamChunk("block_start",
-                    {"index": 0, "block_type": "tool_use", "tool_name": name, "tool_use_id": tuid}),
-        StreamChunk("tool_args_delta", {"index": 0, "partial_json": args_json}),
-        StreamChunk("block_stop", {"index": 0}),
-        StreamChunk("usage", {"usage": {"output_tokens": 1}, "stop_reason": "tool_use"}),
-        StreamChunk("message_stop", {}),
-    ]
 
 
 def _loop(provider: ScriptedProvider | None = None, **kw: Any) -> NativeLoop:
@@ -89,12 +67,6 @@ def _deferred_registry() -> ToolRegistry:
         )
         reg._entries[spec.name] = _Entry(spec=spec, server=server)
     return reg
-
-
-def _turn_texts(request: ProviderRequest) -> str:
-    return "\n".join(
-        b.text for m in request.messages for b in m.content if isinstance(b, Text)
-    )
 
 
 # ─── 1. Predicate semantics ──────────────────────────────────────────────────

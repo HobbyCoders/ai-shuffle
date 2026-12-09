@@ -117,13 +117,12 @@ def _totals_for(sdk_session_id: str) -> Optional[Dict[str, int]]:
     the old path did manage to record.
     """
     from app.db.base import get_db
-    from app.db.compat import ph
 
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute(
-            f"SELECT event FROM fluid_session_events WHERE session_id = {ph()} "
-            f"ORDER BY seq",
+            "SELECT event FROM fluid_session_events WHERE session_id = %s "
+            "ORDER BY seq",
             (sdk_session_id,),
         )
         rows = cursor.fetchall()
@@ -155,12 +154,11 @@ def _totals_for(sdk_session_id: str) -> Optional[Dict[str, int]]:
 
 def _sessions(session_id: Optional[str]) -> List[Dict[str, Any]]:
     from app.db.base import get_db
-    from app.db.compat import ph
 
     where = "sdk_session_id IS NOT NULL AND sdk_session_id <> ''"
     params: List[Any] = []
     if session_id:
-        where += f" AND id = {ph()}"
+        where += " AND id = %s"
         params.append(session_id)
 
     with get_db() as conn:
@@ -176,15 +174,14 @@ def _sessions(session_id: Optional[str]) -> List[Dict[str, Any]]:
 
 def _apply(session_id: str, totals: Dict[str, int]) -> None:
     from app.db.base import get_db
-    from app.db.compat import ph
 
-    assignments = ", ".join(f"{c} = {ph()}" for c in _COLUMNS)
+    assignments = ", ".join(f"{c} = %s" for c in _COLUMNS)
     values = [totals[c] for c in _COLUMNS]
     values.append(session_id)
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute(
-            f"UPDATE sessions SET {assignments} WHERE id = {ph()}", values
+            f"UPDATE sessions SET {assignments} WHERE id = %s", values
         )
 
 

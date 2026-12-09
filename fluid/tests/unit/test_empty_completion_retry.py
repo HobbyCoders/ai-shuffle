@@ -21,6 +21,7 @@ from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import MemoryStore
 from fluid.tools.registry import ToolRegistry
 from tests.unit.test_tool_loop import _text, _weather_server
+from tests.unit.test_cli_smoke import _tool as _tool_call
 
 TRUNCATED_MESSAGE = (
     "stream ended before the provider sent a terminal usage chunk "
@@ -76,18 +77,6 @@ def _truncated_network_error() -> list[StreamChunk]:
         StreamChunk("message_start", {"usage": {"input_tokens": 0}}),
         StreamChunk("error", {"message": TRUNCATED_MESSAGE, "retriable": False,
                               "native_stop_reason": "network_error"}),
-    ]
-
-
-def _tool_call(tuid: str, name: str, args_json: str) -> list[StreamChunk]:
-    return [
-        StreamChunk("message_start", {"usage": {"input_tokens": 10}}),
-        StreamChunk("block_start", {"index": 0, "block_type": "tool_use",
-                                    "tool_name": name, "tool_use_id": tuid}),
-        StreamChunk("tool_args_delta", {"index": 0, "partial_json": args_json}),
-        StreamChunk("block_stop", {"index": 0}),
-        StreamChunk("usage", {"usage": {"output_tokens": 5}, "stop_reason": "tool_use"}),
-        StreamChunk("message_stop", {}),
     ]
 
 

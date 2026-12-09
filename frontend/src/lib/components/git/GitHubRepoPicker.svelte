@@ -319,10 +319,6 @@
 		animation: spin 900ms linear infinite;
 	}
 
-	@keyframes spin {
-		to { transform: rotate(360deg); }
-	}
-
 	.search {
 		display: flex;
 		align-items: center;

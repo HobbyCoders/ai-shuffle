@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import type { SettingsImportPreview } from '$lib/api/settings-import';
 
 const mocks = vi.hoisted(() => ({ preview: vi.fn(), apply: vi.fn(), loadProjects: vi.fn() }));
@@ -93,7 +93,6 @@ beforeEach(() => {
 	mocks.apply.mockResolvedValue(applied());
 	mocks.loadProjects.mockResolvedValue(undefined);
 });
-afterEach(cleanup);
 
 async function scanned() {
 	await fireEvent.click(screen.getByRole('button', { name: 'Scan' }));

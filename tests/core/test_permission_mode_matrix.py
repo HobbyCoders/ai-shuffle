@@ -29,7 +29,7 @@ from unittest.mock import patch
 import pytest
 from fluid.events import model as lm
 from fluid.events.ops import RespondPermission, SetPermissionMode
-from fluid.tools.registry import ToolSpec
+from fluid.tools.registry import ToolCtx, ToolSpec
 
 import app.core.query_engine as qe
 from app.core.permission_handler import permission_handler
@@ -45,20 +45,13 @@ from tests.core.test_query_engine_permission_flows import (
     _prompt_count,
     _session_file,
 )
+from tests.core.test_query_engine_permission_flows import _clean_rules as _clean_rules
 
 FSID = "ses_matrix"
 # The working folder of the unwatched native sessions below, and a file in it.
 # Neither has to exist: Accept Edits places a path, it does not open it.
 PROJECT = os.path.join(tempfile.gettempdir(), "permission-matrix-project")
 PROJECT_FILE = os.path.join(PROJECT, "src", "x.py")
-
-
-@pytest.fixture(autouse=True)
-def _clean_rules():
-    permission_handler.clear_session_rules(SID)
-    with patch("app.db.database.get_permission_rules", return_value=[]):
-        yield
-    permission_handler.clear_session_rules(SID)
 
 
 # ─── the rule itself ──────────────────────────────────────────────────────
@@ -133,7 +126,6 @@ def test_accept_edits_covers_the_sessions_own_scratch_folder_only(tmp_path, monk
     other session and missed a state folder kept somewhere else."""
     import app.core.harness_state as harness_state
     from fluid.state import scratch_dir
-    from fluid.tools.registry import ToolCtx
 
     state = tmp_path / "state-kept-elsewhere" / "proj"
     monkeypatch.setattr(harness_state, "session_state_root", lambda session_id, cwd=None: state)

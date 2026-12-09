@@ -14,7 +14,6 @@ import importlib.util
 import json
 import sys
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -412,7 +411,3 @@ async def test_drops_beyond_the_replay_budget_end_the_turn(server):
     assert isinstance(error, ErrorEvent) and not error.retriable
     assert len(server.requests) == 1 + native_mod.TRANSPORT_DROP_MAX_RETRIES
     assert len([e for e in events if isinstance(e, ProviderRetry)]) == native_mod.TRANSPORT_DROP_MAX_RETRIES
-
-
-def _unused(_: Any) -> None:  # keep imports honest for linters
-    return None

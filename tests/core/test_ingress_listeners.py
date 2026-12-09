@@ -11,7 +11,7 @@ import pytest
 import uvicorn
 from websockets.sync.client import connect
 
-from app.serve import IngressApplication, bind_listener, configured_remote_port
+from app.serve import IngressApplication, bind_listener, configured_lan_port, configured_remote_port
 
 
 def _recording_server(calls):
@@ -253,8 +253,6 @@ def test_invalid_protected_port_fails_before_binding(monkeypatch, port):
 # ---------------------------------------------------------------------------
 
 def test_lan_port_only_for_loopback_bound_workers():
-    from app.serve import configured_lan_port
-
     # Bound to the network already (Docker, server installs): no extra listener.
     for host in ("0.0.0.0", "10.0.0.5", "::", ""):
         assert configured_lan_port({"SHUFFLE_LAN_PORT": "8003"}, host, 8000, 8001, 8002) is None

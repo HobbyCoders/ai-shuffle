@@ -3,8 +3,8 @@
  * (#371 step 5) was the only chat that dropped access, Away, effort, the
  * context ring and the browser toggle.
  */
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/svelte';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { render, screen, waitFor } from '@testing-library/svelte';
 import { activeSession } from '$lib/stores/active-session';
 import { appMode } from '$lib/stores/sessionMode.svelte';
 import ControlsDock from './ControlsDock.svelte';
@@ -28,7 +28,6 @@ beforeEach(async () => {
 	await hydrateModelRegistry();
 	registryGet.mockRestore();
 });
-afterEach(cleanup);
 afterAll(() => vi.unstubAllGlobals());
 
 function renderDock() {

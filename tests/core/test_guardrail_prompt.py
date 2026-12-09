@@ -22,7 +22,7 @@ import pytest
 import app.core.query_engine as qe
 from app.core import guardrail_prompt as gp
 from app.core.agent_types import PermissionResultAllow, PermissionResultDeny
-from app.core.permission_handler import _DeferSentinel, permission_handler
+from app.core.permission_handler import _DeferSentinel, is_deferrable, permission_handler
 from app.core.provider.events import AssistantMessage, SystemMessage, TextBlock
 from app.core.provider.harness_adapter import HarnessAdapter
 from app.core.provider.types import PermissionRequestEvent
@@ -39,14 +39,7 @@ from tests.core.test_query_engine_permission_flows import (
     _next_prompt,
     _prompt_count,
 )
-
-
-@pytest.fixture(autouse=True)
-def _clean_rules():
-    permission_handler.clear_session_rules(SID)
-    with patch("app.db.database.get_permission_rules", return_value=[]):
-        yield
-    permission_handler.clear_session_rules(SID)
+from tests.core.test_query_engine_permission_flows import _clean_rules as _clean_rules
 
 
 def _prompt(**overrides):
@@ -226,8 +219,6 @@ async def test_bypass_still_asks_and_allow_returns_the_retry_model(tmp_path):
 
 
 def test_safety_check_prompt_cannot_be_deferred():
-    from app.core.permission_handler import is_deferrable
-
     assert not is_deferrable(GUARDRAIL_TOOL)
     assert is_deferrable("Bash")
 

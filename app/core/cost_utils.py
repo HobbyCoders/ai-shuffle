@@ -42,13 +42,12 @@ def _load_user_message_rows(session_id: str) -> List[tuple]:
     """
     try:
         from app.db.base import get_cursor, get_db, rows_to_list
-        from app.db.compat import ph
 
         with get_db() as conn:
             cursor = get_cursor(conn)
             cursor.execute(
                 "SELECT content, profile_id, metadata FROM session_messages "
-                f"WHERE session_id = {ph()} AND role = 'user' "
+                "WHERE session_id = %s AND role = 'user' "
                 "ORDER BY created_at ASC, id ASC",
                 (session_id,),
             )

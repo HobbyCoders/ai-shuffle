@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 // jsdom has no matchMedia; the theme store reads it at import.
 vi.hoisted(() => {
@@ -8,7 +8,7 @@ vi.hoisted(() => {
 		dispatchEvent: () => false
 	})) as unknown as typeof window.matchMedia;
 });
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { fireEvent, render, screen } from '@testing-library/svelte';
 import DemoPage from './+page.svelte';
 import { DEMO_REPLY } from '../../demo/samples';
 
@@ -19,7 +19,6 @@ beforeAll(() => {
 	vi.stubGlobal('fetch', fetchSpy);
 	vi.stubGlobal('WebSocket', WebSocketSpy);
 });
-afterEach(() => cleanup());
 afterAll(() => vi.unstubAllGlobals());
 
 const sendButton = () => screen.getByRole('button', { name: 'Send locally' }) as HTMLButtonElement;

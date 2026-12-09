@@ -3,12 +3,10 @@
  * conversation is compacted, shows a failure's reason briefly, and otherwise
  * stays the plain "Working" indicator.
  */
-import { afterEach, describe, expect, it } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/svelte';
+import { describe, expect, it } from 'vitest';
+import { render, screen } from '@testing-library/svelte';
 import TurnActivity from './TurnActivity.svelte';
 import type { LiveCompaction } from '$lib/stores/session/v2/reducer';
-
-afterEach(cleanup);
 
 function compaction(over: Partial<LiveCompaction> = {}): LiveCompaction {
 	return {

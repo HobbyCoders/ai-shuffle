@@ -7,14 +7,13 @@ from fluid.codemode import transactions
 from app.api import network as network_api
 from app.api import pairing
 from app.network import engine, memory_records, tokens, transport
-from tests.core.network.harness import Worker
+from tests.core.network.harness import _ACTIVE, Worker
 
 
 @pytest.fixture
 def workers(tmp_path, monkeypatch):
     """Factory for in-process ``Worker``s; closes them and resets network state."""
     from app.core import task_persistence
-    from tests.core.network.harness import _ACTIVE
 
     original_run = asyncio.run
 

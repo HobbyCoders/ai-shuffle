@@ -23,11 +23,6 @@ def context(files):
     return local_ci.Context(mode="changed", base="base", files=files, python=sys.executable)
 
 
-def suites_for(files):
-    ctx = context(files)
-    return {suite.name for suite in local_ci.SUITES if ctx.changed(suite.paths)}
-
-
 @pytest.mark.parametrize("path", [
     "Dockerfile", "entrypoint.sh", "docker/update_contract.py", "requirements.txt",
     "desktop/src/main/installed-entry.ts", "desktop/scripts/publish-source.mjs",
@@ -57,15 +52,6 @@ def test_update_reach_watched_paths_run_regression_tests(monkeypatch, path):
     }
     assert kwargs["env"] == local_ci.python_env()
     assert verdicts == [ctx]
-
-
-CONTAINER_CHANGES = [
-    ["docker/container_runtime.py"], ["docker/nested/helper.py"], ["Dockerfile"], ["entrypoint.sh"],
-    ["docker-compose.yml"], ["app/main.py"], ["tests/core/test_container_runtime.py"],
-    ["tests/core/test_container_image_contract.py"],
-]
-CONTAINER_ENVS = [(pg_source, pressure, pg) for pg_source in ("path", "smoke", None)
-                  for pressure in (False, True) for pg in (False, True)]
 
 
 @pytest.fixture
@@ -221,19 +207,6 @@ def test_clean_orphan_pr_assets_push_is_accepted(asset_repo, tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     assert "secret scan passed for pr-assets" in result.stdout + result.stderr
     assert git("ls-remote", str(remote)).stdout != ""
-
-
-def gate_fixture(repo, git):
-    # This commits the gate itself; the fixture's sentinel rule deliberately
-    # matches its own regex, so use the production config here.
-    (repo / ".gitleaks.toml").write_bytes((ROOT / ".gitleaks.toml").read_bytes())
-    for name in ("scripts/ci/update_reach.py", "scripts/source_archive.py"):
-        destination = repo / name
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(ROOT / name, destination)
-    git("add", ".")
-    git("commit", "-qm", "Gate fixture baseline")
-    git("branch", "main")
 
 
 @pytest.mark.parametrize("cached", [False, True])

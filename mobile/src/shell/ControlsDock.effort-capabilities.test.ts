@@ -21,7 +21,6 @@ vi.mock('$lib/api/client', async (importOriginal) => {
   getUsageLimits: vi.fn().mockResolvedValue({ available: false, buckets: {}, provider_buckets: {} }) };
 });
 beforeEach(() => composerPreferences.set('modelEfforts', {}));
-afterEach(() => cleanup());
 import { effortRegistryFixture as payload } from '$lib/test-stubs/effort-registry';
 let dock: { component: { setMobileSheetOpen(open: boolean, row?: null, kind?: 'model' | null): void } } | null = null;
 const renderDock = () => {

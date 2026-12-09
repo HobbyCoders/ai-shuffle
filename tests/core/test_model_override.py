@@ -15,7 +15,7 @@ from fluid.tools.registry import ToolCtx
 from app.core import model_override as mo, subagent_default, task_dispatch as td
 from app.core import session_orchestration as orch
 from app.core.agent_types import PermissionResultAllow, PermissionResultDeny
-from app.core.provider_agent import WorkerOutcome
+from app.core.provider_agent import WORKER_TURN_SOURCE, WorkerOutcome
 from app.db import sessions, turns
 from app.db.base import get_db
 
@@ -749,7 +749,6 @@ async def test_a_task_worker_shares_its_chats_approval(unpinned):
     _turn("parent", "user", "review the branch")
     answer["result"] = PermissionResultAllow(updated_input={})
     assert (await _task({"agent": "designer", "model": "opus"}))["ok"]
-    from app.core.provider_agent import WORKER_TURN_SOURCE
 
     sessions.create_session("child", "caller", title="Child", parent_session_id="parent",
                             is_worker=True, hidden=True)

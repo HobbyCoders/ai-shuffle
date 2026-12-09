@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/svelte';
+import { describe, expect, it, vi } from 'vitest';
+import { render, screen } from '@testing-library/svelte';
 import { createRawSnippet } from 'svelte';
 
 // RootLayout bootstraps worker auth, sync and the API clients; the stub only
@@ -19,8 +19,6 @@ function at(path: string) {
 	page.url = new URL(`https://worker.example${path}`);
 	return render(Layout, { props: { children } });
 }
-
-afterEach(() => cleanup());
 
 describe('mobile root layout', () => {
 	it('wraps the app page in RootLayout in mobile-app mode and selects the mobile shell', () => {

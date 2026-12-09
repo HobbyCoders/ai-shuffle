@@ -15,14 +15,9 @@ import pytest
 
 from fluid.context import settings_importer as si
 from fluid.context.settings_import import apply_settings_import, preview_settings_import
+from tests.unit.test_agents import _write as write
 
 POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes and symlinks")
-
-
-def write(path: Path, text: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-    return path
 
 
 def symlink(link: Path, target: Path, *, directory: bool = False) -> None:

@@ -31,16 +31,16 @@ def describe(tools: frozenset[str] | None = None) -> str:
     """Recall's description, specialized to the session's surface."""
     has = (lambda name: tools is None or name in tools)
     session_route = (
-        " For past conversations use SessionSearch; Recall retrieves facts/skills, "
-        "not transcripts."
+        " For past conversations use SessionSearch; Recall returns facts and "
+        "skills, not transcripts."
         if has("SessionSearch")
         else ""
     )
     return (
-        "Search saved facts (archived too) and the saved-skill index. "
-        "Use ids=[...] for full # Memory text before relying on it; "
-        "query prior preferences, conventions, ports or corrections. "
-        "Returns top matches per category with sources." + session_route
+        "Search saved facts (archived too) and the saved-skill index; top "
+        "matches per category with sources. Use ids=[...] for a # Memory "
+        "line's full text before relying on it; query for preferences, "
+        "conventions, ports or corrections." + session_route
     )
 
 
@@ -52,7 +52,7 @@ SPEC = ToolSpec(
         "properties": {
             "query": {
                 "type": "string",
-                "description": "Keywords (matched case-insensitively, best matches first).",
+                "description": "Keywords (case-insensitive).",
             },
             "limit": {
                 "type": "integer",
@@ -60,7 +60,7 @@ SPEC = ToolSpec(
             },
             "ids": {
                 "type": "array", "items": {"type": "string"},
-                "description": "At most 10 normalized unique memory IDs for full text (trimmed; blanks/duplicates ignored).",
+                "description": "Up to 10 memory IDs to return in full (trimmed; blanks and duplicates ignored).",
             },
         },
     },

@@ -29,12 +29,14 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Dict, Any, Callable, Awaitable
+from typing import TYPE_CHECKING, Optional, Dict, Any, Callable, Awaitable
 
 from app.core.agent_types import AgentOptions
 
-from app.core.provider.protocol import ProviderAdapter
 from app.core.provider.types import mcp_servers_equivalent
+
+if TYPE_CHECKING:
+    from app.core.provider.harness_adapter import HarnessAdapter
 
 logger = logging.getLogger(__name__)
 _ANY_GENERATION_CONTEXT = object()
@@ -243,7 +245,7 @@ class SessionState:
     - connect_options: The AgentOptions used at connect() time, for detecting
       whether a reconnect is needed when options change between queries.
     """
-    adapter: ProviderAdapter
+    adapter: "HarnessAdapter"
     sdk_session_id: Optional[str] = None
     is_connected: bool = False
     is_streaming: bool = False
@@ -408,7 +410,7 @@ def mark_subprocess_oom_killable(state: SessionState) -> None:
 
 
 async def graceful_disconnect(
-    adapter: ProviderAdapter, session_id: str, *, preserve_session: bool = False,
+    adapter: "HarnessAdapter", session_id: str, *, preserve_session: bool = False,
     deadline: Optional[float] = None,
 ) -> None:
     """Disconnect the provider adapter, giving the subprocess time to flush JSONL writes.
@@ -429,7 +431,7 @@ async def graceful_disconnect(
         logger.warning(f"[Pool] Error during graceful disconnect for {session_id}: {e}")
 
 
-async def release_dead_adapter(adapter: ProviderAdapter, session_id: str) -> None:
+async def release_dead_adapter(adapter: "HarnessAdapter", session_id: str) -> None:
     """Free what a client dropped as dead still holds. A dead CLI does not close
     the parent's side: the engine's tool server stays open until this runs."""
     try:

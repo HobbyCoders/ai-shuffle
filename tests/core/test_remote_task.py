@@ -8,19 +8,20 @@ nothing is pushed anywhere else.
 import asyncio
 import contextlib
 import json
-import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from app.core import remote_task, turn_scheduler
+from app.core import remote_task, turn_scheduler, worker_checkout
 from app.core import task_dispatch as td
 from app.core.config import settings
 from app.core.worker_checkout import RemoteWorkerBranch, publish_worker_branch
 from app.db import checkouts, database, projects_v2, remote_tasks
 from app.db.base import get_db
 from app.network import control, engine, membership, runners
+from tests.core.helpers import clone, commit, git, remote_tip
+from tests.core.helpers import no_credential_prompts as no_credential_prompts
 from tests.shared_fixtures import LOCAL_ME
 
 PARENT = "dev-gaming"
@@ -30,29 +31,6 @@ UNRAID = {"device_id": TARGET, "device_name": "ServerWorker", "online": True, "i
           "capabilities": {"os": "linux", "remote_task": remote_task.CHORE_BRANCH_VERSION}}
 SELF = {"device_id": PARENT, "device_name": "DesktopWorker", "online": True, "is_self": True,
         "capabilities": {"os": "windows", "remote_task": 1}}
-
-
-def git(path, *args):
-    return subprocess.run(["git", *args], cwd=path, check=True, capture_output=True, text=True).stdout.strip()
-
-
-def clone(origin, path):
-    git(path.parent, "clone", str(origin), str(path))
-    git(path, "config", "user.name", "Remote Test")
-    git(path, "config", "user.email", "remote@example.test")
-    return path
-
-
-def commit(path, name, text):
-    (path / name).write_text(text)
-    git(path, "add", name)
-    git(path, "commit", "-m", name)
-    return git(path, "rev-parse", "HEAD")
-
-
-def remote_tip(path, branch):
-    out = git(path, "ls-remote", "origin", f"refs/heads/{branch}").split()
-    return out[0] if out else None
 
 
 class FakeNetwork:
@@ -79,12 +57,6 @@ class FakeNetwork:
             yield
         finally:
             self.device_id, self.runner["id"] = PARENT, LOCAL_ME
-
-
-@pytest.fixture(autouse=True)
-def no_credential_prompts(monkeypatch):
-    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
-    monkeypatch.setenv("GCM_INTERACTIVE", "never")
 
 
 @pytest.fixture
@@ -203,8 +175,6 @@ def test_dispatch_negotiates_fresh_base_with_real_receiver(world, monkeypatch, p
     assert git(child["worktree_path"], "rev-parse", "HEAD") == (fresh if modern else caller)
     assert git(world.parent, "rev-parse", "HEAD") == caller
     assert git(world.parent, "branch", "--show-current") == "behind"
-    from app.db import remote_tasks
-    from app.core import worker_checkout
 
     child_id = result["worker_session_id"]
     assert remote_tasks.get_dispatch(child_id)["published_base"] == caller
@@ -305,7 +275,6 @@ def test_child_starts_on_the_target_in_its_own_checkout_and_owes_its_report(worl
     assert remote_tip(world.parent, f"chore/task-{child_id}") == world.tip
     # Both sides remember it: the parent for the report it expects, the
     # target for the report it owes.
-    from app.db import remote_tasks
     record = remote_tasks.get_dispatch(child_id)
     assert record["target_device_id"] == TARGET and record["owner_session_id"] == "parent"
     assert record["mode"] == "background" and record["completion_id"] is None

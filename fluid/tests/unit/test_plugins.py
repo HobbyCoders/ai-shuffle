@@ -12,6 +12,7 @@ from pathlib import Path
 
 from fluid.context.instructions import discover_commands, discover_skills
 from fluid.context.plugins import discover_plugins, resolve_plugin_root
+from tests.unit.test_agents import _set_home, _write
 
 SKILL_MD = "---\nname: hello\ndescription: greets the user\n---\nSKILL BODY NEVER LOADED"
 AGENT_MD = "---\nname: reviewer\ndescription: reviews code\n---\nAGENT PROMPT NEVER LOADED"
@@ -31,19 +32,6 @@ MCP_JSON = {
 
 
 # ─── fixture tree ────────────────────────────────────────────────────────────
-
-
-def _write(path: Path, text: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-    return path
-
-
-def _set_home(monkeypatch, home: Path) -> None:
-    home.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("USERPROFILE", str(home))
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
 
 
 def _plugin_tree(root: Path, *, manifest: dict | str | None = None) -> Path:

@@ -284,6 +284,20 @@ export function createMessageSender(deps: MessageSenderDeps) {
 		appData, persistSession, stopTimeout, getActiveSession,
 	} = deps;
 
+	/** The first turn of a new worktree chat the user has already left: the
+	 *  socket starts it in the background, and that chat's feed shows it. */
+	function sendDetachedQuery(sessionId: string, prompt: string, profile: string, project: string, overrides: unknown, uploadPaths?: string[]) {
+		wsConn.send({
+			type: 'query',
+			prompt,
+			session_id: sessionId,
+			profile,
+			project,
+			overrides,
+			upload_paths: uploadPaths?.length ? uploadPaths : undefined,
+		});
+	}
+
 	/** Mark this as a fresh compose and write its owner before anything
 	 *  binds it (see newSessionWorker). No-op once a session is bound. */
 	function claimNewSessionWorker() {
@@ -1159,15 +1173,7 @@ export function createMessageSender(deps: MessageSenderDeps) {
 				if (creationGen !== internal.worktreeCreationGeneration) {
 					console.debug('[Worktree] User navigated away during createWorktree, sending query in background');
 					if (prompt && wsConn.isConnected()) {
-						wsConn.send({
-							type: 'query',
-							prompt,
-							session_id: response.session_id,
-							profile: queryProfileId,
-							project: projectId,
-							overrides: overridesSnapshot,
-							upload_paths: pendingUploadPaths?.length ? pendingUploadPaths : undefined,
-						});
+						sendDetachedQuery(response.session_id, prompt, queryProfileId, projectId, overridesSnapshot, pendingUploadPaths);
 					}
 					return null;
 				}
@@ -1183,15 +1189,7 @@ export function createMessageSender(deps: MessageSenderDeps) {
 
 				if (prompt && creationGen !== internal.worktreeCreationGeneration) {
 					console.debug('[Worktree] User navigated away during WS connect wait');
-					wsConn.send({
-						type: 'query',
-						prompt,
-						session_id: response.session_id,
-						profile: queryProfileId,
-						project: projectId,
-						overrides: overridesSnapshot,
-						upload_paths: pendingUploadPaths?.length ? pendingUploadPaths : undefined,
-					});
+					sendDetachedQuery(response.session_id, prompt, queryProfileId, projectId, overridesSnapshot, pendingUploadPaths);
 					return null;
 				}
 
@@ -1443,14 +1441,7 @@ export function createMessageSender(deps: MessageSenderDeps) {
 					// Fallback only needed if backend didn't start the query
 					// (e.g. spawn failed). In that case fire WS query if we can.
 					if (!response.query_started && wsConn.isConnected()) {
-						wsConn.send({
-							type: 'query',
-							prompt,
-							session_id: response.session_id,
-							profile: queryProfileId,
-							project: projectId,
-							overrides: Object.keys(overridesPayload).length > 0 ? overridesPayload : undefined,
-						});
+						sendDetachedQuery(response.session_id, prompt, queryProfileId, projectId, Object.keys(overridesPayload).length > 0 ? overridesPayload : undefined);
 					}
 					return true;
 				}
@@ -1527,14 +1518,7 @@ export function createMessageSender(deps: MessageSenderDeps) {
 				}
 
 				if (creationGen !== internal.worktreeCreationGeneration) {
-					wsConn.send({
-						type: 'query',
-						prompt,
-						session_id: response.session_id,
-						profile: queryProfileId,
-						project: projectId,
-						overrides: Object.keys(overridesPayload).length > 0 ? overridesPayload : undefined,
-					});
+					sendDetachedQuery(response.session_id, prompt, queryProfileId, projectId, Object.keys(overridesPayload).length > 0 ? overridesPayload : undefined);
 					return true;
 				}
 

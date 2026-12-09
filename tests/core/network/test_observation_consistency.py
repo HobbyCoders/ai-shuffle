@@ -14,9 +14,10 @@ from app.core.usage_polling import UsageDeferred
 from app.core.usage_sources import SOURCES
 from app.db import database as db
 from app.db import network as store
+from app.db.database import _retire_secret_named_observations
 from app.network import crypto, engine
 from tests.core.network.harness import exchange, join
-from tests.core.network.test_billing_key_sync import PROVIDER, pair, separate_installations
+from tests.core.network.test_billing_key_sync import PROVIDER, pair, row, separate_installations
 from tests.core.network.test_provider_observations import fake_http, poll, xai_bodies
 
 pytestmark = pytest.mark.usefixtures("separate_installations")
@@ -71,7 +72,6 @@ def test_startup_migration_removes_only_legacy_secret_named_rows(mock_db):
     assert db.get_system_setting(unrelated) == "{}"
     db.init_database()  # the migration gate and cleanup remain idempotent
     assert db.get_system_setting(stable) == "{}"
-    from app.db.database import _retire_secret_named_observations
     with db.get_db() as conn:
         assert _retire_secret_named_observations(conn.cursor()) == []
 
@@ -93,7 +93,6 @@ def test_actual_openrouter_management_save_removes_shared_observation(authentica
 
 
 def test_revision_uses_a_domain_separated_hkdf_key(workers, monkeypatch):
-    from tests.core.network.test_billing_key_sync import row
     a, _ = pair(workers)
     with a.active():
         expected = crypto._hkdf(engine.require_context().network_key, b"shuffle-provider-observation-hmac-v1")
@@ -109,7 +108,6 @@ def test_revision_uses_a_domain_separated_hkdf_key(workers, monkeypatch):
 
 
 def test_legacy_cleanup_tombstone_reaches_a_peer_already_holding_the_row(workers):
-    from app.db.database import _retire_secret_named_observations
     a, b = pair(workers)
     key = observations.PREFIX + "xai_management:" + "b" * 64
     with a.active():
@@ -137,7 +135,6 @@ def test_stale_provider_snapshot_write_cannot_replace_a_newer_reading(mock_db):
 
 def test_newer_local_failure_keeps_imported_reading_and_error_state(workers, monkeypatch):
     import httpx
-    from tests.core.network.test_billing_key_sync import row
     a, b = pair(workers)
     fake_http(monkeypatch, xai_bodies())
     poll(a, "xai_management")
@@ -160,7 +157,6 @@ def test_newer_local_failure_keeps_imported_reading_and_error_state(workers, mon
 @pytest.mark.parametrize("failure", [False, True])
 def test_future_balance_does_not_block_corrected_clock_write(workers, monkeypatch, failure):
     from app.db import provider_balances
-    from tests.core.network.test_billing_key_sync import row
     a, _ = pair(workers)
     now = int(time.time() * 1000)
     with a.active():
@@ -208,7 +204,6 @@ def test_future_provider_reading_is_stale_in_usage_api(authenticated_client, mon
 
 
 def test_deferred_poll_does_not_republish_an_import_as_local(workers, monkeypatch):
-    from tests.core.network.test_billing_key_sync import row
     a, b = pair(workers)
     fake_http(monkeypatch, xai_bodies())
     poll(a, "xai_management")
@@ -230,7 +225,6 @@ def test_deferred_poll_does_not_republish_an_import_as_local(workers, monkeypatc
 
 @pytest.mark.parametrize("source_id", ["xai_management", "openrouter_key"])
 def test_publish_rejects_peer_provenance_in_both_local_storage_shapes(workers, monkeypatch, source_id):
-    from tests.core.network.test_billing_key_sync import row
     a, b = pair(workers)
     with b.active():
         source = SOURCES[source_id]

@@ -6,7 +6,6 @@ name B already has, bound to another chat with uncommitted work. B refuses the
 resolving to the other chat's tree.
 """
 import asyncio
-import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -20,15 +19,12 @@ from app.db import database, git_ops as git_ops_db
 from app.db import network as store
 from app.db.base import get_db
 from app.network import transport
+from tests.core.helpers import git
 from tests.core.network.test_runner_git_operations import (
     LEGACY_B, PROJECT_ID, _join_with_distinct_legacy_ids, _seed_project, _serve_peer,
 )
 
 BRANCH = "feat/shared-name"
-
-
-def git(path, *args):
-    return subprocess.run(["git", *args], cwd=path, check=True, capture_output=True, text=True).stdout.strip()
 
 
 @pytest.fixture

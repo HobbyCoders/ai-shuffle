@@ -207,12 +207,11 @@ def _restore_fork_branch(new_session_id: str, branch: str) -> None:
     targeted write ``set_session_project``-style helpers use.
     """
     from app.db.base import get_cursor, get_db
-    from app.db.compat import ph
 
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"UPDATE sessions SET branch = {ph()} WHERE id = {ph()}",
+            "UPDATE sessions SET branch = %s WHERE id = %s",
             (branch, new_session_id),
         )
 

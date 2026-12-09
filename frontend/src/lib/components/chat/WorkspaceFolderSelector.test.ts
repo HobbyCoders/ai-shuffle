@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { get } from 'svelte/store';
 import WorkspaceFolderSelector from './WorkspaceFolderSelector.svelte';
 import { activeSession } from '$lib/stores/active-session';
@@ -23,7 +23,6 @@ beforeEach(() => {
 	openHeaderDropdown.set(null);
 	vi.mocked(activeSession.setWorkspaceProjectIds).mockClear();
 });
-afterEach(cleanup);
 
 it('adds and removes folders while keeping the main project in the chip', async () => {
 	render(WorkspaceFolderSelector, { projectName: 'Main project' });

@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from app.core import worktree_reclaim as rc
-from tests.git_repo_helpers import hermetic_git_env
+from tests.git_repo_helpers import hermetic_git_env, init_repo
 from tests.shared_fixtures import foreign_keys_off  # noqa: F401
 
 
@@ -383,7 +383,6 @@ def test_automatic_setting_and_persisted_grace(repository, tmp_path, monkeypatch
 def test_registry_producing_path_and_foreign_worker_exclusion(mock_db, tmp_path, monkeypatch):
     from app.core.config import settings
     from app.db import checkouts, database, projects_v2
-    from tests.git_repo_helpers import init_repo
 
     hermetic_git_env(monkeypatch, tmp_path)
     repo = init_repo(tmp_path / "real")
@@ -442,7 +441,6 @@ def test_special_placements_are_never_removed(repository, tmp_path, kind):
 def test_missing_legacy_and_canonical_aliases_reconciled(mock_db, tmp_path, monkeypatch):
     from app.core.worktree_manager import worktree_manager
     from app.db import checkouts, database, projects_v2
-    from tests.git_repo_helpers import init_repo
 
     hermetic_git_env(monkeypatch, tmp_path)
     repo = init_repo(tmp_path / "legacy")
@@ -467,7 +465,6 @@ def test_missing_legacy_and_canonical_aliases_reconciled(mock_db, tmp_path, monk
 
 def test_real_run_lease_protects_inactive_session(mock_db, tmp_path, monkeypatch):
     from app.db import checkouts, database, projects_v2, runs
-    from tests.git_repo_helpers import init_repo
 
     hermetic_git_env(monkeypatch, tmp_path)
     repo = init_repo(tmp_path / "lease")

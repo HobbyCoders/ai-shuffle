@@ -1,10 +1,9 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, cleanup, fireEvent } from '@testing-library/svelte';
+import { describe, it, expect, vi } from 'vitest';
+import { render, screen, fireEvent } from '@testing-library/svelte';
 import QuestionTray from './QuestionTray.svelte';
 import type { UserQuestionData } from '../UserQuestion.svelte';
 
 const request = (id = 'one'): UserQuestionData => ({ request_id: id, tool_use_id: id, nonblocking: true, questions: [{ question: `Choose ${id}?`, header: id, options: [], multiSelect: false }] });
-afterEach(cleanup);
 describe('QuestionTray', () => {
 	it('does not take focus on arrival and never renders a dialog', () => {
 		const composer = document.createElement('textarea'); document.body.append(composer); composer.focus();

@@ -7,7 +7,7 @@ from app.api import sessions as api
 from app.db import database
 from app.db import network as store
 from app.network import control, engine, transport
-from tests.core.network.harness import converge, join
+from tests.core.network.harness import converge, exchange, join
 from tests.core.network.test_control import _new_session
 from tests.core.network.test_transport import ServedBy
 
@@ -225,7 +225,6 @@ async def test_settlement_dismisses_wait_on_execution_owner(workers, monkeypatch
     from app.core.user_question_handler import user_question_handler
     from app.db import interactions, session_events
     from app.network import session_active, session_runtime, startup
-    from tests.core.network.harness import exchange
 
     a, b = workers("owner"), workers("mirror")
     served = connect_owner(monkeypatch, a)

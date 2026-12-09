@@ -9,7 +9,7 @@ import sys
 import pytest
 
 from app.core.git_service import GitService
-from fluid.context.runtime_facts import runtime_facts
+from fluid.context.runtime_facts import lfs_fallback_warning, record_lfs_fallback, runtime_facts
 
 POINTER = "version https://git-lfs.github.com/spec/v1\noid sha256:" + "a" * 64 + "\nsize 12\n"
 
@@ -157,8 +157,6 @@ def test_lfs_hook_failure_keeps_registered_worktree(checkout_project, lfs_repo, 
 
 
 def test_hook_staged_changes_still_count_as_complete(lfs_repo, tmp_path):
-    from fluid.context.runtime_facts import lfs_fallback_warning
-
     repo, dest = lfs_repo, tmp_path / "hook-staged"
     git(repo, "config", "filter.lfs.process", "")
     git(repo, "config", "filter.lfs.smudge", "")
@@ -180,7 +178,6 @@ def test_hook_staged_changes_still_count_as_complete(lfs_repo, tmp_path):
 @pytest.mark.parametrize("damage", ["missing-file", "missing-index", "staged-deletion", "staged-rename"])
 def test_registered_partial_checkout_fails_closed(lfs_repo, tmp_path, monkeypatch, damage):
     from pathlib import Path
-    from fluid.context.runtime_facts import lfs_fallback_warning
 
     repo, dest = lfs_repo, tmp_path / "registered-partial"
     git(repo, "config", "filter.lfs.process", "")
@@ -339,7 +336,6 @@ def test_error_details_are_bounded_and_redacted():
 @pytest.mark.parametrize("existing_branch", [True, False])
 def test_checkout_transfer_uses_same_lfs_fallback(lfs_repo, tmp_path, existing_branch):
     from app.core.checkout_transfer import import_checkout, remote_identity, fingerprint
-    from fluid.context.runtime_facts import lfs_fallback_warning
 
     origin = tmp_path / "origin.git"
     git(lfs_repo, "branch", "transfer")
@@ -369,7 +365,6 @@ def test_checkout_transfer_uses_same_lfs_fallback(lfs_repo, tmp_path, existing_b
 @pytest.mark.parametrize("driver, receipt", [("lfs", False), ("other", True)])
 def test_status_override_requires_lfs_error_and_receipt(lfs_repo, tmp_path, monkeypatch, driver, receipt):
     from app.core import checkout_transfer as transfer
-    from fluid.context.runtime_facts import record_lfs_fallback
 
     if driver == "other":
         (lfs_repo / ".gitattributes").write_text("*.bin filter=other\n")
@@ -395,7 +390,6 @@ def test_status_override_requires_lfs_error_and_receipt(lfs_repo, tmp_path, monk
 def test_repaired_lfs_filter_is_used_despite_fallback_receipt(lfs_repo, tmp_path):
     from app.core.checkout_transfer import fingerprint
     from app.core.git_worktree_ops import LFS_PASSTHROUGH_CONFIG
-    from fluid.context.runtime_facts import record_lfs_fallback
 
     repo, asset = lfs_repo, lfs_repo / "asset.bin"
     hydrated = b"hydrated LFS asset contents\n"

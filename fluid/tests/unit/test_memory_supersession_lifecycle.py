@@ -1,5 +1,4 @@
 """Supersession lifecycle and replication use real save/curate/merge paths."""
-import json
 import pytest
 from fluid.codemode.skills import SkillStore
 from fluid.codemode.facts import global_id

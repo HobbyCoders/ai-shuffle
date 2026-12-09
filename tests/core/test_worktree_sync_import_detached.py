@@ -23,6 +23,7 @@ import app.core.worktree_manager as wm_module
 from app.core.git_worktree_ops import GitWorktreeMixin
 from app.core.worktree_manager import WorktreeManager, _external_worktree_branch_name
 from app.db.base import WorktreeStatus
+from tests.core.helpers import workspace_root as workspace_root
 
 
 DETACHED_SHA = "abc123def4567890abc123def4567890abc123de"
@@ -171,16 +172,6 @@ from app.db import projects_v2
 def v2_project(_auto_db_shim):
     """A real project_v2 row so ``checkouts`` FK inserts satisfy the constraint."""
     return projects_v2.upsert_project("git:repo", name="My Cool Repo")
-
-
-@pytest.fixture
-def workspace_root(tmp_path, monkeypatch):
-    """Redirect the runner's workspace root (hence V2 checkout root) to tmp_path."""
-    from app.core import config
-    root = tmp_path / "workspace"
-    root.mkdir()
-    monkeypatch.setitem(config._runtime_overrides, "workspace_dir", root)
-    return root
 
 
 def _listing_with_external(tmp_path: Path, ext_path: Path):

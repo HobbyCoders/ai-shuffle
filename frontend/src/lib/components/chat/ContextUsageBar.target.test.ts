@@ -9,7 +9,7 @@
  * directly.
  */
 import { render, cleanup, fireEvent } from '@testing-library/svelte';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Controllable target store standing in for the real derived one.
 let _target: string | null = null;
@@ -82,7 +82,6 @@ beforeEach(() => {
 	// Both usage groups open, so the tests read the sections inside them.
 	usageSections.set({ 'group:subscriptions': true, 'group:api': true });
 });
-afterEach(() => cleanup());
 
 describe('ContextUsageBar — resolved target', () => {
 	it('limits section follows the resolved bucket (self vs remote)', async () => {

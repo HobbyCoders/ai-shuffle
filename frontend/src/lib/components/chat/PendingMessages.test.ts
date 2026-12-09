@@ -3,7 +3,7 @@
  * been sent but not yet handed to the model. The LAST bubble owns the "Not seen
  * yet" row with Interrupt + unsend; earlier bubbles only carry the unsend "×".
  */
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/svelte';
 import PendingMessages from './PendingMessages.svelte';
 import type { QueuedMessage } from '$lib/stores/types';
@@ -24,10 +24,6 @@ function renderPending(messages: QueuedMessage[], extra: { stale?: boolean; owne
 	const result = render(PendingMessages, { props: { messages, onRemove, onInterrupt, ...extra } });
 	return { ...result, onRemove, onInterrupt };
 }
-
-afterEach(() => {
-	cleanup();
-});
 
 describe('PendingMessages', () => {
 	it('shows a queued answer to the question tray as question and answer pairs', () => {

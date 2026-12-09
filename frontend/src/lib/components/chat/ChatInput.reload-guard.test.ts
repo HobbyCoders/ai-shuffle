@@ -11,6 +11,7 @@ import { activeSession } from '$lib/stores/active-session';
 import { auth } from '$lib/stores/auth.svelte';
 import { reloadBlockers } from '$lib/services/app-update';
 import '$lib/test-stubs/composer-dom';
+import '$lib/test-stubs/composer-range';
 
 vi.hoisted(() => {
 	vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
@@ -21,10 +22,6 @@ vi.hoisted(() => {
 				: url.includes('/commands') ? { commands: [] } : [];
 		return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
 	}));
-});
-Object.defineProperties(Range.prototype, {
-	getClientRects: { configurable: true, value: () => [] },
-	getBoundingClientRect: { configurable: true, value: () => new DOMRect() }
 });
 
 beforeEach(async () => {

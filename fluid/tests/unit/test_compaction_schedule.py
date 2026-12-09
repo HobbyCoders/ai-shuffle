@@ -25,19 +25,15 @@ from fluid.context.trim import TrimConfig, estimate_tokens_of_messages
 from fluid.engine.native import NativeLoop
 from fluid.events import ContextCompaction, Usage, UserTurn
 from fluid.events.model import event_from_dict, event_to_dict
-from fluid.messages import Message, Text, ToolResultBlock, ToolUseBlock
+from fluid.messages import Text, ToolResultBlock, ToolUseBlock
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import SessionNode
 from fluid.store.jsonl import JsonlStore
+from tests.unit.test_compaction_render import _node
 
 _W, _RESERVE = 200_000, 4_000
 _WARM = dict(gap_s=5.0)
 _COLD = dict(gap_s=600.0)
-
-
-def _node(nid: str, role: str, blocks: list) -> SessionNode:
-    return SessionNode(node_id=nid, parent_id=None, ts=1_700_000_000.0,
-                       message=Message(role=role, content=blocks))
 
 
 def _history(turns: int, *, result_chars: int = 8_000) -> list[SessionNode]:

@@ -15,10 +15,8 @@ connector sent back. Hermetic: loopback only.
 from __future__ import annotations
 
 import asyncio
-import importlib.util
 import json
 import logging
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List
@@ -35,6 +33,7 @@ from app.core.config import settings
 from app.core.connectors.base import BaseConnector, IncomingMessage, OutgoingMessage
 from app.db import database
 from tests._admission_cleanup import cleanup_deadline
+from tests.core.helpers import load_fake_provider_server as _load_fake_server
 from tests.core.interaction_harness import (  # noqa: F401  (autouse fixtures)
     no_gateway_listener,
     no_push,
@@ -43,24 +42,11 @@ from tests.core.interaction_harness import (  # noqa: F401  (autouse fixtures)
 )
 from tests.shared_fixtures import clean_task_registry  # noqa: F401  (autouse fixture)
 
-FIXTURES = Path(__file__).resolve().parents[2] / "fluid" / "tests" / "fixtures"
 FAST_RETRY = RetryPolicy(max_retries=2, base_delay=0.01, max_delay=0.05, jitter=0)
 RUN_BUDGET = 60.0
 # The unattended wait for a permission nobody answers (300 s in production).
 PERMISSION_TTL = 0.5
 MODEL = "claude-sonnet-4-5"
-
-
-def _load_fake_server():
-    name = "fake_provider_server"
-    if name in sys.modules:
-        return sys.modules[name]
-    spec = importlib.util.spec_from_file_location(name, FIXTURES / "fake_provider_server.py")
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
 
 
 fps = _load_fake_server()

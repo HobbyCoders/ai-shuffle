@@ -6,34 +6,22 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import '$lib/test-stubs/composer-fetch';
 import { tick } from 'svelte';
 import { activeSession } from '$lib/stores/active-session';
 import { auth } from '$lib/stores/auth.svelte';
 import { initialState, reduce } from '$lib/stores/session/v2/reducer';
 import { bumpInitGeneration } from '$lib/stores/session/session-init';
 import '$lib/test-stubs/composer-dom';
+import '$lib/test-stubs/composer-range';
 
 const voice = vi.hoisted(() => ({ enabled: true }));
-vi.hoisted(() => {
-	vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
-		const url = String(input);
-		const data = url.includes('/auth/status')
-			? { authenticated: true, has_any_credential: true, onboarding_complete: true }
-			: url.includes('/commands') ? { commands: [] } : [];
-		return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
-	}));
-});
 vi.mock('$lib/api/voice', async (importOriginal) => {
 	const actual = await importOriginal<Record<string, unknown>>();
 	return { ...actual, isVoiceEnabled: vi.fn(async () => voice.enabled) };
 });
 
 import ChatInput from './ChatInput.svelte';
-
-Object.defineProperties(Range.prototype, {
-	getClientRects: { configurable: true, value: () => [] },
-	getBoundingClientRect: { configurable: true, value: () => new DOMRect() }
-});
 
 beforeEach(async () => {
 	voice.enabled = true;

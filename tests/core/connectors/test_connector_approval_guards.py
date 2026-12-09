@@ -16,6 +16,7 @@ import pytest
 
 from app.core.connectors.discord_connector import DiscordConnector
 from app.core.connector_service import ALLOWLIST_REQUIRED_MESSAGE, missing_sender_allowlist
+from app.core.connector_service import get_connector_type_info, get_sensitive_fields
 from app.core.connectors.telegram import TelegramConnector
 
 
@@ -141,8 +142,6 @@ def test_whatsapp_signed_webhook_is_delivered(client, whatsapp_connector):
 
 
 def test_whatsapp_form_offers_app_secret_and_encrypts_it():
-    from app.core.connector_service import get_connector_type_info, get_sensitive_fields
-
     whatsapp = next(t for t in get_connector_type_info() if t["type"] == "whatsapp")
     field = next(f for f in whatsapp["config_fields"] if f["key"] == "app_secret")
     assert field["type"] == "password" and field["required"] is True

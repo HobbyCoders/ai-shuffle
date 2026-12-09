@@ -13,11 +13,11 @@ from app.db.async_database import run_sync
 from app.api.auth import require_auth
 from app.api.sessions import check_session_access
 
-router = APIRouter(prefix="/api/v1/tags", tags=["Tags"])
+router = APIRouter(prefix="/api/v1/tags", tags=["Tags"], dependencies=[Depends(require_auth)])
 
 
 @router.get("", response_model=List[Tag])
-async def list_tags(token: str = Depends(require_auth)):
+async def list_tags():
     """List all tags"""
     return await run_sync(database.get_all_tags)
 
@@ -25,7 +25,6 @@ async def list_tags(token: str = Depends(require_auth)):
 @router.post("", response_model=Tag, status_code=status.HTTP_201_CREATED)
 async def create_tag(
     tag_data: TagCreate,
-    token: str = Depends(require_auth)
 ):
     """Create a new tag"""
     tag_id = f"tag-{uuid.uuid4().hex[:8]}"
@@ -39,7 +38,7 @@ async def create_tag(
 
 
 @router.get("/{tag_id}", response_model=Tag)
-async def get_tag(tag_id: str, token: str = Depends(require_auth)):
+async def get_tag(tag_id: str):
     """Get a tag by ID"""
     tag = await run_sync(database.get_tag, tag_id)
     if not tag:
@@ -54,7 +53,6 @@ async def get_tag(tag_id: str, token: str = Depends(require_auth)):
 async def update_tag(
     tag_id: str,
     tag_data: TagUpdate,
-    token: str = Depends(require_auth)
 ):
     """Update a tag"""
     tag = await run_sync(
@@ -72,7 +70,7 @@ async def update_tag(
 
 
 @router.delete("/{tag_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_tag(tag_id: str, token: str = Depends(require_auth)):
+async def delete_tag(tag_id: str):
     """Delete a tag"""
     if not await run_sync(database.delete_tag, tag_id):
         raise HTTPException(
@@ -108,7 +106,6 @@ def _require_session(session_id: str, request: Request) -> dict:
 async def get_session_tags(
     request: Request,
     session_id: str,
-    token: str = Depends(require_auth)
 ):
     """Get all tags for a session"""
     def _load():
@@ -123,7 +120,6 @@ async def set_session_tags(
     request: Request,
     session_id: str,
     data: SessionTagsUpdate,
-    token: str = Depends(require_auth)
 ):
     """Set all tags for a session (replaces existing tags)"""
     def _apply():
@@ -150,7 +146,6 @@ async def add_tag_to_session(
     request: Request,
     session_id: str,
     tag_id: str,
-    token: str = Depends(require_auth)
 ):
     """Add a tag to a session"""
     def _apply():
@@ -174,7 +169,6 @@ async def remove_tag_from_session(
     request: Request,
     session_id: str,
     tag_id: str,
-    token: str = Depends(require_auth)
 ):
     """Remove a tag from a session"""
     def _apply():

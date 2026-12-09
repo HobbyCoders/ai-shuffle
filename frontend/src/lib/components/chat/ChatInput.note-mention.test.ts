@@ -13,6 +13,7 @@ import { readDraft, writeDraft } from '$lib/stores/session/draft-persistence';
 import { takePendingSends } from '$lib/stores/session/pending-send-note';
 import { TAB_ACTIVE_SESSION_KEY } from '$lib/stores/device-id';
 import '$lib/test-stubs/composer-dom';
+import '$lib/test-stubs/composer-range';
 
 // #1364: a note chip is sent as this worker's file path to a chat on this
 // worker and as `@Notes/<id>` to one on another worker. For an open chat the
@@ -71,10 +72,6 @@ vi.hoisted(() => {
 			: [];
 		return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
 	}));
-});
-Object.defineProperties(Range.prototype, {
-	getClientRects: { configurable: true, value: () => [] },
-	getBoundingClientRect: { configurable: true, value: () => new DOMRect() }
 });
 
 const PEER = { id: 'peer-b', name: 'Worker B' };

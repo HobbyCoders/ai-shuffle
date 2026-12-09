@@ -13,6 +13,7 @@
 	import { filenameFromMediaUrl, retryImage, withoutImageRetry } from '$lib/utils/media';
 	import { ChevronLeft, ChevronRight, X, Download, Minus, Plus, Film } from 'lucide-svelte';
 	import { focusTrap } from '$lib/components/ui/focus-trap';
+	import { portal } from '$lib/components/ui/portal';
 	const actionsAllowed = getContext<TranscriptActions>(TRANSCRIPT_ACTIONS) ?? readable(true);
 	$effect(() => { if (!$actionsAllowed && $lightbox.open) closeLightbox(); });
 	let viewportEl = $state<HTMLDivElement | null>(null);
@@ -31,17 +32,6 @@
 		return { update: reveal };
 	}
 
-	/**
-	 * Portal action: moves the overlay to document.body so it escapes the
-	 * containment of the message area (content-visibility / overflow / any
-	 * ancestor stacking context). Without this the `fixed` overlay is trapped
-	 * inside MessageArea and on mobile renders behind the bottom nav / chrome
-	 * instead of front-and-fullscreen.
-	 */
-	function portal(node: HTMLElement) {
-		document.body.appendChild(node);
-		return { destroy() { node.remove(); } };
-	}
 	// The shared trap focuses Close, keeps Tab inside and gives focus back to
 	// the image or button that opened the lightbox.
 	const trap = { initial: '[aria-label="Close"]' };

@@ -20,14 +20,14 @@ from __future__ import annotations
 import json
 import sys
 import textwrap
-from pathlib import Path
 
 import pytest
 from fluid.tools.registry import ToolRegistry
 
 import app.core.provider.harness_adapter as ha
-from app.core.provider.events import ResultMessage, SystemMessage
+from app.core.provider.events import AssistantMessage, ResultMessage, SystemMessage
 from app.core.provider.types import SessionOptions
+from tests.core.helpers import _isolated_home as _isolated_home
 
 FAKE_CLI = textwrap.dedent(
     r'''
@@ -181,15 +181,6 @@ FAKE_CLI = textwrap.dedent(
 )
 
 
-@pytest.fixture(autouse=True)
-def _isolated_home(monkeypatch, tmp_path):
-    home = tmp_path / "home"
-    home.mkdir()
-    (tmp_path / ".git").mkdir()
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    monkeypatch.setenv("FLUID_GUIDANCE_HOME", str(home))
-
-
 async def _adapter(monkeypatch, tmp_path, mode: str, *, context: int = 0):
     script = tmp_path / "fake_compact_claude.py"
     script.write_text(FAKE_CLI)
@@ -338,8 +329,6 @@ async def test_a_compact_with_nothing_left_to_reclaim_is_a_no_op_not_a_failure(m
     plain no-op card. No summarizer, no compacted card, no reply bubble."""
     from fluid.engine.delegated import NOTHING_TO_COMPACT
 
-    from app.core.provider.events import AssistantMessage
-
     adapter = await _adapter(monkeypatch, tmp_path, "fluid")
     try:
         await _turn(adapter, "hello")
@@ -364,7 +353,6 @@ async def test_a_cli_skip_without_fluid_shows_the_failure_card_without_a_reply(m
         messages = await _turn(adapter, "/compact")
     finally:
         await adapter.disconnect()
-    from app.core.provider.events import AssistantMessage
 
     [card] = _system(messages, "compact_failed")
     assert card["reason"] == "Not compacted \u00b7 Nothing more to compact"

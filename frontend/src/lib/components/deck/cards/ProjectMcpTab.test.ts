@@ -3,8 +3,8 @@
  * confirm-before-remove, add/edit payloads through the server form, failures
  * shown in a banner, and per-project state reset when the project changes.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import type { McpServerInfo } from '$lib/api/mcp';
 
 const api = vi.hoisted(() => ({
@@ -40,7 +40,6 @@ beforeEach(() => {
 	api.addProjectMcpServer.mockImplementation(async (_p, req) => ({ ...req, enabled: true }));
 	api.updateProjectMcpServer.mockImplementation(async (_p, name, req, scope) => ({ ...req, name, scope, enabled: true }));
 });
-afterEach(() => cleanup());
 
 async function mount(projectId = 'p1') {
 	const view = render(ProjectMcpTab, { props: { projectId } });

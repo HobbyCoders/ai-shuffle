@@ -16,7 +16,7 @@ import io
 from types import SimpleNamespace
 
 import pytest
-from fluid.tools.registry import ToolCtx, ToolRegistry
+from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry
 
 try:  # the real computer-use tools on fake displays; needs Pillow
     from tests.mcp.test_computer_use_tools import desktop  # noqa: F401
@@ -134,7 +134,6 @@ async def test_bridged_monitor_inline_result_carries_its_output_once(mock_db, mo
     import json
 
     from app.core import monitor_spawn
-    from fluid.tools.registry import ToolOutcome
 
     output = "collected 3 items\nPASSED-MARKER-42"
     text = monitor_spawn.monitor_inline_receipt_text("t-inline", 0, output)

@@ -16,14 +16,8 @@ import shutil
 
 import pytest
 
-from fluid.tools.builtins import register_builtins
-from fluid.tools.registry import ToolCtx, ToolRegistry
-
-
-def _registry() -> ToolRegistry:
-    registry = ToolRegistry()
-    register_builtins(registry)
-    return registry
+from fluid.tools.registry import ToolCtx
+from tests.unit.test_read_images import _registry
 
 
 # ── Edit ─────────────────────────────────────────────────────────────────

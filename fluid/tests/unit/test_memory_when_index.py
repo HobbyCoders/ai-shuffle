@@ -17,24 +17,14 @@ from fluid.codemode.facts import ALWAYS_CHARS, MAX_WHEN_CHARS, global_id
 from fluid.codemode.skills import ALWAYS_HEADING, INDEX_HEADING, SkillStore
 from fluid.tools.builtins.recall import handler as recall
 from fluid.tools.builtins.remember import handler as remember
-from fluid.tools.registry import ToolCtx
 from tests.fixtures.memory_doc import read_doc, write_doc
+from tests.unit.test_memory_act_rules import index_lines as body_lines
+from tests.unit.test_memory_replaces import ctx
 
 ROUTING = "Code work goes to GPT 6.1 Sol; reviews and frontend go to Opus."
 ROUTING_WHEN = "When choosing a model for a subagent"
 DEPLOY = "Deploy the hub before the site, from main only, and verify each live."
 DEPLOY_WHEN = "When deploying the hub or website"
-
-
-def ctx(store, project=None):
-    extra = {"memory_store": store, "recall_store": store}
-    if project:
-        extra["memory_project"] = project
-    return ToolCtx(extra=extra)
-
-
-def body_lines(section):
-    return [line for line in section.splitlines() if line.startswith("- [")]
 
 
 def missing(store):

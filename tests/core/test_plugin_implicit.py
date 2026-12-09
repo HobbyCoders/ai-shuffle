@@ -10,33 +10,14 @@ plugin so it appears in the Available tab, installs, and its skills surface as
 import json
 import os
 import subprocess
-import tempfile
 from pathlib import Path
 
 import pytest
 
-from app.core.plugin_models import PluginScope
+from app.core.plugin_models import AutoUpdateSettings, PluginScope
 from app.core.plugin_service import PluginService
 from app.core.plugin_updates import check_for_updates
-
-
-def _symlinks_supported() -> bool:
-    """Probe whether this process can create symlinks.
-
-    On Windows, os.symlink raises OSError (WinError 1314) unless Developer Mode
-    is on or the process is elevated. Detect the capability by actually trying to
-    create one in a throwaway temp dir so the symlink-dependent tests skip with a
-    clear reason on unprivileged runners instead of failing (issue #620).
-    """
-    try:
-        with tempfile.TemporaryDirectory() as d:
-            link = os.path.join(d, "probe_link")
-            os.symlink(os.path.join(d, "probe_target"), link)
-            os.remove(link)
-        return True
-    except (OSError, NotImplementedError, AttributeError):
-        return False
-
+from tests.core.helpers import symlinks_supported as _symlinks_supported
 
 _SYMLINKS_SUPPORTED = _symlinks_supported()
 _requires_symlinks = pytest.mark.skipif(
@@ -309,7 +290,6 @@ def test_a_project_install_from_a_missing_local_folder_is_not_a_permanent_miss(s
 
 def test_auto_update_leaves_alone_a_plugin_its_marketplace_stopped_listing(svc, monkeypatch):
     """Scheduled updates never retry a plugin the catalog no longer lists (the sync path's root cause)."""
-    from app.core.plugin_models import AutoUpdateSettings
 
     clone = _register_marketplace(svc, "community")
     (clone / "unslop" / ".claude-plugin").mkdir(parents=True)

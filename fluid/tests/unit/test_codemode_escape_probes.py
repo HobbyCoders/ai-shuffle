@@ -23,15 +23,12 @@ import pytest
 from fluid.codemode import SubprocessKernel
 from fluid.codemode.kernel import HostReply
 from fluid.codemode.subprocess_kernel import KernelConfig
+from tests.unit.test_codemode_kernel import _no_tools
 
 # The documented soft-boundary bypass: the real ``__import__`` via a pre-bound
 # stdlib module's builtins dict. The escapes all start here; the audit guard is
 # what must still hold once the cell has the real interpreter primitives.
 _REAL_IMPORT = "json.__builtins__['__import__']"
-
-
-async def _no_tools(name: str, kwargs: dict) -> HostReply:
-    return HostReply(error=f"no tools available in this kernel: {name}")
 
 
 class RecordingHost:

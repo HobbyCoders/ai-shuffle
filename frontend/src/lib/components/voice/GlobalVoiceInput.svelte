@@ -114,7 +114,6 @@
 	.transcript { max-height: 150px; overflow-y: auto; overflow-wrap: anywhere; margin: 12px 0 0; padding-top: 12px; border-top: 1px solid var(--border); font-size: 14px; line-height: 1.5; }
 	progress { width: 100%; height: 4px; margin-top: 8px; accent-color: var(--primary); }
 	.status :global(.spinner) { animation: spin 1s linear infinite; }
-	@keyframes spin { to { transform: rotate(360deg); } }
 	@media (prefers-reduced-motion: reduce) {
 		.status :global(.spinner) { animation: none; }
 		.waveform span { transition: none; }

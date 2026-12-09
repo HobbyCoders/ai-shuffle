@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, List, Optional
 
 import pytest
-from fluid.messages.content import Message, Text
+from fluid.messages.content import Image, Message, Text
 from fluid.store.base import MemoryStore, SessionNode
 
 import app.core.provider.harness_adapter as ha
@@ -503,7 +503,6 @@ async def test_a_missed_native_turn_repeating_an_earlier_prompt_is_reseeded(monk
 
 @pytest.mark.asyncio
 async def test_stale_interrupt_handle_reseeds_native_image_turn_once(mock_db, monkeypatch, tmp_path):
-    from fluid.messages.content import Image
     from app.core.provider.fluid_pg_store import PgFluidStore
 
     marker = "[Request interrupted by user]"

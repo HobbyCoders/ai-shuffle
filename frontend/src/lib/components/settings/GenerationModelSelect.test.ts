@@ -1,13 +1,11 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 
 const get = vi.hoisted(() => vi.fn());
 vi.mock('$lib/api/client', () => ({ api: { get } }));
 import { hydrateModelRegistry } from '$lib/constants/models';
 import GenerationModelSelect from './GenerationModelSelect.svelte';
-
-afterEach(cleanup);
 
 function payload(auth: string | null = 'api') {
 	return {

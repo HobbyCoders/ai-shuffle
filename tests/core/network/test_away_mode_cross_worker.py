@@ -17,7 +17,7 @@ from app.db import network as store
 from app.db.base import get_db
 from app.network import engine, policy
 from tests.api.helpers import fake_request
-from tests.core.network.harness import converge, join
+from tests.core.network.harness import _ACTIVE, converge, join
 from tests.core.network.test_remote_session_api_owner import _serve
 
 SESSION = "s-away-remote"
@@ -144,7 +144,6 @@ async def test_global_away_reaches_an_offline_worker_and_releases_its_local_card
     from app.core.global_events import global_events
     from app.db import interactions
     from app.network import startup
-    from tests.core.network.harness import _ACTIVE
 
     assert policy.is_shared_setting_key("global_away_mode")
     viewer, owner = _network(workers)

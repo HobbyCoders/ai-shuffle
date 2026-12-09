@@ -16,7 +16,15 @@ from datetime import datetime
 from unittest.mock import AsyncMock, patch
 
 from app.core.user_question_handler import (
-    UserQuestionHandler
+    DISMISS_MESSAGE,
+    DISMISSED_KEY,
+    SKIP_ANSWER_TEXT,
+    SKIPPED_KEY,
+    UserQuestionHandler,
+    build_answer_envelope,
+    fluid_answer_from_envelope,
+    questions_from_tool_input,
+    resolve_answer_envelope,
 )
 
 
@@ -760,23 +768,11 @@ class TestDismissAndSkipEnvelope:
     """
 
     def test_plain_answers_pass_through_untouched(self):
-        from app.core.user_question_handler import (
-            build_answer_envelope,
-            resolve_answer_envelope,
-        )
-
         envelope = build_answer_envelope({"Which db?": "Postgres"})
         assert envelope == {"Which db?": "Postgres"}
         assert resolve_answer_envelope(envelope) == {"Which db?": "Postgres"}
 
     def test_dismiss_envelope_ignores_any_answers(self):
-        from app.core.user_question_handler import (
-            DISMISSED_KEY,
-            DISMISS_MESSAGE,
-            build_answer_envelope,
-            resolve_answer_envelope,
-        )
-
         envelope = build_answer_envelope({"Which db?": "Postgres"}, dismissed=True)
         assert envelope == {DISMISSED_KEY: True}
 
@@ -786,12 +782,6 @@ class TestDismissAndSkipEnvelope:
 
 
     def test_all_questions_skipped_still_produces_answers(self):
-        from app.core.user_question_handler import (
-            SKIP_ANSWER_TEXT,
-            build_answer_envelope,
-            resolve_answer_envelope,
-        )
-
         resolved = resolve_answer_envelope(
             build_answer_envelope({}, skipped=["Q1", "Q2"])
         )
@@ -799,12 +789,6 @@ class TestDismissAndSkipEnvelope:
 
     def test_client_supplied_marker_keys_are_stripped(self):
         """A forged marker in the answers map must not fake a dismissal."""
-        from app.core.user_question_handler import (
-            DISMISSED_KEY,
-            SKIPPED_KEY,
-            build_answer_envelope,
-            resolve_answer_envelope,
-        )
 
         envelope = build_answer_envelope(
             {DISMISSED_KEY: True, SKIPPED_KEY: ["x"], "Real?": "yes"}
@@ -818,7 +802,6 @@ class TestDismissAndSkipEnvelope:
         """A dismissal answers the pending interaction and comes back out of
         request_answers carrying the dismiss marker, which query_engine turns
         into a denied tool call."""
-        from app.core.user_question_handler import DISMISSED_KEY, DISMISS_MESSAGE
 
         handler = UserQuestionHandler()
         mock_broadcast = AsyncMock(return_value=True)
@@ -843,7 +826,6 @@ class TestDismissAndSkipEnvelope:
     @pytest.mark.asyncio
     async def test_respond_with_partial_skips_round_trips(self):
         """Skipping some questions while answering others submits cleanly."""
-        from app.core.user_question_handler import SKIP_ANSWER_TEXT
 
         handler = UserQuestionHandler()
         mock_broadcast = AsyncMock(return_value=True)
@@ -880,14 +862,10 @@ class TestFluidQuestionShape:
     """SDK vs fluid QuestionRequest input → UserQuestion payload + answer string."""
 
     def test_sdk_questions_pass_through(self):
-        from app.core.user_question_handler import questions_from_tool_input
-
         qs = [{"question": "Pick?", "header": "H", "options": []}]
         assert questions_from_tool_input({"questions": qs}) == qs
 
     def test_fluid_batch_preserves_questions_and_selectable_options(self):
-        from app.core.user_question_handler import questions_from_tool_input
-
         questions = [
             {"question": "Color?", "options": [{"label": "Blue"}, {"label": "Red"}]},
             {"question": "Extras?", "multiSelect": True,
@@ -901,26 +879,18 @@ class TestFluidQuestionShape:
 
 
     def test_stop_planning_message_replaces_short_schema_question(self):
-        from app.core.user_question_handler import questions_from_tool_input
-
         schema = {"question": "Approve this plan and leave plan mode?", "header": "Plan"}
         message = "# Do the thing\n\nApprove this plan and leave plan mode?"
         out = questions_from_tool_input({"question": message, "schema": schema})
         assert out[0]["question"] == message
 
     def test_fluid_answer_takes_first_label(self):
-        from app.core.user_question_handler import fluid_answer_from_envelope
-
         assert fluid_answer_from_envelope({"Approve this?": "Approve"}) == "Approve"
 
     def test_fluid_answer_joins_multiselect(self):
-        from app.core.user_question_handler import fluid_answer_from_envelope
-
         assert fluid_answer_from_envelope({"Pick": ["A", "B"]}) == "A, B"
 
     def test_fluid_answer_dismiss_is_empty(self):
-        from app.core.user_question_handler import DISMISSED_KEY, fluid_answer_from_envelope
-
         assert fluid_answer_from_envelope({DISMISSED_KEY: True}) == ""
 
 

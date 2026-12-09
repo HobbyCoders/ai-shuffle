@@ -3,8 +3,8 @@
  * mounted when the page moves to another no-project chat, so that move must
  * close the sheet and drop its pick and error text.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/svelte';
 
 const mocks = vi.hoisted(() => ({
 	attachProject: vi.fn(),
@@ -58,7 +58,6 @@ beforeEach(() => {
 	mocks.attachProject.mockReset();
 	mocks.session.set(chat('chat-a'));
 });
-afterEach(() => cleanup());
 
 describe('NoProjectPill', () => {
 	it('closes the sheet, pick and all, when the page moves to another chat', async () => {

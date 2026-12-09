@@ -2,7 +2,7 @@
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fluid.events.ops import AgentMessage
@@ -38,7 +38,6 @@ def worker(runtime, owner, worker_id, name="Helper", roster_name=None):
 
 
 async def test_actual_admission_preserves_archive_restore_note(runtime, monkeypatch):
-    from unittest.mock import Mock
     from app.core import provider_agent, worker_checkout, worktree_reclaim
     from app.db import database, sessions
 

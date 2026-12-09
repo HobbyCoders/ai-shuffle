@@ -37,7 +37,7 @@ def test_window_rejects_junk_and_marks_rollover() -> None:
         {"utilization": 30, "resets_at": time.time() - 5, "observed_at": 1_700_000_000},
         source="s", remaining_input=False,
     )
-    assert rolled["rolled_over"] is True and rolled["remaining_percent"] == 100.0
+    assert rolled["rolled_over"] is True and rolled["left_percent"] == 100.0
     assert rolled["type"] == "unknown" and rolled["observed_at"] == 1_700_000_000
 
 
@@ -61,7 +61,7 @@ def test_payload_accepts_model_objects_and_rejects_non_dicts() -> None:
     result = _payload(Snapshot())
     assert result["claude_available"] is True  # an account reported availability
     # Claude windows report REMAINING in "utilization" (remaining_input=True).
-    assert result["accounts"][0]["windows"][0]["remaining_percent"] == 10.0
+    assert result["accounts"][0]["windows"][0]["left_percent"] == 10.0
     with pytest.raises(TypeError):
         _payload(["not", "a", "dict"])
 

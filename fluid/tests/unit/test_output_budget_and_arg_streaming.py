@@ -27,6 +27,7 @@ from fluid.providers.openrouter.serialize import build_request_body as openroute
 from fluid.store.base import MemoryStore
 from tests.unit.test_tool_loop import _text
 from tests.unit.test_r7_stream_guards import _write_registry
+from tests.unit.test_code_mode_tool_filter import _IdleProvider as _Idle
 
 
 def _request(**kwargs) -> ProviderRequest:
@@ -82,14 +83,6 @@ def test_a_dropped_connection_gets_no_budget_advice() -> None:
 
 
 # ── streaming: arguments are visible as they are written ─────────────────
-
-
-class _Idle:
-    name = "anthropic"
-    caps = ProviderCaps()
-
-    async def stream(self, request: ProviderRequest) -> AsyncIterator[StreamChunk]:
-        yield StreamChunk("message_stop", {})
 
 
 class _ScriptedProvider:

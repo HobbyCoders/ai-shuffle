@@ -14,6 +14,7 @@ import pytest
 from app.core.task_registry import SERVER_SHUTDOWN_REASON, SERVER_SHUTDOWN_SUMMARY
 from app.db import background_tasks, database
 from tests.core import test_native_scripted_provider_app as native_fixture
+from tests.core.helpers import user_text as _user_text
 from tests.core.test_native_scripted_provider_app import (  # noqa: F401 — fixtures
     Messages,
     NativeRun,
@@ -47,13 +48,6 @@ def _stopped_by_shutdown(session_id, task_id, **kw):
     _task(session_id, task_id, "running", **kw)
     _task(session_id, task_id, "killed", reason=SERVER_SHUTDOWN_REASON,
           summary=SERVER_SHUTDOWN_SUMMARY, **kw)
-
-
-def _user_text(message: dict) -> str:
-    content = message.get("content")
-    if isinstance(content, str):
-        return content
-    return "".join(block.get("text", "") for block in content or [] if isinstance(block, dict))
 
 
 @pytest.mark.asyncio

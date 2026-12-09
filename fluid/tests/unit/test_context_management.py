@@ -17,11 +17,7 @@ from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import MemoryStore, SessionNode
 from fluid.tools.builtins.note import handler as note_handler
 from fluid.tools.registry import ToolCtx
-
-
-def _node(nid: str, role: str, blocks: list) -> SessionNode:
-    return SessionNode(node_id=nid, parent_id=None,
-                       message=Message(role=role, content=blocks))
+from tests.unit.test_arg_elision import _node
 
 
 def _result_node(nid: str, tuid: str, chars: int, *, is_error: bool = False) -> SessionNode:

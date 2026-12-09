@@ -1,7 +1,7 @@
 """Delegated stores persist full history without retaining a second transcript."""
 import pytest
 
-from app.core.provider.fluid_pg_store import PgFluidStore
+from app.core.provider.fluid_pg_store import MEMORY_PATH_BYTES, PgFluidStore
 from fluid.messages.content import Message, Text
 from fluid.store.base import SessionNode
 
@@ -70,7 +70,6 @@ async def test_memory_projection_is_small_restores_and_follows_rewinds(mock_db, 
 @pytest.mark.asyncio
 async def test_memory_projection_overflow_is_conservative_and_recovers(mock_db):
     from app.core import memory_reminder as mr
-    from app.core.provider.fluid_pg_store import MEMORY_PATH_BYTES
     store = PgFluidStore(cache_nodes=False)
     await store.create_session("overflow")
     huge = mr.wrap("# Memory\n- [m1 r1; session] " + "x" * MEMORY_PATH_BYTES)
