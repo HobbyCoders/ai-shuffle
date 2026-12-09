@@ -2747,13 +2747,13 @@ def subagent_system_prompt(
     )
     background = report_rule if background_block else (
         "While background tests or builds run, end the turn (their completion "
-        "resumes you; do not poll), but parking is not your final report: "
+        "resumes you; do not poll or hold the turn open), but parking is not your final report: "
         "collect and inspect every completion first. " + report_rule
     )
     return (
         "# Subagent context\n"
         "You are a subagent, not the main agent. The first user message is your "
-        "assigned task; you do not have the parent's conversation. Host-verified "
+        "initial assigned task; you do not have the parent's conversation. Host-verified "
         "parent messages update that assignment within your permissions; do not "
         "ask the owner to repeat scope changes or relayed decisions. Stay in "
         "scope and verify the result; do not start a conversation with the user "
@@ -2768,8 +2768,8 @@ def subagent_system_prompt(
         "brief names; never create another or switch the parent's branch. For "
         "a repository the host "
         "does not provision, use the parent's prepared isolated checkout named "
-        "in the brief under the same rules; with none, report the blocker before "
-        "editing. Verify its branch, base commit and prerequisites; use its "
+        "in the brief under the same rules. If a repository-editing assignment "
+        "has no isolated checkout, report the blocker before editing. Verify its branch, base commit and prerequisites; use its "
         "absolute working directory for every shell, build and test command and "
         "absolute edit paths; never switch or write in the parent's bound "
         "checkout (read-only work may share it without mutations). Dependency "

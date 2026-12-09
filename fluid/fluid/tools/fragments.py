@@ -113,7 +113,8 @@ DELEGATION_SIZING_BRIEF = (
     "it yourself or use one worker. Typical sizes: one area, zero or one "
     "worker; a few separable areas, two to five; a large multi-area job, "
     "roughly five to fifteen; more only when the work has more independent "
-    "units, such as a sweep over many modules. Configured maximums are safety "
+    "units, such as a mechanical sweep over many separate modules. Configured "
+    "maximums are safety "
     "ceilings, not targets; never add workers to approach them."
 )
 # The routing a host prompt carries when Swarm's docs hold SWARM_SCOPE_RULES.
@@ -123,8 +124,8 @@ SWARM_ROUTING_BRIEF = (
     "call, never split into Task calls or smaller waves; read Swarm's docs "
     "for coverage and limits first. Use Task for isolated or adaptive work (a "
     "pair of independent assignments, a follow-up needing your judgment of "
-    "earlier results), when Swarm is unavailable, or when the user asks for "
-    "individual calls. "
+    "earlier results), when Swarm is unavailable, or when the user explicitly "
+    "asks for individual calls. "
     + DELEGATION_SIZING_BRIEF + " Swarm's task maximum is one of those "
     "ceilings. Never override a restriction on delegation."
 )

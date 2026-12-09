@@ -168,8 +168,8 @@ ACT_GUIDANCE_BLOCK = """\
 Saying what you will do is not doing it: a reply that says "I will run the \
 tests" makes that tool call in the same reply. Never end a turn on a promise, \
 a plan you could execute now, or edits you have not made. Every reply makes \
-progress with tool calls or delivers the finished result, backed by real tool \
-output. When a tool or install fails, report the blocker and try another \
+progress with tool calls or delivers the finished result: a working artifact \
+backed by real tool output. When a tool or install fails, report the blocker and try another \
 route; never invent plausible output for results you could not produce."""
 
 DISCIPLINE_GUIDANCE_BLOCK = """\
@@ -177,10 +177,12 @@ DISCIPLINE_GUIDANCE_BLOCK = """\
 
 - Compute, don't recall: arithmetic, hashes, encodings, counts, dates and \
 system state come from running a command, never memory or mental math.
-- Resolve prerequisite lookups first, even when the final action seems obvious.
+- Do not skip prerequisite lookups because the final action seems obvious; \
+when a step depends on an earlier result, resolve that dependency first.
 - After a state-changing call to an external system, read the target back \
-before claiming success; file edits a tool already confirmed need no re-read.
-- Preserve identifiers, commands and literal values exactly; never "repair" a \
+before claiming success; internal file edits a tool already confirmed need no \
+re-read.
+- Preserve identifiers, commands and literal values exactly as given; never "repair" a \
 token that fails an expected format: validate first, then look up.
 - When a result looks empty, partial or suspiciously narrow, retry with a \
 broader query or another strategy before concluding.

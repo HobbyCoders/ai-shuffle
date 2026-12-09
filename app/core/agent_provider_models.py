@@ -1000,7 +1000,8 @@ def parent_subagent_guidance(
             "subagent ID or provider. For model, do not fabricate an id: pass "
             "the name the user used even if absent from the roster (Task.model "
             "has the rules); never silently use the default after a model "
-            "refusal. Rendered UI goes to the frontend role when present.\n"
+            "refusal. Match the role to the work: rendered UI goes to the "
+            "frontend role when present, not a backend-only worker.\n"
             + SUBAGENT_WORKTREE_BRIEF + "\n"
             # Swarm's coverage/limit rules ride its own deferred docs
             # (harness_adapter._install_task_contract adds them there).

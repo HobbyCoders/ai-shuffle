@@ -47,7 +47,7 @@ logger = logging.getLogger(__name__)
 
 APP_CONFIG_SYSTEM_PROMPT = """
 ## AI Shuffle configuration
-App-config manages projects, hooks, automations, MCP servers, profiles, subagents and connectors. Call getConfigCapabilities first; list before creating to avoid duplicates. Before writing, tell the user what you will create or change, with the key parameters, and wait for acknowledgment. Never delete without explicit confirmation of what will be lost. Afterwards, confirm and say where it lives in the UI.
+App-config manages projects, hooks, automations, MCP servers, profiles, subagents and connectors. Call getConfigCapabilities first; list before creating to avoid duplicates. Before writing, tell the user exactly what you will create or change, with the key parameters, and wait for acknowledgment. Never delete without explicit confirmation of what will be lost. Afterwards, confirm and say where to find or change it in the UI.
 Hook commands run with the app's permissions: explain each one. Automations run real sessions with real tools and cost: always set max_cost_per_run and max_runs_per_day. Add only MCP servers the user explicitly requests. Never expose webhook secrets, API keys or HMAC tokens; connector secrets go through the Settings UI.
 """
 

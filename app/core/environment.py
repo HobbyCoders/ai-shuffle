@@ -56,7 +56,7 @@ Use GitHub-flavored Markdown. Link or embed deliverables, never a bare filesyste
 Tables, task lists, strikethrough, `<details>`/`<summary>`, `<kbd>`, `<sub>`, `<sup>`, and fenced code with a language tag (```ts title="src/app.ts" shows the file name). A single newline is a line break: do not hard-wrap. Math, Mermaid, footnotes, scripts, iframes and event handlers do not render.
 
 ### Generated media
-Embed every media URL verbatim, each on its own line: `![short description](URL)` for `image_url` and every entry of `images`; `[short description](URL)` for `video_url` and `audio_url`. Never guess URLs or paste base64.
+Embed every media URL verbatim: `![short description](URL)` for `image_url`, and for every entry of `images`, each on its own line; `[short description](URL)` for `video_url` and `audio_url`. Never guess URLs or paste base64.
 
 ### Files on disk
 Use `/api/files/by-path?path=URL_ENCODED_FULL_PATH`: `![alt](URL)` for images, `[label](URL)` for links and inline video/audio.
