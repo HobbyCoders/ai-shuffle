@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.core.generation_resolver import RunContext, UNKNOWN_PRICE
+from app.core.generation_resolver import RunContext, UNKNOWN_PRICE, Candidate
 from app.mcp import ai_tools_sdk as sdk
 from app.services.generation_sources import Sources
 from tests.core.test_generation_resolver import candidate, FakeBackend
@@ -358,7 +358,6 @@ async def test_unresolved_legacy_plan_model_is_not_a_handler_bypass(
 
 
 async def test_old_peer_does_not_make_a_named_request_ambiguous(monkeypatch):
-    from app.core.generation_resolver import Candidate
     here = candidate(model="fal-ai/x")
     old = Candidate("unavailable", "dev-old", "dev-old", "fal-ai/x", "image", False, available=False, reason="Update that worker")
     tools, backend, legacy = lane_tools(monkeypatch, [here, old], INTERACTIVE, names=())

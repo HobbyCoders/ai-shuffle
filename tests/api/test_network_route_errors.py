@@ -1,6 +1,6 @@
 """Status codes of /api/v1/network routes on a worker that is not (fully) in a network."""
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from app.api import network as network_api
@@ -48,7 +48,6 @@ def test_unlinked_and_unenrolled_worker_route_errors(workers, client):  # noqa: 
         assert client.patch("/api/v1/network/members/dev_x", json={"name": "N"}).status_code == 404
 
 def test_abandon_transfer_requires_owner_admin(client, monkeypatch):
-    from fastapi import HTTPException
     from unittest.mock import Mock
     from app.network import handoff
 

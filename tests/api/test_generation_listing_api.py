@@ -306,7 +306,6 @@ def test_fal_availability_does_not_hang_on_one_models_schema(client):
 
 
 def _edit_schema(endpoint, *fields, required=()):
-    from app.services.fal_schema import ModelSchema
     props = {f.name: ({"type": "array", "items": {"type": "string"}, **({"minItems": f.minimum} if f.minimum else {})}
                       if f.type == "array" else {"type": f.type}) for f in fields}
     return ModelSchema(endpoint, [ParamField("prompt", is_primary_text=True, required=True), *fields], "prompt",

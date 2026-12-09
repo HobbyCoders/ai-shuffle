@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request, WebSocketException
 from fastapi.testclient import TestClient
 
 from app.api import auth, mobile, mobile_hub, settings as settings_api
@@ -623,7 +623,6 @@ def test_matching_query_and_json_native_purpose_is_compatible(owner_app, monkeyp
 
 @pytest.mark.asyncio
 async def test_hub_outage_preserves_saved_websocket_login(owner_app, monkeypatch):
-    from fastapi import WebSocketException
     from app.api.ws_auth import authenticate_websocket
     call = bind_and_enroll(monkeypatch)
     _, token = web_session(owner_app)
@@ -640,7 +639,6 @@ async def test_hub_outage_preserves_saved_websocket_login(owner_app, monkeypatch
 @pytest.mark.parametrize('error', [RuntimeError('dependency failed'), TimeoutError('dependency timed out')])
 async def test_websocket_dependency_failure_retries_same_saved_login(owner_app, monkeypatch, stage, error):
     from types import SimpleNamespace
-    from fastapi import WebSocketException
     from app.api import ws_auth
     bind_and_enroll(monkeypatch)
     _, token = web_session(owner_app)

@@ -319,8 +319,6 @@ def test_handoff_producer_searches_after_durable_catchup(
 def test_interrupted_legacy_promotion_rolls_back_with_its_index_changes(
     legacy_pending: None, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from contextlib import contextmanager
-
     finish_migration()
     sid = "history-legacy-rollback"
     with base.get_db() as conn:

@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from app.db import database
-from app.db.session_archive_migration import canonical_session
+from app.db.session_archive_migration import canonical_session, migrate
 
 
 def test_legacy_projection_is_pure():
@@ -138,7 +138,6 @@ print("REAL_POSTGRES_BOOT: 1000 converted, timestamps retained, no deletions, se
 
 def test_boot_migration_ends_a_snooze_on_a_legacy_archived_row(mock_db):
     from app.db.base import get_db
-    from app.db.session_archive_migration import migrate
     database.create_session("legacy-dozing", "default", is_active=False)
     with get_db() as conn:
         cur = conn.cursor()

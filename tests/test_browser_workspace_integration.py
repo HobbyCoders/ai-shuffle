@@ -18,7 +18,7 @@ import httpx
 import pytest
 import uvicorn
 import websockets
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import HTMLResponse
 
 
@@ -218,7 +218,6 @@ async def test_real_mcp_and_two_viewers_share_tabs_control_and_viewport(
     app.dependency_overrides[panel.require_auth] = lambda: auth
 
     async def require_fixture_session(request, sid):
-        from fastapi import HTTPException
         if sid != session_id:
             raise HTTPException(403)
         return {"id": sid}

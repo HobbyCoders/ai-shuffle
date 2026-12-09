@@ -32,7 +32,7 @@ Tests cover:
 import logging
 import pytest
 from datetime import datetime, timedelta, timezone
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 
 from app.db import database as db
 
@@ -416,8 +416,6 @@ class TestSearchSessionsSql:
         return col.rsplit(".", 1)[-1].strip()
 
     def _captured_search_sql(self) -> str:
-        from unittest.mock import MagicMock
-
         captured = []
         cursor = MagicMock()
         cursor.fetchall.return_value = []
@@ -450,8 +448,6 @@ class TestSearchSessionsSql:
         """API-user / project scoping must survive the CTE rework: with filters
         supplied, the outer WHERE still appends the scoping predicates and the
         per-install isolation clause is threaded through each CTE unchanged."""
-        from unittest.mock import MagicMock
-
         captured = []
         cursor = MagicMock()
         cursor.fetchall.return_value = []

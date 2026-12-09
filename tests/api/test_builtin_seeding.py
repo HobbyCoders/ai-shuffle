@@ -302,8 +302,6 @@ _OWNER_SETTINGS = {
 
 
 def _old_gp_prompt() -> str:
-    from app.core.agent_templates import GENERAL_PURPOSE_PROMPT
-
     start = GENERAL_PURPOSE_PROMPT.index("Scope:\n") + len("Scope:\n")
     end = GENERAL_PURPOSE_PROMPT.index("\n\nHow to work:")
     return GENERAL_PURPOSE_PROMPT[:start] + _OLD_GP_SCOPE + GENERAL_PURPOSE_PROMPT[end:]

@@ -16,7 +16,7 @@ response are load-bearing and neither was before this lane existed:
 from pathlib import Path
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from app.core.session_modes import CHAT_UPLOADS_DIRNAME, chat_mode_read_permitted
@@ -163,7 +163,6 @@ def test_upload_does_not_overwrite_a_hardlinked_destination(workspace_client, pr
 
 def test_project_upload_rejects_sibling_project_traversal(workspace_client):
     from app.api.projects import _perform_project_upload
-    from fastapi import HTTPException
     _, workspace = workspace_client
     project = workspace / "project"
     project.mkdir()

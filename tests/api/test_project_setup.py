@@ -23,7 +23,13 @@ from app.api import project_workers
 from app.api.auth import require_admin, require_auth
 from app.core import git_ops_runner, project_setup
 from app.core.config import settings
-from app.core.project_links import auto_link_group_id
+from app.core.project_links import (
+    auto_link_group_id,
+    record_project_remote,
+    backfill_project_remotes,
+    legacy_link_group_id,
+    LINK_LOCKED_KEY,
+)
 from app.db import checkouts as checkouts_db
 from app.db import database, git_ops as git_ops_db, projects_v2
 from app.db import project_setup as setup_db
@@ -740,8 +746,6 @@ def test_the_remote_is_stored_on_the_replicated_identity_and_outlives_every_copy
 
 
 def test_record_remote_fills_gaps_and_never_flaps_between_spellings(mock_db):
-    from app.core.project_links import record_project_remote
-
     url = "https://github.com/Acme/Repo.git"
     origin = auto_link_group_id(url)
     row = projects_v2.upsert_project(origin, name="Repo")
@@ -766,8 +770,6 @@ def test_record_remote_fills_gaps_and_never_flaps_between_spellings(mock_db):
 
 
 def test_backfill_stores_remotes_known_before_this_existed(mock_db, test_db):
-    from app.core.project_links import backfill_project_remotes
-
     remote = "https://github.com/acme/old.git"
     pv2 = _peer_project(test_db, "old", "Old", remote=remote, instance=ME)
     assert projects_v2.stored_remote(projects_v2.get_project_v2(pv2["id"])) == (None, None)
@@ -1519,8 +1521,6 @@ _HTTPS = "https://github.com/example-org/demo.git"
 
 def _legacy_id(url: str) -> str:
     """The identity a worker from before this change derived from ``url``."""
-    from app.core.project_links import legacy_link_group_id
-
     return legacy_link_group_id(url)
 
 
@@ -1720,7 +1720,6 @@ def test_the_overview_never_returns_a_password_git_reads_but_a_url_parser_does_n
 
 def test_an_ssh_checkout_stays_put_when_an_older_ssh_project_arrives_late_and_moved(client, ws, test_db):
     from app.core import project_remote
-    from app.core.project_links import LINK_LOCKED_KEY
 
     # Offline, this upgraded worker added the repository over SSH: the one identity.
     _here, mine = _legacy_project_here(ws, origin=auto_link_group_id(_SSH))

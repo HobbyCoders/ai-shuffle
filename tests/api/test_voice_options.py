@@ -5,7 +5,7 @@ import pytest
 from unittest.mock import AsyncMock
 from app.core import voice_bridge
 from app.db import database as db
-from app.core.voice_options import realtime_session_options
+from app.core.voice_options import realtime_session_options, effective_options, validate_options
 from app.core.voice_stream import live_session_config
 from app.core.voice_models import session_config
 from tests.api.test_voice_api import (
@@ -111,7 +111,6 @@ def test_stale_editor_is_rejected(authenticated_client, mock_db):
 def test_a_retired_opening_is_dropped_from_old_settings_and_bindings(authenticated_client, mock_db):
     """The user-set greeting moved into the voice prompt. Saved settings and
     call bindings that still carry it load as before, keeping their prompts."""
-    from app.core.voice_options import effective_options, validate_options
     c = authenticated_client
     _make_provider()
     _enable_voice(voice_model="gpt-live-1")

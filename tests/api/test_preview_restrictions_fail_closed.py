@@ -17,7 +17,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from fastapi import Depends, FastAPI, Request, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Request, WebSocketDisconnect, HTTPException
 from fastapi.testclient import TestClient
 
 from app.api import (
@@ -304,8 +304,6 @@ async def _peer_message(request):
 
 
 def preview_access_refused():
-    from fastapi import HTTPException
-
     return HTTPException(403, "restricted")
 
 

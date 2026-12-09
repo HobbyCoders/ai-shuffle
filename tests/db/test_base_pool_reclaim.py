@@ -186,7 +186,6 @@ def test_event_admission_timeout_never_borrows_a_connection(
 
 @pytest.mark.parametrize("reserved, succeeds", [(0, False), (2, True)])
 def test_concurrent_holders_cannot_starve_renewal(retaining_pool, monkeypatch, reserved, succeeds):
-    from concurrent.futures import ThreadPoolExecutor
     from app.db import runs, turns
 
     pool, _ = retaining_pool
@@ -443,8 +442,6 @@ def test_retaining_pool_rolls_back_before_reuse(retaining_pool, status):
 
 
 def test_retaining_pool_serializes_concurrent_returns(retaining_pool):
-    from concurrent.futures import ThreadPoolExecutor
-
     pool, created = retaining_pool
     for _ in range(3):
         burst = [pool.getconn() for _ in range(8)]
