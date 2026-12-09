@@ -1,10 +1,7 @@
 """Every backend dependency and every chosen shard's receipt is mandatory; only a PR may choose fewer."""
-from pathlib import Path
 
 import pytest
 from scripts.ci.backend_gate import SHARD_WORKERS, check_gate
-
-ROOT = Path(__file__).resolve().parents[2]
 
 
 JOBS = ("backend-select", "backend-shard", "backend-contracts", "backend-security", "backend-postgres")

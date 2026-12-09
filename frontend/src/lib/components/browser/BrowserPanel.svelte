@@ -1753,11 +1753,6 @@
 	.empty-state :global(.spin) {
 		animation: spin 1s linear infinite;
 	}
-	@keyframes spin {
-		to {
-			transform: rotate(360deg);
-		}
-	}
 
 	/* ── Persistent shared-control note ─────────────────────────────────── */
 	.panel-note {

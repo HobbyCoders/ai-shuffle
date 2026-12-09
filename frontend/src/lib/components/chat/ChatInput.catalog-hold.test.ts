@@ -1,28 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import '$lib/test-stubs/composer-fetch';
 import ChatInput from './ChatInput.svelte';
 import { activeSession } from '$lib/stores/active-session';
 import { appData } from '$lib/stores/app-data.svelte';
 import { auth } from '$lib/stores/auth.svelte';
 import { notifications } from '$lib/stores/notifications';
 import '$lib/test-stubs/composer-dom';
+import '$lib/test-stubs/composer-range';
 
 // #1636 review: a new chat's remembered project and branch resolve against the
 // project catalog. A send before it answers is held with the text in place,
 // then goes out once the catalog has finished the composer, or asks.
-vi.hoisted(() => {
-	vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
-		const url = String(input);
-		const data = url.includes('/auth/status')
-			? { authenticated: true, has_any_credential: true, onboarding_complete: true }
-			: url.includes('/commands') ? { commands: [] } : [];
-		return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
-	}));
-});
-Object.defineProperties(Range.prototype, {
-	getClientRects: { configurable: true, value: () => [] },
-	getBoundingClientRect: { configurable: true, value: () => new DOMRect() }
-});
 
 const TEXT = 'held until the projects load';
 let sends: MockInstance;

@@ -1,4 +1,4 @@
-import { assert, generateKeyPairSync, createHash, sign, execFileSync, fs, os, path, createRequire, vm, fileURLToPath, test, afterRename, require, SourceUpdates, RestorePointError, InstallerRequiredError, verifySourceManifest, treeDigest, requiredLauncher, startLauncher, buildEnvironment, removeSourceDirectory, extractor, repoScripts, publishedTree, LegacyUpdates, OldUpdates, A, B, C, E, KEY, fixture, installedLauncher, rollbackFixture, oldLauncherUpdate, legacyRetriedState, migratedPair, legacyFailedPair, stagedOver } from './helpers/source-updates-fixture.mjs';
+import { assert, generateKeyPairSync, sign, fs, os, path, vm, test, require, verifySourceManifest, requiredLauncher, startLauncher, buildEnvironment, removeSourceDirectory, OldUpdates, A, B, C, KEY, fixture, installedLauncher, rollbackFixture, oldLauncherUpdate, migratedPair} from './helpers/source-updates-fixture.mjs';
 
 test('missing retried B plus corrupted state never delegates to remaining A, including marker-less legacy installs',async t=>{
  for(const legacy of [false,true])for(const text of ['[]','{','{"active":17}','{"schemaVersion":999}']){

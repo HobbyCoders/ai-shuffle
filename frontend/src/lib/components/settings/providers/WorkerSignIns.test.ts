@@ -3,8 +3,8 @@
  * Claude subscription or Antigravity sign-in, and a sign-in run on that worker
  * from here (only the link and the pasted code travel).
  */
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { beforeEach, expect, it, vi } from 'vitest';
 import type { WorkerSignIns as Worker } from '$lib/api/worker-sign-ins';
 
 const mocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), delete: vi.fn() }));
@@ -36,7 +36,6 @@ beforeEach(() => {
 	workers = [];
 	mocks.get.mockImplementation(async () => ({ workers }));
 });
-afterEach(() => cleanup());
 
 it('stays hidden when this is the only worker', async () => {
 	workers = [worker('me', 'This PC', { is_self: true })];

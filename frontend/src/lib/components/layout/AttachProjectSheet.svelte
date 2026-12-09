@@ -19,6 +19,7 @@
 	import { attachRefusals, beginAttach } from '$lib/stores/session/attach-refusals';
 	import { notify } from '$lib/stores/notifications';
 	import { focusTrap } from '$lib/components/ui/focus-trap';
+	import { portal } from '$lib/components/ui/portal';
 	import {
 		canStartSheetDrag,
 		moveSheetDrag,
@@ -251,11 +252,6 @@
 		if (attaching) return;
 		picked = pickable[next].id;
 		rowRefs[picked]?.focus();
-	}
-
-	function portal(node: HTMLElement) {
-		document.body.appendChild(node);
-		return { destroy() { node.remove(); } };
 	}
 
 	function onKeydown(e: KeyboardEvent) {
@@ -559,7 +555,6 @@
 	@keyframes fade-in { from { opacity: 0; } }
 	@keyframes sheet-in { from { opacity: 0; transform: translateY(10px) scale(0.98); } }
 	@keyframes chip-in { from { opacity: 0; transform: translateY(4px); } }
-	@keyframes spin { to { transform: rotate(360deg); } }
 
 	@media (prefers-reduced-motion: reduce) {
 		.attach-scrim, .attach-sheet, .gains li { animation: none; }

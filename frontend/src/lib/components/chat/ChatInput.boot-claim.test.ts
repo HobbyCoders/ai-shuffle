@@ -1,6 +1,7 @@
 /** A boot send is not navigation: keep ChatInput's existing epoch guards intact. */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/svelte';
+import '$lib/test-stubs/composer-fetch';
 import ChatInput from './ChatInput.svelte';
 import { activeSession } from '$lib/stores/active-session';
 import { appData } from '$lib/stores/app-data.svelte';
@@ -10,20 +11,8 @@ import { composerPreferences } from '$lib/stores/composer-preferences';
 import { finishBootReconciliation, getInitGeneration, hasBootSendClaim } from '$lib/stores/session/session-init';
 import { registerComposerShell } from './composer-shell';
 import '$lib/test-stubs/composer-dom';
+import '$lib/test-stubs/composer-range';
 
-vi.hoisted(() => {
-	vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
-		const url = String(input);
-		const data = url.includes('/auth/status')
-			? { authenticated: true, has_any_credential: true, onboarding_complete: true }
-			: url.includes('/commands') ? { commands: [] } : [];
-		return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
-	}));
-});
-Object.defineProperties(Range.prototype, {
-	getClientRects: { configurable: true, value: () => [] },
-	getBoundingClientRect: { configurable: true, value: () => new DOMRect() }
-});
 const TEXT = 'first worktree message';
 let releasePreferences: () => void;
 let initializing: Promise<void>;

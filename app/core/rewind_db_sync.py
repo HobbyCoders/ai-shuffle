@@ -380,18 +380,16 @@ def _delete_rows_after(
       a second assistant text) that JSONL keeps.
     """
     from app.db.base import get_db, get_cursor
-    from app.db.compat import ph
 
-    _ph = ph()
     with get_db() as conn:
         cursor = get_cursor(conn)
 
         if include_response:
             cursor.execute(
-                f"SELECT id FROM session_messages "
-                f"WHERE session_id = {_ph} AND id > {_ph} "
-                f"AND role IN ('user', 'command') "
-                f"ORDER BY id ASC LIMIT 1",
+                "SELECT id FROM session_messages "
+                "WHERE session_id = %s AND id > %s "
+                "AND role IN ('user', 'command') "
+                "ORDER BY id ASC LIMIT 1",
                 (session_id, anchor_id),
             )
             row = cursor.fetchone()
@@ -399,14 +397,14 @@ def _delete_rows_after(
                 return 0  # target is the tail turn — nothing after it
             next_prompt_id = row["id"] if isinstance(row, dict) else row[0]
             cursor.execute(
-                f"DELETE FROM session_messages WHERE session_id = {_ph} AND id >= {_ph}",
+                "DELETE FROM session_messages WHERE session_id = %s AND id >= %s",
                 (session_id, next_prompt_id),
             )
         else:
             # Drop anchor row and everything after it (matches JSONL's
             # entries[:target_index] slice).
             cursor.execute(
-                f"DELETE FROM session_messages WHERE session_id = {_ph} AND id >= {_ph}",
+                "DELETE FROM session_messages WHERE session_id = %s AND id >= %s",
                 (session_id, anchor_id),
             )
         return cursor.rowcount or 0
@@ -415,14 +413,12 @@ def _delete_rows_after(
 def _resolve_anchor_by_uuid(session_id: str, target_uuid: str) -> Optional[int]:
     """Look up the DB row id whose ``jsonl_uuid`` matches *target_uuid*."""
     from app.db.base import get_db, get_cursor
-    from app.db.compat import ph
 
-    _ph = ph()
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT id FROM session_messages "
-            f"WHERE session_id = {_ph} AND jsonl_uuid = {_ph}",
+            "SELECT id FROM session_messages "
+            "WHERE session_id = %s AND jsonl_uuid = %s",
             (session_id, target_uuid),
         )
         row = cursor.fetchone()
@@ -492,13 +488,11 @@ def delete_all_session_rows(session_id: str) -> int:
     and no legacy anchor row resolved. The empty-store read fallback would
     otherwise resurrect these rows wholesale on the next reload."""
     from app.db.base import get_db, get_cursor
-    from app.db.compat import ph
 
-    _ph = ph()
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"DELETE FROM session_messages WHERE session_id = {_ph}",
+            "DELETE FROM session_messages WHERE session_id = %s",
             (session_id,),
         )
         removed = cursor.rowcount or 0

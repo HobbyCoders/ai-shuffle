@@ -3,8 +3,8 @@
  * flick ($lib/components/ui/sheet-drag); a held pull, a cancelled pointer and
  * the desktop popover never do.
  */
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/svelte';
+import { describe, expect, it, vi } from 'vitest';
+import { render, screen } from '@testing-library/svelte';
 import { createRawSnippet, tick } from 'svelte';
 import SidebarSheet from './SidebarSheet.svelte';
 
@@ -28,8 +28,6 @@ function sheet(phone = true) {
 	};
 	return { node, onClose, pointer };
 }
-
-afterEach(() => cleanup());
 
 describe('SidebarSheet drag to dismiss', () => {
 	it('follows a downward drag and closes past 70px', async () => {

@@ -26,7 +26,6 @@ SHARDS = sorted((job["name"] for job in FIXTURE if job["name"].startswith("javas
 JOURNEYS_TEMPLATE = next(slot.full for slot in PLAN.slots if slot.key == "journeys")
 PHONE_TEMPLATE = next(slot.full for slot in PLAN.slots if slot.key == "phone-journeys")
 PHONE_STEP = gate.SELECTED[("javascript", "phone-journeys")][2]
-PHONE_SHARDS = [job["name"] for job in FIXTURE if job["name"].startswith("javascript / Phone app journeys (")]
 
 
 def lookup(**found):

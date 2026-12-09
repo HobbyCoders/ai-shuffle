@@ -3,14 +3,12 @@
 // transaction with the caret scrolled into view. Left to the browser, Chrome
 // applied a 1,000-blank-line insertText as ~1,000 paragraph splits and
 // `input` events, freezing the tab for 11.7 s at 4x CPU.
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render } from '@testing-library/svelte';
+import { describe, expect, it, vi } from 'vitest';
+import { render } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import type { Transaction } from '@tiptap/pm/state';
 import TiptapEditor from './TiptapEditor.svelte';
 import { LARGE_PASTE_BYTES } from './tiptap/large-paste';
-
-afterEach(cleanup);
 
 const ISSUE_TEXT = 'Linear reminder regression' + '\n'.repeat(1000) + '<system-reminder>\n# Memory\nunfinished';
 

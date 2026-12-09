@@ -4,8 +4,8 @@
  * keeps the editor open on the saved automation with the pick still staged,
  * so Save retries the write instead of creating a duplicate or enabling it.
  */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import type { Automation } from '$lib/api/automations';
 
 const automationsApi = vi.hoisted(() => ({
@@ -95,7 +95,6 @@ beforeEach(() => {
 	});
 	api.post.mockResolvedValue({ ok: true, price: PRICE, priced: true, options: {} });
 });
-afterEach(() => cleanup());
 
 async function stageImagePick() {
  await fireEvent.click(screen.getByRole('tab', { name: 'Media generation' }));

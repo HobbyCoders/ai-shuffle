@@ -5,7 +5,7 @@ import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/
 import os from 'node:os';
 import path from 'node:path';
 import { GH_ASSETS, GH_VERSION, ghAsset, installGh } from '../scripts/gh-binaries.mjs';
-import { download, extract, findRoot } from '../scripts/build-worker.mjs';
+import { download, findRoot } from '../scripts/build-worker.mjs';
 import { validateBundledSymlinks } from '../scripts/bundled-symlinks.mjs';
 
 async function scratch(t) {

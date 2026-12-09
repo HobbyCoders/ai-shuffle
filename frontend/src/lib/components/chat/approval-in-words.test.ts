@@ -9,14 +9,12 @@
  * - a retry is a new, numbered card, distinct from the one it replaces;
  * - live (event by event) and reload (replay from scratch) render the same.
  */
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { cleanup, render } from '@testing-library/svelte';
 import ApprovalTranscript from './test-fixtures/ApprovalTranscript.svelte';
 import { initialState, reduce, reduceAll, type WireEvent } from '$lib/stores/session/v2/reducer';
 import type { PermissionRequest } from '$lib/api/client';
 import type { ChatMessage } from '$lib/stores/types';
-
-afterEach(cleanup);
 
 let seq = 0;
 function ev(type: string, fields: Record<string, unknown>): WireEvent {

@@ -5,8 +5,8 @@ import pytest
 from app.core.agent_types import PermissionResultDeny
 from fluid.engine.delegated import DelegatedLoop
 from fluid.tools.registry import ToolRegistry, ToolSpec
-from app.core.provider.harness_adapter import HarnessAdapter
-from app.core.provider.types import PermissionRequestEvent
+from app.core.provider.harness_adapter import HarnessAdapter, _delegated_disallowed
+from app.core.provider.types import PermissionRequestEvent, SessionOptions
 
 
 @pytest.mark.asyncio
@@ -33,8 +33,6 @@ async def test_permission_alias_resolves_only_registered_tools_and_keeps_denial(
 
 
 def test_warm_cli_cache_does_not_hide_allowed_bundled_memory(monkeypatch):
-    from app.core.provider.harness_adapter import _delegated_disallowed
-    from app.core.provider.types import SessionOptions
     names = ["mcp__fluid_bundled__mcp__builtins__Remember",
              "mcp__fluid_bundled__Bash", "mcp__other__mcp__builtins__Remember"]
     monkeypatch.setattr("app.core.cli_tool_surface.cached_cli_tools", lambda: tuple(names))

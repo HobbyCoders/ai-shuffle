@@ -3,8 +3,8 @@
  * and the next successful Refresh clears it. Before, the store swallowed the
  * error and the button just went back to "Refresh".
  */
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/svelte';
 
 const mocks = vi.hoisted(() => ({ getUsageLimits: vi.fn() }));
 vi.mock('$lib/api/client', async (importOriginal) => ({
@@ -35,7 +35,6 @@ beforeEach(() => {
 	mocks.getUsageLimits.mockReset();
 	providers.clear();
 });
-afterEach(() => cleanup());
 
 it('says why when Refresh cannot read usage, then clears it on a successful Refresh', async () => {
 	render(AntigravityUsage, { rowId: 'agy-1' });

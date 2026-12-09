@@ -90,15 +90,13 @@ def durable_task_statuses(
     try:
         from app.core.config import settings
         from app.db.base import get_db, rows_to_list
-        from app.db.compat import ph
 
-        _ph = ph()
-        placeholders = ", ".join([_ph] * len(ids))
+        placeholders = ", ".join(["%s"] * len(ids))
         with get_db() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 f"""SELECT task_id, status FROM background_tasks
-                     WHERE instance_id = {_ph} AND session_id = {_ph}
+                     WHERE instance_id = %s AND session_id = %s
                        AND task_id IN ({placeholders})""",
                 (settings.effective_instance_id, session_id, *ids),
             )
@@ -340,14 +338,12 @@ def _subagent_event_rows(fluid_session_id: str) -> List[Dict[str, Any]]:
         return []
     try:
         from app.db.base import get_db, rows_to_list
-        from app.db.compat import ph
 
-        _ph = ph()
         with get_db() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                f"""SELECT seq, event FROM fluid_session_events
-                     WHERE session_id = {_ph}
+                """SELECT seq, event FROM fluid_session_events
+                     WHERE session_id = %s
                        AND event ->> '_cls' = 'SubagentEvent'
                      ORDER BY seq""",
                 (fluid_session_id,),
@@ -406,13 +402,11 @@ def orphan_pending_ids(fluid_session_id: str) -> List[str]:
 def _max_event_seq(fluid_session_id: str) -> int:
     try:
         from app.db.base import get_db
-        from app.db.compat import ph
 
-        _ph = ph()
         with get_db() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                f"SELECT MAX(seq) FROM fluid_session_events WHERE session_id = {_ph}",
+                "SELECT MAX(seq) FROM fluid_session_events WHERE session_id = %s",
                 (fluid_session_id,),
             )
             row = cursor.fetchone()
@@ -512,17 +506,15 @@ def list_sessions_for_pending_repair(
     try:
         from app.core.config import settings
         from app.db.base import get_db, rows_to_list
-        from app.db.compat import ph
 
-        _ph = ph()
         with get_db() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                f"""SELECT id, sdk_session_id FROM sessions
-                     WHERE instance_id = {_ph}
+                """SELECT id, sdk_session_id FROM sessions
+                     WHERE instance_id = %s
                        AND sdk_session_id IS NOT NULL
                      ORDER BY updated_at DESC
-                     LIMIT {_ph}""",
+                     LIMIT %s""",
                 (settings.effective_instance_id, int(limit)),
             )
             rows = rows_to_list(cursor.fetchall())

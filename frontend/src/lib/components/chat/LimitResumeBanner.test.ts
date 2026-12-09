@@ -3,8 +3,8 @@
  * for this chat once, then "Resumes at" with Cancel. The worker's state
  * decides, so a fresh mount (a reload) shows what the worker has armed.
  */
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionLimitResume } from '$lib/api/limit-resume';
 
 const mocks = vi.hoisted(() => ({ get: vi.fn(), arm: vi.fn(), cancel: vi.fn(), notify: vi.fn() }));
@@ -30,7 +30,6 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	mocks.cancel.mockResolvedValue({ session_id: 's1', task_id: null, cancelled: true });
 });
-afterEach(cleanup);
 
 describe('LimitResumeBanner', () => {
 	it('shows the reset time and arms this chat once', async () => {

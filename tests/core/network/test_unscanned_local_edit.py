@@ -15,7 +15,7 @@ from app.core import encryption
 from app.db import database
 from app.db import network as store
 from app.network import engine, envelope
-from tests.core.network.harness import converge, exchange, join
+from tests.core.network.harness import _ACTIVE, converge, exchange, join
 
 
 def _pair(workers):
@@ -615,7 +615,6 @@ def _interleave(monkeypatch, private_cluster, worker, hook, collection, record_i
     just before its apply reaches ``engine.<hook>`` for ``record_id``; give
     it a second to finish (it blocks only on a lock the apply holds)."""
     import threading
-    from tests.core.network.harness import _ACTIVE
     original = getattr(engine, hook)
     state = {"thread": None, "error": None}
 
@@ -661,7 +660,6 @@ def test_postgres_permission_revocation_during_a_peer_apply(pg_workers, private_
     with it (R locked by the revocation, network_state by the apply)."""
     from types import SimpleNamespace
     from app.db import subagents
-    from tests.core.network.harness import _ACTIVE
     a, b = _pair(pg_workers)
     with a.active():
         database.create_profile(profile_id="p1", name="Agent", description=None, config={})

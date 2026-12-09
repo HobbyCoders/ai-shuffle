@@ -19,6 +19,7 @@ from fluid.codemode import SkillStore, Synthesizer, reflection
 from fluid.providers.base import StreamChunk
 
 from tests.fixtures.memory_doc import stored_text
+from tests.unit.test_learner_coverage import rows as log_rows
 
 pytestmark = pytest.mark.memory_reflection
 DAY = 86400.0
@@ -41,11 +42,6 @@ class Scripted:
         yield StreamChunk("message_start", {"usage": {"input_tokens": 100}})
         yield StreamChunk("text_delta", {"text": text})
         yield StreamChunk("usage", {"usage": {"output_tokens": 9}, "stop_reason": "end_turn"})
-
-
-def log_rows(store) -> list[dict]:
-    path = store.root / ".synthesis-log.jsonl"
-    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
 
 def reflections(store) -> list[dict]:

@@ -3,8 +3,8 @@
  * Phone report: speech was transcribed while the bars never moved, because
  * the bars only animated for the agent and never read `level`.
  */
-import { cleanup, render, screen } from '@testing-library/svelte';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { render, screen } from '@testing-library/svelte';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { tick } from 'svelte';
 import { writable } from 'svelte/store';
 const api = vi.hoisted(() => ({ getVoiceCallState: vi.fn() }));
@@ -22,7 +22,6 @@ const meter = () => screen.getByTestId('voice-waveform');
 const level = () => meter().style.getPropertyValue('--level');
 
 beforeEach(() => { voiceCallState.set({ ...IDLE } as never); });
-afterEach(cleanup);
 
 it('follows the caller level and marks speech that reaches the call', async () => {
 	render(VoiceCallPanel, { sessionId: 'call', compact: true });

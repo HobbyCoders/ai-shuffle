@@ -1154,23 +1154,6 @@ async def test_a_steered_voice_handoff_carries_the_voice_note(mock_db):
 
 
 # ---------------------------------------------------------------------------
-# 5. The steering prompt block
-# ---------------------------------------------------------------------------
-
-def _compiled_text(*, native):
-    from app.core.provider.harness_adapter import HarnessAdapter
-    from app.core.provider.types import SessionOptions
-
-    compiled = HarnessAdapter._compile_prompt_sections(
-        "You are a helpful agent.", None,
-        SessionOptions(model="m", cwd="."),
-        native=native,
-    )
-    assert compiled is not None
-    return compiled.text or ""
-
-
-# ---------------------------------------------------------------------------
 # 5. the start-window sweep — the duplicate-turn orphan
 # ---------------------------------------------------------------------------
 #

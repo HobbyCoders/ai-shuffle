@@ -14,8 +14,6 @@ import pytest
 
 from fluid.cli.config import host_of, make_engine
 from fluid.cli.host import CliHost, Worker
-from fluid.config.loader import BUILTIN_DEFAULTS, deep_merge
-from fluid.config.model import HarnessConfig
 from fluid.context.peer import PEER_OPEN_PREFIX
 from fluid.context.steering import STEER_OPEN
 from fluid.events import SessionParked, UserTurn
@@ -29,19 +27,8 @@ from tests.unit.test_cli_host import (
     _text,
     _tool,
 )
-
-def _config(tmp_path, **overrides) -> HarnessConfig:
-    d = deep_merge(BUILTIN_DEFAULTS, {"cwd": str(tmp_path), **overrides})
-    return HarnessConfig.from_dict(d)
-
-
-class _NullProvider:
-    name = "null"
-
-    async def stream(self, request):  # pragma: no cover — never called
-        if False:
-            yield None
-
+from tests.unit.test_cli_host import _config
+from tests.unit.test_web_and_steering import _NullProvider
 
 # ─── the marker ──────────────────────────────────────────────────────────────
 

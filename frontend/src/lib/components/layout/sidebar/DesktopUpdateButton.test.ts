@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock('$lib/api/client', () => ({ api, getErrorMessage: (error: Error) => error.message }));
 const updateAuth = vi.hoisted(() => ({current: {status: {preview_access: false}}}));
@@ -11,7 +11,6 @@ import DesktopUpdateButtonHarness from '$lib/test-stubs/DesktopUpdateButtonHarne
 const worker = { device_id:'local', device_name:'Current worker', online:true, supported:true, allow_updates:true, phase:'available', version:'abc123' };
 const state = { allow_updates:true, update_all_workers:false, workers:[worker] };
 beforeEach(() => { localStorage.clear(); updateAuth.current.status.preview_access = false; vi.resetAllMocks(); api.get.mockResolvedValue(state); api.post.mockResolvedValue({results:[{device_name:'Current worker',accepted:true,reason:'Request queued'}]}); });
-afterEach(cleanup);
 
 // The condensed summary is announced, not rendered as a second native tooltip.
 const announcedStatus = () => [...screen.queryAllByRole('alert'), ...screen.queryAllByRole('status')]

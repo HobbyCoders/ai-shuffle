@@ -10,7 +10,7 @@ import pytest
 
 from app.core import claude_api_provider as cap
 from app.core import claude_auth_mode
-from app.core.model_registry import API_MODEL_IDS
+from app.core.model_registry import API_MODEL_IDS, resolve_api_model_id
 from app.db import database
 
 KEY = "sk-ant-test-key"
@@ -53,7 +53,6 @@ def test_an_explicit_api_version_runs_itself(picked):
     assert _native_api_model(f"{picked}[1m]", bound) == picked
     # Unbound, and as the default-run gate reads a pick, it is still itself.
     assert _native_api_model(picked, None) == picked
-    from app.core.model_registry import resolve_api_model_id
 
     assert resolve_api_model_id(picked) == picked
 

@@ -6,7 +6,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from pytest import MonkeyPatch
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
 import pytest
@@ -72,8 +72,6 @@ async def test_schedule_restart_real_turn_and_idempotent_outbox(
 async def test_snooze_keeps_a_running_watch_turn_and_settle_stops_it(
     owner: dict[str, Any], monkeypatch: MonkeyPatch
 ) -> None:
-    from datetime import datetime, timezone
-
     watch = make_watch(owner)
     await manager.WatchManager().run_once()
     event = store.events(watch["id"])[0]

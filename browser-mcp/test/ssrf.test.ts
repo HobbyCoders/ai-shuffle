@@ -166,14 +166,6 @@ describe("documented runtime defaults (docs/internal/DEVELOPMENT.md, .env.exampl
   // operator. Every runtime (Docker, native, desktop) gets loopback plus this
   // host's own address (the loopback stand-in); BROWSER_SSRF_ALLOW_LOOPBACK=false
   // injects no BROWSER_SSRF_ALLOW at all.
-  const DOCKER = compilePolicy({
-    BROWSER_SSRF_ALLOW: "127.0.0.0/8,::1/128,172.17.0.5/32",
-    BROWSER_SSRF_DENY_PORTS: "8000,8001",
-  } as NodeJS.ProcessEnv);
-  const NATIVE = compilePolicy({
-    BROWSER_SSRF_ALLOW: "127.0.0.0/8,::1/128,192.168.1.20/32",
-    BROWSER_SSRF_DENY_PORTS: "8000,8001",
-  } as NodeJS.ProcessEnv);
   const LOOPBACK_OFF = compilePolicy({ BROWSER_SSRF_DENY_PORTS: "8000,8001" } as NodeJS.ProcessEnv);
 
   it("BROWSER_SSRF_ALLOW_LOOPBACK=false refuses loopback and names the setting", () => {

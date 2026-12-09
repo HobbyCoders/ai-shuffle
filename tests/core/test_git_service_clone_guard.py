@@ -11,7 +11,7 @@ and must terminate git option parsing with '--' before the positional URL.
 import pytest
 from unittest.mock import MagicMock, patch
 
-from app.core.git_service import GitService
+from app.core.git_service import GitService, classify_clone_url
 
 
 @pytest.fixture
@@ -151,7 +151,6 @@ class TestClassifyCloneUrl:
         "git@[::1]:r.git",
     ])
     def test_remote(self, url):
-        from app.core.git_service import classify_clone_url
         assert classify_clone_url(url) == ("remote", None)
 
     @pytest.mark.parametrize("url, path", [
@@ -171,7 +170,6 @@ class TestClassifyCloneUrl:
         ("\\\\?\\C:\\repo", "\\\\?\\C:\\repo"),
     ])
     def test_local(self, url, path):
-        from app.core.git_service import classify_clone_url
         assert classify_clone_url(url) == ("local", path)
 
     @pytest.mark.parametrize("url", [
@@ -184,7 +182,6 @@ class TestClassifyCloneUrl:
         "c:repo", "C:", "x:../../other",
     ])
     def test_invalid(self, url):
-        from app.core.git_service import classify_clone_url
         kind, reason = classify_clone_url(url)
         assert kind == "invalid" and reason
 

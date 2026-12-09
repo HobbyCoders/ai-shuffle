@@ -20,6 +20,7 @@ from app.db import session_events as se
 from app.db import sessions as sessions_db
 from app.db.base import get_db
 from tests.shared_fixtures import reset_backfill_memo  # noqa: F401  (autouse fixture)
+from tests.shared_fixtures import seed_session
 
 SID = "sess-backfill"
 
@@ -324,8 +325,6 @@ async def test_loader_failure_degrades_to_noop(mock_db, monkeypatch):
 
 
 async def test_conversion_failure_is_a_retryable_noop(mock_db, monkeypatch):
-    from tests.shared_fixtures import seed_session
-
     seed_session(SID)
     monkeypatch.setattr(hb, "_load_legacy_history", lambda sid, **kwargs: list(LEGACY))
 

@@ -51,6 +51,7 @@
 	import GitHubRepoPicker from '$lib/components/git/GitHubRepoPicker.svelte';
 	import { gitlabAuthenticated } from '$lib/stores/auth.svelte';
 	import { focusTrap } from '$lib/components/ui/focus-trap';
+	import { portal } from '$lib/components/ui/portal';
 	import { layout } from '$lib/stores/layout.svelte';
 	import { notify } from '$lib/stores/notifications';
 	import { workerInstalls, refreshWorkerPresence } from '$lib/stores/worker-presence';
@@ -498,17 +499,6 @@
 		if (e.key === 'Enter' && canSubmit) handleAddProject();
 	}
 
-	// Some openers sit inside a transformed or stacking parent (the new chat's
-	// "in <project>" sentence), which would trap this fixed overlay under the
-	// composer and pin it to that parent. Render it on <body> instead.
-	function portal(node: HTMLElement) {
-		document.body.appendChild(node);
-		return {
-			destroy() {
-				node.remove();
-			}
-		};
-	}
 </script>
 
 <svelte:window onkeydown={handleWindowKeydown} />

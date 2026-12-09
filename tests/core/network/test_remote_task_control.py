@@ -8,7 +8,7 @@ from app.core import provider_agent, remote_task, turn_scheduler
 from app.core.task_registry import task_registry
 from app.db import database, remote_tasks, session_events, turns
 from app.db import network as store
-from app.db.base import get_db
+from app.db.base import get_db, parse_jsonb
 from app.network import control, engine, transport
 from tests.core.network.harness import converge, join
 from tests.core.network.test_transport import ServedBy
@@ -144,7 +144,6 @@ def started_child(a, b):
 def test_dispatch_writer_commits_before_each_scenario_loop_closes(workers, monkeypatch, kicks, caplog):
     from app.core import task_persistence
     from app.db import background_tasks
-    from app.db.base import parse_jsonb
 
     a, b, _ = network(workers, monkeypatch)
     children = [started_child(a, b), started_child(a, b)]

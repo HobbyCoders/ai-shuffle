@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/svelte';
 
 const mocks = vi.hoisted(() => ({ getLicense: vi.fn() }));
 vi.mock('$lib/api/license', async (importOriginal) => ({
@@ -16,7 +16,6 @@ const base = {
 };
 
 beforeEach(() => { vi.resetAllMocks(); });
-afterEach(() => cleanup());
 
 function expectNoKeyEntry() {
 	expect(screen.queryByRole('textbox')).toBeNull();

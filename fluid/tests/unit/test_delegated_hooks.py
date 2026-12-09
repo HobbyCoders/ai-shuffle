@@ -36,6 +36,7 @@ from fluid.permissions.rules import Rule
 from fluid.store.base import MemoryStore
 from fluid.tools.builtins import ledger
 from fluid.tools.registry import ToolCtx
+from tests.unit.test_compact_restore import _units
 
 FAKE = str(Path(__file__).parent.parent / "fixtures" / "fake_claude.py")
 
@@ -1346,10 +1347,6 @@ async def test_peers_are_budgeted_against_the_whole_hook_answer(tmp_path) -> Non
 # ─ the CLI's limit is in UTF-16 units: an emoji is two of them ─
 
 _EMOJI = "\U0001F600"
-
-
-def _units(text: str) -> int:
-    return len(text.encode("utf-16-le", "surrogatepass")) // 2
 
 
 async def test_a_session_start_note_of_emoji_is_not_credited_past_the_cli_limit(tmp_path) -> None:

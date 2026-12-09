@@ -20,7 +20,6 @@ output.
 from __future__ import annotations
 
 import asyncio
-import re
 import shutil
 import sys
 from pathlib import Path
@@ -35,6 +34,8 @@ from fluid.hooks.bus import HookBus
 from fluid.permissions.engine import PermissionEngine
 from fluid.tools.builtins import bash
 from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec, current_call_time_left
+from tests.unit.test_bash_handler import _py
+from tests.unit.test_tool_output_spill import _spill_path
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="SIGINT interrupt is POSIX-only")
 needs_bash = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
@@ -45,12 +46,6 @@ def _ctx(tmp_path: Path) -> ToolCtx:
         cwd=str(tmp_path), session_id="sess-1",
         extra={"harness_state_root": tmp_path / "state"},
     )
-
-
-def _spill_path(text: str) -> Path:
-    match = re.search(r"saved to (.+?\.txt)", text)
-    assert match, text
-    return Path(match.group(1))
 
 
 async def _null_host(name: str, kwargs: dict) -> HostReply:  # pragma: no cover
@@ -70,10 +65,6 @@ class _Loop:
 
 def _hang_after(text: str) -> str:
     return f"print({text!r}, flush=True)\nwhile True:\n    pass\n"
-
-
-def _py(code: str) -> str:
-    return f'"{sys.executable}" -c "{code}"'
 
 
 # ── case 3: a cell that prints, then hangs ──────────────────────────────────

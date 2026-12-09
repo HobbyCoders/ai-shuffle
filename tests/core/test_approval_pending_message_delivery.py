@@ -474,10 +474,6 @@ async def _card(home_id: str, tool_name: str = "ModelGuardrail") -> Dict[str, An
     raise AssertionError(f"expected a pending {tool_name} request")
 
 
-def _owner_turn(turn_id: Any) -> Dict[str, Any]:
-    return turns.get_turn(turn_id)
-
-
 @pytest.mark.parametrize("decision", ["allow", "deny"])
 async def test_the_buttons_settle_exactly_that_request(
     home: Home, monkeypatch: pytest.MonkeyPatch, decision: str,  # noqa: F811

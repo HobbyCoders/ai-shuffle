@@ -1,5 +1,5 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { beforeEach, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), hydrate: vi.fn(), mobile: false }));
 vi.mock('$lib/api/client', () => ({
@@ -26,7 +26,6 @@ const status = (overrides = {}) => ({
 const idle = { supported: true, active: false, running: false, exit_code: null, succeeded: null, output: '', offset: 0, reset: false, url: null, error: null };
 
 beforeEach(() => { vi.resetAllMocks(); mocks.mobile = false; });
-afterEach(cleanup);
 
 it('runs claude auth login in the terminal and passes the code', async () => {
 	let started = false;

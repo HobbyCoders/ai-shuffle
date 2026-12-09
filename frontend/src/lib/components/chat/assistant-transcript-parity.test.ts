@@ -8,8 +8,8 @@
  * spec's long turn and checks what an assistant-home reader sees, live and
  * settled, against an ordinary chat.
  */
-import { afterEach, describe, expect, it } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { describe, expect, it } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/svelte';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import TranscriptItems from './test-fixtures/TranscriptItems.svelte';
@@ -47,8 +47,6 @@ function visibleRows(container: HTMLElement): string[] {
 		.filter((row) => !row.closest('[hidden]'))
 		.map((row) => row.dataset.id!);
 }
-
-afterEach(cleanup);
 
 describe('assistant home transcript parity', () => {
 	it('shows the live long turn as one group of runs, steers in place, failures folded', () => {

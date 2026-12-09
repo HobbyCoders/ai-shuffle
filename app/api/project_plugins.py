@@ -26,7 +26,7 @@ from app.core.plugin_service import (
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/v1/projects", tags=["Project Plugins"])
+router = APIRouter(prefix="/api/v1/projects", tags=["Project Plugins"], dependencies=[Depends(require_auth)])
 
 
 # ============================================================================
@@ -146,7 +146,6 @@ def _available_to_response(
 def list_project_plugins(
     project_id: str,
     request: Request,
-    token: str = Depends(require_auth)
 ):
     """
     List all plugins installed in the project.
@@ -166,7 +165,6 @@ def list_available_plugins(
     project_id: str,
     request: Request,
     marketplace: Optional[str] = None,
-    token: str = Depends(require_auth)
 ):
     """
     List plugins available for installation from marketplaces.
@@ -194,7 +192,6 @@ def install_project_plugin(
     project_id: str,
     install_data: InstallPluginRequest,
     request: Request,
-    token: str = Depends(require_auth)
 ):
     """
     Install a plugin to the project.
@@ -232,7 +229,6 @@ def uninstall_project_plugin(
     project_id: str,
     plugin_id: str,
     request: Request,
-    token: str = Depends(require_auth)
 ):
     """
     Uninstall a plugin from the project.
@@ -257,7 +253,6 @@ def enable_project_plugin(
     project_id: str,
     plugin_id: str,
     request: Request,
-    token: str = Depends(require_auth)
 ):
     """
     Enable a plugin in the project.
@@ -284,7 +279,6 @@ def disable_project_plugin(
     project_id: str,
     plugin_id: str,
     request: Request,
-    token: str = Depends(require_auth)
 ):
     """
     Disable a plugin in the project.
@@ -310,7 +304,6 @@ def disable_project_plugin(
 def get_project_plugin_hooks(
     project_id: str,
     request: Request,
-    token: str = Depends(require_auth)
 ):
     """
     Get all hooks contributed by project-installed plugins.

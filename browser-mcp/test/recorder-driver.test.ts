@@ -1,4 +1,4 @@
-/** Flight recorder: embedded analyzer sync, Node driver helpers and browser_record wiring (no browser). */
+/** Flight recorder: Node driver helpers and browser_record wiring (no browser). */
 import { describe, it, expect } from "vitest";
 import { EventEmitter } from "node:events";
 import {

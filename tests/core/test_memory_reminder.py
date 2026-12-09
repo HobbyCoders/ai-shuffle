@@ -16,8 +16,8 @@ from app.core.provider.harness_adapter import HarnessAdapter
 from app.core.provider.types import SessionOptions
 from fluid.engine.native import NativeLoop
 from fluid.events import ContextCompaction
-from fluid.providers.base import StreamChunk
-from fluid.store.base import MemoryStore
+from fluid.providers.base import ProviderCaps, StreamChunk
+from fluid.store.base import MemoryStore, iter_events
 from tests.test_harness_adapter import FakeProvider, _collect
 
 _REPLY = [
@@ -179,8 +179,6 @@ class _Recording:
     name = "fake"
 
     def __init__(self, reply: str = "ok"):
-        from fluid.providers.base import ProviderCaps
-
         self.caps = ProviderCaps()
         self.requests: list = []
         self._chunks = [
@@ -204,8 +202,6 @@ def _snapshots_in(request) -> int:
 
 
 async def _compactions(loop):
-    from fluid.store.base import iter_events
-
     return [e async for e in iter_events(loop.store, loop.session_id, 0)
             if isinstance(e, ContextCompaction)]
 

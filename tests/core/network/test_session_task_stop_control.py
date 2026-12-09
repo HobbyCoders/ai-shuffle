@@ -225,7 +225,6 @@ def test_a_caller_who_may_not_read_the_chat_gets_only_a_receipt(swarm_pair, view
 
 @pytest.mark.parametrize(("key", "code"), [("gone", 404), ("stuck", 409)])
 def test_the_owners_swarm_refusal_keeps_its_status(swarm_pair, key, code):
-    from fastapi import HTTPException
     owner, mirror, served, _, cancelled_on, swarms_api, _bodies = swarm_pair
     with mirror.active():
         with pytest.raises(HTTPException) as caught:
@@ -277,7 +276,6 @@ def test_the_x_on_a_paused_row_of_a_mirrored_chat_cancels_on_the_owner(paused_pa
 
 
 def test_the_owner_cancels_only_a_paused_worker_of_that_chat(paused_pair):
-    from fastapi import HTTPException
     owner, mirror, served, _, cancelled_on = paused_pair
     with mirror.active():
         with pytest.raises(HTTPException) as caught:
@@ -295,7 +293,6 @@ def test_a_paused_row_on_this_worker_is_cancelled_here(paused_pair):
 
 
 def test_an_unreachable_owner_is_a_409_for_a_paused_row(paused_pair, monkeypatch):
-    from fastapi import HTTPException
     owner, mirror, served, _, cancelled_on = paused_pair
     monkeypatch.setattr(control, "call", AsyncMock(
         side_effect=control.RunnerUnreachable("Couldn't reach ServerWorker from Laptop (connection refused).")))

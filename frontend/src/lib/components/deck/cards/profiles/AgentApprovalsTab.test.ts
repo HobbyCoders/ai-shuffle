@@ -2,8 +2,8 @@
  * The Approvals tab: lists an agent's saved approvals and removes one or all
  * of them through the owner-only permission-rules API.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 
 const mocks = vi.hoisted(() => ({ get: vi.fn(), delete: vi.fn() }));
 vi.mock('$lib/api/client', () => ({ api: { get: mocks.get, delete: mocks.delete } }));
@@ -31,8 +31,6 @@ beforeEach(() => {
 	mocks.get.mockReset();
 	mocks.delete.mockReset();
 });
-
-afterEach(() => cleanup());
 
 function rows() {
 	return within(screen.getByRole('list', { name: 'Saved approvals' })).getAllByRole('listitem');

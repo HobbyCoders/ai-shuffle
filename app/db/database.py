@@ -40,9 +40,6 @@ from app.db.base import (
 
 from app.db.sql_timeouts import analyze_timeouts, migration_timeouts, vacuum_timeouts
 
-from app.db.compat import (  # noqa: F401
-    ph,
-)
 
 # Database error type for catch blocks
 _DB_ERRORS: tuple = (psycopg2.Error,)
@@ -1020,11 +1017,10 @@ def _run_column_migrations(cursor: Any) -> None:
         try:
             with _savepoint(cursor, "sp_instance_backfill"):
                 from app.core.config import settings
-                _ph = ph()
                 _unowned = (" AND owner_device_id IS NULL"
                             if column_exists(cursor, "sessions", "owner_device_id") else "")
                 cursor.execute(
-                    f"UPDATE sessions SET instance_id = {_ph} WHERE instance_id IS NULL{_unowned}",
+                    f"UPDATE sessions SET instance_id = %s WHERE instance_id IS NULL{_unowned}",
                     (settings.effective_instance_id,)
                 )
                 if cursor.rowcount and cursor.rowcount > 0:

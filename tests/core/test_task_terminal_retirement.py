@@ -25,6 +25,7 @@ import pytest
 
 from app.core import provider_agent, provider_agent_supervisor, turn_scheduler
 from app.core.task_registry import TaskRegistry, task_registry
+from app.core.task_registry import SERVER_SHUTDOWN_REASON, SERVER_SHUTDOWN_SUMMARY
 from app.db import sessions as sessions_db
 from app.db import turns as turns_db
 
@@ -545,10 +546,6 @@ class TestCancellationsDoNotWake:
 
     @pytest.mark.asyncio
     async def test_an_attributed_kill_still_wakes(self, mock_db):
-        from app.core.task_registry import (
-            SERVER_SHUTDOWN_REASON, SERVER_SHUTDOWN_SUMMARY,
-        )
-
         _user_turn("sess-1")
         _seed_own_background_task("sess-1", "sh-1")
         task_registry.complete_task(

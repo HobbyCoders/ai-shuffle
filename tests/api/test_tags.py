@@ -98,7 +98,7 @@ class TestListTags:
                 {**sample_tag, "id": "tag-2", "name": "Feature", "color": "#00ff00"}
             ]
 
-            result = await list_tags(token="test-token")
+            result = await list_tags()
 
         assert len(result) == 2
         assert result[0]["name"] == "Bug"
@@ -123,7 +123,7 @@ class TestCreateTag:
             mock_db.create_tag.return_value = sample_tag
 
             tag_data = TagCreate(name="Bug", color="#ff0000")
-            result = await create_tag(tag_data=tag_data, token="test-token")
+            result = await create_tag(tag_data=tag_data)
 
         assert result["name"] == "Bug"
         assert result["color"] == "#ff0000"
@@ -150,7 +150,7 @@ class TestCreateTag:
             }
 
             tag_data = TagCreate(name="Feature")
-            result = await create_tag(tag_data=tag_data, token="test-token")
+            result = await create_tag(tag_data=tag_data)
 
         assert result["color"] == "#6366f1"
         call_args = mock_db.create_tag.call_args
@@ -172,7 +172,7 @@ class TestGetTag:
         with patch("app.api.tags.database") as mock_db:
             mock_db.get_tag.return_value = sample_tag
 
-            result = await get_tag(tag_id="tag-abc12345", token="test-token")
+            result = await get_tag(tag_id="tag-abc12345")
 
         assert result["id"] == "tag-abc12345"
         assert result["name"] == "Bug"
@@ -187,7 +187,7 @@ class TestGetTag:
             mock_db.get_tag.return_value = None
 
             with pytest.raises(HTTPException) as exc_info:
-                await get_tag(tag_id="nonexistent", token="test-token")
+                await get_tag(tag_id="nonexistent")
 
         assert exc_info.value.status_code == 404
         assert "not found" in exc_info.value.detail.lower()
@@ -214,7 +214,6 @@ class TestUpdateTag:
             result = await update_tag(
                 tag_id="tag-abc12345",
                 tag_data=tag_data,
-                token="test-token"
             )
 
         assert result["name"] == "Critical Bug"
@@ -241,7 +240,7 @@ class TestDeleteTag:
             mock_db.delete_tag.return_value = True
 
             # Should not raise
-            await delete_tag(tag_id="tag-abc12345", token="test-token")
+            await delete_tag(tag_id="tag-abc12345")
 
         mock_db.delete_tag.assert_called_once_with("tag-abc12345")
 
@@ -269,7 +268,6 @@ class TestGetSessionTags:
                 result = await get_session_tags(
                     request=mock_request,
                     session_id="ses-abc12345",
-                    token="test-token"
                 )
 
         assert len(result) == 1
@@ -290,7 +288,6 @@ class TestGetSessionTags:
                 await get_session_tags(
                     request=mock_request,
                     session_id="nonexistent",
-                    token="test-token"
                 )
 
         assert exc_info.value.status_code == 404
@@ -315,7 +312,6 @@ class TestGetSessionTags:
                     await get_session_tags(
                         request=mock_request,
                         session_id="ses-abc12345",
-                        token="test-token"
                     )
 
         assert exc_info.value.status_code == 403
@@ -354,7 +350,6 @@ class TestSetSessionTags:
                     request=mock_request,
                     session_id="ses-abc12345",
                     data=data,
-                    token="test-token"
                 )
 
         assert len(result) == 1
@@ -381,7 +376,6 @@ class TestSetSessionTags:
                         request=mock_request,
                         session_id="ses-abc12345",
                         data=data,
-                        token="test-token"
                     )
 
         assert exc_info.value.status_code == 400
@@ -413,7 +407,6 @@ class TestAddTagToSession:
                     request=mock_request,
                     session_id="ses-abc12345",
                     tag_id="tag-abc12345",
-                    token="test-token"
                 )
 
         assert result["status"] == "ok"
@@ -445,7 +438,6 @@ class TestRemoveTagFromSession:
                     request=mock_request,
                     session_id="ses-abc12345",
                     tag_id="tag-abc12345",
-                    token="test-token"
                 )
 
         mock_db.remove_session_tag.assert_called_once_with("ses-abc12345", "tag-abc12345")
@@ -475,7 +467,7 @@ class TestSessionAccessControl:
 
         # Test each session operation
         operations = [
-            (get_session_tags, {"request": mock_request, "session_id": "ses-1", "token": "test"}),
+            (get_session_tags, {"request": mock_request, "session_id": "ses-1"}),
         ]
 
         for op, kwargs in operations:

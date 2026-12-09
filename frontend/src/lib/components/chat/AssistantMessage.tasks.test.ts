@@ -1,12 +1,11 @@
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/svelte';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { fireEvent, render, waitFor } from '@testing-library/svelte';
+import { beforeEach, describe, expect, it } from 'vitest';
 import AssistantMessage from './AssistantMessage.svelte';
 import { taskChecks, taskMessageKey } from '$lib/stores/task-checks';
 
 const content = 'Checklist:\n\n- [ ] first\n- [x] second\n- [ ] third';
 
 beforeEach(() => taskChecks.store.set({}));
-afterEach(cleanup);
 
 function boxes(container: HTMLElement): HTMLInputElement[] {
 	return Array.from(container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'));

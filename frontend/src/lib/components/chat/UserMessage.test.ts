@@ -1,8 +1,6 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { describe, expect, it } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/svelte';
 import UserMessage from './UserMessage.svelte';
-
-afterEach(cleanup);
 
 describe('UserMessage question answers', () => {
 	it('shows each question over its answer, and a skip as Skipped', () => {

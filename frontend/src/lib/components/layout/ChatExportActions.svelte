@@ -86,7 +86,6 @@
 	.sheet .label { font-size: 14px; }
 	.sheet .note { font-size: 12px; line-height: 1.35; }
 	.exports :global(.export-spinner) { animation: spin 1s linear infinite; }
-	@keyframes spin { to { transform: rotate(360deg); } }
 	@media (max-width: 639px) { .export-btn { width: 44px; height: 44px; } }
 	@media (prefers-reduced-motion: reduce) { .export-btn { transition: none; } .exports :global(.export-spinner) { animation: none; } }
 </style>

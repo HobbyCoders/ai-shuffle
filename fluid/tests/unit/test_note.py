@@ -6,13 +6,11 @@ digests strip old copies while the newest rides the recent window. An empty
 notes file produces no reminder at all."""
 
 import asyncio
-from collections.abc import AsyncIterator
 
 from fluid.context.compaction import CompactionConfig, render_span_digest
 from fluid.engine.native import NativeLoop
 from fluid.events import UserTurn
 from fluid.messages import Message, Text
-from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import MemoryStore, SessionNode
 from fluid.tools.builtins.note import (
     handler as note_handler,
@@ -22,6 +20,7 @@ from fluid.tools.builtins.note import (
     render_notes_reminder,
 )
 from fluid.tools.registry import ToolCtx
+from tests.unit.test_ledger import _Provider
 
 
 async def test_remove_drops_matching_notes(tmp_path) -> None:
@@ -60,26 +59,6 @@ def test_digest_strips_notes_reminder_copies() -> None:
 
 
 # ─── Engine integration: the reminder rides each user turn ───────────────────
-
-
-class _Provider:
-    name = "anthropic"
-    caps = ProviderCaps(explicit_cache_breakpoints=True, max_cache_breakpoints=4)
-
-    def __init__(self) -> None:
-        self.requests: list[ProviderRequest] = []
-
-    async def stream(self, request: ProviderRequest) -> AsyncIterator[StreamChunk]:
-        self.requests.append(request)
-        for chunk in (
-            StreamChunk("message_start", {"usage": {}}),
-            StreamChunk("block_start", {"index": 0, "block_type": "text"}),
-            StreamChunk("text_delta", {"index": 0, "text": "ok"}),
-            StreamChunk("block_stop", {"index": 0}),
-            StreamChunk("usage", {"usage": {}, "stop_reason": "end_turn"}),
-            StreamChunk("message_stop", {}),
-        ):
-            yield chunk
 
 
 async def test_notes_reminder_rides_user_turns(tmp_path) -> None:

@@ -22,7 +22,7 @@ import json
 import logging
 import time
 import uuid
-from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
+from typing import Any, Callable, Dict, List, Literal, NamedTuple, Optional, Tuple
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -1678,32 +1678,51 @@ async def _fetch_models(provider_id: str, *, backfill_context: bool = True) -> F
 
 
 # ============================================================================
-# Codex / ChatGPT-subscription rate-limit reset credits
+# Codex (ChatGPT) and Grok (SuperGrok) subscription rate-limit reset credits
 # ============================================================================
 
-_CODEX_RESET_UPSTREAM_DETAIL = (
-    "The ChatGPT/Codex reset-credit service is temporarily unavailable."
-)
-_CODEX_RESET_RECONNECT_DETAIL = (
-    "Reconnect the ChatGPT/Codex provider before using reset credits."
-)
+
+class _ResetSpec(NamedTuple):
+    """What differs between the Codex and Grok reset-credit routes."""
+
+    is_provider: Callable[[Dict[str, Any]], bool]
+    wrong_provider_detail: str
+    reconnect_detail: str
+    upstream_detail: str
+    # Returns the upstream error class; looked up when an error is caught.
+    error_class: Callable[[], type]
+    # (provider_id, stale access token, client) -> refreshed? May raise
+    # HTTPException itself.
+    refresh: Callable[..., Any]
 
 
-def _codex_reset_credentials(provider_id: str) -> Tuple[str, Optional[str]]:
-    """Load and decrypt one Codex access token for an immediate request."""
+def _is_codex_reset_provider(provider: Dict[str, Any]) -> bool:
+    return (
+        provider.get("auth_mode") == "chatgpt"
+        or provider.get("provider_type") == "chatgpt"
+    )
+
+
+def _is_grok_reset_provider(provider: Dict[str, Any]) -> bool:
+    """SuperGrok OAuth rows. xAI API-key rows are ``provider_type='xai'``."""
+    return (
+        provider.get("provider_type") == "grok"
+        or provider.get("auth_mode") == "grok"
+    )
+
+
+def _reset_credentials(provider_id: str, spec: _ResetSpec) -> Tuple[str, Optional[str]]:
+    """Load and decrypt one access token (and account id) for an immediate request."""
     provider = db.get_model_provider(provider_id)
     if provider is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Model provider not found",
         )
-    if not (
-        provider.get("auth_mode") == "chatgpt"
-        or provider.get("provider_type") == "chatgpt"
-    ):
+    if not spec.is_provider(provider):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Rate-limit reset credits require a ChatGPT/Codex provider.",
+            detail=spec.wrong_provider_detail,
         )
     if not encryption.is_encryption_ready():
         raise HTTPException(
@@ -1719,40 +1738,70 @@ def _codex_reset_credentials(provider_id: str) -> Tuple[str, Optional[str]]:
     ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=_CODEX_RESET_RECONNECT_DETAIL,
+            detail=spec.reconnect_detail,
         )
     try:
         access_token = encryption.decrypt_value(stored["codex_access_token"])
     except Exception as exc:  # noqa: BLE001 - never expose credential failures
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=_CODEX_RESET_RECONNECT_DETAIL,
+            detail=spec.reconnect_detail,
         ) from exc
     if not access_token:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=_CODEX_RESET_RECONNECT_DETAIL,
+            detail=spec.reconnect_detail,
         )
     return access_token, stored.get("codex_account_id")
 
 
-async def _codex_reset_request_with_refresh(provider_id: str, request_call):
+async def _reset_request_with_refresh(provider_id: str, spec: _ResetSpec, request_call):
     """Run one reset-credit request, refreshing and retrying once on a first 401."""
     from app.core.http_client import get_http_client
 
     client = get_http_client()
-    access_token, account_id = _codex_reset_credentials(provider_id)
+    access_token, account_id = _reset_credentials(provider_id, spec)
     try:
         return await request_call(access_token, account_id, client)
-    except codex_rate_limit_resets.CodexResetCreditsError as exc:
+    except spec.error_class() as exc:
         if not exc.is_unauthorized:
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=_CODEX_RESET_UPSTREAM_DETAIL,
+                detail=spec.upstream_detail,
             ) from exc
 
+    refreshed = await spec.refresh(provider_id, access_token, client)
+    if not refreshed:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=spec.reconnect_detail,
+        )
+
     try:
-        refreshed = await codex_token_refresh.refresh_on_401_once(
+        access_token, account_id = _reset_credentials(provider_id, spec)
+    except HTTPException as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=spec.reconnect_detail,
+        ) from exc
+    try:
+        return await request_call(access_token, account_id, client)
+    except spec.error_class() as exc:
+        if exc.is_unauthorized:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=spec.reconnect_detail,
+            ) from exc
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=spec.upstream_detail,
+        ) from exc
+
+
+async def _try_codex_refresh_on_401(provider_id: str, access_token: str, client):
+    """Refresh once on 401; a refresh error is the reconnect conflict."""
+    try:
+        return await codex_token_refresh.refresh_on_401_once(
             provider_id,
             stale_access_token=access_token,
             client=client,
@@ -1760,33 +1809,56 @@ async def _codex_reset_request_with_refresh(provider_id: str, request_call):
     except Exception as exc:  # noqa: BLE001 - refresh internals remain private
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=_CODEX_RESET_RECONNECT_DETAIL,
+            detail=_CODEX_RESET.reconnect_detail,
         ) from exc
-    if not refreshed:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=_CODEX_RESET_RECONNECT_DETAIL,
-        )
 
+
+async def _try_grok_refresh_on_401(
+    provider_id: str, access_token: str, client
+) -> bool:
+    """Refresh once on 401. Import-guarded until the Grok OAuth sibling lands."""
     try:
-        access_token, account_id = _codex_reset_credentials(provider_id)
-    except HTTPException as exc:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=_CODEX_RESET_RECONNECT_DETAIL,
-        ) from exc
+        from app.core import xai_token_refresh
+    except ImportError:
+        return False
     try:
-        return await request_call(access_token, account_id, client)
-    except codex_rate_limit_resets.CodexResetCreditsError as exc:
-        if exc.is_unauthorized:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=_CODEX_RESET_RECONNECT_DETAIL,
-            ) from exc
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=_CODEX_RESET_UPSTREAM_DETAIL,
-        ) from exc
+        return bool(
+            await xai_token_refresh.refresh_on_401_once(
+                provider_id,
+                stale_access_token=access_token,
+                client=client,
+            )
+        )
+    except Exception:  # noqa: BLE001 - refresh internals remain private
+        return False
+
+
+_CODEX_RESET = _ResetSpec(
+    is_provider=_is_codex_reset_provider,
+    wrong_provider_detail="Rate-limit reset credits require a ChatGPT/Codex provider.",
+    reconnect_detail="Reconnect the ChatGPT/Codex provider before using reset credits.",
+    upstream_detail="The ChatGPT/Codex reset-credit service is temporarily unavailable.",
+    error_class=lambda: codex_rate_limit_resets.CodexResetCreditsError,
+    refresh=_try_codex_refresh_on_401,
+)
+# Names are looked up at call time, as the separate Grok helpers did.
+_GROK_RESET = _ResetSpec(
+    is_provider=lambda provider: _is_grok_reset_provider(provider),
+    wrong_provider_detail="Rate-limit reset credits require a Grok provider.",
+    reconnect_detail="Reconnect the Grok provider before using reset credits.",
+    upstream_detail="The Grok reset-credit service is temporarily unavailable.",
+    error_class=lambda: grok_rate_limit_resets.GrokResetCreditsError,
+    refresh=lambda *args: _try_grok_refresh_on_401(*args),
+)
+
+
+# The routes call these by name (tests replace them per provider).
+async def _codex_reset_request_with_refresh(provider_id: str, request_call):
+    return await _reset_request_with_refresh(provider_id, _CODEX_RESET, request_call)
+
+
+async def _grok_reset_request_with_refresh(provider_id: str, request_call):
+    return await _reset_request_with_refresh(provider_id, _GROK_RESET, request_call)
 
 
 @router.get(
@@ -1835,133 +1907,6 @@ async def codex_consume_rate_limit_reset_credit(
     return result
 
 
-# ============================================================================
-# Grok / SuperGrok-subscription rate-limit reset credits
-# ============================================================================
-
-_GROK_RESET_UPSTREAM_DETAIL = (
-    "The Grok reset-credit service is temporarily unavailable."
-)
-_GROK_RESET_RECONNECT_DETAIL = (
-    "Reconnect the Grok provider before using reset credits."
-)
-
-
-def _is_grok_reset_provider(provider: Dict[str, Any]) -> bool:
-    """SuperGrok OAuth rows. xAI API-key rows are ``provider_type='xai'``."""
-    return (
-        provider.get("provider_type") == "grok"
-        or provider.get("auth_mode") == "grok"
-    )
-
-
-def _grok_reset_credentials(provider_id: str) -> str:
-    """Load and decrypt one SuperGrok access token for an immediate request."""
-    provider = db.get_model_provider(provider_id)
-    if provider is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Model provider not found",
-        )
-    if not _is_grok_reset_provider(provider):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Rate-limit reset credits require a Grok provider.",
-        )
-    if not encryption.is_encryption_ready():
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=encryption.credential_storage_error(),
-        )
-
-    stored = db.get_codex_tokens(provider_id)
-    if (
-        not stored
-        or stored.get("needs_reauth")
-        or not stored.get("codex_access_token")
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=_GROK_RESET_RECONNECT_DETAIL,
-        )
-    try:
-        access_token = encryption.decrypt_value(stored["codex_access_token"])
-    except Exception as exc:  # noqa: BLE001 - never expose credential failures
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=_GROK_RESET_RECONNECT_DETAIL,
-        ) from exc
-    if not access_token:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=_GROK_RESET_RECONNECT_DETAIL,
-        )
-    return access_token
-
-
-async def _try_grok_refresh_on_401(
-    provider_id: str, access_token: str, client
-) -> bool:
-    """Refresh once on 401. Import-guarded until the Grok OAuth sibling lands."""
-    try:
-        from app.core import xai_token_refresh
-    except ImportError:
-        return False
-    try:
-        return bool(
-            await xai_token_refresh.refresh_on_401_once(
-                provider_id,
-                stale_access_token=access_token,
-                client=client,
-            )
-        )
-    except Exception:  # noqa: BLE001 - refresh internals remain private
-        return False
-
-
-async def _grok_reset_request_with_refresh(provider_id: str, request_call):
-    """Run one reset-credit request, refreshing and retrying once on a first 401."""
-    from app.core.http_client import get_http_client
-
-    client = get_http_client()
-    access_token = _grok_reset_credentials(provider_id)
-    try:
-        return await request_call(access_token, client)
-    except grok_rate_limit_resets.GrokResetCreditsError as exc:
-        if not exc.is_unauthorized:
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=_GROK_RESET_UPSTREAM_DETAIL,
-            ) from exc
-
-    refreshed = await _try_grok_refresh_on_401(provider_id, access_token, client)
-    if not refreshed:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=_GROK_RESET_RECONNECT_DETAIL,
-        )
-
-    try:
-        access_token = _grok_reset_credentials(provider_id)
-    except HTTPException as exc:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=_GROK_RESET_RECONNECT_DETAIL,
-        ) from exc
-    try:
-        return await request_call(access_token, client)
-    except grok_rate_limit_resets.GrokResetCreditsError as exc:
-        if exc.is_unauthorized:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=_GROK_RESET_RECONNECT_DETAIL,
-            ) from exc
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=_GROK_RESET_UPSTREAM_DETAIL,
-        ) from exc
-
-
 @router.get(
     "/{provider_id}/grok/rate-limit-reset-credits",
     response_model=CodexResetCreditsResponse,
@@ -1971,7 +1916,7 @@ async def grok_rate_limit_reset_credits(
 ):
     """Return the provider's normalized banked reset-credit inventory."""
 
-    async def _request(access_token, client):
+    async def _request(access_token, _account_id, client):
         return await grok_rate_limit_resets.get_reset_credits(
             access_token, client=client
         )
@@ -1990,7 +1935,7 @@ async def grok_consume_rate_limit_reset_credit(
 ):
     """Consume a specific banked reset credit with an idempotency key."""
 
-    async def _request(access_token, client):
+    async def _request(access_token, _account_id, client):
         return await grok_rate_limit_resets.consume_reset_credit(
             access_token,
             credit_id=body.credit_id,
@@ -2035,14 +1980,45 @@ _pending_xai_enrollments: Dict[str, Tuple[str, float]] = {}
 _PENDING_TTL_SECONDS = 900
 
 
-def _prune_pending() -> None:
+def _prune_pending(pending: Dict[str, tuple]) -> None:
     now = time.monotonic()
     stale = [
-        pid for pid, (*_, ts) in _pending_enrollments.items()
+        pid for pid, (*_, ts) in pending.items()
         if now - ts > _PENDING_TTL_SECONDS
     ]
     for pid in stale:
-        _pending_enrollments.pop(pid, None)
+        pending.pop(pid, None)
+
+
+async def _save_device_bundle(provider_id: str, bundle, id_token_exp_fn,
+                              pending: Dict[str, tuple], **bundle_kw) -> None:
+    """Encrypt and persist an authorized device-code bundle, then drop the
+    pending enrollment. ``bundle_kw`` carries the provider's own extra
+    ``set_codex_token_bundle`` arguments."""
+    # Authorized — encrypt the secrets (same seam as auth_token) and persist.
+    enc_access = _encrypt_token_or_400(bundle.access_token)
+    enc_refresh = _encrypt_token_or_400(bundle.refresh_token)
+    exp_dt = id_token_exp_fn(bundle)
+    id_token_exp = exp_dt.isoformat() if exp_dt is not None else None
+
+    from datetime import datetime, timezone
+    async with operation_lock(provider_id):
+        row = await run_sync(
+            db.set_codex_token_bundle,
+            provider_id,
+            access_token=enc_access,
+            refresh_token=enc_refresh,
+            account_id=bundle.account_id,
+            id_token_expires_at=id_token_exp,
+            last_refresh=datetime.now(timezone.utc).isoformat(),
+            needs_reauth=False,
+            activate=True,
+            **bundle_kw,
+        )
+    pending.pop(provider_id, None)
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="Model provider not found")
 
 
 @router.post("/{provider_id}/codex/device/start",
@@ -2069,7 +2045,7 @@ async def codex_device_start(provider_id: str, token: str = Depends(require_admi
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
                             detail=f"Codex device-code start failed: {e.code}")
 
-    _prune_pending()
+    _prune_pending(_pending_enrollments)
     _pending_enrollments[provider_id] = (
         start.device_code, start.code_verifier, start.user_code, time.monotonic()
     )
@@ -2109,29 +2085,8 @@ async def codex_device_poll(provider_id: str, token: str = Depends(require_admin
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                             detail=f"Codex enrollment failed: {e.code}")
 
-    # Authorized — encrypt the secrets (same seam as auth_token) and persist.
-    enc_access = _encrypt_token_or_400(bundle.access_token)
-    enc_refresh = _encrypt_token_or_400(bundle.refresh_token)
-    exp_dt = _codex_id_token_exp(bundle)
-    id_token_exp = exp_dt.isoformat() if exp_dt is not None else None
-
-    from datetime import datetime, timezone
-    async with operation_lock(provider_id):
-        row = await run_sync(
-            db.set_codex_token_bundle,
-            provider_id,
-            access_token=enc_access,
-            refresh_token=enc_refresh,
-            account_id=bundle.account_id,
-            id_token_expires_at=id_token_exp,
-            last_refresh=datetime.now(timezone.utc).isoformat(),
-            needs_reauth=False,
-            activate=True,
-        )
-    _pending_enrollments.pop(provider_id, None)
-    if row is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
-                            detail="Model provider not found")
+    await _save_device_bundle(provider_id, bundle, _codex_id_token_exp,
+                              _pending_enrollments)
 
     full_row = await run_sync(_row_with_token_flags, provider_id)
     return CodexDevicePollResponse(status="complete", provider=_public_provider(full_row))
@@ -2179,16 +2134,6 @@ async def codex_clear_reauth(provider_id: str, token: str = Depends(require_admi
                             detail="Model provider not found")
     full_row = await run_sync(_row_with_token_flags, provider_id)
     return _public_provider(full_row)
-
-
-def _prune_pending_xai() -> None:
-    now = time.monotonic()
-    stale = [
-        pid for pid, (*_, ts) in _pending_xai_enrollments.items()
-        if now - ts > _PENDING_TTL_SECONDS
-    ]
-    for pid in stale:
-        _pending_xai_enrollments.pop(pid, None)
 
 
 def _seed_xai_preset_if_empty(provider_id: str) -> None:
@@ -2245,7 +2190,7 @@ async def xai_device_start(provider_id: str, token: str = Depends(require_admin)
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
                             detail=f"Grok device-code start failed: {e.code}")
 
-    _prune_pending_xai()
+    _prune_pending(_pending_xai_enrollments)
     _pending_xai_enrollments[provider_id] = (start.device_code, time.monotonic())
     return CodexDeviceStartResponse(
         user_code=start.user_code,
@@ -2282,29 +2227,8 @@ async def xai_device_poll(provider_id: str, token: str = Depends(require_admin))
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                             detail=f"Grok enrollment failed: {e.code}")
 
-    enc_access = _encrypt_token_or_400(bundle.access_token)
-    enc_refresh = _encrypt_token_or_400(bundle.refresh_token)
-    exp_dt = _xai_id_token_exp(bundle)
-    id_token_exp = exp_dt.isoformat() if exp_dt is not None else None
-
-    from datetime import datetime, timezone
-    async with operation_lock(provider_id):
-        row = await run_sync(
-            db.set_codex_token_bundle,
-            provider_id,
-            access_token=enc_access,
-            refresh_token=enc_refresh,
-            account_id=bundle.account_id,
-            id_token_expires_at=id_token_exp,
-            last_refresh=datetime.now(timezone.utc).isoformat(),
-            needs_reauth=False,
-            activate=True,
-            auth_mode="grok",
-        )
-    _pending_xai_enrollments.pop(provider_id, None)
-    if row is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
-                            detail="Model provider not found")
+    await _save_device_bundle(provider_id, bundle, _xai_id_token_exp,
+                              _pending_xai_enrollments, auth_mode="grok")
 
     await run_sync(_seed_xai_preset_if_empty, provider_id)
 

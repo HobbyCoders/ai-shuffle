@@ -35,6 +35,7 @@ import {
 	getPersistedContextWindowChoice, setPersistedRunBinding,
 	reconciledSessionMode, attachedSinceSaved, listedComposeMode, sessionModelBinding, type AttachRowFields, SPENT_CHECKOUT,
 } from './session/session-switcher';
+import { sessionRuntimeReset } from './session/session-reset';
 
 // Extracted sub-modules
 import type { SendReservation } from './session/send-order';
@@ -433,6 +434,7 @@ function getAuthToken(): string | null {
 
 function defaultState(): ActiveSessionState {
 	return {
+		...sessionRuntimeReset(),
 		sessionId: null,
 		// A fresh surface starts without a project (owner decision 2026-11-13);
 		// picking one makes it a project session. switchSession overwrites this
@@ -440,18 +442,7 @@ function defaultState(): ActiveSessionState {
 		mode: 'chat',
 		title: 'New Chat',
 		messages: [],
-		isStreaming: false,
 		optimisticStreaming: false,
-		liveTurnId: null,
-		stopRequestedTurnId: null,
-		stopTimedOutTurnId: null,
-		turnParked: false,
-		liveModel: null,
-		liveRequestedModel: null,
-		liveProvider: null,
-		liveRerouted: null,
-		liveRerouteReason: null,
-		liveCompaction: null,
 		wsConnected: false,
 		wsReconnectRequired: false,
 		wsManualReconnect: 'idle',
@@ -463,13 +454,6 @@ function defaultState(): ActiveSessionState {
 		currentQueryProfileId: null,
 		project: '',
 		projectV2Id: null,
-		totalTokensIn: 0,
-		totalTokensOut: 0,
-		totalCacheCreationTokens: 0,
-		totalCacheReadTokens: 0,
-		contextUsed: null,
-		contextMax: 200_000,
-		liveContextUsage: null,
 		// A new chat opens on the last binding the user picked (agents no
 		// longer supply one); an existing session overwrites these from its
 		// own row when it loads.
@@ -478,14 +462,10 @@ function defaultState(): ActiveSessionState {
 		effortLevelOverride: getPersistedEffort(),
 		fastMode: getPersistedFastMode(),
 		ultrafastMode: getPersistedUltrafastMode(),
-		ultrafastRefusedBy: null,
 		bindingUnhydrated: {},
 		bindingPicks: {},
 		workspaceProjectIds: [],
 		contextWindowChoice: getPersistedContextWindowChoice(),
-		pendingPermissions: [],
-		deferredPermissions: [],
-		pendingQuestions: [],
 		queuedMessages: [],
 		queueStale: false,
 		pendingPeerMessages: [],

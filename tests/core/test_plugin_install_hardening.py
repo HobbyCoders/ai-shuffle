@@ -18,7 +18,7 @@ import pytest
 from app.core import plugin_install, plugin_updates
 from app.core.vault_files import AccessDenied
 from app.core.plugin_models import PluginScope
-from app.core.plugin_service import PluginService
+from app.core.plugin_service import PluginService, get_hooks_from_plugins
 
 symlinks = pytest.mark.skipif(not hasattr(os, "symlink") or os.name == "nt",
                               reason="needs POSIX symlinks")
@@ -558,7 +558,6 @@ def test_external_pinned_sha_unchanged_is_not_an_update(svc, fake_git):
 
 def test_uninstall_removes_files_hooks_mcp_and_records_only(svc, tmp_path):
     from app.core.hook_service import load_plugin_hooks
-    from app.core.plugin_service import get_hooks_from_plugins
 
     mp = _marketplace(svc, plugins=[{"name": "p", "source": "./plugins/p"},
                                     {"name": "q", "source": "./plugins/q"}])
@@ -753,6 +752,5 @@ async def test_installed_hooks_json_with_invalid_regex_and_unknown_event(svc, mo
     assert ran == ["good"]
 
     # The discovery listing survives an unparsable hooks.json in another plugin.
-    from app.core.plugin_service import get_hooks_from_plugins
     events = {(x["plugin_id"], x["event"]) for x in get_hooks_from_plugins(svc.get_installed_plugins())}
     assert ("h@mp", "PreToolUse") in events

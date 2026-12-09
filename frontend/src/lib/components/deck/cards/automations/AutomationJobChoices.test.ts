@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import type { GenerationChoice, GenerationOption } from '$lib/utils/generation-choice';
 
 const mocks = vi.hoisted(() => ({
@@ -99,8 +99,6 @@ beforeEach(() => {
 	generationChoices.worker = '';
 	generationChoices.status = 'idle';
 });
-
-afterEach(() => cleanup());
 
 describe('AutomationJobChoices', () => {
 	it('stages a pick in draft mode without writing anything', async () => {

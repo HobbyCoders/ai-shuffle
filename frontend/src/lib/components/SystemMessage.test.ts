@@ -4,8 +4,8 @@
  * tool-card convention: three-way status icon -> bot icon -> "Task" label ->
  * status chip -> description summary.
  */
-import { describe, it, expect, afterEach, vi, beforeEach } from 'vitest';
-import { render, screen, cleanup, fireEvent } from '@testing-library/svelte';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent } from '@testing-library/svelte';
 import SystemMessage from './SystemMessage.svelte';
 import type { ChatMessage } from '$lib/stores/types';
 import { formatClock } from '$lib/utils/provider-failure';
@@ -34,10 +34,6 @@ function makeMessage(over: Partial<ChatMessage> = {}): ChatMessage {
 		...over
 	};
 }
-
-afterEach(() => {
-	cleanup();
-});
 
 it('labels peer receipts as automatically delivered, without an Interrupt action', () => {
 	render(SystemMessage, { message: makeMessage({ systemSubtype: 'agent_message', systemData: {

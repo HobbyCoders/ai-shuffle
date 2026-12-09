@@ -10,7 +10,6 @@ import asyncio
 import json
 import os
 import subprocess
-from collections.abc import AsyncIterator
 
 import pytest
 
@@ -25,12 +24,13 @@ from fluid.events import (
 )
 from fluid.permissions.engine import PermissionEngine, Verdict
 from fluid.permissions.rules import Rule
-from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
+from fluid.providers.base import StreamChunk
 from fluid.store.base import MemoryStore
 from fluid.tools.builtins import register_builtins
 from fluid.tools.builtins.bash import SPEC as BASH_SPEC
 from fluid.tools.builtins.bash_risk import classify, is_read_only
 from fluid.tools.registry import ToolCtx, ToolRegistry
+from tests.unit.test_m6_seam_wiring import ScriptedProvider
 
 
 @pytest.fixture(autouse=True)
@@ -427,18 +427,6 @@ def test_dash_dash_as_an_option_value_does_not_end_options(command: str) -> None
     assert classify({"command": command}) == "write"
 
 
-# Every sort word is scanned, ``--`` included: which word an option takes as
-# its value can differ (obsolete options take the next word only when it is
-# a number), so no end-of-options marker is trusted.
-_SORT_OBSOLETE_SPELLINGS = ["-y", "-ny"]
-SORT_UNCERTAIN_VALUE = [
-    f"sort {obsolete} {value} -- {banned} f"
-    for obsolete in _SORT_OBSOLETE_SPELLINGS
-    for value in ["-k", "-t", "-S", "--key"]
-    for banned in _SORT_BANNED_SPELLINGS
-] + ["sort -- -old.txt", "sort -k2 -- -o x f"]
-
-
 # Which bundled sort letters take a value differs between sorts, so a banned
 # letter anywhere in a short-option word counts, after a value-taking letter
 # or inside what one sort would read as its value. -T and its long name pick
@@ -512,21 +500,6 @@ def test_decide_names_the_rule_that_denied() -> None:
 
 
 # ─── engine-level: the native loop ───────────────────────────────────────────
-
-
-class ScriptedProvider:
-    name = "anthropic"
-    caps = ProviderCaps()
-
-    def __init__(self, scripts: list[list[StreamChunk]]) -> None:
-        self.scripts = scripts
-        self.calls = 0
-
-    async def stream(self, request: ProviderRequest) -> AsyncIterator[StreamChunk]:
-        script = self.scripts[min(self.calls, len(self.scripts) - 1)]
-        self.calls += 1
-        for chunk in script:
-            yield chunk
 
 
 def _text(text: str) -> list[StreamChunk]:

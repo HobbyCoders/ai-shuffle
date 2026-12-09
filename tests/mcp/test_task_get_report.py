@@ -120,11 +120,23 @@ def test_the_description_documents_the_agent_report_fields(mock_db):
 def test_agent_summary_is_not_the_bare_model_label(mock_db, completed_agent):
     completed_agent("Retry backoff is unbounded.")
 
-    task = _get()["task"]
+    body = _get()
+    task = body["task"]
 
-    assert task["summary"] == "Retry backoff is unbounded"
+    # The summary is the report's first line; report_head already leads with
+    # it, so TaskGet does not send it twice. The model label stays its own field.
+    assert "summary" not in task
+    assert body["report_head"].startswith("Retry backoff is unbounded")
     assert task["model"] == "OpenRouter · openai/gpt-5.6-luna"
-    assert task["summary"] != task["model"]
+    # reportPath/reportChars are not repeated next to report_path/report_chars.
+    assert "reportPath" not in task and "reportChars" not in task
+    assert body["report_path"] and body["report_chars"] == len("Retry backoff is unbounded.")
+
+
+def test_a_summary_the_report_does_not_start_with_is_kept(mock_db, completed_agent):
+    completed_agent("A different first line.")
+
+    assert _get()["task"]["summary"] == "Retry backoff is unbounded"
 
 
 def test_a_task_only_the_retention_store_remembers_still_serves_its_report(

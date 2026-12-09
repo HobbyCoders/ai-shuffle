@@ -30,13 +30,11 @@ export const FAL_IMAGE_MODELS: ImageModel[] = [
 			editing: false,
 			inpainting: false,
 			referenceImages: false,
-			variations: false,
 			textRendering: 'good',
 			maxReferenceImages: 0
 		},
 		aspectRatios: ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '21:9'],
 		resolutions: ['1K', '2K', '4K'],
-		maxOutputSize: '2048x2048',
 		pricePerImage: 0.06
 	},
 	{
@@ -50,13 +48,11 @@ export const FAL_IMAGE_MODELS: ImageModel[] = [
 			editing: false,
 			inpainting: false,
 			referenceImages: false,
-			variations: false,
 			textRendering: 'good',
 			maxReferenceImages: 0
 		},
 		aspectRatios: ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3'],
 		resolutions: ['1K', '2K'],
-		maxOutputSize: '2048x2048',
 		pricePerImage: 0.05
 	},
 	{
@@ -70,13 +66,11 @@ export const FAL_IMAGE_MODELS: ImageModel[] = [
 			editing: false,
 			inpainting: false,
 			referenceImages: false,
-			variations: false,
 			textRendering: 'basic',
 			maxReferenceImages: 0
 		},
 		aspectRatios: ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3'],
 		resolutions: ['1K', '2K'],
-		maxOutputSize: '2048x2048',
 		pricePerImage: 0.025
 	},
 	{
@@ -90,13 +84,11 @@ export const FAL_IMAGE_MODELS: ImageModel[] = [
 			editing: false,
 			inpainting: false,
 			referenceImages: false,
-			variations: false,
 			textRendering: 'basic',
 			maxReferenceImages: 0
 		},
 		aspectRatios: ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3'],
 		resolutions: ['1K', '2K'],
-		maxOutputSize: '2048x2048',
 		pricePerImage: 0.003
 	},
 	{
@@ -110,13 +102,11 @@ export const FAL_IMAGE_MODELS: ImageModel[] = [
 			editing: true,
 			inpainting: false,
 			referenceImages: true,
-			variations: false,
 			textRendering: 'good',
 			maxReferenceImages: 14
 		},
 		aspectRatios: ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3'],
 		resolutions: ['1K', '2K'],
-		maxOutputSize: '2048x2048',
 		pricePerImage: 0.04
 	},
 	{
@@ -130,13 +120,11 @@ export const FAL_IMAGE_MODELS: ImageModel[] = [
 			editing: false,
 			inpainting: false,
 			referenceImages: false,
-			variations: false,
 			textRendering: 'excellent',
 			maxReferenceImages: 0
 		},
 		aspectRatios: ['1:1', '16:9', '9:16', '4:3', '3:4'],
 		resolutions: ['1K', '2K'],
-		maxOutputSize: '2048x2048',
 		pricePerImage: 0.04
 	},
 	{
@@ -150,13 +138,11 @@ export const FAL_IMAGE_MODELS: ImageModel[] = [
 			editing: true,
 			inpainting: false,
 			referenceImages: true,
-			variations: false,
 			textRendering: 'good',
 			maxReferenceImages: 14
 		},
 		aspectRatios: ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3'],
 		resolutions: ['1K', '2K'],
-		maxOutputSize: '2048x2048',
 		pricePerImage: 0.04
 	},
 	{
@@ -170,13 +156,11 @@ export const FAL_IMAGE_MODELS: ImageModel[] = [
 			editing: true,
 			inpainting: false,
 			referenceImages: true,
-			variations: false,
 			textRendering: 'excellent',
 			maxReferenceImages: 14
 		},
 		aspectRatios: ['1:1', '21:9', '16:9', '3:2', '4:3', '5:4', '4:5', '3:4', '2:3', '9:16'],
 		resolutions: ['1K', '2K', '4K'],
-		maxOutputSize: '4096x4096',
 		pricePerImage: 0.08
 	},
 	{
@@ -190,13 +174,11 @@ export const FAL_IMAGE_MODELS: ImageModel[] = [
 			editing: false,
 			inpainting: false,
 			referenceImages: false,
-			variations: false,
 			textRendering: 'good',
 			maxReferenceImages: 0
 		},
 		aspectRatios: ['1:1', '16:9', '9:16', '4:3', '3:4'],
 		resolutions: ['1K', '2K'],
-		maxOutputSize: '2048x2048',
 		pricePerImage: 0.03
 	},
 	{
@@ -210,13 +192,11 @@ export const FAL_IMAGE_MODELS: ImageModel[] = [
 			editing: true,
 			inpainting: false,
 			referenceImages: false,
-			variations: false,
 			textRendering: 'good',
 			maxReferenceImages: 0
 		},
 		aspectRatios: ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3'],
 		resolutions: ['1K', '2K'],
-		maxOutputSize: '2048x2048',
 		pricePerImage: 0.02
 	},
 	{
@@ -230,13 +210,11 @@ export const FAL_IMAGE_MODELS: ImageModel[] = [
 			editing: false,
 			inpainting: false,
 			referenceImages: false,
-			variations: false,
 			textRendering: 'excellent',
 			maxReferenceImages: 0
 		},
 		aspectRatios: ['1:1', '16:9', '9:16', '4:3', '3:4'],
 		resolutions: ['1K', '2K'],
-		maxOutputSize: '2048x2048',
 		pricePerImage: 0.25
 	},
 	{
@@ -250,13 +228,11 @@ export const FAL_IMAGE_MODELS: ImageModel[] = [
 			editing: false,
 			inpainting: false,
 			referenceImages: false,
-			variations: false,
 			textRendering: 'basic',
 			maxReferenceImages: 0
 		},
 		aspectRatios: ['1:1', '16:9', '9:16', '4:3', '3:4'],
 		resolutions: ['1K', '2K'],
-		maxOutputSize: '2048x2048',
 		pricePerImage: 0.01
 	},
 	{
@@ -270,13 +246,11 @@ export const FAL_IMAGE_MODELS: ImageModel[] = [
 			editing: false,
 			inpainting: false,
 			referenceImages: false,
-			variations: false,
 			textRendering: 'excellent',
 			maxReferenceImages: 0
 		},
 		aspectRatios: ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '3:1', '1:3'],
 		resolutions: ['1K', '2K', '4K'],
-		maxOutputSize: '2048x2048',
 		pricePerImage: 0.03
 	}
 ];
@@ -295,7 +269,6 @@ export const FAL_VIDEO_MODELS: VideoModel[] = [
 		description: 'Newest Kling model, highest quality text-to-video',
 		capabilities: { generation: true, imageToVideo: false, nativeAudio: false },
 		durations: [5, 10],
-		maxDuration: 10,
 		aspectRatios: ['16:9', '9:16', '1:1'],
 		resolutions: ['720p', '1080p'],
 		pricePerSecond: 0.14
@@ -308,7 +281,6 @@ export const FAL_VIDEO_MODELS: VideoModel[] = [
 		description: 'Kling O3 balanced quality/cost text-to-video',
 		capabilities: { generation: true, imageToVideo: false, nativeAudio: false },
 		durations: [5, 10],
-		maxDuration: 10,
 		aspectRatios: ['16:9', '9:16', '1:1'],
 		resolutions: ['720p', '1080p'],
 		pricePerSecond: 0.07
@@ -322,7 +294,6 @@ export const FAL_VIDEO_MODELS: VideoModel[] = [
 		description: 'Kling 3.0 Pro quality text-to-video',
 		capabilities: { generation: true, imageToVideo: false, nativeAudio: false },
 		durations: [5, 10],
-		maxDuration: 10,
 		aspectRatios: ['16:9', '9:16', '1:1'],
 		resolutions: ['720p', '1080p'],
 		pricePerSecond: 0.10
@@ -335,7 +306,6 @@ export const FAL_VIDEO_MODELS: VideoModel[] = [
 		description: 'Kling 3.0 Standard text-to-video',
 		capabilities: { generation: true, imageToVideo: false, nativeAudio: false },
 		durations: [5, 10],
-		maxDuration: 10,
 		aspectRatios: ['16:9', '9:16', '1:1'],
 		resolutions: ['720p', '1080p'],
 		pricePerSecond: 0.05
@@ -349,7 +319,6 @@ export const FAL_VIDEO_MODELS: VideoModel[] = [
 		description: 'Google Veo 3.1 via fal.ai — state-of-the-art with native audio',
 		capabilities: { generation: true, imageToVideo: false, nativeAudio: true },
 		durations: [4, 6, 8],
-		maxDuration: 8,
 		aspectRatios: ['16:9', '9:16'],
 		resolutions: ['720p', '1080p'],
 		pricePerSecond: 0.40
@@ -362,7 +331,6 @@ export const FAL_VIDEO_MODELS: VideoModel[] = [
 		description: 'Speed-optimized Veo 3.1 via fal.ai',
 		capabilities: { generation: true, imageToVideo: false, nativeAudio: true },
 		durations: [4, 6, 8],
-		maxDuration: 8,
 		aspectRatios: ['16:9', '9:16'],
 		resolutions: ['720p', '1080p'],
 		pricePerSecond: 0.15
@@ -376,7 +344,6 @@ export const FAL_VIDEO_MODELS: VideoModel[] = [
 		description: 'OpenAI Sora 2 via fal.ai — cinematic quality with audio',
 		capabilities: { generation: true, imageToVideo: false, nativeAudio: true },
 		durations: [4, 8, 12, 20],
-		maxDuration: 20,
 		aspectRatios: ['16:9', '9:16', '1:1'],
 		resolutions: ['720p', '1080p'],
 		pricePerSecond: 0.30
@@ -389,7 +356,6 @@ export const FAL_VIDEO_MODELS: VideoModel[] = [
 		description: 'Sora 2 Pro quality tier via fal.ai',
 		capabilities: { generation: true, imageToVideo: false, nativeAudio: true },
 		durations: [4, 8, 12, 20],
-		maxDuration: 20,
 		aspectRatios: ['16:9', '9:16', '1:1'],
 		resolutions: ['720p', '1080p'],
 		pricePerSecond: 0.50
@@ -403,7 +369,6 @@ export const FAL_VIDEO_MODELS: VideoModel[] = [
 		description: 'xAI Grok via fal.ai — cinematic video generation with audio',
 		capabilities: { generation: true, imageToVideo: false, nativeAudio: true },
 		durations: [4, 8],
-		maxDuration: 8,
 		aspectRatios: ['16:9', '9:16', '1:1'],
 		resolutions: ['720p', '1080p'],
 		pricePerSecond: 0.06
@@ -417,7 +382,6 @@ export const FAL_VIDEO_MODELS: VideoModel[] = [
 		description: 'MiniMax Hailuo-02 via fal.ai — advanced 768p video generation',
 		capabilities: { generation: true, imageToVideo: false, nativeAudio: false },
 		durations: [6, 10],
-		maxDuration: 10,
 		aspectRatios: ['16:9', '9:16', '1:1'],
 		resolutions: ['768p'],
 		pricePerSecond: 0.045
@@ -431,7 +395,6 @@ export const FAL_VIDEO_MODELS: VideoModel[] = [
 		description: 'PixVerse v5 — stylized video with anime and multi-clip support',
 		capabilities: { generation: true, imageToVideo: false, nativeAudio: true },
 		durations: [4, 8],
-		maxDuration: 8,
 		aspectRatios: ['16:9', '9:16', '1:1'],
 		resolutions: ['720p', '1080p'],
 		pricePerSecond: 0.05
@@ -445,7 +408,6 @@ export const FAL_VIDEO_MODELS: VideoModel[] = [
 		description: 'Budget-friendly fast video generation via fal.ai',
 		capabilities: { generation: true, imageToVideo: false, nativeAudio: false },
 		durations: [4, 8],
-		maxDuration: 8,
 		aspectRatios: ['16:9', '9:16', '1:1'],
 		resolutions: ['720p', '1080p'],
 		pricePerSecond: 0.035
@@ -459,7 +421,6 @@ export const FAL_VIDEO_MODELS: VideoModel[] = [
 		description: 'NVIDIA Cosmos 2B distilled — fast world-model video generation',
 		capabilities: { generation: true, imageToVideo: false, nativeAudio: false },
 		durations: [6],
-		maxDuration: 6,
 		aspectRatios: ['16:9'],
 		resolutions: ['720p'],
 		pricePerSecond: 0.014
@@ -473,7 +434,6 @@ export const FAL_VIDEO_MODELS: VideoModel[] = [
 		description: 'Kling O3 Pro image-to-video animation',
 		capabilities: { generation: false, imageToVideo: true, nativeAudio: false },
 		durations: [5, 10],
-		maxDuration: 10,
 		aspectRatios: ['16:9', '9:16', '1:1'],
 		resolutions: ['720p', '1080p'],
 		pricePerSecond: 0.14
@@ -486,7 +446,6 @@ export const FAL_VIDEO_MODELS: VideoModel[] = [
 		description: 'Kling O3 Standard image-to-video animation',
 		capabilities: { generation: false, imageToVideo: true, nativeAudio: false },
 		durations: [5, 10],
-		maxDuration: 10,
 		aspectRatios: ['16:9', '9:16', '1:1'],
 		resolutions: ['720p', '1080p'],
 		pricePerSecond: 0.07
@@ -499,7 +458,6 @@ export const FAL_VIDEO_MODELS: VideoModel[] = [
 		description: 'Kling 3.0 Pro image-to-video animation',
 		capabilities: { generation: false, imageToVideo: true, nativeAudio: false },
 		durations: [5, 10],
-		maxDuration: 10,
 		aspectRatios: ['16:9', '9:16', '1:1'],
 		resolutions: ['720p', '1080p'],
 		pricePerSecond: 0.10
@@ -512,7 +470,6 @@ export const FAL_VIDEO_MODELS: VideoModel[] = [
 		description: 'Kling 3.0 Standard image-to-video animation',
 		capabilities: { generation: false, imageToVideo: true, nativeAudio: false },
 		durations: [5, 10],
-		maxDuration: 10,
 		aspectRatios: ['16:9', '9:16', '1:1'],
 		resolutions: ['720p', '1080p'],
 		pricePerSecond: 0.05
@@ -525,7 +482,6 @@ export const FAL_VIDEO_MODELS: VideoModel[] = [
 		description: 'Google Veo 3.1 image-to-video via fal.ai',
 		capabilities: { generation: false, imageToVideo: true, nativeAudio: true },
 		durations: [4, 6, 8],
-		maxDuration: 8,
 		aspectRatios: ['16:9', '9:16'],
 		resolutions: ['720p', '1080p'],
 		pricePerSecond: 0.40
@@ -538,7 +494,6 @@ export const FAL_VIDEO_MODELS: VideoModel[] = [
 		description: 'OpenAI Sora 2 image-to-video via fal.ai',
 		capabilities: { generation: false, imageToVideo: true, nativeAudio: true },
 		durations: [4, 8, 12, 20],
-		maxDuration: 20,
 		aspectRatios: ['16:9', '9:16', '1:1'],
 		resolutions: ['720p', '1080p'],
 		pricePerSecond: 0.30
@@ -551,7 +506,6 @@ export const FAL_VIDEO_MODELS: VideoModel[] = [
 		description: 'OpenAI Sora 2 Pro image-to-video via fal.ai',
 		capabilities: { generation: false, imageToVideo: true, nativeAudio: true },
 		durations: [4, 8, 12, 20],
-		maxDuration: 20,
 		aspectRatios: ['16:9', '9:16', '1:1'],
 		resolutions: ['720p', '1080p'],
 		pricePerSecond: 0.50
@@ -564,7 +518,6 @@ export const FAL_VIDEO_MODELS: VideoModel[] = [
 		description: 'xAI Grok image-to-video via fal.ai',
 		capabilities: { generation: false, imageToVideo: true, nativeAudio: true },
 		durations: [4, 8],
-		maxDuration: 8,
 		aspectRatios: ['16:9', '9:16', '1:1'],
 		resolutions: ['720p', '1080p'],
 		pricePerSecond: 0.06
@@ -577,7 +530,6 @@ export const FAL_VIDEO_MODELS: VideoModel[] = [
 		description: 'Speed-optimized Veo 3.1 image-to-video via fal.ai',
 		capabilities: { generation: false, imageToVideo: true, nativeAudio: true },
 		durations: [4, 6, 8],
-		maxDuration: 8,
 		aspectRatios: ['16:9', '9:16'],
 		resolutions: ['720p', '1080p'],
 		pricePerSecond: 0.15
@@ -590,7 +542,6 @@ export const FAL_VIDEO_MODELS: VideoModel[] = [
 		description: 'MiniMax Hailuo-02 image-to-video via fal.ai',
 		capabilities: { generation: false, imageToVideo: true, nativeAudio: false },
 		durations: [6, 10],
-		maxDuration: 10,
 		aspectRatios: ['16:9', '9:16', '1:1'],
 		resolutions: ['768p'],
 		pricePerSecond: 0.045
@@ -603,7 +554,6 @@ export const FAL_VIDEO_MODELS: VideoModel[] = [
 		description: 'PixVerse v5 image-to-video with style support',
 		capabilities: { generation: false, imageToVideo: true, nativeAudio: true },
 		durations: [4, 8],
-		maxDuration: 8,
 		aspectRatios: ['16:9', '9:16', '1:1'],
 		resolutions: ['720p', '1080p'],
 		pricePerSecond: 0.05
@@ -616,7 +566,6 @@ export const FAL_VIDEO_MODELS: VideoModel[] = [
 		description: 'Alibaba Wan 2.2 open-source image-to-video via fal.ai',
 		capabilities: { generation: false, imageToVideo: true, nativeAudio: false },
 		durations: [4, 8],
-		maxDuration: 8,
 		aspectRatios: ['16:9', '9:16', '1:1'],
 		resolutions: ['720p', '1080p'],
 		pricePerSecond: 0.05
@@ -629,7 +578,6 @@ export const FAL_VIDEO_MODELS: VideoModel[] = [
 		description: 'Budget-friendly fast image-to-video via fal.ai',
 		capabilities: { generation: false, imageToVideo: true, nativeAudio: false },
 		durations: [4, 8],
-		maxDuration: 8,
 		aspectRatios: ['16:9', '9:16', '1:1'],
 		resolutions: ['720p', '1080p'],
 		pricePerSecond: 0.035
@@ -643,7 +591,6 @@ export const FAL_VIDEO_MODELS: VideoModel[] = [
 		description: 'NVIDIA Cosmos 2B — world-model image-to-video generation',
 		capabilities: { generation: false, imageToVideo: true, nativeAudio: false },
 		durations: [6],
-		maxDuration: 6,
 		aspectRatios: ['16:9'],
 		resolutions: ['720p'],
 		pricePerSecond: 0.034
@@ -662,10 +609,7 @@ export const FAL_3D_MODELS: Model3DModel[] = [
 		provider: 'fal-ai',
 		description: 'Meshy v6 via fal.ai — best quality 3D generation',
 		capabilities: { textTo3D: true, imageTo3D: true, pbr: true },
-		artStyles: ['realistic', 'sculpture'],
-		topologies: ['quad', 'triangle'],
 		outputFormats: ['glb', 'fbx', 'obj', 'usdz'],
-		maxPolycount: 300000,
 		pricePerModel: 0.20
 	},
 	{
@@ -675,10 +619,7 @@ export const FAL_3D_MODELS: Model3DModel[] = [
 		provider: 'fal-ai',
 		description: 'Fast open-source 3D generation via fal.ai',
 		capabilities: { textTo3D: true, imageTo3D: true, pbr: false },
-		artStyles: ['realistic'],
-		topologies: ['triangle'],
 		outputFormats: ['glb'],
-		maxPolycount: 100000,
 		pricePerModel: 0.05
 	}
 ];
@@ -788,16 +729,11 @@ export const FAL_TTS_MODELS: TTSModel[] = [
 		description: 'Natural-sounding TTS with 19 voices, $0.02/1K chars',
 		capabilities: {
 			streaming: false,
-			ssml: false,
-			customVoices: false,
-			steerability: false,
 			multiSpeaker: false,
 			emotionControl: false
 		},
 		voices: KOKORO_VOICES,
 		outputFormats: ['wav'],
-		speedRange: { min: 0.5, max: 2.0 },
-		maxInputLength: 10000,
 		pricePerMillion: 20.0
 	},
 	{
@@ -808,16 +744,11 @@ export const FAL_TTS_MODELS: TTSModel[] = [
 		description: 'High-definition multi-language TTS with emotion control',
 		capabilities: {
 			streaming: false,
-			ssml: false,
-			customVoices: false,
-			steerability: true,
 			multiSpeaker: false,
 			emotionControl: true
 		},
 		voices: MINIMAX_VOICES,
 		outputFormats: ['mp3', 'wav'],
-		speedRange: { min: 0.5, max: 2.0 },
-		maxInputLength: 10000,
 		pricePerMillion: 50.0
 	},
 	{
@@ -828,16 +759,11 @@ export const FAL_TTS_MODELS: TTSModel[] = [
 		description: 'Latest MiniMax HD speech synthesis',
 		capabilities: {
 			streaming: false,
-			ssml: false,
-			customVoices: false,
-			steerability: true,
 			multiSpeaker: false,
 			emotionControl: true
 		},
 		voices: MINIMAX_VOICES,
 		outputFormats: ['mp3', 'wav'],
-		speedRange: { min: 0.5, max: 2.0 },
-		maxInputLength: 10000,
 		pricePerMillion: 50.0
 	},
 	{
@@ -848,9 +774,6 @@ export const FAL_TTS_MODELS: TTSModel[] = [
 		description: 'Resemble AI Chatterbox — expressive, emotional TTS',
 		capabilities: {
 			streaming: false,
-			ssml: false,
-			customVoices: false,
-			steerability: false,
 			multiSpeaker: false,
 			emotionControl: true
 		},
@@ -858,8 +781,6 @@ export const FAL_TTS_MODELS: TTSModel[] = [
 			{ id: 'default', name: 'Default', language: 'en', gender: 'neutral' }
 		],
 		outputFormats: ['wav'],
-		speedRange: { min: 0.5, max: 2.0 },
-		maxInputLength: 5000,
 		pricePerMillion: 30.0
 	},
 	{
@@ -870,9 +791,6 @@ export const FAL_TTS_MODELS: TTSModel[] = [
 		description: 'Nari Labs Dia — voice cloning and multi-speaker dialogue TTS',
 		capabilities: {
 			streaming: false,
-			ssml: false,
-			customVoices: true,
-			steerability: false,
 			multiSpeaker: true,
 			emotionControl: false
 		},
@@ -880,8 +798,6 @@ export const FAL_TTS_MODELS: TTSModel[] = [
 			{ id: 'default', name: 'Default', language: 'en', gender: 'neutral' }
 		],
 		outputFormats: ['wav'],
-		speedRange: { min: 0.5, max: 2.0 },
-		maxInputLength: 10000,
 		pricePerMillion: 40.0
 	},
 	// ElevenLabs TTS (proxied via fal.ai)
@@ -893,16 +809,11 @@ export const FAL_TTS_MODELS: TTSModel[] = [
 		description: 'ElevenLabs flagship v3 — 29+ languages, streaming, 21 voices',
 		capabilities: {
 			streaming: true,
-			ssml: false,
-			customVoices: false,
-			steerability: true,
 			multiSpeaker: false,
 			emotionControl: false
 		},
 		voices: ELEVENLABS_VOICES,
 		outputFormats: ['mp3'],
-		speedRange: { min: 0.7, max: 1.2 },
-		maxInputLength: 5000,
 		pricePerMillion: 100.0
 	},
 	{
@@ -913,16 +824,11 @@ export const FAL_TTS_MODELS: TTSModel[] = [
 		description: 'ElevenLabs 29-language TTS — best accent accuracy and stability',
 		capabilities: {
 			streaming: true,
-			ssml: false,
-			customVoices: false,
-			steerability: true,
 			multiSpeaker: false,
 			emotionControl: false
 		},
 		voices: ELEVENLABS_VOICES,
 		outputFormats: ['mp3'],
-		speedRange: { min: 0.7, max: 1.2 },
-		maxInputLength: 5000,
 		pricePerMillion: 100.0
 	},
 	{
@@ -933,16 +839,11 @@ export const FAL_TTS_MODELS: TTSModel[] = [
 		description: 'ElevenLabs low-latency TTS — 32 languages, ideal for real-time apps',
 		capabilities: {
 			streaming: true,
-			ssml: false,
-			customVoices: false,
-			steerability: true,
 			multiSpeaker: false,
 			emotionControl: false
 		},
 		voices: ELEVENLABS_VOICES,
 		outputFormats: ['mp3'],
-		speedRange: { min: 0.7, max: 1.2 },
-		maxInputLength: 5000,
 		pricePerMillion: 50.0
 	},
 	{
@@ -953,9 +854,6 @@ export const FAL_TTS_MODELS: TTSModel[] = [
 		description: 'Zero-shot voice cloning from a single audio sample, multi-language',
 		capabilities: {
 			streaming: false,
-			ssml: false,
-			customVoices: true,
-			steerability: false,
 			multiSpeaker: false,
 			emotionControl: false
 		},
@@ -963,8 +861,6 @@ export const FAL_TTS_MODELS: TTSModel[] = [
 			{ id: 'default', name: 'Default (clone from reference)', language: 'en', gender: 'neutral' }
 		],
 		outputFormats: ['wav'],
-		speedRange: { min: 0.5, max: 2.0 },
-		maxInputLength: 10000,
 		pricePerMillion: 50.0
 	},
 	{
@@ -975,16 +871,11 @@ export const FAL_TTS_MODELS: TTSModel[] = [
 		description: 'Llama-based Speech-LLM — 8 emotive tags, inline expression markup',
 		capabilities: {
 			streaming: false,
-			ssml: false,
-			customVoices: false,
-			steerability: false,
 			multiSpeaker: false,
 			emotionControl: true
 		},
 		voices: ORPHEUS_VOICES,
 		outputFormats: ['wav'],
-		speedRange: { min: 0.5, max: 2.0 },
-		maxInputLength: 10000,
 		pricePerMillion: 50.0
 	},
 	{
@@ -995,16 +886,11 @@ export const FAL_TTS_MODELS: TTSModel[] = [
 		description: 'Microsoft VibeVoice — multi-speaker, long-form, expressive TTS',
 		capabilities: {
 			streaming: false,
-			ssml: false,
-			customVoices: false,
-			steerability: false,
 			multiSpeaker: true,
 			emotionControl: false
 		},
 		voices: VIBEVOICE_VOICES,
 		outputFormats: ['wav'],
-		speedRange: { min: 0.5, max: 2.0 },
-		maxInputLength: 10000,
 		pricePerMillion: 40.0
 	}
 ];
@@ -1022,16 +908,11 @@ export const OPENAI_TTS_MODELS: TTSModel[] = [
 		description: 'OpenAI steerable TTS — natural voices with instruction-guided delivery',
 		capabilities: {
 			streaming: true,
-			ssml: false,
-			customVoices: false,
-			steerability: true,
 			multiSpeaker: false,
 			emotionControl: true
 		},
 		voices: OPENAI_VOICES,
 		outputFormats: ['mp3', 'opus', 'aac', 'flac', 'wav', 'pcm'],
-		speedRange: { min: 0.25, max: 4.0 },
-		maxInputLength: 4096,
 		pricePerMillion: 15.0
 	},
 	{
@@ -1042,16 +923,11 @@ export const OPENAI_TTS_MODELS: TTSModel[] = [
 		description: 'OpenAI low-latency TTS optimized for real-time playback',
 		capabilities: {
 			streaming: true,
-			ssml: false,
-			customVoices: false,
-			steerability: false,
 			multiSpeaker: false,
 			emotionControl: false
 		},
 		voices: OPENAI_VOICES,
 		outputFormats: ['mp3', 'opus', 'aac', 'flac', 'wav', 'pcm'],
-		speedRange: { min: 0.25, max: 4.0 },
-		maxInputLength: 4096,
 		pricePerMillion: 15.0
 	},
 	{
@@ -1062,16 +938,11 @@ export const OPENAI_TTS_MODELS: TTSModel[] = [
 		description: 'OpenAI high-definition TTS for quality-first speech synthesis',
 		capabilities: {
 			streaming: true,
-			ssml: false,
-			customVoices: false,
-			steerability: false,
 			multiSpeaker: false,
 			emotionControl: false
 		},
 		voices: OPENAI_VOICES,
 		outputFormats: ['mp3', 'opus', 'aac', 'flac', 'wav', 'pcm'],
-		speedRange: { min: 0.25, max: 4.0 },
-		maxInputLength: 4096,
 		pricePerMillion: 30.0
 	}
 ];
@@ -1094,9 +965,7 @@ export const FAL_STT_MODELS: STTModel[] = [
 			timestamps: true,
 			punctuation: true
 		},
-		inputFormats: ['wav', 'mp3', 'mp4', 'flac', 'ogg', 'webm', 'm4a'],
 		languages: ['100+ languages'],
-		maxFileSizeMB: 100,
 		pricePerMinute: 0.005
 	},
 	// ElevenLabs Scribe (proxied via fal.ai)
@@ -1113,9 +982,7 @@ export const FAL_STT_MODELS: STTModel[] = [
 			timestamps: true,
 			punctuation: true
 		},
-		inputFormats: ['mp3', 'ogg', 'wav', 'm4a', 'aac'],
 		languages: ['99 languages'],
-		maxFileSizeMB: 100,
 		pricePerMinute: 0.03
 	},
 	{
@@ -1131,9 +998,7 @@ export const FAL_STT_MODELS: STTModel[] = [
 			timestamps: true,
 			punctuation: true
 		},
-		inputFormats: ['mp3', 'ogg', 'wav', 'm4a', 'aac'],
 		languages: ['99 languages'],
-		maxFileSizeMB: 100,
 		pricePerMinute: 0.008
 	},
 	{
@@ -1149,9 +1014,7 @@ export const FAL_STT_MODELS: STTModel[] = [
 			timestamps: true,
 			punctuation: true
 		},
-		inputFormats: ['mp3', 'wav', 'webm', 'ogg', 'flac', 'm4a'],
 		languages: ['multi-language'],
-		maxFileSizeMB: 100,
 		pricePerMinute: 0.048
 	}
 ];
@@ -1168,9 +1031,7 @@ export const OPENAI_STT_MODELS: STTModel[] = [
 		provider: 'openai',
 		description: 'Live dictation — text appears while you speak',
 		capabilities: { realtime: true, diarization: false, translation: false, timestamps: false, punctuation: true },
-		inputFormats: ['pcm'],
 		languages: ['Multilingual'],
-		maxFileSizeMB: 0, // Streaming only; no file-upload endpoint.
 		pricePerMinute: 0.017
 	},
 	{
@@ -1186,9 +1047,7 @@ export const OPENAI_STT_MODELS: STTModel[] = [
 			timestamps: false,
 			punctuation: true
 		},
-		inputFormats: ['mp3', 'mp4', 'mpeg', 'mpga', 'm4a', 'wav', 'webm'],
 		languages: ['99 languages'],
-		maxFileSizeMB: 25,
 		pricePerMinute: 0.006
 	},
 	{
@@ -1204,9 +1063,7 @@ export const OPENAI_STT_MODELS: STTModel[] = [
 			timestamps: false,
 			punctuation: true
 		},
-		inputFormats: ['mp3', 'mp4', 'mpeg', 'mpga', 'm4a', 'wav', 'webm'],
 		languages: ['99 languages'],
-		maxFileSizeMB: 25,
 		pricePerMinute: 0.003
 	},
 	{
@@ -1222,9 +1079,7 @@ export const OPENAI_STT_MODELS: STTModel[] = [
 			timestamps: true,
 			punctuation: true
 		},
-		inputFormats: ['mp3', 'mp4', 'mpeg', 'mpga', 'm4a', 'wav', 'webm'],
 		languages: ['99 languages'],
-		maxFileSizeMB: 25,
 		pricePerMinute: 0.006
 	}
 ];
@@ -1257,13 +1112,11 @@ export const SUBSCRIPTION_IMAGE_MODELS: ImageModel[] = [
 			editing: true,
 			inpainting: false,
 			referenceImages: true,
-			variations: false,
 			textRendering: 'excellent',
 			maxReferenceImages: 14
 		},
 		aspectRatios: ['1:1', '3:2', '2:3'],
 		resolutions: [],
-		maxOutputSize: '1536x1024',
 		pricePerImage: 0
 	}
 ];

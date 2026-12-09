@@ -1,11 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/svelte';
+import { describe, expect, it, vi } from 'vitest';
 import { tick } from 'svelte';
 import BrowserDateTimePicker from './BrowserDateTimePicker.svelte';
 import { limitsFor, type DateKind } from '$lib/browser-panel/pickers';
-
-afterEach(cleanup);
 
 // Wednesday 21 October 2026, 09:07 local time.
 const now = new Date(2026, 9, 21, 9, 7, 12);

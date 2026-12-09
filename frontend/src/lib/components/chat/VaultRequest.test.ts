@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 
 const m = vi.hoisted(() => ({ post: vi.fn(), delete: vi.fn() }));
@@ -39,7 +39,6 @@ beforeEach(() => {
 	m.post.mockResolvedValue({});
 	m.delete.mockResolvedValue({});
 });
-afterEach(cleanup);
 
 describe('VaultRequest', () => {
 	it('preselects an explicit saved ID without knowing its address', async () => {

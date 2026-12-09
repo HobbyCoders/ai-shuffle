@@ -7,6 +7,7 @@ import { auth } from '$lib/stores/auth.svelte';
 import { chatPreferences } from '$lib/stores/chatPreferences.svelte';
 import { composerSuggestion } from '$lib/stores/session/composer-suggestion';
 import '$lib/test-stubs/composer-dom';
+import '$lib/test-stubs/composer-range';
 
 // The rendered composer with a server-retained reply suggestion (#1402). The
 // suggestion arrives through the real store's authoritative read; no model call.
@@ -23,10 +24,6 @@ vi.hoisted(() => {
 				: url.includes('/commands') ? { commands: [] } : [];
 		return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
 	}));
-});
-Object.defineProperties(Range.prototype, {
-	getClientRects: { configurable: true, value: () => [] },
-	getBoundingClientRect: { configurable: true, value: () => new DOMRect() }
 });
 
 let sends: MockInstance;

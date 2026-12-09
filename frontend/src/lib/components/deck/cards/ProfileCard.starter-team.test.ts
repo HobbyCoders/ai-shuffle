@@ -3,8 +3,8 @@
  * subagents, so the owner installs the starter team from the empty state or
  * the list header. The header offer hides once any starter role exists.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 
 const mocks = vi.hoisted(() => ({
 	get: vi.fn(),
@@ -93,7 +93,6 @@ beforeEach(async () => {
 	});
 	await appData.loadProfiles();
 });
-afterEach(() => cleanup());
 
 const installButtons = () => screen.queryAllByRole('button', { name: 'Install starter team' });
 const list = () => within(screen.getByRole('region', { name: 'Agent list' }));

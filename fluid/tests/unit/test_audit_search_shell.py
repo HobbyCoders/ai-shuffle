@@ -16,15 +16,9 @@ from pathlib import Path
 import pytest
 
 from fluid.store.base import SessionSearchHit
-from fluid.tools.builtins import register_builtins
 from fluid.tools.builtins._util import GlobSyntaxError, compile_glob
-from fluid.tools.registry import ToolCtx, ToolRegistry
-
-
-def _registry() -> ToolRegistry:
-    registry = ToolRegistry()
-    register_builtins(registry)
-    return registry
+from fluid.tools.registry import ToolCtx
+from tests.unit.test_read_images import _registry
 
 
 def _tree(root) -> None:

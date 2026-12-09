@@ -4,8 +4,11 @@ from types import SimpleNamespace
 
 from app.core.agent_provider_models import (
     NATIVE_PROVIDER_KEY,
+    VOICE_PROVIDER_KEY,
     available_subagents,
+    available_voice_subagents,
     build_task_contract,
+    decode_subagent_binding,
     file_subagent_targets,
     model_for_provider,
     normalized_provider_models,
@@ -342,11 +345,16 @@ def test_mixed_roster_keeps_mode_and_names_the_targets_that_ignore_it(mock_db):
     assert mode["enum"] == ["sync", "background"]
     # #408: background is the default for every agent; sync is opt-in and a
     # sync worker at the time limit moves rather than being re-dispatched.
-    assert "Omit for background, the default for every agent" in mode["description"]
     assert "sync for every other agent" not in mode["description"]
     assert "never re-dispatch it" in mode["description"]
     assert "cannot take a single further step" in mode["description"]
-    assert "run in the background unless mode='sync'" in contract.description
+    assert "blocks this turn until the report" in mode["description"]
+    # The background default is stated once, in the description the mode
+    # parameter belongs to.
+    assert (
+        "Dispatches run in the background unless mode='sync' (which waits for the report)"
+        in contract.description
+    )
     assert "explorer" in mode["description"]
     assert "always run in the background and ignore mode" in contract.description
 
@@ -410,10 +418,6 @@ def test_duplicate_subagent_names_require_an_id(mock_db):
 def test_voice_roster_is_the_voice_assigned_agents(mock_db, monkeypatch):
     from types import SimpleNamespace
     from app.core import provider_agent as pa
-    from app.core.agent_provider_models import (
-        VOICE_PROVIDER_KEY,
-        available_voice_subagents,
-    )
     from app.db import database
 
     database.create_profile("plain", "Plain", None, {"model": "opus"})
@@ -460,10 +464,6 @@ def test_voice_roster_is_the_voice_assigned_agents(mock_db, monkeypatch):
 
 
 def test_voice_roster_drops_a_disabled_provider(mock_db):
-    from app.core.agent_provider_models import (
-        VOICE_PROVIDER_KEY,
-        available_voice_subagents,
-    )
     from app.db import database
 
     database.create_model_provider(
@@ -478,8 +478,6 @@ def test_voice_roster_drops_a_disabled_provider(mock_db):
 
 
 def test_decode_subagent_binding_shapes():
-    from app.core.agent_provider_models import decode_subagent_binding
-
     assert decode_subagent_binding("__native__", "sonnet") == (None, "sonnet")
     assert decode_subagent_binding("__native__", "prov:row-1:meta/llama:free") == (
         "row-1",

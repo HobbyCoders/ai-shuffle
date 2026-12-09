@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/svelte';
 import type { NetworkStatus } from '$lib/api/network';
 const api = vi.hoisted(() => ({ post: vi.fn(), delete: vi.fn() }));
 vi.mock('$lib/api/client', () => ({ api, getErrorMessage: (e: Error) => e.message }));
@@ -7,7 +7,6 @@ import JoinNetworkPanel from './JoinNetworkPanel.svelte';
 const fresh = (): NetworkStatus => ({ device: { device_id: 'self', fingerprint: 'abcd-'.repeat(7) + 'abcd' }, enrolled: false, platform: 'linux', version: '1.0', instance_id: 'self', enrollment: null });
 const link = 'shuffle://network/join?endpoint=http%3A%2F%2F10.0.0.5%3A8000&code=ABCD-EFGH-JKLM&fp=abcd-abcd-abcd-abcd-abcd-abcd-abcd-abcd';
 beforeEach(() => { vi.resetAllMocks(); api.post.mockResolvedValue({ join_id: 'j', status: 'approved', inviter: {}, your_fingerprint: 'x' }); });
-afterEach(cleanup);
 
 it('joins from a pasted invite link without any fingerprint confirmation', async () => {
 	const onStarted = vi.fn();

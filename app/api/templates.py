@@ -12,14 +12,13 @@ from app.db import database
 from app.db.async_database import run_sync
 from app.api.auth import require_auth
 
-router = APIRouter(prefix="/api/v1/templates", tags=["Templates"])
+router = APIRouter(prefix="/api/v1/templates", tags=["Templates"], dependencies=[Depends(require_auth)])
 
 
 @router.get("", response_model=List[Template])
 async def list_templates(
     profile_id: Optional[str] = Query(None, description="Filter by profile ID"),
     category: Optional[str] = Query(None, description="Filter by category"),
-    token: str = Depends(require_auth)
 ):
     """
     List all templates.
@@ -32,7 +31,7 @@ async def list_templates(
 
 
 @router.get("/categories", response_model=List[str])
-async def list_template_categories(token: str = Depends(require_auth)):
+async def list_template_categories():
     """Get all unique template categories"""
     return await run_sync(database.get_template_categories)
 
@@ -40,7 +39,6 @@ async def list_template_categories(token: str = Depends(require_auth)):
 @router.post("", response_model=Template, status_code=status.HTTP_201_CREATED)
 async def create_template(
     template_data: TemplateCreate,
-    token: str = Depends(require_auth)
 ):
     """Create a new session template"""
     template_id = f"tmpl-{uuid.uuid4().hex[:8]}"
@@ -71,7 +69,7 @@ async def create_template(
 
 
 @router.get("/{template_id}", response_model=Template)
-async def get_template(template_id: str, token: str = Depends(require_auth)):
+async def get_template(template_id: str):
     """Get a template by ID"""
     template = await run_sync(database.get_template, template_id)
     if not template:
@@ -86,7 +84,6 @@ async def get_template(template_id: str, token: str = Depends(require_auth)):
 async def update_template(
     template_id: str,
     template_data: TemplateUpdate,
-    token: str = Depends(require_auth)
 ):
     """Update a template"""
     def _update():
@@ -138,7 +135,7 @@ async def update_template(
 
 
 @router.delete("/{template_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_template(template_id: str, token: str = Depends(require_auth)):
+async def delete_template(template_id: str):
     """Delete a template"""
     def _delete():
         # Read-decide-write kept atomic: existence + builtin guard + DELETE.

@@ -53,8 +53,7 @@ def describe(tools: frozenset[str] | None = None) -> str:
     """SessionSearch's description, specialized to the session's surface."""
     has = (lambda name: tools is None or name in tools)
     open_route = (
-        " Open a matched session with SessionView to see what was actually "
-        "done there."
+        " Open a match with SessionView to see what was actually done there."
         if has("SessionView")
         else ""
     )
@@ -65,18 +64,15 @@ def describe(tools: frozenset[str] | None = None) -> str:
         else " This covers OTHER sessions, not the current one."
     )
     return (
-        "Search past sessions. With a query, keyword-search stored conversations and "
-        "return snippets, ranked by query terms co-occurring in one message, then total "
-        "hits. Without a query, list recent sessions newest first with titles/last-reply "
-        "previews: start there for 'what were we working on?'. Search before asking the "
-        "user to repeat earlier work ('like we did last time', 'the script from yesterday'). "
-        "Results include session IDs, titles and match snippets across the owner's workers "
-        "(remote sessions marked [on <worker>]). This is recall, not live state: verify current "
-        "files before acting. The header gives matched/shown counts; a large raw backend "
-        "hit count is no reason to change keywords. Raise limit to continue the ranking. "
-        "Scoped to the current project by default; legacy project-less sessions are "
-        "listed after the current project's hits. Other projects are hidden unless "
-        "scope='all' (e.g. work known to have happened elsewhere)."
+        "Search past sessions across the owner's workers (remote ones marked [on <worker>]). "
+        "With a query: keyword snippets with session IDs and titles, ranked by query terms "
+        "co-occurring in one message, then total hits. Without: recent sessions, newest first, "
+        "with titles and last-reply previews; start there for 'what were we working on?'. "
+        "Search before asking the user to repeat earlier work. This is recall, not live state: "
+        "verify current files before acting. The header gives matched/shown counts; a large raw "
+        "hit count is no reason to change keywords; raise limit to continue the ranking. "
+        "Scoped to this project by default (legacy project-less sessions follow its hits); "
+        "other projects are hidden unless scope='all'."
         + open_route + recall_route
     )
 

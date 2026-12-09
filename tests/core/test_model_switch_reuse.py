@@ -95,18 +95,6 @@ async def _turns(state, models):
         assert pool.state is state, "the client must be reused, not respawned"
 
 
-def _spy_set_model(adapter):
-    applied = []
-    real = adapter.set_model
-
-    async def spy(model):
-        applied.append(model)
-        await real(model)
-
-    adapter.set_model = spy
-    return applied
-
-
 async def test_a_b_a_on_a_reused_client_ends_on_a():
     engine = _NativeEngine("gpt-5")
     adapter, sdk_options = await _connected_adapter(engine, "gpt-5")

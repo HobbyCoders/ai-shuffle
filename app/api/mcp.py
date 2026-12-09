@@ -358,6 +358,41 @@ def _request_to_config(
     )
 
 
+def _merged_update_config(
+    service, existing: McpServerConfig, request: McpServerUpdateRequest, name: str, scope: str
+) -> McpServerConfig:
+    """The existing server with the update request's set fields applied; 400 if it is invalid."""
+    server_type = existing.type
+    if request.type:
+        if request.type == "stdio":
+            server_type = McpServerType.STDIO
+        elif request.type == "sse":
+            server_type = McpServerType.SSE
+        elif request.type == "http":
+            server_type = McpServerType.HTTP
+
+    updated = McpServerConfig(
+        name=name,
+        type=server_type,
+        command=request.command if request.command is not None else existing.command,
+        args=request.args if request.args is not None else existing.args,
+        url=request.url if request.url is not None else existing.url,
+        env=request.env if request.env is not None else existing.env,
+        headers=request.headers if request.headers is not None else existing.headers,
+        scope=scope,
+        enabled=existing.enabled,
+        description=request.description if request.description is not None else existing.description,
+    )
+
+    errors = service.validate_server_config(updated)
+    if errors:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="; ".join(errors)
+        )
+    return updated
+
+
 def _parse_scope(scope_str: str) -> McpScope:
     """Parse scope string to McpScope enum"""
     scope_str = scope_str.lower()
@@ -442,36 +477,7 @@ def update_global_mcp_server(
                     detail=f"MCP server not found: {server_name}"
                 )
 
-            # Merge updates
-            server_type = existing.type
-            if request.type:
-                if request.type == "stdio":
-                    server_type = McpServerType.STDIO
-                elif request.type == "sse":
-                    server_type = McpServerType.SSE
-                elif request.type == "http":
-                    server_type = McpServerType.HTTP
-
-            updated = McpServerConfig(
-                name=server_name,
-                type=server_type,
-                command=request.command if request.command is not None else existing.command,
-                args=request.args if request.args is not None else existing.args,
-                url=request.url if request.url is not None else existing.url,
-                env=request.env if request.env is not None else existing.env,
-                headers=request.headers if request.headers is not None else existing.headers,
-                scope="user",
-                enabled=existing.enabled,
-                description=request.description if request.description is not None else existing.description,
-            )
-
-            # Validate
-            errors = service.validate_server_config(updated)
-            if errors:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="; ".join(errors)
-                )
+            updated = _merged_update_config(service, existing, request, server_name, "user")
 
             # Update
             server = service.update_server(server_name, updated, McpScope.USER)
@@ -649,36 +655,7 @@ def update_project_mcp_server(
                     detail=f"MCP server not found: {server_name}"
                 )
 
-            # Merge updates
-            server_type = existing.type
-            if request.type:
-                if request.type == "stdio":
-                    server_type = McpServerType.STDIO
-                elif request.type == "sse":
-                    server_type = McpServerType.SSE
-                elif request.type == "http":
-                    server_type = McpServerType.HTTP
-
-            updated = McpServerConfig(
-                name=server_name,
-                type=server_type,
-                command=request.command if request.command is not None else existing.command,
-                args=request.args if request.args is not None else existing.args,
-                url=request.url if request.url is not None else existing.url,
-                env=request.env if request.env is not None else existing.env,
-                headers=request.headers if request.headers is not None else existing.headers,
-                scope=scope,
-                enabled=existing.enabled,
-                description=request.description if request.description is not None else existing.description,
-            )
-
-            # Validate
-            errors = service.validate_server_config(updated)
-            if errors:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="; ".join(errors)
-                )
+            updated = _merged_update_config(service, existing, request, server_name, scope)
 
             # Update — installed scope needs special handling
             if scope == "installed":

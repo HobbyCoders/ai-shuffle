@@ -6,7 +6,7 @@ jobs, Windows runs the owner's coordination chat ("caller"). No provider.
 from __future__ import annotations
 import asyncio
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -444,7 +444,6 @@ def test_a_message_to_a_remote_child_is_refused_at_the_limit(workers, monkeypatc
 
 
 def test_a_resumed_child_is_asked_about_again_after_it_aged_out(workers, monkeypatch, kicks):
-    from datetime import timedelta
     a, b, _ = assistant_network(workers, monkeypatch)
     child = started_child(a, b)
     deliver(a, child)

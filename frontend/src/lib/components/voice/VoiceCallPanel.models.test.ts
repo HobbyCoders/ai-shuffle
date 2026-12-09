@@ -1,5 +1,5 @@
-import { cleanup, render, screen } from '@testing-library/svelte';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { render, screen } from '@testing-library/svelte';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { writable } from 'svelte/store';
 const api = vi.hoisted(() => ({ getVoiceCallState: vi.fn() }));
 vi.mock('$lib/api/voice', async (original) => ({...await original<typeof import('$lib/api/voice')>(), ...api}));
@@ -11,7 +11,6 @@ vi.mock('$lib/services/voiceCall', () => ({
 import { voiceCallState } from '$lib/services/voiceCall';
 import VoiceCallPanel from './VoiceCallPanel.svelte';
 beforeEach(() => { api.getVoiceCallState.mockReset(); });
-afterEach(cleanup);
 it.each([
  ['gpt-live-1', 'GPT Live 1', 'Conversation + your chat agent', false],
  ['grok-voice-latest', 'Grok Voice', 'Conversation + your chat agent', false],

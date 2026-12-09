@@ -18,7 +18,7 @@ from app.core.project_agent_service import (
     ProjectAgentDetail,
 )
 
-router = APIRouter(prefix="/api/v1/projects", tags=["Project Agents"])
+router = APIRouter(prefix="/api/v1/projects", tags=["Project Agents"], dependencies=[Depends(require_auth)])
 
 
 # ============================================================================
@@ -104,7 +104,6 @@ def _agent_detail_to_response(agent: ProjectAgentDetail) -> ProjectAgentDetailRe
 async def list_project_agents(
     project_id: str,
     request: Request,
-    token: str = Depends(require_auth)
 ):
     """
     List all agents in the project's .fluid/agents/ directory.
@@ -125,7 +124,6 @@ async def get_project_agent(
     project_id: str,
     agent_name: str,
     request: Request,
-    token: str = Depends(require_auth)
 ):
     """
     Get detailed information about a specific agent including full prompt.
@@ -150,7 +148,6 @@ async def create_project_agent(
     project_id: str,
     agent_data: ProjectAgentCreate,
     request: Request,
-    token: str = Depends(require_auth)
 ):
     """
     Create a new agent in the project's .fluid/agents/ directory.
@@ -184,7 +181,6 @@ async def update_project_agent(
     agent_name: str,
     agent_data: ProjectAgentUpdate,
     request: Request,
-    token: str = Depends(require_auth)
 ):
     """
     Update an existing agent.
@@ -221,7 +217,6 @@ async def rename_project_agent(
     agent_name: str,
     rename_data: ProjectAgentRename,
     request: Request,
-    token: str = Depends(require_auth)
 ):
     """
     Rename an agent (changes the .md filename).
@@ -246,7 +241,6 @@ async def delete_project_agent(
     project_id: str,
     agent_name: str,
     request: Request,
-    token: str = Depends(require_auth)
 ):
     """
     Delete an agent (removes the .md file).

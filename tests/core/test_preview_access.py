@@ -12,7 +12,7 @@ from __future__ import annotations
 import time
 
 import pytest
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from starlette.requests import Request
 
@@ -255,7 +255,6 @@ def test_cookie_is_useless_on_the_remote_listener(app):
 
 def test_branch_preview_routes_accept_the_cookie(monkeypatch):
     """app.preview's owner gate admits the same cookie under the same rules."""
-    from fastapi import HTTPException
 
     from app import preview
 
@@ -275,8 +274,6 @@ def test_branch_preview_routes_accept_the_cookie(monkeypatch):
 @pytest.mark.parametrize("transport", ["direct-LAN", "vite-proxy", "remote"])
 @pytest.mark.parametrize("cookie_state", ["valid", "expired", "invalid", "missing"])
 def test_preview_ceiling_precedes_every_authentication_path(monkeypatch, dependency, identity, transport, cookie_state):
-    from fastapi import HTTPException
-
     from app.api import auth as auth_api
 
     paired = {"id": "paired", "account_owner_admin": True}
@@ -340,8 +337,6 @@ def test_preview_ceiling_precedes_every_authentication_path(monkeypatch, depende
 
 @pytest.mark.parametrize("proxied", [False, True])
 def test_preview_retains_reads_and_chat_mutations_but_not_admin_authority(app, proxied):
-    from fastapi import HTTPException
-
     from app.api.auth import require_admin
 
     client = _client(app)
@@ -376,7 +371,6 @@ def test_preview_listener_reads_owner_pages_but_never_changes_them(method, admit
     """On the preview listener the grant is the browser's only credential:
     owner pages such as Settings > Usage must render, and nothing there may be
     changed from the browser."""
-    from fastapi import HTTPException
 
     from app.api.auth import require_admin
 

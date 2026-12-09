@@ -13,7 +13,7 @@ from app.core.provider.harness_adapter import HarnessAdapter
 from app.core.provider.types import SessionOptions
 from fluid.engine.native import NativeLoop
 from fluid.providers.base import ProviderCaps, StreamChunk
-from fluid.store.base import MemoryStore
+from fluid.store.base import MemoryStore, SessionNode
 from app.core.session_pool import SessionState
 from app.db import turns
 from tests.core.query_engine_flow_harness import RecordingPool, engine_patches
@@ -141,7 +141,6 @@ async def test_abandoned_never_releasing_engine_is_fenced_and_evicted(mock_db, t
     from app.core.provider.fluid_pg_store import PgFluidStore
     from app.core.session_pool import SessionPool
     from fluid.messages.content import Message, Text
-    from fluid.store.base import SessionNode
 
     yielded, provider_cancelled = asyncio.Event(), asyncio.Event()
 

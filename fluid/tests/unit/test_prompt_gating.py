@@ -6,19 +6,12 @@ from __future__ import annotations
 import pytest
 
 from fluid.cli.prompt import ACT_GUIDANCE_BLOCK, DISCIPLINE_GUIDANCE_BLOCK, USER_DIRECTIVE_GUIDANCE_BLOCK, PromptProfile, compose_base_prompt, default_base_prompt, effective_builtin_tools, load_identity_file, mentioned_tool_names, model_guidance_blocks, resolve_model_family
-from fluid.config.loader import BUILTIN_DEFAULTS, deep_merge
-from fluid.config.model import HarnessConfig
 from fluid.context.instructions import (
     INSTRUCTION_FILE_MAX_CHARS,
     build_instruction_stack,
 )
 from fluid.context.screening import screen, screen_findings
-
-
-def _config(tmp_path, **overrides) -> HarnessConfig:
-    return HarnessConfig.from_dict(
-        deep_merge(BUILTIN_DEFAULTS, {"cwd": str(tmp_path), **overrides})
-    )
+from tests.unit.test_base_prompt import _config
 
 
 # ─── the mentioned-tools invariant ───────────────────────────────────────────

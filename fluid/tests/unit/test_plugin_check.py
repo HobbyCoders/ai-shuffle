@@ -8,12 +8,7 @@ import pytest
 from fluid.context.plugin_authoring import save_authored_plugin
 from fluid.context.plugin_check import check_plugin_folder, main
 from fluid.context.plugin_formats import read_plugin
-
-
-def _write(path: Path, text: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-    return path
+from tests.unit.test_agents import _write
 
 
 def _valid(root: Path) -> Path:

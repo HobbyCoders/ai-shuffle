@@ -11,7 +11,6 @@ the parent is woken with. Two audited failures come from that:
 """
 
 import os
-import types
 
 import pytest
 
@@ -311,21 +310,6 @@ def spawner_harness(monkeypatch):
     monkeypatch.setattr(turn_scheduler, "on_task_terminal", _capture)
     yield task, frames
     tr.task_registry.clear_session("s-spawn")
-
-
-def _jump_clock(monkeypatch):
-    """A monotonic clock that leaps a full budget between every reading, so
-    the deadline branch is exercised without a real wait."""
-    state = {"n": 0}
-
-    def _monotonic():
-        state["n"] += 1
-        return state["n"] * 10_000.0
-
-    # Swap the module's ``time`` binding, not the stdlib function: patching
-    # ``time.monotonic`` process-wide also jumps asyncio's loop clock, so its
-    # executor-join timeout "expires" at once and leaks threads (RuntimeWarning).
-    monkeypatch.setattr(ms, "time", types.SimpleNamespace(monotonic=_monotonic))
 
 
 # ---------------------------------------------------------------------------

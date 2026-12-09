@@ -20,11 +20,7 @@ import pytest
 
 from fluid.codemode import skills as skills_mod
 from fluid.codemode.skills import SkillStore, journal_lock
-
-
-def _journal(store: SkillStore, n: int) -> None:
-    for i in range(n):
-        store.journal_append({"code": f"x = {i}", "host_calls": 0})
+from tests.unit.test_continual import _journal
 
 
 # ─── atomic document writes and corrupt-file quarantine ──────────────────────

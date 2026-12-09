@@ -1,9 +1,7 @@
-import { afterEach, expect, it } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/svelte';
+import { expect, it } from 'vitest';
+import { render, screen } from '@testing-library/svelte';
 import type { AutomationRun } from '$lib/api/automations';
 import AutomationRunHistory from './AutomationRunHistory.svelte';
-
-afterEach(cleanup);
 
 const run = (id: string, trigger_data: AutomationRun['trigger_data']): AutomationRun => ({
 	id, automation_id: 'auto-1', status: 'completed', trigger_data, session_id: null, prompt_rendered: null,
