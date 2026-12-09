@@ -35,11 +35,11 @@ from tests.core.test_query_engine_permission_flows import (
     SID,
     _allowed,
     _callback,
-    _clean_rules,  # noqa: F401  (autouse fixture)
     _ctx,
     _next_prompt,
     _prompt_count,
 )
+from tests.core.test_query_engine_permission_flows import _clean_rules as _clean_rules
 
 
 def _prompt(**overrides):

@@ -18,7 +18,8 @@ from app.core.config import settings
 from app.db import checkouts, database, projects_v2, remote_tasks
 from app.db.base import get_db
 from app.network import identity
-from tests.core.helpers import clone, git, no_credential_prompts, remote_tip  # noqa: F401  (autouse fixture)
+from tests.core.helpers import clone, git, remote_tip
+from tests.core.helpers import no_credential_prompts as no_credential_prompts
 from tests.core.network.test_remote_task_control import (  # noqa: F401
     finish_child, kicks, network, started_child, wakes,
 )

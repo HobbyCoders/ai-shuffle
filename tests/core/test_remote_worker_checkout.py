@@ -11,13 +11,8 @@ import pytest
 from app.core import checkout_transfer, worker_checkout
 from app.core.config import settings
 from app.db import checkouts, database, projects_v2
-from tests.core.helpers import (
-    clone,
-    commit,
-    git,
-    no_credential_prompts,  # noqa: F401  (autouse fixture)
-    remote_tip,
-)
+from tests.core.helpers import clone, commit, git, remote_tip
+from tests.core.helpers import no_credential_prompts as no_credential_prompts
 from tests.shared_fixtures import LOCAL_ME, pin_runner  # noqa: F401
 
 TARGET = "unraid-test-runner"

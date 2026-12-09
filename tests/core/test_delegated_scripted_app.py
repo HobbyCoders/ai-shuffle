@@ -31,7 +31,7 @@ from app.core.provider.events import (
     UserMessage,
 )
 from app.core.provider.types import SessionOptions
-from tests.core.helpers import _isolated_home  # noqa: F401  (autouse fixture)
+from tests.core.helpers import _isolated_home as _isolated_home
 
 FAKE = (
     Path(__file__).resolve().parents[2]

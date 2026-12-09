@@ -11,7 +11,7 @@ from app.core import automation_service, connector_service, encryption
 from app.db import database as db, network as store
 from app.network import engine, policy
 from tests.core.network.harness import exchange, exchange_with_gap, join as bootstrap
-from tests.core.network.harness import data_keys  # noqa: F401  (autouse fixture)
+from tests.core.network.harness import data_keys as data_keys
 
 COLLECTIONS = ("connectors", "automations", "system_settings")
 SECRET = "nested-test-credential"

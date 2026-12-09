@@ -27,7 +27,7 @@ from fluid.tools.registry import ToolRegistry
 import app.core.provider.harness_adapter as ha
 from app.core.provider.events import ResultMessage, SystemMessage
 from app.core.provider.types import SessionOptions
-from tests.core.helpers import _isolated_home  # noqa: F401  (autouse fixture)
+from tests.core.helpers import _isolated_home as _isolated_home
 
 FAKE_CLI = textwrap.dedent(
     r'''

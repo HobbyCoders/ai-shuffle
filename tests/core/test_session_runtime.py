@@ -732,19 +732,21 @@ async def test_monitor_exit_racing_park_queues_exactly_one_wake(
         await asyncio.sleep(0)
 
 
-async def _stop_races_park(harness, scheduler, monkeypatch, last_event):
-    """Run one turn that starts a Monitor, reads a steer, then ends with
-    ``last_event`` while a per-task Stop races the park write. Returns the
-    turn's result and the queue as it stood before the cleanup."""
+async def test_stop_settling_an_interrupted_park_requeues_its_swallowed_steer(
+    mock_db, native_scheduler, spawner_harness, monkeypatch,
+):
+    """#1869 item 4: a turn that errored with a Monitor running parks, and a
+    per-task Stop racing the park write settles it. That path returned before
+    ``_requeue_stranded_steers``, leaving the steered message unanswered."""
     from app.core import monitor_spawn, turn_scheduler
     from app.core.task_registry import task_registry
     from app.mcp import builtin_tools
 
     sid = "s-spawn"
-    task, _frames = harness
+    task, _frames = spawner_harness
     task.process = None
     monkeypatch.setitem(builtin_tools._background_tasks, task.task_id, task)
-    monkeypatch.setattr(turn_scheduler, "on_task_terminal", scheduler)
+    monkeypatch.setattr(turn_scheduler, "on_task_terminal", native_scheduler)
     monkeypatch.setattr(turn_scheduler, "_kick_after_batch_window", lambda sid: None)
     loop = asyncio.get_running_loop()
 
@@ -771,34 +773,24 @@ async def _stop_races_park(harness, scheduler, monkeypatch, last_event):
         yield {"type": "steer_delivered", "steers": [
             {"id": steered["id"], "text": "also check the logs"},
         ]}
-        yield last_event
+        yield {"type": "error", "error": "boom"}
 
     try:
         with _runtime_env(pump=pump) as env, patch(
             "app.core.task_registry.task_registry", new=task_registry,
         ):
             env["recorder"].record_steered_user_message = AsyncMock(return_value=True)
-            result = await session_runtime.SessionRuntime(turn).execute()
+            runtime = session_runtime.SessionRuntime(turn)
+            await runtime.execute()
         assert task_registry.is_wake_suppressed(sid, task.task_id)
         assert turns_db.get_turn(turn["id"])["state"] == "completed"
         assert turns_db.get_turn(steered["id"])["stop_reason"] == "steered"
-        return result, turns_db.get_queued_turns(sid)
+        rows = turns_db.get_queued_turns(sid)
+        assert [r["prompt"] for r in rows] == ["also check the logs"]
+        assert rows[0]["payload"]["user_message_already_recorded"] is True
     finally:
         task._running = False
         await asyncio.sleep(0)
-
-
-async def test_stop_settling_an_interrupted_park_requeues_its_swallowed_steer(
-    mock_db, native_scheduler, spawner_harness, monkeypatch,
-):
-    """#1869 item 4: a turn that errored with a Monitor running parks, and a
-    per-task Stop racing the park write settles it. That path returned before
-    ``_requeue_stranded_steers``, leaving the steered message unanswered."""
-    _result, rows = await _stop_races_park(
-        spawner_harness, native_scheduler, monkeypatch, {"type": "error", "error": "boom"},
-    )
-    assert [r["prompt"] for r in rows] == ["also check the logs"]
-    assert rows[0]["payload"]["user_message_already_recorded"] is True
 
 
 async def test_stop_settling_a_completed_park_does_not_requeue_its_steer(
@@ -807,11 +799,56 @@ async def test_stop_settling_a_completed_park_does_not_requeue_its_steer(
     """#1869 item 4, other side: a turn that ENDED normally keeps the steer it
     read, as every other completed turn does; only an interrupted or errored
     one gives it back. Same Stop-vs-park race as the requeue test above."""
-    result, rows = await _stop_races_park(
-        spawner_harness, native_scheduler, monkeypatch, {"type": "done", "metadata": {}},
-    )
-    assert result == "completed"
-    assert rows == []
+    from app.core import monitor_spawn, turn_scheduler
+    from app.core.task_registry import task_registry
+    from app.mcp import builtin_tools
+
+    sid = "s-spawn"
+    task, _frames = spawner_harness
+    task.process = None
+    monkeypatch.setitem(builtin_tools._background_tasks, task.task_id, task)
+    monkeypatch.setattr(turn_scheduler, "on_task_terminal", native_scheduler)
+    monkeypatch.setattr(turn_scheduler, "_kick_after_batch_window", lambda sid: None)
+    loop = asyncio.get_running_loop()
+
+    async def stop():
+        await _stop_monitor(task.task_id, session_id=sid)
+        task._running = False
+
+    original_park = turns_db.park_turn
+
+    def racing_park(tid, ids, **kwargs):
+        row = original_park(tid, ids, **kwargs)
+        asyncio.run_coroutine_threadsafe(stop(), loop).result(timeout=2)
+        return row
+
+    monkeypatch.setattr(turns_db, "park_turn", racing_park)
+    from app.db import database
+
+    database.create_session(session_id=sid, profile_id=None, title="t")
+    turn = turns_db.enqueue_turn(sid, "user", prompt="run tests")
+    steered = turns_db.enqueue_turn(sid, "user", prompt="also check the logs")
+
+    async def pump(**kwargs):
+        await monitor_spawn.make_fluid_monitor_spawner(sid)({"command": "pytest"}, None)
+        yield {"type": "steer_delivered", "steers": [
+            {"id": steered["id"], "text": "also check the logs"},
+        ]}
+        yield {"type": "done", "metadata": {}}
+
+    try:
+        with _runtime_env(pump=pump) as env, patch(
+            "app.core.task_registry.task_registry", new=task_registry,
+        ):
+            env["recorder"].record_steered_user_message = AsyncMock(return_value=True)
+            assert await session_runtime.SessionRuntime(turn).execute() == "completed"
+        assert task_registry.is_wake_suppressed(sid, task.task_id)
+        assert turns_db.get_turn(turn["id"])["state"] == "completed"
+        assert turns_db.get_turn(steered["id"])["stop_reason"] == "steered"
+        assert turns_db.get_queued_turns(sid) == []
+    finally:
+        task._running = False
+        await asyncio.sleep(0)
 
 
 async def test_stopping_one_monitor_keeps_the_park_for_anothers_pending_wake(

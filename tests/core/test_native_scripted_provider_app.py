@@ -38,7 +38,7 @@ from app.core.provider.events import (
     UserMessage,
 )
 from app.core.provider.types import SessionOptions
-from tests.core.helpers import _isolated_home  # noqa: F401  (autouse fixture)
+from tests.core.helpers import _isolated_home as _isolated_home
 from tests.core.helpers import load_fake_provider_server as _load_fake_server
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fluid" / "tests" / "fixtures"

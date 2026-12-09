@@ -5,12 +5,8 @@ import pytest
 from app.core import encryption
 from app.db import database as db
 from app.network import engine, policy
-from tests.core.network.harness import (
-    data_keys,  # noqa: F401  (autouse fixture)
-    exchange,
-    exchange_with_gap,
-    join,
-)
+from tests.core.network.harness import data_keys as data_keys
+from tests.core.network.harness import exchange, exchange_with_gap, join
 
 
 def pair(workers):

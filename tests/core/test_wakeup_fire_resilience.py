@@ -21,7 +21,7 @@ import pytest
 
 from app.core.config import settings
 from tests.conftest import async_twin
-from tests.core.helpers import _existing_wake_profile  # noqa: F401  (autouse fixture)
+from tests.core.helpers import _existing_wake_profile as _existing_wake_profile
 
 
 @pytest.fixture(autouse=True)

@@ -23,6 +23,7 @@ import app.core.worktree_manager as wm_module
 from app.core.git_worktree_ops import GitWorktreeMixin
 from app.core.worktree_manager import WorktreeManager, _external_worktree_branch_name
 from app.db.base import WorktreeStatus
+from tests.core.helpers import workspace_root as workspace_root
 
 
 DETACHED_SHA = "abc123def4567890abc123def4567890abc123de"
@@ -165,7 +166,6 @@ def test_sync_worktrees_for_project_imports_detached(manager, tmp_path):
 
 from app.db import checkouts as checkouts_db
 from app.db import projects_v2
-from tests.core.helpers import workspace_root  # noqa: F401 — fixture
 
 
 @pytest.fixture

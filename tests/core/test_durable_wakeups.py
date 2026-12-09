@@ -10,7 +10,8 @@ from tests.conftest import async_twin
 import time
 
 from app.core.config import settings
-from tests.core.helpers import _existing_wake_profile, _reset_wakeup_timers  # noqa: F401  (autouse fixtures)
+from tests.core.helpers import _existing_wake_profile as _existing_wake_profile
+from tests.core.helpers import _reset_wakeup_timers as _reset_wakeup_timers
 
 
 # ---------------------------------------------------------------------------

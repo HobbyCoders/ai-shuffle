@@ -16,7 +16,7 @@ import pytest
 from app.core import checkout_manager
 from app.db import checkouts as checkouts_db
 from app.db import projects_v2
-from tests.core.helpers import workspace_root  # noqa: F401 — fixture
+from tests.core.helpers import workspace_root as workspace_root
 from tests.shared_fixtures import clean_task_registry, foreign_keys_off  # noqa: F401  (fixtures)
 
 RUNNER = "runnerA"

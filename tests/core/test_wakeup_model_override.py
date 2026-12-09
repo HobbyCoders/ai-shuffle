@@ -11,7 +11,8 @@ import time
 from unittest.mock import patch
 
 from app.core.config import settings
-from tests.core.helpers import _existing_wake_profile, _reset_wakeup_timers  # noqa: F401  (autouse fixtures)
+from tests.core.helpers import _existing_wake_profile as _existing_wake_profile
+from tests.core.helpers import _reset_wakeup_timers as _reset_wakeup_timers
 from tests.core.test_durable_wakeups import _capture_submit
 
 # ---------------------------------------------------------------------------
@@ -95,8 +96,8 @@ def _build_schedule_wakeup_handler(session_id, profile_id, model):
     spy on the lazily-imported ``create_tool_server`` to capture the tool
     objects so the handler can be invoked without an MCP transport.
     """
-    import app.mcp.inproc as sdk
     import app.mcp.builtin_tools as bt
+    import app.mcp.inproc as sdk
 
     captured = {}
     real_create = sdk.create_tool_server
