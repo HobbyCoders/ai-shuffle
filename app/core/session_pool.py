@@ -418,10 +418,6 @@ async def graceful_disconnect(
     (event-loop time, app shutdown's) bounds the session's workflow close.
     """
     try:
-        # Pass the session id so the adapter can flag an intentional teardown:
-        # the reader-task "Fatal error in message reader" that a force-
-        # terminate provokes is then demoted to WARNING instead of persisted as
-        # a durable error_log ERROR (see app/core/expected_shutdown.py).
         if preserve_session:
             await adapter.disconnect_transport(session_id=session_id)
         elif deadline is not None:
