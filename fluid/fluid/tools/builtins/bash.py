@@ -86,24 +86,17 @@ def describe(tools: frozenset[str] | None = None, *, windows: bool | None = None
     elif has("Write"):
         alternatives.append("Write instead of echo redirection")
     prefer_bullet = (
-        "- Prefer the dedicated tools over their shell equivalents: "
-        + ", ".join(alternatives)
-        + ". They are bounded, their results integrate with the permission "
-        "gates, and they stay referenceable later in the session.\n"
+        "- Prefer the dedicated tools: " + ", ".join(alternatives) + ".\n"
         if alternatives
         else ""
     )
     background_bullet = (
-        "- Never start background work with a trailing `&`, nohup, or "
-        "setsid — the process outlives the call untracked."
-        + (
-            " Use the Monitor tool so completion wakes the session.\n"
-            if has("Monitor")
-            else "\n"
-        )
+        "- Never start background work with a trailing `&`, nohup or setsid; "
+        "it outlives the call untracked."
+        + (" Use Monitor so completion wakes the session.\n" if has("Monitor") else "\n")
     )
     readers = " or ".join(name for name in ("Read", "Grep") if has(name))
-    read_back = f" — {readers} that file" if readers else " — read that file"
+    read_back = f"; {readers} that file" if readers else "; read that file"
     ps1_route = (
         "save the script to a .ps1 file with Write"
         if has("Write")
@@ -120,45 +113,37 @@ def describe(tools: frozenset[str] | None = None, *, windows: bool | None = None
         f"{ps1_route} and run it with `powershell -File script.ps1`.\n"
     )
     return (
-        "Execute a shell command and return its combined stdout+stderr.\n"
-        "\n"
-        "The command runs through a POSIX shell (sh/bash on POSIX, Git Bash "
-        "on Windows) unless the Shell line in the environment block says "
-        "otherwise; that line names the real shell and the syntax to write "
-        "for it, so follow it exactly. Use this tool for git, builds, tests, "
-        "package managers, and other command-line programs.\n"
+        "Execute a shell command and return its combined stdout+stderr. It runs "
+        "through a POSIX shell (Git Bash on Windows) unless the environment "
+        "block's Shell line names another; follow it exactly. Use it for git, "
+        "builds, tests, package managers and other command-line programs.\n"
         "\n"
         "Usage notes:\n"
         f"- {FRESH_PROCESS}\n"
         + prefer_bullet +
-        "- Provably read-only commands (file listings, git status/log/diff, "
-        "plain searches) run without a permission prompt; a command that "
-        "writes, redirects, substitutes (`$(...)`), or touches credential "
-        "files may ask the user first. An \"always allow\" answer covers the "
-        "programs that command ran (for sudo, npm, uv, make and the like, the "
-        "program together with what it ran), not every future command.\n"
-        "- There is no stdin: commands that prompt for input will hang until "
-        "the timeout. Pass non-interactive flags (e.g. --yes) where needed; "
-        "interactive git flags (e.g. `git rebase -i`) are not supported.\n"
+        "- Provably read-only commands (listings, git status/log/diff, plain "
+        "searches) skip the permission prompt; writes, redirects, `$(...)` or "
+        "credential files may ask first. \"Always allow\" covers the programs "
+        "that command ran (for sudo, npm, uv, make and the like, the program "
+        "with what it ran), not every future command.\n"
+        "- No stdin: a command that prompts hangs until the timeout. Pass "
+        "non-interactive flags (--yes); interactive git flags (`git rebase -i`) "
+        "are not supported.\n"
         f"- Output over {_TRUNCATE_LIMIT:,} characters ({CELL_TRUNCATE_LIMIT:,} "
-        "in code mode) keeps its head and a "
-        "longer tail; the cut marker names a file with the saved output"
-        f"{read_back} instead of re-running. NEVER pipe a build or test through "
-        "tail/head/cat to shorten output: the cap already handles size and the "
-        "pipe masks the exit code, as `cmd || echo failed` does — run it bare.\n"
+        "in code mode) keeps its head and a longer tail; the cut marker names "
+        f"a file with the saved output{read_back} instead of re-running. "
+        "NEVER pipe a build or test through tail/head/cat: the cap handles size "
+        "and the pipe masks the exit code, as `cmd || echo failed` does; run it "
+        "bare.\n"
         + background_bullet +
-        "- A non-zero exit code appends an [exit code N] line to the output and "
-        "is flagged as an error — read the output before retrying. In code mode "
-        "Bash() returns that text instead of raising, so exit codes can be "
-        "tested in Python (git merge-base, grep -q, test).\n"
-        "- A command that prints nothing returns `(no output) [exit code N]` — "
-        "the status is stated because there is no output to judge by. A "
-        "silent `[exit code 0]` means the command SUCCEEDED; do not re-run it "
-        "to check, least of all when it was irreversible (merge, push, "
-        "delete).\n"
-        "- That no-output form is a NON-EMPTY string, so in code mode test "
-        "`'[exit code' in out` (or `'(no output)' in out`), never `if out:` or "
-        "`out or fallback` — those are always true and will misfire.\n"
+        "- A non-zero exit appends `[exit code N]` and flags an error; read it "
+        "before retrying. In code mode the text is returned, not raised, so exit "
+        "codes can be tested in Python (git merge-base, grep -q, test).\n"
+        "- No output returns `(no output) [exit code N]`. A silent "
+        "`[exit code 0]` means SUCCESS; do not re-run it to check, least of all "
+        "after a merge, push or delete. That form is a NON-EMPTY string: in "
+        "code mode test `'[exit code' in out`, never `if out:` or "
+        "`out or fallback`.\n"
         "- Quote file paths that contain spaces."
         + (" Under Git Bash, write Windows paths with forward slashes or inside "
            "quotes so backslashes survive.\n" + windows_shell_bullet
@@ -176,9 +161,8 @@ SPEC = ToolSpec(
             "timeout": {
                 "type": "number",
                 "description": (
-                    "Seconds before the command is killed and reported as a "
-                    f"timeout error (default {DEFAULT_TIMEOUT_S:g}, at most "
-                    f"{MAX_TIMEOUT_S:g})."
+                    "Seconds before it is killed as a timeout error (default "
+                    f"{DEFAULT_TIMEOUT_S:g}, at most {MAX_TIMEOUT_S:g})."
                 ),
             },
             "cwd": {

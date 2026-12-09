@@ -56,42 +56,31 @@ def describe(tools: frozenset[str] | None = None) -> str:
     """Grep's description, specialized to the session's tool surface."""
     has = (lambda name: tools is None or name in tools)
     opening = "Search file contents by regular expression." + (
-        " Always prefer this over running grep/rg through Bash — it is "
-        "bounded, labels its output, and cannot hang the session."
-        if has("Bash")
-        else " Bounded: it labels its output and cannot hang the session."
+        " Always prefer it over grep/rg through Bash: bounded, it cannot hang "
+        "the session." if has("Bash") else " Bounded; it cannot hang the session."
     )
-    read_route = " Read the file explicitly" if has("Read") else " Open the file explicitly"
+    read_route = "Read the file" if has("Read") else "Open the file"
     return (
-        opening + "\n"
-        "\n"
-        "Results come back as `path:line:content` under a header naming the "
-        "search engine (ripgrep when installed, otherwise a bounded Python "
-        f"fallback). Matches are capped at {MAX_MATCHES} by default — a note "
-        "tells you when the cap was hit; raise `limit` (up to "
-        f"{MAX_LIMIT}) or narrow the pattern to see more. Ignored and hidden "
-        "files are skipped unless no_ignore is set; heavy directories "
-        "(node_modules, .git, build output, virtualenvs) stay pruned even "
-        "then, so pass a path inside one to search it. Matches inside "
-        "credential-pattern files (.env, keys) are withheld and flagged with "
-        f"a note;{read_route} when its content is genuinely needed. Finding "
-        "nothing is not an error: the result is the header plus the literal "
-        "line `(no matches)`, which is a NON-EMPTY string — test "
-        "`'(no matches)' in out`, never `if out:` or `out or fallback`, which "
-        "are always true and will misfire.\n"
-        "\n"
-        "The `glob` filter accepts `**`, `?`, character classes and `{a,b}` "
-        "(e.g. *.{py,ts}) whichever engine runs. With `/` it is anchored at "
-        "`path` (src/**/*.ts means src/ directly under it); without, it "
-        "matches the file name at any depth. One neither engine can honour is "
-        "an error naming the construct, never an empty result.\n"
-        "\n"
-        "Patterns use ripgrep/Rust regex syntax when ripgrep is installed "
-        "(escape literal braces, e.g. interface\\{\\}) and Python re syntax "
-        "in the fallback; stick to the shared core (alternation, classes, "
-        "quantifiers) for portable patterns."
+        opening + " Results are `path:line:content` under a header naming the "
+        "engine: ripgrep when installed (Rust regex; escape literal braces, "
+        "e.g. interface\\{\\}), else a bounded Python re fallback. Stick to "
+        "their shared core (alternation, classes, quantifiers) for portable "
+        "patterns.\n"
+        f"- Capped at {MAX_MATCHES} matches by default; a note says when. Raise "
+        f"`limit` (up to {MAX_LIMIT}) or narrow the pattern.\n"
+        "- Ignored and hidden files are skipped unless no_ignore; node_modules, "
+        ".git, build output and virtualenvs always are (pass a path inside one "
+        "to search it).\n"
+        "- Matches in credential-pattern files (.env, keys) are withheld with "
+        f"a note; {read_route} explicitly if its content is genuinely needed.\n"
+        "- No hits returns the header plus `(no matches)`, a NON-EMPTY string: "
+        "test `'(no matches)' in out`, never `if out:` or `out or fallback`.\n"
+        "- `glob` accepts `**`, `?`, classes and `{a,b}` (e.g. *.{py,ts}) on "
+        "either engine; with `/` it is anchored at `path` (src/**/*.ts means "
+        "src/ directly under it), without it matches the file name at any "
+        "depth. One that cannot be honoured is an error naming the construct, "
+        "never an empty result."
     )
-
 
 SPEC = ToolSpec(
     name="Grep",
@@ -106,10 +95,7 @@ SPEC = ToolSpec(
             "path": {"type": "string", "description": "File or directory (default cwd)."},
             "glob": {
                 "type": "string",
-                "description": (
-                    "Path glob filter, e.g. *.py or src/**/*.ts. A leading '!' "
-                    "excludes instead of includes, e.g. !vendor/**."
-                ),
+                "description": "Path filter, e.g. *.py or src/**/*.ts; a leading '!' excludes (!vendor/**).",
             },
             "no_ignore": {
                 "type": "boolean",
@@ -117,10 +103,7 @@ SPEC = ToolSpec(
             },
             "limit": {
                 "type": "integer",
-                "description": (
-                    f"Maximum matches to return (default {MAX_MATCHES}). Raise it "
-                    "or narrow the pattern when you expect many results."
-                ),
+                "description": f"Maximum matches (default {MAX_MATCHES}, up to {MAX_LIMIT}).",
             },
         },
         "required": ["pattern"],
