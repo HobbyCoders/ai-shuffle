@@ -508,7 +508,6 @@ def outlive(store, keep, monkeypatch, real):
 @pytest.mark.asyncio
 async def test_an_expired_slot_contender_does_not_block_the_survivor(tmp_path, monkeypatch):
     import time as time_mod
-    from fluid.codemode import facts
 
     a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
     b.save_memory("The owner's name is Blair.", provenance="session", key="profile.name")
@@ -546,7 +545,6 @@ async def test_learner_insert_without_an_id_cannot_rewrite_a_superseded_value(tm
 
 def test_a_settled_contention_still_shields_older_facts_from_curation(tmp_path, monkeypatch):
     import time as time_mod
-    from fluid.codemode import facts
 
     a, b, c = (SkillStore(tmp_path / n) for n in "abc")
     yarn = c.save_memory("Use yarn for frontend installs.", provenance="session", durable=True)
@@ -567,7 +565,6 @@ def test_a_settled_contention_still_shields_older_facts_from_curation(tmp_path, 
 @pytest.mark.asyncio
 async def test_consolidation_never_retires_a_fact_whose_contention_settled(tmp_path, monkeypatch):
     import time as time_mod
-    from fluid.codemode import facts
 
     a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
     avery = a.save_memory("The owner's name is Avery.", provenance="session", key="profile.name",
