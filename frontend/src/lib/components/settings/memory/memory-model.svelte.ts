@@ -15,6 +15,7 @@
 import { api } from '$lib/api/client';
 import { isForbidden } from '$lib/settings/access.svelte';
 import { relativeAgo, shortDate } from '../integrations/api-users.svelte';
+import { message, type RemoteChange } from '../shell/editable-collection.svelte';
 
 export type MemoryStatus = 'active' | 'archived';
 export type MemoryTier = 'user' | 'agent' | 'learned';
@@ -78,8 +79,6 @@ export interface MemoryError {
 	/** The saved version moved on: offer to load it. */
 	conflict: boolean;
 }
-
-export type RemoteChange = 'changed' | 'deleted';
 
 /** Rows drawn at once; "Show more" adds this many. Stores hold 500 or more. */
 export const PAGE_SIZE = 100;
@@ -178,14 +177,6 @@ export function validateMemoryForm(f: MemoryForm, limits: MemoryLimits): MemoryP
 	const summaryChars = limits.summary_chars ?? 140;
 	if (compact(f.summary).length > summaryChars) problems.summary = `Keep this under ${summaryChars.toLocaleString()} characters.`;
 	return problems;
-}
-
-function message(e: unknown, fallback: string): string {
-	if (e && typeof e === 'object') {
-		const detail = (e as { detail?: unknown; message?: unknown }).detail ?? (e as { message?: unknown }).message;
-		if (typeof detail === 'string' && detail) return detail;
-	}
-	return fallback;
 }
 
 const statusOf = (e: unknown): number | undefined =>
