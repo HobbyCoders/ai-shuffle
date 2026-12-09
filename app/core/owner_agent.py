@@ -450,6 +450,12 @@ def _local_answer() -> dict[str, Any]:
     return {"agent": view(row), "claiming": False}
 
 
+def _unfinished_row() -> tuple[dict[str, Any] | None, bool]:
+    """The live row here, and whether creation still has to run for it."""
+    row = store.get_any_for_owner()
+    return row, row is None or store.is_claim(row)
+
+
 def _holds_live_row() -> bool:
     """A claim, or an agent that is not set aside, is held here."""
     return store.get_any_for_owner() is not None
@@ -510,8 +516,8 @@ async def ensure_here(name: str | None = None) -> dict[str, Any]:
     """
     finished = False
     async with _creation_lock():
-        row = await run_sync(store.get_any_for_owner)
-        if row is None or store.is_claim(row):
+        row, unfinished = await run_sync(_unfinished_row)
+        if unfinished:
             claim = row or await run_sync(_claim, name)
             try:
                 survey = await _survey()
