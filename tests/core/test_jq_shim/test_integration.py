@@ -17,7 +17,7 @@ class TestJQShimEnv:
     """Tests for jq shim environment setup."""
 
 
-        # PYTHONPATH is not needed since the shim has Python code embedded inline
+        # PYTHONPATH is not needed since the launchers find the package from their own path
         # This is intentionally not set to keep the shim portable
 
     def test_shim_prepends_to_path(self):

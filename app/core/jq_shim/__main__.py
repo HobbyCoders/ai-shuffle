@@ -26,7 +26,7 @@ from fluid.tools.child_env import scrub_child_env
 from .evaluator import EMPTY, EvaluationError, evaluate, is_stream, validate
 from .parser import ParseError, parse_jq_expression
 
-# Marker present near the top of every copy of this shim (bin/jq, bin/jq.bat),
+# Marker present near the top of every launcher of this shim (bin/jq, bin/jq.bat),
 # used to skip them when looking for a real jq to delegate to.
 SHIM_MARKER = "Self-contained Python jq shim"
 

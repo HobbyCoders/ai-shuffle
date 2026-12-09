@@ -143,9 +143,9 @@ def _get_jq_shim_env(env: dict) -> dict:
     by our Python implementation, eliminating the need for external
     jq installation on any platform.
 
-    The jq shim scripts (bin/jq and bin/jq.bat) are fully self-contained
-    with all Python code embedded inline - no external module imports needed.
-    This makes them portable and independent of any specific project folder.
+    The jq shim scripts (bin/jq and bin/jq.bat) run app/core/jq_shim from
+    this install with only a Python standard library, so they work from any
+    project folder and without PYTHONPATH.
 
     Args:
         env: The current environment dict
@@ -161,8 +161,8 @@ def _get_jq_shim_env(env: dict) -> dict:
     env["PATH"] = str(shim_dir) + os.pathsep + current_path
 
     # Point the shim at a real interpreter. On Windows `python3` resolves to
-    # the Microsoft Store stub and Git Bash can't feed /dev/fd/3 to a native
-    # Python, so the bash shim uses JQ_SHIM_PYTHON when set (issue #572).
+    # the Microsoft Store stub, and the Docker image installs fluid into this
+    # interpreter only, so the shims use JQ_SHIM_PYTHON when set (issue #572).
     env.setdefault("JQ_SHIM_PYTHON", sys.executable)
 
     return env

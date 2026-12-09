@@ -6,9 +6,8 @@ eliminating the need for external jq installation. It's designed to
 support the subset of jq used by Claude Code plugin hooks.
 
 hook_service puts bin/ first on PATH for plugin hooks. bin/jq (bash) and
-bin/jq.bat (cmd) embed a generated copy of parser.py, evaluator.py and
-__main__.py; tests/core/test_jq_shim/test_embedded_sync.py fails when the
-copies drift from these modules.
+bin/jq.bat (cmd) run this package's __main__ from the install they belong to,
+with only a Python standard library (tests/core/test_jq_shim/test_launchers.py).
 
 Usage from Python:
     from app.core.jq_shim import jq
