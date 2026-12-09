@@ -156,12 +156,13 @@
 	{#snippet actions()}
 		{#if canRefresh}
 			{#if refreshing || loading}
-				<span class="fetching" role="status" data-testid="curation-fetching">Fetching list</span>
+				<span class="pv-cm-fetching" role="status" data-testid="curation-fetching">Fetching list</span>
 			{/if}
 			<button
 				type="button"
 				class="st-btn icon ghost sm"
 				class:spin={refreshing}
+				class:pv-cm-spin={refreshing}
 				aria-label="Refresh model list"
 				aria-busy={refreshing}
 				title={refreshing ? 'Fetching the model list' : 'Refresh model list'}
@@ -173,17 +174,17 @@
 		{/if}
 	{/snippet}
 	{#if captured && capturedAt}
-		<p class="pv-msg listed">
+		<p class="pv-msg pv-cm-listed">
 			Last refreshed <time datetime={capturedAt}>{new Date(capturedAt).toLocaleString()}</time>{cliVersion ? ` · Claude Code ${cliVersion}` : ''}
 		</p>
 	{:else if captured}
-		<p class="pv-msg listed">Models Claude Code offers on this worker.</p>
+		<p class="pv-msg pv-cm-listed">Models Claude Code offers on this worker.</p>
 	{:else if !loading}
-		<p class="pv-msg listed">Claude Code has not listed its models on this worker yet. Refresh asks it, without sending a prompt.</p>
+		<p class="pv-msg pv-cm-listed">Claude Code has not listed its models on this worker yet. Refresh asks it, without sending a prompt.</p>
 	{/if}
 	{#if error}<p class="pv-msg err" role="alert">{error}</p>{/if}
 	{#if rows.length > 0}
-		<div class="filter">
+		<div class="pv-cm-filter">
 			<TextField bind:value={filter} type="search" placeholder="Filter models" label="Filter models" width={260} />
 		</div>
 	{/if}
@@ -193,7 +194,7 @@
 		{:else if rows.length === 0}
 			<p class="pv-empty">No models reported yet.</p>
 		{:else}
-			<div class="pv-mlist" data-testid="claude-cli-models">
+			<div class="pv-mlist pv-cm-list" data-testid="claude-cli-models">
 				<span id={providerDescriptionId} hidden>Claude</span>
 				{#each shown as r (r.id)}
 					<label class="pv-mrow">
@@ -203,7 +204,7 @@
 							aria-describedby={providerDescriptionId}
 							onchange={() => toggle(r.id)}
 						/>
-						<span class="id curated-identity">
+						<span class="id pv-cm-identity">
 							<ProviderGlyph kind="claude" />
 							<span>{r.slug}</span>
 						</span>
@@ -221,52 +222,3 @@
 		{/if}
 	</div>
 </RowGroup>
-
-<style>
-	.filter {
-		margin: 0 0 8px;
-	}
-	.fetching {
-		font-size: 12px;
-		color: var(--st-mfg);
-	}
-	.spin :global(svg) {
-		animation: claude-cli-spin 1s linear infinite;
-	}
-	@keyframes claude-cli-spin {
-		to {
-			transform: rotate(360deg);
-		}
-	}
-	@media (prefers-reduced-motion: reduce) {
-		.spin :global(svg) {
-			animation: none;
-		}
-	}
-	.listed {
-		margin-bottom: 8px;
-	}
-	.curated-identity {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-	}
-	.curated-identity :global(.provider-glyph) {
-		flex: none;
-	}
-	.curated-identity > span {
-		min-width: 0;
-		overflow-wrap: anywhere;
-	}
-	:global(.settings-shell) .pv-mrow {
-		grid-template-columns: auto minmax(0, 1fr) fit-content(45%);
-	}
-	:global(.settings-shell) .pv-mrow > .id,
-	:global(.settings-shell) .pv-mrow > .lbl {
-		white-space: normal;
-		overflow-wrap: anywhere;
-	}
-	:global(.settings-shell) .pv-mrow > .lbl {
-		max-width: none;
-	}
-</style>
