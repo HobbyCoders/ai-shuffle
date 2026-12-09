@@ -490,6 +490,16 @@
 			]
 		},
 		{
+			"why": "asking a chat for a watch: one plain confirmation sentence, Approve creates the watch with its next check, Deny creates none",
+			"journeys": ["watch-confirm"],
+			"globs": [
+				"app/core/watches.py",
+				"app/core/watch_sources.py",
+				"scripts/devloop/scenarios/watch-*.json",
+				"frontend/tests/journeys/watch-confirm.journey.mjs"
+			]
+		},
+		{
 			"why": "what waits on you: the Needs you lane and the tab title stay real prompts only, whatever an older worker still sends about suggested tasks",
 			"journeys": ["retired-task-chips"],
 			"globs": [

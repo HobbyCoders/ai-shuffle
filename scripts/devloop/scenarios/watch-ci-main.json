@@ -1,0 +1,48 @@
+{
+  "description": "Asks for a watch on CI failures on main (loads CreateWatch and ListWatches with ToolSearch, then CreateWatch, GitHub CI source filtered by branch and conclusion). The owner sees one plain confirmation sentence; after Approve it lists the watches (ListWatches).",
+  "steps": [
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "ToolSearch",
+          "input": {
+            "query": "select:mcp__builtins__CreateWatch,mcp__builtins__ListWatches"
+          }
+        }
+      ]
+    },
+    {
+      "text": "I'll watch CI on main for failures.",
+      "tool_calls": [
+        {
+          "name": "mcp__builtins__CreateWatch",
+          "input": {
+            "description": "CI on main",
+            "source": {
+              "kind": "github",
+              "repo": "example/project",
+              "resource": "ci"
+            },
+            "filter": {
+              "branch": "main",
+              "conclusion": "failure"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "text": "Here is what I'm watching now.",
+      "tool_calls": [
+        {
+          "name": "mcp__builtins__ListWatches",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "text": "The CI watch is set up."
+    }
+  ]
+}

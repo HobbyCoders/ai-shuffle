@@ -209,8 +209,8 @@ def trigger_phrase(source: dict[str, Any], filter: dict[str, Any]) -> str:
         if source.get("daily_at"):
             at_time, _ = sources.daily_time(source)
             zone = str(source["timezone"])
-            place = "UTC" if zone == "UTC" else zone.rsplit("/", 1)[-1].replace("_", " ")
-            phrase = f"every day at {_clock(at_time.hour, at_time.minute)} {place} time"
+            place = "UTC" if zone == "UTC" else zone.rsplit("/", 1)[-1].replace("_", " ") + " time"
+            phrase = f"every day at {_clock(at_time.hour, at_time.minute)} {place}"
         else:
             phrase = _every(source["interval_seconds"])
         if source.get("starts_at"):

@@ -857,6 +857,10 @@ async def test_every_day_at_7_am_uses_the_owner_zone_and_lists_its_next_check(
     local = due.astimezone(ZoneInfo("America/New_York"))
     assert (local.hour, local.minute) == (7, 0)
     assert store.at(watch["created_at"]) < due <= store.at(watch["created_at"]) + timedelta(days=1)
+    utc = dict(watch, source=dict(watch["source"], timezone="UTC"))
+    assert watches.confirmation(utc, "Home server").startswith(
+        "Check the morning brief every day at 7:00 AM UTC. Then"
+    )
 
 
 @pytest.mark.asyncio
