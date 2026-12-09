@@ -37,6 +37,7 @@ from fluid.hooks.bus import (
 from fluid.store.base import MemoryStore
 from fluid.tools.mcp.bundled_server import ALWAYS_LOAD_META_KEY, build_child_server, serve_registry_socket
 from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
+from tests.unit.test_delegated import _spy_on_frames
 
 FAKE = str(Path(__file__).parent.parent / "fixtures" / "fake_claude.py")
 
@@ -46,18 +47,6 @@ def _fake_loop(scenario: str, tmp_path, **kwargs: Any) -> DelegatedLoop:
         store=MemoryStore(), model="claude-fake", claude_cmd=[sys.executable, FAKE],
         env={"FAKE_CLAUDE_SCENARIO": scenario}, cwd=str(tmp_path), **kwargs,
     )
-
-
-def _spy_on_frames(loop: DelegatedLoop) -> list[dict]:
-    frames: list[dict] = []
-    original = loop._write_frame
-
-    async def spy(frame: dict) -> None:
-        frames.append(frame)
-        await original(frame)
-
-    loop._write_frame = spy  # type: ignore[method-assign]
-    return frames
 
 
 class _Recorder:

@@ -13,11 +13,8 @@ Hermetic: loopback only.
 from __future__ import annotations
 
 import asyncio
-import importlib.util
 import json
-import sys
 import time
-from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 import httpx
@@ -48,19 +45,7 @@ from fluid.providers.openrouter.client import OpenRouterClient
 from fluid.providers.pricing import ModelPrice
 from fluid.store.base import MemoryStore
 from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
-
-
-def _load_fake_server():
-    name = "fake_provider_server"
-    if name in sys.modules:
-        return sys.modules[name]
-    path = Path(__file__).parent.parent / "fixtures" / "fake_provider_server.py"
-    spec = importlib.util.spec_from_file_location(name, path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
+from tests.unit.test_gemini_provider import _load_fake_server
 
 
 fps = _load_fake_server()

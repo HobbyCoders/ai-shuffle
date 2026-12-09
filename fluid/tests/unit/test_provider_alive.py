@@ -27,14 +27,10 @@ from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.providers.openai_responses.client import OpenAIResponsesClient
 from fluid.providers.openai_responses.serialize import ResponsesStreamNormalizer
 from fluid.store.base import MemoryStore
+from tests.unit.test_openai_responses import _lines
 
 GOLDEN_DIR = Path(__file__).parent.parent / "golden"
 ENCRYPTED_ONLY = GOLDEN_DIR / "openai_responses_encrypted_reasoning_only.sse"
-
-
-async def _lines(text: str) -> AsyncIterator[str]:
-    for line in text.splitlines(keepends=True):
-        yield line
 
 
 async def _normalized(path: Path, *, keepalives: bool = True) -> list[StreamChunk]:

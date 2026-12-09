@@ -21,15 +21,7 @@ from fluid.providers.openai_responses.client import OpenAIResponsesClient
 from fluid.providers.openrouter.client import OpenRouterClient
 from fluid.store.base import MemoryStore
 from tests.unit.test_tool_loop import _text
-
-
-def _empty() -> list[StreamChunk]:
-    return [
-        StreamChunk("message_start", {"usage": {"input_tokens": 0}}),
-        StreamChunk("usage", {"usage": {"input_tokens": 0, "output_tokens": 0},
-                              "stop_reason": "end_turn"}),
-        StreamChunk("message_stop", {}),
-    ]
+from tests.unit.test_empty_completion_retry import _empty
 
 
 class _Scripted:
