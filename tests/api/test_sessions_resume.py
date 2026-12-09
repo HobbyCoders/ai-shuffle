@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from tests.api.helpers import app, client  # noqa: F401  (fixture)
+from tests.api.helpers import app, client as client  # noqa: F401  (fixture)
 
 
 # =============================================================================

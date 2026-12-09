@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from app.core.config import settings
-from tests.api.helpers import app, mock_api_user, not_streaming, client  # noqa: F401  (fixtures)
+from tests.api.helpers import app, mock_api_user, not_streaming, client as client  # noqa: F401  (fixtures)
 
 
 @pytest.fixture

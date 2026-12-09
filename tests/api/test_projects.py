@@ -21,7 +21,7 @@ from fastapi import FastAPI
 
 from app.api.projects import router, validate_project_path, normalize_docker_path, check_project_access
 from app.api.auth import require_auth, require_admin
-from tests.api.helpers import client, sample_project  # noqa: F401  (fixtures)
+from tests.api.helpers import client as client, sample_project as sample_project  # noqa: F401  (fixtures)
 
 
 # =============================================================================

@@ -25,6 +25,7 @@ from fastapi.testclient import TestClient
 
 from app.api.notes import router
 from app.api.auth import require_auth
+from tests.api.helpers import client as client  # noqa: F401  (fixture)
 
 @pytest.mark.parametrize("search,expected", [
     ("ALPHANEEDLE", {"AlphaNeedle"}),
@@ -289,7 +290,6 @@ class TestDeleteNoteAttachment:
 
 import os
 import time as _time
-from tests.api.helpers import client  # noqa: F401  (fixture)
 
 
 class TestExternalEditReconciliation:
