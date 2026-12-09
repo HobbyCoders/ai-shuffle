@@ -17,6 +17,7 @@ import pytest
 from app.core.connectors import homeassistant as ha_module
 from app.core.connectors.base import ConnectorStatus, OutgoingMessage
 from app.core.connectors.homeassistant import HomeAssistantConnector
+from tests.core.helpers import deliver_queued_replies
 from tests.fakes.http import mock_transport_client
 
 BASE = "http://ha.local:8123"
@@ -75,23 +76,6 @@ class FakeHA:
 
     def posts(self):
         return [(p, b) for m, p, b in self.requests if m == "POST"]
-
-
-def deliver_queued_replies(conn):
-    """Command results are queued for their chat (#1400); deliver them before asserting."""
-    send = conn.send_message
-
-    async def send_and_deliver(message):
-        ok = await send(message)
-        while conn._reply_tasks:
-            await asyncio.gather(*tuple(conn._reply_tasks))
-            # A gather of finished tasks returns without yielding (Python 3.12),
-            # so let their set-discard callbacks run or this loop spins (#1458).
-            await asyncio.sleep(0)
-        return ok
-
-    conn.send_message = send_and_deliver
-    return conn
 
 
 def make_ha(api=None, *, config=None, on_trigger=None, preload=True):

@@ -1,30 +1,17 @@
 """Retired sender keys never sync; attention receipts still follow ownership."""
 import json
-from contextlib import contextmanager
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 import pytest
 
 from app.core import encryption
-from app.core.config import settings
 from app.db import database as db
 from app.db.base import get_db
 from app.network import catalog, engine, policy
 from app.services import attention_dispatcher as attention
 from app.services.push_notification import NotificationResult
-from tests.core.network.harness import Worker, exchange, join
-
-
-@pytest.fixture(autouse=True)
-def separate_local_keys(monkeypatch):
-    original = Worker.active
-    keys = {}
-    @contextmanager
-    def active(worker):
-        key = keys.setdefault(worker.name, encryption.Fernet.generate_key())
-        with patch.object(settings, "instance_id", worker.name), patch.object(encryption, "_encryption_key", key), original(worker):
-            yield worker
-    monkeypatch.setattr(Worker, "active", active)
+from tests.core.network.harness import exchange, join
+from tests.core.network.harness import separate_worker_keys as separate_local_keys  # noqa: F401  (autouse fixture)
 
 
 def scan():

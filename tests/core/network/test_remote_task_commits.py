@@ -18,6 +18,7 @@ from app.core.config import settings
 from app.db import checkouts, database, projects_v2, remote_tasks
 from app.db.base import get_db
 from app.network import identity
+from tests.core.helpers import clone, git, no_credential_prompts, remote_tip  # noqa: F401  (autouse fixture)
 from tests.core.network.test_remote_task_control import (  # noqa: F401
     finish_child, kicks, network, started_child, wakes,
 )
@@ -25,17 +26,6 @@ from tests.core.network.test_remote_task_control import (  # noqa: F401
 ORIGIN_KEY = "local:remote-commits-test"
 SECRET = "s3cr3t-token-value"
 TOKEN_URL = f"https://someone:{SECRET}@127.0.0.1:9/owner/repo.git"
-
-
-def git(path, *args):
-    return subprocess.run(["git", *args], cwd=path, check=True, capture_output=True, text=True).stdout.strip()
-
-
-def clone(origin, path):
-    git(path.parent, "clone", str(origin), str(path))
-    git(path, "config", "user.name", "Remote Test")
-    git(path, "config", "user.email", "remote@example.test")
-    return path
 
 
 def commit(path, name, text):
@@ -51,21 +41,10 @@ def bind_caller(project_id):
         conn.cursor().execute("UPDATE sessions SET project_v2_id=%s WHERE id='caller'", (project_id,))
 
 
-def remote_tip(path, branch):
-    out = git(path, "ls-remote", "origin", f"refs/heads/{branch}").split()
-    return out[0] if out else None
-
-
 def local_tip(path, branch):
     found = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], cwd=path,
                            capture_output=True, text=True)
     return found.stdout.strip() or None
-
-
-@pytest.fixture(autouse=True)
-def no_credential_prompts(monkeypatch):
-    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
-    monkeypatch.setenv("GCM_INTERACTIVE", "never")
 
 
 class World:

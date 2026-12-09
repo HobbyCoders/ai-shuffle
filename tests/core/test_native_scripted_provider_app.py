@@ -15,7 +15,6 @@ Hermetic: no network.
 from __future__ import annotations
 
 import asyncio
-import importlib.util
 import json
 import sys
 from pathlib import Path
@@ -39,6 +38,8 @@ from app.core.provider.events import (
     UserMessage,
 )
 from app.core.provider.types import SessionOptions
+from tests.core.helpers import _isolated_home  # noqa: F401  (autouse fixture)
+from tests.core.helpers import load_fake_provider_server as _load_fake_server
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fluid" / "tests" / "fixtures"
 FAKE_CLI = FIXTURES / "fake_claude_script.py"
@@ -46,29 +47,8 @@ TURN_BUDGET = 20.0
 FAST_RETRY = RetryPolicy(max_retries=2, base_delay=0.01, max_delay=0.05, jitter=0)
 
 
-def _load_fake_server():
-    name = "fake_provider_server"
-    if name in sys.modules:
-        return sys.modules[name]
-    spec = importlib.util.spec_from_file_location(name, FIXTURES / "fake_provider_server.py")
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
 fps = _load_fake_server()
 Chat, Messages = fps.Chat, fps.Messages
-
-
-@pytest.fixture(autouse=True)
-def _isolated_home(monkeypatch, tmp_path):
-    home = tmp_path / "home"
-    home.mkdir()
-    (tmp_path / ".git").mkdir()
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    monkeypatch.setenv("FLUID_GUIDANCE_HOME", str(home))
 
 
 @pytest.fixture

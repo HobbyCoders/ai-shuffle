@@ -11,9 +11,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+from contextlib import contextmanager
 from typing import List, Optional
 from unittest.mock import patch
 
+import pytest
+
+from app.core import encryption
 from app.core.config import settings
 from app.db import base, database
 from app.network import engine, identity
@@ -232,3 +236,34 @@ def owner_pref(worker, key):
         from app.core import owner_auth
         row = database.get_user_preference("admin", owner_auth.preference_identity(), key)
         return row["value"] if row else None
+
+
+@pytest.fixture(autouse=True)
+def data_keys(monkeypatch):
+    """Give each worker its own encryption key."""
+    original = Worker.active
+    keys = {}
+
+    @contextmanager
+    def active(worker):
+        key = keys.setdefault(worker.name, encryption.Fernet.generate_key())
+        with patch.object(encryption, "_encryption_key", key), original(worker):
+            yield worker
+
+    monkeypatch.setattr(Worker, "active", active)
+
+
+@pytest.fixture(autouse=True)
+def separate_worker_keys(monkeypatch):
+    """Give each worker its own installation id and encryption key."""
+    original = Worker.active
+    keys = {}
+
+    @contextmanager
+    def active(worker):
+        key = keys.setdefault(worker.name, encryption.Fernet.generate_key())
+        with patch.object(settings, "instance_id", worker.name), \
+                patch.object(encryption, "_encryption_key", key), original(worker):
+            yield worker
+
+    monkeypatch.setattr(Worker, "active", active)

@@ -16,6 +16,7 @@ import pytest
 from app.core import checkout_manager
 from app.db import checkouts as checkouts_db
 from app.db import projects_v2
+from tests.core.helpers import workspace_root  # noqa: F401 — fixture
 from tests.shared_fixtures import clean_task_registry, foreign_keys_off  # noqa: F401  (fixtures)
 
 RUNNER = "runnerA"
@@ -24,15 +25,6 @@ RUNNER = "runnerA"
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
-
-@pytest.fixture
-def workspace_root(tmp_path, monkeypatch):
-    """Redirect the runner's workspace root (hence checkout root) to tmp_path."""
-    from app.core import config
-    root = tmp_path / "workspace"
-    root.mkdir()
-    monkeypatch.setitem(config._runtime_overrides, "workspace_dir", root)
-    return root
 
 
 def _git(cwd, *args):

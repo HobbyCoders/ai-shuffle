@@ -165,22 +165,13 @@ def test_sync_worktrees_for_project_imports_detached(manager, tmp_path):
 
 from app.db import checkouts as checkouts_db
 from app.db import projects_v2
+from tests.core.helpers import workspace_root  # noqa: F401 — fixture
 
 
 @pytest.fixture
 def v2_project(_auto_db_shim):
     """A real project_v2 row so ``checkouts`` FK inserts satisfy the constraint."""
     return projects_v2.upsert_project("git:repo", name="My Cool Repo")
-
-
-@pytest.fixture
-def workspace_root(tmp_path, monkeypatch):
-    """Redirect the runner's workspace root (hence V2 checkout root) to tmp_path."""
-    from app.core import config
-    root = tmp_path / "workspace"
-    root.mkdir()
-    monkeypatch.setitem(config._runtime_overrides, "workspace_dir", root)
-    return root
 
 
 def _listing_with_external(tmp_path: Path, ext_path: Path):

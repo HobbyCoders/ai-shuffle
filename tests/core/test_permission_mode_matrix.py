@@ -40,6 +40,7 @@ from tests.core.test_query_engine_permission_flows import (
     SID,
     _allowed,
     _callback,
+    _clean_rules,  # noqa: F401  (autouse fixture)
     _ctx,
     _next_prompt,
     _prompt_count,
@@ -51,14 +52,6 @@ FSID = "ses_matrix"
 # Neither has to exist: Accept Edits places a path, it does not open it.
 PROJECT = os.path.join(tempfile.gettempdir(), "permission-matrix-project")
 PROJECT_FILE = os.path.join(PROJECT, "src", "x.py")
-
-
-@pytest.fixture(autouse=True)
-def _clean_rules():
-    permission_handler.clear_session_rules(SID)
-    with patch("app.db.database.get_permission_rules", return_value=[]):
-        yield
-    permission_handler.clear_session_rules(SID)
 
 
 # ─── the rule itself ──────────────────────────────────────────────────────

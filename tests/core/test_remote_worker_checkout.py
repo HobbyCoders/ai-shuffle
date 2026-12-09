@@ -4,7 +4,6 @@ Each test builds a local bare repository as "origin" and clones it once per
 simulated worker; nothing is pushed anywhere else.
 """
 import logging
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -12,41 +11,18 @@ import pytest
 from app.core import checkout_transfer, worker_checkout
 from app.core.config import settings
 from app.db import checkouts, database, projects_v2
+from tests.core.helpers import (
+    clone,
+    commit,
+    git,
+    no_credential_prompts,  # noqa: F401  (autouse fixture)
+    remote_tip,
+)
 from tests.shared_fixtures import LOCAL_ME, pin_runner  # noqa: F401
 
 TARGET = "unraid-test-runner"
 SECRET = "s3cr3t-token-value"
 TOKEN_URL = f"https://someone:{SECRET}@127.0.0.1:9/owner/repo.git"
-
-
-def git(path, *args):
-    return subprocess.run(["git", *args], cwd=path, check=True,
-                          capture_output=True, text=True).stdout.strip()
-
-
-def clone(origin, path):
-    git(path.parent, "clone", str(origin), str(path))
-    git(path, "config", "user.name", "Remote Test")
-    git(path, "config", "user.email", "remote@example.test")
-    return path
-
-
-def commit(path, name, text):
-    (path / name).write_text(text)
-    git(path, "add", name)
-    git(path, "commit", "-m", name)
-    return git(path, "rev-parse", "HEAD")
-
-
-def remote_tip(path, branch):
-    out = git(path, "ls-remote", "origin", f"refs/heads/{branch}").split()
-    return out[0] if out else None
-
-
-@pytest.fixture(autouse=True)
-def no_credential_prompts(monkeypatch):
-    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
-    monkeypatch.setenv("GCM_INTERACTIVE", "never")
 
 
 @pytest.fixture

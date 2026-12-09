@@ -19,6 +19,7 @@ from app.core import session_orchestration as orch
 from app.db import database
 from app.db import working_record as store
 from tests.core import test_native_scripted_provider_app as native_fixture
+from tests.core.helpers import user_text as _user_text, without_cache_control as _content
 from tests.core.test_delegated_leg import FAKE, _ArgvLoop, _preset_options, _run_turn
 from tests.core.test_native_scripted_provider_app import (  # noqa: F401 — fixtures
     Messages,
@@ -36,24 +37,6 @@ def owner(mock_db, monkeypatch):
     database.create_profile("agent", "Agent", None, {"model": "sonnet"})
     monkeypatch.setattr(orch, "_principal", lambda sid: None)
     return chat("coordinator", mode="chat")[0]["id"]
-
-
-def _user_text(message: dict) -> str:
-    content = message.get("content")
-    if isinstance(content, str):
-        return content
-    return "".join(block.get("text", "") for block in content or [] if isinstance(block, dict))
-
-
-def _content(messages: list) -> list:
-    """Messages without the rolling ``cache_control`` breakpoint marker."""
-    def strip(value):
-        if isinstance(value, dict):
-            return {k: strip(v) for k, v in value.items() if k != "cache_control"}
-        if isinstance(value, list):
-            return [strip(v) for v in value]
-        return value
-    return strip(messages)
 
 
 def test_record_change_keeps_system_prompt_and_pooled_client(owner, monkeypatch, tmp_path):

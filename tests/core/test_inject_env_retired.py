@@ -26,6 +26,8 @@ import app.core.query_options as qo
 from app.core.provider import harness_adapter as ha
 from app.db import database
 from app.db.base import get_db
+from tests.core.helpers import insert_raw_agent as _insert_raw
+from tests.core.helpers import raw_agent_config as _raw_config
 
 ABSENT = object()
 FLAG_VALUES = [True, False, ABSENT]
@@ -42,25 +44,6 @@ def _legacy_config(flag, content="Custom agent prompt"):
         "tool_selection_mode": "allow",
         "max_turns": 7,
     }
-
-
-def _insert_raw(agent_id, config):
-    """Store a row the way an older build (or an older peer) left it."""
-    with get_db() as conn:
-        conn.cursor().execute(
-            "INSERT INTO agents (id, name, description, config, is_builtin, mcp_tools, "
-            "created_at, updated_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-            (agent_id, agent_id, None, json.dumps(config), False, "[]",
-             "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00"),
-        )
-
-
-def _raw_config(agent_id):
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT config FROM agents WHERE id = %s", (agent_id,))
-        raw = cursor.fetchone()["config"]
-    return json.loads(raw) if isinstance(raw, str) else raw
 
 
 @pytest.fixture

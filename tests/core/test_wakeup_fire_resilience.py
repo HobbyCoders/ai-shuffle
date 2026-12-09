@@ -21,13 +21,7 @@ import pytest
 
 from app.core.config import settings
 from tests.conftest import async_twin
-
-
-@pytest.fixture(autouse=True)
-def _existing_wake_profile(mock_db):
-    from app.db import database
-
-    database.create_profile("pr", "Wake agent", None, {})
+from tests.core.helpers import _existing_wake_profile  # noqa: F401  (autouse fixture)
 
 
 @pytest.fixture(autouse=True)

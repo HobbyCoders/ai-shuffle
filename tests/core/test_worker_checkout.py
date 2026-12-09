@@ -11,6 +11,7 @@ from app.core import checkout_manager, project_resolver, provider_agent, worker_
 from app.core.config import settings
 from app.core.git_service import git_service
 from app.db import checkouts, database, projects_v2
+from tests.core.helpers import git
 from tests.shared_fixtures import clean_task_registry, foreign_keys_off, pin_runner  # noqa: F401
 
 
@@ -105,11 +106,6 @@ def test_runtime_respects_shell_restrictions(repo, monkeypatch, tools, blocked):
     monkeypatch.setattr(monitor_spawn, "make_fluid_monitor_spawner", lambda *a, **kw: pytest.fail("restricted"))
     asyncio.run(runtime.start_worker_runtime(checkout, "restricted-runtime", "coder", tools, blocked))
     assert checkout.runtime["setup_status"].startswith("skipped")
-
-
-def git(path, *args):
-    return subprocess.run(["git", *args], cwd=path, check=True,
-                          capture_output=True, text=True).stdout.strip()
 
 
 @pytest.fixture

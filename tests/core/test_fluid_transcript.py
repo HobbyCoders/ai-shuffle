@@ -21,6 +21,7 @@ from unittest.mock import ANY, Mock
 import pytest
 
 from app.core.provider.fluid_transcript import fork_fluid_session, get_fluid_checkpoints, is_fluid_session, load_fluid_path, fluid_live_messages, fluid_transcript_entries, rewind_fluid_session
+from tests.core.helpers import insert_fluid_nodes as _insert
 from tests.helpers import fluid_message
 from tests.shared_fixtures import reset_backfill_memo  # noqa: F401 (autouse fixture)
 
@@ -31,28 +32,6 @@ def _user(text):
 
 def _assistant(text):
     return fluid_message("assistant", [{"kind": "text", "text": text}])
-
-
-def _insert(session_id, nodes):
-    """Write a session and its nodes exactly as PgFluidStore would."""
-    from psycopg2.extras import Json
-
-    from app.db.base import get_cursor, get_db
-
-    with get_db() as conn:
-        cursor = get_cursor(conn)
-        cursor.execute(
-            "INSERT INTO fluid_sessions (session_id, head_node_id, created_at) "
-            "VALUES (%s, %s, %s)",
-            (session_id, nodes[-1][0], 1000.0),
-        )
-        for i, (node_id, parent_id, message) in enumerate(nodes):
-            cursor.execute(
-                "INSERT INTO fluid_session_nodes "
-                "(session_id, node_id, parent_id, ts, message) "
-                "VALUES (%s, %s, %s, %s, %s)",
-                (session_id, node_id, parent_id, 1000.0 + i, Json(message)),
-            )
 
 
 def _seed(session_id="ses_fixture"):
