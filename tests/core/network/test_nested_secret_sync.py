@@ -1,10 +1,8 @@
 """Nested secrets cross independently keyed workers, including legacy repair."""
 import asyncio
 import json
-from contextlib import contextmanager
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import pytest
 
@@ -12,24 +10,11 @@ from app.api import connector_oauth, connector_plaid, network as network_api
 from app.core import automation_service, connector_service, encryption
 from app.db import database as db, network as store
 from app.network import engine, policy
-from tests.core.network.harness import Worker, exchange, exchange_with_gap, join as bootstrap
+from tests.core.network.harness import exchange, exchange_with_gap, join as bootstrap
+from tests.core.network.harness import data_keys as data_keys
 
 COLLECTIONS = ("connectors", "automations", "system_settings")
 SECRET = "nested-test-credential"
-
-
-@pytest.fixture(autouse=True)
-def data_keys(monkeypatch):
-    original = Worker.active
-    keys = {}
-
-    @contextmanager
-    def active(worker):
-        key = keys.setdefault(worker.name, encryption.Fernet.generate_key())
-        with patch.object(encryption, "_encryption_key", key), original(worker):
-            yield worker
-
-    monkeypatch.setattr(Worker, "active", active)
 
 
 def contact(sender, receiver):

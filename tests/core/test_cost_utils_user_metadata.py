@@ -8,31 +8,8 @@ path. The cache pairs each transcript user message with its DB row positionally
 back in.
 """
 
-from unittest.mock import patch
-
 import app.core.cost_utils as cost_utils
-
-
-def _user_rows(db_rows):
-    """Patch the narrow user-row read with rows given in DB-row form.
-
-    ``cost_utils`` no longer runs ``SELECT * FROM session_messages`` per cache
-    miss — it reads only ``(content, profile_id, metadata)`` for the session's
-    USER rows. These tests still express their fixtures as full DB rows, so
-    this converts them the same way the projection would.
-    """
-    return patch(
-        "app.core.cost_utils._load_user_message_rows",
-        return_value=[
-            (
-                r.get("content", ""),
-                r.get("profile_id"),
-                r.get("metadata") if isinstance(r.get("metadata"), dict) else None,
-            )
-            for r in db_rows
-            if r.get("role") == "user"
-        ],
-    )
+from tests.core.helpers import patch_user_rows as _user_rows
 
 
 def _clear_caches():

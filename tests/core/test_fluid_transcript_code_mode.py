@@ -23,28 +23,8 @@ from app.core.provider.fluid_transcript import (
     fluid_transcript_entries,
     load_fluid_path,
 )
+from tests.core.helpers import insert_fluid_nodes as _insert_nodes
 from tests.helpers import fluid_message
-
-
-def _insert_nodes(session_id, nodes):
-    from psycopg2.extras import Json
-
-    from app.db.base import get_cursor, get_db
-
-    with get_db() as conn:
-        cursor = get_cursor(conn)
-        cursor.execute(
-            "INSERT INTO fluid_sessions (session_id, head_node_id, created_at) "
-            "VALUES (%s, %s, %s)",
-            (session_id, nodes[-1][0], 1000.0),
-        )
-        for i, (node_id, parent_id, message) in enumerate(nodes):
-            cursor.execute(
-                "INSERT INTO fluid_session_nodes "
-                "(session_id, node_id, parent_id, ts, message) "
-                "VALUES (%s, %s, %s, %s, %s)",
-                (session_id, node_id, parent_id, 1000.0 + i, Json(message)),
-            )
 
 
 def _insert_events(session_id, events):

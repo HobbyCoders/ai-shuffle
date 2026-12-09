@@ -20,7 +20,6 @@ from __future__ import annotations
 import json
 import sys
 import textwrap
-from pathlib import Path
 
 import pytest
 from fluid.tools.registry import ToolRegistry
@@ -28,6 +27,7 @@ from fluid.tools.registry import ToolRegistry
 import app.core.provider.harness_adapter as ha
 from app.core.provider.events import AssistantMessage, ResultMessage, SystemMessage
 from app.core.provider.types import SessionOptions
+from tests.core.helpers import _isolated_home as _isolated_home
 
 FAKE_CLI = textwrap.dedent(
     r'''
@@ -179,15 +179,6 @@ FAKE_CLI = textwrap.dedent(
         emit(result())
     '''
 )
-
-
-@pytest.fixture(autouse=True)
-def _isolated_home(monkeypatch, tmp_path):
-    home = tmp_path / "home"
-    home.mkdir()
-    (tmp_path / ".git").mkdir()
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    monkeypatch.setenv("FLUID_GUIDANCE_HOME", str(home))
 
 
 async def _adapter(monkeypatch, tmp_path, mode: str, *, context: int = 0):

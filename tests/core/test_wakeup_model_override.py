@@ -10,27 +10,10 @@ import json
 import time
 from unittest.mock import patch
 
-import pytest
-
 from app.core.config import settings
+from tests.core.helpers import _existing_wake_profile as _existing_wake_profile
+from tests.core.helpers import _reset_wakeup_timers as _reset_wakeup_timers
 from tests.core.test_durable_wakeups import _capture_submit
-
-
-@pytest.fixture(autouse=True)
-def _existing_wake_profile(mock_db):
-    from app.db import database
-
-    database.create_profile("pr", "Wake agent", None, {})
-
-
-@pytest.fixture(autouse=True)
-def _reset_wakeup_timers():
-    from app.core import wakeup_service
-    yield
-    for task in list(wakeup_service._timers.values()):
-        task.cancel()
-    wakeup_service._timers.clear()
-
 
 # ---------------------------------------------------------------------------
 # persistence

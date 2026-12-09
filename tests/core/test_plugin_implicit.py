@@ -10,7 +10,6 @@ plugin so it appears in the Available tab, installs, and its skills surface as
 import json
 import os
 import subprocess
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -18,25 +17,7 @@ import pytest
 from app.core.plugin_models import AutoUpdateSettings, PluginScope
 from app.core.plugin_service import PluginService
 from app.core.plugin_updates import check_for_updates
-
-
-def _symlinks_supported() -> bool:
-    """Probe whether this process can create symlinks.
-
-    On Windows, os.symlink raises OSError (WinError 1314) unless Developer Mode
-    is on or the process is elevated. Detect the capability by actually trying to
-    create one in a throwaway temp dir so the symlink-dependent tests skip with a
-    clear reason on unprivileged runners instead of failing (issue #620).
-    """
-    try:
-        with tempfile.TemporaryDirectory() as d:
-            link = os.path.join(d, "probe_link")
-            os.symlink(os.path.join(d, "probe_target"), link)
-            os.remove(link)
-        return True
-    except (OSError, NotImplementedError, AttributeError):
-        return False
-
+from tests.core.helpers import symlinks_supported as _symlinks_supported
 
 _SYMLINKS_SUPPORTED = _symlinks_supported()
 _requires_symlinks = pytest.mark.skipif(

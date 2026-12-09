@@ -25,20 +25,12 @@ from fluid.tools.registry import ToolRegistry
 import app.core.provider.harness_adapter as ha
 from app.core.provider.events import AssistantMessage, ResultMessage, TextBlock
 from app.core.provider.types import PermissionRequestEvent, SessionOptions
+from tests.core.helpers import _isolated_home as _isolated_home
 
 FAKE = Path(__file__).resolve().parents[2] / "fluid" / "tests" / "fixtures" / "fake_claude.py"
 
 # Far longer than the fake needs to finish a turn (well under a second).
 TURN_BUDGET_SECONDS = 15.0
-
-
-@pytest.fixture(autouse=True)
-def _isolated_home(monkeypatch, tmp_path):
-    home = tmp_path / "home"
-    home.mkdir()
-    (tmp_path / ".git").mkdir()
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    monkeypatch.setenv("FLUID_GUIDANCE_HOME", str(home))
 
 
 async def _headless_turn_text(monkeypatch, tmp_path, mode: str) -> str:

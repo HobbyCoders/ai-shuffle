@@ -1,32 +1,12 @@
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 from pathlib import Path
 
 import pytest
 
 from app.core import settings_import_service as service
-
-
-def _symlinks_supported() -> bool:
-    """Probe whether this process can create symlinks.
-
-    On Windows, os.symlink raises OSError (WinError 1314) unless Developer Mode
-    is on or the process is elevated. Detect the capability by actually trying to
-    create one in a throwaway temp dir so the symlink-dependent tests skip with a
-    clear reason on unprivileged runners instead of failing (issue #620).
-    """
-    try:
-        with tempfile.TemporaryDirectory() as d:
-            link = os.path.join(d, "probe_link")
-            os.symlink(os.path.join(d, "probe_target"), link)
-            os.remove(link)
-        return True
-    except (OSError, NotImplementedError, AttributeError):
-        return False
-
+from tests.core.helpers import symlinks_supported as _symlinks_supported
 
 _SYMLINKS_SUPPORTED = _symlinks_supported()
 _requires_symlinks = pytest.mark.skipif(

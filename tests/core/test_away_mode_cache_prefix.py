@@ -20,6 +20,8 @@ import app.core.provider.harness_adapter as ha
 from app.core import away_mode
 from app.db import database
 from tests.core import test_native_scripted_provider_app as native_fixture
+from tests.core.helpers import user_text as _user_text
+from tests.core.helpers import without_cache_control as _content
 from tests.core.test_delegated_leg import FAKE, _ArgvLoop, _preset_options, _run_turn
 from tests.core.test_native_scripted_provider_app import (  # noqa: F401 — fixtures
     Chat,
@@ -42,28 +44,6 @@ def away_state(mock_db, monkeypatch):
     database.create_session("away-chat", "agent")
     monkeypatch.setattr(away_mode, "assistant_work", lambda _sid: False)
     return "away-chat"
-
-
-def _content(messages: list) -> list:
-    """Messages without Anthropic's rolling ``cache_control`` breakpoint.
-
-    The client marks the newest message as the cache breakpoint on every call,
-    so the marker moves forward each turn by design; it is not message content.
-    """
-    def strip(value):
-        if isinstance(value, dict):
-            return {k: strip(v) for k, v in value.items() if k != "cache_control"}
-        if isinstance(value, list):
-            return [strip(v) for v in value]
-        return value
-    return strip(messages)
-
-
-def _user_text(message: dict) -> str:
-    content = message.get("content")
-    if isinstance(content, str):
-        return content
-    return "".join(block.get("text", "") for block in content or [] if isinstance(block, dict))
 
 
 @pytest.mark.asyncio

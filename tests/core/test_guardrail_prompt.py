@@ -39,14 +39,7 @@ from tests.core.test_query_engine_permission_flows import (
     _next_prompt,
     _prompt_count,
 )
-
-
-@pytest.fixture(autouse=True)
-def _clean_rules():
-    permission_handler.clear_session_rules(SID)
-    with patch("app.db.database.get_permission_rules", return_value=[]):
-        yield
-    permission_handler.clear_session_rules(SID)
+from tests.core.test_query_engine_permission_flows import _clean_rules as _clean_rules
 
 
 def _prompt(**overrides):

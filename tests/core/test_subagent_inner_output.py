@@ -289,7 +289,7 @@ from unittest.mock import AsyncMock as _AsyncMock, MagicMock as _MagicMock, patc
 
 import app.core.query_engine as _qe  # noqa: E402
 from app.core.session_pool import SessionState as _SessionState  # noqa: E402
-from tests.core.engine_harness import mock_adapter as _mock_adapter  # noqa: E402
+from tests.core.engine_harness import StubPool as _AckStubPool, mock_adapter as _mock_adapter  # noqa: E402
 
 
 _ACK_TEXT = (
@@ -311,35 +311,6 @@ def _ack_state(messages, **overrides) -> _SessionState:
     for key, value in overrides.items():
         setattr(state, key, value)
     return state
-
-
-class _AckStubPool:
-    def __init__(self, state=None):
-        self.state = state
-
-    def get(self, session_id):
-        return self.state
-
-    def peek(self, session_id):
-        return self.state
-
-    def put(self, session_id, state):
-        self.state = state
-
-    def admission_check(self, lane="delegated"):
-        return None
-
-    async def evict_if_needed(self, incoming_lane="delegated"):
-        return None
-
-    async def remove(self, session_id):
-        self.state = None
-
-    async def remove_dead(self, session_id):
-        self.state = None
-
-    async def remove_broken(self, session_id):
-        self.state = None
 
 
 def _ack_chat_patches(stack, pool):

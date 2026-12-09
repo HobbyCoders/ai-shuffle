@@ -6,7 +6,6 @@ starts a peer with StartSession, and the peer runs ``git checkout -b`` in the
 first chat's folder.
 """
 import asyncio
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -16,12 +15,8 @@ from app.core import session_orchestration as orch
 from app.core.config import settings
 from app.db import checkouts, database, projects_v2, sessions, turns
 from app.db.base import get_db
+from tests.core.helpers import git
 from tests.shared_fixtures import foreign_keys_off, pin_runner  # noqa: F401
-
-
-def git(path, *args):
-    return subprocess.run(["git", *args], cwd=path, check=True,
-                          capture_output=True, text=True).stdout.strip()
 
 
 def branch_of(path):

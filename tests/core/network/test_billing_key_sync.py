@@ -12,26 +12,12 @@ from app.core.config import settings
 from app.db import database as db, provider_balances
 from app.db import network as store
 from app.network import engine, policy
-from tests.core.network.harness import Worker, exchange, join
+from tests.core.network.harness import exchange, join
+from tests.core.network.harness import separate_worker_keys as separate_installations  # noqa: F401  (autouse fixture)
 
 PROVIDER = "billing-provider"
 SECRETS = ("balance_key",)
 BILLING = SECRETS
-
-
-@pytest.fixture(autouse=True)
-def separate_installations(monkeypatch):
-    original = Worker.active
-    keys = {}
-
-    @contextmanager
-    def active(worker):
-        key = keys.setdefault(worker.name, encryption.Fernet.generate_key())
-        with patch.object(settings, "instance_id", worker.name), \
-                patch.object(encryption, "_encryption_key", key), original(worker):
-            yield worker
-
-    monkeypatch.setattr(Worker, "active", active)
 
 
 def scan():

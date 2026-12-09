@@ -21,6 +21,7 @@ import pytest
 from app.core.connectors import spotify as spotify_module
 from app.core.connectors.base import ConnectorStatus, OutgoingMessage
 from app.core.connectors.spotify import SpotifyConnector
+from tests.core.helpers import deliver_queued_replies
 from tests.fakes.http import mock_transport_client
 
 CONFIG = {"client_id": "cid", "client_secret": "csecret", "refresh_token": "rtok"}
@@ -96,23 +97,6 @@ class FakeSpotify:
 
     def calls(self, method=None):
         return [(m, p, q, b) for m, p, q, b in self.requests if method is None or m == method]
-
-
-def deliver_queued_replies(conn):
-    """Command results are queued for their chat (#1400); deliver them before asserting."""
-    send = conn.send_message
-
-    async def send_and_deliver(message):
-        ok = await send(message)
-        while conn._reply_tasks:
-            await asyncio.gather(*tuple(conn._reply_tasks))
-            # A gather of finished tasks returns without yielding (Python 3.12),
-            # so let their set-discard callbacks run or this loop spins (#1458).
-            await asyncio.sleep(0)
-        return ok
-
-    conn.send_message = send_and_deliver
-    return conn
 
 
 def make_spotify(api=None, *, config=None, on_trigger=None):
