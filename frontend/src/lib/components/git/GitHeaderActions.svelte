@@ -28,7 +28,7 @@
 	import GitProgressPopover from './GitProgressPopover.svelte';
 	import { gitOperationState, gitOperations } from '$lib/stores/gitOperations.svelte';
 	import { buildShell } from '$lib/utils/platform';
-	import { Check, GitBranch, GitCommitHorizontal, GitPullRequest, ChevronDown, ArrowDownToLine, ArrowUpFromLine, Rocket, TriangleAlert, ExternalLink, X, GitMerge, Eye } from 'lucide-svelte';
+	import { GitBranch, GitCommitHorizontal, GitPullRequest, ChevronDown, ArrowDownToLine, ArrowUpFromLine, Rocket, TriangleAlert, ExternalLink, X, GitMerge, Eye } from 'lucide-svelte';
 	import { autoMerge } from '$lib/stores/auto-merge.svelte';
 	import { prWatches, repoFromPrUrl, watchKey, watchSummary } from '$lib/stores/pr-watches.svelte';
 	import { git, gitSnapshot, gitMode } from '$lib/stores/git.svelte';

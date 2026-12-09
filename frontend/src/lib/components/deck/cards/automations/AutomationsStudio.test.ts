@@ -37,13 +37,12 @@ const automation: Automation = {
     model: null, provider_id: null, created_at: '', updated_at: ''
 };
 const handlers = {
-    onOpenCreate: vi.fn(), onOpenDetail: vi.fn(), onOpenEdit: vi.fn(), onToggleEnabled: vi.fn(),
-    onTrigger: vi.fn(), onDelete: vi.fn(), formatCost: () => '$0', triggerTypeLabel: () => 'Interval'
+    onOpenCreate: vi.fn(), onOpenDetail: vi.fn(), triggerTypeLabel: () => 'Interval'
 };
 
 describe('disabled automation explanation', () => {
     it('shows the stored error beside the disabled Studio row', () => {
-        render(AutomationsStudio, { automations: [automation], pendingApprovals: [], profiles: [],
+        render(AutomationsStudio, { automations: [automation], pendingApprovals: [],
             onApprove: vi.fn(), onDeny: vi.fn(), onClearError: vi.fn(), ...handlers });
         expect(screen.getByRole('button', { name: 'Saved search — Disabled' })).toBeTruthy();
         expect(screen.getByRole('status').textContent?.trim()).toBe(explanation);
@@ -55,8 +54,7 @@ describe('automation detail state', () => {
         automation, runs: [], runsLoading: false, expandedRunIds: new Set<string>(),
         detailStats: null, onBack: vi.fn(), onEdit: vi.fn(), onTrigger: vi.fn(), onDelete: vi.fn(),
         onToggleRunExpanded: vi.fn(), formatTime: () => 'Never', formatCost: () => '$0',
-        formatDuration: () => '0s', getStatusColor: () => 'var(--muted)',
-        getRunStatusBadgeClass: () => '', triggerTypeLabel: () => 'Interval', ...over
+        formatDuration: () => '0s', triggerTypeLabel: () => 'Interval', ...over
     });
     const agents = (...ids: string[]) => ids.map((id) => ({ id, name: id })) as never;
     it('keeps Delete text-only in the shared danger style and preserves its handler', async () => {

@@ -37,7 +37,6 @@ Panel contexts and tokens travel automatically. Off-screen feature pages never c
 	import { page } from '$app/state';
 	import { appHistory, holdEntry } from '$lib/navigation/app-history.svelte';
 	import { layout } from '$lib/stores/layout.svelte';
-	import { platform } from '$lib/stores/platform.svelte';
 	import { panelDocks, panesStack, viewPanel } from '$lib/stores/view-panel.svelte';
 	import { FEATURE_PANEL_CONTEXT, type FeaturePanelContext } from '../feature-panel-context';
 	import PanelContext from './PanelContext.svelte';

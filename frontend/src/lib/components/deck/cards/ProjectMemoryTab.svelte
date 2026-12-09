@@ -46,7 +46,6 @@
 	let deleteLoading = $state(false);
 
 	// Creating state (for files that don't exist yet)
-	let creatingLocation = $state<MemoryLocation | null>(null);
 
 	// Agent-memory import (provider dir -> this project's memory dir)
 	const IMPORT_PROVIDERS: { value: MemoryImportProvider; label: string }[] = [
@@ -66,7 +65,6 @@
 			projectMemory.loadFiles(projectId).catch(() => {});
 			// Reset editing state on project change
 			editingLocation = null;
-			creatingLocation = null;
 			deletingLocation = null;
 			importPreview = null;
 			importResult = null;
@@ -95,7 +93,6 @@
 	}
 
 	function startCreate(location: MemoryLocation) {
-		creatingLocation = location;
 		editingLocation = location;
 		editContent = '';
 		isDirty = true;
@@ -103,7 +100,6 @@
 
 	function cancelEdit() {
 		editingLocation = null;
-		creatingLocation = null;
 		editContent = '';
 		isDirty = false;
 	}
@@ -120,7 +116,6 @@
 		try {
 			await projectMemory.saveFile(projectId, editingLocation, editContent);
 			editingLocation = null;
-			creatingLocation = null;
 			editContent = '';
 			isDirty = false;
 		} catch (e) {

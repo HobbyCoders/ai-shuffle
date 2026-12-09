@@ -3,7 +3,6 @@
 	import { DetailPane, RowGroup, SettingRow, Switch, InlineBanner } from '$lib/components/layout/view';
  import { CalendarClock } from 'lucide-svelte';
 	import {
-		ChevronLeft,
 		Pencil,
 		Play
 	} from 'lucide-svelte';
@@ -40,8 +39,6 @@ import AutomationModelError from './AutomationModelError.svelte';
 		formatTime: (dateStr: string | null) => string;
 		formatCost: (cost: number) => string;
 		formatDuration: (ms: number) => string;
-		getStatusColor: (status: Automation['status']) => string;
-		getRunStatusBadgeClass: (status: AutomationRun['status']) => string;
 		triggerTypeLabel: (type: any) => string;
 	}
 
@@ -61,8 +58,6 @@ import AutomationModelError from './AutomationModelError.svelte';
 		formatTime,
 		formatCost,
 		formatDuration,
-		getStatusColor,
-		getRunStatusBadgeClass,
 		triggerTypeLabel
 	}: Props = $props();
 
@@ -131,7 +126,7 @@ import AutomationModelError from './AutomationModelError.svelte';
   {:else if current === 'generation'}
    <section aria-label="Media generation" data-testid="automation-generation"><RowGroup title="Media generation" bare><AutomationJobChoices jobId={automation.id} mode="live" /></RowGroup></section>
   {:else}
-   <AutomationRunHistory {runs} {runsLoading} {expandedRunIds} {onToggleRunExpanded} {formatTime} {formatCost} {formatDuration} {getRunStatusBadgeClass} />
+   <AutomationRunHistory {runs} {runsLoading} {expandedRunIds} {onToggleRunExpanded} {formatTime} {formatCost} {formatDuration} />
   {/if}
  {/snippet}
 </DetailPane>

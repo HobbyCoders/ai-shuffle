@@ -62,7 +62,6 @@
 	onMount(() => {
 		if (!providersStore.current.claude) void providersStore.loadClaude();
 	});
-	const hasDefault = $derived(!!subagentDefault);
 	const pinnedNow = $derived(isPinned(providerModels));
 	/** "Pin" picked but nothing chosen yet; lasts while this agent is open. */
 	let pinChoice = $state(false);

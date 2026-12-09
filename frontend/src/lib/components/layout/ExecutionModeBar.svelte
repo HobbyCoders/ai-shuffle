@@ -44,7 +44,7 @@
 	const LOCAL_ROW_ID = '__local__';
 	import { worktrees as worktreeStore, branches as branchStore, git, currentBranch as gitCurrentBranch } from '$lib/stores/git.svelte';
 	import { newChatSetupNeed } from '$lib/stores/project-setup';
-	import { ChevronDown, FolderGit2, Server, GitBranch, Monitor, MonitorOff, GitFork, Plus, Loader2, Check } from 'lucide-svelte';
+	import { ChevronDown, FolderGit2, Server, GitBranch, Monitor, MonitorOff, GitFork, Plus, Loader2 } from 'lucide-svelte';
 	import WorktreeGlyph from '$lib/components/ui/WorktreeGlyph.svelte';
 	import { onDestroy, untrack, type Snippet } from 'svelte';
 	import { menuHost } from '$lib/components/ui/menu-host';

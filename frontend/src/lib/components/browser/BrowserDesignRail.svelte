@@ -86,7 +86,6 @@
 	}: Props = $props();
 
 	const sendable = $derived(rows.filter((r) => !isEmptyChange(r)).length);
-	const editing = $derived(rows.find((r) => r.id === editingId) ?? null);
 
 	// The try-it controls start open where there is room and folded in the drawer.
 	let adjustChoice = $state<boolean | null>(null);

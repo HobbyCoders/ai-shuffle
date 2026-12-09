@@ -131,11 +131,6 @@
 		};
 	}
 
-	// Get CSS variable for theme color
-	function getThemeColorVar(color: string): string {
-		return `var(--${color})`;
-	}
-
 	// Every input field, whole: what is approved must be readable in full
 	// before approving, so long values scroll instead of being cut.
 	function formatToolInput(input: Record<string, unknown>): { key: string; value: string }[] {

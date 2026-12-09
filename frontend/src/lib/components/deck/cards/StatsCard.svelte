@@ -1,7 +1,6 @@
 <script lang="ts">
 	/** Analytics with shared panel navigation and token-coloured charts. */
 	import { onMount } from 'svelte';
- import { platform } from '$lib/stores/platform.svelte';
 	import {
 		getAnalyticsSummary,
 		getCostBreakdown,
@@ -23,11 +22,10 @@
 	import { Download, RefreshCw, Loader2, ChevronRight, BarChart3 } from 'lucide-svelte';
 
 	interface Props {
-		mobile?: boolean;
 		onSessionClick?: (sessionId: string) => void;
 	}
 
-	let { mobile = false, onSessionClick }: Props = $props();
+	let { onSessionClick }: Props = $props();
 
 	// Date range state
 	let startDate = $state('');

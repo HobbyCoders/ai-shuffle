@@ -107,7 +107,6 @@
 
 	// Current view state
 	let activeGroup = $state<string | null>(null);
-	let slideDirection = $state<'forward' | 'back'>('forward');
 	let isAnimating = $state(false);
 
 	// Organize items by groups
@@ -245,7 +244,6 @@
 
 	function openGroup(groupName: string) {
 		if (isAnimating) return;
-		slideDirection = 'forward';
 		isAnimating = true;
 		// Capture current height
 		if (mainPanelEl) containerHeight = mainPanelEl.scrollHeight;
@@ -263,7 +261,6 @@
 
 	function goBack() {
 		if (isAnimating) return;
-		slideDirection = 'back';
 		isAnimating = true;
 		// Capture current height
 		if (subPanelEl) containerHeight = subPanelEl.scrollHeight;
