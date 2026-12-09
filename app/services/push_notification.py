@@ -9,22 +9,9 @@ import logging
 import math
 from dataclasses import dataclass
 import time
-from enum import Enum
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
-
-
-class NotificationPriority(str, Enum):
-    HIGH = "high"
-    NORMAL = "normal"
-
-
-class SecurityLevel(str, Enum):
-    LOW = "low"
-    MEDIUM = "medium"
-    HIGH = "high"
-    CRITICAL = "critical"
 
 
 @dataclass
@@ -43,7 +30,6 @@ class NotificationResult:
 
 NO_PUSH_RECEIVER_REASON = "no device can receive push notifications"
 DEVICE_LIST_UNAVAILABLE_REASON = "the registered device list could not be read"
-IN_APP_CHANNEL_NOTE = "The in-app notification center remains available. Sent means accepted by the relay, not displayed or seen."
 
 
 class DeviceListUnavailable(RuntimeError):
@@ -110,8 +96,7 @@ class PushNotificationService:
         return self.linked_binding() is not None
 
     async def send_notification(self, device_id: str, title: str, body: str,
-                                data: Optional[Dict[str, Any]] = None,
-                                priority: NotificationPriority = NotificationPriority.HIGH) -> NotificationResult:
+                                data: Optional[Dict[str, Any]] = None) -> NotificationResult:
         # Defence in depth: legacy emitters cannot send arbitrary text to phones.
         if not data or data.get("type") != "attention" or data.get("action") not in ("alert", "update", "clear"):
             return NotificationResult(False, error="not an attention command")
@@ -155,7 +140,7 @@ class PushNotificationService:
             return NotificationResult(False, error="relay unavailable", retry_after=delay, reason=reason)
 
     async def send_to_all_devices(self, title: str, body: str, data=None,
-                                  device_tokens=None, raise_lookup_errors=False) -> List[NotificationResult]:
+                                  raise_lookup_errors=False) -> List[NotificationResult]:
         if not data or data.get("type") != "attention":
             return []
         from app.db import mobile
@@ -202,9 +187,4 @@ push_notification_service = PushNotificationService()
 
 def fire_and_forget_notify(title: str, body: str, data=None) -> None:
     """Retired automatic adapter. Bell, watches and lifecycle events never push."""
-    return None
-
-
-async def deliver_local_notification(title: str, body: str, data=None) -> None:
-    """Retired automatic adapter; only attention_dispatcher may send."""
     return None

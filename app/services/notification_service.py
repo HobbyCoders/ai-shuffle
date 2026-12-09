@@ -38,10 +38,6 @@ def _normalize_surface(surface: Optional[str]) -> str:
     """Collapse legacy wire values into the two supported surfaces."""
     return "banner" if surface == "banner" else "notification"
 
-def _should_push(user_id: str, category: Optional[str], severity: str, explicit: Optional[bool]) -> bool:
-    """Bell events never push, even for legacy callers passing push=True."""
-    return False
-
 
 async def emit_notification(
     user_id: str,
@@ -142,13 +138,3 @@ async def emit_notification(
         logger.debug("emit_notification: broadcast failed", exc_info=True)
 
     return record
-
-
-def _default_push_title(severity: str) -> str:
-    """A reasonable push heading when the caller didn't supply a title."""
-    return {
-        "error": "Error",
-        "warning": "Warning",
-        "success": "Done",
-        "info": "AI Shuffle",
-    }.get(severity, "AI Shuffle")
