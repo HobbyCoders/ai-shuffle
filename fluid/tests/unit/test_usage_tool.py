@@ -24,11 +24,11 @@ async def test_get_usage_reports_used_and_remaining_for_claude_and_provider() ->
     payload = json.loads((await handler(
         {}, ToolCtx(extra={"usage_snapshot": lambda: snapshot})
     )).text)
-    assert payload["windows"][0]["remaining_percent"] == 25
+    assert payload["windows"][0]["left_percent"] == 25
     assert payload["windows"][0]["used_percent"] == 75
     assert payload["windows"][0]["resets_at"] == "r"
     assert payload["providers"][0]["windows"][0]["used_percent"] == 40
-    assert payload["providers"][0]["windows"][0]["remaining_percent"] == 60
+    assert payload["providers"][0]["windows"][0]["left_percent"] == 60
 
 
 @pytest.mark.asyncio
@@ -52,8 +52,8 @@ async def test_percentage_order_and_aliases_on_the_wire(scope, utilization, expe
     container = (body if scope == "subscription" else
                  body["accounts" if scope == "account" else "providers"][0])
     window = container["windows"][0]
-    assert list(window)[:4] == ["type", "left_percent", "remaining_percent", "used_percent"]
-    assert window["left_percent"] == window["remaining_percent"] == expected
+    assert list(window)[:3] == ["type", "left_percent", "used_percent"]
+    assert "remaining_percent" not in window and window["left_percent"] == expected
     assert window["used_percent"] == round(100 - expected, 2)
 
 
@@ -140,7 +140,7 @@ def test_a_fable_window_past_its_reset_does_not_date_the_reading() -> None:
         ],
     })
     fable = next(w for w in out["windows"] if w["type"] == "seven_day_overage_included")
-    assert fable["rolled_over"] is True and fable["remaining_percent"] == 100.0
+    assert fable["rolled_over"] is True and fable["left_percent"] == 100.0
     assert out["claude_freshness"] == "fresh"
 
 
@@ -165,8 +165,8 @@ def test_zone_less_reset_is_read_as_utc(monkeypatch) -> None:
         {"type": "seven_day", "utilization": 10, "resets_at": pending.isoformat()},
     ]})
     rolled, live = out["windows"]
-    assert rolled.get("rolled_over") is True and rolled["remaining_percent"] == 100.0
-    assert "rolled_over" not in live and live["remaining_percent"] == 10.0
+    assert rolled.get("rolled_over") is True and rolled["left_percent"] == 100.0
+    assert "rolled_over" not in live and live["left_percent"] == 10.0
 
 
 def _plan_snapshot(*, claude_plan=None, codex_plan="pro") -> dict:
