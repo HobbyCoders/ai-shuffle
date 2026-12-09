@@ -48,6 +48,49 @@ def _ok(payload: Dict[str, Any]) -> Dict[str, Any]:
     return {"content": [{"type": "text", "text": _json.dumps({"success": True, **payload}, default=_json_default)}]}
 
 
+def _ok_compact(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """:func:`_ok` without the spaces after ``,`` and ``:``.
+
+    For the reads whose results are large and frequent (TaskGet, TaskList,
+    GetAppErrors, GetAppLogs, GetUsage): the same JSON, ~10% fewer chars.
+    """
+    import json as _json
+    text = _json.dumps({"success": True, **payload}, default=_json_default, separators=(",", ":"))
+    return {"content": [{"type": "text", "text": text}]}
+
+
+#: Task wire fields a TaskList/TaskGet reader never acts on: the launch
+#: tool_use id only matches a /live row to its subagent card in the UI.
+_TASK_UI_ONLY_FIELDS = ("toolUseId",)
+
+
+def _drop_task_report_echo(out: Dict[str, Any]) -> None:
+    """Leave out of ``out["task"]`` what TaskGet's report fields already say.
+
+    ``reportPath``/``reportChars`` repeat ``report_path``/``report_chars``, and
+    a finished worker's ``summary`` is its report's first line, which
+    ``report_head`` starts with. Nothing is lost: each value is still in ``out``.
+    """
+    task = out.get("task")
+    if not isinstance(task, dict):
+        return
+    if out.get("report_path") and task.get("reportPath") == out["report_path"]:
+        task.pop("reportPath", None)
+    if "report_chars" in out and task.get("reportChars") == out["report_chars"]:
+        task.pop("reportChars", None)
+    head, summary = out.get("report_head"), task.get("summary")
+    if isinstance(head, str) and isinstance(summary, str) and summary:
+        line = summary[:-1] if summary.endswith("\u2026") else summary
+        if line and line in " ".join(head[:1000].split()):
+            task.pop("summary", None)
+
+
+def _task_for_reader(task: Dict[str, Any]) -> Dict[str, Any]:
+    """A task wire dict as TaskList/TaskGet return it: no null fields and no
+    UI-only fields. The /live response keeps the full wire shape."""
+    return {k: v for k, v in task.items() if v is not None and k not in _TASK_UI_ONLY_FIELDS}
+
+
 # Chars of TaskList's task entries. Whole task dicts carry prompts and report
 # heads; thirty of them reached 38k chars in one call. Running tasks always
 # show; older finished ones past the budget are named by id only (TaskGet
@@ -65,8 +108,9 @@ def _bound_task_list(tasks: List[Dict[str, Any]], budget: int = TASK_LIST_CHAR_B
     import json as _json
 
     def size(task: Dict[str, Any]) -> int:
-        return len(_json.dumps(task, default=_json_default)) + 2
+        return len(_json.dumps(task, default=_json_default, separators=(",", ":"))) + 1
 
+    tasks = [_task_for_reader(t) for t in tasks]
     kept: List[Dict[str, Any]] = []
     omitted: List[str] = []
     used = sum(size(t) for t in tasks if t.get("status") == "running")
@@ -233,7 +277,10 @@ _APP_ERRORS_MAX_LIMIT = 50
 _APP_ERRORS_MAX_CHARS = 20_000
 #: Per-entry ceiling on the stack trace, applied before the payload budget so
 #: one enormous traceback cannot crowd out every other entry.
-_APP_ERRORS_MAX_DETAIL_CHARS = 2_000
+_APP_ERRORS_MAX_DETAIL_CHARS = 1_500
+#: Row columns a caller never needs: the dedupe hash and the owner's user id.
+#: ``id`` (the error_id for a full trace) and every diagnostic column stay.
+_APP_ERRORS_DROPPED_FIELDS = ("fingerprint", "user_id")
 
 #: ``min_level`` → the level set it selects. A "minimum" only reads as one
 #: because the table stores level names, not ordinals.
@@ -324,13 +371,14 @@ def _cap_app_errors(rows: List[Dict[str, Any]]) -> tuple:
     used = 0
     detail_clipped = 0
     for row in rows:
-        entry = dict(row or {})
+        entry = {k: v for k, v in dict(row or {}).items()
+                 if v is not None and k not in _APP_ERRORS_DROPPED_FIELDS}
         detail = entry.get("detail")
         if isinstance(detail, str) and len(detail) > _APP_ERRORS_MAX_DETAIL_CHARS:
             entry["detail"] = _clip(detail, _APP_ERRORS_MAX_DETAIL_CHARS)
             detail_clipped += 1
         try:
-            size = len(_json.dumps(entry, default=_json_default))
+            size = len(_json.dumps(entry, default=_json_default, separators=(",", ":")))
         except Exception:  # noqa: BLE001 — sizing must never fail the tool
             size = _APP_ERRORS_MAX_DETAIL_CHARS
         if capped and used + size > _APP_ERRORS_MAX_CHARS:
@@ -347,7 +395,8 @@ def _cap_app_errors(rows: List[Dict[str, Any]]) -> tuple:
     if detail_clipped:
         notes.append(
             f"{detail_clipped} stack trace(s) clipped to "
-            f"{_APP_ERRORS_MAX_DETAIL_CHARS} characters"
+            f"{_APP_ERRORS_MAX_DETAIL_CHARS} characters (pass its id as error_id "
+            "for the full trace)"
         )
     if not notes:
         return capped, None
@@ -467,13 +516,16 @@ async def _read_app_logs(args: Dict[str, Any]) -> Dict[str, Any]:
             continue
         message = _clip(record.message, _APP_LOGS_MAX_LINE_CHARS)
         used += len(message)
-        lines.append({
-            "record_id": _log_record_id(record),
+        line = {
             "timestamp": record.timestamp,
             "level": record.level,
             "logger": record.logger_name,
             "message": message,
-        })
+        }
+        if message is not record.message:
+            # Only a clipped line has more to read: its id pages the rest.
+            line = {"record_id": _log_record_id(record), **line}
+        lines.append(line)
     payload: Dict[str, Any] = {
         "lines": lines,
         "count": len(lines),
@@ -555,7 +607,7 @@ async def _app_read_on_worker(kind: str, args: Dict[str, Any], session_id: Optio
         return _err(f"failed to read {name}: {exc}", worker=name)
     if not isinstance(payload, dict):
         return _err(f"{name} sent an unreadable answer; nothing was read.", worker=name)
-    return _ok({"worker": name, **payload})
+    return _ok_compact({"worker": name, **payload})
 
 
 async def handle_peer_app_logs(body: Dict[str, Any], from_device: str) -> Dict[str, Any]:
@@ -2624,7 +2676,7 @@ def create_builtin_tools_server(
             # at the top of the result so the answer to "should I call this
             # again?" is in the same breath as the empty answer.
             payload = {"note": _PARK_NUDGE, **payload}
-        return _ok(payload)
+        return _ok_compact(payload)
 
     all_tools.append(task_list)
 
@@ -2693,7 +2745,7 @@ def create_builtin_tools_server(
                 return _foreign_task_error(tid, owner_session_id)
             return _task_not_found(tid, session_id)
 
-        out: Dict[str, Any] = {"task": record}
+        out: Dict[str, Any] = {"task": _task_for_reader(record) if record is not None else None}
         if relation == "lineage":
             out["owner_session_id"] = owner_session_id
         # Enrich with live process detail for Monitor shell tasks.
@@ -2716,6 +2768,7 @@ def create_builtin_tools_server(
             # caller's `j['report_path']` never raises KeyError (which, in a
             # code cell, would take the rest of the cell with it).
             out.setdefault("report_path", None)
+            _drop_task_report_echo(out)
         still_running = (
             out.get("running") if shell is not None else _all_still_running([record])
         )
@@ -2729,7 +2782,7 @@ def create_builtin_tools_server(
                 ),
                 **out,
             }
-        return _ok(out)
+        return _ok_compact(out)
 
     all_tools.append(task_get)
 
@@ -2854,7 +2907,7 @@ def create_builtin_tools_server(
         if args.get("worker") is not None:
             return await _app_read_on_worker("errors", args, session_id)
         try:
-            return _ok(await _read_app_errors(args, session_id))
+            return _ok_compact(await _read_app_errors(args, session_id))
         except ValueError as e:
             return _err(str(e))
         except Exception as e:
@@ -2935,7 +2988,7 @@ def create_builtin_tools_server(
         if args.get("worker") is not None:
             return await _app_read_on_worker("logs", args, session_id)
         try:
-            return _ok(await _read_app_logs(args))
+            return _ok_compact(await _read_app_logs(args))
         except ValueError as e:
             return _err(str(e))
         except Exception as e:
@@ -2971,7 +3024,7 @@ def create_builtin_tools_server(
             from fluid.tools.builtins.usage import _payload as format_usage_payload
 
             raw = await with_assistant_spend(await get_cached_usage_payload(), session_id)
-            return _ok(format_usage_payload(raw))
+            return _ok_compact(format_usage_payload(raw))
         except Exception:  # noqa: BLE001 — usage is informational
             logger.debug("GetUsage failed", exc_info=True)
             return _ok({

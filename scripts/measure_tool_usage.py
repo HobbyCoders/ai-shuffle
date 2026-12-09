@@ -1,0 +1,194 @@
+"""Per-tool usage counts and result sizes over a session-audit export.
+
+Run: python -B scripts/measure_tool_usage.py <export-dir> [--json out.json]
+
+<export-dir> is a directory written by the session-audit export: one
+sub-directory per session holding ``events.jsonl`` (and optionally a
+``manifest.json`` at the top). The script reads only event types, tool names,
+error flags, token counts and the LENGTH of each tool input and result.
+
+It prints counts and sizes only. It never prints or writes tool inputs, tool
+outputs, prompts, titles or any other session content, so its output is safe
+to paste into a PR or a report. Keep it that way: an export holds private
+conversation data and must never be committed.
+
+Columns: calls, sessions using the tool, errors, calls refused because the
+schema was not loaded ("noschema"), total result chars, share of all result
+chars, p50 / p90 / max result chars and p50 input chars.
+"""
+from __future__ import annotations
+
+import argparse
+import collections
+import json
+from pathlib import Path
+
+_PREFIXES = ("mcp__fluid_bundled__", "mcp__builtins__")
+_TOKEN_KEYS = ("input_tokens", "cache_read_tokens", "cache_creation_tokens")
+
+
+def short(name) -> str:
+    """The tool's bare name, without the bridge/server prefixes."""
+    name = str(name or "?")
+    for prefix in _PREFIXES:
+        if name.startswith(prefix):
+            name = name[len(prefix):]
+    return name
+
+
+def pct(values, q: float) -> int:
+    if not values:
+        return 0
+    values = sorted(values)
+    return values[min(len(values) - 1, int(q * len(values)))]
+
+
+def _events(path: Path):
+    with path.open(encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            try:
+                yield json.loads(line)
+            except ValueError:
+                continue
+
+
+def aggregate(root: Path) -> dict:
+    """Counts and sizes for every session directory under ``root``."""
+    calls = collections.Counter()
+    sessions_using = collections.defaultdict(set)
+    errors = collections.Counter()
+    not_loaded = collections.Counter()
+    out_sizes = collections.defaultdict(list)
+    in_sizes = collections.defaultdict(list)
+    first_prefix = collections.defaultdict(list)  # engine -> first-request input tokens
+    surface_sizes = collections.defaultdict(list)  # engine -> tools offered
+    offered = collections.Counter()  # tool -> delegated sessions that offered it
+    engines = collections.Counter()
+    total_out = collections.Counter()  # engine -> result chars
+    usage = collections.Counter()
+    sessions = 0
+    for d in sorted(p for p in root.iterdir() if p.is_dir()):
+        path = d / "events.jsonl"
+        if not path.exists() or path.stat().st_size == 0:
+            continue
+        engine, first_usage, surface, rows = "native", None, None, []
+        for row in _events(path):
+            if row.get("src") == "session_events":
+                engine = "mirror"
+            ev = row.get("event") or {}
+            cls = ev.get("_cls")
+            if cls == "DelegatedSurface":
+                if engine != "mirror":
+                    engine = "delegated"
+                if surface is None:
+                    surface = ev.get("tools") or []
+            elif cls == "Usage":
+                total = sum(int(ev.get(k) or 0) for k in _TOKEN_KEYS)
+                if first_usage is None and total:
+                    first_usage = total
+                for k in (*_TOKEN_KEYS, "output_tokens"):
+                    usage[k] += int(ev.get(k) or 0)
+                usage["calls"] += 1
+            elif cls in ("ToolUse", "ToolResult"):
+                rows.append(ev)
+        engines[engine] += 1
+        if engine == "mirror":
+            continue
+        sessions += 1
+        if first_usage:
+            first_prefix[engine].append(first_usage)
+        if surface is not None:
+            surface_sizes[engine].append(len(surface))
+            for tool in set(surface):
+                offered[short(tool)] += 1
+        seen = set()
+        for ev in rows:
+            key = (ev.get("_cls"), ev.get("tool_use_id"))
+            if key in seen:
+                continue
+            seen.add(key)
+            name = short(ev.get("name"))
+            if ev.get("_cls") == "ToolUse":
+                calls[name] += 1
+                sessions_using[name].add(d.name)
+                in_sizes[name].append(len(json.dumps(ev.get("input"), default=str)))
+                continue
+            out = ev.get("output")
+            text = out if isinstance(out, str) else json.dumps(out, default=str)
+            out_sizes[name].append(len(text))
+            total_out[engine] += len(text)
+            if ev.get("is_error"):
+                errors[name] += 1
+                # Only a classification; the text itself is never kept.
+                if ("input schema was not in your prompt" in text[:600]
+                        or "InputValidationError" in text[:300]):
+                    not_loaded[name] += 1
+    return {
+        "sessions": sessions, "engines": dict(engines), "usage": dict(usage),
+        "calls": dict(calls), "errors": dict(errors), "not_loaded": dict(not_loaded),
+        "sessions_using": {k: len(v) for k, v in sessions_using.items()},
+        "out_total": {k: sum(v) for k, v in out_sizes.items()},
+        "out_p50": {k: pct(v, .5) for k, v in out_sizes.items()},
+        "out_p90": {k: pct(v, .9) for k, v in out_sizes.items()},
+        "out_max": {k: max(v or [0]) for k, v in out_sizes.items()},
+        "in_p50": {k: pct(v, .5) for k, v in in_sizes.items()},
+        "offered": dict(offered),
+        "never_called": sorted(t for t in offered if t not in calls),
+        "first_prefix": {k: {"n": len(v), "p50": pct(v, .5), "p90": pct(v, .9), "max": max(v)}
+                         for k, v in first_prefix.items()},
+        "surface": {k: {"n": len(v), "p50": pct(v, .5), "max": max(v)}
+                    for k, v in surface_sizes.items()},
+        "result_chars_by_engine": dict(total_out),
+    }
+
+
+def render(stats: dict) -> str:
+    usage = stats["usage"]
+    lines = [
+        f"sessions with engine events: {stats['sessions']}; engines={stats['engines']}",
+        f"model calls={usage.get('calls', 0):,} input={usage.get('input_tokens', 0):,} "
+        f"cache_read={usage.get('cache_read_tokens', 0):,} "
+        f"cache_write={usage.get('cache_creation_tokens', 0):,} "
+        f"output={usage.get('output_tokens', 0):,}",
+    ]
+    for engine, row in stats["first_prefix"].items():
+        lines.append(f"first-request input tokens [{engine}]: n={row['n']} p50={row['p50']:,} "
+                     f"p90={row['p90']:,} max={row['max']:,}")
+    for engine, row in stats["surface"].items():
+        lines.append(f"tools offered [{engine}]: n={row['n']} p50={row['p50']} max={row['max']}")
+    lines.append(f"result chars by engine: {stats['result_chars_by_engine']}")
+    calls, out_total = stats["calls"], stats["out_total"]
+    total_chars = sum(out_total.values())
+    lines.append(f"tool calls={sum(calls.values()):,} result chars={total_chars:,} "
+                 f"distinct tools called={len(calls)}")
+    lines.append("")
+    lines.append(f"{'tool':52} {'calls':>7} {'sess':>5} {'err':>5} {'noschema':>8} "
+                 f"{'out_total':>12} {'share':>6} {'p50':>7} {'p90':>7} {'max':>9} {'in_p50':>6}")
+    for name, count in sorted(calls.items(), key=lambda kv: -out_total.get(kv[0], 0)):
+        total = out_total.get(name, 0)
+        lines.append(
+            f"{name[:52]:52} {count:7,} {stats['sessions_using'].get(name, 0):5} "
+            f"{stats['errors'].get(name, 0):5} {stats['not_loaded'].get(name, 0):8} "
+            f"{total:12,} {100 * total / max(total_chars, 1):5.1f}% "
+            f"{stats['out_p50'].get(name, 0):7,} {stats['out_p90'].get(name, 0):7,} "
+            f"{stats['out_max'].get(name, 0):9,} {stats['in_p50'].get(name, 0):6,}")
+    never = stats["never_called"]
+    lines.append(f"\noffered in a delegated session but never called ({len(never)}):")
+    lines.append(", ".join(never))
+    return "\n".join(lines)
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("export_dir", type=Path, help="session-audit export directory")
+    parser.add_argument("--json", type=Path, help="also write the aggregate (sizes only) here")
+    args = parser.parse_args(argv)
+    stats = aggregate(args.export_dir)
+    print(render(stats))
+    if args.json:
+        args.json.write_text(json.dumps(stats, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
