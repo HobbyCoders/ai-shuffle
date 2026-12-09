@@ -21,7 +21,6 @@ from contextlib import nullcontext
 from typing import Any, Dict, List, Optional
 
 from app.db.base import get_db, get_cursor, rows_to_list
-from app.db.compat import ph
 
 logger = logging.getLogger(__name__)
 
@@ -87,19 +86,18 @@ def create_wakeup(
     of it: every rule that sets a wake against a person's message or a Stop reads
     them. ``_conn`` writes it in the caller's transaction.
     """
-    _ph = ph()
     with (nullcontext(_conn) if _conn is not None else get_db()) as conn:
         cursor = get_cursor(conn)
         cursor.execute(
             f"""INSERT INTO pending_wakeups
                 (id, session_id, profile_id, project_id, prompt, reason, model,
                  source, instance_id, fire_at, created_at, stop_seq)
-                VALUES ({_ph}, {_ph}, {_ph}, {_ph}, {_ph}, {_ph}, {_ph}, {_ph}, {_ph}, {_ph},
-                        COALESCE({_ph}, NOW()), COALESCE({_ph}, {CURRENT_STOP_SEQ}))""",
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                        COALESCE(%s, NOW()), COALESCE(%s, {CURRENT_STOP_SEQ}))""",
             (id, session_id, profile_id, project_id, prompt, reason, model,
              source, instance_id, float(fire_at), created_at, stop_seq, session_id),
         )
-        cursor.execute(f"SELECT created_at, stop_seq FROM pending_wakeups WHERE id = {_ph}", (id,))
+        cursor.execute("SELECT created_at, stop_seq FROM pending_wakeups WHERE id = %s", (id,))
         armed = cursor.fetchone()
     return {
         "id": id,
@@ -128,16 +126,15 @@ def claim_wakeup(wakeup_id: str) -> bool:
     can time out behind a held row, and this is where any install meets its record
     (``session_stops``). A profile-removed notice is not work, and still goes out.
     """
-    _ph = ph()
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT session_id, source, stop_seq FROM pending_wakeups WHERE id = {_ph}",
+            "SELECT session_id, source, stop_seq FROM pending_wakeups WHERE id = %s",
             (wakeup_id,),
         )
         row = cursor.fetchone()
         cursor.execute(
-            f"DELETE FROM pending_wakeups WHERE id = {_ph}", (wakeup_id,)
+            "DELETE FROM pending_wakeups WHERE id = %s", (wakeup_id,)
         )
         deleted = cursor.rowcount
         if not (deleted and deleted > 0):
@@ -163,7 +160,7 @@ def pending_not_stopped(wakeup_id: str) -> bool:
     Read without claiming, for a wake that keeps its row until its turn exists."""
     with get_db() as conn:
         cursor = get_cursor(conn)
-        cursor.execute(f"SELECT 1 FROM pending_wakeups WHERE id = {ph()} AND {_NOT_STOPPED}", (wakeup_id,))
+        cursor.execute(f"SELECT 1 FROM pending_wakeups WHERE id = %s AND {_NOT_STOPPED}", (wakeup_id,))
         return cursor.fetchone() is not None
 
 
@@ -175,7 +172,7 @@ def _cancelled_by_stop(cursor: Any, row: Dict[str, Any]) -> bool:
     """
     if row.get("source") == "profile_cancelled" or row.get("stop_seq") is None:
         return False
-    cursor.execute(f"SELECT stop_seq FROM session_stops WHERE session_id = {ph()}",
+    cursor.execute("SELECT stop_seq FROM session_stops WHERE session_id = %s",
                    (row["session_id"],))
     latest = cursor.fetchone()
     return latest is not None and int(row["stop_seq"]) < int(latest["stop_seq"])
@@ -203,19 +200,18 @@ def pop_session_wakeups(
     the note-bearing handoff_resume or a failed hand-off's notice (sent after the
     held messages it would see as newer). Delete uses no exclusion and retires it.
     """
-    _ph = ph()
     with get_db() as conn:
         cursor = get_cursor(conn)
         if source is None:
             # Supersession also covers wakes staged by a moving chat. This
             # serializes with receiver finalization, which locks the same row.
-            cursor.execute(f"UPDATE handoff_wakes SET superseded=TRUE, keep_peer=keep_peer AND {_ph} "
-                           f"WHERE session_id={_ph} AND finalized=FALSE",
+            cursor.execute("UPDATE handoff_wakes SET superseded=TRUE, keep_peer=keep_peer AND %s "
+                           "WHERE session_id=%s AND finalized=FALSE",
                            (exclude_source == "held_peer_promotion", session_id))
         if source is None and exclude_source is not None:
             cursor.execute(
-                f"SELECT id FROM pending_wakeups WHERE session_id = {_ph} "
-                f"AND (source IS NULL OR source <> {_ph}) "
+                "SELECT id FROM pending_wakeups WHERE session_id = %s "
+                "AND (source IS NULL OR source <> %s) "
                 + ("AND (source IS NULL OR source NOT IN ('handoff_resume', 'handoff_failed'))"
                    if exclude_source == "held_peer_promotion" else ""),
                 (session_id, exclude_source),
@@ -223,25 +219,25 @@ def pop_session_wakeups(
             ids = [r["id"] for r in rows_to_list(list(cursor.fetchall() or []))]
             for wakeup_id in ids:
                 cursor.execute(
-                    f"DELETE FROM pending_wakeups WHERE id = {_ph}", (wakeup_id,)
+                    "DELETE FROM pending_wakeups WHERE id = %s", (wakeup_id,)
                 )
             return ids
         if source is None:
             cursor.execute(
-                f"SELECT id FROM pending_wakeups WHERE session_id = {_ph}",
+                "SELECT id FROM pending_wakeups WHERE session_id = %s",
                 (session_id,),
             )
         else:
             cursor.execute(
-                f"SELECT id FROM pending_wakeups WHERE session_id = {_ph} "
-                f"AND source = {_ph}",
+                "SELECT id FROM pending_wakeups WHERE session_id = %s "
+                "AND source = %s",
                 (session_id, source),
             )
         ids = [r["id"] for r in rows_to_list(list(cursor.fetchall() or []))]
         if not ids:
             return []
         for wakeup_id in ids:
-            cursor.execute(f"DELETE FROM pending_wakeups WHERE id = {_ph}", (wakeup_id,))
+            cursor.execute("DELETE FROM pending_wakeups WHERE id = %s", (wakeup_id,))
     return ids
 
 
@@ -250,16 +246,15 @@ def pop_named_wakeups(session_id: str, wake_ids: List[str], handoff_tokens: List
 
     Returns the ids it deleted. One the Stop did not name is a newer turn's.
     """
-    _ph = ph()
     with get_db() as conn:
         cursor = get_cursor(conn)
         for token in handoff_tokens:
-            cursor.execute(f"UPDATE handoff_wakes SET superseded=TRUE, keep_peer=FALSE "
-                           f"WHERE token={_ph} AND session_id={_ph} AND finalized=FALSE",
+            cursor.execute("UPDATE handoff_wakes SET superseded=TRUE, keep_peer=FALSE "
+                           "WHERE token=%s AND session_id=%s AND finalized=FALSE",
                            (token, session_id))
         deleted = []
         for wakeup_id in wake_ids:
-            cursor.execute(f"DELETE FROM pending_wakeups WHERE id={_ph} AND session_id={_ph}",
+            cursor.execute("DELETE FROM pending_wakeups WHERE id=%s AND session_id=%s",
                            (wakeup_id, session_id))
             if cursor.rowcount and cursor.rowcount > 0:
                 deleted.append(wakeup_id)
@@ -274,15 +269,14 @@ def superseded_by_person(wakeup_id: str) -> bool:
     with the same exemptions as the send's cancel. A plain read, so no row lock
     holds it up.
     """
-    _ph = ph()
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT 1 AS newer FROM pending_wakeups w JOIN turns t ON t.session_id=w.session_id "
-            f"WHERE w.id={_ph} AND t.created_at>w.created_at "
-            f"AND t.payload ->> 'person_input' IS NOT NULL "
-            f"AND (w.source IS NULL OR w.source NOT IN ('held_peer_promotion', 'handoff_resume', 'handoff_failed')) "
-            f"LIMIT 1",
+            "SELECT 1 AS newer FROM pending_wakeups w JOIN turns t ON t.session_id=w.session_id "
+            "WHERE w.id=%s AND t.created_at>w.created_at "
+            "AND t.payload ->> 'person_input' IS NOT NULL "
+            "AND (w.source IS NULL OR w.source NOT IN ('held_peer_promotion', 'handoff_resume', 'handoff_failed')) "
+            "LIMIT 1",
             (wakeup_id,),
         )
         return cursor.fetchone() is not None
@@ -295,19 +289,18 @@ def take_session_wakeups(session_id: str, source: str) -> List[Dict[str, Any]]:
     after the read is left for the next caller, and a row a timer already
     claimed is simply not returned. Nor is one a Stop cancelled.
     """
-    _ph = ph()
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT * FROM pending_wakeups WHERE session_id = {_ph} "
-            f"AND source = {_ph} ORDER BY fire_at ASC",
+            "SELECT * FROM pending_wakeups WHERE session_id = %s "
+            "AND source = %s ORDER BY fire_at ASC",
             (session_id, source),
         )
         rows = rows_to_list(list(cursor.fetchall() or []))
         taken = []
         for row in rows:
             cursor.execute(
-                f"DELETE FROM pending_wakeups WHERE id = {_ph}", (row["id"],)
+                "DELETE FROM pending_wakeups WHERE id = %s", (row["id"],)
             )
             if cursor.rowcount and cursor.rowcount > 0 and not _cancelled_by_stop(cursor, row):
                 taken.append(row)
@@ -342,7 +335,6 @@ def merge_session_wakeup(
     Returns the new row and the ids of the rows it replaced.
     ``_conn`` joins a caller's transaction (a queued row moved into the store).
     """
-    _ph = ph()
     with (nullcontext(_conn) if _conn is not None else get_db()) as conn:
         cursor = get_cursor(conn)
         # One arm boundary for both filtering and stamping. A Stop after this
@@ -350,17 +342,17 @@ def merge_session_wakeup(
         cursor.execute(f"SELECT {CURRENT_STOP_SEQ} AS stop_seq", (session_id,))
         stop_seq = int(cursor.fetchone()["stop_seq"])
         cursor.execute(
-            f"SELECT * FROM pending_wakeups "
-            f"WHERE session_id = {_ph} AND source = {_ph} "
-            f"AND (stop_seq IS NULL OR stop_seq <= {_ph}) ORDER BY fire_at ASC",
+            "SELECT * FROM pending_wakeups "
+            "WHERE session_id = %s AND source = %s "
+            "AND (stop_seq IS NULL OR stop_seq <= %s) ORDER BY fire_at ASC",
             (session_id, source, stop_seq),
         )
         existing = rows_to_list(list(cursor.fetchall() or []))
         replaced, kept = [], []
         for row in existing:
             cursor.execute(
-                f"DELETE FROM pending_wakeups WHERE id = {_ph} "
-                f"AND (stop_seq IS NULL OR stop_seq <= {_ph})", (row["id"], stop_seq)
+                "DELETE FROM pending_wakeups WHERE id = %s "
+                "AND (stop_seq IS NULL OR stop_seq <= %s)", (row["id"], stop_seq)
             )
             if cursor.rowcount and cursor.rowcount > 0:
                 replaced.append(row)
@@ -373,15 +365,15 @@ def merge_session_wakeup(
         if kept:
             fire_at = min(float(r.get("fire_at") or 0.0) for r in kept)
         cursor.execute(
-            f"""INSERT INTO pending_wakeups
+            """INSERT INTO pending_wakeups
                 (id, session_id, profile_id, project_id, prompt, reason, model,
                  source, instance_id, fire_at, stop_seq)
-                VALUES ({_ph}, {_ph}, {_ph}, {_ph}, {_ph}, {_ph}, {_ph}, {_ph}, {_ph}, {_ph},
-                        {_ph})""",
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                        %s)""",
             (id, session_id, profile_id, project_id, text, reason, model,
              source, instance_id, float(fire_at), stop_seq),
         )
-        cursor.execute(f"SELECT created_at, stop_seq FROM pending_wakeups WHERE id = {_ph}", (id,))
+        cursor.execute("SELECT created_at, stop_seq FROM pending_wakeups WHERE id = %s", (id,))
         armed = cursor.fetchone()
     row = {
         "id": id,
@@ -402,13 +394,12 @@ def merge_session_wakeup(
 
 def sessions_with_wakeup_text(source: str, needle: str) -> List[str]:
     """Sessions holding a ``source`` row whose prompt contains ``needle``."""
-    _ph = ph()
     escaped = needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT DISTINCT session_id FROM pending_wakeups WHERE source = {_ph} "
-            f"AND prompt LIKE {_ph} ESCAPE '\\'",
+            "SELECT DISTINCT session_id FROM pending_wakeups WHERE source = %s "
+            "AND prompt LIKE %s ESCAPE '\\'",
             (source, f"%{escaped}%"),
         )
         return [r["session_id"] for r in rows_to_list(list(cursor.fetchall() or []))]
@@ -420,19 +411,18 @@ def get_session_wakeups(session_id: str, source: Optional[str] = None) -> List[D
     Not one a Stop cancelled and could not delete: it is not pending, and must not
     travel with a hand-off to a worker that never saw the Stop.
     """
-    _ph = ph()
     with get_db() as conn:
         cursor = get_cursor(conn)
         if source is None:
             cursor.execute(
-                f"SELECT * FROM pending_wakeups WHERE session_id = {_ph} AND {_NOT_STOPPED} "
+                f"SELECT * FROM pending_wakeups WHERE session_id = %s AND {_NOT_STOPPED} "
                 f"ORDER BY fire_at ASC",
                 (session_id,),
             )
         else:
             cursor.execute(
-                f"SELECT * FROM pending_wakeups WHERE session_id = {_ph} "
-                f"AND source = {_ph} AND {_NOT_STOPPED} ORDER BY fire_at ASC",
+                "SELECT * FROM pending_wakeups WHERE session_id = %s "
+                f"AND source = %s AND {_NOT_STOPPED} ORDER BY fire_at ASC",
                 (session_id, source),
             )
         return rows_to_list(list(cursor.fetchall() or []))
@@ -454,7 +444,6 @@ def get_pending_wakeups(instance_id: Optional[str] = None) -> List[Dict[str, Any
     Boot rehydration passes this install's id so a shared-DB fleet re-arms only
     its own wakeups; each install owns the sessions it pooled.
     """
-    _ph = ph()
     with get_db() as conn:
         cursor = get_cursor(conn)
         if instance_id is None:
@@ -463,8 +452,8 @@ def get_pending_wakeups(instance_id: Optional[str] = None) -> List[Dict[str, Any
             )
         else:
             cursor.execute(
-                f"SELECT * FROM pending_wakeups WHERE instance_id = {_ph} "
-                f"ORDER BY fire_at ASC",
+                "SELECT * FROM pending_wakeups WHERE instance_id = %s "
+                "ORDER BY fire_at ASC",
                 (instance_id,),
             )
         rows = cursor.fetchall() or []
@@ -473,18 +462,17 @@ def get_pending_wakeups(instance_id: Optional[str] = None) -> List[Dict[str, Any
 
 def session_has_pending(session_id: str, source: Optional[str] = None) -> bool:
     """True iff the session has a pending wakeup (optionally of one ``source``)."""
-    _ph = ph()
     with get_db() as conn:
         cursor = get_cursor(conn)
         if source is None:
             cursor.execute(
-                f"SELECT 1 FROM pending_wakeups WHERE session_id = {_ph} LIMIT 1",
+                "SELECT 1 FROM pending_wakeups WHERE session_id = %s LIMIT 1",
                 (session_id,),
             )
         else:
             cursor.execute(
-                f"SELECT 1 FROM pending_wakeups WHERE session_id = {_ph} "
-                f"AND source = {_ph} LIMIT 1",
+                "SELECT 1 FROM pending_wakeups WHERE session_id = %s "
+                "AND source = %s LIMIT 1",
                 (session_id, source),
             )
         return cursor.fetchone() is not None

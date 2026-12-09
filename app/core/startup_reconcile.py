@@ -902,9 +902,8 @@ def _reset_orphaned_session_statuses(*, stop=None) -> int:
     edit). On a fresh boot nothing is streaming, so reset to "active".
     Returns the number reset.
     """
-    _ph = ph()
     instance_id = settings.effective_instance_id
-    placeholders = ", ".join([_ph] * len(_LIVE_LOOKING_STATUSES))
+    placeholders = ", ".join(["%s"] * len(_LIVE_LOOKING_STATUSES))
     from app.db.retention import mutate_batches
     rows = []
     mutate_batches("sessions", f"instance_id = %s AND status IN ({placeholders})",

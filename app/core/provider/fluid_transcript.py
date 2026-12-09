@@ -115,13 +115,12 @@ def is_fluid_session(sdk_session_id: Optional[str]) -> bool:
 
 def _session_row(session_id: str) -> Optional[Dict[str, Any]]:
     from app.db.base import get_cursor, get_db
-    from app.db.compat import ph
 
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT session_id, head_node_id, created_at FROM fluid_sessions "
-            f"WHERE session_id = {ph()}",
+            "SELECT session_id, head_node_id, created_at FROM fluid_sessions "
+            "WHERE session_id = %s",
             (session_id,),
         )
         row = cursor.fetchone()
@@ -130,13 +129,12 @@ def _session_row(session_id: str) -> Optional[Dict[str, Any]]:
 
 def _node_rows(session_id: str) -> List[Dict[str, Any]]:
     from app.db.base import get_cursor, get_db
-    from app.db.compat import ph
 
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT node_id, parent_id, ts, message FROM fluid_session_nodes "
-            f"WHERE session_id = {ph()}",
+            "SELECT node_id, parent_id, ts, message FROM fluid_session_nodes "
+            "WHERE session_id = %s",
             (session_id,),
         )
         rows = cursor.fetchall()
@@ -152,13 +150,12 @@ def _event_rows(session_id: str) -> List[Dict[str, Any]]:
     only ever emitted the enclosing ``run_python`` block).
     """
     from app.db.base import get_cursor, get_db
-    from app.db.compat import ph
 
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT seq, event FROM fluid_session_events "
-            f"WHERE session_id = {ph()} ORDER BY seq",
+            "SELECT seq, event FROM fluid_session_events "
+            "WHERE session_id = %s ORDER BY seq",
             (session_id,),
         )
         rows = cursor.fetchall()
@@ -181,16 +178,15 @@ def _event_rows_of_class(
     SQLite test shim rewrites to ``json_extract`` (see ``tests/pg_shim.py``).
     """
     from app.db.base import get_cursor, get_db
-    from app.db.compat import ph
 
     if not classes:
         return []
-    slots = ", ".join(ph() for _ in classes)
+    slots = ", ".join("%s" for _ in classes)
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
             f"SELECT seq, event FROM fluid_session_events "
-            f"WHERE session_id = {ph()} AND event ->> '_cls' IN ({slots}) "
+            f"WHERE session_id = %s AND event ->> '_cls' IN ({slots}) "
             f"ORDER BY seq",
             (session_id, *classes),
         )
@@ -208,13 +204,12 @@ def _has_event_of_class(session_id: str, cls: str) -> bool:
     work. No ``ORDER BY``, no payloads returned, stops at the first hit.
     """
     from app.db.base import get_cursor, get_db
-    from app.db.compat import ph
 
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT 1 FROM fluid_session_events "
-            f"WHERE session_id = {ph()} AND event ->> '_cls' = {ph()} LIMIT 1",
+            "SELECT 1 FROM fluid_session_events "
+            "WHERE session_id = %s AND event ->> '_cls' = %s LIMIT 1",
             (session_id, cls),
         )
         return cursor.fetchone() is not None
@@ -544,14 +539,13 @@ def _splice_compaction_cards(
     not the time recovery appended the recorder row.
     """
     from app.db.base import get_cursor, get_db
-    from app.db.compat import ph
 
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
             "SELECT e.id, e.payload, e.created_at FROM session_events e "
             "JOIN sessions s ON s.id = e.session_id "
-            f"WHERE s.sdk_session_id = {ph()} "
+            "WHERE s.sdk_session_id = %s "
             "AND e.event_type = 'system.compaction_boundary' ORDER BY e.seq",
             (sdk_session_id,),
         )
@@ -616,16 +610,15 @@ def latest_turn_compactions(sdk_session_id: str) -> List[Dict[str, Any]]:
     its card, because the next turn starts with a connect.
     """
     from app.db.base import get_cursor, get_db
-    from app.db.compat import ph
 
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT seq, event FROM fluid_session_events "
-            f"WHERE session_id = {ph()} AND event ->> '_cls' = 'ContextCompaction' "
-            f"AND seq > COALESCE((SELECT MAX(seq) FROM fluid_session_events "
-            f"WHERE session_id = {ph()} AND event ->> '_cls' = 'TurnStarted'), -1) "
-            f"ORDER BY seq",
+            "SELECT seq, event FROM fluid_session_events "
+            "WHERE session_id = %s AND event ->> '_cls' = 'ContextCompaction' "
+            "AND seq > COALESCE((SELECT MAX(seq) FROM fluid_session_events "
+            "WHERE session_id = %s AND event ->> '_cls' = 'TurnStarted'), -1) "
+            "ORDER BY seq",
             (sdk_session_id, sdk_session_id),
         )
         rows = cursor.fetchall()
@@ -642,13 +635,12 @@ def recorded_compaction_cards(app_session_id: str) -> List[Dict[str, Any]]:
     the card's ``compaction_event_id`` and ``compaction_event_ts`` (None on a
     card recorded without them) and ``created_at``."""
     from app.db.base import get_cursor, get_db
-    from app.db.compat import ph
 
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT id, payload, created_at FROM session_events "
-            f"WHERE session_id = {ph()} AND event_type = 'system.compaction_boundary'",
+            "SELECT id, payload, created_at FROM session_events "
+            "WHERE session_id = %s AND event_type = 'system.compaction_boundary'",
             (app_session_id,),
         )
         rows = cursor.fetchall()
@@ -755,14 +747,13 @@ def _steer_anchor_rows(sdk_session_id: str) -> List[Dict[str, Any]]:
     placement needs. Extracted in SQL: a tool result's output can be large and
     a long session logs thousands of them."""
     from app.db.base import get_cursor, get_db
-    from app.db.compat import ph
 
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
             "SELECT seq, event ->> '_cls' AS cls, event ->> 'turn_id' AS turn_id, "
             "event ->> 'tool_use_id' AS tool_use_id, event ->> 'node_id' AS node_id "
-            f"FROM fluid_session_events WHERE session_id = {ph()} "
+            "FROM fluid_session_events WHERE session_id = %s "
             "AND event ->> '_cls' IN ('ToolResult', 'TurnStarted') ORDER BY seq",
             (sdk_session_id,),
         )
@@ -1029,13 +1020,12 @@ def _set_head(
     """
     from app.db import turns as turns_db
     from app.db.base import get_cursor, get_db
-    from app.db.compat import ph
 
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"UPDATE fluid_sessions SET head_node_id = {ph()} "
-            f"WHERE session_id = {ph()} AND writer_generation = {ph()}",
+            "UPDATE fluid_sessions SET head_node_id = %s "
+            "WHERE session_id = %s AND writer_generation = %s",
             (node_id, session_id, generation),
         )
         moved = bool(cursor.rowcount)
@@ -1064,14 +1054,13 @@ def delete_fluid_session_data(sdk_session_id: str) -> int:
         return 0
 
     from app.db.base import get_cursor, get_db
-    from app.db.compat import ph
 
     removed = 0
     with get_db() as conn:
         cursor = get_cursor(conn)
         for table in ("fluid_session_nodes", "fluid_session_events", "fluid_sessions"):
             cursor.execute(
-                f"DELETE FROM {table} WHERE session_id = {ph()}",
+                f"DELETE FROM {table} WHERE session_id = %s",
                 (sdk_session_id,),
             )
             removed += cursor.rowcount or 0
@@ -1152,12 +1141,11 @@ def get_cli_session_id(sdk_session_id: str) -> Optional[str]:
     conversation that a rewind would leave stale".
     """
     from app.db.base import get_cursor, get_db
-    from app.db.compat import ph
 
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT cli_session_id FROM fluid_sessions WHERE session_id = {ph()}",
+            "SELECT cli_session_id FROM fluid_sessions WHERE session_id = %s",
             (sdk_session_id,),
         )
         row = cursor.fetchone()
@@ -1176,13 +1164,12 @@ def _require_owner(cursor: Any, session_id: str, generation: Optional[int]) -> N
     A claim's update waits for this row lock, so the claim's reads include the
     write. Without a ``generation`` the caller is the only writer there is.
     """
-    from app.db.compat import ph
 
     if generation is None:
         return
     cursor.execute(
-        f"SELECT 1 FROM fluid_sessions WHERE session_id = {ph()} "
-        f"AND writer_generation = {ph()} FOR SHARE",
+        "SELECT 1 FROM fluid_sessions WHERE session_id = %s "
+        "AND writer_generation = %s FOR SHARE",
         (session_id, generation),
     )
     if cursor.fetchone() is None:
@@ -1206,7 +1193,6 @@ def _set_cli_session_id(
     the next turn builds a fresh store that reads this row from the database.
     """
     from app.db.base import get_cursor, get_db
-    from app.db.compat import ph
 
     with get_db() as conn:
         cursor = get_cursor(conn)
@@ -1216,8 +1202,8 @@ def _set_cli_session_id(
             if recovery is not None and cli_session_id else None
         )
         cursor.execute(
-            f"UPDATE fluid_sessions SET cli_session_id = {ph()}, "
-            f"cli_resume_recovery = {ph()} WHERE session_id = {ph()}",
+            "UPDATE fluid_sessions SET cli_session_id = %s, "
+            "cli_resume_recovery = %s WHERE session_id = %s",
             (cli_session_id, marker, sdk_session_id),
         )
 
@@ -1681,14 +1667,13 @@ def _checkpoint_heads(session_id: str) -> List[Dict[str, Any]]:
     the one a re-seed starts from is fetched whole (:func:`_event_at`).
     """
     from app.db.base import get_cursor, get_db
-    from app.db.compat import ph
 
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT seq, event ->> 'through' AS through, "
-            f"event ->> 'compaction_id' AS compaction_id FROM fluid_session_events "
-            f"WHERE session_id = {ph()} AND event ->> '_cls' = {ph()} ORDER BY seq",
+            "SELECT seq, event ->> 'through' AS through, "
+            "event ->> 'compaction_id' AS compaction_id FROM fluid_session_events "
+            "WHERE session_id = %s AND event ->> '_cls' = %s ORDER BY seq",
             (session_id, "CompactionCheckpoint"),
         )
         rows = cursor.fetchall()
@@ -1743,13 +1728,12 @@ def _paired_checkpoints(
 def _event_at(session_id: str, seq: Any) -> Dict[str, Any]:
     """The event stored at ``seq``; ``{}`` when there is none."""
     from app.db.base import get_cursor, get_db
-    from app.db.compat import ph
 
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT event FROM fluid_session_events "
-            f"WHERE session_id = {ph()} AND seq = {ph()}",
+            "SELECT event FROM fluid_session_events "
+            "WHERE session_id = %s AND seq = %s",
             (session_id, seq),
         )
         row = cursor.fetchone()
@@ -2180,13 +2164,12 @@ def delegated_window_for(sdk_session_id: str) -> int:
         from types import SimpleNamespace
 
         from app.db.base import get_cursor, get_db
-        from app.db.compat import ph
 
         with get_db() as conn:
             cursor = get_cursor(conn)
             cursor.execute(
-                f"SELECT model, provider_id, context_window FROM sessions "
-                f"WHERE sdk_session_id = {ph()} LIMIT 1",
+                "SELECT model, provider_id, context_window FROM sessions "
+                "WHERE sdk_session_id = %s LIMIT 1",
                 (sdk_session_id,),
             )
             row = cursor.fetchone()
@@ -2272,7 +2255,6 @@ def _append_archive(
     from app.core.pg_session_store import _scrub_pg_illegal
     from app.core.scrub import scrub_url_credentials
     from app.db.base import get_cursor, get_db
-    from app.db.compat import ph
 
     payload = event_to_dict(ContextArchived(
         session_id=sdk_session_id, entries=tuple(dict(e) for e in archive),
@@ -2284,16 +2266,16 @@ def _append_archive(
             cursor = get_cursor(conn)
             _require_owner(cursor, sdk_session_id, generation)
             cursor.execute(
-                f"SELECT seq FROM fluid_session_events WHERE session_id = {ph()} "
-                f"ORDER BY seq DESC LIMIT 1",
+                "SELECT seq FROM fluid_session_events WHERE session_id = %s "
+                "ORDER BY seq DESC LIMIT 1",
                 (sdk_session_id,),
             )
             row = cursor.fetchone()
             payload["seq"] = (int(dict(row)["seq"]) if row else 0) + 1
             cursor.execute(
-                f"INSERT INTO fluid_session_events (session_id, seq, event) "
-                f"VALUES ({ph()}, {ph()}, {ph()}) "
-                f"ON CONFLICT (session_id, seq) DO NOTHING",
+                "INSERT INTO fluid_session_events (session_id, seq, event) "
+                "VALUES (%s, %s, %s) "
+                "ON CONFLICT (session_id, seq) DO NOTHING",
                 (sdk_session_id, payload["seq"],
                  Json(_scrub_pg_illegal(scrub_url_credentials(payload)))),
             )
@@ -2690,7 +2672,6 @@ def fork_fluid_session(
     from psycopg2.extras import Json
 
     from app.db.base import get_cursor, get_db
-    from app.db.compat import ph
 
     # Same Postgres-illegal code-point scrub the SDK session store applies at
     # its own jsonb boundary — see the comment block above ``_PG_ILLEGAL_RE``
@@ -2698,20 +2679,19 @@ def fork_fluid_session(
     from app.core.pg_session_store import _scrub_pg_illegal
     from app.core.scrub import scrub_url_credentials
 
-    _ph = ph()
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"INSERT INTO fluid_sessions (session_id, head_node_id, created_at) "
-            f"VALUES ({_ph}, {_ph}, {_ph}) ON CONFLICT (session_id) DO NOTHING",
+            "INSERT INTO fluid_sessions (session_id, head_node_id, created_at) "
+            "VALUES (%s, %s, %s) ON CONFLICT (session_id) DO NOTHING",
             (new_id, fork_node_id, time.time()),
         )
         for node in prefix:
             cursor.execute(
-                f"INSERT INTO fluid_session_nodes "
-                f"(session_id, node_id, parent_id, ts, message) "
-                f"VALUES ({_ph}, {_ph}, {_ph}, {_ph}, {_ph}) "
-                f"ON CONFLICT (session_id, node_id) DO NOTHING",
+                "INSERT INTO fluid_session_nodes "
+                "(session_id, node_id, parent_id, ts, message) "
+                "VALUES (%s, %s, %s, %s, %s) "
+                "ON CONFLICT (session_id, node_id) DO NOTHING",
                 (
                     new_id,
                     node["node_id"],
@@ -2726,9 +2706,9 @@ def fork_fluid_session(
             event["session_id"] = new_id
             event["seq"] = seq
             cursor.execute(
-                f"INSERT INTO fluid_session_events (session_id, seq, event) "
-                f"VALUES ({_ph}, {_ph}, {_ph}) "
-                f"ON CONFLICT (session_id, seq) DO NOTHING",
+                "INSERT INTO fluid_session_events (session_id, seq, event) "
+                "VALUES (%s, %s, %s) "
+                "ON CONFLICT (session_id, seq) DO NOTHING",
                 # A row stored before tuple content was scrubbed (#685
                 # checkpoints) can still hold a URL password: scrub the copy.
                 (new_id, seq, Json(_scrub_pg_illegal(scrub_url_credentials(event)))),
