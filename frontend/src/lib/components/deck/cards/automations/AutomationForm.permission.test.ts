@@ -1,5 +1,5 @@
-import { cleanup, render, within } from '@testing-library/svelte';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { render, within } from '@testing-library/svelte';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
 	get: vi.fn()
@@ -34,10 +34,6 @@ beforeAll(async () => {
 		providers: []
 	});
 	await hydrateModelRegistry();
-});
-
-afterEach(() => {
-	cleanup();
 });
 
 function renderForm(overrides: Record<string, unknown> = {}) {

@@ -13,8 +13,8 @@
  *    DOM placement, since jsdom doesn't evaluate the media query that does the
  *    collapsing; the placement is what guarantees the behavior in both modes.
  */
-import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/svelte';
+import { describe, it, expect, vi } from 'vitest';
+import { render, screen, fireEvent } from '@testing-library/svelte';
 import { createRawSnippet } from 'svelte';
 import RowActionMenu from './RowActionMenu.svelte';
 
@@ -27,8 +27,6 @@ const actions = createRawSnippet(() => ({
 const persistentAction = createRawSnippet(() => ({
 	render: () => `<button title="Complete">C</button>`
 }));
-
-afterEach(() => cleanup());
 
 describe('RowActionMenu', () => {
 	it('calls onToggle and stops the click from bubbling to the row', async () => {

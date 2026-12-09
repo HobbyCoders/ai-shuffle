@@ -3,8 +3,8 @@
  * visibility), clone payload, submit guards, worker errors and reset on reopen,
  * and the GitHub repository picker inside the clone section.
  */
-import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 
 const gitApi = vi.hoisted(() => ({ initRepository: vi.fn(), cloneRepository: vi.fn() }));
 vi.mock('$lib/api/git', () => gitApi);
@@ -36,7 +36,6 @@ beforeEach(() => {
 	onClose = vi.fn();
 	onInitialized = vi.fn();
 });
-afterEach(() => cleanup());
 
 function mount(extra: Record<string, unknown> = {}) {
 	return render(InitRepoModal, { props: { open: true, projectId: 'p1', sessionId: 's1', projectName: 'My Cool App', onClose, onInitialized, ...extra } });

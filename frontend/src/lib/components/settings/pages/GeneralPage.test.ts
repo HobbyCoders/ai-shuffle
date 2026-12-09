@@ -1,5 +1,5 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const native = vi.hoisted(() => ({
 	bridge: null as null | { platform: string; loginItem?: { get: ReturnType<typeof vi.fn>; set: ReturnType<typeof vi.fn> } },
@@ -39,7 +39,6 @@ beforeEach(() => {
 	chatPreferences.reset();
 	saveStatus.reset();
 });
-afterEach(cleanup);
 
 describe('General page', () => {
 	it('disables the thinking options while thinking blocks are hidden', async () => {

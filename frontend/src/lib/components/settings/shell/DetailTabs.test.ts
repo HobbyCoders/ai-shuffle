@@ -1,6 +1,6 @@
 /** The detail tab strip: keyboard selection, keeping the active tab in view, wheel and drag scrolling. */
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import DetailTabs from './DetailTabs.svelte';
 
@@ -8,8 +8,6 @@ const TABS = ['Profile', 'Instructions', 'Tools', 'Subagents', 'Models', 'Advanc
 	id: label.toLowerCase(),
 	label
 }));
-
-afterEach(cleanup);
 
 function setup(current = 'profile') {
 	const onselect = vi.fn();

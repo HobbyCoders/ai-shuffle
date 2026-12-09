@@ -1,10 +1,8 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { describe, expect, it, vi } from 'vitest';
 import Switch from './Switch.svelte';
 import Segmented from './Segmented.svelte';
 import SelectField from './SelectField.svelte';
-
-afterEach(cleanup);
 
 describe('Switch', () => {
 	it('is a labelled role=switch that toggles aria-checked and reports the new value', async () => {

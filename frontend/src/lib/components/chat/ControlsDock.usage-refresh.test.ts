@@ -3,8 +3,8 @@
  * session's own turn ends while it is open (provider quotas such as Codex
  * headers are captured from that turn's responses and are not broadcast).
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render } from '@testing-library/svelte';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import ControlsDock from './ControlsDock.svelte';
 import '../../test-stubs/composer-dom';
@@ -76,7 +76,6 @@ beforeEach(async () => {
 	vi.mocked(getUsageLimits).mockResolvedValue(snapshot);
 	streaming.set(false);
 });
-afterEach(() => cleanup());
 
 async function settle() {
 	for (let i = 0; i < 5; i++) await tick();

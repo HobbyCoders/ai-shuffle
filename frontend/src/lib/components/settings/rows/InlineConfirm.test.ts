@@ -1,9 +1,7 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { describe, expect, it, vi } from 'vitest';
 import InlineConfirm from './InlineConfirm.svelte';
 import SettingRowHarness from '$lib/test-stubs/SettingRowHarness.svelte';
-
-afterEach(cleanup);
 
 describe('InlineConfirm', () => {
 	it('cancels with Esc and gives focus back to the trigger', async () => {

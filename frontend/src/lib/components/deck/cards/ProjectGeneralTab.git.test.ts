@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import ProjectGeneralTab from './ProjectGeneralTab.svelte';
 import { getGitStatus, initRepository } from '$lib/api/git';
 import { git } from '$lib/stores/git.svelte';
@@ -16,7 +16,6 @@ vi.mock('$lib/stores/git.svelte', () => ({ git: { refreshStatus: vi.fn() } }));
 vi.mock('$lib/api/git', () => ({ getGitStatus: vi.fn(), initRepository: vi.fn(), cloneRepository: vi.fn() }));
 vi.mock('$lib/components/git/GitHubRepoPicker.svelte', () => import('$lib/test-stubs/EmptyRouteDependency.svelte'));
 
-afterEach(cleanup);
 beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(getGitStatus).mockResolvedValue({ is_git_repo: false } as any);

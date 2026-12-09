@@ -1,10 +1,8 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, fireEvent, waitFor } from '@testing-library/svelte';
+import { describe, expect, it, vi } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 import LazyPanel from './LazyPanel.svelte';
 import { createLazyComponent } from './lazy-component';
 import Stub from './__fixtures__/StubPanel.svelte';
-
-afterEach(() => cleanup());
 
 describe('LazyPanel', () => {
 	it('renders an already-resolved handle without ever showing a skeleton', async () => {

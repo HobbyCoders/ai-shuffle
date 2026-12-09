@@ -1,8 +1,7 @@
-import { render, fireEvent, cleanup } from '@testing-library/svelte';
-import { afterEach, describe, it, expect, vi } from 'vitest';
+import { render, fireEvent } from '@testing-library/svelte';
+import { describe, it, expect, vi } from 'vitest';
 import BrowserWorkspaceToolbar from './BrowserWorkspaceToolbar.svelte';
 import type { BrowserWorkspaceState } from '$lib/browser-panel/workspace';
-afterEach(cleanup);
 const state: BrowserWorkspaceState = {
 	runtime_id: 'r',
 	revision: 1,

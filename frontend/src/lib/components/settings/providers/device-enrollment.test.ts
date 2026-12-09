@@ -6,7 +6,7 @@
  * RECONNECT mode reuses a row: it never creates one and never deletes it.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/svelte';
+import { fireEvent, render, waitFor } from '@testing-library/svelte';
 
 const mocks = vi.hoisted(() => ({
 	createModelProvider: vi.fn(),
@@ -83,8 +83,6 @@ beforeEach(() => {
 	mocks.updateModelProvider.mockResolvedValue(undefined);
 	mocks.deleteModelProvider.mockResolvedValue(undefined);
 });
-
-afterEach(() => cleanup());
 
 describe.each(KINDS)('$name sign-in', ({ kind, start, poll, type, base, name }) => {
 	it.each([null, 'prov-9'])(

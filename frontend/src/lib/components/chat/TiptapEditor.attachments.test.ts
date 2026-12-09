@@ -1,11 +1,9 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render } from '@testing-library/svelte';
+import { describe, expect, it, vi } from 'vitest';
+import { render } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import TiptapEditor from './TiptapEditor.svelte';
 import { extractFileChips } from './tiptap/serialization';
 import { evaluateSubmitGuards } from './submit-guards';
-
-afterEach(cleanup);
 
 describe('attachment-only composer messages', () => {
 	it.each(['image.png', 'document.pdf'])('serializes %s inserted through the upload chip API without typed text', async (filename) => {

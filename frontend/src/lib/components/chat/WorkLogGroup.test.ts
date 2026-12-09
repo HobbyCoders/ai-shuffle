@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { describe, expect, it } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/svelte';
 import { createRawSnippet } from 'svelte';
 import type { ChatMessage } from '$lib/stores/types';
 import WorkLogGroup from './WorkLogGroup.svelte';
@@ -26,8 +26,6 @@ const baseProps = {
 	summary: 'Read 1 file',
 	row
 };
-
-afterEach(cleanup);
 
 describe('WorkLogGroup', () => {
 	it('hides settled agent messages, then expands them in transcript order', async () => {

@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import type { GenerationChoice, GenerationOption } from '$lib/utils/generation-choice';
 
 const mocks = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), post: vi.fn(), del: vi.fn() }));
@@ -52,7 +52,6 @@ beforeEach(() => {
 		return {};
 	});
 });
-afterEach(cleanup);
 
 const banner = () => screen.queryByText(/^Remembered\. /);
 

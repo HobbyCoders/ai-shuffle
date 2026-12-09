@@ -158,8 +158,6 @@ beforeEach(() => {
 	}
 });
 
-afterEach(() => cleanup());
-
 describe('tri-state group checkbox', () => {
 	it('reads unchecked when nothing in the group is selected', () => {
 		const { getByRole } = setup({ allowedTools: [] });

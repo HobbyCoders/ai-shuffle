@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { writable } from 'svelte/store';
 import ComposerContextLine from './ComposerContextLine.svelte';
 import { activeSession } from '$lib/stores/active-session';
@@ -14,7 +14,6 @@ const session = activeSession as unknown as ReturnType<typeof writable<any>>;
 const rows = sessions as unknown as ReturnType<typeof writable<any[]>>;
 const projectRows = projects as unknown as ReturnType<typeof writable<any[]>>;
 const installs = workerInstalls as unknown as ReturnType<typeof writable<any[]>>;
-afterEach(cleanup);
 beforeEach(() => {
  installs.set([{ is_self: true, device_name: 'Connected worker' }]);
  rows.set([]);

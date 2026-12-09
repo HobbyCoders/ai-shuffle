@@ -2,8 +2,8 @@
  * The first-run step names the provider that still needs a model and links
  * back to the AI provider step, instead of sending a run the worker refuses.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/svelte';
 
 const mocks = vi.hoisted(() => ({
 	status: {} as Record<string, unknown>,
@@ -49,7 +49,6 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	mocks.status = { agent_gate: gate(['openai']) };
 });
-afterEach(cleanup);
 
 describe('first run with no model picked', () => {
 	it('names the provider, links back to AI provider and does not run', async () => {

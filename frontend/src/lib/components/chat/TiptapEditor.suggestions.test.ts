@@ -1,9 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render } from '@testing-library/svelte';
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import TiptapEditor from './TiptapEditor.svelte';
-
-afterEach(cleanup);
 
 // jsdom lacks PointerEvent; supply its touch-specific fields explicitly.
 function tap(field: HTMLElement, time: number, x = 10) {

@@ -3,8 +3,8 @@
  * extended for the new detail: draft + Create, one-time key, auto-saved
  * fields, Rotate and Delete via InlineConfirm, Sessions, GitHub, coverage.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import type { ApiUser } from '$lib/api/apiUsers';
 
 const apiUsers = vi.hoisted(() => ({
@@ -92,7 +92,6 @@ beforeEach(() => {
 	gl.logout.mockResolvedValue({ success: true });
 	copyText.mockResolvedValue(undefined);
 });
-afterEach(() => cleanup());
 
 async function open(item?: string, tab?: string) {
 	settingsNav.go({ category: 'integrations', ...(item ? { item } : {}), ...(tab ? { tab } : {}) });

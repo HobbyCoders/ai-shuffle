@@ -1,10 +1,8 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/svelte';
 import type { TriggerItem } from '$lib/api/automations';
 import type { Connector, ConnectorTypeInfo } from '$lib/api/connectors';
 import AutomationTriggerConfig from './AutomationTriggerConfig.svelte';
-
-afterEach(cleanup);
 
 const connectors = [
 	{ id: 'c-live', name: 'Slack', type: 'slack', is_active: true, status: 'connected' },

@@ -1,10 +1,8 @@
 /** The Subagents tab's roster control: All agents | Selected only | None, and the mode helpers behind it. */
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/svelte';
 import AgentSubagentsTab from './AgentSubagentsTab.svelte';
 import { invokeModeOf, invokeModePatch, type AgentInvokeMode, type RosterAgent } from './agentForm';
-
-afterEach(cleanup);
 
 const AGENTS: RosterAgent[] = [
 	{ id: 'Explore', name: 'Explore', description: 'Read-only search', is_builtin: true },
