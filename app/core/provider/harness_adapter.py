@@ -109,7 +109,6 @@ from app.core.guardrail_prompt import (
     GUARDRAIL_TOOL,
     guardrail_blocked_note,
 )
-from app.core.provider.protocol import ProviderAdapter
 from app.core.provider.session_admission import SessionReplacedError, raw_engine_events
 from app.db.async_database import run_sync
 from app.core.provider.delegated_saved_rules import SAVED_RULE_DENIAL
@@ -358,8 +357,8 @@ def _context_overhead_tokens(breakdown: Any) -> Optional[int]:
     return None
 
 
-class HarnessAdapter(ProviderAdapter):
-    """ProviderAdapter implementation backed by the fluid harness."""
+class HarnessAdapter:
+    """Provider adapter backed by the fluid harness."""
 
     # Diagnostics must not themselves keep disconnected adapters alive.
     _instances: weakref.WeakSet[HarnessAdapter] = weakref.WeakSet()
@@ -5032,7 +5031,7 @@ class HarnessAdapter(ProviderAdapter):
     def _cache_miss_report(self) -> Dict[str, Any]:
         """Prompt-cache misses so far in this session, by class, with the
         unexpected count: the persisted base plus this adapter's own."""
-        from app.core.provider.cache_miss_classes import UNEXPECTED_CLASSES
+        from fluid.context.cache_miss_classes import UNEXPECTED_CLASSES
 
         counts = dict(self._cache_miss_base or {})
         for cls, n in self._cache_miss_counts.items():
@@ -5053,7 +5052,7 @@ class HarnessAdapter(ProviderAdapter):
         An engine that stamps the class itself (``Usage.raw``) is trusted.
         """
         try:
-            from app.core.provider.cache_miss_classes import (
+            from fluid.context.cache_miss_classes import (
                 DEFAULT_CACHE_TTL_SECONDS, MISS_CLASSES, usage_miss_class,
             )
 

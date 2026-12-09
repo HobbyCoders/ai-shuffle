@@ -30,7 +30,6 @@ FIXTURE = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "lib" / "u
 
 #: (sender, text) held while parked, oldest first. The second spans lines.
 HELD = [("worker-a", "Found the failing path."), ("worker-b", "Tests are red:\n\n- one\n- two")]
-SENDERS = {"worker-a", "worker-b", "worker-c"}
 
 
 @pytest_asyncio.fixture(autouse=True)

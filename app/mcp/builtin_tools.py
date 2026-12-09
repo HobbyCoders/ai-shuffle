@@ -166,31 +166,21 @@ def _monitor_description(*, park_in_prompt: bool = False) -> str:
     from fluid.tools.fragments import CI_WAIT_GUIDANCE
 
     return (
-        "Run a long-running shell command in the background and be woken when "
-        "it finishes. Returns a task_id immediately; when the command exits "
-        "you receive its exit code and an output summary (the last ~4,000 "
-        "chars, verdict lines rescued) as a notification in a later turn. "
-        "TaskOutput returns the last 150 lines by default (lines=N, "
-        "full=true for more); cancel with TaskStop.\n"
+        "Run a shell command in the background; returns a task_id at once. "
+        "When it exits, a later turn gets its exit code and an output summary "
+        "(last ~4,000 chars, verdict lines rescued). TaskOutput returns the last "
+        "150 lines (lines=N or full=true for more); TaskStop cancels one task.\n"
         "\n"
-        "USE IT FOR ANY COMMAND EXPECTED TO OUTLAST A BASH CALL — a test "
-        "suite, a build or type-check, an install, a CI wait, a deploy — not "
-        "just for servers. Waiting happens inside the Monitor command, never "
-        "in a foreground Bash call: no sleep loops, no polling with `wait`, no "
-        "re-running the check to see if it is done yet."
+        "Use it for ANY command expected to outlast a Bash call (a test suite, "
+        "build, type-check, install, CI wait or deploy), not just servers. Wait "
+        "inside the Monitor command, never in a foreground Bash call: no sleep "
+        "loops, no polling with `wait`, no re-running the check to see if it is done."
         + ("" if park_in_prompt else f" {_park_doctrine()}") + "\n"
         "\n"
-        "The command must exit for a completion to fire, so give a watch its "
-        "own end condition and time budget. "
-        f"{CI_WAIT_GUIDANCE} Pass wait_seconds for work that will probably be "
-        "quick: if it finishes inside the wait you get the result right here "
-        "and nothing parks at all. A non-zero exit comes back as an ordinary "
-        "result with failed: true and exit_code — a failing test run is an "
-        "answer, not a tool error, and nothing is raised.\n"
-        "\n"
-        "Use serves for a process meant to stay up; the session does not park "
-        "on it and you are notified if it exits. User Stop ends the session's "
-        "background work, including serving tasks. TaskStop ends one task."
+        "The command must exit for a completion to fire: give a watch its own "
+        f"end condition and time budget. {CI_WAIT_GUIDANCE} A non-zero exit is "
+        "an ordinary result with failed: true and exit_code, not a tool error. User Stop ends the session's "
+        "background work, including serving tasks."
     )
 
 
@@ -2394,13 +2384,9 @@ def create_builtin_tools_server(
                 "command": {"type": "string"},
                 "cwd": {
                     "type": "string",
-                    "description": (
-                        "Working directory for this command (default: the "
-                        "session's own working directory). Set it instead of "
-                        "prefixing the command with cd."
-                    ),
+                    "description": "Working directory for this command (default: the session's own); use it instead of cd.",
                 },
-                "serves": {"type": "boolean", "description": "A process meant to stay up; no command deadline or park."},
+                "serves": {"type": "boolean", "description": "A process meant to stay up: no deadline, no park; you are notified if it exits."},
                 "wait_seconds": {
                     "type": "integer",
                     "minimum": 0,
@@ -2848,24 +2834,17 @@ def create_builtin_tools_server(
     # ------------------------------------------------------------------
     @tool(
         "GetAppErrors",
-        "Read recent application errors (frontend, backend, API, and WebSocket) "
-        "from AI Shuffle's error log so you can debug what the user just hit. Use "
-        "this when the user says something like 'I got an error, check the logs and "
-        "fix it'. Each entry has source, level, message, detail (stack trace), url, "
-        "status_code, occurrence_count, and timestamps.\n"
-        "\n"
-        "An empty result means no ERROR-level record matched — NOT that nothing "
-        "went wrong. Plenty of real failures (provider polls, auth refusals, "
-        "degraded fallbacks) are logged at WARNING. If you are chasing something "
-        "the user saw and this comes back empty, retry with min_level: "
-        "\"WARNING\" before concluding the app is healthy.\n"
-        "\n"
-        "Output is capped server-side: stack traces are clipped and the entry "
-        "list is cut off once the payload gets large. A `truncated` field says "
-        "so — narrow with source / since_minutes / this_session_only rather "
-        "than raising limit. For a clipped trace, pass its error_id with offset "
-        "and max_chars to retrieve a bounded detail page. Pass worker to read "
-        "another of the owner's online workers.",
+        "Read AI Shuffle's durable error log (frontend, backend, API, WebSocket) to "
+        "debug what the user just hit. Entries carry id, source, level, message, "
+        "occurrence_count and timestamps, plus detail (stack trace), url and "
+        "status_code when available.\n"
+        "Empty means no ERROR-level match, NOT that nothing went wrong: many real "
+        "failures log at WARNING, so retry with min_level: \"WARNING\" before "
+        "calling the app healthy.\n"
+        "Output is capped: `truncated` flags clipped traces or omitted entries. "
+        "For omitted entries narrow with source / since_minutes / this_session_only "
+        "rather than raising limit; page a clipped trace with error_id, offset and "
+        "max_chars.",
         {
             "type": "object",
             "properties": {
@@ -2876,11 +2855,7 @@ def create_builtin_tools_server(
                 "min_level": {
                     "type": "string",
                     "enum": ["ERROR", "WARNING"],
-                    "description": (
-                        "Lowest level to include. ERROR (default) returns "
-                        "ERROR and CRITICAL only; WARNING adds warnings — "
-                        "where silently-degraded behaviour usually lands."
-                    ),
+                    "description": "Lowest level: ERROR (default; with CRITICAL) or WARNING (adds warnings).",
                 },
                 "source": {"type": "string", "description": "Filter by source: frontend, backend, ws, or api."},
                 "this_session_only": {"type": "boolean", "description": "Only errors tied to this chat session."},
@@ -2888,9 +2863,9 @@ def create_builtin_tools_server(
                 "worker": {
                     "type": "string",
                     "description": (
-                        "Another of the owner's workers to read, by exact name "
-                        "or device id. Omit for this worker. An offline or "
-                        "unknown worker is refused, never read here instead."
+                        "Another of the owner's online workers (exact name or device "
+                        "id); omitted, this one. Offline or unknown is refused, "
+                        "never read here instead."
                     ),
                 },
             },
@@ -2917,23 +2892,14 @@ def create_builtin_tools_server(
     # ------------------------------------------------------------------
     @tool(
         "GetAppLogs",
-        "Read AI Shuffle's own runtime log — the same in-memory ring buffer "
-        "the admin Logs view shows, every level including INFO and DEBUG. Use "
-        "it to see what the SERVER did: which code path ran, what a background "
-        "task or a wake did, why a request took the branch it took.\n"
-        "\n"
-        "GetAppErrors is the durable ERROR/WARNING table; this is the live "
-        "narrative around them, and it is where anything logged below WARNING "
-        "lives. Reach for it when GetAppErrors comes back empty but something "
-        "clearly happened. The buffer holds the most recent ~5000 lines and "
-        "does not survive a restart.\n"
-        "\n"
-        "Filter before you read: `search` is a case-insensitive substring "
-        "(a session id, a task id, a function name) and is by far the best "
-        "way to make the answer small. Output is capped server-side. Pass a "
-        "record_id with offset and max_chars to read a clipped line in bounded "
-        "pages; an evicted record is reported as unavailable. Pass worker to "
-        "read another of the owner's online workers.",
+        "Read AI Shuffle's own live runtime log (the admin Logs view's in-memory ring "
+        "buffer, every level including INFO and DEBUG) to see what the server did: "
+        "which code path ran, what a background task or wake did. Use it when "
+        "GetAppErrors (durable ERROR/WARNING) is empty but something happened. It "
+        "holds the last ~5000 lines and does not survive a restart.\n"
+        "Filter first: `search` (a session id, task id or function name) keeps the "
+        "answer small. Output is capped; page a clipped line with record_id, offset "
+        "and max_chars (an evicted record is reported unavailable).",
         {
             "type": "object",
             "properties": {
@@ -2957,10 +2923,7 @@ def create_builtin_tools_server(
                 },
                 "search": {
                     "type": "string",
-                    "description": (
-                        "Case-insensitive substring the line must contain — a "
-                        "session id, task id, logger name or message fragment."
-                    ),
+                    "description": "Case-insensitive substring the line must contain (session id, task id, logger name or message fragment).",
                 },
                 "since_minutes": {
                     "type": "number",
@@ -2969,9 +2932,9 @@ def create_builtin_tools_server(
                 "worker": {
                     "type": "string",
                     "description": (
-                        "Another of the owner's workers to read, by exact name "
-                        "or device id. Omit for this worker. An offline or "
-                        "unknown worker is refused, never read here instead."
+                        "Another of the owner's online workers (exact name or device "
+                        "id); omitted, this one. Offline or unknown is refused, "
+                        "never read here instead."
                     ),
                 },
             },

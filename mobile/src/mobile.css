@@ -443,14 +443,6 @@ html:root[data-platform='mobile'] .settings-shell .st-back:not(:has(span)) {
 html:root[data-platform='mobile'] {
 	.ram-toggle { display: flex; }
 
-	/* The persistent slot is NOT part of the collapsing tray: it stays in normal
-	   flow just left of the ⋮ and is always shown. There's no row hover on touch,
-	   so the desktop `--ram-reveal` (0 at rest) would otherwise hide it — pin it. */
-	.ram-persistent > :global(*) {
-		opacity: 1;
-		transform: none;
-	}
-
 	/* Float the tray out to the LEFT of the ⋮ so opening never reflows the
 	   row. top/bottom:0 against the stretched .ram makes the tray match the
 	   row's content height — it reads as part of the row, not a loose pill. */

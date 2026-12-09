@@ -9,13 +9,9 @@ text the user typed survives, and check every read path that uses it.
 from __future__ import annotations
 
 import json
-import os
 import random
 import re
-import subprocess
-import sys
 from collections import deque
-from pathlib import Path
 
 import pytest
 
@@ -308,19 +304,6 @@ def test_reminder_scan_matches_legacy_output_on_bounded_corpus():
         assert actual == expected
         if expected == text:
             assert actual is text
-
-
-def _run_reminder_probe(script: str, *, timeout: int, tmp_path: Path) -> None:
-    root = Path(__file__).resolve().parents[2]
-    # No credential-bearing parent environment is needed for a pure probe.
-    environment = {key: os.environ[key] for key in ("PATH", "SystemRoot", "WINDIR", "TMP", "TEMP")
-                   if key in os.environ}
-    environment.update(PYTHONPATH=os.pathsep.join((str(root), str(root / "fluid"))),
-                       TESTING="1", AI_SHUFFLE_ENV_FILE=os.devnull,
-                       DATA_DIR=str(tmp_path), HOME=str(tmp_path), USERPROFILE=str(tmp_path),
-                       CLAUDE_CONFIG_DIR=str(tmp_path / "claude"), CODEX_HOME=str(tmp_path / "codex"))
-    subprocess.run([sys.executable, "-c", script], cwd=root, env=environment,
-                   capture_output=True, check=True, timeout=timeout)
 
 
 def test_entry_copy_is_stripped_and_the_input_untouched():
