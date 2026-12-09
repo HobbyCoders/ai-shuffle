@@ -97,11 +97,3 @@ export function attachmentBlockReason(
 	const target = composerUploadTarget({ sessionId: sessionId ?? null, project, projectV2Id, isRemote }, mode);
 	return target.kind === 'blocked' ? target.reason : null;
 }
-
-/** True when attach/drop should be inert (remote-only compose). */
-export function isRemoteOnlyCompose(
-	project: string | null | undefined,
-	projectV2Id: string | null | undefined
-): boolean {
-	return !!projectV2Id && !project;
-}
