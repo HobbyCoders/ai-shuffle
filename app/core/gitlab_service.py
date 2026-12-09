@@ -56,7 +56,6 @@ API_TIMEOUT = 20.0
 USER_REPOS_TTL_SECONDS = 120.0
 USER_REPOS_PAGE_SIZE = 100
 USER_REPOS_MAX_PAGES = 10
-GITLAB_TOKENS_PATH = "/-/user_settings/personal_access_tokens?name=AI+Shuffle&scopes=api,write_repository"
 
 
 class GitLabApiError(GitHubCliError):

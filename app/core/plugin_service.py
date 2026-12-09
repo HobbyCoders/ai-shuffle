@@ -258,21 +258,6 @@ class PluginService:
             return self.PROJECT_PLUGINS_DIR
         return None
 
-    def ensure_scope_directory(self, scope: PluginScope) -> Optional[Path]:
-        """
-        Ensure the plugins directory exists for a given scope.
-
-        Args:
-            scope: The plugin scope
-
-        Returns:
-            Path to the created/existing directory, or None if scope unavailable
-        """
-        plugins_dir = self.get_plugins_dir_for_scope(scope)
-        if plugins_dir:
-            plugins_dir.mkdir(parents=True, exist_ok=True)
-        return plugins_dir
-
     def _read_json_file(self, path: Path, default: Any = None, *, for_update: bool = False) -> Any:
         """Read a JSON object file.
 
@@ -570,10 +555,6 @@ class PluginService:
         Returns None for external sources (github, url, npm, pip).
         """
         return _inst_mod._resolve_plugin_source(self, source, mp_path, plugin_root)
-
-    def _detect_components_from_dir(self, plugin_dir: Path) -> Dict[str, bool]:
-        """Detect plugin components by scanning a local plugin directory."""
-        return _inst_mod._detect_components_from_dir(self, plugin_dir)
 
     def _detect_components_from_entry(self, entry: Dict[str, Any]) -> Dict[str, bool]:
         """Infer plugin components from marketplace.json entry keys."""
@@ -989,10 +970,6 @@ class PluginService:
         """Clone an external plugin source to a destination directory."""
         return _inst_mod._clone_plugin_source(self, source, dest)
 
-    def _clone_git_subdir_source(self, source: Dict[str, Any], dest: Path) -> Optional[str]:
-        """Clone a git repo and extract a specific subdirectory."""
-        return _inst_mod._clone_git_subdir_source(self, source, dest)
-
     def install_plugin(
         self, plugin_id: str, scope: str = "user", enable: bool = True,
         requested_by: Optional[Dict[str, Any]] = None,
@@ -1301,10 +1278,6 @@ class PluginService:
         """
         return _hooks_mod.get_file_based_agents(self)
 
-    def _parse_agent_frontmatter(self, content: str) -> Dict[str, Any]:
-        """Parse YAML frontmatter from an agent markdown file"""
-        return _hooks_mod._parse_agent_frontmatter(content)
-
     # =========================================================================
     # Auto-Update Settings & Update Methods (delegated to plugin_updates module)
     # =========================================================================
@@ -1425,13 +1398,6 @@ def get_hooks_from_plugins(plugins: List["PluginInfo"]) -> List[Dict[str, Any]]:
     Returns a list of hook info dicts.
     """
     return _hooks_mod.get_hooks_from_plugins(plugins)
-
-
-def _parse_plugin_hook_file(hook_file: Path, plugin: "PluginInfo") -> Optional[Dict[str, Any]]:
-    """
-    Parse a plugin hook markdown file and extract metadata.
-    """
-    return _hooks_mod._parse_plugin_hook_file(hook_file, plugin)
 
 
 from app.core.resource_sync import install_service_mutations as _install_resource_sync

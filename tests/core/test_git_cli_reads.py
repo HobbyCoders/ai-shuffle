@@ -204,7 +204,6 @@ def test_detached_head(svc, repo):
     assert status["head_commit"] == first[:12]
     assert status["ahead"] == 0 and status["unpushed"] is None
     assert svc.get_current_branch(str(repo)) is None
-    assert svc.get_ahead_behind_counts(str(repo)) == (0, 0)
 
 
 def test_empty_repository_status_and_stats(svc, tmp_path):
@@ -274,7 +273,6 @@ def test_ahead_behind_unpushed_and_base_tree(svc, tmp_path, repo):
     assert _fresh(svc, repo)["unpushed"] == 0
     commit_file(repo, "f.txt", "3\n", "f3")
     assert _fresh(svc, repo)["unpushed"] == 1
-    assert svc.get_ahead_behind_counts(str(repo)) == (1, 0)
 
     # Advance origin/main from another clone: the feature branch falls behind.
     other = clone(tmp_path, bare, "other")

@@ -511,7 +511,7 @@ def test_legacy_recreate_cannot_bypass_pending_materialization(
             manager.recreate_worktree(row["id"])
         else:
             manager._adopt_existing_worktree(
-                row["id"], branch, {"path": str(path)}, {"path": str(base_checkout)},
+                row["id"], branch, {"path": str(path)},
                 prior_status=WorktreeStatus.ORPHANED,
             )
     assert _snapshot(path) == before

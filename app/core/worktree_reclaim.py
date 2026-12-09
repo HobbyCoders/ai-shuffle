@@ -301,26 +301,6 @@ def _activity_age(session):
     return time.time() - max(stamps) if stamps else None
 
 
-def _session_activity(session_id):
-    """A session row with ``finished_at`` and ``running``, or None if it is gone."""
-    from app.core.git_activity import active_git_sessions
-    from app.db.base import get_db
-
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM sessions WHERE id = %s", (session_id,))
-        row = cursor.fetchone()
-        if not row:
-            return None
-        cursor.execute("SELECT MAX(ended_at) AS finished_at FROM turns WHERE session_id = %s AND ended_at IS NOT NULL",
-                       (session_id,))
-        finished = cursor.fetchone()
-    row = dict(row)
-    row["finished_at"] = dict(finished).get("finished_at") if finished else None
-    row["running"] = bool(active_git_sessions([row]))
-    return row
-
-
 def _abandon_blocker(context, branch, sessions, registered):
     """Settled task work is archived, never discarded; its parent may stay busy.
 

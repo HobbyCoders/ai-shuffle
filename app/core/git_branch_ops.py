@@ -576,29 +576,3 @@ class GitBranchMixin:
         except Exception as e:
             logger.error(f"Error checking out {ref}: {e}")
             return False
-
-    def get_ahead_behind_counts(self, working_dir: str) -> Tuple[int, int]:
-        """Get ahead/behind counts relative to upstream tracking branch.
-
-        Uses 'git rev-list --count --left-right' for efficient computation
-        without running full git status.
-
-        Returns:
-            Tuple of (ahead, behind) counts. (0, 0) on error.
-        """
-        return self._get_ahead_behind_counts_cli(working_dir)
-
-    def _get_ahead_behind_counts_cli(self, working_dir: str) -> Tuple[int, int]:
-        try:
-            result = self._run_git(
-                working_dir,
-                ["rev-list", "--count", "--left-right", "@{u}...HEAD"],
-                timeout=5
-            )
-            if result.returncode == 0:
-                parts = result.stdout.strip().split()
-                if len(parts) >= 2:
-                    return (int(parts[1]), int(parts[0]))
-        except (subprocess.SubprocessError, OSError, ValueError):
-            pass
-        return (0, 0)

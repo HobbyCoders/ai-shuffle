@@ -365,16 +365,6 @@ def _get_plugin_manifest_version(svc, local_dir: Path) -> Optional[str]:
     return str(version) if version else None
 
 
-def _detect_components_from_dir(svc, plugin_dir: Path) -> Dict[str, bool]:
-    """Detect plugin components by reading a local plugin directory."""
-    from app.core.plugin_service import plugin_record, record_summary
-
-    summary = record_summary(plugin_record(plugin_dir, plugin_dir.name, ""), plugin_dir)
-    return {key: summary[key] for key in (
-        "has_commands", "has_agents", "has_skills", "has_hooks", "has_mcp",
-    )}
-
-
 def _detect_components_from_entry(svc, entry: Dict[str, Any]) -> Dict[str, bool]:
     """Infer plugin components from marketplace.json entry keys."""
     return {

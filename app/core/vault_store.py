@@ -128,10 +128,6 @@ def _open(binding: str, ciphertext: str):
     return _entry(binding, ciphertext)[0]
 
 
-def unpack(owner: tuple, connection_id: str, ciphertext: str):
-    return _open(key(owner, connection_id), ciphertext)
-
-
 _UNREAD = object()
 
 

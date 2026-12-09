@@ -333,7 +333,7 @@ def test_automatic_branch_grace(repository, monkeypatch):
 # --- 8. Abandoned worker scratch: archive, never delete --------------------------
 
 
-def abandoned(repository, monkeypatch, name="chore/task-w2", worker_age=OLD, parent_age=OLD, **session):
+def abandoned(repository, monkeypatch, name="chore/task-w2", worker_age=OLD, **session):
     repo, _ = repository
     path = checkout(repository, name)
     commit(path, "tracked.txt", "committed but never merged\n")
@@ -345,8 +345,6 @@ def abandoned(repository, monkeypatch, name="chore/task-w2", worker_age=OLD, par
               "branch": name, "updated_at": worker_age, "finished_at": worker_age,
               "parent_session_id": "parent", **session}
     monkeypatch.setattr(rc, "_project_sessions", lambda source: [worker])
-    monkeypatch.setattr(rc, "_session_activity", lambda sid: {"id": sid, "updated_at": parent_age,
-                                                              "finished_at": parent_age, "running": False})
     return repo, path, head
 
 

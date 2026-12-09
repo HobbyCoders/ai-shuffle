@@ -472,7 +472,6 @@ class WorktreeManager:
     over time. Sessions track their worktree via the sessions.worktree_id field.
 
     Key operations:
-    - get_available_worktrees(): Gets worktrees available for new sessions
     - is_worktree_valid(): Checks if worktree folder exists on disk
 
     Path pattern: {project_dir}/.fluid/worktrees/{branch_sanitized}
@@ -542,18 +541,6 @@ class WorktreeManager:
 
         with repo_worktree_lock(main_dir):
             exclude_app_worktrees(main_dir)
-
-    def _get_relative_worktree_path_from_full(self, full_path: Path, project_path: str = "") -> str:
-        """
-        Get the worktree path to store in the database.
-
-        New worktrees live under the project's ``.fluid/worktrees/`` folder,
-        which is not relative to ``workspace_dir``, so we store the full
-        absolute path. ``get_worktree_working_dir()`` resolves absolute paths
-        directly while remaining backward compatible with older rows that
-        stored just a folder name relative to ``workspace_dir``.
-        """
-        return str(full_path)
 
     def _ensure_repository_record(self, project_id: str, project_path: str) -> Optional[Dict]:
         """
@@ -743,53 +730,6 @@ class WorktreeManager:
             return False
         # A valid git repo: .git present as a file (standard worktree) OR a directory.
         return (worktree_path / ".git").exists()
-
-    def get_available_worktrees(self, project_id: str) -> List[Dict]:
-        """
-        Get all valid worktrees for a project that can be used for new sessions.
-
-        Returns worktrees with their current state:
-        - exists: Whether the folder exists on disk
-        - sessions: List of sessions that have used this worktree
-        - active_session: Currently active session (if any)
-
-        Args:
-            project_id: The project ID
-
-        Returns:
-            List of worktree dicts with enriched info
-        """
-        repo = database.get_git_repository_by_project(project_id)
-        if not repo:
-            return []
-
-        worktrees = database.get_active_worktrees_for_repository(repo["id"])
-        result = []
-
-        for wt in worktrees:
-            # Check if worktree is valid (not just if folder exists)
-            try:
-                wt["exists"] = self.is_worktree_valid(wt)
-            except (ValueError, TypeError, KeyError) as e:
-                logger.warning(f"Worktree {wt.get('id', '?')} has invalid path: {e}")
-                wt["exists"] = False
-
-            if not wt["exists"]:
-                # Invalid worktree (missing, empty, or corrupted) - skip it
-                continue
-
-            # Get all sessions for this worktree
-            sessions = database.get_sessions_for_worktree(wt["id"])
-            wt["sessions"] = sessions
-            wt["session_count"] = len(sessions)
-
-            # Find active session (if any)
-            active_sessions = [s for s in sessions if s.get("status") == WorktreeStatus.ACTIVE]
-            wt["active_session"] = active_sessions[0] if active_sessions else None
-
-            result.append(wt)
-
-        return result
 
     def get_worktree_by_session(self, session_id: str) -> Optional[Dict]:
         """Get worktree associated with a session"""
@@ -1356,7 +1296,6 @@ class WorktreeManager:
         worktree_id: str,
         branch_name: str,
         adopted: Dict[str, Any],
-        project: Dict[str, Any],
         prior_status: Any,
         repository_id: Optional[str] = None,
         rebind_project_id: Optional[str] = None,
@@ -1377,13 +1316,10 @@ class WorktreeManager:
         adopt_path = Path(adopted["path"])
         with repo_worktree_lock(str(adopt_path)):
             self._require_finished_materialization(str(adopt_path))
-            stored_path = self._get_relative_worktree_path_from_full(
-                adopt_path, project["path"]
-            )
             updated = database.update_worktree(
                 worktree_id,
                 status=WorktreeStatus.ACTIVE,
-                worktree_path=stored_path,
+                worktree_path=str(adopt_path),
                 branch_name=branch_name,
                 repository_id=repository_id,
             )
@@ -1583,9 +1519,7 @@ class WorktreeManager:
 
         # Generate new worktree path (old path was deleted)
         worktree_path = self._get_worktree_path(project_path, branch_name)
-        relative_worktree_path = None if pinned else self._get_relative_worktree_path_from_full(
-            worktree_path, project_path
-        )
+        relative_worktree_path = None if pinned else str(worktree_path)
 
         logger.debug(
             f"Recreating worktree {worktree_id} at {worktree_path} "
@@ -1606,7 +1540,7 @@ class WorktreeManager:
         adopted = None if pinned else self._find_git_worktree_for_branch(main_dir, branch_name)
         if adopted is not None:
             return self._adopt_existing_worktree(
-                worktree_id, branch_name, adopted, project, prior_status=worktree["status"],
+                worktree_id, branch_name, adopted, prior_status=worktree["status"],
                 repository_id=rebound_repo_id, rebind_project_id=rebound_project_id,
                 rebind_session_id=rebind_session_id,
             )
@@ -1628,7 +1562,7 @@ class WorktreeManager:
                 adopted = self._find_git_worktree_for_branch(main_dir, branch_name)
                 if adopted is not None:
                     return self._adopt_existing_worktree(
-                        worktree_id, branch_name, adopted, project,
+                        worktree_id, branch_name, adopted,
                         prior_status=worktree["status"],
                         repository_id=rebound_repo_id, rebind_project_id=rebound_project_id,
                         rebind_session_id=rebind_session_id,

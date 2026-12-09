@@ -237,8 +237,8 @@ def test_project_install_rejects_traversal_name(svc, tmp_path):
                                     "a/b@project-local"])
 def test_project_uninstall_never_removes_scope_dir(svc, bad_id):
     for scope in (PluginScope.LOCAL, PluginScope.PROJECT):
-        d = svc.ensure_scope_directory(scope) / "other"
-        d.mkdir()
+        d = svc.get_plugins_dir_for_scope(scope) / "other"
+        d.mkdir(parents=True)
         (d / "f").write_text("x")
     with pytest.raises(ValueError):
         svc.uninstall_project_plugin(bad_id)
