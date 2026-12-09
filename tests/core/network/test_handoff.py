@@ -838,20 +838,6 @@ async def test_a_wake_an_older_worker_cannot_keep_is_named_in_the_chat(pair, mon
     assert "It will not run" in event["data"]["message"]
 
 
-def _wake_notes(monkeypatch):
-    from app.core import wakeup_service
-    recorded = []
-    original = __import__("app.core.turn_recorder", fromlist=["record_drained_event"]).record_drained_event
-
-    async def record(sid, event):
-        if event.get("subtype") == wakeup_service.DROPPED_NOTE_SUBTYPE:
-            recorded.append(event["data"]["message"])
-        return await original(sid, event)
-    monkeypatch.setattr("app.core.turn_recorder.record_drained_event", record)
-    monkeypatch.setattr(handoff, "_noted_wakes", set())
-    return recorded
-
-
 def test_unknown_capabilities_are_not_read_as_an_older_worker(monkeypatch):
     """F9: no runner row (or no capabilities) is unknown, not "cannot keep"."""
     from app.network import runners

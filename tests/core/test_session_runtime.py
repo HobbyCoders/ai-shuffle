@@ -506,14 +506,6 @@ def native_scheduler():
     return turn_scheduler.on_task_terminal
 
 
-@pytest.fixture
-def monitor_worker_pool(monkeypatch):
-    from app.core import session_pool
-    from tests.core.test_task_worker_lifecycle import _FakePool
-
-    monkeypatch.setattr(session_pool, "_session_pool", _FakePool())
-
-
 async def test_main_monitor_park_preserves_recorded_intake_usage(mock_db, spawner_harness):
     from tests.shared_fixtures import seed_session
 

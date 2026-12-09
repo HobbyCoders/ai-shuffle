@@ -25,7 +25,6 @@ export interface ImageModelCapabilities {
 	editing: boolean;
 	inpainting: boolean;
 	referenceImages: boolean;
-	variations: boolean;
 	textRendering: 'none' | 'basic' | 'good' | 'excellent';
 	maxReferenceImages: number;
 }
@@ -39,7 +38,6 @@ export interface ImageModel {
 	capabilities: ImageModelCapabilities;
 	aspectRatios: string[];
 	resolutions: string[];
-	maxOutputSize: string;
 	pricePerImage: number;
 	deprecated?: boolean;
 }
@@ -62,7 +60,6 @@ export interface VideoModel {
 	description: string;
 	capabilities: VideoModelCapabilities;
 	durations: number[];
-	maxDuration: number;
 	aspectRatios: string[];
 	resolutions: string[];
 	pricePerSecond: number;
@@ -72,9 +69,6 @@ export interface VideoModel {
 // ============================================================================
 // 3D Model Types
 // ============================================================================
-
-export type Model3DArtStyle = 'realistic' | 'sculpture';
-export type Model3DTopology = 'quad' | 'triangle';
 
 export interface Model3DModelCapabilities {
 	textTo3D: boolean;
@@ -89,10 +83,7 @@ export interface Model3DModel {
 	provider: AIProvider;
 	description: string;
 	capabilities: Model3DModelCapabilities;
-	artStyles: Model3DArtStyle[];
-	topologies: Model3DTopology[];
 	outputFormats: string[];
-	maxPolycount: number;
 	pricePerModel: number;
 	deprecated?: boolean;
 }
@@ -111,9 +102,6 @@ export interface TTSVoice {
 
 export interface TTSModelCapabilities {
 	streaming: boolean;
-	ssml: boolean;
-	customVoices: boolean;
-	steerability: boolean;
 	multiSpeaker: boolean;
 	emotionControl: boolean;
 }
@@ -127,8 +115,6 @@ export interface TTSModel {
 	capabilities: TTSModelCapabilities;
 	voices: TTSVoice[];
 	outputFormats: string[];
-	speedRange: { min: number; max: number };
-	maxInputLength: number;
 	pricePerMillion: number;
 }
 
@@ -151,9 +137,7 @@ export interface STTModel {
 	provider: AIProvider;
 	description: string;
 	capabilities: STTModelCapabilities;
-	inputFormats: string[];
 	languages: string[];
-	maxFileSizeMB: number;
 	pricePerMinute: number;
 }
 

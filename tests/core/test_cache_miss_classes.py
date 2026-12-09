@@ -9,7 +9,7 @@ class and counts the classes in its context-usage report.
 
 import pytest
 
-from app.core.provider import cache_miss_classes as cmc
+from fluid.context import cache_miss_classes as cmc
 from app.core.provider.harness_adapter import HarnessAdapter
 from fluid.events import Usage
 

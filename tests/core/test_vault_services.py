@@ -661,13 +661,6 @@ def _javascript_escape(text: str) -> str:
 
 # A name for every character of ODD that HTML 5 names ("&sol;", "&plus;", "&bsol;", "&apos;").
 _NAMED = {text: f"&{name}" for name, text in sorted(html5.items(), reverse=True) if name.endswith(";")}
-_WRITE = {
-    "json": lambda text: json.dumps(text)[1:-1],
-    "php": lambda text: json.dumps(text)[1:-1].replace("/", "\\/"),  # PHP escapes the slash too
-    "percent": lambda text: quote(text, safe="/"),
-    "form": quote_plus,
-    "html": html.escape,
-}
 
 
 @pytest.mark.parametrize("spell", [

@@ -38,7 +38,6 @@ import { runUpload } from "../src/tools/upload.js";
 import { runBatch } from "../src/tools/batch.js";
 import { TOOL_MAP } from "../src/tools/index.js";
 import type { McpToolResult } from "../src/tools/result.js";
-import { WATCH_KEY } from "../src/dommutation.js";
 import { observationRootStatus } from "../src/tools/observation_scope.js";
 import { BrowserWorkspace } from "../src/workspace.js";
 import { runWait } from "../src/tools/wait.js";
@@ -420,22 +419,6 @@ rootDescribeSkipIf(!browserPath)("integration: core tools over CDP", () => {
       return match[1];
     }
     const body = (result: McpToolResult) => JSON.parse(firstText(result));
-    async function trackSamplingWaits(page: Page) {
-      // Observe the actual sampling scheduler, not CDP/runner wall-clock speed.
-      // Settle polling also uses setTimeout, but only after sampling is false.
-      await page.evaluate((key) => {
-        const w = window as unknown as Record<string, unknown>;
-        const schedule = window.setTimeout.bind(window);
-        w.sampleWaits = 0;
-        window.setTimeout = ((handler, delay, ...args) => {
-          if ((w[key] as { sampling?: boolean } | undefined)?.sampling) {
-            w.sampleWaits = Number(w.sampleWaits) + 1;
-          }
-          return schedule(handler, delay, ...args);
-        }) as typeof window.setTimeout;
-      }, WATCH_KEY);
-      return () => page.evaluate(() => (window as unknown as { sampleWaits: number }).sampleWaits);
-    }
     it.each([
       ["open", false], ["open", true], ["closed", false], ["closed", true],
     ] as const)("FOLLOWUP %s shadow slotted clipped frames (absolute: %s) stay hidden from read_text", async (mode, absolute) => {
@@ -599,16 +582,6 @@ rootDescribeSkipIf(!browserPath)("integration: core tools over CDP", () => {
       expect(await keyEvents(page, "c")).toEqual(["down c", "up c"]);
       expect(await page.inputValue("input")).toMatch(/c$/);
     });
-    // The first focus, key or click the page gets blocks it on a request the
-    // test answers, past the budget of a ref action (BLOCKED_BUDGET_MS here).
-    // Only keys whose keydown went out may be released, and the release must
-    // not wait for the page: the action reaches its cleanup while the page is
-    // still blocked, and the keyups land once it is free, ahead of the next
-    // action's keys.
-    const blockOnce = 'if(!window.blocked){window.blocked=1;const x=new XMLHttpRequest();x.open("GET","/review/hold",false);x.send();}';
-    const blockOn = (event: string) => `<script>document.querySelector("[aria-label=Entry]").addEventListener("${event}",()=>{${blockOnce}})</script>`;
-    const entry = `<input aria-label="Entry" ${keyLog}>`;
-    const combobox = `<button role="combobox" aria-label="Entry" aria-controls="choices" ${keyLog}>Choose</button><ul id="choices" role="listbox" hidden><li role="option">One</li></ul>`;
     // Key events as the document sees them, with the field each one reached.
     const docKeyLog = `<script>const log=e=>(window.keys=window.keys||[]).push(e.type.slice(3)+' '+e.key+(e.ctrlKey?' ctrl':'')+' '+(e.target.getAttribute('aria-label')||'page'));addEventListener("keydown",log,true);addEventListener("keyup",log,true)</script>`;
     it("sends a chord's keys where the page moved focus between them, as Playwright's press does", async () => {

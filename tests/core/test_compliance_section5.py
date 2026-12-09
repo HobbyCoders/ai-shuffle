@@ -51,7 +51,6 @@ HOST_OAUTH = "host-oauth-token-must-not-leak"
 CREDENTIAL_NAME = re.compile(
     r"(?:_SECRET|_TOKEN|_PASSWORD|_PASSWD|_API_KEY|_PRIVATE_KEY|_ACCESS_KEY|_CREDENTIALS)$", re.I
 )
-ANTHROPIC_CREDENTIALS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
 
 
 # ---------------------------------------------------------------------------

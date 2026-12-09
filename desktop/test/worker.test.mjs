@@ -11,12 +11,10 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
-const { resolveRuntime, buildWorkerEnv, claudeCliSetupMessage, isPortFree, fetchHealth, HEALTH_TOTAL_TIMEOUT_MS, attachTokenHash, readWorkerProcessRecord, requestBrowserHandoff, WorkerSupervisor, ATTACH_ANY_ENV, DEFAULT_PORT, PROTECTED_PORT } = require('../dist/main/worker.js');
+const { resolveRuntime, buildWorkerEnv, fetchHealth, attachTokenHash, readWorkerProcessRecord, requestBrowserHandoff, WorkerSupervisor, ATTACH_ANY_ENV} = require('../dist/main/worker.js');
 const { writePrivateFile } = require('../dist/main/private-file.js');
 const { readProcessIdentity } = require('../dist/main/process-identity.js');
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-const postgres = { host: 'db', port: 5432, user: 'u', password: 'pw', database: 'd' };
 
 async function fakeBundle(root, platform) {
 	const python = platform === 'win32' ? path.join(root, 'python', 'python.exe') : path.join(root, 'python', 'bin', 'python3');

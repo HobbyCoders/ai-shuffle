@@ -1124,17 +1124,6 @@ def test_idle_db_outage_preserves_watchdogs(monkeypatch, verdict):
     assert turn_manager._waiters == {}
 
 
-# Queued-worker waits. asyncio treats a timeout shorter than its clock step
-# (15.6 ms on Windows) as already due, so a shorter slice ends before the
-# queue observation can answer, and an unanswered observation never exempts
-# the first-frame deadline. The slice and the first-frame budget therefore
-# span several clock steps; the cap is past the budget, so only a queued
-# worker reaches it.
-_QUEUED_SLICE = 0.05
-_QUEUED_FIRST_FRAME = 0.25
-_QUEUED_WALL_CAP = 0.5
-
-
 def test_idle_db_outage_still_allows_cancellation(monkeypatch):
     from psycopg2.pool import PoolError
     from app.core import turn_manager

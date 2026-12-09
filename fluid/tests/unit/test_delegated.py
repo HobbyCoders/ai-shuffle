@@ -2292,9 +2292,6 @@ async def test_a_system_origin_steer_reaches_the_cli_in_the_notice_marker() -> N
 # ─── Harness notices never start a CLI cycle after the result (#1987) ───────
 
 
-_NOTICE = "<task-notification>worker finished</task-notification>"
-
-
 async def _until(predicate, timeout: float = 10.0) -> None:
     deadline = asyncio.get_running_loop().time() + timeout
     while not predicate():

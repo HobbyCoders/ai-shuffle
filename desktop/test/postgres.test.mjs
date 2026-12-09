@@ -8,18 +8,8 @@ const require = createRequire(import.meta.url);
 const {
 	PostgresSupervisor,
 	resolvePostgresBinaries,
-	initdbArgs,
-	pgCtlStartArgs,
-	walCompressionFor,
-	pgCtlStopArgs,
-	chooseSocketDir,
 	parsePidFile,
-	planPidFile,
-	planCluster,
-	pickPort,
-	POSTGRES_HOST,
-	POSTGRES_USER,
-	POSTGRES_DATABASE
+	pickPort
 } = require('../dist/main/postgres.js');
 
 const ROOT = '/data/postgres';
@@ -280,7 +270,6 @@ test('a live pid with matching OS and cluster identity is stopped through pg_ctl
 });
 
 for(const mismatch of ['start','executable','cluster','pid-time','missing']) test(`a responding PG port cannot authorize stopping a mismatched ${mismatch} identity`,async()=>{
- const saved=JSON.parse(identityRecord(4321));
  const {rt,execs}=fakeRuntime({files:{[IDENTITY_FILE]:identityRecord(4321),[PID_FILE]:`4321\n${mismatch==='cluster'?'/other-cluster':DATA}\n${mismatch==='pid-time'?1700000001:1700000000}\n50000\n`,[path.join(DATA,'PG_VERSION')]:'16'},alive:[4321],results:{pg_isready:{code:0}}});
  if(mismatch==='missing')await rt.remove(IDENTITY_FILE);
  const identity=await rt.processIdentity(4321);rt.processIdentity=async()=>({...identity,...(mismatch==='start'?{started:'reused-pid'}:{}),...(mismatch==='executable'?{executable:'/unrelated/program'}:{})});

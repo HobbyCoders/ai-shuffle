@@ -1,4 +1,4 @@
-import { assert, generateKeyPairSync, createHash, sign, execFileSync, fs, os, path, createRequire, vm, fileURLToPath, test, afterRename, require, SourceUpdates, RestorePointError, InstallerRequiredError, verifySourceManifest, treeDigest, requiredLauncher, startLauncher, buildEnvironment, removeSourceDirectory, extractor, repoScripts, publishedTree, LegacyUpdates, OldUpdates, A, B, C, E, KEY, fixture, installedLauncher, rollbackFixture, oldLauncherUpdate, legacyRetriedState, migratedPair, legacyFailedPair, stagedOver } from './helpers/source-updates-fixture.mjs';
+import { assert, generateKeyPairSync, sign, fs, path, vm, test, require, verifySourceManifest, A, B, C, KEY, fixture, installedLauncher, rollbackFixture, legacyRetriedState, migratedPair, legacyFailedPair} from './helpers/source-updates-fixture.mjs';
 
 test('damaged and unknown-version state is preserved and recovers using the independent database floor',async t=>{
  for(const text of ['[]','{','{"active":17}',JSON.stringify({schemaVersion:999,active:A})]){
@@ -79,7 +79,7 @@ test('release fields are validated when present and older installed manifests wi
 });
 
 test('restore journal: restore failure retains snapshot and fence; explicit Go back retries it',async t=>{
- const {f,u,db,factory,journal}=await rollbackFixture(t);
+ const {u,db,factory,journal}=await rollbackFixture(t);
  await u.prepareRollback(factory); await u.select(); await u.databaseStarting(); await u.failed();
  const restore=db.restore; db.restore=async()=>{throw Error('file locked');};
  await assert.rejects(u.recoverRollback(factory),/file locked/);
