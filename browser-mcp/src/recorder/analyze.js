@@ -20,8 +20,10 @@
 // A -> B -> A with a mark at each action is not flagged.
 //
 // recorderSource() in driver.js also splices this file (minus `export`) into
-// flight-recorder.js so the page can analyze itself. Keep it free of imports
-// and of top-level statements other than declarations.
+// flight-recorder.js when it loads, so the page can analyze itself. Edit only
+// this file: flight-recorder.js holds just the empty begin/end markers that
+// say where it goes. Keep it free of imports and of top-level statements
+// other than declarations.
 
 export const ANALYZER_VERSION = 1;
 

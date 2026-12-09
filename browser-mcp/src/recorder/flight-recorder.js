@@ -1,6 +1,5 @@
 /*
- * UI flight recorder. Dependency-free once recorderSource() in driver.js has
- * spliced analyze.js in; inject that string into any page (addInitScript,
+ * UI flight recorder. Dependency-free; inject into any page (addInitScript,
  * page.evaluate, browser_eval). Installs window.__flightRecorder:
  *
  *   start(opts)  begin recording            -> { ok, id, startedAt }
