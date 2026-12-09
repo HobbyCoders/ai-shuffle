@@ -23,7 +23,7 @@ import re
 
 import pytest
 
-from fluid.codemode import SubprocessKernel
+from fluid.codemode import SubprocessKernel, _runner
 from fluid.codemode.kernel import HostReply
 from fluid.codemode.subprocess_kernel import KernelConfig
 
@@ -447,8 +447,6 @@ async def test_cancel_during_a_host_call_does_not_leak_into_the_next_cell() -> N
 
 async def test_a_host_reply_for_another_call_is_refused_in_the_cell() -> None:
     """The child only acts on the reply to the call it made."""
-    from fluid.codemode import _runner
-
     sent: list[dict] = []
     with pytest.raises(_runner.vfs.ToolError, match="out of step"):
         _runner._do_host_call(

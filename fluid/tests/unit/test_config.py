@@ -11,6 +11,7 @@ from fluid.config.loader import (
     deep_merge,
     env_overrides,
     load_config,
+    system_config_path,
 )
 from fluid.config.model import HarnessConfig
 from fluid.engine.delegated import DelegatedLoop
@@ -343,8 +344,6 @@ def test_settings_toggles_filter_mcp_servers(tmp_path, monkeypatch) -> None:
 
 def test_system_config_path_per_platform() -> None:
     from pathlib import Path
-
-    from fluid.config.loader import system_config_path
 
     assert system_config_path("linux", {}) == Path("/etc/fluid/config.toml")
     assert system_config_path("darwin", {}) == Path("/etc/fluid/config.toml")

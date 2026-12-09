@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from fluid.store.base import SessionSearchHit
-from fluid.tools.builtins import register_builtins
+from fluid.tools.builtins import glob, register_builtins
 from fluid.tools.builtins._util import GlobSyntaxError, compile_glob
 from fluid.tools.registry import ToolCtx, ToolRegistry
 
@@ -176,8 +176,6 @@ async def test_grep_fallback_prefixed_glob_anchors_at_the_searched_root(
 
 
 async def test_glob_recursive_file_semantics_match_description(tmp_path) -> None:
-    from fluid.tools.builtins import glob
-
     (tmp_path / "src" / "nested").mkdir(parents=True)
     (tmp_path / "src" / "a.py").write_text("a")
     (tmp_path / "src" / "nested" / "b.py").write_text("b")

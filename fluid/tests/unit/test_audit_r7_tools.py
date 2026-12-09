@@ -21,14 +21,13 @@ from fluid.tools.registry import (
     ToolOutcome,
     ToolRegistry,
     ToolSpec,
+    _Entry,
 )
 
 # ─── 1. ToolSearch: select: speaks leaf names ────────────────────────────────
 
 
 def _registry() -> ToolRegistry:
-    from fluid.tools.registry import _Entry
-
     registry = ToolRegistry()
     for server, tool in (
         ("browser", "browser_navigate"),

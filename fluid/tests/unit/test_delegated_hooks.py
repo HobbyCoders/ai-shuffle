@@ -16,10 +16,14 @@ from typing import Any
 
 import pytest
 
-from fluid.engine.delegated import DelegatedLoop
+from fluid.engine.delegated import (
+    COMPACT_CONTEXT_MAX_CHARS, HOOK_CONTEXT_INLINE_CHARS, DelegatedLoop, _CompactionTxn,
+)
 from fluid.engine.delegated_proto import HookCallbackRequest, StreamJsonMapper
-from fluid.events.model import HookEvent, ToolResult, TurnComplete
-from fluid.events.ops import UserTurn
+from fluid.events.model import (
+    DelegatedDiagnostic, ErrorEvent, HookEvent, SteerDelivered, ToolResult, TurnComplete,
+)
+from fluid.events.ops import AgentMessage, UserTurn
 from fluid.hooks.bus import (
     POST_TOOL_USE,
     PRE_COMPACT,
@@ -33,9 +37,9 @@ from fluid.hooks.bus import (
 )
 from fluid.permissions.engine import PermissionEngine
 from fluid.permissions.rules import Rule
-from fluid.store.base import MemoryStore
-from fluid.tools.builtins import ledger
-from fluid.tools.registry import ToolCtx
+from fluid.store.base import MemoryStore, SessionNode
+from fluid.tools.builtins import ledger, plan, register_builtins
+from fluid.tools.registry import ToolCtx, ToolRegistry
 
 FAKE = str(Path(__file__).parent.parent / "fixtures" / "fake_claude.py")
 
@@ -238,8 +242,6 @@ async def test_post_tool_use_failure_forwards_as_an_error_result(tmp_path) -> No
 def _peer_ready(loop: DelegatedLoop, *, main_ids=("t1",)) -> StreamJsonMapper:
     """Put one admitted peer in front of the running turn's next boundary and
     return that turn's mapper (the reader's, which alone may deliver it)."""
-    from fluid.events.ops import AgentMessage
-
     loop._peer_admission_open = True
     loop._pending_peers = [AgentMessage(sender="reviewer", text="hold the merge", id="p1", wake=False)]
     loop._turn_peer_ids = {"p1"}
@@ -263,8 +265,6 @@ async def _fire_at_boundary(loop, written, event, data, mapper) -> dict:
 
 
 def _receipts(loop: DelegatedLoop) -> list:
-    from fluid.events.model import SteerDelivered
-
     return [e for e in loop.bus.log(loop.session_id) if isinstance(e, SteerDelivered)]
 
 
@@ -528,8 +528,6 @@ async def test_compact_carries_the_session_plan_once_beside_the_note(tmp_path, m
     """SessionStart opens with the current plan for every source, a compaction
     included, so the host's note has no plan section of its own (it used to,
     and the same block went back twice after every compaction)."""
-    from fluid.tools.builtins import plan
-
     loop, written = await _loop(tmp_path, hooks=HookBus(), compact_context=_note_provider())
     monkeypatch.setattr(loop, "_bridged_tool_name", lambda name: "mcp__fluid_bundled__" + name)
     loop.ctx.session_id = loop.session_id
@@ -596,8 +594,6 @@ async def test_the_note_goes_back_in_parts_small_enough_to_reach_the_model(tmp_p
     """Claude Code keeps hook context over 10,000 characters in a file and shows
     the model a 2 KB preview, so one answer stays under that, and the whole note
     stays under its cap: the end of an overlong one is cut and says so."""
-    from fluid.engine.delegated import COMPACT_CONTEXT_MAX_CHARS, HOOK_CONTEXT_INLINE_CHARS
-
     assert HOOK_CONTEXT_INLINE_CHARS < 10_000
     loop, written = await _loop(
         tmp_path, hooks=HookBus(), compact_context=_note_provider("x" * 100_000),
@@ -617,8 +613,6 @@ async def test_the_note_goes_back_in_parts_small_enough_to_reach_the_model(tmp_p
 
 
 def _restorations(loop: DelegatedLoop) -> list:
-    from fluid.events.model import DelegatedDiagnostic
-
     return [e for e in loop.bus.log(loop.session_id)
             if isinstance(e, DelegatedDiagnostic) and e.kind == "compaction_restoration"]
 
@@ -630,8 +624,6 @@ def _boundary(loop: DelegatedLoop) -> None:
 async def test_a_cut_note_is_not_credited_as_restored(tmp_path) -> None:
     """#755: a note that went out only in part leaves the put-back pending, and
     the next turn's tail sends what is missing, without repeating what went."""
-    from fluid.engine.delegated import COMPACT_CONTEXT_MAX_CHARS, HOOK_CONTEXT_INLINE_CHARS
-
     size = COMPACT_CONTEXT_MAX_CHARS + 1
     note = "".join(f"line {i:06d}\n" for i in range(size // 12 + 1))[:size]
     loop, written = await _loop(tmp_path, hooks=HookBus(), compact_context=_note_provider(note))
@@ -677,7 +669,6 @@ def _search_nodes(call: str, names: tuple[str, ...], n: int, parent: str | None 
     """A ToolSearch call and its result the way the delegated leg stores them:
     Claude Code's tool_reference blocks flattened to JSON text."""
     from fluid.messages import Message, Text, ToolResultBlock, ToolUseBlock
-    from fluid.store.base import SessionNode
 
     refs = "".join(json.dumps({"type": "tool_reference", "tool_name": name}) for name in names)
     parent = parent if parent is not None else (f"r{n - 1}" if n > 1 else None)
@@ -696,8 +687,6 @@ async def test_compaction_names_the_deferred_tools_it_unloaded(tmp_path) -> None
     with its handle no longer loads anything (CLI 2.1.335): the put-back names
     every deferred tool loaded since the previous Fluid answer, and the one call
     that loads them again. Tools the bridge always loads are not named."""
-    from fluid.engine.delegated import _CompactionTxn
-
     def answer(cid: str) -> _CompactionTxn:
         return _CompactionTxn(
             compaction_id=cid, handles=("u1",), checkpoint=None,
@@ -736,9 +725,7 @@ async def test_the_tools_note_goes_out_ahead_of_a_long_brief(tmp_path) -> None:
     """A brief longer than one hook answer is cut into parts; the short tools
     note of the same rank must still reach the first one, or Claude's first
     request after the compaction has neither the schema nor the reload query."""
-    from fluid.engine.delegated import HOOK_CONTEXT_INLINE_CHARS, _CompactionTxn
     from fluid.messages import Message, Text
-    from fluid.store.base import SessionNode
 
     loop, written = await _loop(tmp_path, hooks=HookBus(), bridge_deferred=lambda name: True)
     brief = "".join(f"brief line {i:05d}\n" for i in range(800))  # ~13k, over one answer
@@ -786,7 +773,6 @@ async def test_sections_go_back_by_priority_and_only_whole_ones_are_credited(tmp
     """The host's sections claim the note by priority, keep their order in it,
     and a section calls back only when the last of it went out."""
     from fluid.engine.compact_restore import RestorationSection
-    from fluid.engine.delegated import COMPACT_CONTEXT_MAX_CHARS, HOOK_CONTEXT_INLINE_CHARS
 
     delivered: list[str] = []
     big = "m" * COMPACT_CONTEXT_MAX_CHARS
@@ -833,8 +819,6 @@ def _tool(tool_use_id: str = "t1") -> dict:
 async def test_a_long_turn_gets_the_rest_of_the_note_at_its_next_tool_results(tmp_path) -> None:
     """A subagent can work one turn for hours: the rest of the note goes out at
     its main thread's tool results, a part each, and then nothing more."""
-    from fluid.engine.delegated import HOOK_CONTEXT_INLINE_CHARS
-
     note = "\n".join(f"line {i:05d}" for i in range(1_800))
     loop, written = await _loop(tmp_path, hooks=HookBus(), compact_context=_note_provider(note))
     mapper = _peer_ready(loop, main_ids=("t1", "t2", "t3", "t4"))
@@ -868,8 +852,6 @@ async def test_a_long_turn_gets_the_rest_of_the_note_at_its_next_tool_results(tm
 
 async def test_one_message_over_the_limit_is_still_delivered(tmp_path) -> None:
     """Holding it would lose it; the model gets the preview and the file path."""
-    from fluid.events.ops import AgentMessage
-
     loop, written = await _loop(tmp_path)
     mapper = _peer_ready(loop)
     loop._pending_peers = [AgentMessage(sender="reviewer", text="y" * 20_000, id="p1", wake=False)]
@@ -882,7 +864,6 @@ async def test_a_delivered_message_is_repeated_only_when_the_answer_dropped_it(t
     """#996: on the Fluid path only what the answer no longer shows comes back,
     so a compaction that kept it adds nothing."""
     from fluid.context.compaction import INSTRUCTIONS_LEAD
-    from fluid.engine.delegated import _CompactionTxn
     from fluid.messages.content import SteerDelivery
 
     loop, _ = await _loop(tmp_path, hooks=HookBus())
@@ -1064,8 +1045,6 @@ async def test_a_refused_initialize_fails_closed_when_a_deny_policy_rides_it(
 ) -> None:
     """A deny policy fails closed. Otherwise refusal costs the hooks, as
     before, not the session; it does not diagnose the separate output guard."""
-    from fluid.events.model import ErrorEvent
-
     loop = DelegatedLoop(
         store=MemoryStore(), model="claude-fake", claude_cmd=[sys.executable, FAKE],
         env={"FAKE_CLAUDE_SCENARIO": "u", "FAKE_CLAUDE_REFUSE_INITIALIZE": "1"},
@@ -1097,9 +1076,6 @@ async def test_a_refused_initialize_fails_closed_when_a_deny_policy_rides_it(
 async def test_the_ledger_reminder_names_the_bridged_ledger_tool(tmp_path) -> None:
     """When the bundled bridge serves the Ledger tool, the reminder names it
     the way the CLI's model calls it."""
-    from fluid.tools.builtins import register_builtins
-    from fluid.tools.registry import ToolRegistry
-
     registry = ToolRegistry()
     register_builtins(registry)
     loop, written = await _loop(tmp_path, hooks=HookBus(), registry=registry)
@@ -1213,7 +1189,6 @@ async def test_a_turn_tail_that_was_not_written_goes_out_with_the_next_turn(tmp_
     """A real turn through the CLI's stdin: the tail counts when its frame is
     written, and a turn that could not write it leaves it owed."""
     from fluid.engine.compact_restore import RestorationSection
-    from fluid.engine.delegated import HOOK_CONTEXT_INLINE_CHARS
 
     delivered: list[str] = []
     long = "\n".join(f"line {i:05d}" for i in range(1_400))
@@ -1271,10 +1246,8 @@ async def test_the_same_words_delivered_again_are_an_instruction_of_their_own(tm
     last, so all three come back in order, however they reached the agent."""
     import re
 
-    from fluid.engine.delegated import _CompactionTxn
     from fluid.messages import Message, ToolResultBlock
     from fluid.messages.content import SteerDelivery
-    from fluid.store.base import SessionNode
 
     said = ["Do not deploy", "You may deploy now", "Do not deploy"]
     words = re.compile("|".join(said[:2]))
@@ -1312,9 +1285,6 @@ async def test_the_same_words_delivered_again_are_an_instruction_of_their_own(tm
 async def test_peers_are_budgeted_against_the_whole_hook_answer(tmp_path) -> None:
     """What the hook said counts, and the separators too: over the CLI's limit the
     model reads a preview, so the peer waits for a boundary where it fits."""
-    from fluid.engine.delegated import HOOK_CONTEXT_INLINE_CHARS
-    from fluid.events.ops import AgentMessage
-
     hook_said = "h" * 5_000
     rec = _Recorder({POST_TOOL_USE: HookDecision(additional_context=hook_said)})
     loop, written = await _loop(tmp_path, hooks=rec.bus)
@@ -1356,8 +1326,6 @@ async def test_a_session_start_note_of_emoji_is_not_credited_past_the_cli_limit(
     """6,008 Python characters are 12,008 to Claude Code's ``e.length <= 10000``: it
     would save them to a file and show a preview, so they go out in parts, and the
     note is complete only when the last part did."""
-    from fluid.engine.delegated import HOOK_CONTEXT_INLINE_CHARS
-
     note = _EMOJI * 6_000 + "TAIL-END"
     loop, written = await _loop(tmp_path, hooks=HookBus(), compact_context=_note_provider(note))
     output = await _fire_main_compact(loop, written)
@@ -1380,9 +1348,6 @@ async def test_a_session_start_note_of_emoji_is_not_credited_past_the_cli_limit(
 async def test_post_tool_use_budgets_peers_and_existing_context_in_those_units(tmp_path) -> None:
     """Two messages of 3,000 emoji look like 6,000 characters and are 12,000 to the
     CLI. The second waits for the next result, and existing context counts."""
-    from fluid.engine.delegated import HOOK_CONTEXT_INLINE_CHARS
-    from fluid.events.ops import AgentMessage
-
     loop, written = await _loop(tmp_path)
     mapper = _peer_ready(loop, main_ids=("t1", "t2"))
     loop._pending_peers = [

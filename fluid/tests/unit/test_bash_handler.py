@@ -14,6 +14,7 @@ from fluid.tools.builtins.bash import (
     MAX_CAPTURE_BYTES,
     MAX_TIMEOUT_S,
     MIN_TIMEOUT_S,
+    _read_capped,
     clamp_timeout,
 )
 from fluid.tools.builtins.bash import handler as bash_handler
@@ -38,8 +39,6 @@ async def test_runaway_output_is_capped_while_streaming() -> None:
     # tail and says how much fell out in between, without ever holding more
     # than the cap.
     import asyncio
-
-    from fluid.tools.builtins.bash import _read_capped
 
     reader = asyncio.StreamReader()
     total = MAX_CAPTURE_BYTES * 4

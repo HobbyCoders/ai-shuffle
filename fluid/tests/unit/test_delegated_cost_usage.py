@@ -20,11 +20,11 @@ from typing import Any, Awaitable, Callable
 import pytest
 
 from fluid.engine.delegated import DelegatedLoop
-from fluid.events import ErrorEvent, TextDelta, TurnComplete, UserTurn
+from fluid.events import ErrorEvent, TextDelta, TurnComplete, Usage, UserTurn
 from fluid.events.model import Interrupted
 from fluid.events.ops import Interrupt
 from fluid.providers.pricing import estimate_cost
-from fluid.store.base import MemoryStore
+from fluid.store.base import MemoryStore, SessionNode
 
 FAKE = Path(__file__).parent.parent / "fixtures" / "fake_claude_script.py"
 TURN_BUDGET = 20.0
@@ -282,9 +282,7 @@ def _held_reader(tail: Callable[[], Awaitable[bytes]]):
     from types import SimpleNamespace
 
     from fluid.engine.delegated_proto import StreamJsonMapper
-    from fluid.events import Usage
     from fluid.messages import Message, Text
-    from fluid.store.base import SessionNode
 
     store = MemoryStore()
     loop = DelegatedLoop(store=store, model="claude-fake", claude_cmd=[sys.executable, str(FAKE)])

@@ -27,13 +27,13 @@ from pathlib import Path
 
 import pytest
 from fluid.codemode import SubprocessKernel
-from fluid.codemode.kernel import HostReply
+from fluid.codemode.kernel import HostReply, current_host_call_salvage
 from fluid.codemode.session import CodeModeSession
 from fluid.codemode.subprocess_kernel import KernelConfig
-from fluid.events import ToolResult
-from fluid.hooks.bus import HookBus
+from fluid.events import ToolResult, UserTurn
+from fluid.hooks.bus import POST_TOOL_USE, HookBus
 from fluid.permissions.engine import PermissionEngine
-from fluid.tools.builtins import bash
+from fluid.tools.builtins import bash, read
 from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec, current_call_time_left
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="SIGINT interrupt is POSIX-only")
@@ -234,7 +234,6 @@ async def test_the_native_loop_hands_the_model_what_timed_out_calls_printed(tmp_
     and a cell that prints then hangs: each next model request carries the
     text printed before the timeout, said to be partial."""
     from fluid.engine.native import NativeLoop
-    from fluid.events import UserTurn
     from fluid.store.base import MemoryStore
 
     hang = _py("print('BASH-SAID-THIS', flush=True); import time; time.sleep(60)")
@@ -281,8 +280,6 @@ async def test_the_native_loop_hands_the_model_what_timed_out_calls_printed(tmp_
 
 
 async def test_a_filed_reply_survives_the_ceiling_but_not_a_turn_cancel() -> None:
-    from fluid.codemode.kernel import current_host_call_salvage
-
     kernel = SubprocessKernel(KernelConfig())
 
     async def files_then_hangs(name: str, kwargs: dict) -> HostReply:
@@ -306,8 +303,6 @@ async def test_a_filed_reply_survives_the_ceiling_but_not_a_turn_cancel() -> Non
 
 
 async def test_an_unbounded_inner_call_cannot_file_into_the_outer_slot() -> None:
-    from fluid.codemode.kernel import current_host_call_salvage
-
     kernel = SubprocessKernel(KernelConfig())
     seen: list = []
 
@@ -335,9 +330,6 @@ async def test_a_salvaged_reply_keeps_its_images(tmp_path, hook_delay) -> None:
     """A salvaged reply is finished like a normal one: the real Read's image
     reaches the cell outcome and the ToolResult event, with or without the
     ceiling expiring inside a slow PostToolUse hook."""
-    from fluid.hooks.bus import POST_TOOL_USE
-    from fluid.tools.builtins import read
-
     (tmp_path / "pixel.gif").write_bytes(_GIF)
 
     async def slow_hook(event: str, payload: dict):

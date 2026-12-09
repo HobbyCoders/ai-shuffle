@@ -21,7 +21,7 @@ import pytest
 
 from fluid.context.peer import peer_open
 from fluid.engine.delegated import DelegatedLoop
-from fluid.events.model import ErrorEvent, SteerDelivered
+from fluid.events.model import ErrorEvent, HookEvent, SteerDelivered
 from fluid.events.ops import AgentMessage, Steer, UserTurn
 from fluid.hooks.bus import HookBus, HookDecision, POST_TOOL_USE
 from fluid.store.base import MemoryStore
@@ -230,7 +230,6 @@ async def test_guard_load_failure_warns_but_keeps_a_supported_cli_running(
     import logging
     import shutil
     from fluid.engine.delegated_guard_policy import UNGUARDED_WARNING
-    from fluid.events.model import HookEvent
 
     source = tmp_path / "broken-guard"
     shutil.copytree(delegated_mod.TOOL_OUTPUT_GUARD_SOURCE, source)

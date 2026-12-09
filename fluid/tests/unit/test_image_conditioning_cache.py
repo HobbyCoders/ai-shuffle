@@ -10,7 +10,7 @@ import pytest
 from PIL import Image as PILImage
 
 from fluid.messages import Image, Message, Text, ToolResultBlock, ToolUseBlock
-from fluid.providers.base import ProviderRequest
+from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.providers.openai_responses.serialize import build_request_body
 from fluid.tools import images
 
@@ -126,7 +126,6 @@ async def test_provider_stream_encodes_off_loop(provider, budget, monkeypatch, s
 
 async def test_native_fingerprint_and_tool_ingest_encode_off_loop(screenshot, encoder_threads, monkeypatch):
     from fluid.engine.native import NativeLoop
-    from fluid.providers.base import ProviderCaps, StreamChunk
     from fluid.store.base import MemoryStore
     from fluid.tools.registry import ToolImage, ToolOutcome
 
@@ -162,7 +161,6 @@ async def test_real_read_tool_produces_conditioned_history_off_loop(tmp_path, sc
     from fluid.engine.native import NativeLoop
     from fluid.events import ToolResult, UserTurn
     from fluid.permissions.engine import PermissionEngine
-    from fluid.providers.base import ProviderCaps, StreamChunk
     from fluid.store.base import MemoryStore
     from fluid.tools.builtins import register_builtins
     from fluid.tools.registry import ToolCtx, ToolRegistry

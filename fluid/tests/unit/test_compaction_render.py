@@ -24,13 +24,13 @@ from fluid.context.compaction import (
     render_span_digest,
     split_spans,
 )
-from fluid.context.peer import PEER_OPEN_PREFIX
+from fluid.context.peer import PEER_OPEN_PREFIX, format_peer_message
 from fluid.context.recall import expand_ref
 from fluid.context.steer_render import CURRENT_RENDER_VERSION, RENDER_VERSION_V2, render_steers
 from fluid.context.trim import TrimConfig
-from fluid.events import ContextCompaction
+from fluid.events import ContextCompaction, ErrorEvent, Usage, UserTurn
 from fluid.events.model import event_from_dict, event_to_dict
-from fluid.messages import Message, Text, ToolResultBlock, ToolUseBlock
+from fluid.messages import Image, Message, Text, ToolResultBlock, ToolUseBlock
 from fluid.messages.content import SteerDelivery
 from fluid.store.base import SessionNode
 
@@ -251,7 +251,6 @@ def test_v1_decisions_resume_byte_identical_under_a_v2_compactor() -> None:
 def test_v3_persisted_decisions_resume_byte_identical_under_v4() -> None:
     """A real v3 trim + digest row replays without adding v4 owner dates."""
     import hashlib
-    import json
 
     nodes = [*_turn(0, [_system()]), *_turn(1, [_system()]), *_turn(2, [])]
     old = Compactor(config=CompactionConfig(
@@ -324,8 +323,6 @@ def _pair(t: int, user_text: str) -> list[SessionNode]:
 
 
 def _wake_texts(size: int) -> list[str]:
-    from fluid.context.peer import format_peer_message
-
     body = "worker report line with numbers 12345 " * (size // 38)
     return [
         # fluid's own unpark wake: one reminder block.
@@ -711,8 +708,6 @@ def test_intake_preview_skips_notification_headers() -> None:
 
 
 def _seen_image_nodes() -> list[SessionNode]:
-    from fluid.messages import Image
-
     return [
         _node("node_i0", "user", [Text("look at this"),
                                   Image(media_type="image/png", data="a" * 20_000)]),
@@ -750,8 +745,6 @@ def test_payload_rejection_consumes_seen_images_once() -> None:
 
 async def test_engine_retries_a_payload_rejection_once(tmp_path) -> None:
     from fluid.engine.native import NativeLoop
-    from fluid.events import ErrorEvent, Usage, UserTurn
-    from fluid.messages import Image
     from fluid.providers.base import ProviderCaps, StreamChunk
     from fluid.store.base import MemoryStore
 
@@ -837,8 +830,6 @@ def _told(t: int, text: str) -> list[SessionNode]:
 
 
 def _peer_wake(t: int, text: str) -> list[SessionNode]:
-    from fluid.context.peer import format_peer_message
-
     return _pair(t, format_peer_message("lead", text).strip())
 
 

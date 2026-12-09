@@ -15,7 +15,7 @@ from fluid.messages import (
     ToolUseBlock,
 )
 from fluid.providers import _chat_completions
-from fluid.providers._retry import RetryPolicy
+from fluid.providers._retry import RETRIABLE_STATUSES, RetryPolicy, is_retriable_status
 from fluid.providers._sse import sse_events
 from fluid.providers.base import ProviderRequest, StreamChunk
 from fluid.providers.openrouter.client import OpenRouterClient
@@ -445,8 +445,6 @@ async def test_in_stream_auth_error_stays_fatal() -> None:
 
 
 def test_cloudflare_edge_statuses_are_retriable() -> None:
-    from fluid.providers._retry import RETRIABLE_STATUSES, is_retriable_status
-
     assert {520, 521, 522, 523, 524} <= RETRIABLE_STATUSES
     assert is_retriable_status(504)  # a gateway timeout, like 524 (R10-25)
     assert is_retriable_status(520) and is_retriable_status("429")

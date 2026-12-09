@@ -23,7 +23,7 @@ from fluid.codemode.continual import (
     min_pass_interval,
     paced_call_allowance,
 )
-from fluid.codemode.skills import JOURNAL_LOSS_FILE, read_journal_loss
+from fluid.codemode.skills import JOURNAL_LOSS_FILE, _merge_loss, read_journal_loss
 
 from .test_learner_coverage import (
     DAY,
@@ -507,7 +507,6 @@ def test_a_reset_seen_only_in_the_kind_split_blocks_the_harmless_verdict(tmp_pat
 
 
 def test_the_record_generation_survives_merges_in_any_order():
-    from fluid.codemode.skills import _merge_loss
     older = {"first_at": 10.0, "generation": "c" * 32, "skipped_busy": 1}
     record = _merge_loss({}, {"first_at": 20.0, "generation": "d" * 32,
                               "dropped_unsynthesized": 5, "dropped_low_value": 5})

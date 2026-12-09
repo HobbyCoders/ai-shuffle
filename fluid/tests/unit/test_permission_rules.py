@@ -7,7 +7,7 @@ import os
 
 import pytest
 
-from fluid.permissions.rules import Rule, evaluate_rules
+from fluid.permissions.rules import Rule, _opened_path, evaluate_rules
 from fluid.tools.builtins.bash_risk import simple_commands
 
 
@@ -279,7 +279,6 @@ def test_opened_path_agrees_with_the_tool_resolver(tmp_path, monkeypatch) -> Non
     """``_opened_path`` must name the file ``_util.resolve`` hands the tool."""
     from types import SimpleNamespace
 
-    from fluid.permissions.rules import _opened_path
     from fluid.tools.builtins._util import resolve
 
     real = tmp_path / "real"

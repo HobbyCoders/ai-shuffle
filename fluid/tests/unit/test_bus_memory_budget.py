@@ -3,7 +3,7 @@ import asyncio
 import contextlib
 
 from fluid.events.bus import EventBus
-from fluid.events.model import ToolResult
+from fluid.events.model import ToolResult, TurnComplete
 
 
 async def test_byte_eviction_replays_gap_from_durable_source(tmp_path):
@@ -51,7 +51,6 @@ async def test_oversize_event_still_delivered_live():
 
 async def test_delegated_emit_byte_bounds_active_ring_and_replays_every_event(tmp_path):
     from fluid.engine.delegated import DelegatedLoop
-    from fluid.events.model import TurnComplete
     from fluid.store.jsonl import JsonlStore
 
     store = JsonlStore(tmp_path)

@@ -16,6 +16,8 @@ from fluid.context.instructions import (
     nested_instructions,
     parse_frontmatter,
     render_command,
+    render_command_blocks,
+    skill_search_roots,
     split_command_args,
 )
 
@@ -39,7 +41,6 @@ def _set_home(monkeypatch, home) -> None:
 
 def test_home_fluid_is_global_without_removing_home_project_files(tmp_path, monkeypatch) -> None:
     from fluid.context.agents import discover_agents
-    from fluid.context.instructions import skill_search_roots
 
     home = tmp_path / "home"
     cwd = home / "projects" / "foo"
@@ -97,7 +98,6 @@ def test_home_fluid_is_global_without_removing_home_project_files(tmp_path, monk
 
 def test_global_paths_are_deduped_through_project_symlinks(tmp_path, monkeypatch, requires_symlinks) -> None:
     from fluid.context.agents import discover_agents
-    from fluid.context.instructions import skill_search_roots
 
     home = tmp_path / "home"
     global_dir = home / ".fluid"
@@ -125,7 +125,6 @@ def test_global_paths_are_deduped_through_project_symlinks(tmp_path, monkeypatch
 
 def test_discovery_without_resolvable_home(tmp_path, monkeypatch) -> None:
     from fluid.context.agents import discover_agents
-    from fluid.context.instructions import skill_search_roots
 
     def unavailable(cls):
         raise RuntimeError("No home for this account")
@@ -475,8 +474,6 @@ def test_render_command_file_references(tmp_path) -> None:
 def test_render_command_blocks_separates_file_dumps(tmp_path) -> None:
     """Each @file dump is its own block, so an oversize one can be intake-
     stubbed by the compaction view without hiding the instruction text."""
-    from fluid.context.instructions import render_command_blocks
-
     (tmp_path / "a.md").write_text("alpha body", encoding="utf-8")
     (tmp_path / "b.md").write_text("beta body", encoding="utf-8")
     blocks = render_command_blocks("Review @a.md and @b.md", "", cwd=tmp_path)

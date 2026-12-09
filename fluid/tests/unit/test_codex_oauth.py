@@ -467,8 +467,6 @@ def test_chatgpt_provider_builds_a_codex_client_on_the_login(tmp_path, monkeypat
 
 
 async def test_device_login_saves_the_bundle_and_prints_no_token(tmp_path, monkeypatch) -> None:
-    import io
-
     from fluid.cli import __main__ as cli
 
     access = _far_future_access()

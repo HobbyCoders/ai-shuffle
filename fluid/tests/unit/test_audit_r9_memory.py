@@ -21,7 +21,7 @@ from fluid.codemode import SkillStore, Synthesizer
 from fluid.codemode import continual as continual_mod
 from fluid.codemode import skills as skills_mod
 from fluid.codemode.journal import ToolJournal
-from fluid.providers.base import StreamChunk
+from fluid.providers.base import ProviderCaps, StreamChunk
 from fluid.tools.builtins import recall as recall_mod
 from fluid.tools.registry import ToolCtx
 
@@ -272,7 +272,6 @@ async def test_runtime_facts_block_is_not_resent_by_a_resumed_engine(tmp_path) -
     from fluid.context.compiler import CompiledPrompt, PromptSection
     from fluid.engine.native import NativeLoop
     from fluid.events import UserTurn
-    from fluid.providers.base import ProviderCaps, StreamChunk
     from fluid.store.base import MemoryStore
 
     class _Provider:

@@ -28,8 +28,10 @@ from fluid.permissions.rules import Rule
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import MemoryStore
 from fluid.tools.builtins import register_builtins
-from fluid.tools.builtins.bash import SPEC as BASH_SPEC
-from fluid.tools.builtins.bash_risk import classify, is_read_only
+from fluid.tools.builtins.bash import SPEC as BASH_SPEC, SPEC as bash_spec
+from fluid.tools.builtins.bash_risk import (
+    classify, is_read_only, program_names, scope_labels, simple_commands,
+)
 from fluid.tools.registry import ToolCtx, ToolRegistry
 
 
@@ -651,8 +653,6 @@ async def test_doom_loop_forced_prompt_carries_reason(tmp_path) -> None:
 
 
 def test_program_names_collects_every_program() -> None:
-    from fluid.tools.builtins.bash_risk import program_names
-
     assert program_names("cat a | grep b && ls") == frozenset({"cat", "grep", "ls"})
     assert program_names('"C:\\Program Files\\Git\\bin\\git.exe" status') == frozenset({"git"})
     assert program_names("FOO=1 git log") == frozenset({"git"})
@@ -661,9 +661,6 @@ def test_program_names_collects_every_program() -> None:
 
 
 def test_allow_always_on_bash_covers_same_programs_only() -> None:
-    from fluid.permissions.engine import PermissionEngine
-    from fluid.tools.builtins.bash import SPEC as bash_spec
-
     engine = PermissionEngine("on_write")
     push = {"command": "git push origin main"}
     assert engine.decide(bash_spec, push).decision == "ask"
@@ -681,9 +678,6 @@ def test_a_later_scoped_allow_never_narrows_an_unscoped_one() -> None:
     """Once a session allow covers every Bash call, a later scoped
     ``allow_always`` must leave it covering every call (not crash on the
     ``None`` marker, not shrink it to the new programs)."""
-    from fluid.permissions.engine import PermissionEngine
-    from fluid.tools.builtins.bash import SPEC as bash_spec
-
     engine = PermissionEngine("on_write")
     engine.allow_always(bash_spec.name, None)
     engine.allow_always(bash_spec.name, bash_spec.scope_of({"command": "git status"}))
@@ -695,8 +689,6 @@ def test_a_later_scoped_allow_never_narrows_an_unscoped_one() -> None:
 
 
 def test_scope_labels_name_the_wrapped_program() -> None:
-    from fluid.tools.builtins.bash_risk import scope_labels
-
     assert scope_labels("sudo apt list") == frozenset({"sudo apt"})
     assert scope_labels("sudo rm -rf /") == frozenset({"sudo rm"})
     assert scope_labels("env FOO=1 make test") == frozenset({"env make test"})
@@ -719,8 +711,6 @@ def test_scope_labels_name_the_wrapped_program() -> None:
 
 
 def test_scope_labels_refuse_wrappers_with_options() -> None:
-    from fluid.tools.builtins.bash_risk import scope_labels
-
     # Which token is the wrapped program is not knowable from the text.
     assert scope_labels("sudo -u root rm -rf /") is None
     assert scope_labels("echo $(rm x)") is None
@@ -743,10 +733,6 @@ def test_a_program_named_by_path_is_never_remembered(command: str) -> None:
     other and from whatever ``git`` resolves to, at any depth of wrapping:
     their "Always allow" stays one-shot, and a bare ``git`` approval does not
     cover them."""
-    from fluid.permissions.engine import PermissionEngine
-    from fluid.tools.builtins.bash import SPEC as bash_spec
-    from fluid.tools.builtins.bash_risk import scope_labels
-
     assert scope_labels(command) is None
     engine = PermissionEngine("on_write")
     for bare in ("git push", "sudo git push", "env git push", "timeout 5 git push", "xargs git push"):
@@ -1078,8 +1064,6 @@ def test_an_approval_does_not_cover_a_program_the_shell_fills_in(command: str) -
     """After "Always allow" on ``timeout 5 git status`` the label was
     ``timeout git``, and ``timeout $T git status`` had the same label while
     ``$T`` could hold a duration and another program."""
-    from fluid.tools.builtins.bash_risk import program_names, scope_labels, simple_commands
-
     assert scope_labels(command) is None
     assert simple_commands(command, for_allow=True) is None
     if command.split()[0] not in ("timeout", "sudo", "npm", "env", "make"):
@@ -1101,8 +1085,6 @@ def test_an_approval_does_not_cover_a_program_the_shell_fills_in(command: str) -
 
 
 def test_expansion_after_the_program_keeps_its_approval() -> None:
-    from fluid.tools.builtins.bash_risk import scope_labels, simple_commands
-
     assert scope_labels('git commit -m "$MSG"') == frozenset({"git"})
     assert scope_labels("npm run build -- $ARGS") == frozenset({"npm run"})
     assert scope_labels("FOO=$BAR npm test") == frozenset({"npm test"})
@@ -1119,8 +1101,6 @@ def test_a_hash_inside_a_word_does_not_hide_the_next_command_from_rules() -> Non
     """``ls a#; rm -rf x`` runs ``rm``. The lexer read ``#; rm -rf x`` as a
     comment, so an allow rule for ``ls`` and an "Always allow" on ``ls`` both
     covered it."""
-    from fluid.tools.builtins.bash_risk import scope_labels, simple_commands
-
     command = "ls a#; rm -rf x"
     assert simple_commands(command) == ["ls a#", "rm -rf x"]
     assert scope_labels(command) == frozenset({"ls", "rm"})
@@ -1158,7 +1138,6 @@ def test_nothing_is_read_only_or_approved_ahead_under_cmd_exe(
     reader holds there: every command asks, an approval covers that one call,
     and no allow rule matches. Deny and ask rules still apply."""
     from fluid.tools import shell
-    from fluid.tools.builtins.bash_risk import program_names, scope_labels, simple_commands
 
     cmd = shell.ShellInfo(name="cmd", path="cmd.exe", argv_prefix=("cmd.exe", "/d", "/s", "/c"))
     monkeypatch.setattr(shell, "resolve_shell", lambda: cmd)

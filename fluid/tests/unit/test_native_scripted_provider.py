@@ -33,10 +33,10 @@ from fluid.events import (
     UserTurn,
 )
 from fluid.events.model import CacheMissAlert, Interrupted, ProviderRetry, TurnStarted
-from fluid.events.ops import Interrupt
+from fluid.events.ops import Interrupt, Resume
 from fluid.messages import Message, Text, ToolResultBlock, ToolUseBlock
 from fluid.permissions.engine import PermissionEngine
-from fluid.providers._retry import RetryPolicy, is_usage_limit_text
+from fluid.providers._retry import RetryPolicy, is_usage_limit_text, usage_limit_evidence
 from fluid.providers.anthropic.client import AnthropicClient
 from fluid.providers.base import ProviderRequest
 from fluid.providers.local.client import LocalClient
@@ -223,7 +223,6 @@ async def test_oversized_read_and_persisted_resume(
     import base64
     import io
     from PIL import Image as PILImage
-    from fluid.events.ops import Resume
     from fluid.messages import Image
     from fluid.store.jsonl import JsonlStore
     from fluid.tools.builtins import register_builtins
@@ -1310,8 +1309,6 @@ async def test_a_finish_reason_of_error_without_an_error_object_is_still_an_erro
 
 
 async def _resume(run: Harness) -> list:
-    from fluid.events.ops import Resume
-
     before = len(run.loop.bus.log(run.loop.session_id))
     await run.loop.submit(Resume())
     await asyncio.wait_for(run.loop.wait_turn(), TURN_BUDGET)
@@ -1487,8 +1484,6 @@ async def test_a_refusal_carries_its_usage_limit_verdict_and_its_wait(
     (503, {"error": {"code": "usage_limit_reached"}}, False),
 ])
 def test_only_structured_fields_type_a_usage_limit(status, body, expected):
-    from fluid.providers._retry import usage_limit_evidence
-
     assert usage_limit_evidence(status, body) is expected
 
 

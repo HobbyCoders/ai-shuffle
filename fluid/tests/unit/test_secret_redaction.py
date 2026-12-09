@@ -9,7 +9,7 @@ from fluid.codemode.continual import Synthesizer
 from fluid.codemode.journal import ToolJournal
 from fluid.codemode.skills import SkillStore
 from fluid.config.model import HarnessConfig
-from fluid.context.screening import redact_secrets, redact_text
+from fluid.context.screening import clip_redacted, redact_secrets, redact_text
 from fluid.providers._chat_completions import ChatCompletionsNormalizer, stream_chat_completions
 from fluid.providers._retry import RetryPolicy
 from fluid.providers.openai_responses import codex_oauth
@@ -388,8 +388,6 @@ def test_escaped_quotes_and_query_parameters():
 def test_large_token_is_redacted_before_the_preview_is_cut(tmp_path):
     """S2: a 6 KiB token keeps its closing quote because the whole text is
     redacted first; past the redaction limit an open value fails closed."""
-    from fluid.context.screening import clip_redacted
-
     token = ("tok3nAbCdEfGh" * 600)[:6144]
     body = json.dumps({"access_token": token, "token_type": "bearer", "expires_in": 3600})
     assert token[:16] not in clip_redacted(body, 200)

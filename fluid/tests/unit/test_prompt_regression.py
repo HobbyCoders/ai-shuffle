@@ -11,10 +11,14 @@ from __future__ import annotations
 
 import re
 
-from fluid.cli.prompt import BUILTIN_TOOL_NAMES, PromptProfile, compose_base_prompt, mentioned_tool_names
+from fluid.cli.prompt import (
+    BUILTIN_TOOL_NAMES, CODE_MODE_TOOL_NAMES, DELEGATED_TOOL_PREFIX, NATIVE_ONLY_TOOL_NAMES,
+    TOOL_CAPABILITIES, PromptProfile, code_mode_addendum, compose_base_prompt,
+    compose_code_mode_addendum, mentioned_tool_names, mounted_builtin_tools,
+)
 from fluid.config.loader import BUILTIN_DEFAULTS, deep_merge
 from fluid.config.model import HarnessConfig
-from fluid.tools.builtins import register_builtins
+from fluid.tools.builtins import _DESCRIBERS, refine_builtin_descriptions, register_builtins
 from fluid.tools.registry import ToolRegistry
 
 
@@ -46,8 +50,6 @@ def test_gated_descriptions_never_leak_absent_tools() -> None:
     # The description refinement pass mirrors the base prompt's invariant:
     # a tool's description may reference another tool only when that tool is
     # in the session's permitted surface.
-    from fluid.tools.builtins import _DESCRIBERS, refine_builtin_descriptions
-
     surfaces = [
         frozenset({"Read"}),
         frozenset({"Bash"}),
@@ -134,8 +136,6 @@ def test_delegation_limits_read_as_ceilings_not_targets() -> None:
 def test_code_mode_addendum_never_leaks_absent_tools() -> None:
     """The addendum names concrete tools now, so it is gated like every other
     prompt section — a name only appears when the session can call it."""
-    from fluid.cli.prompt import CODE_MODE_TOOL_NAMES, compose_code_mode_addendum
-
     code_mode_surface = set(CODE_MODE_TOOL_NAMES)
     surfaces = [
         frozenset(),
@@ -182,7 +182,6 @@ async def test_delegated_prompt_names_only_tools_the_cli_can_reach(tmp_path):
     """PRM-1: the prompt the ``claude`` leg ships names no tool the bundled
     bridge does not list, and tells the model about the MCP prefix."""
     from fluid.cli.config import make_engine, resolved_prompt
-    from fluid.cli.prompt import DELEGATED_TOOL_PREFIX, NATIVE_ONLY_TOOL_NAMES
     from fluid.store.jsonl import JsonlStore
 
     config = _delegated_config(tmp_path)
@@ -206,7 +205,6 @@ def test_delegated_prompt_drops_the_code_mode_addendum(tmp_path, capsys):
     """PRM-2: ``--continual`` implies code mode, but the delegated engine has
     no run_python; the addendum stays out and the user is told."""
     from fluid.cli.config import code_mode_unavailable, resolved_prompt
-    from fluid.cli.prompt import code_mode_addendum
 
     config = _delegated_config(tmp_path)
     assert code_mode_addendum(config, provider_name="anthropic") is not None
@@ -228,7 +226,6 @@ def test_unwired_capabilities_drop_their_prose(tmp_path) -> None:
     the schema; the prompt drops the paragraph the same way. Same for the
     Task and Monitor dispatchers when no host is attached."""
     from fluid.cli.config import make_engine, resolved_prompt, wired_capabilities
-    from fluid.cli.prompt import TOOL_CAPABILITIES
     from fluid.store.base import MemoryStore
     from fluid.store.jsonl import JsonlStore
 
@@ -257,8 +254,6 @@ def test_mounted_builtin_tools_reads_a_tool_context_extras_mapping() -> None:
     ``agent_message`` still advertised SendMessage and ListAgents in the
     prompt and billed 546 + 245 tokens for them, while the engine withheld
     both from every surface the model could call."""
-    from fluid.cli.prompt import BUILTIN_TOOL_NAMES, mounted_builtin_tools
-
     extras = {"monitor_spawn": object()}
     mounted = mounted_builtin_tools(BUILTIN_TOOL_NAMES, extras)
     assert "SendMessage" not in mounted and "ListAgents" not in mounted
@@ -275,7 +270,6 @@ def test_the_peer_message_block_follows_the_mounted_surface(tmp_path) -> None:
     no agent messaging, because the prompt described how peer messages arrive.
     The block rides on the tool being mounted, not on the tool existing."""
     from fluid.cli.config import resolved_prompt
-    from fluid.cli.prompt import BUILTIN_TOOL_NAMES, mounted_builtin_tools
 
     config = HarnessConfig.from_dict(
         deep_merge(BUILTIN_DEFAULTS, {"cwd": str(tmp_path)})

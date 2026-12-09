@@ -16,13 +16,13 @@ from fluid.cli.config import host_of, make_engine
 from fluid.cli.host import CliHost, Worker
 from fluid.config.loader import BUILTIN_DEFAULTS, deep_merge
 from fluid.config.model import HarnessConfig
-from fluid.context.peer import PEER_OPEN_PREFIX
+from fluid.context.peer import PEER_CLOSE, PEER_OPEN_PREFIX
 from fluid.context.steering import STEER_OPEN
 from fluid.events import SessionParked, UserTurn
-from fluid.events.model import SteerDelivered
-from fluid.events.ops import AgentMessage, Steer
+from fluid.events.model import ErrorEvent, SteerDelivered, TurnComplete
+from fluid.events.ops import AgentMessage, Interrupt, Resume, Steer
 from fluid.store.base import MemoryStore
-from fluid.tools.registry import ToolCtx, ToolOutcome
+from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry
 from tests.unit.test_cli_host import (
     RoutingProvider,
     _system_text,
@@ -73,7 +73,6 @@ async def test_several_peers_at_one_boundary_stay_separate_and_deliver_once() ->
     ride that call's result together, but each keeps its own attributed
     envelope and its own receipt entry, and none is delivered again at the
     next boundary."""
-    from fluid.context.peer import PEER_CLOSE
     from fluid.engine.native import NativeLoop
 
     loop = NativeLoop(provider=_NullProvider(), store=MemoryStore(), model="m")
@@ -237,8 +236,6 @@ class _FailingPeerProvider(_FinalTextProvider):
 @pytest.mark.parametrize("failure", ["frame", "raise"])
 async def test_provider_failure_retains_accepted_peer_without_resuming(failure, tmp_path) -> None:
     from fluid.engine.native import NativeLoop
-    from fluid.events.model import ErrorEvent, TurnComplete
-    from fluid.events.ops import Resume
     from fluid.store.jsonl import JsonlStore
 
     provider = _FailingPeerProvider(failure)
@@ -287,8 +284,6 @@ async def test_provider_failure_retains_accepted_peer_without_resuming(failure, 
 @pytest.mark.parametrize("terminal_path", ["frame", "raise", "resume", "blocked"])
 async def test_all_error_terminal_paths_reject_late_peer_delivery(terminal_path) -> None:
     from fluid.engine.native import NativeLoop
-    from fluid.events.model import ErrorEvent
-    from fluid.events.ops import Resume
     from fluid.hooks.bus import HookBus, HookDecision, TURN_START
 
     class _SlowTerminal(NativeLoop):
@@ -327,7 +322,6 @@ async def test_all_error_terminal_paths_reject_late_peer_delivery(terminal_path)
 
 async def test_blocked_prompt_retains_accepted_peer_without_saving_prompt() -> None:
     from fluid.engine.native import NativeLoop
-    from fluid.events.model import ErrorEvent
     from fluid.hooks.bus import HookBus, HookDecision, TURN_START
 
     entered, release = asyncio.Event(), asyncio.Event()
@@ -363,7 +357,6 @@ async def test_blocked_prompt_retains_accepted_peer_without_saving_prompt() -> N
 @pytest.mark.parametrize("wake", [True, False])
 async def test_peer_messages_during_final_text_are_consumed_before_completion(wake) -> None:
     from fluid.engine.native import NativeLoop
-    from fluid.events.model import TurnComplete
 
     provider = _FinalTextProvider()
     loop = NativeLoop(provider=provider, store=MemoryStore(), model="m")
@@ -435,7 +428,6 @@ async def test_peer_write_retry_reopens_without_duplicate_or_orphan(
     write_before_error, tmp_path,
 ) -> None:
     from fluid.engine.native import NativeLoop
-    from fluid.events.model import ErrorEvent
     from fluid.store.jsonl import JsonlStore
 
     class _FailingJsonlStore(JsonlStore):
@@ -506,7 +498,6 @@ async def test_peer_write_retry_reopens_without_duplicate_or_orphan(
 @pytest.mark.parametrize("stop", ["interrupt", "close"])
 async def test_stop_discards_an_inflight_peer_write_batch(stop) -> None:
     from fluid.engine.native import NativeLoop
-    from fluid.events.ops import Interrupt
 
     class _BlockedPeerWrite(MemoryStore):
         def __init__(self):
@@ -552,7 +543,6 @@ async def test_stop_discards_an_inflight_peer_write_batch(stop) -> None:
 
 async def test_message_during_terminal_publication_returns_retry_then_idle_accepts() -> None:
     from fluid.engine.native import NativeLoop
-    from fluid.events.model import TurnComplete
 
     class _SlowTerminal(NativeLoop):
         async def _emit(self, event):
@@ -582,7 +572,6 @@ async def test_message_during_terminal_publication_returns_retry_then_idle_accep
 
 async def test_interrupt_does_not_replay_queued_peer_into_a_later_turn() -> None:
     from fluid.engine.native import NativeLoop
-    from fluid.events.ops import Interrupt
 
     provider = _FinalTextProvider()
     loop = NativeLoop(provider=provider, store=MemoryStore(), model="m")
@@ -622,7 +611,6 @@ async def test_close_discards_pending_peer_and_refuses_new_delivery() -> None:
 
 async def test_final_peer_delivery_does_not_bypass_model_call_limit() -> None:
     from fluid.engine.native import NativeLoop
-    from fluid.events.model import TurnComplete
 
     provider = _FinalTextProvider()
     loop = NativeLoop(provider=provider, store=MemoryStore(), model="m", max_model_calls_per_turn=1)
@@ -812,7 +800,6 @@ async def test_a_worker_addresses_its_parent_as_main(tmp_path) -> None:
 def test_tools_are_invisible_without_a_host_route() -> None:
     """Same rule as Task and Monitor: an unwired capability is not advertised."""
     from fluid.tools.builtins import register_builtins
-    from fluid.tools.registry import ToolRegistry
 
     registry = ToolRegistry()
     register_builtins(registry)

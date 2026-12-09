@@ -12,7 +12,7 @@ from __future__ import annotations
 import pytest
 
 from fluid.engine import native
-from fluid.events import HookEvent, ProviderRetry, ToolResult, TurnComplete, Usage
+from fluid.events import ErrorEvent, HookEvent, ProviderRetry, ToolResult, TurnComplete, Usage
 from fluid.hooks.bus import TURN_END, HookBus, HookDecision
 from fluid.messages import Text
 from fluid.providers.base import StreamChunk
@@ -123,8 +123,6 @@ async def test_a_rejection_nothing_can_rewrite_keeps_its_error_at_the_cap() -> N
     """An image the person attached is over the provider's limit and no earlier
     image is there to drop: the rewrite rung finds nothing, so no retry was due
     and the provider's error reaches the person, not the cap warning."""
-    from fluid.events import ErrorEvent
-
     rejection = (
         "invalid_request_error: The image you provided requires 38025 patches "
         "after processing, exceeding the limit of 30000"

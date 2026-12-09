@@ -11,6 +11,8 @@ from fluid.tools.child_env import (
     PASSTHROUGH_ENV,
     UNSET_ENV,
     child_env_with_overlay,
+    claude_program_env,
+    is_claude_auth,
     scrub_child_env,
 )
 from fluid.tools.registry import ToolCtx
@@ -268,8 +270,6 @@ OAUTH_VALUE = "fake-claude-oauth-sentinel"
 
 
 def test_oauth_token_is_scrubbed_from_inheritance_passthrough_and_overlays() -> None:
-    from fluid.tools.child_env import is_claude_auth
-
     assert is_claude_auth(OAUTH) and is_claude_auth(OAUTH.lower())
     source = {OAUTH: OAUTH_VALUE, PASSTHROUGH_ENV: OAUTH, "PATH": "/bin"}
     assert scrub_child_env(source) == {"PATH": "/bin"}
@@ -309,8 +309,6 @@ def test_delegated_claude_never_sends_the_oauth_token_down_another_route(monkeyp
 
 
 def test_claude_program_env_carries_the_oauth_token_and_nothing_else_secret() -> None:
-    from fluid.tools.child_env import claude_program_env
-
     env = claude_program_env({OAUTH: OAUTH_VALUE, "ADMIN_PASSWORD": "pw", "PATH": "/bin"})
     assert env == {OAUTH: OAUTH_VALUE, "PATH": "/bin"}
     assert claude_program_env({"PATH": "/bin"}) == {"PATH": "/bin"}

@@ -10,7 +10,7 @@ import pytest
 
 from fluid.codemode import SubprocessKernel
 from fluid.codemode.kernel import HostReply
-from fluid.codemode.subprocess_kernel import KernelConfig
+from fluid.codemode.subprocess_kernel import KernelConfig, scrub_env
 
 
 async def _no_tools(name: str, kwargs: dict) -> HostReply:
@@ -376,8 +376,6 @@ async def test_allowlisted_imports_and_tracebacks_still_work_under_audit_hook() 
 
 
 async def test_allow_fs_lifts_file_gate_but_not_process_gate(tmp_path) -> None:
-    from fluid.codemode.subprocess_kernel import KernelConfig
-
     target = tmp_path / "ok.txt"
     k = SubprocessKernel(KernelConfig(allow_fs=True))
     await k.start()
@@ -399,8 +397,6 @@ async def test_allow_fs_lifts_file_gate_but_not_process_gate(tmp_path) -> None:
 
 
 def test_scrub_env_drops_credential_shaped_names_only() -> None:
-    from fluid.codemode.subprocess_kernel import scrub_env
-
     env = {
         "PATH": "/usr/bin", "SYSTEMROOT": "C:\\Windows", "HOME": "/home/x",
         "ANTHROPIC_API_KEY": "sk-1", "openai_api_key": "sk-2",

@@ -33,7 +33,7 @@ from fluid.tools.builtins import bash as bash_mod
 from fluid.tools.builtins.note import handler as note_handler
 from fluid.tools.builtins.tool_search import handler as tool_search_handler
 from fluid.tools.builtins.write import handler as write_handler
-from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
+from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec, _Entry
 from fluid.tools.shell import resolve_shell
 
 
@@ -178,8 +178,6 @@ def test_vfs_package_still_lists_its_leaves() -> None:
 
 
 def _search_registry() -> ToolRegistry:
-    from fluid.tools.registry import _Entry
-
     registry = ToolRegistry()
     for server, tool in (("browser", "navigate"), ("browser", "screenshot")):
         spec = ToolSpec(

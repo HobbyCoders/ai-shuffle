@@ -23,7 +23,7 @@ from fluid.events import (
 )
 from fluid.permissions.engine import PermissionEngine
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
-from fluid.store.base import MemoryStore
+from fluid.store.base import MemoryStore, SessionNode
 from fluid.store.jsonl import JsonlStore
 from fluid.tools.registry import ToolRegistry
 
@@ -548,7 +548,6 @@ def test_resume_admission_reserves_the_clock_even_when_history_is_replaced(monke
     from fluid.context.compaction import Promotion
     from fluid.context.trim import estimate_tokens_of_messages
     from fluid.messages import Message, Text
-    from fluid.store.base import SessionNode
 
     store = MemoryStore()
     loop = NativeLoop(provider=ScriptedProvider([]), store=store, model="stealth/ox-alpha", max_tokens=1)

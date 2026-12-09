@@ -16,17 +16,21 @@ from collections.abc import AsyncIterator
 
 import pytest
 
-from fluid.context.cache_probe import CacheProbeConfig, diagnose_cache_miss, fingerprint_prefix, is_unexplained_miss
+from fluid.context.cache_probe import (
+    CacheProbeConfig, diagnose_cache_miss, fingerprint_prefix, fingerprint_responses_request,
+    is_unexplained_miss,
+)
 from fluid.context.compaction import (
     CompactionConfig,
     Compactor,
+    Promotion,
     derive_trigger_tokens,
 )
-from fluid.context.trim import TrimConfig
+from fluid.context.trim import TrimConfig, estimate_tokens_of_messages
 from fluid.engine.native import NativeLoop
-from fluid.events import CacheMissAlert, Usage, UserTurn
+from fluid.events import CacheMissAlert, ContextCompaction, Usage, UserTurn
 from fluid.hooks.bus import HookBus
-from fluid.messages import Message, Text, ToolResultBlock, ToolUseBlock
+from fluid.messages import Image, Message, Reasoning, Text, ToolResultBlock, ToolUseBlock
 from fluid.permissions.engine import PermissionEngine
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import MemoryStore, SessionNode
@@ -165,7 +169,6 @@ def test_partial_miss_uses_shared_prefix_not_the_new_suffix() -> None:
 
 
 def test_complete_fingerprints_notice_tool_names_raw_reasoning_and_image_tail() -> None:
-    from fluid.messages import Image, Reasoning
     from fluid.providers.openai_responses.serialize import build_request_body
 
     variants = [
@@ -419,9 +422,6 @@ def test_a_compaction_since_the_last_request_is_named_not_the_provider() -> None
 async def test_engine_blames_its_own_image_trim_not_the_provider() -> None:
     """End to end: a consume-once image trim rewrites an already-sent message,
     the next call misses, and the Usage event names the trim."""
-    from fluid.context.compaction import CompactionConfig
-    from fluid.messages import Image
-
     provider = _ScriptedProvider([
         {"input_tokens": 50_000, "cache_read_input_tokens": 0},
         {"input_tokens": 60_000, "cache_read_input_tokens": 0},
@@ -805,8 +805,6 @@ def test_headers_that_move_with_a_settings_switch_are_reported_with_it() -> None
     the endpoint and drops the Codex headers in the same request. That is a
     settings switch, and the diagnosis says the headers were not all that
     moved, so the host does not file it as an unannounced routing change."""
-    from fluid.context.cache_probe import fingerprint_responses_request
-
     request = ProviderRequest(model="m", messages=_messages(4))
     codex = {"chatgpt-account-id": "acct-1", "originator": "codex_cli_rs"}
 
@@ -1164,8 +1162,6 @@ def _loop_with_rewrites(
     first change at message 1, so the probe and the classifier see exactly
     what a real batch reports.
     """
-    from fluid.context.compaction import Promotion
-
     kwargs = {"session_id": session_id} if session_id else {}
     loop = NativeLoop(
         provider=provider or _CoverageProvider(usages), store=store or MemoryStore(),
@@ -1195,9 +1191,6 @@ def _loop_with_rewrites(
 
 
 async def test_the_rewrite_tail_is_logged_and_the_next_misses_are_followons() -> None:
-    from fluid.context.trim import estimate_tokens_of_messages
-    from fluid.events import ContextCompaction
-
     miss = {"input_tokens": 60_000, "cache_read_input_tokens": 0}
     loop, rendered = _loop_with_rewrites([
         miss,
@@ -1257,8 +1250,6 @@ async def test_an_empty_retry_leaves_the_rewrite_tail_for_the_logged_call(monkey
     """The dud call's probe fields are dropped, so it must not consume the
     parked rewrite tail: the retry that re-sends the rewritten history logs it."""
     import fluid.engine.native as native
-    from fluid.context.trim import estimate_tokens_of_messages
-    from fluid.events import ContextCompaction
 
     monkeypatch.setattr(native, "_empty_retry_delay", lambda attempt: 0.0)
     miss = {"input_tokens": 60_000, "cache_read_input_tokens": 0}
