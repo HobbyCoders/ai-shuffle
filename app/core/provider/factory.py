@@ -14,11 +14,10 @@ from __future__ import annotations
 import logging
 
 from app.core.provider.harness_adapter import HarnessAdapter
-from app.core.provider.protocol import ProviderAdapter
 
 logger = logging.getLogger(__name__)
 
 
-def make_adapter() -> ProviderAdapter:
+def make_adapter() -> HarnessAdapter:
     """Return the provider adapter: always the fluid :class:`HarnessAdapter`."""
     return HarnessAdapter()

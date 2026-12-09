@@ -85,13 +85,13 @@ class _Adapter:
 
 
 class _NoSteeringAdapter:
-    """A backend with no mid-turn channel — exactly the protocol defaults."""
+    """A backend with no mid-turn channel: steer refuses, cancel_steer is inert."""
 
-    def __init__(self):
-        from app.core.provider.protocol import ProviderAdapter
+    async def steer(self, *a, **k):
+        raise NotImplementedError("steering is only supported on fluid sessions")
 
-        self.steer = lambda *a, **k: ProviderAdapter.steer(self, *a, **k)
-        self.cancel_steer = lambda id: ProviderAdapter.cancel_steer(self, id)
+    async def cancel_steer(self, id):
+        return False
 
 
 @contextmanager
