@@ -11,9 +11,8 @@ head node to continue from).
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from fastapi.testclient import TestClient
 
-from tests.api.helpers import app  # noqa: F401  (fixture)
+from tests.api.helpers import app, client as client  # noqa: F401  (fixture)
 
 
 # =============================================================================
@@ -39,12 +38,6 @@ def mock_api_user():
             patch("app.api.common.get_api_user_from_request", new=mock):
         mock.return_value = None  # admin (no API user)
         yield mock
-
-
-@pytest.fixture
-def client(app):
-    with TestClient(app) as test_client:
-        yield test_client
 
 
 @pytest.fixture

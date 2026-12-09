@@ -23,6 +23,7 @@ from app.core.codex_rate_limit_resets import CODEX_USER_AGENT
 from app.core.codex_usage import CodexUsageError, normalize_usage
 from app.core.provider_usage import ProviderUsageMonitor
 from app.core.usage_polling import capability_fingerprint
+from tests.fakes.http import mock_transport_factory as _mock_transport_client
 
 
 _TOKEN_KEY_RE = re.compile(
@@ -221,23 +222,6 @@ class TestNormalizeUsage:
 @pytest.fixture
 def monitor():
     return ProviderUsageMonitor()
-
-
-_RealAsyncClient = httpx.AsyncClient
-
-
-def _mock_transport_client(handler, recorded=None):
-    """Patch target: AsyncClient that talks to MockTransport, never the network."""
-
-    def _factory(*args, **kwargs):
-        if recorded is not None:
-            recorded.append(dict(kwargs))
-        kwargs = dict(kwargs)
-        kwargs["transport"] = httpx.MockTransport(handler)
-        kwargs.setdefault("follow_redirects", False)
-        return _RealAsyncClient(*args, **kwargs)
-
-    return _factory
 
 
 def _usage_handler(status=200, body=None, seen=None):

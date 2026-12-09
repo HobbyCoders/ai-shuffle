@@ -25,6 +25,7 @@ from fastapi.testclient import TestClient
 
 from app.api.notes import router
 from app.api.auth import require_auth
+from tests.api.helpers import client as client  # noqa: F401  (fixture)
 
 @pytest.mark.parametrize("search,expected", [
     ("ALPHANEEDLE", {"AlphaNeedle"}),
@@ -85,12 +86,6 @@ def app(mock_database, temp_data_dir):
         application.include_router(router)
         application.dependency_overrides[require_auth] = lambda: "test-session-token"
         yield application
-
-
-@pytest.fixture
-def client(app):
-    with TestClient(app) as test_client:
-        yield test_client
 
 
 @pytest.fixture

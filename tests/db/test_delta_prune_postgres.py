@@ -8,6 +8,7 @@ from psycopg2.extras import RealDictCursor
 import pytest
 
 from app.db import base, database, fluid_events, retention, session_events
+from tests.db.postgres_harness import pg as pg, short_timeout  # noqa: F401
 from tests.db.schema_lifecycle_helpers import pg16_bindir, private_postgres
 
 
@@ -18,34 +19,6 @@ def cluster(tmp_path_factory):
         pytest.skip("PostgreSQL 16 binaries required")
     with private_postgres(bindir, tmp_path_factory.mktemp("delta-prune-pg")) as descriptor:
         yield descriptor
-
-
-@pytest.fixture
-def pg(cluster, monkeypatch):
-    args = dict(host="127.0.0.1", port=cluster["port"], user=cluster["user"],
-                password=cluster["password"], dbname=cluster["database"],
-                cursor_factory=RealDictCursor)
-
-    def open_connection():
-        return psycopg2.connect(**args)
-
-    @contextmanager
-    def connect():
-        conn = open_connection()
-        try:
-            with conn:
-                yield conn
-        finally:
-            conn.close()
-
-    with connect() as conn:
-        cur = conn.cursor()
-        cur.execute("DROP TABLE IF EXISTS fluid_session_events, sessions")
-        cur.execute("CREATE TABLE sessions(id TEXT PRIMARY KEY, sdk_session_id TEXT, updated_at TIMESTAMPTZ)")
-        cur.execute("CREATE TABLE fluid_session_events(session_id TEXT, seq BIGINT, event JSONB, PRIMARY KEY(session_id,seq))")
-    monkeypatch.setattr(retention, "get_db", connect)
-    monkeypatch.setattr(fluid_events, "BATCH_SIZE", 2)
-    return connect, open_connection
 
 
 def seed(connect, name, count=6):
@@ -62,11 +35,6 @@ def remaining(connect):
         cur = conn.cursor()
         cur.execute("SELECT session_id,seq FROM fluid_session_events ORDER BY session_id,seq")
         return [(r["session_id"], r["seq"]) for r in cur.fetchall()]
-
-
-def short_timeout(cur):
-    cur.execute("SET LOCAL statement_timeout = '100ms'")
-    cur.execute("SET LOCAL lock_timeout = 0")
 
 
 def counting_get_db(open_connection, counts, fail=None):

@@ -37,6 +37,7 @@ from fastapi.websockets import WebSocketState
 
 from app.api.chat_ws_handler import ChatWebSocketHandler
 from app.core.sync_engine import SyncEngine, SyncEvent
+from tests.helpers import until as _until
 
 
 class _HungWebSocket:
@@ -76,15 +77,6 @@ def _make_handler(ws) -> ChatWebSocketHandler:
     return ChatWebSocketHandler(
         websocket=ws, device_id="dev-1", user_id="admin", api_user_id=None
     )
-
-
-async def _until(predicate, timeout: float = 2.0):
-    deadline = asyncio.get_running_loop().time() + timeout
-    while asyncio.get_running_loop().time() < deadline:
-        if predicate():
-            return True
-        await asyncio.sleep(0.005)
-    return predicate()
 
 
 @pytest.mark.asyncio
@@ -216,15 +208,6 @@ async def test_origin_writer_delivers_in_order_and_closes_with_the_connection():
 
 
 # ─── sync_engine fan-out ─────────────────────────────────────────────────────
-
-
-async def _until(predicate, timeout: float = 2.0):
-    deadline = asyncio.get_running_loop().time() + timeout
-    while asyncio.get_running_loop().time() < deadline:
-        if predicate():
-            return True
-        await asyncio.sleep(0.005)
-    return predicate()
 
 
 @pytest.mark.asyncio

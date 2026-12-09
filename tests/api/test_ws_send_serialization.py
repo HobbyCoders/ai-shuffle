@@ -17,7 +17,6 @@ These tests lock in the two-part fix:
      dropped WITHOUT marking the connection dead — only real transport errors do.
 """
 
-import asyncio
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
@@ -25,6 +24,7 @@ import pytest
 from fastapi.websockets import WebSocketState
 
 from app.api.chat_ws_handler import ChatWebSocketHandler
+from tests.helpers import until as _until
 
 
 class _FakeWebSocket:
@@ -81,16 +81,6 @@ def _make_handler(ws) -> ChatWebSocketHandler:
     return ChatWebSocketHandler(
         websocket=ws, device_id="dev-1", user_id="admin", api_user_id=None
     )
-
-
-async def _until(predicate, timeout: float = 2.0):
-    """Wait for a writer-task side effect (delivery, death) to land."""
-    deadline = asyncio.get_running_loop().time() + timeout
-    while asyncio.get_running_loop().time() < deadline:
-        if predicate():
-            return True
-        await asyncio.sleep(0.005)
-    return predicate()
 
 
 async def _drain(handler):

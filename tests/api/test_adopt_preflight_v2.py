@@ -14,10 +14,9 @@ which self-heals its project_v2 binding off the legacy id.
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from fastapi.testclient import TestClient
 
 from app.core.config import settings
-from tests.api.helpers import app, mock_api_user, not_streaming  # noqa: F401  (fixtures)
+from tests.api.helpers import app, mock_api_user, not_streaming, client as client  # noqa: F401  (fixtures)
 
 
 @pytest.fixture
@@ -29,12 +28,6 @@ def mock_database():
         mock_db.get_installs_map.return_value = {}
         mock_db.get_project.return_value = None
         yield mock_db
-
-
-@pytest.fixture
-def client(app):
-    with TestClient(app) as test_client:
-        yield test_client
 
 
 @pytest.fixture(autouse=True)

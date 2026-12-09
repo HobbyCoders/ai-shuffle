@@ -16,6 +16,7 @@ from psycopg2.extras import Json
 from app.core.config import settings
 from app.db import checkouts, database, projects_v2
 from app.db import sessions as sessions_db
+from tests.api.helpers import fork_client as fork_client  # noqa: F401  (fixture)
 
 PARENT_SID = "sess-fork-checkout-parent"
 PARENT_SDK = "ses_forkcheckout01"
@@ -28,20 +29,6 @@ def git(path, *args):
 
 def _msg(role, text):
     return {"role": role, "content": [{"kind": "text", "text": text}], "provider_meta": {}}
-
-
-@pytest.fixture
-def fork_client(mock_db):
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-    from app.api.auth import require_auth
-    from app.api.sessions_fork import fork_router
-
-    application = FastAPI()
-    application.include_router(fork_router)
-    application.dependency_overrides[require_auth] = lambda: "t"
-    with TestClient(application) as c:
-        yield c
 
 
 @pytest.fixture

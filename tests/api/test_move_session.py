@@ -24,11 +24,10 @@ from unittest.mock import AsyncMock, patch
 from app.network import control
 
 import pytest
-from fastapi.testclient import TestClient
 
 from app.db import checkouts as checkouts_db
 from app.db import projects_v2 as projects_v2_db
-from tests.api.helpers import app, mock_api_user, not_streaming  # noqa: F401  (fixtures)
+from tests.api.helpers import app, mock_api_user, not_streaming, client as client  # noqa: F401  (fixtures)
 
 
 @pytest.fixture
@@ -46,12 +45,6 @@ def mock_database():
 def mock_handoff():
     with patch("app.network.handoff.move", new=AsyncMock(return_value=True)) as move:
         yield move
-
-
-@pytest.fixture
-def client(app):
-    with TestClient(app) as test_client:
-        yield test_client
 
 
 TARGET = "target-install-abc"

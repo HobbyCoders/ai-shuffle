@@ -7,27 +7,8 @@ and then shadowed its own child for 18 cells.
 """
 
 import asyncio
-from unittest.mock import patch
 
-from tests.mcp.tool_helpers import tool_result_json
-
-
-def _builtin_handlers(session_id="session-parent"):
-    import app.mcp.inproc as sdk
-
-    from app.mcp import builtin_tools
-
-    captured = {}
-    real_create = sdk.create_tool_server
-
-    def _spy(name, version, tools):
-        captured["tools"] = tools
-        return real_create(name=name, version=version, tools=tools)
-
-    with patch.object(sdk, "create_tool_server", side_effect=_spy):
-        builtin_tools.create_builtin_tools_server(session_id=session_id)
-
-    return {tool.name: tool for tool in captured["tools"]}
+from tests.mcp.tool_helpers import tool_result_json, builtin_handlers as _builtin_handlers
 
 
 # ─── descriptions ────────────────────────────────────────────────────────────

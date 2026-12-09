@@ -24,6 +24,7 @@ from fastapi.testclient import TestClient
 from app.api import auth, ws_auth
 from app.core import owner_auth, preview_access
 from app.core.config import settings
+from tests.api.helpers import Surface
 
 SESSION = "sess-preview-1542"
 HOST = "10.0.0.30:18090"
@@ -37,18 +38,6 @@ STALE_COOKIES = [
     "shc_retired-paired-session",
     "legacy-session-token",
 ]
-
-
-class Surface:
-    """Test-only trusted listener boundary. HTTP headers cannot set this mark."""
-
-    def __init__(self, app, ingress):
-        self.app, self.ingress = app, ingress
-
-    async def __call__(self, scope, receive, send):
-        if self.ingress is not None:
-            scope["shuffle.ingress"] = self.ingress
-        await self.app(scope, receive, send)
 
 
 @pytest.fixture

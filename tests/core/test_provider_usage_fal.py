@@ -15,6 +15,7 @@ import httpx
 import pytest
 
 from app.core.provider_usage import FAL_BALANCE_HOST, FAL_BALANCE_URL, FAL_USAGE_PROVIDER_ID, FAL_USAGE_PROVIDER_NAME, FAL_USAGE_PROVIDER_TYPE, ProviderUsageMonitor, _fal_balance_url_is_pinned, normalize_fal_user_balance
+from tests.fakes.http import mock_transport_factory as _mock_transport_client
 
 _KEY = "fal-secret-must-never-log"
 # The documented Admin billing API. The ordinary key is never sent there.
@@ -57,21 +58,6 @@ def _credential_generation(mock_db, monkeypatch):
     for name in ("FAL_KEY", "FAL_API_KEY"):
         monkeypatch.delenv(name, raising=False)
     db.set_system_setting("fal_api_key", _KEY)
-
-
-_RealAsyncClient = httpx.AsyncClient
-
-
-def _mock_transport_client(handler, recorded=None):
-    def _factory(*args, **kwargs):
-        if recorded is not None:
-            recorded.append(dict(kwargs))
-        kwargs = dict(kwargs)
-        kwargs["transport"] = httpx.MockTransport(handler)
-        kwargs.setdefault("follow_redirects", False)
-        return _RealAsyncClient(*args, **kwargs)
-
-    return _factory
 
 
 def _fal_handler(status=200, body=18.11, seen=None, as_text=False):

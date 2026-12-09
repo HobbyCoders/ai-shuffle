@@ -19,16 +19,12 @@ import pytest
 from unittest.mock import patch
 
 from app.mcp.config_subagents import _create_subagent_tools
-from tests.mcp.tool_helpers import get_tool
+from tests.mcp.tool_helpers import get_tool, tool_result_json as _parse_result
 
 
 # =============================================================================
 # Helpers
 # =============================================================================
-
-def _parse_result(result: dict) -> dict:
-    """Unwrap the MCP tool response envelope to the inner dict."""
-    return json.loads(result["content"][0]["text"])
 
 
 def _make_subagent(**kwargs) -> dict:
