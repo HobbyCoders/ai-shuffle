@@ -114,7 +114,8 @@ async def submit(owner: str, row: Dict[str, Any], transcript: str, *, instructio
     return (result or {}).get("turn_id")
 
 
-async def answer_permission(owner: str, session_id: str, request_id: str, decision: str) -> Dict[str, Any]:
+async def answer_permission(owner: str, session_id: str, request_id: str, decision: str, *,
+                            shown_scope: Optional[str] = None) -> Dict[str, Any]:
     """Forward a spoken yes or no to the owner, as a tap on the card would be.
 
     Returns the owner's ``permission_handler.respond`` result (``{"error": ...}``
@@ -128,7 +129,8 @@ async def answer_permission(owner: str, session_id: str, request_id: str, decisi
     ctx = engine.context()
     forwarded = await control.answer_permission(
         owner, request_id=request_id, session_id=session_id, decision=decision,
-        remember=None, pattern=None, answered_by_device=ctx.device_id if ctx else None)
+        remember=None, pattern=None, answered_by_device=ctx.device_id if ctx else None,
+        shown_scope=shown_scope)
     result = (forwarded or {}).get("result")
     return result if isinstance(result, dict) else {"error": "No answer from the owning worker."}
 

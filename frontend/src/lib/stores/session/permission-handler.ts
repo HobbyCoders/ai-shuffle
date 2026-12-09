@@ -25,7 +25,9 @@ export function createPermissionHandler(deps: PermissionHandlerDeps) {
 			decision: 'allow' | 'deny' | 'defer',
 			remember?: 'none' | 'session' | 'profile',
 			pattern?: string,
-			sessionId?: string
+			sessionId?: string,
+			/** What a watch confirmation's own prompt showed (permission-summary shownScope). */
+			shownScope?: string
 		) {
 			// Slice B: when deferring, omit remember/pattern entirely — the backend
 			// ignores them for defer decisions, but keeping them out of the payload
@@ -48,6 +50,7 @@ export function createPermissionHandler(deps: PermissionHandlerDeps) {
 				decision,
 				remember: remember || 'none',
 				pattern,
+				...(shownScope ? { shown_scope: shownScope } : {}),
 			});
 		},
 

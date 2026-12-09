@@ -186,6 +186,8 @@ export interface PermissionAnswer {
 	decision: 'allow' | 'deny';
 	remember?: 'none' | 'session' | 'profile';
 	pattern?: string;
+	/** A watch confirmation's whole scope, which the prompt showed (permission-summary shownScope). */
+	shown_scope?: string;
 }
 
 /**

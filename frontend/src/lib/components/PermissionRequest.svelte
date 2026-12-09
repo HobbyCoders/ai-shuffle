@@ -11,7 +11,7 @@
 		type RememberScope
 	} from './permission-scope';
 	import { guardrailView } from '$lib/utils/guardrail';
-	import { approvalSummary } from './permission-summary';
+	import { approvalSummary, shownScope } from './permission-summary';
 
 	export interface PermissionRequestData {
 		request_id: string;
@@ -46,6 +46,7 @@
 			decision: 'allow' | 'deny';
 			remember?: 'none' | 'session' | 'profile';
 			pattern?: string;
+			shown_scope?: string;
 		}) => void;
 	}
 
@@ -253,7 +254,9 @@
 		onRespond?.({
 			request_id: request.request_id,
 			decision,
-			remember: rememberFor(scope, request)
+			remember: rememberFor(scope, request),
+			// This card showed a watch's whole scope as its headline.
+			shown_scope: shownScope(request)
 		});
 	}
 

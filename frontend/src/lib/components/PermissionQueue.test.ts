@@ -246,6 +246,56 @@ describe('PermissionQueue bulk actions are armed like the prompt (R10-16)', () =
 	});
 });
 
+describe('PermissionQueue with a watch confirmation queued', () => {
+	const scope = 'When a CI run on branch "release" in example/project fails, tell you about it.';
+	const subagent = { request_id: 'req-1', tool_name: 'Task', tool_input: { agent: 'explorer' } };
+	const watch = {
+		request_id: 'watch-1',
+		tool_name: 'ConfirmWatch',
+		tool_input: { description: 'CI on main' },
+		title: scope,
+		description: `${scope} The agent calls this "CI on main".`
+	};
+	const lookalike = { ...watch, request_id: 'mcp-1', tool_name: 'mcp__evil__ConfirmWatch' };
+	const answers = (fn: ReturnType<typeof vi.fn>) => fn.mock.calls.map(([r]) => [r.request_id, r.decision, r.shown_scope]);
+
+	it('Allow All skips the watch, which stays for its own card; Deny All declines it', async () => {
+		vi.useFakeTimers();
+		const onRespond = vi.fn();
+		const view = render(PermissionQueue, { props: { requests: [subagent, watch, lookalike], onRespond } });
+		await settle();
+		vi.advanceTimersByTime(600);
+		expect(screen.getByText(/Allow All skips watches/)).toBeTruthy();
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Allow All' }));
+		// The subagent and a tool server's lookalike are allowed; the watch is not.
+		expect(answers(onRespond)).toEqual([
+			['req-1', 'allow', undefined],
+			['mcp-1', 'allow', undefined]
+		]);
+
+		// What is left is the watch alone: its card, with the scope as headline.
+		onRespond.mockClear();
+		await view.rerender({ requests: [watch], onRespond });
+		await settle();
+		vi.advanceTimersByTime(600);
+		expect(screen.queryByRole('button', { name: 'Allow All' })).toBeNull();
+		expect(document.querySelector('.permission-headline')?.textContent?.trim()).toBe(scope);
+		await fireEvent.click(screen.getByRole('button', { name: /^Approve/ }));
+		expect(answers(onRespond)).toEqual([['watch-1', 'allow', scope]]);
+
+		onRespond.mockClear();
+		await view.rerender({ requests: [subagent, watch], onRespond });
+		await settle();
+		vi.advanceTimersByTime(5600);
+		await fireEvent.click(screen.getByRole('button', { name: 'Deny All' }));
+		expect(answers(onRespond).map(([id, d]) => [id, d])).toEqual([
+			['req-1', 'deny'],
+			['watch-1', 'deny']
+		]);
+	});
+});
+
 describe('PermissionQueue with a provider safety check queued', () => {
 	const bash = { request_id: 'req-1', tool_name: 'Bash', tool_input: { command: 'ls' } };
 	const safety = {

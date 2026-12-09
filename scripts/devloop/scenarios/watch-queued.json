@@ -1,0 +1,52 @@
+{
+  "description": "Loads StartSession and CreateWatch with ToolSearch, starts a child chat that makes one asking tool call (watch-queued-child; its approval is raised on this chat), then asks for a CI watch on main, so its confirmation queues behind the child's request.",
+  "steps": [
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "ToolSearch",
+          "input": {
+            "query": "select:StartSession,mcp__builtins__CreateWatch"
+          }
+        }
+      ]
+    },
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "StartSession",
+          "input": {
+            "title": "Watch queue child",
+            "prompt": "ask once [script:watch-queued-child]",
+            "request_id": "watch-queue-child"
+          }
+        }
+      ]
+    },
+    {
+      "text": "I'll watch CI on main for failures.",
+      "tool_calls": [
+        {
+          "name": "mcp__builtins__CreateWatch",
+          "input": {
+            "description": "CI on main",
+            "source": {
+              "kind": "github",
+              "repo": "example/project",
+              "resource": "ci"
+            },
+            "filter": {
+              "branch": "main",
+              "conclusion": "failure"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "text": "The CI watch was not set up."
+    }
+  ]
+}

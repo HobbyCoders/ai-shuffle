@@ -204,6 +204,22 @@ export function approvalSummary(request: ApprovalSummaryInput): ApprovalSummary 
 	};
 }
 
+/** A watch the owner is asked to create (app/core/watches.py CONFIRM_TOOL).
+ *  The exact id only: a tool server's mcp__x__ConfirmWatch is not the host. */
+export const CONFIRM_WATCH = 'ConfirmWatch';
+
+export function isWatchConfirmation(request: { tool_name?: string | null }): boolean {
+	return request.tool_name === CONFIRM_WATCH;
+}
+
+/** What a watch confirmation's own prompt showed as its headline: the whole
+ *  server-written scope. Sent with an Approve, since the server approves a
+ *  watch only from a surface that showed all of it
+ *  (permission_handler.scope_was_shown); undefined for any other request. */
+export function shownScope(request: ApprovalSummaryInput): string | undefined {
+	return isWatchConfirmation(request) ? approvalSummary(request).headline : undefined;
+}
+
 type Summary = Omit<ApprovalSummary, 'context' | 'relayed'>;
 
 function summarise(request: ApprovalSummaryInput): Summary {
@@ -363,8 +379,7 @@ function summarise(request: ApprovalSummaryInput): Summary {
 		// action, access, cost, worker), so it is the headline, which wraps and is
 		// never cut. The description is that scope followed by the agent's own
 		// words, which are shown after it as a note.
-		// The exact id only: a tool server's mcp__x__ConfirmWatch is not the host.
-		if (toolId === 'ConfirmWatch') {
+		if (toolId === CONFIRM_WATCH) {
 			const scope = request.title?.trim() || 'Create a watch';
 			const desc = request.description?.trim() ?? '';
 			const words = desc.startsWith(scope) ? desc.slice(scope.length).trim() : desc;

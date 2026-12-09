@@ -23,6 +23,17 @@ describe('permission-handler', () => {
 		});
 	});
 
+	it('sends the scope a watch confirmation showed with its answer, and nothing for others', () => {
+		const wsSend = vi.fn(() => true);
+		const handler = createPermissionHandler({ wsSend });
+
+		handler.sendPermissionResponse('watch-1', 'allow', 'none', undefined, 'session-1', 'Every day at 7:00 AM, tell you about it.');
+		handler.sendPermissionResponse('perm-2', 'allow', 'none', undefined, 'session-1');
+
+		expect(wsSend.mock.calls[0][0]).toMatchObject({ request_id: 'watch-1', shown_scope: 'Every day at 7:00 AM, tell you about it.' });
+		expect('shown_scope' in wsSend.mock.calls[1][0]).toBe(false);
+	});
+
 	it('sends session-scoped user question responses', () => {
 		const wsSend = vi.fn(() => true);
 		const handler = createPermissionHandler({ wsSend });

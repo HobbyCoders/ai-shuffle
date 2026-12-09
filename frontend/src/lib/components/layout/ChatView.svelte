@@ -30,6 +30,7 @@
 	import { createMirrorSync, mirrorSyncHeadline } from '$lib/components/chat/mirror-sync.svelte';
 	import ChatInput from '$lib/components/chat/ChatInput.svelte';
 	import PermissionQueue from '$lib/components/PermissionQueue.svelte';
+	import { isWatchConfirmation } from '$lib/components/permission-summary';
 	import QuestionTray from '$lib/components/chat/QuestionTray.svelte';
 	import VaultPanel from '$lib/components/chat/VaultPanel.svelte';
 	import { subagentChats } from '$lib/stores/subagent-chats';
@@ -301,8 +302,15 @@
 	// Every request in every chat is answered on these controls. A typed "yes"
 	// is an ordinary message. A request an older version raised as a transcript
 	// question opens here too, so it can still be answered.
-	const dialogPermissions = $derived($activeSession.pendingPermissions ?? []);
-	const showPermissionModal = $derived(!voiceCallActive && dialogPermissions.length > 0);
+	// A watch confirmation is the exception: the voice approves one only when
+	// it can say its whole scope and otherwise sends the owner here
+	// (voice_approval.needs_screen), so its card stays up through a call.
+	const dialogPermissions = $derived(
+		voiceCallActive
+			? ($activeSession.pendingPermissions ?? []).filter(isWatchConfirmation)
+			: ($activeSession.pendingPermissions ?? [])
+	);
+	const showPermissionModal = $derived(dialogPermissions.length > 0);
 	// A shell prompt dock answers permissions, Vault and questions
 	// above the composer, so it replaces the modal and the question tray.
 	const PromptDock = composerShell().PromptDock;
@@ -381,13 +389,14 @@
 		decision: 'allow' | 'deny';
 		remember?: 'none' | 'session' | 'profile';
 		pattern?: string;
+		shown_scope?: string;
 	}) {
-		const { request_id, decision, remember, pattern } = detail;
+		const { request_id, decision, remember, pattern, shown_scope } = detail;
 		const sessionId =
 			$activeSession.pendingPermissions.find(req => req.request_id === request_id)?.session_id ??
 			$activeSession.sessionId ??
 			undefined;
-		activeSession.sendPermissionResponse(request_id, decision, remember, pattern, sessionId);
+		activeSession.sendPermissionResponse(request_id, decision, remember, pattern, sessionId, shown_scope);
 	}
 
 	// Handle question response

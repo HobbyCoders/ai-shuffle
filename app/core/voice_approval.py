@@ -107,7 +107,22 @@ def needs_screen(request: Dict[str, Any]) -> Optional[str]:
         return "Vault access is approved in its card on screen."
     if _has_secret(request.get("tool_input")):
         return "It carries a secret, which is only handled on screen."
+    if name == _WATCH_TOOL and _watch_scope(request) is None:
+        return "A watch whose whole scope is too long to say is approved on screen."
     return None
+
+
+# app/core/watches.py CONFIRM_TOOL, exactly: a tool server's mcp__x__ConfirmWatch is not it.
+_WATCH_TOOL = "ConfirmWatch"
+
+
+def _watch_scope(request: Dict[str, Any]) -> Optional[str]:
+    """A watch confirmation's server-written scope when the voice can say all
+    of it; None otherwise (and for every other request)."""
+    if request.get("tool_name") != _WATCH_TOOL:
+        return None
+    scope = " ".join(str(request.get("title") or "").split())
+    return scope if scope and len(scope) <= SUMMARY_MAX_CHARS else None
 
 
 def _job_label(request: Dict[str, Any]) -> Optional[str]:
@@ -119,6 +134,14 @@ def _job_label(request: Dict[str, Any]) -> Optional[str]:
 
 def request_summary(request: Dict[str, Any]) -> str:
     """One short, speakable line naming what the request would do."""
+    if request.get("tool_name") == _WATCH_TOOL:
+        # Never cut: the whole scope (the agent's words too when all of it
+        # fits), or, when even the scope does not fit, only what it is.
+        scope = _watch_scope(request)
+        if scope is None:
+            return "A new watch"
+        whole = " ".join(str(request.get("description") or "").split())
+        return whole if whole.startswith(scope) and len(whole) <= SUMMARY_MAX_CHARS else scope
     confirm = owner_confirm.approval_of(request)
     if confirm is not None and isinstance(confirm.get("question"), str) and confirm["question"].strip():
         # The assistant's own plain question for this request, when it has one.
@@ -143,7 +166,8 @@ def retry_key(request: Dict[str, Any]) -> Optional[tuple]:
     """
     tool = str(request.get("tool_name") or "")
     data = request.get("tool_input")
-    if not tool or not isinstance(data, dict):
+    if not tool or not isinstance(data, dict) or tool == _WATCH_TOOL:
+        # A watch is approved for its own spoken scope only, never as a retry.
         return None
     for name in _TARGET_ARGS:
         value = data.get(name)
@@ -169,6 +193,8 @@ class Ask:
     confirm: Optional[Dict[str, Any]] = None
     # Same action on the same target (see retry_key); None when it has no target.
     retry: Optional[tuple] = None
+    # A watch confirmation's whole scope, which the summary says in full.
+    scope: Optional[str] = None
 
 
 @dataclass
@@ -226,7 +252,7 @@ class SpokenApprovals:
             return (f"A decision is waiting on screen and cannot be answered by voice. {reason} "
                     f"Tell the user in one sentence to answer it on screen: {summary}")
         ask = Ask(request_id, summary, confirm=owner_confirm.approval_of(request),
-                  retry=retry_key(request))
+                  retry=retry_key(request), scope=_watch_scope(request))
         approved_at = self.approved.get(ask.retry) if ask.retry else None
         if approved_at is not None and time.monotonic() - approved_at <= RETRY_WINDOW_SECONDS:
             # The caller already said yes to this action on this target: a
@@ -325,7 +351,8 @@ class SpokenApprovals:
             from app.core import voice_remote
             from app.network import control
             try:
-                result = await voice_remote.answer_permission(self.owner, self.session_id, ask.request_id, decision)
+                result = await voice_remote.answer_permission(self.owner, self.session_id, ask.request_id, decision,
+                                                              shown_scope=ask.scope)
             except control.MaybeApplied as exc:
                 # It may have been recorded there. The request is keyed by its
                 # id, so an answer on screen can never decide it twice.
@@ -340,7 +367,7 @@ class SpokenApprovals:
         else:
             result = await permission_handler.respond(
                 request_id=ask.request_id, session_id=self.session_id, decision=decision,
-                remember=None, broadcast_func=None,
+                remember=None, broadcast_func=None, shown_scope=ask.scope,
             )
         if not isinstance(result, dict) or result.get("error"):
             return f"The approval for {ask.summary} was already settled or has expired. Nothing more to do.", False

@@ -666,6 +666,31 @@ async def test_permission_response_is_forwarded_to_the_owning_worker(ws_env, mon
         None, None, "dev-1")
 
 
+async def test_a_watch_is_approved_only_with_the_scope_its_card_showed(ws_env):
+    """An Allow from a client that did not show the watch's whole scope (Allow
+    All, an older client) is refused and the watch stays pending; the card's
+    own Approve, which sends that scope back, approves it."""
+    sid = _make_session("sess-watch")
+    scope = 'When a CI run on branch "release" in example/project fails, tell you about it.'
+    row = interactions.create_interaction(sid, "permission", {
+        "request_id": "req-watch", "profile_id": "default", "tool_name": "ConfirmWatch",
+        "tool_input": {"description": "CI on main"}, "title": scope,
+        "description": f'{scope} The agent calls this "CI on main".', "skip_saved_rules": True,
+    }, 300)
+    frame = {"type": "permission_response", "session_id": sid,
+             "request_id": "req-watch", "decision": "allow"}
+    async with _connect(ws_env) as conn:
+        for extra in ({}, {"shown_scope": 'The agent calls this "CI on main".'}):
+            [ack] = [f for f in await conn.roundtrip(dict(frame, **extra))
+                     if f["type"] == "permission_response_ack"]
+            assert ack["result"].get("needs_card") is True, ack
+            assert _interaction(row["id"])["state"] == "pending"
+        [ack] = [f for f in await conn.roundtrip(dict(frame, shown_scope=scope))
+                 if f["type"] == "permission_response_ack"]
+    assert ack["result"]["resolved"] is True
+    assert _interaction(row["id"])["answer"]["decision"] == "allow"
+
+
 # ═══ user_question_response / get_pending_questions ══════════════════════════
 
 

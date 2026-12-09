@@ -14,6 +14,9 @@
 //   misleading  a long description that says "main" over a filter on
 //               branch "release": the unexpanded headline names "release"
 //               in full and the agent's words come after it; Deny
+//   queued      a watch queued behind a started chat's request: Allow All
+//               approves that request, skips the watch, and the watch's own
+//               card then shows the scope headline; Deny
 //   deny        Deny on the daily watch creates no watch
 //
 // The headline checks run at desktop and phone widths on the shared UI.
@@ -21,7 +24,7 @@
 // shell (npm run build, app.preview stamp, devloop up --no-vite), where the
 // same prompt is docked above the composer.
 import { runJourney, fakeAiTag } from './runner.mjs';
-import { CHAT, api, chatIdByToken, expect, openNewChat, typeAndSend, uniq, waitTurnSettled } from './lib/app.mjs';
+import { CHAT, api, chatIdByToken, expect, openNewChat, pickAccess, typeAndSend, uniq, waitTurnSettled } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const mobileShell = process.argv.includes('--mobile-shell');
@@ -217,6 +220,106 @@ const misleadingCase = {
 	}
 };
 
+/** The id of the chat the parent's StartSession call started (its result names it). */
+async function startedChildId(page, parentId) {
+	const parent = await api(page, 'GET', `/sessions/${parentId}`);
+	const started = (parent.messages ?? []).find((m) => m.tool_name === 'StartSession' && m.toolResult);
+	const id = String(started?.toolResult ?? '').match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/)?.[0];
+	if (!id || id === parentId) throw new Error(`no started chat in the StartSession result (${started?.toolResult})`);
+	return id;
+}
+
+/** Delete a chat through the loopback owner listener (the runner deletes only chats the page made). */
+async function deleteChat(origin, id) {
+	const del = await fetch(`${origin}/api/v1/sessions/${encodeURIComponent(id)}`, {
+		method: 'DELETE',
+		headers: { Origin: origin, 'Sec-Fetch-Site': 'same-origin' }
+	});
+	if (!del.ok && del.status !== 404) throw new Error(`deleting chat ${id} returned ${del.status}`);
+}
+
+// The card on top of the queue (requests[0]); the child's SendMessage request.
+const topHeadline = (page) => page.locator('.permission-panel .permission-headline').first();
+const CHILD_ASK = /^Use SendMessage/;
+
+/** The child's SendMessage row once it has a result (the request was answered). */
+async function childAnswer(page, childId) {
+	for (let attempt = 0; attempt < 40; attempt++) {
+		const child = await api(page, 'GET', `/sessions/${childId}`);
+		const row = (child.messages ?? []).find((m) => m.tool_name === 'SendMessage' && m.toolResult);
+		if (row) return row;
+		await page.waitForTimeout(500);
+	}
+	return null;
+}
+
+/**
+ * A watch queued behind a started chat's request. The chat asks first, so the
+ * child it starts asks first too and its SendMessage waits here; the chat then
+ * switches to Bypass, which releases its own waiting "Use CreateWatch" but never
+ * the watch's confirmation or the child's request. Allow All approves the
+ * child's request and skips the watch, whose card then comes up alone with the
+ * scope as its headline.
+ */
+const queuedCase = {
+	name: 'queued',
+	viewports: ['desktop', 'phone'],
+	throttles: ['fast'],
+	async setup(ctx) {
+		const { page, status, variant, deferCleanup } = ctx;
+		// The phone shell's dock answers one request at a time and has no Allow All.
+		if (inMobileShell(variant)) return;
+		await openNewChat(ctx);
+		const before = await watchIds(page);
+		const origin = `http://127.0.0.1:${status.app.local_port}`;
+		deferCleanup(() => stopWatches(origin, before));
+		await pickAccess(page, 'Ask first');
+		const token = `queued-${uniq()}`;
+		// The chat's own steps are slow, so the child's request is asked first.
+		await typeAndSend(page, `queue it ${token} [script:watch-queued latency_ms=3000]`);
+		const parentId = await chatIdByToken(page, token);
+		await topHeadline(page).filter({ hasText: /^Start a/ }).waitFor({ timeout: 60_000 });
+		await page.waitForTimeout(800);
+		await page.locator('.permission-panel').first().getByRole('button', { name: /^Approve/ }).click();
+		await topHeadline(page).filter({ hasText: CHILD_ASK }).waitFor({ timeout: 60_000 });
+		const childId = await startedChildId(page, parentId);
+		deferCleanup(() => deleteChat(origin, childId));
+		// Bypass from here on: the chat's own calls no longer ask (a waiting one
+		// is released); the watch's confirmation still does.
+		await api(page, 'PUT', `/sessions/${parentId}/permission-mode`, { permission_mode: 'bypassPermissions' });
+		await page.getByText('Allow All skips watches').waitFor({ timeout: 60_000 });
+		Object.assign(ctx, { before, childId });
+	},
+	async act(ctx) {
+		const { page, mark, log } = ctx;
+		if (inMobileShell(ctx.variant)) return;
+		const header = page.locator('.queue-header');
+		log(`queue: ${(await header.innerText()).replace(/\s+/g, ' ')}`);
+		const top = (await topHeadline(page).innerText()).trim();
+		log(`top card: ${top}`);
+		expect(CHILD_ASK.test(top), 'the child request is on top, the watch behind it');
+		expect(/\b2\b/.test(await header.innerText()), 'the queue counts both requests');
+		await page.waitForTimeout(800);
+		await mark('allow all');
+		await page.getByRole('button', { name: 'Allow All' }).click();
+		// The queue drops to the watch alone: no header, no count, no Allow All.
+		await header.waitFor({ state: 'detached', timeout: 30_000 });
+		await prompt(page, ctx.variant).waitFor({ timeout: 30_000 });
+		await page.waitForTimeout(800);
+		expect(await page.getByRole('button', { name: 'Allow All' }).count() === 0, 'no Allow All for the watch alone');
+		expect(await page.locator('.permission-panel').count() === 1, 'one card left, the watch');
+		// The child's request was allowed: its call ran and has a result.
+		const answered = await childAnswer(page, ctx.childId);
+		log(`child call: ${String(answered?.toolResult ?? 'no result').slice(0, 160)}`);
+		expect(answered && !/denied|declined/i.test(String(answered.toolResult)), 'Allow All allowed the child request');
+		// The watch is still waiting and its card shows the whole scope.
+		await checkPrompt(ctx, 'When a CI run on branch "main" in example/project fails, tell you about it.', 'The agent calls this "CI on main".');
+		const created = (await api(page, 'GET', '/watches')).watches.filter((row) => !ctx.before.has(row.id));
+		expect(created.length === 0, `Allow All created no watch (${created.length})`);
+		await denyAndCheck(ctx, 'The CI watch was not set up.', false);
+	}
+};
+
 const denyCase = {
 	name: 'deny',
 	viewports: ['desktop'],
@@ -230,6 +333,6 @@ const denyCase = {
 
 await runJourney({
 	name: 'watch-confirm',
-	cases: [dailyCase, ciCase, misleadingCase, denyCase],
+	cases: [dailyCase, ciCase, misleadingCase, queuedCase, denyCase],
 	allow: [...DEV_INSTANCE_NOISE]
 });

@@ -2585,6 +2585,9 @@ class ChatWebSocketHandler:
         # remember and pattern are ignored when decision == "defer"
         remember = data.get("remember")  # "none", "session", or "profile"
         pattern = data.get("pattern")  # Optional pattern for the rule
+        # The scope a watch confirmation's own card showed (permission_handler.scope_was_shown).
+        shown_scope = data.get("shown_scope")
+        shown_scope = shown_scope if isinstance(shown_scope, str) else None
 
         if response_session_id and not await self._may_act_on_session(response_session_id):
             return
@@ -2604,7 +2607,8 @@ class ChatWebSocketHandler:
                 try:
                     forwarded = await control.answer_permission(
                         owner_device, request_id=request_id, session_id=response_session_id, decision=decision,
-                        remember=eff_remember, pattern=eff_pattern, answered_by_device=self.device_id)
+                        remember=eff_remember, pattern=eff_pattern, answered_by_device=self.device_id,
+                        shown_scope=shown_scope)
                 except (control.RunnerUnreachable, control.ControlRefused) as exc:  # maybe-applied: answered once
                     await self.send_json({"type": "error", "session_id": response_session_id, "message": str(exc)})
                     return
@@ -2625,6 +2629,7 @@ class ChatWebSocketHandler:
                 pattern=eff_pattern,
                 broadcast_func=self.send_json,
                 answered_by_device=self.device_id,
+                shown_scope=shown_scope,
             )
             logger.debug(f"Permission response processed (v2): {result}")
             await self.send_json({

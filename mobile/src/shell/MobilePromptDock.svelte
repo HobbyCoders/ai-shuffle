@@ -22,7 +22,7 @@
 	import UserQuestion from '$lib/components/UserQuestion.svelte';
 	import type { QuestionDraft, QuestionResponse, UserQuestionData } from '$lib/components/UserQuestion.svelte';
 	import type { PermissionRequestData } from '$lib/components/PermissionRequest.svelte';
-	import { approvalSummary, revealHidden } from '$lib/components/permission-summary';
+	import { approvalSummary, revealHidden, shownScope } from '$lib/components/permission-summary';
 	import { vaultSummary, type PendingAccessItem } from '$lib/stores/vault';
 	import { notify } from '$lib/stores/notifications';
 	import { sentQuestions } from '$lib/stores/session/sent-questions';
@@ -182,7 +182,9 @@
 		onPermission({
 			request_id: request.request_id,
 			decision,
-			remember: rememberFor(scope, request)
+			remember: rememberFor(scope, request),
+			// The dock showed a watch's whole scope as its headline.
+			shown_scope: shownScope(request)
 		});
 		const guardrail = guardrailView(request);
 		showResult(
