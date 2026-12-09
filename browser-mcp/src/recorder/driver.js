@@ -6,11 +6,51 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 export const RECORDER_PATH = fileURLToPath(new URL('./flight-recorder.js', import.meta.url));
+const ANALYZE_PATH = fileURLToPath(new URL('./analyze.js', import.meta.url));
+const BEGIN = '  /* @generated-begin analyze.js: do not edit here; edit analyze.js and run `node browser-mcp/scripts/sync-recorder.mjs` */';
+const END = '  /* @generated-end analyze.js */';
+
+/** analyze.js as a classic-script block: `var ANALYZER = (function () { ... })();`. */
+function embeddedAnalyzer(analyzeSource) {
+  const names = [];
+  const body = analyzeSource.replace(/\r\n/g, '\n').split('\n').map((line) => {
+    const exported = /^export (const|function|let|class) ([A-Za-z_$][\w$]*)/.exec(line);
+    if (exported) {
+      names.push(exported[2]);
+      return line.slice('export '.length);
+    }
+    if (/^(export|import)\b/.test(line)) {
+      throw new Error(`analyze.js may only export declarations (export const|function); found: ${line}`);
+    }
+    return line;
+  });
+  while (body.length && body[body.length - 1] === '') body.pop();
+  if (!names.length) throw new Error('analyze.js exports nothing');
+  const indented = body.map((line) => (line ? `  ${line}` : ''));
+  return [
+    BEGIN,
+    '  var ANALYZER = (function () {',
+    ...indented,
+    `  return { ${names.join(', ')} };`,
+    '  })();',
+    END,
+  ].join('\n');
+}
 
 let cachedSource = null;
-/** The injectable recorder script (an IIFE that installs window.__flightRecorder). */
+/**
+ * The injectable recorder script (an IIFE that installs window.__flightRecorder):
+ * flight-recorder.js with analyze.js spliced in between its analyze.js markers,
+ * so the page can analyze itself.
+ */
 export function recorderSource() {
-  if (cachedSource === null) cachedSource = readFileSync(RECORDER_PATH, 'utf8');
+  if (cachedSource === null) {
+    const text = readFileSync(RECORDER_PATH, 'utf8').replace(/\r\n/g, '\n');
+    const start = text.indexOf(BEGIN);
+    const end = text.indexOf(END);
+    if (start < 0 || end < start) throw new Error('flight-recorder.js lost its @generated-begin/@generated-end markers');
+    cachedSource = text.slice(0, start) + embeddedAnalyzer(readFileSync(ANALYZE_PATH, 'utf8')) + text.slice(end + END.length);
+  }
   return cachedSource;
 }
 
