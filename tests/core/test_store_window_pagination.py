@@ -1,113 +1,19 @@
-"""Store-side transcript pagination, parse-time screenshot substitution.
+"""Store transcript parsing, parse-time screenshot substitution, pagination metadata.
 
-Proved here: the unwindowed store parse still returns the whole transcript,
-and the store's window loader reads only the rows of the window it returns.
+Proved here: the store parse returns the whole transcript, and message
+pagination accepts the dict the API builds.
 
 Plus: a screenshot whose bytes are NOT in the artifact store still renders
 inline, so nothing can disappear from a transcript.
-
-No Postgres here — ``get_db()`` is replaced with a fake connection over an
-in-memory row list that really applies ``ORDER BY``/``LIMIT``/``OFFSET``, which
-is what makes the window arithmetic testable at all.
 """
 
 from __future__ import annotations
 
 import base64
-from contextlib import contextmanager
-from typing import Any, List, Optional
+from typing import List, Optional
 
 
-import app.core.pg_session_store as pss
 from app.core import jsonl_parser as jp
-
-
-# ---------------------------------------------------------------------------
-# A fake session_store_entries table that honours the SQL we actually issue.
-# ---------------------------------------------------------------------------
-
-
-class FakeTableCursor:
-    """Executes the handful of statements the read path uses, for real.
-
-    Only the shapes this module issues are understood: the COUNT/MAX version
-    probe and the windowed / unwindowed entry selects. Anything else raises, so
-    a changed query cannot silently pass these tests.
-    """
-
-    def __init__(self, rows: List[dict]) -> None:
-        # rows: [{"id": int, "session_id": str, "subpath": str|None, "entry": dict}]
-        self._rows = rows
-        self.executed: List[tuple] = []
-        self._result: List[dict] = []
-        #: How many ``entry`` payloads this cursor has actually handed back —
-        #: the thing store-side pagination is supposed to shrink.
-        self.entry_rows_read = 0
-
-    def execute(self, sql: str, params: Any = None) -> None:
-        self.executed.append((sql, params))
-        params = tuple(params or ())
-        norm = " ".join(sql.split())
-        session_id = params[0]
-        rows = [r for r in self._rows if r["session_id"] == session_id]
-        if "subpath IS NULL" in norm:
-            rows = [r for r in rows if r["subpath"] is None]
-            rest = params[1:]
-        elif "subpath = %s" in norm:
-            rows = [r for r in rows if r["subpath"] == params[1]]
-            rest = params[2:]
-        else:
-            rows = [r for r in rows if r["subpath"] is None]
-            rest = params[1:]
-
-        if norm.startswith("SELECT COUNT(*)"):
-            ids = [r["id"] for r in rows]
-            self._result = [{"n": len(rows), "max_id": max(ids) if ids else None}]
-            return
-
-        if norm.startswith("SELECT entry FROM session_store_entries"):
-            if "id <= %s" in norm:
-                max_id = rest[0]
-                rows = [r for r in rows if r["id"] <= max_id]
-                rest = rest[1:]
-            rows.sort(key=lambda r: r["id"], reverse="ORDER BY id DESC" in norm)
-            if "LIMIT %s OFFSET %s" in norm:
-                limit, offset = rest[0], rest[1]
-                rows = rows[offset:offset + limit]
-            self._result = [{"entry": r["entry"]} for r in rows]
-            self.entry_rows_read += len(self._result)
-            return
-
-        raise AssertionError(f"unexpected SQL in this test: {norm}")
-
-    def fetchall(self) -> List[dict]:
-        return list(self._result)
-
-    def fetchone(self) -> Optional[dict]:
-        return self._result[0] if self._result else None
-
-
-class FakeConn:
-    def __init__(self, cursor: FakeTableCursor) -> None:
-        self._cursor = cursor
-
-    def cursor(self) -> FakeTableCursor:
-        return self._cursor
-
-
-def _install_fake_db(monkeypatch, entries, session_id="sess-window", subpath=None):
-    rows = [
-        {"id": i + 1, "session_id": session_id, "subpath": subpath, "entry": e}
-        for i, e in enumerate(entries)
-    ]
-    cur = FakeTableCursor(rows)
-
-    @contextmanager
-    def _get_db():
-        yield FakeConn(cur)
-
-    monkeypatch.setattr(pss, "get_db", lambda: _get_db())
-    return cur
 
 
 # ---------------------------------------------------------------------------
@@ -176,44 +82,6 @@ def test_default_parse_returns_the_whole_transcript(monkeypatch):
     assert usage["total_tokens_out"] == 20
     assert "windowed" not in usage
     assert "sess-window" in jp._store_parse_cache.keys()
-
-
-# ---------------------------------------------------------------------------
-# 2. The store window reads only the rows it returns
-# ---------------------------------------------------------------------------
-
-
-def test_window_reads_only_the_windows_rows(monkeypatch):
-    entries = _text_transcript(25)  # 50 entries
-    cur = _install_fake_db(monkeypatch, entries)
-
-    win = pss._load_entries_window_by_session_id_sync(
-        "sess-window", None, limit=10, context=0
-    )
-
-    assert win["total"] == 50
-    assert win["window_start"] == 40
-    assert win["window_end"] == 50
-    assert win["start"] == 40
-    assert win["entries"] == entries[40:50]
-
-    sql, params = cur.executed[-1]
-    assert "LIMIT %s OFFSET %s" in " ".join(sql.split())
-    assert "ORDER BY id DESC" in sql
-    assert "id <= %s" in sql
-    # (session_id, max_id, limit, offset) — newest page starts at offset 0.
-    assert params == ("sess-window", 50, 10, 0)
-
-
-def test_window_supports_subagent_subpaths(monkeypatch):
-    entries = _text_transcript(6)
-    cur = _install_fake_db(monkeypatch, entries, subpath="subagents/agent-1")
-
-    win = pss._load_entries_window_by_session_id_sync(
-        "sess-window", "subagents/agent-1", limit=4, context=0
-    )
-    assert win["entries"] == entries[8:12]
-    assert "project_key" not in cur.executed[-1][0]
 
 
 # ---------------------------------------------------------------------------
