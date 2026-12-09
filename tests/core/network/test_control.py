@@ -1,9 +1,11 @@
 """Session catalog mirrors, transcript tails, and driving a remote owner."""
 
+import importlib
 import inspect
 import os
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import httpx
@@ -20,10 +22,66 @@ from tests.core.network.test_transport import ServedBy
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
-@pytest.mark.parametrize("action", sorted(control._LAZY_HANDLERS))
+LAZY_ACTIONS = (
+    'app-logs', 'application-update', 'attach-project', 'away-mode', 'chat-access', 'chat-access-changed',
+    'fast-wait', 'generation', 'git-catalog', 'git-op', 'git-state', 'handoff', 'orchestration-message',
+    'orchestration-peers', 'orchestration-report', 'orchestration-report-forward', 'orchestration-start',
+    'orchestration-start-readback', 'permission-mode', 'project-git', 'project-setup', 'projects-changed',
+    'remote-usage', 'rewind', 'run-settings', 'session-active', 'session-delete', 'session-files',
+    'session-fork', 'session-git', 'session-move', 'session-paused-task-cancel', 'session-settle-dismiss',
+    'session-swarm-cancel', 'session-task-stop', 'task-approval', 'task-approval-answer', 'task-message',
+    'task-report', 'task-start', 'task-status', 'task-stop', 'task-stop-scoped', 'terminal', 'terminal-owner',
+    'watches', 'worker-settings', 'worker-sign-ins',
+)
+
+
+def test_lazy_control_actions_are_exactly_the_known_set():
+    assert sorted(control._LAZY_HANDLERS) == sorted(LAZY_ACTIONS)
+
+
+@pytest.mark.parametrize("action", LAZY_ACTIONS)
 def test_every_lazy_control_action_resolves_to_an_async_handler(action):
     assert control.known_action(action)
     assert inspect.iscoroutinefunction(control._LAZY_HANDLERS[action]())
+
+
+@pytest.mark.parametrize("action, module, name", [
+    ("rewind", "app.api.rewind_owner", "handle_rewind"),
+    ("session-fork", "app.api.sessions_fork", "handle_fork"),
+    ("task-stop", "app.core.remote_task", "handle_task_stop"),
+    ("session-task-stop", "app.api.task_stop_owner", "handle_task_stop"),
+    ("remote-usage", "app.core.spending_limits", "handle_remote_usage"),
+    ("git-op", "app.network.git", "handle_op"),
+])
+def test_lazy_control_action_targets(action, module, name):
+    assert control._LAZY_HANDLERS[action]() is getattr(importlib.import_module(module), name)
+
+
+def test_lazy_loader_fails_like_from_import():
+    def from_import():
+        from json import no_such_handler  # type: ignore[attr-defined]
+        return no_such_handler
+
+    with pytest.raises(ImportError) as expected:
+        from_import()
+    with pytest.raises(ImportError) as actual:
+        control._lazy("json", "no_such_handler")()
+    assert type(actual.value) is type(expected.value)
+    assert str(actual.value) == str(expected.value)
+    for field in ("name", "path", "name_from"):
+        assert getattr(actual.value, field) == getattr(expected.value, field)
+    # A loaded submodule satisfies the import, as with `from package import submodule`.
+    import app.network.git
+    assert control._lazy("app.network", "git")() is app.network.git
+
+
+def test_git_actions_resolve_through_the_package_attribute(monkeypatch):
+    import app.network
+    stand_in = types.SimpleNamespace(handle_state=object(), handle_catalog=object(), handle_op=object())
+    monkeypatch.setattr(app.network, "git", stand_in, raising=False)
+    assert control._LAZY_HANDLERS["git-state"]() is stand_in.handle_state
+    assert control._LAZY_HANDLERS["git-catalog"]() is stand_in.handle_catalog
+    assert control._LAZY_HANDLERS["git-op"]() is stand_in.handle_op
 
 
 def test_importing_control_loads_no_lazy_handler_module():

@@ -23,6 +23,7 @@ import importlib
 import json
 import logging
 import re
+import sys
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlsplit
 
@@ -534,8 +535,42 @@ async def hydrate(device_id: str, session_id: str) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 def _lazy(module: str, attr: str) -> Callable[[], Any]:
-    """A loader that imports ``module`` only when the action is called."""
-    return lambda: getattr(importlib.import_module(module), attr)
+    """A loader for ``from module import attr``, run only when the action is called.
+
+    A missing ``attr`` raises the same ``ImportError`` the statement raises,
+    because the error text reaches the peer in the 500 response.
+    """
+    def load() -> Any:
+        mod = importlib.import_module(module)
+        try:
+            return getattr(mod, attr)
+        except AttributeError:
+            pass
+        if f"{module}.{attr}" in sys.modules:
+            return sys.modules[f"{module}.{attr}"]
+        path = getattr(mod, "__file__", None)
+        if not isinstance(path, str):
+            path = None
+            message = f"cannot import name {attr!r} from {module!r} (unknown location)"
+        elif getattr(getattr(mod, "__spec__", None), "_initializing", False):
+            message = (f"cannot import name {attr!r} from partially initialized module {module!r} "
+                       f"(most likely due to a circular import) ({path})")
+        else:
+            message = f"cannot import name {attr!r} from {module!r} ({path})"
+        error = ImportError(message, name=module, path=path)
+        error.name_from = attr
+        raise error
+
+    return load
+
+
+def _git(attr: str) -> Callable[[], Any]:
+    """Git handlers resolve through the ``app.network`` package attribute, as before."""
+    def load() -> Any:
+        from app.network import git
+        return getattr(git, attr)
+
+    return load
 
 
 # Handlers that live in modules imported lazily (they pull in the session
@@ -588,10 +623,10 @@ _LAZY_HANDLERS = {
     "session-swarm-cancel": _lazy("app.api.task_stop_owner", "handle_swarm_cancel"),
     "session-paused-task-cancel": _lazy("app.api.task_stop_owner", "handle_paused_task_cancel"),
     "project-git": _lazy("app.api.git_owner", "handle_project_git"),
-    "git-state": _lazy("app.network.git", "handle_state"),
-    "git-catalog": _lazy("app.network.git", "handle_catalog"),
+    "git-state": _git("handle_state"),
+    "git-catalog": _git("handle_catalog"),
     "projects-changed": _lazy("app.network.project_catalog", "handle_changed"),
-    "git-op": _lazy("app.network.git", "handle_op"),
+    "git-op": _git("handle_op"),
     "project-setup": _lazy("app.core.project_setup", "handle_control"),
 }
 
