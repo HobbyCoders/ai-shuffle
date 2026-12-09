@@ -103,6 +103,17 @@ def sample_session():
 
 
 @pytest.fixture
+def foreign_api_user(mock_database, mock_api_user, sample_session):
+    """An API user scoped to another project than the stored session's."""
+    mock_api_user.return_value = {
+        "id": "api-user-1",
+        "project_id": "other-project"
+    }
+    sample_session["project_id"] = "test-project"
+    mock_database.get_session.return_value = sample_session
+
+
+@pytest.fixture
 def sample_project():
     """Sample project data."""
     return {
@@ -609,15 +620,8 @@ class TestGetSession:
         assert len(data["messages"]) == 1
         mock_database.get_session_messages.assert_called_once()
 
-    def test_get_session_access_denied(self, client, mock_database, mock_api_user, sample_session):
+    def test_get_session_access_denied(self, client, foreign_api_user):
         """Should deny access for unauthorized API user."""
-        mock_api_user.return_value = {
-            "id": "api-user-1",
-            "project_id": "other-project"
-        }
-        sample_session["project_id"] = "test-project"
-        mock_database.get_session.return_value = sample_session
-
         response = client.get("/api/v1/sessions/test-session-id")
 
         assert response.status_code == 403
@@ -1025,15 +1029,8 @@ class TestUpdateSession:
         assert response.status_code == 200
 
 
-    def test_update_session_access_denied(self, client, mock_database, mock_api_user, sample_session):
+    def test_update_session_access_denied(self, client, foreign_api_user):
         """Should deny update for unauthorized API user."""
-        mock_api_user.return_value = {
-            "id": "api-user-1",
-            "project_id": "other-project"
-        }
-        sample_session["project_id"] = "test-project"
-        mock_database.get_session.return_value = sample_session
-
         response = client.patch("/api/v1/sessions/test-session-id?title=New")
 
         assert response.status_code == 403
@@ -1070,15 +1067,8 @@ class TestDeleteSession:
         assert broadcasts == [("admin", "test-session-id")]
 
 
-    def test_delete_session_access_denied(self, client, mock_database, mock_api_user, sample_session):
+    def test_delete_session_access_denied(self, client, foreign_api_user):
         """Should deny delete for unauthorized API user."""
-        mock_api_user.return_value = {
-            "id": "api-user-1",
-            "project_id": "other-project"
-        }
-        sample_session["project_id"] = "test-project"
-        mock_database.get_session.return_value = sample_session
-
         response = client.delete("/api/v1/sessions/test-session-id")
 
         assert response.status_code == 403
@@ -1105,15 +1095,8 @@ class TestClearSession:
         mock_database.delete_session.assert_not_called()
 
 
-    def test_clear_session_access_denied(self, client, mock_database, mock_api_user, sample_session):
+    def test_clear_session_access_denied(self, client, foreign_api_user, mock_database):
         """Should deny clear for an unauthorized API user."""
-        mock_api_user.return_value = {
-            "id": "api-user-1",
-            "project_id": "other-project"
-        }
-        sample_session["project_id"] = "test-project"
-        mock_database.get_session.return_value = sample_session
-
         response = client.post("/api/v1/sessions/test-session-id/clear")
 
         assert response.status_code == 403
@@ -1267,15 +1250,8 @@ class TestArchiveSession:
     """Test POST /api/v1/sessions/{session_id}/archive endpoint."""
 
 
-    def test_archive_session_access_denied(self, client, mock_database, mock_api_user, sample_session):
+    def test_archive_session_access_denied(self, client, foreign_api_user):
         """Should deny archive for unauthorized API user."""
-        mock_api_user.return_value = {
-            "id": "api-user-1",
-            "project_id": "other-project"
-        }
-        sample_session["project_id"] = "test-project"
-        mock_database.get_session.return_value = sample_session
-
         response = client.post("/api/v1/sessions/test-session-id/archive")
 
         assert response.status_code == 403
@@ -1304,15 +1280,8 @@ class TestSetSessionActive:
         mock_database.set_session_active.assert_called_once_with("test-session-id", False, None, None)
 
 
-    def test_set_active_access_denied(self, client, mock_database, mock_api_user, sample_session):
+    def test_set_active_access_denied(self, client, foreign_api_user):
         """Should deny setting active status for an unauthorized API user."""
-        mock_api_user.return_value = {
-            "id": "api-user-1",
-            "project_id": "other-project"
-        }
-        sample_session["project_id"] = "test-project"
-        mock_database.get_session.return_value = sample_session
-
         response = client.patch(
             "/api/v1/sessions/test-session-id/active",
             json={"is_active": False},
@@ -1353,15 +1322,8 @@ class TestGetSyncChanges:
         assert data["connected_devices"] == 2
 
 
-    def test_get_sync_changes_access_denied(self, client, mock_database, mock_api_user, sample_session):
+    def test_get_sync_changes_access_denied(self, client, foreign_api_user):
         """Should deny access for unauthorized API user."""
-        mock_api_user.return_value = {
-            "id": "api-user-1",
-            "project_id": "other-project"
-        }
-        sample_session["project_id"] = "test-project"
-        mock_database.get_session.return_value = sample_session
-
         response = client.get("/api/v1/sessions/test-session-id/sync")
 
         assert response.status_code == 403
@@ -1422,10 +1384,7 @@ class TestGetSessionSyncStatus:
         head_fetch.assert_not_awaited()
 
 
-    def test_denies_unreadable_session(self, client, mock_database, mock_api_user, sample_session):
-        mock_api_user.return_value = {"id": "api-user-1", "project_id": "other-project"}
-        sample_session["project_id"] = "test-project"
-        mock_database.get_session.return_value = sample_session
+    def test_denies_unreadable_session(self, client, foreign_api_user):
         response = client.get("/api/v1/sessions/test-session-id/sync-status")
         assert response.status_code == 403
 

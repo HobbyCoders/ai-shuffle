@@ -38,6 +38,15 @@ def mock_settings(temp_dir):
 
 
 @pytest.fixture
+def project_dir(mock_database, sample_project, temp_dir):
+    """The sample project, served by the mock database, with its folder created."""
+    mock_database.get_project.return_value = sample_project
+    project_dir = temp_dir / "test-project"
+    project_dir.mkdir()
+    return project_dir
+
+
+@pytest.fixture
 def mock_database():
     """Mock database module."""
     with patch("app.api.projects.database") as mock_db:
@@ -482,13 +491,9 @@ class TestDeleteProject:
 class TestListProjectFiles:
     """Test GET /api/v1/projects/{project_id}/files endpoint."""
 
-    def test_list_files_success(self, client, mock_database, sample_project, temp_dir, mock_settings):
+    def test_list_files_success(self, client, project_dir):
         """Should list files in project directory."""
-        mock_database.get_project.return_value = sample_project
-
         # Create test files
-        project_dir = temp_dir / "test-project"
-        project_dir.mkdir()
         (project_dir / "file1.txt").write_text("content1")
         (project_dir / "file2.py").write_text("content2")
         (project_dir / "subdir").mkdir()
@@ -507,12 +512,8 @@ class TestListProjectFiles:
         assert "subdir" in file_names
 
 
-    def test_list_files_hide_hidden_by_default(self, client, mock_database, sample_project, temp_dir, mock_settings):
+    def test_list_files_hide_hidden_by_default(self, client, project_dir):
         """Should hide hidden files by default."""
-        mock_database.get_project.return_value = sample_project
-
-        project_dir = temp_dir / "test-project"
-        project_dir.mkdir()
         (project_dir / ".hidden").write_text("hidden")
         (project_dir / "visible.txt").write_text("visible")
 
@@ -626,14 +627,8 @@ class TestListProjectFilesSessionCheckout:
 class TestUploadFile:
     """Test POST /api/v1/projects/{project_id}/upload endpoint."""
 
-    def test_upload_file_success(self, client, mock_database, sample_project, temp_dir, mock_settings):
+    def test_upload_file_success(self, client, project_dir):
         """Should upload file successfully."""
-        mock_database.get_project.return_value = sample_project
-
-        # Create project directory
-        project_dir = temp_dir / "test-project"
-        project_dir.mkdir()
-
         files = {"file": ("test.txt", BytesIO(b"file content"), "text/plain")}
         response = client.post(
             "/api/v1/projects/test-project/upload",
@@ -647,12 +642,8 @@ class TestUploadFile:
         assert data["size"] == 12  # len("file content")
 
 
-    def test_upload_file_duplicate_renames(self, client, mock_database, sample_project, temp_dir, mock_settings):
+    def test_upload_file_duplicate_renames(self, client, project_dir):
         """Should rename duplicate files with counter."""
-        mock_database.get_project.return_value = sample_project
-
-        project_dir = temp_dir / "test-project"
-        project_dir.mkdir()
         uploads_dir = project_dir / "uploads"
         uploads_dir.mkdir()
         (uploads_dir / "test.txt").write_text("existing")
@@ -668,13 +659,8 @@ class TestUploadFile:
         data = response.json()
         assert data["filename"] == "test_1.txt"
 
-    def test_upload_file_invalid_filename(self, client, mock_database, sample_project, temp_dir, mock_settings):
+    def test_upload_file_invalid_filename(self, client, project_dir):
         """Should reject hidden/invalid filenames."""
-        mock_database.get_project.return_value = sample_project
-
-        project_dir = temp_dir / "test-project"
-        project_dir.mkdir()
-
         files = {"file": (".hidden", BytesIO(b"content"), "text/plain")}
         response = client.post(
             "/api/v1/projects/test-project/upload",
@@ -693,12 +679,8 @@ class TestUploadFile:
 class TestDownloadFile:
     """Test GET /api/v1/projects/{project_id}/files/download endpoint."""
 
-    def test_download_file_success(self, client, mock_database, sample_project, temp_dir, mock_settings):
+    def test_download_file_success(self, client, project_dir):
         """Should download file successfully."""
-        mock_database.get_project.return_value = sample_project
-
-        project_dir = temp_dir / "test-project"
-        project_dir.mkdir()
         (project_dir / "download.txt").write_text("file content")
 
         response = client.get("/api/v1/projects/test-project/files/download?path=download.txt")
@@ -714,13 +696,8 @@ class TestDownloadFile:
 class TestCreateFolder:
     """Test POST /api/v1/projects/{project_id}/files/folder endpoint."""
 
-    def test_create_folder_success(self, client, mock_database, sample_project, temp_dir, mock_settings):
+    def test_create_folder_success(self, client, project_dir):
         """Should create folder successfully."""
-        mock_database.get_project.return_value = sample_project
-
-        project_dir = temp_dir / "test-project"
-        project_dir.mkdir()
-
         response = client.post(
             "/api/v1/projects/test-project/files/folder",
             json={"name": "newfolder"}
@@ -733,12 +710,8 @@ class TestCreateFolder:
         assert (project_dir / "newfolder").exists()
 
 
-    def test_create_folder_already_exists(self, client, mock_database, sample_project, temp_dir, mock_settings):
+    def test_create_folder_already_exists(self, client, project_dir):
         """Should return 409 if folder already exists."""
-        mock_database.get_project.return_value = sample_project
-
-        project_dir = temp_dir / "test-project"
-        project_dir.mkdir()
         (project_dir / "existing").mkdir()
 
         response = client.post(
@@ -757,12 +730,8 @@ class TestCreateFolder:
 class TestRenameFileOrFolder:
     """Test PUT /api/v1/projects/{project_id}/files/rename endpoint."""
 
-    def test_rename_file_success(self, client, mock_database, sample_project, temp_dir, mock_settings):
+    def test_rename_file_success(self, client, project_dir):
         """Should rename file successfully."""
-        mock_database.get_project.return_value = sample_project
-
-        project_dir = temp_dir / "test-project"
-        project_dir.mkdir()
         (project_dir / "oldname.txt").write_text("content")
 
         response = client.put(
@@ -778,12 +747,8 @@ class TestRenameFileOrFolder:
         assert (project_dir / "newname.txt").exists()
 
 
-    def test_rename_invalid_name(self, client, mock_database, sample_project, temp_dir, mock_settings):
+    def test_rename_invalid_name(self, client, project_dir):
         """Should reject names with slashes."""
-        mock_database.get_project.return_value = sample_project
-
-        project_dir = temp_dir / "test-project"
-        project_dir.mkdir()
         (project_dir / "file.txt").write_text("content")
 
         response = client.put(
@@ -794,12 +759,8 @@ class TestRenameFileOrFolder:
         assert response.status_code == 400
         assert "Invalid name" in response.json()["detail"]
 
-    def test_rename_target_exists(self, client, mock_database, sample_project, temp_dir, mock_settings):
+    def test_rename_target_exists(self, client, project_dir):
         """Should return 409 if target already exists."""
-        mock_database.get_project.return_value = sample_project
-
-        project_dir = temp_dir / "test-project"
-        project_dir.mkdir()
         (project_dir / "source.txt").write_text("source")
         (project_dir / "target.txt").write_text("target")
 
@@ -819,12 +780,8 @@ class TestRenameFileOrFolder:
 class TestDeleteFileOrFolder:
     """Test DELETE /api/v1/projects/{project_id}/files endpoint."""
 
-    def test_delete_file_success(self, client, mock_database, sample_project, temp_dir, mock_settings):
+    def test_delete_file_success(self, client, project_dir):
         """Should delete file successfully."""
-        mock_database.get_project.return_value = sample_project
-
-        project_dir = temp_dir / "test-project"
-        project_dir.mkdir()
         (project_dir / "todelete.txt").write_text("content")
 
         response = client.delete("/api/v1/projects/test-project/files?path=todelete.txt")
@@ -833,12 +790,8 @@ class TestDeleteFileOrFolder:
         assert response.json()["deleted"] == "todelete.txt"
         assert not (project_dir / "todelete.txt").exists()
 
-    def test_delete_folder_success(self, client, mock_database, sample_project, temp_dir, mock_settings):
+    def test_delete_folder_success(self, client, project_dir):
         """Should delete folder recursively."""
-        mock_database.get_project.return_value = sample_project
-
-        project_dir = temp_dir / "test-project"
-        project_dir.mkdir()
         folder = project_dir / "todelete"
         folder.mkdir()
         (folder / "nested.txt").write_text("nested")
@@ -848,13 +801,8 @@ class TestDeleteFileOrFolder:
         assert response.status_code == 200
         assert not folder.exists()
 
-    def test_delete_project_root_rejected(self, client, mock_database, sample_project, temp_dir, mock_settings):
+    def test_delete_project_root_rejected(self, client, project_dir):
         """Should reject deleting project root."""
-        mock_database.get_project.return_value = sample_project
-
-        project_dir = temp_dir / "test-project"
-        project_dir.mkdir()
-
         response = client.delete("/api/v1/projects/test-project/files?path=.")
 
         assert response.status_code == 400
