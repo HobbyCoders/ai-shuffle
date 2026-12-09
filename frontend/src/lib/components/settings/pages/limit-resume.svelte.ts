@@ -3,27 +3,27 @@
  * (#1831), as Settings > Usage > Usage limits shows them. One shared system
  * setting that applies to every provider.
  */
-import { getErrorMessage } from '$lib/api/client';
 import {
 	getLimitResume,
 	updateLimitResume,
 	type LimitResumeSettings,
 	type LimitResumeSwitches
 } from '$lib/api/limit-resume';
-import { isForbidden } from '$lib/settings/access.svelte';
-import { flashSaved } from '$lib/settings/save-status.svelte';
+import { SettingsRecord } from './settings-record.svelte';
 
 export const LIMIT_RESUME_DEFAULTS: LimitResumeSwitches = {
 	resume_on_reset: false,
 	compact_before_resume: true
 };
 
-export class LimitResume {
-	settings = $state<LimitResumeSettings | null>(null);
-	loadError = $state('');
-	forbidden = $state(false);
-	saveError = $state('');
-	busy = $state(false);
+export class LimitResume extends SettingsRecord<LimitResumeSettings, Partial<LimitResumeSwitches>> {
+	constructor() {
+		super(() => getLimitResume(), (patch) => updateLimitResume(patch), 'usage limit settings');
+	}
+
+	get settings(): LimitResumeSettings | null {
+		return this.value;
+	}
 
 	get switches(): LimitResumeSwitches {
 		const s = this.settings;
@@ -36,29 +36,7 @@ export class LimitResume {
 		};
 	}
 
-	async load(): Promise<void> {
-		try {
-			this.settings = await getLimitResume();
-			this.loadError = '';
-			this.forbidden = false;
-		} catch (e) {
-			if (isForbidden(e)) this.forbidden = true;
-			else this.loadError = getErrorMessage(e, 'Could not read the usage limit settings.');
-		}
-	}
-
 	async save(patch: Partial<LimitResumeSwitches>): Promise<void> {
-		if (this.busy) return;
-		this.busy = true;
-		this.saveError = '';
-		try {
-			this.settings = await updateLimitResume(patch);
-			flashSaved();
-		} catch (e) {
-			this.saveError = getErrorMessage(e, 'Could not save the usage limit settings.');
-			await this.load();
-		} finally {
-			this.busy = false;
-		}
+		await this.write(patch);
 	}
 }

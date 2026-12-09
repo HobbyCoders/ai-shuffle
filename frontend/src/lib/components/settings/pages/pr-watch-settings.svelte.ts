@@ -2,15 +2,13 @@
  * PR watch limits as Settings > Usage > PR watch shows them: what a watched
  * PR's agent may do, and how much it may cost. One shared system setting.
  */
-import { getErrorMessage } from '$lib/api/client';
 import {
 	getPrWatchSettings,
 	updatePrWatchSettings,
 	type PrWatchLimits,
 	type PrWatchSettings
 } from '$lib/api/pr-watches';
-import { isForbidden } from '$lib/settings/access.svelte';
-import { flashSaved } from '$lib/settings/save-status.svelte';
+import { SettingsRecord } from './settings-record.svelte';
 
 /** Mirrors app/core/pr_watch.py DEFAULTS and LIMITS. */
 export const PR_WATCH_DEFAULTS: PrWatchLimits = {
@@ -38,44 +36,22 @@ export function parseBots(text: string): string[] {
 	return out;
 }
 
-export class PrWatchSettingsModel {
-	settings = $state<PrWatchSettings | null>(null);
-	loadError = $state('');
-	forbidden = $state(false);
-	saveError = $state('');
-	busy = $state(false);
+export class PrWatchSettingsModel extends SettingsRecord<PrWatchSettings, Partial<PrWatchLimits>> {
+	constructor() {
+		super(() => getPrWatchSettings(), (patch) => updatePrWatchSettings(patch), 'PR watch settings');
+	}
+
+	get settings(): PrWatchSettings | null {
+		return this.value;
+	}
 
 	get values(): PrWatchLimits {
 		const s = this.settings;
 		return s ? { ...(s.defaults ?? PR_WATCH_DEFAULTS), ...stripMeta(s) } : PR_WATCH_DEFAULTS;
 	}
 
-	async load(): Promise<void> {
-		try {
-			this.settings = await getPrWatchSettings();
-			this.loadError = '';
-			this.forbidden = false;
-		} catch (e) {
-			if (isForbidden(e)) this.forbidden = true;
-			else this.loadError = getErrorMessage(e, 'Could not read the PR watch settings.');
-		}
-	}
-
-	async save(patch: Partial<PrWatchLimits>): Promise<boolean> {
-		if (this.busy) return false;
-		this.busy = true;
-		this.saveError = '';
-		try {
-			this.settings = await updatePrWatchSettings(patch);
-			flashSaved();
-			return true;
-		} catch (e) {
-			this.saveError = getErrorMessage(e, 'Could not save the PR watch settings.');
-			await this.load();
-			return false;
-		} finally {
-			this.busy = false;
-		}
+	save(patch: Partial<PrWatchLimits>): Promise<boolean> {
+		return this.write(patch);
 	}
 }
 

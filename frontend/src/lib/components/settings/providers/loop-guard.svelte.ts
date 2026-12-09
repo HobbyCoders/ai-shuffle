@@ -15,8 +15,7 @@ import {
 	type LoopGuardSettings,
 	type LoopGuardStatus
 } from '$lib/api/loop-guard';
-import { isForbidden } from '$lib/settings/access.svelte';
-import { flashSaved } from '$lib/settings/save-status.svelte';
+import { SettingsRecord } from '../pages/settings-record.svelte';
 
 export const HELD_SOURCE_LABELS: Record<string, string> = {
 	automation: 'Automation',
@@ -25,37 +24,17 @@ export const HELD_SOURCE_LABELS: Record<string, string> = {
 	connector: 'Connector'
 };
 
-export class LoopGuard {
-	status = $state<LoopGuardStatus | null>(null);
-	loadError = $state('');
-	forbidden = $state(false);
-	saveError = $state('');
-	busy = $state(false);
+export class LoopGuard extends SettingsRecord<LoopGuardStatus, Partial<LoopGuardSettings>> {
+	constructor() {
+		super(() => getLoopGuard(), (patch) => updateLoopGuard(patch), 'loop guard settings');
+	}
 
-	async load(): Promise<void> {
-		try {
-			this.status = await getLoopGuard();
-			this.loadError = '';
-			this.forbidden = false;
-		} catch (e) {
-			if (isForbidden(e)) this.forbidden = true;
-			else this.loadError = getErrorMessage(e, 'Could not read the loop guard settings.');
-		}
+	get status(): LoopGuardStatus | null {
+		return this.value;
 	}
 
 	async save(patch: Partial<LoopGuardSettings>): Promise<void> {
-		if (this.busy) return;
-		this.busy = true;
-		this.saveError = '';
-		try {
-			this.status = await updateLoopGuard(patch);
-			flashSaved();
-		} catch (e) {
-			this.saveError = getErrorMessage(e, 'Could not save the loop guard settings.');
-			await this.load();
-		} finally {
-			this.busy = false;
-		}
+		await this.write(patch);
 	}
 
 	async act(id: string, action: 'confirm' | 'dismiss'): Promise<void> {
