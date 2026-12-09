@@ -40,6 +40,7 @@ CONTROL_ACTION = "owner-agent"
 STATUS_IDLE = "idle"
 STATUS_WORKING = "working"
 STATUS_QUIET = "quiet"
+PROBE_TIMEOUT_SECONDS = 10  # One peer's answer in ``settle``.
 MOVE_REFUSAL = ("This is the agent's conversation. It stays on the agent's worker "
                 "and can't be moved or unpinned.")
 
@@ -257,8 +258,9 @@ async def settle() -> bool:
     (``read`` over the control action) for the agent it holds. Only the same
     agent id, still ranked earlier by the stored values it reports, from a
     worker still on the account after answering, retires this one. An
-    unreachable or older worker, or a different or empty answer, retires
-    nothing: the agent stays live and the next pass asks again. True when
+    unreachable or older worker, one that doesn't answer within
+    ``PROBE_TIMEOUT_SECONDS``, or a different or empty answer, retires
+    nothing: the next peer is asked, and the next pass asks again. True when
     this call set the agent aside.
     """
     from app.network import control
@@ -272,9 +274,11 @@ async def settle() -> bool:
     for entry in earlier:
         device = entry["placement_device_id"]
         try:
-            answer = await control.call(device, CONTROL_ACTION, {"operation": "read"})
-        except (control.ControlRefused, control.RunnerUnreachable):
-            continue
+            # Per peer, so one that hangs never stops the next being asked.
+            async with asyncio.timeout(PROBE_TIMEOUT_SECONDS):
+                answer = await control.call(device, CONTROL_ACTION, {"operation": "read"})
+        except (control.ControlRefused, control.RunnerUnreachable, TimeoutError):
+            continue  # Unknown, not "no agent": move on, decide nothing.
         held = answer.get("agent") if isinstance(answer, dict) else None
         if not isinstance(held, dict) or held.get("id") != entry["id"]:
             continue

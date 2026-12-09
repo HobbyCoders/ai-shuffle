@@ -724,6 +724,32 @@ async def test_a_stalled_peer_never_holds_up_the_watch_loop_or_the_poster(
     await manager.shutdown()
 
 
+@pytest.mark.asyncio
+async def test_a_hanging_earlier_peer_does_not_stop_the_next_being_asked(
+    two_workers: Any, monkeypatch: MonkeyPatch,
+) -> None:
+    # S15: A (attic) < B (server) < C (desktop). A hangs; B answers; C retires to B.
+    import asyncio
+
+    from app.network import control
+
+    agents = await _three_paired_agents(two_workers)
+    _sync_directories(two_workers, ("AtticWorker", "DesktopWorker", "ServerWorker"))
+    answer = control.call
+
+    async def attic_hangs(device_id: str, action: str, body: dict[str, Any]) -> dict[str, Any]:
+        if device_id == "dev_attic":
+            await asyncio.Event().wait()
+        return await answer(device_id, action, body)
+
+    monkeypatch.setattr(control, "call", attic_hangs)
+    monkeypatch.setattr(owner_agent, "PROBE_TIMEOUT_SECONDS", 0.05)
+    assert await asyncio.wait_for(owner_agent.settle(), timeout=2) is True
+    assert owner_agents.get(agents["DesktopWorker"]["id"])["set_aside_at"]
+    with two_workers("ServerWorker"):
+        assert owner_agents.get(agents["ServerWorker"]["id"])["set_aside_at"] is None
+
+
 def test_the_active_agent_rule_compares_stored_values_only() -> None:
     dated = {"id": "b", "created_at": "2026-01-01T09:00:00+01:00"}
     same_moment = {"id": "a", "created_at": "2026-01-01 08:00:00"}

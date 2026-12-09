@@ -19,8 +19,6 @@ from app.network.control import RunnerUnreachable
 logger = logging.getLogger(__name__)
 LIMIT_INTERVAL_SECONDS = 15
 RETENTION_INTERVAL_SECONDS = 3600
-# The owner agent's peer confirmation, run beside the loop, never awaited by it.
-AGENT_SETTLE_TIMEOUT_SECONDS = 30
 
 
 async def summarize(payload: dict[str, Any]) -> tuple[str, float | None]:
@@ -205,8 +203,7 @@ class WatchManager:
         from app.core import owner_agent
 
         try:
-            async with asyncio.timeout(AGENT_SETTLE_TIMEOUT_SECONDS):
-                await owner_agent.settle()
+            await owner_agent.settle()  # Each peer probe is bounded inside.
         except Exception:
             logger.warning("Owner agent settle failed; trying again next pass", exc_info=True)
 
