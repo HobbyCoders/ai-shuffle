@@ -1918,19 +1918,6 @@ def _host_delta(before, after, seconds):
     }
 
 
-def _wait_for_idle():
-    import time
-    # A bounded, measured guest-idle baseline, not a claim about the physical host.
-    for _ in range(30):
-        before, started = _host_counters(), time.monotonic()
-        time.sleep(2)
-        sample = _host_delta(before, _host_counters(), time.monotonic() - started)
-        if sample["cpu_busy_percent"] < 10 and all(disk["busy_percent"] < 10 for disk in sample["disks"].values()):
-            print(json.dumps({"phase": "guest-idle-baseline", **sample}))
-            return
-    pytest.skip(f"checkpoint lab precondition: No guest-idle interval within 60 seconds: {sample}")
-
-
 def _measured_checkpoint(db, phase):
     import re
     import time
@@ -1963,29 +1950,6 @@ def _measured_checkpoint(db, phase):
                           "outcome": outcome,
                           "host": _host_delta(before, _host_counters(), seconds),
                           "load_average": os.getloadavg(), "checkpoint_log": timings}))
-
-
-def _measured_fast_shutdown(db):
-    import re
-    import time
-    logpath = db.pg / "server.log"
-    offset = logpath.stat().st_size
-    before, started = _host_counters(), time.monotonic()
-    outcome = "failed"
-    try:
-        db.close()  # The real SIGINT/wait/forced-stop path; no test override.
-        outcome = "completed"
-    finally:
-        seconds = time.monotonic() - started
-        with logpath.open("rb") as stream:
-            stream.seek(offset)
-            lines = stream.read().decode(errors="replace").splitlines()
-        timings = [line[line.index("checkpoint "):] for line in lines
-                   if re.search(r"LOG:  checkpoint (starting|complete):", line)]
-        print(json.dumps({"phase": "postgresql-fast-shutdown", "seconds": seconds,
-                          "deadline_seconds": runtime.PG_FAST_SHUTDOWN_TIMEOUT, "outcome": outcome,
-                          "checkpoint_log": timings,
-                          "host": _host_delta(before, _host_counters(), seconds)}))
 
 
 def test_real_pg_app_fenced_then_sigkill_recovers_committed_wal(settings_factory, tmp_path, pg_enabled):

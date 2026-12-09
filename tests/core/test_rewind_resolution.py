@@ -986,12 +986,6 @@ def _call_row(words, source):
     return row
 
 
-def _rewind_by(by_content, words, uuid):
-    if by_content:
-        return RewindRequestV2(target_content=words, target_occurrence=0, include_response=False)
-    return RewindRequestV2(target_uuid=uuid, include_response=False)
-
-
 @pytest.mark.parametrize("target", ["paste-by-content", "call-by-uuid"])
 async def test_a_pasted_call_request_never_cuts_the_histories_at_different_messages(
     rewind_env, monkeypatch, target,
