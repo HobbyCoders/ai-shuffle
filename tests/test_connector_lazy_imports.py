@@ -1,8 +1,4 @@
 """Fresh-process ratchets for SDK-free connector discovery and empty startup."""
-from pathlib import Path
-
-
-ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_installed_package_precedes_bundled_and_disabled_never_falls_back(monkeypatch):

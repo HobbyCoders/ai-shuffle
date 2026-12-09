@@ -63,12 +63,6 @@ def _placement_of(shim, sid):
     return json.loads(raw) if isinstance(raw, str) else raw
 
 
-def _count(shim, table):
-    cur = shim.cursor()
-    cur.execute(f"SELECT COUNT(*) AS n FROM {table}")
-    return cur.fetchone()["n"]
-
-
 # ---------------------------------------------------------------------------
 # Step A — additive columns.
 # ---------------------------------------------------------------------------

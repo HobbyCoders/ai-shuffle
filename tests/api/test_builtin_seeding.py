@@ -160,16 +160,6 @@ async def test_missing_stored_wake_profile_drops_once_with_visible_reason(mock_d
     assert wakeup_service._retry_attempts == {}
 
 
-_CHS_DEF = {
-    "id": "chat-history-summarizer",
-    "name": "Chat History Summarizer",
-    "description": "Summarizes chat history",
-    "prompt": "Summarizer prompt",
-    "tools": ["Read", "Grep", "Glob"],
-    "model": "sonnet",
-}
-
-
 @pytest.mark.parametrize("retired_id", ["Explore", "Plan", "general-purpose", "frontend-designer"])
 def test_retirement_preserves_history_and_disables_automations(mock_db, retired_id):
     from app.core.builtin_subagents import seed_builtin_subagents
@@ -317,13 +307,6 @@ def _old_gp_prompt() -> str:
     start = GENERAL_PURPOSE_PROMPT.index("Scope:\n") + len("Scope:\n")
     end = GENERAL_PURPOSE_PROMPT.index("\n\nHow to work:")
     return GENERAL_PURPOSE_PROMPT[:start] + _OLD_GP_SCOPE + GENERAL_PURPOSE_PROMPT[end:]
-
-
-def _old_fd_prompt() -> str:
-    from app.core.agent_templates import FRONTEND_DESIGNER_PROMPT
-
-    return FRONTEND_DESIGNER_PROMPT.replace(
-        "You are the specialist for frontend", "You are the sole agent responsible for all frontend", 1)
 
 
 def _raw(agent_id: str) -> dict:
@@ -568,17 +551,3 @@ def test_restore_defaults_stamps_the_record(authenticated_client):
     record = _raw("general-purpose")["config"]["builtin_defaults"]
     assert record["revision"] == BUILTIN_DEFAULTS_REVISION
     assert set(record["sha256"]) == {"name", "description", "prompt"}
-
-
-# Bump BUILTIN_DEFAULTS_REVISION whenever a built-in's name, description or
-# prompt changes, then update this pin to (new revision, new digest).
-_DEFAULTS_PIN = (3, "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945")
-
-
-def _current_defaults_digest() -> str:
-    import hashlib
-
-    from app.core.builtin_subagents import BUILTIN_SUBAGENTS, DEFAULT_TEXT_FIELDS
-
-    text = json.dumps([[d["id"]] + [d[f] for f in DEFAULT_TEXT_FIELDS] for d in BUILTIN_SUBAGENTS])
-    return hashlib.sha256(text.encode()).hexdigest()

@@ -537,13 +537,6 @@ def test_a_deadline_with_a_retained_borrower_names_it_without_private_values(
 # Any failure of the probe means no answer, and no answer keeps the checkout counted
 # ---------------------------------------------------------------------------
 
-@pytest.fixture
-def silent_server() -> Iterator[int]:
-    """Accepts TCP and never says a word: what a dead network looks like from here."""
-    with socket.create_server(("127.0.0.1", 0)) as server:
-        yield server.getsockname()[1]
-
-
 @pytest.mark.asyncio
 async def test_a_failed_thread_start_holds_the_turn_in_that_same_admission_call(
     private_pool, quick_gate, monkeypatch,  # noqa: F811
@@ -575,12 +568,6 @@ async def test_a_failed_thread_start_holds_the_turn_in_that_same_admission_call(
     worker.join(5)
     resumed.rollback()
     private_pool.putconn(resumed)
-
-
-def _expect_no_answer(probe: backend_probe.BackendProbe, port: int) -> None:
-    with pytest.raises(Exception):
-        probe.read([1], (), {"host": "127.0.0.1", "hostaddr": "127.0.0.1", "port": port,
-                             "connect_timeout": 30}, 30)
 
 
 def test_the_probe_reads_real_backends_through_its_own_process(

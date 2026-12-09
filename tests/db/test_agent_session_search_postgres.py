@@ -342,11 +342,6 @@ def test_cache_cost_does_not_leak_after_rollback_on_same_backend(recall, monkeyp
         assert cur.fetchone() == before
 
 
-def _arm_query(sql):
-    """A native or delegated arm's row query, with or without the moved-chat CTE."""
-    return sql.startswith(("WITH m AS", "WITH mirrored_sessions AS MATERIALIZED")) and " m AS (" in sql
-
-
 def _case_top_rows(cur, table, column, ts, where, where_params, select, patterns, me=None):
     """Pre-#2084 CASE scoring control, with the shared deterministic tie policy
     and the same moved-chat exclusion the product's ``_top_rows`` applies."""

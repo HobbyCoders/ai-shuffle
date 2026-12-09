@@ -1,6 +1,5 @@
 """UI publication artifacts are data in the signing job, never candidate code."""
 import importlib.util
-import json
 from pathlib import Path
 import sys
 import zipfile

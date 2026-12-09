@@ -4,37 +4,12 @@ No candidate builds, container operations or live service probes run here.
 """
 import json
 import sys
-import threading
-from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
 import pytest
 
 from scripts import source_archive
 from scripts import verify_container_postgres as harness
-from scripts.verify_container_postgres import Check
-
-
-@pytest.fixture
-def candidate(tmp_path, monkeypatch):
-    build = Mock()
-    monkeypatch.setattr(source_archive, "build", build)
-    monkeypatch.setattr(harness.subprocess, "run", Mock(return_value=SimpleNamespace(stdout="a" * 40)))
-    check = Check("candidate-only", tmp_path)
-    # Keep real launch/volume methods so assertions cover the Docker commands,
-    # not just arguments to a mocked launch helper. Never contact a daemon.
-    check.docker = Mock(return_value=SimpleNamespace(stdout=b"0", stderr=b"", returncode=0))
-    check.ready = Mock()
-    check.state = Mock(return_value={"Running": False, "ExitCode": 0, "OOMKilled": False})
-    check.stop = Mock(wraps=check.stop)  # real stop/wait/zero-exit contract, mocked daemon only
-    check.system_id = Mock(return_value="same-cluster")
-    check.sql = Mock(side_effect=["", "retained", "retained"])
-    check.passed = Mock()
-    return check, build
-
-
-def mounts(command):
-    return [command[index + 1] for index, value in enumerate(command) if value == "--mount"]
 
 
 def test_fixture_stays_out_of_packaged_image_and_source_update():
