@@ -99,11 +99,6 @@ _DRIFT_RELOG_SECONDS = 3600.0
 _drift_last_log: Dict[Tuple[str, str], float] = {}
 
 
-def reset_drift_log_state() -> None:
-    """Clear the transition-log memo (test hook / restart hygiene)."""
-    _drift_last_log.clear()
-
-
 def _class_token(entry: str) -> str:
     """The stable ``class=<name>`` prefix that keys a drift entry."""
     return entry.split(" ", 1)[0]

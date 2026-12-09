@@ -5,7 +5,7 @@ Pre-configured templates for common agent archetypes that provide
 comprehensive default configurations.
 """
 
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any
 
 
 
@@ -275,72 +275,3 @@ DOMAIN_TEMPLATES: Dict[str, Dict[str, Any]] = {
         ],
     },
 }
-
-
-# ============================================================================
-# Helper Functions
-# ============================================================================
-
-def get_template(template_id: str) -> Optional[Dict[str, Any]]:
-    """
-    Get a template by ID.
-
-    Args:
-        template_id: Template identifier (e.g., "code-reviewer")
-
-    Returns:
-        Template dictionary or None if not found
-    """
-    return DOMAIN_TEMPLATES.get(template_id)
-
-
-def get_template_by_keywords(description: str) -> Optional[Dict[str, Any]]:
-    """
-    Find the best matching template for a description.
-
-    Args:
-        description: User's description of the desired agent
-
-    Returns:
-        Best matching template or None
-    """
-    description_lower = description.lower()
-
-    # Direct template matching keywords
-    template_keywords = {
-        "code-reviewer": ["review", "reviewer", "code review", "audit code"],
-        "test-writer": ["test", "testing", "write test", "unit test", "coverage"],
-        "security-auditor": ["security audit", "vulnerability scan", "penetration", "security assessment"],
-        "documentation-writer": ["document", "documentation", "docs", "readme", "api doc"],
-        "pr-analyzer": ["pr review", "pull request", "merge request", "pr analysis"],
-        "research-agent": ["research", "investigate", "explore topic", "study"],
-        "refactor-agent": ["refactor", "restructure", "reorganize", "clean up code"],
-        "explorer": ["explore codebase", "find code", "search codebase", "understand code"],
-        "planner": ["plan", "architect", "design", "implementation plan"],
-        "debugger": ["debug", "troubleshoot", "fix bug", "diagnose"],
-        "creative-assistant": ["creative", "image", "visual", "design", "artwork"],
-    }
-
-    best_match = None
-    best_score = 0
-
-    for template_id, keywords in template_keywords.items():
-        score = 0
-        for keyword in keywords:
-            if keyword in description_lower:
-                # Weight by keyword length (longer = more specific)
-                score += len(keyword.split())
-
-        if score > best_score:
-            best_score = score
-            best_match = template_id
-
-    if best_match and best_score > 0:
-        return DOMAIN_TEMPLATES.get(best_match)
-
-    return None
-
-
-def get_all_template_ids() -> List[str]:
-    """Get list of all template IDs."""
-    return list(DOMAIN_TEMPLATES.keys())

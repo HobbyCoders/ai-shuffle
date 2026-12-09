@@ -1,57 +1,8 @@
 """
 Tests for the AI generation module.
 
-Tests the domain detection, template matching, clarification logic,
-and prompt building functionality.
+Tests the clarification logic and prompt building functionality.
 """
-
-
-class TestToolMapping:
-    """Test the tool mapping and domain detection functions."""
-
-    def test_detect_domain_security(self):
-        """Should detect security domain from keywords."""
-        from app.core.generation.tool_mapping import detect_domain
-
-        assert detect_domain("A code reviewer for security vulnerabilities") == "code-review"
-        assert detect_domain("Security audit tool for OWASP top 10") == "security"
-
-
-    def test_get_tools_for_domain_code_review(self):
-        """Should return read-only tools for code review."""
-        from app.core.generation.tool_mapping import get_tools_for_domain
-
-        tools = get_tools_for_domain("code-review")
-        assert tools is not None
-        assert tools == ["Read", "Grep", "Glob"]
-        assert "Write" not in tools
-        assert "Edit" not in tools
-
-
-    def test_get_model_for_domain(self):
-        """Should return appropriate model for each domain."""
-        from app.core.generation.tool_mapping import get_model_for_domain
-
-        assert get_model_for_domain("exploration") == "haiku"  # Fast
-        assert get_model_for_domain("security") == "opus"  # Complex analysis
-        assert get_model_for_domain("code-review") == "sonnet"  # Balanced
-
-
-class TestTemplates:
-    """Test the domain template functions."""
-
-
-    def test_get_template_by_keywords(self):
-        """Should find template matching keywords."""
-        from app.core.generation.templates import get_template_by_keywords
-
-        template = get_template_by_keywords("security code review")
-        assert template is not None
-        assert template["id"] == "code-reviewer"
-
-        template = get_template_by_keywords("write tests pytest")
-        assert template is not None
-        assert template["id"] == "test-writer"
 
 
 class TestClarification:

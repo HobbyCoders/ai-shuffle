@@ -87,21 +87,3 @@ def needs_compaction(terminal: Optional[Dict[str, Any]]) -> bool:
     """True iff a settled turn's terminal payload carries the engine's
     ``needs_compaction`` outcome. Never raises."""
     return bool(terminal) and terminal.get("terminal_reason") == NEEDS_COMPACTION
-
-
-def usage_fraction(usage: Optional[Dict[str, Any]]) -> Optional[float]:
-    """Fraction of the context window in use (``totalTokens / maxTokens``).
-
-    Returns ``None`` when either figure is missing/zero so the caller can skip a
-    session it cannot evaluate rather than act on a guess.
-    """
-    if not usage:
-        return None
-    total = usage.get("totalTokens")
-    max_tokens = usage.get("maxTokens")
-    if not total or not max_tokens:
-        return None
-    try:
-        return float(total) / float(max_tokens)
-    except (TypeError, ValueError, ZeroDivisionError):
-        return None
