@@ -2245,8 +2245,10 @@ def create_postgres_schema(cursor: Any) -> None:
     from app.db.spending_limits import create_schema as create_assistant_limits_schema
     create_assistant_limits_schema(cursor)
     from app.db.watches import create_schema as create_watches_schema
+    from app.db.watches import create_work_sessions_schema
 
     create_watches_schema(cursor)
+    create_work_sessions_schema(cursor)
     from app.db.pr_watches import create_schema as create_pr_watches_schema
 
     create_pr_watches_schema(cursor)

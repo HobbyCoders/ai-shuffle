@@ -90,6 +90,8 @@ async def handle(body: dict[str, Any], sender: str) -> dict[str, Any]:
         )
         if not watch or not event or await run_sync(delivery.origin, watch["id"]) != sender:
             raise PermissionError("Not the creating worker")
+        if watch.get("action") == watches.ACTION_WORK:
+            raise PermissionError("Work runs are never delivered to another worker")
         await run_sync(watches.assert_allowed, watches.metadata(watch, event))
         from app.core import spending_limits
 
@@ -134,6 +136,9 @@ async def handle(body: dict[str, Any], sender: str) -> dict[str, Any]:
         sender, "authorize", watch_id=body["watch_id"], event_id=body["event_id"]
     )
     watch, event = answer["watch"], answer["event"]
+    if watch.get("action") == watches.ACTION_WORK:
+        # Before any receipt or turn: a work run never runs in the creator's chat.
+        raise PermissionError("Work runs are never delivered to another worker")
     session = await run_sync(watches.owner_session, watch["creating_session_id"])
     from app.core import spending_limits, turn_manager
 
@@ -206,6 +211,10 @@ def save_origin(watch_id: str, target: str) -> None:
 
 
 async def deliver(watch: dict[str, Any], event: dict[str, Any], token: str) -> bool:
+    if watch.get("action") == watches.ACTION_WORK:
+        # A work run runs on its duty's worker in its own session, never in
+        # the creator's chat on another worker (``watches.assert_allowed``).
+        return False
     target = await destination(watch)
     if not target or placement.local(target):
         return False

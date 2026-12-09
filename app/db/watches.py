@@ -74,6 +74,42 @@ def create_schema(cursor: Any) -> None:
     duties_schema(cursor)
 
 
+def create_work_sessions_schema(cursor: Any) -> None:
+    """The local marker of a background work run's own session (#2261).
+
+    Only ``create_session(work_session=...)`` writes it, in the row's own
+    transaction; it is in no sync collection, so peers, catalog replication
+    and imports never write it. It goes with its session, not its watch: a
+    deleted watch's work session stays a work session (and allows nothing).
+    It references ``sessions``, so the schema passes call it after that table
+    exists, not from :func:`create_schema` (which runs without it).
+    """
+    cursor.execute("""CREATE TABLE IF NOT EXISTS work_sessions (
+        session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+        watch_id TEXT NOT NULL, event_id TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )""")
+
+
+def mark_work_session(cursor: Any, session_id: str, watch_id: str, event_id: str) -> None:
+    """Write a work session's local marker. Only ``create_session`` calls this."""
+    cursor.execute(
+        "INSERT INTO work_sessions (session_id, watch_id, event_id) VALUES (%s,%s,%s)",
+        (session_id, watch_id, event_id),
+    )
+
+
+def work_session_marker(session_id: str) -> dict[str, Any] | None:
+    """The local marker of work session ``session_id`` (its watch and event), or None."""
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute(
+            "SELECT session_id, watch_id, event_id FROM work_sessions WHERE session_id=%s",
+            (session_id,),
+        )
+        return row_to_dict(c.fetchone())
+
+
 def create(
     *,
     owner: str,

@@ -27,6 +27,15 @@ cannot lower a level or skip an ask, and the levels are not a setting.
 A few tools put their own consent in front of the owner (a Vault
 card, a grant, a one-shot approval, the screen-access card). The gate does not
 ask before those as well: :data:`OWN_CONSENT_TOOLS`.
+
+A background run of a ``work`` duty never consults these levels and never
+asks: it carries no scope (``harness_adapter._assistant_scope``), its native
+engine does not prompt, and its ceiling
+(``session_modes.work_run_ceiling``) allows or denies every call on its own.
+A call outside that ceiling is denied; it is never turned into an approval
+request the owner could wave through. So ``gmail_invoke`` stays high here for
+owner chats, while a work run gets only the Gmail actions its capabilities
+list and nothing else.
 """
 from __future__ import annotations
 
@@ -490,6 +499,9 @@ TOOL_LEVELS: Dict[str, Level] = {
     # Web lookups.
     "WebSearch": LOW,
     "WebFetch": LOW,
+    # GET-only GitHub API reads (app.core.github_read refuses every other
+    # method, bodies, fields, full URLs and graphql before gh starts).
+    "GitHubRead": LOW,
     # Starting and steering work.
     "Task": LOW,
     "Agent": LOW,

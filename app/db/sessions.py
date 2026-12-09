@@ -7,7 +7,7 @@ import threading
 from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, TypedDict
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, TypedDict
 
 from app.core.session_modes import normalize_session_mode, storage_session_mode
 from app.db.base import get_db, get_cursor, row_to_dict, rows_to_list, logger
@@ -541,6 +541,25 @@ def get_sessions_cursor(
 _LOOKUP = object()
 
 
+def _refuse_reserved_session_id(session_id: Any, work_session: Any) -> None:
+    """Refuse a work-run session id to anyone but the run engine, and the
+    engine any id other than its event's own work session id."""
+    from app.core.session_modes import reserved_work_session_id, work_session_id
+
+    if not work_session:
+        if reserved_work_session_id(session_id):
+            raise ValueError("Session ids under 'watch-work-' are reserved for background work runs")
+        return
+    watch_id = work_session.get("watch_id") if isinstance(work_session, Mapping) else None
+    event_id = work_session.get("event_id") if isinstance(work_session, Mapping) else None
+    if (
+        not isinstance(watch_id, str) or not watch_id
+        or not isinstance(event_id, str) or not event_id
+        or session_id != work_session_id(event_id)
+    ):
+        raise ValueError("A work session needs its watch and event, under its event's own id")
+
+
 def create_session(
     session_id: str,
     profile_id: str,
@@ -570,6 +589,7 @@ def create_session(
     target_instance_id: Optional[str] = None,
     project_v2_id: Optional[str] = None,
     voice_config: Optional[Dict[str, Any]] = None,
+    work_session: Optional[Mapping[str, str]] = None,
     _conn=None,
     _self_device_id: Any = _LOOKUP,
 ) -> SessionRow:
@@ -641,9 +661,22 @@ def create_session(
             so the choice must survive sends from any other device (an implicit
             NULL-placement pin would be auto-adoptable). ``None`` (the default):
             this install owns the row and ``placement`` stays NULL.
+        work_session: ``{"watch_id": ..., "event_id": ...}`` when the run
+            engine creates a background work run's own session, under
+            ``session_modes.work_session_id(event_id)``. The row is stored in
+            the Chat mode whatever ``mode`` says, and its local
+            ``work_sessions`` marker (what classifies it) is written in the
+            same transaction. Ids under ``session_modes.WORK_SESSION_PREFIX``
+            are reserved for it: every other caller (chat, REST, peers) is
+            refused one.
         _conn: Optional existing DB connection for transaction grouping
     """
     from app.core.config import settings
+    _refuse_reserved_session_id(session_id, work_session)
+    if work_session:
+        # A work run's transport is the Chat lane's (no setting sources,
+        # plugins or hooks), whatever the caller passed.
+        mode = "chat"
     now = datetime.now(timezone.utc).isoformat()
     target_instance_id = (target_instance_id or "").strip() or None
     project_v2_id = (project_v2_id or "").strip() or None
@@ -743,14 +776,20 @@ def create_session(
                VALUES ({", ".join(["%s"] * len(columns))})
                RETURNING *"""
     params = tuple(params)
+
+    def _insert(cursor: Any) -> SessionRow:
+        cursor.execute(sql, params)
+        row = row_to_dict(cursor.fetchone())
+        if work_session:
+            from app.db.watches import mark_work_session
+
+            mark_work_session(cursor, session_id, work_session["watch_id"], work_session["event_id"])
+        return row
+
     if _conn is not None:
-        cursor = get_cursor(_conn)
-        cursor.execute(sql, params)
-        return row_to_dict(cursor.fetchone())
+        return _insert(get_cursor(_conn))
     with get_db() as conn:
-        cursor = get_cursor(conn)
-        cursor.execute(sql, params)
-        return row_to_dict(cursor.fetchone())
+        return _insert(get_cursor(conn))
 
 
 def create_session_with_stats(
@@ -785,6 +824,7 @@ def create_session_with_stats(
         created_at: Optional creation timestamp (ISO format), defaults to now
     """
     from app.core.config import settings
+    _refuse_reserved_session_id(session_id, False)
     now = datetime.now(timezone.utc).isoformat()
     ts_created = created_at or now
     instance_id = settings.effective_instance_id
