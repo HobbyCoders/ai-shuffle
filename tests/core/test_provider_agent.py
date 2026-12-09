@@ -1,8 +1,7 @@
 """Unit tests for :mod:`app.core.provider_agent` (multi-provider phase 3, P3-A).
 
-Covers the three framework-free responsibilities:
+Covers the framework-free responsibilities:
 
-* ``resolve_provider_instance`` — id match, name match, ambiguity, miss;
 * ``validate_provider_model`` — every rejection reason plus the happy path;
 * ``dispatch_worker`` — the worker lifecycle and its failure modes.
 
@@ -111,61 +110,6 @@ def _clean_worker_registry():
     pa.reset_worker_sessions()
 
 
-@pytest.fixture
-def enabled_providers(monkeypatch):
-    """Patch the enabled-provider listing; returns a mutable list."""
-    rows = []
-
-    from app.db import database as db
-
-    monkeypatch.setattr(db, "get_enabled_model_providers", lambda *a, **k: list(rows))
-    return rows
-
-
-# ---------------------------------------------------------------------------
-# resolve_provider_instance
-# ---------------------------------------------------------------------------
-
-class TestResolveProviderInstance:
-
-
-    def test_id_match_wins_over_name_match(self, enabled_providers):
-        """A row whose NAME collides with another row's ID must not shadow the
-        id match — ids are the unambiguous key."""
-        enabled_providers.append(_provider(provider_id="alpha", name="beta"))
-        enabled_providers.append(_provider(provider_id="beta", name="Beta Corp"))
-
-        result = pa.resolve_provider_instance("beta")
-
-        assert result.ok
-        assert result.provider["id"] == "beta"
-
-    def test_ambiguous_name_is_an_error_listing_candidates(self, enabled_providers):
-        enabled_providers.append(_provider(provider_id="p1", name="Codex"))
-        enabled_providers.append(_provider(provider_id="p2", name="codex"))
-
-        result = pa.resolve_provider_instance("Codex")
-
-        assert not result.ok
-        assert result.provider is None
-        assert result.candidates == ("p1", "p2")
-        assert "p1" in result.error and "p2" in result.error
-
-
-    def test_lookup_failure_is_an_error_not_a_raise(self, monkeypatch):
-        from app.db import database as db
-
-        def _boom(*a, **k):
-            raise RuntimeError("db down")
-
-        monkeypatch.setattr(db, "get_enabled_model_providers", _boom)
-
-        result = pa.resolve_provider_instance("prov-openai")
-
-        assert not result.ok
-        assert "db down" in result.error
-
-
 # ---------------------------------------------------------------------------
 # validate_provider_model
 # ---------------------------------------------------------------------------
@@ -243,6 +187,19 @@ class TestValidateProviderModel:
 
         assert pa.validate_provider_model("prov-openai", "gpt-5.5").ok
         assert seen == {"pid": "prov-openai", "include_token": False}
+
+    def test_lookup_failure_is_an_error_not_a_raise(self, monkeypatch):
+        from app.db import database as db
+
+        def _boom(*a, **k):
+            raise RuntimeError("db down")
+
+        monkeypatch.setattr(db, "resolve_model_provider", _boom)
+
+        result = pa.validate_provider_model("prov-openai", "gpt-5.5")
+
+        assert not result.ok
+        assert result.code == pa.PROVIDER_MISSING
 
 
 # ---------------------------------------------------------------------------

@@ -3,9 +3,6 @@
 Framework-free (no fastapi), so it is unit-testable on its own and shared with
 the API layer:
 
-* :func:`resolve_provider_instance` — resolve an ``instance`` argument against
-  the ENABLED ``model_providers`` rows (id first, then a case-insensitive name;
-  an ambiguous name is an error listing the candidates).
 * :func:`validate_provider_model` — provider/model legality checks returning a
   :class:`ModelValidation` with a stable ``code``; never raises
   ``HTTPException``.
@@ -195,83 +192,6 @@ def is_provider_agent_worker(session_id: Optional[str]) -> bool:
     row goes live.
     """
     return is_worker_session(session_id) or is_worker_turn(session_id)
-
-
-# ---------------------------------------------------------------------------
-# Provider instance resolution
-# ---------------------------------------------------------------------------
-
-@dataclass(frozen=True)
-class ResolvedProvider:
-    """Outcome of resolving a tool ``instance`` argument to a provider row."""
-
-    provider: Optional[Dict[str, Any]] = None
-    error: Optional[str] = None
-    candidates: Tuple[str, ...] = ()
-
-    @property
-    def ok(self) -> bool:
-        return self.provider is not None and self.error is None
-
-
-def resolve_provider_instance(instance: str) -> ResolvedProvider:
-    """Resolve ``instance`` against the ENABLED model providers.
-
-    Exact ``id`` match wins; failing that, a case-insensitive match on the
-    provider's display ``name``. Two enabled providers sharing a name is an
-    error that names the candidate ids (there is no defensible tie-break, and
-    silently picking one would send work to the wrong account).
-
-    Only ENABLED providers are considered, so a disabled provider reads as
-    "not found" here — :func:`validate_provider_model` is what distinguishes
-    missing from disabled for callers that already hold a row.
-    """
-    name = (instance or "").strip()
-    if not name:
-        return ResolvedProvider(error="An 'instance' (provider id or name) is required.")
-
-    try:
-        from app.db import database
-
-        rows = database.get_enabled_model_providers() or []
-    except Exception as exc:  # noqa: BLE001 — a lookup failure is a tool failure
-        logger.exception("ProviderAgent: could not list enabled providers")
-        return ResolvedProvider(error=f"Could not read the provider list: {exc}")
-
-    if not rows:
-        return ResolvedProvider(
-            error=(
-                "No model providers are enabled; add and enable one in "
-                "Settings before dispatching a cross-provider worker."
-            )
-        )
-
-    for row in rows:
-        if row.get("id") == name:
-            return ResolvedProvider(provider=dict(row))
-
-    lowered = name.casefold()
-    matches = [r for r in rows if (r.get("name") or "").strip().casefold() == lowered]
-    if len(matches) == 1:
-        return ResolvedProvider(provider=dict(matches[0]))
-    if len(matches) > 1:
-        candidates = tuple(sorted(str(r.get("id")) for r in matches))
-        return ResolvedProvider(
-            error=(
-                f"'{name}' matches {len(matches)} enabled providers "
-                f"({', '.join(candidates)}); use the provider id instead."
-            ),
-            candidates=candidates,
-        )
-
-    known = tuple(sorted(str(r.get("id")) for r in rows))
-    return ResolvedProvider(
-        error=(
-            f"No enabled provider matches '{name}'. Enabled providers: "
-            f"{', '.join(known)}."
-        ),
-        candidates=known,
-    )
 
 
 # ---------------------------------------------------------------------------
