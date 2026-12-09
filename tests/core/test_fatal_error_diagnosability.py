@@ -214,14 +214,12 @@ class TestFatalStderrEnrichment:
 
 
 # =============================================================================
-# Expected-shutdown demotion in emit()  — issue #626
+# Fatal-reader records in emit()
 # =============================================================================
 
-class TestExpectedShutdownDemotion:
-    def test_unflagged_fatal_reader_still_persisted(self, mock_db, test_db,
-                                                    monkeypatch):
-        # Same message + session, but NO expected-shutdown flag: a genuine
-        # mid-turn reader crash must still land as a durable ERROR row.
+class TestFatalReaderPersisted:
+    def test_fatal_reader_persisted(self, mock_db, test_db, monkeypatch):
+        # A reader crash in a session always lands as a durable ERROR row.
         import app.core.session_pool as sp
         monkeypatch.setattr(sp, "_session_pool", None, raising=False)
 
