@@ -2,14 +2,15 @@
 # Self-contained Python jq shim: runs app/core/jq_shim from the install this
 # file belongs to, with nothing but a Python standard library, from any working
 # directory and without PYTHONPATH. find_real_jq skips files carrying that phrase.
-# JQ_SHIM_PYTHON is exported by the app (see _get_jq_shim_env) and points at
-# the backend's own interpreter; any other python3 works too (see launch.py).
-py="${JQ_SHIM_PYTHON:-}"
+py=python3
 self="${BASH_SOURCE[0]}"
 # On Windows (Git Bash / MSYS with a native Python), `python3` is typically a
 # Microsoft Store stub and the native interpreter cannot open an MSYS path.
+# JQ_SHIM_PYTHON is exported by the app (see _get_jq_shim_env) and points at
+# the backend's own interpreter.
 case "${OSTYPE:-}" in
     msys*|cygwin*)
+        py="${JQ_SHIM_PYTHON:-}"
         if [ -z "$py" ]; then
             for cand in python3 python; do
                 p=$(command -v "$cand" 2>/dev/null) || continue
@@ -23,17 +24,15 @@ case "${OSTYPE:-}" in
         ;;
 esac
 # python -c puts the working directory ("") first on sys.path: drop it before
-# any import, so its modules cannot shadow the shim's. PYTHON* settings
-# (PYTHONIOENCODING, PYTHONUTF8, PYTHONPATH) apply as for any script. Bytecode
-# writing is off so an installed tree gets no new files.
-exec "${py:-python3}" -c 'import sys
+# any import, so its modules cannot shadow the stdlib's. PYTHON* settings
+# (PYTHONIOENCODING, PYTHONUTF8, PYTHONPATH) apply as for any script.
+exec "$py" -c 'import sys
 if sys.path and sys.path[0] == "":
     del sys.path[0]
-sys.dont_write_bytecode = True
 import os
-root = os.path.realpath(sys.argv.pop(1))
-for _ in range(5):
-    root = os.path.dirname(root)  # bin, jq_shim, core, app, install root
-sys.path.insert(0, root)
-from app.core.jq_shim.launch import run
-run()' "$self" "$@"
+path = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv.pop(1)))), "launch.py")
+with open(path, "rb") as f:
+    code = compile(f.read(), path, "exec")
+scope = {"__name__": "_ai_shuffle_jq_shim_launch", "__file__": path}
+exec(code, scope)
+scope["run"]()' "$self" "$@"

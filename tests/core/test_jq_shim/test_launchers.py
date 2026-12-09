@@ -13,9 +13,43 @@ from pathlib import Path
 
 import pytest
 
-from app.core.jq_shim.launch import CHILD_ENV_PATHS
+REPO = Path(__file__).parent.parent.parent.parent
+SHIM_DIR = REPO / "app" / "core" / "jq_shim"
+CHILD_ENV = REPO / "fluid" / "fluid" / "tools" / "child_env.py"
+BASH = shutil.which("bash") or "bash"
+POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="bash shim is exercised via Git Bash elsewhere")
 
-SHIM_DIR = Path(__file__).parent.parent.parent.parent / "app" / "core" / "jq_shim"
+
+def _command(launcher, python=sys.executable):
+    """bin/jq through bash (python3 from PATH); jq.bat's Python body as cmd runs it."""
+    launcher = str(launcher)
+    return [BASH, launcher] if launcher.endswith("jq") else [python, "-x", launcher]
+
+
+def _base_env(**extra):
+    return {**({"SYSTEMROOT": os.environ["SYSTEMROOT"]} if sys.platform == "win32" else {}), **extra}
+
+
+@pytest.fixture
+def python3_dir(tmp_path):
+    """A PATH entry whose python3 is the test interpreter."""
+    bin_dir = tmp_path / "python3-bin"
+    bin_dir.mkdir()
+    (bin_dir / "python3").symlink_to(sys.executable)
+    return bin_dir
+
+
+@pytest.fixture(scope="module")
+def stdlib_python(tmp_path_factory):
+    """A venv with only the standard library: no fluid, no app dependencies."""
+    venv = tmp_path_factory.mktemp("stdlib-venv")
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True, timeout=120)
+    bin_dir = venv / ("Scripts" if sys.platform == "win32" else "bin")
+    python = bin_dir / ("python.exe" if sys.platform == "win32" else "python3")
+    probe = subprocess.run([str(python), "-c", "import importlib.util as u; print(u.find_spec('fluid'))"],
+                           cwd=venv, capture_output=True, text=True, timeout=60, check=True)
+    assert probe.stdout.strip() == "None"
+    return python
 
 
 @pytest.mark.parametrize("name", ["jq", "jq.bat"])
@@ -43,74 +77,120 @@ def test_launcher_runs_in_wiped_environment_from_foreign_directory(tmp_path, nam
     assert result.stdout.strip() == '[1,"é"]'.encode()
 
 
-def _copy_install(root, fluid_parts):
-    """An install with app/ at ``root`` and only child_env.py of fluid, at ``fluid_parts``."""
-    for rel in ("app/__init__.py", "app/core/__init__.py"):
-        (root / rel).parent.mkdir(parents=True, exist_ok=True)
-        (root / rel).write_bytes((SHIM_DIR.parents[2] / rel).read_bytes())
+# Each shipped layout, written out by hand: (install root, child_env.py), both
+# relative to one directory. app/ sits in the install root.
+LAYOUTS = {
+    # Source checkout and Docker update tree: <root>/app, <root>/fluid/fluid.
+    "source": ("checkout", "checkout/fluid/fluid/tools/child_env.py"),
+    # Desktop bundle: server/app beside server/fluid, the package itself.
+    "desktop": ("resources/server", "resources/server/fluid/tools/child_env.py"),
+    # Docker image: WORKDIR /app holds app/; fluid/ is copied to /opt/fluid.
+    "docker": ("app", "opt/fluid/fluid/tools/child_env.py"),
+}
+
+
+def _copy_install(base, layout):
+    root_rel, child_env_rel = LAYOUTS[layout]
+    root = base / root_rel
+    (root / "app" / "core").mkdir(parents=True)
     shutil.copytree(SHIM_DIR, root / "app" / "core" / "jq_shim", ignore=shutil.ignore_patterns("__pycache__"))
-    target = root.joinpath(*fluid_parts)
+    target = base / child_env_rel
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes((SHIM_DIR.parents[2] / "fluid" / "fluid" / "tools" / "child_env.py").read_bytes())
+    target.write_bytes(CHILD_ENV.read_bytes())
     return root / "app" / "core" / "jq_shim" / "bin"
 
 
-@pytest.mark.parametrize("parts", CHILD_ENV_PATHS, ids=["source", "desktop", "docker"])
+@pytest.mark.parametrize("layout", list(LAYOUTS))
 @pytest.mark.parametrize("name", ["jq", "jq.bat"])
-def test_launcher_needs_no_installed_fluid(tmp_path, parts, name):
-    # Hooks may run any python3 (a project venv) or a JQ_SHIM_PYTHON without fluid:
-    # each layout's shipped child_env.py must be found. A poisoned fluid on
-    # PYTHONPATH stands in for an interpreter that cannot import fluid.
+def test_launcher_runs_each_layout_with_stdlib_only_python(tmp_path, stdlib_python, layout, name):
+    # Hooks may run any python3 first on PATH (a project venv) or a JQ_SHIM_PYTHON
+    # without fluid or the app's dependencies installed.
     if name == "jq" and sys.platform == "win32":
         pytest.skip("Git Bash runs bin/jq on Windows; test_integration covers it")
-    root = tmp_path / "install"
-    bin_dir = _copy_install(root, parts)
-    poison = tmp_path / "poison" / "fluid"
-    poison.mkdir(parents=True)
-    (poison / "__init__.py").write_text("raise SystemExit('imported an installed fluid')\n")
-    env = {"PYTHONPATH": str(poison.parent), "JQ_SHIM_NO_FALLBACK": "1",
-           **({"SYSTEMROOT": os.environ["SYSTEMROOT"]} if sys.platform == "win32" else {})}
-    if name == "jq":
-        env["JQ_SHIM_PYTHON"] = sys.executable
-    launcher = bin_dir / name
-    command = ["bash", str(launcher)] if name == "jq" else [sys.executable, "-x", str(launcher)]
-    result = subprocess.run(command + ["-c", ".a"], input=b'{"a":1}', cwd=tmp_path, env=env,
-                            capture_output=True, timeout=60, check=False)
+    bin_dir = _copy_install(tmp_path / "install", layout)
+    env = _base_env(PATH=str(stdlib_python.parent), JQ_SHIM_NO_FALLBACK="1")
+    result = subprocess.run(_command(bin_dir / name, python=str(stdlib_python)) + ["-c", ".a"],
+                            input=b'{"a":1}', cwd=tmp_path, env=env, capture_output=True, timeout=60, check=False)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == b"1"
+    assert not list((tmp_path / "install").rglob("*.pyc")), "bytecode written into the install"
 
 
-def test_docker_child_env_path_matches_dockerfile():
-    # CHILD_ENV_PATHS' last entry is the image layout: app/ in /app, fluid/ in /opt/fluid.
-    dockerfile = (SHIM_DIR.parents[2] / "Dockerfile").read_text()
+def test_docker_layout_matches_dockerfile():
+    # LAYOUTS["docker"] mirrors these lines: app/ in /app, fluid/ in /opt/fluid.
+    dockerfile = (REPO / "Dockerfile").read_text()
     assert "WORKDIR /app\n" in dockerfile and "COPY fluid/ /opt/fluid/\n" in dockerfile
     assert "COPY --chown=root:root app/ ./app/\n" in dockerfile
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="bash shim is exercised via Git Bash elsewhere")
-def test_bash_launcher_keeps_pythonioencoding(tmp_path):
+@POSIX_ONLY
+@pytest.mark.parametrize("name", ["jq", "jq.bat"])
+def test_launcher_ignores_app_and_fluid_preloaded_at_startup(tmp_path, python3_dir, name):
+    # A sitecustomize or .pth may import unrelated `app` / `fluid` packages before
+    # the shim runs: it must still use its own engine and child_env.py. The
+    # unsupported option sends it to the real-jq fallback, which scrubs the
+    # environment through child_env.scrub_child_env.
+    site = tmp_path / "site"
+    (site / "app").mkdir(parents=True)
+    (site / "app" / "__init__.py").write_text("")
+    (site / "fluid" / "tools").mkdir(parents=True)
+    (site / "fluid" / "__init__.py").write_text("")
+    (site / "fluid" / "tools" / "__init__.py").write_text("")
+    (site / "fluid" / "tools" / "child_env.py").write_text(
+        "def scrub_child_env(*args, **kwargs):\n    raise SystemExit('unrelated fluid used')\n")
+    (site / "sitecustomize.py").write_text("import app, fluid.tools.child_env\n")
+    real_jq = tmp_path / "real" / "jq"
+    real_jq.parent.mkdir()
+    real_jq.write_text(f"#!{sys.executable}\nprint('fallback-ran')\n")
+    real_jq.chmod(0o755)
+    env = _base_env(PYTHONPATH=str(site), PATH=os.pathsep.join([str(real_jq.parent), str(python3_dir), "/usr/bin", "/bin"]))
+    launcher = SHIM_DIR / "bin" / name
+    plain = subprocess.run(_command(launcher) + ["-c", ".a"], input='{"a":1}', cwd=tmp_path,
+                           env={**env, "JQ_SHIM_NO_FALLBACK": "1"}, capture_output=True, text=True,
+                           timeout=60, check=False)
+    assert (plain.returncode, plain.stdout.strip()) == (0, "1"), plain.stderr
+    fallback = subprocess.run(_command(launcher) + ["--fake-unrecognized-option"], input="{}", cwd=tmp_path,
+                              env=env, capture_output=True, text=True, timeout=60, check=False)
+    assert (fallback.returncode, fallback.stdout.strip()) == (0, "fallback-ran"), fallback.stderr
+
+
+@POSIX_ONLY
+@pytest.mark.parametrize("name", ["jq", "jq.bat"])
+def test_launcher_writes_no_shim_bytecode_but_caches_stdlib(tmp_path, python3_dir, name):
+    # Like the old embedded copy: no cache for the shim's sources, the standard
+    # library caches as for any script.
+    prefix = tmp_path / "pycache"
+    env = _base_env(PYTHONPYCACHEPREFIX=str(prefix), JQ_SHIM_NO_FALLBACK="1",
+                    PATH=os.pathsep.join([str(python3_dir), "/usr/bin", "/bin"]))
+    result = subprocess.run(_command(SHIM_DIR / "bin" / name) + ["-n", "1"], cwd=tmp_path, env=env,
+                            capture_output=True, text=True, timeout=60, check=False)
+    assert (result.returncode, result.stdout.strip()) == (0, "1"), result.stderr
+    written = [str(p.relative_to(prefix)) for p in prefix.rglob("*.pyc")]
+    assert not [p for p in written if "jq_shim" in p or "child_env" in p], written
+    assert any(Path(p).name.startswith("argparse.") for p in written), written
+
+
+@POSIX_ONLY
+def test_bash_launcher_uses_python3_from_path_not_jq_shim_python(tmp_path, python3_dir):
+    # On Linux and macOS bin/jq runs python3 from the hook's PATH, as the
+    # embedded copy did; JQ_SHIM_PYTHON is only read under Git Bash / Cygwin.
+    env = {"PATH": os.pathsep.join([str(python3_dir), "/usr/bin", "/bin"]),
+           "JQ_SHIM_PYTHON": str(tmp_path / "missing-python"), "JQ_SHIM_NO_FALLBACK": "1"}
+    result = subprocess.run([BASH, str(SHIM_DIR / "bin" / "jq"), "-n", "1"], cwd=tmp_path, env=env,
+                            capture_output=True, text=True, timeout=60, check=False)
+    assert (result.returncode, result.stdout.strip()) == (0, "1"), result.stderr
+
+
+@POSIX_ONLY
+def test_bash_launcher_keeps_pythonioencoding(tmp_path, python3_dir):
     # Like the old embedded copy, the launcher honours PYTHONIOENCODING (and the
     # other PYTHON* settings) of the hook's environment.
-    env = {"PYTHONIOENCODING": "latin-1", "JQ_SHIM_PYTHON": sys.executable, "JQ_SHIM_NO_FALLBACK": "1"}
-    result = subprocess.run(["bash", str(SHIM_DIR / "bin" / "jq"), "-ce", '. == "caf\\u00e9"'],
+    env = {"PYTHONIOENCODING": "latin-1", "PATH": str(python3_dir), "JQ_SHIM_NO_FALLBACK": "1"}
+    result = subprocess.run([BASH, str(SHIM_DIR / "bin" / "jq"), "-ce", '. == "caf\\u00e9"'],
                             input='"café"'.encode("latin-1"), cwd=tmp_path, env=env,
                             capture_output=True, timeout=60, check=False)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == b"true"
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="fake python3 uses a POSIX shebang")
-def test_bash_launcher_prefers_jq_shim_python(tmp_path):
-    # A hook may put another python3 first on PATH (a project venv): the shim
-    # runs the interpreter hook_service exports instead.
-    fake = tmp_path / "python3"
-    fake.write_text("#!/bin/sh\nexit 97\n")
-    fake.chmod(0o755)
-    env = {"PATH": str(tmp_path) + os.pathsep + os.environ["PATH"], "JQ_SHIM_PYTHON": sys.executable}
-    result = subprocess.run(["bash", str(SHIM_DIR / "bin" / "jq"), "-c", ".a"], input='{"a":1}', cwd=tmp_path,
-                            env=env, capture_output=True, text=True, timeout=60, check=False)
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "1"
 
 
 def _run_bat_copy(*args, input_data):
@@ -156,7 +236,7 @@ def test_bat_copy_runs_under_python_x():
     assert json.loads(result.stdout) == [1, 2]
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="bash shim is exercised via Git Bash elsewhere")
+@POSIX_ONLY
 def test_bash_copy_regressions():
     env = os.environ.copy()
     env["JQ_SHIM_NO_FALLBACK"] = "1"
