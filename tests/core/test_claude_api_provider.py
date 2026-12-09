@@ -53,7 +53,9 @@ def test_an_explicit_api_version_runs_itself(picked):
     assert _native_api_model(f"{picked}[1m]", bound) == picked
     # Unbound, and as the default-run gate reads a pick, it is still itself.
     assert _native_api_model(picked, None) == picked
-    assert cap.api_model_id(picked) == picked
+    from app.core.model_registry import resolve_api_model_id
+
+    assert resolve_api_model_id(picked) == picked
 
 
 def test_claude_api_models_report_the_native_effort_table(key, authenticated_client):

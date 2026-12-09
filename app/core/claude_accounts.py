@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 import re
 import threading
-from contextlib import AbstractContextManager
 from typing import Any, Callable, Optional
 from uuid import uuid4
 
@@ -36,11 +35,6 @@ class AccountError(RuntimeError):
 
 def _error(code: str, detail: str, status: int = 409):
     raise AccountError(code, detail, status)
-
-
-def key_write_lock() -> AbstractContextManager[bool]:
-    """Keep confirmation out of the middle of a same-worker account write."""
-    return _lock
 
 
 def _require_storage():

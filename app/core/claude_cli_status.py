@@ -53,10 +53,6 @@ _COMMAND_TIMEOUT_SECONDS = 15.0
 # agent runs, so the probe asks about the CLI's sign-in alone.
 _STRIPPED_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL")
 
-# authMethod values that mean "the user signed in to the CLI". The CLI also
-# reports ``api_key`` (a key in the environment) and ``none``.
-_SIGN_IN_METHODS = {"claude.ai", "oauth_token", "api_key_helper", "third_party"}
-
 _METHOD_LABELS = {
     "claude.ai": "Claude account",
     "oauth_token": "Claude account token",

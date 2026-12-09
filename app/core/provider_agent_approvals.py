@@ -167,12 +167,6 @@ def get_route(session_id: Optional[str]) -> Optional[WorkerApprovalRoute]:
     return _ROUTES.get(session_id)
 
 
-def unregister_route(worker_session_id: Optional[str]) -> None:
-    """Drop a route (not required — the registry is bounded and self-trimming)."""
-    if worker_session_id:
-        _ROUTES.pop(worker_session_id, None)
-
-
 def reset_routes() -> None:
     """Drop every route (tests only)."""
     _ROUTES.clear()

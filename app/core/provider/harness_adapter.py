@@ -4787,15 +4787,6 @@ class HarnessAdapter(ProviderAdapter):
             )
         )
 
-    async def respond_to_user_question(self, answer: str) -> None:
-        # Live AskUser answers go through _bridge_question.
-        # This remains as a fallback if a caller has the pending id.
-        if self._engine is None or self._pending_question_id is None:
-            return
-        request_id = self._pending_question_id
-        self._pending_question_id = None
-        await self._engine.submit(RespondQuestion(request_id=request_id, answer=answer))
-
     # ─── Runtime Configuration ────────────────────────────────────────
 
     def _record_applied(self, field: str, value: Any) -> None:

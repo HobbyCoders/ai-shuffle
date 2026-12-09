@@ -104,7 +104,7 @@ class UsageSource:
     global_source: bool = False
     #: Included in the usage popover.
     shown: bool = True
-    #: False when a normalizer exists but no inference path captures it yet.
+    #: False when no inference path collects this source yet.
     collected: bool = True
     applies: Callable[[Mapping[str, Any] | None], bool] | None = field(
         default=None, compare=False, repr=False
@@ -113,10 +113,6 @@ class UsageSource:
     @property
     def min_interval(self) -> int:
         return max((e.min_interval for e in self.endpoints), default=0)
-
-    @property
-    def subscription_specific(self) -> bool:
-        return self.support == UNOFFICIAL_SUBSCRIPTION
 
     def public(self) -> dict[str, Any]:
         """JSON-safe description for the usage API and docs."""

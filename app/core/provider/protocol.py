@@ -196,10 +196,6 @@ class ProviderAdapter(ABC):
         (e.g. AskUserQuestion answers) into the call.
         """
 
-    @abstractmethod
-    async def respond_to_user_question(self, answer: str) -> None:
-        """Respond to a user question asked by the provider (AskUserQuestion tool)."""
-
     # ─── Runtime Configuration ────────────────────────────────────────
 
     @abstractmethod
