@@ -298,46 +298,56 @@ try {
 preferenceSync.registerPrefix(PROJECT_WORKTREE_PREFIX, key => validWorktreeKey(key) ? worktreeAdapter(key) : null);
 for (const key of Object.keys(projectWorktrees)) preferenceSync.register(key, worktreeAdapter(key));
 
-// Fast mode per model, one account-synced record each. Unlike effort there is
-// no older whole-map preference: the map below is only this browser's cache.
-export const MODEL_FAST_PREFIX = 'composer.modelFast.';
-export const fastPreferenceKey = (model: string | null) => MODEL_FAST_PREFIX + encodeURIComponent(effortModelKey(model));
-const FAST_CACHE_KEY = 'ai-shuffle-composer:modelFast';
-let modelFast: Record<string, boolean> = {};
-const registeredFast = new Set<string>();
-function applyFast(model: string, value: unknown) {
- const next = {...modelFast};
- if (typeof value === 'boolean') next[model] = value; else delete next[model];
- modelFast = next;
- try { localStorage.setItem(FAST_CACHE_KEY, JSON.stringify(modelFast)); } catch { /* memory still works */ }
-}
-function fastAdapter(model: string) {
- registeredFast.add(model);
- return {
-  read: () => modelFast[model] ?? null,
-  apply(value: unknown) { applyFast(model, value); notifyRemote(); }
- };
-}
-function registerFast(model: string) {
- if (!registeredFast.has(model)) preferenceSync.register(fastPreferenceKey(model), fastAdapter(model));
-}
-try {
- const cached = localStorage.getItem(FAST_CACHE_KEY);
- const parsed: unknown = cached === null ? null : JSON.parse(cached);
- if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-  for (const [model, on] of Object.entries(parsed)) if (model && typeof on === 'boolean') modelFast[effortModelKey(model)] = on;
- } else if (cached === null && values.model && values.fastMode === '1') {
-  // Migrate only the last model/fast pair; never seed unrelated models.
-  applyFast(effortModelKey(values.model), true);
+// One account-synced record per model under `prefix`. The map is only this
+// browser's cache under `cacheKey`: an object of model -> value or, with `list`,
+// the array of models whose value is `list`.
+function perModelPreference<V>(prefix: string, cacheKey: string, valid: (value: unknown) => value is V,
+ opts: {list?: V; onApply?: () => void; seed?: (apply: (model: string, value: V) => void) => void} = {}) {
+ const key = (model: string | null) => prefix + encodeURIComponent(effortModelKey(model));
+ let map: Record<string, V> = {};
+ const registered = new Set<string>();
+ function apply(model: string, value: unknown) {
+  const next = {...map};
+  if (valid(value)) next[model] = value; else delete next[model];
+  map = next;
+  opts.onApply?.();
+  try { localStorage.setItem(cacheKey, JSON.stringify(opts.list === undefined ? map : Object.keys(map))); } catch { /* memory still works */ }
  }
-} catch { /* SSR or unavailable storage */ }
-preferenceSync.registerPrefix(MODEL_FAST_PREFIX, key => {
+ function adapter(model: string) {
+  registered.add(model);
+  return {
+   read: () => map[model] ?? null,
+   apply(value: unknown) { apply(model, value); notifyRemote(); }
+  };
+ }
+ function register(model: string) {
+  if (!registered.has(model)) preferenceSync.register(key(model), adapter(model));
+ }
  try {
-  const model = decodeURIComponent(key.slice(MODEL_FAST_PREFIX.length));
-  return model && fastPreferenceKey(model) === key ? fastAdapter(model) : null;
- } catch { return null; }
-});
-for (const model of Object.keys(modelFast)) registerFast(model);
+  const cached = localStorage.getItem(cacheKey);
+  const parsed: unknown = cached === null ? null : JSON.parse(cached);
+  if (opts.list !== undefined) {
+   if (Array.isArray(parsed)) for (const model of parsed) if (typeof model === 'string' && model) map[effortModelKey(model)] = opts.list;
+  } else if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+   for (const [model, value] of Object.entries(parsed)) if (model && valid(value)) map[effortModelKey(model)] = value;
+  } else if (cached === null) opts.seed?.(apply);
+ } catch { /* SSR or unavailable storage */ }
+ preferenceSync.registerPrefix(prefix, k => {
+  try {
+   const model = decodeURIComponent(k.slice(prefix.length));
+   return model && key(model) === k ? adapter(model) : null;
+  } catch { return null; }
+ });
+ for (const model of Object.keys(map)) register(model);
+ return {key, register, apply, get: (model: string): V | undefined => map[model]};
+}
+
+// Fast mode per model. Unlike effort there is no older whole-map preference.
+const fastPref = perModelPreference('composer.modelFast.', 'ai-shuffle-composer:modelFast',
+ (value): value is boolean => typeof value === 'boolean', {seed(apply) {
+  // Migrate only the last model/fast pair; never seed unrelated models.
+  if (values.model && values.fastMode === '1') apply(effortModelKey(values.model), true);
+ }});
 
 // The Ultrafast pick per model: "ultrafast" or no record. It refines a Fast
 // record that is on, so a client that knows only Fast reads that record and
@@ -348,97 +358,33 @@ export type ComposerSpeed = 'standard' | 'fast' | 'ultrafast';
 export function composerSpeed(s: { fastMode?: boolean; ultrafastMode?: boolean }): ComposerSpeed {
 	return !s.fastMode ? 'standard' : s.ultrafastMode ? 'ultrafast' : 'fast';
 }
-export const MODEL_SPEED_PREFIX = 'composer.modelSpeed.';
-export const speedPreferenceKey = (model: string | null) => MODEL_SPEED_PREFIX + encodeURIComponent(effortModelKey(model));
-const SPEED_CACHE_KEY = 'ai-shuffle-composer:modelSpeed';
-let modelUltrafast: Record<string, true> = {};
-const registeredSpeed = new Set<string>();
-function applySpeed(model: string, value: unknown) {
- const next = {...modelUltrafast};
- if (value === 'ultrafast') next[model] = true; else delete next[model];
- modelUltrafast = next;
- try { localStorage.setItem(SPEED_CACHE_KEY, JSON.stringify(Object.keys(modelUltrafast))); } catch { /* memory still works */ }
-}
-function speedAdapter(model: string) {
- registeredSpeed.add(model);
- return {
-  read: () => modelUltrafast[model] ? 'ultrafast' : null,
-  apply(value: unknown) { applySpeed(model, value); notifyRemote(); }
- };
-}
-function registerSpeed(model: string) {
- if (!registeredSpeed.has(model)) preferenceSync.register(speedPreferenceKey(model), speedAdapter(model));
-}
-try {
- const parsed: unknown = JSON.parse(localStorage.getItem(SPEED_CACHE_KEY) ?? '[]');
- if (Array.isArray(parsed)) for (const model of parsed) if (typeof model === 'string' && model) modelUltrafast[effortModelKey(model)] = true;
-} catch { /* SSR or unavailable storage */ }
-preferenceSync.registerPrefix(MODEL_SPEED_PREFIX, key => {
- try {
-  const model = decodeURIComponent(key.slice(MODEL_SPEED_PREFIX.length));
-  return model && speedPreferenceKey(model) === key ? speedAdapter(model) : null;
- } catch { return null; }
-});
-for (const model of Object.keys(modelUltrafast)) registerSpeed(model);
+const speedPref = perModelPreference('composer.modelSpeed.', 'ai-shuffle-composer:modelSpeed',
+ (value): value is 'ultrafast' => value === 'ultrafast', {list:'ultrafast'});
 
-// The raised Standard context cap per model (tokens), one account-synced record
-// each. A model without one runs Standard at its family default. A chat's own
-// saved window still wins over this for that chat.
-export const MODEL_CONTEXT_CAP_PREFIX = 'composer.modelContextCap.';
-export const contextCapPreferenceKey = (model: string | null) => MODEL_CONTEXT_CAP_PREFIX + encodeURIComponent(effortModelKey(model));
-const CONTEXT_CAP_CACHE_KEY = 'ai-shuffle-composer:modelContextCap';
-let modelContextCaps: Record<string, number> = {};
+// The raised Standard context cap per model (tokens). A model without one runs
+// Standard at its family default. A chat's own saved window still wins over
+// this for that chat.
 /** Bumps whenever a per-model cap changes, so components re-derive the cap they show. */
 export const contextCapRevision = writable(0);
-const registeredContextCaps = new Set<string>();
 const validCap = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value > 0;
-function applyContextCap(model: string, value: unknown) {
- const next = {...modelContextCaps};
- if (validCap(value)) next[model] = value; else delete next[model];
- modelContextCaps = next;
- contextCapRevision.update(n => n + 1);
- try { localStorage.setItem(CONTEXT_CAP_CACHE_KEY, JSON.stringify(modelContextCaps)); } catch { /* memory still works */ }
-}
-function contextCapAdapter(model: string) {
- registeredContextCaps.add(model);
- return {
-  read: () => modelContextCaps[model] ?? null,
-  apply(value: unknown) { applyContextCap(model, value); notifyRemote(); }
- };
-}
-function registerContextCap(model: string) {
- if (!registeredContextCaps.has(model)) preferenceSync.register(contextCapPreferenceKey(model), contextCapAdapter(model));
-}
-try {
- const cached = localStorage.getItem(CONTEXT_CAP_CACHE_KEY);
- const parsed: unknown = cached === null ? null : JSON.parse(cached);
- if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-  for (const [model, cap] of Object.entries(parsed)) if (model && validCap(cap)) modelContextCaps[effortModelKey(model)] = cap;
- }
-} catch { /* SSR or unavailable storage */ }
-preferenceSync.registerPrefix(MODEL_CONTEXT_CAP_PREFIX, key => {
- try {
-  const model = decodeURIComponent(key.slice(MODEL_CONTEXT_CAP_PREFIX.length));
-  return model && contextCapPreferenceKey(model) === key ? contextCapAdapter(model) : null;
- } catch { return null; }
-});
-for (const model of Object.keys(modelContextCaps)) registerContextCap(model);
+const contextCapPref = perModelPreference('composer.modelContextCap.', 'ai-shuffle-composer:modelContextCap', validCap,
+ {onApply: () => contextCapRevision.update(n => n + 1)});
 
 export const composerPreferences = {
  /** The owner's raised Standard context cap for this model; null when never raised. */
  contextCapForModel(model: string | null): number | null {
-  return modelContextCaps[effortModelKey(model)] ?? null;
+  return contextCapPref.get(effortModelKey(model)) ?? null;
  },
  /** Remember (or, with null, forget) the Standard cap new chats on this model start with. */
  rememberContextCap(model: string | null, tokens: number | null) {
   const key = effortModelKey(model);
-  registerContextCap(key);
-  applyContextCap(key, tokens);
-  preferenceSync.save(contextCapPreferenceKey(key), validCap(tokens) ? tokens : null);
+  contextCapPref.register(key);
+  contextCapPref.apply(key, tokens);
+  preferenceSync.save(contextCapPref.key(key), validCap(tokens) ? tokens : null);
  },
  /** The owner's last fast-mode pick for this model; null when never picked. */
  fastForModel(model: string | null): boolean | null {
-  return modelFast[effortModelKey(model)] ?? null;
+  return fastPref.get(effortModelKey(model)) ?? null;
  },
  /** An explicit Fast-only pick also replaces any remembered Ultrafast tier. */
  rememberFast(model: string | null, on: boolean | null) {
@@ -448,23 +394,23 @@ export const composerPreferences = {
   *  Ultrafast's); null when Fast was never picked. */
  speedForModel(model: string | null): ComposerSpeed | null {
   const key = effortModelKey(model);
-  const fast = modelFast[key];
+  const fast = fastPref.get(key);
   if (fast == null) return null;
-  return !fast ? 'standard' : modelUltrafast[key] ? 'ultrafast' : 'fast';
+  return !fast ? 'standard' : speedPref.get(key) ? 'ultrafast' : 'fast';
  },
  /** Remember a speed pick: Fast's on/off record, plus the Ultrafast record
   *  (written only when it changes, so plain Fast use adds no records). */
  rememberSpeed(model: string | null, speed: ComposerSpeed | null) {
   const key = effortModelKey(model);
   const fast = speed === null ? null : speed !== 'standard';
-  registerFast(key);
-  applyFast(key, fast);
-  preferenceSync.save(fastPreferenceKey(key), fast);
+  fastPref.register(key);
+  fastPref.apply(key, fast);
+  preferenceSync.save(fastPref.key(key), fast);
   const ultrafast = speed === 'ultrafast';
-  if (!!modelUltrafast[key] === ultrafast) return;
-  registerSpeed(key);
-  applySpeed(key, ultrafast ? 'ultrafast' : null);
-  preferenceSync.save(speedPreferenceKey(key), ultrafast ? 'ultrafast' : null);
+  if (!!speedPref.get(key) === ultrafast) return;
+  speedPref.register(key);
+  speedPref.apply(key, ultrafast ? 'ultrafast' : null);
+  preferenceSync.save(speedPref.key(key), ultrafast ? 'ultrafast' : null);
  },
  get current(): Readonly<Picks> { return {...values, worktreeIntent:worktreeFor(values.project).intent, checkout:worktreeFor(values.project).checkout}; },
  worktreeForProject: worktreeFor,
