@@ -44,17 +44,10 @@ export const mocks = (() => {
 	};
 })();
 
-vi.mock('$lib/stores/auth.svelte', () => ({ auth: mocks.auth }));
-
-vi.mock('$lib/stores/app-data.svelte', () => ({
-	appData: {
-		deleteSession: mocks.deleteSession,
-		renameSession: mocks.renameSession,
-		loadSessions: mocks.loadSessions,
-	},
-	sessions: mocks.sessions,
-}));
-
+// Only the module mocks both suites declared identically live here. The
+// auth, app-data and api/client mocks differ between the two, so each test
+// file keeps its own (`auth` and `sessions` above are used only by the title
+// menu's).
 vi.mock('$lib/stores/worker-presence', async (importOriginal) => ({
 	...(await importOriginal<typeof import('$lib/stores/worker-presence')>()),
 	workerInstalls: mocks.workerInstalls,
@@ -66,12 +59,6 @@ vi.mock('$lib/stores/active-session', () => ({
 		newChat: mocks.newChat,
 		setTitle: mocks.setTitle,
 	}),
-}));
-
-vi.mock('$lib/api/client', () => ({
-	forkSession: mocks.forkSession,
-	getErrorMessage: (e: unknown, fallback: string) =>
-		e && typeof e === 'object' && 'detail' in e ? String((e as { detail: unknown }).detail) : fallback,
 }));
 
 vi.mock('$lib/api/sessions', () => ({ exportSession: mocks.exportSession }));

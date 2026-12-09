@@ -6,6 +6,7 @@
  * that ancestor) would trap or cover it. Scoped classes travel with the node.
  */
 export function portal(node: HTMLElement) {
+	if (typeof document === 'undefined') return;
 	document.body.appendChild(node);
 	return { destroy() { node.remove(); } };
 }

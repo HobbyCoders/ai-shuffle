@@ -1,6 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { mocks } from './session-menu-test-mocks';
+
+vi.mock('$lib/stores/auth.svelte', () => ({ auth: mocks.auth }));
+
+vi.mock('$lib/stores/app-data.svelte', () => ({
+	appData: {
+		deleteSession: mocks.deleteSession,
+		renameSession: mocks.renameSession,
+		loadSessions: mocks.loadSessions,
+	},
+	sessions: mocks.sessions,
+}));
+
+vi.mock('$lib/api/client', () => ({
+	forkSession: mocks.forkSession,
+	getErrorMessage: (e: unknown, fallback: string) =>
+		e && typeof e === 'object' && 'detail' in e ? String((e as { detail: unknown }).detail) : fallback,
+}));
+
 import { tick } from 'svelte';
 import SessionTitleMenu from './SessionTitleMenu.svelte';
 import { openHeaderDropdown } from '$lib/stores/header-dropdowns';
