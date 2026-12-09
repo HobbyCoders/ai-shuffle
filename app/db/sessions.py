@@ -2384,7 +2384,7 @@ def get_session_messages(session_id: str) -> List[SessionMessageRow]:
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            "SELECT * FROM session_messages WHERE session_id = %s ORDER BY created_at ASC, id ASC",
+            f"SELECT * FROM session_messages WHERE session_id = {ph()} ORDER BY created_at ASC, id ASC",
             (session_id,)
         )
         rows = rows_to_list(cursor.fetchall())
@@ -2418,8 +2418,8 @@ def _record_user_message(cursor, session_id: str, role: str, now: str, metadata=
         # Legacy rows have no event sequence. Preserve the last authoritative
         # sequence rather than clearing it or inventing a causal position.
         cursor.execute(
-            "UPDATE sessions SET last_user_message_at = %s, updated_at = %s "
-            "WHERE id = %s AND (last_user_message_at IS NULL OR last_user_message_at < %s) "
+            f"UPDATE sessions SET last_user_message_at = {ph()}, updated_at = {ph()} "
+            f"WHERE id = {ph()} AND (last_user_message_at IS NULL OR last_user_message_at < {ph()}) "
             "RETURNING api_user_id, updated_at, last_user_message_seq, last_user_message_epoch, "
             "last_assistant_question_seq, last_assistant_question_epoch",
             (now, now, session_id, now),
@@ -2434,18 +2434,18 @@ def _record_user_message(cursor, session_id: str, role: str, now: str, metadata=
         # Read the SSE log identity in the SAME transaction as the append and
         # stamp. Never derive it later for a delayed broadcast or snapshot.
         cursor.execute(
-            "SELECT id FROM session_events WHERE session_id = %s ORDER BY seq ASC LIMIT 1",
+            f"SELECT id FROM session_events WHERE session_id = {ph()} ORDER BY seq ASC LIMIT 1",
             (session_id,),
         )
         epoch = str(cursor.fetchone()["id"])
         # Event order is authoritative even if the wall clock moves backwards.
         # Keep any newer question revision stamped above in this transaction.
         cursor.execute(
-            "UPDATE sessions SET last_user_message_at = %s, last_user_message_seq = %s, "
-            "last_user_message_epoch = %s, "
-            "updated_at = CASE WHEN updated_at > %s THEN updated_at ELSE %s END WHERE id = %s "
-            "AND (last_user_message_seq IS NULL OR last_user_message_seq < %s "
-            "OR last_user_message_epoch IS NULL OR last_user_message_epoch != %s) "
+            f"UPDATE sessions SET last_user_message_at = {ph()}, last_user_message_seq = {ph()}, "
+            f"last_user_message_epoch = {ph()}, "
+            f"updated_at = CASE WHEN updated_at > {ph()} THEN updated_at ELSE {ph()} END WHERE id = {ph()} "
+            f"AND (last_user_message_seq IS NULL OR last_user_message_seq < {ph()} "
+            f"OR last_user_message_epoch IS NULL OR last_user_message_epoch != {ph()}) "
             "RETURNING api_user_id, updated_at, last_user_message_seq, last_user_message_epoch, "
             "last_assistant_question_seq, last_assistant_question_epoch",
             (now, seq, epoch, now, now, session_id, seq, epoch),
@@ -2511,7 +2511,8 @@ def add_session_message(
               profile_id,
               jsonl_uuid,
               now)
-    _phs9 = ", ".join(["%s"] * 9)
+    _ph = ph()
+    _phs9 = ", ".join([_ph] * 9)
     sql = f"""INSERT INTO session_messages
              (session_id, role, content, tool_name, tool_input, metadata, profile_id, jsonl_uuid, created_at)
              VALUES ({_phs9}) RETURNING id"""
@@ -2763,10 +2764,11 @@ def set_message_jsonl_uuid(message_id: int, jsonl_uuid: str) -> bool:
 
     Returns True if a row was updated, False if the id did not match.
     """
+    _ph = ph()
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            "UPDATE session_messages SET jsonl_uuid = %s WHERE id = %s",
+            f"UPDATE session_messages SET jsonl_uuid = {_ph} WHERE id = {_ph}",
             (jsonl_uuid, message_id)
         )
         return cursor.rowcount > 0
