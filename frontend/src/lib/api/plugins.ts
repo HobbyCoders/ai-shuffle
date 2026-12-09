@@ -118,19 +118,6 @@ export interface AvailablePlugin {
 	components?: PluginComponent[];
 }
 
-export interface FileBasedAgent {
-	/** `<plugin id>:<agent file stem>` */
-	id: string;
-	name: string;
-	description: string;
-	model: string | null;
-	tools: string[] | null;
-	prompt: string;
-	/** Id of the plugin that provides the agent (`name@marketplace`). */
-	source_plugin: string;
-	file_path: string;
-}
-
 export interface MarketplaceSyncResult {
 	status: 'synced';
 	marketplace_id: string;
@@ -272,17 +259,6 @@ export async function enablePlugin(pluginId: string, contentHash?: string | null
  */
 export async function disablePlugin(pluginId: string): Promise<void> {
 	await api.post<void>(`/plugins/${encodeURIComponent(pluginId)}/disable`);
-}
-
-// ============================================================================
-// File-Based Agents API
-// ============================================================================
-
-/**
- * Get all file-based agents from enabled plugins
- */
-export async function getFileBasedAgents(): Promise<FileBasedAgent[]> {
-	return api.get<FileBasedAgent[]>('/plugins/agents/file-based');
 }
 
 // ============================================================================

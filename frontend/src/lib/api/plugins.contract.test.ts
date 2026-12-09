@@ -13,7 +13,6 @@ import { describe, expect, it, vi } from 'vitest';
 import fixture from './__fixtures__/plugin-responses.json';
 import type {
 	AvailablePlugin,
-	FileBasedAgent,
 	MarketplaceSyncResult,
 	PluginDetails,
 	PluginInfo
@@ -49,9 +48,6 @@ const AVAILABLE_KEYS = keysOf<AvailablePlugin>()([
 	'has_skills', 'has_hooks', 'has_mcp', 'connector_type', 'installed', 'enabled', 'format',
 	'components'
 ]);
-const AGENT_KEYS = keysOf<FileBasedAgent>()([
-	'id', 'name', 'description', 'model', 'tools', 'prompt', 'source_plugin', 'file_path'
-]);
 const SYNC_KEYS = keysOf<MarketplaceSyncResult>()(['status', 'marketplace_id']);
 
 // Compile-time: the real payloads are assignable to the declared types.
@@ -59,7 +55,6 @@ const available: AvailablePlugin[] = fixture.available;
 const installed: PluginInfo[] = fixture.installed;
 const detailsInstalled: PluginDetails = fixture.details_installed;
 const detailsAvailable: PluginDetails = fixture.details_available;
-const agents: FileBasedAgent[] = fixture.file_based_agents;
 
 const sortedKeys = (o: object) => Object.keys(o).sort();
 
@@ -95,11 +90,5 @@ describe('plugin API types match backend payloads', () => {
 		expect(detailsInstalled.has_hooks).toBe(true);
 		// A marketplace (not installed) plugin has no install time.
 		expect(detailsAvailable).toMatchObject({ scope: 'marketplace', installed_at: null });
-	});
-
-	it('file-based agents name their plugin via source_plugin and include the prompt', () => {
-		expect(agents.length).toBeGreaterThan(0);
-		for (const agent of agents) expect(sortedKeys(agent)).toEqual(AGENT_KEYS);
-		expect(agents[0].id.startsWith(`${agents[0].source_plugin}:`)).toBe(true);
 	});
 });
