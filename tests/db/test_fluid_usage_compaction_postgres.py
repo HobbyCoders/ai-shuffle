@@ -16,7 +16,7 @@ from psycopg2.extras import Json
 
 from app.core.transcript_replay import compact_context_usage
 from app.db import database, fluid_events, retention, session_events
-from tests.db.postgres_harness import pg, short_timeout  # noqa: F401
+from tests.db.postgres_harness import pg as pg, short_timeout  # noqa: F401
 from tests.db.schema_lifecycle_helpers import pg16_bindir, private_postgres
 
 

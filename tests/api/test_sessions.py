@@ -23,7 +23,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from app.api.sessions import check_session_access, enrich_sessions_with_tags
-from tests.api.helpers import app, client  # noqa: F401  (fixture)
+from tests.api.helpers import app, client as client  # noqa: F401  (fixture)
 
 
 # =============================================================================

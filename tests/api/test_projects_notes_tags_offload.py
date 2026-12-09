@@ -26,7 +26,7 @@ from fastapi.testclient import TestClient
 from app.api import projects as projects_module
 from app.api.auth import require_admin, require_auth
 from app.core import project_removal as project_removal_module
-from tests.api.helpers import sample_project  # noqa: F401  (fixture)
+from tests.api.helpers import sample_project as sample_project  # noqa: F401  (fixture)
 
 # =============================================================================
 # Helpers

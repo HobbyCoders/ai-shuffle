@@ -22,7 +22,7 @@ from app.db import projects as projects_db
 from app.db import projects_v2
 from app.db.base import get_db
 from tests.shared_fixtures import LOCAL_ME as ME, pin_runner  # noqa: F401  (autouse fixture)
-from tests.api.helpers import client  # noqa: F401  (fixture)
+from tests.api.helpers import client as client  # noqa: F401  (fixture)
 
 
 PEER = "peer-install-1"

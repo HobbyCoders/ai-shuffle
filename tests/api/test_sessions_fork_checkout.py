@@ -16,7 +16,7 @@ from psycopg2.extras import Json
 from app.core.config import settings
 from app.db import checkouts, database, projects_v2
 from app.db import sessions as sessions_db
-from tests.api.helpers import fork_client  # noqa: F401  (fixture)
+from tests.api.helpers import fork_client as fork_client  # noqa: F401  (fixture)
 
 PARENT_SID = "sess-fork-checkout-parent"
 PARENT_SDK = "ses_forkcheckout01"

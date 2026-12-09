@@ -27,7 +27,7 @@ import pytest
 
 from app.db import checkouts as checkouts_db
 from app.db import projects_v2 as projects_v2_db
-from tests.api.helpers import app, mock_api_user, not_streaming, client  # noqa: F401  (fixtures)
+from tests.api.helpers import app, mock_api_user, not_streaming, client as client  # noqa: F401  (fixtures)
 
 
 @pytest.fixture

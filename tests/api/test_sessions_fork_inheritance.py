@@ -12,7 +12,7 @@ import pytest
 from psycopg2.extras import Json
 
 from app.db import sessions as sessions_db
-from tests.api.helpers import fork_client  # noqa: F401  (fixture)
+from tests.api.helpers import fork_client as fork_client  # noqa: F401  (fixture)
 
 
 PARENT_SID = "sess-fork-parent"
