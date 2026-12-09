@@ -406,8 +406,9 @@ async def create_from_conversation(session_id: str, data: dict[str, Any]) -> dic
         # Existing investigate watches keep running; new ones are alerts or duties.
         raise ValueError(INVESTIGATE_GONE)
     old = await _replaceable(session_id, replace_id) if replace_id else None
-    if old:
+    if old and data.get("action") != ACTION_WORK:
         # The executor stops the old row and creates its successor in one transaction.
+        # (A duty always runs here; the same-worker check below explains a mismatch.)
         data = dict(data, worker_id=data.get("worker_id") or old["placement_device_id"])
     # Resolved once; the approved row carries it, so approval never recomputes it.
     zone = await run_sync(owner_zone, session_id)

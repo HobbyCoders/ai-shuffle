@@ -164,6 +164,10 @@ def replace(
             (old_id, row["owner"]),
         )
         if not c.fetchone():
+            # A resend that waited on the lock behind its own original.
+            c.execute("SELECT id FROM watches WHERE id=%s", (watch_id,))
+            if c.fetchone():
+                return watch_id
             raise ValueError(REPLACE_GONE)
         c.execute(
             "UPDATE watches SET status='stopped',reason='Replaced',revision=revision+1,"
