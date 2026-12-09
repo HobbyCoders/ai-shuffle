@@ -17,7 +17,11 @@ from fluid.store.base import MemoryStore, SessionNode
 from fluid.tools.builtins.history_expand import handler as expand_handler
 from fluid.tools.builtins.history_search import handler as search_handler
 from fluid.tools.registry import ToolCtx
-from tests.unit.test_arg_elision import _node
+
+
+def _node(nid: str, role: str, blocks: list) -> SessionNode:
+    return SessionNode(node_id=nid, parent_id=None,
+                       message=Message(role=role, content=blocks))
 
 
 def _nodes() -> list[SessionNode]:
