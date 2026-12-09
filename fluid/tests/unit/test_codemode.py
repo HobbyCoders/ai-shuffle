@@ -11,7 +11,6 @@ Exit criteria exercised here:
 """
 
 import asyncio
-from collections.abc import AsyncIterator
 
 import pytest
 
@@ -28,10 +27,11 @@ from fluid.events import (
     UserTurn,
 )
 from fluid.permissions.engine import PermissionEngine
-from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
+from fluid.providers.base import StreamChunk
 from fluid.store.base import MemoryStore
 from fluid.tools.inproc import create_inproc_server, tool
 from fluid.tools.registry import ToolCtx, ToolImage, ToolOutcome, ToolRegistry, ToolSpec
+from tests.unit.test_tool_loop import _text, ScriptedProvider
 
 
 @pytest.mark.parametrize("passes", [True, False], ids=["passing-selftest", "broken-selftest"])
@@ -79,17 +79,6 @@ async def test_a_recorded_sandbox_refusal_is_ignored_and_reverified(tmp_path, pa
 
 # ── scripted provider (same shape as test_tool_loop) ──────────────────────
 
-def _text(text: str) -> list[StreamChunk]:
-    return [
-        StreamChunk("message_start", {"usage": {"input_tokens": 10}}),
-        StreamChunk("block_start", {"index": 0, "block_type": "text"}),
-        StreamChunk("text_delta", {"index": 0, "text": text}),
-        StreamChunk("block_stop", {"index": 0}),
-        StreamChunk("usage", {"usage": {"output_tokens": 5}, "stop_reason": "end_turn"}),
-        StreamChunk("message_stop", {}),
-    ]
-
-
 def _run_python(code: str, tuid: str = "t1") -> list[StreamChunk]:
     import json
 
@@ -103,23 +92,6 @@ def _run_python(code: str, tuid: str = "t1") -> list[StreamChunk]:
         StreamChunk("usage", {"usage": {"output_tokens": 5}, "stop_reason": "tool_use"}),
         StreamChunk("message_stop", {}),
     ]
-
-
-class ScriptedProvider:
-    name = "anthropic"
-    caps = ProviderCaps(explicit_cache_breakpoints=True, max_cache_breakpoints=4)
-
-    def __init__(self, scripts: list[list[StreamChunk]]) -> None:
-        self.scripts = scripts
-        self.calls = 0
-        self.requests: list[ProviderRequest] = []
-
-    async def stream(self, request: ProviderRequest) -> AsyncIterator[StreamChunk]:
-        self.requests.append(request)
-        script = self.scripts[min(self.calls, len(self.scripts) - 1)]
-        self.calls += 1
-        for chunk in script:
-            yield chunk
 
 
 def _weather_registry() -> ToolRegistry:

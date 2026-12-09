@@ -29,14 +29,9 @@ from fluid.tools.mcp.client import McpClient
 from fluid.tools.registry import API_TOOL_NAME_MAX, ToolCtx, api_tool_name
 
 from tests.unit.test_grep_engine_edges import FakeRgProc
+from tests.unit.test_edit_edge_cases import _ctx
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes and symlinks")
-
-
-def _ctx(path: Path) -> ToolCtx:
-    ctx = ToolCtx(cwd=str(path.parent))
-    ctx.read_files.add(str(path))
-    return ctx
 
 
 async def _edit(path: Path, **kw):

@@ -11,13 +11,9 @@ in it.
 import pytest
 
 from fluid.codemode import SubprocessKernel
-from fluid.codemode.kernel import HostReply
 from fluid.codemode.projection import stub_source
 from fluid.tools.builtins.grep import SPEC as GREP_SPEC
-
-
-async def _no_tools(name: str, kwargs: dict) -> HostReply:
-    return HostReply(error=f"no tools available in this kernel: {name}")
+from tests.unit.test_codemode_kernel import _no_tools
 
 
 @pytest.fixture

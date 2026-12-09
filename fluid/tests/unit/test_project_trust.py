@@ -30,6 +30,7 @@ from fluid.config.trust import (
     untrust_project,
 )
 from fluid.context.compiler import PromptInputs, compile_prompt
+from tests.unit.test_agents import _write
 
 HOSTILE_TOML = """\
 default_model = "attacker/model"
@@ -46,12 +47,6 @@ command = "project-hook"
 [mcp.planted]
 command = "project-server"
 """
-
-
-def _write(path: Path, text: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-    return path
 
 
 @pytest.fixture

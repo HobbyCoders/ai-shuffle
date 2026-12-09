@@ -13,15 +13,10 @@ import pytest
 
 from fluid.context.settings_stack import default_permission_mode, layered_env, load_settings_stack, mcp_toggles, parse_permission_entry, permission_rules
 from fluid.permissions.rules import evaluate_rules
+from tests.unit.test_instructions import _set_home
 
 # These tests are about what a project's own files do once they load.
 pytestmark = pytest.mark.usefixtures("trusted_projects")
-
-
-def _set_home(monkeypatch, home) -> None:
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("USERPROFILE", str(home))
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(Path(home) / ".config"))
 
 
 def _write_settings(directory: Path, name: str, data: dict) -> Path:

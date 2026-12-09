@@ -54,28 +54,13 @@ from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.providers.openai_responses.client import OpenAIResponsesClient
 from fluid.store.base import MemoryStore, SessionNode
 from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
+from tests.unit.test_arg_elision import _node
+from tests.unit.test_m6_seam_wiring import ScriptedProvider as _Scripted
 
 MODEL = "claude-sonnet-5"  # priced by the shared table, so cost is assertable
 
 
 # ─── scaffolding ─────────────────────────────────────────────────────────────
-
-
-class _Scripted:
-    """Yields one prepared chunk list per model call, repeating the last."""
-
-    name = "anthropic"
-    caps = ProviderCaps()
-
-    def __init__(self, scripts: list[list[StreamChunk]]) -> None:
-        self.scripts = scripts
-        self.calls = 0
-
-    async def stream(self, request: ProviderRequest) -> AsyncIterator[StreamChunk]:
-        script = self.scripts[min(self.calls, len(self.scripts) - 1)]
-        self.calls += 1
-        for chunk in script:
-            yield chunk
 
 
 def _text_call(text: str = "done") -> list[StreamChunk]:
@@ -683,12 +668,6 @@ async def test_an_unretriable_closed_client_is_reported_as_retriable() -> None:
 
 
 # ─── compaction that reclaims nothing ────────────────────────────────────────
-
-
-def _node(nid: str, role: str, blocks: list) -> SessionNode:
-    return SessionNode(
-        node_id=nid, parent_id=None, message=Message(role=role, content=blocks)
-    )
 
 
 def _history(turns: int) -> list[SessionNode]:

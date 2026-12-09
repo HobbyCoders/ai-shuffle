@@ -13,12 +13,7 @@ import pytest
 
 from fluid.context.plugin_formats import FORMAT_AGENT_PLUGINS, FORMAT_CLAUDE, SUPPORT_LOADED, SUPPORT_NEEDS_CONFIG, SUPPORT_UNSUPPORTED, content_hash, read_marketplace, read_plugin, substitute_vars
 from fluid.context.plugins import discover_plugins
-
-
-def _write(path: Path, text: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-    return path
+from tests.unit.test_agents import _write
 
 
 def _json(path: Path, data) -> Path:

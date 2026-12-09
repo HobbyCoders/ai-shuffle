@@ -32,6 +32,7 @@ from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import MemoryStore, SessionNode
 from fluid.tools.inproc import create_inproc_server, tool
 from fluid.tools.registry import ToolRegistry
+from tests.unit.test_arg_elision import _node
 
 # ─── Trigger derivation ──────────────────────────────────────────────────────
 
@@ -74,12 +75,6 @@ def test_trigger_capped_below_the_window_by_headroom() -> None:
         output_reserve_tokens=32_000,
     )
     assert got == 200_000 - 16_000 - 32_000
-
-
-def _node(nid: str, role: str, blocks: list) -> SessionNode:
-    return SessionNode(
-        node_id=nid, parent_id=None, message=Message(role=role, content=blocks)
-    )
 
 
 def _bulky_history(turns: int, result_chars: int = 20_000) -> list[SessionNode]:

@@ -20,6 +20,7 @@ from fluid.providers.openai_responses.client import OpenAIResponsesClient
 from fluid.store.base import MemoryStore
 from fluid.tools.registry import ToolRegistry
 from tests.unit.test_gemini_provider import _load_fake_server
+from tests.unit.test_gemini_provider import server  # noqa: F401  (pytest fixture)
 
 
 fps = _load_fake_server()
@@ -37,15 +38,6 @@ def _refused():
 def _reply(text: str, tier: str | None) -> list:
     extra = {"service_tier": tier} if tier else {}
     return [Responses.created(), *Responses.message("msg_1", text), Responses.completed(**extra)]
-
-
-@pytest.fixture
-def server():
-    srv = fps.FakeProviderServer()
-    try:
-        yield srv
-    finally:
-        srv.close()
 
 
 async def _turn(server, tier: str | None, picks: dict | None = None, *,

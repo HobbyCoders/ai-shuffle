@@ -17,14 +17,9 @@ from fluid.context.compaction import (
 from fluid.context.trim import TrimConfig
 from fluid.messages import Message, Text, ToolResultBlock, ToolUseBlock
 from fluid.store.base import SessionNode
+from tests.unit.test_arg_elision import _node
 
 TRIM_ONLY = CompactionConfig(enabled=False, trim=TrimConfig(enabled=True))
-
-
-def _node(nid: str, role: str, blocks: list) -> SessionNode:
-    return SessionNode(
-        node_id=nid, parent_id=None, message=Message(role=role, content=blocks)
-    )
 
 
 def _history(turns: int = 30, result_chars: int = 20_000) -> list[SessionNode]:

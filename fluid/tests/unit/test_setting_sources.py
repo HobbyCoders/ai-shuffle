@@ -19,25 +19,13 @@ from fluid.config.model import HarnessConfig
 from fluid.context.agents import discover_agents
 from fluid.context.compiler import PromptInputs, compile_prompt
 from fluid.context.instructions import discover_commands, discover_skills
+from tests.unit.test_agents import _set_home, _write
 
 # These tests are about what a project's own files do once they load.
 pytestmark = pytest.mark.usefixtures("trusted_projects")
 
 SKILL_MD = "---\nname: {name}\ndescription: d\n---\nBODY"
 AGENT_MD = "---\nname: {name}\ndescription: d\n---\nPROMPT"
-
-
-def _set_home(monkeypatch, home: Path) -> None:
-    home.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("USERPROFILE", str(home))
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
-
-
-def _write(path: Path, text: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-    return path
 
 
 def _layout(tmp_path, monkeypatch):

@@ -46,6 +46,7 @@ from fluid.providers.pricing import ModelPrice
 from fluid.store.base import MemoryStore
 from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
 from tests.unit.test_gemini_provider import _load_fake_server
+from tests.unit.test_gemini_provider import server  # noqa: F401  (pytest fixture)
 
 
 fps = _load_fake_server()
@@ -154,15 +155,6 @@ class Harness:
 
     async def aclose(self) -> None:
         await self.loop.aclose()
-
-
-@pytest.fixture
-def server():
-    srv = fps.FakeProviderServer()
-    try:
-        yield srv
-    finally:
-        srv.close()
 
 
 @pytest.fixture(autouse=True)

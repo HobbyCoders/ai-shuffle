@@ -35,6 +35,7 @@ from fluid.events.model import Interrupted, RateLimit
 from fluid.events.ops import Interrupt, SetPermissionMode
 from fluid.messages import Image, Text
 from fluid.store.base import MemoryStore
+from tests.unit.test_native_scripted_provider import _of
 
 FAKE = Path(__file__).parent.parent / "fixtures" / "fake_claude_script.py"
 TURN_BUDGET = 20.0
@@ -123,10 +124,6 @@ def _answer(decision: str, **kwargs: Any) -> Responder:
         await loop.submit(RespondPermission(request_id=event.request_id, decision=decision, **kwargs))
 
     return respond
-
-
-def _of(events: list, cls: type) -> list:
-    return [e for e in events if isinstance(e, cls)]
 
 
 def _tool_turn(tid: str = "toolu_1", name: str = "Bash", args: dict | None = None,

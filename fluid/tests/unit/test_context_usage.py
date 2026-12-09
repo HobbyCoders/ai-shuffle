@@ -11,7 +11,6 @@ history basis, known/unknown context window), snapshot purity, and the caps bit.
 from __future__ import annotations
 
 import asyncio
-import sys
 from pathlib import Path
 
 import pytest
@@ -47,12 +46,9 @@ from fluid.messages import Message, Text, ToolResultBlock, ToolUseBlock
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import MemoryStore, SessionNode, new_id
 from fluid.tools.registry import ToolCtx, ToolRegistry, ToolSpec
+from tests.unit.test_delegated import _cmd
 
 FAKE = str(Path(__file__).parent.parent / "fixtures" / "fake_claude.py")
-
-
-def _cmd() -> list[str]:
-    return [sys.executable, FAKE]
 
 
 # ─── Capability bit ──────────────────────────────────────────────────────────

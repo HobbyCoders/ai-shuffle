@@ -12,7 +12,6 @@ re-discovering "no pytest here" by hand.
 
 from __future__ import annotations
 
-import json
 import time
 
 import pytest
@@ -24,6 +23,7 @@ from fluid.codemode.journal import ToolJournal
 from fluid.providers.base import StreamChunk
 from fluid.tools.builtins import recall as recall_mod
 from fluid.tools.registry import ToolCtx
+from tests.unit.test_learner_writes import log_rows as _log_rows
 
 
 class _ScriptedProvider:
@@ -54,13 +54,6 @@ def _journal(store: SkillStore, n: int, kind: str = "cell") -> None:
             store.journal_append({"kind": "cell", "code": f"x = {i}", "host_calls": 0})
         else:
             store.journal_append({"kind": kind, "text": f"event {i}"})
-
-
-def _log_rows(store: SkillStore) -> list[dict]:
-    path = store.root / ".synthesis-log.jsonl"
-    if not path.exists():
-        return []
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
 
 
 # ─── 1a: empty / max_tokens completions are failures, not NO_CHANGES ─────────

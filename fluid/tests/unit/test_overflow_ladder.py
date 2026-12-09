@@ -18,14 +18,10 @@ from fluid.context.trim import TrimConfig, estimate_tokens_of_messages
 from fluid.engine.native import _is_context_overflow
 from fluid.messages import Message, Text, ToolResultBlock, ToolUseBlock
 from fluid.store.base import SessionNode
+from tests.unit.test_arg_elision import _node
 
 WINDOW = 20_000
 RESERVE = 32_000  # the engine's default output reserve, larger than the window
-
-
-def _node(nid: str, role: str, blocks: list) -> SessionNode:
-    return SessionNode(node_id=nid, parent_id=None,
-                       message=Message(role=role, content=blocks))
 
 
 def _oversize_turn(

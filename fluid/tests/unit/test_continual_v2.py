@@ -15,8 +15,8 @@ The three "not yet" items from docs/agent-experience.md made real:
 
 from fluid.codemode import SkillStore, Synthesizer, verify_sources, verify_store
 from fluid.codemode.session import CodeModeSession, register_code_mode_tools
-from fluid.providers.base import StreamChunk
 from fluid.tools.registry import ToolCtx, ToolRegistry
+from tests.unit.test_continual import _FakeProvider
 
 
 _GOOD = (
@@ -99,19 +99,6 @@ async def test_broken_skill_excluded_from_mount_and_flagged(tmp_path) -> None:
 
 
 # ─── episodic journal ────────────────────────────────────────────────────────
-
-
-class _FakeProvider:
-    name = "fake"
-
-    def __init__(self, text: str) -> None:
-        self._text = text
-        self.requests: list = []
-
-    async def stream(self, request):
-        self.requests.append(request)
-        yield StreamChunk(kind="text_delta", payload={"text": self._text})
-        yield StreamChunk(kind="message_stop")
 
 
 def test_record_event_journals_conversation(tmp_path) -> None:
