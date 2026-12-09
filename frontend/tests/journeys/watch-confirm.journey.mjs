@@ -99,7 +99,7 @@ const dailyCase = {
 	throttles: ['fast'],
 	setup: ask('watch-daily'),
 	async act(ctx) {
-		const row = await approveAndList(ctx, 'Check the morning brief every day at 7:00 AM', 'The morning check is set up.');
+		const row = await approveAndList(ctx, 'Check "the morning brief" every day at 7:00 AM', 'The morning check is set up.');
 		expect(row.source.daily_at === '07:00' && typeof row.source.timezone === 'string', `daily at 7:00 with a zone (${JSON.stringify(row.source)})`);
 		const local = new Intl.DateTimeFormat('en-US', {
 			timeZone: row.source.timezone, hour: 'numeric', minute: '2-digit', hour12: false
@@ -114,7 +114,7 @@ const ciCase = {
 	throttles: ['fast'],
 	setup: ask('watch-ci-main'),
 	async act(ctx) {
-		const row = await approveAndList(ctx, 'Check CI on main when a CI run on main in example/project fails', 'The CI watch is set up.');
+		const row = await approveAndList(ctx, 'Check "CI on main" when a CI run on branch "main" in example/project fails', 'The CI watch is set up.');
 		expect(row.filter.branch === 'main' && row.filter.conclusion === 'failure', `branch and conclusion filter (${JSON.stringify(row.filter)})`);
 		expect(row.status === 'active', `the watch is active (${row.status})`);
 	}
@@ -126,7 +126,7 @@ const denyCase = {
 	throttles: ['fast'],
 	setup: ask('watch-daily'),
 	async act({ page, mark, before }) {
-		expect((await readPrompt(page)).includes('Check the morning brief every day at 7:00 AM'), 'the prompt is the daily sentence');
+		expect((await readPrompt(page)).includes('Check "the morning brief" every day at 7:00 AM'), 'the prompt is the daily sentence');
 		await mark('deny');
 		await prompt(page).getByRole('button', { name: /^Deny/ }).click();
 		await prompt(page).waitFor({ state: 'detached', timeout: 30_000 });

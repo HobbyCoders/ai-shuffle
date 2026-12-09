@@ -654,3 +654,51 @@ async def test_listing_fails_on_the_first_peer_error_in_directory_order(
     monkeypatch.setattr(placement, "call", call)
     with pytest.raises(error):
         await placement.rows()
+
+
+@pytest.mark.asyncio
+async def test_remote_replace_is_one_transaction_so_a_lost_reply_keeps_one_watch(
+    owner: dict[str, Any], network: Any, monkeypatch: MonkeyPatch
+) -> None:
+    from app.core.permission_handler import permission_handler
+    from app.core.agent_types import PermissionResultAllow
+
+    monkeypatch.setattr(
+        permission_handler, "request_permission",
+        AsyncMock(return_value=PermissionResultAllow()),
+    )
+    schedule = {"kind": "schedule", "interval_seconds": 60}
+    old = (await watches.create_from_conversation(owner["id"], {
+        "description": "old check", "source": schedule,
+    }))["watch"]
+    rpc = control.call
+
+    async def lost_reply(device: str, action: str, body: dict[str, Any]) -> dict[str, Any]:
+        result = await rpc(device, action, body)
+        if body["operation"] in ("replace", "status"):  # Committed; the answer is lost.
+            raise control.MaybeApplied("ServerWorker did not answer in time")
+        return result
+
+    monkeypatch.setattr(control, "call", lost_reply)
+    with pytest.raises(control.MaybeApplied):
+        await watches.create_from_conversation(owner["id"], {
+            "description": "new check", "source": schedule, "replace_watch_id": old["id"],
+        })
+    monkeypatch.setattr(control, "call", rpc)
+    with network("ServerWorker"):
+        rows = {w["description"]: w for w in store.list_watches()}
+    assert {name: w["status"] for name, w in rows.items()} == {
+        "old check": "stopped", "new check": "active",
+    }
+    # Resending the same approval's replace returns the same successor.
+    new = rows["new check"]
+    body = {key: new[key] for key in (
+        "owner", "creating_session_id", "worker_id", "agent_id", "description", "source",
+        "filter", "action", "permissions", "daily_budget_usd", "ends_at",
+    )}
+    again = await placement.call(
+        "dev_server", "replace", row=body, watch_id=new["id"], replace_watch_id=old["id"],
+    )
+    assert again["watch"]["id"] == new["id"]
+    with network("ServerWorker"):
+        assert len(store.list_watches()) == 2

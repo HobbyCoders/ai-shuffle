@@ -21,6 +21,35 @@ KINDS = ("connector", "github", "session", "usage", "schedule")
 # Exact-match filter keys; `contains` is a case-folded substring of the payload.
 EXACT_FILTERS = ("event_type", "state", "number", "branch", "conclusion")
 DAILY_AT = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
+FILTER_TEXT_MAX = 200
+
+
+def validate_filter(source: dict[str, Any], filter: dict[str, Any]) -> dict[str, Any]:
+    """Types, and only the filters the source's events can ever satisfy. Pure."""
+    if set(filter) - {"contains", *EXACT_FILTERS}:
+        raise ValueError(
+            "Unsupported filter; use contains, event_type, state, number, branch or conclusion"
+        )
+    kind = source.get("kind")
+    if kind == "schedule" and filter:
+        raise ValueError("A schedule has no events to filter; leave filter out")
+    ci = kind == "github" and source.get("resource") == "ci"
+    if not ci and {"branch", "conclusion"} & set(filter):
+        raise ValueError("branch and conclusion filters are only for GitHub CI watches")
+    for key, value in filter.items():
+        if key == "number":
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError("filter number must be a whole number")
+        elif (
+            not isinstance(value, str)
+            or not value.strip()
+            or len(value) > FILTER_TEXT_MAX
+            or any(ord(c) < 32 or ord(c) == 127 for c in value)
+        ):
+            raise ValueError(
+                f"filter {key} must be 1-{FILTER_TEXT_MAX} printable characters of text"
+            )
+    return filter
 
 
 def daily_time(source: dict[str, Any]) -> tuple[time, ZoneInfo]:
@@ -68,10 +97,7 @@ def validate(source: dict[str, Any], filter: dict[str, Any]) -> dict[str, Any]:
     kind = source.get("kind")
     if kind not in KINDS:
         raise ValueError("Unsupported watch source")
-    if set(filter) - {"contains", *EXACT_FILTERS}:
-        raise ValueError(
-            "Unsupported filter; use contains, event_type, state, number, branch or conclusion"
-        )
+    validate_filter(source, filter)
     if kind == "connector":
         connector = database.get_connector(source.get("connector_id"))
         if not connector:

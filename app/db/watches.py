@@ -135,6 +135,53 @@ def create(
     return wid
 
 
+REPLACE_GONE = "The watch to replace does not exist or is already stopped"
+
+
+def replace(
+    old_id: str, *, watch_id: str, duty: dict[str, Any] | None = None, **row: Any,
+) -> str:
+    """Stop ``old_id`` and create its successor ``watch_id`` in one transaction.
+
+    The successor id is fixed per owner approval, so a retried call is a no-op,
+    and a second approval to replace the same watch finds it already stopped.
+    """
+    before = get(old_id)
+    with get_db() as conn:
+        c = conn.cursor()
+        # Connector locks before the row lock, in the order set_status takes them.
+        for connector_id in sorted({
+            s["connector_id"] for s in ((before or {}).get("source") or {}, row["source"])
+            if s.get("connector_id")
+        }):
+            lock_connector(c, connector_id)
+        c.execute("SELECT id FROM watches WHERE id=%s", (watch_id,))
+        if c.fetchone():
+            return watch_id
+        c.execute(
+            "SELECT id FROM watches WHERE id=%s AND owner=%s AND status <> 'stopped' "
+            "AND worker_id NOT LIKE 'transfer:%%' FOR UPDATE",
+            (old_id, row["owner"]),
+        )
+        if not c.fetchone():
+            raise ValueError(REPLACE_GONE)
+        c.execute(
+            "UPDATE watches SET status='stopped',reason='Replaced',revision=revision+1,"
+            "updated_at=NOW() WHERE id=%s",
+            (old_id,),
+        )
+        c.execute(
+            "UPDATE watch_events SET status='cancelled' WHERE watch_id=%s AND status='pending'",
+            (old_id,),
+        )
+        create(**row, watch_id=watch_id, conn=conn)
+        if duty is not None:
+            from app.db import agent_duties
+
+            agent_duties.create(conn, watch_id, duty)
+    return watch_id
+
+
 def export_watch(
     wid: str, target: str, telegram_identity: str | None = None,
 ) -> dict[str, Any]:

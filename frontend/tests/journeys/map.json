@@ -496,6 +496,9 @@
 				"app/core/watches.py",
 				"app/core/watch_sources.py",
 				"scripts/devloop/scenarios/watch-*.json",
+				"frontend/src/lib/components/PermissionRequest.svelte",
+				"frontend/src/lib/components/PermissionQueue.svelte",
+				"frontend/src/lib/components/permission-summary.ts",
 				"frontend/tests/journeys/watch-confirm.journey.mjs"
 			]
 		},

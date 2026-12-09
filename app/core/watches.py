@@ -23,6 +23,34 @@ WORK_DISABLED = "Duties that do work are not available yet; use action alert"
 NEW_ACTIONS = ("alert", ACTION_WORK)
 # A duty's run instruction may be far longer than the 200-character description.
 INSTRUCTION_MAX = 4000
+INVESTIGATE_GONE = "action investigate is no longer offered; use action alert"
+
+
+def _printable(text: str, *, newlines: bool = False) -> bool:
+    return not any(
+        (ord(c) < 32 and not (newlines and c in "\n\t")) or ord(c) == 127 for c in text
+    )
+
+
+def owner_zone(session_id: str | None) -> str:
+    """The zone the chat's time context shows the owner (the browser's on "Local").
+
+    A peer prepares rows that already carry their zone, so it never reaches the
+    fallback. Blocking.
+    """
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    from app.core.spending_limits import owner_timezone
+    from app.core.time_awareness import session_zone
+
+    zone = session_zone(session_id) if session_id else None
+    if zone:
+        try:
+            ZoneInfo(zone)
+            return zone
+        except (ValueError, ZoneInfoNotFoundError):
+            pass
+    return owner_timezone()[1]
 
 
 def owner_session(session_id: str) -> dict[str, Any]:
@@ -65,15 +93,15 @@ def prepare(
     else:
         worker = _worker or watch_placement.resolve(data.get("worker_id"))
     description = str(data.get("description", "")).strip()
-    if not description or len(description) > 200 or any(ord(c) < 32 for c in description):
+    if not description or len(description) > 200 or not _printable(description):
         raise ValueError("description must be 1-200 printable characters")
     source = dict(data.get("source") or {})
     filter = dict(data.get("filter") or {})
     if source.get("kind") == "schedule" and source.get("daily_at") and not source.get("timezone"):
-        from app.core.spending_limits import owner_timezone
-
         # Stored with the row, so the sentence the owner approved stays true.
-        source["timezone"] = owner_timezone()[1]
+        source["timezone"] = owner_zone(session_id)
+    # On every worker: the sentence the owner approves must render each condition.
+    sources.validate_filter(source, filter)
     if worker == assistant_id():
         sources.validate(source, filter)
     budget = data.get("daily_budget_usd", 1.0)
@@ -99,7 +127,7 @@ def prepare(
     duty = None
     if action == ACTION_WORK:
         duty = prepare_duty(data.get("duty"), float(budget))
-    elif data.get("duty"):
+    elif "duty" in data:
         raise ValueError("duty is only for action work")
     ends_at = data.get("ends_at")
     if ends_at and store.at(ends_at) <= store.now():
@@ -141,16 +169,20 @@ def prepare_duty(raw: Any, daily_budget: float) -> dict[str, Any]:
     agent_id = raw.get("agent_id")
     if not isinstance(agent_id, str) or not agent_id.strip() or len(agent_id) > 200:
         raise ValueError("duty.agent_id must name the agent the duty belongs to")
-    instruction = str(raw.get("instruction") or "").strip()
+    instruction = raw.get("instruction")
+    instruction = instruction.strip() if isinstance(instruction, str) else ""
     if (
         not instruction
         or len(instruction) > INSTRUCTION_MAX
-        or any(ord(c) < 32 and c not in "\n\t" for c in instruction)
+        or not _printable(instruction, newlines=True)
     ):
         raise ValueError(f"duty.instruction must be 1-{INSTRUCTION_MAX} printable characters")
     if not isinstance(raw.get("model"), str) or not raw["model"].strip():
         raise ValueError("duty.model is required: each duty runs on one model")
-    model, _ = normalize_model_choice(raw["model"], raw.get("provider_id"))
+    provider_id = raw.get("provider_id")
+    if provider_id is not None and (not isinstance(provider_id, str) or not provider_id.strip()):
+        raise ValueError("duty.provider_id must be a provider id")
+    model, _ = normalize_model_choice(raw["model"], provider_id)
     cap = raw.get("per_run_cap_usd")
     if (
         isinstance(cap, bool)
@@ -172,11 +204,31 @@ def _clock(hour: int, minute: int) -> str:
     return f"{hour % 12 or 12}:{minute:02d} {'AM' if hour < 12 else 'PM'}"
 
 
-def _date(value: Any) -> str:
-    from app.core.spending_limits import owner_timezone
+def _date(value: Any, zone: str) -> str:
+    from zoneinfo import ZoneInfo
 
-    local = store.at(value).astimezone(owner_timezone()[0])
+    local = store.at(value).astimezone(ZoneInfo(zone))
     return f"{local:%b} {local.day}, {local.year} at {_clock(local.hour, local.minute)}"
+
+
+def _quote(value: Any) -> str:
+    return f'"{value}"'
+
+
+CONNECTOR_KINDS = {"gmail": "Gmail", "slack": "Slack", "discord": "Discord",
+                   "telegram": "Telegram"}
+
+
+def connector_label(row: dict[str, Any]) -> str | None:
+    """The validated connector, as its owner named it, on the worker that runs it. Blocking."""
+    source = row["source"]
+    if source.get("kind") != "connector":
+        return None
+    connector = database.get_connector(source.get("connector_id")) or {}
+    if not connector.get("name"):
+        return None
+    kind = CONNECTOR_KINDS.get(connector.get("type"), "")
+    return f"the {kind} connector {_quote(connector['name'])}".replace("the  ", "the ")
 
 
 def _every(seconds: int) -> str:
@@ -202,36 +254,47 @@ def _model_label(selection: str) -> str:
     return option.label if option else selection
 
 
-def trigger_phrase(source: dict[str, Any], filter: dict[str, Any]) -> str:
-    """'every 15 minutes' or 'when a CI run on main in owner/repo fails'. Blocking."""
+CONCLUSION_VERBS = {
+    "failure": "fails", "success": "succeeds", "cancelled": "is cancelled",
+    "timed_out": "times out",
+}
+
+
+def trigger_phrase(
+    source: dict[str, Any], filter: dict[str, Any], *, zone: str = "UTC",
+    connector: str | None = None,
+) -> str:
+    """'every 15 minutes' or 'when a CI run on branch "main" in owner/repo fails'.
+
+    Every filter the row stores appears here with its literal value, so the
+    sentence is never broader than what fires. Blocking.
+    """
     kind = source["kind"]
-    if kind == "schedule":
+    shown: set[str] = set()
+    if kind == "schedule":  # validate_filter refuses filters on schedules.
         if source.get("daily_at"):
             at_time, _ = sources.daily_time(source)
-            zone = str(source["timezone"])
-            place = "UTC" if zone == "UTC" else zone.rsplit("/", 1)[-1].replace("_", " ") + " time"
+            name = str(source["timezone"])
+            place = "UTC" if name == "UTC" else name.rsplit("/", 1)[-1].replace("_", " ") + " time"
             phrase = f"every day at {_clock(at_time.hour, at_time.minute)} {place}"
         else:
             phrase = _every(source["interval_seconds"])
         if source.get("starts_at"):
-            phrase += f", starting {_date(source['starts_at'])}"
+            phrase += f", starting {_date(source['starts_at'], source.get('timezone') or zone)}"
         return phrase
     if kind == "github":
         resource = source["resource"]
         thing = {"ci": "a CI run", "pulls": "a pull request", "issues": "an issue"}[resource]
         if "number" in filter:
             thing += f" #{filter['number']}"
-        if filter.get("branch"):
-            thing += f" on {filter['branch']}"
+        if "branch" in filter:
+            thing += f" on branch {_quote(filter['branch'])}"
         thing += f" in {source['repo']}"
+        shown |= {"number", "branch"}
         conclusion = filter.get("conclusion")
-        if conclusion:
-            verb = {
-                "failure": "fails", "success": "succeeds", "cancelled": "is cancelled",
-                "timed_out": "times out",
-            }.get(conclusion, f"finishes as {conclusion}")
-        elif filter.get("state"):
-            verb = f"is {filter['state']}"
+        if conclusion in CONCLUSION_VERBS and "state" not in filter:
+            verb = CONCLUSION_VERBS[conclusion]
+            shown.add("conclusion")
         else:
             verb = "starts or changes" if resource == "ci" else "opens or changes"
         phrase = f"when {thing} {verb}"
@@ -255,20 +318,35 @@ def trigger_phrase(source: dict[str, Any], filter: dict[str, Any]) -> str:
             "finished": f"when {chat} finishes",
         }[source["state"]]
     else:
-        connector = database.get_connector(source.get("connector_id")) or {}
-        phrase = f"when a new message arrives in {connector.get('name') or 'the connector'}"
+        # The caller passes the label the executing worker validated; without
+        # one, the exact id, never a guess or the model's description.
+        label = connector or f"the connector {_quote(source.get('connector_id'))}"
+        phrase = f"when a new message arrives in {label}"
         if source.get("channel_id"):
-            phrase += f" channel {source['channel_id']}"
-    if filter.get("event_type"):
-        phrase += f" ({filter['event_type']} events)"
-    if filter.get("contains"):
-        phrase += f' mentioning "{filter["contains"]}"'
+            phrase += f" channel {_quote(source['channel_id'])}"
+    conditions = [
+        f"{key.replace('_', ' ')} {filter[key] if key == 'number' else _quote(filter[key])}"
+        for key in sources.EXACT_FILTERS if key in filter and key not in shown
+    ]
+    if conditions:
+        phrase += " with " + " and ".join(conditions)
+    if "contains" in filter:
+        phrase += f" mentioning {_quote(filter['contains'])}"
     return phrase
 
 
-def confirmation(row: dict[str, Any], worker_name: str | None = None) -> str:
-    """The one plain sentence the owner says yes or no to. No JSON. Blocking."""
-    parts = [f"Check {row['description']} {trigger_phrase(row['source'], row['filter'])}."]
+def confirmation(
+    row: dict[str, Any], worker_name: str | None = None, *, zone: str | None = None,
+    connector: str | None = None,
+) -> str:
+    """The one plain sentence the owner says yes or no to. No JSON. Blocking.
+
+    The model-written description is quoted; everything after it is the scope
+    the host validated.
+    """
+    zone = zone or owner_zone(row.get("creating_session_id"))
+    trigger = trigger_phrase(row["source"], row["filter"], zone=zone, connector=connector)
+    parts = [f"Check {_quote(row['description'])} {trigger}."]
     budget = _money(row["daily_budget_usd"]) + " a day"
     duty = row.get("duty")
     if row["action"] == ACTION_WORK and duty:
@@ -296,7 +374,7 @@ def confirmation(row: dict[str, Any], worker_name: str | None = None) -> str:
         )
     parts.append(f"It runs on {worker_name or row['worker_id']}.")
     if row.get("ends_at"):
-        parts.append(f"It stops on {_date(row['ends_at'])}.")
+        parts.append(f"It stops on {_date(row['ends_at'], zone)}.")
     return " ".join(parts)
 
 
@@ -326,24 +404,48 @@ async def create_from_conversation(session_id: str, data: dict[str, Any]) -> dic
         })
     elif data.get("action") == "investigate":
         # Existing investigate watches keep running; new ones are alerts or duties.
-        raise ValueError("action investigate is no longer offered; use action alert")
+        raise ValueError(INVESTIGATE_GONE)
     old = await _replaceable(session_id, replace_id) if replace_id else None
+    if old:
+        # The executor stops the old row and creates its successor in one transaction.
+        data = dict(data, worker_id=data.get("worker_id") or old["placement_device_id"])
+    # Resolved once; the approved row carries it, so approval never recomputes it.
+    zone = await run_sync(owner_zone, session_id)
+    source = data.get("source")
+    if (
+        isinstance(source, dict) and source.get("kind") == "schedule"
+        and source.get("daily_at") and not source.get("timezone")
+    ):
+        data = dict(data, source=dict(source, timezone=zone))
     row = await run_sync(prepare, session_id, data, _allow_stopped_connector=bool(move_id))
     target = row["worker_id"]
-    if not watch_placement.local(target):
-        await watch_placement.call(target, "validate", row=row, stopped_connector=bool(move_id))
+    if old and old["placement_device_id"] != await run_sync(watch_placement.canonical, target):
+        raise ValueError(
+            "A replacement runs on the same worker as the watch it replaces; leave worker_id"
+            " out, or move the old watch first"
+        )
+    if watch_placement.local(target):
+        label = await run_sync(connector_label, row)
+    else:
+        validated = await watch_placement.call(
+            target, "validate", row=row, stopped_connector=bool(move_id)
+        )
+        label = validated.get("connector_label")  # None from an older peer: the exact id.
     worker_name = await run_sync(watch_placement.label, target)
-    sentence = await run_sync(confirmation, row, worker_name)
+    sentence = await run_sync(confirmation, row, worker_name, zone=zone, connector=label)
     if move_id:
         sentence = "Move this existing watch? " + sentence
     elif old:
-        sentence = f'Replace "{old["description"]}" with this: {sentence}'
+        sentence = f"Replace {_quote(old['description'])} with this: {sentence}"
 
     async def broadcast(event: dict[str, Any]) -> None:
         pass  # permission_handler also broadcasts to the authenticated owner.
 
+    # One id per approval: it names the new watch, so retrying a create or a
+    # replace with it is a no-op rather than a second watch.
+    request = str(uuid.uuid4())
     decision = await permission_handler.request_permission(
-        request_id="watch-" + str(uuid.uuid4()),
+        request_id="watch-" + request,
         session_id=session_id,
         profile_id=row["agent_id"],
         tool_name="CreateWatch",
@@ -358,39 +460,46 @@ async def create_from_conversation(session_id: str, data: dict[str, Any]) -> dic
         raise PermissionError("Watch not created: owner confirmation was not granted")
     # Grants and ownership may have changed while the owner was answering.
     row = await run_sync(
-        prepare, session_id, dict(data, worker_id=target), _allow_stopped_connector=bool(move_id),
+        prepare, session_id, dict(data, worker_id=target, source=row["source"]),
+        _allow_stopped_connector=bool(move_id),
     )
     if move_id:
         return {"watch": await watch_placement.move(move_id, target)}
-    if replace_id:
-        await _replaceable(session_id, replace_id)
     duty = row.pop("duty", None)
     done = "Watching " + row["description"] + "."
     if old:
-        done = f'Replaced "{old["description"]}": watching {row["description"]}.'
+        done = f"Replaced {_quote(old['description'])}: watching {row['description']}."
     if not watch_placement.local(target):
+        # The executor re-checks that the old watch is still running, under its row lock.
+        extra = {"replace_watch_id": replace_id} if replace_id else {}
         result = await watch_placement.call(
-            target, "create", row=row, watch_id=str(uuid.uuid4())
+            target, "replace" if replace_id else "create", row=row, watch_id=request, **extra
         )
-        await _stop_replaced(replace_id, result["watch"]["id"])
         return dict(result, confirmation=done)
     # Connector baselines are captured at approval, not on the first loop.
     cursor = {}
     if row["source"]["kind"] == "connector":
         _, cursor = await sources.poll(dict(row, cursor={}))
     device = await run_sync(watch_placement.canonical, watch_placement.assistant_id())
-    wid = await run_sync(_create_local, row, duty, cursor, device)
-    await _stop_replaced(replace_id, wid)
+    wid = await run_sync(_create_local, row, duty, cursor, device, request, replace_id)
     return dict(watch=await run_sync(store.get, wid), confirmation=done)
 
 
 def _create_local(
     row: dict[str, Any], duty: dict[str, Any] | None, cursor: dict[str, Any], device: str,
+    watch_id: str, replace_id: str | None = None,
 ) -> str:
     from app.db import agent_duties
 
+    if replace_id:
+        return store.replace(
+            replace_id, watch_id=watch_id, duty=duty, **row, cursor=cursor,
+            creating_device_id=device,
+        )
     with get_db() as conn:  # The watch and its duty commit together.
-        wid = store.create(**row, cursor=cursor, creating_device_id=device, conn=conn)
+        wid = store.create(
+            **row, cursor=cursor, creating_device_id=device, watch_id=watch_id, conn=conn,
+        )
         if duty is not None:
             agent_duties.create(conn, wid, duty)
     return wid
@@ -402,23 +511,8 @@ async def _replaceable(session_id: str, watch_id: str) -> dict[str, Any]:
     await run_sync(owner_session, session_id)
     old = next((w for w in await watch_placement.rows() if w["id"] == watch_id), None)
     if not old or old.get("status") == "stopped":
-        raise ValueError("The watch to replace does not exist or is already stopped")
+        raise ValueError(store.REPLACE_GONE)
     return old
-
-
-async def _stop_replaced(old_id: str | None, new_id: str) -> None:
-    """Stop the replaced watch only now, after yes; if that fails, undo the new one."""
-    if not old_id:
-        return
-    from app.core import watch_placement
-
-    try:
-        await watch_placement.change(old_id, "stopped")
-    except Exception:
-        await watch_placement.change(new_id, "stopped")
-        raise ValueError(
-            "Not replaced: the old watch could not be stopped, so the new one was stopped too"
-        ) from None
 
 
 def metadata(watch: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:

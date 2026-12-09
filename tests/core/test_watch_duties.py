@@ -69,7 +69,7 @@ async def test_check_the_support_inbox_every_15_minutes_creates_a_duty(
     result = await watches.create_from_conversation(owner["id"], INBOX)
     question = request.call_args.kwargs["assistant_confirm"]["question"]
     assert question.split(" It runs on ")[0] == (
-        "Check the support inbox every 15 minutes. Draft replies and flag refunds."
+        'Check "the support inbox" every 15 minutes. Draft replies and flag refunds.'
         f" It may read mail and write drafts, on {get_model('haiku').label}, up to $0.25 a run"
         " and $1.00 a day."
     )
@@ -114,6 +114,23 @@ def test_duty_fields_are_validated(
         watches.prepare(owner["id"], duty(**changes))
 
 
+@pytest.mark.parametrize(("data", "message"), [
+    # An object is not stringified into an instruction.
+    (duty(instruction={"text": "Draft replies"}), "instruction must be 1-4000 printable"),
+    (duty(instruction="Draft replies\x7f"), "instruction must be 1-4000 printable"),
+    # A non-string provider id is refused before model normalisation sees it.
+    (duty(provider_id=7), "provider_id must be a provider id"),
+    # Any duty key on an alert is refused, even an empty one.
+    (dict(INBOX, action="alert", duty={}), "only for action work"),
+    (dict(INBOX, action="alert", duty=None), "only for action work"),
+])
+def test_duty_input_contract_is_enforced(
+    owner: dict[str, Any], work_on: None, data: dict[str, Any], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        watches.prepare(owner["id"], data)
+
+
 def test_duty_cannot_be_placed_elsewhere_or_moved(owner: dict[str, Any], work_on: None) -> None:
     from app.core import watch_placement
 
@@ -151,7 +168,7 @@ async def test_replace_stops_the_old_watch_only_after_yes(
         await watches.create_from_conversation(owner["id"], dict(INBOX, replace_watch_id=old["id"]))
     assert [(w["id"], w["status"]) for w in store.list_watches()] == [(old["id"], "active")]
     assert request.call_args.kwargs["description"].startswith(
-        'Replace "the old inbox check" with this: Check the support inbox every 15 minutes.'
+        'Replace "the old inbox check" with this: Check "the support inbox" every 15 minutes.'
     )
 
     async def still_active(**kwargs: Any) -> Any:

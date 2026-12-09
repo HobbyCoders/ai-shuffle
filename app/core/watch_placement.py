@@ -247,19 +247,28 @@ async def handle(body: dict[str, Any], from_device: str) -> dict[str, Any]:
                 raise ValueError(
                     "Telegram transfer requires the same bot credential on both workers"
                 )
-        return {"row": row}
-    if operation == "create":
+        return {"row": row, "connector_label": await run_sync(watches.connector_label, row)}
+    if operation in ("create", "replace"):
         row = await run_sync(execution_row, body["row"])
         existing = await run_sync(store.get, body["watch_id"])
         if existing:
             return {"watch": existing}
+        if row["action"] == "investigate":
+            # An older chat worker may still offer it; existing rows keep running.
+            raise ValueError(watches.INVESTIGATE_GONE)
         cursor: dict[str, Any] = {}
         if row["source"]["kind"] == "connector":
             _, cursor = await watch_sources.poll(dict(row, cursor={}))
-        wid = await run_sync(
-            store.create, **row, cursor=cursor, watch_id=body["watch_id"],
-            creating_device_id=from_device,
-        )
+        if operation == "replace":
+            wid = await run_sync(
+                store.replace, body["replace_watch_id"], **row, cursor=cursor,
+                watch_id=body["watch_id"], creating_device_id=from_device,
+            )
+        else:
+            wid = await run_sync(
+                store.create, **row, cursor=cursor, watch_id=body["watch_id"],
+                creating_device_id=from_device,
+            )
         return {"watch": await run_sync(store.get, wid)}
     if operation == "prepare_export":
         watch = await run_sync(store.get, body["watch_id"])

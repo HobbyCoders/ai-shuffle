@@ -17,6 +17,35 @@ def preference_identity(session, principal=None):
     return principal_preference_identity(principal)
 
 
+def _effective_zone(cur, session_id: str, session: dict) -> str | None:
+    """The explicit zone, or the browser's resolved one while the setting is "Local"."""
+    cur.execute("SELECT kind, principal_id, account_id FROM mobile_tool_identity WHERE session_id = %s", (session_id,))
+    identity = preference_identity(session, cur.fetchone())
+    cur.execute("SELECT key, value FROM user_preferences WHERE user_type = %s AND user_id = %s "
+                "AND key IN ('timezone', 'timezone_resolved')", identity)
+    prefs = {}
+    for row in cur.fetchall():
+        value = row["value"]
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                pass
+        prefs[row["key"]] = value
+    explicit = prefs.get("timezone")
+    zone = explicit if explicit and explicit != "local" else prefs.get("timezone_resolved")
+    return zone if isinstance(zone, str) else None
+
+
+def session_zone(session_id: str) -> str | None:
+    """The zone a chat's time context uses, for things the chat schedules. Blocking."""
+    from app.db import database
+
+    session = database.get_session(session_id) or {}
+    with get_db() as conn:
+        return _effective_zone(conn.cursor(), session_id, session)
+
+
 def session_time_context(session_id: str | None, source: str = "wakeup", current_input_id=None) -> dict:
     """Called off-loop for each turn. Current owner input is already in the log.
 
@@ -35,23 +64,7 @@ def session_time_context(session_id: str | None, source: str = "wakeup", current
         with get_db() as conn:
             cur = conn.cursor()
             cur.execute("SET LOCAL statement_timeout = '250ms'")
-            cur.execute("SELECT kind, principal_id, account_id FROM mobile_tool_identity WHERE session_id = %s", (session_id,))
-            identity = preference_identity(session, cur.fetchone())
-            cur.execute("SELECT key, value FROM user_preferences WHERE user_type = %s AND user_id = %s "
-                        "AND key IN ('timezone', 'timezone_resolved')", identity)
-            prefs = {}
-            for row in cur.fetchall():
-                value = row["value"]
-                if isinstance(value, str):
-                    try:
-                        value = json.loads(value)
-                    except ValueError:
-                        pass
-                prefs[row["key"]] = value
-            explicit = prefs.get("timezone")
-            result["zone"] = explicit if explicit and explicit != "local" else prefs.get("timezone_resolved")
-            if not isinstance(result["zone"], str):
-                result["zone"] = None
+            result["zone"] = _effective_zone(cur, session_id, session)
             owner_session_id = session_id
             if session.get("is_worker"):
                 # A supervisor assignment is not an owner message. Follow the
