@@ -771,9 +771,19 @@ def _grok_request_headers(access_token: str) -> Dict[str, str]:
 async def _maybe_refresh_grok_on_401(
     provider_id: str, stale_access: str
 ) -> bool:
-    """Refresh the SuperGrok token once after a billing 401. Never raises."""
-    from app.core import xai_token_refresh
+    """Import-guarded SuperGrok token refresh after a billing 401.
 
+    Without ``xai_token_refresh`` this is a no-op (log + skip) so the monitor
+    never crashes.
+    """
+    try:
+        from app.core import xai_token_refresh  # type: ignore[attr-defined]
+    except ImportError:
+        logger.warning(
+            "Grok billing 401 for provider %s; xai_token_refresh not available",
+            provider_id,
+        )
+        return False
     try:
         return bool(
             await xai_token_refresh.refresh_on_401_once(

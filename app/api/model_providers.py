@@ -1689,7 +1689,8 @@ class _ResetSpec(NamedTuple):
     wrong_provider_detail: str
     reconnect_detail: str
     upstream_detail: str
-    error_class: type
+    # Returns the upstream error class; looked up when an error is caught.
+    error_class: Callable[[], type]
     # (provider_id, stale access token, client) -> refreshed? May raise
     # HTTPException itself.
     refresh: Callable[..., Any]
@@ -1762,7 +1763,7 @@ async def _reset_request_with_refresh(provider_id: str, spec: _ResetSpec, reques
     access_token, account_id = _reset_credentials(provider_id, spec)
     try:
         return await request_call(access_token, account_id, client)
-    except spec.error_class as exc:
+    except spec.error_class() as exc:
         if not exc.is_unauthorized:
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
@@ -1785,7 +1786,7 @@ async def _reset_request_with_refresh(provider_id: str, spec: _ResetSpec, reques
         ) from exc
     try:
         return await request_call(access_token, account_id, client)
-    except spec.error_class as exc:
+    except spec.error_class() as exc:
         if exc.is_unauthorized:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -1815,9 +1816,11 @@ async def _try_codex_refresh_on_401(provider_id: str, access_token: str, client)
 async def _try_grok_refresh_on_401(
     provider_id: str, access_token: str, client
 ) -> bool:
-    """Refresh once on 401; a refresh error counts as not refreshed."""
-    from app.core import xai_token_refresh
-
+    """Refresh once on 401. Import-guarded until the Grok OAuth sibling lands."""
+    try:
+        from app.core import xai_token_refresh
+    except ImportError:
+        return False
     try:
         return bool(
             await xai_token_refresh.refresh_on_401_once(
@@ -1835,16 +1838,16 @@ _CODEX_RESET = _ResetSpec(
     wrong_provider_detail="Rate-limit reset credits require a ChatGPT/Codex provider.",
     reconnect_detail="Reconnect the ChatGPT/Codex provider before using reset credits.",
     upstream_detail="The ChatGPT/Codex reset-credit service is temporarily unavailable.",
-    error_class=codex_rate_limit_resets.CodexResetCreditsError,
+    error_class=lambda: codex_rate_limit_resets.CodexResetCreditsError,
     refresh=_try_codex_refresh_on_401,
 )
+# Names are looked up at call time, as the separate Grok helpers did.
 _GROK_RESET = _ResetSpec(
-    is_provider=_is_grok_reset_provider,
+    is_provider=lambda provider: _is_grok_reset_provider(provider),
     wrong_provider_detail="Rate-limit reset credits require a Grok provider.",
     reconnect_detail="Reconnect the Grok provider before using reset credits.",
     upstream_detail="The Grok reset-credit service is temporarily unavailable.",
-    error_class=grok_rate_limit_resets.GrokResetCreditsError,
-    # Looked up at call time: tests replace _try_grok_refresh_on_401.
+    error_class=lambda: grok_rate_limit_resets.GrokResetCreditsError,
     refresh=lambda *args: _try_grok_refresh_on_401(*args),
 )
 
@@ -1978,7 +1981,7 @@ def _prune_pending(pending: Dict[str, tuple]) -> None:
         pending.pop(pid, None)
 
 
-async def _save_device_bundle(provider_id: str, bundle, refresh_module,
+async def _save_device_bundle(provider_id: str, bundle, id_token_exp_fn,
                               pending: Dict[str, tuple], **bundle_kw) -> None:
     """Encrypt and persist an authorized device-code bundle, then drop the
     pending enrollment. ``bundle_kw`` carries the provider's own extra
@@ -1986,9 +1989,7 @@ async def _save_device_bundle(provider_id: str, bundle, refresh_module,
     # Authorized — encrypt the secrets (same seam as auth_token) and persist.
     enc_access = _encrypt_token_or_400(bundle.access_token)
     enc_refresh = _encrypt_token_or_400(bundle.refresh_token)
-    # Best-effort ``exp`` from the enrolled id_token (falls back to the access
-    # token) so the stored ``codex_id_token_expires_at`` reflects real expiry.
-    exp_dt = refresh_module._access_token_exp(bundle.id_token or bundle.access_token)
+    exp_dt = id_token_exp_fn(bundle)
     id_token_exp = exp_dt.isoformat() if exp_dt is not None else None
 
     from datetime import datetime, timezone
@@ -2075,11 +2076,18 @@ async def codex_device_poll(provider_id: str, token: str = Depends(require_admin
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                             detail=f"Codex enrollment failed: {e.code}")
 
-    await _save_device_bundle(provider_id, bundle, codex_token_refresh,
+    await _save_device_bundle(provider_id, bundle, _codex_id_token_exp,
                               _pending_enrollments)
 
     full_row = await run_sync(_row_with_token_flags, provider_id)
     return CodexDevicePollResponse(status="complete", provider=_public_provider(full_row))
+
+
+def _codex_id_token_exp(bundle: "codex_oauth.TokenBundle"):
+    """Best-effort ``exp`` from the enrolled id_token (falls back to the access
+    token) so the stored ``codex_id_token_expires_at`` reflects real expiry."""
+    from app.core import codex_token_refresh
+    return codex_token_refresh._access_token_exp(bundle.id_token or bundle.access_token)
 
 
 @router.post("/{provider_id}/codex/clear-reauth",
@@ -2210,14 +2218,20 @@ async def xai_device_poll(provider_id: str, token: str = Depends(require_admin))
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                             detail=f"Grok enrollment failed: {e.code}")
 
-    from app.core import xai_token_refresh
-    await _save_device_bundle(provider_id, bundle, xai_token_refresh,
+    await _save_device_bundle(provider_id, bundle, _xai_id_token_exp,
                               _pending_xai_enrollments, auth_mode="grok")
 
     await run_sync(_seed_xai_preset_if_empty, provider_id)
 
     full_row = await run_sync(_row_with_token_flags, provider_id)
     return CodexDevicePollResponse(status="complete", provider=_public_provider(full_row))
+
+
+def _xai_id_token_exp(bundle: "xai_oauth.TokenBundle"):
+    """Best-effort ``exp`` from the enrolled id_token (falls back to the access
+    token) so the stored ``codex_id_token_expires_at`` reflects real expiry."""
+    from app.core import xai_token_refresh
+    return xai_token_refresh._access_token_exp(bundle.id_token or bundle.access_token)
 
 
 @router.post("/{provider_id}/xai/clear-reauth",
