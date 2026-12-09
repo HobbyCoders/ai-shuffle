@@ -161,7 +161,7 @@ def _symlink_or_skip(link, target) -> None:
 
 
 def _credential_rules():
-    from fluid.config.loader import _sensitive_file_rules
+    from fluid.config.loader import sensitive_file_rules as _sensitive_file_rules
 
     return _sensitive_file_rules()
 

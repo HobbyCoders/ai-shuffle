@@ -25,13 +25,9 @@ from fluid.providers._sse import sse_events
 from fluid.providers.anthropic.serialize import sse_to_chunk
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import MemoryStore
+from tests.unit.test_openai_responses import _lines
 
 GOLDEN = Path(__file__).parent.parent / "golden" / "anthropic_text_thinking_tool.sse"
-
-
-async def _lines(text: str) -> AsyncIterator[str]:
-    for line in text.splitlines(keepends=True):
-        yield line
 
 
 async def golden_chunks() -> list[StreamChunk]:

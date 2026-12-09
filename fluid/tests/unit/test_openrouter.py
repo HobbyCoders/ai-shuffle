@@ -1,7 +1,6 @@
 """OpenRouter provider: SSE normalization, request body, e2e chunk walk."""
 
 import json
-from collections.abc import AsyncIterator
 from pathlib import Path
 
 import httpx
@@ -24,13 +23,9 @@ from fluid.providers.openrouter.serialize import (
     ChatCompletionsNormalizer,
     build_request_body,
 )
+from tests.unit.test_openai_responses import _lines
 
 GOLDEN = Path(__file__).parent.parent / "golden" / "openrouter_text_tool.sse"
-
-
-async def _lines(text: str) -> AsyncIterator[str]:
-    for line in text.splitlines(keepends=True):
-        yield line
 
 
 async def _golden_chunks() -> list[StreamChunk]:

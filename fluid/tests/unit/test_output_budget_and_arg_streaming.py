@@ -25,8 +25,8 @@ from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.providers.local.serialize import build_request_body as local_body
 from fluid.providers.openrouter.serialize import build_request_body as openrouter_body
 from fluid.store.base import MemoryStore
-from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
 from tests.unit.test_tool_loop import _text
+from tests.unit.test_r7_stream_guards import _write_registry
 
 
 def _request(**kwargs) -> ProviderRequest:
@@ -122,21 +122,6 @@ def _streamed_call(fragments: list[str], *, stop: str = "tool_use") -> list[Stre
         StreamChunk("usage", {"usage": {"output_tokens": 5}, "stop_reason": stop}),
         StreamChunk("message_stop", {}),
     ]
-
-
-def _write_registry() -> ToolRegistry:
-    async def _wrote(input: dict, _ctx: ToolCtx) -> ToolOutcome:
-        return ToolOutcome(text=f"wrote {len(input.get('content', ''))} bytes")
-
-    registry = ToolRegistry()
-    registry.register_builtin(
-        ToolSpec(
-            name="Write", description="Write a file.",
-            input_schema={"type": "object", "properties": {}}, source="builtin",
-        ),
-        _wrote,
-    )
-    return registry
 
 
 async def test_arguments_stream_as_the_model_writes_them() -> None:
