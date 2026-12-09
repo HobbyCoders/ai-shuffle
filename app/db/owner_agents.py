@@ -10,7 +10,6 @@ display copy published as the ``agent_directory:<device_id>`` setting.
 from __future__ import annotations
 
 import uuid
-from contextlib import nullcontext
 from typing import Any
 
 from app.db.base import get_db, row_to_dict
@@ -51,27 +50,62 @@ def get(agent_id: str) -> dict[str, Any] | None:
         return row_to_dict(c.fetchone())
 
 
+def is_claim(row: dict[str, Any] | None) -> bool:
+    """A row whose creation has not finished: it has no conversation yet.
+
+    Creation first inserts this claim, then asks every other worker whether it
+    holds an agent, and only then gives the row its conversation. Nothing but
+    creation acts on a claim.
+    """
+    return bool(row) and not row.get("conversation_session_id")
+
+
 def get_for_owner(owner: str = OWNER) -> dict[str, Any] | None:
+    """The owner's agent on this worker; None when there is none or only a claim."""
+    row = get_any_for_owner(owner)
+    return None if is_claim(row) else row
+
+
+def get_any_for_owner(owner: str = OWNER) -> dict[str, Any] | None:
+    """The owner's row here, a creation claim included."""
     with get_db() as conn:
         c = conn.cursor()
         c.execute("SELECT * FROM owner_agents WHERE owner=%s", (owner,))
         return row_to_dict(c.fetchone())
 
 
-def create(
-    *, profile_id: str, conversation_session_id: str, home_device_id: str,
-    name: str = DEFAULT_NAME, owner: str = OWNER, _conn: Any = None,
+def claim(
+    *, profile_id: str, home_device_id: str, name: str = DEFAULT_NAME, owner: str = OWNER,
 ) -> dict[str, Any]:
-    """Insert the owner's agent, or return the row that already exists."""
-    with (nullcontext(_conn) if _conn is not None else get_db()) as conn:
+    """Insert a creation claim (no conversation), or return the row already here."""
+    with get_db() as conn:
         c = conn.cursor()
         c.execute(
-            "INSERT INTO owner_agents (id,owner,profile_id,name,conversation_session_id,"
-            "home_device_id) VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
-            (str(uuid.uuid4()), owner, profile_id, name, conversation_session_id, home_device_id),
+            "INSERT INTO owner_agents (id,owner,profile_id,name,home_device_id) "
+            "VALUES (%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
+            (str(uuid.uuid4()), owner, profile_id, name, home_device_id),
         )
         c.execute("SELECT * FROM owner_agents WHERE owner=%s", (owner,))
         return row_to_dict(c.fetchone())
+
+
+def finish_claim(agent_id: str, session_id: str, profile_id: str) -> bool:
+    """Give a claim its conversation; False when the claim is gone or finished."""
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute(
+            "UPDATE owner_agents SET conversation_session_id=%s,profile_id=%s,updated_at=NOW() "
+            "WHERE id=%s AND conversation_session_id IS NULL", (session_id, profile_id, agent_id),
+        )
+        return c.rowcount == 1
+
+
+def drop_claim(agent_id: str) -> None:
+    """Delete an unfinished claim; a finished agent row is never deleted here."""
+    with get_db() as conn:
+        conn.cursor().execute(
+            "DELETE FROM owner_agents WHERE id=%s AND conversation_session_id IS NULL", (agent_id,),
+        )
 
 
 def lock(agent_id: str, conn: Any) -> dict[str, Any] | None:
@@ -79,11 +113,3 @@ def lock(agent_id: str, conn: Any) -> dict[str, Any] | None:
     c = conn.cursor()
     c.execute("SELECT * FROM owner_agents WHERE id=%s FOR UPDATE", (agent_id,))
     return row_to_dict(c.fetchone())
-
-
-def set_conversation(agent_id: str, session_id: str, *, _conn: Any = None) -> None:
-    with (nullcontext(_conn) if _conn is not None else get_db()) as conn:
-        conn.cursor().execute(
-            "UPDATE owner_agents SET conversation_session_id=%s,updated_at=NOW() WHERE id=%s",
-            (session_id, agent_id),
-        )

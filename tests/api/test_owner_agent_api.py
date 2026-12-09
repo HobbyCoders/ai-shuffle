@@ -77,6 +77,29 @@ def test_a_preview_cookie_may_create_the_agent_only_on_a_disposable_instance() -
             assert _preview_may_change_dev_data(request) == disposable
 
 
+def test_the_agent_conversation_cannot_be_unpinned_moved_or_queued_to_move(
+    client: Any,
+) -> None:
+    from app.api import sessions
+
+    sid = client.post("/api/v1/owner/agent").json()["conversation_session_id"]
+    app = FastAPI()
+    app.include_router(sessions.router)
+    with TestClient(
+        LocalListener(app), base_url="http://127.0.0.1:8000", client=("127.0.0.1", 43210),
+        headers={"Origin": "http://127.0.0.1:8000"},
+    ) as chats:
+        for path, body in (("adopt", {"follow": True}), ("adopt", {}),
+                           ("move", {"target_instance_id": "dev_elsewhere"}),
+                           ("handoff", {"target_instance_id": "dev_elsewhere"})):
+            response = chats.post(f"/api/v1/sessions/{sid}/{path}", json=body)
+            assert response.status_code == 409, (path, body, response.text)
+            assert "agent's conversation" in response.json()["detail"]
+    session = database.get_session(sid)
+    assert session["instance_id"] == settings.effective_instance_id
+    assert session["placement"]  # Still pinned.
+
+
 def test_no_always_on_worker_is_a_conflict(client: Any, monkeypatch: MonkeyPatch) -> None:
     def unavailable(requested: str | None = None) -> str:
         raise ValueError("No always-on worker is available; explicitly choose worker_id")

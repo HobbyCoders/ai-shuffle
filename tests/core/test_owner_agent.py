@@ -333,9 +333,13 @@ def two_workers(test_db: Any, monkeypatch: MonkeyPatch) -> Iterator[Any]:
             current[0] = previous
             monkeypatch.setattr(settings, "instance_id", previous)
 
+    # Workers that are offline, or still on a version without the agent.
+    on.offline = set()  # type: ignore[attr-defined]
+    on.older = set()  # type: ignore[attr-defined]
+
     def directory() -> dict[str, Any]:
         return {"runners": [
-            dict(id=devices[name], online=True, is_self=name == current[0],
+            dict(id=devices[name], online=name not in on.offline, is_self=name == current[0],
                  legacy_instance_id=name, platform=platform, capabilities={}, device_name=name)
             for name, platform in [("DesktopWorker", "windows"), ("ServerWorker", "linux")]
         ]}
@@ -344,6 +348,12 @@ def two_workers(test_db: Any, monkeypatch: MonkeyPatch) -> Iterator[Any]:
         assert action == owner_agent.CONTROL_ACTION and control.known_action(action)
         sender = devices[current[0]]
         receiver = next(name for name, device in devices.items() if device == device_id)
+        if receiver in on.offline:
+            raise control.RunnerUnreachable("offline")
+        if receiver in on.older:
+            refused = control.ControlRefused("Unknown control action")
+            refused.status, refused.unknown_action = 404, True
+            raise refused
         with on(receiver):
             return await control.handle(action, body, from_device=sender)
 
@@ -383,9 +393,127 @@ async def test_created_from_a_desktop_the_agent_lives_on_the_always_on_worker(
             assert c.fetchone()["n"] == 1
 
 
-def test_enqueue_refuses_an_unknown_agent_or_empty_text(agent_env: AsyncMock) -> None:
+def _agent_rows() -> int:
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT COUNT(*) AS n FROM owner_agents")
+        return int(c.fetchone()["n"])
+
+
+@pytest.mark.asyncio
+async def test_create_refuses_while_another_worker_cannot_be_asked(two_workers: Any) -> None:
+    # S1: the owner picks the desktop while the server is offline. The server
+    # might already hold the agent, so nothing is created.
+    two_workers.offline.add("ServerWorker")
+    with pytest.raises(ValueError, match="Can't confirm no agent exists yet: ServerWorker is offline"):
+        await owner_agent.ensure("dev_desktop")
+    assert _agent_rows() == 0  # The claim was withdrawn.
+
+
+@pytest.mark.asyncio
+async def test_create_returns_the_agent_another_worker_holds_without_a_directory_entry(
+    two_workers: Any,
+) -> None:
+    # S1: the agent exists on the server, but its display copy never synced.
+    with two_workers("ServerWorker"):
+        held = await owner_agent.ensure_here()
+    assert owner_agent.cached_entries() == []
+    got = await owner_agent.ensure("dev_desktop")
+    assert got["id"] == held["id"] and got["remote"] is True
+    assert _agent_rows() == 0  # No second agent on the desktop.
+
+
+@pytest.mark.asyncio
+async def test_two_creates_at_once_never_leave_two_agents(two_workers: Any) -> None:
+    # S1: both workers inserted their claim before asking the other. Each
+    # sees the other's claim and backs off; a retry then creates exactly one.
+    desktop_claim = owner_agent._claim(None)
+    with two_workers("ServerWorker"):
+        owner_agent._claim(None)
+    with pytest.raises(ValueError, match="being created on ServerWorker"):
+        await owner_agent.ensure_here()
+    assert _agent_rows() == 0
+    assert owner_agents.get(desktop_claim["id"]) is None
+    with two_workers("ServerWorker"):
+        # The server's claim survived (as after a crash): its next create
+        # finishes it.
+        created = await owner_agent.ensure_here()
+        assert owner_agents.get_for_owner()["id"] == created["id"]
+    # A create from the desktop now finds that agent instead of a second one.
+    assert (await owner_agent.ensure("dev_desktop"))["id"] == created["id"]
+    assert _agent_rows() == 0
+
+
+@pytest.mark.asyncio
+async def test_an_older_home_worker_is_reported_as_needing_an_update(two_workers: Any) -> None:
+    # S4: the server has not been updated. Its "unknown control action" on the
+    # check means it holds no agent; on the create it means "update it", and
+    # no other home is picked.
+    two_workers.older.add("ServerWorker")
+    with pytest.raises(ValueError, match="ServerWorker needs an AI Shuffle update"):
+        await owner_agent.ensure()
+    assert _agent_rows() == 0
+
+
+@pytest.mark.asyncio
+async def test_the_agent_conversation_cannot_be_moved_or_unpinned(agent_env: AsyncMock) -> None:
+    # S2: every move and resume-here reaches the owner's export, which refuses.
+    from app.network import handoff
+
+    agent = await owner_agent.ensure()
+    sid = agent["conversation_session_id"]
+    with pytest.raises(ValueError, match="agent's conversation"):
+        handoff.begin(sid, "dev_elsewhere")
+    with pytest.raises(ValueError, match="agent's conversation"):
+        owner_agent.refuse_move(sid)
+    other = str(uuid.uuid4())
+    database.create_session(other, agent["profile_id"], title="Ordinary chat")
+    owner_agent.refuse_move(other)  # Other chats move as before.
+
+
+@pytest.mark.asyncio
+async def test_a_conversation_owned_elsewhere_is_never_marked_delivered(
+    agent_env: AsyncMock, monkeypatch: MonkeyPatch,
+) -> None:
+    # S2: the conversation moved away before moves were refused. This worker
+    # only holds a mirror, so the post goes to a fresh conversation here.
+    from app.network import control
+
+    agent = await owner_agent.ensure()
+    _no_quiet(agent["id"])
+    moved = agent["conversation_session_id"]
+    monkeypatch.setattr(control, "owner_of",
+                        lambda row: "dev_elsewhere" if row["id"] == moved else None)
+    post_id = agent_poster.enqueue_post(agent["id"], "Not into a mirror")
+    assert agent_poster.deliver(post_id, moved) is False
+    assert agent_posts.get(post_id)["status"] == "pending"
+    assert await agent_poster.run_once() == 1
+    fresh = owner_agents.get(agent["id"])["conversation_session_id"]
+    assert fresh != moved
+    assert agent_posts.get(post_id)["session_id"] == fresh
+    assert not _events(moved)
+
+
+@pytest.mark.asyncio
+async def test_quiet_hours_starting_mid_backlog_hold_the_rest(
+    agent_env: AsyncMock, monkeypatch: MonkeyPatch,
+) -> None:
+    # S3: quiet hours begin after the first post of a three-post backlog.
+    agent = await owner_agent.ensure()
+    sid = agent["conversation_session_id"]
+    posts = [agent_poster.enqueue_post(agent["id"], f"Backlog {n}") for n in range(3)]
+    answers = iter([False, False])
+    monkeypatch.setattr(owner_agent, "in_quiet_hours", lambda *_a, **_k: next(answers, True))
+    assert await agent_poster.run_once() == 1
+    assert [agent_posts.get(p)["status"] for p in posts] == ["posted", "held", "held"]
+    assert [e["payload"]["data"]["text"] for e in _events(sid)] == ["Backlog 0"]
+    agent_env.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_enqueue_refuses_an_unknown_agent_or_empty_text(agent_env: AsyncMock) -> None:
     with pytest.raises(ValueError, match="does not exist"):
         agent_poster.enqueue_post(str(uuid.uuid4()), "text")
-    agent, _created = owner_agent.ensure_local()
+    agent = await owner_agent.ensure()
     with pytest.raises(ValueError, match="needs text"):
         agent_poster.enqueue_post(agent["id"], "   ")

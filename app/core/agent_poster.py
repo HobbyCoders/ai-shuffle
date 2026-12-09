@@ -10,11 +10,13 @@ therefore never show a post twice.
 Rules:
 - While a turn is live in the conversation the post waits: the transcript
   reducer closes an open reply when a note arrives, which would split it.
-- During the agent's quiet hours pending posts are held, not delivered. When
-  quiet hours end they are released (a later slice also releases them right
-  after the morning brief, through :func:`release_held`).
-- A deleted conversation is replaced (``owner_agent.ensure_conversation``) and
-  the post goes there.
+- During the agent's quiet hours pending posts are held, not delivered; the
+  check runs before every delivery, so a backlog never drains into quiet
+  hours. When quiet hours end they are released (a later slice also releases
+  them right after the morning brief, through :func:`release_held`).
+- A deleted conversation, or one this worker no longer owns, is replaced
+  (``owner_agent.ensure_conversation``) and the post goes there. Delivery is
+  never recorded against a mirror.
 - After a post is delivered the conversation raises explicit attention, so a
   linked phone is told.
 
@@ -96,11 +98,16 @@ def deliver(post_id: str, session_id: str) -> bool:
     """Append one pending post to ``session_id``; True when it is (now) posted.
 
     Raises ``SessionMissingError`` when the conversation is gone. Returns
-    False, writing nothing, while a turn is live in the conversation.
+    False, writing nothing, while a turn is live in the conversation or when
+    this worker no longer owns it (a mirror: the owner holds the transcript).
     """
-    from app.db import session_events
+    from app.db import database, session_events
     from app.db.base import get_event_db
 
+    session = database.get_session(session_id)
+    if session is not None and not owner_agent._owned_here(session):
+        logger.warning("Agent conversation %s is owned elsewhere; post %s waits", session_id, post_id)
+        return False
     try:
         with get_event_db() as conn:
             cursor = conn.cursor()
@@ -148,6 +155,10 @@ async def run_once() -> int:
     await run_sync(store.release_held, agent["id"])
     delivered = 0
     for post in await run_sync(store.undelivered, agent["id"]):
+        if await run_sync(owner_agent.in_quiet_hours, agent):
+            # Quiet hours began during this pass: keep the rest for the morning.
+            await run_sync(store.hold_pending, agent["id"])
+            break
         session_id, created = await run_sync(owner_agent.ensure_conversation, agent)
         if created:
             agent = await run_sync(owner_agents.get, agent["id"])

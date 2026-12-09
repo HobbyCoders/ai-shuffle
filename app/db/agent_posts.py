@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import uuid
 from contextlib import nullcontext
+from datetime import datetime, timezone
 from typing import Any
 
 from app.db.base import get_db, parse_jsonb, row_to_dict
@@ -67,15 +68,18 @@ def insert(
 ) -> str:
     """Save a pending post; the same ``post_id`` twice keeps the first one."""
     pid = post_id or str(uuid.uuid4())
+    # The enqueue moment, to the microsecond: posts are delivered in this
+    # order, and NOW() is one value for a whole transaction.
+    created_at = datetime.now(timezone.utc)
     with get_db() as conn:
         conn.cursor().execute(
             "INSERT INTO agent_posts (id,agent_id,watch_id,run_session_id,trigger,text,"
-            "duration_ms,cost_usd,proposed_actions,task_id,event_id) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
+            "duration_ms,cost_usd,proposed_actions,task_id,event_id,created_at) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
             (pid, agent_id, watch_id, run_session_id, trigger, text[:MAX_TEXT_CHARS],
              duration_ms, cost_usd,
              None if proposed_actions is None else json.dumps(proposed_actions),
-             task_id, event_id_for(pid)),
+             task_id, event_id_for(pid), created_at),
         )
     return pid
 

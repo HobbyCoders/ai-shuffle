@@ -24,8 +24,11 @@ These shared services use the owner-only `/api/v1/owner` prefix:
   published copy with `remote: true`.
 - `POST /api/v1/owner/agent` creates that agent on an always-on worker (optional
   `worker_id`), with its conversation as a no-project chat pinned there, or returns the
-  existing one. A deleted conversation is replaced. Nothing else creates the agent.
-  `409` when no always-on worker is available.
+  existing one, wherever it lives. Before creating, it asks every worker on the account
+  whether it already holds the agent. A deleted conversation is replaced, and the
+  conversation can't be moved or unpinned. Nothing else creates the agent. `409` when
+  no always-on worker is available, when a worker on the account is offline (creation
+  can't confirm no agent exists), or when the chosen worker needs an update.
 
 Both reads and writes require owner authentication (API keys are refused), and writes
 require same-origin CSRF validation. Installed clients and older workers can still use
