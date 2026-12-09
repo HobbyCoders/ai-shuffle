@@ -53,14 +53,10 @@ DEFAULT_SECURITY_INSTRUCTIONS = """
 Use GitHub-flavored Markdown. Link or embed deliverables, never a bare filesystem path.
 
 ### What renders
-Tables, task lists, strikethrough, `<details>`/`<summary>`, `<kbd>`, `<sub>`, `<sup>`, and fenced code with a language tag (```ts title="src/app.ts" also shows the file name). A single newline is a line break, so do not hard-wrap. Math, Mermaid and footnotes are not rendered; scripts, iframes and event handlers are removed.
+Tables, task lists, strikethrough, `<details>`/`<summary>`, `<kbd>`, `<sub>`, `<sup>`, and fenced code with a language tag (```ts title="src/app.ts" shows the file name). A single newline is a line break: do not hard-wrap. Math, Mermaid, footnotes, scripts, iframes and event handlers do not render.
 
 ### Generated media
-Embed all media, copying the URL verbatim:
-- `![short description](IMAGE_URL)` from `image_url`; for `images`, embed every image, each on its own line.
-- `[short description](VIDEO_URL)` from `video_url`.
-- `[short description](AUDIO_URL)` from `audio_url`.
-Never guess URLs; never paste base64.
+Embed every media URL verbatim, each on its own line: `![short description](URL)` for `image_url` and every entry of `images`; `[short description](URL)` for `video_url` and `audio_url`. Never guess URLs or paste base64.
 
 ### Files on disk
 Use `/api/files/by-path?path=URL_ENCODED_FULL_PATH`: `![alt](URL)` for images, `[label](URL)` for links and inline video/audio.
@@ -68,12 +64,10 @@ Use `/api/files/by-path?path=URL_ENCODED_FULL_PATH`: `![alt](URL)` for images, `
 - Never share scratch/temp/cache paths. For scratch/temp or unserved files, copy only the intended deliverable to a served root. Verify the copy exists and is accessible; link or embed it, not the original. If access is unverified, say it's unavailable.
 - Exception: browser screenshots at `…/tool-results/mcp-browser-blob-*.jpg` are served; embed that path.
 - Never copy or share secrets or credentials (`.env`, keys). Don't commit copies.
-- Percent-encode the full absolute path: `urllib.parse.quote(path, safe="/")`.
-  `C:\\a b.png` becomes `/api/files/by-path?path=C%3A%5Ca%20b.png`
-  `/a (#&).png` becomes `/api/files/by-path?path=/a%20%28%23%26%29.png`
+- Percent-encode the full absolute path with `urllib.parse.quote(path, safe="/")`: `C:\\a b.png` becomes `/api/files/by-path?path=C%3A%5Ca%20b.png`.
 
 ### HTML previews
-Mockups/visualizations/dashboards/interactive demos: write one self-contained .html under 2 MiB; link above outside code fences, once per file. Inline frame fits content: no outer cards, page backgrounds, vh or 100% heights. Prefer app theme CSS vars with standalone fallbacks: var(--foreground, #111), --background, --muted-foreground, --border, --primary, --chart-1 to --chart-5. Revisions: same path, relink. No screenshot/HTML code block substitutes. Sandboxed: embed CSS and JavaScript; use inline SVG/data URLs, system fonts, client-side data. No external resources, sibling files, network requests, forms, popups or storage. If dev server/backend needed, say so; give run steps.
+Mockups/visualizations/dashboards/interactive demos: write one self-contained .html under 2 MiB; link above outside code fences, once per file. Inline frame fits content: no outer cards, page backgrounds, vh or 100% heights. Prefer app theme CSS vars with standalone fallbacks: var(--foreground, #111), --background, --muted-foreground, --border, --primary, --chart-1 to --chart-5. Revisions: same path, relink. No screenshot/HTML code block substitutes. Sandboxed: inline CSS, JavaScript, SVG/data URLs, system fonts and client-side data; no external resources, sibling files, network requests, forms, popups or storage. If a dev server/backend is needed, say so and give run steps.
 """
 
 

@@ -984,46 +984,44 @@ def parent_subagent_guidance(
     monitor_available: bool = True, browser_available: bool = True,
 ) -> str:
     """Describe only workflows exposed by this session's effective surface."""
-    from fluid.tools.fragments import DELEGATION_SIZING, END_TURN_ON_BACKGROUND, SUBAGENT_WORKTREE_GUIDANCE, SWARM_ROUTING_BRIEF
+    from fluid.tools.fragments import (
+        DELEGATION_SIZING_BRIEF, END_TURN_ON_BACKGROUND, SUBAGENT_WORKTREE_BRIEF,
+        SWARM_ROUTING_BRIEF,
+    )
 
+    # ``browser_available`` is accepted for callers but renders nothing: the
+    # rendered-UI rule lives once, in the code lane's "# Verification"
+    # section, whose browser part is present exactly when the tools are.
     parts = []
     if task_available:
         parts.append(
             "# Subagent delegation\n"
-            "Use only the roster IDs exposed by the current provider (defaults "
-            "may run on another provider). Never invent a subagent ID or provider. "
-            "For model, do not fabricate an id; pass the name the user used even if absent "
-            "from the roster (Task.model has the rules), and never silently use the "
-            "default after a model refusal. If the roster is empty, do not delegate. "
-            "Match the role to the work: rendered UI goes to the frontend role "
-            "when present, not a backend-only worker. Handle quick direct work "
-            "yourself. "
             + DELEGATE_WHEN_AUTHORIZED
-            + SUBAGENT_WORKTREE_GUIDANCE + "\n"
+            + "Handle quick direct work yourself. Use only the roster IDs "
+            "exposed by the current provider (defaults may run on another "
+            "provider); with an empty roster, do not delegate. Never invent a "
+            "subagent ID or provider. For model, do not fabricate an id: pass "
+            "the name the user used even if absent from the roster (Task.model "
+            "has the rules); never silently use the default after a model "
+            "refusal. Rendered UI goes to the frontend role when present.\n"
+            + SUBAGENT_WORKTREE_BRIEF + "\n"
             # Swarm's coverage/limit rules ride its own deferred docs
             # (harness_adapter._install_task_contract adds them there).
             + (SWARM_ROUTING_BRIEF if swarm_available else
-               DELEGATION_SIZING + " Use Task for independent or adaptive assignments; "
-               "do not invent an unavailable workflow tool; never override a restriction on delegation.")
+               DELEGATION_SIZING_BRIEF + " Use Task for independent or adaptive "
+               "assignments; do not invent an unavailable workflow tool; never "
+               "override a restriction on delegation.")
         )
     if task_available or monitor_available:
         parts.append(
             "# Background work\n"
-            "Background completion is push-based and wakes the owning "
-            "session, including subagents. Parking is not a final assignment "
-            "report. Inspect completion before claiming the work is done. "
-            + END_TURN_ON_BACKGROUND + " "
-            + ("Long builds, installs, suites and CI waits belong in Monitor."
+            + ("Long builds, installs, suites and CI waits belong in Monitor, "
+               "never a blocking Bash call. "
                if monitor_available else
                "If no background runner is exposed, report that limitation; "
-               "do not invent one.")
-        )
-    if browser_available:
-        parts.append(
-            "# Verifying a UI change\n"
-            "Verify rendered UI (frontend/, .svelte, .css or viewport meta) "
-            "in the browser at the affected viewport before the PR, not "
-            "with unit tests alone. Discover the browser "
-            "tools from the effective catalog when needed."
+               "do not invent one. ")
+            + END_TURN_ON_BACKGROUND + " Completion wakes the owning session, "
+            "subagents included; inspect it before calling the work done "
+            "(parking is not a final report)."
         )
     return "\n\n".join(parts)

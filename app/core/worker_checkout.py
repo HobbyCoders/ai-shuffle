@@ -95,23 +95,20 @@ class WorkerCheckout:
                           "integration_target": self.parent_branch,
                           "runtime": self.runtime,
                           **({"base_note": self.base_note} if self.base_note else {})})
-            + "\nThe app created and bound this dedicated checkout before launch. "
-            "Use it for this repository, over any path the brief names. For a "
-            "different repository the host does "
-            "not provision, use the parent's prepared isolated checkout named in "
-            "the brief under the same rules; never write in the parent's bound "
-            "checkout. Your default working directory is this checkout. Do not create another worktree "
-            "or switch the parent's branch. Uncommitted parent changes and "
-            "dependencies are not copied. When runtime information is supplied, "
-            "use the recorded Python interpreter for "
-            "tests (do not install into the parent environment); prefer a checkout-local "
-            "venv once setup completes. Runtime setup status and ready-to-run Monitor "
-            "inputs are in the receipt. Do not race a running setup task. "
-            "Commit scoped changes and return their SHAs and this checkout path "
-            "for the parent's review/integration. Do not merge into the parent "
-            "checkout, remove this worktree, or push/open a PR unless assigned. "
-            "A checkout left with no commits and no changes is reclaimed when "
-            "you finish."
+            # The general checkout rules (no second worktree, the parent's
+            # branch and bound checkout, merging, removal, what to return)
+            # ride the worker role prompt (task_dispatch.subagent_system_prompt),
+            # which every profile-built worker session gets with this receipt;
+            # only this checkout's own facts are here.
+            + "\nThe app created this dedicated checkout for this repository; it "
+            "is your default working directory. Uncommitted parent changes and "
+            "dependencies are not copied. When runtime is supplied, run tests "
+            "with its recorded Python interpreter (never install into the parent "
+            "environment), or a checkout-local venv once setup completes; its "
+            "setup status and ready-to-run Monitor inputs are above; do not race "
+            "a running setup task. Do not push or open a PR unless assigned. A "
+            "checkout left with no commits and no changes is reclaimed when you "
+            "finish."
         )
 
 

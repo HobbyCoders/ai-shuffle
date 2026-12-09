@@ -103,12 +103,30 @@ SWARM_ROUTING = (
     + DELEGATION_SIZING + " Swarm's task maximum is one of those ceilings. "
     + SWARM_SCOPE_RULES + " " + _SWARM_TASK_FIT
 )
+# The host prompt's compact copy of DELEGATION_SIZING: same rules, fewer
+# words. Prompt-only; tool descriptions keep DELEGATION_SIZING.
+DELEGATION_SIZING_BRIEF = (
+    "Size by the work, never by a limit: one worker per genuinely independent "
+    "unit. Prefer fewer, larger assignments (each adds a brief, startup and "
+    "integration); keep work that shares files or needs sequential decisions "
+    "in one assignment, or run it in order. A small job needs no fan-out: do "
+    "it yourself or use one worker. Typical sizes: one area, zero or one "
+    "worker; a few separable areas, two to five; a large multi-area job, "
+    "roughly five to fifteen; more only when the work has more independent "
+    "units, such as a sweep over many modules. Configured maximums are safety "
+    "ceilings, not targets; never add workers to approach them."
+)
 # The routing a host prompt carries when Swarm's docs hold SWARM_SCOPE_RULES.
+# Prompt-only (tool descriptions use SWARM_ROUTING).
 SWARM_ROUTING_BRIEF = (
-    SWARM_ROUTING_SUMMARY + " " + _SWARM_BATCH_RULE + " "
-    + DELEGATION_SIZING + " Swarm's task maximum is one of those ceilings; "
-    "read Swarm's docs for workflow coverage and limits before a start. "
-    + _SWARM_TASK_FIT
+    "Use Swarm for whole workflows (3+ tasks or dependencies) in one start "
+    "call, never split into Task calls or smaller waves; read Swarm's docs "
+    "for coverage and limits first. Use Task for isolated or adaptive work (a "
+    "pair of independent assignments, a follow-up needing your judgment of "
+    "earlier results), when Swarm is unavailable, or when the user asks for "
+    "individual calls. "
+    + DELEGATION_SIZING_BRIEF + " Swarm's task maximum is one of those "
+    "ceilings. Never override a restriction on delegation."
 )
 
 
@@ -131,6 +149,23 @@ SUBAGENT_WORKTREE_GUIDANCE = SUBAGENT_WORKTREE_SUMMARY + (
     "transfer code. Serialize integration and overlapping edits. Do not switch "
     "the parent's branch, copy credentials or dependencies from another "
     "checkout, remove provisioned worktrees by hand, or bypass a refusal."
+)
+# The parent-side copy the host prompt carries. Prompt-only: the worker's
+# own duties (absolute cwd, scoped commits, what it returns) ride the worker
+# role prompt, which every Task/Swarm worker receives.
+SUBAGENT_WORKTREE_BRIEF = (
+    "Each coding worker gets a host-assigned worktree and unique branch (an "
+    "isolated session is not an isolated Git checkout): do not provision a "
+    "duplicate; prepare one before delegating edits only where the host does "
+    "not isolate automatically. Workers fork the parent's committed HEAD: "
+    "preserve uncommitted user work. Each brief gives scope, prerequisites, "
+    "verification and integration target. Integrate reviewed commits into the "
+    "parent's current bound branch (not automatically main) and verify the "
+    "combined result; dependent workers integrate predecessor commits in "
+    "their own checkout (reports do not transfer code). Serialize integration "
+    "and overlapping edits. Never switch the parent's branch, copy credentials "
+    "or dependencies between checkouts, remove provisioned worktrees by hand, "
+    "or bypass a refusal."
 )
 
 # Task/Monitor/base prompt — park instead of holding the turn open.

@@ -200,7 +200,7 @@ def test_task_contract_is_roster_bound_and_offers_claude_models_natively(mock_db
     assert "do not fabricate an id" in guidance
     assert "pass the name the user used" in guidance
     from fluid.tools.fragments import (
-        SUBAGENT_WORKTREE_GUIDANCE, SUBAGENT_WORKTREE_SUMMARY, SWARM_ROUTING,
+        SUBAGENT_WORKTREE_BRIEF, SUBAGENT_WORKTREE_GUIDANCE, SWARM_ROUTING,
         SWARM_ROUTING_BRIEF, SWARM_SCOPE_RULES,
     )
 
@@ -209,14 +209,17 @@ def test_task_contract_is_roster_bound_and_offers_claude_models_natively(mock_db
     assert SWARM_ROUTING_BRIEF in guidance
     assert SWARM_SCOPE_RULES not in guidance
     assert SWARM_ROUTING in contract.description
-    # Standalone contracts retain the rules; app workflow prompts own them once.
-    assert SUBAGENT_WORKTREE_GUIDANCE in guidance
+    # Standalone contracts retain the rules; app workflow prompts own them
+    # once, as the prompt's compact copies.
+    assert SUBAGENT_WORKTREE_BRIEF in guidance
+    assert SUBAGENT_WORKTREE_GUIDANCE not in guidance
     app_contract = build_task_contract("caller", None, workflow_guidance=True)
-    for rule in (SWARM_ROUTING_BRIEF, SUBAGENT_WORKTREE_GUIDANCE):
+    for rule in (SWARM_ROUTING_BRIEF, SUBAGENT_WORKTREE_BRIEF):
         assert (guidance + app_contract.description).count(rule) == 1
+    assert SUBAGENT_WORKTREE_GUIDANCE not in app_contract.description
     for rule in (SWARM_ROUTING, SUBAGENT_WORKTREE_GUIDANCE):
         assert contract.description.count(rule) == 1
-    assert SUBAGENT_WORKTREE_SUMMARY not in parent_subagent_guidance(task_available=False)
+    assert SUBAGENT_WORKTREE_BRIEF not in parent_subagent_guidance(task_available=False)
 
 
 def test_task_contract_includes_file_subagents_without_shadowing_db_agents(mock_db):
