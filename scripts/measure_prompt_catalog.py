@@ -22,14 +22,18 @@ sys.path[:0] = [str(ROOT), str(ROOT / "fluid")]
 
 
 def compile_fixture(*, native=True, environment_text=None, leg=None, disallowed_tools=None,
-                    full_system=False, worker=False, workspace_card=None):
+                    full_system=False, worker=False, workspace_card=None,
+                    browser_server=None, tool_allowlist=None):
     """Compile the fixed owner fixture on one engine path.
 
     ``leg`` ("native", "claude", "antigravity") overrides ``native``;
     ``full_system`` sends the base as the profile's whole system prompt
     instead of a preset-shape append; ``disallowed_tools`` is the deny list;
     ``worker`` compiles the same surface as a Task worker (role block added);
-    ``workspace_card`` is the session's "# Workspace facts" text.
+    ``workspace_card`` is the session's "# Workspace facts" text;
+    ``browser_server`` names a connected server serving the six browser tools
+    (native and Antigravity: host-connected on the app registry; claude: in
+    the CLI's MCP map); ``tool_allowlist`` restricts the session surface.
     Presence tests (tests/core/test_prompt_plan.py) vary these; the budget
     measures the defaults.
     """
@@ -100,11 +104,18 @@ def compile_fixture(*, native=True, environment_text=None, leg=None, disallowed_
         }
         assert all(servers.values()), "A bundled tool factory returned no catalog"
         options = SessionOptions(model="gpt-5", cwd="/fixture", mcp_servers=servers,
-            setting_sources=[], disallowed_tools=disallowed_tools, extra={"automatic_workflows": True, "github_connected": True,
+            setting_sources=[], disallowed_tools=disallowed_tools,
+            tool_allowlist=tool_allowlist, extra={"automatic_workflows": True, "github_connected": True,
                                        "app_session_id": "app-sess"})
         adapter = ha.HarnessAdapter()
         adapter._options = options
         registry = asyncio.run(adapter._build_registry(options, native=native))
+        host_servers, external_servers = (), None
+        if browser_server and leg == "claude":
+            external_servers = {browser_server: {"type": "stdio", "command": "browser-mcp"}}
+        elif browser_server:
+            registry.register_inproc(_fake_browser_server(browser_server))
+            host_servers = (browser_server,)
         specs = registry.list_tools(loaded_only=False)
         # This is the full owner surface, not a cheaper stateless fixture.
         # Keep Plan present exactly once and lazy on both harness legs.
@@ -128,21 +139,36 @@ def compile_fixture(*, native=True, environment_text=None, leg=None, disallowed_
         elif leg == "antigravity":
             # ``agy acp`` takes only an append: the profile text, then the app's.
             appended = ha._delegated_append_text(append, options, registry,
-                                                 workspace_card=workspace_card)
+                                                 workspace_card=workspace_card,
+                                                 host_servers=host_servers)
             compiled = SimpleNamespace(
                 text="\n\n".join(part for part in (system, appended) if part))
         elif full_system:
             compiled = SimpleNamespace(text=ha.HarnessAdapter._compile_prompt(
-                system, None, options, registry=registry, workspace_card=workspace_card))
+                system, None, options, registry=registry, workspace_card=workspace_card,
+                external_servers=external_servers))
         else:
             # The claude CLI's --system-prompt for a preset-shape profile (no
             # base; its append rides as a block): the actual host compile path.
             compiled = SimpleNamespace(text=ha.HarnessAdapter._compile_prompt(
-                None, base, options, registry=registry, workspace_card=workspace_card))
+                None, base, options, registry=registry, workspace_card=workspace_card,
+                external_servers=external_servers))
         assert compiled is not None and compiled.text, "Prompt compilation failed"
         db_guard.assert_not_called()
         full = ha._code_mode_tool_sections(codemode, deferred=frozenset(), registry=registry)
         return compiled, full, specs
+
+
+def _fake_browser_server(name):
+    """An in-process stand-in for the browser MCP under ``name``: the six
+    verification tools, never called."""
+    tools = [SimpleNamespace(
+        name=leaf, description=f"Fixture {leaf}.", risk="safe",
+        input_schema={"type": "object", "properties": {}},
+        as_handler=lambda: (lambda *_a, **_k: None),
+    ) for leaf in ("browser_navigate", "browser_snapshot", "browser_eval",
+                   "browser_act", "browser_screenshot", "browser_resize")]
+    return SimpleNamespace(name=name, tools=tools)
 
 
 def measure_worker_sections():

@@ -6187,8 +6187,11 @@ class HarnessAdapter(ProviderAdapter):
             if native or registry is None:
                 workflow_blocks = guarded(
                     "workflow", lambda: _workflow_prompt_blocks(
-                        options, permitted, verification=_verification_applies(
-                            options, native=native, permitted=permitted,
+                        options, permitted,
+                        ui_rule_in_verification=_verification_carries_ui_rule(
+                            options, leg="native" if native else "claude",
+                            permitted=permitted, registry=registry,
+                            external_servers=external_servers,
                         ),
                     ), [],
                 )
@@ -6200,7 +6203,10 @@ class HarnessAdapter(ProviderAdapter):
                     options, _delegated_permitted_names(options, registry),
                     swarm_available=offered("Swarm"), task_available=task_offered,
                     monitor_available=offered("Monitor"),
-                    verification=_verification_applies(options, native=False),
+                    ui_rule_in_verification=_verification_carries_ui_rule(
+                        options, leg="claude", registry=registry,
+                        external_servers=external_servers,
+                    ),
                 ), [])
             # ``memories_dir=None``, always: the continual learner's
             # ``# Memory`` snapshot no longer belongs to the system prompt.
@@ -6823,7 +6829,7 @@ def _workflow_prompt_blocks(
     swarm_available: Optional[bool] = None,
     task_available: Optional[bool] = None,
     monitor_available: Optional[bool] = None,
-    verification: Optional[bool] = None,
+    ui_rule_in_verification: Optional[bool] = None,
 ) -> List[str]:
     """App-owned additions, generated from the same final manifest as schemas.
 
@@ -6832,9 +6838,10 @@ def _workflow_prompt_blocks(
     surface, while delegated compilation supplies its CLI permission surface.
     ``permitted=None`` means every tool is available. The keyword overrides,
     when given, replace that inference for one tool: the delegated leg decides
-    Swarm, Task and Monitor from what its bridge serves. ``verification``
-    says whether the same compile carries "# Verification" (None: the native
-    gate over ``permitted``, see ``_verification_applies``).
+    Swarm, Task and Monitor from what its bridge serves.
+    ``ui_rule_in_verification`` says whether the same compile's
+    "# Verification" carries the rendered-UI rule (None: the native answer
+    over ``permitted``, see ``_verification_carries_ui_rule``).
     """
     extra = getattr(options, "extra", None) or {}
     if not extra.get("automatic_workflows", False):
@@ -6859,9 +6866,9 @@ def _workflow_prompt_blocks(
             "browser_navigate", "browser_snapshot", "browser_eval", "browser_act",
             "browser_screenshot", "browser_resize",
         )),
-        verification_present=(
-            _verification_applies(options, native=True, permitted=permitted)
-            if verification is None else verification
+        ui_rule_elsewhere=(
+            _verification_carries_ui_rule(options, leg="native", permitted=permitted)
+            if ui_rule_in_verification is None else ui_rule_in_verification
         ),
     )
     worker = subagent_system_prompt(
@@ -8855,6 +8862,43 @@ def _verification_applies(
     return permit is None or permit("Edit") or permit("Write")
 
 
+_VERIFICATION_BROWSER_LEAVES = frozenset({
+    "browser_navigate", "browser_snapshot", "browser_eval", "browser_act",
+    "browser_screenshot", "browser_resize",
+})
+
+
+def _browser_surface_complete(tools: Optional[frozenset[str]]) -> bool:
+    """Whether ``tools`` (None: unrestricted) holds all six browser tools,
+    matched by leaf name as ``_verification_section`` matches them."""
+    if tools is None:
+        return True
+    return _VERIFICATION_BROWSER_LEAVES <= {name.rsplit("__", 1)[-1] for name in tools}
+
+
+def _verification_carries_ui_rule(
+    options: SessionOptions, *, leg: str, permitted: Optional[frozenset] = None,
+    registry: Any = None, host_servers: Any = (),
+    external_servers: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """Whether the compiled "# Verification" holds UI_RENDER_CHECK_RULE.
+
+    It does only when the section is compiled at all and keeps its browser
+    paragraph: native, when the surface has the six browser tools; a
+    delegated leg, when ``_delegated_browser_prefix`` finds them (the same
+    test ``_delegated_verification`` uses). Otherwise the section is absent
+    or the gap-only variant, and the workflow blocks carry the rule.
+    """
+    native = leg == "native"
+    if not _verification_applies(options, native=native, permitted=permitted):
+        return False
+    if native:
+        return _browser_surface_complete(permitted)
+    return _delegated_browser_prefix(
+        options, leg, registry, host_servers, external_servers,
+    ) is not None
+
+
 def _verification_section(
     tools: Optional[frozenset[str]] = None, card: Optional[str] = None,
 ) -> str:
@@ -8863,12 +8907,7 @@ def _verification_section(
     ``card`` is the session's "# Workspace facts" text; when it already holds
     the full branch-preview recipe, the short copy here is dropped.
     """
-    browser_tools = {
-        "browser_navigate", "browser_snapshot", "browser_eval", "browser_act",
-        "browser_screenshot", "browser_resize",
-    }
-    leaves = {name.rsplit("__", 1)[-1] for name in tools} if tools is not None else None
-    if leaves is None or browser_tools <= leaves:
+    if _browser_surface_complete(tools):
         if card and _CARD_PREVIEW_MARKER in card:
             return VERIFICATION_BLOCK.replace(BRANCH_PREVIEW_RECIPE, "", 1)
         return VERIFICATION_BLOCK
@@ -9882,7 +9921,9 @@ def _delegated_append_text(
         options, _delegated_permitted_names(options, registry),
         swarm_available=offered("Swarm"), task_available=task_offered,
         monitor_available=offered("Monitor"),
-        verification=_verification_applies(options, native=False),
+        ui_rule_in_verification=_verification_carries_ui_rule(
+            options, leg="antigravity", registry=registry, host_servers=host_servers,
+        ),
     ), []))
     for name, build in (
         ("instructions", _delegated_instructions_block), ("skills", _delegated_fluid_skills_block),

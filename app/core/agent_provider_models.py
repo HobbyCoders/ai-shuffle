@@ -990,12 +990,13 @@ UI_RENDER_CHECK_RULE = (
 def parent_subagent_guidance(
     *, task_available: bool = True, swarm_available: bool = True,
     monitor_available: bool = True, browser_available: bool = True,
-    verification_present: bool = False,
+    ui_rule_elsewhere: bool = False,
 ) -> str:
     """Describe only workflows exposed by this session's effective surface.
 
-    ``verification_present`` says the compiled prompt also carries
-    "# Verification", which already states the rendered-UI rule.
+    ``ui_rule_elsewhere`` says the compiled "# Verification" already states
+    the rendered-UI rule (it does only with its browser paragraph); otherwise
+    a browser-capable session gets "# Verifying a UI change" here.
     """
     from fluid.tools.fragments import (
         DELEGATION_SIZING_BRIEF, END_TURN_ON_BACKGROUND, SUBAGENT_WORKTREE_BRIEF,
@@ -1034,6 +1035,6 @@ def parent_subagent_guidance(
             "subagents included; inspect it before calling the work done "
             "(parking is not a final report)."
         )
-    if browser_available and not verification_present:
+    if browser_available and not ui_rule_elsewhere:
         parts.append("# Verifying a UI change\n" + UI_RENDER_CHECK_RULE)
     return "\n\n".join(parts)

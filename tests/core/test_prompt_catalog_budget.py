@@ -128,33 +128,87 @@ _BROWSER_TOOLS = ("browser_navigate", "browser_snapshot", "browser_eval",
                   "browser_act", "browser_screenshot", "browser_resize")
 
 
-@pytest.mark.parametrize(("lane", "edit", "fallback"), [
-    ("code", False, True),    # browser + Bash, neither Edit nor Write
-    ("chat", True, True),     # another lane: no "# Verification" at all
-    ("code", True, False),    # "# Verification" carries the rule
-])
-def test_rendered_ui_rule_reaches_every_browser_session_once(lane, edit, fallback):
-    """A browser-capable session is told to render-check UI changes whether
-    or not it compiles "# Verification", and never twice."""
+def _main_emitted_ui_rule(options, permitted):
+    """main's gate for "# Verifying a UI change", verbatim: automatic
+    workflows on and all six browser tools available by leaf name."""
+    extra = options.extra or {}
+    if not extra.get("automatic_workflows", False):
+        return False
+    leaves = None if permitted is None else {n.rsplit("__", 1)[-1] for n in permitted}
+
+    def available(name):
+        return leaves is None or name in leaves
+
+    return all(available(name) for name in _BROWSER_TOOLS)
+
+
+@pytest.mark.parametrize("lane", ["code", "chat"])
+@pytest.mark.parametrize("edit", [False, True], ids=["no-edit", "edit"])
+@pytest.mark.parametrize("browser", ["browser", "qa_browser", "partial", "none", "unrestricted"])
+def test_rendered_ui_rule_reaches_every_browser_session_once(lane, edit, browser):
+    """Wherever main told a session to render-check UI changes, the branch
+    does too, exactly once, whether or not "# Verification" carries it."""
     from app.core.agent_provider_models import UI_RENDER_CHECK_RULE
     from app.core.provider import harness_adapter as ha
     from app.core.provider.types import SessionOptions
 
-    permitted = frozenset({"Bash", "Read", "Task", "Monitor",
-                           *(f"mcp__browser__{t}" for t in _BROWSER_TOOLS),
-                           *(("Edit", "Write") if edit else ())})
+    tools = {
+        "browser": [f"mcp__browser__{t}" for t in _BROWSER_TOOLS],
+        "qa_browser": [f"mcp__qa_browser__{t}" for t in _BROWSER_TOOLS],
+        "partial": [f"mcp__browser__{t}" for t in _BROWSER_TOOLS[:-1]],
+        "none": [],
+    }
+    permitted = None if browser == "unrestricted" else frozenset({
+        "Bash", "Read", "Task", "Monitor", *tools[browser],
+        *(("Edit", "Write") if edit else ())})
+    if permitted is None and not edit:
+        pytest.skip("an unrestricted surface always has Edit")
     options = SessionOptions(model="fake", cwd="/fixture",
                              extra={"automatic_workflows": True, "session_mode": lane})
     workflow = "\n\n".join(ha._workflow_prompt_blocks(options, permitted))
     applies = ha._verification_applies(options, native=True, permitted=permitted)
-    assert applies is not fallback
     verification = ha._verification_section(permitted) if applies else ""
-    assert ("# Verifying a UI change" in workflow) is fallback
-    assert (workflow + verification).count(UI_RENDER_CHECK_RULE) == 1
-    # Without the browser there is nothing to render-check in.
-    no_browser = frozenset(n for n in permitted if not n.startswith("mcp__browser__"))
-    assert UI_RENDER_CHECK_RULE not in "\n\n".join(
-        ha._workflow_prompt_blocks(options, no_browser))
+    count = (workflow + verification).count(UI_RENDER_CHECK_RULE)
+    assert count == (1 if _main_emitted_ui_rule(options, permitted) else 0)
+    # The fallback rides only where "# Verification" lacks the rule.
+    in_verification = UI_RENDER_CHECK_RULE in verification
+    assert in_verification is ha._verification_carries_ui_rule(
+        options, leg="native", permitted=permitted)
+    assert ("# Verifying a UI change" in workflow) is (count == 1 and not in_verification)
+
+
+_QA_ALLOWLIST = ["Edit", "ToolSearch", *(f"mcp__qa_browser__{t}" for t in _BROWSER_TOOLS)]
+
+
+@pytest.mark.parametrize(("leg", "browser_server", "allowlist", "paragraph"), [
+    ("native", None, None, True),
+    ("native", "qa_browser", None, True),
+    ("claude", None, None, False),
+    ("claude", "browser", None, True),
+    ("claude", "qa_browser", None, False),
+    ("antigravity", None, None, False),
+    ("antigravity", "browser", None, True),
+    ("antigravity", "qa_browser", None, False),
+    # The review case: the shipped browser MCP connected host-side under
+    # another name, its tools allowed but not the built-in browser's.
+    ("antigravity", "qa_browser", _QA_ALLOWLIST, False),
+])
+def test_assembled_prompt_keeps_the_ui_rule_once(leg, browser_server, allowlist, paragraph):
+    """Every fixture here is one where main's gate (all six browser tools by
+    leaf name, unrestricted or allowed) emitted "# Verifying a UI change". The
+    assembled prompt carries the rule exactly once: in "# Verification" when
+    that keeps its browser paragraph, else as the fallback section, beside the
+    gap text exactly as main had it."""
+    from app.core.agent_provider_models import UI_RENDER_CHECK_RULE
+
+    result, _, _ = compile_fixture(leg=leg, browser_server=browser_server,
+                                   tool_allowlist=allowlist)
+    text = (result.text if leg != "native" else
+            "\n\n".join(s.text for s in result.sections if s.kind != "tools"))
+    assert "# Verification" in text
+    assert text.count(UI_RENDER_CHECK_RULE) == 1
+    assert ("Budget, per changed surface" in text) is paragraph
+    assert ("# Verifying a UI change" in text) is (not paragraph)
 
 
 @pytest.mark.parametrize("leg", ["native", "claude", "antigravity"])
@@ -175,19 +229,20 @@ def test_branch_preview_recipe_survives_a_card_without_it(tmp_path, leg):
     assert "python -m app.preview stamp" not in sub_card
 
     def compiled(card):
-        result, _, _ = compile_fixture(leg=leg, workspace_card=card)
+        # A connected ``browser`` server, so every leg keeps the browser
+        # paragraph the recipe lives in.
+        result, _, _ = compile_fixture(leg=leg, workspace_card=card,
+                                       browser_server="browser")
         return (result.text if leg != "native" else
                 "\n\n".join(s.text for s in result.sections if s.kind != "tools"))
 
     for card in (None, sub_card):
         text = compiled(card)
         assert "# Verification" in text
-        # The fixture serves the browser natively only; without it the whole
-        # browser paragraph (recipe included) gives way to the gap rule.
-        assert ("Budget, per changed surface" in text) is (leg == "native")
-        if leg == "native":
-            assert ha.BRANCH_PREVIEW_RECIPE in text
-            assert "AI_SHUFFLE_PREVIEW=1" in text
+        assert "Budget, per changed surface" in text
+        assert ha.BRANCH_PREVIEW_RECIPE in text
+        assert "AI_SHUFFLE_PREVIEW=1" in text
     text = compiled(root_card)
+    assert "Budget, per changed surface" in text
     assert ha.BRANCH_PREVIEW_RECIPE not in text
     assert text.count("python -m app.preview stamp") == 1
