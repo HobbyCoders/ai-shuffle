@@ -68,6 +68,10 @@ def create_schema(cursor: Any) -> None:
     cursor.execute(
         "CREATE INDEX IF NOT EXISTS idx_watch_events_pending ON watch_events(watch_id,status)"
     )
+    # What a `work` watch runs lives in its own table, never in new columns here.
+    from app.db.agent_duties import create_schema as duties_schema
+
+    duties_schema(cursor)
 
 
 def create(

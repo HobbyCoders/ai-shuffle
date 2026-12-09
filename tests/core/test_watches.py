@@ -273,8 +273,11 @@ async def test_confirmation_is_host_owned_and_skip_saved_rules(
     assert result["watch"]["creating_session_id"] == owner["id"]
     kwargs = request.call_args.kwargs
     assert kwargs["skip_saved_rules"] is True
-    assert kwargs["assistant_confirm"]["question"].count("?") == 1
-    assert "daily cap" in kwargs["assistant_confirm"]["question"]
+    question = kwargs["assistant_confirm"]["question"]
+    assert question == kwargs["description"]
+    assert question.startswith("Check my schedule every minute.")
+    assert "up to $1.00 a day" in question
+    assert "{" not in question  # Plain words, never the filter as JSON.
     request.return_value = PermissionResultDeny(message="No")
     with pytest.raises(PermissionError):
         await watches.create_from_conversation(
@@ -805,3 +808,191 @@ async def test_repeated_delivery_failure_and_unknown_summary_never_rebills(
     await manager.WatchManager().run_once()
     assert summary.await_count == 1
     assert store.get(watch["id"])["cost_usd"] == 0.25  # unknown is conservatively booked
+
+
+async def _confirmed(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch, data: dict[str, Any]
+) -> tuple[dict[str, Any], str]:
+    """Create through the conversation path; return the watch and the sentence asked."""
+    from app.core.permission_handler import permission_handler
+    from app.core.agent_types import PermissionResultAllow
+
+    request = AsyncMock(return_value=PermissionResultAllow())
+    monkeypatch.setattr(permission_handler, "request_permission", request)
+    result = await watches.create_from_conversation(owner["id"], data)
+    question = request.call_args.kwargs["assistant_confirm"]["question"]
+    assert question == request.call_args.kwargs["description"]
+    assert "{" not in question and "[" not in question
+    return result["watch"], question
+
+
+def _sentence(question: str) -> str:
+    # The worker label depends on the test network; the rest is pinned exactly.
+    return question.split(" It runs on ")[0]
+
+
+@pytest.mark.asyncio
+async def test_every_day_at_7_am_uses_the_owner_zone_and_lists_its_next_check(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch
+) -> None:
+    database.set_user_preference("admin", "admin", "timezone", "America/New_York")
+    watch, question = await _confirmed(owner, monkeypatch, {
+        "description": "the morning brief", "source": {"kind": "schedule", "daily_at": "07:00"},
+    })
+    assert watch["source"] == {
+        "kind": "schedule", "daily_at": "07:00", "timezone": "America/New_York",
+    }
+    assert watch["filter"] == {}
+    assert _sentence(question) == (
+        "Check the morning brief every day at 7:00 AM New York time. Then tell you about it."
+        " It may only read the event, up to $1.00 a day."
+    )
+    listing = next(t for t in watches.tools(owner["id"]) if t.name == "ListWatches")
+    import json
+
+    row = json.loads((await listing.handler({}))["content"][0]["text"])[0]
+    due = store.at(row["next_check_at"])
+    from zoneinfo import ZoneInfo
+
+    local = due.astimezone(ZoneInfo("America/New_York"))
+    assert (local.hour, local.minute) == (7, 0)
+    assert store.at(watch["created_at"]) < due <= store.at(watch["created_at"]) + timedelta(days=1)
+
+
+@pytest.mark.asyncio
+async def test_when_ci_fails_on_main_filters_branch_and_conclusion(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch
+) -> None:
+    watch, question = await _confirmed(owner, monkeypatch, {
+        "description": "CI on main",
+        "source": {"kind": "github", "repo": "example/project", "resource": "ci"},
+        "filter": {"branch": "main", "conclusion": "failure"},
+    })
+    assert watch["source"] == {"kind": "github", "repo": "example/project", "resource": "ci"}
+    assert watch["filter"] == {"branch": "main", "conclusion": "failure"}
+    assert _sentence(question) == (
+        "Check CI on main when a CI run on main in example/project fails. Then tell you about it."
+        " It may only read the event, up to $1.00 a day."
+    )
+    runs = [
+        dict(id=1, head_branch="main", status="completed", conclusion="failure"),
+        dict(id=2, head_branch="feature", status="completed", conclusion="failure"),
+        dict(id=3, head_branch="main", status="completed", conclusion="success"),
+        dict(id=4, head_branch="main", status="in_progress", conclusion=None),
+    ]
+    for run in runs:
+        run.update(updated_at="2026-12-01T10:00:00Z", html_url="https://example.test/run")
+    monkeypatch.setattr(sources, "gh_api", AsyncMock(return_value={"workflow_runs": runs}))
+    observed, _ = await sources.poll(watch)
+    assert {payload["id"]: payload["branch"] for _, payload in observed}[2] == "feature"
+    hits = [p["id"] for _, p in observed if sources.matches(watch["filter"], p)]
+    assert hits == [1]
+
+
+@pytest.mark.asyncio
+async def test_when_usage_passes_70_percent(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch
+) -> None:
+    watch, question = await _confirmed(owner, monkeypatch, {
+        "description": "my plan usage",
+        "source": {"kind": "usage", "metric": "utilization", "threshold": 70},
+    })
+    assert watch["source"] == {"kind": "usage", "metric": "utilization", "threshold": 70}
+    assert watch["filter"] == {}
+    assert _sentence(question) == (
+        "Check my plan usage when usage passes 70%. Then tell you about it."
+        " It may only read the event, up to $1.00 a day."
+    )
+
+
+def test_unknown_filter_keys_are_still_refused(owner: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match="branch or conclusion"):
+        make_watch(
+            owner, source={"kind": "github", "repo": "example/project", "resource": "ci"},
+            filter={"actor": "someone"},
+        )
+
+
+NEW_YORK = {"daily_at": "07:00", "timezone": "America/New_York"}
+
+
+@pytest.mark.parametrize(("after", "expected"), [
+    # Spring forward (2026-03-08): 07:00 EST is 12:00 UTC, 07:00 EDT is 11:00 UTC.
+    ("2026-03-07T12:00:00+00:00", "2026-03-08T11:00:00+00:00"),
+    ("2026-03-08T11:00:00+00:00", "2026-03-09T11:00:00+00:00"),
+    # Fall back (2026-11-01): 07:00 EDT is 11:00 UTC, 07:00 EST is 12:00 UTC.
+    ("2026-10-31T11:00:00+00:00", "2026-11-01T12:00:00+00:00"),
+    ("2026-11-01T12:00:00+00:00", "2026-11-02T12:00:00+00:00"),
+    # Before today's time it is today; at it, tomorrow.
+    ("2026-12-08T11:59:00+00:00", "2026-12-08T12:00:00+00:00"),
+])
+def test_daily_schedule_keeps_the_wall_clock_across_daylight_saving(
+    after: str, expected: str
+) -> None:
+    assert sources.next_daily(NEW_YORK, store.at(after)) == store.at(expected)
+
+
+def test_daily_time_missing_or_repeated_by_a_clock_change_fires_once() -> None:
+    gap = {"daily_at": "02:30", "timezone": "America/New_York"}
+    # 02:30 does not exist on 2026-03-08; it fires an hour later (03:30 EDT).
+    assert sources.next_daily(gap, store.at("2026-03-07T07:30:00+00:00")) == store.at(
+        "2026-03-08T07:30:00+00:00"
+    )
+    repeated = {"daily_at": "01:30", "timezone": "America/New_York"}
+    first = sources.next_daily(repeated, store.at("2026-10-31T05:30:00+00:00"))
+    assert first == store.at("2026-11-01T05:30:00+00:00")  # The first 01:30 (EDT).
+    assert sources.next_daily(repeated, first) == store.at("2026-11-02T06:30:00+00:00")
+
+
+@pytest.mark.asyncio
+async def test_daily_poll_fires_once_for_missed_days_then_waits(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    watch = dict(
+        source=dict(NEW_YORK, kind="schedule"), created_at="2026-03-01T00:00:00+00:00",
+        cursor={"next_at": "2026-03-06T12:00:00+00:00"},
+    )
+    monkeypatch.setattr(sources.values, "now", lambda: store.at("2026-03-08T11:30:00+00:00"))
+    events, cursor = await sources.poll(watch)
+    assert events == [("2026-03-08T11:00:00+00:00", {
+        "event_type": "schedule", "scheduled_at": "2026-03-08T11:00:00+00:00",
+    })]
+    assert cursor == {"next_at": "2026-03-09T11:00:00+00:00"}
+    assert await sources.poll(dict(watch, cursor=cursor)) == ([], cursor)
+
+
+def test_daily_schedule_validation(owner: dict[str, Any]) -> None:
+    for source, message in (
+        ({"kind": "schedule", "daily_at": "7am"}, "24-hour"),
+        ({"kind": "schedule", "daily_at": "07:00", "timezone": "Mars/Base"}, "IANA"),
+        ({"kind": "schedule", "daily_at": "07:00", "interval_seconds": 60}, "not both"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            make_watch(owner, source=source)
+
+
+@pytest.mark.asyncio
+async def test_investigate_is_not_offered_for_new_watches_but_old_rows_still_fire(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch
+) -> None:
+    from app.core.permission_handler import permission_handler
+
+    request = AsyncMock()
+    monkeypatch.setattr(permission_handler, "request_permission", request)
+    with pytest.raises(ValueError, match="investigate is no longer offered"):
+        await watches.create_from_conversation(owner["id"], {
+            "description": "dig in", "action": "investigate",
+            "source": {"kind": "schedule", "interval_seconds": 3600},
+        })
+    request.assert_not_awaited()
+    create = next(t for t in watches.tools(owner["id"]) if t.name == "CreateWatch")
+    assert "investigate" not in create.input_schema["properties"]["action"]["enum"]
+    assert store.list_watches() == []
+    # A row that already exists (as an earlier build created it) keeps running.
+    existing = make_watch(owner, action="investigate")
+    database.set_session_active(owner["id"], False)
+    monkeypatch.setattr(manager, "notify", AsyncMock())
+    await manager.WatchManager().run_once()
+    event = store.events(existing["id"])[0]
+    assert event["route"] == "investigate"
+    assert turns.get_turn_by_command(event["session_id"], event["id"])

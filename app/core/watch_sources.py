@@ -8,8 +8,9 @@ import hashlib
 import json
 import math
 import re
-from datetime import timedelta
+from datetime import datetime, time, timedelta, timezone
 from urllib.parse import urlencode
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.db import database, watches as store
 from app.db.async_database import run_sync
@@ -17,14 +18,60 @@ from app.core import watch_values as values
 from app.db.base import get_db
 
 KINDS = ("connector", "github", "session", "usage", "schedule")
+# Exact-match filter keys; `contains` is a case-folded substring of the payload.
+EXACT_FILTERS = ("event_type", "state", "number", "branch", "conclusion")
+DAILY_AT = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
+
+
+def daily_time(source: dict[str, Any]) -> tuple[time, ZoneInfo]:
+    """The wall-clock time and zone of a ``daily_at`` schedule."""
+    match = DAILY_AT.fullmatch(str(source.get("daily_at", "")))
+    if not match:
+        raise ValueError("daily_at must be a 24-hour time such as 07:00")
+    try:
+        zone = ZoneInfo(str(source.get("timezone", "")))
+    except (ValueError, ZoneInfoNotFoundError):
+        raise ValueError("timezone must be an IANA zone such as America/New_York") from None
+    return time(int(match[1]), int(match[2])), zone
+
+
+def next_daily(source: dict[str, Any], after: datetime) -> datetime:
+    """The first occurrence of the wall-clock time strictly after ``after``, in UTC.
+
+    Built from the local date each time, so it stays at the same wall-clock time
+    across daylight-saving changes. A time that does not exist on a spring-forward
+    day fires once, an hour later; a repeated fall-back time fires once, the first time.
+    """
+    at_time, zone = daily_time(source)
+    day = values.at(after).astimezone(zone).date()
+    while True:
+        # Compare in UTC: aware datetimes sharing a tzinfo compare as naive.
+        candidate = datetime.combine(day, at_time, tzinfo=zone).astimezone(timezone.utc)
+        if candidate > values.at(after):
+            return candidate
+        day += timedelta(days=1)
+
+
+def next_due(watch: dict[str, Any]) -> datetime | None:
+    """When a schedule watch fires next; None for event sources (polled continuously)."""
+    source = watch["source"]
+    if source.get("kind") != "schedule":
+        return None
+    if watch.get("cursor", {}).get("next_at"):
+        return values.at(watch["cursor"]["next_at"])
+    if source.get("daily_at"):
+        return next_daily(source, values.at(source.get("starts_at") or watch["created_at"]))
+    return values.at(source.get("starts_at") or watch["created_at"])
 
 
 def validate(source: dict[str, Any], filter: dict[str, Any]) -> dict[str, Any]:
     kind = source.get("kind")
     if kind not in KINDS:
         raise ValueError("Unsupported watch source")
-    if set(filter) - {"contains", "event_type", "state", "number"}:
-        raise ValueError("Unsupported filter; use contains, event_type, state or number")
+    if set(filter) - {"contains", *EXACT_FILTERS}:
+        raise ValueError(
+            "Unsupported filter; use contains, event_type, state, number, branch or conclusion"
+        )
     if kind == "connector":
         connector = database.get_connector(source.get("connector_id"))
         if not connector:
@@ -63,20 +110,25 @@ def validate(source: dict[str, Any], filter: dict[str, Any]) -> dict[str, Any]:
         if source.get("metric") == "credit_remaining" and not source.get("provider_id"):
             raise ValueError("Credit threshold requires provider_id")
     elif kind == "schedule":
-        interval = source.get("interval_seconds")
-        if (
-            isinstance(interval, bool)
-            or not isinstance(interval, int)
-            or not 60 <= interval <= 31536000
-        ):
-            raise ValueError("Schedule interval_seconds must be 60-31536000")
+        if "daily_at" in source:
+            if "interval_seconds" in source:
+                raise ValueError("A schedule takes either interval_seconds or daily_at, not both")
+            daily_time(source)
+        else:
+            interval = source.get("interval_seconds")
+            if (
+                isinstance(interval, bool)
+                or not isinstance(interval, int)
+                or not 60 <= interval <= 31536000
+            ):
+                raise ValueError("Schedule interval_seconds must be 60-31536000")
         if source.get("starts_at"):
             values.at(source["starts_at"])
     return source
 
 
 def matches(filter: dict[str, Any], payload: dict[str, Any]) -> bool:
-    for key in ("event_type", "state", "number"):
+    for key in EXACT_FILTERS:
         if key in filter and payload.get(key) != filter[key]:
             return False
     return str(filter.get("contains", "")).casefold() in values.encode(payload).casefold()
@@ -167,6 +219,7 @@ async def github_poll(
                     title=row.get("title", row.get("name", "")),
                     state=row.get("state", row.get("status")),
                     conclusion=row.get("conclusion"),
+                    branch=row.get("head_branch"),
                     url=row.get("html_url"),
                     updated_at=stamp,
                 ),
@@ -356,6 +409,16 @@ async def poll(watch: dict[str, Any]) -> tuple[list[tuple[str, dict[str, Any]]],
         return await run_sync(session_poll, watch)
     if kind == "usage":
         return await usage_poll(watch)
+    if source.get("daily_at"):
+        # Fire once for the latest missed occurrence; a worker that was down for
+        # three days does not catch up with three morning runs.
+        due = next_due(watch)
+        if due > values.now():
+            return [], dict(next_at=due.isoformat())
+        while (following := next_daily(source, due)) <= values.now():
+            due = following
+        event = dict(event_type="schedule", scheduled_at=due.isoformat())
+        return [(due.isoformat(), event)], dict(next_at=following.isoformat())
     due = values.at(cursor.get("next_at") or source.get("starts_at") or watch["created_at"])
     events = []
     for _ in range(100):

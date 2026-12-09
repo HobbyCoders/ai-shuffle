@@ -252,8 +252,10 @@ class WatchManager:
             else None
         )
         # Missing or foreign mirrors are not authoritative lifecycle evidence.
+        # A duty belongs to its agent, not to the chat it was created in.
         if (
-            not watch["creator_notified"]
+            watch["action"] != watches.ACTION_WORK
+            and not watch["creator_notified"]
             and creator
             and owner_services._owned_here(creator)
             and (not creator.get("is_active") or creator.get("status") == "archived")

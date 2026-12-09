@@ -13,6 +13,16 @@ from app.db.base import get_db
 from app.core import watch_sources as sources
 
 READ_TOOLS = {"WebSearch", "WebFetch"}
+# A third action next to alert and investigate: a background run does the work.
+ACTION_WORK = "work"
+# Off until the run engine lands; tests flip it with monkeypatch.
+WORK_ACTION_ENABLED = False
+WORK_DISABLED = "Duties that do work are not available yet; use action alert"
+# New watches are alerts or duties. Existing investigate rows keep running and
+# can still move between workers, so prepare() still accepts them.
+NEW_ACTIONS = ("alert", ACTION_WORK)
+# A duty's run instruction may be far longer than the 200-character description.
+INSTRUCTION_MAX = 4000
 
 
 def owner_session(session_id: str) -> dict[str, Any]:
@@ -39,12 +49,31 @@ def prepare(
     from app.core import watch_placement
 
     session = _session if _session is not None else owner_session(session_id)
-    worker = _worker or watch_placement.resolve(data.get("worker_id"))
+    action = data.get("action", "alert")
+    if action not in ("alert", "investigate", ACTION_WORK):
+        raise ValueError("action must be alert or work")
+    if action == ACTION_WORK:
+        if not WORK_ACTION_ENABLED:
+            raise ValueError(WORK_DISABLED)
+        if _worker:
+            # Only a peer places a row with _worker (remote create, move, import).
+            raise ValueError("A duty stays on its agent's worker and cannot move")
+        worker = data.get("worker_id") or assistant_id()
+        if not watch_placement.local(worker):
+            raise ValueError("A duty runs on its agent's worker; leave worker_id out")
+        worker = assistant_id()
+    else:
+        worker = _worker or watch_placement.resolve(data.get("worker_id"))
     description = str(data.get("description", "")).strip()
     if not description or len(description) > 200 or any(ord(c) < 32 for c in description):
         raise ValueError("description must be 1-200 printable characters")
     source = dict(data.get("source") or {})
     filter = dict(data.get("filter") or {})
+    if source.get("kind") == "schedule" and source.get("daily_at") and not source.get("timezone"):
+        from app.core.spending_limits import owner_timezone
+
+        # Stored with the row, so the sentence the owner approved stays true.
+        source["timezone"] = owner_timezone()[1]
     if worker == assistant_id():
         sources.validate(source, filter)
     budget = data.get("daily_budget_usd", 1.0)
@@ -55,10 +84,9 @@ def prepare(
         or not 0.25 <= budget <= 100
     ):
         raise ValueError("daily_budget_usd must be between 0.25 and 100")
-    action = data.get("action", "alert")
-    if action not in ("alert", "investigate"):
-        raise ValueError("action must be alert or investigate")
     permissions = dict(data.get("permissions") or {})
+    if action == ACTION_WORK and permissions.get("tools"):
+        raise ValueError("A duty's access is its duty.capabilities; leave permissions out")
     if (
         set(permissions) - {"tools"}
         or not isinstance(permissions.get("tools", []), list)
@@ -68,6 +96,11 @@ def prepare(
             "Background permissions are read-only: tools may only contain WebSearch and WebFetch"
         )
     permissions = dict(tools=sorted(set(permissions.get("tools", []))), read_only=True)
+    duty = None
+    if action == ACTION_WORK:
+        duty = prepare_duty(data.get("duty"), float(budget))
+    elif data.get("duty"):
+        raise ValueError("duty is only for action work")
     ends_at = data.get("ends_at")
     if ends_at and store.at(ends_at) <= store.now():
         raise ValueError("ends_at must be in the future")
@@ -86,37 +119,185 @@ def prepare(
     )
     if source["kind"] == "connector" and worker == assistant_id():
         sources.connector_allowed(row, allow_stopped=_allow_stopped_connector)
+    if duty is not None:
+        row["duty"] = duty  # The caller stores it in agent_duties, not in watches.
     return row
 
 
-def confirmation(row: dict[str, Any], worker_name: str | None = None) -> str:
-    scope = ", ".join(row["permissions"]["tools"]) or "event context only"
-    until = f" until {row['ends_at']}" if row.get("ends_at") else ""
-    source = row["source"]
-    target = (
-        f"{source['repo']} GitHub {source['resource']}"
-        if source["kind"] == "github"
-        else (
-            f"connector {source['connector_id']}"
-            if source["kind"] == "connector"
-            else (
-                f"session {source.get('session_id','states')} {source.get('state','')}"
-                if source["kind"] == "session"
-                else (
-                    f"usage {source.get('metric','')}"
-                    if source["kind"] == "usage"
-                    else f"a schedule every {source['interval_seconds']} seconds"
-                )
-            )
+def prepare_duty(raw: Any, daily_budget: float) -> dict[str, Any]:
+    """Validate what a duty's run gets: instruction, one model, capabilities, a cap."""
+    from app.core import duty_capabilities
+    from app.core.automation_service import normalize_model_choice
+
+    if not isinstance(raw, dict):
+        raise ValueError(
+            "action work needs duty {agent_id, instruction, model, capabilities, per_run_cap_usd}"
         )
+    if set(raw) - {"agent_id", "instruction", "model", "provider_id", "capabilities",
+                   "per_run_cap_usd"}:
+        raise ValueError(
+            "duty takes agent_id, instruction, model, provider_id, capabilities and per_run_cap_usd"
+        )
+    agent_id = raw.get("agent_id")
+    if not isinstance(agent_id, str) or not agent_id.strip() or len(agent_id) > 200:
+        raise ValueError("duty.agent_id must name the agent the duty belongs to")
+    instruction = str(raw.get("instruction") or "").strip()
+    if (
+        not instruction
+        or len(instruction) > INSTRUCTION_MAX
+        or any(ord(c) < 32 and c not in "\n\t" for c in instruction)
+    ):
+        raise ValueError(f"duty.instruction must be 1-{INSTRUCTION_MAX} printable characters")
+    if not isinstance(raw.get("model"), str) or not raw["model"].strip():
+        raise ValueError("duty.model is required: each duty runs on one model")
+    model, _ = normalize_model_choice(raw["model"], raw.get("provider_id"))
+    cap = raw.get("per_run_cap_usd")
+    if (
+        isinstance(cap, bool)
+        or not isinstance(cap, (int, float))
+        or not math.isfinite(cap)
+        or not 0.01 <= cap <= daily_budget
+    ):
+        raise ValueError("duty.per_run_cap_usd must be at least 0.01 and at most the daily budget")
+    return dict(
+        agent_id=agent_id.strip(),
+        instruction=instruction,
+        model=model,
+        capabilities=duty_capabilities.validate(raw.get("capabilities", [])),
+        per_run_cap_usd=float(cap),
     )
-    return (
-        f"May I watch {row['description']} ({target}) on worker "
-        f"{worker_name or row['worker_id']}{until},"
-        f" {row['action']} when"
-        f" it matches {store.encode(row['filter'])}, with read-only {scope} and a"
-        f" ${row['daily_budget_usd']:g} daily cap?"
-    )
+
+
+def _clock(hour: int, minute: int) -> str:
+    return f"{hour % 12 or 12}:{minute:02d} {'AM' if hour < 12 else 'PM'}"
+
+
+def _date(value: Any) -> str:
+    from app.core.spending_limits import owner_timezone
+
+    local = store.at(value).astimezone(owner_timezone()[0])
+    return f"{local:%b} {local.day}, {local.year} at {_clock(local.hour, local.minute)}"
+
+
+def _every(seconds: int) -> str:
+    for unit, size in (("day", 86400), ("hour", 3600), ("minute", 60)):
+        if seconds % size == 0:
+            count = seconds // size
+            return f"every {unit}" if count == 1 else f"every {count} {unit}s"
+    return f"every {seconds} seconds"
+
+
+def _money(amount: float) -> str:
+    return f"${amount:,.2f}"
+
+
+def _model_label(selection: str) -> str:
+    from app.core.automation_service import split_model_selection
+    from app.core.model_registry import display_provider_model_label, get_model
+
+    model_id, provider_id = split_model_selection(selection)
+    if provider_id:
+        return str(display_provider_model_label(None, None, model_id))
+    option = get_model(selection)
+    return option.label if option else selection
+
+
+def trigger_phrase(source: dict[str, Any], filter: dict[str, Any]) -> str:
+    """'every 15 minutes' or 'when a CI run on main in owner/repo fails'. Blocking."""
+    kind = source["kind"]
+    if kind == "schedule":
+        if source.get("daily_at"):
+            at_time, _ = sources.daily_time(source)
+            zone = str(source["timezone"])
+            place = "UTC" if zone == "UTC" else zone.rsplit("/", 1)[-1].replace("_", " ")
+            phrase = f"every day at {_clock(at_time.hour, at_time.minute)} {place} time"
+        else:
+            phrase = _every(source["interval_seconds"])
+        if source.get("starts_at"):
+            phrase += f", starting {_date(source['starts_at'])}"
+        return phrase
+    if kind == "github":
+        resource = source["resource"]
+        thing = {"ci": "a CI run", "pulls": "a pull request", "issues": "an issue"}[resource]
+        if "number" in filter:
+            thing += f" #{filter['number']}"
+        if filter.get("branch"):
+            thing += f" on {filter['branch']}"
+        thing += f" in {source['repo']}"
+        conclusion = filter.get("conclusion")
+        if conclusion:
+            verb = {
+                "failure": "fails", "success": "succeeds", "cancelled": "is cancelled",
+                "timed_out": "times out",
+            }.get(conclusion, f"finishes as {conclusion}")
+        elif filter.get("state"):
+            verb = f"is {filter['state']}"
+        else:
+            verb = "starts or changes" if resource == "ci" else "opens or changes"
+        phrase = f"when {thing} {verb}"
+    elif kind == "usage":
+        if source["metric"] == "utilization":
+            phrase = f"when usage passes {source['threshold']:g}%"
+            if source.get("window"):
+                phrase += f" of the {str(source['window']).replace('_', ' ')} window"
+            if source.get("provider_id"):
+                phrase += f" on {source['provider_id']}"
+        else:
+            phrase = (
+                f"when the credit left on {source['provider_id']} drops to"
+                f" {source['threshold']:g}"
+            )
+    elif kind == "session":
+        chat = "the chat " + source["session_id"][:8] if source.get("session_id") else "a chat"
+        phrase = {
+            "stuck": f"when {chat} is stuck for {source.get('stuck_seconds', 900) // 60} minutes",
+            "waiting_on_owner": f"when {chat} is waiting for you",
+            "finished": f"when {chat} finishes",
+        }[source["state"]]
+    else:
+        connector = database.get_connector(source.get("connector_id")) or {}
+        phrase = f"when a new message arrives in {connector.get('name') or 'the connector'}"
+        if source.get("channel_id"):
+            phrase += f" channel {source['channel_id']}"
+    if filter.get("event_type"):
+        phrase += f" ({filter['event_type']} events)"
+    if filter.get("contains"):
+        phrase += f' mentioning "{filter["contains"]}"'
+    return phrase
+
+
+def confirmation(row: dict[str, Any], worker_name: str | None = None) -> str:
+    """The one plain sentence the owner says yes or no to. No JSON. Blocking."""
+    parts = [f"Check {row['description']} {trigger_phrase(row['source'], row['filter'])}."]
+    budget = _money(row["daily_budget_usd"]) + " a day"
+    duty = row.get("duty")
+    if row["action"] == ACTION_WORK and duty:
+        from app.core.duty_capabilities import describe
+
+        instruction = " ".join(duty["instruction"].split())
+        parts.append(instruction if instruction[-1] in ".!?" else instruction + ".")
+        may = describe(duty["capabilities"])
+        parts.append(
+            ("It may " + may if may else "It uses no tools")
+            + f", on {_model_label(duty['model'])}, up to {_money(duty['per_run_cap_usd'])}"
+            f" a run and {budget}."
+        )
+    else:
+        parts.append(
+            "Then look into it in a short chat." if row["action"] == "investigate"
+            else "Then tell you about it."
+        )
+        tools = row["permissions"]["tools"]
+        extra = [w for t, w in (("WebSearch", "search the web"), ("WebFetch", "fetch web pages"))
+                 if t in tools]
+        parts.append(
+            ("It may read the event and " + " and ".join(extra) if extra
+             else "It may only read the event") + f", up to {budget}."
+        )
+    parts.append(f"It runs on {worker_name or row['worker_id']}.")
+    if row.get("ends_at"):
+        parts.append(f"It stops on {_date(row['ends_at'])}.")
+    return " ".join(parts)
 
 
 async def create_from_conversation(session_id: str, data: dict[str, Any]) -> dict[str, Any]:
@@ -128,22 +309,35 @@ async def create_from_conversation(session_id: str, data: dict[str, Any]) -> dic
     from app.core import watch_placement
 
     move_id = data.get("move_watch_id")
+    replace_id = data.get("replace_watch_id")
+    if move_id and replace_id:
+        raise ValueError("Use move_watch_id or replace_watch_id, not both")
     if move_id:
         await run_sync(owner_session, session_id)
         existing = next((w for w in await watch_placement.rows() if w["id"] == move_id), None)
         if not existing or "source" not in existing:
             raise ValueError("Watch is not available for moving")
+        if existing.get("action") == ACTION_WORK:
+            raise ValueError("A duty stays on its agent's worker and cannot move")
         if not data.get("worker_id"):
             raise ValueError("Moving a watch requires worker_id")
         data = dict(existing, worker_id=data["worker_id"], permissions={
             "tools": existing["permissions"]["tools"]
         })
+    elif data.get("action") == "investigate":
+        # Existing investigate watches keep running; new ones are alerts or duties.
+        raise ValueError("action investigate is no longer offered; use action alert")
+    old = await _replaceable(session_id, replace_id) if replace_id else None
     row = await run_sync(prepare, session_id, data, _allow_stopped_connector=bool(move_id))
     target = row["worker_id"]
     if not watch_placement.local(target):
         await watch_placement.call(target, "validate", row=row, stopped_connector=bool(move_id))
     worker_name = await run_sync(watch_placement.label, target)
-    sentence = ("Move this existing watch? " if move_id else "") + confirmation(row, worker_name)
+    sentence = await run_sync(confirmation, row, worker_name)
+    if move_id:
+        sentence = "Move this existing watch? " + sentence
+    elif old:
+        sentence = f'Replace "{old["description"]}" with this: {sentence}'
 
     async def broadcast(event: dict[str, Any]) -> None:
         pass  # permission_handler also broadcasts to the authenticated owner.
@@ -168,24 +362,63 @@ async def create_from_conversation(session_id: str, data: dict[str, Any]) -> dic
     )
     if move_id:
         return {"watch": await watch_placement.move(move_id, target)}
+    if replace_id:
+        await _replaceable(session_id, replace_id)
+    duty = row.pop("duty", None)
+    done = "Watching " + row["description"] + "."
+    if old:
+        done = f'Replaced "{old["description"]}": watching {row["description"]}.'
     if not watch_placement.local(target):
         result = await watch_placement.call(
             target, "create", row=row, watch_id=str(uuid.uuid4())
         )
-        return dict(result, confirmation="Watching " + row["description"] + ".")
+        await _stop_replaced(replace_id, result["watch"]["id"])
+        return dict(result, confirmation=done)
     # Connector baselines are captured at approval, not on the first loop.
     cursor = {}
     if row["source"]["kind"] == "connector":
         _, cursor = await sources.poll(dict(row, cursor={}))
-    wid = await run_sync(
-        store.create, **row, cursor=cursor,
-        creating_device_id=await run_sync(
-            watch_placement.canonical, watch_placement.assistant_id()
-        ),
-    )
-    return dict(
-        watch=await run_sync(store.get, wid), confirmation="Watching " + row["description"] + "."
-    )
+    device = await run_sync(watch_placement.canonical, watch_placement.assistant_id())
+    wid = await run_sync(_create_local, row, duty, cursor, device)
+    await _stop_replaced(replace_id, wid)
+    return dict(watch=await run_sync(store.get, wid), confirmation=done)
+
+
+def _create_local(
+    row: dict[str, Any], duty: dict[str, Any] | None, cursor: dict[str, Any], device: str,
+) -> str:
+    from app.db import agent_duties
+
+    with get_db() as conn:  # The watch and its duty commit together.
+        wid = store.create(**row, cursor=cursor, creating_device_id=device, conn=conn)
+        if duty is not None:
+            agent_duties.create(conn, wid, duty)
+    return wid
+
+
+async def _replaceable(session_id: str, watch_id: str) -> dict[str, Any]:
+    from app.core import watch_placement
+
+    await run_sync(owner_session, session_id)
+    old = next((w for w in await watch_placement.rows() if w["id"] == watch_id), None)
+    if not old or old.get("status") == "stopped":
+        raise ValueError("The watch to replace does not exist or is already stopped")
+    return old
+
+
+async def _stop_replaced(old_id: str | None, new_id: str) -> None:
+    """Stop the replaced watch only now, after yes; if that fails, undo the new one."""
+    if not old_id:
+        return
+    from app.core import watch_placement
+
+    try:
+        await watch_placement.change(old_id, "stopped")
+    except Exception:
+        await watch_placement.change(new_id, "stopped")
+        raise ValueError(
+            "Not replaced: the old watch could not be stopped, so the new one was stopped too"
+        ) from None
 
 
 def metadata(watch: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
@@ -259,17 +492,24 @@ def tool_surface(meta: dict[str, Any]) -> list[str] | None:
 
 
 def panel_rows(owner: str = "admin") -> list[dict[str, Any]]:
-    return [
-        dict(
+    from app.db import agent_duties
+
+    rows = [row for row in store.list_watches(owner) if row.get("reason") != "Transferred"]
+    duties = agent_duties.for_watches([r["id"] for r in rows if r["action"] == ACTION_WORK])
+    result = []
+    for row in rows:
+        due = sources.next_due(row) if row["status"] == "active" else None
+        extra = {"duty": duties[row["id"]]} if row["id"] in duties else {}
+        result.append(dict(
             row,
             kind="watch",
             what=row["description"],
             can_pause=row["status"] == "active",
             can_stop=row["status"] != "stopped",
-        )
-        for row in store.list_watches(owner)
-        if row.get("reason") != "Transferred"
-    ]
+            next_check_at=due.isoformat() if due else None,
+            **extra,
+        ))
+    return result
 
 
 def tools(session_id: str) -> list[Any]:
@@ -279,34 +519,57 @@ def tools(session_id: str) -> list[Any]:
     def wrap(value: Any) -> dict[str, Any]:
         return {"content": [{"type": "text", "text": store.encode(value)}]}
 
+    properties: dict[str, Any] = {
+        "description": {
+            "type": "string",
+            "description": "What is checked, as a short phrase, e.g. 'the support inbox'.",
+        },
+        "worker_id": {"type": "string"},
+        "move_watch_id": {"type": "string"},
+        "replace_watch_id": {"type": "string"},
+        "source": {"type": "object"},
+        "filter": {"type": "object"},
+        "action": {"type": "string", "enum": list(NEW_ACTIONS) if WORK_ACTION_ENABLED
+                   else ["alert"]},
+        "permissions": {"type": "object"},
+        "daily_budget_usd": {"type": "number"},
+        "ends_at": {"type": "string"},
+    }
+    work = ""
+    if WORK_ACTION_ENABLED:
+        from app.core.duty_capabilities import CAPABILITIES
+
+        properties["duty"] = {"type": "object"}
+        work = (
+            " Action work runs a background duty and needs duty {agent_id, instruction (up to"
+            f" {INSTRUCTION_MAX} characters), model (a Claude model or 'prov:<providerId>:"
+            "<modelId>'), provider_id?, capabilities, per_run_cap_usd}; capabilities are "
+            + ", ".join(CAPABILITIES)
+            + "; mail.read or mail.draft cannot be combined with web.fetch. A duty stays on"
+            " this worker."
+        )
+
     @tool(
         "CreateWatch",
         "Create a durable watch, defaulting to an available always-on worker. Override worker_id."
         " To move an existing watch, provide move_watch_id; the host confirms placement."
-        " It asks one"
+        " To change a watch, create its replacement with replace_watch_id: the old one stops"
+        " only after the owner says yes. It asks one"
         " plain confirmation sentence; the owner must answer yes, even in bypass mode. Never invent"
         " a confirmed flag. No inference while polling. Source kinds:"
         " connector {connector_id,channel_id?};"
         " github {repo,resource:issues|pulls|ci}; session"
         " {state:stuck|waiting_on_owner|finished,session_id?,stuck_seconds?}; usage"
         " {metric:utilization|credit_remaining,threshold,provider_id?,window?,credit_field?};"
-        " schedule {interval_seconds,starts_at?}. Filter: contains/event_type/state/number."
+        " schedule {interval_seconds,starts_at?} or {daily_at:'HH:MM' 24-hour,timezone?} (IANA"
+        " zone, default the owner's). Filter: contains, or exact event_type/state/number/branch/"
+        "conclusion (CI failing on main: branch 'main', conclusion 'failure')."
         " Permissions tools are WebSearch/WebFetch only; omitted means event context only. Requests"
         " beyond scope require the owner in the resulting chat. Daily budgets include in-flight"
-        " reservations.",
+        " reservations." + work,
         {
             "type": "object",
-            "properties": {
-                "description": {"type": "string"},
-                "worker_id": {"type": "string"},
-                "move_watch_id": {"type": "string"},
-                "source": {"type": "object"},
-                "filter": {"type": "object"},
-                "action": {"type": "string", "enum": ["alert", "investigate"]},
-                "permissions": {"type": "object"},
-                "daily_budget_usd": {"type": "number"},
-                "ends_at": {"type": "string"},
-            },
+            "properties": properties,
             "required": ["description", "source"],
             "additionalProperties": False,
         },
