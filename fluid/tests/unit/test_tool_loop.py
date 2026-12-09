@@ -27,7 +27,7 @@ from fluid.events import (
 from fluid.context.compaction import CompactionConfig, Compactor, is_turn_start
 from fluid.context.trim import TrimConfig
 from fluid.hooks.bus import POST_TOOL_USE, PRE_TOOL_USE, HookBus, HookDecision
-from fluid.messages import ToolResultBlock, ToolUseBlock
+from fluid.messages import ToolResultBlock
 from fluid.permissions.engine import PermissionEngine
 from fluid.permissions.rules import Rule
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
@@ -941,6 +941,7 @@ async def test_finished_tool_call_in_a_dropped_response_is_resent_not_run(monkey
     arguments finished streaming before the drop never ran: the request is
     re-sent, the call is closed as not executed, and nothing of it is stored."""
     import fluid.engine.native as native
+    from fluid.messages import ToolUseBlock
     monkeypatch.setattr(native, "_empty_retry_delay", lambda attempt: 0.0)
     calls: list = []
     provider = ScriptedProvider([
@@ -980,6 +981,7 @@ async def test_interrupted_transport_keeps_partial_output_without_replaying_tool
     is kept with its finished call answered as not executed. No tool from any
     dropped response ever runs, and a later resume does not run it either."""
     import fluid.engine.native as native
+    from fluid.messages import ToolUseBlock
     monkeypatch.setattr(native, "_empty_retry_delay", lambda attempt: 0.0)
     calls: list = []
     attempts = 1 + native.TRANSPORT_DROP_MAX_RETRIES
@@ -1054,6 +1056,7 @@ def _touch_registry(calls: list) -> ToolRegistry:
 
 async def test_dropped_connection_mid_tool_arguments_is_resent(monkeypatch):
     import fluid.engine.native as native
+    from fluid.messages import ToolUseBlock
     monkeypatch.setattr(native, "_empty_retry_delay", lambda attempt: 0.0)
     calls: list = []
     provider = ScriptedProvider([

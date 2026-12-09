@@ -27,7 +27,7 @@ from fluid.events.model import (
     event_from_dict,
     event_to_dict,
 )
-from fluid.messages import Message, Reasoning, Text, Thinking, ToolResultBlock, ToolUseBlock
+from fluid.messages import Message, Reasoning, Text, Thinking
 from fluid.providers.anthropic.serialize import build_request_body
 from fluid.providers.base import ProviderRequest
 from fluid.store.base import MemoryStore
@@ -434,6 +434,8 @@ def test_unsigned_thinking_is_not_resent() -> None:
 
 
 def test_empty_text_blocks_leave_the_wire() -> None:
+    from fluid.messages import ToolResultBlock, ToolUseBlock
+
     request = ProviderRequest(
         model="m",
         messages=[

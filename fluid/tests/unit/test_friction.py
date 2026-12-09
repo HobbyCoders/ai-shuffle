@@ -36,7 +36,7 @@ from fluid.messages import Text
 from fluid.permissions.engine import PermissionEngine
 from fluid.providers.base import StreamChunk
 from fluid.store.base import MemoryStore
-from fluid.tools.builtins import read as read_tool, register_builtins
+from fluid.tools.builtins import register_builtins
 from fluid.tools.builtins._util import repeat_search_pointer, unchanged_read_note
 from fluid.tools.registry import BackgroundTaskReceipt, ToolCtx, ToolRegistry
 from tests.unit.test_tool_loop import ScriptedProvider, _text, _tool
@@ -373,6 +373,7 @@ class _ProbeLoop:
 @pytest.mark.asyncio
 async def test_in_kernel_friction_is_journaled_after_its_cell(tmp_path) -> None:
     from fluid.codemode.session import CodeModeSession
+    from fluid.tools.builtins import read as read_tool
 
     registry = ToolRegistry()
     registry.register_builtin(read_tool.SPEC, read_tool.handler)

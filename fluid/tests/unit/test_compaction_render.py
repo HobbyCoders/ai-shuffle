@@ -30,7 +30,7 @@ from fluid.context.steer_render import CURRENT_RENDER_VERSION, RENDER_VERSION_V2
 from fluid.context.trim import TrimConfig
 from fluid.events import ContextCompaction, ErrorEvent, Usage, UserTurn
 from fluid.events.model import event_from_dict, event_to_dict
-from fluid.messages import Image, Message, Text, ToolResultBlock, ToolUseBlock
+from fluid.messages import Message, Text, ToolResultBlock, ToolUseBlock
 from fluid.messages.content import SteerDelivery
 from fluid.store.base import SessionNode
 
@@ -708,6 +708,8 @@ def test_intake_preview_skips_notification_headers() -> None:
 
 
 def _seen_image_nodes() -> list[SessionNode]:
+    from fluid.messages import Image
+
     return [
         _node("node_i0", "user", [Text("look at this"),
                                   Image(media_type="image/png", data="a" * 20_000)]),
@@ -745,6 +747,7 @@ def test_payload_rejection_consumes_seen_images_once() -> None:
 
 async def test_engine_retries_a_payload_rejection_once(tmp_path) -> None:
     from fluid.engine.native import NativeLoop
+    from fluid.messages import Image
     from fluid.providers.base import ProviderCaps, StreamChunk
     from fluid.store.base import MemoryStore
 

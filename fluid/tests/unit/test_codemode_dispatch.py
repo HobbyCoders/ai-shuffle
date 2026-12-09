@@ -46,6 +46,7 @@ async def test_missing_read_returns_a_falsy_sentinel_and_the_cell_keeps_running(
     # whole cell, dropping every call queued after it (39 of 96 aborted astra
     # cells). It now returns a falsy MissingFile; only using it as content
     # raises, so a missing file is never parsed as an empty one.
+    from fluid.codemode import SubprocessKernel
     from fluid.tools.builtins import read, grep, glob, edit
 
     registry = ToolRegistry()
@@ -300,6 +301,8 @@ async def test_approval_rewrite_wins_after_pre_hook_rewrite() -> None:
 
 
 async def test_structured_permission_deny_or_invalid_rewrite_skips_dispatch() -> None:
+    from fluid.tools.inproc import create_inproc_server, tool
+
     calls: list[dict] = []
 
     @tool("record", "Record a value", {
@@ -453,6 +456,7 @@ async def test_a_hook_stop_skips_the_rest_of_the_cell(tmp_path, stop_event: str)
     just the JSON path's skipped-call result."""
     from fluid.codemode.bridge import HostBridge
     from fluid.hooks.bus import HOOK_STOP_SKIP, HookBus, HookDecision
+    from fluid.tools.inproc import create_inproc_server, tool
 
     ran: list[int] = []
 

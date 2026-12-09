@@ -9,7 +9,6 @@ import pytest
 
 from fluid.cli.repl import render_hook_event
 from fluid.config.loader import (
-    BUILTIN_DEFAULTS,
     _load_hooks_json,
     build_engine,
     deep_merge,
@@ -314,6 +313,7 @@ async def test_post_tool_hook_sees_the_input_of_a_denied_call(tmp_path) -> None:
     """CL-6: a denial is the most useful negative evidence there is, and the
     PostToolUse payload (and so the journal) used to carry ``input: None``
     for it."""
+    from fluid.config.loader import BUILTIN_DEFAULTS, deep_merge
     from fluid.permissions.rules import Rule
 
     seen: list[dict] = []

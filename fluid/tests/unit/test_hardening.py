@@ -24,7 +24,7 @@ from fluid.events import (
     Usage,
     UserTurn,
 )
-from fluid.messages import Message, Reasoning, Text, ToolResultBlock, ToolUseBlock
+from fluid.messages import Message, Reasoning, Text, ToolUseBlock
 from fluid.permissions.engine import PermissionEngine
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import MemoryStore, SessionNode
@@ -300,6 +300,7 @@ async def test_context_overflow_force_trims_and_retries_once() -> None:
     usages = [event for event in events if isinstance(event, Usage)]
     assert [event.raw["model_call_index"] for event in usages] == [1, 2, 3]
     # The retried request saw the trimmed view.
+    from fluid.messages import ToolResultBlock
     retry_texts = [
         "".join(getattr(c, "text", "") for c in b.content)
         for m in provider.requests[2].messages

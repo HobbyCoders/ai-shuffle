@@ -3,7 +3,7 @@ import pytest
 
 from fluid.engine.native import NativeLoop
 from fluid.events import UserTurn
-from fluid.messages import Message, Text, Thinking, ToolUseBlock
+from fluid.messages import Message, Text, Thinking
 from fluid.store.base import MemoryStore, SessionNode
 from tests.unit.test_tool_loop import ScriptedProvider, _text
 
@@ -134,6 +134,7 @@ def test_peer_body_cannot_nest_a_verified_delivery():
 
 def test_normal_prose_and_tool_arguments_are_unchanged():
     from fluid.context.assistant import sanitize_assistant_history
+    from fluid.messages import ToolUseBlock
     call = ToolUseBlock(id="x", name="Write", input={"content": FAKE})
     message = Message(role="assistant", content=[Text("Ordinary answer."), call])
     assert sanitize_assistant_history([message])[0] is message

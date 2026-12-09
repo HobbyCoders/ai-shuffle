@@ -24,7 +24,7 @@ from fluid.store.base import (
     SessionSummary,
 )
 from fluid.store.jsonl import JsonlStore
-from fluid.tools.builtins import recall as recall_mod, register_builtins
+from fluid.tools.builtins import register_builtins
 from fluid.tools.builtins.ask_user import _resolve_answer, handler as ask_handler
 from fluid.tools.registry import ToolCtx, ToolRegistry
 
@@ -475,6 +475,8 @@ def test_curation_archives_never_imported_skills_sooner(tmp_path) -> None:
 
 
 async def test_recall_surfaces_archived_skills(tmp_path) -> None:
+    from fluid.tools.builtins import recall as recall_mod
+
     store = SkillStore(tmp_path)
     store.archive_dir.mkdir()
     (store.archive_dir / "deploy_check.py").write_text(

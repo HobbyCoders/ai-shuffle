@@ -30,7 +30,7 @@ from fluid.context.trim import TrimConfig, estimate_tokens_of_messages
 from fluid.engine.native import NativeLoop
 from fluid.events import CacheMissAlert, ContextCompaction, Usage, UserTurn
 from fluid.hooks.bus import HookBus
-from fluid.messages import Image, Message, Reasoning, Text, ToolResultBlock, ToolUseBlock
+from fluid.messages import Message, Text, ToolResultBlock, ToolUseBlock
 from fluid.permissions.engine import PermissionEngine
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import MemoryStore, SessionNode
@@ -164,6 +164,7 @@ def test_partial_miss_uses_shared_prefix_not_the_new_suffix() -> None:
 
 
 def test_complete_fingerprints_notice_tool_names_raw_reasoning_and_image_tail() -> None:
+    from fluid.messages import Image, Reasoning
     from fluid.providers.openai_responses.serialize import build_request_body
 
     variants = [
@@ -417,6 +418,8 @@ def test_a_compaction_since_the_last_request_is_named_not_the_provider() -> None
 async def test_engine_blames_its_own_image_trim_not_the_provider() -> None:
     """End to end: a consume-once image trim rewrites an already-sent message,
     the next call misses, and the Usage event names the trim."""
+    from fluid.messages import Image
+
     provider = _ScriptedProvider([
         {"input_tokens": 50_000, "cache_read_input_tokens": 0},
         {"input_tokens": 60_000, "cache_read_input_tokens": 0},

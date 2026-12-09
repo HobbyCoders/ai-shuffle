@@ -6,7 +6,7 @@ import pytest
 
 from fluid.engine.native import NativeLoop
 from fluid.events import ErrorEvent, ToolResult, TurnComplete, UserTurn
-from fluid.messages import Message, Reasoning, Text, ToolResultBlock, ToolUseBlock
+from fluid.messages import Message, Reasoning, Text
 from fluid.permissions.engine import PermissionEngine
 from fluid.providers._retry import RetryPolicy
 from fluid.providers.anthropic.client import AnthropicClient
@@ -206,6 +206,8 @@ def test_compatible_configuration_round_trip_keeps_destination_and_profile(monke
 
 @pytest.mark.parametrize("provider", ["kimi", "minimax", "opencode"])
 def test_cache_annotations_strip_protocol_only_and_keep_application_data(provider):
+    from fluid.messages import ToolUseBlock, ToolResultBlock
+
     marker = {"type": "ephemeral"}
     schema = {"type": "object", "properties": {"cache_control": {"type": "string"}},
               "required": ["cache_control"]}

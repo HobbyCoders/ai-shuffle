@@ -6,11 +6,10 @@ import pytest
 
 from fluid.context import time_awareness as clock
 from fluid.context.compaction import (
-    CompactionConfig, Compactor, Promotion, _clip_verbatim, merge_told, render_epoch_stub,
-    render_span_digest, render_told, still_missing, told_on_path,
+    CompactionConfig, Compactor, Promotion, _clip_verbatim, render_span_digest,
 )
 from fluid.context.environment import environment_block, environment_note
-from fluid.messages import Image, Message, Text
+from fluid.messages import Message, Text
 from fluid.store.base import SessionNode
 from fluid.tools.time_context import delegated_wake_time
 
@@ -91,6 +90,7 @@ def test_failed_host_read_falls_back_on_internal_wake():
 
 
 def test_v4_all_interjection_lanes_have_stable_times_and_old_versions_do_not():
+    from fluid.context.compaction import render_epoch_stub, told_on_path, merge_told, still_missing, render_told
     from fluid.messages.content import SteerDelivery, ToolResultBlock, ToolUseBlock
     first = node("Opening request tomorrow")
     tool = SessionNode("node_111111111111", first.node_id,
@@ -292,6 +292,8 @@ async def test_delegated_producing_loop_has_internal_wake_clock(tmp_path, quoted
 
 @pytest.mark.parametrize("layout", ["one_text", "split_text", "image"])
 def test_delegated_clock_keeps_the_host_pin_and_original_content(layout):
+    from fluid.messages import Image
+
     owner = "Owner's question — café 😀\n\n"
     host = "trusted memory snapshot"
     image = Image(media_type="image/png", data="AAAA")

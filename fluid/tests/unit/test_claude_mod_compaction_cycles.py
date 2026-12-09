@@ -30,7 +30,7 @@ from fluid.engine.claude_mod_compaction import (
 from fluid.engine.delegated import NOTHING_TO_COMPACT, DelegatedLoop
 from fluid.engine.delegated_proto import StreamJsonMapper
 from fluid.messages import Image, Message, Text, Thinking, ToolResultBlock, ToolUseBlock
-from fluid.store.base import MemoryStore, SessionNode, iter_events_of_class
+from fluid.store.base import MemoryStore, SessionNode
 from fluid.tools.builtins import register_builtins
 from fluid.tools.registry import ToolCtx, ToolRegistry
 from tests.unit.test_claude_mod_compaction import assert_mod_accepts
@@ -504,6 +504,7 @@ async def test_older_claude_code_rows_are_archived_and_read_back_whole():
     but their whole text is archived with the session first: the note cites
     a ref that HistoryExpand reads back, and HistorySearch finds it."""
     from fluid.events.model import ContextArchived
+    from fluid.store.base import iter_events_of_class
     from fluid.tools.builtins.history_expand import handler as expand
     from fluid.tools.builtins.history_search import handler as search
 

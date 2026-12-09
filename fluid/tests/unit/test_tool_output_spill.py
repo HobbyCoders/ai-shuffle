@@ -27,7 +27,7 @@ from pathlib import Path
 
 import pytest
 from fluid.tools import spill
-from fluid.tools.builtins import register_builtins, session_search
+from fluid.tools.builtins import register_builtins
 from fluid.tools.registry import ToolCtx, ToolRegistry
 
 
@@ -231,6 +231,8 @@ def test_cell_stdout_over_the_handoff_limit_says_its_middle_was_not_kept(tmp_pat
 
 
 def test_session_search_listing_over_the_cap_spills(tmp_path) -> None:
+    from fluid.tools.builtins import session_search
+
     ctx = _ctx(tmp_path)
     listing = "".join(f"hit {i:04d} some matched text here\n" for i in range(1_000))
     out = session_search._capped(listing, ctx)

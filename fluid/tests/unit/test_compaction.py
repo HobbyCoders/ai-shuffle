@@ -9,9 +9,8 @@ The stored tree is never mutated; every tier is a view transform.
 import asyncio
 
 from fluid.context.compaction import (
-    EPOCH_STUB, CompactionConfig, Compactor, Promotion, _intake_stub, _tool_result_stub,
-    completed_segments, is_turn_start, measurement_scale, render_epoch_stub, render_span_digest,
-    split_spans,
+    EPOCH_STUB, CompactionConfig, Compactor, Promotion, completed_segments, is_turn_start,
+    measurement_scale, render_span_digest, split_spans,
 )
 from fluid.context.steer_render import CURRENT_RENDER_VERSION, RENDER_VERSION_V2
 from fluid.context.trim import TrimConfig, estimate_tokens_of_messages
@@ -192,6 +191,7 @@ def test_optional_rejection_rolls_back_and_window_protection_keeps_the_floor() -
 
 
 def test_long_turn_segments_preserve_pairing_steers_and_replay() -> None:
+    from fluid.context.compaction import render_epoch_stub
     from fluid.messages.content import SteerDelivery
 
     nodes = _growing_turn(50)
@@ -657,6 +657,14 @@ async def test_compaction_never_appends_nodes(tmp_path) -> None:
 
 
 def test_digests_and_stubs_drop_the_recall_route_when_the_tools_are_absent() -> None:
+    from fluid.context.compaction import (
+        CompactionConfig,
+        _intake_stub,
+        _tool_result_stub,
+        render_epoch_stub,
+        render_span_digest,
+    )
+    from fluid.messages import Message
     from fluid.messages.content import Text
 
     span = [

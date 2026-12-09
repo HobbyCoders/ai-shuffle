@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from fluid.codemode import fact_db, facts, jit_delivery
+from fluid.codemode import facts, jit_delivery
 from fluid.codemode import triggers as trig
 from fluid.codemode.facts import validate_triggers
 from fluid.codemode.jit_delivery import (
@@ -427,6 +427,8 @@ def test_the_log_takes_concurrent_writers_from_two_processes(tmp_path):
 
 
 def _log_writer(root, session, n):
+    from fluid.codemode import fact_db
+
     # Production drops a usage row after a 1s wait rather than slow a tool
     # call; a slow CI disk must not turn that into a lost count here.
     fact_db.USAGE_TIMEOUT_MS = fact_db.BUSY_TIMEOUT_MS
@@ -436,6 +438,8 @@ def _log_writer(root, session, n):
 
 
 def test_an_old_delivery_log_is_imported_once_with_its_torn_line(tmp_path):
+    from fluid.codemode import fact_db
+
     import time
 
     now = time.time()  # rows past the 90-day retention are pruned on import

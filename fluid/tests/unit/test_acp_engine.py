@@ -41,7 +41,7 @@ from fluid.events.model import (
 from fluid.events.ops import (
     AgentMessage, Interrupt, RespondPermission, RespondQuestion, Resume, SetModel, SetPermissionMode, Steer, UserTurn,
 )
-from fluid.messages.content import Image, Text, ToolUseBlock
+from fluid.messages.content import ToolUseBlock
 from fluid.store.base import MemoryStore, WriteNotDurable, iter_events
 from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
 
@@ -1644,6 +1644,8 @@ async def test_in_band_quota_refusal_fails_the_turn_with_the_agents_words(tmp_pa
 
 
 async def test_set_model_mid_session_and_images(tmp_path: Path) -> None:
+    from fluid.messages.content import Image, Text
+
     d = await _driver(tmp_path)
     try:
         await d.turn("hello")

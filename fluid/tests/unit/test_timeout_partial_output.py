@@ -32,7 +32,7 @@ from fluid.codemode.subprocess_kernel import KernelConfig
 from fluid.events import ToolResult, UserTurn
 from fluid.hooks.bus import POST_TOOL_USE, HookBus
 from fluid.permissions.engine import PermissionEngine
-from fluid.tools.builtins import bash, read
+from fluid.tools.builtins import bash
 from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec, current_call_time_left
 from tests.unit.test_bash_handler import _py
 from tests.unit.test_tool_output_spill import _spill_path
@@ -321,6 +321,8 @@ async def test_a_salvaged_reply_keeps_its_images(tmp_path, hook_delay) -> None:
     """A salvaged reply is finished like a normal one: the real Read's image
     reaches the cell outcome and the ToolResult event, with or without the
     ceiling expiring inside a slow PostToolUse hook."""
+    from fluid.tools.builtins import read
+
     (tmp_path / "pixel.gif").write_bytes(_GIF)
 
     async def slow_hook(event: str, payload: dict):

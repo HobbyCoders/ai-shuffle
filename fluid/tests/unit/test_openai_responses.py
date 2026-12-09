@@ -9,9 +9,7 @@ from typing import Any
 import httpx
 import pytest
 
-from fluid.messages import (
-    Message, Reasoning, Text, ToolResultBlock, ToolUseBlock, Message as _Msg, Text as _Text,
-)
+from fluid.messages import Message, Reasoning, Text, ToolResultBlock, ToolUseBlock
 from fluid.providers._sse import sse_events
 from fluid.engine.native import NativeLoop
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
@@ -465,6 +463,9 @@ async def test_xai_auth_does_not_send_codex_headers() -> None:
 @pytest.mark.parametrize("effort", ["none", "low", "medium", "high", "xhigh", "max"])
 def test_sol_effort_overrides_thinking_without_clamping(effort: str) -> None:
     # https://developers.openai.com/api/docs/models/gpt-5.6-sol.md
+    from fluid.messages import Message as _Msg
+    from fluid.messages import Text as _Text
+
     request = ProviderRequest(
         model="gpt-5.6",
         messages=[_Msg(role="user", content=[_Text("hi")])],
@@ -477,6 +478,9 @@ def test_sol_effort_overrides_thinking_without_clamping(effort: str) -> None:
 
 @pytest.mark.parametrize("effort", ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"])
 def test_thinking_effort_still_honored_without_explicit_effort(effort: str) -> None:
+    from fluid.messages import Message as _Msg
+    from fluid.messages import Text as _Text
+
     request = ProviderRequest(
         model="gpt-5.6",
         messages=[_Msg(role="user", content=[_Text("hi")])],
