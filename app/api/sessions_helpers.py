@@ -241,8 +241,8 @@ def parse_session_history_via_store(
 ) -> tuple[list, dict]:
     """Parse a session transcript from the Postgres session store (postgres_only).
 
-    Synchronous (call via ``run_sync``). Builds a ``PgSessionStore`` and a sync
-    ``store_loader`` that matches entries on ``session_id`` (+subpath) ALONE —
+    Synchronous (call via ``run_sync``). Builds a sync ``store_loader`` over
+    the session-store reader functions that matches entries on ``session_id`` (+subpath) ALONE —
     the stored ``project_key`` is the on-disk folder name and diverges from any
     cwd-derived key, so we never reconstruct it (see
     ``app/core/pg_session_store.py``). Delegates to

@@ -1,6 +1,7 @@
-"""Store-side transcript pagination, parse-time screenshot substitution.
+"""Store transcript parsing, parse-time screenshot substitution, pagination metadata.
 
-Proved here: the unwindowed store parse still returns the whole transcript.
+Proved here: the store parse returns the whole transcript, and message
+pagination accepts the dict the API builds.
 
 Plus: a screenshot whose bytes are NOT in the artifact store still renders
 inline, so nothing can disappear from a transcript.
