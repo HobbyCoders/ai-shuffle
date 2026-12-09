@@ -203,17 +203,6 @@ export const chatPreferences = {
 	load,
 	updatePreference,
 	reset,
-
-	// Convenience setters for each preference
-	setShowThinkingBlocks: (value: boolean) => updatePreference('showThinkingBlocks', value),
-	setThinkingStartExpanded: (value: boolean) => updatePreference('thinkingStartExpanded', value),
-	setShowThinkingSummary: (value: boolean) => updatePreference('showThinkingSummary', value),
-	setToolsStartExpanded: (value: boolean) => updatePreference('toolsStartExpanded', value),
-	setGroupToolCalls: (value: boolean) => updatePreference('groupToolCalls', value),
-	setTodosStartExpanded: (value: boolean) => updatePreference('todosStartExpanded', value),
-	setAutoScrollOnNewMessage: (value: boolean) => updatePreference('autoScrollOnNewMessage', value),
-	setShowMessageTimestamps: (value: boolean) => updatePreference('showMessageTimestamps', value),
-	setCompactMessageView: (value: boolean) => updatePreference('compactMessageView', value),
 };
 preferenceSync.register(SERVER_PREFERENCE_KEY, {
  read: () => _state,

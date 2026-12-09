@@ -69,15 +69,6 @@ function _update(fn: (s: PWAState) => PWAState) {
 // came back on (#711). Otherwise it shows the one "App updated" banner and
 // reloads the next time the tab hides.
 
-// Guard so the user-chosen reload fires at most once.
-let _refreshing = false;
-
-function _reloadNow() {
-	if (_refreshing) return;
-	_refreshing = true;
-	window.location.reload();
-}
-
 async function handleSwUpdate() {
 	if (!browser) return;
 	// No monitor yet (the root layout installs it on mount): its own start-up
@@ -311,15 +302,6 @@ export const pwa = {
 		} catch {
 			return 0;
 		}
-	},
-
-	/**
-	 * Reload now to apply a pending update: the user asked for it. Guarded so
-	 * it fires at most once.
-	 */
-	applyUpdate() {
-		if (!browser) return;
-		_reloadNow();
 	},
 
 	async checkForUpdates() {

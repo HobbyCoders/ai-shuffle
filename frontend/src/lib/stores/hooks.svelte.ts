@@ -197,16 +197,6 @@ export const hooks = {
 	},
 
 	/**
-	 * Toggle hook enabled state
-	 */
-	async toggleHook(hookId: string): Promise<void> {
-		const hook = _state.hooks.find((h) => h.id === hookId);
-		if (hook) {
-			await hooks.updateHook(hookId, { enabled: !hook.enabled });
-		}
-	},
-
-	/**
 	 * Test a hook with sample event data
 	 */
 	async testHook(hookId: string): Promise<HookTestResult> {

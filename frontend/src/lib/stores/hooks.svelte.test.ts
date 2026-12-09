@@ -111,10 +111,10 @@ describe('hooks store — mutations', () => {
 		await hooks.loadAppHooks();
 	});
 
-	it('toggleHook flips enabled through updateHook and tracks the saving flag', async () => {
+	it('updateHook enables a hook and tracks the saving flag', async () => {
 		const pending = deferred<Hook>();
 		api.updateHook.mockReturnValue(pending.promise);
-		const toggling = hooks.toggleHook('b');
+		const toggling = hooks.updateHook('b', { enabled: true });
 		expect(api.updateHook).toHaveBeenCalledWith('b', { enabled: true });
 		expect(hookSaving.current).toEqual({ b: true });
 		pending.resolve(hook('b', { enabled: true }));
