@@ -13,7 +13,7 @@ from app.core import query_options as qo
 from app.core.provider import harness_adapter as ha
 from app.core.tool_access import DENY_ALL, resolve_tool_access, tool_permitted
 from fluid.tools.builtins import read, swarm, task
-from fluid.tools.registry import ToolRegistry
+from fluid.tools.registry import ToolCtx, ToolRegistry
 
 NONE = {"agent_invoke_mode": "none", "enabled_agents": []}
 
@@ -153,7 +153,6 @@ async def test_stale_swarm_start_is_refused_before_scheduling(mock_db, monkeypat
     from types import SimpleNamespace
     from app.core import swarm
     from app.db import database
-    from fluid.tools.registry import ToolCtx
 
     _caller(database)
     database.create_session(session_id="none-parent", profile_id="caller")
@@ -210,7 +209,6 @@ async def test_stale_swarm_reports_unavailable_caller_accurately(mock_db, monkey
     from types import SimpleNamespace
     from app.core import swarm
     from app.db import database
-    from fluid.tools.registry import ToolCtx
 
     _caller(database)
     database.create_session(session_id="none-parent", profile_id="caller")

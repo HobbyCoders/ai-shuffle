@@ -12,7 +12,7 @@ import logging
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from app.core.project_agent_service import ProjectAgentService
+from app.core.project_agent_service import ProjectAgentService, clear_agent_service_cache
 
 _LEGACY = "---\ndescription: Legacy reviewer\nmodel: sonnet\n---\n\nOld prompt."
 _NATIVE = "---\ndescription: Native reviewer\n---\n\nNew prompt."
@@ -82,7 +82,6 @@ def test_listing_without_migration_touches_nothing(tmp_path):
 def _subagents_all(project_dir: Path, worktree_dir: Path, worktree_id):
     """Run the composer autocomplete route against real directories."""
     from app.api import agents as agents_api
-    from app.core.project_agent_service import clear_agent_service_cache
 
     clear_agent_service_cache()
     request = MagicMock()

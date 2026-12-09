@@ -10,7 +10,7 @@ from app.core import model_speed as ms
 from app.core.fast_outcome import fast_outcome_note
 from app.core.provider.harness_adapter import HarnessAdapter, _native_request_extra
 from app.core.provider.types import SessionOptions
-from app.core.session_pool import SessionState
+from app.core.session_pool import SessionState, reconnect_option_names
 from app.db import database as db
 from app.network import policy
 
@@ -209,7 +209,6 @@ async def test_set_run_settings_refuses_ultrafast_where_not_offered(monkeypatch)
 
 def test_reconnect_detects_a_tier_change_inside_fast():
     from app.core.agent_types import AgentOptions
-    from app.core.session_pool import reconnect_option_names
 
     old, new = AgentOptions(model="gpt-6.1-sol"), AgentOptions(model="gpt-6.1-sol")
     old.aih_fast = new.aih_fast = True

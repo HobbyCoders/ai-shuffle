@@ -13,7 +13,7 @@ import asyncio
 import pytest
 from unittest.mock import AsyncMock, patch
 
-from app.core.permission_handler import PermissionHandler, _DeferSentinel
+from app.core.permission_handler import PermissionHandler, _DeferSentinel, PERMISSION_KIND
 
 
 # ---------------------------------------------------------------------------
@@ -162,7 +162,6 @@ class TestSwitchModelPromptIsNotDeferrable:
         give a card whose Approve starts nothing. Other deferred prompts still
         come back."""
         from app.core.model_override import PROMPT_TOOL
-        from app.core.permission_handler import PERMISSION_KIND
         from app.db import interactions
 
         session_id = "session-legacy-defer"

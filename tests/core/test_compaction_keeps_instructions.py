@@ -25,11 +25,11 @@ import logging
 from pathlib import Path
 
 import pytest
-from fluid.context.compaction import INSTRUCTIONS_LEAD
+from fluid.context.compaction import INSTRUCTIONS_LEAD, CompactionConfig, Compactor, Promotion
 from fluid.engine.compact_restore import RestorationSection
 from fluid.events import CompactionCheckpoint, ContextCompaction
 from fluid.events.model import DelegatedDiagnostic
-from fluid.messages.content import ToolResultBlock
+from fluid.messages.content import SteerDelivery, Text, ToolResultBlock
 from fluid.tools.registry import ToolRegistry
 
 import app.core.provider.harness_adapter as ha
@@ -278,7 +278,6 @@ def test_a_re_seed_restores_a_repeated_instruction_in_its_place():
     back with what came between, in order. Dedupe by text would have dropped both."""
     import re
 
-    from fluid.messages.content import SteerDelivery, Text
     from fluid.store.base import SessionNode
 
     from app.core.provider.fluid_transcript import _with_what_it_was_told
@@ -311,9 +310,7 @@ def test_a_re_seed_restores_a_repeated_instruction_in_its_place():
 async def test_summary_pin_survives_the_re_seed_replay(tmp_path):
     """What a native checkpoint stored comes back through the re-seed's replay of
     its event, so a re-seed over a window shows the same checkpoint."""
-    from fluid.context.compaction import CompactionConfig, Compactor, Promotion
     from fluid.messages import Message
-    from fluid.messages.content import SteerDelivery, Text
     from fluid.store.base import SessionNode
 
     pin = {"brief": ["n0", "the brief"], "messages": [["n1", "a kept rule"]], "left_out": 0}

@@ -18,7 +18,7 @@ import pytest
 
 from app.core import agent_messaging, provider_agent_supervisor as supervisor
 from app.core import query_engine, session_runtime as sr, turn_scheduler as ts
-from app.core.task_registry import TaskRegistry
+from app.core.task_registry import SERVER_RESTART_REASON, TaskRegistry
 from app.db import database, turns
 from tests.core.helpers import make_pump
 from tests.core.test_session_runtime import _runtime_env, _clean_module_state  # noqa: F401
@@ -113,7 +113,6 @@ def _parent_completions(env):
 async def test_restart_closes_continuation_and_tells_parent(env, monkeypatch, state):
     from app.core import startup_reconcile, task_persistence
     from app.core.config import settings
-    from app.core.task_registry import SERVER_RESTART_REASON
     from app.db import background_tasks
 
     monkeypatch.setattr(settings, "durable_task_state", True)

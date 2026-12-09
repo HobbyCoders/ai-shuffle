@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from app.core import config
+from app.core import checkout_manager, config
 from app.core.checkout_manager import _link_directory
 from app.core.worktree_manager import WorktreeError, WorktreeManager, worktree_manager
 from app.db import database
@@ -239,7 +239,6 @@ async def test_ship_cleanup_stops_sessions_and_removes_provisioned_worktree(
 
     import app.api.git_operations as gitops
     from app.api.worktree_session_meta import enrich_session_worktree_meta
-    from app.core import checkout_manager
 
     repo, record = project
     write(repo / ".gitignore", "node_modules/\n")

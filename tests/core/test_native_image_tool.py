@@ -12,12 +12,12 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from fluid.engine.native import NativeLoop
-from fluid.events.model import ToolResult, event_from_dict, event_to_dict
+from fluid.events.model import ToolResult, TurnComplete, Usage, event_from_dict, event_to_dict
 from fluid.providers._retry import RetryPolicy
 from fluid.providers.base import StreamChunk
 from fluid.providers.openai_responses.client import OpenAIResponsesClient
 from fluid.store.base import MemoryStore
-from fluid.tools.registry import ToolCtx
+from fluid.tools.registry import ToolCtx, ToolRegistry
 
 from app.core.provider.harness_adapter import HarnessAdapter
 from app.core.provider.native_images import SPEC, make_handler
@@ -204,10 +204,8 @@ async def test_registry_exposure_tracks_transport_not_model_name(monkeypatch, ki
 
 
 async def test_full_native_loop_calls_image_provider_and_records_its_usage_once(tmp_path):
-    from fluid.events.model import TurnComplete, Usage
     from fluid.events.ops import UserTurn
     from fluid.permissions.engine import PermissionEngine
-    from fluid.tools.registry import ToolRegistry
 
     calls = []
 
@@ -263,10 +261,8 @@ def _is_native_image_request(body):
 
 
 async def _run_native_loop(tmp_path, transport, *, during_turn=None):
-    from fluid.events.model import Usage
     from fluid.events.ops import UserTurn
     from fluid.permissions.engine import PermissionEngine
-    from fluid.tools.registry import ToolRegistry
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as http:
         registry = ToolRegistry()

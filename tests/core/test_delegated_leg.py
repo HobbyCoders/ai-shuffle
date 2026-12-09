@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 import app.core.provider.harness_adapter as ha
-from app.core.provider.events import ResultMessage
+from app.core.provider.events import AssistantMessage, ResultMessage, SystemMessage
 from app.core.provider.types import SessionOptions
 from fluid.engine.delegated import DelegatedLoop
 from fluid.tools.registry import ToolOutcome, ToolRegistry, ToolSpec
@@ -504,7 +504,6 @@ def test_delegated_usage_stream_rolls_up_with_its_cache_hit_ratio():
     delegated leg and translated by the adapter, fills the per-call roll-up
     the native leg fills: summed tokens, a cost for every call, one call per
     model message, and a cache-hit ratio that matches the totals."""
-    from app.core.provider.events import AssistantMessage
     from fluid.engine.delegated_proto import StreamJsonMapper
     from fluid.events.model import Usage
     from fluid.providers.pricing import estimate_cost
@@ -717,8 +716,6 @@ def test_delegated_append_lists_every_skill_the_same_way_each_turn(tmp_path, _is
 ])
 def test_a_cli_compaction_becomes_the_compact_boundary_card(reason, trigger):
     from fluid.events.model import ContextCompaction
-
-    from app.core.provider.events import SystemMessage
 
     adapter = ha.HarnessAdapter()
     [card] = adapter._translate(ContextCompaction(

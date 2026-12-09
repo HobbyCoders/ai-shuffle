@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from fluid.tools.registry import ToolRegistry
+from fluid.tools.registry import ToolRegistry, _normalize
 
 from app.core import native_browser_proxy as proxy
 
@@ -76,7 +76,6 @@ async def test_native_dispatch_preserves_mcp_output_hardening_and_images(
     managed, monkeypatch, is_error
 ):
     from fluid.tools.hardening import elision_notice, fence_untrusted, scrub_error_text
-    from fluid.tools.registry import _normalize
 
     config, _ = managed
     result = {

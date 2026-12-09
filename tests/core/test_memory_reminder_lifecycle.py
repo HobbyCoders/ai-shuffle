@@ -3,7 +3,7 @@ import pytest
 
 from app.core import memory_reminder as mr
 from tests.core.test_memory_reminder import (
-    FACTS, _section, _adapter, _turn, _memory_kinds, _delegated, _delegated_turn,
+    FACTS, _section, _adapter, _turn, _memory_kinds, _delegated, _delegated_turn, _REPLY,
 )
 
 
@@ -47,7 +47,6 @@ async def test_reconnect_trusts_only_a_snapshot_a_native_turn_sent(monkeypatch, 
     from app.core.provider.harness_adapter import HarnessAdapter
     from fluid.engine.native import NativeLoop
     from fluid.store.base import MemoryStore
-    from tests.core.test_memory_reminder import _REPLY
     from tests.test_harness_adapter import FakeProvider
 
     rows = [{"seq": 1, "event": {"_cls": "TurnStarted", "node_id": "n1",

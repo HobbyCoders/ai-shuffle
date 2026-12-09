@@ -9,7 +9,7 @@ from app.core import background_permissions as ap
 from app.core import owner_services as service
 from app.core.agent_types import PermissionResultAllow, PermissionResultDeny
 from app.core.provider import harness_adapter as ha
-from app.core.provider.types import SessionOptions
+from app.core.provider.types import PermissionRequestEvent, SessionOptions
 from app.db import database
 from tests.db.test_assistant_store import assistant_fixture  # noqa: F401 — fixture
 
@@ -308,7 +308,6 @@ async def test_bundled_tools_on_the_cli_leg_ask_at_dispatch():
 
 
 async def test_bridged_native_prompt_is_flagged_for_the_owner():
-    from app.core.provider.types import PermissionRequestEvent
     adapter = _adapter(SCOPE, PermissionResultAllow())
     adapter.respond_to_permission = AsyncMock()
     await adapter._bridge_permission(PermissionRequestEvent(
@@ -320,7 +319,6 @@ async def test_bridged_native_prompt_is_flagged_for_the_owner():
 
 
 async def test_native_prompt_with_no_approver_is_denied_not_allowed_by_bypass():
-    from app.core.provider.types import PermissionRequestEvent
     adapter = _adapter(SCOPE)
     adapter.respond_to_permission = AsyncMock()
     await adapter._allow_without_approver(PermissionRequestEvent(

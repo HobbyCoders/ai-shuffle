@@ -12,6 +12,7 @@ from app.core import provider_agent_supervisor, remote_task, scoped_remote_stop,
 from app.core.provider_agent_feed import reset_feed_groups
 from app.core.query_session_lifecycle import stop_all_background_tasks, stop_session_task
 from app.core.task_registry import task_registry
+from app.core.task_registry import AGENT_STOP_REASON, PARENT_AGENT_STOP_SUMMARY, USER_STOP_REASON
 from app.db import database, remote_tasks, session_events, turns
 from app.network import control
 from tests.core.network.harness import converge, join
@@ -179,7 +180,6 @@ def _builtin_handlers(session_id):
 
 def test_the_parent_agent_stops_its_remote_child_with_task_stop(workers, monkeypatch, kicks):
     """#1805: the agent's own tool, same effect as the card's Stop, its own words."""
-    from app.core.task_registry import AGENT_STOP_REASON, PARENT_AGENT_STOP_SUMMARY
     from tests.mcp.tool_helpers import tool_result_json
 
     a, b, router = network(workers, monkeypatch)
@@ -488,7 +488,6 @@ def _shutting_down(monkeypatch, sessions, runtimes=None):
 def test_a_shutdown_of_the_childs_worker_leaves_it_resumable(workers, monkeypatch, kicks):
     """docker stop / desktop quit on the worker running the child: the parent's
     report names the shutdown, the record is not a user stop, a message resumes it."""
-    from app.core.task_registry import USER_STOP_REASON
     from tests.core.network.test_remote_task_messaging import message_turns, send
 
     a, b, router = network(workers, monkeypatch)

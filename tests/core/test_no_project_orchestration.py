@@ -5,9 +5,10 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
-from fluid.tools.registry import ToolCtx
+from fluid.tools.registry import ToolCtx, ToolOutcome, ToolSpec
 from app.core import session_orchestration as orch, turn_scheduler
 from app.core.session_modes import narrow_tool_access_for_mode
+from app.core.session_modes import CHAT_MODE_TOOL_SURFACE, chat_uploads_dir, runtime_session_mode
 from app.core.tool_access import ToolAccess, tool_permitted
 from app.db import database, turns, projects_v2, checkouts
 from app.db.base import get_db
@@ -154,7 +155,6 @@ async def test_registered_project_reads_through_real_registry(
 async def test_app_config_write_waits_for_owner_on_delegated_bridge(owner, monkeypatch, tmp_path):
     from app.core.provider.harness_adapter import HarnessAdapter
     from app.core.provider.types import SessionOptions
-    from fluid.tools.registry import ToolSpec, ToolOutcome
     options = SessionOptions(model="test", cwd=str(tmp_path),
         extra={"session_mode": "chat", "owner_coordinator": True, "app_session_id": owner["id"],
                "assistant_scope": {"session_id": owner["id"], "home_session_id": owner["id"], "roots": []}})
@@ -181,7 +181,6 @@ def test_foreign_principal_never_gains_authority(
 ) -> None:
     monkeypatch.setattr(orch, "_principal", lambda sid: {"owner": "account:someone-else"})
     assert not orch.is_owner_session(owner)
-    from app.core.session_modes import runtime_session_mode
     # #553 changes ordinary owner rows only, not a foreign paired principal.
     assert runtime_session_mode({**owner, "mode": None}) == "code"
 
@@ -218,7 +217,6 @@ def test_runtime_lane_of_legacy_projectless_rows(
 ) -> None:
     # #641: the owner's own projectless row is a normal session whatever its
     # stored mode. #553 still confines the rows nobody is watching for the owner.
-    from app.core.session_modes import runtime_session_mode
     for mode in (None, "code", "chat"):
         assert runtime_session_mode({**owner, "mode": mode}) == "code"
     assert runtime_session_mode({**owner, "mode": None, "project_v2_id": "project"}) == "code"
@@ -235,7 +233,6 @@ def test_selected_agent_effort_and_runtime_ceiling_are_built_together(
     mode: str | None, permission: str,
 ) -> None:
     from app.core import query_options, config
-    from app.core.session_modes import CHAT_MODE_TOOL_SURFACE
     monkeypatch.setitem(config._runtime_overrides, "workspace_dir", tmp_path)
     monkeypatch.setattr(query_options, "get_security_instructions", lambda *a, **kw: "")
     # A preview-cookie chat: the owner's, but it keeps the ceiling (#641).
@@ -249,7 +246,6 @@ def test_selected_agent_effort_and_runtime_ceiling_are_built_together(
     assert options.aih_owner_coordinator
     # Every mode runs as given; Accept Edits has no edit tool to approve here.
     assert options.permission_mode == permission
-    from app.core.session_modes import chat_uploads_dir
     assert str(chat_uploads_dir()) in options.aih_assistant_scope["roots"]
     assert "app-config" in options.mcp_servers
     assert all(tool_permitted(name, CHAT_MODE_TOOL_SURFACE, []) for name in options.allowed_tools)

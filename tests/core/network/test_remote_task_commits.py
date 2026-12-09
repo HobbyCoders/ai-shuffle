@@ -21,6 +21,7 @@ from app.network import identity
 from tests.core.network.test_remote_task_control import (  # noqa: F401
     finish_child, kicks, network, started_child, wakes,
 )
+from tests.core.network.test_remote_task_control import dispatch
 
 ORIGIN_KEY = "local:remote-commits-test"
 SECRET = "s3cr3t-token-value"
@@ -149,7 +150,6 @@ def world(workers, monkeypatch, kicks, tmp_path):  # noqa: F811 — the imported
 
 @pytest.mark.parametrize("fetch_fails,source_branch", [(False, None), (True, None), (False, "feature")])
 def test_remote_only_named_task_uses_target_upstream_and_leaves_main_untouched(world, monkeypatch, fetch_fails, source_branch):
-    from tests.core.network.test_remote_task_control import dispatch
     from app.core.git_service import git_service
 
     # Only the target has a checkout. Its default branch has a non-origin
@@ -195,8 +195,6 @@ def test_remote_only_named_task_uses_target_upstream_and_leaves_main_untouched(w
 
 @pytest.mark.parametrize("target_version", [5, 6])
 def test_remote_only_named_task_requires_new_peer_without_dispatch_or_fallback(world, target_version):
-    from tests.core.network.test_remote_task_control import dispatch
-
     with world.b.active(), get_db() as conn:
         conn.cursor().execute("UPDATE checkouts SET status='unavailable',path=%s WHERE project_id=%s",
                               (str(world.parent / "missing"), world.project_id))
@@ -465,7 +463,6 @@ def test_a_child_started_on_a_task_branch_before_an_update_still_comes_back(worl
     """A child dispatched by an earlier release runs on ``task/<id>``. After
     both workers update, its commits are pushed and fetched on that branch,
     and an untouched branch is still released from origin."""
-    from tests.core.network.test_remote_task_control import dispatch
 
     # Dispatched to a target that predated chore/task- names, as the earlier
     # release named every worker branch; both workers have updated since.

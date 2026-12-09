@@ -25,6 +25,7 @@ from tests.core.test_native_scripted_provider_app import (  # noqa: F401 — fix
     NativeRun,
     _isolated_home,
 )
+from tests.core.test_native_scripted_provider_app import fps
 from tests.core.test_session_orchestration import chat
 
 provider = native_fixture.provider
@@ -113,8 +114,6 @@ async def test_native_prefix_is_identical_across_record_changes(monkeypatch, tmp
 
 @pytest.mark.asyncio
 async def test_native_record_is_resent_until_the_model_reads_it(monkeypatch, tmp_path, provider, owner):
-    from tests.core.test_native_scripted_provider_app import fps
-
     provider.script(fps.error_reply(400, "request refused"), Messages.text("ok"), Messages.text("next"))
     async with NativeRun(monkeypatch, tmp_path, provider) as run:
         run.options.extra.update(app_session_id=owner, working_record=True)

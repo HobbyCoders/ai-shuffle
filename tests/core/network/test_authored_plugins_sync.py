@@ -12,7 +12,7 @@ import pytest
 from app.core.plugin_service import PluginService
 from app.db import network as store
 from app.network import authored_plugins, engine, memory_records, plugins_sync
-from fluid.context.plugin_authoring import is_approved, save_authored_plugin
+from fluid.context.plugin_authoring import _write_tree, is_approved, read_draft_files, save_authored_plugin
 from tests.core.network.harness import converge, join
 
 SPEC = {
@@ -145,7 +145,6 @@ def test_uninstall_removes_the_draft_on_every_device_and_is_not_republished(devi
      "mcp.json": json.dumps({"mcpServers": {"s": {"command": "x", "args": ["${SECRET_KEY}"]}}})},
 ])
 def test_a_copied_draft_that_save_plugin_could_not_write_is_refused(devices, files):
-    from fluid.context.plugin_authoring import _write_tree
     from fluid.context.plugin_formats import content_hash
     probe = devices.svc("a").PLUGINS_DIR.parent / "probe"
     _write_tree(probe, files)
@@ -160,7 +159,6 @@ def test_a_copied_draft_that_save_plugin_could_not_write_is_refused(devices, fil
 def test_a_copied_draft_whose_files_do_not_match_its_hash_is_refused(devices):
     with devices.on("b"):
         saved = save_authored_plugin(SPEC, home=devices.svc("b").PLUGINS_DIR)
-    from fluid.context.plugin_authoring import read_draft_files
     files = read_draft_files(saved.path)
     files["skills/draft-notes/SKILL.md"] += "\nAnd something the owner never saw.\n"
     body = {"name": "release-notes", "version": "0.1.0", "hash": saved.content_hash, "files": files}

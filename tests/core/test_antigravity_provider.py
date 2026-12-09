@@ -12,11 +12,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from app.api import antigravity as api
-from app.api.auth import require_admin
+from app.api.auth import require_admin, require_auth
 from app.core import antigravity as ag
 from app.core import encryption
 from app.core.provider.harness_adapter import _provider_row_kind
@@ -1339,7 +1339,6 @@ async def test_a_list_from_before_a_credential_change_is_dropped(client, monkeyp
 def test_only_the_owners_refresh_asks_the_agent(client, monkeypatch):
     """Capability hydration (any signed-in user, from the picker) serves the
     stored list and never starts `agy models`; fetch-models does."""
-    from app.api.auth import require_auth
 
     row = _listing_row(client, monkeypatch)
     runs = []
@@ -2273,7 +2272,6 @@ async def test_guard_write_does_not_lose_a_synced_edit(mock_db, fake_agy, monkey
 
 
 async def test_a_generic_edit_keeps_the_guard_and_the_type(mock_db, fake_agy):
-    from fastapi import HTTPException
     from app.api import model_providers as providers_api
 
     row = await _personal_row()
@@ -2469,8 +2467,6 @@ async def test_every_public_api_route_refuses_a_guarded_row_before_the_engine(cl
     # POST /query, /query/stream (no turn source) and /conversation* (stamped
     # "api") are requests through the API, never the owner typing in the app.
     from unittest.mock import AsyncMock, patch
-
-    from fastapi import HTTPException
 
     from app.api import query
     from app.core import models
