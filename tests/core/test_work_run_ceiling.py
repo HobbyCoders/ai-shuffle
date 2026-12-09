@@ -34,7 +34,7 @@ def scratch(tmp_path: Path) -> Path:
 
 def test_each_capability_grants_exactly_its_tools(scratch: Path) -> None:
     expected = {
-        "files": {"Read", "Write", "Edit", "Glob", "Grep"},
+        "files": {"Read", "Write", "Edit"},
         "web.search": {"WebSearch"},
         "web.fetch": {"WebFetch"},
         "github.read": {"GitHubRead"},
@@ -116,8 +116,6 @@ def test_files_stay_inside_the_scratch_folder(scratch: Path, tmp_path: Path) -> 
     assert ceiling.check("Read", {"file_path": inside}) is None
     assert ceiling.check("Write", {"file_path": str(scratch / "new" / "out.md"), "content": "x"}) is None
     assert ceiling.check("Edit", {"file_path": inside, "old_string": "a", "new_string": "b"}) is None
-    assert ceiling.check("Glob", {"pattern": "**/*.md", "path": str(scratch)}) is None
-    assert ceiling.check("Grep", {"pattern": "in", "path": str(scratch), "glob": "*.md"}) is None
     for spelling in ("Read", "mcp__fluid_bundled__Read", "mcp__builtins__Read"):
         assert ceiling.check(spelling, {"file_path": inside}) is None, spelling
 
@@ -138,19 +136,24 @@ def test_files_stay_inside_the_scratch_folder(scratch: Path, tmp_path: Path) -> 
         ("Write", {"file_path": str(scratch / ".." / "escape.md"), "content": "x"}),
         ("Write", {"file_path": str(scratch / "link-to-file"), "content": "x"}),
         ("Edit", {"file_path": str(scratch / "link-to-dir" / "secret.txt")}),
-        ("Glob", {"pattern": "**/*"}),
-        ("Glob", {"pattern": "**/*", "path": str(tmp_path)}),
-        ("Glob", {"pattern": "/etc/*", "path": str(scratch)}),
-        ("Glob", {"pattern": "../**", "path": str(scratch)}),
-        ("Glob", {"pattern": "{x,../*}", "path": str(scratch)}),
-        ("Glob", {"pattern": "!{/etc/*}", "path": str(scratch)}),
-        ("Grep", {"pattern": "x"}),
-        ("Grep", {"pattern": "x", "path": str(scratch / "link-to-dir")}),
-        ("Grep", {"pattern": "x", "path": str(scratch), "glob": "../*"}),
     ]:
         assert ceiling.check(name, data), (name, data)
     # Without the files capability nothing in the folder is reachable either.
     assert work_run_ceiling(["web.search"], scratch).check("Read", {"file_path": inside})
+
+
+def test_search_tools_are_never_granted_even_rooted_in_scratch(scratch: Path, tmp_path: Path) -> None:
+    # A search opens whatever its root holds: a symlink or junction planted in
+    # scratch would reach outside it, so Glob and Grep are not offered at all.
+    (scratch / "link-to-dir").symlink_to(tmp_path)
+    ceiling = work_run_ceiling(EVERY_CAPABILITY_BUT_FETCH, scratch)
+    offered = {spelling.rsplit("__", 1)[-1] for spelling in ceiling.surface}
+    assert not {"Glob", "Grep", "LS"} & offered
+    for name in ("Glob", "Grep", "mcp__fluid_bundled__Glob", "mcp__builtins__Grep",
+                 "mcp__attachments__Glob", "mcp__attachments__Grep", "LS"):
+        assert ceiling.check(name, {"pattern": "*", "path": str(scratch)}), name
+    for name in ("Glob", "Grep", "mcp__attachments__Glob", "mcp__attachments__Grep"):
+        assert name in ceiling.denied, name
 
 
 def test_a_missing_scratch_component_replaced_by_a_symlink_denies_everything(

@@ -16,7 +16,7 @@ from app.core.provider.types import SessionOptions
 from app.db import database, turns, watches as store
 from app.db.base import get_db
 from fluid.tools.registry import ToolRegistry, ToolSpec, ToolOutcome
-from tests.core.test_watches import owner, mail, make_watch  # noqa: F401
+from tests.core.test_watches import make_watch, mail as mail, owner as owner
 
 
 @pytest.fixture
@@ -224,21 +224,31 @@ def workspace(tmp_path: Path, monkeypatch: MonkeyPatch) -> Path:
 
 
 def make_work(admitted: Any, capabilities: Any) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """Turn the admitted run into a work run in its own dedicated session."""
     import json
 
     watch, event, turn, connector = admitted
     permissions = {**watch["permissions"], "capabilities": capabilities}
+    sid = modes.work_session_id(event["id"])
+    if not database.get_session(sid):
+        database.create_session(sid, watch["agent_id"], title="Duty", mode="chat",
+                                is_active=True, target_instance_id=watch["worker_id"])
     with get_db() as conn:
-        conn.cursor().execute(
+        c = conn.cursor()
+        c.execute(
             "UPDATE watches SET action=%s, permissions=%s WHERE id=%s",
             (watches.ACTION_WORK, json.dumps(permissions), watch["id"]),
         )
+        c.execute("UPDATE watch_events SET route=%s, session_id=%s WHERE id=%s",
+                  (watches.ACTION_WORK, sid, event["id"]))
     watch = store.get(watch["id"])
+    event = next(e for e in store.events(watch["id"]) if e["id"] == event["id"])
     meta = watches.metadata(watch, event)
     with get_db() as conn:
         conn.cursor().execute(
-            "UPDATE turns SET payload=%s, overrides=%s WHERE id=%s",
+            "UPDATE turns SET session_id=%s, payload=%s, overrides=%s WHERE id=%s",
             (
+                sid,
                 json.dumps({**turn["payload"], "_assistant_proactive": meta}),
                 json.dumps({**turn["overrides"], "_assistant_proactive": meta}),
                 turn["id"],
@@ -353,7 +363,8 @@ async def test_work_run_cli_hook_denies_in_bypass(admitted: Any, workspace: Path
     opt = work_options(event, meta)
     blocked = ha._delegated_disallowed(opt)
     assert {"Bash", "Task", "StartSession", "NotifyDevices", "CronCreate", "WebFetch"} <= set(blocked)
-    assert not {"Read", "Write", "Edit", "Glob", "Grep"} & set(blocked)
+    assert not {"Read", "Write", "Edit"} & set(blocked)
+    assert {"Glob", "Grep"} <= set(blocked)
     policy = ha._delegated_tool_policy(opt, None, blocked)
     bridged = [
         ("mcp__fluid_bundled__mcp__builtins__gmail_invoke", {"action": "send_email"}),
@@ -364,7 +375,8 @@ async def test_work_run_cli_hook_denies_in_bypass(admitted: Any, workspace: Path
     for name, data in [*ALWAYS_DENIED, *bridged, *escapes(scratch, workspace)]:
         assert policy(name, data), (name, data)
     assert policy("Read", {"file_path": str(scratch / "notes.md")}) is None
-    assert policy("Glob", {"pattern": "*.md", "path": str(scratch)}) is None
+    assert policy("Glob", {"pattern": "*.md", "path": str(scratch)})
+    assert policy("Grep", {"pattern": "x", "path": str(scratch)})
     assert policy(
         "mcp__fluid_bundled__mcp__builtins__gmail_invoke", {"action": "list_messages"}
     ) is None
@@ -392,6 +404,203 @@ async def test_work_run_never_asks_the_owner(admitted: Any, workspace: Path) -> 
     owner_opt = SessionOptions(model="fake", permission_mode="bypassPermissions",
                                extra={"assistant_scope": opt.extra["assistant_scope"]})
     assert ha._assistant_scope(owner_opt) is not None
+
+
+class _ScriptedEngine:
+    """A fluid engine stand-in: scripted events in, submitted ops recorded."""
+
+    def __init__(self, events: list) -> None:
+        import dataclasses
+
+        self._events = [dataclasses.replace(e, seq=i + 1) for i, e in enumerate(events)]
+        self.ops: list = []
+        self.model = "fake"
+        self.session_id = "ses-work"
+
+    async def submit(self, op: Any) -> None:
+        self.ops.append(op)
+
+    async def events(self, *, since_seq: int = 0) -> Any:
+        for event in self._events:
+            if event.seq > since_seq:
+                yield event
+
+    async def aclose(self) -> None:
+        pass
+
+
+@pytest.mark.parametrize("approver", [True, False], ids=["approver", "headless"])
+async def test_delegated_work_run_prompts_are_answered_by_the_ceiling_in_ask_mode(
+    admitted: Any, workspace: Path, approver: bool
+) -> None:
+    from fluid.events import model as lm
+
+    from app.core.provider.types import PermissionRequestEvent
+
+    watch, event, meta = make_work(admitted, ["files"])
+    scratch = Path(meta["scratch_dir"])
+    sid = "ses-work"
+    prompts = [
+        ("p-in", "Write", {"file_path": str(scratch / "out.md"), "content": "x"}),
+        ("p-out", "Write", {"file_path": str(workspace / "out.md"), "content": "x"}),
+        ("p-dots", "Edit", {"file_path": f"{scratch}/../x.md", "old_string": "a", "new_string": "b"}),
+        ("p-bash", "Bash", {"command": "curl https://example.com"}),
+        ("p-mail", "mcp__fluid_bundled__mcp__builtins__gmail_invoke", {"action": "send_email"}),
+    ]
+    asked: list[str] = []
+
+    async def owner_ui(name: str, data: Any, context: Any) -> Any:
+        asked.append(name)
+        raise AssertionError("a work run's prompt reached the owner")
+
+    async def turn(requests: list[tuple[str, str, dict[str, Any]]]) -> dict[str, Any]:
+        engine = _ScriptedEngine([
+            *(lm.PermissionRequest(session_id=sid, request_id=rid, tool_use_id="t-" + rid,
+                                   name=name, input=data, risk="destructive")
+              for rid, name, data in requests),
+            lm.TurnComplete(session_id=sid, stop_reason="end_turn", num_model_calls=1),
+        ])
+        adapter = ha.HarnessAdapter()
+        adapter._engine = engine
+        adapter._connected = True
+        adapter._is_delegated = True
+        adapter._options = work_options(event, meta)
+        adapter._options.permission_mode = "default"  # Ask
+        if approver:
+            adapter._can_use_tool = owner_ui
+        surfaced = [e async for e in adapter.receive_events()]
+        assert not any(isinstance(e, PermissionRequestEvent) for e in surfaced)
+        return {op.request_id: (op.decision, op.message) for op in engine.ops}
+
+    decisions = await turn(prompts)
+    assert asked == []
+    assert decisions["p-in"] == ("allow", None)
+    for rid in ("p-out", "p-dots", "p-bash", "p-mail"):
+        decision, message = decisions[rid]
+        assert decision == "deny" and "work run" in message, (rid, message)
+    # The same in-scratch Write is denied once the duty's provenance is gone.
+    store.set_status(watch["id"], "admin", "stopped")
+    assert (await turn(prompts[:1]))["p-in"][0] == "deny" and asked == []
+
+
+async def test_gateway_revalidates_the_work_grant_on_every_call(
+    admitted: Any, workspace: Path, monkeypatch: MonkeyPatch
+) -> None:
+    import json
+
+    from app.core.connectors import base
+    from app.mcp import connector_gateway_sdk as gateway
+    from app.mcp.inproc import tool
+
+    watch, event, meta = make_work(admitted, ["mail.read", "mail.draft"])
+    sid = event["session_id"]
+    fake = _FakeGmail(GMAIL_IDS)
+
+    async def resolve(session_id: Any, connector_type: Any, allow_global: Any) -> Any:
+        return fake, {"bound_chat_id": ""}, None
+
+    monkeypatch.setattr(gateway, "_resolve_gateway", resolve)
+    monkeypatch.setattr(base, "validate_action_params", lambda action, params: None)
+    _, invoke = gateway._build_pair_for_type(tool, None, sid, "gmail")
+
+    async def drafts() -> bool:
+        return json_payload(await invoke.handler({"action": "create_draft", "params": {}}))["success"]
+
+    assert await drafts() and modes.work_run_mail_actions(sid) >= {"create_draft"}
+    # The duty's mail.draft grant is revoked after the run started: the turn's
+    # saved copy still lists it, the durable row no longer does.
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE watches SET permissions=%s WHERE id=%s", (
+            json.dumps({**watch["permissions"], "capabilities": ["mail.read"]}), watch["id"]))
+    assert modes.work_run_mail_actions(sid) == frozenset()
+    assert not await drafts()
+    # Stopped, or its event gone: still refused, never ordinary Gmail access.
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE watches SET permissions=%s WHERE id=%s", (
+            json.dumps({**watch["permissions"], "capabilities": ["mail.read", "mail.draft"]}),
+            watch["id"]))
+    assert await drafts()
+    store.set_status(watch["id"], "admin", "stopped")
+    assert modes.work_run_mail_actions(sid) == frozenset() and not await drafts()
+    with get_db() as conn:
+        conn.cursor().execute("DELETE FROM watches WHERE id=%s", (watch["id"],))
+    assert modes.work_run_mail_actions(sid) == frozenset()
+    _, send = gateway._build_pair_for_type(tool, None, sid, "gmail")
+    assert not json_payload(await send.handler({"action": "send_email", "params": {}}))["success"]
+    assert fake.ran == ["create_draft", "create_draft"]
+
+
+async def test_work_watch_never_writes_a_turn_into_the_creator_chat(
+    owner: dict[str, Any], mail: Any, workspace: Path
+) -> None:
+    import json
+
+    connector, instance, sdk = mail
+    watch = make_watch(owner, source={"kind": "connector", "connector_id": connector["id"]},
+                       permissions={"tools": ["WebSearch"]})
+    await watch_manager.WatchManager().run_once()  # Initial Gmail history cursor.
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE watches SET action=%s, permissions=%s WHERE id=%s", (
+            watches.ACTION_WORK,
+            json.dumps({**watch["permissions"], "capabilities": ["mail.draft"]}), watch["id"]))
+    sdk.ids = ["new-message"]
+    sdk.history_id = "101"
+    await watch_manager.WatchManager().run_once()  # The creator chat is live.
+    [event] = store.events(watch["id"], ("pending", "admitted", "running", "delivered", "cancelled", "done"))
+    assert event["status"] == "cancelled" and event["route"] is None
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT COUNT(*) AS n FROM turns WHERE session_id=%s", (owner["id"],))
+        assert c.fetchone()["n"] == 0
+
+
+async def test_work_watch_is_never_delivered_to_another_worker(
+    admitted: Any, workspace: Path, monkeypatch: MonkeyPatch
+) -> None:
+    from app.core import turn_manager, watch_delivery
+
+    watch, event, meta = make_work(admitted, ["mail.draft"])
+    located = AsyncMock(return_value="peer-worker")
+    monkeypatch.setattr(watch_delivery, "destination", located)
+    monkeypatch.setattr(watch_delivery.placement, "local", lambda target: False)
+    # Executor side: never routed remote, so the local path refuses it.
+    assert await watch_delivery.deliver(watch, dict(event, route=None), "lease") is False
+    located.assert_not_awaited()
+    # Receiver side, an executor that still offers it: refused before any
+    # receipt or turn in the creator chat.
+    submitted = AsyncMock()
+    monkeypatch.setattr(turn_manager, "submit_async", submitted)
+    monkeypatch.setattr(watch_delivery.placement, "call",
+                        AsyncMock(return_value={"watch": watch, "event": event}))
+    with pytest.raises(PermissionError, match="never delivered"):
+        await watch_delivery.handle(
+            {"operation": "deliver", "watch_id": watch["id"], "event_id": event["id"]}, "peer"
+        )
+    submitted.assert_not_awaited()
+    assert watch_delivery.delivery.receipt(event["id"]) is None
+
+
+async def test_a_stray_work_turn_does_not_change_an_ordinary_chat_for_good(
+    admitted: Any, workspace: Path
+) -> None:
+    import json
+
+    watch, event, turn, connector = admitted
+    chat = event["session_id"]  # The creator's own chat (the live route).
+    assert not modes.is_work_session(chat)
+    stray = {**turn["payload"]["_assistant_proactive"], "action": watches.ACTION_WORK,
+             "read_only": False, "capabilities": ["mail.read"],
+             "scratch_dir": str(workspace / "agent" / "scratch" / watch["id"])}
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE turns SET payload=%s WHERE id=%s", (
+            json.dumps({**turn["payload"], "_assistant_proactive": stray}), turn["id"]))
+    # While it is open the chat is refused Gmail (it was never authorized)...
+    assert modes.work_run_mail_actions(chat) == frozenset()
+    assert modes.proactive_tool_denial(stray, chat, "gmail_invoke", {"action": "read_message"})
+    # ...and once it has ended the chat is an ordinary chat again.
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE turns SET state='completed' WHERE id=%s", (turn["id"],))
+    assert modes.work_run_mail_actions(chat) is None
 
 
 @pytest.mark.parametrize("mail_caps", [["mail.read"], ["mail.draft"], ["mail.read", "mail.draft"]],

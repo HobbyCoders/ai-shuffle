@@ -1941,7 +1941,11 @@ class HarnessAdapter:
             ))
             row = await run_sync(interactions.get_interaction, interaction_id)
             if row is None:
-                if self._can_use_tool and hasattr(question, "schema"):
+                if _work_run(self._options) and hasattr(question, "schema"):
+                    # Never put a background work run's question to the owner.
+                    for translated in self._translate(question):
+                        await self._answer_work_run(translated)
+                elif self._can_use_tool and hasattr(question, "schema"):
                     for translated in self._translate(question):
                         await self._bridge_question(translated)
                 continue
@@ -3558,6 +3562,12 @@ class HarnessAdapter:
                     logger.warning("[HarnessAdapter] Away delivery receipt failed", exc_info=True)
 
             for translated in self._translate(event):
+                if isinstance(translated, PermissionRequestEvent) and _work_run(self._options):
+                    # A background work run has nobody to ask, whichever leg
+                    # and mode it runs in and whether or not an approver is
+                    # attached: its ceiling answers every prompt here.
+                    await self._answer_work_run(translated)
+                    continue
                 if isinstance(translated, PermissionRequestEvent) and self._can_use_tool:
                     # SDK parity: permission prompts (and fluid QuestionRequest
                     # events, which we translate as risk="question") run
@@ -4482,6 +4492,44 @@ class HarnessAdapter:
             await self.respond_to_permission(
                 ev.tool_use_id, allow, message=None if allow else message,
             )
+        except Exception:
+            logger.warning(
+                "[HarnessAdapter] failed to submit permission decision for %s",
+                ev.tool_use_id, exc_info=True,
+            )
+
+    async def _answer_work_run(self, ev: PermissionRequestEvent) -> None:
+        """Answer a background work run's prompt at the host, never the owner.
+
+        The same check as the registry fence and the CLI hook
+        (``session_modes.proactive_tool_denial``) on the call's own name and
+        arguments: allowed when the duty's ceiling and its provenance allow
+        it, denied otherwise. Saved rules and the permission mode play no
+        part, and nothing reaches the approver. A question gets an empty
+        answer and a safety-check prompt stops the turn, as with no approver.
+        """
+        if getattr(ev, "risk", None) == "question":
+            if not ev.input.get("_nonblocking"):
+                await self._submit_question_answer(ev, "")
+            return
+        if ev.name == GUARDRAIL_TOOL:
+            await self._deny_guardrail_without_approver(ev)
+            return
+        from app.core.session_modes import proactive_tool_denial
+
+        extra = (self._options.extra or {}) if self._options is not None else {}
+        try:
+            denial = await run_sync(
+                proactive_tool_denial, extra.get("assistant_proactive"),
+                extra.get("app_session_id"), ev.name, ev.input,
+            )
+        except Exception:  # the ceiling fails closed
+            logger.warning("[HarnessAdapter] work-run check failed for %s; denying", ev.name, exc_info=True)
+            denial = "Background work run authorization is unavailable; this tool is denied."
+        if denial:
+            logger.info("[HarnessAdapter] work run: denying %s: %s", ev.name, denial)
+        try:
+            await self.respond_to_permission(ev.tool_use_id, not denial, message=denial or None)
         except Exception:
             logger.warning(
                 "[HarnessAdapter] failed to submit permission decision for %s",

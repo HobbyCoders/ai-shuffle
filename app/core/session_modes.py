@@ -205,6 +205,8 @@ def session_mode_of(session_row: Optional[Mapping[str, Any]]) -> str:
 #: ``investigate`` watch runs in (``watch-<event id>``). Nobody is watching
 #: those turns, so they keep the chat ceiling (#641).
 WATCH_SESSION_PREFIX = "watch-"
+#: Session ids a ``work`` duty's background run gets (``work_session_id``).
+WORK_SESSION_PREFIX = WATCH_SESSION_PREFIX + "work-"
 
 _NOT_TOP_LEVEL_OWNER_KEYS: Tuple[str, ...] = (
     "api_user_id", "is_worker", "parent_session_id", "automation_id", "hidden",
@@ -996,7 +998,9 @@ def install_proactive_registry_guard(
 #: off, see ``_work_tool_leaf``). The vocabulary is complete: a capability not
 #: listed here is refused, and so is every tool none of them grants.
 WORK_CAPABILITY_TOOLS: dict[str, Tuple[str, ...]] = {
-    "files": ("Read", "Write", "Edit", "Glob", "Grep"),
+    # Exact paths only. Glob and Grep stay denied: they open whatever a
+    # search root holds, and a symlink or junction there reaches outside.
+    "files": ("Read", "Write", "Edit"),
     "web.search": ("WebSearch",),
     "web.fetch": ("WebFetch",),
     "github.read": ("GitHubRead",),
@@ -1036,6 +1040,7 @@ _WORK_ALWAYS_DENIED: Tuple[str, ...] = (
     "HandOffSession", "WorkingRecord", "InstallPlugin", "AndroidAction",
     "ChatResources", "ChatListFiles", "ChatReadFile", "mcp__chat-access__*",
     "MultiEdit", "NotebookRead", "LS", "LSP", "PowerShell",
+    "mcp__attachments__Read", "mcp__attachments__Glob", "mcp__attachments__Grep",
 )
 
 # Keys a file tool's path can arrive under (fluid and the CLI use
@@ -1043,9 +1048,6 @@ _WORK_ALWAYS_DENIED: Tuple[str, ...] = (
 # argument cannot slip past by presenting a key this check does not know).
 _WORK_PATH_KEYS: Tuple[str, ...] = ("file_path", "filePath", "path", "notebook_path")
 _WORK_DUTY_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
-# A glob that names its own root: absolute, home-relative or a drive, at the
-# start or after a brace/alternative/negation.
-_WORK_ROOTED_GLOB = re.compile(r"(^|[{,!])\s*([/\\~]|[A-Za-z]:)")
 
 
 def is_work_run(metadata: Any) -> bool:
@@ -1153,28 +1155,16 @@ class WorkRunCeiling:
         return target.is_relative_to(self.scratch)
 
     def _file_denial(self, leaf: str, tool_input: Any) -> Optional[str]:
-        where = f"Background work runs may use {leaf} only inside {self.scratch}"
-        if not isinstance(tool_input, Mapping):
-            return f"{where}; pass an absolute path there."
-        given = [tool_input[key] for key in _WORK_PATH_KEYS if key in tool_input]
-        if leaf in ("Glob", "Grep") and "path" not in tool_input:
-            # Their default is the session's working directory, which this
-            # check cannot see: the folder must be named.
-            return f"{where}; pass path={self.scratch}."
+        given = (
+            [tool_input[key] for key in _WORK_PATH_KEYS if key in tool_input]
+            if isinstance(tool_input, Mapping) else []
+        )
         if not given or not all(self._inside(raw) for raw in given):
-            return f"{where}; pass an absolute path there."
-        for key in ("pattern",) if leaf == "Glob" else ("glob",) if leaf == "Grep" else ():
-            if key in tool_input and not self._relative_glob(tool_input[key]):
-                return f"{where}; {key} must be relative to path, without '..'."
+            return (
+                f"Background work runs may use {leaf} only on a file inside "
+                f"{self.scratch}; pass its absolute path."
+            )
         return None
-
-    @staticmethod
-    def _relative_glob(pattern: Any) -> bool:
-        if not isinstance(pattern, str):
-            return False
-        if _WORK_ROOTED_GLOB.search(pattern):
-            return False
-        return ".." not in re.split(r"[\\/{},!]", pattern)
 
     def _mail_denial(self, tool_input: Any) -> Optional[str]:
         action = tool_input.get("action") if isinstance(tool_input, Mapping) else None
@@ -1253,12 +1243,30 @@ def proactive_denied_tools(metadata: Any) -> List[str]:
         return [DENY_ALL]
 
 
-def work_run_for_session(session_id: Optional[str]) -> Optional[dict[str, Any]]:
-    """The work-run provenance of the newest work turn ``session_id`` ever had.
+def work_session_id(event_id: str) -> str:
+    """The dedicated session the work run of watch event ``event_id`` runs in.
 
-    A session that has carried a work run is treated as one for good: a turn
-    queued behind a running work turn must not lift its limits. None for any
-    other session. Database errors propagate; callers refuse on them.
+    A work run runs nowhere else (``watches.assert_allowed``): never in the
+    duty creator's chat, never through cross-worker delivery. The id sits
+    under :data:`WATCH_SESSION_PREFIX`, so the session keeps the chat ceiling,
+    and event ids are hex digests, so it never equals an investigation's
+    ``watch-<event id>``.
+    """
+    return WORK_SESSION_PREFIX + str(event_id)
+
+
+def is_work_session(session_id: Any) -> bool:
+    """Whether ``session_id`` names a dedicated work-run session, by its id alone."""
+    return isinstance(session_id, str) and session_id.startswith(WORK_SESSION_PREFIX)
+
+
+def work_run_for_session(
+    session_id: Optional[str], *, active_only: bool = False
+) -> Optional[dict[str, Any]]:
+    """The work-run provenance on ``session_id``'s newest work turn, or None.
+
+    ``active_only`` counts only turns that have not completed or aborted.
+    Database errors propagate; callers refuse on them.
     """
     if not session_id:
         return None
@@ -1271,7 +1279,8 @@ def work_run_for_session(session_id: Optional[str]) -> Optional[dict[str, Any]]:
             "SELECT payload, overrides FROM turns WHERE session_id=%s AND ("
             "payload->'_assistant_proactive'->>'action'=%s OR "
             "overrides->'_assistant_proactive'->>'action'=%s"
-            ") ORDER BY position DESC LIMIT 1",
+            ")" + (" AND state NOT IN ('completed','aborted')" if active_only else "")
+            + " ORDER BY position DESC LIMIT 1",
             (session_id, ACTION_WORK, ACTION_WORK),
         )
         row = cursor.fetchone()
@@ -1289,12 +1298,28 @@ def work_run_for_session(session_id: Optional[str]) -> Optional[dict[str, Any]]:
 
 
 def work_run_mail_actions(session_id: Optional[str]) -> Optional[frozenset]:
-    """The Gmail action ids a work-run session may invoke; None for any other
-    session. An invalid ceiling allows none."""
-    meta = work_run_for_session(session_id)
+    """The Gmail action ids ``session_id`` may invoke as a work run, or None
+    for a session that is not running one (ordinary Gmail access).
+
+    A dedicated work session (:func:`is_work_session`) is a work session for
+    good, whatever its turns say. Any other session counts as one only while
+    a turn carrying work provenance is still open in it: no route writes such
+    a turn there (``watches.assert_allowed`` refuses it), and a stray one must
+    not change the chat's Gmail access once it has ended.
+
+    The provenance is revalidated against the durable rows on every call
+    (watch status and capabilities, event, worker, session, deadline:
+    ``watches.assert_allowed``); stale or unreadable provenance allows no
+    action at all, never ordinary access.
+    """
+    dedicated = is_work_session(session_id)
+    meta = work_run_for_session(session_id, active_only=not dedicated)
     if meta is None:
-        return None
+        return frozenset() if dedicated else None
+    from app.core.owner_services import assert_proactive_allowed
+
     try:
+        assert_proactive_allowed(meta, session_id)
         return _ceiling_from(meta).mail_actions
-    except (ValueError, TypeError):
+    except Exception:  # noqa: BLE001 — stale or unreadable provenance allows nothing
         return frozenset()

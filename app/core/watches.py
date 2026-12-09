@@ -264,6 +264,14 @@ def assert_allowed(
         or meta != metadata(watch, event)
     ):
         raise ValueError("Watch event is no longer admitted")
+    if work:
+        from app.core.session_modes import work_session_id
+
+        # Only in its own dedicated session, on the ``work`` route: refused
+        # before the legacy live or action route could write a turn into the
+        # creator's chat, and on the executor's cross-worker authorize call.
+        if event.get("route") != ACTION_WORK or event["session_id"] != work_session_id(event["id"]):
+            raise ValueError("Work runs run only in their own work session")
     if session_id and event["session_id"] != session_id:
         raise ValueError("Watch session does not match")
     if store.at(event["deadline_at"]) <= store.now():
