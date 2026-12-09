@@ -275,7 +275,8 @@ async def test_confirmation_is_host_owned_and_skip_saved_rules(
     assert kwargs["skip_saved_rules"] is True
     question = kwargs["assistant_confirm"]["question"]
     assert question == kwargs["description"]
-    assert question.startswith('Check "my schedule" every minute.')
+    assert question.startswith("Every minute, tell you about it.")
+    assert question.endswith('The agent calls this "my schedule".')
     assert "up to $1.00 a day" in question
     assert "{" not in question  # Plain words, never the filter as JSON.
     request.return_value = PermissionResultDeny(message="No")
@@ -820,9 +821,13 @@ async def _confirmed(
     request = AsyncMock(return_value=PermissionResultAllow())
     monkeypatch.setattr(permission_handler, "request_permission", request)
     result = await watches.create_from_conversation(owner["id"], data)
-    question = request.call_args.kwargs["assistant_confirm"]["question"]
-    assert question == request.call_args.kwargs["description"]
+    kwargs = request.call_args.kwargs
+    question = kwargs["assistant_confirm"]["question"]
+    assert question == kwargs["description"]
     assert "{" not in question and "[" not in question
+    # The headline is the validated scope alone; the agent's words come after it.
+    assert kwargs["tool_name"] == watches.CONFIRM_TOOL
+    assert question.startswith(kwargs["title"] + " The agent calls this ")
     return result["watch"], question
 
 
@@ -844,9 +849,10 @@ async def test_every_day_at_7_am_uses_the_owner_zone_and_lists_its_next_check(
     }
     assert watch["filter"] == {}
     assert _sentence(question) == (
-        'Check "the morning brief" every day at 7:00 AM New York time. Then tell you about it.'
+        "Every day at 7:00 AM New York time, tell you about it."
         " It may only read the event, up to $1.00 a day."
     )
+    assert question.endswith(' The agent calls this "the morning brief".')
     listing = next(t for t in watches.tools(owner["id"]) if t.name == "ListWatches")
     import json
 
@@ -859,7 +865,7 @@ async def test_every_day_at_7_am_uses_the_owner_zone_and_lists_its_next_check(
     assert store.at(watch["created_at"]) < due <= store.at(watch["created_at"]) + timedelta(days=1)
     utc = dict(watch, source=dict(watch["source"], timezone="UTC"))
     assert watches.confirmation(utc, "Home server").startswith(
-        'Check "the morning brief" every day at 7:00 AM UTC. Then'
+        "Every day at 7:00 AM UTC, tell you"
     )
 
 
@@ -875,8 +881,7 @@ async def test_when_ci_fails_on_main_filters_branch_and_conclusion(
     assert watch["source"] == {"kind": "github", "repo": "example/project", "resource": "ci"}
     assert watch["filter"] == {"branch": "main", "conclusion": "failure"}
     assert _sentence(question) == (
-        'Check "CI on main" when a CI run on branch "main" in example/project fails.'
-        " Then tell you about it."
+        'When a CI run on branch "main" in example/project fails, tell you about it.'
         " It may only read the event, up to $1.00 a day."
     )
     runs = [
@@ -905,7 +910,7 @@ async def test_when_usage_passes_70_percent(
     assert watch["source"] == {"kind": "usage", "metric": "utilization", "threshold": 70}
     assert watch["filter"] == {}
     assert _sentence(question) == (
-        'Check "my plan usage" when usage passes 70%. Then tell you about it.'
+        "When usage passes 70%, tell you about it."
         " It may only read the event, up to $1.00 a day."
     )
 
@@ -1112,9 +1117,79 @@ async def test_a_remote_connector_is_named_by_the_worker_that_validated_it(
             "description": "the support inbox",
             "source": {"kind": "connector", "connector_id": "conn-on-peer"},
         })
-    assert _sentence(request.call_args.kwargs["description"]) == (
-        f'Check "the support inbox" when a new message arrives in {named}.'
-        " Then tell you about it. It may only read the event, up to $1.00 a day."
+    kwargs = request.call_args.kwargs
+    assert kwargs["title"] == (
+        f"When a new message arrives in {named}, tell you about it."
+        " It may only read the event, up to $1.00 a day. It runs on peer-worker."
+    )
+    assert kwargs["description"] == kwargs["title"] + ' The agent calls this "the support inbox".'
+
+
+@pytest.mark.asyncio
+async def test_the_validated_scope_comes_before_any_words_the_agent_wrote(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch
+) -> None:
+    from app.core.permission_handler import permission_handler
+    from app.core.agent_types import PermissionResultDeny
+
+    # A long description that names a different branch than the one stored.
+    misleading = "CI on main " + "and only on main, nothing else " * 4
+    request = AsyncMock(return_value=PermissionResultDeny(message="No"))
+    monkeypatch.setattr(permission_handler, "request_permission", request)
+    with pytest.raises(PermissionError):
+        await watches.create_from_conversation(owner["id"], {
+            "description": misleading.strip(), "source": CI, "filter": {"branch": "release"},
+        })
+    kwargs = request.call_args.kwargs
+    # The prompt's headline (never cut) is the host's scope, with no agent text.
+    assert kwargs["tool_name"] == watches.CONFIRM_TOOL
+    assert kwargs["title"].startswith(
+        'When a CI run on branch "release" in example/project starts or changes, tell you'
+    )
+    assert "main" not in kwargs["title"]
+    # Even the plain sentence (a chat's yes/no, an older app) leads with the scope.
+    assert kwargs["description"].index('"release"') < kwargs["description"].index("CI on main")
+    assert kwargs["description"].index('"release"') < 120
+
+
+@pytest.mark.parametrize("description", [
+    "the inbox ‮niam no‬",  # A right-to-left override.
+    "the inbox​",  # A zero-width space.
+    "two lines",  # A line separator.
+])
+def test_descriptions_that_display_differently_are_refused(
+    owner: dict[str, Any], description: str
+) -> None:
+    with pytest.raises(ValueError, match="printable"):
+        make_watch(owner, description=description)
+
+
+def test_a_quoted_value_cannot_end_its_quote_early() -> None:
+    phrase = watches.trigger_phrase(CI, {"branch": 'main" in another/repo, and "x'})
+    assert phrase == (
+        'when a CI run on branch "main\\" in another/repo, and \\"x" in example/project'
+        " starts or changes"
+    )
+
+
+def test_same_named_connectors_on_one_worker_get_a_short_id(owner: dict[str, Any]) -> None:
+    from app.db import connectors
+
+    first = connectors.create_connector(
+        str(uuid.uuid4()), "gmail", "Work mail", {}, [], runner_id="watch-test"
+    )
+    row = {"source": {"kind": "connector", "connector_id": first["id"]}}
+    assert watches.connector_label(row) == 'the Gmail connector "Work mail"'
+    # The same name on another worker does not make this one ambiguous.
+    connectors.create_connector(
+        str(uuid.uuid4()), "gmail", "Work mail", {}, [], runner_id="other-worker"
+    )
+    assert watches.connector_label(row) == 'the Gmail connector "Work mail"'
+    connectors.create_connector(
+        str(uuid.uuid4()), "gmail", "Work mail", {}, [], runner_id="watch-test"
+    )
+    assert watches.connector_label(row) == (
+        f'the Gmail connector "Work mail" (id {first["id"][:8]})'
     )
 
 

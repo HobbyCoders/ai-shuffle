@@ -358,6 +358,27 @@ function summarise(request: ApprovalSummaryInput): Summary {
 			const question = request.title?.trim() || request.description?.trim() || 'Switch model';
 			return { ...base, headline: question, body: null, bodyLabel: 'Request', bodyOpen: false, usesDescription: question === request.description?.trim() };
 		}
+		// A watch the owner is asked to create (app/core/watches.py). No model
+		// tool has this name. The title is the host-written scope (trigger,
+		// action, access, cost, worker), so it is the headline, which wraps and is
+		// never cut. The description is that scope followed by the agent's own
+		// words, which are shown after it as a note.
+		// The exact id only: a tool server's mcp__x__ConfirmWatch is not the host.
+		if (toolId === 'ConfirmWatch') {
+			const scope = request.title?.trim() || 'Create a watch';
+			const desc = request.description?.trim() ?? '';
+			const words = desc.startsWith(scope) ? desc.slice(scope.length).trim() : desc;
+			return {
+				...base,
+				toolLabel: 'Watch',
+				headline: scope,
+				note: words || null,
+				body: null,
+				bodyLabel: 'Request',
+				bodyOpen: false,
+				usesDescription: true
+			};
+		}
 		// A paid generation above the price limit: the server writes the
 		// question, including when the total has no upper bound
 		// (app/core/generation_confirmations.py), so it is the headline and

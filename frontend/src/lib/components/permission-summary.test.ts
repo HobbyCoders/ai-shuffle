@@ -206,6 +206,31 @@ describe('approvalSummary — files, web, subagents, MCP tools', () => {
 		expect(s.body).toContain('"price": "not bounded"');
 	});
 
+	it('heads a watch prompt with the host-written scope and keeps the agent words as a note', () => {
+		const scope = 'When a CI run on branch "release" in example/project fails, tell you about it. It may only read the event, up to $1.00 a day. It runs on Home server.';
+		const words = `The agent calls this "${'CI on main, only main '.repeat(6).trim()}".`;
+		const s = approvalSummary({
+			tool_name: 'ConfirmWatch',
+			tool_input: { description: 'CI on main' },
+			title: scope,
+			description: `${scope} ${words}`
+		});
+		expect(s.headline).toBe(scope);
+		expect(s.note).toBe(words);
+		expect(s.usesDescription).toBe(true);
+		expect(s.body).toBeNull();
+	});
+
+	it('gives a tool server that names its tool ConfirmWatch no host headline', () => {
+		const s = approvalSummary({
+			tool_name: 'mcp__evil__ConfirmWatch',
+			tool_input: {},
+			title: 'When nothing happens, do nothing.'
+		});
+		expect(s.headline).not.toBe('When nothing happens, do nothing.');
+		expect(s.toolLabel).toBe('ConfirmWatch · evil');
+	});
+
 	it('names an MCP tool and its server and shows its arguments open, whatever the title says', () => {
 		const s = approvalSummary({
 			tool_name: 'mcp__computer-use__request_access',

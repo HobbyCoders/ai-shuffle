@@ -68,10 +68,15 @@ async def test_check_the_support_inbox_every_15_minutes_creates_a_duty(
     assert create.input_schema["properties"]["action"]["enum"] == ["alert", "work"]
     result = await watches.create_from_conversation(owner["id"], INBOX)
     question = request.call_args.kwargs["assistant_confirm"]["question"]
-    assert question.split(" It runs on ")[0] == (
-        'Check "the support inbox" every 15 minutes. Draft replies and flag refunds.'
-        f" It may read mail and write drafts, on {get_model('haiku').label}, up to $0.25 a run"
-        " and $1.00 a day."
+    scope, words = question.split(" It runs on ")
+    assert scope == (
+        f"Every 15 minutes, run a duty on {get_model('haiku').label}, up to $0.25 a run"
+        " and $1.00 a day. It may read mail and write drafts."
+    )
+    # The agent's own words (instruction, description) come only after the scope.
+    assert words.split(". ", 1)[1] == (
+        'Its instructions: "Draft replies and flag refunds". The agent calls this'
+        ' "the support inbox".'
     )
     watch = result["watch"]
     assert watch["action"] == "work"
@@ -168,8 +173,9 @@ async def test_replace_stops_the_old_watch_only_after_yes(
         await watches.create_from_conversation(owner["id"], dict(INBOX, replace_watch_id=old["id"]))
     assert [(w["id"], w["status"]) for w in store.list_watches()] == [(old["id"], "active")]
     assert request.call_args.kwargs["description"].startswith(
-        'Replace "the old inbox check" with this: Check "the support inbox" every 15 minutes.'
+        "Replace an existing watch with this: Every 15 minutes, run a duty"
     )
+    assert 'It replaces "the old inbox check".' in request.call_args.kwargs["description"]
 
     async def still_active(**kwargs: Any) -> Any:
         assert store.get(old["id"])["status"] == "active"

@@ -8,6 +8,7 @@ import hashlib
 import json
 import math
 import re
+import unicodedata
 from datetime import datetime, time, timedelta, timezone
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -22,6 +23,19 @@ KINDS = ("connector", "github", "session", "usage", "schedule")
 EXACT_FILTERS = ("event_type", "state", "number", "branch", "conclusion")
 DAILY_AT = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
 FILTER_TEXT_MAX = 200
+
+
+def printable(text: str, *, newlines: bool = False) -> bool:
+    """No control, format (bidirectional, zero-width) or line-separator characters.
+
+    Approval text quotes these values; a right-to-left override or a hidden
+    character there could make the sentence read differently from what is stored.
+    """
+    return not any(
+        not (newlines and c in "\n\t")
+        and unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp", "Cs", "Co")
+        for c in text
+    )
 
 
 def validate_filter(source: dict[str, Any], filter: dict[str, Any]) -> dict[str, Any]:
@@ -44,7 +58,7 @@ def validate_filter(source: dict[str, Any], filter: dict[str, Any]) -> dict[str,
             not isinstance(value, str)
             or not value.strip()
             or len(value) > FILTER_TEXT_MAX
-            or any(ord(c) < 32 or ord(c) == 127 for c in value)
+            or not printable(value)
         ):
             raise ValueError(
                 f"filter {key} must be 1-{FILTER_TEXT_MAX} printable characters of text"
@@ -93,11 +107,15 @@ def next_due(watch: dict[str, Any]) -> datetime | None:
     return values.at(source.get("starts_at") or watch["created_at"])
 
 
-def validate(source: dict[str, Any], filter: dict[str, Any]) -> dict[str, Any]:
+def validate(
+    source: dict[str, Any], filter: dict[str, Any], *, existing: bool = False,
+) -> dict[str, Any]:
+    """``existing``: a move or import keeps the filter the row was created with."""
     kind = source.get("kind")
     if kind not in KINDS:
         raise ValueError("Unsupported watch source")
-    validate_filter(source, filter)
+    if not existing:
+        validate_filter(source, filter)
     if kind == "connector":
         connector = database.get_connector(source.get("connector_id"))
         if not connector:

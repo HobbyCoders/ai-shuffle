@@ -490,7 +490,7 @@
 			]
 		},
 		{
-			"why": "asking a chat for a watch: one plain confirmation sentence, Approve creates the watch with its next check, Deny creates none",
+			"why": "asking a chat for a watch: the app's checked scope heads the prompt whole at desktop and phone widths, the agent's words after it; Approve creates the watch with its next check, Deny creates none",
 			"journeys": ["watch-confirm"],
 			"globs": [
 				"app/core/watches.py",

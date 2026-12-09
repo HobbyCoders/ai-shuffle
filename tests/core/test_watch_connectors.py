@@ -114,8 +114,8 @@ async def test_confirm_poll_restart_and_controls(
     assert approve.await_count == 1
     kind = watches.CONNECTOR_KINDS[connector["type"]]
     assert approve.call_args.kwargs["description"].startswith(
-        f'Check "important messages" when a new message arrives in the {kind} connector'
-        ' "Messages" channel "123" mentioning "important".'
+        f'When a new message arrives in the {kind} connector "Messages" channel "123"'
+        ' mentioning "important", tell you about it.'
     )
     await manager.WatchManager().run_once()
     summaries.assert_not_awaited()

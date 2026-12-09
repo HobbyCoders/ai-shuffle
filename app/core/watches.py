@@ -3,6 +3,7 @@
 from __future__ import annotations
 from typing import Any
 
+import json
 import math
 import uuid
 from datetime import timedelta
@@ -24,12 +25,9 @@ NEW_ACTIONS = ("alert", ACTION_WORK)
 # A duty's run instruction may be far longer than the 200-character description.
 INSTRUCTION_MAX = 4000
 INVESTIGATE_GONE = "action investigate is no longer offered; use action alert"
-
-
-def _printable(text: str, *, newlines: bool = False) -> bool:
-    return not any(
-        (ord(c) < 32 and not (newlines and c in "\n\t")) or ord(c) == 127 for c in text
-    )
+# The owner's yes/no prompt for a watch. The model has no tool by this name, so
+# a prompt with it always comes from create_from_conversation.
+CONFIRM_TOOL = "ConfirmWatch"
 
 
 def owner_zone(session_id: str | None) -> str:
@@ -70,8 +68,12 @@ def owner_session(session_id: str) -> dict[str, Any]:
 def prepare(
     session_id: str | None, data: dict[str, Any], *,
     _session: dict[str, Any] | None = None, _worker: str | None = None,
-    _allow_stopped_connector: bool = False,
+    _allow_stopped_connector: bool = False, _existing: bool = False,
 ) -> dict[str, Any]:
+    """Validate a watch row. ``_existing``: an authenticated move or import of a
+    row created earlier keeps the description and filter it was created with,
+    under the rules of the build that created it; grants and placement are
+    still checked."""
     from app.core.owner_services import assistant_id
 
     from app.core import watch_placement
@@ -93,17 +95,22 @@ def prepare(
     else:
         worker = _worker or watch_placement.resolve(data.get("worker_id"))
     description = str(data.get("description", "")).strip()
-    if not description or len(description) > 200 or not _printable(description):
+    shown = (
+        not any(ord(c) < 32 for c in description) if _existing
+        else sources.printable(description)
+    )
+    if not description or len(description) > 200 or not shown:
         raise ValueError("description must be 1-200 printable characters")
     source = dict(data.get("source") or {})
     filter = dict(data.get("filter") or {})
     if source.get("kind") == "schedule" and source.get("daily_at") and not source.get("timezone"):
         # Stored with the row, so the sentence the owner approved stays true.
         source["timezone"] = owner_zone(session_id)
-    # On every worker: the sentence the owner approves must render each condition.
-    sources.validate_filter(source, filter)
+    if not _existing:
+        # On every worker: the sentence the owner approves must render each condition.
+        sources.validate_filter(source, filter)
     if worker == assistant_id():
-        sources.validate(source, filter)
+        sources.validate(source, filter, existing=_existing)
     budget = data.get("daily_budget_usd", 1.0)
     if (
         isinstance(budget, bool)
@@ -174,7 +181,7 @@ def prepare_duty(raw: Any, daily_budget: float) -> dict[str, Any]:
     if (
         not instruction
         or len(instruction) > INSTRUCTION_MAX
-        or not _printable(instruction, newlines=True)
+        or not sources.printable(instruction, newlines=True)
     ):
         raise ValueError(f"duty.instruction must be 1-{INSTRUCTION_MAX} printable characters")
     if not isinstance(raw.get("model"), str) or not raw["model"].strip():
@@ -212,7 +219,11 @@ def _date(value: Any, zone: str) -> str:
 
 
 def _quote(value: Any) -> str:
-    return f'"{value}"'
+    """A stored value in quotes. Quote marks inside it are escaped, so it cannot
+    end the quote early, and hidden characters are written out (as on a row from
+    an earlier build, which may also hold any JSON value here)."""
+    text = str(value)
+    return json.dumps(text, ensure_ascii=not sources.printable(text))
 
 
 CONNECTOR_KINDS = {"gmail": "Gmail", "slack": "Slack", "discord": "Discord",
@@ -220,7 +231,13 @@ CONNECTOR_KINDS = {"gmail": "Gmail", "slack": "Slack", "discord": "Discord",
 
 
 def connector_label(row: dict[str, Any]) -> str | None:
-    """The validated connector, as its owner named it, on the worker that runs it. Blocking."""
+    """The validated connector, as its owner named it, on the worker that runs it.
+
+    When another connector of the same kind on this worker has the same name, a
+    short id tells them apart. Blocking.
+    """
+    from app.db.connectors import get_all_connectors
+
     source = row["source"]
     if source.get("kind") != "connector":
         return None
@@ -228,7 +245,15 @@ def connector_label(row: dict[str, Any]) -> str | None:
     if not connector.get("name"):
         return None
     kind = CONNECTOR_KINDS.get(connector.get("type"), "")
-    return f"the {kind} connector {_quote(connector['name'])}".replace("the  ", "the ")
+    label = f"the {kind} connector {_quote(connector['name'])}".replace("the  ", "the ")
+    if any(
+        other["id"] != connector["id"] and other.get("name") == connector["name"]
+        and other.get("type") == connector.get("type")
+        and other.get("runner_id") == connector.get("runner_id")
+        for other in get_all_connectors()
+    ):
+        label += f" (id {str(connector['id'])[:8]})"
+    return label
 
 
 def _every(seconds: int) -> str:
@@ -271,7 +296,7 @@ def trigger_phrase(
     """
     kind = source["kind"]
     shown: set[str] = set()
-    if kind == "schedule":  # validate_filter refuses filters on schedules.
+    if kind == "schedule":
         if source.get("daily_at"):
             at_time, _ = sources.daily_time(source)
             name = str(source["timezone"])
@@ -281,8 +306,8 @@ def trigger_phrase(
             phrase = _every(source["interval_seconds"])
         if source.get("starts_at"):
             phrase += f", starting {_date(source['starts_at'], source.get('timezone') or zone)}"
-        return phrase
-    if kind == "github":
+        # New schedules take no filter; a row from an earlier build may have one.
+    elif kind == "github":
         resource = source["resource"]
         thing = {"ci": "a CI run", "pulls": "a pull request", "issues": "an issue"}[resource]
         if "number" in filter:
@@ -292,7 +317,7 @@ def trigger_phrase(
         thing += f" in {source['repo']}"
         shown |= {"number", "branch"}
         conclusion = filter.get("conclusion")
-        if conclusion in CONCLUSION_VERBS and "state" not in filter:
+        if isinstance(conclusion, str) and conclusion in CONCLUSION_VERBS and "state" not in filter:
             verb = CONCLUSION_VERBS[conclusion]
             shown.add("conclusion")
         else:
@@ -335,47 +360,54 @@ def trigger_phrase(
     return phrase
 
 
-def confirmation(
+def confirmation_parts(
     row: dict[str, Any], worker_name: str | None = None, *, zone: str | None = None,
     connector: str | None = None,
-) -> str:
-    """The one plain sentence the owner says yes or no to. No JSON. Blocking.
+) -> tuple[str, str]:
+    """``(scope, words)`` for the owner's yes or no. No JSON. Blocking.
 
-    The model-written description is quoted; everything after it is the scope
-    the host validated.
+    ``scope`` is only what the host validated and stores: the trigger, what
+    happens, access, cost and worker. ``words`` is the agent's own text (its
+    description and a duty's instruction), always after the scope, so nothing
+    that shortens the prompt can hide the scope behind it.
     """
     zone = zone or owner_zone(row.get("creating_session_id"))
     trigger = trigger_phrase(row["source"], row["filter"], zone=zone, connector=connector)
-    parts = [f"Check {_quote(row['description'])} {trigger}."]
+    trigger = trigger[:1].upper() + trigger[1:]
     budget = _money(row["daily_budget_usd"]) + " a day"
     duty = row.get("duty")
+    words = []
     if row["action"] == ACTION_WORK and duty:
         from app.core.duty_capabilities import describe
 
-        instruction = " ".join(duty["instruction"].split())
-        parts.append(instruction if instruction[-1] in ".!?" else instruction + ".")
         may = describe(duty["capabilities"])
-        parts.append(
-            ("It may " + may if may else "It uses no tools")
-            + f", on {_model_label(duty['model'])}, up to {_money(duty['per_run_cap_usd'])}"
-            f" a run and {budget}."
-        )
+        parts = [
+            f"{trigger}, run a duty on {_model_label(duty['model'])}, up to"
+            f" {_money(duty['per_run_cap_usd'])} a run and {budget}.",
+            ("It may " + may if may else "It uses no tools") + ".",
+        ]
+        words.append(f"Its instructions: {_quote(' '.join(duty['instruction'].split()))}.")
     else:
-        parts.append(
-            "Then look into it in a short chat." if row["action"] == "investigate"
-            else "Then tell you about it."
-        )
+        what = ("look into it in a short chat" if row["action"] == "investigate"
+                else "tell you about it")
         tools = row["permissions"]["tools"]
         extra = [w for t, w in (("WebSearch", "search the web"), ("WebFetch", "fetch web pages"))
                  if t in tools]
-        parts.append(
+        parts = [
+            f"{trigger}, {what}.",
             ("It may read the event and " + " and ".join(extra) if extra
-             else "It may only read the event") + f", up to {budget}."
-        )
+             else "It may only read the event") + f", up to {budget}.",
+        ]
     parts.append(f"It runs on {worker_name or row['worker_id']}.")
     if row.get("ends_at"):
         parts.append(f"It stops on {_date(row['ends_at'], zone)}.")
-    return " ".join(parts)
+    words.append(f"The agent calls this {_quote(row['description'])}.")
+    return " ".join(parts), " ".join(words)
+
+
+def confirmation(row: dict[str, Any], worker_name: str | None = None, **kwargs: Any) -> str:
+    """The whole sentence: the validated scope, then the agent's words. Blocking."""
+    return " ".join(confirmation_parts(row, worker_name, **kwargs))
 
 
 async def create_from_conversation(session_id: str, data: dict[str, Any]) -> dict[str, Any]:
@@ -418,7 +450,10 @@ async def create_from_conversation(session_id: str, data: dict[str, Any]) -> dic
         and source.get("daily_at") and not source.get("timezone")
     ):
         data = dict(data, source=dict(source, timezone=zone))
-    row = await run_sync(prepare, session_id, data, _allow_stopped_connector=bool(move_id))
+    row = await run_sync(
+        prepare, session_id, data, _allow_stopped_connector=bool(move_id),
+        _existing=bool(move_id),
+    )
     target = row["worker_id"]
     if old and old["placement_device_id"] != await run_sync(watch_placement.canonical, target):
         raise ValueError(
@@ -433,11 +468,17 @@ async def create_from_conversation(session_id: str, data: dict[str, Any]) -> dic
         )
         label = validated.get("connector_label")  # None from an older peer: the exact id.
     worker_name = await run_sync(watch_placement.label, target)
-    sentence = await run_sync(confirmation, row, worker_name, zone=zone, connector=label)
+    scope, words = await run_sync(
+        confirmation_parts, row, worker_name, zone=zone, connector=label
+    )
     if move_id:
-        sentence = "Move this existing watch? " + sentence
+        scope = "Move this existing watch: " + scope
     elif old:
-        sentence = f"Replace {_quote(old['description'])} with this: {sentence}"
+        scope = "Replace an existing watch with this: " + scope
+        words = f"It replaces {_quote(old['description'])}. " + words
+    # The prompt's headline is the scope alone, written here and never cut on
+    # desktop or phone; the description adds the agent's words after it.
+    sentence = f"{scope} {words}"
 
     async def broadcast(event: dict[str, Any]) -> None:
         pass  # permission_handler also broadcasts to the authenticated owner.
@@ -449,9 +490,13 @@ async def create_from_conversation(session_id: str, data: dict[str, Any]) -> dic
         request_id="watch-" + request,
         session_id=session_id,
         profile_id=row["agent_id"],
-        tool_name="CreateWatch",
+        # Not a tool the model can call: the prompt shows this host-written
+        # title as its headline (permission-summary.ts, CONFIRM_WATCH).
+        tool_name=CONFIRM_TOOL,
         tool_input=data,
         broadcast_func=broadcast,
+        title=scope,
+        display_name="Watch",
         description=sentence,
         skip_saved_rules=True,
         safety_check=True,
@@ -462,7 +507,7 @@ async def create_from_conversation(session_id: str, data: dict[str, Any]) -> dic
     # Grants and ownership may have changed while the owner was answering.
     row = await run_sync(
         prepare, session_id, dict(data, worker_id=target, source=row["source"]),
-        _allow_stopped_connector=bool(move_id),
+        _allow_stopped_connector=bool(move_id), _existing=bool(move_id),
     )
     if move_id:
         return {"watch": await watch_placement.move(move_id, target)}
