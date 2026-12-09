@@ -98,11 +98,6 @@ def form(tmp_path):
     yield from _open_form(tmp_path)
 
 
-@pytest.fixture
-def big_form(tmp_path):
-    yield from _open_form(tmp_path, rows=60)  # 60 groups of 20 items: 1,260 tree nodes
-
-
 def test_backend_reads_and_acts_on_its_own_window(form):
     from app.mcp.computer_use import uia
     backend = uia.Backend()

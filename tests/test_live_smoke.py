@@ -750,14 +750,6 @@ def _harness_rows(*ids):
     return _data(*(r for r in scenarios.rows(scenarios.load()) if r["id"] in ids))
 
 
-def _row9_with(**change):
-    data = _harness_rows("two-worker-smoke.9")
-    for step in data["suites"][0]["rows"][0]["steps"]:
-        if step["op"] == "start" and step["as"] in change:
-            step.pop("visible", None)
-            step.update(change[step["as"]])
-    return data
-
 
 def test_row9_visible_chats_are_stopped_and_settled_after_a_failure(tmp_path):
     class Running(HarnessWorker):

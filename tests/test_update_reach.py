@@ -357,25 +357,6 @@ def test_test_only_dependencies_are_reported_not_failed():
     assert "note: image-dev-tooling (1 file)" in text and "Passed:" in text
 
 
-# Import names of requirements-dev.txt entries. A new dev dependency must be
-# added here, so the check below covers it.
-DEV_IMPORTS = {
-    "pytest": "pytest", "pytest-asyncio": "pytest_asyncio", "pytest-cov": "pytest_cov",
-    "pytest-mock": "pytest_mock", "pytest-xdist": "xdist", "pytest-timeout": "pytest_timeout",
-    "pytest-socket": "pytest_socket", "distlib": "distlib", "httpx": "httpx", "freezegun": "freezegun",
-    "ruff": "ruff", "pyyaml": "yaml",
-}
-
-
-def _requirement_names(text):
-    names = []
-    for line in text.splitlines():
-        line = line.split("#", 1)[0].strip()
-        if line and not line.startswith("-"):
-            names.append(re.split(r"[<>=!~\[; ]", line, maxsplit=1)[0].lower())
-    return names
-
-
 def test_dockerfile_copy_parsing_skips_build_stages():
     dockerfile = ("FROM node AS build\nCOPY frontend/ ./\nFROM python\n"
                   "COPY --chown=a:a app/ ./app/\nCOPY --from=build /x /y\nCOPY a.sh b.sh ./docker/\n")

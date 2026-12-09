@@ -443,11 +443,6 @@ async def test_attached_webrtc_binding_delegates_with_realtime_options(monkeypat
     assert payload["voice_instructions"] == voice_stream.DELEGATION_INSTRUCTIONS
 
 
-def _unquoted(text):
-    import re
-    return re.sub(r'"[^"]*"', "", text).lower()
-
-
 def recorder(monkeypatch):
     from app.core import turn_recorder
     capture = AsyncMock()

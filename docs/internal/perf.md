@@ -131,44 +131,11 @@ Imports use fresh interpreters and an isolated environment, report `-X importtim
 self/cumulative costs, elapsed p75/min/max and `sys.modules` count/list for
 module-count ratchets. Neither rig touches the live app or calls a model.
 
-## SQL and response-byte ratchets in tests
-
-Reuse `tests.performance.metrics`: the existing shim `count_statements` helper
-is shared, not duplicated per test. The optional
-request-scoped cursor hook works on that shim and the real PostgreSQL wrapper,
-including `run_sync`/AnyIO offloads. Do not install it in production.
-
-```python
-from fastapi.testclient import TestClient
-from tests.performance.metrics import RequestMeasurements, measure_sql
-
-# bare_router_app: the actual router with test auth/DB overrides, no lifespan
-measured = RequestMeasurements(bare_router_app)
-with measure_sql(), TestClient(measured) as client:
-    client.get("/api/v1/sessions/example/live?include_messages=false")  # warm up
-    response = client.get("/api/v1/sessions/example/live?include_messages=false")
-cost = measured.requests[-1]
-assert cost.complete and response.status_code == 200
-assert cost.sql_count <= QUERY_BUDGET
-assert cost.response_bytes <= BYTE_BUDGET
-```
-
-Count each attempted `execute` and each consumed `executemany` parameter set,
-including failed statements; preserve cursor iteration/context management.
-Bytes are the sum of streamed ASGI body chunks **at the wrapper boundary**, not
-headers or necessarily compressed wire bytes. Failed/disconnected streams keep
-partial bytes with `complete=False`. Contextvars isolate overlapping requests;
-outside/finished-request work does not count. The legacy trace helper counts
-DML only. Compare small/large histories after warmup to expose N+1 work, and
-report middleware/compression placement with every byte budget.
-
-### Detail message windows (native PostgreSQL)
+## Detail message windows (native PostgreSQL)
 
 `tests/db/test_session_message_window_postgres.py` exercises the actual detail
-router on the same 104,630-event seed. Its one-message ratchet allows at most
-12 statements, two event-read statements and 12 source rows crossing into Python,
-at both small and large history sizes. It runs in the existing native PostgreSQL
-CI job, not the SQLite shim. Wall-clock samples remain observations, not gates.
+router. It runs in the existing native PostgreSQL CI job, not the SQLite shim.
+Wall-clock samples remain observations, not gates.
 
 For event-backed detail responses, one SQL snapshot counts message boundaries
 and assistant-bearing user intervals in the prefix, then reads a complete,
