@@ -19,11 +19,9 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-import importlib
 import json
 import logging
 import re
-import sys
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlsplit
 
@@ -534,32 +532,21 @@ async def hydrate(device_id: str, session_id: str) -> Dict[str, Any]:
 # Owner side (handlers behind /peer/control/{action})
 # ---------------------------------------------------------------------------
 
-def _lazy(module: str, attr: str) -> Callable[[], Any]:
-    """A loader for ``from module import attr``, run only when the action is called.
+def _lazy(module: str, name: str) -> Callable[[], Any]:
+    """A loader that runs ``from module import name`` only when the action is called.
 
-    A missing ``attr`` raises the same ``ImportError`` the statement raises,
-    because the error text reaches the peer in the 500 response.
+    The statement is compiled from the table's own literal strings, never from a
+    request, and the interpreter runs it, so every result and every import error
+    is exactly the statement's (an error's text reaches the peer in the 500 response).
     """
+    if not (all(part.isidentifier() for part in module.split(".")) and name.isidentifier()):
+        raise ValueError(f"not an importable name: {module!r}, {name!r}")
+    code = compile(f"from {module} import {name} as handler", f"<control handler {module}.{name}>", "exec")
+
     def load() -> Any:
-        mod = importlib.import_module(module)
-        try:
-            return getattr(mod, attr)
-        except AttributeError:
-            pass
-        if f"{module}.{attr}" in sys.modules:
-            return sys.modules[f"{module}.{attr}"]
-        path = getattr(mod, "__file__", None)
-        if not isinstance(path, str):
-            path = None
-            message = f"cannot import name {attr!r} from {module!r} (unknown location)"
-        elif getattr(getattr(mod, "__spec__", None), "_initializing", False):
-            message = (f"cannot import name {attr!r} from partially initialized module {module!r} "
-                       f"(most likely due to a circular import) ({path})")
-        else:
-            message = f"cannot import name {attr!r} from {module!r} ({path})"
-        error = ImportError(message, name=module, path=path)
-        error.name_from = attr
-        raise error
+        scope: Dict[str, Any] = {}
+        exec(code, globals(), scope)
+        return scope["handler"]
 
     return load
 

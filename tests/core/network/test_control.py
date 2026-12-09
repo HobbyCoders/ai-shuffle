@@ -57,22 +57,73 @@ def test_lazy_control_action_targets(action, module, name):
     assert control._LAZY_HANDLERS[action]() is getattr(importlib.import_module(module), name)
 
 
-def test_lazy_loader_fails_like_from_import():
-    def from_import():
+def _import_outcome(load):
+    try:
+        value = load()
+    except ImportError as exc:
+        return type(exc), str(exc), exc.name, exc.path, getattr(exc, "name_from", None)
+    return "loaded", getattr(value, "__name__", value)
+
+
+def test_lazy_loader_matches_a_written_from_import(tmp_path, monkeypatch):
+    """The loader's result or error (type, text, name, path, name_from) is the statement's own."""
+    (tmp_path / "_control_probe_pkg").mkdir()
+    (tmp_path / "_control_probe_pkg" / "__init__.py").write_text("")
+    (tmp_path / "_control_probe_pkg" / "child.py").write_text("")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    bare = types.ModuleType("_control_probe_bare")
+
+    def reported_file(name):  # no stored __file__, but one is reported
+        if name == "__file__":
+            return "/reported/file.py"
+        raise AttributeError(name)
+
+    bare.__getattr__ = reported_file
+    monkeypatch.setitem(sys.modules, "_control_probe_bare", bare)
+
+    def child_not_loaded():
+        sys.modules.pop("_control_probe_pkg.child", None)
+        vars(sys.modules.get("_control_probe_pkg", types)).pop("child", None)
+
+    def child_blocked():
+        child_not_loaded()
+        sys.modules["_control_probe_pkg.child"] = None
+
+    def missing_name():
         from json import no_such_handler  # type: ignore[attr-defined]
         return no_such_handler
 
-    with pytest.raises(ImportError) as expected:
-        from_import()
-    with pytest.raises(ImportError) as actual:
-        control._lazy("json", "no_such_handler")()
-    assert type(actual.value) is type(expected.value)
-    assert str(actual.value) == str(expected.value)
-    for field in ("name", "path", "name_from"):
-        assert getattr(actual.value, field) == getattr(expected.value, field)
-    # A loaded submodule satisfies the import, as with `from package import submodule`.
-    import app.network.git
-    assert control._lazy("app.network", "git")() is app.network.git
+    def missing_module():
+        from app.no_such_control_module import handle  # type: ignore[import-not-found]
+        return handle
+
+    def bare_module():
+        from _control_probe_bare import handle  # type: ignore[import-not-found]
+        return handle
+
+    def package_child():
+        from _control_probe_pkg import child  # type: ignore[import-not-found]
+        return child
+
+    cases = [
+        (missing_name, "json", "no_such_handler", None),
+        (missing_module, "app.no_such_control_module", "handle", None),
+        (bare_module, "_control_probe_bare", "handle", None),
+        (package_child, "_control_probe_pkg", "child", child_not_loaded),
+        (package_child, "_control_probe_pkg", "child", child_blocked),
+    ]
+    try:
+        for written, module, name, setup in cases:
+            setup = setup or (lambda: None)
+            setup()
+            expected = _import_outcome(written)
+            setup()
+            assert _import_outcome(control._lazy(module, name)) == expected, (module, name, setup)
+    finally:
+        sys.modules.pop("_control_probe_pkg.child", None)
+        sys.modules.pop("_control_probe_pkg", None)
+    with pytest.raises(ValueError):
+        control._lazy("json; import os", "loads")
 
 
 def test_git_actions_resolve_through_the_package_attribute(monkeypatch):
