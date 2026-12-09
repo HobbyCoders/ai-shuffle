@@ -6,15 +6,14 @@ interpreter may already have imported unrelated ``app`` or ``fluid`` packages
 at startup (sitecustomize, .pth files). So nothing here is imported through
 those names: the engine files are loaded by path under a private package name,
 and its one fluid dependency, fluid/tools/child_env.py (standard library
-only), is loaded from the file this install ships. The engine's own sources
-get no bytecode written into the install tree; the standard library caches as
-for any script.
+only), is loaded from the file this install ships. Those files are compiled
+from source on every run, as the embedded copy was: no bytecode cache is read
+(a stale one would run code other than the file on disk) or written into the
+install tree. The standard library caches as for any script.
 """
 
 from __future__ import annotations
 
-import importlib.machinery
-import importlib.util
 import os
 import sys
 import types
@@ -32,20 +31,17 @@ CHILD_ENV_PATHS = (
     ("..", "opt", "fluid", "fluid", "tools", "child_env.py"),
 )
 _CHILD_ENV = "fluid.tools.child_env"
-
-
-class _NoBytecodeLoader(importlib.machinery.SourceFileLoader):
-    """Reads an existing cache but never writes one."""
-
-    def set_data(self, path, data, *, _mode=0o666):
-        pass
+_MISSING = object()
 
 
 def _load(name: str, path: str) -> types.ModuleType:
-    loader = _NoBytecodeLoader(name, path)
-    spec = importlib.util.spec_from_file_location(name, path, loader=loader)
-    module = sys.modules[name] = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
+    module = types.ModuleType(name)
+    module.__file__ = path
+    module.__package__ = _PACKAGE  # resolves the engine's relative imports
+    sys.modules[name] = module  # before executing it, as an import would
+    with open(path, "rb") as f:
+        code = compile(f.read(), path, "exec")
+    exec(code, module.__dict__)  # noqa: S102 -- runs the shim's own shipped source
     return module
 
 
@@ -68,13 +64,14 @@ def run() -> None:
         cli = _load(f"{_PACKAGE}.cli", os.path.join(_HERE, "__main__.py"))
     else:
         # `from fluid.tools.child_env import ...` takes the leaf from sys.modules
-        # without importing `fluid`; any module already there is put back after.
-        previous = sys.modules.get(_CHILD_ENV)
+        # without importing `fluid`; whatever entry was there, even None, is put
+        # back after.
+        previous = sys.modules.get(_CHILD_ENV, _MISSING)
         sys.modules[_CHILD_ENV] = _load(f"{_PACKAGE}.child_env", child_env)
         try:
             cli = _load(f"{_PACKAGE}.cli", os.path.join(_HERE, "__main__.py"))
         finally:
-            if previous is None:
+            if previous is _MISSING:
                 del sys.modules[_CHILD_ENV]
             else:
                 sys.modules[_CHILD_ENV] = previous

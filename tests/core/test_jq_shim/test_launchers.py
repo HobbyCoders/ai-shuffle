@@ -6,6 +6,7 @@ working directory and in a wiped environment. These tests run them end to end.
 
 import json
 import os
+import py_compile
 import shutil
 import subprocess
 import sys
@@ -168,6 +169,46 @@ def test_launcher_writes_no_shim_bytecode_but_caches_stdlib(tmp_path, python3_di
     written = [str(p.relative_to(prefix)) for p in prefix.rglob("*.pyc")]
     assert not [p for p in written if "jq_shim" in p or "child_env" in p], written
     assert any(Path(p).name.startswith("argparse.") for p in written), written
+
+
+@POSIX_ONLY
+@pytest.mark.parametrize("name", ["jq", "jq.bat"])
+def test_launcher_runs_source_not_a_stale_bytecode_cache(tmp_path, python3_dir, name):
+    # A cache whose timestamp and size still match the source but whose code does
+    # not: the launcher must run the source on disk, as the embedded copy did.
+    bin_dir = _copy_install(tmp_path / "install", "source")
+    source = bin_dir.parent / "__main__.py"
+    original, stat = source.read_bytes(), source.stat()
+    assert b'prog="jq"' in original
+    source.write_bytes(original.replace(b'prog="jq"', b'prog="XX"'))
+    os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    cache = source.parent / "__pycache__" / f"__main__.{sys.implementation.cache_tag}.pyc"
+    py_compile.compile(str(source), cfile=str(cache), doraise=True,
+                       invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)
+    source.write_bytes(original)
+    os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    env = _base_env(JQ_SHIM_NO_FALLBACK="1", PATH=os.pathsep.join([str(python3_dir), "/usr/bin", "/bin"]))
+    result = subprocess.run(_command(bin_dir / name) + ["--help"], cwd=tmp_path, env=env,
+                            capture_output=True, text=True, timeout=60, check=False)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith("usage: jq"), result.stdout
+
+
+@POSIX_ONLY
+@pytest.mark.parametrize("name", ["jq", "jq.bat"])
+def test_launcher_restores_a_none_child_env_entry(tmp_path, python3_dir, name):
+    # A startup hook may block `fluid.tools.child_env` with a None entry; the
+    # launcher's temporary entry must give way to that None, not to no entry.
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "sitecustomize.py").write_text(
+        'import atexit, sys\nk = "fluid.tools.child_env"\nsys.modules[k] = None\n'
+        "atexit.register(lambda: print(k in sys.modules, sys.modules.get(k, 0)))\n")
+    env = _base_env(PYTHONPATH=str(site), JQ_SHIM_NO_FALLBACK="1",
+                    PATH=os.pathsep.join([str(python3_dir), "/usr/bin", "/bin"]))
+    result = subprocess.run(_command(SHIM_DIR / "bin" / name) + ["-n", "1"], cwd=tmp_path, env=env,
+                            capture_output=True, text=True, timeout=60, check=False)
+    assert (result.returncode, result.stdout.split()) == (0, ["1", "True", "None"]), result.stderr
 
 
 @POSIX_ONLY
