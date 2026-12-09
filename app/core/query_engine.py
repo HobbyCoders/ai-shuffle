@@ -99,6 +99,7 @@ from app.core.memory_sync import (
     memory_leg_for_options, reconcile_memory, push_memory,
 )
 from app.core.query_background import (  # noqa: F401 — re-exports
+    apply_turn_context,
     start_background_query,
 )
 from app.core.query_session_lifecycle import (  # noqa: F401 — re-exports
@@ -1548,27 +1549,7 @@ async def _stream_query_turn(
         recorder = await plan_scope.enter_async_context(recorded_turn(
             session_id, prompt, profile_id, agent_content=agent_prompt,
         ))
-        prepare_completions = getattr(
-            state.adapter, "prepare_background_completions", None
-        )
-        if callable(prepare_completions):
-            prepared = prepare_completions(
-                getattr(options, "aih_background_task_completions", None)
-            )
-            if asyncio.iscoroutine(prepared):
-                await prepared
-        set_turn_source = getattr(state.adapter, "set_turn_source", None)
-        if callable(set_turn_source):
-            set_turn_source(getattr(options, "aih_turn_source", None))
-        set_person_entered = getattr(state.adapter, "set_turn_person_entered", None)
-        if callable(set_person_entered):
-            set_person_entered(getattr(options, "aih_turn_person_entered", None))
-        set_owner_receipt = getattr(state.adapter, "set_owner_receipt", None)
-        if callable(set_owner_receipt):
-            set_owner_receipt(getattr(options, "aih_owner_receipt", None))
-        set_emergency = getattr(state.adapter, "set_emergency_compaction", None)
-        if callable(set_emergency):
-            set_emergency(bool(getattr(options, "aih_emergency_compaction", False)))
+        await apply_turn_context(state.adapter, options)
         from app.db import query_recovery
         query_receipt = {"id": "turn-" + uuid.uuid4().hex}
         await run_sync(
@@ -3197,27 +3178,7 @@ async def _stream_to_websocket_turn(
             prompt = _resolve_note_references_for(prompt, api_user_id)
 
         _query_send_start = time.monotonic()
-        prepare_completions = getattr(
-            state.adapter, "prepare_background_completions", None
-        )
-        if callable(prepare_completions):
-            prepared = prepare_completions(
-                getattr(options, "aih_background_task_completions", None)
-            )
-            if asyncio.iscoroutine(prepared):
-                await prepared
-        set_turn_source = getattr(state.adapter, "set_turn_source", None)
-        if callable(set_turn_source):
-            set_turn_source(getattr(options, "aih_turn_source", None))
-        set_person_entered = getattr(state.adapter, "set_turn_person_entered", None)
-        if callable(set_person_entered):
-            set_person_entered(getattr(options, "aih_turn_person_entered", None))
-        set_owner_receipt = getattr(state.adapter, "set_owner_receipt", None)
-        if callable(set_owner_receipt):
-            set_owner_receipt(getattr(options, "aih_owner_receipt", None))
-        set_emergency = getattr(state.adapter, "set_emergency_compaction", None)
-        if callable(set_emergency):
-            set_emergency(bool(getattr(options, "aih_emergency_compaction", False)))
+        await apply_turn_context(state.adapter, options)
         # Serialize with the owner's live setter, and reconcile after every
         # setup await (checkout, option build, model switch and connect). The
         # read and comparison have no intervening await; a failed setter goes

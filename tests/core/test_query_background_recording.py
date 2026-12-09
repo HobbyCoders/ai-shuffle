@@ -16,6 +16,7 @@ end-of-turn side effects extracted from ``live_session_store.end_streaming``.
 
 import asyncio
 from contextlib import ExitStack
+from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
@@ -535,3 +536,67 @@ async def test_persist_turn_end_state_pushes_marker_after_write(kind, api_user_i
         updates={"parked_task_kind": kind},
         still_current=ANY,
     )
+
+
+# ─── apply_turn_context (shared by the three query lanes) ──────────────────
+
+
+class _TurnContextAdapter:
+    def __init__(self, calls, *, async_prepare=False):
+        self._calls = calls
+        self._async_prepare = async_prepare
+
+    def prepare_background_completions(self, completions):
+        if self._async_prepare:
+            async def _prepare():
+                self._calls.append(("prepare_background_completions", completions))
+            return _prepare()
+        self._calls.append(("prepare_background_completions", completions))
+
+    def set_turn_source(self, source):
+        self._calls.append(("set_turn_source", source))
+
+    def set_turn_person_entered(self, entered):
+        self._calls.append(("set_turn_person_entered", entered))
+
+    def set_owner_receipt(self, receipt):
+        self._calls.append(("set_owner_receipt", receipt))
+
+    def set_emergency_compaction(self, emergency):
+        self._calls.append(("set_emergency_compaction", emergency))
+
+
+_TURN_CONTEXT_OPTIONS = SimpleNamespace(
+    aih_background_task_completions=[{"task_id": "t1"}],
+    aih_turn_source="wakeup",
+    aih_turn_person_entered=True,
+    aih_owner_receipt={"id": "r1"},
+    aih_emergency_compaction=1,
+)
+
+
+@pytest.mark.parametrize("async_prepare", [False, True])
+async def test_apply_turn_context_hands_every_value_over_in_order(async_prepare):
+    calls = []
+    await qb.apply_turn_context(
+        _TurnContextAdapter(calls, async_prepare=async_prepare), _TURN_CONTEXT_OPTIONS)
+    assert calls == [
+        ("prepare_background_completions", [{"task_id": "t1"}]),
+        ("set_turn_source", "wakeup"),
+        ("set_turn_person_entered", True),
+        ("set_owner_receipt", {"id": "r1"}),
+        ("set_emergency_compaction", True),
+    ]
+
+
+async def test_apply_turn_context_skips_missing_setters_and_options():
+    calls = []
+    adapter = _TurnContextAdapter(calls)
+    adapter.set_owner_receipt = None  # an adapter without this setter
+    await qb.apply_turn_context(adapter, SimpleNamespace())
+    assert calls == [
+        ("prepare_background_completions", None),
+        ("set_turn_source", None),
+        ("set_turn_person_entered", None),
+        ("set_emergency_compaction", False),
+    ]

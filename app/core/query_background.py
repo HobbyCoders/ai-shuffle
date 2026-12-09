@@ -59,6 +59,30 @@ logger = logging.getLogger(__name__)
 _pending_background_tasks: Dict[str, asyncio.Task] = {}
 
 
+async def apply_turn_context(adapter, options) -> None:
+    """Hand the per-turn ``aih_*`` option values to the adapter before
+    ``send_query``. An adapter that lacks a setter simply skips it."""
+    prepare_completions = getattr(adapter, "prepare_background_completions", None)
+    if callable(prepare_completions):
+        prepared = prepare_completions(
+            getattr(options, "aih_background_task_completions", None)
+        )
+        if asyncio.iscoroutine(prepared):
+            await prepared
+    set_turn_source = getattr(adapter, "set_turn_source", None)
+    if callable(set_turn_source):
+        set_turn_source(getattr(options, "aih_turn_source", None))
+    set_person_entered = getattr(adapter, "set_turn_person_entered", None)
+    if callable(set_person_entered):
+        set_person_entered(getattr(options, "aih_turn_person_entered", None))
+    set_owner_receipt = getattr(adapter, "set_owner_receipt", None)
+    if callable(set_owner_receipt):
+        set_owner_receipt(getattr(options, "aih_owner_receipt", None))
+    set_emergency = getattr(adapter, "set_emergency_compaction", None)
+    if callable(set_emergency):
+        set_emergency(bool(getattr(options, "aih_emergency_compaction", False)))
+
+
 def _store_background_task(session_id: str):
     """Store pending background task reference on the pool state entry.
 
@@ -435,27 +459,7 @@ async def _run_background_query_impl(
         raise
 
     try:
-        prepare_completions = getattr(
-            state.adapter, "prepare_background_completions", None
-        )
-        if callable(prepare_completions):
-            prepared = prepare_completions(
-                getattr(options, "aih_background_task_completions", None)
-            )
-            if asyncio.iscoroutine(prepared):
-                await prepared
-        set_turn_source = getattr(state.adapter, "set_turn_source", None)
-        if callable(set_turn_source):
-            set_turn_source(getattr(options, "aih_turn_source", None))
-        set_person_entered = getattr(state.adapter, "set_turn_person_entered", None)
-        if callable(set_person_entered):
-            set_person_entered(getattr(options, "aih_turn_person_entered", None))
-        set_owner_receipt = getattr(state.adapter, "set_owner_receipt", None)
-        if callable(set_owner_receipt):
-            set_owner_receipt(getattr(options, "aih_owner_receipt", None))
-        set_emergency = getattr(state.adapter, "set_emergency_compaction", None)
-        if callable(set_emergency):
-            set_emergency(bool(getattr(options, "aih_emergency_compaction", False)))
+        await apply_turn_context(state.adapter, options)
         await state.adapter.send_query(prompt if agent_prompt is None else agent_prompt)
 
         async for message in state.adapter.receive_events():
