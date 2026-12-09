@@ -270,7 +270,15 @@ def assert_allowed(
         # Only in its own dedicated session, on the ``work`` route: refused
         # before the legacy live or action route could write a turn into the
         # creator's chat, and on the executor's cross-worker authorize call.
-        if event.get("route") != ACTION_WORK or event["session_id"] != work_session_id(event["id"]):
+        # The session must carry the local marker the engine's creation path
+        # writes for this watch and event; its id alone is never enough.
+        marker = (
+            store.work_session_marker(event["session_id"])
+            if event.get("route") == ACTION_WORK
+            and event["session_id"] == work_session_id(event["id"])
+            else None
+        )
+        if not marker or (marker["watch_id"], marker["event_id"]) != (watch["id"], event["id"]):
             raise ValueError("Work runs run only in their own work session")
     if session_id and event["session_id"] != session_id:
         raise ValueError("Watch session does not match")

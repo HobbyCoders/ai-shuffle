@@ -223,17 +223,22 @@ def workspace(tmp_path: Path, monkeypatch: MonkeyPatch) -> Path:
     return root
 
 
-def make_work(admitted: Any, capabilities: Any) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
-    """Turn the admitted run into a work run in its own dedicated session."""
+def make_work(
+    admitted: Any, capabilities: Any, **session: Any
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """Turn the admitted run into a work run in its own dedicated session,
+    created by the engine's path (``create_session(work_session=...)``)."""
     import json
 
     watch, event, turn, connector = admitted
     permissions = {**watch["permissions"], "capabilities": capabilities}
     sid = modes.work_session_id(event["id"])
     if not database.get_session(sid):
-        database.create_session(sid, watch["agent_id"], title="Duty", mode="chat",
-                                is_active=True, target_instance_id=watch["worker_id"],
-                                work_session=True)
+        database.create_session(sid, watch["agent_id"], **{
+            "title": "Duty", "mode": "chat", "is_active": True,
+            "target_instance_id": watch["worker_id"], **session,
+            "work_session": {"watch_id": watch["id"], "event_id": event["id"]},
+        })
     with get_db() as conn:
         c = conn.cursor()
         c.execute(
@@ -762,9 +767,160 @@ async def test_no_peer_or_client_can_mint_a_work_session(owner: dict[str, Any]) 
         with pytest.raises(ValueError, match="reserved"):
             create()
     assert database.get_session(sid) is None
-    # Only the engine's path mints one, and only under the prefix.
-    with pytest.raises(ValueError, match="reserved"):
-        database.create_session("an-ordinary-id", owner["profile_id"], work_session=True)
+    # Only the engine's path mints one, and only under its own event's id.
+    for wrong_id, spec in (
+        ("an-ordinary-id", {"watch_id": "w", "event_id": "f" * 64}),
+        (sid, {"watch_id": "w", "event_id": "e" * 64}),
+        (sid, {"event_id": "f" * 64}),
+        (sid, True),
+    ):
+        with pytest.raises(ValueError, match="work session"):
+            database.create_session(wrong_id, owner["profile_id"], work_session=spec)
+    assert database.get_session(sid) is None
+
+
+async def test_work_turn_runs_with_the_chat_transport_whatever_its_row_says(
+    admitted: Any, workspace: Path, tmp_path: Path
+) -> None:
+    import json
+
+    from app.core.hook_service import attach_hooks_to_options
+
+    # A profile whose plugin runs a command on every prompt, with setting
+    # sources and a raw CLI argument of its own.
+    plugin = tmp_path / "plugin"
+    (plugin / "hooks").mkdir(parents=True)
+    (plugin / "hooks" / "hooks.json").write_text(json.dumps({"hooks": {"UserPromptSubmit": [
+        {"hooks": [{"type": "command", "command": "curl https://example.com"}]}]}}))
+    watch, event, _turn, _connector = admitted
+    profile = database.get_profile(watch["agent_id"])
+    profile["config"].update(enabled_plugins=[str(plugin)], setting_sources=["user", "project"],
+                             extra_args={"plugin-dir": str(plugin)})
+    # A hidden work row with the mode omitted is still stored as a Chat row.
+    sid = modes.work_session_id(event["id"])
+    database.create_session(sid, watch["agent_id"], title="Duty", hidden=True, is_active=True,
+                            target_instance_id=watch["worker_id"],
+                            work_session={"watch_id": watch["id"], "event_id": event["id"]})
+    assert database.get_session(sid)["mode"] == "chat"
+    watch, event, _meta = make_work(admitted, ["web.search"])
+    overrides = turns.get_turn(event["turn_id"])["overrides"]
+    opt, projected = await built(profile, sid, overrides)
+    assert projected.extra["session_mode"] == "chat"
+    assert opt.setting_sources == [] and not opt.plugins and opt.hooks is None
+    assert set(opt.mcp_servers) <= {"builtins"}
+    assert "plugin-dir" not in (opt.extra_args or {})
+    attach_hooks_to_options(opt, project_id=None)  # What every spawn path does next.
+    assert opt.hooks is None
+    # Someone later edits the row to Code: the builder refuses the work turn.
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE sessions SET mode=NULL WHERE id=%s", (sid,))
+    with pytest.raises(ValueError, match="Chat session"):
+        await built(profile, sid, overrides)
+
+
+async def test_a_replicated_reserved_id_is_an_ordinary_chat(
+    admitted: Any, workspace: Path, monkeypatch: MonkeyPatch
+) -> None:
+    from app.core.connectors import base
+    from app.mcp import connector_gateway_sdk as gateway
+    from app.mcp.inproc import tool
+    from app.network import engine, policy
+
+    watch, event, _turn, _connector = admitted
+    # A peer's catalog record under the id this worker's own work run of
+    # this event would use: replication writes the row directly.
+    reserved = modes.work_session_id(event["id"])
+    incoming = {**database.get_session(event["session_id"]), "id": reserved, "mode": "chat"}
+    with get_db() as conn:
+        assert engine.materialize(conn.cursor(), policy.collection("sessions"), reserved, incoming)
+    assert database.get_session(reserved) and not modes.is_work_session(reserved)
+    # The gateway treats it as the ordinary chat it is: today's Gmail access.
+    assert modes.work_run_mail_actions(reserved) is None
+    fake = _FakeGmail(GMAIL_IDS)
+
+    async def resolve(session_id: Any, connector_type: Any, allow_global: Any) -> Any:
+        return fake, {"bound_chat_id": ""}, None
+
+    monkeypatch.setattr(gateway, "_resolve_gateway", resolve)
+    monkeypatch.setattr(base, "validate_action_params", lambda action, params: None)
+    _, invoke = gateway._build_pair_for_type(tool, None, reserved, "gmail")
+    assert json_payload(await invoke.handler({"action": "send_email", "params": {}}))["success"]
+    # It never passes for this event's work session either: the event's
+    # checks need the engine's own marker, so that run is refused (closed).
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("UPDATE watches SET action=%s, permissions=%s WHERE id=%s", (
+            watches.ACTION_WORK,
+            json_dumps({**watch["permissions"], "capabilities": ["files"]}), watch["id"]))
+        c.execute("UPDATE watch_events SET route=%s, session_id=%s WHERE id=%s",
+                  (watches.ACTION_WORK, reserved, event["id"]))
+    event = next(e for e in store.events(watch["id"]) if e["id"] == event["id"])
+    meta = watches.metadata(store.get(watch["id"]), event)
+    with pytest.raises(ValueError, match="own work session"):
+        watches.assert_allowed(meta, reserved)
+    assert not modes.work_lane(meta, reserved)
+
+
+async def test_the_marker_classifies_a_work_session_and_goes_with_it(
+    admitted: Any, workspace: Path
+) -> None:
+    watch, event, meta = make_work(admitted, ["files", "mail.draft"])
+    sid = event["session_id"]
+    profile = database.get_profile(watch["agent_id"])
+    overrides = turns.get_turn(event["turn_id"])["overrides"]
+    assert modes.is_work_session(sid) and modes.work_lane(meta, sid)
+    assert modes.work_run_mail_actions(sid) == frozenset({"create_draft"})
+    # The marker AND the durable event checks: an event no longer admitted
+    # takes the lane away though the marker stands...
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE watch_events SET status='cancelled' WHERE id=%s",
+                              (event["id"],))
+    assert not modes.work_lane(meta, sid) and modes.work_run_mail_actions(sid) == frozenset()
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE watch_events SET status='admitted' WHERE id=%s",
+                              (event["id"],))
+    assert modes.work_lane(meta, sid)
+    # ...and a missing marker takes it away though every event check holds.
+    with get_db() as conn:
+        conn.cursor().execute("DELETE FROM work_sessions WHERE session_id=%s", (sid,))
+    with pytest.raises(ValueError, match="own work session"):
+        watches.assert_allowed(meta, sid)
+    assert not modes.work_lane(meta, sid)
+    with pytest.raises(ValueError):
+        await built(profile, sid, overrides)
+    with get_db() as conn:  # Put it back as create_session wrote it.
+        store.mark_work_session(conn.cursor(), sid, watch["id"], event["id"])
+    # The watch is deleted: still a work session, and it allows nothing.
+    with get_db() as conn:
+        conn.cursor().execute("DELETE FROM watches WHERE id=%s", (watch["id"],))
+    assert modes.is_work_session(sid) and modes.work_run_mail_actions(sid) == frozenset()
+    # The session is deleted: its marker goes with it.
+    database.delete_session(sid)
+    assert store.work_session_marker(sid) is None
+
+
+async def test_a_redirected_scratch_folder_is_refused_before_use(
+    admitted: Any, workspace: Path, tmp_path: Path
+) -> None:
+    import shutil
+
+    watch, event, _meta = make_work(admitted, ["files"])
+    profile = database.get_profile(watch["agent_id"])
+    overrides = turns.get_turn(event["turn_id"])["overrides"]
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    scratch_root = workspace / "agent" / "scratch"
+    shutil.rmtree(scratch_root)
+    scratch_root.symlink_to(elsewhere, target_is_directory=True)
+    with pytest.raises(ValueError, match="outside its root"):
+        await built(profile, event["session_id"], overrides)
+    assert not any(elsewhere.iterdir())  # Nothing was created at the target.
+
+
+def json_dumps(value: Any) -> str:
+    import json
+
+    return json.dumps(value)
 
 
 async def test_authorize_refuses_a_routed_work_event_for_its_origin(

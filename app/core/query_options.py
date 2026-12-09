@@ -352,8 +352,10 @@ from app.core.session_modes import (
     owner_chat_cwd,
     owner_workspace_chat,
     permission_mode_for_session_mode,
+    prepare_work_scratch,
     runs_in_owner_chat_folder,
     runtime_session_mode,
+    session_mode_of,
     turn_caller,
     turn_tool_surface,
 )
@@ -1322,13 +1324,32 @@ def build_options_from_profile(
         except Exception:  # noqa: BLE001 — a lookup failure falls back to config
             _binding_row = None
     session_mode = runtime_session_mode(_binding_row, caller=turn_caller_value)
+    work_meta = overrides.get("_assistant_proactive")
+    work_turn = is_work_run(work_meta)
+    if work_turn:
+        # A background work run (a ``work`` duty). Its provenance must hold
+        # against the durable rows (the local work-session marker included)
+        # before anything is built, or the turn gets nothing (this raises).
+        # Its session row must be stored as a Chat session, and the Chat
+        # transport applies whatever the stored mode resolves to: no setting
+        # sources, plugins, hooks, profile CLI arguments or extra MCP servers.
+        from app.core.owner_services import assert_proactive_allowed
+
+        if not session_id:
+            raise ValueError("A work run needs its session")
+        assert_proactive_allowed(work_meta, session_id)
+        if session_mode_of(_binding_row) != "chat":
+            raise ValueError("A work run's session must be a Chat session")
+        session_mode = "chat"
     from app.core.session_orchestration import is_owner_session
     # A no-project chat that keeps the ceiling but is the owner's (a preview
     # cookie's or a watch investigation's): read-only coordination tools.
     # Owner top-level authority, read once: WorkingRecord is registered only
     # where it can run (it refuses children, workers and API-key sessions).
     owner_session = is_owner_session(_binding_row)
-    owner_coordinator = session_mode == "chat" and owner_session
+    # Never for a work run: it coordinates nothing, asks the owner nothing
+    # and gets no app-config server or working record.
+    owner_coordinator = session_mode == "chat" and owner_session and not work_turn
     # The owner's own no-project chat: a normal (code-lane) session (#641)
     # that still carries its working record, as a coordinator does.
     owner_chat = session_mode == "code" and owner_workspace_chat(
@@ -1355,20 +1376,13 @@ def build_options_from_profile(
         # other path falls through to the callback that denies it.
         working_dir = str(ensure_chat_uploads_dir())
         working_dir_source = "chat uploads"
-    if is_work_run(overrides.get("_assistant_proactive")):
-        # A background work run (a ``work`` duty): its provenance must hold
-        # against the durable rows before anything is built, or the turn gets
-        # nothing (this raises). It then runs in its own lane and in its own
+    if work_turn:
+        # The validated work run (above) runs in its own lane and in its own
         # scratch folder: the only files it may touch, so the delegated CLI's
         # in-cwd shortcuts land on exactly those (every call is still fenced).
-        from app.core.owner_services import assert_proactive_allowed
-
-        work_meta = overrides["_assistant_proactive"]
-        assert_proactive_allowed(work_meta, session_id)
-        if not session_id:
-            raise ValueError("A work run needs its session")
-        Path(work_meta["scratch_dir"]).mkdir(parents=True, exist_ok=True)
-        working_dir = str(work_meta["scratch_dir"])
+        # A scratch folder redirected by a symlink or junction is refused
+        # before it is created or used.
+        working_dir = str(prepare_work_scratch(work_meta.get("scratch_dir")))
         working_dir_source = "work scratch"
 
     # Fail fast when the resolved cwd doesn't exist: an invalid cwd otherwise
@@ -2192,9 +2206,19 @@ def build_options_from_profile(
 
     if session_mode == "chat":
         # Do not spawn project/user MCP processes just to hide their tools.
+        # A work run keeps only the app's own server: every tool its ceiling
+        # can grant beyond the built-ins (the Gmail pair, the session and
+        # usage readers) rides it.
+        kept = ({"builtins"} if work_turn
+                else {"builtins", "chat-access", "app-config"} if owner_coordinator
+                else {"builtins", "chat-access"})
         mcp_servers_dict = {name: server for name, server in mcp_servers_dict.items()
-                            if name in ({"builtins", "chat-access", "app-config"} if owner_coordinator
-                                        else {"builtins", "chat-access"})}
+                            if name in kept}
+    if work_turn:
+        # No hooks of any kind (the caller's, a profile plugin's, the app's
+        # DB hooks: attach_hooks_to_options skips a work run too) and none of
+        # the profile's raw CLI arguments.
+        hooks = None
     _build_phase("mcp_servers")
 
     # Build options with all AgentOptions fields
@@ -2231,7 +2255,8 @@ def build_options_from_profile(
         # Environment and arguments - inject AI tool credentials if enabled
         # Pass api_user_id for policy-based credential resolution
         env=full_env,
-        extra_args=_build_extra_args(config.get("extra_args") or {}, hooks, detect_deployment_mode()),
+        extra_args=_build_extra_args(
+            {} if work_turn else config.get("extra_args") or {}, hooks, detect_deployment_mode()),
 
         # User identification
         user=config.get("user"),

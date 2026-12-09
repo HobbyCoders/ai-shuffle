@@ -2051,12 +2051,17 @@ async def _stream_to_websocket_turn(
     if _runtime is not None:
         _runtime.caller_gated_lane = session_mode == "code" and not (
             (session or {}).get("project_id") or (session or {}).get("project_v2_id"))
-    from app.core.session_modes import lane_tool_access
+    from app.core.session_modes import is_work_run, lane_tool_access
     assistant_proactive = (overrides or {}).get("_assistant_proactive")
-    # Off the event loop: a work turn's lane reads the durable rows.
-    _tool_access = await async_database.run_sync(
-        lambda: lane_tool_access(config, session_mode, owner_session=owner_coordinator,
-                                 proactive=assistant_proactive, session_id=session_id))
+
+    def _lane_access():
+        return lane_tool_access(config, session_mode, owner_session=owner_coordinator,
+                                proactive=assistant_proactive, session_id=session_id)
+
+    # Only a work turn's lane reads the durable rows: that one goes off the
+    # event loop, every other turn keeps the direct call.
+    _tool_access = (await async_database.run_sync(_lane_access)
+                    if is_work_run(assistant_proactive) else _lane_access())
     allowed_tools = list(_tool_access.allowed or [])
     disallowed_tools = list(_tool_access.disallowed or [])
 

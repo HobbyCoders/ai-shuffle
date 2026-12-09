@@ -1121,6 +1121,27 @@ def work_scratch_dir(duty_id: str) -> Path:
     return settings.effective_workspace_dir.resolve() / "agent" / "scratch" / duty_id
 
 
+def prepare_work_scratch(scratch_dir: Any) -> Path:
+    """Create a work run's scratch folder and return it, refusing any redirection.
+
+    The folder must be its own resolution, before and after it is created: a
+    symlink (or, on Windows, a junction) anywhere under the workspace root,
+    ``agent``, ``scratch`` or the duty folder itself, would put the run's
+    folder and working directory somewhere the per-call file check then
+    refuses. Raises ``ValueError``; nothing is created through a redirected
+    parent, and a redirected folder is never used as the working directory.
+    """
+    if not isinstance(scratch_dir, (str, Path)) or not str(scratch_dir):
+        raise ValueError("A work run needs its scratch folder")
+    folder = Path(scratch_dir)
+    if not folder.is_absolute() or folder.resolve() != folder:
+        raise ValueError("The work scratch folder resolves outside its root")
+    folder.mkdir(parents=True, exist_ok=True)
+    if folder.resolve(strict=True) != folder or not folder.is_dir():
+        raise ValueError("The work scratch folder resolves outside its root")
+    return folder
+
+
 def _work_tool_leaf(name: Any) -> str:
     """A tool name without the bundled bridge's and the app server's prefixes.
 
@@ -1300,9 +1321,31 @@ def work_session_id(event_id: str) -> str:
     return WORK_SESSION_PREFIX + str(event_id)
 
 
-def is_work_session(session_id: Any) -> bool:
-    """Whether ``session_id`` names a dedicated work-run session, by its id alone."""
+def reserved_work_session_id(session_id: Any) -> bool:
+    """Whether ``session_id`` is under :data:`WORK_SESSION_PREFIX`.
+
+    A naming convention only, used by the admission refusals (no client or
+    peer may supply such an id). It classifies nothing: a row with such an id
+    that arrived any other way (catalog replication, a restore of a peer's
+    data) is an ordinary chat. :func:`is_work_session` decides.
+    """
     return isinstance(session_id, str) and session_id.startswith(WORK_SESSION_PREFIX)
+
+
+def is_work_session(session_id: Any) -> bool:
+    """Whether ``session_id`` is a dedicated work-run session on this worker.
+
+    Decided by the durable LOCAL marker (``work_sessions``) that only the run
+    engine's creation path writes (``create_session(work_session=...)``), in
+    the same transaction as the row. Never synced or replicated, and removed
+    with its session. The id prefix is required too, but never enough.
+    Database errors propagate; callers refuse on them.
+    """
+    if not reserved_work_session_id(session_id):
+        return False
+    from app.db.watches import work_session_marker
+
+    return work_session_marker(session_id) is not None
 
 
 def work_run_for_session(
@@ -1346,8 +1389,9 @@ def work_run_mail_actions(session_id: Optional[str]) -> Optional[frozenset]:
     """The Gmail action ids ``session_id`` may invoke as a work run, or None
     for a session that is not running one (ordinary Gmail access).
 
-    A dedicated work session (:func:`is_work_session`) is a work session for
-    good, whatever its turns say. Any other session counts as one only while
+    A dedicated work session (:func:`is_work_session`: the local marker, not
+    the id) is a work session for good, whatever its turns say, even after
+    its watch is deleted. Any other session counts as one only while
     a turn carrying work provenance is still open in it: no route writes such
     a turn there (``watches.assert_allowed`` refuses it), and a stray one must
     not change the chat's Gmail access once it has ended.
@@ -1357,7 +1401,10 @@ def work_run_mail_actions(session_id: Optional[str]) -> Optional[frozenset]:
     ``watches.assert_allowed``); stale or unreadable provenance allows no
     action at all, never ordinary access.
     """
-    dedicated = is_work_session(session_id)
+    try:
+        dedicated = is_work_session(session_id)
+    except Exception:  # noqa: BLE001 — an unreadable marker allows nothing
+        return frozenset()
     meta = work_run_for_session(session_id, active_only=not dedicated)
     if meta is None:
         return frozenset() if dedicated else None
