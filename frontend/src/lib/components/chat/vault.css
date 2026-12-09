@@ -152,8 +152,6 @@
 
 .pa-note svg { flex-shrink: 0; width: 0.875rem; height: 0.875rem; margin-top: 0.05rem; }
 .pa-note > span, .pa-saved-detail { min-width: 0; overflow-wrap: anywhere; }
-.pa-saved-detail { display: grid; gap: 0.25rem; }
-.pa-saved-detail strong { font-family: var(--card-font-mono); font-size: 0.75rem; font-weight: 500; }
 .pa-fingerprint { min-width: 0; }
 .pa-fingerprint summary { cursor: pointer; font-size: 0.75rem; }
 .pa-fingerprint code { display: block; margin-top: 0.375rem; font-size: 0.75rem; overflow-wrap: anywhere; }
@@ -313,23 +311,10 @@
 .pa-small-btn:disabled { opacity: 0.5; cursor: default; }
 .pa-small-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 
-.pa-summary {
-	display: flex;
-	align-items: center;
-	gap: 0.75rem;
-	padding: 0.625rem 1rem;
-	cursor: pointer;
-	list-style: none;
-	font-size: 0.8125rem;
-	font-weight: 500;
-}
-
-.pa-summary::-webkit-details-marker { display: none; }
 .pa-summary .pa-icon { width: 1.75rem; height: 1.75rem; border-radius: 0.5rem; }
 .pa-summary .pa-icon svg { width: 0.875rem; height: 0.875rem; }
 .pa-summary .chev { margin-left: auto; width: 0.875rem; height: 0.875rem; color: var(--muted-foreground); transition: transform 0.2s ease; }
 details[open] > .pa-summary .chev { transform: rotate(90deg); }
-.pa-summary-lead { flex: 1; min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 0.375rem 0.5rem; }
 
 /* Keep the private forms readable without inheriting the large deck-card
    spacing. Scoped to these two components, not the shared card system. */

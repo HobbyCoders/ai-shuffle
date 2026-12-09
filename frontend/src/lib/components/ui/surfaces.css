@@ -36,10 +36,6 @@
 .ui-input { width: 100%; min-width: 0; min-height: 32px; padding: 6px 10px; border: 1px solid var(--field-border); border-radius: var(--radius); background: var(--field-bg); color: var(--foreground); font: inherit; font-size: 13px; }
 .ui-input:focus { border-color: var(--field-border-focus); outline: 2px solid var(--ring); outline-offset: 2px; }
 .ui-input:disabled { opacity: .5; }
-.ui-choice { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 6px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: transparent; color: var(--muted-foreground); font: inherit; cursor: pointer; }
-.ui-choice:hover:not(:disabled) { background: var(--hover-overlay); color: var(--foreground); }
-.ui-choice[aria-pressed='true'], .ui-choice[aria-checked='true'] { background: var(--row-selected); color: var(--foreground); }
-.ui-choice:disabled { opacity: .5; cursor: not-allowed; }
 .ui-onboarding { min-height: 100dvh; display: grid; place-items: center; padding: 24px; background: var(--background); }
 .ui-onboarding-card { width: min(100%, 520px); padding: 32px; background: var(--popover); border-radius: calc(var(--radius) + 8px); box-shadow: var(--ui-dialog-shadow); }
 .ui-onboarding-card h1 { margin: 0 0 8px; font-size: 24px; font-weight: 600; line-height: 1.25; }
