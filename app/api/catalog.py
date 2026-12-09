@@ -18,7 +18,7 @@ from app.core import fal_credential
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/v1/catalog", tags=["Model Catalog"])
+router = APIRouter(prefix="/api/v1/catalog", tags=["Model Catalog"], dependencies=[Depends(require_auth)])
 
 
 @router.get("/models")
@@ -27,7 +27,6 @@ async def list_models(
     category: Optional[str] = Query(None, description="Filter by fal.ai category (e.g., text-to-image)"),
     tool_type: Optional[str] = Query(None, description="Filter by tool type (e.g., image_generation)"),
     output_type: Optional[str] = Query(None, description="Filter by output type (image, video, 3d, audio)"),
-    _: str = Depends(require_auth),
 ):
     """
     List all available fal.ai models with optional search and filtering.
@@ -60,7 +59,6 @@ async def list_models(
 async def get_model_schema(
     endpoint_id: str = Query(..., description="fal.ai endpoint ID to fetch the input schema for"),
     refresh: bool = Query(False, description="Bypass the schema cache and re-fetch"),
-    _: str = Depends(require_auth),
 ):
     """Return the normalized OpenAPI input schema for a model.
 
@@ -77,7 +75,6 @@ async def get_model_schema(
 
 @router.get("/categories")
 async def list_categories(
-    _: str = Depends(require_auth),
 ):
     """List all available model categories with counts."""
     return {
@@ -88,7 +85,6 @@ async def list_categories(
 
 @router.post("/refresh")
 async def refresh_catalog(
-    _: str = Depends(require_auth),
 ):
     """Force refresh the model catalog from fal.ai.
 
