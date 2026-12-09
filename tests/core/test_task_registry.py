@@ -642,17 +642,32 @@ class TestTaskListTool:
         assert payload["running_count"] == 1
         ids = {t["id"] for t in payload["tasks"]}
         assert ids == {"t1", "t2"}
-        # Each task uses the camelCase wire shape.
+        # Each task uses the camelCase wire shape, minus null fields and the
+        # UI-only toolUseId (the /live response keeps both).
         sample = payload["tasks"][0]
         assert set(sample.keys()) == {
-            "id", "subject", "status", "kind", "summary", "startedAt",
-            "updatedAt", "toolUseId",
+            "id", "subject", "status", "kind", "startedAt", "updatedAt",
         }
 
         # include_finished=False -> only running tasks.
         payload2 = _parse_envelope(await handler({"include_finished": False}))
         assert payload2["running_count"] == 1
         assert [t["id"] for t in payload2["tasks"]] == ["t1"]
+
+        task_registry.reset_all()
+
+    @pytest.mark.asyncio
+    async def test_a_set_summary_still_comes_back(self):
+        task_registry.reset_all()
+        task_registry.start_task(
+            "sess", "t1", "agent", "live one",
+            summary="indexing the repo", tool_use_id="toolu_1",
+        )
+
+        handler = _build_task_list_handler(session_id="sess")
+        (row,) = _parse_envelope(await handler({}))["tasks"]
+        assert row["summary"] == "indexing the repo"
+        assert "toolUseId" not in row
 
         task_registry.reset_all()
 
