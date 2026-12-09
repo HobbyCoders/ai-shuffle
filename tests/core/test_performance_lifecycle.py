@@ -1,7 +1,7 @@
 import asyncio
 import re
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -39,7 +39,6 @@ async def test_expired_access_does_not_create_refresh_feedback(monkeypatch):
     broker = vault_access.Broker()
     grant = vault_access.Grant(id="expired", session_id="session-7", owner=owner, label="fixture", kind="folder", target="fixture", expires_at=0)
     broker.grants[grant.id] = grant
-    from unittest.mock import Mock
     notify = Mock()
     monkeypatch.setattr(broker, "_notify", notify)
     for _ in range(10):

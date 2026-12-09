@@ -19,9 +19,12 @@ from app.core.provider.events import (
     RateLimitEvent,
     RateLimitInfo,
     ResultMessage,
+    ServerToolResultBlock,
+    ServerToolUseBlock,
     StreamEvent,
     SystemMessage,
     TextBlock,
+    ToolResultBlock,
     UserMessage,
 )
 from app.core.query_options import WorktreeUnavailableError
@@ -792,12 +795,6 @@ async def test_usage_is_settled_from_the_last_main_lane_call(tmp_path):
 
 
 async def test_server_tools_and_screenshots_reach_the_right_lane(tmp_path):
-    from app.core.provider.events import (
-        ServerToolResultBlock,
-        ServerToolUseBlock,
-        ToolResultBlock,
-    )
-
     png = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "QUJD"}}
     with ExitStack() as stack:
         adapter = fresh_adapter([

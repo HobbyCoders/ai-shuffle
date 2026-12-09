@@ -21,6 +21,10 @@ from unittest.mock import ANY, Mock
 import pytest
 
 from app.core.provider.fluid_transcript import fork_fluid_session, get_fluid_checkpoints, is_fluid_session, load_fluid_path, fluid_live_messages, fluid_transcript_entries, rewind_fluid_session
+from app.core.provider.fluid_transcript import (
+    _as_dict, _event_rows, _splice_compaction_cards, build_cli_transcript_entries, cli_prompts_cover,
+    cli_transcript_prompt_tail, get_cli_session_id, reseed_delegated_cli_session,
+)
 from tests.helpers import fluid_message
 from tests.shared_fixtures import reset_backfill_memo  # noqa: F401 (autouse fixture)
 
@@ -90,7 +94,6 @@ def _seed(session_id="ses_fixture"):
 @pytest.mark.parametrize("anchor", ["u2", None, "missing", ["malformed"]])
 @pytest.mark.parametrize("card_stamp", [1000.0, 2000.0])
 def test_splice_compaction_uses_node_anchor_then_legacy_tie_fallback(mock_db, anchor, card_stamp):
-    from app.core.provider.fluid_transcript import _splice_compaction_cards
     from app.db import database, session_events
 
     database.create_session("cards", "default")
@@ -390,8 +393,6 @@ def _insert_events(session_id, events):
 
 
 def _load_events(session_id):
-    from app.core.provider.fluid_transcript import _as_dict, _event_rows
-
     return [_as_dict(row["event"]) for row in _event_rows(session_id)]
 
 
@@ -897,16 +898,12 @@ def _set_cli(session_id, cli_session_id):
 
 
 def _read_jsonl(path):
-    import json
-
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
 # ─ materialization: entry shape ─
 
 def test_cli_entries_carry_the_fields_the_cli_reads():
-    from app.core.provider.fluid_transcript import build_cli_transcript_entries
-
     lines = build_cli_transcript_entries(
         _projected_conversation(), "cli-uuid", "/workspace"
     )
@@ -945,8 +942,6 @@ def test_cli_entries_carry_the_fields_the_cli_reads():
 def test_uuid_chain_is_fresh_and_unbroken():
     import uuid as _uuidlib
 
-    from app.core.provider.fluid_transcript import build_cli_transcript_entries
-
     entries = _projected_conversation()
     lines = build_cli_transcript_entries(entries, "cli-uuid", "/workspace")
 
@@ -964,8 +959,6 @@ def test_uuid_chain_is_fresh_and_unbroken():
 
 
 def test_unsigned_thinking_blocks_are_dropped():
-    from app.core.provider.fluid_transcript import build_cli_transcript_entries
-
     entries = [
         _entry("nod_1", None, "user", _text("prompt")),
         _entry("nod_2", "nod_1", "assistant", [
@@ -984,8 +977,6 @@ def test_unsigned_thinking_blocks_are_dropped():
 
 
 def test_unpaired_tool_blocks_are_dropped():
-    from app.core.provider.fluid_transcript import build_cli_transcript_entries
-
     entries = [
         _entry("nod_1", None, "user", _text("prompt")),
         # A tool_use whose result is not on the path would be rejected on
@@ -1007,8 +998,6 @@ def test_unpaired_tool_blocks_are_dropped():
 
 
 def test_history_never_opens_on_an_assistant_turn():
-    from app.core.provider.fluid_transcript import build_cli_transcript_entries
-
     entries = [
         _entry("nod_1", None, "assistant", _text("stray leading reply")),
         _entry("nod_2", "nod_1", "user", _text("prompt")),
@@ -1024,10 +1013,6 @@ def test_history_never_opens_on_an_assistant_turn():
 
 def test_rewind_then_reseed_writes_the_post_rewind_transcript(mock_db, tmp_path):
     from app.core.jsonl_parser import get_project_dir_name
-    from app.core.provider.fluid_transcript import (
-        get_cli_session_id,
-        reseed_delegated_cli_session,
-    )
 
     session_id = _seed()
     _set_cli(session_id, "stale-cli-uuid")
@@ -1060,7 +1045,6 @@ def test_reseed_before_a_node_leaves_that_turn_out(mock_db, tmp_path):
     """A turn replayed on the re-seeded transcript is cut from it, or the CLI
     would read its prompt twice (DelegatedLoop's silent-resume recovery)."""
     from app.core.jsonl_parser import get_project_dir_name
-    from app.core.provider.fluid_transcript import reseed_delegated_cli_session
 
     session_id = _seed()
     _set_cli(session_id, "stale-cli-uuid")
@@ -1077,8 +1061,6 @@ def test_reseed_before_a_node_leaves_that_turn_out(mock_db, tmp_path):
 
 
 def test_reseed_is_skipped_without_a_delegated_cli_conversation(mock_db, tmp_path):
-    from app.core.provider.fluid_transcript import reseed_delegated_cli_session
-
     session_id = _seed()  # native engine: cli_session_id stays NULL
     result = reseed_delegated_cli_session(session_id, "/workspace", tmp_path)
 
@@ -1089,8 +1071,6 @@ def test_reseed_is_skipped_without_a_delegated_cli_conversation(mock_db, tmp_pat
 
 
 def test_reseed_is_skipped_for_a_legacy_session(tmp_path):
-    from app.core.provider.fluid_transcript import reseed_delegated_cli_session
-
     # Prefix-gated: a CLI uuid never reaches the database.
     result = reseed_delegated_cli_session(
         "6f1c9e2a-6f0f-4a5e-9a4f-2b6c0d5e7a11", "/workspace", tmp_path
@@ -1101,11 +1081,6 @@ def test_reseed_is_skipped_for_a_legacy_session(tmp_path):
 def test_reseed_drops_the_handle_when_the_rewind_emptied_the_session(
     mock_db, tmp_path
 ):
-    from app.core.provider.fluid_transcript import (
-        get_cli_session_id,
-        reseed_delegated_cli_session,
-    )
-
     session_id = _seed()
     _set_cli(session_id, "stale-cli-uuid")
 
@@ -1154,8 +1129,6 @@ def _cli_compaction(**fields):
 
 
 def _reseeded_lines(session_id, tmp_path):
-    from app.core.provider.fluid_transcript import reseed_delegated_cli_session
-
     result = reseed_delegated_cli_session(session_id, "/workspace", tmp_path, force=True)
     assert result.status == "reseeded"
     return _read_jsonl(Path(result.path))
@@ -1352,10 +1325,6 @@ def test_a_checkpoint_off_the_path_falls_back(mock_db, tmp_path):
 def test_a_transcript_starting_at_a_summary_is_not_complete(tmp_path):
     """A re-seeded transcript has no prompts before its summary, so it cannot
     prove which of the session's earlier prompts the CLI saw."""
-    from app.core.provider.fluid_transcript import (
-        cli_prompts_cover,
-        cli_transcript_prompt_tail,
-    )
 
     path = tmp_path / "t.jsonl"
     path.write_text("\n".join(json.dumps(e) for e in [
@@ -1373,7 +1342,6 @@ def test_a_transcript_starting_at_a_summary_is_not_complete(tmp_path):
 
 def test_fork_reseeds_cli_when_parent_was_delegated(mock_db, tmp_path):
     from app.core.jsonl_parser import get_project_dir_name
-    from app.core.provider.fluid_transcript import get_cli_session_id
 
     session_id = _seed()
     _set_cli(session_id, "parent-cli-uuid")
@@ -1398,7 +1366,6 @@ def test_fork_scrubs_postgres_illegal_code_points_from_copied_events(mock_db):
     """The fork re-INSERTs every kept event under the new session id, so it is
     a Postgres JSON boundary of its own: U+0000 and lone surrogates have to be
     sanitized to U+FFFD there too, or the copy aborts the transaction."""
-    import json
 
     from app.db.base import get_cursor, get_db
 
@@ -1555,8 +1522,6 @@ def test_backfill_never_turns_a_plan_note_into_a_user_event(mock_db):
 
 
 def test_reseed_keeps_the_plan_note_as_hidden_model_context(mock_db):
-    from app.core.provider.fluid_transcript import build_cli_transcript_entries
-
     session_id = _seed_plan_turn("ses_plannotecli")
     lines = build_cli_transcript_entries(
         fluid_transcript_entries(session_id), "cli-uuid", "/workspace"

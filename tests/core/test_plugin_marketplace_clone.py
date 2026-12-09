@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from app.core import plugin_marketplace
-from app.core.plugin_service import PluginService
+from app.core.plugin_service import PluginConfigUnreadable, PluginService
 
 
 @pytest.fixture
@@ -156,8 +156,6 @@ def test_removed_default_stays_removed_after_restart(first_boot, svc, monkeypatc
 
 
 def test_unreadable_defaults_marker_is_not_overwritten(first_boot, svc):
-    from app.core.plugin_service import PluginConfigUnreadable
-
     marker = svc.PLUGINS_DIR / "source_defaults.json"
     marker.write_text("broken", encoding="utf-8")
     with pytest.raises(PluginConfigUnreadable):

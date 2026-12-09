@@ -1,7 +1,7 @@
 """A browser cookie jar is host-scoped, not port-scoped (#170)."""
 import httpx
 import pytest
-from fastapi import Depends, FastAPI, Request, WebSocket
+from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket
 from fastapi.testclient import TestClient
 
 from app import preview
@@ -115,7 +115,6 @@ def test_preview_ingress_with_only_owner_cookie_does_not_read_key(tmp_path, monk
 @pytest.mark.parametrize("warm_cache", [False, True])
 @pytest.mark.parametrize("dependency", ["require_auth", "require_admin", "require_api_key"])
 def test_unreadable_cookie_key_refuses_other_credentials(tmp_path, monkeypatch, warm_cache, dependency):
-    from fastapi import HTTPException
     from tests.core.test_preview_access import _request
 
     monkeypatch.setattr(settings, "data_dir", tmp_path)
@@ -138,7 +137,6 @@ def test_unreadable_cookie_key_refuses_other_credentials(tmp_path, monkeypatch, 
 
 
 def test_legacy_cookie_keeps_access_and_restrictions(tmp_path, monkeypatch):
-    from fastapi import HTTPException
     from tests.core.test_preview_access import _request
 
     monkeypatch.setattr(settings, "data_dir", tmp_path)

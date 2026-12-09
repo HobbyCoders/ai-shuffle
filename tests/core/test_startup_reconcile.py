@@ -22,6 +22,7 @@ import pytest
 from app.core.config import settings
 from app.db import database
 from app.core.startup_reconcile import reconcile_from_durable_truth
+from app.db.database import SCHEMA_VERSION as db_version, _run_column_migrations
 
 
 def _make_session(test_db, *, instance_id=None, parked_task_kind=None,
@@ -351,7 +352,6 @@ MIN_SCHEMA_VERSION = 84
 
 
 def test_schema_version_parity():
-    from app.db.database import SCHEMA_VERSION as db_version
     from app.db.schema_postgres import SCHEMA_VERSION as pg_version
 
     # database.py and schema_postgres.py must agree on the schema version.
@@ -456,7 +456,6 @@ def test_column_migration_from_v50_database(mock_db, test_db):
     # Simulate a v50 database (automation_fires landed, no parked_task_kind)
     # and verify the idempotent column migration adds it.
     from tests.pg_shim import ShimCursor
-    from app.db.database import _run_column_migrations
 
     test_db.execute("ALTER TABLE sessions DROP COLUMN parked_task_kind")
     test_db.commit()

@@ -18,7 +18,7 @@ from psycopg2.errors import LockNotAvailable
 
 from app.core import turn_recorder as tr
 from app.core.turn_recorder import TurnRecorder
-from app.db import base
+from app.db import base, session_events
 from app.db import session_events as se
 from app.db import sessions as sessions_db
 
@@ -953,7 +953,6 @@ async def test_no_clock_decides_what_a_late_stop_ends(real_worker, skew_seconds)
     # the boundary. Compatibility now reports it incomplete rather than acting.
     assert real_worker.torn_down is False
     assert next_turns_worker.torn_down is False
-    from app.db import session_events
     assert any("STILL BE RUNNING" in str(e) for e in session_events.get_events(SID))
 
 

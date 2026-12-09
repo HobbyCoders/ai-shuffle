@@ -50,7 +50,6 @@ class TestVerifyInboundNoCredentials:
 
 class TestVerifyInboundHmac:
     def test_valid_signature_returns_true(self):
-        import hashlib
         import hmac as _hmac
 
         secret = "topsecret"

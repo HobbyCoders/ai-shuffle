@@ -1132,8 +1132,6 @@ async def test_empty_frame_dropped_at_choke_point(mock_db):
     # A wholly-contentless frame (only a status) is dropped at the choke point:
     # no turn is enqueued AND the guard short-circuits BEFORE any lane consults
     # the registry (proving it is the guard, not the else-suppress branch).
-    from unittest.mock import MagicMock
-
     empty = {"status": "completed"}
     with ExitStack() as stack:
         execute = stack.enter_context(_patch_execute())

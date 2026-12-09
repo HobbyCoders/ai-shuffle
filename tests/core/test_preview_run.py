@@ -10,7 +10,7 @@ import psutil
 import pytest
 
 from app.preview_run import (
-    disposable_preview_data, initialize_preview_access, main, preview_environment,
+    _write_private_json, disposable_preview_data, initialize_preview_access, main, preview_environment,
     seed_dev_instance, supervise,
 )
 
@@ -388,7 +388,6 @@ def test_private_json_write_works_without_o_nofollow(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_nofollow: bool,
 ) -> None:
     """Windows Python has no os.O_NOFOLLOW; the saved-access write must still work (#843)."""
-    from app.preview_run import _write_private_json
 
     if not has_nofollow:
         monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)

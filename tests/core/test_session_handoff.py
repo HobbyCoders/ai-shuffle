@@ -3,14 +3,14 @@ import asyncio
 import sqlite3
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from tests.pg_shim import ShimConnectionClosedError
+from tests.pg_shim import ShimConnectionClosedError, ShimCursor
 
 from app.core import session_handoff as sh
 
@@ -109,7 +109,6 @@ def test_immediate_app_shutdown_after_revoked_transfer_recovery_failure(
 def test_move_wake_barrier_schema_upgrade_is_idempotent(mock_db):
     from app.db import database, session_moves
     from tests.db.migration_helpers import column_names
-    from tests.pg_shim import ShimCursor
 
     session_moves.save("legacy", target_id="dev-gaming", label="DesktopWorker", note="", requested_by="owner",
                        requested_at=1, expires_at=2)
@@ -1078,7 +1077,6 @@ def _queued(session_id="s1"):
 
 def _moving(gaming, call, move=None):
     """Patches for a move to DesktopWorker that lands, seen from ServerWorker."""
-    from contextlib import ExitStack
     from types import SimpleNamespace
     stack = ExitStack()
     stack.enter_context(patch.object(sh, "_busy", return_value=False))

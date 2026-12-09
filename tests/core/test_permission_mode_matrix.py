@@ -29,7 +29,7 @@ from unittest.mock import patch
 import pytest
 from fluid.events import model as lm
 from fluid.events.ops import RespondPermission, SetPermissionMode
-from fluid.tools.registry import ToolSpec
+from fluid.tools.registry import ToolCtx, ToolSpec
 
 import app.core.query_engine as qe
 from app.core.permission_handler import permission_handler
@@ -133,7 +133,6 @@ def test_accept_edits_covers_the_sessions_own_scratch_folder_only(tmp_path, monk
     other session and missed a state folder kept somewhere else."""
     import app.core.harness_state as harness_state
     from fluid.state import scratch_dir
-    from fluid.tools.registry import ToolCtx
 
     state = tmp_path / "state-kept-elsewhere" / "proj"
     monkeypatch.setattr(harness_state, "session_state_root", lambda session_id, cwd=None: state)

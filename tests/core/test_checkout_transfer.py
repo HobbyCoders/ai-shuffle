@@ -8,6 +8,7 @@ import time
 import psutil
 import pytest
 from app.core.checkout_transfer import export_checkout, import_checkout, fingerprint, remote_identity, _remote_key
+from app.core.checkout_transfer import _preflight, _push_refused
 
 
 def git(path, *args):
@@ -168,8 +169,6 @@ def test_export_local_pre_push_failure_has_actionable_private_message(repositori
 
 @pytest.mark.parametrize("hooks_path", ["default", "relative", "absolute"])
 def test_push_refused_uses_effective_executable_hook_path(repositories, tmp_path, hooks_path):
-    from app.core.checkout_transfer import _push_refused
-
     source, _ = repositories
     directory = source / ".git" / ("hooks" if hooks_path == "default" else "custom-hooks")
     directory.mkdir(exist_ok=True)
@@ -196,8 +195,6 @@ def test_push_refused_uses_effective_executable_hook_path(repositories, tmp_path
     (b" ! [remote rejected] fix/test -> fix/test (server unavailable)\n", "Could not update"),
 ])
 def test_push_refused_does_not_confuse_server_or_credentials_with_local_hook(repositories, stderr, expected):
-    from app.core.checkout_transfer import _push_refused
-
     source, _ = repositories
     hook = source / ".git" / "hooks" / "pre-push"
     hook.write_text("#!/bin/sh\nexit 1\n")
@@ -387,7 +384,6 @@ PRIVATE_PEM = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEH
 
 
 def test_tracked_public_key_does_not_block_resume(tmp_path):
-    from app.core.checkout_transfer import _preflight
     repo = tmp_path / "repo"
     git(tmp_path, "init", "-b", "main", str(repo))
     git(repo, "config", "user.name", "Test")
@@ -403,7 +399,6 @@ def test_tracked_public_key_does_not_block_resume(tmp_path):
     ("config/.env", "TOKEN=secret\n"),
 ])
 def test_private_credentials_still_block_resume(tmp_path, name, content):
-    from app.core.checkout_transfer import _preflight
     repo = tmp_path / "repo"
     git(tmp_path, "init", "-b", "main", str(repo))
     git(repo, "config", "user.name", "Test")

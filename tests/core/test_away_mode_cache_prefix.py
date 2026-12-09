@@ -27,6 +27,7 @@ from tests.core.test_native_scripted_provider_app import (  # noqa: F401 — fix
     NativeRun,
     _isolated_home,
 )
+from tests.core.test_native_scripted_provider_app import _resume, fps
 
 provider = native_fixture.provider
 
@@ -236,8 +237,6 @@ async def test_legacy_prompt_without_receipts_gets_cancellation_after_reconnect(
 async def test_no_model_output_keeps_owner_back_pending_for_retry(
     monkeypatch, tmp_path, provider, away_state
 ):
-    from tests.core.test_native_scripted_provider_app import _resume, fps
-
     provider.script(Messages.text("away reply"), fps.error_reply(400, "request refused"),
                     Messages.text("retry reply"))
     async with NativeRun(monkeypatch, tmp_path, provider) as run:

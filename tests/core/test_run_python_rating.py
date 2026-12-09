@@ -12,7 +12,7 @@ from app.core.provider.harness_adapter import (
     HarnessAdapter,
     _delegated_permission_grants,
 )
-from app.core.provider.types import SessionOptions
+from app.core.provider.types import PermissionRequestEvent, SessionOptions
 from app.core.session_modes import mode_approves_without_prompt
 from fluid.codemode.session import CodeModeSession, register_code_mode_tools
 from fluid.tools.registry import ToolRegistry
@@ -68,7 +68,6 @@ async def _bridged_context(risk: str, tool_input: dict, name: str = "run_python"
     from unittest.mock import AsyncMock
 
     from app.core.agent_types import PermissionResultDeny
-    from app.core.provider.types import PermissionRequestEvent
 
     adapter = HarnessAdapter()
     adapter._engine = SimpleNamespace(_registry_spec=lambda _n: None)

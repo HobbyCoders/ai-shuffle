@@ -2,11 +2,12 @@
 
 import uuid
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, call, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 import pytest
 
 from app.core.session_pr_state import persist_pr_state, reconcile_session_pr
+from app.core.session_pr_state import find_pull_for_checkout_fallback, schedule_session_pr_reconcile
 from app.db import database
 
 
@@ -560,8 +561,6 @@ async def test_republished_fallback_needs_same_own_content(mock_db, pr_checkout,
 @pytest.mark.asyncio
 async def test_republished_branch_invalidates_cached_miss(pr_checkout):
     import asyncio
-    from unittest.mock import Mock
-    from app.core.session_pr_state import find_pull_for_checkout_fallback
     from tests.git_repo_helpers import commit_file
 
     commit_file(pr_checkout, 'own.txt', 'own work', 'session commit')
@@ -682,7 +681,6 @@ async def test_fallback_skips_unfetched_head_and_keeps_valid_candidate(mock_db, 
 
 @pytest.mark.asyncio
 async def test_forced_turn_end_reconcile_bypasses_cached_fallback_miss(mock_db, pr_checkout):
-    from app.core.session_pr_state import schedule_session_pr_reconcile
     from tests.git_repo_helpers import commit_file
 
     sha = commit_file(pr_checkout, 'own.txt', 'own work', 'session commit')

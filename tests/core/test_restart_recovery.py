@@ -32,7 +32,7 @@ from app.core.startup_reconcile import reconcile_from_durable_truth
 from app.core.task_registry import task_registry
 from app.db import database
 from app.db import turns as turns_db
-from app.db.background_tasks import get_background_task, upsert_background_task
+from app.db.background_tasks import get_background_task, get_running_task_presence, upsert_background_task
 
 
 def _session(test_db, *, parked_task_kind=None) -> str:
@@ -115,8 +115,6 @@ def _queued_unparks(session_id):
 
 
 async def test_nothing_reads_as_running_after_the_boot_reconcile(incident, test_db):
-    from app.db.background_tasks import get_running_task_presence
-
     counts = await reconcile_from_durable_truth()
 
     parent, w1, w2, nested = (incident[k] for k in ("parent", "w1", "w2", "nested"))

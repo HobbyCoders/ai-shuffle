@@ -1,6 +1,6 @@
 """The /api/v1/network routes: admin surface, peer plane, join flow."""
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from app.api import cluster as cluster_api
@@ -262,8 +262,6 @@ def test_cluster_installs_marks_this_worker_by_device_id(workers, make_client):
 
 
 def _client_as_api_user(api_user):
-    from fastapi import Request
-
     def fake_auth(request: Request):
         request.state.api_user = api_user
         return "user"

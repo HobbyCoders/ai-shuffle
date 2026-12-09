@@ -14,6 +14,7 @@ from app.db import network as store
 from app.network import engine
 from tests.core.network.harness import converge, exchange, join
 from tests.core.network.test_unscanned_local_edit import own_data_keys  # noqa: F401 - fixture
+from tests.core.network.test_unscanned_local_edit import _busy, _cascade_case, _nested_pair, _pair
 
 
 def _heads_reached(a, b):
@@ -112,7 +113,6 @@ def test_a_cold_upgrade_backfills_baselines_after_credentials_unlock(workers, ow
 
     from app.core import encryption, managed_connection
     from app.network import enrollment, hub, memory_records, startup, transport
-    from tests.core.network.test_unscanned_local_edit import _busy, _nested_pair
     a, b, collection, rid, edit, read = _nested_pair(workers, "connector", "a")
 
     def baseline():
@@ -169,7 +169,6 @@ def test_a_cold_upgrade_backfills_baselines_after_credentials_unlock(workers, ow
 
 @pytest.mark.parametrize("kind", ["notes", "agents", "api_users"])
 def test_a_child_signed_under_a_peer_parent_deletion_stalls_no_stream(workers, kind):
-    from tests.core.network.test_unscanned_local_edit import _cascade_case, _pair
     parent, child, drop = _cascade_case(kind)
     a, b = _pair(workers)
     parent(a)
@@ -218,7 +217,6 @@ def test_a_cleared_key_after_quorum_drift_is_not_a_local_edit(workers, own_data_
     (A republishes the cleared connector first), or once after both (one
     connector op carries the cleared key and the new name)."""
     from app.db import api_users
-    from tests.core.network.test_unscanned_local_edit import _busy, _nested_pair
     a, b, collection, rid, edit, read = _nested_pair(workers, "connector", "a")
     with a.active():
         api_users.create_api_user("u1", "Key", "hash")
@@ -259,7 +257,6 @@ def test_a_cleared_key_after_quorum_drift_is_not_a_local_edit(workers, own_data_
 def test_a_real_edit_across_a_cleared_key_after_quorum_drift_is_kept(workers, own_data_keys):
     """The S4 baseline move must not hide a real unscanned edit (#1605)."""
     from app.db import api_users
-    from tests.core.network.test_unscanned_local_edit import _nested_pair
     a, b, collection, rid, edit, read = _nested_pair(workers, "connector", "a")
     with a.active():
         api_users.create_api_user("u1", "Key", "hash")
@@ -362,7 +359,6 @@ async def test_a_scan_during_a_held_state_copy_signs_no_rule_the_copy_deletes(wo
     from app.db import profiles, subagents
     from app.network import transport
     from tests.core.network.test_transport import ServedBy
-    from tests.core.network.test_unscanned_local_edit import _pair
     a, b = _pair(workers)
     with a.active():
         database.create_profile(profile_id="p1", name="Agent", description=None, config={})
@@ -432,7 +428,6 @@ async def test_a_deferred_state_copy_keeps_a_held_outbox_closed_during_launch_ca
     from app.db import profiles, subagents
     from app.network import peer_snapshot, transport
     from tests.core.network.test_transport import ServedBy
-    from tests.core.network.test_unscanned_local_edit import _pair
     a, b = _pair(workers)
     with a.active():
         database.create_profile(profile_id="p1", name="Agent", description=None, config={})
@@ -606,7 +601,6 @@ def test_an_inbound_view_waits_for_our_state_copy_from_the_same_peer(workers):
     the copy applied. Outside a copy the same peer's view still opens it
     while our exchange with it runs (a dial that cannot reach it, #1621)."""
     from app.network import transport
-    from tests.core.network.test_unscanned_local_edit import _pair
     a, b = _pair(workers)
     link = transport.PeerLink(a.device_id, ["http://a.local:8000"])
     transport._links[a.device_id] = link
