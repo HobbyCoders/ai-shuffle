@@ -36,14 +36,6 @@ class ApiUserRow(TypedDict):
     profile_ids: Optional[List[str]]
 
 
-class CredentialPolicyRow(TypedDict):
-    """Credential policy row from SELECT * FROM credential_policies."""
-    id: str
-    policy: str
-    description: Optional[str]
-    updated_at: str
-
-
 class UserCredentialPolicyRow(TypedDict):
     """User credential policy override row."""
     id: str
@@ -303,54 +295,6 @@ def update_api_user(user_id: str, **kwargs) -> Optional[ApiUserRow]:
 
 
 # ============================================================================
-# Credential Policies Operations (admin controls which keys users must provide)
-# ============================================================================
-
-def get_all_credential_policies() -> List[CredentialPolicyRow]:
-    """Get all credential policies"""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM credential_policies ORDER BY id")
-        return rows_to_list(cursor.fetchall())
-
-
-def get_credential_policy(policy_id: str) -> Optional[CredentialPolicyRow]:
-    """Get a specific credential policy"""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM credential_policies WHERE id = %s", (policy_id,))
-        return row_to_dict(cursor.fetchone())
-
-
-def update_credential_policy(policy_id: str, policy: str, description: Optional[str] = None) -> Optional[CredentialPolicyRow]:
-    """
-    Update a credential policy.
-
-    policy: 'admin_provided', 'user_provided', or 'optional'
-    - admin_provided: All users use admin's key, users cannot set their own
-    - user_provided: Each user must provide their own key
-    - optional: Users can optionally provide their own key, falls back to admin's
-    """
-    valid_policies = ['admin_provided', 'user_provided', 'optional']
-    if policy not in valid_policies:
-        return None
-
-    with get_db() as conn:
-        cursor = conn.cursor()
-        if description is not None:
-            cursor.execute(
-                "UPDATE credential_policies SET policy = %s, description = %s, updated_at = %s WHERE id = %s",
-                (policy, description, datetime.now(timezone.utc).isoformat(), policy_id)
-            )
-        else:
-            cursor.execute(
-                "UPDATE credential_policies SET policy = %s, updated_at = %s WHERE id = %s",
-                (policy, datetime.now(timezone.utc).isoformat(), policy_id)
-            )
-    return get_credential_policy(policy_id)
-
-
-# ============================================================================
 # User Credential Policy Overrides (per-user policy settings)
 # ============================================================================
 
@@ -363,17 +307,6 @@ def get_user_credential_policy(api_user_id: str, credential_type: str) -> Option
             (api_user_id, credential_type)
         )
         return row_to_dict(cursor.fetchone())
-
-
-def get_all_user_credential_policies(api_user_id: str) -> List[UserCredentialPolicyRow]:
-    """Get all policy overrides for a user"""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT * FROM user_credential_policies WHERE api_user_id = %s ORDER BY credential_type",
-            (api_user_id,)
-        )
-        return rows_to_list(cursor.fetchall())
 
 
 def set_user_credential_policy(api_user_id: str, credential_type: str, policy: str) -> Optional[UserCredentialPolicyRow]:
@@ -409,17 +342,6 @@ def set_user_credential_policy(api_user_id: str, credential_type: str, policy: s
             )
 
     return get_user_credential_policy(api_user_id, credential_type)
-
-
-def delete_user_credential_policy(api_user_id: str, credential_type: str) -> bool:
-    """Delete a user's policy override (revert to global policy)"""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "DELETE FROM user_credential_policies WHERE api_user_id = %s AND credential_type = %s",
-            (api_user_id, credential_type)
-        )
-        return cursor.rowcount > 0
 
 
 def get_effective_credential_policy(api_user_id: str, credential_type: str) -> EffectiveCredentialPolicy:
@@ -505,21 +427,9 @@ def set_user_credential(api_user_id: str, credential_type: str, encrypted_value:
     return get_user_credential(api_user_id, credential_type)
 
 
-def delete_user_credential(api_user_id: str, credential_type: str) -> bool:
-    """Delete a user's credential"""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "DELETE FROM api_user_credentials WHERE api_user_id = %s AND credential_type = %s",
-            (api_user_id, credential_type)
-        )
-        return cursor.rowcount > 0
-
-
 from app.core.resource_sync import install_database_mutations
 
 install_database_mutations(globals(), "api_users", """
-    create_api_user update_api_user delete_api_user update_credential_policy
-    set_user_credential_policy delete_user_credential_policy
-    set_user_credential delete_user_credential
+    create_api_user update_api_user delete_api_user
+    set_user_credential_policy set_user_credential
 """)

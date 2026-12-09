@@ -68,25 +68,6 @@ def test_upsert_rejects_relative_path(project):
 
 
 # ---------------------------------------------------------------------------
-# get_checkout_with_legacy_fallback — runner_id='' fallback (M-2)
-# ---------------------------------------------------------------------------
-
-def test_legacy_fallback_finds_empty_runner_when_no_exact(project):
-    # No exact-runner row; a legacy runner_id='' row exists → it is the fallback.
-    checkouts.upsert_checkout(project["id"], "", "/work/legacy")
-    got = checkouts.get_checkout_with_legacy_fallback(project["id"], "runnerA")
-    assert got is not None and got["runner_id"] == "" and got["path"] == "/work/legacy"
-
-
-def test_legacy_fallback_exact_shadows_empty(project):
-    # Both an exact-runner row and a legacy '' row exist → exact row WINS.
-    checkouts.upsert_checkout(project["id"], "", "/work/legacy")
-    checkouts.upsert_checkout(project["id"], "runnerA", "/work/mine")
-    got = checkouts.get_checkout_with_legacy_fallback(project["id"], "runnerA")
-    assert got is not None and got["runner_id"] == "runnerA" and got["path"] == "/work/mine"
-
-
-# ---------------------------------------------------------------------------
 # has_active_base_checkout — THE shared eligibility predicate (W3-2). The
 # with-worktree remote preflight and the cluster git-state API both ask this
 # one function, so the composer badge can never disagree with the 409.
@@ -107,8 +88,7 @@ def test_branch_only_checkout_is_not_a_base_checkout(project):
 
 
 def test_legacy_empty_runner_base_row_makes_any_runner_eligible(project):
-    # Matches get_checkout_with_legacy_fallback semantics: the pre-instance_id
-    # '' row is the fallback for every runner.
+    # The pre-instance_id '' row is the fallback for every runner.
     checkouts.upsert_checkout(project["id"], "", "/work/legacy")
     assert checkouts.has_active_base_checkout(project["id"], "runnerA") is True
     assert checkouts.has_active_base_checkout(project["id"], "runnerB") is True
@@ -128,8 +108,7 @@ def test_archived_old_base_row_does_not_mask_newer_active_one(project):
 def test_archived_own_base_row_blocks_legacy_fallback(project):
     """Only-archived own base rows do NOT fall back to the legacy '' row.
 
-    Matches get_checkout_with_legacy_fallback's actual semantics: it falls back
-    ONLY when the exact-runner lookup returns no row at all — an exact-runner
+    The fallback applies ONLY when the exact-runner lookup returns no row at all — an exact-runner
     row WINS regardless of its status. So a runner whose only base row is
     archived stays ineligible even though a legacy '' active base row exists.
     """

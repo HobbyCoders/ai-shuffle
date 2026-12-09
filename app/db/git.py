@@ -441,10 +441,3 @@ def update_worktree(
 
     return get_worktree(worktree_id)
 
-
-def delete_worktree(worktree_id: str) -> bool:
-    """Delete a worktree record"""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("DELETE FROM worktrees WHERE id = %s", (worktree_id,))
-        return cursor.rowcount > 0

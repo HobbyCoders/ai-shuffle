@@ -80,7 +80,6 @@ VERSION = 3
 TABLE = "session_recall_text"
 NATIVE, ENTRY, EVENT = "n", "s", "e"
 SOURCES = (NATIVE, ENTRY, EVENT)
-TEXT_EVENT_TYPES = ("message.user", "message.assistant", "assistant.text_delta")
 _TEXT_EVENTS_SQL = "('message.user', 'message.assistant', 'assistant.text_delta')"
 CHUNK_CHARS = 1000
 CHUNK_OVERLAP = 100
