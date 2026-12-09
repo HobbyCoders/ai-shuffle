@@ -28,9 +28,11 @@ describe('RowActionMenu', () => {
 		const rowClick = vi.fn();
 		document.body.addEventListener('click', rowClick);
 		try {
-			render(RowActionMenu, {
+			const { container } = render(RowActionMenu, {
 				props: { open: false, onToggle, label: 'Session actions', children: actions }
 			});
+			// The caller's actions live in the tray, so they collapse with it on touch.
+			expect(container.querySelector('.ram-tray [title="Rename"]')).toBeTruthy();
 			await fireEvent.click(screen.getByRole('button', { name: 'Session actions' }));
 			expect(onToggle).toHaveBeenCalledTimes(1);
 			expect(rowClick).not.toHaveBeenCalled();
