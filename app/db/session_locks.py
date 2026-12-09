@@ -95,7 +95,6 @@ import threading
 import zlib
 from typing import Any, Iterable
 
-
 # Stable 64-bit namespace (ASCII "ASmultiS"), separate from schema/device locks.
 _MULTI_SESSION_LOCK_KEY = 4707226386630469971
 

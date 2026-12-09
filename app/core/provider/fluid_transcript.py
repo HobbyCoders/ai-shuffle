@@ -119,7 +119,7 @@ def _session_row(session_id: str) -> Optional[Dict[str, Any]]:
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT session_id, head_node_id, created_at FROM fluid_sessions "
+            "SELECT session_id, head_node_id, created_at FROM fluid_sessions "
             "WHERE session_id = %s",
             (session_id,),
         )
@@ -133,7 +133,7 @@ def _node_rows(session_id: str) -> List[Dict[str, Any]]:
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT node_id, parent_id, ts, message FROM fluid_session_nodes "
+            "SELECT node_id, parent_id, ts, message FROM fluid_session_nodes "
             "WHERE session_id = %s",
             (session_id,),
         )
@@ -154,7 +154,7 @@ def _event_rows(session_id: str) -> List[Dict[str, Any]]:
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT seq, event FROM fluid_session_events "
+            "SELECT seq, event FROM fluid_session_events "
             "WHERE session_id = %s ORDER BY seq",
             (session_id,),
         )
@@ -208,7 +208,7 @@ def _has_event_of_class(session_id: str, cls: str) -> bool:
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT 1 FROM fluid_session_events "
+            "SELECT 1 FROM fluid_session_events "
             "WHERE session_id = %s AND event ->> '_cls' = %s LIMIT 1",
             (session_id, cls),
         )
@@ -614,11 +614,11 @@ def latest_turn_compactions(sdk_session_id: str) -> List[Dict[str, Any]]:
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT seq, event FROM fluid_session_events "
+            "SELECT seq, event FROM fluid_session_events "
             "WHERE session_id = %s AND event ->> '_cls' = 'ContextCompaction' "
-            f"AND seq > COALESCE((SELECT MAX(seq) FROM fluid_session_events "
+            "AND seq > COALESCE((SELECT MAX(seq) FROM fluid_session_events "
             "WHERE session_id = %s AND event ->> '_cls' = 'TurnStarted'), -1) "
-            f"ORDER BY seq",
+            "ORDER BY seq",
             (sdk_session_id, sdk_session_id),
         )
         rows = cursor.fetchall()
@@ -639,7 +639,7 @@ def recorded_compaction_cards(app_session_id: str) -> List[Dict[str, Any]]:
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT id, payload, created_at FROM session_events "
+            "SELECT id, payload, created_at FROM session_events "
             "WHERE session_id = %s AND event_type = 'system.compaction_boundary'",
             (app_session_id,),
         )
@@ -1671,8 +1671,8 @@ def _checkpoint_heads(session_id: str) -> List[Dict[str, Any]]:
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT seq, event ->> 'through' AS through, "
-            f"event ->> 'compaction_id' AS compaction_id FROM fluid_session_events "
+            "SELECT seq, event ->> 'through' AS through, "
+            "event ->> 'compaction_id' AS compaction_id FROM fluid_session_events "
             "WHERE session_id = %s AND event ->> '_cls' = %s ORDER BY seq",
             (session_id, "CompactionCheckpoint"),
         )
@@ -1732,7 +1732,7 @@ def _event_at(session_id: str, seq: Any) -> Dict[str, Any]:
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT event FROM fluid_session_events "
+            "SELECT event FROM fluid_session_events "
             "WHERE session_id = %s AND seq = %s",
             (session_id, seq),
         )
@@ -2168,7 +2168,7 @@ def delegated_window_for(sdk_session_id: str) -> int:
         with get_db() as conn:
             cursor = get_cursor(conn)
             cursor.execute(
-                f"SELECT model, provider_id, context_window FROM sessions "
+                "SELECT model, provider_id, context_window FROM sessions "
                 "WHERE sdk_session_id = %s LIMIT 1",
                 (sdk_session_id,),
             )
@@ -2267,15 +2267,15 @@ def _append_archive(
             _require_owner(cursor, sdk_session_id, generation)
             cursor.execute(
                 "SELECT seq FROM fluid_session_events WHERE session_id = %s "
-                f"ORDER BY seq DESC LIMIT 1",
+                "ORDER BY seq DESC LIMIT 1",
                 (sdk_session_id,),
             )
             row = cursor.fetchone()
             payload["seq"] = (int(dict(row)["seq"]) if row else 0) + 1
             cursor.execute(
-                f"INSERT INTO fluid_session_events (session_id, seq, event) "
+                "INSERT INTO fluid_session_events (session_id, seq, event) "
                 "VALUES (%s, %s, %s) "
-                f"ON CONFLICT (session_id, seq) DO NOTHING",
+                "ON CONFLICT (session_id, seq) DO NOTHING",
                 (sdk_session_id, payload["seq"],
                  Json(_scrub_pg_illegal(scrub_url_credentials(payload)))),
             )
@@ -2682,16 +2682,16 @@ def fork_fluid_session(
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"INSERT INTO fluid_sessions (session_id, head_node_id, created_at) "
+            "INSERT INTO fluid_sessions (session_id, head_node_id, created_at) "
             "VALUES (%s, %s, %s) ON CONFLICT (session_id) DO NOTHING",
             (new_id, fork_node_id, time.time()),
         )
         for node in prefix:
             cursor.execute(
-                f"INSERT INTO fluid_session_nodes "
-                f"(session_id, node_id, parent_id, ts, message) "
+                "INSERT INTO fluid_session_nodes "
+                "(session_id, node_id, parent_id, ts, message) "
                 "VALUES (%s, %s, %s, %s, %s) "
-                f"ON CONFLICT (session_id, node_id) DO NOTHING",
+                "ON CONFLICT (session_id, node_id) DO NOTHING",
                 (
                     new_id,
                     node["node_id"],
@@ -2706,9 +2706,9 @@ def fork_fluid_session(
             event["session_id"] = new_id
             event["seq"] = seq
             cursor.execute(
-                f"INSERT INTO fluid_session_events (session_id, seq, event) "
+                "INSERT INTO fluid_session_events (session_id, seq, event) "
                 "VALUES (%s, %s, %s) "
-                f"ON CONFLICT (session_id, seq) DO NOTHING",
+                "ON CONFLICT (session_id, seq) DO NOTHING",
                 # A row stored before tuple content was scrubbed (#685
                 # checkpoints) can still hold a URL password: scrub the copy.
                 (new_id, seq, Json(_scrub_pg_illegal(scrub_url_credentials(event)))),

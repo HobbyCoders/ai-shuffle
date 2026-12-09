@@ -386,10 +386,10 @@ def _delete_rows_after(
 
         if include_response:
             cursor.execute(
-                f"SELECT id FROM session_messages "
+                "SELECT id FROM session_messages "
                 "WHERE session_id = %s AND id > %s "
-                f"AND role IN ('user', 'command') "
-                f"ORDER BY id ASC LIMIT 1",
+                "AND role IN ('user', 'command') "
+                "ORDER BY id ASC LIMIT 1",
                 (session_id, anchor_id),
             )
             row = cursor.fetchone()
@@ -417,7 +417,7 @@ def _resolve_anchor_by_uuid(session_id: str, target_uuid: str) -> Optional[int]:
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT id FROM session_messages "
+            "SELECT id FROM session_messages "
             "WHERE session_id = %s AND jsonl_uuid = %s",
             (session_id, target_uuid),
         )

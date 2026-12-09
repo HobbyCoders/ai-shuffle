@@ -249,7 +249,7 @@ def pop_named_wakeups(session_id: str, wake_ids: List[str], handoff_tokens: List
     with get_db() as conn:
         cursor = get_cursor(conn)
         for token in handoff_tokens:
-            cursor.execute(f"UPDATE handoff_wakes SET superseded=TRUE, keep_peer=FALSE "
+            cursor.execute("UPDATE handoff_wakes SET superseded=TRUE, keep_peer=FALSE "
                            "WHERE token=%s AND session_id=%s AND finalized=FALSE",
                            (token, session_id))
         deleted = []
@@ -272,11 +272,11 @@ def superseded_by_person(wakeup_id: str) -> bool:
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT 1 AS newer FROM pending_wakeups w JOIN turns t ON t.session_id=w.session_id "
+            "SELECT 1 AS newer FROM pending_wakeups w JOIN turns t ON t.session_id=w.session_id "
             "WHERE w.id=%s AND t.created_at>w.created_at "
-            f"AND t.payload ->> 'person_input' IS NOT NULL "
-            f"AND (w.source IS NULL OR w.source NOT IN ('held_peer_promotion', 'handoff_resume', 'handoff_failed')) "
-            f"LIMIT 1",
+            "AND t.payload ->> 'person_input' IS NOT NULL "
+            "AND (w.source IS NULL OR w.source NOT IN ('held_peer_promotion', 'handoff_resume', 'handoff_failed')) "
+            "LIMIT 1",
             (wakeup_id,),
         )
         return cursor.fetchone() is not None
@@ -342,7 +342,7 @@ def merge_session_wakeup(
         cursor.execute(f"SELECT {CURRENT_STOP_SEQ} AS stop_seq", (session_id,))
         stop_seq = int(cursor.fetchone()["stop_seq"])
         cursor.execute(
-            f"SELECT * FROM pending_wakeups "
+            "SELECT * FROM pending_wakeups "
             "WHERE session_id = %s AND source = %s "
             "AND (stop_seq IS NULL OR stop_seq <= %s) ORDER BY fire_at ASC",
             (session_id, source, stop_seq),
@@ -453,7 +453,7 @@ def get_pending_wakeups(instance_id: Optional[str] = None) -> List[Dict[str, Any
         else:
             cursor.execute(
                 "SELECT * FROM pending_wakeups WHERE instance_id = %s "
-                f"ORDER BY fire_at ASC",
+                "ORDER BY fire_at ASC",
                 (instance_id,),
             )
         rows = cursor.fetchall() or []

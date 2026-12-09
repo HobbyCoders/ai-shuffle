@@ -890,7 +890,7 @@ def update_session(
         values.append(cache_read_increment)
     if cache_creation_increment:
         updates.append(
-            f"total_cache_creation_tokens = "
+            "total_cache_creation_tokens = "
             "COALESCE(total_cache_creation_tokens, 0) + %s"
         )
         values.append(cache_creation_increment)
@@ -1423,7 +1423,7 @@ def attach_session_project(
         cursor.execute(
             "UPDATE sessions SET project_id = %s, project_v2_id = %s, mode = NULL, "
             "permission_mode = 'default', updated_at = %s WHERE id = %s AND mode = 'chat' "
-            f"AND project_id IS NULL AND project_v2_id IS NULL RETURNING *",
+            "AND project_id IS NULL AND project_v2_id IS NULL RETURNING *",
             (project_id, project_v2_id, now, session_id),
         )
         return row_to_dict(cursor.fetchone())
@@ -1608,7 +1608,7 @@ def update_session_pr_state(
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"SELECT pr_number, pr_url, pr_state, pull_requests, branch, worktree_branch"
+            "SELECT pr_number, pr_url, pr_state, pull_requests, branch, worktree_branch"
             " FROM sessions WHERE id = %s FOR UPDATE",
             (session_id,),
         )
@@ -1775,17 +1775,17 @@ def latest_pr_number_for_branch(
         cursor = get_cursor(conn)
         if project_v2_id:
             cursor.execute(
-                f"SELECT pr_number FROM sessions WHERE pr_number IS NOT NULL "
+                "SELECT pr_number FROM sessions WHERE pr_number IS NOT NULL "
                 "AND (branch = %s OR worktree_branch = %s) "
                 "AND project_v2_id = %s "
-                f"ORDER BY updated_at DESC LIMIT 1",
+                "ORDER BY updated_at DESC LIMIT 1",
                 (branch, branch, project_v2_id),
             )
         else:
             cursor.execute(
-                f"SELECT pr_number FROM sessions WHERE pr_number IS NOT NULL "
+                "SELECT pr_number FROM sessions WHERE pr_number IS NOT NULL "
                 "AND (branch = %s OR worktree_branch = %s) "
-                f"ORDER BY updated_at DESC LIMIT 1",
+                "ORDER BY updated_at DESC LIMIT 1",
                 (branch, branch),
             )
         row = cursor.fetchone()
@@ -2055,7 +2055,7 @@ def _delete_session_rows(session_id: str, matches: Optional[Callable[[dict], boo
         # delete commits must store nothing (#1222).
         mark_sessions_deleted([session_id])
         cursor.execute(
-            f"UPDATE sessions SET parent_session_id = NULL "
+            "UPDATE sessions SET parent_session_id = NULL "
             "WHERE parent_session_id = %s",
             (session_id,),
         )

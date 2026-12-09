@@ -122,7 +122,7 @@ def _totals_for(sdk_session_id: str) -> Optional[Dict[str, int]]:
         cursor = conn.cursor()
         cursor.execute(
             "SELECT event FROM fluid_session_events WHERE session_id = %s "
-            f"ORDER BY seq",
+            "ORDER BY seq",
             (sdk_session_id,),
         )
         rows = cursor.fetchall()
