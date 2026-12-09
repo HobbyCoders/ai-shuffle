@@ -104,7 +104,7 @@ test('restore journal: ready before selection can resume; a crash during handoff
  assert.equal((await crash.select()).revision,A); assert.deepEqual(calls,['snapshot','restore','discard']);
 });
 for(const boundary of ['restoring','restored','floor','state','committed']) test(`restore journal resumes power loss at ${boundary} without lowering the fence early`,async t=>{
- const { f,u,db,factory,journal }=await rollbackFixture(t);
+ const { f,u,factory }=await rollbackFixture(t);
  await u.prepareRollback(factory); await u.select(); await u.databaseStarting(); await u.failed();
  let crashed=false;
  const undo=afterRename(async(from,to)=>{
