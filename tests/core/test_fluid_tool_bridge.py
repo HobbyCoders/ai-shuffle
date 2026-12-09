@@ -78,7 +78,7 @@ def test_real_vault_access_tools_have_serializable_provider_schemas():
             },
             "suggested_path": {
                 "type": "string",
-                "description": "Folder only: known absolute path on this worker; omit when unknown.",
+                "description": "Folder only: known absolute path on the owning worker; omit when unknown.",
             },
             "service_provider": {
                 "type": "string", "enum": ["cloudflare", "custom"],

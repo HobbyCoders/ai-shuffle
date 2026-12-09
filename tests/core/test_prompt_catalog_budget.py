@@ -96,17 +96,20 @@ TOOL_RULE_PHRASES = {
         "block or would block",
         "Do not quote work the user already sees",
     ),
-    "MessageSession": ("verified-delegation rules", "no parallel recipient turn starts"),
+    "MessageSession": ("verified-delegation rules", "no parallel recipient turn starts",
+                       "next eligible normal steering boundary"),
     "ListSessions": ("return to Active on their own",),
     "RequestChatAccess": (
         "never private connection details",
         "machine hints use only host/port/username",
         "commands run only on SSH machine grants",
         "Omit for other kinds",
+        "known absolute path on the owning worker",
     ),
     "AskUser": (
         "batch a task's independent decisions",
         "ask a dependent one after its prerequisite is answered",
+        "end your turn only when blocked",
     ),
     "Bash": ("the program with what it ran", "run it bare", "`out or fallback`"),
     ("Monitor", "native"): (
@@ -120,7 +123,8 @@ TOOL_RULE_PHRASES = {
         "TaskOutput returns the last 150 lines",
         "never in a foreground Bash call",
     ),
-    "SessionView": ("text_offset=0 starts one message", "the returned text_offset continues it"),
+    "SessionView": ("text_offset=0 starts one message", "the returned text_offset continues it",
+                    "verify current files"),
     "SessionSearch": ("Scoped to this project by default",),
     "Task": (
         "Dispatches run in the background unless mode='sync'",
@@ -128,13 +132,16 @@ TOOL_RULE_PHRASES = {
         "in ONE cell",
         "subagent default on the Agents page",
     ),
-    "Swarm": ("each worker keeps the normal dispatch and permissions",),
+    "Swarm": ("each worker keeps the normal dispatch and permissions",
+              "For long reports, ask for concise findings and artifact paths"),
     "Remember": ("kept until they change it", "saving renews"),
     "Skill": ("An unknown name returns the known skills",),
     "Grep": ("ripgrep when installed", "an error naming the construct"),
     "Glob": ("an error naming the construct",),
     "Ledger": ("(section + text)",),
-    "GetAppErrors": ("url and status_code when available",),
+    "GetAppErrors": ("url and status_code when available",
+                     "`truncated` flags clipped traces or omitted entries",
+                     "page a clipped trace with error_id"),
 }
 
 

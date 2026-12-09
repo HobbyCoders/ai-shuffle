@@ -171,7 +171,7 @@ def create_vault_server(session_id: str):
             "suggested_host": {"type": "string", "maxLength": 64, "description": "Machine only: known unicast IPv4 or IPv6 literal. Hostnames are not supported; pass the machine IP. No URLs, credentials or interface scope; omit when unknown."},
             "suggested_port": {"type": "integer", "minimum": 1, "maximum": 65535, "description": "Machine only: known SSH port; omit when unknown."},
             "suggested_username": {"type": "string", "maxLength": 128, "description": "Machine only: known POSIX username, never a password, key or credential; omit when unknown."},
-            "suggested_path": {"type": "string", "description": "Folder only: known absolute path on this worker; omit when unknown."},
+            "suggested_path": {"type": "string", "description": "Folder only: known absolute path on the owning worker; omit when unknown."},
             "service_provider": {"type": "string", "enum": ["cloudflare", "custom"], "description": "Service only: known provider preset, or custom. Omit for other kinds."},
             "suggested_url": {"type": "string", "description": "Service only: known public HTTPS API base, without credentials, query or fragment; never private connection details; omit when unknown."},
             "plugin": {"type": "string", "description": "Service only: id (name@source) of an installed plugin declaring a sign-in for the service. Use with service; omit the hints."},

@@ -2792,9 +2792,10 @@ def create_builtin_tools_server(
         "Empty means no ERROR-level match, NOT that nothing went wrong: many real "
         "failures log at WARNING, so retry with min_level: \"WARNING\" before "
         "calling the app healthy.\n"
-        "Output is capped: traces are clipped and a `truncated` field marks a cut "
-        "list; narrow with source / since_minutes / this_session_only rather than "
-        "raising limit. Page a clipped trace with error_id, offset and max_chars.",
+        "Output is capped: `truncated` flags clipped traces or omitted entries. "
+        "For omitted entries narrow with source / since_minutes / this_session_only "
+        "rather than raising limit; page a clipped trace with error_id, offset and "
+        "max_chars.",
         {
             "type": "object",
             "properties": {

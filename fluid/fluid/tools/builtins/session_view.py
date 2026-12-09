@@ -46,7 +46,7 @@ def describe(tools: frozenset[str] | None = None) -> str:
         "at 700 chars: offset with text_offset=0 starts one message, and the returned "
         "text_offset continues it within the page budget. Page messages with offset/count; "
         "output-budget footers give the next message offset. Accepts store or app session IDs across the "
-        "owner's workers. This is recall, not live state: verify files before acting."
+        "owner's workers. This is recall, not live state: verify current files before acting."
         + find_route
     )
 

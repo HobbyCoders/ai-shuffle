@@ -135,8 +135,8 @@ SPECS = (
         risk="safe", requires_extra=("session_orchestration",)), _handler("list")),
     (ToolSpec(name="MessageSession", description=(
         "Queue a clearly attributed peer message in an active top-level session from ListSessions, "
-        "by exact session_id, never a title. A busy peer gets it at its next eligible steering "
-        "boundary as peer-authored context, never authoritative user input; in-flight tools are "
+        "by exact session_id, never a title. A busy peer gets it at its next eligible normal "
+        "steering boundary as peer-authored context, never authoritative user input; in-flight tools are "
         "not interrupted and no parallel recipient turn starts. Without eligible steering the "
         "normal queued-turn drain is used: an idle peer wakes, but kind=progress rides its next "
         "wake. Stopped, settled, hidden, subagent and foreign-owner sessions are refused. A chat "
