@@ -15,7 +15,7 @@ import httpx
 import pytest
 
 from app.core import turn_manager
-from app.core.connectors.base import IncomingMessage, chunk_text
+from app.core.connectors.base import IncomingMessage, OutgoingMessage, chunk_text
 from app.core.connectors.homeassistant import HomeAssistantConnector
 from app.core.connectors.manager import ConnectorManager
 from app.core.turn_recorder import TurnRecorder
@@ -214,7 +214,6 @@ async def test_a_plain_reply_to_a_person_restarts_the_count_while_results_wait()
     idle. Before the fix, the next result's command counted on from 4 to 5.
     A notification (it answers no turn) leaves the count alone.
     """
-    from app.core.connectors.base import OutgoingMessage
 
     release = asyncio.Event()
 

@@ -10,7 +10,6 @@ only read, to time tree reads against the budget. Everything it starts is
 closed again.
 """
 
-import json
 import os
 import subprocess
 import sys
@@ -62,10 +61,6 @@ if ($Rows -gt 0) {
 }
 [Windows.Forms.Application]::Run($f)
 """
-
-
-def payload(result):
-    return json.loads(result["content"][0]["text"])
 
 
 def _open_form(tmp_path, rows=0):

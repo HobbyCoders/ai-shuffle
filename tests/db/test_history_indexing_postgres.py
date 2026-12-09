@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import logging
 import os
-import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -236,8 +235,6 @@ def test_import_rollback_and_live_setting_isolation() -> None:
 def test_handoff_producer_searches_after_durable_catchup(
     monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest,
 ) -> None:
-    from contextlib import contextmanager
-    from collections.abc import Iterator
     from app.core.provider import fluid_pg_store
     from app.network import handoff
     from tests.db.test_handoff_import_postgres import snapshot
@@ -322,7 +319,6 @@ def test_handoff_producer_searches_after_durable_catchup(
 def test_interrupted_legacy_promotion_rolls_back_with_its_index_changes(
     legacy_pending: None, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from collections.abc import Iterator
     from contextlib import contextmanager
 
     finish_migration()
@@ -522,20 +518,6 @@ def _invalid_indexes() -> list[str]:
         cur.execute("SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid "
                     "WHERE NOT i.indisvalid AND c.relnamespace=current_schema()::regnamespace")
         return [row["relname"] for row in cur.fetchall()]
-
-
-def _migrate_in_thread() -> tuple[Any, list[BaseException]]:
-    errors: list[BaseException] = []
-
-    def body() -> None:
-        try:
-            finish_migration()
-        except BaseException as exc:  # noqa: BLE001 — reported by the test thread
-            errors.append(exc)
-
-    worker = threading.Thread(target=body, daemon=True)
-    worker.start()
-    return worker, errors
 
 
 def test_database_error_during_migration_retries_at_normal_cadence(

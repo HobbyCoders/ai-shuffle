@@ -76,7 +76,6 @@ async def test_roundtrip_replaces_stale_replica_and_preserves_receipts_and_histo
     assert "session_plans" in handoff.APP_TABLES
 
 async def test_cold_mirror_projects_produced_event_without_owning_mutable_plan(pair, monkeypatch):
-    from tests.core.network.harness import converge
     a, b, *_ = pair
     _chat(a, b)
     await produce(a, {"action": "update", "expected_revision": 0, "request_id": "project",

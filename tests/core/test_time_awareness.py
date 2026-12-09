@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.core.time_awareness import preference_identity, previous_owner_time, session_time_context
+from app.core.time_awareness import owner_message_receipt
 
 
 def row(source="user", **flags):
@@ -193,7 +194,6 @@ def test_host_store_read_timezone_precedence_and_worker_owner_lineage(monkeypatc
 @pytest.mark.parametrize("source", ["user", "queue"])
 def test_queued_acceptance_receipt_survives_delivery_and_retry(mock_db, monkeypatch, source):
     from app.db import turns
-    from app.core.time_awareness import owner_message_receipt
     from fluid.context.time_awareness import turn_time_lines
 
     accepted = datetime.fromisoformat("2026-11-09T04:55:00+00:00").timestamp()
@@ -228,7 +228,6 @@ def test_queued_acceptance_receipt_survives_delivery_and_retry(mock_db, monkeypa
 async def test_recorder_persists_acceptance_time_for_opening_upload_and_steer(monkeypatch):
     from app.core.turn_recorder import TurnRecorder
     from unittest.mock import AsyncMock
-    from app.core.time_awareness import owner_message_receipt
     recorder = TurnRecorder("receipt-session", "receipt-turn", "run", 1, "runner")
     events = []
     async def append(rows):
@@ -248,7 +247,6 @@ async def test_recorder_persists_acceptance_time_for_opening_upload_and_steer(mo
 async def test_unsent_deferred_upload_keeps_host_receipt(mock_db):
     from app.db import turns
     from app.core import session_runtime
-    from app.core.time_awareness import owner_message_receipt
     from tests.core.test_send_steering import _seed_session, _pump_env, _pump
     _seed_session("unsent-time")
     turn = turns.enqueue_turn("unsent-time", "user", prompt="tomorrow",

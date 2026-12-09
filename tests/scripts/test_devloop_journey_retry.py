@@ -106,13 +106,6 @@ def driver(tmp_path, monkeypatch):
     return run, calls, out, summary, outputs, instances
 
 
-# The matrix job's assignment: flow.journey.mjs split in two. This shard runs
-# part 1. Its ids came from the plan job, in whatever order: the shard never
-# re-lists or re-slices them.
-PARTS = {"flow.journey.mjs#1/2": ["c@phone-slow", "a@desktop-fast"], "flow.journey.mjs#2/2": ["b@desktop-fast"]}
-MINE = PARTS["flow.journey.mjs#1/2"]
-
-
 def test_warning_escapes_workflow_commands(driver, capsys):
     run, *_ = driver
     id = "copy%\n::error::injected@desktop-fast"

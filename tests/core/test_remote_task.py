@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.core import remote_task, turn_scheduler
+from app.core import remote_task, turn_scheduler, worker_checkout
 from app.core import task_dispatch as td
 from app.core.config import settings
 from app.core.worker_checkout import RemoteWorkerBranch, publish_worker_branch
@@ -175,8 +175,6 @@ def test_dispatch_negotiates_fresh_base_with_real_receiver(world, monkeypatch, p
     assert git(child["worktree_path"], "rev-parse", "HEAD") == (fresh if modern else caller)
     assert git(world.parent, "rev-parse", "HEAD") == caller
     assert git(world.parent, "branch", "--show-current") == "behind"
-    from app.core import worker_checkout
-    from app.db import remote_tasks
 
     child_id = result["worker_session_id"]
     assert remote_tasks.get_dispatch(child_id)["published_base"] == caller
@@ -198,7 +196,7 @@ def test_dispatch_negotiates_fresh_base_with_real_receiver(world, monkeypatch, p
 
 @pytest.mark.parametrize("receiver_has_model", [True, False])
 def test_spoken_model_task_is_checked_again_on_receiver(world, monkeypatch, receiver_has_model):
-    from app.db import remote_tasks, turns
+    from app.db import turns, remote_tasks
 
     database.create_model_provider("lane", "Lane", "openai", "https://example.invalid/v1",
                                    models=[{"id": "gpt-6-astra", "label": "GPT-6 Astra"}])
@@ -277,7 +275,6 @@ def test_child_starts_on_the_target_in_its_own_checkout_and_owes_its_report(worl
     assert remote_tip(world.parent, f"chore/task-{child_id}") == world.tip
     # Both sides remember it: the parent for the report it expects, the
     # target for the report it owes.
-    from app.db import remote_tasks
     record = remote_tasks.get_dispatch(child_id)
     assert record["target_device_id"] == TARGET and record["owner_session_id"] == "parent"
     assert record["mode"] == "background" and record["completion_id"] is None
@@ -745,7 +742,6 @@ def test_an_older_target_gets_no_context_window_and_still_starts(world, monkeypa
 @pytest.mark.parametrize("saved", [True, False])
 def test_sol_task_transmits_real_composer_pick_without_destination_preference(world, monkeypatch, saved):
     from types import SimpleNamespace
-
     from app.core import preference_identity
 
     # Separate account namespaces stand in for a destination whose preference

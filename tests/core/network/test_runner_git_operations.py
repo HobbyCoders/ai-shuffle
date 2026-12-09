@@ -18,7 +18,7 @@ from app.db import checkouts as checkouts_db
 from app.db import database, git_ops as git_ops_db
 from app.db import network as store
 from app.network import engine, transport
-from tests.core.network.harness import join
+from tests.core.network.harness import exchange, join
 from tests.core.network.test_transport import ServedBy
 
 
@@ -95,7 +95,6 @@ def test_catalog_discovers_clone_less_viewer_project_from_owner(
 ):
     a, b = _join_with_distinct_legacy_ids(workers, monkeypatch)
     project = _seed_project(b, tmp_path)
-    from tests.core.network.harness import exchange
     with b.active():
         engine.scan_all()
     exchange(b, a)
@@ -139,7 +138,6 @@ def test_catalog_is_incomplete_only_when_an_online_owner_does_not_answer(
 
     a, b = _join_with_distinct_legacy_ids(workers, monkeypatch)
     project = _seed_project(b, tmp_path)
-    from tests.core.network.harness import exchange
     with b.active():
         engine.scan_all()
     exchange(b, a)
@@ -178,7 +176,6 @@ def test_catalog_read_that_cannot_connect_is_incomplete(workers, monkeypatch, tm
 
     a, b = _join_with_distinct_legacy_ids(workers, monkeypatch)
     _seed_project(b, tmp_path)
-    from tests.core.network.harness import exchange
     with b.active():
         engine.scan_all()
     exchange(b, a)
@@ -213,7 +210,6 @@ def test_catalog_refusal_is_complete_only_from_an_owner_without_the_action(
 
     a, b = _join_with_distinct_legacy_ids(workers, monkeypatch)
     _seed_project(b, tmp_path)
-    from tests.core.network.harness import exchange
     with b.active():
         engine.scan_all()
     exchange(b, a)

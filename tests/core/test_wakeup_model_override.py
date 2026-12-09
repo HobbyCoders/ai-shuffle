@@ -96,8 +96,8 @@ def _build_schedule_wakeup_handler(session_id, profile_id, model):
     spy on the lazily-imported ``create_tool_server`` to capture the tool
     objects so the handler can be invoked without an MCP transport.
     """
-    import app.mcp.builtin_tools as bt
     import app.mcp.inproc as sdk
+    import app.mcp.builtin_tools as bt
 
     captured = {}
     real_create = sdk.create_tool_server

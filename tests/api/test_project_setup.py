@@ -1756,9 +1756,6 @@ def test_a_checkout_keeps_its_identity_when_its_remote_is_respelled(client, ws, 
     assert _remote_of(ws / "demo") == _HTTPS
 
 
-_SSH_UPPER_HOST = "git@GitHub.com:example-org/demo.git"  # one project with _SSH on main
-
-
 def test_a_fresh_ssh_add_gets_the_repositorys_one_identity(test_db):
     from app.core import project_remote
 

@@ -192,17 +192,6 @@ def test_peer_that_answers_with_a_refusal_is_excluded_not_unknown(setup):
 A, B = "a" * 40, "b" * 40
 
 
-def peer_calls(remote):
-    return [c for c in remote.await_args_list if c.args[2] == {"operation": "status"}]
-
-
-async def settle(device_id):
-    # The background read may already be done by the time the snapshot returns.
-    task = fleet._peer_status[device_id]["task"]
-    if task is not None:
-        await task
-
-
 def test_completed_install_stops_reading_its_cohort(setup):
     # The reported loop: a finished all-worker install kept the peer polled every 2 s.
     values, remote = setup

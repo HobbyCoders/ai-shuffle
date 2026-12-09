@@ -11,6 +11,7 @@ import { liveBanners, notify } from '$lib/stores/notifications';
 import { LARGE_PASTE_BYTES } from './tiptap/large-paste';
 import { composerInsert, requestComposerInsert } from '$lib/stores/composer-insert';
 import '$lib/test-stubs/composer-dom';
+import '$lib/test-stubs/composer-range';
 
 // The composer's keyboard tools: ArrowUp recall, the Ctrl/Cmd+S prompt stash,
 // unsent text returning to the composer, and large pastes becoming a file.
@@ -29,10 +30,6 @@ vi.hoisted(() => {
 			: url.includes('/commands') ? { commands: [] } : url.includes('/composer-suggestion') ? null : [];
 		return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
 	}));
-});
-Object.defineProperties(Range.prototype, {
-	getClientRects: { configurable: true, value: () => [] },
-	getBoundingClientRect: { configurable: true, value: () => new DOMRect() }
 });
 
 vi.stubGlobal('matchMedia', (query: string) => ({

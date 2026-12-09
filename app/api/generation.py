@@ -45,7 +45,7 @@ from app.db.async_database import run_sync
 logger = logging.getLogger(__name__)
 
 
-router = APIRouter(prefix="/api/v1/generate", tags=["Generation"])
+router = APIRouter(prefix="/api/v1/generate", tags=["Generation"], dependencies=[Depends(require_auth)])
 
 
 # ============================================================================
@@ -672,7 +672,6 @@ async def _generate_subagent_internal(
 @router.post("/profile", response_model=GenerationResponseModel)
 async def generate_profile(
     request: GenerateProfileRequest,
-    token: str = Depends(require_auth)
 ):
     """
     Generate a profile configuration using AI.
@@ -714,7 +713,6 @@ async def generate_profile(
 @router.post("/subagent", response_model=GenerationResponseModel)
 async def generate_subagent(
     request: GenerateSubagentRequest,
-    token: str = Depends(require_auth)
 ):
     """
     Generate a subagent configuration using AI.
@@ -756,7 +754,6 @@ async def generate_subagent(
 @router.post("/continue", response_model=GenerationResponseModel)
 async def continue_generation(
     request: ContinueGenerationRequest,
-    token: str = Depends(require_auth)
 ):
     """
     Continue generation after user provides clarification answers.
@@ -814,7 +811,6 @@ async def continue_generation(
 @router.post("/profile/direct", response_model=AgentExport)
 async def generate_profile_direct(
     request: GenerateProfileRequest,
-    token: str = Depends(require_auth)
 ):
     """
     Generate a profile configuration directly (no clarification).
@@ -832,7 +828,6 @@ async def generate_profile_direct(
 @router.post("/subagent/direct", response_model=SubagentExport)
 async def generate_subagent_direct(
     request: GenerateSubagentRequest,
-    token: str = Depends(require_auth)
 ):
     """
     Generate a subagent configuration directly (no clarification).

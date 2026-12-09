@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from app.core import checkout_manager
-from app.core.git_worktree_ops import WorktreeAddError
+from app.core.git_worktree_ops import WorktreeAddError, repo_worktree_lock
 from app.db import checkouts as checkouts_db
 from tests.core.test_checkout_materialization import (
     RUNNER, _add_legacy_worktree, _git, _seed_git_repository, _seed_legacy_project,
@@ -542,8 +542,6 @@ def test_unwritable_write_ahead_metadata_prevents_git_add(
 
 
 def test_repository_lock_unifies_linked_paths_and_processes(base_checkout, tmp_path):
-    from app.core.git_worktree_ops import repo_worktree_lock
-
     path = tmp_path / "linked-lock"
     _add_legacy_worktree(base_checkout, path, "fix/lock-alias")
     lock = repo_worktree_lock(str(base_checkout))
@@ -613,7 +611,6 @@ def test_handoff_publication_keeps_validation_and_active_upsert_locked(
     project, base_checkout, tmp_path, monkeypatch, base_role,
 ):
     from app.core import checkout_transfer
-    from app.core.git_worktree_ops import repo_worktree_lock
     from app.network import handoff
 
     branch = checkout_transfer.git(base_checkout, "branch", "--show-current").decode().strip()

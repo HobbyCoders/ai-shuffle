@@ -17,7 +17,7 @@ and only a missing session or profile fails closed to Ask.
 
 from contextlib import ExitStack
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -58,7 +58,6 @@ async def _engine_mode(session_id, turn, tmp_path, *, connect_mode="auto"):
     The session row and the profile are read live from the database, as the
     engine does; the client starts in ``connect_mode`` so any switch shows.
     """
-    from unittest.mock import MagicMock
 
     from app.db import database
 

@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from app.core.plugin_models import PluginScope
+from app.core.plugin_models import AutoUpdateSettings, PluginScope
 from app.core.plugin_service import PluginService
 from app.core.plugin_updates import check_for_updates
 from tests.core.helpers import symlinks_supported as _symlinks_supported
@@ -290,7 +290,6 @@ def test_a_project_install_from_a_missing_local_folder_is_not_a_permanent_miss(s
 
 def test_auto_update_leaves_alone_a_plugin_its_marketplace_stopped_listing(svc, monkeypatch):
     """Scheduled updates never retry a plugin the catalog no longer lists (the sync path's root cause)."""
-    from app.core.plugin_models import AutoUpdateSettings
 
     clone = _register_marketplace(svc, "community")
     (clone / "unslop" / ".claude-plugin").mkdir(parents=True)

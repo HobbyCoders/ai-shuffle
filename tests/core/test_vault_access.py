@@ -8,11 +8,11 @@ from unittest.mock import AsyncMock
 import asyncssh
 import pytest
 import pytest_asyncio
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
 
 from app.core import vault_access, vault_files, vault_store
-from app.core.vault_access import AccessDenied, Broker, GrantInput
+from app.core.vault_access import AccessDenied, Broker, GrantInput, GrantSubmission, SavedConnectionEdit
 from tests.core.test_vault_store import vault  # noqa: F401 - fixture
 
 _real_session_owner = vault_access.session_owner
@@ -637,7 +637,6 @@ def test_chat_options_never_resolve_project_or_load_project_settings(tmp_path, m
 @pytest.mark.parametrize("mode", [None, "code", "chat", "voice"])
 @pytest.mark.parametrize("permission_mode", ["default", "acceptEdits", "auto", "bypassPermissions"])
 async def test_sdk_handler_obeys_session_mode_after_private_grant(broker, ssh_target, monkeypatch, mode, permission_mode):
-    from app.core.vault_access import GrantSubmission
     from app.core.provider.sdk_tool_records import recorded_sdk_server_tools
     from app.db import database
     from app.mcp import vault_sdk as sdk
@@ -735,7 +734,6 @@ async def test_chat_sdk_drops_placeholder_and_wrong_kind_hints(
     from unittest.mock import patch
     from uuid import UUID
 
-    from app.core.vault_access import GrantSubmission
     from app.core.provider.sdk_tool_records import recorded_sdk_server_tools
     from app.db import database
     from app.mcp import vault_sdk as sdk
@@ -788,7 +786,6 @@ async def test_chat_sdk_drops_placeholder_and_wrong_kind_hints(
 
 @pytest.mark.asyncio
 async def test_machine_card_hints_can_be_approved_unchanged(broker, ssh_target, monkeypatch):
-    from app.core.vault_access import GrantSubmission
     from app.core.provider.sdk_tool_records import recorded_sdk_server_tools
     from app.mcp import vault_sdk as sdk
     monkeypatch.setattr(sdk, "broker", broker)
@@ -826,7 +823,6 @@ async def test_machine_card_hints_can_be_approved_unchanged(broker, ssh_target, 
 
 @pytest.mark.asyncio
 async def test_private_request_decline_cancel_and_cross_session(broker, ssh_target):
-    from app.core.vault_access import GrantSubmission
     task = asyncio.create_task(broker.request("chat", "machine", "Need server access"))
     await asyncio.sleep(0)
     request = next(iter(broker.requests.values()))
@@ -851,7 +847,6 @@ async def test_private_request_decline_cancel_and_cross_session(broker, ssh_targ
 @pytest.mark.asyncio
 async def test_saved_connection_requires_new_request_and_approval(broker, ssh_target, monkeypatch):
     from app.core import vault_store
-    from app.core.vault_access import GrantSubmission
     spec, commands, _ = ssh_target
     saved = {}
     def save(owner, value):
@@ -891,7 +886,6 @@ async def test_saved_list_changes_invalidate_every_owner_session(broker, ssh_tar
     """Saving or deleting a saved connection refreshes the owner's panels on other sessions too."""
     from app.api import vault as api
     from app.core import vault_store, preference_identity
-    from app.core.vault_access import GrantSubmission
     from app.core.global_events import global_events
     from app.core.sync_engine import sync_engine
     owner = AsyncMock(return_value=(None, "worker", None))
@@ -936,7 +930,6 @@ async def test_saved_list_changes_invalidate_every_owner_session(broker, ssh_tar
 @pytest.mark.asyncio
 async def test_deleted_saved_connection_cannot_race_into_a_new_grant(broker, ssh_target, monkeypatch):
     from app.core import vault_store
-    from app.core.vault_access import GrantSubmission
     calls = 0
     def load(owner, saved_id):
         nonlocal calls
@@ -972,7 +965,6 @@ def saved_vault(broker, vault, monkeypatch):
 
 
 async def _grant_saved(broker, saved_id):
-    from app.core.vault_access import GrantSubmission
     requested = asyncio.create_task(broker.request("chat", "machine", "Reuse a saved server"))
     await asyncio.sleep(0)
     request = next(r for r in broker.requests.values() if not r.result.done())
@@ -988,7 +980,6 @@ async def _grant_saved(broker, saved_id):
 @pytest.mark.asyncio
 async def test_saved_edit_keeps_blank_secrets_replaces_typed_ones_and_never_returns_them(broker, saved_vault, ssh_target):
     from app.core import vault_store
-    from app.core.vault_access import SavedConnectionEdit
     spec, commands, _ = ssh_target
     saved_id = vault_store.save(EDIT_OWNER, spec)
     handle = await _grant_saved(broker, saved_id)
@@ -1026,7 +1017,6 @@ async def test_saved_edit_keeps_blank_secrets_replaces_typed_ones_and_never_retu
 @pytest.mark.asyncio
 async def test_saved_edit_of_address_clears_the_pin_and_next_use_pins_the_presented_key(broker, saved_vault, ssh_target):
     from app.core import vault_store
-    from app.core.vault_access import SavedConnectionEdit
     spec, _, _ = ssh_target
     saved_id = vault_store.save(EDIT_OWNER, spec.model_copy(update={"port": 1, "username": "nobody"}))
     # Username changes keep the pinned host key.
@@ -1104,7 +1094,6 @@ async def test_host_key_recorded_on_another_worker_keeps_only_grants_that_verifi
 async def test_saved_edit_racing_the_handshake_refuses_the_grant(broker, ssh_target, monkeypatch):
     from pydantic import SecretStr
     from app.core import vault_store
-    from app.core.vault_access import GrantSubmission
     spec, commands, _ = ssh_target
     loads = []
     def load(owner, saved_id):
@@ -1166,7 +1155,6 @@ async def test_saved_edit_api_is_owner_only_and_never_echoes_secrets(broker, sav
 @pytest.mark.asyncio
 async def test_private_inputs_require_secure_transport_and_real_owner(monkeypatch):
     from starlette.requests import Request
-    from fastapi import HTTPException
     from app.api import vault as api
     monkeypatch.setattr(api, "require_session", AsyncMock())
     def request(scheme, peer, host, preview=False):
@@ -1218,7 +1206,6 @@ _DESKTOP_TOKEN = "ab" * 32
 async def test_vault_origins_through_real_ingress(monkeypatch, case, scheme, port, peer,
                                                            host, headers, desktop, accepted):
     """Transport trust comes from the accepting socket, never a client header."""
-    from fastapi import HTTPException
     from starlette.requests import Request
     from app.api import vault as api
     from app.core import desktop_listener
@@ -1359,7 +1346,6 @@ async def _until(predicate):
 @pytest.mark.skipif(not vault_files.available(), reason="Linux openat2 confinement required")
 @pytest.mark.asyncio
 async def test_subagent_request_grant_and_approval_surface_in_main_chat(delegation, tmp_path):
-    from app.core.vault_access import GrantSubmission
     broker, published = delegation
     task = asyncio.create_task(broker.request("child", "folder", "Read the build logs", suggested_path=str(tmp_path)))
     await _until(lambda: "child" in broker._main)
@@ -1512,7 +1498,6 @@ async def test_legacy_subagent_inherits_main_api_principal_for_access(delegation
 
 @pytest.mark.asyncio
 async def test_terminal_snapshot_cancels_inflight_grant_without_leaking_access(delegation, ssh_target, monkeypatch):
-    from app.core.vault_access import GrantSubmission
     from app.core.task_registry import task_registry
     broker, _ = delegation
     requested = asyncio.create_task(broker.request("child", "machine", "Read logs"))

@@ -3,7 +3,7 @@ import json
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from fluid.tools.registry import ToolCtx
+from fluid.tools.registry import ToolCtx, ToolRegistry
 from fluid.tools.builtins.session_orchestration import SPECS
 
 from app.core import session_management as management
@@ -136,7 +136,6 @@ async def test_mcp_registration_executes_same_tools(chats, monkeypatch):
     monkeypatch.setattr(inproc, "create_tool_server", capture)
     config = create_builtin_tools_server(session_id="caller", profile_id="agent")
     assert not captured["ArchiveSession"].discoverable
-    from fluid.tools.registry import ToolRegistry
     from app.core.provider.fluid_tool_bridge import register_recorded_sdk_servers
     registry = ToolRegistry()
     register_recorded_sdk_servers(registry, {"builtins": config})
@@ -167,7 +166,6 @@ async def test_host_capability_required():
 async def test_code_mode_write_permission_gate(chats, name):
     from fluid.codemode.bridge import HostBridge
     from fluid.permissions.engine import PermissionEngine
-    from fluid.tools.registry import ToolRegistry
     from fluid.tools.builtins import register_builtins
     registry = ToolRegistry()
     register_builtins(registry)

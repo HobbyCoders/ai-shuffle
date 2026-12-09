@@ -1,7 +1,6 @@
 """Bounded updater identity, warm output and refresh regressions (no real database)."""
 import json
 import sys
-from pathlib import Path
 from unittest.mock import Mock
 
 import pytest

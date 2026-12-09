@@ -26,7 +26,7 @@ from app.api.auth import get_api_user_from_request, require_auth
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/v1/notes", tags=["Notes"])
+router = APIRouter(prefix="/api/v1/notes", tags=["Notes"], dependencies=[Depends(require_auth)])
 
 # Max attachment size (25 MB) — notes attachments are reference material, not
 # bulk storage. Mirrors the audio-upload ceiling used elsewhere.
@@ -124,7 +124,6 @@ async def list_notes(
     tag: Optional[str] = Query(None, description="Filter by tag"),
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
-    token: str = Depends(require_auth)
 ):
     """
     List all notes globally.
@@ -147,7 +146,6 @@ async def list_notes(
 async def create_note(
     note_data: NoteCreate,
     request: Request,
-    token: str = Depends(require_auth)
 ):
     """Create a new note"""
     note_id = f"note-{uuid.uuid4().hex[:12]}"
@@ -180,7 +178,6 @@ async def create_note(
 @router.get("/tags", response_model=List[NoteTag])
 async def get_note_tags(
     request: Request,
-    token: str = Depends(require_auth)
 ):
     """Get all unique tags used in notes with their counts"""
     return await run_sync(database.get_all_note_tags, _caller_api_user_id(request))
@@ -191,7 +188,6 @@ async def get_notes_autocomplete(
     request: Request,
     search: Optional[str] = Query(None, description="Search in title and content"),
     limit: int = Query(20, ge=1, le=50),
-    token: str = Depends(require_auth)
 ):
     """Get notes for chat autocomplete (simplified response with preview)"""
     notes = await run_sync(
@@ -211,7 +207,6 @@ async def get_notes_autocomplete(
 async def get_note(
     note_id: str,
     request: Request,
-    token: str = Depends(require_auth)
 ):
     """Get a note by ID"""
     api_user_id = _caller_api_user_id(request)
@@ -235,7 +230,6 @@ async def update_note(
     note_id: str,
     note_data: NoteUpdate,
     request: Request,
-    token: str = Depends(require_auth)
 ):
     """Update a note"""
     api_user_id = _caller_api_user_id(request)
@@ -290,7 +284,6 @@ async def update_note(
 async def delete_note(
     note_id: str,
     request: Request,
-    token: str = Depends(require_auth)
 ):
     """Delete a note"""
     api_user_id = _caller_api_user_id(request)
@@ -325,7 +318,6 @@ async def delete_note(
 async def list_note_attachments(
     note_id: str,
     request: Request,
-    token: str = Depends(require_auth)
 ):
     """List all files attached to a note."""
     api_user_id = _caller_api_user_id(request)
@@ -349,7 +341,6 @@ async def upload_note_attachment(
     note_id: str,
     request: Request,
     file: UploadFile = File(...),
-    token: str = Depends(require_auth)
 ):
     """Upload a file and attach it to a note."""
     api_user_id = _caller_api_user_id(request)
@@ -416,7 +407,6 @@ async def download_note_attachment(
     note_id: str,
     attachment_id: str,
     request: Request,
-    token: str = Depends(require_auth)
 ):
     """Download an attachment file."""
     api_user_id = _caller_api_user_id(request)
@@ -488,7 +478,6 @@ async def delete_note_attachment_endpoint(
     note_id: str,
     attachment_id: str,
     request: Request,
-    token: str = Depends(require_auth)
 ):
     """Delete an attachment (DB row + file on disk)."""
     api_user_id = _caller_api_user_id(request)

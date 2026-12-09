@@ -7,6 +7,7 @@ import { readDraft } from '$lib/stores/session/draft-persistence';
 import { sessionEphemeralCache } from '$lib/stores/session-cache';
 import type { Editor } from '@tiptap/core';
 import '$lib/test-stubs/composer-dom';
+import '$lib/test-stubs/composer-range';
 
 // #1077: Send waits on the cold-cache check (a request) before it sends. New
 // chat pressed in that window used to send the message into the new chat.
@@ -23,10 +24,6 @@ vi.hoisted(() => {
 			: url.includes('/commands') ? { commands: [] } : [];
 		return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
 	}));
-});
-Object.defineProperties(Range.prototype, {
-	getClientRects: { configurable: true, value: () => [] },
-	getBoundingClientRect: { configurable: true, value: () => new DOMRect() }
 });
 
 const TEXT = 'meant for chat A';

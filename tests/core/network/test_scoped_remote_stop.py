@@ -6,7 +6,7 @@ import pytest
 from app.core import antigravity, gemini_provider, native_providers, provider_agent_supervisor, remote_task, runner_capabilities, scoped_remote_stop, turn_scheduler, turn_manager
 from app.core.task_persistence import flush
 from app.core.query_session_lifecycle import stop_all_background_tasks
-from app.core.task_registry import task_registry
+from app.core.task_registry import USER_STOP_REASON, task_registry
 from app.db import remote_tasks, session_events, turns
 from app.network import control, engine, memory_records
 from tests.core.network.harness import converge
@@ -163,7 +163,6 @@ def test_failed_capable_receiver_does_not_fall_back_or_settle_chip(workers, monk
 
 @pytest.mark.parametrize("origin", [None, "", "explicit_task_stop_v2", '{"explicit_task_stop":true}'])
 def test_preupgrade_user_stop_retry_is_durable_incomplete_not_legacy_rpc(workers, monkeypatch, kicks, origin):
-    from app.core.task_registry import USER_STOP_REASON
     a, b, router = network(workers, monkeypatch)
     child = started_child(a, b)
     with b.active():

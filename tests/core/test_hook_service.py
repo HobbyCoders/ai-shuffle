@@ -3,7 +3,7 @@ Tests for the unified hook service.
 """
 
 import pytest
-from unittest.mock import patch, AsyncMock
+from unittest.mock import patch, AsyncMock, MagicMock
 
 from app.core.hook_service import load_plugin_hooks, build_hooks_config, create_stop_hook_handler, create_plugin_hook_handler, create_db_pretooluse_hook_handler, create_agent_arg_strip_hook_handler, execute_plugin_hook
 
@@ -659,7 +659,6 @@ class TestBuildHooksConfigTranslatedMain:
 # =============================================================================
 
 def _webhook_client(monkeypatch, status_code, text):
-    from unittest.mock import MagicMock
     client = MagicMock()
     client.post = AsyncMock(return_value=MagicMock(status_code=status_code, text=text))
     monkeypatch.setattr("app.core.http_client.get_http_client", lambda: client)

@@ -19,6 +19,7 @@ from nacl import public
 from app.core import vault_access, vault_services
 from app.core.vault_access import AccessDenied
 from tests.core.test_vault_services import broker, pending, pki, spec, trust  # noqa: F401 - fixtures
+from tests.core.test_vault_services import SECRET
 
 NEW_TOKEN = "cf-test-only-new-token-ABCDEFGHIJ0123456789"
 REPO_KEY = public.PrivateKey.generate()
@@ -274,8 +275,6 @@ async def test_values_a_redactor_cannot_follow_are_not_captured(
 
 
 async def test_the_grants_own_credential_is_not_captured(broker, api, trust, bypass):  # noqa: F811
-    from tests.core.test_vault_services import SECRET
-
     api.routes[("POST", "/client/v4/accounts/acct/tokens")] = ("200 OK", {"result": {"value": SECRET}})
     cloudflare, _ = await grants(broker, api)
     result = await capture_token(broker, cloudflare)
@@ -372,8 +371,6 @@ async def test_a_credential_used_as_a_key_is_not_shown(broker, api, trust, bypas
 
 async def test_an_escaped_echo_of_the_grants_credential_is_not_captured(broker, api, trust, bypass):  # noqa: F811
     from urllib.parse import quote
-
-    from tests.core.test_vault_services import SECRET
 
     api.routes[("POST", "/client/v4/accounts/acct/tokens")] = ("200 OK", {"result": {
         "value": quote(SECRET, safe="")}})

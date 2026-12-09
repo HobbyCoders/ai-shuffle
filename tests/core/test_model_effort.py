@@ -3,6 +3,10 @@ import asyncio
 from unittest.mock import AsyncMock
 import pytest
 from app.core.model_effort import EFFORT_LEVELS, OPENROUTER_EFFORT_LEVELS, effort_capabilities, normalize_effort, sanitize_effort_metadata
+from app.core.model_effort import (
+    effort_preference_key, fast_preference_key, resolve_child_effort, resolve_child_fast,
+    resolve_child_speed, speed_preference_key,
+)
 
 def test_benchmarked_default_is_subscription_sol_only_and_does_not_invent_support():
     entry = {"id": "gpt-6.1-sol", "reasoning_capabilities": {"version": 1,
@@ -144,10 +148,8 @@ def test_native_registry_matches_default_delegated_route(monkeypatch):
 ])
 def test_child_effort_priority_and_preference_roundtrip(mock_db, monkeypatch, explicit, saved, parent, expected):
     from app.core import preference_identity
-    from app.core.model_effort import resolve_child_effort
     from app.db import database
     monkeypatch.setattr(preference_identity, "principal_preference_identity", lambda p: ("account", "owner"))
-    from app.core.model_effort import effort_preference_key
     key = effort_preference_key("opus" if saved else "another-model")
     database.set_user_preference("account", "owner", key, saved or "low")
     assert database.get_user_preference("account", "owner", key)["value"] == (saved or "low")
@@ -157,7 +159,6 @@ def test_child_effort_priority_and_preference_roundtrip(mock_db, monkeypatch, ex
 @pytest.mark.parametrize("model", ["opus", "prov:api:claude-opus-5", "opus[1m]", "prov:api:claude-opus-5[1m]"])
 def test_effort_aliases_share_reads_writes_and_clears(mock_db, monkeypatch, model):
     from app.core import preference_identity
-    from app.core.model_effort import effort_preference_key, resolve_child_effort
     from app.db import database
     monkeypatch.setattr(preference_identity, "principal_preference_identity", lambda p: ("account", "owner"))
     database.set_user_preference("account", "owner", "composer.modelEfforts", {"opus": "max"})
@@ -173,7 +174,6 @@ def test_effort_aliases_share_reads_writes_and_clears(mock_db, monkeypatch, mode
 @pytest.mark.parametrize("older", ["claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8"])
 def test_concrete_versions_keep_independent_effort_and_clears(mock_db, monkeypatch, older):
     from app.core import preference_identity
-    from app.core.model_effort import effort_preference_key, resolve_child_effort
     from app.db import database, settings
     monkeypatch.setattr(preference_identity, "principal_preference_identity", lambda p: ("account", "owner"))
     # An existing record written by the previous family-keyed implementation.
@@ -196,7 +196,6 @@ def test_concrete_versions_keep_independent_effort_and_clears(mock_db, monkeypat
 
 def test_legacy_map_concrete_entry_beats_family_fallback(mock_db, monkeypatch):
     from app.core import preference_identity
-    from app.core.model_effort import resolve_child_effort
     from app.db import database
     monkeypatch.setattr(preference_identity, "principal_preference_identity", lambda p: ("account", "owner"))
     database.set_user_preference("account", "owner", "composer.modelEfforts",
@@ -213,14 +212,12 @@ def test_legacy_map_concrete_entry_beats_family_fallback(mock_db, monkeypatch):
 ])
 def test_child_effort_unknown_and_unsupported(mock_db, monkeypatch, model, parent, expected):
     from app.core import preference_identity
-    from app.core.model_effort import resolve_child_effort
     monkeypatch.setattr(preference_identity, "principal_preference_identity", lambda p: ("account", "owner"))
     assert resolve_child_effort(model, None, parent=parent) == expected
 
 
 def test_child_effort_uses_bare_model_across_providers_and_keeps_api_users_separate(mock_db, monkeypatch):
     from app.core import preference_identity
-    from app.core.model_effort import resolve_child_effort
     from app.db import database
     monkeypatch.setattr(preference_identity, "principal_preference_identity",
                         lambda p: ("api_user", p["principal_id"]) if p["kind"] == "api_user" else ("account", "owner"))
@@ -238,7 +235,6 @@ def test_child_effort_uses_bare_model_across_providers_and_keeps_api_users_separ
 @pytest.mark.parametrize("model", ["sonnet", "haiku", "never-seen-model"])
 def test_child_fast_is_never_on_where_the_model_lacks_it(mock_db, monkeypatch, model):
     from app.core import preference_identity
-    from app.core.model_effort import fast_preference_key, resolve_child_fast
     from app.db import database
     monkeypatch.setattr(preference_identity, "principal_preference_identity", lambda p: ("account", "owner"))
     assert resolve_child_fast(model, None, parent=True) is None
@@ -250,7 +246,6 @@ def test_child_fast_is_never_on_where_the_model_lacks_it(mock_db, monkeypatch, m
 
 def test_child_fast_reads_the_agent_model_and_keeps_api_users_separate(mock_db, monkeypatch):
     from app.core import preference_identity
-    from app.core.model_effort import fast_preference_key, resolve_child_fast
     from app.db import database
     monkeypatch.setattr(preference_identity, "principal_preference_identity",
                         lambda p: ("api_user", p["principal_id"]) if p["kind"] == "api_user" else ("account", "owner"))
@@ -283,7 +278,6 @@ def _openai_key_row(provider_id="oa"):
 ])
 def test_child_speed_fits_the_parent_tier_to_the_child_row(mock_db, monkeypatch, model, parent, expected):
     from app.core import preference_identity
-    from app.core.model_effort import resolve_child_fast, resolve_child_speed
     monkeypatch.setattr(preference_identity, "principal_preference_identity", lambda p: ("account", "owner"))
     _openai_key_row()
     assert resolve_child_speed(model, None, parent=parent) == expected
@@ -305,7 +299,6 @@ def test_child_speed_fits_the_parent_tier_to_the_child_row(mock_db, monkeypatch,
 def test_child_speed_prefers_the_owner_pick_for_the_child_model(
         mock_db, monkeypatch, saved_fast, saved_speed, parent, expected):
     from app.core import preference_identity
-    from app.core.model_effort import fast_preference_key, resolve_child_speed, speed_preference_key
     from app.db import database
     monkeypatch.setattr(preference_identity, "principal_preference_identity", lambda p: ("account", "owner"))
     _openai_key_row()

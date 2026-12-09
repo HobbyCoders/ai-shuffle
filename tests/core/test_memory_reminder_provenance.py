@@ -7,8 +7,7 @@ from fluid.context.peer import format_peer_message
 from fluid.engine.native import NativeLoop
 from fluid.store.base import MemoryStore
 from tests.core.test_memory_reminder import (
-    FACTS, _section, _adapter, _turn, _memory_kinds, _Recording, _compactions,
-    _delegated,
+    FACTS, _section, _adapter, _turn, _memory_kinds, _Recording, _compactions, _delegated, _delegated_turn,
 )
 from tests.test_harness_adapter import _collect
 
@@ -196,7 +195,6 @@ async def test_a_turn_with_its_own_memory_and_a_put_back_tail_is_not_sent_memory
     """The hook answer failed, so the next turn carries its own snapshot and the
     rest of the put-back as a tail. The pin must cover both: pinned to the tail
     alone, the snapshot reads as not held and the turn after sends it again."""
-    from tests.core.test_memory_reminder import _delegated_turn, _memory_kinds
 
     compacting = {"type": "system", "subtype": "status", "status": "compacting"}
     done = {"type": "system", "subtype": "status", "status": None, "compact_result": "success"}
@@ -236,7 +234,6 @@ async def test_a_slash_command_turn_neither_carries_nor_finishes_partial_memory(
     """17,000 characters of memory fit the put-back's total but not one answer. A
     slash turn stays verbatim, because the CLI reads its command from the last text
     block. It holds no snapshot, so memory stays owed until a turn that does."""
-    from tests.core.test_memory_reminder import _delegated_turn, _memory_kinds
 
     compacting = {"type": "system", "subtype": "status", "status": "compacting"}
     done = {"type": "system", "subtype": "status", "status": None, "compact_result": "success"}

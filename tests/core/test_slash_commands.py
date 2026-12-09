@@ -21,6 +21,7 @@ from unittest.mock import patch
 import pytest
 
 from app.core.slash_commands import SlashCommand, parse_frontmatter, parse_command_file, _scan_commands_directory, get_command_by_name, is_slash_command, parse_command_input, get_all_commands
+from app.core.slash_commands import expand_delegated_command, expand_native_command
 
 
 # =============================================================================
@@ -460,7 +461,6 @@ def authored_command(tmp_path, monkeypatch):
 @pytest.mark.parametrize("state", ["pending", "approved", "disabled", "edited"])
 def test_delegated_authored_commands_require_enablement_and_current_approval(authored_command, state):
     import json
-    from app.core.slash_commands import expand_delegated_command, expand_native_command
 
     svc, saved, cwd = authored_command
     if state != "pending":
@@ -490,8 +490,6 @@ def test_delegated_authored_commands_require_enablement_and_current_approval(aut
 
 @pytest.mark.parametrize("sources", [[], ["project"], ["user"], ["user", "project", "local"]])
 def test_delegated_authored_command_obeys_profile_sources(authored_command, sources):
-    from app.core.slash_commands import expand_delegated_command
-
     svc, saved, cwd = authored_command
     assert svc.enable_plugin(saved.id, content_hash=saved.content_hash)
     prompt = "/notes-helper:draft owner release"
@@ -506,7 +504,6 @@ async def test_delegated_adapter_expands_authored_but_keeps_claude_commands(auth
     from unittest.mock import AsyncMock
     from app.core.provider.harness_adapter import HarnessAdapter
     from app.core.provider.types import SessionOptions
-    from app.core.slash_commands import expand_delegated_command
     from fluid.events.ops import UserTurn
 
     svc, saved, cwd = authored_command

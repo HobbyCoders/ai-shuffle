@@ -1,5 +1,5 @@
 """Offline sidebar edits use the real API producer and signed replication path."""
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -13,7 +13,6 @@ from tests.core.network.test_session_active_control import settle
 
 async def test_frozen_clock_mirrored_revisions_and_duplicate_receipts(workers, monkeypatch):
     from datetime import datetime, timezone
-    from unittest.mock import Mock
     from app.core.session_settlement import dismiss_owner_waits
     from app.db import interactions
     from app.network import session_active

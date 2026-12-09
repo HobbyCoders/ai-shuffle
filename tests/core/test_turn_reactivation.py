@@ -1,5 +1,5 @@
 """Person-authored direct submits reactivate exactly as a chat send does."""
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -53,8 +53,6 @@ async def test_background_submit_does_not_reactivate(mock_db, source, payload):
 
 @pytest.mark.parametrize("async_call", [False, True])
 async def test_reactivation_announced_even_when_enqueue_fails(mock_db, monkeypatch, async_call):
-    from unittest.mock import Mock
-
     from app.core.global_events import global_events
 
     sessions.create_session("refused-send", "default", is_active=False)
@@ -85,7 +83,6 @@ async def test_reactivation_announced_even_when_enqueue_fails(mock_db, monkeypat
 
 async def test_sync_handoff_release_announces_membership_from_worker_thread(mock_db, monkeypatch):
     import asyncio
-    from unittest.mock import Mock
 
     from app.core import session_handoff
     from app.core.global_events import global_events

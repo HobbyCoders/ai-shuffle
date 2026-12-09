@@ -1,5 +1,4 @@
 """Unofficial subscription voice: fake HTTP/peer transports, never real credentials."""
-import asyncio
 import json
 from unittest.mock import AsyncMock, Mock
 

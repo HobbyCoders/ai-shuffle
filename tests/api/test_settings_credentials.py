@@ -24,15 +24,6 @@ def api_user(mock_db):
     return USER_ID
 
 
-def _seed_fal_policy():
-    """A global ``fal_api_key`` policy row (the schema seeds none), written
-    through the app's DB layer so it serializes with the app's own writers."""
-    from app.db.base import get_db
-    with get_db() as conn:
-        conn.cursor().execute(
-            "INSERT INTO credential_policies (id, policy) VALUES (%s, %s)", ("fal_api_key", "optional"))
-
-
 def _resolve(client, credential_type="fal_api_key", headers=None, **params):
     return client.get(f"{BASE}/internal/resolve-credential/{credential_type}", params=params, headers=headers)
 

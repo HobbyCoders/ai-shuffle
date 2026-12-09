@@ -9,7 +9,7 @@ from app.api.auth import require_admin
 from app.core import claude_accounts as accounts
 from app.db.async_database import run_sync
 
-router = APIRouter(prefix="/claude-auth/accounts")
+router = APIRouter(prefix="/claude-auth/accounts", dependencies=[Depends(require_admin)])
 Kind = Literal["api_key", "subscription"]
 
 
@@ -58,13 +58,13 @@ async def _result(account_id=None):
 
 
 @router.get("")
-async def list_accounts(token: str = Depends(require_admin)) -> dict[str, Any]:
+async def list_accounts() -> dict[str, Any]:
     """List masked saved accounts and the current selection for the owner."""
     return await _result()
 
 
 @router.post("/api-keys")
-async def add_key(request: KeyRequest, token: str = Depends(require_admin)) -> dict[str, Any]:
+async def add_key(request: KeyRequest) -> dict[str, Any]:
     """Validate and save an Anthropic key, optionally selecting it."""
     if not isinstance(request.api_key, str) or not request.api_key.strip():
         raise HTTPException(
@@ -80,16 +80,14 @@ async def add_key(request: KeyRequest, token: str = Depends(require_admin)) -> d
 
 
 @router.post("/subscription/save-current")
-async def save_current(
-    request: LabelRequest, token: str = Depends(require_admin)
-) -> dict[str, Any]:
+async def save_current(request: LabelRequest) -> dict[str, Any]:
     """Save the CLI's current default sign-in (asked with `claude auth status`)."""
     account_id = await _call(accounts.save_current_login, request.label, subscription=True)
     return await _result(account_id)
 
 
 @router.post("/subscription/add-another")
-async def add_another(token: str = Depends(require_admin)) -> dict[str, Any]:
+async def add_another() -> dict[str, Any]:
     """Start `claude auth login` into a fresh folder; save it once signed in."""
     try:
         login = await accounts.start_login(external=True)
@@ -99,20 +97,20 @@ async def add_another(token: str = Depends(require_admin)) -> dict[str, Any]:
 
 
 @router.post("/subscription/use-default")
-async def use_default(token: str = Depends(require_admin)) -> dict[str, Any]:
+async def use_default() -> dict[str, Any]:
     """Verify and explicitly choose this worker's default CLI sign-in."""
     await _call(accounts.select_default_login, subscription=True)
     return await _result()
 
 
 @router.post("/subscription/{account_id}/sign-in")
-async def saved_sign_in(account_id: str, terminal: bool = False, token: str = Depends(require_admin)) -> dict[str, Any]:
+async def saved_sign_in(account_id: str, terminal: bool = False) -> dict[str, Any]:
     """Start or return commands for folder-scoped login; never select the account."""
     return await _call(accounts.saved_sign_in_commands, account_id, terminal)
 
 
 @router.post("/subscription/cancel-login")
-async def cancel(token: str = Depends(require_admin)) -> dict[str, Any]:
+async def cancel() -> dict[str, Any]:
     """Stop a pending add-another sign-in and remove its unfinished folder.
 
     If the CLI had already finished signing in, the sign-in is kept without
@@ -130,7 +128,6 @@ async def rename(
     kind: Kind,
     account_id: str,
     request: LabelRequest,
-    token: str = Depends(require_admin),
 ) -> dict[str, Any]:
     """Rename a saved account without changing the selected key or auth mode."""
     await _call(accounts.change_account, kind, account_id, "rename", request.label,
@@ -142,7 +139,6 @@ async def rename(
 async def activate(
     kind: Kind,
     account_id: str,
-    token: str = Depends(require_admin),
 ) -> dict[str, Any]:
     """Select a saved key or sign-in (siblings turn off); the auth mode is unchanged."""
     await _call(
@@ -155,7 +151,6 @@ async def activate(
 async def delete(
     kind: Kind,
     account_id: str,
-    token: str = Depends(require_admin),
 ) -> dict[str, Any]:
     """Delete one saved account. A deleted active key leaves no key active; a
     deleted active sign-in returns Claude Code to its default folder."""
