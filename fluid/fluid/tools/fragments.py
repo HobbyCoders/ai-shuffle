@@ -151,16 +151,17 @@ SUBAGENT_WORKTREE_GUIDANCE = SUBAGENT_WORKTREE_SUMMARY + (
     "the parent's branch, copy credentials or dependencies from another "
     "checkout, remove provisioned worktrees by hand, or bypass a refusal."
 )
-# The parent-side copy the host prompt carries. Prompt-only: the worker's
-# own duties (absolute cwd, scoped commits, what it returns) ride the worker
-# role prompt, which every Task/Swarm worker receives.
+# The parent-side copy the host prompt carries (prompt-only; tool
+# descriptions keep SUBAGENT_WORKTREE_GUIDANCE).
 SUBAGENT_WORKTREE_BRIEF = (
     "Each coding worker gets a host-assigned worktree and unique branch (an "
     "isolated session is not an isolated Git checkout): do not provision a "
     "duplicate; prepare one before delegating edits only where the host does "
     "not isolate automatically. Workers fork the parent's committed HEAD: "
     "preserve uncommitted user work. Each brief gives scope, prerequisites, "
-    "verification and integration target. Integrate reviewed commits into the "
+    "verification and integration target. Workers use their assigned absolute "
+    "cwd and edit paths, commit scoped changes, and return SHAs, "
+    "checkout/branch, tests, and blockers. Integrate reviewed commits into the "
     "parent's current bound branch (not automatically main) and verify the "
     "combined result; dependent workers integrate predecessor commits in "
     "their own checkout (reports do not transfer code). Serialize integration "

@@ -179,9 +179,7 @@ def measure_worker_sections():
     with patch.object(task_dispatch, "_is_worker_session", return_value=True), \
          patch.object(task_dispatch, "caller_chain", return_value=("root", "root", 1)), \
          patch.object(settings, "task_tool_max_depth", 5):
-        # The owner fixture's surface has Task and Monitor, so its prompt
-        # carries "# Background work" and the role omits the park fallback.
-        role = task_dispatch.subagent_system_prompt("fixture", background_block=True)
+        role = task_dispatch.subagent_system_prompt("fixture")
     receipt = WorkerCheckout("/fixture/worker", "chore/fixture", "0" * 40,
                              "fixture-project", "main").instructions()
     return {"subagent_role": len(role), "checkout_receipt": len(receipt)}
