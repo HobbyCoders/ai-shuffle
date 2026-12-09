@@ -135,4 +135,14 @@ describe('persisted stores', () => {
 		sync.adapters.get('flag')!.apply(undefined);
 		expect(localStorage.getItem('flag')).toBe('1');
 	});
+	it('ui: true reads and writes the browser cache at ai-shuffle:ui:<key> and syncs as ui:<key>', () => {
+		localStorage.setItem('ai-shuffle:ui:pick', '"b"');
+		const sync = fakeSync();
+		const store = createPersistedStore({ key: 'pick', ui: true, initial: 'a' }, sync, localStorage);
+		expect(store.current).toBe('b');
+		expect(sync.register).toHaveBeenCalledExactlyOnceWith('ui:pick', expect.objectContaining({ read: expect.any(Function), apply: expect.any(Function) }));
+		store.set('c');
+		expect(localStorage.getItem('ai-shuffle:ui:pick')).toBe('"c"');
+		expect(sync.save).toHaveBeenCalledExactlyOnceWith('ui:pick', 'c');
+	});
 });
