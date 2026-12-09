@@ -22,8 +22,10 @@ These shared services use the owner-only `/api/v1/owner` prefix:
   session, quiet hours, models, daily cap, `status` and `waiting_count`), or `null`
   when none has been created. On a worker other than the agent's own it returns the
   published copy with `remote: true`. If two workers that each created an agent are
-  paired, every worker treats the one created first as the agent; the other is kept,
-  but its chat becomes an ordinary chat and it posts nothing.
+  paired, every worker treats the one created first as the agent. The other is set
+  aside for good: it is kept, but its chat becomes an ordinary chat and it posts
+  nothing. If the agent's worker later leaves the account, there is no agent until
+  one is created again.
 - `POST /api/v1/owner/agent` creates that agent on an always-on worker (optional
   `worker_id`), with its conversation as a no-project chat pinned there, or returns the
   existing one, wherever it lives. Before creating, it asks every worker on the account

@@ -5,6 +5,10 @@ nothing here seeds one. Duties and posts reference ``owner_agents.id``, never
 the conversation session, so a deleted conversation is replaced without losing
 them. The table is local to the agent's home worker; other workers read the
 display copy published as the ``agent_directory:<device_id>`` setting.
+
+A row whose ``set_aside_at`` is set lost to an earlier agent after two
+accounts merged. Setting aside is permanent: the row and its chat are kept,
+but every reader here treats this worker as holding no agent.
 """
 
 from __future__ import annotations
@@ -34,12 +38,15 @@ def create_schema(cursor: Any) -> None:
         triage_model TEXT,
         draft_model TEXT,
         daily_cap_usd DOUBLE PRECISION NOT NULL DEFAULT 5.0,
+        set_aside_at TIMESTAMPTZ,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )""")
-    # One agent per owner in this pass. Drop this index to allow more.
+    # One live row (a claim or an agent) per owner. Set-aside rows don't
+    # count, so the owner can create again on a worker that holds one.
     cursor.execute(
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_owner_agents_one_per_owner ON owner_agents(owner)"
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_owner_agents_one_live_per_owner "
+        "ON owner_agents(owner) WHERE set_aside_at IS NULL"
     )
 
 
@@ -61,23 +68,23 @@ def is_claim(row: dict[str, Any] | None) -> bool:
 
 
 def get_for_owner(owner: str = OWNER) -> dict[str, Any] | None:
-    """The owner's agent on this worker; None when there is none or only a claim."""
+    """The owner's agent here; None when there is none, only a claim, or it was set aside."""
     row = get_any_for_owner(owner)
     return None if is_claim(row) else row
 
 
 def get_any_for_owner(owner: str = OWNER) -> dict[str, Any] | None:
-    """The owner's row here, a creation claim included."""
+    """The owner's live row here (a claim or an agent); set-aside rows are skipped."""
     with get_db() as conn:
         c = conn.cursor()
-        c.execute("SELECT * FROM owner_agents WHERE owner=%s", (owner,))
+        c.execute("SELECT * FROM owner_agents WHERE owner=%s AND set_aside_at IS NULL", (owner,))
         return row_to_dict(c.fetchone())
 
 
 def claim(
     *, profile_id: str, home_device_id: str, name: str = DEFAULT_NAME, owner: str = OWNER,
 ) -> dict[str, Any]:
-    """Insert a creation claim (no conversation), or return the row already here."""
+    """Insert a creation claim (no conversation), or return the live row already here."""
     with get_db() as conn:
         c = conn.cursor()
         c.execute(
@@ -85,19 +92,19 @@ def claim(
             "VALUES (%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
             (str(uuid.uuid4()), owner, profile_id, name, home_device_id),
         )
-        c.execute("SELECT * FROM owner_agents WHERE owner=%s", (owner,))
+        c.execute("SELECT * FROM owner_agents WHERE owner=%s AND set_aside_at IS NULL", (owner,))
         return row_to_dict(c.fetchone())
 
 
-def finish_claim(agent_id: str, session_id: str, profile_id: str) -> bool:
-    """Give a claim its conversation; False when the claim is gone or finished."""
-    with get_db() as conn:
-        c = conn.cursor()
-        c.execute(
-            "UPDATE owner_agents SET conversation_session_id=%s,profile_id=%s,updated_at=NOW() "
-            "WHERE id=%s AND conversation_session_id IS NULL", (session_id, profile_id, agent_id),
-        )
-        return c.rowcount == 1
+def finish_claim(agent_id: str, session_id: str, profile_id: str, conn: Any) -> bool:
+    """Give a claim its conversation in the caller's transaction; False when it is gone."""
+    c = conn.cursor()
+    c.execute(
+        "UPDATE owner_agents SET conversation_session_id=%s,profile_id=%s,updated_at=NOW() "
+        "WHERE id=%s AND conversation_session_id IS NULL AND set_aside_at IS NULL",
+        (session_id, profile_id, agent_id),
+    )
+    return c.rowcount == 1
 
 
 def drop_claim(agent_id: str) -> None:
@@ -106,6 +113,18 @@ def drop_claim(agent_id: str) -> None:
         conn.cursor().execute(
             "DELETE FROM owner_agents WHERE id=%s AND conversation_session_id IS NULL", (agent_id,),
         )
+
+
+def set_aside(agent_id: str) -> bool:
+    """Set a finished agent aside for good; True when this call did it."""
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute(
+            "UPDATE owner_agents SET set_aside_at=NOW(),updated_at=NOW() "
+            "WHERE id=%s AND set_aside_at IS NULL AND conversation_session_id IS NOT NULL",
+            (agent_id,),
+        )
+        return c.rowcount == 1
 
 
 def lock(agent_id: str, conn: Any) -> dict[str, Any] | None:

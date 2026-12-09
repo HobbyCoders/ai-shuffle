@@ -57,7 +57,8 @@ def enqueue_post(
     """
     if not str(text or "").strip():
         raise ValueError("An agent post needs text")
-    if owner_agents.get(agent_id) is None:
+    agent = owner_agents.get(agent_id)
+    if agent is None or agent.get("set_aside_at"):
         raise ValueError("Owner agent does not exist")
     return store.insert(
         agent_id, text, post_id=post_id, watch_id=watch_id, run_session_id=run_session_id,
@@ -146,8 +147,7 @@ async def run_once() -> int:
     """One poster pass; returns how many posts were delivered."""
     from app.db.session_events import SessionMissingError
 
-    # Only the active agent posts; one set aside (another worker's agent is
-    # active) keeps its posts as they are.
+    # Only the active agent posts; a set-aside one keeps its posts as they are.
     agent = await run_sync(owner_agent.local_active)
     if agent is None:
         return 0
