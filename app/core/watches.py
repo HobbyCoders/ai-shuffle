@@ -122,6 +122,7 @@ def prepare(
     permissions = dict(data.get("permissions") or {})
     if action == ACTION_WORK and permissions.get("tools"):
         raise ValueError("A duty's access is its duty.capabilities; leave permissions out")
+    # Only the host writes permissions.capabilities (from duty.capabilities, below).
     if (
         set(permissions) - {"tools"}
         or not isinstance(permissions.get("tools", []), list)
@@ -134,6 +135,12 @@ def prepare(
     duty = None
     if action == ACTION_WORK:
         duty = prepare_duty(data.get("duty"), float(budget))
+        # The grant's one stored copy, server-written from the validated list:
+        # the confirmation scope and the work-run ceiling (``metadata``) both
+        # read it here. A caller's permissions.capabilities is refused above.
+        # (The ceiling ignores permissions.read_only; a work run's read_only is
+        # set from its action in ``metadata``.)
+        permissions["capabilities"] = duty.pop("capabilities")
     elif "duty" in data:
         raise ValueError("duty is only for action work")
     ends_at = data.get("ends_at")
@@ -380,7 +387,7 @@ def confirmation_parts(
     if row["action"] == ACTION_WORK and duty:
         from app.core.duty_capabilities import describe
 
-        may = describe(duty["capabilities"])
+        may = describe(row["permissions"]["capabilities"])
         parts = [
             f"{trigger}, run a duty on {_model_label(duty['model'])}, up to"
             f" {_money(duty['per_run_cap_usd'])} a run and {budget}.",

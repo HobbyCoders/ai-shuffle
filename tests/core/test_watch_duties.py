@@ -85,10 +85,14 @@ async def test_check_the_support_inbox_every_15_minutes_creates_a_duty(
     row = agent_duties.get(watch["id"])
     assert row["agent_id"] == "agent-1" and row["model"] == "haiku"
     assert row["instruction"] == "Draft replies and flag refunds"
-    assert row["capabilities"] == ["mail.draft", "mail.read"]
+    assert "capabilities" not in row  # Stored once, on the watch row.
+    assert watch["permissions"] == {
+        "tools": [], "read_only": True, "capabilities": ["mail.draft", "mail.read"],
+    }
     assert row["per_run_cap_usd"] == 0.25 and row["task_id"] is None
     listed = next(r for r in watches.panel_rows() if r["id"] == watch["id"])
     assert listed["duty"]["instruction"] == "Draft replies and flag refunds"
+    assert listed["permissions"]["capabilities"] == ["mail.draft", "mail.read"]
 
 
 def test_capabilities_are_checked_against_the_vocabulary() -> None:
@@ -156,9 +160,18 @@ def test_duty_cannot_be_placed_elsewhere_or_moved(owner: dict[str, Any], work_on
     with pytest.raises(ValueError, match="permissions"):
         watches.prepare(owner["id"], dict(INBOX, permissions={"tools": ["WebSearch"]}))
     row = watches.prepare(owner["id"], INBOX)
-    # A peer validating a move, a remote create or an import goes through execution_row.
+    # A peer validating a move, a remote create or an import goes through
+    # execution_row: a row carrying a capability grant is refused outright,
+    # whatever its action, so no peer can bring in or widen a grant...
+    for action in ("work", "alert"):
+        with pytest.raises(ValueError, match="read-only ceiling"):
+            watch_placement.execution_row(dict(row, action=action))
+    # ...and a work row without one is still refused: a duty never moves.
     with pytest.raises(ValueError, match="cannot move"):
-        watch_placement.execution_row(dict(row, permissions=row["permissions"]))
+        watch_placement.execution_row(dict(row, permissions={"tools": [], "read_only": True}))
+    # A caller can never pass the grant in by a side door.
+    with pytest.raises(ValueError, match="read-only"):
+        watches.prepare(owner["id"], dict(INBOX, permissions={"capabilities": ["files"]}))
     with pytest.raises(ValueError, match="only for action work"):
         watches.prepare(owner["id"], dict(INBOX, action="alert"))
 
@@ -219,3 +232,74 @@ async def test_duty_skips_the_creating_chat_settled_notice(
     assert notifications.get_notification("admin", "watch-survives-" + watch["id"]) is None
     assert not store.get(watch["id"])["creator_notified"]
     assert notifications.get_notification("admin", "watch-survives-" + alert["id"])
+
+
+def _admit_work_event(watch: dict[str, Any]) -> dict[str, Any]:
+    """An admitted event on the work route, in the dedicated session the run
+    engine's creation path makes (the run engine itself is another slice)."""
+    import json
+    import uuid
+    from datetime import timedelta
+
+    from app.core.session_modes import work_session_id
+    from app.db.base import get_db
+
+    event_id = str(uuid.uuid4())
+    sid = work_session_id(event_id)
+    database.create_session(sid, watch["agent_id"], title="Duty", mode="chat", is_active=True,
+                            target_instance_id=watch["worker_id"],
+                            work_session={"watch_id": watch["id"], "event_id": event_id})
+    with get_db() as conn:
+        conn.cursor().execute(
+            "INSERT INTO watch_events (id,watch_id,event_key,payload,status,route,session_id,"
+            "deadline_at,admitted_at) VALUES (%s,%s,%s,%s,'admitted',%s,%s,%s,NOW())",
+            (event_id, watch["id"], "seam", json.dumps({}), watches.ACTION_WORK, sid,
+             store.now() + timedelta(minutes=10)),
+        )
+    return next(e for e in store.events(watch["id"]) if e["id"] == event_id)
+
+
+def _set_permissions(watch_id: str, permissions: dict[str, Any]) -> dict[str, Any]:
+    import json
+
+    from app.db.base import get_db
+
+    with get_db() as conn:
+        conn.cursor().execute(
+            "UPDATE watches SET permissions=%s WHERE id=%s", (json.dumps(permissions), watch_id),
+        )
+    return store.get(watch_id)
+
+
+@pytest.mark.asyncio
+async def test_the_ceiling_sees_exactly_the_capabilities_the_owner_confirmed(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch, work_on: None
+) -> None:
+    """The seam between duty creation and the work-run ceiling (#2261)."""
+    request = answer(monkeypatch, PermissionResultAllow())
+    created = (await watches.create_from_conversation(owner["id"], INBOX))["watch"]
+    confirmed = ["mail.draft", "mail.read"]
+    assert "It may read mail and write drafts." in request.call_args.kwargs["title"]
+    watch = store.get(created["id"])
+    event = _admit_work_event(watch)
+
+    meta = watches.metadata(watch, event)
+    assert meta["action"] == watches.ACTION_WORK and meta["read_only"] is False
+    assert meta["capabilities"] == confirmed
+    allowed_watch, _ = watches.assert_allowed(meta)
+    assert allowed_watch["id"] == watch["id"]
+
+    # The list removed by hand: the ceiling cannot vouch for the run.
+    bare = _set_permissions(watch["id"], {"tools": [], "read_only": True})
+    with pytest.raises(ValueError, match="list of capability names"):
+        watches.assert_allowed(watches.metadata(bare, event))
+    # Widened by hand: the run issued with the confirmed list is refused...
+    _set_permissions(watch["id"], {**watch["permissions"], "capabilities": [*confirmed, "files"]})
+    with pytest.raises(ValueError, match="no longer admitted"):
+        watches.assert_allowed(meta)
+    # ...and a widening the vocabulary forbids is refused however it is issued.
+    fetch = _set_permissions(
+        watch["id"], {**watch["permissions"], "capabilities": [*confirmed, "web.fetch"]}
+    )
+    with pytest.raises(ValueError, match="cannot also fetch"):
+        watches.assert_allowed(watches.metadata(fetch, event))
