@@ -499,15 +499,35 @@ async def execute_hook(
 _warned_tool_matchers: set = set()
 
 
-def tool_matcher_matches(pattern: str, tool_name: str, *, plugin: bool = False) -> bool:
+def tool_matcher_matches(
+    pattern: str,
+    tool_name: str,
+    *,
+    plugin: bool = False,
+    tool_input: Optional[Dict[str, Any]] = None,
+) -> bool:
     """Whether ``tool_name`` fully matches a hook's ``tool_matcher`` regex.
 
     ``plugin`` keeps the rule for a plugin ``hooks.json`` matcher instead: a
     case-insensitive match at the start of the name.
 
+    A merged tool's call is also its old tool's call, and the reverse
+    (``app.mcp.tool_aliases``): a matcher written against either name selects
+    it. ``tool_input`` gives the merged call's action.
+
     An invalid pattern is compared as plain text and logged once per pattern,
     so one bad hook cannot stop the event's other hooks from running.
     """
+    from app.mcp.tool_aliases import aliases
+
+    args = tool_input if isinstance(tool_input, dict) else {}
+    return any(
+        _tool_matcher_matches_name(pattern, name, plugin)
+        for name in aliases.call_names(tool_name, args)
+    )
+
+
+def _tool_matcher_matches_name(pattern: str, tool_name: str, plugin: bool) -> bool:
     try:
         if plugin:
             return re.match(pattern, tool_name, re.IGNORECASE) is not None
@@ -555,7 +575,9 @@ async def execute_hooks_for_event(
         for hook in hooks_list:
             # Check tool matcher for PreToolUse/PostToolUse events
             tool_matcher = hook.get("tool_matcher")
-            if tool_matcher and tool_name and not tool_matcher_matches(tool_matcher, tool_name):
+            if tool_matcher and tool_name and not tool_matcher_matches(
+                tool_matcher, tool_name, tool_input=event_data.get("tool_input"),
+            ):
                 continue
 
             # Prepare event data with timestamp

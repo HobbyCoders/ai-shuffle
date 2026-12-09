@@ -65,9 +65,11 @@ def test_native_approval_matches_other_config_writes(mode, expected):
 
 @pytest.mark.asyncio
 async def test_capabilities_advertise_project_tools():
-    result = tool_result_json(await get_tool(collect_app_config_tools(True), "getConfigCapabilities").handler({}))
-    assert result["projects"]["list_tool"] == "listProjects"
-    assert result["projects"]["create_tool"] == "createProject"
+    result = tool_result_json(
+        await get_tool(collect_app_config_tools(True), "config").handler({"action": "capabilities"})
+    )
+    assert result["projects"]["list_tool"] == "projects action=list"
+    assert result["projects"]["create_tool"] == "projects action=create"
 
 
 @pytest.mark.asyncio

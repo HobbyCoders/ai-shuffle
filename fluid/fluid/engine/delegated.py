@@ -175,6 +175,7 @@ from fluid.store.base import (
     new_id,
     replay_source,
 )
+from fluid.tools import aliases
 from fluid.tools.mcp.bundled_server import STREAM_LINE_LIMIT, BridgeWork
 from fluid.tools.job_object import assign_kill_on_close_job, close_job
 from fluid.tools.registry import ToolCtx, ToolRegistry
@@ -2274,14 +2275,20 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         """
         if getattr(self, "one_shot", False):
             return False
-        spellings = (name, _BUNDLED_PREFIX + name)
-        if self.disallowed_tools and any(
-            matches_tool_pattern(s, self.disallowed_tools) for s in spellings
-        ):
-            return False
-        if self.allowed_tools is None:
-            return True
-        return any(matches_tool_pattern(s, self.allowed_tools) for s in spellings)
+
+        def matcher(patterns: Any) -> Callable[[str], bool]:
+            return lambda n: any(
+                matches_tool_pattern(s, patterns) for s in (n, _BUNDLED_PREFIX + n)
+            )
+
+        # A merged tool and its old names (``fluid.tools.aliases``): a list
+        # written against either decides both; the bridge judges each call by
+        # its action's old name (``aliases.gate_name``).
+        return aliases.surface_permits(
+            name,
+            None if self.allowed_tools is None else matcher(self.allowed_tools),
+            matcher(self.disallowed_tools) if self.disallowed_tools else None,
+        )
 
     async def _start_bundled_server(self) -> None:
         """Expose the registry's inproc/builtin tools over a local socket and
@@ -2391,7 +2398,12 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         argv += self._one_shot_argv()
         for d in self.add_dirs or ():
             argv += ["--add-dir", d]
-        granted = list(dict.fromkeys(self.permission_grants))
+        # Old names of merged tools the CLI is never shown would grant
+        # nothing there; ``_session_allows`` honours them per action.
+        granted = [
+            name for name in dict.fromkeys(self.permission_grants)
+            if not aliases.is_legacy(name) or aliases.cli_listed(name)
+        ]
         if granted:
             argv += ["--allowed-tools", ",".join(granted)]
         if self.disallowed_tools:
@@ -5206,7 +5218,9 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         suggestions: tuple[dict[str, Any], ...] = ()
         if resp.decision == "allow_always":
             self._remember_allow(bridge.tool_name, input)
-            suggestions = bridge.suggestions
+            # The CLI's suggested rule names a merged tool whole, which would
+            # allow every action; the loop's own allow is scoped per action.
+            suggestions = () if aliases.is_merged(bridge.tool_name) else bridge.suggestions
         message = resp.message
         carried = [] if allow else self._deny_boundary(bridge.tool_use_id, mapper, message)
         if carried:
@@ -5327,14 +5341,21 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         self._always_allowed[tool_name] = current
 
     def _session_allows(self, tool_name: str, input: dict[str, Any]) -> bool:
-        if tool_name not in self._always_allowed:
-            return False
-        allowed = self._always_allowed[tool_name]
-        if allowed is None:
-            return True
-        spec = self._registry_spec(tool_name)
-        scope = spec.scope_of(input) if spec is not None else None
-        return scope is not None and scope <= allowed
+        if tool_name in self._always_allowed:
+            allowed = self._always_allowed[tool_name]
+            if allowed is None:
+                return True
+            spec = self._registry_spec(tool_name)
+            scope = spec.scope_of(input) if spec is not None else None
+            if scope is not None and scope <= allowed:
+                return True
+        # A merged tool (``fluid.tools.aliases``): the CLI matches its grants
+        # by name only, so a grant of the old name of this call's action (the
+        # host grants per old name) and an "allow always" given under the
+        # other spelling are honoured here.
+        return aliases.session_allowed(self._always_allowed, tool_name, input) or aliases.granted(
+            tool_name, input, lambda n: matches_tool_pattern(n, self.permission_grants)
+        )
 
     async def _write_control_response(
         self, cli_request_id: str, allow: bool, input: dict[str, Any],

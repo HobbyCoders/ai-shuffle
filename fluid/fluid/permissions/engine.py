@@ -200,13 +200,18 @@ class PermissionEngine:
         self._always_allowed[name] = current
 
     def _session_allows(self, spec: ToolSpec, input: dict[str, Any]) -> bool:
-        if spec.name not in self._always_allowed:
-            return False
-        allowed = self._always_allowed[spec.name]
-        if allowed is None:
-            return True
-        scope = spec.scope_of(input)
-        return scope is not None and scope <= allowed
+        if spec.name in self._always_allowed:
+            allowed = self._always_allowed[spec.name]
+            if allowed is None:
+                return True
+            scope = spec.scope_of(input)
+            if scope is not None and scope <= allowed:
+                return True
+        # An "allow always" given under the other spelling of a merged tool's
+        # call covers it (``fluid.tools.aliases``).
+        from fluid.tools import aliases
+
+        return aliases.session_allowed(self._always_allowed, spec.name, input)
 
     def note_execution(self, name: str, input: dict[str, Any]) -> bool:
         """Record a call; return True when it should be force-asked (doom loop).

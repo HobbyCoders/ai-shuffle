@@ -171,6 +171,17 @@ class CommandHook:
     def matches(self, tool_name: str | None) -> bool:
         return matcher_matches(self.matcher, tool_name)
 
+    def matches_call(self, tool_name: str | None, tool_input: Any) -> bool:
+        """:meth:`matches` for one call: a matcher written against a merged
+        tool's old name selects the action it became, and the reverse
+        (``fluid.tools.aliases.call_names``)."""
+        if tool_name is None:
+            return self.matches(None)
+        from fluid.tools.aliases import call_names
+
+        args = tool_input if isinstance(tool_input, dict) else {}
+        return any(self.matches(name) for name in call_names(tool_name, args))
+
     def build_payload(self, event: str, payload: dict[str, Any]) -> dict[str, Any]:
         """The JSON object written to the hook's stdin (see
         :func:`claude_hook_input`)."""
@@ -179,7 +190,9 @@ class CommandHook:
     async def __call__(self, event: str, payload: dict[str, Any]) -> HookDecision | None:
         if event != self.event:
             return None
-        if event in _TOOL_EVENTS and not self.matches(payload.get("name")):
+        if event in _TOOL_EVENTS and not self.matches_call(
+            payload.get("name"), payload.get("input")
+        ):
             return None
         stdin = json.dumps(self.build_payload(event, payload), default=str).encode("utf-8")
         try:

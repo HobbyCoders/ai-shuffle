@@ -511,7 +511,10 @@ def create_plugin_hook_handler(
 
             # Skip if matcher doesn't match tool name ("*" means every tool)
             if matcher_pattern and matcher_pattern != "*" and tool_name:
-                if not tool_matcher_matches(matcher_pattern, tool_name, plugin=True):
+                if not tool_matcher_matches(
+                    matcher_pattern, tool_name, plugin=True,
+                    tool_input=hook_input.get("tool_input"),
+                ):
                     logger.debug(f"[HookService] Skipping - tool '{tool_name}' doesn't match pattern '{matcher_pattern}'")
                     continue
 
@@ -805,7 +808,9 @@ def create_db_pretooluse_hook_handler(
             # tool_matcher: exact tool name or regex, the whole name must match
             # (same rule as the DB dispatcher; an invalid regex is plain text).
             tool_matcher = hook.get("tool_matcher")
-            if tool_matcher and tool_name and not tool_matcher_matches(tool_matcher, tool_name):
+            if tool_matcher and tool_name and not tool_matcher_matches(
+                tool_matcher, tool_name, tool_input=script_input["tool_input"],
+            ):
                 continue
 
             hook_type = hook.get("hook_type")

@@ -247,6 +247,17 @@ class Rule:
     )
 
     def matches(self, name: str, input: dict[str, Any], *, cwd: str | None = None) -> bool:
+        # A merged tool's call is also its old tool's call, and the reverse
+        # (``fluid.tools.aliases``): a rule written against either spelling
+        # decides it, its input globs read against that spelling's input.
+        from fluid.tools.aliases import call_forms
+
+        return any(
+            self._matches_one(form_name, form_input, cwd)
+            for form_name, form_input in call_forms(name, input)
+        )
+
+    def _matches_one(self, name: str, input: dict[str, Any], cwd: str | None) -> bool:
         if not fnmatchcase(name, self.tool):
             return False
         if self.guard is not None and not self.guard(input, cwd):

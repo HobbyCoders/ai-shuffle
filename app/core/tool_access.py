@@ -303,6 +303,67 @@ def tool_permitted(
     return True
 
 
+def tool_offered(
+    name: str,
+    allowed: Optional[Iterable[str]] = None,
+    disallowed: Optional[Iterable[str]] = None,
+) -> bool:
+    """:func:`tool_permitted` for what to LIST, aware of merged tools.
+
+    A merged tool (``app.mcp.tool_aliases``) is offered when the lists permit
+    any of its actions, under its own name or an old one; an old name is
+    offered when it or its merged tool is. The per-call gates still judge each
+    call by its action (:func:`call_allowed` / :func:`call_denied`), so this
+    never decides whether an action runs. Never put a name this passes on an
+    allow list on that basis alone: use :func:`surface_names`.
+    """
+    from app.mcp.tool_aliases import aliases
+
+    allow = list(allowed or ())
+    deny = list(disallowed or ())
+    return aliases.surface_permits(
+        name,
+        (lambda n: matches_any(n, allow)) if allow else None,
+        (lambda n: matches_any(n, deny)) if deny else None,
+    )
+
+
+def surface_names(name: str, allowed: Optional[Iterable[str]]) -> List[str]:
+    """The allow-list entries that put ``name`` on a session surface.
+
+    ``name`` itself when the allow list covers it (or there is none). For a
+    merged tool the list names only some old tools of, those old names: the
+    gates then list the merged tool and run only those actions.
+    """
+    from app.mcp.tool_aliases import aliases
+
+    allow = list(allowed or ())
+    if not allow or matches_any(name, allow):
+        return [name]
+    return [old for old in aliases.legacy_of(name) if matches_any(old, allow)]
+
+
+def call_denied(name: str, tool_input: Any, disallowed: Iterable[str]) -> bool:
+    """Whether a deny list refuses this call. A merged tool's call is judged
+    as its action's old tool: denied when the list names that old tool or the
+    merged tool (``fluid.tools.aliases``)."""
+    from app.mcp.tool_aliases import aliases
+
+    deny = list(disallowed or ())
+    gate = aliases.gate_name(name, tool_input if isinstance(tool_input, dict) else {})
+    return aliases.denied_by(gate, lambda n: matches_any(n, deny))
+
+
+def call_allowed(name: str, tool_input: Any, allowed: Iterable[str]) -> bool:
+    """Whether an allow surface permits this call, judged like
+    :func:`call_denied`: the action's old tool or the merged tool is listed."""
+    from app.mcp.tool_aliases import aliases
+
+    allow = list(allowed or ())
+    gate = aliases.gate_name(name, tool_input if isinstance(tool_input, dict) else {})
+    return aliases.allowed_by(gate, lambda n: matches_any(n, allow))
+
+
 def _is_pattern(text: str) -> bool:
     return "*" in text or "?" in text or "[" in text
 
@@ -341,12 +402,20 @@ def intersect_tool_surfaces(
         return right or ([] if second is not None else None)
     if not right:
         return left
+    from app.mcp.tool_aliases import aliases
+
+    def covered(entry: str, other: List[str]) -> bool:
+        # An old name of a merged tool is also covered by the merged tool
+        # (``app.mcp.tool_aliases``); a merged tool only by its own name.
+        merged = aliases.merged_of(entry)
+        return matches_any(entry, other) or (merged is not None and matches_any(merged, other))
+
     out: List[str] = []
     for entry in left:
-        if matches_any(entry, right) and entry not in out:
+        if covered(entry, right) and entry not in out:
             out.append(entry)
     for entry in right:
-        if matches_any(entry, left) and entry not in out:
+        if covered(entry, left) and entry not in out:
             out.append(entry)
     return out
 

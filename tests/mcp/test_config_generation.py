@@ -65,11 +65,11 @@ async def test_unattended_cannot_save_its_own_choice_even_with_confirmation() ->
     assert result["success"] is False
     assert choices.load(OWNER, run_migration=False)["remembered"] == {}
     # Catalog/voice callers that omit the trusted flag default to read-only.
-    tool = next(t for t in collect_app_config_tools(True) if t.name == "generationPreferences")
+    tool = next(t for t in collect_app_config_tools(True) if t.name == "config")
     result = json.loads(
         (
             await tool.handler(
-                {"action": "remember", "kind": "image", "choice": PICK, "confirm": True}
+                {"action": "generation_remember", "kind": "image", "choice": PICK, "confirm": True}
             )
         )["content"][0]["text"]
     )

@@ -394,7 +394,7 @@ def _create_automation_tools(is_admin: bool, project_id: Optional[str]) -> list:
         if not is_enabled:
             result["message"] = (
                 f"Automation '{args['name']}' created DISABLED — it will NOT run until you "
-                f"call toggleAutomation(automation_id='{automation_id}', enabled=true). "
+                f"call automations(action='toggle', automation_id='{automation_id}', enabled=true). "
                 "Visible in the Automations panel."
             )
         elif trigger_type == "cron":

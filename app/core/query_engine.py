@@ -2456,15 +2456,16 @@ async def _stream_to_websocket_turn(
                 # exact names or fnmatch patterns (``mcp__browser__*``, ``*``),
                 # so matching goes through the shared helper rather than a
                 # bare ``in``.
-                from app.core.tool_access import matches_any
+                from app.core.tool_access import call_allowed, call_denied
 
                 # A provider safety-check prompt is not a tool: no profile list
                 # names it and no chat fence applies (app.core.guardrail_prompt).
+                # A merged tool's call is judged as its action's old tool.
                 _guardrail = tool_name == GUARDRAIL_TOOL
-                if _disallowed and not _guardrail and matches_any(tool_name, _disallowed):
+                if _disallowed and not _guardrail and call_denied(tool_name, tool_input, _disallowed):
                     logger.debug(f"[WS] Tool {tool_name} blocked by profile disallowed_tools")
                     return PermissionResultDeny(message=f"Tool '{tool_name}' is disabled in this profile")
-                if _allowed and not _guardrail and not matches_any(tool_name, _allowed):
+                if _allowed and not _guardrail and not call_allowed(tool_name, tool_input, _allowed):
                     logger.debug(f"[WS] Tool {tool_name} blocked by profile allowed_tools (not in whitelist)")
                     return PermissionResultDeny(message=f"Tool '{tool_name}' is not enabled in this profile")
 

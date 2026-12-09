@@ -127,7 +127,7 @@ Each run's session starts in the automation's `permission_mode`, the same modes 
 | `auto` | Auto | The provider checks each tool call and approves safe ones. Only Claude Code supports it; on other providers it runs as Ask |
 | `bypassPermissions` | Bypass | Every tool runs without asking, including shell commands |
 
-A new automation runs in `bypassPermissions` unless you pick another mode, here, in the Automations form, or with the app-configuration `createAutomation` and `CronCreate` tools. Bypass keeps one safety rule: a Claude Code safety check that needs a person is still denied. The retired `plan` value is stored as `default`.
+A new automation runs in `bypassPermissions` unless you pick another mode, here, in the Automations form, or with the app-configuration `automations` tool (`action: "create"`) and the `CronCreate` tool. Bypass keeps one safety rule: a Claude Code safety check that needs a person is still denied. The retired `plan` value is stored as `default`.
 
 An automation saved before this setting existed has `permission_mode: null` and keeps its old behaviour: runs use a mode an older version saved on the agent, else Ask. Nothing is changed for it until you pick a mode. Every automation response reports what a run would use now:
 
@@ -232,7 +232,7 @@ Disable and unschedule the automation.
 
 Run the automation now, or deliver a webhook payload. Owner access is required either way.
 
-- **Without `X-Webhook-Signature`** this is a manual run. It returns `409` if the automation is disabled. Any body is ignored. An agent's `RemoteTrigger` and `triggerAutomation` tools refuse a disabled automation the same way and run nothing, because a disabled automation never runs from any trigger.
+- **Without `X-Webhook-Signature`** this is a manual run. It returns `409` if the automation is disabled. Any body is ignored. An agent's `RemoteTrigger` tool and the `automations` tool's `trigger` action refuse a disabled automation the same way and run nothing, because a disabled automation never runs from any trigger.
 - **With `X-Webhook-Signature`** (automations with a webhook trigger), the JSON body is the payload. Sign it with the trigger's `secret`: compute HMAC-SHA256 over the body re-serialized with sorted keys and no spaces (`json.dumps(body, separators=(",", ":"), sort_keys=True)`), and send `sha256=<hex digest>`. A wrong signature returns `403`, and so does a signed call to a disabled automation.
 
 Either way the response is `{"automation_id": "...", "status": "triggered"}`, returned before the run starts; `404` if the automation does not exist. A worker runs only one run of an automation at a time: if one is already in progress there, the new one is not queued; a `skipped_running` run record preserves its trigger data in run history. This also applies to connector triggers. A budget limit that is already reached records a `budget_exceeded` run instead.

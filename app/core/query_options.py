@@ -367,6 +367,8 @@ from app.core.tool_access import (  # noqa: F401  (re-exports, see above)
     apply_legacy_tool_aliases as _apply_legacy_tool_aliases,
     intersect_tool_surfaces,
     resolve_tool_access,
+    surface_names,
+    tool_offered,
     tool_permitted,
     tool_selection_mode,
 )
@@ -460,8 +462,9 @@ def _app_config_permitted(config: Optional[Dict[str, Any]]) -> bool:
     from app.mcp.app_config_sdk import get_app_config_tool_names
 
     access = resolve_tool_access(config)
+    # ``tool_offered``: a list naming an old app-config tool still counts.
     return any(
-        tool_permitted(name, access.allowed, access.disallowed)
+        tool_offered(name, access.allowed, access.disallowed)
         for name in get_app_config_tool_names()
     )
 
@@ -1870,10 +1873,14 @@ def build_options_from_profile(
         logger.debug(f"AI MCP tools to allow: {ai_tool_names}")
 
     from app.mcp.app_config_sdk import get_app_config_tool_names
+    # A list written against the old app-config tools offers the merged tool
+    # but allows only those old names' actions (``tool_access.surface_names``);
+    # the deny list keeps refusing per action at every gate.
     app_config_names = [
-        name
+        entry
         for name in get_app_config_tool_names()
-        if tool_permitted(name, access.allowed, access.disallowed)
+        if tool_offered(name, access.allowed, access.disallowed)
+        for entry in surface_names(name, access.allowed)
     ]
     app_config_enabled = bool(app_config_names) and not api_user_id
     if app_config_enabled:

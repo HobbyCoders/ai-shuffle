@@ -147,12 +147,14 @@ async def test_rarely_used_tools_are_deferred(tmp_path):
         "mcp__builtins__SettleSession", "mcp__builtins__UnsettleSession",
         "mcp__builtins__DeployStatus",
         "mcp__builtins__InstallPlugin", "mcp__builtins__WorktreeReport",
-        "mcp__app-config__getConfigCapabilities", "mcp__app-config__createAutomation",
+        "mcp__app-config__config", "mcp__app-config__automations",
         "mcp__ai-tools__generateImage", "mcp__ai-tools__runFalModel",
         "mcp__chat-access__ChatHttpRequest", "mcp__chat-access__ChatRunCommand",
     ):
         assert name in by_name, name
         assert _is_deferred(by_name[name]), name
+    # Old names of merged tools are callable but never listed.
+    assert "mcp__app-config__getConfigCapabilities" not in by_name
     # Every app-config and ai-tools tool, including ones added later.
     for name, tool in by_name.items():
         if name.startswith(("mcp__app-config__", "mcp__ai-tools__")):

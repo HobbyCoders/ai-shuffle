@@ -395,7 +395,10 @@ def app_config_tools() -> List[Dict[str, Any]]:
         server = create_app_config_server(is_admin=True)
         if server is not None:
             for t in _sdk_server_tools(server):
-                described[f"mcp__app-config__{t.name}"] = t.description
+                # Old names of the merged tools stay callable but are listed
+                # nowhere, the picker included (``app.mcp.tool_aliases``).
+                if getattr(t, "discoverable", True):
+                    described[f"mcp__app-config__{t.name}"] = t.description
     except Exception:
         logger.warning("could not build the app-config server for discovery", exc_info=True)
 

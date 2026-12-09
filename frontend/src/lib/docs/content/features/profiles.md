@@ -64,6 +64,24 @@ Ticking a whole MCP server also covers tools that server adds later.
 
 A read-only reviewer, for example, uses **Allow** with only the read and search tools ticked.
 
+### App configuration tools merged (1.3.11)
+
+The app configuration tools are now one tool per resource. Each tool takes an `action`:
+
+| Old tool | New tool and action |
+| --- | --- |
+| `getConfigCapabilities` | `config` `capabilities` |
+| `generationPreferences` (`get`, `remember`, `forget`) | `config` `generation_get`, `generation_remember`, `generation_forget` |
+| `listHooks`, `getHook`, `createHook`, `updateHook`, `deleteHook`, `toggleHook`, `testHook` | `hooks` `list`, `get`, `create`, `update`, `delete`, `toggle`, `test` |
+| `listAutomations`, `getAutomation`, `createAutomation`, `updateAutomation`, `deleteAutomation`, `toggleAutomation`, `triggerAutomation`, `getAutomationRuns` | `automations` `list`, `get`, `create`, `update`, `delete`, `toggle`, `trigger`, `runs` |
+| `listMcpServers`, `addMcpServer`, `removeMcpServer`, `toggleMcpServer` | `mcpServers` `list`, `add`, `remove`, `toggle` |
+| `listProfiles`, `getProfile`, `createProfile`, `updateProfile`, `deleteProfile` | `profiles` `list`, `get`, `create`, `update`, `delete` |
+| `listSubagents`, `getSubagent`, `createSubagent`, `updateSubagent`, `deleteSubagent` | `subagents` `list`, `get`, `create`, `update`, `delete` |
+| `listConnectors`, `getConnectorStatus`, `toggleConnector` | `connectors` `list`, `status`, `toggle` |
+| `listProjects`, `createProject`, `changeProjectRepository` | `projects` `list`, `create`, `change_repository` |
+
+For one release the old names still work. A call made with one runs as the new tool's action. Agent tool lists, saved permission rules and app hooks that name an old tool apply to that action of the new tool. Rules and hook matchers in Claude Code's own settings files are different: a deny or ask rule there that names an old tool is still applied, but an allow rule no longer matches, so you are asked once more. A hook matcher there no longer fires. Update Claude settings rules and hook matchers that name the old tools to the new names (for example `mcp__fluid_bundled__mcp__app-config__hooks`).
+
 ## Permission modes
 
 The permission mode decides when the agent asks you before using a tool. Pick it in the composer under **Tool access**. You can change it while the agent is working, and it applies at once.

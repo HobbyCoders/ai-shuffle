@@ -775,9 +775,15 @@ class HarnessAdapter(ProviderAdapter):
                 options.extra.get("provider_id"),
             ))
             self._bound_cli_projects = None
+            # The CLI's config folder, whose settings.json the old-name rule
+            # guard reads (``_guard_settings_old_names``); None: this process's.
+            self._cli_config_dir = None
             if CONFIG_DIR_ENV in cli_env.get(UNSET_ENV, "").split(","):
                 folder = cli_env.get(CONFIG_DIR_ENV)
                 self._bound_cli_projects = (Path(folder) if folder else Path.home() / ".claude") / "projects"
+                self._cli_config_dir = Path(folder).expanduser() if folder else Path.home() / ".claude"
+            elif cli_env.get(CONFIG_DIR_ENV):
+                self._cli_config_dir = Path(cli_env[CONFIG_DIR_ENV]).expanduser()
             cli_session_id = await self._resolve_cli_session_id(fluid_session_id, options)
             # The app's compiled prompt replaces Claude Code's (--system-prompt)
             # for every profile shape: the profile's prompt is the base (a
@@ -6643,6 +6649,8 @@ class HarnessAdapter(ProviderAdapter):
         # by _delegated_tool_policy.
         from app.core.checkout_lock import install_registry_guard
         install_registry_guard(registry, options.extra.get("app_session_id"), options.cwd)
+        if getattr(self, "_is_delegated", False):
+            self._guard_settings_old_names(registry, options)
         if _assistant_scope(options) is not None:
             # The claude CLI skips PreToolUse for the bundled app tools and
             # this leg has no permission engine, so the owner check for them
@@ -6651,6 +6659,77 @@ class HarnessAdapter(ProviderAdapter):
             # enforced here, since the owner gate no longer asks before it.
             self._guard_assistant_dispatch(registry, options, native=native)
         return registry
+
+    def _guard_settings_old_names(self, registry: ToolRegistry, options: SessionOptions) -> None:
+        """Claude CLI leg: apply Claude settings rules that name a merged
+        tool's old names (``claude_settings_aliases``). The CLI is shown only
+        the new tool, so such a rule no longer matches there. At dispatch, a
+        deny rule for the old tool of the call's action refuses it, naming
+        the rule; an ask rule puts it to the app's approver."""
+        from app.core.provider import claude_settings_aliases as old_rules
+        from fluid.tools.registry import ToolOutcome
+
+        dispatch = registry.dispatch
+        sources = _fluid_setting_sources(options)
+        cwd = options.cwd
+
+        async def guarded_dispatch(
+            name: str, input: Dict[str, Any], ctx: Optional[ToolCtx] = None, **kwargs: Any,
+        ) -> ToolOutcome:
+            from app.mcp.tool_aliases import aliases
+
+            if aliases.is_merged(name):
+                files = old_rules.settings_files(
+                    sources, cwd, getattr(self, "_cli_config_dir", None)
+                )
+                found = old_rules.old_name_rule(
+                    await run_sync(old_rules.load_rules, files), name, input,
+                )
+                if found is not None:
+                    rule, old_name = found
+                    if rule.decision == "deny":
+                        return ToolOutcome(
+                            text=old_rules.deny_message(rule, old_name, name, input),
+                            is_error=True,
+                        )
+                    agent_id = ctx.extra.get("agent_id") if ctx is not None else None
+                    denial = await self._ask_for_settings_rule(name, input, rule, agent_id)
+                    if denial:
+                        return ToolOutcome(text=denial, is_error=True)
+            return await dispatch(name, input, ctx, **kwargs)
+
+        registry.dispatch = guarded_dispatch  # type: ignore[method-assign]
+
+    async def _ask_for_settings_rule(
+        self, tool_name: str, tool_input: Dict[str, Any], rule: Any, agent_id: Optional[str],
+    ) -> Optional[str]:
+        """Put a call a Claude settings ask rule names to the app's approver;
+        None when approved. With no approver attached nobody can be asked, so
+        it is denied."""
+        from types import SimpleNamespace
+
+        if self._can_use_tool is None:
+            return (
+                f"Denied: the ask rule `{rule.rule}` in your Claude {rule.scope} settings "
+                "needs an approval, and no one is attached to this session to give it."
+            )
+        try:
+            result = await self._can_use_tool(
+                tool_name, tool_input,
+                SimpleNamespace(
+                    tool_use_id=None, agent_id=agent_id, delegated=True,
+                    decision_reason=f"Claude {rule.scope} settings ask rule `{rule.rule}`",
+                ),
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — a failed ask never turns into an allow
+            logger.warning("[HarnessAdapter] approval for %s failed; denying", tool_name, exc_info=True)
+            return "Denied: the approval could not be requested."
+        if type(result).__name__ == "PermissionResultAllow":
+            return None
+        message = getattr(result, "message", None)
+        return message if isinstance(message, str) and message else "Denied: the call was not approved."
 
     def _guard_assistant_dispatch(self, registry: ToolRegistry, options: SessionOptions, *,
                                   native: bool = False) -> None:
@@ -7609,13 +7688,22 @@ def _bridged_tool_permitted(name: str, surface: Optional[list], blocked: Optiona
     entry matching either spelling withholds the tool, and an allow entry
     matching either serves it. The prompt must use the same rule or it can
     advertise tools the bridge withholds.
-    """
-    from app.core.tool_access import matches_any, tool_permitted
 
-    spellings = (name, _BUNDLED_CLI_PREFIX + name)
-    if blocked and any(matches_any(s, blocked) for s in spellings):
-        return False
-    return any(tool_permitted(s, surface, None) for s in spellings)
+    Alias-aware as the loop's is (``fluid.tools.aliases.surface_permits``): a
+    list naming a merged tool's old names decides the merged tool, and the
+    bridge judges each call by its action's old name.
+    """
+    from app.core.tool_access import matches_any
+    from app.mcp.tool_aliases import aliases
+
+    def matcher(patterns: list) -> Callable[[str], bool]:
+        return lambda n: any(matches_any(s, patterns) for s in (n, _BUNDLED_CLI_PREFIX + n))
+
+    return aliases.surface_permits(
+        name,
+        matcher(surface) if surface else None,
+        matcher(blocked) if blocked else None,
+    )
 
 
 def _policy_accepts(policy: Any, keyword: str) -> bool:
@@ -7655,6 +7743,7 @@ def _delegated_tool_policy(
     the Glob the owner ticked.
     """
     from app.core.tool_access import matches_any, tool_permitted
+    from app.mcp.tool_aliases import aliases
     from fluid.permissions.engine import Verdict
     from fluid.permissions.rules import match_rule
 
@@ -7692,13 +7781,20 @@ def _delegated_tool_policy(
         # tool the ACP bridge serves (``bridged``) on a call of no kind of the
         # agent's own, so a Glob it serves because "Glob" is ticked is not
         # then refused here (#1751).
-        served = name.removeprefix(_BUNDLED_CLI_PREFIX)
-        spellings = {name, served} if served != name and served.startswith("mcp__") else {name}
-        if unmapped_kind and served != name and bridged is not None and bridged(served):
+        # A merged tool's call is judged as its action's old tool, and a list
+        # naming the merged tool covers its old names (fluid.tools.aliases).
+        gate = aliases.gate_name(name, tool_input if isinstance(tool_input, dict) else {})
+        served = gate.removeprefix(_BUNDLED_CLI_PREFIX)
+        spellings = {gate, served} if served != gate and served.startswith("mcp__") else {gate}
+        if unmapped_kind and served != gate and bridged is not None and bridged(served):
             spellings.add(served)
-        if blocked and any(matches_any(s, blocked) for s in spellings):
+        if blocked and any(
+            aliases.denied_by(s, lambda n: matches_any(n, blocked)) for s in spellings
+        ):
             return f"Tool '{name}' is disabled in this profile"
-        if surface and not any(tool_permitted(s, surface, None) for s in spellings):
+        if surface and not any(
+            aliases.allowed_by(s, lambda n: tool_permitted(n, surface, None)) for s in spellings
+        ):
             return f"Tool '{name}' is not enabled in this profile"
         rule = match_rule(rules, name, tool_input, cwd=session_cwd)
         if rule is not None and rule.decision == "deny":
@@ -7920,6 +8016,7 @@ def _delegated_permission_grants(options: SessionOptions, registry: Any = None) 
     )
     from app.core.provider.sdk_tool_records import recorded_sdk_server_tools
     from app.core.tool_access import tool_permitted
+    from app.mcp.tool_aliases import aliases
 
     # DELEGATED_SHADOWED_BUILTINS (the app's ToolSearch) are rated here like
     # any other builtin. _build_registry never registers them on this leg, so
@@ -7969,6 +8066,15 @@ def _delegated_permission_grants(options: SessionOptions, registry: Any = None) 
             continue
         server, _, tool = entry[len("mcp__"):].partition("__")
         if server not in inproc:
+            continue
+        if tool and aliases.is_merged(entry):
+            # A merged tool is safe per action: grant the old name of each
+            # safe action, which the loop honours for that action only
+            # (``DelegatedLoop._session_allows``), never the whole tool.
+            grants.extend(
+                _BUNDLED_CLI_PREFIX + old for old in aliases.legacy_of(entry)
+                if _safe(server, old.rsplit("__", 1)[-1]) and permitted(old)
+            )
             continue
         if tool:
             if _safe(server, tool):
@@ -8386,13 +8492,15 @@ def _tool_predicate(options: SessionOptions):
     The two channels are the ones the engines already enforce: the surface
     (``tool_allowlist``) and the blocklist (``disallowed_tools``).
     """
-    from app.core.tool_access import tool_permitted
+    from app.core.tool_access import tool_offered
 
     surface = _tool_allowlist(options)
     blocked = list(options.disallowed_tools or ())
     if not surface and not blocked:
         return None
-    return lambda name: tool_permitted(name, surface, blocked)
+    # Name-level, as the native loop lists tools: a merged tool counts when
+    # any of its actions is permitted (``tool_access.tool_offered``).
+    return lambda name: tool_offered(name, surface, blocked)
 
 
 # Desktop and browser tools act on a screen that changes between calls, so the

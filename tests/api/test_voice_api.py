@@ -966,7 +966,7 @@ class TestVoiceCallAttach:
             "dispatch_agent", "check_agent", "list_agents", "message_agent",
             "stop_agent", "respond_approval", "WebSearch", "WebFetch",
         ]
-        assert {"createAutomation", "listHooks", "createProfile", "listConnectors"} <= set(names)
+        assert {"automations", "hooks", "profiles", "connectors"} <= set(names)
         from app.mcp.vault_sdk import NAMES, GUIDANCE
         assert set(NAMES) <= set(names)
         assert GUIDANCE in sidebands[0].sent[0]["session"]["instructions"]

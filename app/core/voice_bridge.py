@@ -174,7 +174,7 @@ VOICE_INSTRUCTIONS = (
 APP_TOOLS_INSTRUCTIONS = (
     "App configuration:\n"
     "- You can manage automations, hooks, agents, MCP servers, connectors and "
-    "subagents directly. Call getConfigCapabilities once when you first need "
+    "subagents directly. Call config action=capabilities once when you first need "
     "to know valid event types, trigger types or connector names.\n"
     "- List before you create, so you never make a duplicate.\n"
     "- An automation runs an agent on a schedule with real tool access and "

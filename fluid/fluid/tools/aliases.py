@@ -194,6 +194,17 @@ def gate_name(name: str, input: Mapping[str, Any] | None) -> str:
     return legacy[0] if legacy is not None else name
 
 
+def unavailable(name: str, input: Mapping[str, Any] | None) -> str:
+    """The refusal for a call the tool surface does not permit.
+
+    A merged call names its action, so a model whose other actions still run
+    can tell which operation was refused.
+    """
+    alias = action_alias(name, input) if _split(name)[1] in _BY_TOOL else None
+    action = f" action={alias.action}" if alias is not None else ""
+    return f"tool not available in this session: {name}{action}"
+
+
 def spellings(name: str) -> tuple[str, ...]:
     """``name`` plus its old names (merged tool) or its merged tool (old name)."""
     merged = merged_of(name)
@@ -236,6 +247,34 @@ def surface_permits(
     if deny is not None and denied_by(name, deny):
         return False
     return allow is None or allowed_by(name, allow)
+
+
+def session_allowed(
+    always_allowed: Mapping[str, Any], name: str, input: Mapping[str, Any] | None
+) -> bool:
+    """Whether an "allow always" recorded under the call's other spelling
+    covers it. ``always_allowed`` maps a tool name to the labels allowed, or
+    to None for every call (``PermissionEngine`` / ``DelegatedLoop``); a merged
+    tool's labels are its old names (:func:`session_scope`)."""
+    alias = action_alias(name, input)
+    if alias is None:
+        return False
+    prefix, _core = _split(name)
+    if is_merged(name):
+        key = prefix + alias.legacy
+        return key in always_allowed and always_allowed[key] is None
+    labels = always_allowed.get(prefix + alias.tool, ())
+    return labels is None or alias.legacy in labels
+
+
+def granted(name: str, input: Mapping[str, Any] | None, match: Callable[[str], bool]) -> bool:
+    """Whether a grant list written per old name (``match``) pre-approves this
+    merged call: the old name of its action is granted. False for any other
+    call, which the grant list judges by its own name."""
+    if not is_merged(name):
+        return False
+    gate = gate_name(name, input)
+    return gate != name and match(gate)
 
 
 def session_scope(name: str) -> Callable[[dict[str, Any]], frozenset[str] | None] | None:

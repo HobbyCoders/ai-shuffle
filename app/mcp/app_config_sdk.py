@@ -254,6 +254,7 @@ _PROPERTY_DESCRIPTIONS: dict[str, dict[str, str]] = {
         "automation_id": "",
         "confirm": "true only after the user confirmed the deletion.",
         "enabled": "Active now (default true on create).",
+        "profile_id": "Profile to run with (profiles action=list).",
     },
     "mcpServers": {
         "confirm": "true only after the user confirmed the removal.",
@@ -268,6 +269,7 @@ _PROPERTY_DESCRIPTIONS: dict[str, dict[str, str]] = {
         "confirm": "true only after the user confirmed the deletion.",
     },
     "connectors": {"connector_id": ""},
+    "projects": {"project": "Project ID or name (from action=list)."},
 }
 
 

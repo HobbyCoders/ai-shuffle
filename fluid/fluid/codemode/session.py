@@ -56,7 +56,7 @@ from fluid.context.screening import clip_redacted, redact_text
 from fluid.events.model import HookEvent, ToolResult, ToolUse
 from fluid.permissions.engine import PermissionEngine
 from fluid.store.base import new_id
-from fluid.tools import spill
+from fluid.tools import aliases, spill
 from fluid.tools.fragments import CODE_MODE_ERROR_RULE, DEPENDENCY_AWARE_BATCHING
 from fluid.tools.hardening import fence_shell_output
 from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
@@ -452,7 +452,14 @@ class CodeModeSession:
             deferred = {s.name for s in self._registry.deferred_tools()}
         except Exception:  # noqa: BLE001
             deferred = set()
-        return Projection(specs, tool_filter=self.tool_filter, deferred=deferred)
+        # Old names of merged tools stay importable but are listed nowhere.
+        hidden = [
+            spec for spec in (self._registry.get(n) for n in aliases.legacy_names())
+            if spec is not None and spec.source != CODE_MODE_SOURCE
+        ]
+        return Projection(
+            specs, tool_filter=self.tool_filter, deferred=deferred, hidden=hidden
+        )
 
     # ── the three discovery tools (tools + persistent skills) ──
     def render_list(self) -> str:

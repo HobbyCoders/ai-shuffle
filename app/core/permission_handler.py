@@ -103,6 +103,21 @@ class PermissionRequest:
     response: Optional[Dict[str, Any]] = None
 
 
+def remembered_tool_name(payload: Dict[str, Any]) -> str:
+    """The tool name a remembered answer is saved under.
+
+    For a merged tool's call, the old tool of its action
+    (``app.mcp.tool_aliases``): "always allow" on ``hooks action=list`` must
+    not allow ``hooks action=delete``, and a rule naming the old tool decides
+    exactly that action in either spelling, as it did before the merge.
+    """
+    from app.mcp.tool_aliases import aliases
+
+    name = payload.get("tool_name", "") or ""
+    tool_input = payload.get("tool_input")
+    return aliases.gate_name(name, tool_input if isinstance(tool_input, dict) else {})
+
+
 @dataclass
 class PermissionRule:
     """A saved permission rule"""
@@ -115,7 +130,20 @@ class PermissionRule:
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
     def matches(self, tool_name: str, tool_input: Dict[str, Any]) -> bool:
-        """Check if this rule matches the given tool use"""
+        """Check if this rule matches the given tool use.
+
+        A merged tool's call is also its old tool's call, and the reverse
+        (``app.mcp.tool_aliases``): a rule saved under either name decides it,
+        its pattern read against that spelling's input.
+        """
+        from app.mcp.tool_aliases import aliases
+
+        return any(
+            self._matches_one(name, args)
+            for name, args in aliases.call_forms(tool_name, tool_input or {})
+        )
+
+    def _matches_one(self, tool_name: str, tool_input: Dict[str, Any]) -> bool:
         if self.tool_name != tool_name and self.tool_name != "*":
             return False
 
@@ -629,7 +657,7 @@ class PermissionHandler:
         if answer.get("remember") == "session" and not self._one_shot_only(payload_row):
             self._add_session_rule_idempotent(
                 session_id,
-                payload_row.get("tool_name", ""),
+                remembered_tool_name(payload_row),
                 answer.get("pattern"),
                 answer.get("decision", "allow"),
             )
@@ -797,7 +825,7 @@ class PermissionHandler:
                 id=f"rule-{datetime.now().timestamp()}",
                 session_id=session_id if remember == "session" else None,
                 profile_id=profile_id if remember == "profile" else None,
-                tool_name=payload.get("tool_name", ""),
+                tool_name=remembered_tool_name(payload),
                 tool_pattern=pattern,
                 decision=PermissionDecision(decision),
             )

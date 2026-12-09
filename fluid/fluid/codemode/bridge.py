@@ -47,6 +47,7 @@ from fluid.permissions.engine import (
     PermissionEngine,
     non_interactive_denial,
 )
+from fluid.tools import aliases
 from fluid.tools.mrtr import resolve_input_required, unresolved_notice
 from fluid.tools.registry import (
     FATAL_EXTERNAL_ERROR_CODES,
@@ -239,8 +240,11 @@ class HostBridge:
         # The stub was never projected, so the model should not be able to reach
         # this — but a hand-written ``__host_call__`` must not slip past either,
         # and it must fail loudly rather than quietly doing nothing.
-        if self._tool_filter is not None and not self._tool_filter(tool_name):
-            return HostReply(error=f"tool not available in this session: {tool_name}")
+        # A merged tool is judged per call by its action's old name.
+        if self._tool_filter is not None and not self._tool_filter(
+            aliases.gate_name(tool_name, kwargs)
+        ):
+            return HostReply(error=aliases.unavailable(tool_name, kwargs))
 
         spec = self._registry.get(tool_name)
         if spec is None:
@@ -295,6 +299,11 @@ class HostBridge:
                 return HostReply(denied=True, message=f"blocked by hook: {reason}")
             if decision.action == "modify" and decision.replacement_input is not None:
                 tool_input = decision.replacement_input
+                # A rewritten input may name another action of a merged tool.
+                if self._tool_filter is not None and not self._tool_filter(
+                    aliases.gate_name(tool_name, tool_input)
+                ):
+                    return HostReply(error=aliases.unavailable(tool_name, tool_input))
             hook_permission = decision.permission_decision
 
         # PermissionEngine: allow / deny / ask, plus the doom-loop guard. A

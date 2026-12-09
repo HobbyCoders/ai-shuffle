@@ -143,7 +143,7 @@ class TestMcpCreateAutomation:
         assert payload["enabled"] is False
         assert payload["scheduled"] is False
         assert "DISABLED" in payload["message"]
-        assert "toggleAutomation" in payload["message"]
+        assert "automations(action='toggle'" in payload["message"]
         from app.db import database
         auto = database.get_automation(payload["automation_id"])
         assert not auto["is_enabled"]

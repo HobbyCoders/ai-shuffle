@@ -260,11 +260,11 @@ catalog only once the app has confirmed its key (a successful model-list fetch).
 ## Conversational preferences
 
 Owner sessions with the app-config tools enabled can call
-`app-config.generationPreferences` with `action: "get"`, `"remember"` or `"forget"`.
-`get` returns remembered picks (optionally filtered by `kind`) without migrating
+`app-config.config` with `action: "generation_get"`, `"generation_remember"` or
+`"generation_forget"`. `generation_get` returns remembered picks (optionally filtered by `kind`) without migrating
 legacy settings. Writes require a kind and `confirm: true` after the user's
-acknowledgment; `remember` also requires a `choice` using discovered source/account,
-model, worker and declared options. Like the card, `remember` first takes a fresh
+acknowledgment; `generation_remember` also requires a `choice` using discovered source/account,
+model, worker and declared options. Like the card, `generation_remember` first takes a fresh
 quote: a pick without a verified price is not remembered, the current default stays,
 and the result is `success: false` with the price `reason`. No caller-supplied
 preference identity is used.
@@ -370,7 +370,7 @@ preferences:
 - `generation.choice.<kind>` (`image`, `video`, `audio`, `3d`): the remembered
   pick, `{source, account, worker, model, options, origin}`. `origin` is
   `card`, `settings`, `migrated` or `conversation` (saved through
-  `generationPreferences`).
+  the `config` tool's `generation_remember` action).
 - `generation.lastChoice.<kind>`: the latest pick from a card, offered first as
   "Same as last time" but never run without asking.
 - `generation.forgottenChoice.<kind>`: the remembered choice that "Ask me next

@@ -233,7 +233,7 @@ from fluid.context.environment import (
     environment_note_parts,
 )
 from fluid.providers.pricing import PricingResolver
-from fluid.tools import read_window
+from fluid.tools import aliases, read_window
 from fluid.providers.pricing import estimate_cost as estimate_cost_from_table
 
 #: ``LocalClient.name``: the one dialect whose tokens are never priced (see
@@ -5484,11 +5484,15 @@ class NativeLoop(BackgroundLifecycleMixin):
                 # silently amputate the learning loop either. Deny still
                 # beats everything.
                 return not matches_tool_pattern(name, self.disallowed_tools)
-        if self.allowed_tools is not None and not matches_tool_pattern(
-            name, self.allowed_tools
-        ):
-            return False
-        return not matches_tool_pattern(name, self.disallowed_tools)
+        # A merged tool and its old names (``fluid.tools.aliases``): a list
+        # written against either decides both. Per call, :meth:`_gated_call`
+        # asks about the old name of the call's action (``gate_name``).
+        allowed = self.allowed_tools
+        return aliases.surface_permits(
+            name,
+            None if allowed is None else (lambda n: matches_tool_pattern(n, allowed)),
+            lambda n: matches_tool_pattern(n, self.disallowed_tools),
+        )
 
     def _own_edit_roots(self) -> list[str]:
         """This session's scratch folder (``fluid.state.scratch_dir``), the
@@ -6932,12 +6936,13 @@ class NativeLoop(BackgroundLifecycleMixin):
         # hallucinated and stale-transcript names — it answers in-context
         # instead of crashing the turn. Placed ahead of the hook and permission
         # gates. Code mode enforces the same predicate in its own bridge.
-        if not self._tool_permitted(name):
+        # A merged tool is judged per call by its action's old name.
+        if not self._tool_permitted(aliases.gate_name(name, input)):
             return await self._finish_tool(
                 sid, turn_id, name, tool_use_id,
                 ToolOutcome(
                     text=(self.ctx.extra.get("tool_surface_denial")
-                          or f"tool not available in this session: {name}"), is_error=True
+                          or aliases.unavailable(name, input)), is_error=True
                 ),
                 input=input,
             )
@@ -6981,6 +6986,17 @@ class NativeLoop(BackgroundLifecycleMixin):
                 )
             if decision.action == "modify" and decision.replacement_input is not None:
                 input = decision.replacement_input
+                # A rewritten input may name another action of a merged tool.
+                if not self._tool_permitted(aliases.gate_name(name, input)):
+                    return await self._finish_tool(
+                        sid, turn_id, name, tool_use_id,
+                        ToolOutcome(
+                            text=(self.ctx.extra.get("tool_surface_denial")
+                                  or aliases.unavailable(name, input)),
+                            is_error=True,
+                        ),
+                        input=input,
+                    )
             hook_permission = decision.permission_decision
             hook_reason = decision.note
 

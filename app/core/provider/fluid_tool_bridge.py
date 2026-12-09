@@ -205,7 +205,7 @@ def _classify_app_config(name: str) -> str:
 
 # Per operation, keyed by the old tool names (the hidden aliases still carry
 # them). The merged tools (one per resource, ``app.mcp.tool_aliases``) take
-# each action's risk from its old tool: ``_APP_CONFIG_ACTION_RISK``.
+# each action's risk from its old tool (``_app_config_action_risk``).
 _APP_CONFIG_OPERATION_RISK: Mapping[str, str] = {
     name: _classify_app_config(name)
     for name in (

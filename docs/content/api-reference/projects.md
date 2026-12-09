@@ -48,7 +48,7 @@ curl -X POST http://localhost:8000/api/v1/projects \
 
 Creation returns `409` if this worker already has the requested ID, name (case-insensitive) or resolved folder path. A colliding ID from a different installation still receives an installation suffix.
 
-Owner sessions with app configuration tools enabled can use `mcp__app-config__listProjects` (no parameters) and `mcp__app-config__createProject` (`name`, optional `id`, `path`, `description`). The tool derives an omitted ID from the name and returns `project_id`, `name` and `path`. It shares this endpoint's validation and creation path and the normal app configuration write approvals.
+Owner sessions with app configuration tools enabled can use `mcp__app-config__projects` with `action: "list"` (no other parameters) and `action: "create"` (`name`, optional `id`, `path`, `description`). The tool derives an omitted ID from the name and returns `project_id`, `name` and `path`. It shares this endpoint's validation and creation path and the normal app configuration write approvals.
 
 ### PUT /api/v1/projects/{project_id}
 

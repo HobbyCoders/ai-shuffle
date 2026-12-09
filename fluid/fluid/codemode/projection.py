@@ -199,6 +199,7 @@ class Projection:
         *,
         tool_filter: Callable[[str], bool] | None = None,
         deferred: Iterable[str] | None = None,
+        hidden: Iterable[ToolSpec] | None = None,
     ) -> None:
         self._by_leaf: dict[str, ToolSpec] = {}
         self._deferred: frozenset[str] = frozenset(deferred or ())
@@ -209,6 +210,16 @@ class Projection:
             if leaf in self._by_leaf and self._by_leaf[leaf].name != spec.name:
                 leaf = _py_ident(_sanitize_full(spec.name))
             self._by_leaf[leaf] = spec
+        # ``hidden``: old names of merged tools (``fluid.tools.aliases``). They
+        # get an importable stub so old code keeps running, and nothing else:
+        # no catalog entry, search hit or docs. A listed leaf always wins.
+        self._hidden: dict[str, ToolSpec] = {}
+        for spec in hidden or ():
+            if tool_filter is not None and not tool_filter(spec.name):
+                continue
+            leaf = _py_ident(func_name(spec.name))
+            if leaf not in self._by_leaf and leaf not in self._hidden:
+                self._hidden[leaf] = spec
 
     def leaves(self) -> list[str]:
         return sorted(self._by_leaf)
@@ -250,8 +261,10 @@ class Projection:
         return None
 
     def sources(self) -> dict[str, str]:
-        """``{leaf: stub_source}`` for the kernel VFS."""
-        return {leaf: stub_source(spec, leaf) for leaf, spec in self._by_leaf.items()}
+        """``{leaf: stub_source}`` for the kernel VFS (hidden old names too)."""
+        out = {leaf: stub_source(spec, leaf) for leaf, spec in self._hidden.items()}
+        out.update({leaf: stub_source(spec, leaf) for leaf, spec in self._by_leaf.items()})
+        return out
 
     DEFERRED_NOTE = "  [deferred — read_tool_docs for the signature]"
 

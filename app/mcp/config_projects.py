@@ -125,9 +125,9 @@ def _create_project_tools(is_admin: bool) -> list:
 
         pv2_id = await run_sync(find)
         if pv2_id == "ambiguous":
-            return _error(f"More than one project is named {wanted!r}; pass its ID from listProjects.")
+            return _error(f"More than one project is named {wanted!r}; pass its ID from projects action=list.")
         if not pv2_id:
-            return _error(f"No project {wanted!r} on this worker; call listProjects.")
+            return _error(f"No project {wanted!r} on this worker; call projects action=list.")
         try:
             result = await change(pv2_id, url, keep_upstream=bool(args.get("keep_upstream")))
         except RepositoryChangeError as exc:

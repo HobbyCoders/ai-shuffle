@@ -70,6 +70,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from fluid.tools import aliases
 from fluid.tools.mrtr import resolve_input_required, unresolved_notice
 from fluid.tools.registry import InputRequired, ToolCtx, ToolOutcome, ToolRegistry
 
@@ -543,6 +544,7 @@ async def _gate_call(
     on_stop: OnStop | None = None,
     tool_use_id: str | None = None,
     on_input_required: OnInputRequired | None = None,
+    tool_filter: Callable[[str], bool] | None = None,
 ) -> ToolOutcome:
     """PreToolUse hook → PermissionEngine → dispatch → PostToolUse, the order
     ``NativeLoop._gated_call`` uses, for a caller with no user on the far
@@ -593,6 +595,11 @@ async def _gate_call(
             return ToolOutcome(text=f"blocked by hook: {reason}", is_error=True)
         if decision.action == "modify" and decision.replacement_input is not None:
             args = decision.replacement_input
+            # A rewritten input may name another action of a merged tool.
+            if not _permitted(tool_filter, aliases.gate_name(name, args)):
+                return ToolOutcome(
+                    text=aliases.unavailable(name, args), is_error=True
+                )
         hook_permission = decision.permission_decision
         hook_reason = decision.note
     spec = registry.get(name)
@@ -681,8 +688,16 @@ def served_specs(
     the client reaches through the call-through proxy (``call_through``).
     """
     sources = ("inproc", "builtin", "mcp") if call_through else ("inproc", "builtin")
+    # Old names of merged tools are hidden (``fluid.tools.aliases``) unless
+    # the host asked for them to be listed here: the one switch is
+    # ``aliases.register(..., cli_listed=...)``.
+    listed_aliases = [
+        spec for spec in (
+            registry.get(name) for name in aliases.legacy_names() if aliases.cli_listed(name)
+        ) if spec is not None
+    ]
     return [
-        s for s in registry.list_tools(loaded_only=not call_through)
+        s for s in [*registry.list_tools(loaded_only=not call_through), *listed_aliases]
         if s.source in sources
         # Same rule as the native request schemas: a tool whose host
         # capability is not wired on this ctx is invisible, not
@@ -692,6 +707,22 @@ def served_specs(
         # not merely refused when called.
         and _permitted(tool_filter, s.name)
     ]
+
+
+def _callable_alias(
+    registry: ToolRegistry, ctx: ToolCtx, name: str,
+    tool_filter: Callable[[str], bool] | None,
+) -> bool:
+    """An old name of a merged tool that this session may still call: hidden
+    from every list, but registered, wired and inside the tool surface."""
+    if not aliases.is_legacy(name):
+        return False
+    spec = registry.get(name)
+    return (
+        spec is not None
+        and all(key in ctx.extra for key in (spec.requires_extra or ()))
+        and _permitted(tool_filter, name)
+    )
 
 
 async def _answer(
@@ -727,7 +758,7 @@ async def _answer(
             entry: dict[str, Any] = {
                 "name": s.name, "description": s.description, "input_schema": s.input_schema,
             }
-            if deferred is not None and deferred(s.name):
+            if (deferred is not None and deferred(s.name)) or aliases.is_legacy(s.name):
                 entry["meta"] = {ALWAYS_LOAD_META_KEY: False}
             tools.append(entry)
         if hidden:
@@ -743,20 +774,23 @@ async def _answer(
             if name == proxy.LOAD_TOOL:
                 return _load_answer(registry, served, args)
             name, args = proxy.unwrap_call(args)
-            if name not in served:
+            # An old name of a merged tool is never listed, but still runs.
+            if name not in served and not _callable_alias(registry, ctx, name, tool_filter):
                 return {
                     "text": f"tool not available in this session: {name or '(no name)'}. "
                             f"{proxy.LOAD_TOOL} lists the tools you can run.",
                     "is_error": True,
                 }
-        if not _permitted(tool_filter, name):
-            return {"text": f"tool not available in this session: {name}", "is_error": True}
+        # A merged tool is judged per call by its action's old name.
+        if not _permitted(tool_filter, aliases.gate_name(name, args)):
+            return {"text": aliases.unavailable(name, args), "is_error": True}
         tool_use_id = req.get("tool_use_id")
         outcome = await _gate_call(
             registry, ctx, name, args,
             permissions=permissions, hooks=hooks, on_stop=on_stop,
             tool_use_id=tool_use_id if isinstance(tool_use_id, str) and tool_use_id else None,
             on_input_required=on_input_required,
+            tool_filter=tool_filter,
         )
         # MRTR: the tool paused on input_required (an MCP server or a
         # builtin/in-proc tool) and no ``on_input_required`` resolved it. This

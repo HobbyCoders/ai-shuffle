@@ -37,7 +37,6 @@ from fluid.hooks.command import (
     DEFAULT_TIMEOUT,
     CommandHook,
     claude_hook_input,
-    matcher_matches,
 )
 
 logger = logging.getLogger(__name__)
@@ -79,7 +78,9 @@ def _callback_hook(
     async def hook(event: str, payload: Dict[str, Any]) -> Optional[HookDecision]:
         if event != bus_event:
             return None
-        if event in _TOOL_EVENTS and not matcher_matches(matcher, payload.get("name")):
+        if event in _TOOL_EVENTS and not reader.matches_call(
+            payload.get("name"), payload.get("input")
+        ):
             return None
         hook_input = claude_hook_input(event, payload, cwd=cwd)
         try:
