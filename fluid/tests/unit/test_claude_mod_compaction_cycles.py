@@ -17,21 +17,22 @@ import json
 import re
 
 import pytest
-from fluid.context.recall import expand_ref, parse_ref
+from fluid.context.recall import HistoryRecall, expand_ref, parse_ref
 from fluid.engine.claude_mod_compaction import (
     COMPACT_PATH,
     NOTE_EXCERPT_CHARS,
     SPACER_TEXT,
     NothingToCompact,
+    _signature,
     compact_messages,
     project,
 )
 from fluid.engine.delegated import NOTHING_TO_COMPACT, DelegatedLoop
 from fluid.engine.delegated_proto import StreamJsonMapper
 from fluid.messages import Image, Message, Text, Thinking, ToolResultBlock, ToolUseBlock
-from fluid.store.base import MemoryStore, SessionNode
+from fluid.store.base import MemoryStore, SessionNode, iter_events_of_class
 from fluid.tools.builtins import register_builtins
-from fluid.tools.registry import ToolRegistry
+from fluid.tools.registry import ToolCtx, ToolRegistry
 from tests.unit.test_claude_mod_compaction import assert_mod_accepts
 
 
@@ -261,8 +262,6 @@ def _held_or_named(chat: Chat, rows: list[dict]) -> list[int]:
     """Stored indexes neither held (a row equal to the node's projection, or
     its tool ids in a row) nor inside a range a row names (a HistoryExpand
     ref, a digest or epoch header)."""
-    from fluid.engine.claude_mod_compaction import _signature
-
     index = {n.node_id: i for i, n in enumerate(chat.stored)}
     named: set[int] = set()
     for row in rows:
@@ -504,12 +503,9 @@ async def test_older_claude_code_rows_are_archived_and_read_back_whole():
     """Claude Code's own rows older than the newest request leave context,
     but their whole text is archived with the session first: the note cites
     a ref that HistoryExpand reads back, and HistorySearch finds it."""
-    from fluid.context.recall import HistoryRecall
     from fluid.events.model import ContextArchived
-    from fluid.store.base import iter_events_of_class
     from fluid.tools.builtins.history_expand import handler as expand
     from fluid.tools.builtins.history_search import handler as search
-    from fluid.tools.registry import ToolCtx
 
     chat = Chat()
     chat.grow(30)

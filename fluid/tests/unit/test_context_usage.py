@@ -23,7 +23,7 @@ from fluid.context.compiler import (
     compile_prompt,
     compile_system_prompt,
 )
-from fluid.context.trim import TrimConfig, estimate_tokens_of_text
+from fluid.context.trim import TrimConfig, estimate_tokens_of_messages, estimate_tokens_of_text
 from fluid.context.usage import (
     CUSTOM_AGENTS,
     FREE_SPACE,
@@ -471,7 +471,6 @@ async def test_native_without_a_session_prices_an_empty_history(tmp_path) -> Non
 
 
 def _catalog_tokens(loop: NativeLoop) -> int:
-    from fluid.context.trim import estimate_tokens_of_messages
     from fluid.tools.builtins.tool_search import render_deferred_catalog
 
     text = render_deferred_catalog(loop.registry.deferred_tools())
@@ -765,7 +764,6 @@ def test_legacy_usage_rows_deserialize_without_the_snapshot() -> None:
 
 
 def test_measured_total_below_estimates_scales_rows_instead_of_dropping_messages() -> None:
-    from fluid.context.usage import MESSAGES, SYSTEM_PROMPT, build_context_usage
     from fluid.messages.content import Message, Text
 
     history = [Message(role="user", content=[Text(text="x" * 400)])]

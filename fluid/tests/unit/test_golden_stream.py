@@ -20,9 +20,9 @@ from fluid.events import (
     Usage,
     UserTurn,
 )
-from fluid.messages import Reasoning, ToolUseBlock
+from fluid.messages import Reasoning, ToolUseBlock, Reasoning as _Reasoning
 from fluid.providers._sse import sse_events
-from fluid.providers.anthropic.serialize import sse_to_chunk
+from fluid.providers.anthropic.serialize import build_request_body, sse_to_chunk
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import MemoryStore
 from tests.unit.test_openai_responses import _lines
@@ -124,9 +124,6 @@ async def test_native_loop_golden() -> None:
 
 async def test_redacted_and_server_tool_blocks_survive_assembly() -> None:
     import asyncio
-
-    from fluid.messages import Reasoning as _Reasoning
-    from fluid.providers.anthropic.serialize import build_request_body
 
     redacted = {"type": "redacted_thinking", "data": "OPAQUE"}
     search_result = {

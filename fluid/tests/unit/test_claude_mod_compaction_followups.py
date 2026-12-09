@@ -20,7 +20,7 @@ from typing import Any
 from fluid.context.recall import HistoryRecall, expand_ref, recall_nodes
 from fluid.engine.claude_mod_compaction import COMPACT_PATH, ReplayFilter, compact_messages, project, validate_rows
 from fluid.engine.delegated import DelegatedLoop
-from fluid.engine.delegated_proto import StreamJsonMapper
+from fluid.engine.delegated_proto import HookCallbackRequest, StreamJsonMapper
 from fluid.events import CompactionCheckpoint, ContextArchived, ContextCompaction, ToolResult, ToolUse
 from fluid.messages import Message, Text, ToolResultBlock, ToolUseBlock
 from fluid.store.base import MemoryStore, SessionNode, iter_events_of_class
@@ -579,8 +579,6 @@ def test_superseded_hook_context_leaves_first_and_a_miss_is_reported():
 
 
 def _hook_request(event: str, **data: Any) -> Any:
-    from fluid.engine.delegated_proto import HookCallbackRequest
-
     return HookCallbackRequest(
         cli_request_id=f'cli_hook_{event}', callback_id=f'fluid_{event}',
         input={'hook_event_name': event, 'session_id': 'cli', 'transcript_path': '/t/cli.jsonl',

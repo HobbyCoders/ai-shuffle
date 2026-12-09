@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from fluid.codemode import fact_db
+from fluid.codemode import fact_db, jit_delivery, memory_health
 from fluid.codemode.fact_db import FactDB, export_document
 from fluid.codemode.skills import SkillStore
 
@@ -158,7 +158,6 @@ def _fail_setup(monkeypatch):
 
 
 def test_a_failed_import_serves_the_json_read_only_and_raises_the_health_alert(tmp_path, monkeypatch):
-    from fluid.codemode import memory_health
     from fluid.codemode.facts import MemoryStorageError
 
     root = _legacy_store(tmp_path / "b")
@@ -173,7 +172,6 @@ def test_a_failed_import_serves_the_json_read_only_and_raises_the_health_alert(t
     # Reads (and Recall) still serve the backup; usage is never written.
     assert {e.id for e in store.memories()} == expected
     store.note_memories_recalled(sorted(expected))
-    from fluid.codemode import jit_delivery
     jit_delivery.record(store, "ses_1", [(sorted(expected)[0], "words")], jit_delivery.ON_TIME)
     assert not list(root.glob("memory.db*"))
     assert (root / "memories.json").read_bytes() == before

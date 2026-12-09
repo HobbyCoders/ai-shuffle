@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from fluid.context.plugin_authoring import save_authored_plugin
-from fluid.context.plugin_check import check_plugin_folder, main
+from fluid.context.plugin_check import check_plugin_folder, main, scaffold_plugin
 from fluid.context.plugin_formats import read_plugin
 from tests.unit.test_agents import _write
 
@@ -137,7 +137,6 @@ def test_scaffold_rejects_invalid_names_without_writing(tmp_path, monkeypatch, n
 
 
 def test_scaffold_refuses_existing_symlink(tmp_path, requires_symlinks):
-    from fluid.context.plugin_check import scaffold_plugin
     target = tmp_path / "target"
     target.mkdir()
     (tmp_path / "draft").symlink_to(target, target_is_directory=True)

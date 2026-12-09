@@ -4,7 +4,7 @@ prompt section, the on/off switch and the per-pass cost cap."""
 from __future__ import annotations
 
 import pytest
-from fluid.codemode import SkillStore, Synthesizer
+from fluid.codemode import SkillStore, Synthesizer, memory_health
 from fluid.codemode import behavior
 from fluid.codemode import continual as continual_mod
 from fluid.providers.base import StreamChunk
@@ -514,8 +514,6 @@ def test_an_expired_copy_does_not_hide_a_rule_moved_into_its_slot(tmp_path, monk
 
 
 def test_health_repair_keeps_a_rule_that_shares_text_with_a_fact_or_another_family(tmp_path):
-    from fluid.codemode import memory_health
-
     store = SkillStore(tmp_path)
     text = "When reporting: lead with the result."
     fact = store.save_memory(text, provenance="user", protected=True)

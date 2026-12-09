@@ -22,7 +22,7 @@ from fluid.codemode.projection import Projection
 from fluid.codemode.subprocess_kernel import KernelConfig, SubprocessKernel
 from fluid.codemode.truncate import repeat_read_pointer
 from fluid.permissions.engine import PermissionEngine
-from fluid.tools.builtins import read as read_tool
+from fluid.tools.builtins import read as read_tool, register_builtins
 from fluid.tools.registry import ToolCtx, ToolRegistry
 from tests.unit.test_audit_kernel_hygiene import _as_builtins
 
@@ -226,7 +226,6 @@ async def test_a_missing_file_used_as_text_numbers_on_after_the_read(tmp_path) -
     # when the cell then uses it as text is not a host call, so the queued
     # calls pick up at 2, not 3.
     from fluid.codemode.session import CodeModeSession
-    from fluid.tools.builtins import register_builtins
 
     registry = ToolRegistry()
     register_builtins(registry)

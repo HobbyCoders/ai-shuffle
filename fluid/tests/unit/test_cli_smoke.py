@@ -13,10 +13,10 @@ from collections.abc import AsyncIterator
 
 from fluid.cli.__main__ import main, run_once
 from fluid.cli.config import list_sessions, make_engine, make_store
-from fluid.cli.repl import Repl
-from fluid.config.loader import BUILTIN_DEFAULTS
+from fluid.cli.repl import Repl, ask_permission, auto_deny, tty_permission_responder
+from fluid.config.loader import BUILTIN_DEFAULTS, load_config
 from fluid.config.model import HarnessConfig
-from fluid.events.model import ToolResult
+from fluid.events.model import PermissionRequest, ToolResult
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import MemoryStore
 from fluid.tools.inproc import create_inproc_server, tool
@@ -164,16 +164,11 @@ def test_import_settings_cli_previews_then_applies_selected_item(tmp_path, capsy
 
 
 def test_run_responder_denies_without_a_tty(monkeypatch) -> None:
-    from fluid.cli.repl import auto_deny, tty_permission_responder
-
     monkeypatch.setattr("sys.stdin.isatty", lambda: False)
     assert tty_permission_responder() is auto_deny
 
 
 async def test_ask_permission_maps_answers() -> None:
-    from fluid.cli.repl import ask_permission
-    from fluid.events.model import PermissionRequest
-
     event = PermissionRequest(session_id="s", request_id="r", tool_use_id="t",
                               name="Bash", input={}, risk="write")
     async def answer(text):
@@ -185,8 +180,6 @@ async def test_ask_permission_maps_answers() -> None:
 
 
 def test_model_override_beats_provider_model_line(tmp_path) -> None:
-    from fluid.config.loader import load_config
-
     (tmp_path / ".fluid").mkdir()
     (tmp_path / ".fluid" / "config.toml").write_text(
         '[providers.openrouter]\nkind = "openrouter"\nmodel = "a/b"\n', encoding="utf-8"

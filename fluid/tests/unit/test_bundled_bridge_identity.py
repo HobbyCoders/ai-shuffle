@@ -6,7 +6,7 @@ from typing import Any
 
 from fluid.hooks.bus import POST_TOOL_USE, PRE_TOOL_USE, HookBus, HookDecision
 from fluid.tools.mcp.bundled_server import (
-    TOOL_USE_ID_META_KEY, build_child_server, serve_registry_socket,
+    TOOL_USE_ID_META_KEY, _socket_rpc, build_child_server, serve_registry_socket,
 )
 from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
 from tests.unit.test_bundled_bridge_tool_use_id import _call_through_session
@@ -84,8 +84,6 @@ def test_stream_identity_preserves_hook_identity_and_bounds_cache() -> None:
 
 
 async def test_concurrent_bridge_calls_do_not_share_agent_identity() -> None:
-    from fluid.tools.mcp.bundled_server import _socket_rpc
-
     reg = ToolRegistry()
     both_running = asyncio.Event()
     agents: dict[str, Any] = {}
@@ -131,7 +129,6 @@ async def test_reader_records_subagent_ancestry_before_bridge_dispatch() -> None
     from fluid.engine.delegated_proto import StreamJsonMapper
     from fluid.messages import Message, Text
     from fluid.store.base import MemoryStore, SessionNode
-    from fluid.tools.mcp.bundled_server import _socket_rpc
 
     store = MemoryStore()
     sid = (await store.create_session()).session_id

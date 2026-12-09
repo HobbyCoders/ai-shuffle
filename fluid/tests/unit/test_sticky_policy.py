@@ -15,7 +15,7 @@ import pytest
 
 from fluid.engine import native
 from fluid.engine.native import NativeLoop
-from fluid.events import ProviderRetry, UserTurn
+from fluid.events import CacheMissAlert, ProviderRetry, Usage, UserTurn
 from fluid.providers.base import ProviderRequest, StreamChunk
 from fluid.providers.openai_responses.client import OpenAIResponsesClient
 from fluid.providers.openrouter.client import OpenRouterClient
@@ -100,8 +100,6 @@ async def test_openrouter_key_drop_is_logged_as_a_provider_fallback() -> None:
     # as CacheMissAlert{class: provider_fallback}. The call after the drop
     # changed its request only because the key went, so its miss is a
     # provider fallback too, not a planned settings switch.
-    from fluid.events import CacheMissAlert, Usage
-
     provider = ScriptedOpenRouter([_empty(), _big_text("done")])
     store = MemoryStore()
     sid = (await store.create_session()).session_id

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from fluid.context.checkpoint_summary import CHECKPOINT_SYSTEM
-from fluid.context.compaction import CompactionConfig, Compactor, MANUAL_COMPACT_REASON
+from fluid.context.compaction import MANUAL_COMPACT_REASON, CompactionConfig, Compactor, Promotion
 from fluid.context.trim import estimate_tokens_of_messages, estimate_tokens_of_text
 from fluid.engine.native import NativeLoop
 from fluid.events import ContextCompacting, ContextCompaction, ErrorEvent, Interrupt, UserTurn
@@ -176,7 +176,6 @@ def test_epoch_pin_budget_is_frozen_across_event_roundtrip_and_limit_change():
         session_id="fixture", tier=p.tier, reason=p.reason, spans=[list(s) for s in p.spans],
         trimmed=[list(t) for t in p.trimmed], intent_pin_tokens=p.intent_pin_tokens,
         node_id=path[-1].node_id, render_version=p.render_version))) for p in promotions]
-    from fluid.context.compaction import Promotion
     fresh = Compactor()
     fresh.rehydrate(Promotion(tier=e.tier, spans=tuple(map(tuple, e.spans)),
         trimmed=tuple(map(tuple, e.trimmed)), intent_pin_tokens=e.intent_pin_tokens,

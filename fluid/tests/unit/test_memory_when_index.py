@@ -14,7 +14,7 @@ import pytest
 
 from fluid.codemode import facts
 from fluid.codemode.facts import ALWAYS_CHARS, MAX_WHEN_CHARS, global_id
-from fluid.codemode.skills import ALWAYS_HEADING, INDEX_HEADING, SkillStore
+from fluid.codemode.skills import ALWAYS_HEADING, IDENTITY_TEXT_CHARS, INDEX_HEADING, SkillStore
 from fluid.tools.builtins.recall import handler as recall
 from fluid.tools.builtins.remember import handler as remember
 from tests.fixtures.memory_doc import read_doc, write_doc
@@ -460,7 +460,6 @@ def test_index_order_is_task_match_then_project_then_usefulness(tmp_path):
 
 
 def test_identity_facts_are_always_listed_by_bounded_text_even_with_a_full_index(tmp_path):
-    from fluid.codemode.skills import IDENTITY_TEXT_CHARS
     store = SkillStore(tmp_path)
     for i in range(200):  # far more index than MAX_PROMPT_CHARS holds
         note = store.save_memory(f"Build fact {i} about the release fixture pipeline.",

@@ -9,12 +9,15 @@ from typing import Any
 import httpx
 import pytest
 
-from fluid.messages import Message, Reasoning, Text, ToolResultBlock, ToolUseBlock
+from fluid.messages import (
+    Message, Reasoning, Text, ToolResultBlock, ToolUseBlock, Message as _Msg, Text as _Text,
+)
 from fluid.providers._sse import sse_events
 from fluid.engine.native import NativeLoop
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.providers.openai_responses.client import OpenAIResponsesClient
 from fluid.providers.openai_responses.serialize import (
+    SYSTEM_IN_INPUT_NOTE,
     ResponsesStreamNormalizer,
     build_request_body,
 )
@@ -185,8 +188,6 @@ def test_system_prompt_is_a_leading_developer_message_from_gpt_6_2(
     # the system prompt is sent as the first input item for them. Every other
     # model keeps the old body byte for byte.
     from dataclasses import replace
-
-    from fluid.providers.openai_responses.serialize import SYSTEM_IN_INPUT_NOTE
 
     request = replace(_request_with_history(), model=model)
     body = build_request_body(request)
@@ -415,8 +416,6 @@ async def test_codex_backend_request_carries_no_output_ceiling(
     bodies: list[dict[str, Any]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        import json as _json
-
         bodies.append(_json.loads(request.content))
         return httpx.Response(
             200,
@@ -466,9 +465,6 @@ async def test_xai_auth_does_not_send_codex_headers() -> None:
 @pytest.mark.parametrize("effort", ["none", "low", "medium", "high", "xhigh", "max"])
 def test_sol_effort_overrides_thinking_without_clamping(effort: str) -> None:
     # https://developers.openai.com/api/docs/models/gpt-5.6-sol.md
-    from fluid.messages import Message as _Msg
-    from fluid.messages import Text as _Text
-
     request = ProviderRequest(
         model="gpt-5.6",
         messages=[_Msg(role="user", content=[_Text("hi")])],
@@ -481,9 +477,6 @@ def test_sol_effort_overrides_thinking_without_clamping(effort: str) -> None:
 
 @pytest.mark.parametrize("effort", ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"])
 def test_thinking_effort_still_honored_without_explicit_effort(effort: str) -> None:
-    from fluid.messages import Message as _Msg
-    from fluid.messages import Text as _Text
-
     request = ProviderRequest(
         model="gpt-5.6",
         messages=[_Msg(role="user", content=[_Text("hi")])],

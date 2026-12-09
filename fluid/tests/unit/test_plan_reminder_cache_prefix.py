@@ -15,7 +15,7 @@ import json
 from collections.abc import AsyncIterator
 from itertools import pairwise
 
-from fluid.context.compaction import CompactionConfig, Compactor, is_turn_start
+from fluid.context.compaction import CompactionConfig, Compactor, is_turn_start, render_span_digest
 from fluid.context.trim import TrimConfig
 from fluid.engine.native import NativeLoop, _plan_in_view
 from fluid.events import UserTurn
@@ -292,7 +292,6 @@ def test_other_readers_never_take_the_reminder_for_the_request() -> None:
     # Review round 2: one predicate, every reader. A digest of the turn keeps
     # the real request and drops the stale plan (the loop re-adds the live one
     # after a fold), and recall labels it instead of calling it the user.
-    from fluid.context.compaction import render_span_digest
     from fluid.context.recall import _render_node
 
     note = _sn("plan", "user", [Text("# Session plan (revision 2; ...)")], {HARNESS_NOTE_META_KEY: True})

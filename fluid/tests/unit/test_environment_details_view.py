@@ -33,7 +33,7 @@ from fluid.context.environment import (
 )
 from fluid.context.trim import estimate_tokens_of_messages
 from fluid.engine.native import NativeLoop
-from fluid.events import Resume, UserTurn
+from fluid.events import Resume, TurnStarted, UserTurn
 from fluid.messages import Message, Text
 from fluid.permissions.engine import PermissionEngine
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
@@ -363,7 +363,6 @@ async def test_repeated_legacy_resumes_keep_the_original_hook_prompt(
 ) -> None:
     """S1: a real UserPromptSubmit gate must accept all three Resumes,
     even when an older transcript ends in a harness-only repair."""
-    from fluid.events import TurnStarted
     from fluid.hooks.bus import TURN_START, HookBus, HookDecision
 
     store, sid = await _session()

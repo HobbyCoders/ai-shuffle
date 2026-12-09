@@ -9,8 +9,8 @@ from fluid.cli.repl import Repl, stream_turn
 from fluid.engine.delegated import DelegatedLoop
 from fluid.engine.native import NativeLoop
 from fluid.events import (
-    Interrupt, QuestionAnswered, QuestionRequest,
-    RespondQuestion, ToolResult, TurnComplete, UserTurn,
+    Interrupt, PermissionRequest, QuestionAnswered, QuestionRequest, RespondQuestion, ToolResult,
+    TurnComplete, UserTurn,
 )
 from fluid.messages import ToolResultBlock
 from fluid.permissions.engine import PermissionEngine
@@ -299,7 +299,6 @@ async def test_one_shot_run_off_tty_answers_askuser_in_the_same_turn(monkeypatch
 
 
 async def test_delegated_native_question_control_posts_and_idle_answer_wakes(tmp_path):
-    from fluid.events import PermissionRequest
     from tests.unit.test_delegated import _make_loop
 
     loop = _make_loop("q", store=JsonlStore(tmp_path))

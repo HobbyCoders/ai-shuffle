@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 
 
-from fluid.tools.builtins.skill import note_skill_file_read
+from fluid.tools.builtins.skill import _note_usage, note_skill_file_read
 
 SKILL = "---\nname: {name}\ndescription: Something useful.\n---\nBody.\n"
 
@@ -45,8 +45,6 @@ def test_concurrent_loads_sum_exactly_and_never_reset(isolate_home, tmp_path) ->
     """Many threads noting loads at once end with the exact sum (#691)."""
     import threading
 
-    from fluid.tools.builtins.skill import _note_usage
-
     sidecar = isolate_home / ".fluid" / "skills" / ".usage.json"
     sidecar.parent.mkdir(parents=True, exist_ok=True)
     sidecar.write_text(json.dumps({"/keep/SKILL.md": {"loads": 7, "last_used_at": 1.0}}))
@@ -70,8 +68,6 @@ def test_concurrent_loads_sum_exactly_and_never_reset(isolate_home, tmp_path) ->
 
 
 def test_an_unparsable_sidecar_is_kept_not_reset(isolate_home) -> None:
-    from fluid.tools.builtins.skill import _note_usage
-
     sidecar = isolate_home / ".fluid" / "skills" / ".usage.json"
     sidecar.parent.mkdir(parents=True, exist_ok=True)
     sidecar.write_text('{"/a/SKILL.md": {"loads": 3}', encoding="utf-8")

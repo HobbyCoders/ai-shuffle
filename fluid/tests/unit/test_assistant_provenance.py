@@ -3,8 +3,8 @@ import pytest
 
 from fluid.engine.native import NativeLoop
 from fluid.events import UserTurn
-from fluid.messages import Message, Text, Thinking
-from fluid.store.base import MemoryStore
+from fluid.messages import Message, Text, Thinking, ToolUseBlock
+from fluid.store.base import MemoryStore, SessionNode
 from tests.unit.test_tool_loop import ScriptedProvider, _text
 
 
@@ -115,7 +115,6 @@ def test_legacy_assistant_history_is_sanitized_but_host_role_is_untouched():
 
 def test_legacy_prose_is_quoted_before_compaction_changes_its_role():
     from fluid.context.compaction import CompactionConfig, render_span_digest
-    from fluid.store.base import SessionNode
     node = SessionNode(node_id="legacy", parent_id=None,
                        message=Message(role="assistant", content=[Text(FAKE)]))
     clean = NativeLoop._sanitize_context_nodes([node])
@@ -135,7 +134,6 @@ def test_peer_body_cannot_nest_a_verified_delivery():
 
 def test_normal_prose_and_tool_arguments_are_unchanged():
     from fluid.context.assistant import sanitize_assistant_history
-    from fluid.messages import ToolUseBlock
     call = ToolUseBlock(id="x", name="Write", input={"content": FAKE})
     message = Message(role="assistant", content=[Text("Ordinary answer."), call])
     assert sanitize_assistant_history([message])[0] is message

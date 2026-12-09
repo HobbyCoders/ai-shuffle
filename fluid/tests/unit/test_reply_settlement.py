@@ -33,7 +33,7 @@ from fluid.events.model import (
     TurnComplete,
 )
 from fluid.hooks.bus import POST_TOOL_USE, HookBus
-from fluid.messages import Message, ToolResultBlock, ToolUseBlock
+from fluid.messages import Message, ToolResultBlock, ToolUseBlock, ToolResultBlock as Block
 from fluid.permissions.engine import PermissionEngine
 from fluid.providers.base import ProviderCaps, StreamChunk
 from fluid.store.base import SessionNode, new_id
@@ -483,7 +483,6 @@ def test_antigravity_answers_a_call_the_agent_never_finished() -> None:
     and never reported finished is answered there, live and in the stored
     segments, and a finished call keeps its own result."""
     from fluid.engine.acp.mapping import UNFINISHED_TOOL_TEXT, TurnMapper
-    from fluid.messages import ToolResultBlock as Block
 
     mapper = TurnMapper(session_id="s", turn_id="t")
     events: list = []

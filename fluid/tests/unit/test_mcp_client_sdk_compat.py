@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from fluid.tools.mcp.client import McpClient
+from fluid.tools.mcp.client import McpClient, _open_http_transport
 
 
 class _FakeStreams:
@@ -110,8 +110,6 @@ def test_http_transport_resolves_the_2_0_symbol_and_passes_headers(monkeypatch):
     httpx client it is handed; the client is returned so the actor owns it."""
     import mcp.client.streamable_http as http_mod
 
-    from fluid.tools.mcp.client import _open_http_transport
-
     assert hasattr(http_mod, "streamable_http_client") or hasattr(
         http_mod, "streamablehttp_client"
     )
@@ -144,8 +142,6 @@ def test_http_transport_resolves_the_2_0_symbol_and_passes_headers(monkeypatch):
 
 def test_http_transport_falls_back_to_the_1_x_symbol(monkeypatch):
     import mcp.client.streamable_http as http_mod
-
-    from fluid.tools.mcp.client import _open_http_transport
 
     calls: dict[str, Any] = {}
 

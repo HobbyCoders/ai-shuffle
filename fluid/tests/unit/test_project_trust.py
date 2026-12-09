@@ -18,9 +18,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from fluid.cli.__main__ import _project_trusted, main
+from fluid.cli.__main__ import _project_trusted, _resolve_config, main
 from fluid.cli.repl import Repl
-from fluid.config.loader import BUILTIN_DEFAULTS, load_config
+from fluid.config.loader import BUILTIN_DEFAULTS, build_engine, load_config
 from fluid.config.trust import (
     is_project_trusted,
     project_root,
@@ -424,8 +424,6 @@ def test_a_yes_is_for_the_folder_that_was_shown(
     """The working folder is a link that is pointed at another checkout while
     the question is open. The run stays with the folder that was shown: its
     links were followed once, before the question."""
-    from fluid.cli.__main__ import _resolve_config
-
     mine, link = _linked_work_folder(tmp_path)
 
     def swap_then_yes(prompt: str = "") -> str:
@@ -447,7 +445,6 @@ def test_a_project_that_changes_under_the_answer_is_left_out(
 ) -> None:
     """A ``.git`` appears above the working folder while the answer is saved:
     the folder now belongs to a project nobody answered for."""
-    from fluid.cli.__main__ import _resolve_config
     from fluid.config import trust
 
     outer = tmp_path / "outer"
@@ -641,7 +638,6 @@ def test_a_checkout_inside_the_trusted_one_adds_no_instructions_on_a_read(
 def test_the_claude_child_gets_the_sessions_setting_sources(project: Path) -> None:
     """The Claude CLI reads settings and instruction files itself, so the
     engine the loader builds tells it which scopes to read."""
-    from fluid.config.loader import build_engine
     from fluid.engine.delegated import DelegatedLoop
     from fluid.store.base import MemoryStore
 
@@ -695,8 +691,6 @@ def test_outside_a_checkout_nothing_above_the_trusted_folder_is_searched(
 def _claude_engine(folder: Path, capsys, *extra: str):
     """The engine a ``fluid`` run in ``folder`` builds for the Claude
     provider: the CLI's own config step, then the loader's builder."""
-    from fluid.cli.__main__ import _resolve_config
-    from fluid.config.loader import build_engine
     from fluid.store.base import MemoryStore
 
     config = _resolve_config(argparse.Namespace(
@@ -736,8 +730,6 @@ def test_a_process_folder_entered_through_a_link_is_resolved_too(
     """Without ``--cwd`` the folder is the process's own. On Windows that
     keeps the junction or link it was entered through, and the Claude child
     would walk up from the link's folder, past every exclude."""
-    from fluid.cli.__main__ import _resolve_config
-    from fluid.config.loader import build_engine
     from fluid.store.base import MemoryStore
 
     real_parent = tmp_path / "real"

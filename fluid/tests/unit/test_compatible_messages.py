@@ -6,18 +6,18 @@ import pytest
 
 from fluid.engine.native import NativeLoop
 from fluid.events import ErrorEvent, ToolResult, TurnComplete, UserTurn
-from fluid.messages import Message, Reasoning, Text
+from fluid.messages import Message, Reasoning, Text, ToolResultBlock, ToolUseBlock
 from fluid.permissions.engine import PermissionEngine
 from fluid.providers._retry import RetryPolicy
 from fluid.providers.anthropic.client import AnthropicClient
 from fluid.providers.anthropic.serialize import build_request_body as to_request
-from fluid.providers.base import ProviderRequest
+from fluid.providers.base import ProviderRequest, WireState
 from fluid.providers.compatible import BASE_URLS
 from fluid.providers.pricing import compatible_cost
 from fluid.store.base import MemoryStore
 from fluid.tools.inproc import create_inproc_server, tool
 from fluid.tools.registry import ToolRegistry
-from scripts.devloop.fake_wire import FakeProviderServer, Reply
+from scripts.devloop.fake_wire import FakeProviderServer, Reply, Responses
 
 
 def stream(tool_call=False):
@@ -144,7 +144,6 @@ def test_scoped_pricing_never_inherits_claude_rates():
 ])
 async def test_existing_responses_headers_and_dialect_unchanged(kind, url):
     from fluid.providers.openai_responses.client import OpenAIResponsesClient
-    from scripts.devloop.fake_wire import Responses
 
     class Auth:
         account_id = "test-account"
@@ -175,7 +174,6 @@ async def test_existing_responses_headers_and_dialect_unchanged(kind, url):
 
 async def test_opencode_checkpoint_uses_same_conversation_header():
     from fluid.context.checkpoint_summary import build_checkpoint
-    from fluid.providers.base import WireState
 
     seen = []
     def handler(request):
@@ -208,8 +206,6 @@ def test_compatible_configuration_round_trip_keeps_destination_and_profile(monke
 
 @pytest.mark.parametrize("provider", ["kimi", "minimax", "opencode"])
 def test_cache_annotations_strip_protocol_only_and_keep_application_data(provider):
-    from fluid.messages import ToolUseBlock, ToolResultBlock
-
     marker = {"type": "ephemeral"}
     schema = {"type": "object", "properties": {"cache_control": {"type": "string"}},
               "required": ["cache_control"]}
@@ -262,7 +258,6 @@ async def test_native_chat_never_forwards_credentials_on_redirect(provider):
 async def test_opencode_learner_keeps_bound_or_scope_identity_across_passes(tmp_path, binding):
     from fluid.codemode.continual import Synthesizer
     from fluid.codemode.skills import SkillStore
-    from fluid.providers.base import WireState
 
     seen = []
     def respond(request):
@@ -299,7 +294,6 @@ async def test_opencode_learner_keeps_bound_or_scope_identity_across_passes(tmp_
 
 
 async def test_text_tools_wrapper_preserves_opencode_conversation_identity():
-    from fluid.providers.base import WireState
     from fluid.providers.local.text_tools import TextToolsAdapter
 
     seen = []

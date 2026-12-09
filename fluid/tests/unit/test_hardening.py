@@ -13,6 +13,7 @@ import httpx
 from fluid.context.trim import TrimConfig, estimate_tokens, estimate_tokens_of_messages
 from fluid.engine.native import NativeLoop
 from fluid.events import (
+    ContextCompaction,
     ErrorEvent,
     Interrupt,
     Interrupted,
@@ -23,12 +24,12 @@ from fluid.events import (
     Usage,
     UserTurn,
 )
-from fluid.messages import Message, Reasoning, Text, ToolUseBlock
+from fluid.messages import Message, Reasoning, Text, ToolResultBlock, ToolUseBlock
 from fluid.permissions.engine import PermissionEngine
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import MemoryStore, SessionNode
 from fluid.tools.inproc import create_inproc_server, tool
-from fluid.tools.registry import ToolCtx, ToolRegistry, ToolSpec
+from fluid.tools.registry import ToolCtx, ToolRegistry, ToolSpec, _Entry
 from tests.unit.test_cli_smoke import _tool
 from tests.unit.test_tool_loop import ScriptedProvider, _first_event, _text
 
@@ -299,7 +300,6 @@ async def test_context_overflow_force_trims_and_retries_once() -> None:
     usages = [event for event in events if isinstance(event, Usage)]
     assert [event.raw["model_call_index"] for event in usages] == [1, 2, 3]
     # The retried request saw the trimmed view.
-    from fluid.messages import ToolResultBlock
     retry_texts = [
         "".join(getattr(c, "text", "") for c in b.content)
         for m in provider.requests[2].messages
@@ -313,7 +313,6 @@ async def test_context_overflow_escalates_the_ladder() -> None:
     tier 3 epoch fold — each persisted as ContextCompaction(reason="overflow");
     when no rung can reclaim anything (cap 3 retries), the error surfaces."""
     from fluid.context.compaction import CompactionConfig
-    from fluid.events import ContextCompaction
 
     registry = ToolRegistry()
     big = {"content": [{"type": "text", "text": "B" * 5000}]}
@@ -395,7 +394,6 @@ async def test_context_overflow_recovers_an_oversize_current_turn() -> None:
     default recency guards (5 results, 3 turns) protect. Before the guard-off
     rung, escalation reclaimed nothing and the turn died."""
     from fluid.context.compaction import CompactionConfig, Compactor, Promotion
-    from fluid.events import ContextCompaction
 
     registry = ToolRegistry()
     # 10k tokens each: under the 50k-char stateless stub, over min_result_chars.
@@ -487,8 +485,6 @@ async def _overflow_recovery(error_script: list[StreamChunk]) -> tuple:
 
 async def test_context_overflow_detected_by_status_413() -> None:
     """A 413 whose body matches no marker still climbs the ladder."""
-    from fluid.events import ContextCompaction
-
     provider, events = await _overflow_recovery(
         _status_error(413, "Payload Too Large")
     )
@@ -499,8 +495,6 @@ async def test_context_overflow_detected_by_status_413() -> None:
 
 
 async def test_context_overflow_detected_by_gemini_wording() -> None:
-    from fluid.events import ContextCompaction
-
     provider, events = await _overflow_recovery(_error(
         "The input token count (1200000) exceeds the maximum number of "
         "tokens allowed (1048576)."
@@ -512,8 +506,6 @@ async def test_context_overflow_detected_by_gemini_wording() -> None:
 
 
 async def test_non_overflow_status_does_not_escalate() -> None:
-    from fluid.events import ContextCompaction
-
     provider, events = await _overflow_recovery(
         _status_error(500, "upstream exploded")
     )
@@ -588,8 +580,6 @@ async def test_anthropic_client_gives_up_after_max_retries() -> None:
 
 
 def _registry_with_deferred() -> ToolRegistry:
-    from fluid.tools.registry import _Entry
-
     reg = ToolRegistry()
     spec = ToolSpec(
         name="mcp__srv__hello", description="say hello to someone",
@@ -677,8 +667,6 @@ def _reminder_texts(request: ProviderRequest) -> str:
 
 
 async def test_deferred_catalog_on_resume_announces_only_new_tools() -> None:
-    from fluid.tools.registry import _Entry
-
     store = MemoryStore()
     first = NativeLoop(
         provider=ScriptedProvider([_text("one")]), store=store, model="m",

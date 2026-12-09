@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from fluid.tools.builtins import register_builtins
+from fluid.tools.builtins import refine_builtin_descriptions, register_builtins
 from fluid.tools.builtins.monitor import BUDGET_EXTRA_KEY, handler, spawn_warning, unbounded_reason
 from fluid.tools.registry import (
     BackgroundTaskReceipt,
@@ -268,8 +268,6 @@ def test_lint_recognises_a_capped_loop(command):
 
 
 def test_refinement_carries_the_budget_into_the_registered_description():
-    from fluid.tools.builtins import refine_builtin_descriptions
-
     registry = ToolRegistry()
     register_builtins(registry)
     refine_builtin_descriptions(registry, monitor_budget_seconds=1200)

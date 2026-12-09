@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from fluid.codemode import facts, jit_delivery
+from fluid.codemode import fact_db, facts, jit_delivery
 from fluid.codemode import triggers as trig
 from fluid.codemode.facts import validate_triggers
 from fluid.codemode.jit_delivery import (
@@ -23,9 +23,9 @@ from fluid.codemode.jit_delivery import (
     SessionDelivery,
 )
 from fluid.codemode.memory_health import check as health_check
-from fluid.codemode.skills import SkillStore
+from fluid.codemode.skills import SkillStore, checkout_identity
 from fluid.tools.builtins.remember import handler as remember
-from fluid.tools.registry import ToolCtx
+from fluid.tools.registry import ToolCtx, ToolRegistry
 from tests.fixtures.memory_doc import read_doc
 from tests.unit.test_memory_replaces import ctx
 
@@ -303,7 +303,6 @@ async def test_native_post_tool_context_reaches_the_next_request():
     from fluid.permissions.engine import PermissionEngine
     from fluid.store.base import MemoryStore
     from fluid.tools.inproc import create_inproc_server, tool
-    from fluid.tools.registry import ToolRegistry
 
     from tests.unit.test_tool_loop import ScriptedProvider, _text, _tool
 
@@ -401,8 +400,6 @@ def test_a_skipped_match_keeps_room_for_the_overflow_line(tmp_path, third):
 
 
 def test_setup_receipts_for_another_checkout_are_left_out(tmp_path):
-    from fluid.codemode.skills import checkout_identity
-
     store = SkillStore(tmp_path)
     receipt = store.save_memory("feat/alpha has a .venv with pytest installed; run tests there.",
                                 durable=True, when="When running tests in this project",
@@ -430,8 +427,6 @@ def test_the_log_takes_concurrent_writers_from_two_processes(tmp_path):
 
 
 def _log_writer(root, session, n):
-    from fluid.codemode import fact_db
-
     # Production drops a usage row after a 1s wait rather than slow a tool
     # call; a slow CI disk must not turn that into a lost count here.
     fact_db.USAGE_TIMEOUT_MS = fact_db.BUSY_TIMEOUT_MS
@@ -441,8 +436,6 @@ def _log_writer(root, session, n):
 
 
 def test_an_old_delivery_log_is_imported_once_with_its_torn_line(tmp_path):
-    from fluid.codemode import fact_db
-
     import time
 
     now = time.time()  # rows past the 90-day retention are pruned on import
@@ -478,7 +471,6 @@ async def test_code_mode_cell_result_carries_the_fact_even_when_it_prints_nothin
     from fluid.permissions.engine import PermissionEngine
     from fluid.store.base import MemoryStore
     from fluid.tools.builtins import bash as bash_tool
-    from fluid.tools.registry import ToolRegistry
 
     from tests.unit.test_codemode import ScriptedProvider, _run_python, _text
 

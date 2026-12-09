@@ -3,8 +3,8 @@ import re
 
 import pytest
 
-from fluid.messages.content import Message, Text
-from fluid.store.base import SessionNode
+from fluid.messages.content import HARNESS_NOTE_META_KEY, Message, Text
+from fluid.store.base import RecallMessage, SessionNode
 from fluid.store.jsonl import JsonlStore
 from fluid.tools.builtins import session_view
 from fluid.tools.registry import ToolCtx
@@ -49,7 +49,6 @@ async def test_reconstruct_message_through_bounded_text_pages(tmp_path, length):
                                          (0.0, "unknown time")])
 def test_text_page_time_survives_a_clipped_title_without_entering_the_body(ts, expected):
     from types import SimpleNamespace
-    from fluid.store.base import RecallMessage
 
     text = "  Tomorrow\n[keep this literal] 🦋  "
     window = SimpleNamespace(messages=[RecallMessage(role="user", text=text, ts=ts)],
@@ -80,8 +79,6 @@ async def test_text_page_selects_one_message_and_validates_ranges(tmp_path):
 
 
 async def test_a_stored_plan_note_is_harness_context_not_a_user_message(tmp_path):
-    from fluid.messages.content import HARNESS_NOTE_META_KEY
-
     store = JsonlStore(tmp_path)
     meta = await store.create_session()
     rows = [("user", "do the work", None), ("assistant", "on it", None),
@@ -112,8 +109,6 @@ async def _plan_note_session(tmp_path, note_meta):
 
 
 async def test_conversation_mode_also_hides_a_plan_note_from_character_paging(tmp_path):
-    from fluid.messages.content import HARNESS_NOTE_META_KEY
-
     sid, ctx = await _plan_note_session(tmp_path, {HARNESS_NOTE_META_KEY: True})
     paged = await session_view.handler({"session_id": sid, "show": "conversation",
                                         "offset": 2, "count": 1, "text_offset": 0}, ctx)

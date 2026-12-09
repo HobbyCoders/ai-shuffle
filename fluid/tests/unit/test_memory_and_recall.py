@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from fluid.codemode.continual import Synthesizer
+from fluid.codemode.continual import Synthesizer, memory_provenance
 from fluid.codemode.journal import ToolJournal
 from fluid.codemode.facts import MAX_AGENT_LIVE as MAX_MEMORIES
 from fluid.codemode.skills import SkillStore
@@ -24,8 +24,8 @@ from fluid.store.base import (
     SessionSummary,
 )
 from fluid.store.jsonl import JsonlStore
-from fluid.tools.builtins import register_builtins
-from fluid.tools.builtins.ask_user import handler as ask_handler
+from fluid.tools.builtins import recall as recall_mod, register_builtins
+from fluid.tools.builtins.ask_user import _resolve_answer, handler as ask_handler
 from fluid.tools.registry import ToolCtx, ToolRegistry
 
 
@@ -338,8 +338,6 @@ async def test_ask_user_posts_and_returns_receipt(tmp_path) -> None:
 
 
 def test_ask_user_maps_numeric_answers() -> None:
-    from fluid.tools.builtins.ask_user import _resolve_answer
-
     question = {"question": "Which target?", "header": "Target",
                 "options": [{"label": "staging"}, {"label": "prod"}]}
     assert _resolve_answer("2", question) == "prod"
@@ -477,8 +475,6 @@ def test_curation_archives_never_imported_skills_sooner(tmp_path) -> None:
 
 
 async def test_recall_surfaces_archived_skills(tmp_path) -> None:
-    from fluid.tools.builtins import recall as recall_mod
-
     store = SkillStore(tmp_path)
     store.archive_dir.mkdir()
     (store.archive_dir / "deploy_check.py").write_text(
@@ -496,8 +492,6 @@ async def test_recall_surfaces_archived_skills(tmp_path) -> None:
 
 
 def test_memory_provenance_is_derived_from_the_slice() -> None:
-    from fluid.codemode.continual import memory_provenance
-
     entries = [
         {"kind": "user", "text": "please deploy from CI only, never locally"},
         {"kind": "tool", "name": "Read",
