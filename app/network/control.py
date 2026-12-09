@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import importlib
 import json
 import logging
 import re
@@ -532,302 +533,66 @@ async def hydrate(device_id: str, session_id: str) -> Dict[str, Any]:
 # Owner side (handlers behind /peer/control/{action})
 # ---------------------------------------------------------------------------
 
-def _rewind_handler():
-    from app.api.rewind_owner import handle_rewind
-    return handle_rewind
-
-
-def _session_files_handler():
-    from app.api.session_files import handle_session_files
-    return handle_session_files
-
-
-def _session_fork_handler():
-    from app.api.sessions_fork import handle_fork
-    return handle_fork
-
-
-def _session_task_stop_handler():
-    from app.api.task_stop_owner import handle_task_stop
-    return handle_task_stop
-
-
-def _session_swarm_cancel_handler():
-    from app.api.task_stop_owner import handle_swarm_cancel
-    return handle_swarm_cancel
-
-
-def _session_paused_task_cancel_handler():
-    from app.api.task_stop_owner import handle_paused_task_cancel
-    return handle_paused_task_cancel
-
-
-def _session_git_handler():
-    from app.api.git_owner import handle_session_git
-    return handle_session_git
-
-
-def _project_git_handler():
-    from app.api.git_owner import handle_project_git
-    return handle_project_git
-
-
-def _git_state_handler():
-    from app.network import git
-    return git.handle_state
-
-
-def _git_catalog_handler():
-    from app.network import git
-    return git.handle_catalog
-
-
-def _git_op_handler():
-    from app.network import git
-    return git.handle_op
-
-
-def _project_setup_handler():
-    from app.core.project_setup import handle_control
-    return handle_control
+def _lazy(module: str, attr: str) -> Callable[[], Any]:
+    """A loader that imports ``module`` only when the action is called."""
+    return lambda: getattr(importlib.import_module(module), attr)
 
 
 # Handlers that live in modules imported lazily (they pull in the session
 # runtime). One table serves both dispatch and ``known_action`` so a new
 # action cannot be reachable in one and unknown to the other.
-def _orchestration_start_handler():
-    from app.core.session_orchestration import handle_remote_start
-    return handle_remote_start
-
-
-def _orchestration_start_readback_handler():
-    from app.core.session_orchestration import handle_remote_start_readback
-    return handle_remote_start_readback
-
-
-def _orchestration_report_handler():
-    from app.core.session_orchestration import handle_remote_report
-    return handle_remote_report
-
-
-def _orchestration_report_forward_handler():
-    from app.core.session_orchestration import handle_forwarded_report
-    return handle_forwarded_report
-
-
-def _orchestration_message_handler():
-    from app.core.session_orchestration import handle_remote_message
-    return handle_remote_message
-
-
-def _orchestration_peers_handler():
-    from app.core.session_orchestration import handle_peer_listing
-    return handle_peer_listing
-
-
-def _task_start_handler():
-    from app.core.remote_task import handle_task_start
-    return handle_task_start
-
-
-def _task_report_handler():
-    from app.core.remote_task import handle_task_report
-    return handle_task_report
-
-
-def _task_status_handler():
-    from app.core.remote_task import handle_task_status
-    return handle_task_status
-
-
-def _scoped_task_stop_handler():
-    from app.core.scoped_remote_stop import handle
-    return handle
-
-
-def _task_stop_handler():
-    from app.core.remote_task import handle_task_stop
-    return handle_task_stop
-
-
-def _task_message_handler():
-    from app.core.remote_task import handle_task_message
-    return handle_task_message
-
-
-def _task_approval_handler():
-    from app.core.remote_task_approvals import handle_task_approval
-    return handle_task_approval
-
-
-def _task_approval_answer_handler():
-    from app.core.remote_task_approvals import handle_task_approval_answer
-    return handle_task_approval_answer
-
-
-def _generation_handler():
-    from app.network.generation import handle
-    return handle
-
-
-def _remote_usage_handler():
-    from app.core.spending_limits import handle_remote_usage
-    return handle_remote_usage
-
-
-def _application_update_handler():
-    from app.core.update_workers import peer_action
-    return peer_action
-
-
-def _handoff_handler():
-    from app.network.handoff import handle
-    return handle
-
-
-def _session_move_handler():
-    from app.core.session_handoff import handle_control
-    return handle_control
-
-
-def _session_active_handler():
-    from app.network.session_active import handle
-    return handle
-
-
-def _session_delete_handler():
-    from app.api.sessions import handle_delete
-    return handle_delete
-
-
-def _session_settle_dismiss_handler():
-    from app.network.session_active import handle_dismiss
-    return handle_dismiss
-
-
-def _permission_mode_handler():
-    from app.api.sessions_permissions import handle
-    return handle
-
-
-def _attach_project_handler():
-    from app.api.sessions_attach import handle
-    return handle
-
-
-def _run_settings_handler():
-    from app.api.sessions_permissions import handle_run_settings
-    return handle_run_settings
-
-
-def _fast_wait_handler():
-    from app.api.sessions_permissions import handle_fast_wait
-    return handle_fast_wait
-
-
-def _away_mode_handler():
-    from app.api.sessions_permissions import handle_away_mode
-    return handle_away_mode
-
-
-def _vault_access_handler():
-    from app.network.vault_routing import handle
-    return handle
-
-
-def _app_logs_handler():
-    from app.mcp.builtin_tools import handle_peer_app_logs
-    return handle_peer_app_logs
-
-
-def _vault_changed_handler():
-    from app.network.vault_routing import handle_changed
-    return handle_changed
-
-
-def _projects_changed_handler():
-    from app.network.project_catalog import handle_changed
-    return handle_changed
-
-
-def _terminal_handler():
-    from app.network.terminal_relay import handle
-    return handle
-
-
-def _terminal_owner_handler():
-    from app.network.terminal_relay import handle_owner
-    return handle_owner
-
-
-def _watches_handler() -> Any:
-    from app.core.watch_placement import handle
-
-    return handle
-
-
-def _worker_settings_handler():
-    from app.core.worker_settings import peer_action
-    return peer_action
-
-
-def _worker_sign_ins_handler():
-    from app.core.worker_sign_ins import peer_action
-    return peer_action
-
-
 _LAZY_HANDLERS = {
-    "worker-settings": _worker_settings_handler,
-    "worker-sign-ins": _worker_sign_ins_handler,
-    "watches": _watches_handler,
-    "terminal": _terminal_handler,
-    "terminal-owner": _terminal_owner_handler,
-    "app-logs": _app_logs_handler,
+    "worker-settings": _lazy("app.core.worker_settings", "peer_action"),
+    "worker-sign-ins": _lazy("app.core.worker_sign_ins", "peer_action"),
+    "watches": _lazy("app.core.watch_placement", "handle"),
+    "terminal": _lazy("app.network.terminal_relay", "handle"),
+    "terminal-owner": _lazy("app.network.terminal_relay", "handle_owner"),
+    "app-logs": _lazy("app.mcp.builtin_tools", "handle_peer_app_logs"),
     # The Vault's control actions keep the names they had as "chat access":
     # workers on an older version still send and expect them.
-    "chat-access": _vault_access_handler,
-    "chat-access-changed": _vault_changed_handler,
-    "run-settings": _run_settings_handler,
-    "fast-wait": _fast_wait_handler,
-    "permission-mode": _permission_mode_handler,
-    "attach-project": _attach_project_handler,
-    "away-mode": _away_mode_handler,
-    "session-active": _session_active_handler,
-    "session-delete": _session_delete_handler,
-    "session-settle-dismiss": _session_settle_dismiss_handler,
-    "handoff": _handoff_handler,
-    "session-move": _session_move_handler,
-    "application-update": _application_update_handler,
-    "orchestration-start": _orchestration_start_handler,
-    "orchestration-start-readback": _orchestration_start_readback_handler,
-    "orchestration-report": _orchestration_report_handler,
-    "orchestration-report-forward": _orchestration_report_forward_handler,
-    "orchestration-message": _orchestration_message_handler,
-    "orchestration-peers": _orchestration_peers_handler,
-    "task-start": _task_start_handler,
-    "task-report": _task_report_handler,
-    "task-status": _task_status_handler,
-    "task-stop": _task_stop_handler,
-    "task-stop-scoped": _scoped_task_stop_handler,
-    "task-message": _task_message_handler,
-    "task-approval": _task_approval_handler,
-    "task-approval-answer": _task_approval_answer_handler,
-    REMOTE_USAGE_ACTION: _remote_usage_handler,
-    "generation": _generation_handler,
-    "rewind": _rewind_handler,
-    "session-fork": _session_fork_handler,
-    "session-git": _session_git_handler,
-    "session-files": _session_files_handler,
+    "chat-access": _lazy("app.network.vault_routing", "handle"),
+    "chat-access-changed": _lazy("app.network.vault_routing", "handle_changed"),
+    "run-settings": _lazy("app.api.sessions_permissions", "handle_run_settings"),
+    "fast-wait": _lazy("app.api.sessions_permissions", "handle_fast_wait"),
+    "permission-mode": _lazy("app.api.sessions_permissions", "handle"),
+    "attach-project": _lazy("app.api.sessions_attach", "handle"),
+    "away-mode": _lazy("app.api.sessions_permissions", "handle_away_mode"),
+    "session-active": _lazy("app.network.session_active", "handle"),
+    "session-delete": _lazy("app.api.sessions", "handle_delete"),
+    "session-settle-dismiss": _lazy("app.network.session_active", "handle_dismiss"),
+    "handoff": _lazy("app.network.handoff", "handle"),
+    "session-move": _lazy("app.core.session_handoff", "handle_control"),
+    "application-update": _lazy("app.core.update_workers", "peer_action"),
+    "orchestration-start": _lazy("app.core.session_orchestration", "handle_remote_start"),
+    "orchestration-start-readback": _lazy("app.core.session_orchestration", "handle_remote_start_readback"),
+    "orchestration-report": _lazy("app.core.session_orchestration", "handle_remote_report"),
+    "orchestration-report-forward": _lazy("app.core.session_orchestration", "handle_forwarded_report"),
+    "orchestration-message": _lazy("app.core.session_orchestration", "handle_remote_message"),
+    "orchestration-peers": _lazy("app.core.session_orchestration", "handle_peer_listing"),
+    "task-start": _lazy("app.core.remote_task", "handle_task_start"),
+    "task-report": _lazy("app.core.remote_task", "handle_task_report"),
+    "task-status": _lazy("app.core.remote_task", "handle_task_status"),
+    "task-stop": _lazy("app.core.remote_task", "handle_task_stop"),
+    "task-stop-scoped": _lazy("app.core.scoped_remote_stop", "handle"),
+    "task-message": _lazy("app.core.remote_task", "handle_task_message"),
+    "task-approval": _lazy("app.core.remote_task_approvals", "handle_task_approval"),
+    "task-approval-answer": _lazy("app.core.remote_task_approvals", "handle_task_approval_answer"),
+    REMOTE_USAGE_ACTION: _lazy("app.core.spending_limits", "handle_remote_usage"),
+    "generation": _lazy("app.network.generation", "handle"),
+    "rewind": _lazy("app.api.rewind_owner", "handle_rewind"),
+    "session-fork": _lazy("app.api.sessions_fork", "handle_fork"),
+    "session-git": _lazy("app.api.git_owner", "handle_session_git"),
+    "session-files": _lazy("app.api.session_files", "handle_session_files"),
     # The "x" on one running task of a chat this worker runs.
-    "session-task-stop": _session_task_stop_handler,
-    "session-swarm-cancel": _session_swarm_cancel_handler,
-    "session-paused-task-cancel": _session_paused_task_cancel_handler,
-    "project-git": _project_git_handler,
-    "git-state": _git_state_handler,
-    "git-catalog": _git_catalog_handler,
-    "projects-changed": _projects_changed_handler,
-    "git-op": _git_op_handler,
-    "project-setup": _project_setup_handler,
+    "session-task-stop": _lazy("app.api.task_stop_owner", "handle_task_stop"),
+    "session-swarm-cancel": _lazy("app.api.task_stop_owner", "handle_swarm_cancel"),
+    "session-paused-task-cancel": _lazy("app.api.task_stop_owner", "handle_paused_task_cancel"),
+    "project-git": _lazy("app.api.git_owner", "handle_project_git"),
+    "git-state": _lazy("app.network.git", "handle_state"),
+    "git-catalog": _lazy("app.network.git", "handle_catalog"),
+    "projects-changed": _lazy("app.network.project_catalog", "handle_changed"),
+    "git-op": _lazy("app.network.git", "handle_op"),
+    "project-setup": _lazy("app.core.project_setup", "handle_control"),
 }
 
 

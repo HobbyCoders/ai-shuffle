@@ -1,5 +1,11 @@
 """Session catalog mirrors, transcript tails, and driving a remote owner."""
 
+import inspect
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import httpx
 import pytest
 
@@ -10,6 +16,28 @@ from app.db import session_events as events_db
 from app.network import catalog, control, engine, tokens, transport
 from tests.core.network.harness import converge, join
 from tests.core.network.test_transport import ServedBy
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+@pytest.mark.parametrize("action", sorted(control._LAZY_HANDLERS))
+def test_every_lazy_control_action_resolves_to_an_async_handler(action):
+    assert control.known_action(action)
+    assert inspect.iscoroutinefunction(control._LAZY_HANDLERS[action]())
+
+
+def test_importing_control_loads_no_lazy_handler_module():
+    modules = sorted({loader().__module__ for loader in control._LAZY_HANDLERS.values()})
+    code = (
+        "import sys\n"
+        "import app.network.control\n"
+        f"loaded = [m for m in {modules!r} if m in sys.modules]\n"
+        "assert not loaded, loaded\n"
+    )
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(REPO_ROOT), str(REPO_ROOT / "fluid")])}
+    result = subprocess.run([sys.executable, "-c", code], cwd=REPO_ROOT, env=env,
+                            capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr[-2000:]
 
 
 def _new_session(worker, session_id, title, *, target=None):
