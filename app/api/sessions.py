@@ -11,7 +11,6 @@ This module was split for maintainability. Sub-modules:
 import asyncio
 import functools
 import uuid
-from dataclasses import dataclass
 from typing import Callable, List, Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, Depends, Query, Response, status, Request
@@ -583,25 +582,11 @@ async def cancel_queued_move(request: Request, session_id: str, token: str = Dep
 # CRUD / List endpoints (kept in this file)
 # ============================================================================
 
-@dataclass
-class SessionListFilters:
-    """Query parameters shared by ``list_sessions`` and ``list_sessions_paginated``."""
-    project_id: Optional[str] = Query(None, description="Filter by project")
-    profile_id: Optional[str] = Query(None, description="Filter by profile")
-    status_filter: Optional[str] = Query(None, alias="status", description="Filter by status")
-    api_user_id: Optional[str] = Query(None, description="Filter by API user ID (admin only)")
-    admin_only: bool = Query(False, description="Show only admin sessions (no API user)")
-    api_users_only: bool = Query(False, description="Show only API user sessions (exclude admin sessions)")
-    active_only: bool = Query(False, description="Show only active sessions")
-    tag_id: Optional[str] = Query(None, description="Filter by tag ID")
-    sync_claude_sessions: bool = Query(True, description="Auto-import Claude Code sessions for project")
-    limit: int = Query(50, ge=1, le=100)
-    offset: int = Query(0, ge=0)
-
-
-async def _fetch_sessions(request: Request, f: SessionListFilters, get_sessions):
+async def _fetch_sessions(request, get_sessions, project_id, profile_id, status_filter, api_user_id,
+                          admin_only, api_users_only, active_only, tag_id, sync_claude_sessions, limit, offset):
+    """Apply the caller's session filters, then run ``get_sessions`` and enrich its rows."""
     project_id, profile_id, filter_api_user_id, filter_api_users_only = await _apply_session_filters(
-        request, f.project_id, f.profile_id, f.api_user_id, f.admin_only, f.api_users_only, f.sync_claude_sessions
+        request, project_id, profile_id, api_user_id, admin_only, api_users_only, sync_claude_sessions
     )
 
     # Query + enrichment in ONE thread hop: both are synchronous psycopg2 work,
@@ -612,20 +597,30 @@ async def _fetch_sessions(request: Request, f: SessionListFilters, get_sessions)
         get_sessions,
         project_id=project_id,
         profile_id=profile_id,
-        status=f.status_filter,
+        status=status_filter,
         api_user_id=filter_api_user_id,
         api_users_only=filter_api_users_only,
-        active_only=f.active_only,
-        tag_id=f.tag_id,
-        limit=f.limit,
-        offset=f.offset
+        active_only=active_only,
+        tag_id=tag_id,
+        limit=limit,
+        offset=offset
     )
 
 
 @router.get("", response_model=List[Session])
 async def list_sessions(
     request: Request,
-    filters: SessionListFilters = Depends(),
+    project_id: Optional[str] = Query(None, description="Filter by project"),
+    profile_id: Optional[str] = Query(None, description="Filter by profile"),
+    status_filter: Optional[str] = Query(None, alias="status", description="Filter by status"),
+    api_user_id: Optional[str] = Query(None, description="Filter by API user ID (admin only)"),
+    admin_only: bool = Query(False, description="Show only admin sessions (no API user)"),
+    api_users_only: bool = Query(False, description="Show only API user sessions (exclude admin sessions)"),
+    active_only: bool = Query(False, description="Show only active sessions"),
+    tag_id: Optional[str] = Query(None, description="Filter by tag ID"),
+    sync_claude_sessions: bool = Query(True, description="Auto-import Claude Code sessions for project"),
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
     token: str = Depends(require_auth)
 ):
     """
@@ -636,27 +631,45 @@ async def list_sessions(
     yet in the database. This ensures users see all their sessions regardless of whether they
     were created in Claude Code or AI Shuffle.
     """
-    return await _fetch_sessions(request, filters, database.get_sessions)
+    return await _fetch_sessions(
+        request, database.get_sessions, project_id, profile_id, status_filter, api_user_id,
+        admin_only, api_users_only, active_only, tag_id, sync_claude_sessions, limit, offset,
+    )
 
 
 @router.get("/paginated", response_model=PaginatedSessions)
 async def list_sessions_paginated(
     request: Request,
-    filters: SessionListFilters = Depends(),
+    project_id: Optional[str] = Query(None, description="Filter by project"),
+    profile_id: Optional[str] = Query(None, description="Filter by profile"),
+    status_filter: Optional[str] = Query(None, alias="status", description="Filter by status"),
+    api_user_id: Optional[str] = Query(None, description="Filter by API user ID (admin only)"),
+    admin_only: bool = Query(False, description="Show only admin sessions (no API user)"),
+    api_users_only: bool = Query(False, description="Show only API user sessions (exclude admin sessions)"),
+    active_only: bool = Query(False, description="Show only active sessions"),
+    tag_id: Optional[str] = Query(None, description="Filter by tag ID"),
+    sync_claude_sessions: bool = Query(True, description="Auto-import Claude Code sessions for project"),
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
     token: str = Depends(require_auth)
 ):
     """
     List sessions with pagination metadata (total count, has_more).
     Use this endpoint for infinite scroll UIs that need to know the total count.
     """
-    sessions, total = await _fetch_sessions(request, filters, database.get_sessions_paginated)
-    has_more = filters.offset + len(sessions) < total
+    sessions, total = await _fetch_sessions(
+        request, database.get_sessions_paginated, project_id, profile_id, status_filter, api_user_id,
+        admin_only, api_users_only, active_only, tag_id, sync_claude_sessions, limit, offset,
+    )
+
+    enriched = sessions
+    has_more = offset + len(sessions) < total
 
     return PaginatedSessions(
-        items=sessions,
+        items=enriched,
         total=total,
-        offset=filters.offset,
-        limit=filters.limit,
+        offset=offset,
+        limit=limit,
         has_more=has_more
     )
 
