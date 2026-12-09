@@ -13,7 +13,8 @@ cannot answer. Other workers show the agent from the display copy published as
 the shared setting ``agent_directory:<device_id>``; that copy is never taken as
 proof that no agent exists. Accounts can still merge later (two standalone
 workers that each made an agent, then paired); then the later agent is set
-aside for good (see ``local_active``) and every worker ends with the same one.
+aside for good once the earlier one's worker confirms it (see ``settle``) and
+every worker ends with the same one.
 """
 
 from __future__ import annotations
@@ -189,13 +190,16 @@ def _ready_here() -> tuple[dict[str, Any], bool]:
 # Creation checks every worker, but accounts can merge after creation
 # (pairing two standalone workers that each made an agent). A worker whose
 # agent sees a current member's published agent ranked earlier (earliest
-# stored ``created_at``, ties to the smaller id) sets its own agent aside for
-# good (``owner_agents.set_aside_at``). Stored values only, never "now", so a
-# wrong clock cannot make workers disagree. A set-aside row is never revived:
-# this worker then behaves exactly as if it held no agent, and its chat is an
-# ordinary chat. The earliest agent's holder never sees an earlier one, so
-# once sync settles one agent is active. When its worker leaves the account
-# there is no agent until the owner creates one again.
+# stored ``created_at``, ties to the smaller id) asks that member directly
+# whether it still holds that agent; only a yes sets its own agent aside for
+# good (``owner_agents.set_aside_at``, see ``settle``). A display copy alone
+# never retires an agent, because it can be stale. Stored values only, never
+# "now", so a wrong clock cannot make workers disagree. A set-aside row is
+# never revived: this worker then behaves exactly as if it held no agent, and
+# its chat is an ordinary chat. The earliest agent's holder never gets a yes
+# from an earlier one, so once its worker is reachable one agent is active.
+# When its worker leaves the account there is no agent until the owner
+# creates one again.
 
 def _stamp(value: Any) -> str | None:
     """``created_at`` as one comparable UTC string; None when absent or unreadable."""
@@ -236,19 +240,54 @@ def member_entries() -> list[dict[str, Any]]:
 
 
 def local_active() -> dict[str, Any] | None:
-    """This worker's agent, unless it is outranked: then it is set aside and None.
+    """This worker's agent; None when it holds none or it was set aside.
 
-    Every reader of this worker's agent goes through here.
+    Every reader of this worker's agent goes through here. An agent that a
+    display copy outranks stays active until ``settle`` confirms the earlier
+    one with its worker.
     """
-    row = store.get_for_owner()
+    return store.get_for_owner()
+
+
+async def settle() -> bool:
+    """Set this worker's agent aside once an earlier agent is confirmed live.
+
+    Run from the watch manager loop, never on a read. For each current
+    member whose display copy ranks earlier, ask that worker directly
+    (``read`` over the control action) for the agent it holds. Only the same
+    agent id, still ranked earlier by the stored values it reports, from a
+    worker still on the account after answering, retires this one. An
+    unreachable or older worker, or a different or empty answer, retires
+    nothing: the agent stays live and the next pass asks again. True when
+    this call set the agent aside.
+    """
+    from app.network import control
+
+    row = await run_sync(store.get_for_owner)
     if row is None:
-        return None
+        return False
     own = {"id": row["id"], "created_at": row.get("created_at"), "local": True}
-    if earliest([own, *member_entries()]) is own:
-        return row
-    if store.set_aside(row["id"]):
-        logger.info("Owner agent %s is set aside: an earlier agent exists on the account", row["id"])
-    return None
+    earlier = sorted((entry for entry in await run_sync(member_entries) if _rank(entry) < _rank(own)),
+                     key=_rank)
+    for entry in earlier:
+        device = entry["placement_device_id"]
+        try:
+            answer = await control.call(device, CONTROL_ACTION, {"operation": "read"})
+        except (control.ControlRefused, control.RunnerUnreachable):
+            continue
+        held = answer.get("agent") if isinstance(answer, dict) else None
+        if not isinstance(held, dict) or held.get("id") != entry["id"]:
+            continue
+        if earliest([own, dict(held, local=False)]) is own:
+            continue
+        if device not in await run_sync(_member_ids):
+            continue  # Removed while answering.
+        if await run_sync(store.set_aside, row["id"]):
+            logger.info("Owner agent %s is set aside: %s holds the earlier agent %s",
+                        row["id"], device, entry["id"])
+            return True
+        return False
+    return False
 
 
 def remote_active() -> dict[str, Any] | None:
@@ -329,6 +368,7 @@ def publish() -> None:
     Only an active agent is published. Dormant without one: nothing is
     written, except that a copy published before this worker's agent was set
     aside is withdrawn (an empty list), so no worker shows it as the agent.
+    Publishing never sets an agent aside (``settle`` does).
     Like ``watch_directory:``, a standalone worker (no network context)
     publishes nothing.
     """
@@ -403,14 +443,12 @@ def _local_answer() -> dict[str, Any]:
         return {"agent": None, "claiming": False}
     if store.is_claim(row):
         return {"agent": None, "claiming": True}
-    agent = local_active()  # None when it was just set aside.
-    return {"agent": view(agent) if agent else None, "claiming": False}
+    return {"agent": view(row), "claiming": False}
 
 
 def _holds_live_row() -> bool:
-    """A claim, or an agent that is not (now) set aside, is held here."""
-    row = store.get_any_for_owner()
-    return bool(row) and (store.is_claim(row) or local_active() is not None)
+    """A claim, or an agent that is not set aside, is held here."""
+    return store.get_any_for_owner() is not None
 
 
 async def _survey() -> dict[str, Any]:
@@ -464,13 +502,11 @@ async def ensure_here(name: str | None = None) -> dict[str, Any]:
     get its conversation. Of two workers creating at once, at least one sees
     the other's claim and backs off. A claim left by a crash is picked up by
     the next create here. Agents that meet later (pairing) are settled by
-    setting the later one aside (``local_active``), not here.
+    setting the later one aside (``settle``), not here.
     """
     finished = False
     async with _creation_lock():
         row = await run_sync(store.get_any_for_owner)
-        if row is not None and not store.is_claim(row) and await run_sync(local_active) is None:
-            row = None  # Just set aside: this worker holds no agent now.
         if row is None or store.is_claim(row):
             claim = row or await run_sync(_claim, name)
             try:
@@ -504,13 +540,38 @@ async def read() -> dict[str, Any] | None:
     return dict(entry, remote=True) if entry else None
 
 
-async def _ensure_on(target: str, known: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Ask ``target`` to ensure the agent. ``known`` is the copy to return if it is offline."""
+async def repair_here(agent_id: str) -> dict[str, Any] | None:
+    """Give the live agent ``agent_id`` here a working chat; None when it isn't here.
+
+    Never creates an agent: a caller forwarding on a display copy that has
+    gone stale then carries on through the normal check and placement.
+    """
+    agent = await run_sync(local_active)
+    if agent is None or agent["id"] != agent_id:
+        return None
+    _sid, created = await run_sync(ensure_conversation, agent)
+    agent = await run_sync(store.get, agent_id)
+    if created:
+        await _broadcast_created(agent["conversation_session_id"])
+        await run_sync(publish)
+    return await run_sync(view, agent)
+
+
+async def _ensure_on(target: str, known: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """Ask ``target`` to ensure the agent.
+
+    With ``known`` (a display copy) the call only repairs that exact agent:
+    None when ``target`` no longer holds it, the copy itself when ``target``
+    is offline.
+    """
     from app.core import watch_placement
     from app.network import control
 
+    body: dict[str, Any] = {"operation": "ensure"}
+    if known is not None:
+        body["agent_id"] = known["id"]
     try:
-        answer = await control.call(target, CONTROL_ACTION, {"operation": "ensure"})
+        answer = await control.call(target, CONTROL_ACTION, body)
     except control.ControlRefused as exc:
         label = await run_sync(watch_placement.label, target)
         if exc.unknown_action:
@@ -523,7 +584,8 @@ async def _ensure_on(target: str, known: dict[str, Any] | None = None) -> dict[s
             return dict(known, remote=True)
         label = await run_sync(watch_placement.label, target)
         raise ValueError(f"The agent's worker {label} is unavailable; try again when it is online") from exc
-    return dict(answer["agent"], remote=True)
+    agent = answer.get("agent") if isinstance(answer, dict) else None
+    return dict(agent, remote=True) if isinstance(agent, dict) else None
 
 
 async def ensure(worker_id: str | None = None) -> dict[str, Any]:
@@ -535,8 +597,12 @@ async def ensure(worker_id: str | None = None) -> dict[str, Any]:
     # From here this worker holds no agent (none, or only a set-aside one).
     known = await run_sync(remote_active)
     if known:
-        # Its holder replaces a deleted conversation; offline, its copy is returned.
-        return await _ensure_on(known["placement_device_id"], known)
+        # Its holder replaces a deleted conversation; offline, its copy is
+        # returned. A holder without that agent creates nothing, and the
+        # normal check and placement below decide.
+        repaired = await _ensure_on(known["placement_device_id"], known)
+        if repaired is not None:
+            return repaired
     survey = await _survey()
     if survey["agents"]:
         return dict(earliest(survey["agents"]), remote=True)
@@ -555,11 +621,15 @@ async def handle(body: dict[str, Any], from_device: str) -> dict[str, Any]:
     """Authenticated owner-worker control for the agent.
 
     ``read`` reports whether this worker holds the agent or a creation claim;
-    ``ensure`` creates the agent here (after checking every other worker).
+    ``ensure`` creates the agent here (after checking every other worker), or
+    with ``agent_id`` only repairs that agent and answers ``None`` when it is
+    not held here.
     """
     operation = body.get("operation")
     if operation == "read":
         return await run_sync(_local_answer)
     if operation == "ensure":
+        if body.get("agent_id"):
+            return {"agent": await repair_here(str(body["agent_id"]))}
         return {"agent": await ensure_here()}
     raise ValueError("Unknown owner agent control operation")

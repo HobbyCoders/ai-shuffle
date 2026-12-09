@@ -177,12 +177,13 @@ class WatchManager:
             await asyncio.sleep(RETENTION_INTERVAL_SECONDS)
 
     async def run_agent(self) -> None:
-        """Deliver the owner agent's posts and publish its display copy.
+        """Settle which agent is active, deliver its posts, publish its display copy.
 
         Does nothing until the owner has created the agent.
         """
         from app.core import agent_poster, owner_agent
 
+        await owner_agent.settle()
         await agent_poster.run_once()
         await run_sync(owner_agent.publish)
 

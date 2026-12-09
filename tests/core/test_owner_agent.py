@@ -496,6 +496,13 @@ def _sync_directories(on: Any, names: tuple[str, ...]) -> None:
         _deliver_setting(on, name, value, *names)
 
 
+async def _settle(on: Any, *names: str) -> None:
+    """The watch manager loop's settle step on each worker."""
+    for name in names:
+        with on(name):
+            await owner_agent.settle()
+
+
 def _live_rows() -> int:
     with get_db() as conn:
         c = conn.cursor()
@@ -524,8 +531,10 @@ async def test_paired_agents_settle_on_the_earliest_and_never_revive(two_workers
     agents = await _three_paired_agents(two_workers)
     names = ("AtticWorker", "DesktopWorker", "ServerWorker")
     _deliver_setting(two_workers, "ServerWorker", _publish(two_workers, "ServerWorker"), "DesktopWorker")
+    await _settle(two_workers, "DesktopWorker")
     assert owner_agent.local_active() is None  # The desktop sets itself aside on B alone.
     _sync_directories(two_workers, names)
+    await _settle(two_workers, *names)
     _sync_directories(two_workers, names)
     for name in names:
         with two_workers(name):
@@ -571,6 +580,7 @@ async def test_a_set_aside_worker_forwards_create_to_the_home_worker_which_repai
         _set_created(server["id"], "2026-01-01 08:00:00")
     two_workers.roster = ["DesktopWorker", "ServerWorker"]
     _sync_directories(two_workers, ("DesktopWorker", "ServerWorker"))
+    await _settle(two_workers, "DesktopWorker")
     with two_workers("ServerWorker"):
         database.delete_session(server["conversation_session_id"])
     got = await owner_agent.ensure()
@@ -580,6 +590,81 @@ async def test_a_set_aside_worker_forwards_create_to_the_home_worker_which_repai
         assert database.get_session(got["conversation_session_id"])
     assert owner_agents.get(desktop["id"])["set_aside_at"]
     assert _live_rows() == 0
+
+
+async def _stale_entry_of_a_set_aside_agent(on: Any) -> tuple[dict[str, Any], str]:
+    """B (the server) published its agent, then set it aside (A, since removed, was earlier).
+
+    Returns B's agent and its old display copy, which some workers still have.
+    """
+    on.roster = ["AtticWorker", "DesktopWorker", "ServerWorker"]
+    with on("ServerWorker"):
+        agent = await owner_agent.ensure_here()
+        _set_created(agent["id"], "2026-01-01 08:00:00")
+    stale = _publish(on, "ServerWorker")
+    with on("ServerWorker"):
+        assert owner_agents.set_aside(agent["id"])
+    return agent, stale
+
+
+@pytest.mark.asyncio
+async def test_a_stale_copy_never_retires_an_agent_created_since(two_workers: Any) -> None:
+    # S11: the attic (taking the POST) has B's withdrawal; the requested home,
+    # the desktop, still has B's old copy, which ranks earlier than any new agent.
+    b_agent, stale = await _stale_entry_of_a_set_aside_agent(two_workers)
+    _deliver_setting(two_workers, "ServerWorker", stale, "DesktopWorker")
+    _deliver_setting(two_workers, "ServerWorker", _publish(two_workers, "ServerWorker"), "AtticWorker")
+    with two_workers("AtticWorker"):
+        created = await owner_agent.ensure("dev_desktop")
+    assert created["home_device_id"] == "dev_desktop" and created["id"] != b_agent["id"]
+    await _settle(two_workers, "DesktopWorker")  # B answers that it holds no agent.
+    assert owner_agents.get(created["id"])["set_aside_at"] is None
+    assert (await owner_agent.read())["id"] == created["id"]
+    assert (await owner_agent.ensure())["id"] == created["id"]
+
+
+@pytest.mark.asyncio
+async def test_a_later_agent_retires_only_when_the_earlier_home_confirms(two_workers: Any) -> None:
+    # S11: two standalone agents meet; the server's is earlier.
+    two_workers.roster = []
+    desktop = await owner_agent.ensure_here()
+    _set_created(desktop["id"], "2026-01-02 08:00:00")
+    _no_quiet(desktop["id"])
+    with two_workers("ServerWorker"):
+        server = await owner_agent.ensure_here()
+        _set_created(server["id"], "2026-01-01 08:00:00")
+    two_workers.roster = ["DesktopWorker", "ServerWorker"]
+    _sync_directories(two_workers, ("DesktopWorker", "ServerWorker"))
+    agent_posts.insert(desktop["id"], "Still the agent here", post_id="unconfirmed")
+    for unconfirmed in ("offline", "older"):
+        getattr(two_workers, unconfirmed).add("ServerWorker")
+        assert await owner_agent.settle() is False, unconfirmed
+        getattr(two_workers, unconfirmed).clear()
+        # Until confirmed, the desktop's agent is served and posts as before.
+        assert (await owner_agent.read())["id"] == desktop["id"]
+    assert await agent_poster.run_once() == 1
+    assert await owner_agent.settle() is True
+    assert owner_agents.get(desktop["id"])["set_aside_at"]
+    assert (await owner_agent.read())["id"] == server["id"]
+    assert (await owner_agent.ensure())["id"] == server["id"]
+    assert await agent_poster.run_once() == 0
+
+
+@pytest.mark.asyncio
+async def test_create_forwarded_on_a_stale_copy_keeps_the_chosen_home(two_workers: Any) -> None:
+    # S12: the attic still has B's old copy and B is reachable, but B no
+    # longer holds that agent. The owner chose the desktop.
+    b_agent, stale = await _stale_entry_of_a_set_aside_agent(two_workers)
+    _deliver_setting(two_workers, "ServerWorker", stale, "AtticWorker")
+    with two_workers("AtticWorker"):
+        created = await owner_agent.ensure("dev_desktop")
+    assert created["home_device_id"] == "dev_desktop" and created["id"] != b_agent["id"]
+    with two_workers("ServerWorker"):
+        assert _live_rows() == 0  # B created nothing.
+    assert owner_agents.get_for_owner()["id"] == created["id"]
+    _sync_directories(two_workers, ("AtticWorker", "DesktopWorker", "ServerWorker"))
+    with two_workers("AtticWorker"):
+        assert (await owner_agent.ensure("dev_desktop"))["id"] == created["id"]
 
 
 def test_the_active_agent_rule_compares_stored_values_only() -> None:
