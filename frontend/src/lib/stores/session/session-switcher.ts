@@ -38,6 +38,7 @@ import { setSkipRestore } from './session-init';
 import { flushPendingDraft } from './draft-persistence';
 import { pendingQueue, restoredDraftFields } from './pending-queue';
 import { queueHydration } from './queue-hydration';
+import { sessionRuntimeReset } from './session-reset';
 import { beginJourney } from '$lib/services/journey-timing';
 import { resolveSessionProject } from './session-project';
 import { appMode, normalizeSessionMode, type SessionMode } from '../sessionMode.svelte';
@@ -768,6 +769,9 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 
 		update(s => ({
 			...s,
+			// The target's feed re-derives its turn, model and usage, and the
+			// pending_* requests below refill its approvals.
+			...sessionRuntimeReset(),
 			sessionId,
 			createdFromComposer: false,
 			isRemote,
@@ -791,26 +795,7 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			// session that turns out to have messages. Cleared once the feed starts
 			// (below). Unlike isRestoringSession, sendMessage ignores this.
 			isLoadingSession: true,
-			pendingPermissions: [],
-			deferredPermissions: [],
-			pendingQuestions: [],
-			isStreaming: false,
-			// #585: the leaving session's live turn id must not bleed into the
-			// target — the target feed re-derives it from its own turn.* events.
-			liveTurnId: null,
-			stopRequestedTurnId: null,
-			stopTimedOutTurnId: null,
 			fastAppliesTurnId: null,
-			ultrafastRefusedBy: null,
-			turnParked: false,
-			// Same for the live model: the leaving session's rerouted-model note
-			// must not flag a phantom reroute on the target before its feed replays.
-			liveModel: null,
-			liveRequestedModel: null,
-			liveProvider: null,
-			liveRerouted: null,
-			liveRerouteReason: null,
-			liveCompaction: null,
 			// Words and attachments of sends withdrawn while this chat was not open.
 			pendingRestorePrompt: null, pendingRestoreUploadPaths: undefined, pendingRestoreUploadReferences: undefined,
 			...restoredDraftFields({}, pendingQueue.takeWithdrawnRestore(sessionId)),
@@ -820,20 +805,14 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			// leaving session's values never bleed into the target. These mirror
 			// the resets in newChat()/defaultState(); omitting them caused e.g. the
 			// previous session's profile (sessionProfileId), next-query profile
-			// (currentQueryProfileId — used by queued/auto-worktree sends), token
-			// totals, and stream timer to carry over until a later update happened
-			// to overwrite them. The /live metadata snapshot repopulates the usage
-			// fields with the target session's real values.
+			// (currentQueryProfileId — used by queued/auto-worktree sends) and
+			// stream timer to carry over until a later update happened to
+			// overwrite them.
 			sessionProfileId: null,
 			currentQueryProfileId: null,
 			profile: binding.profile,
 			bindingUnhydrated: binding.bindingUnhydrated,
 			bindingPicks: binding.bindingPicks,
-			totalTokensIn: 0,
-			totalTokensOut: 0,
-			totalCacheCreationTokens: 0,
-			totalCacheReadTokens: 0,
-			contextMax: 200_000,
 			streamStartTime: null,
 			// Background tasks are per-session and written only by the SSE feed for
 			// the CURRENT session. Without this reset the leaving session's running
@@ -842,13 +821,6 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			activeTasks: [],
 			worktreeCreateNewBranch: false,
 			worktreeCheckoutPending: false,
-			// Mark context as pending — null signals "not yet loaded" so the
-			// context bar holds its last value instead of flashing to 0%. The feed
-			// / metadata snapshot will populate with correct values.
-			contextUsed: null,
-			// Same reason: the leaving session's per-call breakdown must not
-			// describe the incoming one until its own feed replays.
-			liveContextUsage: null,
 			// Merge ephemeral state in the same update
 			draft: ephemeral?.draft || '',
 			scrollTop: ephemeral?.scrollTop || 0,
@@ -1272,6 +1244,7 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 		// Single update: reset everything (including draft from ephemeral cache)
 		update(s => ({
 			...s,
+			...sessionRuntimeReset(),
 			sessionId: null,
 			createdFromComposer: false,
 			isRemote: undefined,
@@ -1287,40 +1260,18 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			currentQueryProfileId: null,
 			profile: getPersistedProfile() || s.profile,
 			messages: [],
-			isStreaming: false,
 			// A send in flight belonged to the session being left (S6), and a
 			// fresh compose has no hydration to be slow about (S1).
 			optimisticStreaming: false,
 			isHydrationSlow: false,
 			historyStall: null,
-			// #585: reset the live turn id on newChat (mirrors defaultState).
-			liveTurnId: null,
-			stopRequestedTurnId: null,
-			stopTimedOutTurnId: null,
 			fastAppliesTurnId: null,
-			ultrafastRefusedBy: null,
-			turnParked: false,
-			// Reset the live model too so no stale reroute flag survives into the
-			// fresh compose screen (mirrors defaultState).
-			liveModel: null,
-			liveRequestedModel: null,
-			liveProvider: null,
-			liveRerouted: null,
-			liveRerouteReason: null,
-			liveCompaction: null,
 			// Words and attachments of sends withdrawn while this chat was not open.
 			pendingRestorePrompt: null, pendingRestoreUploadPaths: undefined, pendingRestoreUploadReferences: undefined,
 			...restoredDraftFields({}, pendingQueue.takeWithdrawnRestore(null)),
 			error: null,
 			errorBannerHeld: null,
 			title: 'New Chat',
-			totalTokensIn: 0,
-			totalTokensOut: 0,
-			totalCacheCreationTokens: 0,
-			totalCacheReadTokens: 0,
-			contextUsed: null,
-			contextMax: 200_000,
-			liveContextUsage: null,
 			// A fresh compose restores the complete last-used run binding. Existing
 			// sessions still restore their own row/cache values in switchSession().
 			modelOverride: getPersistedModel(),
@@ -1337,9 +1288,6 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			contextWindowChoice: getPersistedContextWindowChoice(),
 			contextWindowPin: undefined,
 			effortPin: undefined,
-			pendingPermissions: [],
-			deferredPermissions: [],
-			pendingQuestions: [],
 			queuedMessages: [],
 			queueStale: false,
 			pendingPeerMessages: [],

@@ -168,7 +168,6 @@
  .cancel-confirm, .refresh { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; font-size: 11px; }
  .notice { padding: 10px 8px; font-size: 12px; line-height: 1.6; margin: 0; }
  .raw-result { margin: 0 8px 8px; }
- @keyframes spin { to { transform: rotate(360deg); } }
  @media (prefers-reduced-motion: reduce) { .swarm :global(.running-icon), .task[data-state='running'] .task-dot { animation: none; } }
  @media (max-width: 639px) { .heading, summary { min-height: 44px; } .text-button, .transcript-link { min-height: 44px; } .task-title { flex: 1; } .agent { flex: 0 1 70px; }
   /* A worker chip leaves no room for the agent label: the expanded body names it instead. */

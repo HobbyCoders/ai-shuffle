@@ -13,6 +13,7 @@
 	import { tick, untrack } from 'svelte';
 	import { Copy, FileText, Sparkles, Upload, X } from 'lucide-svelte';
 	import { focusTrap } from '$lib/components/ui/focus-trap';
+	import { portal } from '$lib/components/ui/portal';
 	import SelectField from '$lib/components/settings/rows/SelectField.svelte';
 
 	interface Props {
@@ -91,14 +92,6 @@
 			event.preventDefault();
 			onClose();
 		}
-	}
-
-	// The page pane is its own stacking context, so a dialog left inside it
-	// cannot dim the rail or the phone top bar. Render it on <body>, like the
-	// other modals; the host keeps the settings kit's tokens and buttons.
-	function portal(node: HTMLElement) {
-		document.body.appendChild(node);
-		return { destroy() { node.remove(); } };
 	}
 </script>
 

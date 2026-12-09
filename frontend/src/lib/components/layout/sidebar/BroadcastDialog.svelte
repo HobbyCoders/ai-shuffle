@@ -24,6 +24,7 @@
 	 */
 	import { Megaphone, X, Plus, Check, AlertTriangle, Loader2 } from 'lucide-svelte';
 	import { focusTrap } from '$lib/components/ui/focus-trap';
+	import { portal } from '$lib/components/ui/portal';
 	import { broadcastMessage, MAX_BROADCAST_CHATS, type BroadcastResult } from '$lib/api/broadcast';
 	import type { ApiError } from '$lib/api/client';
 	import { broadcastDialog } from '$lib/stores/broadcast-dialog.svelte';
@@ -135,11 +136,6 @@
 	}
 
 	const sentCount = $derived(draft.receipts?.filter((r) => r.result.status === 'sent' || r.result.status === 'held').length ?? 0);
-
-	function portal(node: HTMLElement) {
-		document.body.appendChild(node);
-		return { destroy: () => node.remove() };
-	}
 </script>
 
 <svelte:window onkeydown={onKeydown} />

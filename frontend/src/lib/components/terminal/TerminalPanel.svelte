@@ -740,7 +740,6 @@
 	@keyframes pulse { 0% { box-shadow: 0 0 0 0 color-mix(in oklch, var(--success) 55%, transparent); } 100% { box-shadow: 0 0 0 6px transparent; } }
 	@keyframes blink { 50% { opacity: 0.35; } }
 	@keyframes slide { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
-	@keyframes spin { to { transform: rotate(360deg); } }
 	@media (prefers-reduced-motion: reduce) {
 		.dot[data-tone='run'], .dot[data-tone='warn'], .search, .confirm, :global(.tpanel .spin) { animation: none; }
 	}

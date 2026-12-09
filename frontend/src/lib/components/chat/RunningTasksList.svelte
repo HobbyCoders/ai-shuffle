@@ -96,6 +96,7 @@
 		type PickerOption,
 		type WatchPlacement
 	} from './watch-placement';
+	import { portal } from '$lib/components/ui/portal';
 	import {
 		buildRows,
 		buildWatchRows,
@@ -735,17 +736,6 @@
 			event.preventDefault();
 			first.focus();
 		}
-	}
-
-	/** Render the modal at the document root so no transformed ancestor clips it. */
-	function portal(node: HTMLElement) {
-		if (typeof document === 'undefined') return;
-		document.body.appendChild(node);
-		return {
-			destroy() {
-				node.remove();
-			}
-		};
 	}
 
 	// ── Swipe left to stop (touch and pen only) ───────────────────────────────

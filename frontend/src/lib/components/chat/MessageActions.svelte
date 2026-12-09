@@ -20,6 +20,7 @@
 	import { TRANSCRIPT_ACTIONS, type TranscriptActions } from './TranscriptHydrationBoundary.svelte';
 	import { Ellipsis, Flag } from 'lucide-svelte';
 	import { focusTrap } from '$lib/components/ui/focus-trap';
+	import { portal } from '$lib/components/ui/portal';
 	import { closeOnBack } from '$lib/navigation/close-on-back.svelte';
 	import { executeRewind } from '$lib/api/client';
 	import { canReportAiContent, reportAiContent } from '$lib/stores/support-report.svelte';
@@ -90,19 +91,6 @@
 	function outcomeUnknown(error: unknown): boolean {
 		const status = (error as { status?: unknown } | null)?.status;
 		return typeof status !== 'number' || status === 0 || status >= 500;
-	}
-
-	/**
-	 * Portal action: moves the element to document.body so it escapes
-	 * parent containment contexts (content-visibility, overflow, etc.)
-	 */
-	function portal(node: HTMLElement) {
-		document.body.appendChild(node);
-		return {
-			destroy() {
-				node.remove();
-			}
-		};
 	}
 
 	/**

@@ -1,12 +1,3 @@
-<script module lang="ts">
-	/** Reparent to <body>: no composer ancestor may clip or stack the panel. */
-	function portal(node: HTMLElement) {
-		document.body.appendChild(node);
-		return { destroy() { node.remove(); } };
-	}
-</script>
-
-
 <script lang="ts">
 	/**
 	 * The phone's chat controls, split by question (docs/specs/phone-chat-controls.md):
@@ -57,6 +48,7 @@
 	import ModelPickerPanel from '$lib/components/settings/ModelPickerPanel.svelte';
 	import { pickerHoldsFocus } from '$lib/components/settings/model-picker-focus';
 	import { wrapTabWithin } from '$lib/components/ui/focus-trap';
+	import { portal } from '$lib/components/ui/portal';
 	import ProviderGlyph from '$lib/components/settings/ProviderGlyph.svelte';
 	import type { PickerGroup } from '$lib/constants/model-picker';
 	import type { ComposerSetupRow, ComposerSheetProps as Props } from '$lib/components/chat/composer-shell';
