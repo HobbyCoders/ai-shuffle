@@ -70,17 +70,18 @@ def _row(row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
 def insert_request(op_id: str, project_v2_id: str, target_id: str, params: Dict[str, Any],
                    status: str, *, error_code: Optional[str] = None,
                    error: Optional[str] = None) -> Dict[str, Any]:
-    return fetch_one(
-        get_db,
-        "INSERT INTO project_setup_requests "
-        "(id, project_v2_id, target_id, params, status, error_code, error) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s) "
-        "ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, "
-        "error_code = EXCLUDED.error_code, error = EXCLUDED.error, updated_at = NOW() "
-        "RETURNING *",
-        (op_id, project_v2_id, target_id, json.dumps(params or {}), status, error_code, error),
-        convert=_row,
-    )
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT INTO project_setup_requests "
+            "(id, project_v2_id, target_id, params, status, error_code, error) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s) "
+            "ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, "
+            "error_code = EXCLUDED.error_code, error = EXCLUDED.error, updated_at = NOW() "
+            "RETURNING *",
+            (op_id, project_v2_id, target_id, json.dumps(params or {}), status, error_code, error),
+        )
+        return _row(cursor.fetchone())
 
 
 def get_request(op_id: str) -> Optional[Dict[str, Any]]:

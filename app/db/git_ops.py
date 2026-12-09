@@ -239,14 +239,15 @@ def claim_op(op_id: str, runner_id: str) -> Optional[Dict[str, Any]]:
 
 def complete_op(op_id: str, result: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     """Settle a running op as ``done`` with its ``result`` payload."""
-    return fetch_one(
-        get_db,
-        "UPDATE git_ops SET status = 'done', result = %s, updated_at = NOW() "
-        "WHERE id = %s "
-        "RETURNING *",
-        (json.dumps(result or {}), op_id),
-        convert=_row,
-    )
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE git_ops SET status = 'done', result = %s, updated_at = NOW() "
+            "WHERE id = %s "
+            "RETURNING *",
+            (json.dumps(result or {}), op_id),
+        )
+        return _row(cursor.fetchone())
 
 
 def fail_op(op_id: str, error: str, *, code: Optional[str] = None) -> Optional[Dict[str, Any]]:
@@ -258,25 +259,27 @@ def fail_op(op_id: str, error: str, *, code: Optional[str] = None) -> Optional[D
     result: Dict[str, Any] = {"error": str(error)}
     if code:
         result["error_code"] = code
-    return fetch_one(
-        get_db,
-        "UPDATE git_ops SET status = 'error', result = %s, updated_at = NOW() "
-        "WHERE id = %s "
-        "RETURNING *",
-        (json.dumps(result), op_id),
-        convert=_row,
-    )
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE git_ops SET status = 'error', result = %s, updated_at = NOW() "
+            "WHERE id = %s "
+            "RETURNING *",
+            (json.dumps(result), op_id),
+        )
+        return _row(cursor.fetchone())
 
 
 def set_running_result(op_id: str, result: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Record interim ``result`` (progress) on a RUNNING op; also a heartbeat."""
-    return fetch_one(
-        get_db,
-        "UPDATE git_ops SET result = %s, updated_at = NOW() "
-        "WHERE id = %s AND status = 'running' RETURNING *",
-        (json.dumps(result), op_id),
-        convert=_row,
-    )
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE git_ops SET result = %s, updated_at = NOW() "
+            "WHERE id = %s AND status = 'running' RETURNING *",
+            (json.dumps(result), op_id),
+        )
+        return _row(cursor.fetchone())
 
 
 def cancel_queued(op_id: str, runner_id: str, message: str) -> Optional[Dict[str, Any]]:
@@ -286,13 +289,14 @@ def cancel_queued(op_id: str, runner_id: str, message: str) -> Optional[Dict[str
     either the cancel wins and nothing runs, or the claim won and the caller
     gets ``None`` (the op is already running or finished).
     """
-    return fetch_one(
-        get_db,
-        "UPDATE git_ops SET status = 'error', result = %s, updated_at = NOW() "
-        "WHERE id = %s AND runner_id = %s AND status = 'queued' RETURNING *",
-        (json.dumps({"error": message, "error_code": "cancelled"}), op_id, runner_id),
-        convert=_row,
-    )
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE git_ops SET status = 'error', result = %s, updated_at = NOW() "
+            "WHERE id = %s AND runner_id = %s AND status = 'queued' RETURNING *",
+            (json.dumps({"error": message, "error_code": "cancelled"}), op_id, runner_id),
+        )
+        return _row(cursor.fetchone())
 
 
 def list_ops_for_runner(runner_id: str, op: str, limit: int = 200) -> List[Dict[str, Any]]:

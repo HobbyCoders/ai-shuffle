@@ -37,12 +37,29 @@ def test_helpers_run_on_the_given_db_and_pass_execute_args_through():
     assert calls == [("ONE",), ("MISS",), ("ARGS", ("a",)), ("ALL", ("b",)), ("MISS",)]
 
 
-def test_every_caller_passes_its_own_module_get_db():
+def _plain(node):
+    """A value already evaluated before the call: name, attribute, literal or a tuple of those."""
+    if isinstance(node, ast.Attribute):
+        return _plain(node.value)
+    if isinstance(node, ast.Tuple):
+        return all(_plain(e) for e in node.elts)
+    return isinstance(node, (ast.Name, ast.Constant))
+
+
+def test_every_caller_passes_its_own_module_get_db_and_plain_arguments():
+    # Arguments are evaluated before the helper checks out a connection, so anything
+    # computed in them (the clock, json.dumps, int(), a format) would run outside
+    # the checkout. Those call sites keep their inline get_db block.
     callers = 0
     for path in sorted(Path(base.__file__).parent.glob("*.py")):
         for node in ast.walk(ast.parse(path.read_text())):
-            if isinstance(node, ast.Call) and getattr(node.func, "id", None) in {"fetch_one", "fetch_all"}:
+            func = getattr(node, "func", None)
+            name = getattr(func, "id", None) or getattr(func, "attr", None)
+            if isinstance(node, ast.Call) and name in {"fetch_one", "fetch_all"}:
                 callers += 1
+                where = f"{path.name}:{node.lineno}"
                 first = node.args[0] if node.args else None
-                assert isinstance(first, ast.Name) and first.id == "get_db", f"{path.name}:{node.lineno}"
+                assert isinstance(first, ast.Name) and first.id == "get_db", where
+                assert all(_plain(a) for a in node.args[1:]), where
+                assert all(_plain(k.value) for k in node.keywords), where
     assert callers

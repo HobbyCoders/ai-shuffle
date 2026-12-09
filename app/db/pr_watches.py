@@ -69,12 +69,13 @@ def get(wid: str) -> Optional[dict[str, Any]]:
 
 
 def get_active(repo: str, pr_number: int) -> Optional[dict[str, Any]]:
-    return fetch_one(
-        get_db,
-        "SELECT * FROM pr_watches WHERE LOWER(repo)=LOWER(%s) AND pr_number=%s AND status='active'",
-        (repo, int(pr_number)),
-        convert=parse,
-    )
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute(
+            "SELECT * FROM pr_watches WHERE LOWER(repo)=LOWER(%s) AND pr_number=%s AND status='active'",
+            (repo, int(pr_number)),
+        )
+        return parse(c.fetchone())
 
 
 def create(

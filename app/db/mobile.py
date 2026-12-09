@@ -65,11 +65,14 @@ def _parse_mobile_device(row: Any) -> Optional[MobileDeviceRow]:
 
 def mobile_key_renewal_device(key_hash):
     """Previous keys are accepted ONLY by renewal, never ordinary API auth."""
-    return fetch_one(get_db, """SELECT d.* FROM mobile_key_renewals r
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("""SELECT d.* FROM mobile_key_renewals r
             JOIN mobile_devices d ON d.device_id=r.device_id AND d.id=r.mobile_record_id
                 AND d.api_key_hash=r.current_hash
             WHERE r.previous_hash=%s AND r.previous_expires_at>%s""",
-        (key_hash, datetime.now(timezone.utc).isoformat()), convert=_parse_mobile_device)
+            (key_hash, datetime.now(timezone.utc).isoformat()))
+        return _parse_mobile_device(c.fetchone())
 
 
 def renew_mobile_key(device, presented_hash, new_key):
