@@ -273,11 +273,6 @@ export async function createNetwork(body: { name?: string; device_name?: string 
 	return api.post<{ network: NetworkSummary }>('/network/create', payload);
 }
 
-export async function listNetworkMembers(): Promise<NetworkMember[]> {
-	const response = await api.get<{ members: NetworkMember[] }>('/network/members');
-	return response.members;
-}
-
 export async function renameNetworkMember(deviceId: string, name: string): Promise<NetworkMember> {
 	return api.patch<NetworkMember>(`/network/members/${encodeURIComponent(deviceId)}`, { name: name.trim() });
 }
@@ -294,123 +289,6 @@ export interface RevokeMemberResult {
 export async function revokeNetworkMember(deviceId: string): Promise<RevokeMemberResult> {
 	const result = await api.delete<RevokeMemberResult>(`/network/members/${encodeURIComponent(deviceId)}`);
 	return result as RevokeMemberResult;
-}
-
-// ─── Conflicts ───────────────────────────────────────────────────────────────
-
-export interface NetworkConflict {
-	id: number;
-	collection: string;
-	record_id: string;
-	losing_clock: unknown;
-	losing_device_id: string;
-	losing_record: Record<string, unknown> | null;
-	winning_clock: unknown;
-	winning_device_id: string;
-	created_at: string;
-	expires_at: string;
-}
-
-export async function listNetworkConflicts(): Promise<NetworkConflict[]> {
-	const response = await api.get<{ conflicts: NetworkConflict[] }>('/network/conflicts');
-	return response.conflicts;
-}
-
-export async function dismissNetworkConflict(id: number): Promise<void> {
-	await api.delete(`/network/conflicts/${encodeURIComponent(String(id))}`);
-}
-
-// ─── Runners ─────────────────────────────────────────────────────────────────
-
-export interface NetworkRunner {
-	id: string;
-	device_id: string;
-	device_name: string;
-	base_url: string | null;
-	endpoints: string[];
-	platform: string | null;
-	version: string | null;
-	capabilities: Record<string, unknown>;
-	approved: true;
-	online: boolean;
-	is_self: boolean;
-	legacy_instance_id: string | null;
-}
-
-export interface NetworkRunnersResponse {
-	runners: NetworkRunner[];
-	self_device_id: string | null;
-	network_id: string | null;
-	enrolled: boolean;
-}
-
-export async function listNetworkRunners(): Promise<NetworkRunnersResponse> {
-	return api.get<NetworkRunnersResponse>('/network/runners');
-}
-
-// ─── Recovery key ────────────────────────────────────────────────────────────
-
-export interface CreatedRecoveryKey {
-	/** `A1-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-X` — shown ONCE, never stored. */
-	recovery_key: string;
-	created_at: string;
-	key_version: number;
-}
-
-export async function getRecoveryStatus(): Promise<RecoveryStatus> {
-	return api.get<RecoveryStatus>('/network/recovery');
-}
-
-/** Create (or rotate) the recovery key. The key in the response is never shown again. */
-export async function createRecoveryKey(): Promise<CreatedRecoveryKey> {
-	return api.post<CreatedRecoveryKey>('/network/recovery', {});
-}
-
-/** Restore the account's network onto this fresh worker with the recovery key (admin, signed in). */
-
-// ─── Inviting another worker (this worker is the inviter) ───────────────────
-
-export interface JoinLink {
-	url: string;
-	endpoint: string;
-	code: string;
-	/** THIS worker's fingerprint — the joiner must compare it. */
-	fingerprint: string;
-	device_name: string | null;
-}
-
-export interface NetworkJoinGrant {
-	grant: {
-		id: string;
-		purpose: 'network:join';
-		expires_at: string;
-		endpoint_url: string | null;
-		[key: string]: unknown;
-	};
-	code: string;
-	display_code: string;
-	pairing_url: string | null;
-	qr_svg: string | null;
-	join: JoinLink | null;
-}
-
-/** Mint a one-time join code bound to one of this worker's endpoints. */
-export async function createNetworkJoinGrant(endpointUrl: string): Promise<NetworkJoinGrant> {
-	return api.post<NetworkJoinGrant>('/pairing/grants', { purpose: 'network:join', endpoint_url: endpointUrl });
-}
-
-export async function listPendingJoins(): Promise<PendingJoin[]> {
-	const response = await api.get<{ joins: PendingJoin[] }>('/network/joins');
-	return response.joins;
-}
-
-/** Admit a join that is still parked (the inviter admits on contact; this is the fallback). */
-export async function approveJoin(joinId: string): Promise<{ join_id: string; status: string; device_id: string }> {
-	return api.post(`/network/joins/${encodeURIComponent(joinId)}/approve`, {});
-}
-
-export async function rejectJoin(joinId: string): Promise<{ join_id: string; status: string }> {
-	return api.post(`/network/joins/${encodeURIComponent(joinId)}/reject`, {});
 }
 
 // ─── Joining from another worker (this worker is fresh) ─────────────────────
@@ -446,35 +324,17 @@ export async function startEnrollment(input: EnrollInput): Promise<EnrollStarted
 	return api.post<EnrollStarted>('/network/enroll', body);
 }
 
-export async function getEnrollment(): Promise<{ enrollment: NetworkEnrollment | null; enrolled: boolean }> {
-	return api.get('/network/enroll', { cache: 'no-store' });
-}
-
 export async function cancelEnrollment(): Promise<void> {
 	await api.delete('/network/enroll');
 }
 
 // ─── Account (hub) devices ──────────────────────────────────────────────────
 
-export async function listHubPendingDevices(): Promise<HubPendingDevice[]> {
-	const response = await api.get<{ devices: HubPendingDevice[] }>('/network/hub/devices');
-	return response.devices;
-}
-
-/** Admit a device that registered through the account (the sync loop does this on its own). */
-export async function approveHubDevice(deviceId: string): Promise<{ device_id: string; status: string }> {
-	return api.post(`/network/hub/devices/${encodeURIComponent(deviceId)}/approve`, {});
-}
-
 /** Leave this worker's own network and join the account's; the account's records win. */
 export async function adoptAccountNetwork(deviceName?: string): Promise<{ adopted: boolean; status: string | null }> {
 	const body: Record<string, string> = {};
 	if (deviceName?.trim()) body.device_name = deviceName.trim();
 	return api.post('/network/hub/adopt', body);
-}
-
-export async function rejectHubDevice(deviceId: string): Promise<{ device_id: string; status: string }> {
-	return api.post(`/network/hub/devices/${encodeURIComponent(deviceId)}/reject`, {});
 }
 
 // ─── Fork on an offline owner ────────────────────────────────────────────────
@@ -488,34 +348,6 @@ export interface ForkHereResult {
 /** Continue a session whose owning worker is unreachable: a new local session with the mirrored transcript. */
 export async function forkSessionHere(sessionId: string): Promise<ForkHereResult> {
 	return api.post<ForkHereResult>(`/network/sessions/${encodeURIComponent(sessionId)}/fork-here`, {});
-}
-
-// ─── Policy ("what syncs") ───────────────────────────────────────────────────
-
-export interface PolicyCollection {
-	collection: string;
-	table: string;
-	mode: string;
-	keys: string[];
-	fields: string[];
-	encrypted: string[];
-	local_fields: string[];
-	schema_version: number;
-	notes: string | null;
-}
-
-export interface PolicySettingRule {
-	pattern: string;
-	sharing: 'local' | 'shared' | (string & {});
-}
-
-export interface NetworkPolicy {
-	collections: PolicyCollection[];
-	settings: PolicySettingRule[];
-}
-
-export async function getNetworkPolicy(): Promise<NetworkPolicy> {
-	return api.get<NetworkPolicy>('/network/policy');
 }
 
 export interface AdvertisedAddresses {

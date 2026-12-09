@@ -6,9 +6,8 @@
  * `setPlatformForMobileApp()` at startup). In the worker-served web UI it is a
  * constant `false`: there is no user-agent sniffing, no `?ui=` override and
  * no localStorage key. Every "is this the mobile UI?" decision in shared
- * components reads this, never `window.innerWidth`. Width-based helpers in
- * `$lib/utils/viewport` exist only for the desktop shell's narrow-window
- * resizing.
+ * components reads this, never `window.innerWidth`. Width is only for the
+ * desktop shell's narrow-window resizing.
  *
  * The value is fixed for the life of the page. `set()` exists for unit tests
  * and for the mobile app's startup only.

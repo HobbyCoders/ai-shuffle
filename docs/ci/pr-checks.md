@@ -149,7 +149,7 @@ it skips nothing this way.
 | --- | --- |
 | `backend` | anything: its tests read sources all over the repository |
 | `javascript-checks` (every `ci-frontend.yml` job but the journeys) | `frontend/`, `mobile/`, `tools/`, `browser-mcp/`, the docs content, and the backend files those tests read (transcript views, the API contract, the connector catalog, shared fixtures) |
-| `fluid` | `fluid/`, the scripts its tests and workflow load (the fake provider wire, the CLI fixture fetcher, the shared scratch helper and three measurement scripts; not the rest of `scripts/`), and the app's scratch-folder module its test setup loads |
+| `fluid` | `fluid/`, the scripts its tests and workflow load (the fake provider wire, the CLI fixture fetcher, the shared scratch helper and the compaction benchmark script; not the rest of `scripts/`), and the app's scratch-folder module its test setup loads |
 | `windows`, `desktop`, `desktop-source` | anything but prose, the UI's own source (`frontend/src/`, `frontend/tests/`, `mobile/src/`), `ios/` and `android/` (except `android/ci/`) |
 | `browser-workspace` | `browser-mcp/`, `frontend/`, `app/`, `fluid/`, `desktop/`, `docker/`, `scripts/`, the Python pins, its one test and the helpers every test loads |
 | `container` | what the image is built from and started with: not prose, the UI's own source, tests, other workflows, `android/`, `ios/` or `desktop/`. Of those it still reads the buyer's install files (`docs/install/compose/`), its UI smoke script and the setup wizard that script walks (`SETUP_UI` in `scripts/ci/plan.py`) |

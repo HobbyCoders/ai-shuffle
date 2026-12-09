@@ -1819,7 +1819,7 @@ def _queue(sender_id, data, action, placement=None, model_plan=None, discovered_
     :func:`_confirm_start_model`'s scoped answer when the call passed ``model``;
     an unchanged plan keeps the inherited settings but still binds the check
     to the caller's input."""
-    from app.db import sessions, turns, mobile_tool_identity
+    from app.db import sessions, turns
     from app.db.base import transaction
     from app.core import turn_scheduler
     from app.core.task_registry import task_registry

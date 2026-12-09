@@ -12,13 +12,11 @@
 
 import type {
 	McpServerInfo,
-	McpServersResponse,
 	McpTool,
 	McpStats,
 	CreateMcpServerRequest,
 	CreateProjectMcpServerRequest,
-	UpdateMcpServerRequest,
-	McpScope
+	UpdateMcpServerRequest
 } from '$lib/api/mcp';
 import * as mcpApi from '$lib/api/mcp';
 import { createSubscribers, withLoading } from './store-utils';
@@ -332,9 +330,6 @@ export const mcp = {
 // Derived Stores (via store-utils createDerived)
 // ============================================================================
 
-// Global servers
-export const globalMcpServers = createDerived(() => _state.globalServers);
-
 // Project servers by scope
 export const projectMcpServers = createDerived(() => _state.projectServers);
 
@@ -343,12 +338,3 @@ export const mcpLoading = createDerived(() => _state.loading);
 
 // Error state
 export const mcpError = createDerived(() => _state.error);
-
-// Stats for display
-export const mcpDisplayStats = createDerived(() => ({
-	globalCount: _state.globalServers.length,
-	installedCount: _state.projectServers.installed?.length || 0,
-	localCount: _state.projectServers.local?.length || 0,
-	projectCount: _state.projectServers.project?.length || 0,
-	toolCount: _state.tools.length
-}));

@@ -170,10 +170,6 @@ export function buildSupportReport(
 	return api.post<SupportReportPreview>(`${BASE}/reports`, note ? { ...source, user_note: note } : source);
 }
 
-export function getSupportReport(reportId: string): Promise<SupportReportPreview> {
-	return api.get<SupportReportPreview>(`${BASE}/reports/${encodeURIComponent(reportId)}`);
-}
-
 export function setSupportReportNote(reportId: string, userNote: string | null): Promise<SupportReportPreview> {
 	return api.post<SupportReportPreview>(`${BASE}/reports/${encodeURIComponent(reportId)}/note`, {
 		user_note: userNote?.trim() ? userNote : null

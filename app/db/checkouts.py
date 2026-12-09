@@ -284,27 +284,6 @@ def set_head_sha_for_path(path: str, head_sha: str, *, project_id: Optional[str]
     return _row(updated)
 
 
-def get_checkout_with_legacy_fallback(
-    project_id: str, runner_id: str, branch: Optional[str] = None
-) -> Optional[Dict[str, Any]]:
-    """Return the checkout for a project on a runner, falling back to the
-    legacy runner_id='' row when no exact-runner row exists.
-
-    The v60 collapse seeds ``runner_id = legacy instance_id or ''``: legacy
-    ``projects`` rows whose ``instance_id`` was NULL land under the ``''``
-    sentinel (unreachable via ``effective_instance_id``, which is always
-    non-empty). A real-runner row therefore WINS; the ``''`` row is only the
-    FALLBACK so those pre-instance_id checkouts remain resolvable. The same
-    fallback applies to base (``branch=None``) and branch lookups.
-    """
-    row = get_checkout(project_id, runner_id, branch=branch)
-    if row is not None:
-        return row
-    if runner_id == "":
-        return None
-    return get_checkout(project_id, "", branch=branch)
-
-
 def _base_checkout_statuses(cursor: Any, project_id: str, runner_id: str) -> List[str]:
     """Statuses of EVERY base row (``branch`` NULL or '') for a (project, runner).
 
@@ -340,8 +319,8 @@ def has_active_base_checkout(project_id: str, runner_id: str) -> bool:
     so asking it would read the stale archived row and call an eligible runner
     ineligible. This scans every base row instead and answers on the best one.
 
-    The legacy fallback of :func:`get_checkout_with_legacy_fallback` is
-    preserved exactly: the ``runner_id=''`` sentinel rows are consulted ONLY
+    Legacy fallback: the v60 collapse put pre-``instance_id`` checkouts under
+    the ``runner_id=''`` sentinel. Those sentinel rows are consulted ONLY
     when the runner owns no base row at all (a real-runner row always wins,
     even an archived one), and never when ``runner_id`` is itself ''.
 

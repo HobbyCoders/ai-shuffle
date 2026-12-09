@@ -172,21 +172,10 @@ def get_template_categories() -> List[str]:
         return [row["category"] for row in cursor.fetchall()]
 
 
-def set_template_builtin(template_id: str, is_builtin: bool) -> bool:
-    """Set the is_builtin flag for a template"""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "UPDATE templates SET is_builtin = %s, updated_at = %s WHERE id = %s",
-            (is_builtin, datetime.now(timezone.utc).isoformat(), template_id)
-        )
-        return cursor.rowcount > 0
-
-
 from app.core.resource_sync import install_database_mutations as _install_resource_sync
 
 _install_resource_sync(
     globals(), 'templates',
-    'create_template update_template delete_template set_template_builtin',
+    'create_template update_template delete_template',
     scope='shared',
 )

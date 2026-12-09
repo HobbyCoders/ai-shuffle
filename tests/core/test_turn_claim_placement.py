@@ -159,7 +159,6 @@ def _runtime_env(*, pump):
     # turns. Stub both to the no-background-work default.
     registry.has_unresolved_background_launches.return_value = False
     registry.has_active_background_work.return_value = False
-    registry.reset_started_this_turn.return_value = None
 
     recorder = MagicMock(name="recorder")
     recorder.start = AsyncMock()

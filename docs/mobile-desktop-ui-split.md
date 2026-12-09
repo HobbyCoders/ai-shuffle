@@ -361,9 +361,8 @@ Building an APK or a Docker image does not update running workers.
 ## Rules for component code
 
 **Script.** Anything that means "mobile" reads `platform.isMobile`, never
-`window.innerWidth`. `isNarrowViewportWidth` in `$lib/utils/viewport` is only
-for desktop-shell narrow-window resizing and must not gate mobile-only
-behaviour. Mobile-only *modules* go in `mobile/src/shell` and are wired in
+`window.innerWidth`. Window width may drive desktop-shell narrow-window
+resizing but must not gate mobile-only behaviour. Mobile-only *modules* go in `mobile/src/shell` and are wired in
 through a seam in `$lib` (see above), never imported by shared code.
 
 **Styles.** Shared components carry desktop styles only. Mobile overrides go

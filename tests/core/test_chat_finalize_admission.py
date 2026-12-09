@@ -289,7 +289,7 @@ async def test_rewind_timeout_fences_old_parked_marker_write_and_broadcast(mock_
         "app.core.sync_engine.sync_engine.broadcast_user_session_updated", side_effect=broadcast,
     ), patch("app.core.session_pr_state.schedule_session_pr_reconcile"), patch(
         "app.core.session_handoff.schedule",
-    ), patch("app.core.pg_session_store.flush_summary_folds"), patch.object(
+    ), patch.object(
         admission, "_ENDING_WAIT_SECONDS", 0.01,
     ):
         rt = session_runtime.SessionRuntime(turn)

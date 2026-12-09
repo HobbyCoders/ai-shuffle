@@ -367,7 +367,7 @@ def check(store, *, now: float | None = None, learning_enabled: bool = True,
     signals.append(protected_signal)
     signals.append(_saves_signal(store, now))
     signals.append(_conflicts_signal(live))
-    signals.append(_when_signal(store, live + _local(doc, "archived")))
+    signals.append(_when_signal(live + _local(doc, "archived")))
     signals.append(_delivery_signal(store))
     signals.append(_act_rules_signal(plans))
     attention = [s for s in signals if s["state"] == "attention"]
@@ -610,7 +610,7 @@ def _learner_state(store, now, detail, budget_note, pending, recent_user, passes
     return _signal("learner", False, "The learner is running." + budget_note, **detail)
 
 
-def _when_signal(store, entries: list[dict]) -> dict:
+def _when_signal(entries: list[dict]) -> dict:
     """Facts without a written when-line (listed by a derived one). A count,
     never an attention: triggers are set when a fact is saved."""
     from fluid.codemode.facts import written_when

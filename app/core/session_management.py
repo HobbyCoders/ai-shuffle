@@ -23,8 +23,6 @@ MAX_LISTED_ISSUES = 50
 MAX_REASON = 200
 INACCESSIBLE = "Session is not an accessible top-level chat; use ListSessions."
 ARCHIVED = "This session is archived. Restore it in the app before settling or unsettling it."
-SELF_ARCHIVE = ("A chat cannot archive itself: archiving stops its work, including this turn. "
-                "The owner can archive it from the app.")
 DONE = {"settle": "settled", "unsettle": "unsettled", "archive": "settled"}
 
 

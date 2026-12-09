@@ -233,7 +233,7 @@ def _extra_opt(options: SessionOptions, key: str, default: Any = None) -> Any:
 # ``fluid.events.model.TURN_SOURCES``). Everything not listed is a prompt
 # submitted from outside (the user, the queue, the API) and records as
 # "user". A failover retry is resolved to the source of the turn it retries
-# before it gets here (``turn_scheduler.effective_turn_source``).
+# before it gets here (``turn_scheduler.turn_provenance``).
 _FLUID_TURN_SOURCES = {
     "agent_message": "agent_message",
     "unpark": "unpark",

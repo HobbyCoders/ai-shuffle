@@ -128,16 +128,6 @@ def strip_leading_attachment_tokens(
     return stripped or text
 
 
-def strip_known_attachment_references(text: str, known_paths: Optional[Iterable[str]] = None) -> str:
-    """Remove every ``@<path>`` of a known attachment, wherever it sits.
-
-    Read like :func:`_split_known_references`: left to right, the longest
-    path where two start together, each reference consumed whole. The spaces a removal leaves are folded into one. Like the leading strip, a
-    message that is nothing but attachments comes back unchanged.
-    """
-    return _cut_known_references(text, known_paths) or text
-
-
 def _split_known_references(text: str, known_paths: Optional[Iterable[str]]) -> List[Union[str, Tuple[str]]]:
     """``text`` cut into typed stretches and ``(path,)`` attachment references.
 

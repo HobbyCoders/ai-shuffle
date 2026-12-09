@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest';
 import {
 	fitScale,
 	canvasToPage,
-	pageRectToCanvas,
 	modifiersFromEvent,
 	remoteModifiers,
 	remoteKey,
@@ -93,17 +92,6 @@ describe('modifiersFromEvent', () => {
 		);
 		// Sanity: all four = 15.
 		expect(modifiersFromEvent(flags(true, true, true, true))).toBe(15);
-	});
-});
-
-describe('pageRectToCanvas', () => {
-	it('is the inverse of canvasToPage (scale + letterbox offsets applied)', () => {
-		// 1000x500 frame in an 800x800 canvas → scale 0.8, letterboxed vertically:
-		// drawn height 400, offset y = 200.
-		const canvasRect = rect(0, 0, 800, 800);
-		const m = meta(1000, 500);
-		const out = pageRectToCanvas({ x: 100, y: 50, width: 200, height: 100 }, canvasRect, m);
-		expect(out).toEqual({ left: 80, top: 240, width: 160, height: 80 });
 	});
 });
 

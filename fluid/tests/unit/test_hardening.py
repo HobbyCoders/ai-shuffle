@@ -29,48 +29,10 @@ from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import MemoryStore, SessionNode
 from fluid.tools.inproc import create_inproc_server, tool
 from fluid.tools.registry import ToolCtx, ToolRegistry, ToolSpec
+from tests.unit.test_cli_smoke import _tool
+from tests.unit.test_tool_loop import ScriptedProvider, _first_event, _text
 
 GOLDEN = Path(__file__).parent.parent / "golden" / "anthropic_text_thinking_tool.sse"
-
-
-def _text(text: str) -> list[StreamChunk]:
-    return [
-        StreamChunk("message_start", {"usage": {"input_tokens": 10}}),
-        StreamChunk("block_start", {"index": 0, "block_type": "text"}),
-        StreamChunk("text_delta", {"index": 0, "text": text}),
-        StreamChunk("block_stop", {"index": 0}),
-        StreamChunk("usage", {"usage": {"output_tokens": 5}, "stop_reason": "end_turn"}),
-        StreamChunk("message_stop", {}),
-    ]
-
-
-def _tool(tuid: str, name: str, args_json: str) -> list[StreamChunk]:
-    return [
-        StreamChunk("message_start", {"usage": {"input_tokens": 10}}),
-        StreamChunk("block_start",
-                    {"index": 0, "block_type": "tool_use", "tool_name": name, "tool_use_id": tuid}),
-        StreamChunk("tool_args_delta", {"index": 0, "partial_json": args_json}),
-        StreamChunk("block_stop", {"index": 0}),
-        StreamChunk("usage", {"usage": {"output_tokens": 5}, "stop_reason": "tool_use"}),
-        StreamChunk("message_stop", {}),
-    ]
-
-
-class ScriptedProvider:
-    name = "anthropic"
-    caps = ProviderCaps(explicit_cache_breakpoints=True, max_cache_breakpoints=4)
-
-    def __init__(self, scripts: list[list[StreamChunk]]) -> None:
-        self.scripts = scripts
-        self.calls = 0
-        self.requests: list[ProviderRequest] = []
-
-    async def stream(self, request: ProviderRequest) -> AsyncIterator[StreamChunk]:
-        self.requests.append(request)
-        script = self.scripts[min(self.calls, len(self.scripts) - 1)]
-        self.calls += 1
-        for chunk in script:
-            yield chunk
 
 
 def _echo_server():
@@ -79,21 +41,6 @@ def _echo_server():
         return {"content": [{"type": "text", "text": f"echo:{args.get('city', '')}"}]}
 
     return create_inproc_server("m", [echo])
-
-
-async def _first_event(loop: NativeLoop, sid: str, kind: type):
-    holder: dict = {}
-    done = asyncio.Event()
-
-    async def watch() -> None:
-        async for e in loop.bus.subscribe(sid):
-            if isinstance(e, kind):
-                holder["e"] = e
-                done.set()
-                return
-
-    task = asyncio.create_task(watch())
-    return holder, done, task
 
 
 # ─── 1. OpenAI Responses reasoning round-trip through the engine ─────────────

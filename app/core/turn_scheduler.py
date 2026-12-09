@@ -1134,22 +1134,9 @@ async def _gate_continuation(session_id: str, row: Dict[str, Any]) -> bool:
 
 
 # Sources that re-run another turn: the retry reports the source of the turn
-# it retries (``effective_turn_source``).
+# it retries (``turn_provenance``).
 RETRY_SOURCES = frozenset({"failover"})
 _MAX_RETRY_CHAIN = 16
-
-
-def effective_turn_source(turn: Dict[str, Any]) -> Optional[str]:
-    """The source that started ``turn``'s chain of retries.
-
-    A failover retry is enqueued with ``source=failover`` and the retried
-    turn as its ``parent_turn_id``. Metrics that count wakes need the
-    original source: a failover retry of an unpark wake is still a wake. The
-    walk follows ``parent_turn_id`` through retry sources, bounded, and
-    stops at the first row it cannot read. Blocking DB reads; call it off
-    the event loop.
-    """
-    return _retry_chain_origin(turn).get("source")
 
 
 def turn_provenance(turn: Dict[str, Any]) -> tuple[Optional[str], Any]:

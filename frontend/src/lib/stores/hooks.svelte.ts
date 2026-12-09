@@ -305,29 +305,3 @@ export const hookTesting = createDerived(() => _state.testing);
 
 // Saving state for hooks
 export const hookSaving = createDerived(() => _state.saving);
-
-// Stats
-export const hookStats = createDerived(() => {
-	let totalEnabled = 0;
-	let totalApp = 0;
-	let totalProject = 0;
-	let bash = 0;
-	let webhook = 0;
-
-	for (const h of _state.hooks) {
-		if (h.enabled) totalEnabled++;
-		if (!h.project_id) totalApp++;
-		else totalProject++;
-		if (h.hook_type === 'bash') bash++;
-		else if (h.hook_type === 'webhook') webhook++;
-	}
-
-	return {
-		totalCustom: _state.hooks.length,
-		totalEnabled,
-		totalApp,
-		totalProject,
-		totalPlugin: _state.pluginHooks.length,
-		byType: { bash, webhook }
-	};
-});

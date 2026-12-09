@@ -324,27 +324,6 @@ export async function previewVoice(voice: string, signal?: AbortSignal, model = 
 	return response.blob();
 }
 
-export interface VoiceSessionContext {
-	profile_id?: string | null;
-	project_id?: string | null;
-	project_v2_id?: string | null;
-	provider_id?: string | null;
-	worktree_id?: string | null;
-	worktree_branch?: string | null;
-	base_branch?: string | null;
-	execution_mode?: 'local' | 'worktree';
-	target_instance_id?: string | null;
-	model?: string | null;
-	permission_mode?: string | null;
-	effort?: string | null;
-	fast?: boolean;
-	context_window?: number | null;
-}
-
-export function createVoiceSession(body: VoiceSessionContext): Promise<VoiceSessionCreated> {
-	return api.post<VoiceSessionCreated>('/voice/sessions', body);
-}
-
 /** Bind a new call to a permitted conversation using the current voice settings; never alter its text context. */
 export function prepareConversationCall(sessionId: string): Promise<VoiceSessionCreated> {
 	return api.post<VoiceSessionCreated>(`/voice/sessions/${encodeURIComponent(sessionId)}/attach`, {});

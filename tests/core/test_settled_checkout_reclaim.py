@@ -13,7 +13,6 @@ repository = fixtures.repository
 
 def test_settled_task_archives_while_unrelated_parent_remains_busy(repository, monkeypatch):
     repo, path, _ = abandoned(repository, monkeypatch)
-    monkeypatch.setattr(rc, "_session_activity", lambda sid: {"running": True})
     assert reclaim(dry_run=False)["reclaimed"] == 1
     assert not path.exists()
     assert git(repo, "show", "refs/fluid-archive/chore/task-w2:notes.txt") == "untracked findings"

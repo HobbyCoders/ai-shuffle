@@ -263,20 +263,6 @@ def record_process(
         return False
 
 
-def forget_process(pid: Optional[int]) -> None:
-    """Drop ``pid``'s entry (it exited normally). Never raises."""
-    if not isinstance(pid, int):
-        return
-    try:
-        with _lock:
-            path = ledger_path()
-            entries = _load(path)
-            if entries.pop(str(pid), None) is not None:
-                _save(path, entries)
-    except Exception:  # noqa: BLE001
-        logger.debug("process ledger forget failed for pid %s", pid, exc_info=True)
-
-
 def _live_root(ps: Any, entry: Dict[str, Any]) -> Any:
     """The entry's process if it is still the very process recorded, else None."""
     try:

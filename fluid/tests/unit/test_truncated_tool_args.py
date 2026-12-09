@@ -18,6 +18,7 @@ from fluid.providers._sse import sse_events
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import MemoryStore
 from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
+from tests.unit.test_empty_completion_retry import _tool_call
 
 
 # ── argument decoding ────────────────────────────────────────────────────
@@ -105,20 +106,6 @@ class _ScriptedProvider:
         self.calls += 1
         for chunk in script:
             yield chunk
-
-
-def _tool_call(tuid: str, name: str, args_json: str) -> list[StreamChunk]:
-    return [
-        StreamChunk("message_start", {"usage": {"input_tokens": 10}}),
-        StreamChunk(
-            "block_start",
-            {"index": 0, "block_type": "tool_use", "tool_name": name, "tool_use_id": tuid},
-        ),
-        StreamChunk("tool_args_delta", {"index": 0, "partial_json": args_json}),
-        StreamChunk("block_stop", {"index": 0}),
-        StreamChunk("usage", {"usage": {"output_tokens": 5}, "stop_reason": "tool_use"}),
-        StreamChunk("message_stop", {}),
-    ]
 
 
 def _text_reply(text: str) -> list[StreamChunk]:

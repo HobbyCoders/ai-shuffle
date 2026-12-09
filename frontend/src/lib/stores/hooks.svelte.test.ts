@@ -23,7 +23,7 @@ vi.mock('$lib/api/client', async (importOriginal) => ({
 	...api
 }));
 
-import { hooks, hookStats, hookSaving, hookTesting, hooksError } from './hooks.svelte';
+import { hooks, hookSaving, hookTesting, hooksError } from './hooks.svelte';
 
 function hook(id: string, extra: Partial<Hook> = {}): Hook {
 	return {
@@ -60,7 +60,6 @@ describe('hooks store — loading', () => {
 		expect(api.getProjectPluginHooks).toHaveBeenCalledWith('P1');
 		expect(hooks.current.currentProjectId).toBe('P1');
 		expect(hooks.current.pluginHooks.map((h) => h.plugin_id)).toEqual(['g', 'local']);
-		expect(hookStats.current).toMatchObject({ totalCustom: 2, totalApp: 1, totalProject: 1, totalPlugin: 2, totalEnabled: 2 });
 	});
 
 	it('an older project load that resolves last does not replace the newer list', async () => {

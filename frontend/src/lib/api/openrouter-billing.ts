@@ -18,8 +18,3 @@ export function supportsOpenRouterBilling(provider: ModelProvider): boolean {
 }
 const path = (id: string) => `/model-providers/${encodeURIComponent(id)}/openrouter-usage`;
 export const getOpenRouterUsage = (id: string): Promise<OpenRouterUsageStatus> => api.get(path(id));
-export const setOpenRouterUsage = (id: string, management_key: string): Promise<OpenRouterUsageStatus> => api.put(path(id), { management_key });
-export const disconnectOpenRouterUsage = async (id: string): Promise<OpenRouterUsageStatus> => {
- await api.delete(path(id));
- return getOpenRouterUsage(id);
-};

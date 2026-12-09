@@ -26,6 +26,7 @@ from fluid.providers.local.serialize import build_request_body as local_body
 from fluid.providers.openrouter.serialize import build_request_body as openrouter_body
 from fluid.store.base import MemoryStore
 from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
+from tests.unit.test_tool_loop import _text
 
 
 def _request(**kwargs) -> ProviderRequest:
@@ -119,17 +120,6 @@ def _streamed_call(fragments: list[str], *, stop: str = "tool_use") -> list[Stre
         ],
         StreamChunk("block_stop", {"index": 0}),
         StreamChunk("usage", {"usage": {"output_tokens": 5}, "stop_reason": stop}),
-        StreamChunk("message_stop", {}),
-    ]
-
-
-def _text(text: str) -> list[StreamChunk]:
-    return [
-        StreamChunk("message_start", {"usage": {"input_tokens": 10}}),
-        StreamChunk("block_start", {"index": 0, "block_type": "text"}),
-        StreamChunk("text_delta", {"index": 0, "text": text}),
-        StreamChunk("block_stop", {"index": 0}),
-        StreamChunk("usage", {"usage": {"output_tokens": 5}, "stop_reason": "end_turn"}),
         StreamChunk("message_stop", {}),
     ]
 

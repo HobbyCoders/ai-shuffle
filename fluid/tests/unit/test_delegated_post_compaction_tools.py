@@ -28,59 +28,12 @@ from fluid.hooks.bus import HookBus
 from fluid.store.base import MemoryStore
 from fluid.tools.builtins import history_expand, history_search, plan
 from fluid.tools.registry import ToolRegistry
+from tests.unit.test_claude_mod_kept_tool_group import ScriptedProvider, _phase, _results
 
 ALWAYS_LOADED = {"HistoryExpand", "HistorySearch"}
 PLAN = "mcp__fluid_bundled__Plan"
 HISTORY = ("mcp__fluid_bundled__HistoryExpand", "mcp__fluid_bundled__HistorySearch")
 BULK = "".join(f"fixture line {i:05d} " + "x" * 80 + "\n" for i in range(1500))
-
-
-class ScriptedProvider:
-    """Answers each Messages API request with ``script(request)``: content
-    blocks for the reply. Every request is kept."""
-
-    def __init__(self, script):
-        self.script = script
-        self.requests: list[dict] = []
-
-    async def handle(self, reader, writer):
-        try:
-            headers = await reader.readuntil(b"\r\n\r\n")
-            length = next((int(line.split(b":", 1)[1]) for line in headers.split(b"\r\n")
-                           if line.lower().startswith(b"content-length:")), 0)
-            body = await reader.readexactly(length)
-            path = headers.split(b" ")[1]
-            if b"/messages" not in path or b"count_tokens" in path:
-                payload = json.dumps({"input_tokens": 20}).encode()
-                writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
-                             + str(len(payload)).encode() + b"\r\nConnection: close\r\n\r\n" + payload)
-                await writer.drain()
-                return
-            request = json.loads(body)
-            self.requests.append(request)
-            content = self.script(request) or [{"type": "text", "text": "Done."}]
-            calls = any(b["type"] == "tool_use" for b in content)
-            message = {"id": f"msg_{len(self.requests)}", "type": "message", "role": "assistant",
-                       "model": request["model"], "content": [], "stop_reason": None,
-                       "stop_sequence": None, "usage": {"input_tokens": 20, "output_tokens": 1}}
-            events = [("message_start", {"type": "message_start", "message": message})]
-            for i, block in enumerate(content):
-                initial = {**block, **({"input": {}} if block["type"] == "tool_use" else {"text": ""})}
-                delta = ({"type": "input_json_delta", "partial_json": json.dumps(block["input"])}
-                         if block["type"] == "tool_use" else {"type": "text_delta", "text": block["text"]})
-                events += [("content_block_start", {"type": "content_block_start", "index": i, "content_block": initial}),
-                           ("content_block_delta", {"type": "content_block_delta", "index": i, "delta": delta}),
-                           ("content_block_stop", {"type": "content_block_stop", "index": i})]
-            events += [("message_delta", {"type": "message_delta", "delta": {
-                "stop_reason": "tool_use" if calls else "end_turn", "stop_sequence": None},
-                "usage": {"output_tokens": 1}}), ("message_stop", {"type": "message_stop"})]
-            data = "".join(f"event: {kind}\ndata: {json.dumps(event)}\n\n" for kind, event in events).encode()
-            writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: "
-                         + str(len(data)).encode() + b"\r\nConnection: close\r\n\r\n" + data)
-            await writer.drain()
-        finally:
-            writer.close()
-            await writer.wait_closed()
 
 
 @pytest.fixture
@@ -100,25 +53,6 @@ def stock_cli(monkeypatch):
 
 def call(id: str, name: str, **input) -> dict:
     return {"type": "tool_use", "id": id, "name": name, "input": input}
-
-
-def _phase(request: dict) -> str:
-    """The latest "Phase ..." line the user typed (tool results excluded)."""
-    for message in reversed(request["messages"]):
-        if message["role"] != "user":
-            continue
-        content = message["content"]
-        blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content
-        for block in reversed(blocks):
-            text = block.get("text", "") if isinstance(block, dict) and block.get("type") == "text" else ""
-            if text.startswith("Phase "):
-                return text
-    return ""
-
-
-def _results(request: dict) -> dict[str, dict]:
-    return {b["tool_use_id"]: b for m in request["messages"] if isinstance(m["content"], list)
-            for b in m["content"] if isinstance(b, dict) and b.get("type") == "tool_result"}
 
 
 def _tools(request: dict) -> dict[str, dict]:

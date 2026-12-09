@@ -32,6 +32,7 @@ from fluid.messages import Image, Message, Text, Thinking, ToolResultBlock, Tool
 from fluid.store.base import MemoryStore, SessionNode
 from fluid.tools.builtins import register_builtins
 from fluid.tools.registry import ToolRegistry
+from tests.unit.test_claude_mod_compaction import assert_mod_accepts
 
 
 class Chat:
@@ -90,28 +91,6 @@ class Chat:
 
     def size(self) -> int:
         return len(json.dumps(self.cli))
-
-
-def assert_mod_accepts(output, originals):
-    """What the mod's compactedRows (hooks/mechanical.ts) demands of an answer."""
-    by_handle = {r['handle']: json.dumps(r) for r in originals}
-    calls = {u['tool_use_id'] for r in originals for u in r['toolUses']}
-    assert output[0]['role'] == 'user'
-    pending = set()
-    for previous, row in zip([None] + output, output):
-        if pending:
-            assert (row['role'] == previous['role'] == 'assistant' and row['toolUses']
-                    or row['role'] == 'user' and row.get('toolResults'))
-        else:
-            assert previous is None or previous['role'] != row['role']
-        if 'handle' in row:
-            assert by_handle[row['handle']] == json.dumps(row)
-        for result in row.get('toolResults', []):
-            pending.remove(result['tool_use_id'])
-        for use in row['toolUses']:
-            assert use['tool_use_id'] in calls
-            pending.add(use['tool_use_id'])
-    assert not pending
 
 
 def recoverable(nodes, rows, needle):

@@ -140,10 +140,6 @@ def block_chars(block: Any) -> int:
     return total
 
 
-# Back-compat alias (tests and older callers import the underscored name).
-_block_chars = block_chars
-
-
 def estimate_tokens(nodes: list[SessionNode]) -> int:
     """Cheap chars/4 estimate over every text carried by the path."""
     chars = sum(

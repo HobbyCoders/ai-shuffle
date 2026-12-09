@@ -9,7 +9,6 @@
 import asyncio
 import io
 import json
-from collections.abc import AsyncIterator
 
 import pytest
 
@@ -19,37 +18,9 @@ from fluid.cli.repl import Repl
 from fluid.config.loader import BUILTIN_DEFAULTS
 from fluid.config.model import HarnessConfig
 from fluid.events.model import ContextCompaction
-from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.tools.inproc import create_inproc_server, tool
 from fluid.tools.registry import ToolRegistry
-
-
-def _text(text: str) -> list[StreamChunk]:
-    return [
-        StreamChunk("message_start", {"usage": {"input_tokens": 10}}),
-        StreamChunk("block_start", {"index": 0, "block_type": "text"}),
-        StreamChunk("text_delta", {"index": 0, "text": text}),
-        StreamChunk("block_stop", {"index": 0}),
-        StreamChunk("usage", {"usage": {"output_tokens": 5}, "stop_reason": "end_turn"}),
-        StreamChunk("message_stop", {}),
-    ]
-
-
-class ScriptedProvider:
-    name = "anthropic"
-    caps = ProviderCaps(explicit_cache_breakpoints=True, max_cache_breakpoints=4)
-
-    def __init__(self, scripts: list[list[StreamChunk]]) -> None:
-        self.scripts = scripts
-        self.calls = 0
-        self.requests: list[ProviderRequest] = []
-
-    async def stream(self, request: ProviderRequest) -> AsyncIterator[StreamChunk]:
-        self.requests.append(request)
-        script = self.scripts[min(self.calls, len(self.scripts) - 1)]
-        self.calls += 1
-        for chunk in script:
-            yield chunk
+from tests.unit.test_tool_loop import ScriptedProvider, _text
 
 
 def _config() -> HarnessConfig:

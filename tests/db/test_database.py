@@ -732,27 +732,6 @@ class TestAuditLog:
 
 
 # =============================================================================
-# Credential Policies Tests
-# =============================================================================
-
-class TestCredentialPolicies:
-    """Test credential policy operations."""
-
-
-    def test_update_credential_policy(self, mock_db):
-        """update_credential_policy should update policy."""
-        mock_db.execute("""
-            INSERT INTO credential_policies (id, policy, description)
-            VALUES ('test_key', 'optional', 'Test')
-        """)
-        mock_db.commit()
-
-        result = db.update_credential_policy("test_key", "admin_provided", "Updated")
-
-        assert result["policy"] == "admin_provided"
-
-
-# =============================================================================
 # User Credential Operations Tests
 # =============================================================================
 
@@ -766,14 +745,8 @@ class TestUserCredentials:
         assert result["credential_type"] == "openai_api_key"
         assert result["encrypted_value"] == "enc:encrypted_value"
 
-
-    def test_delete_user_credential(self, mock_db, setup_api_user):
-        """delete_user_credential should delete credential."""
-        db.set_user_credential("user-1", "openai_api_key", "enc:value")
-
-        result = db.delete_user_credential("user-1", "openai_api_key")
-
-        assert result is True
+    def test_get_user_credential_missing_row(self, mock_db, setup_api_user):
+        """get_user_credential returns None when nothing is stored."""
         assert db.get_user_credential("user-1", "openai_api_key") is None
 
 

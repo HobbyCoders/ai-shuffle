@@ -1,19 +1,11 @@
 /**
- * Tests for the pure network-status helpers: state pill derivation and the
- * client-side fingerprint (which must match `app.network.crypto.fingerprint`).
+ * Tests for the pure network-status helpers: state pill derivation and join
+ * link parsing.
  */
 
 import { describe, it, expect } from 'vitest';
 import type { NetworkStatus } from './network';
-import {
-	deriveNetworkState,
-	fingerprintFromPublicKey,
-	fingerprintsMatch,
-	isCompleteFingerprint,
-	looksLikeJoinLink,
-	normalizeFingerprint,
-	parseJoinLink
-} from './network-status';
+import { deriveNetworkState, looksLikeJoinLink, parseJoinLink } from './network-status';
 
 function status(overrides: Partial<NetworkStatus> = {}): NetworkStatus {
 	return {
@@ -87,26 +79,6 @@ describe('deriveNetworkState', () => {
 	it('is Joining while a worker switches to the account network that was founded elsewhere', () => {
 		expect(deriveNetworkState(status({ hub: { linked: true, registered: false, status: 'conflict' } }))).toBe('waiting');
 		expect(deriveNetworkState(status({ hub: { linked: true, registered: true, status: 'active' } }))).toBe('ready');
-	});
-});
-
-describe('fingerprints', () => {
-	it('normalises and compares regardless of dashes, spaces and case', () => {
-		expect(normalizeFingerprint(' 6668-7AAD f862 ')).toBe('66687aadf862');
-		expect(fingerprintsMatch('6668-7aad-f862-bd77-6c8f-c18b-8e9f-8e20', '66687AADF862BD776C8FC18B8E9F8E20')).toBe(true);
-		expect(fingerprintsMatch('6668-7aad-f862-bd77-6c8f-c18b-8e9f-8e20', '6668-7aad')).toBe(false);
-		expect(fingerprintsMatch('', '')).toBe(false);
-		expect(isCompleteFingerprint('6668-7aad-f862-bd77-6c8f-c18b-8e9f-8e20')).toBe(true);
-		expect(isCompleteFingerprint('6668-7aad')).toBe(false);
-	});
-
-	it('computes the fingerprint of a base64url public key (known vector: SHA-256 of 32 zero bytes)', async () => {
-		// sha256(0x00 * 32) = 66687aadf862bd776c8fc18b8e9f8e20 08971485 6e6f...
-		expect(await fingerprintFromPublicKey('A'.repeat(43))).toBe('6668-7aad-f862-bd77-6c8f-c18b-8e9f-8e20');
-	});
-
-	it('fails loudly without WebCrypto', async () => {
-		await expect(fingerprintFromPublicKey('A'.repeat(43), null)).rejects.toThrow(/WebCrypto/);
 	});
 });
 

@@ -51,7 +51,6 @@ logger = logging.getLogger(__name__)
 PINNED_KEY = "remote_pinned"
 GENERATION_KEY = "remote_generation"
 KEEP_UPSTREAM_KEY = "remote_keep_upstream"
-PREVIOUS_KEY = "previous_remote_url"
 MERGED_INTO_KEY = "merged_into"
 
 APPLY_ACTION = "apply-remote"
@@ -224,11 +223,6 @@ def _uses_repository(origin: str, url: Optional[str]) -> bool:
 
 def _forgotten(pv2: Optional[Dict[str, Any]]) -> bool:
     return _settings(pv2).get("forgotten") is True
-
-
-def clone_url_for(pv2: Optional[Dict[str, Any]]) -> Optional[str]:
-    """The pinned remote of a project (what a new copy clones), else None."""
-    return pinned_remote(pv2)
 
 
 # ---------------------------------------------------------------------------

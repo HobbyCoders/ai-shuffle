@@ -108,10 +108,6 @@ class SetupConflict(RuntimeError):
     """The request cannot apply in the op's current state (already finished)."""
 
 
-class Unsupported(RuntimeError):
-    """The peer runs a version without the setup action."""
-
-
 def unsupported_message(worker_name: Optional[str]) -> str:
     return f"Update {worker_name or 'that worker'} to set projects up from here"
 

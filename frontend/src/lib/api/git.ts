@@ -599,29 +599,6 @@ export async function reopenWorktree(projectId: string, worktreeId: string): Pro
 }
 
 // ============================================================================
-// Worktree Sync API
-// ============================================================================
-
-export interface WorktreeSyncResult {
-    is_git_repo: boolean;
-    active_worktrees: number;
-    cleaned_up: Array<{
-        id: string;
-        branch_name: string;
-        reason: string;
-    }>;
-}
-
-/**
- * Sync worktree database records with actual state on disk.
- * Cleans up stale records where worktrees were deleted outside the app.
- * Should be called when loading a chat session for a project.
- */
-export async function syncWorktrees(projectId: string): Promise<WorktreeSyncResult> {
-    return api.post<WorktreeSyncResult>(`${BASE}/${projectId}/sync-worktrees`);
-}
-
-// ============================================================================
 // Branch Name Generation
 // ============================================================================
 
@@ -792,9 +769,6 @@ export interface FileChangeInfo {
     /** Base scope only: previous path of a renamed file. */
     original_file?: string;
 }
-
-/** Review scope: the dirty working tree, or everything since the merge base. */
-export type GitReviewScope = 'working' | 'base';
 
 export interface ChangedFilesResponse {
     files: FileChangeInfo[];

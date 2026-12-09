@@ -19,8 +19,8 @@ from fluid.events.model import event_from_dict, event_to_dict
 from fluid.permissions.engine import PermissionEngine
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import MemoryStore
-from fluid.tools.inproc import create_inproc_server, tool
 from fluid.tools.registry import ToolRegistry
+from tests.unit.test_tool_loop import _text, _weather_server
 
 TRUNCATED_MESSAGE = (
     "stream ended before the provider sent a terminal usage chunk "
@@ -79,17 +79,6 @@ def _truncated_network_error() -> list[StreamChunk]:
     ]
 
 
-def _text(text: str) -> list[StreamChunk]:
-    return [
-        StreamChunk("message_start", {"usage": {"input_tokens": 10}}),
-        StreamChunk("block_start", {"index": 0, "block_type": "text"}),
-        StreamChunk("text_delta", {"index": 0, "text": text}),
-        StreamChunk("block_stop", {"index": 0}),
-        StreamChunk("usage", {"usage": {"output_tokens": 5}, "stop_reason": "end_turn"}),
-        StreamChunk("message_stop", {}),
-    ]
-
-
 def _tool_call(tuid: str, name: str, args_json: str) -> list[StreamChunk]:
     return [
         StreamChunk("message_start", {"usage": {"input_tokens": 10}}),
@@ -111,15 +100,6 @@ def _thinking_only() -> list[StreamChunk]:
         StreamChunk("usage", {"usage": {"output_tokens": 5}, "stop_reason": "end_turn"}),
         StreamChunk("message_stop", {}),
     ]
-
-
-def _weather_server():
-    @tool("get_weather", "Get weather",
-          {"type": "object", "properties": {"city": {"type": "string"}}})
-    async def get_weather(args: dict) -> dict:
-        return {"content": [{"type": "text", "text": f"{args['city']}: sunny"}]}
-
-    return create_inproc_server("wx", [get_weather])
 
 
 @pytest.fixture(autouse=True)

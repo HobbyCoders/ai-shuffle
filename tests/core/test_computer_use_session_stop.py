@@ -167,8 +167,8 @@ async def _sync_to_thread(fn, *args, **kwargs):
 class TestNewTurnRearms:
     """execute() calls abort.resume(sid) right after registering as the live
     runtime — the exact seam a Stop-halted session passes through on its next
-    turn. Everything after ``_reset_started_this_turn`` is never reached: that
-    bare call raises the _Bail sentinel, which propagates out of execute() and
+    turn. Everything after ``stop_idle_reader`` is never reached: that
+    call raises the _Bail sentinel, which propagates out of execute() and
     is caught here (the lease release in the finally is mocked away)."""
 
     @pytest.mark.asyncio
@@ -199,21 +199,17 @@ class TestNewTurnRearms:
         ), patch.object(
             SessionRuntime, "_restore_working_set", new=AsyncMock()
         ), patch(
-            "app.core.session_runtime.stop_idle_reader", new=AsyncMock()
+            # The re-arm runs between start_turn and stop_idle_reader.
+            "app.core.session_runtime.stop_idle_reader",
+            new=AsyncMock(side_effect=check_rearmed_then_exit),
         ):
             placement.resolve_placement.return_value = None
             runs_mod.claim_run.return_value = {"id": "r1", "fence_token": 1}
             turns_mod.start_turn.return_value = {"id": "t2"}
             turns_mod.wake_cancelled_by_stop.return_value = False
             turns_mod.get_live_turn.return_value = None
-            # The re-arm runs between start_turn and _reset_started_this_turn.
-            with patch.object(
-                SessionRuntime,
-                "_reset_started_this_turn",
-                side_effect=check_rearmed_then_exit,
-            ):
-                with pytest.raises(_Bail):
-                    await rt.execute()
+            with pytest.raises(_Bail):
+                await rt.execute()
 
         # Finishing (or failing) the turn releases input and fences late workers.
         assert abort.is_stopped("s1")
