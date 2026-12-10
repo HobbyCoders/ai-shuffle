@@ -316,10 +316,31 @@ async def deliver(watch: dict[str, Any], event: dict[str, Any], token: str) -> N
         # Running with no turn: the submit record was lost. Report it, once.
         await finish(watch, duty, event, None)
         return
-    if (await run_sync(spending_limits.status))["limit_reached"]:
+    limits = await run_sync(spending_limits.status)
+    # Today's spend counts this run's own reservation: the run waits only
+    # when everything else has already reached the owner's limit.
+    if limits["spend_limit_enabled"] and (
+        limits["spent_today_usd"] - float(event["reserved_usd"] or 0)
+        >= limits["daily_spend_limit_usd"]
+    ):
         return  # The owner's limit holds the run; its reservation stays booked.
     if values.at(event["deadline_at"]) <= values.now():
-        renewed = await run_sync(store.renew_admission, event["id"], token, WORK_DEADLINE_SECONDS)
+        # A renewal is a new admission for the agent's cap, on today's count.
+        agent = await run_sync(_agent_for, duty)
+        if agent is None:
+            await run_sync(store.update_event, event["id"], status="cancelled")
+            await run_sync(store.set_status, watch["id"], watch["owner"], "paused",
+                           "Its agent no longer exists")
+            return
+        day, start, _, _ = await run_sync(spending_limits.day_window)
+        try:
+            renewed = await run_sync(
+                store.renew_admission, event["id"], token, WORK_DEADLINE_SECONDS,
+                (agent["id"], daily_cap(agent), start),
+            )
+        except store.AgentCapReached:
+            await run_sync(cap_notice, agent, day)
+            return
         if renewed is None:
             current = await run_sync(store.get, watch["id"])
             if not current or current["status"] != "active":
@@ -400,8 +421,16 @@ async def finish(
         ):
             return  # Its usage_log booking may still be landing; next pass.
     outcome = await run_sync(store.outcome, event["id"])
+    current = await run_sync(store.get, watch["id"]) or watch
     text = None
-    if reason is None:
+    # The owner paused, stopped or replaced the duty (recorded by the enforce
+    # pass, or seen here when the run ended before that pass): nothing is
+    # posted, and it is neither a failure nor a success.
+    cancelled = reason is None and (
+        (outcome or {}).get("kind") == store.OUTCOME_CANCELLED
+        or (not outcome and _owner_stopped(current))
+    )
+    if reason is None and not cancelled:
         if outcome and outcome["kind"] == store.OUTCOME_POST:
             text = outcome["text"]
         elif outcome and outcome["kind"] == store.OUTCOME_STOPPED:
@@ -409,7 +438,6 @@ async def finish(
         elif not outcome:
             reason = await run_sync(_turn_reason, turn)
     if reason:
-        current = await run_sync(store.get, watch["id"]) or watch
         text = f"I couldn't finish {values.encode(watch['description'])}: {reason}."
         if current.get("status") == "active" and int(current.get("failures") or 0) + 1 >= 3:
             text += " That is three runs in a row, so I paused this duty."
@@ -421,7 +449,8 @@ async def finish(
     # No turn: no model call was made. A turn whose booking never arrived
     # keeps its whole reservation as spend (never guessed at $0).
     settled = cost if cost is not None else float(event["reserved_usd"]) if turn else 0.0
-    paused = await run_sync(store.finish_work, event["id"], settled, reason)
+    paused = await run_sync(store.finish_work, event["id"], settled, reason,
+                            counted=not cancelled)
     if paused:
         from app.core.watch_manager import watch_manager
 
@@ -436,31 +465,63 @@ async def finish(
 # Live enforcement: the per-run cap and the deadline
 # ---------------------------------------------------------------------------
 
+def _owner_stopped(watch: dict[str, Any]) -> bool:
+    """Whether the owner paused, stopped or replaced the duty (no reason set,
+    or replaced on a confirmed card), not the app pausing it for a reason."""
+    return watch["status"] != "active" and watch.get("reason") in (None, "", "Replaced")
+
+
+def _why_stop(run: dict[str, Any], now: Any) -> tuple[str, str] | None:
+    """``(outcome kind, reason)`` when live run ``run`` must stop now. Blocking."""
+    from app.core import spending_limits, watches
+    from app.db import watches as store
+
+    if not (run["event_row"] and run["watch_row"] and run["per_run_cap_usd"] is not None):
+        return store.OUTCOME_CANCELLED, "its duty was removed"
+    watch = store.get(run["watch_id"])
+    event = next((e for e in store.events(run["watch_id"]) if e["id"] == run["event_id"]), None)
+    if not watch or not event or event["status"] not in ("admitted", "running"):
+        return store.OUTCOME_CANCELLED, "its duty was removed"
+    if _owner_stopped(watch):
+        return store.OUTCOME_CANCELLED, f"its duty was {watch['status']}"
+    if watch["status"] != "active":  # The app paused it, and said why.
+        return store.OUTCOME_STOPPED, _plain(Exception(watch["reason"]))
+    try:
+        watches.assert_allowed(watches.metadata(watch, event), run["session_id"])
+    except (ValueError, PermissionError) as exc:
+        return store.OUTCOME_STOPPED, _plain(exc)
+    cap = float(run["per_run_cap_usd"])
+    if spending_limits.turn_spend(run["session_id"], run["turn_id"]) >= cap:
+        return store.OUTCOME_STOPPED, f"it reached its {_money(cap)} limit for one run"
+    if event.get("deadline_at") and values.at(event["deadline_at"]) <= now:
+        return store.OUTCOME_STOPPED, f"it ran out of time ({WORK_DEADLINE_SECONDS // 60} minutes)"
+    return None
+
+
 def _stops(now: Any = None) -> list[tuple[str, str, str]]:
-    """``(session_id, turn_id, reason)`` for running work runs to stop now. Blocking."""
-    from app.core import spending_limits
-    from app.core.owner_services import assistant_id
-    from app.core.session_modes import work_session_id
-    from app.db import turns
+    """``(session_id, turn_id, reason)`` for live work runs to stop now. Blocking.
+
+    A run stops at its per-run cap or deadline, when the owner pauses, stops,
+    replaces or removes its duty, and when it is no longer allowed for any
+    other reason (``watches.assert_allowed``, a revoked connector grant
+    included). The first recorded outcome wins (``store.record_outcome``).
+    """
     from app.db import watches as store
 
     now = now or values.now()
     stops = []
-    for event in store.running_work(assistant_id()):
-        sid = work_session_id(event["id"])
-        turn = turns.get_turn_by_command(sid, event["id"])
-        if not turn or turn["state"] in turns.TERMINAL_STATES:
+    for run in store.live_work_runs():
+        why = _why_stop(run, now)
+        if why is None:
             continue
-        cap = float(event["per_run_cap_usd"])
-        if spending_limits.turn_spend(sid, turn["id"]) >= cap:
-            reason = f"it reached its {_money(cap)} limit for one run"
-        elif event.get("deadline_at") and values.at(event["deadline_at"]) <= now:
-            reason = f"it ran out of time ({WORK_DEADLINE_SECONDS // 60} minutes)"
-        else:
-            continue
-        kept = store.record_outcome(event["id"], store.OUTCOME_STOPPED, reason)
-        if kept["kind"] == store.OUTCOME_STOPPED or turn["state"] == "running":
-            stops.append((sid, turn["id"], reason))
+        kind, reason = why
+        if run["event_row"]:
+            kept = store.record_outcome(run["event_id"], kind, reason)
+            if kept["kind"] not in (store.OUTCOME_STOPPED, store.OUTCOME_CANCELLED) and (
+                kind == store.OUTCOME_STOPPED and run["turn_state"] != "running"
+            ):
+                continue  # It already reported; let its turn end on its own.
+        stops.append((run["session_id"], run["turn_id"], reason))
     return stops
 
 

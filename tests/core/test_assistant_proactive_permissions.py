@@ -704,6 +704,42 @@ async def test_work_lane_needs_validated_provenance_not_an_id_or_mode(
     assert not modes.work_lane(meta, chat) and not modes.work_lane(meta, None)
 
 
+@pytest.mark.parametrize("mode", ["allow", "disallow", "none"])
+async def test_an_agent_profile_cannot_take_the_work_run_only_tools_away(
+    admitted: Any, mode: str
+) -> None:
+    """The outcome tool always stays; GitHubRead follows the duty's capabilities
+    alone (no picker can list it); a listable tool stays narrowed by the profile."""
+    config = {"tool_selection_mode": mode, "allowed_tools": ["Read", "WebSearch"],
+              "disallowed_tools": ["*"]}
+
+    def surface(capabilities: list[str]) -> set[str]:
+        _, event_now, meta = make_work(admitted, capabilities)
+        access = modes.lane_tool_access(config, "chat", proactive=meta,
+                                        session_id=event_now["session_id"])
+        assert modes.DENY_ALL not in (access.disallowed or [])
+        return {modes._work_tool_leaf(name) for name in access.allowed or ()}
+
+    assert surface([]) == {modes.WORK_OUTCOME_TOOL}
+    assert surface(["github.read"]) == {modes.WORK_OUTCOME_TOOL, "GitHubRead"}
+    # A tool the picker lists is still only what the profile allows.
+    expected = {"WebSearch"} if mode == "allow" else set()
+    assert surface(["web.search", "usage.read"]) == {modes.WORK_OUTCOME_TOOL, *expected}
+
+
+def test_the_work_run_only_tools_are_the_ones_no_picker_can_list() -> None:
+    """Guard for the rule above: every other granted tool is in the catalog."""
+    from app.core import tool_catalog
+
+    listed = {
+        modes._work_tool_leaf(row["name"])
+        for row in [*tool_catalog.harness_tools(), *tool_catalog.app_tools()]
+    }
+    granted = {tool for tools in modes.WORK_CAPABILITY_TOOLS.values() for tool in tools}
+    assert not modes.WORK_RUN_ONLY_TOOLS & listed
+    assert granted - modes.WORK_RUN_ONLY_TOOLS <= listed
+
+
 async def test_real_option_builder_is_unchanged_for_alert_investigate_and_chat(
     admitted: Any, workspace: Path
 ) -> None:

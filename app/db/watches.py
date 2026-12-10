@@ -581,11 +581,15 @@ def _agent_lock(c: Any, agent_id: str) -> None:
 
 def _agent_spent(c: Any, agent_id: str, since: datetime, exclude: str | None = None) -> float:
     """What the agent's work runs used since ``since``: settled cost, or the
-    reservation (the run's own cap) while a run is admitted or running."""
+    reservation (the run's own cap) while a run is admitted or running.
+
+    A run in flight counts whatever day it was admitted: it is still spending.
+    """
     c.execute(
         "SELECT e.id,e.status,e.cost_usd,e.reserved_usd FROM watch_events e"
         " JOIN agent_duties d ON d.watch_id=e.watch_id WHERE d.agent_id=%s"
-        " AND e.status IN ('admitted','running','delivered') AND e.admitted_at>=%s",
+        " AND (e.status IN ('admitted','running')"
+        " OR (e.status='delivered' AND e.admitted_at>=%s))",
         (agent_id, since),
     )
     return sum(
@@ -688,17 +692,29 @@ def reserve(
 
 def renew_admission(
     eid: str, token: str, deadline_seconds: int = ADMISSION_SECONDS,
+    agent: tuple[str, float, datetime] | None = None,
 ) -> dict[str, Any] | None:
-    """Renew only a provably undispatched event, retaining its command and reservation."""
+    """Renew only a provably undispatched event, retaining its command and reservation.
+
+    ``agent``: ``(agent_id, daily cap, day start)`` for a duty's work run, as
+    for ``reserve``. The renewal is a new admission for the agent's cap: it is
+    checked again under the agent's lock and ``admitted_at`` moves to now, so
+    the run counts on the day it really runs. Over the cap, the event goes
+    back to pending (its reservation freed, held like any other event) and
+    :class:`AgentCapReached` is raised.
+    """
+    refused = None
     with get_db() as conn:
         c = conn.cursor()
         c.execute("SELECT watch_id FROM watch_events WHERE id=%s", (eid,))
         identity = c.fetchone()
         if not identity:
             return None
-        # Match reserve's lock order: watch before event.
+        # Match reserve's lock order: watch, then the agent, then the event.
         c.execute("SELECT * FROM watches WHERE id=%s FOR UPDATE", (identity["watch_id"],))
         watch = parse(c.fetchone())
+        if agent is not None:
+            _agent_lock(c, agent[0])
         c.execute("SELECT * FROM watch_events WHERE id=%s FOR UPDATE", (eid,))
         event = parse(c.fetchone())
         if (
@@ -747,12 +763,28 @@ def renew_admission(
                 "UPDATE watches SET status='paused',reason=%s WHERE id=%s", (reason, watch["id"])
             )
             return None
-        c.execute(
-            "UPDATE watch_events SET deadline_at=%s WHERE id=%s",
-            (stamp + timedelta(seconds=deadline_seconds), eid),
-        )
-        c.execute("SELECT * FROM watch_events WHERE id=%s", (eid,))
-        return parse(c.fetchone())
+        if agent is not None:
+            agent_id, cap, since = agent
+            used = _agent_spent(c, agent_id, since, exclude=eid)
+            if used + float(event["reserved_usd"]) > cap + 1e-9:
+                # Committed, then raised: freeing the reservation is the point.
+                c.execute(
+                    "UPDATE watch_events SET status='pending' WHERE id=%s AND status='admitted'",
+                    (eid,),
+                )
+                refused = AgentCapReached(used, cap)
+        if refused is None:
+            c.execute(
+                "UPDATE watch_events SET deadline_at=%s"
+                + (",admitted_at=%s" if agent is not None else "") + " WHERE id=%s",
+                (stamp + timedelta(seconds=deadline_seconds),
+                 *((stamp,) if agent is not None else ()), eid),
+            )
+            c.execute("SELECT * FROM watch_events WHERE id=%s", (eid,))
+            renewed = parse(c.fetchone())
+    if refused is not None:
+        raise refused
+    return renewed
 
 
 def settle(eid: str, cost: float) -> None:
@@ -823,15 +855,16 @@ def failure(wid: str, message: str) -> None:
         )
 
 
-def finish_work(eid: str, cost: float, failed: str | None) -> bool:
+def finish_work(eid: str, cost: float, failed: str | None, *, counted: bool = True) -> bool:
     """Settle work run ``eid`` at ``cost`` and count how it ended, once.
 
     In one transaction: the event becomes ``delivered`` with its cost (which
     frees the rest of its reservation for the duty's budget and the agent's
     cap), and the duty's failure count goes up when ``failed`` (pausing it at
     three in a row, as ``failure`` does) or back to zero when the run finished.
-    A second call for the same event changes nothing. Returns True when this
-    call paused the duty.
+    ``counted=False`` (the owner paused, stopped or replaced the duty) settles
+    the cost and leaves the failure count alone. A second call for the same
+    event changes nothing. Returns True when this call paused the duty.
     """
     with get_db() as conn:
         c = conn.cursor()
@@ -845,6 +878,8 @@ def finish_work(eid: str, cost: float, failed: str | None) -> bool:
             return False
         wid = row["watch_id"]
         c.execute("UPDATE watches SET cost_usd=cost_usd+%s WHERE id=%s", (cost, wid))
+        if not counted:
+            return False
         if not failed:
             c.execute(
                 "UPDATE watches SET failures=0,reason=NULL WHERE id=%s AND failures>0"
@@ -867,11 +902,14 @@ def finish_work(eid: str, cost: float, failed: str | None) -> bool:
 OUTCOME_POST = "post"
 OUTCOME_NOTHING = "nothing"
 OUTCOME_STOPPED = "stopped"
+#: Stopped because the owner paused, stopped or replaced the duty: no post,
+#: not a failure.
+OUTCOME_CANCELLED = "cancelled"
 
 
 def record_outcome(eid: str, kind: str, text: str | None = None) -> dict[str, Any]:
     """Record how work run ``eid`` ended; the first record wins. Returns the kept row."""
-    if kind not in (OUTCOME_POST, OUTCOME_NOTHING, OUTCOME_STOPPED):
+    if kind not in (OUTCOME_POST, OUTCOME_NOTHING, OUTCOME_STOPPED, OUTCOME_CANCELLED):
         raise ValueError("Unknown work outcome")
     with get_db() as conn:
         c = conn.cursor()
@@ -891,14 +929,24 @@ def outcome(eid: str) -> dict[str, Any] | None:
         return row_to_dict(c.fetchone())
 
 
-def running_work(worker_id: str) -> list[dict[str, Any]]:
-    """This worker's work-run events in flight, with their duty's per-run cap."""
+def live_work_runs() -> list[dict[str, Any]]:
+    """Every work run whose turn is still live on this worker, found from its
+    session's local marker so a run outlives nothing: its event, watch and
+    duty columns are NULL when those rows are gone."""
+    from app.db.turns import TERMINAL_STATES
+
+    done = ", ".join(["%s"] * len(TERMINAL_STATES))
     with get_db() as conn:
         c = conn.cursor()
         c.execute(
-            "SELECT e.*, d.per_run_cap_usd FROM watch_events e JOIN watches w ON w.id=e.watch_id"
-            " JOIN agent_duties d ON d.watch_id=e.watch_id WHERE w.worker_id=%s"
-            " AND w.action='work' AND e.route='work' AND e.status IN ('admitted','running')",
-            (worker_id,),
+            "SELECT ws.session_id, ws.watch_id, ws.event_id, t.id AS turn_id,"
+            " t.state AS turn_state, e.id AS event_row, w.id AS watch_row, d.per_run_cap_usd"
+            " FROM work_sessions ws JOIN turns t ON t.session_id=ws.session_id"
+            " AND t.command_id=ws.event_id"
+            " LEFT JOIN watch_events e ON e.id=ws.event_id AND e.watch_id=ws.watch_id"
+            " LEFT JOIN watches w ON w.id=ws.watch_id"
+            " LEFT JOIN agent_duties d ON d.watch_id=ws.watch_id"
+            f" WHERE t.state NOT IN ({done})",
+            tuple(TERMINAL_STATES),
         )
-        return [parse(row) for row in c.fetchall()]
+        return [dict(row) for row in c.fetchall()]

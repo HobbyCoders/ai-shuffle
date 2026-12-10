@@ -332,6 +332,49 @@ def turn_spend(session_id: str, turn_id: str) -> float:
         return _in_flight(cursor, {session_id: None}, [turn]) if turn else 0.0
 
 
+def _work_held(cursor, tracked, live, start, roles):
+    """What duty runs add on top of their sessions' booked and in-flight cost.
+
+    A run admitted or running holds its reservation (the run's cap) from the
+    moment it is admitted, whatever day that was, so runs firing together
+    see each other before any usage lands: it counts at its reservation, or
+    at what its session already counts if that is higher. A delivered run
+    whose usage was never booked counts at the cost it settled at. Never the
+    same dollars twice: only the part above what ``_booked`` and
+    ``_in_flight`` already counted for the run's own session is added.
+
+    ``(held, settled)``: the reservations still held by runs in flight, and
+    the settled cost of delivered runs that has no booking.
+    """
+    cursor.execute(
+        "SELECT e.status,e.session_id,e.reserved_usd,e.cost_usd FROM watch_events e"
+        " JOIN watches w ON w.id=e.watch_id WHERE w.worker_id=%s AND w.action='work'"
+        " AND (e.status IN ('admitted','running') OR (e.status='delivered'"
+        " AND COALESCE(e.admitted_at,e.created_at)>=%s))",
+        (assistant_id(), start),
+    )
+    held = settled = 0.0
+    for row in list(cursor.fetchall()):
+        sid = row["session_id"]
+        if row["status"] == "delivered":
+            if row["cost_usd"] is None:
+                continue
+            if sid:
+                cursor.execute("SELECT 1 FROM usage_log WHERE session_id=%s LIMIT 1", (sid,))
+                if cursor.fetchone():
+                    continue  # Booked: counted by ``_booked``.
+            settled += max(0.0, float(row["cost_usd"]))
+            continue
+        counted = 0.0
+        if sid in tracked:
+            one = {sid: tracked[sid]}
+            counted = _booked(cursor, one, start, roles) + _in_flight(
+                cursor, one, [turn for turn in live if turn["session_id"] == sid], roles
+            )
+        held += max(0.0, float(row["reserved_usd"] or 0) - counted)
+    return held, settled
+
+
 def _remote_booked(cursor, start):
     """What jobs on other workers spent, as booked here since ``start``."""
     cursor.execute("SELECT cost_usd FROM assistant_remote_costs WHERE assistant_id=%s AND booked_at >= %s",
@@ -374,6 +417,10 @@ def _measure(
             else 0.0
         )
         spent += _remote_booked(cursor, start)
+        # Duty runs' reservations gate new work; stopping running work
+        # (``plan``) waits for real spend, so a run is never stopped by its own.
+        held, settled = _work_held(cursor, tracked, live, start, roles)
+        spent += held + settled
         cursor.execute(
             "SELECT e.cost_usd,e.reserved_usd,e.status FROM watch_events e JOIN watches w ON"
             " w.id=e.watch_id WHERE w.worker_id=%s AND e.route IN ('alert','remote') AND"
@@ -390,7 +437,7 @@ def _measure(
         from app.core.generation_budget import reserved
         spent += float(reserved(cursor, day))
     return dict(day=day, start=start, resets_at=resets_at, timezone=tz_name,
-                spent=spent, tracked=tracked, live=live, roles=roles)
+                spent=spent, held=held, tracked=tracked, live=live, roles=roles)
 
 
 def status(now=None):
@@ -557,7 +604,8 @@ def plan(now=None):
         spend_limit_enabled=limits["spend_limit_enabled"], daily_spend_limit_usd=limits["daily_spend_limit_usd"],
         job_limit_enabled=limits["job_limit_enabled"], max_job_minutes=limits["max_job_minutes"],
         spent_today_usd=round(measured["spent"], 4), day=measured["day"],
-        limit_reached=bool(limits["spend_limit_enabled"] and measured["spent"] >= limits["daily_spend_limit_usd"]),
+        limit_reached=bool(limits["spend_limit_enabled"]
+                           and measured["spent"] - measured["held"] >= limits["daily_spend_limit_usd"]),
     )
     stops = []
     coordinators = {sid for sid, kind in measured["roles"].items() if kind == "coordinator"}

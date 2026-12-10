@@ -322,7 +322,7 @@ async def test_a_restart_mid_run_posts_once_and_frees_the_reservation(
     # The process dies after the post is queued but before the event settles.
     real = store.finish_work
 
-    def crash(*args: Any) -> bool:
+    def crash(*args: Any, **kwargs: Any) -> bool:
         raise RuntimeError("process killed")
 
     monkeypatch.setattr(store, "finish_work", crash)
@@ -406,6 +406,92 @@ async def test_the_per_run_cap_interrupts_a_run_in_progress(
     assert post["cost_usd"] == pytest.approx(0.55)
 
 
+async def test_the_owner_pausing_a_duty_stops_its_run_silently_and_its_cost_still_counts(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, stops: AsyncMock,
+) -> None:
+    watch = await make_duty(chat)
+    ev = await fire(watch, pending_event(watch))
+    sid = work_session_id(ev["id"])
+    turn = run_turn(ev)
+    with get_db() as conn:  # Two earlier runs of it did not finish.
+        conn.cursor().execute("UPDATE watches SET failures=2 WHERE id=%s", (watch["id"],))
+    await duty_runs.enforce()
+    stops.assert_not_awaited()
+    store.set_status(watch["id"], watch["owner"], "paused")  # What PauseWatch does.
+    await duty_runs.enforce()
+    stops.assert_awaited_once_with(sid, "stop", turn_id=turn["id"], source="watch")
+    assert store.outcome(ev["id"])["kind"] == store.OUTCOME_CANCELLED
+    book(sid, turn, 0.1)
+    end(turn, "aborted", stop_reason="interrupted")
+    store.set_status(watch["id"], watch["owner"], "active")  # Resumed before it settles.
+    await settle_pass(store.get(watch["id"]), ev)
+    settled = event(ev["id"])
+    assert settled["status"] == "delivered" and settled["cost_usd"] == pytest.approx(0.1)
+    # No post, and neither a failure nor a success: the count is untouched.
+    assert posts(agent_id()) == [] and store.get(watch["id"])["failures"] == 2
+    _, start, _, _ = spending_limits.day_window()
+    assert store.agent_spent(agent_id(), start) == pytest.approx(0.1)
+
+
+async def test_a_run_that_ends_before_the_stop_is_seen_is_still_the_owners_pause(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock,
+) -> None:
+    """The owner pauses, and the app restarts before the enforce pass sees it."""
+    watch = await make_duty(chat)
+    ev = await fire(watch, pending_event(watch))
+    turn = run_turn(ev)
+    store.set_status(watch["id"], watch["owner"], "paused")
+    book(work_session_id(ev["id"]), turn, 0.1)
+    end(turn, "aborted", stop_reason="lease_expired")
+    await settle_pass(store.get(watch["id"]), ev)
+    assert event(ev["id"])["cost_usd"] == pytest.approx(0.1)
+    assert posts(agent_id()) == [] and store.get(watch["id"])["failures"] == 0
+
+
+@pytest.mark.parametrize("why", ["app paused it", "no longer allowed", "removed"])
+async def test_a_run_whose_duty_stops_being_allowed_is_stopped(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, stops: AsyncMock,
+    monkeypatch: MonkeyPatch, why: str,
+) -> None:
+    watch = await make_duty(chat)
+    ev = await fire(watch, pending_event(watch))
+    sid = work_session_id(ev["id"])
+    turn = run_turn(ev)
+    if why == "app paused it":
+        with get_db() as conn:
+            conn.cursor().execute(
+                "UPDATE watches SET status='paused',reason='End date reached' WHERE id=%s",
+                (watch["id"],),
+            )
+        line = "end date reached"
+    elif why == "no longer allowed":
+        def revoked(*args: Any) -> None:
+            raise PermissionError("Its Gmail access was revoked")
+
+        monkeypatch.setattr(watches, "assert_allowed", revoked)
+        line = "its Gmail access was revoked"
+    else:
+        with get_db() as conn:
+            c = conn.cursor()
+            for table in ("work_outcomes", "watch_events"):
+                key = "event_id" if table == "work_outcomes" else "watch_id"
+                value = ev["id"] if table == "work_outcomes" else watch["id"]
+                c.execute(f"DELETE FROM {table} WHERE {key}=%s", (value,))
+            c.execute("DELETE FROM agent_duties WHERE watch_id=%s", (watch["id"],))
+            c.execute("DELETE FROM watches WHERE id=%s", (watch["id"],))
+        await duty_runs.enforce()
+        stops.assert_awaited_once_with(sid, "stop", turn_id=turn["id"], source="watch")
+        return
+    await duty_runs.enforce()
+    stops.assert_awaited_once_with(sid, "stop", turn_id=turn["id"], source="watch")
+    book(sid, turn, 0.1)
+    end(turn, "aborted", stop_reason="interrupted")
+    await settle_pass(store.get(watch["id"]), ev)
+    [post] = posts(agent_id())
+    assert post["text"] == f"I couldn't finish \"my usage this week\": {line}."
+    assert store.get(watch["id"])["failures"] == 1
+
+
 async def test_the_run_counts_toward_the_owners_spending_limit(
     owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock,
 ) -> None:
@@ -419,6 +505,45 @@ async def test_the_run_counts_toward_the_owners_spending_limit(
                      {"spend_limit_enabled": True, "daily_spend_limit_usd": 0.5})
     _, stopped = spending_limits.plan()
     assert [(sid, tid) for sid, tid, *_ in stopped] == [(work_session_id(ev["id"]), turn["id"])]
+
+
+async def test_duties_firing_in_one_pass_see_each_others_reservations_in_the_owners_limit(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock,
+) -> None:
+    duties = [await make_duty(chat, description=f"duty {n}") for n in range(3)]
+    events = [pending_event(watch) for watch in duties]
+    limits_db.update(spending_limits.assistant_id(),
+                     {"spend_limit_enabled": True, "daily_spend_limit_usd": 1.0})
+    await manager.WatchManager().run_once()
+    # $0.50 each against $1: two start, the third waits for room.
+    assert sorted(event(ev["id"])["status"] for ev in events) == ["pending", "running", "running"]
+    assert spending_limits.status()["spent_today_usd"] == pytest.approx(1.0)
+    # Reservations hold new work back; they never stop the runs holding them.
+    state, stopped = spending_limits.plan()
+    assert not state["limit_reached"] and stopped == []
+
+
+async def test_a_run_settled_at_its_reservation_counts_once_toward_the_owners_limit(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, monkeypatch: MonkeyPatch,
+) -> None:
+    watch = await make_duty(chat)
+    before = spending_limits.status()["spent_today_usd"]
+    booked = await fire(watch, pending_event(watch))
+    turn = run_turn(booked)
+    book(work_session_id(booked["id"]), turn, 0.02)
+    end(turn)
+    await settle_pass(watch, booked)
+    assert event(booked["id"])["status"] == "delivered"
+    assert spending_limits.status()["spent_today_usd"] == pytest.approx(before + 0.02)
+    # The restart aborted this one and its usage never landed: it settles at
+    # its reservation, and the owner's limit counts that, not $0.
+    lost = await fire(store.get(watch["id"]), pending_event(watch))
+    end(run_turn(lost), "aborted", stop_reason="lease_expired")
+    later = watch_values.now() + timedelta(seconds=duty_runs.SETTLE_GRACE_SECONDS + 1)
+    monkeypatch.setattr(watch_values, "now", lambda: later)
+    await settle_pass(watch, lost)
+    assert event(lost["id"])["cost_usd"] == pytest.approx(0.5)
+    assert spending_limits.status()["spent_today_usd"] == pytest.approx(before + 0.52)
 
 
 async def test_two_duties_firing_together_share_the_agents_daily_cap(
@@ -462,6 +587,55 @@ async def test_the_agents_cap_holds_events_and_says_so_once_a_day(
         "I reached today's $0.60 limit for background work, so 2 events are waiting until"
         " tomorrow."
     )
+
+
+async def test_the_agents_cap_holds_across_midnight_and_on_renewal(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock,
+) -> None:
+    """A run admitted yesterday and still in flight counts today; renewing
+    it is a new admission for the cap, on today's count."""
+    first = await make_duty(chat, daily_budget_usd=5)
+    second = await make_duty(chat, description="my open pull requests", daily_budget_usd=5)
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE owner_agents SET daily_cap_usd=0.5 WHERE id=%s",
+                              (agent_id(),))
+    _, start, _, _ = spending_limits.day_window()
+    held = pending_event(first)
+    assert await duty_runs.admit(first, held)
+    with get_db() as conn:  # Admitted before midnight, its start held past its deadline.
+        conn.cursor().execute(
+            "UPDATE watch_events SET admitted_at=%s,deadline_at=%s WHERE id=%s",
+            (start - timedelta(hours=1), start - timedelta(minutes=50), held["id"]),
+        )
+    # Still in flight, so today's count includes it: the second duty waits.
+    assert not await duty_runs.admit(second, pending_event(second))
+    # Today the agent has also spent $0.30 elsewhere: the renewal must not pass.
+    spent = pending_event(second)
+    with get_db() as conn:
+        conn.cursor().execute(
+            "UPDATE watch_events SET status='delivered',cost_usd=0.3,admitted_at=%s WHERE id=%s",
+            (watch_values.now(), spent["id"]),
+        )
+    await settle_pass(first, held)
+    renewed = event(held["id"])
+    # Back to pending: its reservation is freed and it is held like the rest.
+    assert renewed["status"] == "pending" and renewed["turn_id"] is None
+    assert store.agent_spent(agent_id(), start) == pytest.approx(0.3)
+    assert store.agent_held(agent_id()) == 2
+    [notice] = posts(agent_id())  # Still the one notice of the day.
+    assert "1 event is waiting" in notice["text"]
+    # Room again: the renewal passes and the run counts on today's date.
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE owner_agents SET daily_cap_usd=5 WHERE id=%s",
+                              (agent_id(),))
+    assert await duty_runs.admit(first, event(held["id"]))
+    with get_db() as conn:
+        conn.cursor().execute(
+            "UPDATE watch_events SET admitted_at=%s,deadline_at=%s WHERE id=%s",
+            (start - timedelta(hours=1), start - timedelta(minutes=50), held["id"]),
+        )
+    ran = await settle_pass(first, held)
+    assert ran["status"] == "running" and watch_values.at(ran["admitted_at"]) >= start
 
 
 async def test_the_owners_own_turns_in_the_conversation_do_not_count_toward_the_agents_cap(

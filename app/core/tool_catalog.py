@@ -243,7 +243,13 @@ def app_tools() -> List[Dict[str, Any]]:
     except Exception:
         logger.warning("could not build the builtins server for discovery", exc_info=True)
 
-    names = list(dict.fromkeys(list(described) + get_builtin_tool_names()))
+    from app.core.session_modes import WORK_RUN_ONLY_TOOLS
+
+    # A duty's run-only tools are its capabilities' to grant, never a profile's.
+    names = [
+        name for name in dict.fromkeys(list(described) + get_builtin_tool_names())
+        if name.removeprefix("mcp__builtins__") not in WORK_RUN_ONLY_TOOLS
+    ]
     rows = [_tool_row(name, described.get(name)) for name in names]
 
     unavailable: Dict[str, str] = {
