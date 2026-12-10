@@ -53,7 +53,13 @@ from typing import Any, List, Mapping, Optional, Tuple
 from fluid.permissions.edit_guard import edit_stays_in_project
 from fluid.permissions.modes import ACCEPT_EDITS_TOOLS as _FLUID_ACCEPT_EDITS_TOOLS
 
-from app.core.tool_access import DENY_ALL, ToolAccess, intersect_tool_surfaces, resolve_tool_access
+from app.core.tool_access import (
+    DENY_ALL,
+    ToolAccess,
+    intersect_tool_surfaces,
+    matches_any,
+    resolve_tool_access,
+)
 
 # The three sidepanel surfaces. Order is the switcher's order.
 SESSION_MODES: Tuple[str, ...] = ("code", "chat", "voice")
@@ -959,10 +965,38 @@ def work_lane_tool_access(config: Optional[Mapping[str, Any]], proactive: Any,
     """
     if not work_lane(proactive, session_id):
         return ToolAccess(allowed=None, disallowed=[DENY_ALL])
-    access = narrow_tool_access_for_proactive(resolve_tool_access(config), proactive)
-    blocked = list(access.disallowed or [])
+    from app.core.watches import tool_surface
+
+    # The agent's lists can only narrow the duty's tools. Each tool is decided
+    # once, by the names its picker really lists it under (the catalog's:
+    # ``Read`` only by its Harness name, ``gmail_invoke`` only by its App
+    # name, ``GetUsage`` by both), and every spelling of it then follows that
+    # one answer: removed if a deny entry matches any of its names, kept only
+    # if an allow entry does. The run-only pair (the outcome tool,
+    # GitHubRead) is the duty's alone to grant: no list removes it. Any other
+    # tool no picker lists cannot be named by a list, so a profile with any
+    # restriction leaves it out (fails closed).
+    from app.core.tool_catalog import picker_names
+
+    profile = resolve_tool_access(config)
+
+    def permitted(leaf: str) -> bool:
+        if leaf in WORK_RUN_ONLY_TOOLS:
+            return True
+        names = picker_names(leaf)
+        if not names:
+            return not (profile.allowed or profile.disallowed)
+        if profile.disallowed and any(matches_any(n, profile.disallowed) for n in names):
+            return False
+        return not profile.allowed or any(matches_any(n, profile.allowed) for n in names)
+
+    duty = list(tool_surface(proactive) or [])
+    surface = [name for name in duty if permitted(_work_tool_leaf(name))]
+    blocked = proactive_denied_tools(proactive)
     blocked.extend(name for name in CHAT_MODE_DENIED_TOOLS if name not in blocked)
-    return ToolAccess(allowed=access.allowed, disallowed=blocked)
+    if not surface:
+        blocked.append(DENY_ALL)
+    return ToolAccess(allowed=surface or None, disallowed=blocked)
 
 
 def turn_tool_surface(allowed: Optional[List[str]], disallowed: Optional[List[str]],
@@ -1055,6 +1089,16 @@ WORK_CAPABILITY_TOOLS: dict[str, Tuple[str, ...]] = {
     "mail.draft": ("gmail_actions", "gmail_invoke"),
 }
 WORK_FILE_TOOLS = frozenset(WORK_CAPABILITY_TOOLS["files"])
+
+#: The one tool every work run has whatever its capabilities: how it reports
+#: its outcome to the run engine (``app.core.duty_runs``). It writes only the
+#: run's own outcome row in the app's database, never anything outside it.
+WORK_OUTCOME_TOOL = "DutyOutcome"
+
+#: Tools registered only for a work run, so no profile's tool picker can list
+#: them: the duty's confirmed capabilities alone govern them, and the outcome
+#: tool is always there (``work_lane_tool_access``).
+WORK_RUN_ONLY_TOOLS = frozenset({WORK_OUTCOME_TOOL, "GitHubRead"})
 
 #: Gmail is ONE generic tool whose ``action`` argument decides what it does,
 #: so sending cannot be blocked by tool name. Each mail capability is an
@@ -1168,7 +1212,7 @@ class WorkRunCeiling:
         self.scratch = scratch
         self.tools = frozenset(
             tool for capability in capabilities for tool in WORK_CAPABILITY_TOOLS[capability]
-        )
+        ) | {WORK_OUTCOME_TOOL}
         self.mail_actions = frozenset().union(
             *(WORK_MAIL_ACTIONS.get(capability, frozenset()) for capability in capabilities)
         )

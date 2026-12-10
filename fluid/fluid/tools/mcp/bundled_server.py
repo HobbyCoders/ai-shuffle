@@ -875,7 +875,12 @@ def bundled_server_config(socket_path: str, token: str | None = None) -> dict[st
     # Also work from a project cwd when the host imported Fluid via sys.path
     # rather than an absolute PYTHONPATH (e.g. an editable source checkout).
     root = str(Path(__file__).resolve().parents[3])
-    runtime_env["PYTHONPATH"] = os.pathsep.join(filter(None, (root, runtime_env.get("PYTHONPATH"))))
+    # Absolute entries only: an empty or relative entry resolves against the
+    # bridge's working directory, which a background run can write to (its
+    # scratch folder), so a module planted there would load into the bridge.
+    inherited = [entry for entry in (runtime_env.get("PYTHONPATH") or "").split(os.pathsep)
+                 if entry and os.path.isabs(entry)]
+    runtime_env["PYTHONPATH"] = os.pathsep.join(dict.fromkeys((root, *inherited)))
     config: dict[str, Any] = {
         "type": "stdio",
         "env": runtime_env,

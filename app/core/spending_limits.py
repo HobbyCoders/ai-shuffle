@@ -184,7 +184,7 @@ def _tracked(cursor: Any, roles: dict[str, Any]) -> dict[str, Any]:
     cursor.execute(
         "SELECT e.session_id,e.created_at FROM watch_events e JOIN watches w ON w.id=e.watch_id "
         "WHERE w.worker_id=%s AND e.session_id IS NOT NULL "
-        "AND e.route='investigate'",
+        "AND e.route IN ('investigate','work')",
         (assistant_id(),),
     )
     for row in cursor.fetchall():
@@ -309,6 +309,77 @@ def _in_flight(cursor, tracked, live, roles=None):
     return total
 
 
+def turn_spend(session_id: str, turn_id: str) -> float:
+    """What one turn has cost so far, in USD: its ``usage_log`` booking once the
+    turn has settled, else the per-call costs recorded while it runs.
+
+    The duty run engine checks a run's per-run cap against this while the run
+    is going (``app.core.duty_runs.enforce``).
+    """
+    from app.db.analytics import _TURN_ID_LEN
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT cost_usd FROM usage_log WHERE session_id=%s AND settlement_key IS NOT NULL"
+            f" AND substr(settlement_key, length(session_id)+6, {_TURN_ID_LEN})=%s",
+            (session_id, turn_id),
+        )
+        booked = [max(0.0, float(row["cost_usd"] or 0)) for row in cursor.fetchall()]
+        if booked:
+            return math.fsum(booked)
+        cursor.execute("SELECT * FROM turns WHERE session_id=%s AND id=%s", (session_id, turn_id))
+        turn = row_to_dict(cursor.fetchone())
+        return _in_flight(cursor, {session_id: None}, [turn]) if turn else 0.0
+
+
+def _work_held(cursor, tracked, live, start, roles, exclude=None):
+    """What duty runs add on top of their sessions' booked and in-flight cost.
+
+    A run admitted or running holds its reservation (the run's cap) from the
+    moment it is admitted, whatever day that was, so runs firing together
+    see each other before any usage lands: it counts at its reservation, or
+    at what its session already counts if that is higher. A delivered run
+    whose usage was never booked counts at the cost it settled at. Never the
+    same dollars twice: only the part above what ``_booked`` and
+    ``_in_flight`` already counted for the run's own session is added.
+
+    ``(held, settled)``: the reservations still held by runs in flight, and
+    the settled cost of delivered runs that has no booking, each summed
+    exactly (``math.fsum``) so the answer does not depend on row order.
+    ``exclude``: one event left out, as if it were not admitted.
+    """
+    cursor.execute(
+        "SELECT e.id,e.status,e.session_id,e.reserved_usd,e.cost_usd FROM watch_events e"
+        " JOIN watches w ON w.id=e.watch_id WHERE w.worker_id=%s AND w.action='work'"
+        " AND (e.status IN ('admitted','running') OR (e.status='delivered'"
+        " AND COALESCE(e.admitted_at,e.created_at)>=%s))",
+        (assistant_id(), start),
+    )
+    held: list[float] = []
+    settled: list[float] = []
+    for row in list(cursor.fetchall()):
+        sid = row["session_id"]
+        if exclude is not None and row["id"] == exclude:
+            continue
+        if row["status"] == "delivered":
+            if row["cost_usd"] is None:
+                continue
+            if sid:
+                cursor.execute("SELECT 1 FROM usage_log WHERE session_id=%s LIMIT 1", (sid,))
+                if cursor.fetchone():
+                    continue  # Booked: counted by ``_booked``.
+            settled.append(max(0.0, float(row["cost_usd"])))
+            continue
+        counted = 0.0
+        if sid in tracked:
+            one = {sid: tracked[sid]}
+            counted = _booked(cursor, one, start, roles) + _in_flight(
+                cursor, one, [turn for turn in live if turn["session_id"] == sid], roles
+            )
+        held.append(max(0.0, float(row["reserved_usd"] or 0) - counted))
+    return math.fsum(held), math.fsum(settled)
+
+
 def _remote_booked(cursor, start):
     """What jobs on other workers spent, as booked here since ``start``."""
     cursor.execute("SELECT cost_usd FROM assistant_remote_costs WHERE assistant_id=%s AND booked_at >= %s",
@@ -318,11 +389,17 @@ def _remote_booked(cursor, start):
 
 def _measure(
     now: datetime | None = None, limits: dict[str, Any] | None = None,
+    exclude_work_event: str | None = None,
 ) -> dict[str, Any]:
     """Spend today plus what enforcement needs, from one connection.
 
     Coordination chats and their jobs only matter to a limit that is on, so
     with both limits off only research runs and remote jobs are measured.
+
+    ``spent`` counts duty runs' reservations, ``real`` does not; both are
+    summed exactly from the same parts (``math.fsum``), never one derived
+    from the other by subtraction. ``exclude_work_event``: a work event whose
+    own reservation is left out (``limit_reached``).
     """
     day, start, resets_at, tz_name = day_window(now)
     from app.core.orchestration_limits import tracked_roles
@@ -342,15 +419,15 @@ def _measure(
             if turn["session_id"] not in watch_turns
             or turn["id"] in watch_turns[turn["session_id"]]
         ]
-        spent = (
-            (
-                _booked(cursor, tracked, start, roles, watch_turns)
-                + _in_flight(cursor, tracked, live, roles)
-            )
-            if tracked
-            else 0.0
-        )
-        spent += _remote_booked(cursor, start)
+        parts = [
+            _booked(cursor, tracked, start, roles, watch_turns),
+            _in_flight(cursor, tracked, live, roles),
+        ] if tracked else []
+        parts.append(_remote_booked(cursor, start))
+        # Duty runs' reservations gate new work; stopping running work
+        # (``plan``) waits for real spend, so a run is never stopped by its own.
+        held, settled = _work_held(cursor, tracked, live, start, roles, exclude_work_event)
+        parts.append(settled)
         cursor.execute(
             "SELECT e.cost_usd,e.reserved_usd,e.status FROM watch_events e JOIN watches w ON"
             " w.id=e.watch_id WHERE w.worker_id=%s AND e.route IN ('alert','remote') AND"
@@ -359,21 +436,30 @@ def _measure(
             " AND t.source='watch' WHERE r.event_id=e.id))",
             (assistant_id(), start),
         )
-        spent += sum(
+        parts.extend(
             float(r["cost_usd"] if r["cost_usd"] is not None else r["reserved_usd"])
             for r in cursor.fetchall()
             if r["status"] in ("admitted", "running", "delivered")
         )
         from app.core.generation_budget import reserved
-        spent += float(reserved(cursor, day))
+        parts.append(float(reserved(cursor, day)))
     return dict(day=day, start=start, resets_at=resets_at, timezone=tz_name,
-                spent=spent, tracked=tracked, live=live, roles=roles)
+                spent=math.fsum([*parts, held]), real=math.fsum(parts), held=held,
+                tracked=tracked, live=live, roles=roles)
 
 
-def status(now=None):
-    """Today's spend against the owner's limits (the API and GetUsage view)."""
+def status(now=None, exclude_work_event=None):
+    """Today's spend against the owner's limits (the API and GetUsage view).
+
+    ``limit_reached`` is THE answer to "may new background work start": the
+    watch manager asks it before admitting an event, and ``duty_runs.deliver``
+    asks it again with ``exclude_work_event`` (that admitted event's own
+    reservation left out) before starting the run, so both read one
+    predicate over the same unrounded parts and cannot disagree about one
+    state. ``spent_today_usd`` is for display only.
+    """
     limits = limits_db.get(assistant_id())
-    measured = _measure(now, limits)
+    measured = _measure(now, limits, exclude_work_event)
     spent = measured["spent"]
     cap = limits["daily_spend_limit_usd"]
     on = limits["spend_limit_enabled"]
@@ -534,7 +620,8 @@ def plan(now=None):
         spend_limit_enabled=limits["spend_limit_enabled"], daily_spend_limit_usd=limits["daily_spend_limit_usd"],
         job_limit_enabled=limits["job_limit_enabled"], max_job_minutes=limits["max_job_minutes"],
         spent_today_usd=round(measured["spent"], 4), day=measured["day"],
-        limit_reached=bool(limits["spend_limit_enabled"] and measured["spent"] >= limits["daily_spend_limit_usd"]),
+        limit_reached=bool(limits["spend_limit_enabled"]
+                           and measured["real"] >= limits["daily_spend_limit_usd"]),
     )
     stops = []
     coordinators = {sid for sid, kind in measured["roles"].items() if kind == "coordinator"}

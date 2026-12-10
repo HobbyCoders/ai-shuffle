@@ -1822,6 +1822,7 @@ def create_builtin_tools_server(
     park_in_prompt: bool | None = None,
     owner_session: bool | None = None,
     agent_settings: bool = True,
+    work_run: Optional[dict] = None,
 ) -> Optional[Any]:
     """
     Build the ``mcp__builtins__*`` MCP server for a session.
@@ -1858,6 +1859,11 @@ def create_builtin_tools_server(
         owner_session: Whether the session is the owner's top-level chat.
             False omits WorkingRecord, which refuses every other session;
             ``None`` (no session, e.g. the catalog inventory) keeps it.
+        work_run: A duty's background run (its ``_assistant_proactive``
+            metadata, #2261). The server then carries only the tools that
+            run's ceiling grants (``session_modes.work_run_ceiling``), plus
+            GitHubRead when granted and the run's ``DutyOutcome`` tool.
+            Every call is still checked by the run's dispatch fence.
 
     Returns:
         In-process MCP server config, or ``None`` if the tool helpers are
@@ -3175,6 +3181,9 @@ def create_builtin_tools_server(
         except Exception:
             logger.debug("Connector gateway tool registration skipped", exc_info=True)
 
+    if work_run is not None:
+        all_tools = _work_run_tools(all_tools, work_run, session_id)
+
     # ------------------------------------------------------------------
     # Server assembly
     # ------------------------------------------------------------------
@@ -3190,10 +3199,36 @@ def create_builtin_tools_server(
     # Ownership can change under a pooled client (a fork's parent is deleted),
     # and the pool compares SDK servers by name and this signature only: a
     # session that gains or loses WorkingRecord needs a fresh server.
-    # The same holds for the owner agent's conversation and AgentSettings.
-    server["schema_signature"] = ("working-record" if working_record_tools else "no-working-record") + (
-        "+agent-settings" if agent_settings_tools else "")
+    # The same holds for the owner agent's conversation and AgentSettings,
+    # and for a duty's work run, which has its own surface.
+    server["schema_signature"] = "work-run" if work_run is not None else (
+        ("working-record" if working_record_tools else "no-working-record")
+        + ("+agent-settings" if agent_settings_tools else ""))
     return server
+
+
+def _work_run_tools(all_tools: list, work_run: dict, session_id: Optional[str]) -> list:
+    """Only what a duty's run may call: its ceiling's tools, GitHubRead when
+    granted, and its outcome tool. A ceiling that cannot be built gives none."""
+    from app.core.session_modes import WORK_OUTCOME_TOOL, work_run_ceiling
+
+    try:
+        granted = work_run_ceiling(
+            work_run.get("capabilities"), work_run.get("scratch_dir")
+        ).tools
+    except (ValueError, TypeError):
+        logger.warning("Work run %s: no ceiling, so no tools", session_id)
+        return []
+    extra: list = []
+    if "GitHubRead" in granted:
+        from app.core.github_read import tools as github_tools
+
+        extra.extend(github_tools())
+    if WORK_OUTCOME_TOOL in granted:
+        from app.core.duty_runs import outcome_tools
+
+        extra.extend(outcome_tools(session_id))
+    return [t for t in [*all_tools, *extra] if getattr(t, "name", None) in granted]
 
 
 #: The builtins server config's slot for the session's tool filter. On the
@@ -3260,6 +3295,9 @@ def get_builtin_tool_names() -> List[str]:
         "mcp__builtins__Forget",
         "mcp__builtins__SessionSearch",
         "mcp__builtins__SessionView",
+        # Only on a duty's background run (``_work_run_tools``).
+        "mcp__builtins__GitHubRead",
+        "mcp__builtins__DutyOutcome",
     ]
     # Connector gateway tools share the `builtins` server namespace. Allow-list
     # them unconditionally — per-session REGISTRATION (only for linked

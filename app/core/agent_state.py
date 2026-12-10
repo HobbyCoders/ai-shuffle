@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -163,12 +164,16 @@ def _cost(event: dict[str, Any]) -> float:
 
 
 def _spent(watch_ids: list[str], events: list[dict[str, Any]], start: datetime) -> dict[str, float]:
-    totals = dict.fromkeys(watch_ids, 0.0)
+    """Per watch, as the agent's daily cap counts it (``watches._agent_spent``):
+    a run in flight whatever day it was admitted (it is still spending), a
+    finished one if it was admitted today."""
+    costs: dict[str, list[float]] = {watch_id: [] for watch_id in watch_ids}
     for event in events:
         admitted = _at(event.get("admitted_at") or event.get("created_at"))
-        if event["status"] in _SPENT and admitted and admitted >= start and event["watch_id"] in totals:
-            totals[event["watch_id"]] += _cost(event)
-    return totals
+        today = event["status"] in _IN_FLIGHT or bool(admitted and admitted >= start)
+        if event["status"] in _SPENT and today and event["watch_id"] in costs:
+            costs[event["watch_id"]].append(_cost(event))
+    return {watch_id: math.fsum(values) for watch_id, values in costs.items()}
 
 
 def spend_today(watch_ids: list[str], now: datetime | None = None) -> dict[str, float]:
@@ -308,7 +313,7 @@ def render(agent: dict[str, Any], now: datetime | None = None) -> str:
     ids = [row["id"] for row, _duty in watches]
     events = _events(ids, start)
     spent = _spent(ids, events, start)
-    duty_total = sum(spent[row["id"]] for row, duty in watches if duty)
+    duty_total = math.fsum(spent[row["id"]] for row, duty in watches if duty)
     quiet_on = in_quiet_hours(agent, moment)
     quiet = (f"Quiet hours {agent.get('quiet_start')}-{agent.get('quiet_end')}, "
              + ("on now: posts are held until they end." if quiet_on else "off now."))
@@ -334,9 +339,16 @@ def render(agent: dict[str, Any], now: datetime | None = None) -> str:
                  total=waiting_total),
         _Section("Runs in progress", runs, "none", lambda n: f"- ...and {n} more."),
     ]
-    cap = float(agent.get("daily_cap_usd") or 0.0)
+    from app.core.duty_runs import daily_cap
+
+    cap = daily_cap(agent)
+    # The runs ``reserve`` would refuse right now: today's spend plus the
+    # duty's per-run cap passes the cap, even with spend still below it.
+    held = watch_store.agent_cap_held(agent["id"], cap, start)
     tail = [(f"Background spend today: {_money(duty_total)} of the {_money(cap)} daily cap for duty runs "
-             f"(resets {_when(resets, tz, today)}). Messages the owner types here are not counted.")]
+             f"(resets {_when(resets, tz, today)})."
+             + (f" The cap is holding {held} run{'s' if held != 1 else ''} until then." if held else "")
+             + " Messages the owner types here are not counted.")]
     return "\n".join(_fit(head, sections, tail, NOTE_BYTES))
 
 

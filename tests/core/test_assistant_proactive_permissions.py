@@ -704,6 +704,284 @@ async def test_work_lane_needs_validated_provenance_not_an_id_or_mode(
     assert not modes.work_lane(meta, chat) and not modes.work_lane(meta, None)
 
 
+@pytest.mark.parametrize("mode", ["allow", "disallow", "none"])
+async def test_an_agent_profile_cannot_take_the_work_run_only_tools_away(
+    admitted: Any, mode: str
+) -> None:
+    """The outcome tool always stays; GitHubRead follows the duty's capabilities
+    alone (no picker can list it); a listable tool stays narrowed by the profile."""
+    config = {"tool_selection_mode": mode, "allowed_tools": ["Read", "WebSearch"],
+              "disallowed_tools": ["*"]}
+
+    def surface(capabilities: list[str]) -> set[str]:
+        _, event_now, meta = make_work(admitted, capabilities)
+        access = modes.lane_tool_access(config, "chat", proactive=meta,
+                                        session_id=event_now["session_id"])
+        assert modes.DENY_ALL not in (access.disallowed or [])
+        return {modes._work_tool_leaf(name) for name in access.allowed or ()}
+
+    assert surface([]) == {modes.WORK_OUTCOME_TOOL}
+    assert surface(["github.read"]) == {modes.WORK_OUTCOME_TOOL, "GitHubRead"}
+    # A tool the picker lists is still only what the profile allows.
+    expected = {"WebSearch"} if mode == "allow" else set()
+    assert surface(["web.search", "usage.read"]) == {modes.WORK_OUTCOME_TOOL, *expected}
+
+
+def served_name(tool: str) -> str:
+    """The name a work run's registry (and the CLI, for its own file tools)
+    serves ``tool`` under: the run's app server's tools as
+    ``mcp__builtins__<name>``, fluid's web readers and the files by name."""
+    from app.mcp.builtin_tools import get_builtin_tool_names
+
+    app = "mcp__builtins__" + tool
+    return app if app in get_builtin_tool_names() or tool == modes.WORK_OUTCOME_TOOL else tool
+
+
+def lane_finals(access: Any, meta: dict[str, Any], session_id: str) -> tuple[set, set, set, set]:
+    """``(native, delegated, extras, acp)`` for a work turn, each tool judged
+    by the name its lane serves it under.
+
+    Native: the allow list and the deny list. Delegated (claude CLI): the
+    surface as the leg expands it (``_delegated_surface``) and the CLI deny
+    list, which the bridge also judges its tools by (``_delegated_disallowed``),
+    the way the bridge does (``_bridged_tool_permitted``). ``extras``: other
+    names the delegated surface carries, which the per-call check must refuse.
+    ``acp``: the same for the Antigravity bridge, whose deny list is built
+    without ``claude_lane``.
+    """
+    from app.core.tool_access import matches_any, tool_permitted
+
+    tools = {modes._work_tool_leaf(name) for name in watches.tool_surface(meta) or ()}
+    native = {
+        tool for tool in tools
+        if tool_permitted(served_name(tool), access.allowed, None)
+        and not matches_any(served_name(tool), access.disallowed or ())
+    }
+    projected = SessionOptions(
+        model="fake", permission_mode="bypassPermissions",
+        tool_allowlist=access.allowed, disallowed_tools=access.disallowed,
+        extra={"app_session_id": session_id, "assistant_proactive": meta,
+               "session_mode": "chat"},
+    )
+    blocked = ha._delegated_disallowed(projected, claude_lane=True)
+    surface = ha._delegated_surface(projected)
+    delegated = {
+        tool for tool in tools
+        if access.allowed and ha._bridged_tool_permitted(served_name(tool), surface, blocked)
+    }
+    extras = {
+        modes._work_tool_leaf(name) for name in surface or ()
+        if not matches_any(name, blocked)
+    } - tools
+    acp_blocked = ha._delegated_disallowed(projected)
+    acp = {
+        tool for tool in tools
+        if access.allowed and ha._bridged_tool_permitted(served_name(tool), surface, acp_blocked)
+    }
+    return native, delegated, extras, acp
+
+
+async def test_a_profile_decides_each_work_tool_once_by_its_catalog_names(
+    admitted: Any, workspace: Path
+) -> None:
+    """Every tool every capability grants, against every entry a profile can
+    name it by (each of its catalog names, the App group's ``mcp__builtins__*``,
+    another server's ``mcp__<server>__*``, ``*``, an unrelated tool, nothing),
+    in allow and in disallow mode. The expected answer comes from the catalog's
+    own grouping: a Harness tool is named by its bare name only, an App tool by
+    its ``mcp__builtins__`` name, a tool in both groups by either. Both lanes
+    end with the same tools, and the run-only pair always stays."""
+    import fnmatch
+
+    from app.core import tool_catalog
+
+    harness = {row["name"] for row in tool_catalog.harness_tools()}
+    app = {row["name"] for row in tool_catalog.app_tools()}
+
+    def catalog_names(tool: str) -> list[str]:
+        return [n for n in (tool, "mcp__builtins__" + tool) if n in harness or n in app]
+
+    for capability, granted in modes.WORK_CAPABILITY_TOOLS.items():
+        _, event_now, meta = make_work(admitted, [capability])
+        sid = event_now["session_id"]
+        ceiling = modes.work_run_ceiling(meta["capabilities"], meta["scratch_dir"])
+        for tool in granted:
+            names = catalog_names(tool)
+            assert bool(names) == (tool not in modes.WORK_RUN_ONLY_TOOLS), tool
+            entries = [[n] for n in names] + [
+                ["mcp__builtins__*"], ["mcp__other__*"], ["*"], ["Bash"], []]
+            for mode in ("allow", "disallow"):
+                for listed in entries:
+                    key = "allowed_tools" if mode == "allow" else "disallowed_tools"
+                    config = {"tool_selection_mode": mode, key: listed}
+                    matched = any(fnmatch.fnmatchcase(n, e) for n in names for e in listed)
+                    if not names:
+                        expected = True
+                    elif mode == "allow":
+                        expected = matched
+                    else:
+                        expected = not matched
+                    case = (capability, tool, mode, listed)
+                    access = modes.lane_tool_access(config, "chat", proactive=meta,
+                                                    session_id=sid)
+                    native, delegated, extras, acp = lane_finals(access, meta, sid)
+                    assert (tool in native) == expected, case
+                    # Every spelling follows the one answer.
+                    spellings = {tool, "mcp__builtins__" + tool} & set(ceiling.surface)
+                    kept = spellings & set(access.allowed or ())
+                    assert kept in (set(), spellings), case
+                    assert modes.WORK_OUTCOME_TOOL in native, case
+                    # Both lanes end with the same tools; anything else the
+                    # delegated leg's surface carries is refused per call.
+                    assert native == delegated, case
+                    # Antigravity: the same, minus the web (a known limit).
+                    assert acp == native - _WEB, case
+                    for extra in extras:
+                        assert modes.proactive_tool_denial(meta, sid, extra, {}), (case, extra)
+        # A profile with no restrictions leaves the duty's whole surface.
+        free = modes.lane_tool_access({}, "chat", proactive=meta, session_id=sid)
+        assert set(free.allowed) == set(ceiling.surface)
+
+
+async def test_a_work_run_granted_the_web_has_it_on_the_claude_lane(
+    admitted: Any, workspace: Path
+) -> None:
+    """The bridge serves the app's bounded web readers under their bare names
+    and judges them by the CLI deny list: a run granted one keeps it off that
+    list, and the CLI's own copy is refused by the hook instead. Only the
+    claude connect asks for that (``claude_lane``); any other caller keeps
+    both names denied."""
+    for capability, tool in (("web.search", "WebSearch"), ("web.fetch", "WebFetch")):
+        watch, event_now, meta = make_work(admitted, [capability])
+        profile = database.get_profile(watch["agent_id"])
+        opt, projected = await built(profile, event_now["session_id"],
+                                     turns.get_turn(event_now["turn_id"])["overrides"])
+        registry = await ha.HarnessAdapter()._build_registry(projected, native=False)
+        blocked = ha._delegated_disallowed(projected, registry, claude_lane=True)
+        surface = ha._delegated_allowed(projected)
+
+        def served(name: str) -> bool:
+            return ha._bridged_tool_permitted(name, surface, blocked)
+
+        assert served(tool), capability
+        other = ({"WebSearch", "WebFetch"} - {tool}).pop()
+        assert tool not in blocked and other in blocked and not served(other)
+        assert _WEB <= set(ha._delegated_disallowed(projected, registry)), "fails closed by default"
+        policy = ha._delegated_tool_policy(projected, None, blocked)
+        assert policy(tool, {}), "the CLI's own copy stays refused"
+        native = await ha.HarnessAdapter()._build_registry(projected, native=True)
+        assert tool in (ha._permitted_tool_names(projected, native) or ())
+
+
+_WEB = {"WebFetch", "WebSearch"}
+_ASK = [{"optionId": "always", "kind": "allow_always"}, {"optionId": "once", "kind": "allow_once"},
+        {"optionId": "no", "kind": "reject_once"}]
+
+
+async def test_on_the_antigravity_lane_a_work_run_has_no_web_tools(
+    admitted: Any, workspace: Path, monkeypatch: MonkeyPatch, tmp_path: Path
+) -> None:
+    """Known limit: the ACP loop maps an agent's call to a bridged tool by the
+    bare name in its title or ``_meta`` (``AcpLoop._bridged_name``), so if the
+    bridge served the web readers there, the agent's own unguarded web tool
+    would pass as the app's. A work run on that lane keeps main's deny list:
+    granted ``web.fetch`` and ``web.search``, neither the agent's own web tool
+    nor the bridged copy is allowed. Drives the real ``_connect_antigravity``
+    and ``AcpLoop._permission`` with its ``_delegated_tool_policy``."""
+    from fluid.store.base import MemoryStore
+
+    from app.core import antigravity
+    from app.db import database as db
+
+    watch, event_now, meta = make_work(admitted, ["web.search", "web.fetch"])
+    profile = database.get_profile(watch["agent_id"])
+    _, projected = await built(profile, event_now["session_id"],
+                               turns.get_turn(event_now["turn_id"])["overrides"])
+    projected.permission_mode = "bypassPermissions"
+    row = {"id": "row-acp", "provider_type": "antigravity", "auth_mode": "gemini-api-key",
+           "auth_token": "test-gemini-not-a-key"}
+    projected.extra["provider_id"] = row["id"]
+    monkeypatch.setattr(db, "resolve_model_provider", lambda *a, **k: dict(row))
+    monkeypatch.setattr(antigravity, "guard_refusal", lambda *a, **k: None)
+    monkeypatch.setattr(antigravity, "find_binary", lambda: "agy")
+    adapter = ha.HarnessAdapter()
+    adapter._options = projected
+    adapter._provider_kind = ha._ANTIGRAVITY_KIND
+    adapter._acp_deferred = ha._acp_bridge_deferral(projected)
+    adapter._registry = await adapter._build_registry(projected, native=False)
+    await adapter._connect_antigravity(projected, MemoryStore(), "fs-acp", None, None, True)
+    engine = adapter._engine
+    try:
+        assert engine.permission_mode == "bypassPermissions"
+        assert not _WEB & {name.rsplit("__", 1)[-1] for name in engine.bridged_tools()}
+
+        async def answer(**call: Any) -> str:
+            reply = await engine._permission({"toolCall": {"toolCallId": "c", **call}, "options": _ASK})
+            return reply["outcome"]["optionId"]
+
+        url = {"url": "http://169.254.169.254/latest/meta-data/"}
+        for kind in ("fetch", "search", "other", None):
+            for title, raw in (
+                ("WebFetch http://169.254.169.254/", url),  # the agent's own, by title
+                ("WebSearch cats", {"query": "cats"}),
+                ("mcp__fluid_bundled__WebFetch", url),  # the bridged copy
+                ("fluid_bundled/WebSearch", {"query": "cats"}),
+            ):
+                assert await answer(title=title, kind=kind, rawInput=raw) == "no", (title, kind)
+            for tool in sorted(_WEB):  # named only in _meta
+                assert await answer(title="Read a page", kind=kind, rawInput=url,
+                                    _meta={"toolName": tool}) == "no", (tool, kind)
+        # Not a blanket refusal: the run's own outcome tool is allowed.
+        outcome = next(n for n in engine.bridged_tools() if n.endswith(modes.WORK_OUTCOME_TOOL))
+        assert await answer(title=f"mcp__fluid_bundled__{outcome}", kind="other",
+                            rawInput={"kind": "nothing"}) in ("once", "always")
+    finally:
+        await engine.aclose()
+        await adapter._registry.aclose()
+
+
+async def test_a_work_tool_no_picker_lists_is_left_out_by_any_restriction(
+    admitted: Any, workspace: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """Only the run-only pair is exempt from the agent's lists. A tool the
+    catalog does not know cannot be named by a list, so any allow or deny
+    restriction leaves it out; a profile with none keeps it."""
+    from app.core.tool_catalog import picker_names
+
+    made_up = "mcp__builtins__MadeUpTool"
+    real = watches.tool_surface
+    monkeypatch.setattr(watches, "tool_surface", lambda p: [*(real(p) or ()), made_up])
+    _, event_now, meta = make_work(admitted, ["usage.read"])
+    sid = event_now["session_id"]
+    assert picker_names("MadeUpTool") == ()
+
+    def allowed(config: dict[str, Any]) -> set:
+        return set(modes.lane_tool_access(config, "chat", proactive=meta, session_id=sid).allowed or ())
+
+    assert made_up in allowed({})
+    for config in ({"tool_selection_mode": "allow", "allowed_tools": ["*"]},
+                   {"tool_selection_mode": "allow", "allowed_tools": ["mcp__builtins__*"]},
+                   {"tool_selection_mode": "allow", "allowed_tools": ["Bash"]},
+                   {"tool_selection_mode": "disallow", "disallowed_tools": ["Bash"]},
+                   {"tool_selection_mode": "disallow", "disallowed_tools": ["mcp__other__*"]}):
+        kept = allowed(config)
+        assert made_up not in kept, config
+        assert any(name.endswith(modes.WORK_OUTCOME_TOOL) for name in kept), config
+
+
+def test_the_work_run_only_tools_are_the_ones_no_picker_can_list() -> None:
+    """Guard for the rule above: every other granted tool is in the catalog."""
+    from app.core import tool_catalog
+
+    listed = {
+        modes._work_tool_leaf(row["name"])
+        for row in [*tool_catalog.harness_tools(), *tool_catalog.app_tools()]
+    }
+    granted = {tool for tools in modes.WORK_CAPABILITY_TOOLS.values() for tool in tools}
+    assert not modes.WORK_RUN_ONLY_TOOLS & listed
+    assert granted - modes.WORK_RUN_ONLY_TOOLS <= listed
+
+
 async def test_real_option_builder_is_unchanged_for_alert_investigate_and_chat(
     admitted: Any, workspace: Path
 ) -> None:
@@ -719,6 +997,7 @@ async def test_real_option_builder_is_unchanged_for_alert_investigate_and_chat(
         assert not {"Write", "Edit"} & set(opt.aih_tool_allowlist or [])
         blocked = ha._delegated_disallowed(projected)
         assert {"Read", "Write", "Edit"} <= set(blocked)
+        assert blocked == ha._delegated_disallowed(projected, claude_lane=True)
         assert ha._delegated_tool_policy(projected, None, blocked)("Write", write)
         assert opt.cwd == str(modes.chat_uploads_dir())
 
@@ -727,6 +1006,10 @@ async def test_real_option_builder_is_unchanged_for_alert_investigate_and_chat(
     assert set(opt.aih_tool_allowlist) <= set(modes.PROACTIVE_TOOL_SURFACE)
     assert {"Read", "Write", "Edit", "Task"} <= set(projected.disallowed_tools)
     assert not ha._work_run(projected)
+    # The delegated deny list keeps both web tools for alert runs, as before,
+    # on the claude lane and on Antigravity.
+    for claude_lane in (True, False):
+        assert _WEB <= set(ha._delegated_disallowed(projected, claude_lane=claude_lane))
 
     # Investigate run, in its watch-<event id> chat.
     sid = modes.WATCH_SESSION_PREFIX + event["id"]

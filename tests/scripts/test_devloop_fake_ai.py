@@ -90,3 +90,24 @@ async def test_fluid_pauses_on_the_fake_refusal_and_continues_on_the_approved_mo
     finally:
         watcher.cancel()
         await loop.aclose()
+
+
+def test_a_step_cost_is_reported_as_chat_completions_usage_cost(tmp_path: Path) -> None:
+    """``cost_usd`` reaches the stream as ``usage.cost``, the provider-reported
+    cost the app books (so a dev run can reach a spending cap)."""
+    scenarios = tmp_path / "scenarios"
+    scenarios.mkdir()
+    (scenarios / "default.json").write_text(json.dumps({"steps": [{"text": "hi"}]}))
+    (scenarios / "priced.json").write_text(json.dumps({"steps": [{"text": "hi",
+                                                                  "cost_usd": 0.25}]}))
+    with FakeAI(scenarios, log_path=tmp_path / "requests.jsonl") as server:
+        def usage(prompt: str) -> dict:
+            response = httpx.post(server.url + "/v1/chat/completions", json={
+                "model": "fake-ai", "stream": True,
+                "messages": [{"role": "user", "content": prompt}]})
+            chunks = [json.loads(line[6:]) for line in response.text.splitlines()
+                      if line.startswith("data: {")]
+            return next(c["usage"] for c in chunks if c.get("usage"))
+
+        assert usage("[script:priced] go")["cost"] == 0.25
+        assert "cost" not in usage("plain")

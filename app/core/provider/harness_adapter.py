@@ -851,7 +851,7 @@ class HarnessAdapter:
             # Resolving the CLI stats PATH entries on disk. A missing CLI
             # raises ClaudeCliMissingError here, before any engine is built.
             claude_cmd = await run_sync(_resolve_claude_cmd)
-            delegated_blocked = _delegated_disallowed(options, self._registry)
+            delegated_blocked = _delegated_disallowed(options, self._registry, claude_lane=True)
             _install_bridge_tool_filter(options)
             from app.core.usage_limits import claude_mod_usage_sink
             from app.core import claude_cli_models
@@ -6533,6 +6533,8 @@ class HarnessAdapter:
             registry = ToolRegistry(**_registry_bound_kwargs())
             for spec, handler in web.SPECS:
                 registry.register_builtin(spec, handler)
+            if _work_run(options):
+                _register_work_run_tools(registry, options, native=native)
             return install_proactive_registry_guard(
                 registry, proactive, options.extra.get("app_session_id"),
             )
@@ -7520,8 +7522,32 @@ def _native_provider(name: Any) -> bool:
     return bool(name) and name not in {DelegatedLoop.provider, "acp", _ANTIGRAVITY_KIND}
 
 
-def _delegated_disallowed(options: SessionOptions, registry: Any = None) -> list:
+#: The CLI's own web tools, which a background (proactive) run never uses: it
+#: gets the app's bounded, SSRF-guarded readers of the same names over the bridge.
+_PROACTIVE_CLI_WEB_TOOLS = frozenset({"WebFetch", "WebSearch"})
+
+
+def _work_granted(options: SessionOptions) -> frozenset:
+    """The tools a work run's ceiling grants; empty for any other session."""
+    if not _work_run(options):
+        return frozenset()
+    from app.core.session_modes import work_run_ceiling
+
+    proactive = options.extra.get("assistant_proactive") or {}
+    try:
+        return work_run_ceiling(proactive.get("capabilities"), proactive.get("scratch_dir")).tools
+    except (ValueError, TypeError):
+        return frozenset()
+
+
+def _delegated_disallowed(options: SessionOptions, registry: Any = None, *,
+                          claude_lane: bool = False) -> list:
     """``--disallowed-tools`` for the delegated (claude CLI) leg.
+
+    ``claude_lane``: True only from the claude CLI connect. It lets a work run
+    keep the bridged web readers its duty grants (see the proactive source
+    below); every other caller, the Antigravity connect included, gets the
+    bare web names denied for every background run, as before #2261.
 
     Five sources, unioned:
 
@@ -7570,7 +7596,16 @@ def _delegated_disallowed(options: SessionOptions, registry: Any = None) -> list
         from app.core.session_modes import proactive_denied_tools
         banned.update(proactive_denied_tools(options.extra["assistant_proactive"]))
         # Use our bounded/SSRF-guarded web readers, not arbitrary CLI copies.
-        banned.update({"WebFetch", "WebSearch"})
+        # The bridge serves those readers under the same bare names and judges
+        # them by this list. On the claude lane a work run leaves off the ones
+        # its duty grants, and PreToolUse refuses the CLI's own copy by name
+        # instead (``_delegated_tool_policy``). Never on the ACP lane: there
+        # the loop maps an agent's call to a bridged tool by the bare name in
+        # its title or _meta (``AcpLoop._bridged_name``), so the agent's own
+        # web tool would pass as the app's reader. A duty's web capability is
+        # not available on that lane yet (fails closed).
+        granted = _work_granted(options) if claude_lane else frozenset()
+        banned.update(_PROACTIVE_CLI_WEB_TOOLS - granted)
     if _chat_file_lane(options):
         # Withholding auto-approval is insufficient: the CLI also auto-approves
         # cwd reads. Only our bundled, handle-confined attachment reader is safe.
@@ -7798,6 +7833,11 @@ def _delegated_tool_policy(
         )
         if denial:
             return denial
+        if (options.extra.get("assistant_proactive") is not None
+                and name in _PROACTIVE_CLI_WEB_TOOLS):
+            # The CLI's own copy (the app's reader is mcp__fluid_bundled__<name>).
+            return (f"Background runs use the app's own {name} "
+                    f"({_BUNDLED_CLI_PREFIX}{name}), not this one.")
         shell_cwd = cwd if isinstance(cwd, str) and os.path.isabs(cwd) else session_cwd
         denial = tool_denial(options.extra.get("app_session_id"), name, tool_input, shell_cwd)
         if denial:
@@ -7933,6 +7973,37 @@ def _work_run(options: Optional[SessionOptions]) -> bool:
         return False
     from app.core.session_modes import is_work_run
     return is_work_run(proactive)
+
+
+def _register_work_run_tools(registry: ToolRegistry, options: SessionOptions, *,
+                             native: bool) -> None:
+    """A duty run's tools beyond the web pair (#2261): what its ceiling grants.
+
+    Native legs get fluid's own Read, Write and Edit (the delegated CLI has
+    its own, behind the same per-call check in its PreToolUse hook). Both legs
+    get the run's app server, which ``create_builtin_tools_server(work_run=)``
+    already narrowed to the ceiling's tools and the run's outcome tool. The
+    caller installs the dispatch fence over all of it, so a tool registered
+    here still runs only when the ceiling allows that exact call.
+    """
+    from app.core.session_modes import WORK_FILE_TOOLS, work_run_ceiling
+    from app.core.provider.fluid_tool_bridge import register_recorded_sdk_servers
+
+    proactive = options.extra.get("assistant_proactive") or {}
+    try:
+        granted = work_run_ceiling(proactive.get("capabilities"),
+                                   proactive.get("scratch_dir")).tools
+    except (ValueError, TypeError):
+        return  # The fence refuses every call of a run it cannot vouch for.
+    if native and granted & WORK_FILE_TOOLS:
+        from fluid.tools.builtins import edit, read, write
+
+        for module in (read, write, edit):
+            if module.SPEC.name in granted:
+                registry.register_builtin(module.SPEC, module.handler)
+    servers = options.mcp_servers if isinstance(options.mcp_servers, dict) else {}
+    if servers.get("builtins") is not None:
+        register_recorded_sdk_servers(registry, {"builtins": servers["builtins"]})
 
 
 class _AssistantPermissionEngine(PermissionEngine):

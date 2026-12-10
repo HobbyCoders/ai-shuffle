@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import uuid
 from datetime import datetime, timedelta
 from typing import Any
@@ -72,6 +73,13 @@ def create_schema(cursor: Any) -> None:
     from app.db.agent_duties import create_schema as duties_schema
 
     duties_schema(cursor)
+    # How a work run ended, one row per event (#2261). The run writes `post`
+    # or `nothing` through its DutyOutcome tool; the engine writes `stopped`
+    # (with the reason) when it interrupts the run. The first row wins.
+    cursor.execute("""CREATE TABLE IF NOT EXISTS work_outcomes (
+        event_id TEXT PRIMARY KEY REFERENCES watch_events(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL, text TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )""")
 
 
 def create_work_sessions_schema(cursor: Any) -> None:
@@ -554,13 +562,120 @@ def update_event(eid: str, **values: Any) -> None:
         )
 
 
-def reserve(wid: str, eid: str, reserve_usd: float, *, max_per_hour: int = 20) -> bool:
-    """Serialize budget/flood admission on the watch row, including in-flight cost."""
+#: How long an admitted alert or investigation may take before its tools stop.
+ADMISSION_SECONDS = 180
+
+
+class AgentCapReached(Exception):
+    """The agent's daily cap leaves no room for this run; the event stays pending."""
+
+    def __init__(self, spent: float, cap: float) -> None:
+        super().__init__(f"Agent daily cap reached ({spent:.2f} of {cap:.2f})")
+        self.spent, self.cap = spent, cap
+
+
+#: Float noise allowed at a money cap: summing $0.10 + $0.20 + $0.20 must not
+#: pass a $0.50 cap. Far below a cent, so it never admits real spend.
+MONEY_TOLERANCE_USD = 1e-9
+
+
+def over_cap(spent: float, adding: float, cap: float) -> bool:
+    """Whether ``spent`` plus ``adding`` passes ``cap``. Every money cap in
+    this store (a duty's daily budget, its agent's daily cap) is checked by
+    this one comparison. Amounts that sum to the cap in cents fit: binary
+    floats put 0.1 + 0.2 + 0.3 just above 0.6, which the tolerance absorbs."""
+    return math.fsum([float(spent), float(adding)]) > float(cap) + MONEY_TOLERANCE_USD
+
+
+def _agent_lock(c: Any, agent_id: str) -> None:
+    """Serialize every reservation against one agent's daily cap (#2261)."""
+    key = int(hashlib.sha256(("agent-cap:" + agent_id).encode()).hexdigest()[:15], 16)
+    c.execute("SELECT pg_advisory_xact_lock(%s)", (key,))
+
+
+def _agent_spent(c: Any, agent_id: str, since: datetime, exclude: str | None = None) -> float:
+    """What the agent's work runs used since ``since``: settled cost, or the
+    reservation (the run's own cap) while a run is admitted or running.
+
+    A run in flight counts whatever day it was admitted: it is still spending.
+    """
+    c.execute(
+        "SELECT e.id,e.status,e.cost_usd,e.reserved_usd FROM watch_events e"
+        " JOIN agent_duties d ON d.watch_id=e.watch_id WHERE d.agent_id=%s"
+        " AND (e.status IN ('admitted','running')"
+        " OR (e.status='delivered' AND COALESCE(e.admitted_at,e.created_at)>=%s))",
+        (agent_id, since),
+    )
+    return math.fsum(
+        float(r["cost_usd"] if r["cost_usd"] is not None else r["reserved_usd"])
+        for r in c.fetchall() if r["id"] != exclude
+    )
+
+
+def agent_spent(agent_id: str, since: datetime) -> float:
+    """The agent's background spend since ``since`` (its day start), in USD.
+
+    The one count the agent's daily cap is checked against (``reserve``):
+    every work run of every duty the agent owns, in flight at its reserved
+    cap, settled at its booked cost. Turns the owner types are not in it.
+    """
+    with get_db() as conn:
+        return _agent_spent(conn.cursor(), agent_id, since)
+
+
+def agent_held(agent_id: str) -> int:
+    """Events of the agent's active duties waiting to run (held by its daily cap)."""
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute(
+            "SELECT COUNT(*) AS n FROM watch_events e JOIN agent_duties d ON d.watch_id=e.watch_id"
+            " JOIN watches w ON w.id=e.watch_id WHERE d.agent_id=%s AND e.status='pending'"
+            " AND w.status='active'",
+            (agent_id,),
+        )
+        return int((c.fetchone() or {}).get("n") or 0)
+
+
+def agent_cap_held(agent_id: str, cap: float, since: datetime) -> int:
+    """Pending events of the agent's active duties that ``reserve`` would
+    refuse now for the daily cap: the same spend (``_agent_spent``) and the
+    same comparison (``over_cap``) against each duty's per-run cap."""
+    with get_db() as conn:
+        c = conn.cursor()
+        spent = _agent_spent(c, agent_id, since)
+        c.execute(
+            "SELECT d.per_run_cap_usd FROM watch_events e JOIN agent_duties d ON d.watch_id=e.watch_id"
+            " JOIN watches w ON w.id=e.watch_id WHERE d.agent_id=%s AND e.status='pending'"
+            " AND w.status='active'",
+            (agent_id,),
+        )
+        return sum(1 for r in c.fetchall() if over_cap(spent, float(r["per_run_cap_usd"]), cap))
+
+
+def reserve(
+    wid: str, eid: str, reserve_usd: float, *, max_per_hour: int = 20,
+    deadline_seconds: int = ADMISSION_SECONDS,
+    agent: tuple[str, float, datetime] | None = None,
+) -> bool:
+    """Serialize budget/flood admission on the watch row, including in-flight cost.
+
+    ``agent``: ``(agent_id, daily cap, day start)`` for a duty's work run. The
+    agent's spend across all its duties is read under one lock per agent, so
+    two duties admitted at the same moment cannot both pass the cap. Over the
+    cap raises :class:`AgentCapReached`, writes nothing, and leaves the event
+    pending and the duty active.
+    """
     with get_db() as conn:
         c = conn.cursor()
         c.execute("UPDATE watches SET revision=revision+1 WHERE id=%s AND status='active'", (wid,))
         if not c.rowcount:
             return False
+        if agent is not None:
+            agent_id, cap, since = agent
+            _agent_lock(c, agent_id)
+            spent = _agent_spent(c, agent_id, since, exclude=eid)
+            if over_cap(spent, reserve_usd, cap):
+                raise AgentCapReached(spent, cap)
         c.execute("SELECT * FROM watches WHERE id=%s", (wid,))
         watch = parse(c.fetchone())
         c.execute("SELECT status FROM watch_events WHERE id=%s AND watch_id=%s", (eid, wid))
@@ -574,7 +689,7 @@ def reserve(wid: str, eid: str, reserve_usd: float, *, max_per_hour: int = 20) -
         )
         rows = [parse(r) for r in c.fetchall()]
         stamp = now()
-        spent = sum(
+        spent = math.fsum(
             float(r["cost_usd"] if r["cost_usd"] is not None else r["reserved_usd"])
             for r in rows
             if r["status"] != "delivered"
@@ -588,7 +703,7 @@ def reserve(wid: str, eid: str, reserve_usd: float, *, max_per_hour: int = 20) -
             reason = "End date reached"
         elif count >= max_per_hour:
             reason = "Event flood: hourly firing limit reached"
-        elif spent + reserve_usd > watch["daily_budget_usd"]:
+        elif over_cap(spent, reserve_usd, watch["daily_budget_usd"]):
             reason = "Daily budget reached (including reserved in-flight cost)"
         if reason:
             c.execute("UPDATE watches SET status='paused',reason=%s WHERE id=%s", (reason, wid))
@@ -597,7 +712,7 @@ def reserve(wid: str, eid: str, reserve_usd: float, *, max_per_hour: int = 20) -
             "UPDATE watch_events SET"
             " status='admitted',reserved_usd=%s,deadline_at=%s,admitted_at=%s WHERE id=%s AND"
             " watch_id=%s AND status='pending'",
-            (reserve_usd, stamp + timedelta(seconds=180), stamp, eid, wid),
+            (reserve_usd, stamp + timedelta(seconds=deadline_seconds), stamp, eid, wid),
         )
         if not c.rowcount:
             return False
@@ -605,17 +720,31 @@ def reserve(wid: str, eid: str, reserve_usd: float, *, max_per_hour: int = 20) -
         return True
 
 
-def renew_admission(eid: str, token: str) -> dict[str, Any] | None:
-    """Renew only a provably undispatched event, retaining its command and reservation."""
+def renew_admission(
+    eid: str, token: str, deadline_seconds: int = ADMISSION_SECONDS,
+    agent: tuple[str, float, datetime] | None = None,
+) -> dict[str, Any] | None:
+    """Renew only a provably undispatched event, retaining its command and reservation.
+
+    ``agent``: ``(agent_id, daily cap, day start)`` for a duty's work run, as
+    for ``reserve``. The renewal is a new admission for the agent's cap: it is
+    checked again under the agent's lock and ``admitted_at`` moves to now, so
+    the run counts on the day it really runs. Over the cap, the event goes
+    back to pending (its reservation freed, held like any other event) and
+    :class:`AgentCapReached` is raised.
+    """
+    refused = None
     with get_db() as conn:
         c = conn.cursor()
         c.execute("SELECT watch_id FROM watch_events WHERE id=%s", (eid,))
         identity = c.fetchone()
         if not identity:
             return None
-        # Match reserve's lock order: watch before event.
+        # Match reserve's lock order: watch, then the agent, then the event.
         c.execute("SELECT * FROM watches WHERE id=%s FOR UPDATE", (identity["watch_id"],))
         watch = parse(c.fetchone())
+        if agent is not None:
+            _agent_lock(c, agent[0])
         c.execute("SELECT * FROM watch_events WHERE id=%s FOR UPDATE", (eid,))
         event = parse(c.fetchone())
         if (
@@ -647,7 +776,7 @@ def renew_admission(eid: str, token: str) -> dict[str, Any] | None:
             (watch["id"], eid),
         )
         rows = [parse(row) for row in c.fetchall()]
-        spent = sum(
+        spent = math.fsum(
             float(row["cost_usd"] if row["cost_usd"] is not None else row["reserved_usd"])
             for row in rows
             if row["status"] != "delivered"
@@ -655,7 +784,7 @@ def renew_admission(eid: str, token: str) -> dict[str, Any] | None:
         )
         if watch.get("ends_at") and at(watch["ends_at"]) <= stamp:
             reason = "End date reached"
-        elif spent + event["reserved_usd"] > watch["daily_budget_usd"]:
+        elif over_cap(spent, event["reserved_usd"], watch["daily_budget_usd"]):
             reason = "Daily budget reached (including reserved in-flight cost)"
         else:
             reason = None
@@ -664,12 +793,47 @@ def renew_admission(eid: str, token: str) -> dict[str, Any] | None:
                 "UPDATE watches SET status='paused',reason=%s WHERE id=%s", (reason, watch["id"])
             )
             return None
+        if agent is not None:
+            agent_id, cap, since = agent
+            used = _agent_spent(c, agent_id, since, exclude=eid)
+            if over_cap(used, event["reserved_usd"], cap):
+                # Committed, then raised: freeing the reservation is the point.
+                c.execute(
+                    "UPDATE watch_events SET status='pending' WHERE id=%s AND status='admitted'",
+                    (eid,),
+                )
+                refused = AgentCapReached(used, cap)
+        if refused is None:
+            c.execute(
+                "UPDATE watch_events SET deadline_at=%s"
+                + (",admitted_at=%s" if agent is not None else "") + " WHERE id=%s",
+                (stamp + timedelta(seconds=deadline_seconds),
+                 *((stamp,) if agent is not None else ()), eid),
+            )
+            c.execute("SELECT * FROM watch_events WHERE id=%s", (eid,))
+            renewed = parse(c.fetchone())
+    if refused is not None:
+        raise refused
+    return renewed
+
+
+def release_admission(eid: str, status: str) -> bool:
+    """Give back an undispatched admitted event's reservation (#2261).
+
+    ``status`` is ``pending`` (it waits, and is admitted again through
+    ``reserve`` with every cap rechecked) or ``cancelled`` (its duty can no
+    longer run it). Only an admitted event with no turn is touched.
+    """
+    if status not in ("pending", "cancelled"):
+        raise ValueError(f"Cannot release an admission to {status}")
+    with get_db() as conn:
+        c = conn.cursor()
         c.execute(
-            "UPDATE watch_events SET deadline_at=%s WHERE id=%s",
-            (stamp + timedelta(seconds=180), eid),
+            "UPDATE watch_events SET status=%s WHERE id=%s AND status='admitted'"
+            " AND turn_id IS NULL",
+            (status, eid),
         )
-        c.execute("SELECT * FROM watch_events WHERE id=%s", (eid,))
-        return parse(c.fetchone())
+        return bool(c.rowcount)
 
 
 def settle(eid: str, cost: float) -> None:
@@ -738,3 +902,100 @@ def failure(wid: str, message: str) -> None:
             " status='active'",
             ("Repeated source/delivery failures: " + str(message)[:400], wid),
         )
+
+
+def finish_work(eid: str, cost: float, failed: str | None, *, counted: bool = True) -> bool:
+    """Settle work run ``eid`` at ``cost`` and count how it ended, once.
+
+    In one transaction: the event becomes ``delivered`` with its cost (which
+    frees the rest of its reservation for the duty's budget and the agent's
+    cap), and the duty's failure count goes up when ``failed`` (pausing it at
+    three in a row, as ``failure`` does) or back to zero when the run finished.
+    ``counted=False`` (the owner paused, stopped or replaced the duty) settles
+    the cost and leaves the failure count alone. A second call for the same
+    event changes nothing. Returns True when this call paused the duty.
+    """
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute(
+            "UPDATE watch_events SET status='delivered',cost_usd=%s,lease_until=NULL,"
+            "lease_owner=NULL WHERE id=%s AND status <> 'delivered' RETURNING watch_id",
+            (cost, eid),
+        )
+        row = c.fetchone()
+        if not row:
+            return False
+        wid = row["watch_id"]
+        c.execute("UPDATE watches SET cost_usd=cost_usd+%s WHERE id=%s", (cost, wid))
+        if not counted:
+            return False
+        if not failed:
+            c.execute(
+                "UPDATE watches SET failures=0,reason=NULL WHERE id=%s AND failures>0"
+                " AND status='active'",
+                (wid,),
+            )
+            return False
+        c.execute(
+            "UPDATE watches SET failures=failures+1,reason=%s WHERE id=%s",
+            (("A run did not finish: " + failed)[:500], wid),
+        )
+        c.execute(
+            "UPDATE watches SET status='paused',reason=%s,revision=revision+1 WHERE id=%s"
+            " AND failures>=3 AND status='active'",
+            (("Three runs in a row did not finish: " + failed)[:500], wid),
+        )
+        return bool(c.rowcount)
+
+
+OUTCOME_POST = "post"
+OUTCOME_NOTHING = "nothing"
+OUTCOME_STOPPED = "stopped"
+#: Stopped because the owner paused, stopped or replaced the duty: no post,
+#: not a failure.
+OUTCOME_CANCELLED = "cancelled"
+
+
+def record_outcome(eid: str, kind: str, text: str | None = None) -> dict[str, Any]:
+    """Record how work run ``eid`` ended; the first record wins. Returns the kept row."""
+    if kind not in (OUTCOME_POST, OUTCOME_NOTHING, OUTCOME_STOPPED, OUTCOME_CANCELLED):
+        raise ValueError("Unknown work outcome")
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute(
+            "INSERT INTO work_outcomes (event_id,kind,text) VALUES (%s,%s,%s)"
+            " ON CONFLICT(event_id) DO NOTHING",
+            (eid, kind, text),
+        )
+        c.execute("SELECT * FROM work_outcomes WHERE event_id=%s", (eid,))
+        return row_to_dict(c.fetchone())
+
+
+def outcome(eid: str) -> dict[str, Any] | None:
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT * FROM work_outcomes WHERE event_id=%s", (eid,))
+        return row_to_dict(c.fetchone())
+
+
+def live_work_runs() -> list[dict[str, Any]]:
+    """Every work run whose turn is still live on this worker, found from its
+    session's local marker so a run outlives nothing: its event, watch and
+    duty columns are NULL when those rows are gone."""
+    from app.db.turns import TERMINAL_STATES
+
+    done = ", ".join(["%s"] * len(TERMINAL_STATES))
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute(
+            "SELECT ws.session_id, ws.watch_id, ws.event_id, t.id AS turn_id,"
+            " t.state AS turn_state, e.id AS event_row, w.id AS watch_row, d.per_run_cap_usd"
+            " FROM work_sessions ws JOIN turns t ON t.session_id=ws.session_id"
+            " AND t.command_id=ws.event_id"
+            " LEFT JOIN watch_events e ON e.id=ws.event_id AND e.watch_id=ws.watch_id"
+            " LEFT JOIN watches w ON w.id=ws.watch_id"
+            " LEFT JOIN agent_duties d ON d.watch_id=ws.watch_id"
+            f" WHERE t.state NOT IN ({done})",
+            tuple(TERMINAL_STATES),
+        )
+        return [dict(row) for row in c.fetchall()]

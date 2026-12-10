@@ -15,6 +15,7 @@ import pytest
 from app.core import github_read
 from app.core.session_modes import (
     WORK_CAPABILITY_TOOLS,
+    WORK_OUTCOME_TOOL,
     work_run_ceiling,
 )
 
@@ -46,11 +47,15 @@ def test_each_capability_grants_exactly_its_tools(scratch: Path) -> None:
     assert set(WORK_CAPABILITY_TOOLS) == set(expected)
     for capability, tools in expected.items():
         ceiling = work_run_ceiling([capability], scratch)
+        # Every run also has the one tool it reports its outcome with.
+        tools = tools | {WORK_OUTCOME_TOOL}
         assert ceiling.tools == tools, capability
         assert set(ceiling.surface) == tools | {f"mcp__builtins__{t}" for t in tools}
         assert not set(ceiling.denied) & tools
     empty = work_run_ceiling([], scratch)
-    assert empty.tools == frozenset() and empty.surface == ()
+    # A duty granted nothing can still only report its outcome.
+    assert empty.tools == {WORK_OUTCOME_TOOL}
+    assert set(empty.surface) == {WORK_OUTCOME_TOOL, f"mcp__builtins__{WORK_OUTCOME_TOOL}"}
 
 
 @pytest.mark.parametrize(
@@ -98,6 +103,8 @@ def test_nothing_grants_shell_delegation_orchestration_vault_cron_or_third_party
         "mcp__evil__read", "mcp__gmail__send", "mcp__browser__browser_eval",
         "slack_invoke", "discord_invoke", "mcp__builtins__telegram_invoke",
         "MultiEdit", "NotebookEdit", "LSP", "ToolSearch", "Skill", "FutureCLIWrite",
+        # The owner agent's settings: only a message the owner types changes them.
+        "AgentSettings", "mcp__builtins__AgentSettings",
     ):
         assert ceiling.check(name, {}), name
     for name in ("Bash", "Task", "StartSession", "NotifyDevices", "CronCreate", "CreateWatch"):

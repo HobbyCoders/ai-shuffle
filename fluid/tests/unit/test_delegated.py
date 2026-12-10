@@ -1161,6 +1161,18 @@ async def test_bundled_child_subprocess_speaks_mcp(transport, tmp_path, monkeypa
                 assert _declared(called, "isError", "is_error") is False
 
 
+def test_bundled_server_config_keeps_only_absolute_import_paths(tmp_path, monkeypatch) -> None:
+    """An empty or relative PYTHONPATH entry resolves against the bridge's
+    working directory, which a background work run can write to (#2261)."""
+    from fluid.tools.mcp.bundled_server import bundled_server_config
+
+    absolute = str(tmp_path / "worker-site")
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(["", "planted", absolute, "./x", ""]))
+    entries = bundled_server_config("tcp:127.0.0.1:1")["env"]["PYTHONPATH"].split(os.pathsep)
+    assert all(entry and os.path.isabs(entry) for entry in entries)
+    assert entries[1:] == [absolute]
+
+
 async def test_delegated_start_bundled_server_uses_available_transport(tmp_path) -> None:
     """The loop picks a transport for the platform and writes the *resolved*
     address into the config it hands the CLI."""

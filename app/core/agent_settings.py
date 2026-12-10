@@ -168,6 +168,7 @@ def settings_view(agent: dict[str, Any]) -> dict[str, Any]:
 def spend_report(agent: dict[str, Any], now: datetime | None = None) -> dict[str, Any]:
     """Today's background spend by duty against the daily cap (read-only)."""
     from app.core.agent_state import agent_watches, spend_today
+    from app.core.duty_runs import daily_cap
     from app.core.spending_limits import day_window
 
     _day, start, resets, zone = day_window(now)
@@ -176,10 +177,10 @@ def spend_report(agent: dict[str, Any], now: datetime | None = None) -> dict[str
     spent = spend_today([row["id"] for row in duties], now)
     by_duty = [{"watch_id": row["id"], "duty": row.get("description"), "status": row.get("status"),
                 "spent_usd": round(spent[row["id"]], 4)} for row in duties]
-    total = sum(spent.values())
+    total = math.fsum(spent.values())
     return {
         "total_usd": round(total, 4),
-        "daily_cap_usd": float(agent.get("daily_cap_usd") or 0.0),
+        "daily_cap_usd": daily_cap(agent),
         "by_duty": by_duty,
         "resets_at": resets.isoformat() if isinstance(resets, datetime) else resets,
         "time_zone": zone,

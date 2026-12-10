@@ -229,6 +229,24 @@ def _caller(session_id, *, allow_settled=False):
     return row
 
 
+def _list_caller(session_id):
+    """The caller of a read-only listing (ListSessions).
+
+    A duty's background run (#2261) sits in a hidden session, which is not a
+    top-level chat, but its ``sessions.read`` capability lets it list the
+    owner's chats. Only its local work-session marker and an open row prove
+    that; its ceiling refuses every other orchestration tool. Everyone else
+    goes through :func:`_caller`.
+    """
+    from app.db import sessions
+    from app.db.watches import work_session_marker
+    row = sessions.get_session(session_id) if session_id else None
+    if (row and row.get("hidden") and row.get("is_active") and not row.get("api_user_id")
+            and not row.get("parent_session_id") and work_session_marker(session_id)):
+        return row
+    return _caller(session_id, allow_settled=True)
+
+
 def _target(caller, session_id, *, allow_stopped=False, owner=None):
     """``owner``: whose chat the receiver must be, when the caller is a chat on
     another worker (its ``_owner()`` cannot be read here)."""
@@ -281,7 +299,7 @@ def recheck_message_scope(payload, receiver_id):
 def list_sessions(session_id, data):
     from app.db import sessions
     from app.core.task_registry import task_registry
-    caller = _caller(session_id, allow_settled=True)
+    caller = _list_caller(session_id)
     scope = data.get("scope", "project")
     state = data.get("state", "active")
     if state == "archived":
@@ -385,7 +403,7 @@ def _peer_worker(device, session_id):
 def _peer_workers(session_id):
     """The other workers ListSessions asks, or [] (not networked, not an owner chat)."""
     from app.network import engine, runners
-    caller = _caller(session_id, allow_settled=True)
+    caller = _list_caller(session_id)
     if engine.context() is None or _owner(caller) != _OWNER_CHAT:
         return []
     return runners.other_workers()
@@ -428,7 +446,7 @@ def _mirrored_peers(session_id, data, answers):
     """
     from app.db import sessions
     from app.network import control
-    caller = _caller(session_id, allow_settled=True)
+    caller = _list_caller(session_id)
     scope = data.get("scope", "project")
     out = []
     for worker, entries in answers:
