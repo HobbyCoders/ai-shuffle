@@ -1855,10 +1855,10 @@ def build_options_from_profile(
     # binding row, and both legs must agree on the lane.)
     access = lane_tool_access(config, session_mode, owner_session=owner_coordinator,
                               proactive=assistant_proactive, session_id=session_id)
-    if agent_conversation:
-        from app.core.agent_settings import widen_access
+    from app.core.agent_settings import watch_turn_in_conversation, widen_access
 
-        access = widen_access(access, config, agent_conversation=True)
+    if agent_conversation or watch_turn_in_conversation(session_id, assistant_proactive, False):
+        access = widen_access(access, config, agent_conversation=True, proactive=assistant_proactive)
     allowed_tools = list(access.allowed or [])
     disallowed_tools = list(access.disallowed or [])
 
@@ -1931,9 +1931,15 @@ def build_options_from_profile(
     # harness-level tools that the CLI ships natively; the app provides its own
     # implementations bridged to AI Shuffle infrastructure.
     from app.mcp.builtin_tools import get_builtin_tool_names
+    # AgentSettings only where it is registered: the agent's conversation, on
+    # a turn the owner typed (#2261).
+    from app.core.agent_settings import TOOL_NAMES as _agent_settings_names
+    _agent_settings_listed = agent_conversation and assistant_proactive is None
     mcp_allowed_tools.extend(
         _drop_orphan_task_managers(
-            get_builtin_tool_names(), access.allowed, access.disallowed
+            [n for n in get_builtin_tool_names()
+             if _agent_settings_listed or n not in _agent_settings_names],
+            access.allowed, access.disallowed,
         )
     )
 
@@ -2158,6 +2164,7 @@ def build_options_from_profile(
             project_id=project.get("id") if project else None,
             is_admin=not api_user_id,
             owner_session=owner_session,
+            agent_settings=assistant_proactive is None,
             model=model_to_use,
             provider_id=provider_id,
             # This server may outlive newer, equivalent MCP instances on reuse.

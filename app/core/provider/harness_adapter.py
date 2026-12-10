@@ -2081,6 +2081,7 @@ class HarnessAdapter:
             self._memory_put_back = None
             self._working_record_held = None
             self._agent_state_held = None
+            self._agent_state_pending = None
             self._scratch_held = None
             self._scratch_put_back = None
             self._scratch_pending = None
@@ -3060,8 +3061,10 @@ class HarnessAdapter:
             # Any compaction may summarise the record's user message away; the
             # next turn sends it again (#680).
             self._working_record_held = None
-            # The agent's state goes the same way (#2261).
+            # The agent's state goes the same way (#2261), pending one included:
+            # a note folded before any output must not be credited after it.
             self._agent_state_held = None
+            self._agent_state_pending = None
             # Pending user text may have been folded before any output. It
             # cannot credit scratch after this boundary; only the hook can.
             self._scratch_held = None

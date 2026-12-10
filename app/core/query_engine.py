@@ -2043,9 +2043,13 @@ async def _stream_to_websocket_turn(
         coordinator = lane == "chat" and is_owner_session(session)
         # The owner agent's own conversation adds AgentSettings (#2261),
         # exactly as build_options_from_profile does.
-        from app.core.agent_settings import owner_agent_lane
+        # A watch's turn there never gets it, on any lane (widen_access).
+        from app.core.agent_settings import owner_agent_lane, watch_turn_in_conversation
 
-        return lane, coordinator, owner_agent_lane(session_id, lane, coordinator)
+        owner_lane = owner_agent_lane(session_id, lane, coordinator)
+        watch_turn = watch_turn_in_conversation(
+            session_id, (overrides or {}).get("_assistant_proactive"), owner_lane)
+        return lane, coordinator, owner_lane or watch_turn
 
     session_mode, owner_coordinator, agent_conversation = await async_database.run_sync(_lane_blocking)
     # The owner's no-project chat got its full tools from who sent this turn
@@ -2062,10 +2066,11 @@ async def _stream_to_websocket_turn(
     def _lane_access():
         access = lane_tool_access(config, session_mode, owner_session=owner_coordinator,
                                   proactive=assistant_proactive, session_id=session_id)
-        if agent_conversation and not is_work_run(assistant_proactive):
+        if agent_conversation:
             from app.core.agent_settings import widen_access
 
-            access = widen_access(access, config, agent_conversation=True)
+            access = widen_access(access, config, agent_conversation=True,
+                                  proactive=assistant_proactive)
         return access
 
     # Only a work turn's lane reads the durable rows: that one goes off the

@@ -145,7 +145,10 @@ def _events(watch_ids: list[str], since: datetime) -> list[dict[str, Any]]:
         c.execute(
             "SELECT watch_id,status,cost_usd,reserved_usd,admitted_at,created_at FROM watch_events "
             f"WHERE watch_id IN ({marks}) AND (status IN ('admitted','running') OR "
-            "(status='delivered' AND admitted_at >= %s)) ORDER BY admitted_at,id",
+            # An event admitted before admitted_at existed counts from its
+            # creation, as _spent and the budget reservation read it.
+            "(status='delivered' AND COALESCE(admitted_at,created_at) >= %s)) "
+            "ORDER BY COALESCE(admitted_at,created_at),id",
             (*watch_ids, since),
         )
         return [row_to_dict(row) for row in c.fetchall()]

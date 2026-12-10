@@ -91,11 +91,13 @@ def add_alert(agent: dict[str, Any], description: str = "the release page") -> s
     return store.create(**row)
 
 
-def add_spend(watch_id: str, cost: float, status: str = "delivered") -> None:
+def add_spend(watch_id: str, cost: float, status: str = "delivered", *, admitted: bool = True) -> None:
+    """``admitted=False``: an event from before ``admitted_at`` was stamped (NULL)."""
     with get_db() as conn:
         conn.cursor().execute(
             "INSERT INTO watch_events (id,watch_id,event_key,payload,status,cost_usd,reserved_usd,"
-            "admitted_at) VALUES (%s,%s,%s,'{}'::jsonb,%s,%s,%s,NOW())",
+            "admitted_at) VALUES (%s,%s,%s,'{}'::jsonb,%s,%s,%s,"
+            + ("NOW())" if admitted else "NULL)"),
             (str(uuid.uuid4()), watch_id, str(uuid.uuid4()), status,
              cost if status == "delivered" else None, cost),
         )
@@ -131,6 +133,17 @@ async def test_note_lists_duties_alerts_waiting_runs_and_spend(made: dict[str, A
     assert 'Runs in progress (1):\n- "the support inbox" running since' in text
     assert "Background spend today: $0.65 of the $5.00 daily cap" in text
     assert len(note.encode("utf-8")) <= agent_state.NOTE_BYTES
+
+
+@pytest.mark.asyncio
+async def test_an_event_without_admitted_at_counts_from_its_creation(made: dict[str, Any]) -> None:
+    """As the budget reservation reads it: an alert event delivered today with
+    no admitted_at still counts today."""
+    alert = add_alert(made)
+    add_spend(alert, 0.3, admitted=False)
+    text = body(agent_state.turn_note(made["conversation_session_id"]))
+    assert "today $0.30; active." in text  # (The cap's total counts duty runs only.)
+    assert agent_state.spend_today([alert]) == {alert: 0.3}
 
 
 @pytest.mark.asyncio
@@ -314,8 +327,11 @@ async def test_delegated_note_rides_the_turn_and_the_compaction_put_back(
         assert not sections["agent_state"].cuttable
         held = adapter._agent_state_held
         assert held
+        # A note still pending (sent, no output yet) when the compaction folds
+        # it is dropped too, never credited as held after the boundary.
+        adapter._agent_state_pending = held
         adapter._observe_memory_event(type("ContextCompaction", (), {"reason": "manual"})())
-        assert adapter._agent_state_held is None
+        assert adapter._agent_state_held is None and adapter._agent_state_pending is None
         assert not (await _run_turn(adapter, "turn 2")).is_error
     finally:
         await adapter.disconnect()

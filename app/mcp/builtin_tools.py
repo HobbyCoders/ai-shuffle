@@ -1821,9 +1821,13 @@ def create_builtin_tools_server(
     runtime_model_supplier: Callable[[], tuple[str | None, str | None]] | None = None,
     park_in_prompt: bool | None = None,
     owner_session: bool | None = None,
+    agent_settings: bool = True,
 ) -> Optional[Any]:
     """
     Build the ``mcp__builtins__*`` MCP server for a session.
+
+    ``agent_settings=False`` (a turn a watch started) leaves out the owner
+    agent's ``AgentSettings`` even in its own conversation (#2261).
 
     Args:
         session_id: The current AI Shuffle session (used by ScheduleWakeup to
@@ -1872,7 +1876,7 @@ def create_builtin_tools_server(
 
     all_tools.extend(watch_tools(session_id))
     agent_settings_tools: list = []
-    if owner_session is not False:
+    if owner_session is not False and agent_settings:
         # Only the owner agent's own conversation gets AgentSettings (#2261).
         from app.core.agent_settings import tools as _agent_settings_tools
 

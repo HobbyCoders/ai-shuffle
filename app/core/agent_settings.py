@@ -74,8 +74,27 @@ def clean_cap(value: Any) -> float:
     return cap
 
 
+def _plain_id(value: str) -> bool:
+    return 0 < len(value) <= 200 and value.isprintable() and not any(ch.isspace() for ch in value)
+
+
+def offered_natively(selection: str) -> bool:
+    """Whether a bare model id is one the model picker offers now: an alias, or
+    on a subscription a version the Claude Code CLI lists, unless the owner
+    turned it off for pickers (``model_registry.selectable_model_values``)."""
+    from app.core.model_registry import normalize_picked, selectable_model_values
+
+    offered = selectable_model_values()
+    return selection in offered or normalize_picked(selection) in offered
+
+
 def clean_model(field: str, model: Any, provider_id: Any) -> str | None:
-    """A model the owner's providers offer now (the duty check), or None to clear it."""
+    """A model the owner's providers offer now, or None to clear it.
+
+    A provider's model must be one that enabled provider lists; a bare id must
+    be one the model picker offers (:func:`offered_natively`): ``claude-`` and
+    a made-up suffix is not a model.
+    """
     from app.core.automation_service import normalize_model_choice
 
     if model is None or model == "":
@@ -84,10 +103,15 @@ def clean_model(field: str, model: Any, provider_id: Any) -> str | None:
         return None
     if not isinstance(model, str) or (provider_id is not None and not isinstance(provider_id, str)):
         raise ValueError(f"{field} must be a model id")
+    if not _plain_id(model) or (provider_id and not _plain_id(provider_id)):
+        raise ValueError(f"{field} must be a model id with no spaces or control characters")
     try:
-        selection, _provider = normalize_model_choice(model, provider_id)
+        selection, provider = normalize_model_choice(model, provider_id or None)
     except ValueError as exc:
         raise ValueError(f"{field}: {exc}") from None
+    if provider is None and not offered_natively(selection):
+        raise ValueError(f"{field}: '{selection}' is not a model this install offers; "
+                         "pick one from the model list")
     return selection
 
 
@@ -108,7 +132,10 @@ def validate(args: dict[str, Any]) -> dict[str, Any]:
             out[field] = clean_clock(field, args[field])
     for kind in ("triage", "draft"):
         model, provider = f"{kind}_model", f"{kind}_provider_id"
-        if model in args or provider in args:
+        if provider in args and model not in args:
+            # Alone it would clear the saved model: say which model goes with it.
+            raise ValueError(f"{provider} goes with {model}: name the model too")
+        if model in args:
             out[model] = clean_model(model, args.get(model), args.get(provider))
     if "daily_cap_usd" in args:
         out["daily_cap_usd"] = clean_cap(args["daily_cap_usd"])
@@ -205,9 +232,18 @@ def _join(parts: list[str]) -> str:
     return text[0].upper() + text[1:] + "."
 
 
-async def _owner_confirms_raise(session_id: str, agent: dict[str, Any], new_cap: float) -> bool:
-    """Ask the owner, on the watch confirmation's card, to raise the cap."""
+async def _owner_confirms_raise(session_id: str, agent: dict[str, Any],
+                                new_cap: float) -> tuple[bool, str | None]:
+    """Ask the owner, on the watch confirmation's card, to raise the cap.
+
+    ``(approved, waiting)``: ``waiting`` is the "not run yet" answer of a card
+    parked because the owner sent another message; it stays open, and once
+    the owner approves it the agent is told to run this exact call again,
+    which the card's one-time pass admits only while the cap is still the
+    "from" amount the owner saw (the input differs once the cap moved).
+    """
     from app.core.agent_types import PermissionResultAllow
+    from app.core.owner_confirm import NOT_RUN_YET
     from app.core.permission_handler import permission_handler
     from app.core.watches import CONFIRM_TOOL
 
@@ -235,7 +271,10 @@ async def _owner_confirms_raise(session_id: str, agent: dict[str, Any], new_cap:
         safety_check=True,
         assistant_confirm={"question": sentence, "action": sentence},
     )
-    return isinstance(decision, PermissionResultAllow)
+    if isinstance(decision, PermissionResultAllow):
+        return True, None
+    message = getattr(decision, "message", None)
+    return False, (message if message == NOT_RUN_YET else None)
 
 
 async def change(session_id: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -259,7 +298,12 @@ async def change(session_id: str, args: dict[str, Any]) -> dict[str, Any]:
         return {"confirmation": "Nothing changed: those are already the settings.",
                 "settings": settings_view(agent)}
     if raise_to is not None:
-        if not await _owner_confirms_raise(session_id, row, raise_to):
+        approved, waiting = await _owner_confirms_raise(session_id, row, raise_to)
+        if waiting:
+            if not parts:
+                raise PermissionError(waiting)
+            parts.append("the higher daily cap waits for the owner's answer on its card")
+        elif not approved:
             if not parts:
                 raise PermissionError(f"The daily cap stays at {_money(old_cap)}: the owner did not"
                                       " approve the raise")
@@ -304,7 +348,16 @@ def owner_agent_lane(session_id: str | None, lane: str, owner_coordinator: bool)
     return (owner_coordinator or lane == "code") and is_agent_conversation(session_id)
 
 
-def widen_access(access: Any, config: Any, *, agent_conversation: bool) -> Any:
+def watch_turn_in_conversation(session_id: str | None, proactive: Any, owner_lane: bool) -> bool:
+    """Whether a turn a watch started runs in the agent's conversation, on any lane.
+
+    ``owner_lane`` is :func:`owner_agent_lane`'s answer, already read. Blocking
+    (at most one read of the agent row). Never raises.
+    """
+    return proactive is not None and (owner_lane or is_agent_conversation(session_id))
+
+
+def widen_access(access: Any, config: Any, *, agent_conversation: bool, proactive: Any = None) -> Any:
     """``access`` plus ``AgentSettings`` in the agent's own conversation.
 
     The chat lane's ceiling lists the owner's tools by name; this tool exists
@@ -312,11 +365,24 @@ def widen_access(access: Any, config: Any, *, agent_conversation: bool) -> Any:
     only to an allow list (an unrestricted surface already admits it). The
     agent's own tool lists still decide: a config whose allow list leaves the
     tool out, or whose deny list covers it, keeps it out.
+
+    A turn a watch started (``proactive``: a live alert carrying untrusted
+    event data, or a work run) never gets it, on any lane and whatever its
+    grant names: it is denied outright, so only a message the owner typed can
+    change the settings. Callers pass ``agent_conversation`` for such a turn
+    whatever its lane.
     """
     from app.core.tool_access import ToolAccess, resolve_tool_access, tool_permitted
 
+    if not agent_conversation:
+        return access
+    if proactive is not None:
+        denied = list(access.disallowed or [])
+        kept = [name for name in access.allowed or [] if name not in TOOL_NAMES]
+        return ToolAccess(allowed=kept or access.allowed,
+                          disallowed=[*denied, *(name for name in TOOL_NAMES if name not in denied)])
     allowed = access.allowed
-    if not agent_conversation or not allowed:
+    if not allowed:
         return access
     own = resolve_tool_access(config)
     extra = [name for name in TOOL_NAMES if name not in allowed
