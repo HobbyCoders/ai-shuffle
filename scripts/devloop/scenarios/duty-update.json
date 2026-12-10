@@ -1,0 +1,20 @@
+{
+  "description": "An ordinary duty's work run that posts one line through DutyOutcome (#2261). Put [script:duty-update] in a duty's instruction.",
+  "steps": [
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "mcp__builtins__DutyOutcome",
+          "input": {
+            "outcome": "post",
+            "text": "Nightly build update: it passed."
+          }
+        }
+      ]
+    },
+    {
+      "text": "Done."
+    }
+  ]
+}
