@@ -6470,6 +6470,8 @@ class HarnessAdapter:
             registry = ToolRegistry(**_registry_bound_kwargs())
             for spec, handler in web.SPECS:
                 registry.register_builtin(spec, handler)
+            if _work_run(options):
+                _register_work_run_tools(registry, options, native=native)
             return install_proactive_registry_guard(
                 registry, proactive, options.extra.get("app_session_id"),
             )
@@ -7870,6 +7872,37 @@ def _work_run(options: Optional[SessionOptions]) -> bool:
         return False
     from app.core.session_modes import is_work_run
     return is_work_run(proactive)
+
+
+def _register_work_run_tools(registry: ToolRegistry, options: SessionOptions, *,
+                             native: bool) -> None:
+    """A duty run's tools beyond the web pair (#2261): what its ceiling grants.
+
+    Native legs get fluid's own Read, Write and Edit (the delegated CLI has
+    its own, behind the same per-call check in its PreToolUse hook). Both legs
+    get the run's app server, which ``create_builtin_tools_server(work_run=)``
+    already narrowed to the ceiling's tools and the run's outcome tool. The
+    caller installs the dispatch fence over all of it, so a tool registered
+    here still runs only when the ceiling allows that exact call.
+    """
+    from app.core.session_modes import WORK_FILE_TOOLS, work_run_ceiling
+    from app.core.provider.fluid_tool_bridge import register_recorded_sdk_servers
+
+    proactive = options.extra.get("assistant_proactive") or {}
+    try:
+        granted = work_run_ceiling(proactive.get("capabilities"),
+                                   proactive.get("scratch_dir")).tools
+    except (ValueError, TypeError):
+        return  # The fence refuses every call of a run it cannot vouch for.
+    if native and granted & WORK_FILE_TOOLS:
+        from fluid.tools.builtins import edit, read, write
+
+        for module in (read, write, edit):
+            if module.SPEC.name in granted:
+                registry.register_builtin(module.SPEC, module.handler)
+    servers = options.mcp_servers if isinstance(options.mcp_servers, dict) else {}
+    if servers.get("builtins") is not None:
+        register_recorded_sdk_servers(registry, {"builtins": servers["builtins"]})
 
 
 class _AssistantPermissionEngine(PermissionEngine):

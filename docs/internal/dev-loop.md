@@ -391,6 +391,9 @@ the latest question-tray answer, filled in),
 optional `tool_calls`, or `error` (`{"status": 429, "message": "...",
 "retry_after": "1"}`); `cut_after_chars` drops the stream mid-reply.
 A step's own `tps` paces just that step, over the tag's and the scenario's.
+`cost_usd` reports that step's cost as the streamed chat-completions
+`usage.cost`, which the app books as the provider's cost (to reach a spending
+cap on the fake).
 `served_model` names the model the reply reports; `refusal`
 (`{"category", "explanation", "recommended_model", "refuse_models"}`) declines
 a request for one of `refuse_models` (default `["fake-ai"]`, `"*"` for all)

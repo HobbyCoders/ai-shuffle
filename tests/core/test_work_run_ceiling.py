@@ -15,6 +15,7 @@ import pytest
 from app.core import github_read
 from app.core.session_modes import (
     WORK_CAPABILITY_TOOLS,
+    WORK_OUTCOME_TOOL,
     work_run_ceiling,
 )
 
@@ -46,11 +47,15 @@ def test_each_capability_grants_exactly_its_tools(scratch: Path) -> None:
     assert set(WORK_CAPABILITY_TOOLS) == set(expected)
     for capability, tools in expected.items():
         ceiling = work_run_ceiling([capability], scratch)
+        # Every run also has the one tool it reports its outcome with.
+        tools = tools | {WORK_OUTCOME_TOOL}
         assert ceiling.tools == tools, capability
         assert set(ceiling.surface) == tools | {f"mcp__builtins__{t}" for t in tools}
         assert not set(ceiling.denied) & tools
     empty = work_run_ceiling([], scratch)
-    assert empty.tools == frozenset() and empty.surface == ()
+    # A duty granted nothing can still only report its outcome.
+    assert empty.tools == {WORK_OUTCOME_TOOL}
+    assert set(empty.surface) == {WORK_OUTCOME_TOOL, f"mcp__builtins__{WORK_OUTCOME_TOOL}"}
 
 
 @pytest.mark.parametrize(

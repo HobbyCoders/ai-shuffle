@@ -152,7 +152,7 @@ class WatchManager:
                 pass
 
     async def _limit_loop(self) -> None:
-        from app.core import orchestration_limits
+        from app.core import duty_runs, orchestration_limits
 
         while True:
             try:
@@ -160,6 +160,12 @@ class WatchManager:
                     await orchestration_limits.enforce()
             except Exception:
                 logger.warning("Watch limit enforcement failed", exc_info=True)
+            try:
+                async with asyncio.timeout(30):
+                    # A duty run's own cap and deadline, checked while it runs.
+                    await duty_runs.enforce()
+            except Exception:
+                logger.warning("Duty run enforcement failed", exc_info=True)
             await asyncio.sleep(LIMIT_INTERVAL_SECONDS)
 
     async def _maintenance_loop(self) -> None:
@@ -331,11 +337,16 @@ class WatchManager:
                 if watch["action"] == "alert" and not (creator and creator.get("is_active"))
                 else 1.0
             )
-            from app.core import spending_limits
+            from app.core import duty_runs, spending_limits
 
             if (await run_sync(spending_limits.status))["limit_reached"]:
                 break
-            if not await run_sync(store.reserve, watch["id"], event["id"], amount):
+            if watch["action"] == watches.ACTION_WORK:
+                # The duty's per-run cap, held against its budget and its agent's cap.
+                admitted_ok = await duty_runs.admit(watch, event)
+            else:
+                admitted_ok = await run_sync(store.reserve, watch["id"], event["id"], amount)
+            if not admitted_ok:
                 current = await run_sync(store.get, watch["id"])
                 if current["status"] == "paused":
                     await self._status_notice(current)
@@ -357,6 +368,11 @@ class WatchManager:
         from app.core.watch_delivery import deliver
 
         if await deliver(watch, event, self._lease_token):
+            return
+        if watch["action"] == watches.ACTION_WORK:
+            from app.core import duty_runs
+
+            await duty_runs.deliver(watch, event, self._lease_token)
             return
         # Resolve stable turn command before attempting any dispatch. A crash
         # between submission and recording can never create a second turn.

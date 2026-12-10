@@ -25,6 +25,8 @@ Reply selection is stateless and keyed off the request alone:
   ``Answer to your question:``) is not a new prompt: it counts as one more
   round of the scenario that asked, and ``{answer}`` in a step's text is
   replaced by it.
+* A step's ``cost_usd`` is reported as the streamed chat-completions
+  ``usage.cost`` (the provider-reported cost the app books), for spending caps.
 * Provider safety checks: a step's ``served_model`` (or the tag option
   ``served_model=ID``) makes the reply report another model than the one
   requested, the way a provider reroute does; a step's ``refusal`` declines
@@ -261,6 +263,9 @@ def validate_scenario(name: str, data: Any) -> dict:
             raise ScenarioError(f"{name} step {number}: reasoning must be a string")
         if "served_model" in step and not isinstance(step["served_model"], str):
             raise ScenarioError(f"{name} step {number}: served_model must be a string")
+        if "cost_usd" in step and (isinstance(step["cost_usd"], bool)
+                                   or not isinstance(step["cost_usd"], (int, float))):
+            raise ScenarioError(f"{name} step {number}: cost_usd must be a number")
         if "tps" in step and (isinstance(step["tps"], bool)
                               or not isinstance(step["tps"], (int, float))):
             raise ScenarioError(f"{name} step {number}: tps must be a number")
@@ -340,6 +345,7 @@ class Plan:
     hold_open: bool = False  # after text, wait for Stop instead of completing
     served_model: str | None = None  # the model the reply says answered
     refusal: dict | None = None  # the safety check declined this request
+    cost_usd: float | None = None  # reported as usage.cost (chat completions), like OpenRouter
 
 
 def _tokens(text: str) -> list[str]:
@@ -434,8 +440,9 @@ def frame_chat(plan: Plan, body: Any, stream: bool) -> Reply:
         if calls:
             frames += Chat.tool_calls(calls, finish=None, usage=False, done=False,
                                       model=model)[1:]
+        cost = {} if plan.cost_usd is None else {"cost": plan.cost_usd}
         frames += [Chat.chunk({}, finish, model=model),
-                   Chat.usage(prompt_tokens, completion_tokens, model=model), Chat.DONE]
+                   Chat.usage(prompt_tokens, completion_tokens, model=model, **cost), Chat.DONE]
     return Reply(frames=frames, framing="chunked" if cut else "close")
 
 
@@ -664,6 +671,7 @@ class FakeAI:
             cut_after=step.get("cut_after_chars"),
             hold_open=params.get("hold_open") == "true",
             served_model=step.get("served_model") or params.get("served_model"),
+            cost_usd=step.get("cost_usd"),
         )
         if "error" in step:
             plan.error = step["error"]

@@ -2156,6 +2156,8 @@ def build_options_from_profile(
             # Antigravity resumes keep the first system prompt even when the
             # tools change, so Monitor/Swarm keep their own park sentence there.
             park_in_prompt=not is_antigravity_row(main_provider_row),
+            # A duty's run: only its granted tools and its outcome tool.
+            work_run=work_meta if work_turn else None,
         )
         if builtins_srv:
             mcp_servers_dict["builtins"] = builtins_srv

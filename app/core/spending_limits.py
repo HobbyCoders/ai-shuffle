@@ -184,7 +184,7 @@ def _tracked(cursor: Any, roles: dict[str, Any]) -> dict[str, Any]:
     cursor.execute(
         "SELECT e.session_id,e.created_at FROM watch_events e JOIN watches w ON w.id=e.watch_id "
         "WHERE w.worker_id=%s AND e.session_id IS NOT NULL "
-        "AND e.route='investigate'",
+        "AND e.route IN ('investigate','work')",
         (assistant_id(),),
     )
     for row in cursor.fetchall():
@@ -307,6 +307,29 @@ def _in_flight(cursor, tracked, live, roles=None):
             if isinstance(cost, (int, float)) and not isinstance(cost, bool):
                 total += max(0.0, float(cost))
     return total
+
+
+def turn_spend(session_id: str, turn_id: str) -> float:
+    """What one turn has cost so far, in USD: its ``usage_log`` booking once the
+    turn has settled, else the per-call costs recorded while it runs.
+
+    The duty run engine checks a run's per-run cap against this while the run
+    is going (``app.core.duty_runs.enforce``).
+    """
+    from app.db.analytics import _TURN_ID_LEN
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT cost_usd FROM usage_log WHERE session_id=%s AND settlement_key IS NOT NULL"
+            f" AND substr(settlement_key, length(session_id)+6, {_TURN_ID_LEN})=%s",
+            (session_id, turn_id),
+        )
+        booked = [max(0.0, float(row["cost_usd"] or 0)) for row in cursor.fetchall()]
+        if booked:
+            return sum(booked)
+        cursor.execute("SELECT * FROM turns WHERE session_id=%s AND id=%s", (session_id, turn_id))
+        turn = row_to_dict(cursor.fetchone())
+        return _in_flight(cursor, {session_id: None}, [turn]) if turn else 0.0
 
 
 def _remote_booked(cursor, start):

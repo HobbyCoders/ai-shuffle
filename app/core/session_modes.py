@@ -1056,6 +1056,11 @@ WORK_CAPABILITY_TOOLS: dict[str, Tuple[str, ...]] = {
 }
 WORK_FILE_TOOLS = frozenset(WORK_CAPABILITY_TOOLS["files"])
 
+#: The one tool every work run has whatever its capabilities: how it reports
+#: its outcome to the run engine (``app.core.duty_runs``). It writes only the
+#: run's own outcome row in the app's database, never anything outside it.
+WORK_OUTCOME_TOOL = "DutyOutcome"
+
 #: Gmail is ONE generic tool whose ``action`` argument decides what it does,
 #: so sending cannot be blocked by tool name. Each mail capability is an
 #: explicit allow list of action ids: a new Gmail action is refused until it
@@ -1168,7 +1173,7 @@ class WorkRunCeiling:
         self.scratch = scratch
         self.tools = frozenset(
             tool for capability in capabilities for tool in WORK_CAPABILITY_TOOLS[capability]
-        )
+        ) | {WORK_OUTCOME_TOOL}
         self.mail_actions = frozenset().union(
             *(WORK_MAIL_ACTIONS.get(capability, frozenset()) for capability in capabilities)
         )

@@ -16,9 +16,17 @@ from app.core import watch_sources as sources
 READ_TOOLS = {"WebSearch", "WebFetch"}
 # A third action next to alert and investigate: a background run does the work.
 ACTION_WORK = "work"
-# Off until the run engine lands; tests flip it with monkeypatch.
-WORK_ACTION_ENABLED = False
+# On since the run engine (app.core.duty_runs) landed; tests may flip it.
+WORK_ACTION_ENABLED = True
 WORK_DISABLED = "Duties that do work are not available yet; use action alert"
+# The plain sentences that refuse a duty anywhere but the agent's conversation.
+WORK_NO_AGENT = (
+    "Duties that do work belong to your agent, and you don't have one yet. Start it from the"
+    " New Chat menu in the sidebar (\"Start your agent here\"), then ask it in its conversation."
+)
+WORK_NOT_AGENT_CHAT = (
+    "Only your agent takes on duties that do work: ask it in its own conversation."
+)
 # New watches are alerts or duties. Existing investigate rows keep running and
 # can still move between workers, so prepare() still accepts them.
 NEW_ACTIONS = ("alert", ACTION_WORK)
@@ -82,12 +90,14 @@ def prepare(
     action = data.get("action", "alert")
     if action not in ("alert", "investigate", ACTION_WORK):
         raise ValueError("action must be alert or work")
+    agent = None
     if action == ACTION_WORK:
         if not WORK_ACTION_ENABLED:
             raise ValueError(WORK_DISABLED)
         if _worker:
             # Only a peer places a row with _worker (remote create, move, import).
             raise ValueError("A duty stays on its agent's worker and cannot move")
+        agent = work_agent(session_id)
         worker = data.get("worker_id") or assistant_id()
         if not watch_placement.local(worker):
             raise ValueError("A duty runs on its agent's worker; leave worker_id out")
@@ -134,7 +144,7 @@ def prepare(
     permissions = dict(tools=sorted(set(permissions.get("tools", []))), read_only=True)
     duty = None
     if action == ACTION_WORK:
-        duty = prepare_duty(data.get("duty"), float(budget))
+        duty = prepare_duty(data.get("duty"), float(budget), agent_id=agent["id"])
         # The grant's one stored copy, server-written from the validated list:
         # the confirmation scope and the work-run ceiling (``metadata``) both
         # read it here. A caller's permissions.capabilities is refused above.
@@ -166,23 +176,46 @@ def prepare(
     return row
 
 
-def prepare_duty(raw: Any, daily_budget: float) -> dict[str, Any]:
-    """Validate what a duty's run gets: instruction, one model, capabilities, a cap."""
+def work_agent(session_id: str | None) -> dict[str, Any]:
+    """The agent a ``work`` duty created from ``session_id`` belongs to. Blocking.
+
+    Only this worker's active agent, and only from its own conversation: a
+    duty runs on the agent's home worker and posts into that conversation.
+    Anywhere else raises ValueError with one plain sentence for the owner.
+    """
+    from app.core import owner_agent
+
+    agent = owner_agent.local_active()
+    if agent is None:
+        if owner_agent.remote_active() is not None:
+            raise ValueError(WORK_NOT_AGENT_CHAT)
+        raise ValueError(WORK_NO_AGENT)
+    # The local agent is the active one, so this is its own conversation here.
+    if not owner_agent.is_conversation(session_id):
+        raise ValueError(WORK_NOT_AGENT_CHAT)
+    return agent
+
+
+def prepare_duty(raw: Any, daily_budget: float, *, agent_id: str) -> dict[str, Any]:
+    """Validate what a duty's run gets: instruction, one model, capabilities, a cap.
+
+    ``agent_id`` is the agent the host resolved (``work_agent``); the duty
+    belongs to it. A ``duty.agent_id`` the model sends must name that agent.
+    """
     from app.core import duty_capabilities
     from app.core.automation_service import normalize_model_choice
 
     if not isinstance(raw, dict):
         raise ValueError(
-            "action work needs duty {agent_id, instruction, model, capabilities, per_run_cap_usd}"
+            "action work needs duty {instruction, model, capabilities, per_run_cap_usd}"
         )
     if set(raw) - {"agent_id", "instruction", "model", "provider_id", "capabilities",
                    "per_run_cap_usd"}:
         raise ValueError(
-            "duty takes agent_id, instruction, model, provider_id, capabilities and per_run_cap_usd"
+            "duty takes instruction, model, provider_id, capabilities and per_run_cap_usd"
         )
-    agent_id = raw.get("agent_id")
-    if not isinstance(agent_id, str) or not agent_id.strip() or len(agent_id) > 200:
-        raise ValueError("duty.agent_id must name the agent the duty belongs to")
+    if raw.get("agent_id") not in (None, agent_id):
+        raise ValueError("duty.agent_id must be your own agent's id; leave it out")
     instruction = raw.get("instruction")
     instruction = instruction.strip() if isinstance(instruction, str) else ""
     if (
@@ -206,7 +239,7 @@ def prepare_duty(raw: Any, daily_budget: float) -> dict[str, Any]:
     ):
         raise ValueError("duty.per_run_cap_usd must be at least 0.01 and at most the daily budget")
     return dict(
-        agent_id=agent_id.strip(),
+        agent_id=agent_id,
         instruction=instruction,
         model=model,
         capabilities=duty_capabilities.validate(raw.get("capabilities", [])),

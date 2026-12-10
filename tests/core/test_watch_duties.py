@@ -21,7 +21,6 @@ INBOX = {
     "action": "work",
     "daily_budget_usd": 1,
     "duty": {
-        "agent_id": "agent-1",
         "instruction": "Draft replies and flag refunds",
         "model": "haiku",
         "capabilities": ["mail.draft", "mail.read"],
@@ -31,8 +30,19 @@ INBOX = {
 
 
 @pytest.fixture
-def work_on(monkeypatch: MonkeyPatch) -> None:
-    monkeypatch.setattr(watches, "WORK_ACTION_ENABLED", True)
+async def chat(owner: dict[str, Any], monkeypatch: MonkeyPatch) -> dict[str, Any]:
+    """The agent's own conversation: the one place a duty can be created.
+
+    The agent is created the real way (``owner_agent.ensure``) on this worker,
+    on the owner fixture's agent profile.
+    """
+    from app.core import owner_agent
+    from app.services import attention_dispatcher
+
+    monkeypatch.setattr(attention_dispatcher.dispatcher, "reconcile",
+                        AsyncMock(return_value={"sent": False}))
+    agent = await owner_agent.ensure()
+    return database.get_session(agent["conversation_session_id"])
 
 
 def duty(**changes: Any) -> dict[str, Any]:
@@ -49,6 +59,7 @@ def answer(monkeypatch: MonkeyPatch, decision: Any) -> AsyncMock:
 async def test_work_is_refused_in_plain_words_while_the_flag_is_off(
     owner: dict[str, Any], monkeypatch: MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(watches, "WORK_ACTION_ENABLED", False)
     request = answer(monkeypatch, PermissionResultAllow())
     create = next(t for t in watches.tools(owner["id"]) if t.name == "CreateWatch")
     assert create.input_schema["properties"]["action"]["enum"] == ["alert"]
@@ -61,12 +72,12 @@ async def test_work_is_refused_in_plain_words_while_the_flag_is_off(
 
 @pytest.mark.asyncio
 async def test_check_the_support_inbox_every_15_minutes_creates_a_duty(
-    owner: dict[str, Any], monkeypatch: MonkeyPatch, work_on: None
+    owner: dict[str, Any], monkeypatch: MonkeyPatch, chat: dict[str, Any]
 ) -> None:
     request = answer(monkeypatch, PermissionResultAllow())
-    create = next(t for t in watches.tools(owner["id"]) if t.name == "CreateWatch")
+    create = next(t for t in watches.tools(chat["id"]) if t.name == "CreateWatch")
     assert create.input_schema["properties"]["action"]["enum"] == ["alert", "work"]
-    result = await watches.create_from_conversation(owner["id"], INBOX)
+    result = await watches.create_from_conversation(chat["id"], INBOX)
     question = request.call_args.kwargs["assistant_confirm"]["question"]
     scope, words = question.split(" It runs on ")
     assert scope == (
@@ -83,7 +94,10 @@ async def test_check_the_support_inbox_every_15_minutes_creates_a_duty(
     assert watch["source"] == {"kind": "schedule", "interval_seconds": 900}
     assert watch["filter"] == {}
     row = agent_duties.get(watch["id"])
-    assert row["agent_id"] == "agent-1" and row["model"] == "haiku"
+    from app.core import owner_agent
+
+    # The duty belongs to the agent the host resolved, not to a model-sent id.
+    assert row["agent_id"] == owner_agent.local_active()["id"] and row["model"] == "haiku"
     assert row["instruction"] == "Draft replies and flag refunds"
     assert "capabilities" not in row  # Stored once, on the watch row.
     assert watch["permissions"] == {
@@ -127,12 +141,13 @@ def test_creation_and_the_ceiling_share_one_vocabulary(monkeypatch: pytest.Monke
     ({"per_run_cap_usd": 2}, "at most the daily budget"),
     ({"instruction": "x" * (watches.INSTRUCTION_MAX + 1)}, "printable characters"),
     ({"agent_id": ""}, "agent_id"),
+    ({"agent_id": "someone-else"}, "your own agent"),
 ])
 def test_duty_fields_are_validated(
-    owner: dict[str, Any], work_on: None, changes: dict[str, Any], message: str
+    owner: dict[str, Any], chat: dict[str, Any], changes: dict[str, Any], message: str
 ) -> None:
     with pytest.raises(ValueError, match=message):
-        watches.prepare(owner["id"], duty(**changes))
+        watches.prepare(chat["id"], duty(**changes))
 
 
 @pytest.mark.parametrize(("data", "message"), [
@@ -146,20 +161,20 @@ def test_duty_fields_are_validated(
     (dict(INBOX, action="alert", duty=None), "only for action work"),
 ])
 def test_duty_input_contract_is_enforced(
-    owner: dict[str, Any], work_on: None, data: dict[str, Any], message: str
+    owner: dict[str, Any], chat: dict[str, Any], data: dict[str, Any], message: str
 ) -> None:
     with pytest.raises(ValueError, match=message):
-        watches.prepare(owner["id"], data)
+        watches.prepare(chat["id"], data)
 
 
-def test_duty_cannot_be_placed_elsewhere_or_moved(owner: dict[str, Any], work_on: None) -> None:
+def test_duty_cannot_be_placed_elsewhere_or_moved(owner: dict[str, Any], chat: dict[str, Any]) -> None:
     from app.core import watch_placement
 
     with pytest.raises(ValueError, match="leave worker_id out"):
-        watches.prepare(owner["id"], dict(INBOX, worker_id="another-worker"))
+        watches.prepare(chat["id"], dict(INBOX, worker_id="another-worker"))
     with pytest.raises(ValueError, match="permissions"):
-        watches.prepare(owner["id"], dict(INBOX, permissions={"tools": ["WebSearch"]}))
-    row = watches.prepare(owner["id"], INBOX)
+        watches.prepare(chat["id"], dict(INBOX, permissions={"tools": ["WebSearch"]}))
+    row = watches.prepare(chat["id"], INBOX)
     # A peer validating a move, a remote create or an import goes through
     # execution_row: a row carrying a capability grant is refused outright,
     # whatever its action, so no peer can bring in or widen a grant...
@@ -171,31 +186,31 @@ def test_duty_cannot_be_placed_elsewhere_or_moved(owner: dict[str, Any], work_on
         watch_placement.execution_row(dict(row, permissions={"tools": [], "read_only": True}))
     # A caller can never pass the grant in by a side door.
     with pytest.raises(ValueError, match="read-only"):
-        watches.prepare(owner["id"], dict(INBOX, permissions={"capabilities": ["files"]}))
+        watches.prepare(chat["id"], dict(INBOX, permissions={"capabilities": ["files"]}))
     with pytest.raises(ValueError, match="only for action work"):
-        watches.prepare(owner["id"], dict(INBOX, action="alert"))
+        watches.prepare(chat["id"], dict(INBOX, action="alert"))
 
 
 @pytest.mark.asyncio
 async def test_move_of_a_duty_is_refused(
-    owner: dict[str, Any], monkeypatch: MonkeyPatch, work_on: None
+    owner: dict[str, Any], monkeypatch: MonkeyPatch, chat: dict[str, Any]
 ) -> None:
     answer(monkeypatch, PermissionResultAllow())
-    watch = (await watches.create_from_conversation(owner["id"], INBOX))["watch"]
+    watch = (await watches.create_from_conversation(chat["id"], INBOX))["watch"]
     with pytest.raises(ValueError, match="cannot move"):
         await watches.create_from_conversation(
-            owner["id"], {"move_watch_id": watch["id"], "worker_id": "another-worker"}
+            chat["id"], {"move_watch_id": watch["id"], "worker_id": "another-worker"}
         )
 
 
 @pytest.mark.asyncio
 async def test_replace_stops_the_old_watch_only_after_yes(
-    owner: dict[str, Any], monkeypatch: MonkeyPatch, work_on: None
+    owner: dict[str, Any], monkeypatch: MonkeyPatch, chat: dict[str, Any]
 ) -> None:
     old = make_watch(owner, description="the old inbox check")
     request = answer(monkeypatch, PermissionResultDeny(message="No"))
     with pytest.raises(PermissionError):
-        await watches.create_from_conversation(owner["id"], dict(INBOX, replace_watch_id=old["id"]))
+        await watches.create_from_conversation(chat["id"], dict(INBOX, replace_watch_id=old["id"]))
     assert [(w["id"], w["status"]) for w in store.list_watches()] == [(old["id"], "active")]
     assert request.call_args.kwargs["description"].startswith(
         "Replace an existing watch with this: Every 15 minutes, run a duty"
@@ -208,25 +223,26 @@ async def test_replace_stops_the_old_watch_only_after_yes(
 
     request.side_effect = still_active
     result = await watches.create_from_conversation(
-        owner["id"], dict(INBOX, replace_watch_id=old["id"])
+        chat["id"], dict(INBOX, replace_watch_id=old["id"])
     )
     assert request.await_count == 2
     assert store.get(old["id"])["status"] == "stopped"
     assert result["watch"]["status"] == "active" and result["watch"]["action"] == "work"
     assert result["confirmation"].startswith('Replaced "the old inbox check"')
     with pytest.raises(ValueError, match="already stopped"):
-        await watches.create_from_conversation(owner["id"], dict(INBOX, replace_watch_id=old["id"]))
+        await watches.create_from_conversation(chat["id"], dict(INBOX, replace_watch_id=old["id"]))
 
 
 @pytest.mark.asyncio
 async def test_duty_skips_the_creating_chat_settled_notice(
-    owner: dict[str, Any], monkeypatch: MonkeyPatch, work_on: None
+    owner: dict[str, Any], monkeypatch: MonkeyPatch, chat: dict[str, Any]
 ) -> None:
     answer(monkeypatch, PermissionResultAllow())
     later = (store.now().replace(year=store.now().year + 1)).isoformat()
     data = dict(INBOX, source={"kind": "schedule", "interval_seconds": 900, "starts_at": later})
-    watch = (await watches.create_from_conversation(owner["id"], data))["watch"]
+    watch = (await watches.create_from_conversation(chat["id"], data))["watch"]
     alert = make_watch(owner, source=data["source"])
+    database.set_session_active(chat["id"], False)
     database.set_session_active(owner["id"], False)
     await manager.WatchManager().run_once()
     assert notifications.get_notification("admin", "watch-survives-" + watch["id"]) is None
@@ -273,11 +289,11 @@ def _set_permissions(watch_id: str, permissions: dict[str, Any]) -> dict[str, An
 
 @pytest.mark.asyncio
 async def test_the_ceiling_sees_exactly_the_capabilities_the_owner_confirmed(
-    owner: dict[str, Any], monkeypatch: MonkeyPatch, work_on: None
+    owner: dict[str, Any], monkeypatch: MonkeyPatch, chat: dict[str, Any]
 ) -> None:
     """The seam between duty creation and the work-run ceiling (#2261)."""
     request = answer(monkeypatch, PermissionResultAllow())
-    created = (await watches.create_from_conversation(owner["id"], INBOX))["watch"]
+    created = (await watches.create_from_conversation(chat["id"], INBOX))["watch"]
     confirmed = ["mail.draft", "mail.read"]
     assert "It may read mail and write drafts." in request.call_args.kwargs["title"]
     watch = store.get(created["id"])
