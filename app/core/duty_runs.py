@@ -316,6 +316,15 @@ async def deliver(watch: dict[str, Any], event: dict[str, Any], token: str) -> N
         # Running with no turn: the submit record was lost. Report it, once.
         await finish(watch, duty, event, None)
         return
+    # A reservation is held only by an event that can still run. A duty that
+    # is gone or not active frees it at once (pausing cancels only pending
+    # events); the owner's limit sends the event back to pending, to be
+    # admitted again through ``reserve`` with every cap rechecked, once the
+    # limit allows it (``_run_watch`` admits nothing while it is reached).
+    current = await run_sync(store.get, watch["id"])
+    if not current or current["status"] != "active":
+        await run_sync(store.release_admission, event["id"], "cancelled")
+        return
     limits = await run_sync(spending_limits.status)
     # Today's spend counts this run's own reservation: the run waits only
     # when everything else has already reached the owner's limit.
@@ -323,7 +332,8 @@ async def deliver(watch: dict[str, Any], event: dict[str, Any], token: str) -> N
         limits["spent_today_usd"] - float(event["reserved_usd"] or 0)
         >= limits["daily_spend_limit_usd"]
     ):
-        return  # The owner's limit holds the run; its reservation stays booked.
+        await run_sync(store.release_admission, event["id"], "pending")
+        return
     if values.at(event["deadline_at"]) <= values.now():
         # A renewal is a new admission for the agent's cap, on today's count.
         agent = await run_sync(_agent_for, duty)
@@ -486,15 +496,17 @@ def _why_stop(run: dict[str, Any], now: Any) -> tuple[str, str] | None:
         return store.OUTCOME_CANCELLED, f"its duty was {watch['status']}"
     if watch["status"] != "active":  # The app paused it, and said why.
         return store.OUTCOME_STOPPED, _plain(Exception(watch["reason"]))
-    try:
-        watches.assert_allowed(watches.metadata(watch, event), run["session_id"])
-    except (ValueError, PermissionError) as exc:
-        return store.OUTCOME_STOPPED, _plain(exc)
+    # The cap and the deadline before assert_allowed, which also refuses a
+    # passed deadline but in the ceiling's words, not the owner's.
     cap = float(run["per_run_cap_usd"])
     if spending_limits.turn_spend(run["session_id"], run["turn_id"]) >= cap:
         return store.OUTCOME_STOPPED, f"it reached its {_money(cap)} limit for one run"
     if event.get("deadline_at") and values.at(event["deadline_at"]) <= now:
         return store.OUTCOME_STOPPED, f"it ran out of time ({WORK_DEADLINE_SECONDS // 60} minutes)"
+    try:
+        watches.assert_allowed(watches.metadata(watch, event), run["session_id"])
+    except (ValueError, PermissionError) as exc:
+        return store.OUTCOME_STOPPED, _plain(exc)
     return None
 
 

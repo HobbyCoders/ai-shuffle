@@ -727,6 +727,46 @@ async def test_an_agent_profile_cannot_take_the_work_run_only_tools_away(
     assert surface(["web.search", "usage.read"]) == {modes.WORK_OUTCOME_TOOL, *expected}
 
 
+@pytest.mark.parametrize(("mode", "listed", "gone"), [
+    ("disallow", ["mcp__builtins__GetUsage"], {"GetUsage"}),
+    ("disallow", ["GetUsage"], {"GetUsage"}),
+    ("disallow", ["mcp__builtins__ListSessions"], {"ListSessions"}),
+    ("disallow", ["mcp__builtins__*"], {"GetUsage", "ListSessions", "WebSearch"}),
+    ("disallow", ["WebSearch"], {"WebSearch"}),
+    ("disallow", ["mcp__builtins__WebSearch"], {"WebSearch"}),
+    ("allow", ["mcp__builtins__GetUsage"], {"ListSessions", "WebSearch"}),
+    ("allow", ["GetUsage", "WebSearch"], {"ListSessions"}),
+    ("allow", ["mcp__builtins__*"], set()),
+])
+async def test_a_profile_decides_a_work_tool_once_for_both_its_spellings(
+    admitted: Any, mode: str, listed: list[str], gone: set[str]
+) -> None:
+    """A deny, or a missing allow entry, for either spelling of a picker-listed
+    tool removes both, on the final delegated surface too: the delegated leg
+    expands a bare app builtin into its ``mcp__builtins__`` name."""
+    from app.core.tool_access import expand_delegated_surface
+
+    key = "disallowed_tools" if mode == "disallow" else "allowed_tools"
+    config = {"tool_selection_mode": mode, key: listed}
+    capabilities = ["usage.read", "sessions.read", "web.search", "github.read"]
+    _, event_now, meta = make_work(admitted, capabilities)
+    access = modes.lane_tool_access(config, "chat", proactive=meta,
+                                    session_id=event_now["session_id"])
+    duty = watches.tool_surface(meta)
+    leaves = {modes._work_tool_leaf(name) for name in duty}
+    final = expand_delegated_surface(access.allowed or [], bridged_builtins=leaves)
+    kept = {modes._work_tool_leaf(name) for name in final}
+    for leaf in gone:
+        assert leaf not in kept, (leaf, final)
+        assert "mcp__builtins__" + leaf not in final
+    assert {"GetUsage", "ListSessions", "WebSearch"} - gone <= kept
+    # The run-only pair is the duty's to grant: no profile takes it away.
+    assert {modes.WORK_OUTCOME_TOOL, "GitHubRead"} <= kept
+    # A profile with no restrictions leaves the duty's whole surface.
+    free = modes.lane_tool_access({}, "chat", proactive=meta, session_id=event_now["session_id"])
+    assert set(free.allowed) == set(duty)
+
+
 def test_the_work_run_only_tools_are_the_ones_no_picker_can_list() -> None:
     """Guard for the rule above: every other granted tool is in the catalog."""
     from app.core import tool_catalog

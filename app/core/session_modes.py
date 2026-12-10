@@ -57,8 +57,8 @@ from app.core.tool_access import (
     DENY_ALL,
     ToolAccess,
     intersect_tool_surfaces,
+    matches_any,
     resolve_tool_access,
-    tool_permitted,
 )
 
 # The three sidepanel surfaces. Order is the switcher's order.
@@ -970,12 +970,22 @@ def work_lane_tool_access(config: Optional[Mapping[str, Any]], proactive: Any,
     # The agent's lists can only narrow the duty's tools, and only the tools
     # its picker can name: a work-run-only tool (the outcome tool, GitHubRead)
     # is the duty's to grant, so no allow list or deny pattern removes it.
+    # Any other tool is decided once for all its spellings (``GetUsage`` and
+    # ``mcp__builtins__GetUsage`` are one tool; the delegated leg expands one
+    # into the other): denied if a deny entry matches any spelling, allowed
+    # only if an allow entry does.
     profile = resolve_tool_access(config)
+
+    def permitted(leaf: str) -> bool:
+        names = (leaf, "mcp__builtins__" + leaf, "mcp__fluid_bundled__mcp__builtins__" + leaf)
+        if profile.disallowed and any(matches_any(n, profile.disallowed) for n in names):
+            return False
+        return not profile.allowed or any(matches_any(n, profile.allowed) for n in names)
+
     duty = list(tool_surface(proactive) or [])
     surface = [
         name for name in duty
-        if _work_tool_leaf(name) in WORK_RUN_ONLY_TOOLS
-        or tool_permitted(name, profile.allowed, profile.disallowed)
+        if _work_tool_leaf(name) in WORK_RUN_ONLY_TOOLS or permitted(_work_tool_leaf(name))
     ]
     blocked = proactive_denied_tools(proactive)
     blocked.extend(name for name in CHAT_MODE_DENIED_TOOLS if name not in blocked)

@@ -787,6 +787,25 @@ def renew_admission(
     return renewed
 
 
+def release_admission(eid: str, status: str) -> bool:
+    """Give back an undispatched admitted event's reservation (#2261).
+
+    ``status`` is ``pending`` (it waits, and is admitted again through
+    ``reserve`` with every cap rechecked) or ``cancelled`` (its duty can no
+    longer run it). Only an admitted event with no turn is touched.
+    """
+    if status not in ("pending", "cancelled"):
+        raise ValueError(f"Cannot release an admission to {status}")
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute(
+            "UPDATE watch_events SET status=%s WHERE id=%s AND status='admitted'"
+            " AND turn_id IS NULL",
+            (status, eid),
+        )
+        return bool(c.rowcount)
+
+
 def settle(eid: str, cost: float) -> None:
     with get_db() as conn:
         c = conn.cursor()

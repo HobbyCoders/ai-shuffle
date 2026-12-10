@@ -406,6 +406,22 @@ async def test_the_per_run_cap_interrupts_a_run_in_progress(
     assert post["cost_usd"] == pytest.approx(0.55)
 
 
+async def test_a_run_past_its_deadline_says_it_ran_out_of_time(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, stops: AsyncMock,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """In the owner's words, not the ceiling's "watch deadline expired"."""
+    watch = await make_duty(chat)
+    ev = await fire(watch, pending_event(watch))
+    run_turn(ev)
+    later = store.now() + timedelta(seconds=duty_runs.WORK_DEADLINE_SECONDS + 1)
+    monkeypatch.setattr(store, "now", lambda: later)
+    monkeypatch.setattr(watch_values, "now", lambda: later)
+    await duty_runs.enforce()
+    stops.assert_awaited_once()
+    assert store.outcome(ev["id"])["text"] == "it ran out of time (10 minutes)"
+
+
 async def test_the_owner_pausing_a_duty_stops_its_run_silently_and_its_cost_still_counts(
     owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, stops: AsyncMock,
 ) -> None:
@@ -544,6 +560,93 @@ async def test_a_run_settled_at_its_reservation_counts_once_toward_the_owners_li
     await settle_pass(watch, lost)
     assert event(lost["id"])["cost_usd"] == pytest.approx(0.5)
     assert spending_limits.status()["spent_today_usd"] == pytest.approx(before + 0.52)
+
+
+def spent_elsewhere(chat_duty: dict[str, Any], cost: float) -> None:
+    """A delivered run of ``chat_duty`` today with no usage_log booking."""
+    ev = pending_event(chat_duty)
+    with get_db() as conn:
+        conn.cursor().execute(
+            "UPDATE watch_events SET status='delivered',route='work',cost_usd=%s,admitted_at=%s"
+            " WHERE id=%s",
+            (cost, watch_values.now(), ev["id"]),
+        )
+
+
+def owner_limit(usd: float) -> None:
+    limits_db.update(spending_limits.assistant_id(),
+                     {"spend_limit_enabled": True, "daily_spend_limit_usd": usd})
+
+
+async def test_a_lowered_owner_limit_cannot_hold_admitted_runs_forever_across_midnight(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock,
+) -> None:
+    """Two $0.60 runs admitted yesterday, then the owner lowers his limit to
+    $0.50: each would be held by the other's reservation for ever."""
+    duties = [await make_duty(chat, description=f"duty {n}", duty={
+        **duty_data()["duty"], "per_run_cap_usd": 0.6}) for n in range(2)]
+    events = [pending_event(watch) for watch in duties]
+    for watch, ev in zip(duties, events):
+        assert await duty_runs.admit(watch, ev)
+    _, start, _, _ = spending_limits.day_window()
+    with get_db() as conn:
+        conn.cursor().execute(
+            "UPDATE watch_events SET admitted_at=%s WHERE id IN (%s,%s)",
+            (start - timedelta(hours=1), events[0]["id"], events[1]["id"]),
+        )
+    owner_limit(0.5)
+    await manager.WatchManager().run_once()
+    # One gave its reservation back and waits; the other has room and runs.
+    assert sorted(event(ev["id"])["status"] for ev in events) == ["pending", "running"]
+    assert spending_limits.status()["spent_today_usd"] == pytest.approx(0.6)
+
+
+async def test_a_run_held_by_the_owners_limit_waits_as_pending_without_rewriting(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, monkeypatch: MonkeyPatch,
+) -> None:
+    other = await make_duty(chat, description="my open pull requests")
+    spent_elsewhere(other, 0.5)
+    watch = await make_duty(chat)
+    owner_limit(0.5)
+    ev = pending_event(watch)
+    assert await duty_runs.admit(watch, ev)  # Admitted just before the limit was reached.
+    await manager.WatchManager().run_once()
+    assert event(ev["id"])["status"] == "pending"
+    assert spending_limits.status()["spent_today_usd"] == pytest.approx(0.5)
+    _, start, _, _ = spending_limits.day_window()
+    assert store.agent_spent(agent_id(), start) == pytest.approx(0.5)
+    # While the limit stays reached it is not admitted again every pass.
+    reserve = store.reserve
+    calls: list[str] = []
+    monkeypatch.setattr(store, "reserve", lambda wid, eid, *a, **k: (
+        calls.append(eid), reserve(wid, eid, *a, **k))[1])
+    await manager.WatchManager().run_once()
+    await manager.WatchManager().run_once()
+    assert event(ev["id"])["status"] == "pending" and calls == []
+    # The owner raises his limit: it is admitted through reserve and runs.
+    owner_limit(5)
+    await manager.WatchManager().run_once()
+    assert event(ev["id"])["status"] == "running" and calls == [ev["id"]]
+
+
+@pytest.mark.parametrize("status", ["paused", "stopped"])
+async def test_pausing_a_duty_frees_a_reservation_the_owners_limit_was_holding(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, status: str,
+) -> None:
+    other = await make_duty(chat, description="my open pull requests")
+    spent_elsewhere(other, 0.5)
+    watch = await make_duty(chat)
+    owner_limit(0.5)
+    ev = pending_event(watch)
+    assert await duty_runs.admit(watch, ev)
+    store.set_status(watch["id"], watch["owner"], status)  # Cancels only pending events.
+    assert event(ev["id"])["status"] == "admitted"
+    await settle_pass(watch, ev)
+    assert event(ev["id"])["status"] == "cancelled"
+    assert spending_limits.status()["spent_today_usd"] == pytest.approx(0.5)
+    _, start, _, _ = spending_limits.day_window()
+    assert store.agent_spent(agent_id(), start) == pytest.approx(0.5)
+    assert posts(agent_id()) == []
 
 
 async def test_two_duties_firing_together_share_the_agents_daily_cap(
