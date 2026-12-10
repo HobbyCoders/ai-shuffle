@@ -2040,9 +2040,14 @@ async def _stream_to_websocket_turn(
         # Both read the session's principal: off the event loop. The turn's
         # stamped caller decides first (#641).
         lane = runtime_session_mode(session, caller=turn_caller(overrides))
-        return lane, lane == "chat" and is_owner_session(session)
+        coordinator = lane == "chat" and is_owner_session(session)
+        # The owner agent's own conversation adds AgentSettings (#2261),
+        # exactly as build_options_from_profile does.
+        from app.core.agent_settings import owner_agent_lane
 
-    session_mode, owner_coordinator = await async_database.run_sync(_lane_blocking)
+        return lane, coordinator, owner_agent_lane(session_id, lane, coordinator)
+
+    session_mode, owner_coordinator, agent_conversation = await async_database.run_sync(_lane_blocking)
     # The owner's no-project chat got its full tools from who sent this turn
     # (#641): tell the live runtime, so a message from a caller that keeps the
     # ceiling never steers into it (``SessionRuntime._steer_refusal``).
@@ -2055,8 +2060,13 @@ async def _stream_to_websocket_turn(
     assistant_proactive = (overrides or {}).get("_assistant_proactive")
 
     def _lane_access():
-        return lane_tool_access(config, session_mode, owner_session=owner_coordinator,
-                                proactive=assistant_proactive, session_id=session_id)
+        access = lane_tool_access(config, session_mode, owner_session=owner_coordinator,
+                                  proactive=assistant_proactive, session_id=session_id)
+        if agent_conversation and not is_work_run(assistant_proactive):
+            from app.core.agent_settings import widen_access
+
+            access = widen_access(access, config, agent_conversation=True)
+        return access
 
     # Only a work turn's lane reads the durable rows: that one goes off the
     # event loop, every other turn keeps the direct call.

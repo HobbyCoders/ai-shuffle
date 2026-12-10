@@ -452,6 +452,12 @@ class HarnessAdapter:
         self._working_record_held: Optional[str] = None
         self._working_record_turn: Optional[str] = None
         self._working_record_pending: Optional[str] = None
+        # The owner agent's state note (app.core.agent_state), only in the
+        # agent's own conversation: the same render / submit / hold cycle and
+        # the same resets as the working record above.
+        self._agent_state_held: Optional[str] = None
+        self._agent_state_turn: Optional[str] = None
+        self._agent_state_pending: Optional[str] = None
         # Tasks a server shutdown stopped that this turn's note names
         # (restart_stop_note). Pending once the engine accepts the turn and
         # cleared in the database only when that turn reaches the model.
@@ -1563,6 +1569,9 @@ class HarnessAdapter:
         # Owner sessions read the working record as per-turn context (#680).
         if getattr(sdk_options, "aih_working_record", False):
             opts.extra["working_record"] = True
+        # The owner agent's own conversation reads its state per turn (#2261).
+        if getattr(sdk_options, "aih_agent_conversation", False):
+            opts.extra["agent_conversation"] = True
         proactive = getattr(sdk_options, "aih_assistant_proactive", None)
         if proactive is not None:
             opts.extra["assistant_proactive"] = proactive
@@ -2060,6 +2069,7 @@ class HarnessAdapter:
         self._memory_plan = None
         self._memory_turn_section = None
         self._working_record_turn = None
+        self._agent_state_turn = None
         self._restart_note_turn = []
         self._scratch_turn = None
         self._native_scratch_turn = None
@@ -2070,6 +2080,7 @@ class HarnessAdapter:
             self._memory_trusted_node = None
             self._memory_put_back = None
             self._working_record_held = None
+            self._agent_state_held = None
             self._scratch_held = None
             self._scratch_put_back = None
             self._scratch_pending = None
@@ -2116,6 +2127,7 @@ class HarnessAdapter:
         self._pending_away_turn = None
         # Held only once the model is seen reading this turn (see receive_events).
         self._working_record_pending, self._working_record_turn = self._working_record_turn, None
+        self._agent_state_pending, self._agent_state_turn = self._agent_state_turn, None
         self._restart_note_pending, self._restart_note_turn = self._restart_note_turn, []
         self._scratch_pending, self._scratch_turn = self._scratch_turn, None
         self._native_scratch_commit()
@@ -2565,7 +2577,8 @@ class HarnessAdapter:
             return None
         if self._is_delegated:
             blocks = [self._env_note(), self._restart_note(), self._memory_turn_note(query),
-                      self._memory_jit_note(query), self._working_record_note(), self._away_note(),
+                      self._memory_jit_note(query), self._working_record_note(),
+                      self._agent_state_note(), self._away_note(),
                       self._scratch_turn_note(), self._plan_note()]
         else:
             # Memory then scratch close the note: one message has one pinned
@@ -2573,7 +2586,8 @@ class HarnessAdapter:
             # block, which it adds right after this note.
             # Just-in-time facts are per turn, so they stay outside that range.
             blocks = [self._env_note(), self._restart_note(), self._working_record_note(),
-                      self._away_note(), self._memory_jit_note(query), self._memory_turn_note(query),
+                      self._agent_state_note(), self._away_note(), self._memory_jit_note(query),
+                      self._memory_turn_note(query),
                       self._native_scratch_note()]
         present = [block for block in blocks if block]
         return "\n\n".join(present) if present else None
@@ -2689,6 +2703,43 @@ class HarnessAdapter:
         if digest == self._working_record_held:
             return None
         self._working_record_turn = digest
+        return note
+
+    def _agent_state_block(self) -> Optional[str]:
+        """The owner agent's state note (app.core.agent_state), or None. Never raises.
+
+        Only for the agent's own conversation (``agent_conversation``, set by
+        build_options); ``turn_note`` checks the session against the active
+        agent again, so a stale flag never shows the state in another chat.
+        """
+        extra = getattr(self._options, "extra", None) or {}
+        if not extra.get("agent_conversation"):
+            return None
+        try:
+            from app.core.agent_state import turn_note
+
+            return turn_note(self._resolve_app_session_id())
+        except Exception:  # noqa: BLE001 — a reminder never fails a turn
+            logger.warning("[HarnessAdapter] agent state note failed", exc_info=True)
+            return None
+
+    def _agent_state_note(self) -> Optional[str]:
+        """The agent state for this turn unless the model already holds it.
+
+        Rebuilt from the tables every turn. Sent when anything but its clock
+        line changed since it last reached the model, and again after any
+        compaction or context reset (the working record's cycle).
+        """
+        self._agent_state_turn = None
+        note = self._agent_state_block()
+        if note is None:
+            return None
+        from app.core.agent_state import digest as state_digest
+
+        digest = state_digest(note)
+        if digest == self._agent_state_held:
+            return None
+        self._agent_state_turn = digest
         return note
 
     def _memory_turn_note(self, query: str = "") -> Optional[str]:
@@ -3009,6 +3060,8 @@ class HarnessAdapter:
             # Any compaction may summarise the record's user message away; the
             # next turn sends it again (#680).
             self._working_record_held = None
+            # The agent's state goes the same way (#2261).
+            self._agent_state_held = None
             # Pending user text may have been folded before any output. It
             # cannot credit scratch after this boundary; only the hook can.
             self._scratch_held = None
@@ -3081,6 +3134,8 @@ class HarnessAdapter:
         # put the same block into context twice after every compaction.
         parts = [
             ("environment", env, 0, _RESTORE_SMALL_SECTION_CHARS, False),
+            # The owner agent's state: whole rows only, so never cut (#2261).
+            ("agent_state", self._agent_state_block(), 1, _RESTORE_SMALL_SECTION_CHARS, False),
             ("memory", memory, 3, None, True),
             ("working_record", self._working_record_block(), 4, None, True),
             ("away", self._away_note(), 1, _RESTORE_SMALL_SECTION_CHARS, False),
@@ -3532,7 +3587,8 @@ class HarnessAdapter:
             if self._is_live(event):
                 self._observe_memory_event(event)
             if (
-                (self._working_record_pending or self._scratch_pending or self._restart_note_pending)
+                (self._working_record_pending or self._agent_state_pending
+                 or self._scratch_pending or self._restart_note_pending)
                 and self._pending_away_turn == getattr(event, "turn_id", None)
                 and (type(event).__name__ == "BlockStart" or (
                     type(event).__name__ == "TurnComplete"
@@ -3544,6 +3600,9 @@ class HarnessAdapter:
                 if self._working_record_pending:
                     self._working_record_held = self._working_record_pending
                 self._working_record_pending = None
+                if self._agent_state_pending:
+                    self._agent_state_held = self._agent_state_pending
+                self._agent_state_pending = None
                 if self._scratch_pending:
                     self._scratch_held = self._scratch_pending
                 self._scratch_pending = None
@@ -4888,6 +4947,7 @@ class HarnessAdapter:
         self._memory_rehydrated = True
         self._native_scratch_stale = True
         self._working_record_held = None
+        self._agent_state_held = None
         self._scratch_held = None
         self._scratch_put_back = None
         if request_extra is not None:

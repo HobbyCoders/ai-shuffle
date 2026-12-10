@@ -127,6 +127,38 @@ def set_aside(agent_id: str) -> bool:
         return c.rowcount == 1
 
 
+#: Columns the owner changes by talking (``app.core.agent_settings`` validates them).
+SETTINGS = ("name", "quiet_start", "quiet_end", "triage_model", "draft_model", "daily_cap_usd")
+
+
+def update_settings(
+    agent_id: str, values: dict[str, Any], *, expect_cap: float | None = None,
+) -> dict[str, Any] | None:
+    """Write already-validated settings to the live agent; the updated row, or None.
+
+    None when the agent is gone, set aside or still a claim, or, with
+    ``expect_cap``, when its daily cap is no longer that amount (a raise the
+    owner approved from one amount never lands on a cap that moved meanwhile).
+    """
+    if not values or not set(values) <= set(SETTINGS):
+        raise ValueError("Unknown agent setting")
+    columns = [key for key in SETTINGS if key in values]
+    sql = ("UPDATE owner_agents SET " + ",".join(f"{key}=%s" for key in columns)
+           + ",updated_at=NOW() WHERE id=%s AND set_aside_at IS NULL"
+           " AND conversation_session_id IS NOT NULL")
+    params: list[Any] = [values[key] for key in columns] + [agent_id]
+    if expect_cap is not None:
+        sql += " AND daily_cap_usd=%s"
+        params.append(expect_cap)
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute(sql, tuple(params))
+        if c.rowcount != 1:
+            return None
+        c.execute("SELECT * FROM owner_agents WHERE id=%s", (agent_id,))
+        return row_to_dict(c.fetchone())
+
+
 def lock(agent_id: str, conn: Any) -> dict[str, Any] | None:
     """The agent row, locked for the caller's transaction."""
     c = conn.cursor()
