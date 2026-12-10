@@ -1,0 +1,41 @@
+{
+  "description": "In the agent's conversation, asks for a morning brief (#2261 S9): CreateWatch with action work and duty kind brief, no time and no model, so the host fills in the end of quiet hours and the agent's drafting model. Its runs play brief-run. The owner sees the normal duty card.",
+  "steps": [
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "ToolSearch",
+          "input": {
+            "query": "select:mcp__builtins__CreateWatch"
+          }
+        }
+      ]
+    },
+    {
+      "text": "I'll set up your morning brief.",
+      "tool_calls": [
+        {
+          "name": "mcp__builtins__CreateWatch",
+          "input": {
+            "description": "my morning brief",
+            "source": {
+              "kind": "schedule"
+            },
+            "action": "work",
+            "daily_budget_usd": 1,
+            "duty": {
+              "instruction": "Brief me on the night. [script:brief-run]",
+              "capabilities": [],
+              "per_run_cap_usd": 0.25,
+              "kind": "brief"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "text": "Your morning brief is set up."
+    }
+  ]
+}

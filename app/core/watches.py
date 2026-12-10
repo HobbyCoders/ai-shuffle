@@ -36,6 +36,47 @@ INVESTIGATE_GONE = "action investigate is no longer offered; use action alert"
 # The owner's yes/no prompt for a watch. The model has no tool by this name, so
 # a prompt with it always comes from create_from_conversation.
 CONFIRM_TOOL = "ConfirmWatch"
+# The agent's morning brief (#2261 S9): a duty marked ``kind`` brief in agent_duties.
+KIND_BRIEF = "brief"
+BRIEF_SCHEDULE = (
+    "A morning brief runs once a day: use source {kind: 'schedule'} (it defaults to the end of"
+    " quiet hours) or {kind: 'schedule', daily_at: 'HH:MM'}"
+)
+
+
+def brief_defaults(data: dict[str, Any]) -> dict[str, Any]:
+    """Fill a brief's defaults before validation. Blocking.
+
+    A brief with a schedule source that names no time runs at the end of the
+    agent's quiet hours, in the zone quiet hours use; with no model it runs on
+    the agent's drafting model when one is set. Asking for a brief while the
+    agent has one (paused or active) replaces it, on the same owner card.
+    """
+    from app.core import owner_agent
+    from app.core.spending_limits import owner_timezone
+    from app.db import agent_duties, owner_agents
+
+    duty = data.get("duty")
+    if data.get("action") != ACTION_WORK or not isinstance(duty, dict):
+        return data
+    if duty.get("kind") != KIND_BRIEF:
+        return data
+    agent = owner_agent.local_active() or {}
+    source = data.get("source")
+    if isinstance(source, dict) and source.get("kind") == "schedule" and not (
+        source.get("daily_at") or source.get("interval_seconds")
+    ):
+        end = agent.get("quiet_end") or owner_agents.DEFAULT_QUIET_END
+        if agent.get("quiet_start") == agent.get("quiet_end"):
+            end = owner_agents.DEFAULT_QUIET_END  # Quiet hours off: the default morning.
+        data = dict(data, source=dict(source, daily_at=end, timezone=owner_timezone()[1]))
+    if not duty.get("model") and agent.get("draft_model"):
+        data = dict(data, duty=dict(duty, model=agent["draft_model"]))
+    if agent.get("id") and not data.get("replace_watch_id") and not data.get("move_watch_id"):
+        existing = agent_duties.brief_watch_id(agent["id"])
+        if existing:
+            data = dict(data, replace_watch_id=existing)
+    return data
 
 
 def owner_zone(session_id: str | None) -> str:
@@ -151,6 +192,10 @@ def prepare(
         # (The ceiling ignores permissions.read_only; a work run's read_only is
         # set from its action in ``metadata``.)
         permissions["capabilities"] = duty.pop("capabilities")
+        if duty["kind"] == KIND_BRIEF and not (
+            source.get("kind") == "schedule" and source.get("daily_at")
+        ):
+            raise ValueError(BRIEF_SCHEDULE)
     elif "duty" in data:
         raise ValueError("duty is only for action work")
     ends_at = data.get("ends_at")
@@ -210,10 +255,15 @@ def prepare_duty(raw: Any, daily_budget: float, *, agent_id: str) -> dict[str, A
             "action work needs duty {instruction, model, capabilities, per_run_cap_usd}"
         )
     if set(raw) - {"agent_id", "instruction", "model", "provider_id", "capabilities",
-                   "per_run_cap_usd"}:
+                   "per_run_cap_usd", "kind"}:
         raise ValueError(
-            "duty takes instruction, model, provider_id, capabilities and per_run_cap_usd"
+            "duty takes instruction, model, provider_id, capabilities, per_run_cap_usd and kind"
         )
+    from app.db.agent_duties import KIND_ORDINARY, KINDS
+
+    kind = raw.get("kind") or KIND_ORDINARY
+    if kind not in KINDS:
+        raise ValueError("duty.kind must be ordinary or brief")
     if raw.get("agent_id") not in (None, agent_id):
         raise ValueError("duty.agent_id must be your own agent's id; leave it out")
     instruction = raw.get("instruction")
@@ -244,6 +294,7 @@ def prepare_duty(raw: Any, daily_budget: float, *, agent_id: str) -> dict[str, A
         model=model,
         capabilities=duty_capabilities.validate(raw.get("capabilities", [])),
         per_run_cap_usd=float(cap),
+        kind=kind,
     )
 
 
@@ -421,8 +472,9 @@ def confirmation_parts(
         from app.core.duty_capabilities import describe
 
         may = describe(row["permissions"]["capabilities"])
+        what = "write your morning brief" if duty.get("kind") == KIND_BRIEF else "run a duty"
         parts = [
-            f"{trigger}, run a duty on {_model_label(duty['model'])}, up to"
+            f"{trigger}, {what} on {_model_label(duty['model'])}, up to"
             f" {_money(duty['per_run_cap_usd'])} a run and {budget}.",
             ("It may " + may if may else "It uses no tools") + ".",
         ]
@@ -458,6 +510,7 @@ async def create_from_conversation(session_id: str, data: dict[str, Any]) -> dic
 
     from app.core import watch_placement
 
+    data = await run_sync(brief_defaults, data)
     move_id = data.get("move_watch_id")
     replace_id = data.get("replace_watch_id")
     if move_id and replace_id:
@@ -589,6 +642,11 @@ def _create_local(
             creating_device_id=device,
         )
     with get_db() as conn:  # The watch and its duty commit together.
+        if duty is not None:
+            # Re-checked under the agent's row lock, taken before any other
+            # (owner_agents.retire's order): a retire that committed while the
+            # owner was answering the card leaves no duty behind.
+            agent_duties.lock_live_agent(conn, duty["agent_id"])
         wid = store.create(
             **row, cursor=cursor, creating_device_id=device, watch_id=watch_id, conn=conn,
         )
@@ -782,7 +840,9 @@ def tools(session_id: str) -> list[Any]:
             "<modelId>'), provider_id?, capabilities, per_run_cap_usd}; capabilities are "
             + ", ".join(CAPABILITIES)
             + "; mail.read or mail.draft cannot be combined with web.fetch. A duty stays on"
-            " this worker."
+            " this worker. A morning brief is a duty with duty.kind 'brief' (one per agent;"
+            " asking again replaces it) and source {kind:'schedule'}: daily_at defaults to the"
+            " end of quiet hours, model to the drafting model; only when the owner asks."
         )
 
     @tool(

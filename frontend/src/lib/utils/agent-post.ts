@@ -18,6 +18,8 @@ export interface AgentPostView {
 	source: string[];
 	/** The run's own session, for "Show the work". */
 	runSessionId: string | null;
+	/** The morning brief's title line ("Morning brief, Wed 9 Dec"), host-written; null otherwise. */
+	title: string | null;
 }
 
 export function isAgentPost(message: Pick<ChatMessage, 'type' | 'systemSubtype'>): boolean {
@@ -50,6 +52,7 @@ export function agentPostView(message: Pick<ChatMessage, 'content' | 'systemData
 	return {
 		text: text(data.text) ?? text(message.content) ?? '',
 		source,
-		runSessionId: text(data.run_session_id)
+		runSessionId: text(data.run_session_id),
+		title: data.kind === 'brief' ? text(data.title) : null
 	};
 }

@@ -7677,10 +7677,14 @@ def _delegated_task_permitted(options: SessionOptions, surface: Optional[list]) 
 def _delegated_bridge_filter(options: SessionOptions, registry: Any):
     """``(registry name) -> bool``: the bundled bridge's filter for this session.
 
-    Both delegated legs give the bridge the same two lists: the surface
+    Both delegated legs build it from the same two functions: the surface
     (``_delegated_allowed``) and the CLI deny list (``_delegated_disallowed``).
     The claude leg hands them to ``DelegatedLoop``; ``_connect_antigravity``
-    builds its ``tool_filter`` from the same two.
+    builds its ``tool_filter`` from the same two. The deny list is not the
+    same on both legs: for a background run the ACP leg denies the bare
+    WebFetch/WebSearch, while the claude leg leaves off the ones a work run's
+    duty grants and refuses the CLI's own copy by name in
+    ``_delegated_tool_policy`` instead.
     """
     surface = _delegated_allowed(options)
     blocked = _delegated_disallowed(options, registry)
@@ -7833,11 +7837,15 @@ def _delegated_tool_policy(
         )
         if denial:
             return denial
+        web = name.removeprefix("mcp__builtins__")
         if (options.extra.get("assistant_proactive") is not None
-                and name in _PROACTIVE_CLI_WEB_TOOLS):
-            # The CLI's own copy (the app's reader is mcp__fluid_bundled__<name>).
-            return (f"Background runs use the app's own {name} "
-                    f"({_BUNDLED_CLI_PREFIX}{name}), not this one.")
+                and web in _PROACTIVE_CLI_WEB_TOOLS):
+            # The CLI's own copy, or one from a CLI-side MCP server named
+            # "builtins", which the work-run ceiling would read as the app's
+            # (it strips that prefix). The app's reader on this leg is only
+            # ever mcp__fluid_bundled__<name>.
+            return (f"Background runs use the app's own {web} "
+                    f"({_BUNDLED_CLI_PREFIX}{web}), not this one.")
         shell_cwd = cwd if isinstance(cwd, str) and os.path.isabs(cwd) else session_cwd
         denial = tool_denial(options.extra.get("app_session_id"), name, tool_input, shell_cwd)
         if denial:

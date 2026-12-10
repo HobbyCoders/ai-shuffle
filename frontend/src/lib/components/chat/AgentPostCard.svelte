@@ -30,6 +30,9 @@
 
 <div class="agent-post w-full" role="article" data-agent-post={message.id}>
 	<TurnSpeaker {name} timestamp={message.timestamp} />
+	{#if post.title}
+		<div class="post-title">{post.title}</div>
+	{/if}
 	<div
 		class="prose prose-sm max-w-none wrap-break-word post-body"
 		style="overflow-wrap: anywhere; word-break: break-word;"
@@ -54,6 +57,13 @@
 
 <style>
 	.agent-post { min-width: 0; }
+	.post-title {
+		margin: 2px 0 4px;
+		font-size: 14px;
+		font-weight: 600;
+		color: var(--foreground);
+		overflow-wrap: anywhere;
+	}
 	.post-body :global(pre) {
 		margin: 12px 0;
 		padding: 12px 16px;

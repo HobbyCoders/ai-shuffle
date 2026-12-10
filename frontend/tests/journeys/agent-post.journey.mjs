@@ -1,5 +1,6 @@
 // Journey: a post from the always-on agent arrives in its open conversation,
-// and "Show the work" opens the run (#2261).
+// and "Show the work" opens the run (#2261); the morning brief arrives headed by
+// its title line with the posts held overnight beneath it.
 //
 // The poster delivers a post as a `system.note` (subtype `agent_post`) into the
 // agent's conversation, with no model turn. It shows as a card: the text
@@ -27,6 +28,7 @@ const TEXT = 'Main is red: `test_login` failed twice.\n\n<b onclick="alert(1)">b
 // Long enough to wrap inside the source line at any width the journey runs.
 const TRIGGER = 'CI failed on main after the nightly dependency refresh merged a lockfile change that pinned an older test runner';
 const DUTY = 'Watch CI on main and every release branch, then say which test broke, who touched it last, and whether a rerun already passed before anyone is paged at night';
+const BRIEF_TITLE = 'Morning brief, Wed 9 Dec';
 
 await runJourney({
 	name: 'agent-post',
@@ -121,6 +123,56 @@ await runJourney({
 				expect(first >= 0, 'a frame showed the card before "Show the work"');
 				const gone = shown.slice(first).find(({ state }) => Number(state.posts) !== 1);
 				if (gone) throw new Error(`the card count went to ${gone.state.posts} at ${gone.t}ms after it showed`);
+			}
+		},
+		{
+			// The morning release (#2261 S9): the brief first, headed by its title
+			// line, then the posts held overnight beneath it, each once. Guards: a
+			// held post above the brief, a title on an ordinary post, the title
+			// running outside the card at phone widths.
+			name: 'morning-brief-first',
+			async setup(ctx) {
+				const { page, status } = ctx;
+				ctx.conversation = await simulateOwnerAgent(page, status, { conversation: 'other_project' });
+				await gotoApp(page, status);
+				await waitChat(page, { surface: 'new' });
+				const sessions = await showSidebar(page);
+				await agentRow(sessions).click();
+				await waitChatOpen(page);
+			},
+			async act({ page, variant, conversation }) {
+				const stamp = Date.now().toString(36);
+				const posts = [
+					{ post_id: `brief-${stamp}`, kind: 'brief', title: BRIEF_TITLE, text: 'Two things came in overnight. CI on main is green again.' },
+					{ post_id: `held1-${stamp}`, text: 'Overnight one: the nightly build passed.', duty_name: 'Watch CI on main', trigger: 'CI finished on main' },
+					{ post_id: `held2-${stamp}`, text: 'Overnight two: a reply came in on the release thread.', duty_name: 'Watch the release thread', trigger: 'A new reply', title: 'Not a brief' }
+				];
+				for (const [i, data] of posts.entries()) {
+					const reached = await deliverAgentPost(page, conversation, data, { seq: 1_000_000 + i });
+					expect(reached > 0, 'the conversation had an open feed to deliver into');
+				}
+				await page.locator('[data-agent-post]').nth(2).waitFor({ timeout: 15_000 });
+				await page.waitForTimeout(1500);
+				const cards = page.locator('[data-agent-post]');
+				expect((await cards.count()) === 3, 'each post shows once');
+				const bodies = (await cards.locator('.post-body').allTextContents()).map((t) => t.trim());
+				expect(bodies[0].startsWith('Two things came in') && bodies[1].startsWith('Overnight one') && bodies[2].startsWith('Overnight two'),
+					`the brief first, then the held posts in order, got ${JSON.stringify(bodies)}`);
+				const titles = await page.locator('[data-agent-post] .post-title').allTextContents();
+				expect(JSON.stringify(titles) === JSON.stringify([BRIEF_TITLE]), `only the brief has a title line, got ${JSON.stringify(titles)}`);
+				const inside = () => cards.first().evaluate((el) => {
+					const card = el.getBoundingClientRect();
+					const title = el.querySelector('.post-title').getBoundingClientRect();
+					return title.left >= card.left - 0.5 && title.right <= card.right + 0.5;
+				});
+				expect(await inside(), `${variant.viewport}: the title line stays inside the card`);
+				if (variant.viewport === 'phone') {
+					const size = page.viewportSize();
+					await page.setViewportSize({ width: 360, height: size.height });
+					await page.waitForTimeout(300);
+					expect(await inside(), '360px: the title line stays inside the card');
+					await page.setViewportSize(size);
+				}
 			}
 		}
 	],

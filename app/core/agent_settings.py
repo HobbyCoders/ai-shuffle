@@ -318,6 +318,12 @@ async def change(session_id: str, args: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("The agent changed while saving; nothing was changed")
         if "name" in values:
             await _retitle_conversation(session_id, row["name"])
+        if "quiet_start" in values or "quiet_end" in values:
+            from app.core.watch_manager import watch_manager
+
+            # The poster pass applies the new window now: posts it no longer
+            # covers are released once (agent_poster.release_due), not in 15 s.
+            watch_manager.notify()
         parts = _sentence(values, row)
     elif raise_to is None:
         return {"confirmation": "Nothing changed: those are already the settings.",

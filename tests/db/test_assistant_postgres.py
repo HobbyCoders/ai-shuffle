@@ -9,6 +9,17 @@ from tests.db.postgres_harness import pg_schema, requires_real_pg  # noqa: F401
 pytestmark = requires_real_pg
 
 
+def live_agent(identity: str) -> str:
+    """A live owner agent, written as creation writes one: a claim, then its
+    conversation. Its own owner, so it never meets another test's agent."""
+    from app.db import base, owner_agents
+
+    row = owner_agents.claim(profile_id="agent", home_device_id=identity, owner="owner-" + identity)
+    with base.get_db() as conn:
+        assert owner_agents.finish_claim(row["id"], "chat-" + identity, "agent", conn)
+    return row["id"]
+
+
 def test_real_postgres_atomic_cursor_budget_and_restart(monkeypatch: MonkeyPatch) -> None:
     from app.core.config import settings
     from app.db import base, watches as store
@@ -55,7 +66,7 @@ def test_two_duties_racing_for_the_agents_daily_cap_cannot_both_pass(
     from app.db import agent_duties, base, watches as store
 
     identity = "duty-pg-" + uuid4().hex
-    agent_id = "agent-" + uuid4().hex
+    agent_id = live_agent(identity)
     monkeypatch.setattr(settings, "instance_id", identity)
     pairs = []
     for name in ("inbox", "pull requests"):
@@ -121,7 +132,7 @@ def test_a_renewal_and_a_reservation_racing_for_the_agents_cap_on_real_postgres(
     from app.db import agent_duties, base, watches as store
 
     identity = "duty-pg-" + uuid4().hex
-    agent_id = "agent-" + uuid4().hex
+    agent_id = live_agent(identity)
     monkeypatch.setattr(settings, "instance_id", identity)
     monkeypatch.setattr(spending_limits, "assistant_id", lambda: identity)
     pairs = []

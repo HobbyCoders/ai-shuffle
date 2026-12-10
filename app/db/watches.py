@@ -193,6 +193,11 @@ def replace(
     before = get(old_id)
     with get_db() as conn:
         c = conn.cursor()
+        if duty is not None:
+            from app.db import agent_duties
+
+            # The agent row first, as owner_agents.retire takes it.
+            agent_duties.lock_live_agent(conn, duty["agent_id"])
         # Connector locks before the row lock, in the order set_status takes them.
         for connector_id in sorted({
             s["connector_id"] for s in ((before or {}).get("source") or {}, row["source"])
@@ -519,6 +524,13 @@ def event_id(wid: str, key: str) -> str:
     return hashlib.sha256((wid + "\0" + key).encode()).hexdigest()
 
 
+def get_event(eid: str) -> dict[str, Any] | None:
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT * FROM watch_events WHERE id=%s", (eid,))
+        return parse(c.fetchone())
+
+
 def _insert(c: Any, watch: dict[str, Any], events: list[tuple[str, dict[str, Any]]]) -> None:
     for key, payload in events:
         c.execute(
@@ -656,19 +668,6 @@ def agent_spent(agent_id: str, since: datetime) -> float:
     """
     with get_db() as conn:
         return _agent_spent(conn.cursor(), agent_id, since)
-
-
-def agent_held(agent_id: str) -> int:
-    """Events of the agent's active duties waiting to run (held by its daily cap)."""
-    with get_db() as conn:
-        c = conn.cursor()
-        c.execute(
-            "SELECT COUNT(*) AS n FROM watch_events e JOIN agent_duties d ON d.watch_id=e.watch_id"
-            " JOIN watches w ON w.id=e.watch_id WHERE d.agent_id=%s AND e.status='pending'"
-            " AND w.status='active'",
-            (agent_id,),
-        )
-        return int((c.fetchone() or {}).get("n") or 0)
 
 
 def agent_cap_held(agent_id: str, cap: float, since: datetime) -> int:
@@ -971,8 +970,10 @@ def finish_work(eid: str, cost: float, failed: str | None, *, counted: bool = Tr
                 (wid,),
             )
             return False
+        # Only an active duty counts it: one the owner or the app already
+        # stopped or paused keeps its reason and its count.
         c.execute(
-            "UPDATE watches SET failures=failures+1,reason=%s WHERE id=%s",
+            "UPDATE watches SET failures=failures+1,reason=%s WHERE id=%s AND status='active'",
             (("A run did not finish: " + failed)[:500], wid),
         )
         c.execute(

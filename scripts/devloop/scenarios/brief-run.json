@@ -1,0 +1,20 @@
+{
+  "description": "A duty's work run that reports its outcome (#2261): DutyOutcome with a post, then ends. Put [script:brief-run] in a duty's instruction; the run prompt carries it.",
+  "steps": [
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "mcp__builtins__DutyOutcome",
+          "input": {
+            "outcome": "post",
+            "text": "Good morning. Two updates came in overnight; CI on main is green again."
+          }
+        }
+      ]
+    },
+    {
+      "text": "Done."
+    }
+  ]
+}

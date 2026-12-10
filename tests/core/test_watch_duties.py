@@ -109,6 +109,29 @@ async def test_check_the_support_inbox_every_15_minutes_creates_a_duty(
     assert listed["permissions"]["capabilities"] == ["mail.draft", "mail.read"]
 
 
+async def test_a_duty_approved_as_the_agent_is_retired_is_not_created(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch, chat: dict[str, Any]
+) -> None:
+    """The owner says yes on the card in one tab while retiring in another: the
+    retire commits after the agent was checked and before the insert."""
+    from app.core import owner_agent
+    from app.db import owner_agents
+
+    agent = owner_agent.local_active()
+    answer(monkeypatch, PermissionResultAllow())
+    real = watches._create_local
+
+    def retired_first(*args: Any, **kwargs: Any) -> str:
+        assert owner_agents.retire(agent["id"], owner_agent.RETIRED_REASON) is not None
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(watches, "_create_local", retired_first)
+    with pytest.raises(ValueError, match=agent_duties.AGENT_GONE):
+        await watches.create_from_conversation(chat["id"], duty(capabilities=[]))
+    assert store.list_watches() == []
+    assert agent_duties.brief_watch_id(agent["id"]) is None
+
+
 def test_capabilities_are_checked_against_the_vocabulary() -> None:
     assert duty_capabilities.validate(["web.search", "files", "web.search"]) == [
         "files", "web.search",

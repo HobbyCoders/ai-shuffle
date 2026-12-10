@@ -302,9 +302,12 @@ async def settle() -> bool:
             continue
         if device not in await run_sync(_member_ids):
             continue  # Removed while answering.
-        if await run_sync(store.set_aside, row["id"]):
-            logger.info("Owner agent %s is set aside: %s holds the earlier agent %s",
-                        row["id"], device, entry["id"])
+        # The same all-or-nothing step as a retire: its duties stop (saying
+        # why) and its undelivered posts are dropped with it.
+        done = await run_sync(store.retire, row["id"], SET_ASIDE_REASON)
+        if done is not None:
+            logger.info("Owner agent %s is set aside: %s holds the earlier agent %s (%s)",
+                        row["id"], device, entry["id"], _retired_counts(done))
             return True
         return False
     return False
@@ -707,6 +710,15 @@ async def ensure(worker_id: str | None = None) -> dict[str, Any]:
 # conversation are ordinary watches (no ``agent_duties`` row) and stay.
 
 RETIRED_REASON = "The agent was retired"
+#: Shown on the duties of an agent ``settle`` set aside after an account merge.
+SET_ASIDE_REASON = "Your agent on another worker took over after the accounts were joined"
+
+
+def _retired_counts(done: dict[str, Any]) -> str:
+    """``owner_agents.retire``'s result for the log, in plain words."""
+    duties, posts = len(done["stopped"]), int(done["dropped"])
+    return (f"{duties} dut{'y' if duties == 1 else 'ies'} stopped, "
+            f"{posts} undelivered post{'' if posts == 1 else 's'} dropped")
 
 #: Agent ids this worker retired on their home worker, hidden from
 #: ``member_entries`` until the home worker's withdrawn copy syncs here.
@@ -727,8 +739,7 @@ def _retire_local(agent_id: str | None = None) -> bool:
     done = store.retire(agent["id"], RETIRED_REASON)
     if done is None:
         return False
-    logger.info("Owner agent %s retired by the owner (%d duties stopped, %d undelivered posts dropped)",
-                agent["id"], len(done["stopped"]), done["dropped"])
+    logger.info("Owner agent %s retired by the owner (%s)", agent["id"], _retired_counts(done))
     return True
 
 
