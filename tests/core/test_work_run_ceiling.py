@@ -103,6 +103,8 @@ def test_nothing_grants_shell_delegation_orchestration_vault_cron_or_third_party
         "mcp__evil__read", "mcp__gmail__send", "mcp__browser__browser_eval",
         "slack_invoke", "discord_invoke", "mcp__builtins__telegram_invoke",
         "MultiEdit", "NotebookEdit", "LSP", "ToolSearch", "Skill", "FutureCLIWrite",
+        # The owner agent's settings: only a message the owner types changes them.
+        "AgentSettings", "mcp__builtins__AgentSettings",
     ):
         assert ceiling.check(name, {}), name
     for name in ("Bash", "Task", "StartSession", "NotifyDevices", "CronCreate", "CreateWatch"):

@@ -543,6 +543,12 @@ async def create_from_conversation(session_id: str, data: dict[str, Any]) -> dic
         assistant_confirm={"question": sentence, "action": sentence},
     )
     if not isinstance(decision, PermissionResultAllow):
+        from app.core.owner_confirm import NOT_RUN_YET
+
+        # A card parked because the owner sent another message stays open:
+        # say so, so the agent waits instead of thinking it was refused.
+        if getattr(decision, "message", None) == NOT_RUN_YET:
+            raise PermissionError(NOT_RUN_YET)
         raise PermissionError("Watch not created: owner confirmation was not granted")
     # Grants and ownership may have changed while the owner was answering.
     row = await run_sync(

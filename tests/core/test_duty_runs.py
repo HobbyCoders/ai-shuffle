@@ -649,6 +649,80 @@ async def test_pausing_a_duty_frees_a_reservation_the_owners_limit_was_holding(
     assert posts(agent_id()) == []
 
 
+async def test_a_cap_lowered_through_agent_settings_refuses_the_next_run(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock,
+) -> None:
+    """``AgentSettings`` writes ``owner_agents.daily_cap_usd``; ``reserve``
+    checks that same value: lower it by talking, and the next run is held."""
+    from app.core import agent_settings
+
+    watch = await make_duty(chat, daily_budget_usd=5)
+    await fire(watch, pending_event(watch))  # $0.50 of the default $5.00.
+    [settings_tool] = agent_settings.tools(chat["id"])
+    result = await settings_tool.handler({"action": "update", "daily_cap_usd": 0.75})
+    assert not result.get("is_error")
+    held = pending_event(watch)
+    assert not await duty_runs.admit(store.get(watch["id"]), held)
+    assert event(held["id"])["status"] == "pending"
+    [notice] = posts(agent_id())
+    assert "$0.75 limit for background work" in notice["text"]
+
+
+async def test_a_work_run_gets_no_agent_settings_identity_or_state_note(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, monkeypatch: MonkeyPatch,
+    tmp_path: Any,
+) -> None:
+    """The run's hidden session is not the agent's conversation, and the run
+    is a watch turn: the real options builder gives it no AgentSettings (tools,
+    allow lists, delegated surface, pool signature), no standing instruction
+    and no agent state note."""
+    from app.core import agent_identity, agent_state, config, query_options
+    from app.core.provider import harness_adapter
+    from app.core.provider.sdk_tool_records import recorded_sdk_server_tools
+
+    monkeypatch.setitem(config._runtime_overrides, "workspace_dir", tmp_path)
+    monkeypatch.setattr(query_options, "get_security_instructions", lambda *a, **kw: "")
+    watch = await make_duty(chat, duty={**duty_data()["duty"], "capabilities": ["usage.read"]})
+    ev = await fire(watch, pending_event(watch))
+    sid = work_session_id(ev["id"])
+    turn = turns.get_turn_by_command(sid, ev["id"])
+    profile = database.get_profile(watch["agent_id"])
+    options, _ = query_options.build_options_from_profile(
+        profile, session_id=sid, overrides=turn["overrides"])
+    server = options.mcp_servers["builtins"]
+    names = {t.name for t in recorded_sdk_server_tools(server)}
+    assert names == {"GetUsage", duty_runs.OUTCOME_TOOL}
+    assert server["schema_signature"] == "work-run"
+    surface = harness_adapter._delegated_surface(options) or []
+    for listed in (options.allowed_tools, options.aih_tool_allowlist, surface):
+        assert not [n for n in listed or [] if n.endswith("AgentSettings")], listed
+    assert agent_identity.HEADER not in str(options.system_prompt)
+    assert options.aih_agent_conversation is False
+    assert agent_state.turn_note(sid) is None
+    # The agent's conversation itself still gets its note.
+    assert agent_state.turn_note(chat["id"])
+
+
+async def test_a_parked_duty_card_says_not_run_yet(
+    owner: dict[str, Any], chat: dict[str, Any], monkeypatch: MonkeyPatch,
+) -> None:
+    """The owner sent another message instead of answering: the card stays
+    open, and the agent is told so, not that the owner refused."""
+    from app.core.agent_types import PermissionResultDeny
+    from app.core.owner_confirm import NOT_RUN_YET
+
+    monkeypatch.setattr(permission_handler, "request_permission",
+                        AsyncMock(return_value=PermissionResultDeny(message=NOT_RUN_YET)))
+    with pytest.raises(PermissionError) as parked:
+        await watches.create_from_conversation(chat["id"], duty_data())
+    assert str(parked.value) == NOT_RUN_YET
+    monkeypatch.setattr(permission_handler, "request_permission",
+                        AsyncMock(return_value=PermissionResultDeny(message="No")))
+    with pytest.raises(PermissionError) as refused:
+        await watches.create_from_conversation(chat["id"], duty_data())
+    assert "not granted" in str(refused.value)
+
+
 async def test_two_duties_firing_together_share_the_agents_daily_cap(
     owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock,
 ) -> None:
