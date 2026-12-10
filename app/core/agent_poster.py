@@ -348,9 +348,10 @@ async def _announce(agent_id: str) -> None:
         fresh = window is None or not await run_sync(store.announced_since, agent_id, window[1])
         await _raise_attention(session_id, RELEASE_ALERT_PREFIX + shown[0]["id"], fresh=fresh)
         # ``shown`` counts the brief too, so the line says posts, not held posts.
-        logger.info("Agent %s released %d post(s)%s; one alert raised", agent_id,
+        logger.info("Agent %s released %d post(s)%s; %s", agent_id,
                     sum(release["shown"] for release in shown),
-                    ", the morning brief first" if any(r["brief"] for r in shown) else "")
+                    ", the morning brief first" if any(r["brief"] for r in shown) else "",
+                    "one alert raised" if fresh else "after this morning's alert, as an ordinary post")
     await run_sync(store.mark_announced, [release["id"] for release in releases])
 
 
