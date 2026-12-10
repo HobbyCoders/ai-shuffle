@@ -103,6 +103,7 @@ class WatchManager:
         self._task = None
         self._limit_task = None
         self._maintenance_task = None
+        self._settle_task = None
         self._wake = asyncio.Event()
         self._lock = asyncio.Lock()
         self._detection_at = None
@@ -123,11 +124,12 @@ class WatchManager:
         self._wake.set()
 
     async def shutdown(self) -> None:
-        tasks = [t for t in (self._task, self._limit_task, self._maintenance_task) if t]
+        tasks = [t for t in (self._task, self._limit_task, self._maintenance_task,
+                             self._settle_task) if t]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        self._task = self._limit_task = self._maintenance_task = None
+        self._task = self._limit_task = self._maintenance_task = self._settle_task = None
 
     async def _loop(self) -> None:
         while True:
@@ -136,6 +138,10 @@ class WatchManager:
                 await self.run_once()
             except Exception:
                 logger.exception("Watch reconciliation failed")
+            try:
+                await self.run_agent()
+            except Exception:
+                logger.warning("Owner agent posting failed", exc_info=True)
             try:
                 await self.detect_owner()
             except Exception:
@@ -171,6 +177,35 @@ class WatchManager:
             except Exception:
                 logger.warning("Watch accounting retention failed", exc_info=True)
             await asyncio.sleep(RETENTION_INTERVAL_SECONDS)
+
+    async def run_agent(self) -> None:
+        """Settle which agent is active, deliver its posts, publish its display copy.
+
+        Does nothing until the owner has created the agent.
+        """
+        from app.core import agent_poster, owner_agent
+
+        self._start_settle()
+        await agent_poster.run_once()
+        await run_sync(owner_agent.publish)
+
+    def _start_settle(self) -> None:
+        """Start ``owner_agent.settle`` beside the loop; at most one in flight.
+
+        It may wait on a peer, so neither the watch pass nor the poster waits
+        for it. Its only write is a conditional update (``set_aside``), safe
+        against the poster and ``publish`` running at the same time.
+        """
+        if self._settle_task is None or self._settle_task.done():
+            self._settle_task = asyncio.create_task(self._settle(), name="owner-agent-settle")
+
+    async def _settle(self) -> None:
+        from app.core import owner_agent
+
+        try:
+            await owner_agent.settle()  # Each peer probe is bounded inside.
+        except Exception:
+            logger.warning("Owner agent settle failed; trying again next pass", exc_info=True)
 
     async def detect_owner(self) -> None:
         if self._detection_at and values.now() - self._detection_at < timedelta(hours=6):

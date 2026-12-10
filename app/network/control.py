@@ -769,6 +769,12 @@ def _watches_handler() -> Any:
     return handle
 
 
+def _owner_agent_handler() -> Any:
+    from app.core.owner_agent import handle
+
+    return handle
+
+
 def _worker_settings_handler():
     from app.core.worker_settings import peer_action
     return peer_action
@@ -783,6 +789,7 @@ _LAZY_HANDLERS = {
     "worker-settings": _worker_settings_handler,
     "worker-sign-ins": _worker_sign_ins_handler,
     "watches": _watches_handler,
+    "owner-agent": _owner_agent_handler,
     "terminal": _terminal_handler,
     "terminal-owner": _terminal_owner_handler,
     "app-logs": _app_logs_handler,

@@ -2252,6 +2252,12 @@ def create_postgres_schema(cursor: Any) -> None:
     from app.db.pr_watches import create_schema as create_pr_watches_schema
 
     create_pr_watches_schema(cursor)
+    from app.db.owner_agents import create_schema as create_owner_agents_schema
+
+    create_owner_agents_schema(cursor)
+    from app.db.agent_posts import create_schema as create_agent_posts_schema
+
+    create_agent_posts_schema(cursor)
 
     # ==================================================================
     # SEED DATA

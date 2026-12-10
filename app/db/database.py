@@ -656,6 +656,12 @@ def _run_column_migrations(cursor: Any) -> None:
     from app.db.pr_watches import create_schema as create_pr_watches_schema
 
     create_pr_watches_schema(cursor)
+    from app.db.owner_agents import create_schema as create_owner_agents_schema
+
+    create_owner_agents_schema(cursor)
+    from app.db.agent_posts import create_schema as create_agent_posts_schema
+
+    create_agent_posts_schema(cursor)
 
     # Session messages profile tracking (v30)
     if table_exists(cursor, "session_messages"):

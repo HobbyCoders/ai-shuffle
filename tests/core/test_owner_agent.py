@@ -1,0 +1,878 @@
+"""The owner's always-on agent (#2261 S1) and its post outbox and poster (S3a).
+
+Real producing paths on the test database: ``owner_agent.ensure`` creates the
+agent and its conversation, ``agent_poster.enqueue_post`` queues posts and
+``agent_poster.run_once`` (the watch manager loop's pass) delivers them.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from typing import Any
+from collections.abc import Iterator
+from unittest.mock import AsyncMock
+
+import pytest
+from pytest import MonkeyPatch
+
+from app.core import agent_poster, owner_agent, watch_placement
+from app.core.config import settings
+from app.db import agent_posts, database, owner_agents, turns
+from app.db.base import get_db
+from app.network import engine, policy
+from app.services import attention_dispatcher
+
+
+@pytest.fixture
+def agent_env(monkeypatch: MonkeyPatch) -> Iterator[AsyncMock]:
+    monkeypatch.setattr(settings, "instance_id", "agent-home")
+    database.create_profile("owner-agent-profile", "Owner agent", "custom", {})
+    # Place on this worker; default placement has its own two-worker coverage.
+    database.set_system_setting(watch_placement.PREFERENCE, settings.effective_instance_id)
+    attention = AsyncMock(return_value={"sent": False})
+    monkeypatch.setattr(attention_dispatcher.dispatcher, "reconcile", attention)
+    yield attention
+
+
+def _events(session_id: str) -> list[dict[str, Any]]:
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT * FROM session_events WHERE session_id=%s ORDER BY seq", (session_id,))
+        rows = [dict(row) for row in c.fetchall()]
+    for row in rows:
+        if isinstance(row["payload"], str):
+            row["payload"] = json.loads(row["payload"])
+    return rows
+
+
+def _turn_count(session_id: str) -> int:
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT COUNT(*) AS n FROM turns WHERE session_id=%s", (session_id,))
+        return int(c.fetchone()["n"])
+
+
+def _quiet_around_now(agent_id: str, inside: bool) -> None:
+    now = datetime.now(timezone.utc)
+    centre = now if inside else now + timedelta(hours=12)
+    start = (centre - timedelta(hours=1)).strftime("%H:%M")
+    end = (centre + timedelta(hours=1)).strftime("%H:%M")
+    with get_db() as conn:
+        conn.cursor().execute(
+            "UPDATE owner_agents SET quiet_start=%s,quiet_end=%s WHERE id=%s",
+            (start, end, agent_id),
+        )
+
+
+def _no_quiet(agent_id: str) -> None:
+    _quiet_around_now(agent_id, inside=False)
+
+
+# ---------------------------------------------------------------------------
+# S1: agent identity and conversation
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_dormant_until_created(agent_env: AsyncMock) -> None:
+    assert await owner_agent.read() is None
+    assert await agent_poster.run_once() == 0
+    owner_agent.publish()
+    assert owner_agents.get_for_owner() is None
+    assert owner_agent.cached_entries() == []
+
+
+@pytest.mark.asyncio
+async def test_create_then_ensure_again_returns_the_same_agent(agent_env: AsyncMock) -> None:
+    first = await owner_agent.ensure()
+    assert first["name"] == "Agent"
+    assert (first["quiet_start"], first["quiet_end"]) == ("22:00", "07:00")
+    assert first["daily_cap_usd"] == 5.0
+    assert first["triage_model"] is None and first["draft_model"] is None
+    assert first["status"] in ("idle", "quiet") and first["waiting_count"] == 0
+    again = await owner_agent.ensure()
+    assert again["id"] == first["id"]
+    assert again["conversation_session_id"] == first["conversation_session_id"]
+    assert (await owner_agent.read())["id"] == first["id"]
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT COUNT(*) AS n FROM owner_agents")
+        assert c.fetchone()["n"] == 1
+
+
+@pytest.mark.asyncio
+async def test_conversation_is_a_no_project_owner_chat_pinned_to_the_home_worker(
+    agent_env: AsyncMock,
+) -> None:
+    from app.core.session_orchestration import is_owner_session
+
+    agent = await owner_agent.ensure()
+    session = database.get_session(agent["conversation_session_id"])
+    placement = session["placement"]
+    placement = json.loads(placement) if isinstance(placement, str) else placement
+    assert placement == {"where": "runner:" + settings.effective_instance_id}
+    assert session["instance_id"] == settings.effective_instance_id
+    assert session["mode"] == "chat" and session["is_active"]
+    assert not session["hidden"]
+    assert not session["project_id"] and not session["project_v2_id"]
+    assert session["title"] == "Agent"
+    assert is_owner_session(session)
+    assert agent["home_device_id"] == settings.effective_instance_id
+
+
+@pytest.mark.asyncio
+async def test_deleted_conversation_is_replaced_and_the_agent_survives(
+    agent_env: AsyncMock,
+) -> None:
+    agent = await owner_agent.ensure()
+    old = agent["conversation_session_id"]
+    post_id = agent_poster.enqueue_post(agent["id"], "Kept across the delete")
+    database.delete_session(old)
+    again = await owner_agent.ensure()
+    assert again["id"] == agent["id"]
+    assert again["conversation_session_id"] not in (None, old)
+    assert database.get_session(again["conversation_session_id"])
+    assert owner_agents.get(agent["id"])["conversation_session_id"] == again["conversation_session_id"]
+    assert agent_posts.get(post_id)["agent_id"] == agent["id"]
+
+
+@pytest.mark.asyncio
+async def test_display_copy_is_published_as_a_shared_device_setting(
+    agent_env: AsyncMock, monkeypatch: MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(engine, "cached_context", lambda: SimpleNamespace(device_id="dev_home"))
+    agent = await owner_agent.ensure()
+    _no_quiet(agent["id"])
+    agent_poster.enqueue_post(agent["id"], "Waiting")
+    owner_agent.publish()
+    key = owner_agent.DIRECTORY_PREFIX + "dev_home"
+    assert key == "agent_directory:dev_home" and policy.is_shared_setting_key(key)
+    published = json.loads(database.get_system_setting(key))
+    assert published == [{
+        "id": agent["id"], "name": "Agent",
+        "conversation_session_id": agent["conversation_session_id"],
+        "home_device_id": agent["home_device_id"], "created_at": agent["created_at"],
+        "status": "idle", "waiting_count": 1,
+    }]
+    assert agent["created_at"]
+    assert owner_agent.cached_entries() == [dict(published[0], placement_device_id="dev_home")]
+
+
+def test_quiet_hours_wrap_midnight_in_the_owner_time_zone(
+    agent_env: AsyncMock, monkeypatch: MonkeyPatch,
+) -> None:
+    from zoneinfo import ZoneInfo
+    from app.core import spending_limits
+
+    agent = {"quiet_start": "22:00", "quiet_end": "07:00"}
+    utc = datetime(2026, 12, 8, tzinfo=timezone.utc)
+    assert owner_agent.in_quiet_hours(agent, utc.replace(hour=23))
+    assert owner_agent.in_quiet_hours(agent, utc.replace(hour=6, minute=59))
+    assert not owner_agent.in_quiet_hours(agent, utc.replace(hour=7))
+    assert not owner_agent.in_quiet_hours(agent, utc.replace(hour=12))
+    assert not owner_agent.in_quiet_hours({"quiet_start": "09:00", "quiet_end": "09:00"}, utc)
+    zone = ZoneInfo("America/New_York")
+    monkeypatch.setattr(spending_limits, "owner_timezone", lambda: (zone, "America/New_York"))
+    # 03:00 UTC is 22:00 in New York the evening before.
+    assert owner_agent.in_quiet_hours(agent, utc.replace(hour=3))
+    assert not owner_agent.in_quiet_hours(agent, utc.replace(hour=13))
+
+
+# ---------------------------------------------------------------------------
+# S3a: post outbox and poster
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_post_is_delivered_once_by_its_stable_id_without_a_turn(
+    agent_env: AsyncMock,
+) -> None:
+    agent = await owner_agent.ensure()
+    _no_quiet(agent["id"])
+    sid = agent["conversation_session_id"]
+    turns_before = _turn_count(sid)
+    post_id = agent_poster.enqueue_post(
+        agent["id"], "Two new pull requests need review.", post_id="run-1",
+        watch_id="watch-1", run_session_id="run-session-1", trigger="schedule",
+        duration_ms=1200, cost_usd=0.02,
+    )
+    # A retried run enqueues the same outcome again: still one post.
+    assert agent_poster.enqueue_post(agent["id"], "duplicate", post_id="run-1") == post_id
+    assert await agent_poster.run_once() == 1
+    assert await agent_poster.run_once() == 0  # A restart's pass finds nothing to send.
+    assert agent_poster.deliver(post_id, sid) is True  # A retry is a no-op.
+    notes = [e for e in _events(sid) if e["event_type"] == "system.note"]
+    assert [e["id"] for e in notes] == ["agent-post:run-1"]
+    assert notes[0]["payload"] == {"subtype": "agent_post", "data": {
+        "post_id": "run-1", "agent_id": agent["id"], "watch_id": "watch-1",
+        "run_session_id": "run-session-1", "trigger": "schedule", "duration_ms": 1200,
+        "cost_usd": 0.02, "text": "Two new pull requests need review.",
+        "proposed_actions": None,
+    }}
+    post = agent_posts.get(post_id)
+    assert post["status"] == "posted" and post["session_id"] == sid and post["posted_at"]
+    assert post["text"] == "Two new pull requests need review."
+    assert _turn_count(sid) == turns_before == 0
+    agent_env.assert_awaited_once_with(sid, explicit_id="agent-post:run-1")
+
+
+@pytest.mark.asyncio
+async def test_replayed_event_id_does_not_add_a_second_note(agent_env: AsyncMock) -> None:
+    from app.db import session_events
+
+    agent = await owner_agent.ensure()
+    _no_quiet(agent["id"])
+    sid = agent["conversation_session_id"]
+    post_id = agent_poster.enqueue_post(agent["id"], "Once")
+    post = agent_posts.get(post_id)
+    session_events.append_events(sid, [{
+        "id": post["event_id"], "type": "system.note",
+        "payload": {"subtype": "agent_post", "data": agent_poster.note_data(post)},
+    }])
+    assert await agent_poster.run_once() == 1
+    assert [e["id"] for e in _events(sid)] == [post["event_id"]]
+
+
+@pytest.mark.asyncio
+async def test_post_waits_while_a_turn_is_live(agent_env: AsyncMock) -> None:
+    agent = await owner_agent.ensure()
+    _no_quiet(agent["id"])
+    sid = agent["conversation_session_id"]
+    turn = turns.enqueue_turn(sid, "user", prompt="hello", profile_id=agent["profile_id"])
+    post_id = agent_poster.enqueue_post(agent["id"], "After the reply")
+    assert await agent_poster.run_once() == 0
+    assert agent_posts.get(post_id)["status"] == "pending"
+    assert not [e for e in _events(sid) if e["event_type"] == "system.note"]
+    agent_env.assert_not_awaited()
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE turns SET state='completed' WHERE id=%s", (turn["id"],))
+    assert await agent_poster.run_once() == 1
+    assert agent_posts.get(post_id)["status"] == "posted"
+    assert _turn_count(sid) == 1  # Only the owner's own turn.
+
+
+@pytest.mark.asyncio
+async def test_missing_conversation_is_recreated_and_the_post_goes_there(
+    agent_env: AsyncMock,
+) -> None:
+    agent = await owner_agent.ensure()
+    _no_quiet(agent["id"])
+    old = agent["conversation_session_id"]
+    database.delete_session(old)
+    post_id = agent_poster.enqueue_post(agent["id"], "Still here")
+    assert await agent_poster.run_once() == 1
+    fresh = owner_agents.get(agent["id"])["conversation_session_id"]
+    assert fresh != old and database.get_session(fresh)
+    assert agent_posts.get(post_id)["session_id"] == fresh
+    assert [e["id"] for e in _events(fresh)] == [agent_posts.event_id_for(post_id)]
+    assert _turn_count(fresh) == 0
+
+
+@pytest.mark.asyncio
+async def test_quiet_hours_hold_posts_and_release_them_afterwards(
+    agent_env: AsyncMock,
+) -> None:
+    agent = await owner_agent.ensure()
+    sid = agent["conversation_session_id"]
+    _quiet_around_now(agent["id"], inside=True)
+    first = agent_poster.enqueue_post(agent["id"], "Overnight one")
+    second = agent_poster.enqueue_post(agent["id"], "Overnight two")
+    assert await agent_poster.run_once() == 0
+    assert {agent_posts.get(p)["status"] for p in (first, second)} == {"held"}
+    assert (await owner_agent.read())["status"] == "quiet"
+    assert (await owner_agent.read())["waiting_count"] == 2
+    assert not _events(sid)
+    # A later slice releases them after the morning brief; still quiet, the
+    # poster holds them again on its next pass.
+    assert agent_poster.release_held(agent["id"]) == 2
+    assert agent_posts.get(first)["status"] == "pending"
+    assert await agent_poster.run_once() == 0
+    assert agent_posts.get(first)["status"] == "held"
+    # Quiet hours end: released and delivered in order.
+    _no_quiet(agent["id"])
+    assert await agent_poster.run_once() == 2
+    assert [e["payload"]["data"]["text"] for e in _events(sid)] == ["Overnight one", "Overnight two"]
+    assert _turn_count(sid) == 0
+    agent_env.assert_awaited()
+
+
+@pytest.fixture
+def two_workers(test_db: Any, monkeypatch: MonkeyPatch) -> Iterator[Any]:
+    """A desktop and an always-on server worker, each with its own database."""
+    import sqlite3
+    from contextlib import contextmanager
+
+    from app.db import base
+    from app.network import control, runners
+    from tests.pg_shim import ShimConnection
+
+    database.create_profile("owner-agent-profile", "Owner agent", "custom", {})
+    database.delete_system_setting(watch_placement.PREFERENCE)
+    remotes = []
+    for _ in range(2):
+        remote = sqlite3.connect(":memory:", check_same_thread=False)
+        remote.row_factory = sqlite3.Row
+        test_db.backup(remote)
+        remotes.append(remote)
+    shims = {"DesktopWorker": ShimConnection(test_db), "ServerWorker": ShimConnection(remotes[0]),
+             "AtticWorker": ShimConnection(remotes[1])}
+    devices = {"DesktopWorker": "dev_desktop", "ServerWorker": "dev_server",
+               "AtticWorker": "dev_attic"}
+    current = ["DesktopWorker"]
+    monkeypatch.setattr(settings, "instance_id", current[0])
+    monkeypatch.setattr(base, "get_connection", lambda: shims[current[0]])
+    monkeypatch.setattr(database, "get_connection", lambda: shims[current[0]])
+    monkeypatch.setattr(runners, "self_device_id", lambda: devices[current[0]])
+    monkeypatch.setattr(engine, "cached_context",
+                        lambda: SimpleNamespace(device_id=devices[current[0]]))
+
+    @contextmanager
+    def on(worker: str) -> Iterator[None]:
+        previous = current[0]
+        current[0] = worker
+        monkeypatch.setattr(settings, "instance_id", worker)
+        try:
+            yield
+        finally:
+            current[0] = previous
+            monkeypatch.setattr(settings, "instance_id", previous)
+
+    # Workers that are offline, or still on a version without the agent.
+    on.offline = set()  # type: ignore[attr-defined]
+    on.older = set()  # type: ignore[attr-defined]
+    # The account's members, in directory order (a worker not listed is
+    # standalone).
+    on.roster = ["DesktopWorker", "ServerWorker"]  # type: ignore[attr-defined]
+    platforms = {"DesktopWorker": "windows", "ServerWorker": "linux", "AtticWorker": "windows"}
+
+    def directory() -> dict[str, Any]:
+        names = on.roster if current[0] in on.roster else [current[0]]
+        return {"runners": [
+            dict(id=devices[name], online=name not in on.offline, is_self=name == current[0],
+                 legacy_instance_id=name, platform=platforms[name], capabilities={}, device_name=name)
+            for name in names
+        ]}
+
+    async def rpc(device_id: str, action: str, body: dict[str, Any]) -> dict[str, Any]:
+        assert action == owner_agent.CONTROL_ACTION and control.known_action(action)
+        sender = devices[current[0]]
+        receiver = next(name for name, device in devices.items() if device == device_id)
+        if receiver in on.offline:
+            raise control.RunnerUnreachable("offline")
+        if receiver in on.older:
+            refused = control.ControlRefused("Unknown control action")
+            refused.status, refused.unknown_action = 404, True
+            raise refused
+        with on(receiver):
+            return await control.handle(action, body, from_device=sender)
+
+    monkeypatch.setattr(runners, "directory", directory)
+    monkeypatch.setattr(control, "call", rpc)
+    monkeypatch.setattr(attention_dispatcher.dispatcher, "reconcile", AsyncMock())
+    yield on
+    for remote in remotes:
+        remote.close()
+
+
+@pytest.mark.asyncio
+async def test_created_from_a_desktop_the_agent_lives_on_the_always_on_worker(
+    two_workers: Any,
+) -> None:
+    created = await owner_agent.ensure()
+    assert created["remote"] is True and created["home_device_id"] == "dev_server"
+    assert owner_agents.get_for_owner() is None  # Nothing on the desktop.
+    with two_workers("ServerWorker"):
+        agent = owner_agents.get_for_owner()
+        assert agent["id"] == created["id"]
+        session = database.get_session(agent["conversation_session_id"])
+        assert session["instance_id"] == "ServerWorker"
+        published = database.get_system_setting("agent_directory:dev_server")
+    assert published and json.loads(published)[0]["id"] == created["id"]
+    # Settings sync carries the display copy to the desktop.
+    database.set_system_setting("agent_directory:dev_server", published)
+    seen = await owner_agent.read()
+    assert seen["remote"] is True and seen["id"] == created["id"]
+    assert seen["conversation_session_id"] == agent["conversation_session_id"]
+    assert seen["placement_device_id"] == "dev_server"
+    # A second create from the desktop reaches the same agent, not a new one.
+    assert (await owner_agent.ensure())["id"] == created["id"]
+    with two_workers("ServerWorker"):
+        with get_db() as conn:
+            c = conn.cursor()
+            c.execute("SELECT COUNT(*) AS n FROM owner_agents")
+            assert c.fetchone()["n"] == 1
+
+
+def _agent_rows() -> int:
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT COUNT(*) AS n FROM owner_agents")
+        return int(c.fetchone()["n"])
+
+
+@pytest.mark.asyncio
+async def test_create_refuses_while_another_worker_cannot_be_asked(two_workers: Any) -> None:
+    # S1: the owner picks the desktop while the server is offline. The server
+    # might already hold the agent, so nothing is created.
+    two_workers.offline.add("ServerWorker")
+    with pytest.raises(ValueError, match="Can't confirm no agent exists yet: ServerWorker is offline"):
+        await owner_agent.ensure("dev_desktop")
+    assert _agent_rows() == 0  # The claim was withdrawn.
+
+
+@pytest.mark.asyncio
+async def test_create_returns_the_agent_another_worker_holds_without_a_directory_entry(
+    two_workers: Any,
+) -> None:
+    # S1: the agent exists on the server, but its display copy never synced.
+    with two_workers("ServerWorker"):
+        held = await owner_agent.ensure_here()
+    assert owner_agent.cached_entries() == []
+    got = await owner_agent.ensure("dev_desktop")
+    assert got["id"] == held["id"] and got["remote"] is True
+    assert _agent_rows() == 0  # No second agent on the desktop.
+
+
+@pytest.mark.asyncio
+async def test_two_creates_at_once_never_leave_two_agents(two_workers: Any) -> None:
+    # S1: both workers inserted their claim before asking the other. Each
+    # sees the other's claim and backs off; a retry then creates exactly one.
+    desktop_claim = owner_agent._claim(None)
+    with two_workers("ServerWorker"):
+        owner_agent._claim(None)
+    with pytest.raises(ValueError, match="being created on ServerWorker"):
+        await owner_agent.ensure_here()
+    assert _agent_rows() == 0
+    assert owner_agents.get(desktop_claim["id"]) is None
+    with two_workers("ServerWorker"):
+        # The server's claim survived (as after a crash): its next create
+        # finishes it.
+        created = await owner_agent.ensure_here()
+        assert owner_agents.get_for_owner()["id"] == created["id"]
+    # A create from the desktop now finds that agent instead of a second one.
+    assert (await owner_agent.ensure("dev_desktop"))["id"] == created["id"]
+    assert _agent_rows() == 0
+
+
+@pytest.mark.asyncio
+async def test_an_older_home_worker_is_reported_as_needing_an_update(two_workers: Any) -> None:
+    # S4: the server has not been updated. Its "unknown control action" on the
+    # check means it holds no agent; on the create it means "update it", and
+    # no other home is picked.
+    two_workers.older.add("ServerWorker")
+    with pytest.raises(ValueError, match="ServerWorker needs an AI Shuffle update"):
+        await owner_agent.ensure()
+    assert _agent_rows() == 0
+
+
+def _set_created(agent_id: str, value: str) -> None:
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE owner_agents SET created_at=%s WHERE id=%s", (value, agent_id))
+
+
+DEVICES = {"DesktopWorker": "dev_desktop", "ServerWorker": "dev_server", "AtticWorker": "dev_attic"}
+
+
+def _publish(on: Any, name: str) -> str | None:
+    with on(name):
+        owner_agent.publish()
+        return database.get_system_setting(owner_agent.DIRECTORY_PREFIX + DEVICES[name])
+
+
+def _deliver_setting(on: Any, source: str, value: str | None, *targets: str) -> None:
+    for target in targets:
+        with on(target):
+            if value is not None:
+                database.set_system_setting(owner_agent.DIRECTORY_PREFIX + DEVICES[source], value)
+
+
+def _sync_directories(on: Any, names: tuple[str, ...]) -> None:
+    """One round of settings sync for the agent display copies."""
+    values = {name: _publish(on, name) for name in names}
+    for name, value in values.items():
+        _deliver_setting(on, name, value, *names)
+
+
+async def _settle(on: Any, *names: str) -> None:
+    """The watch manager loop's settle step on each worker."""
+    for name in names:
+        with on(name):
+            await owner_agent.settle()
+
+
+def _live_rows() -> int:
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT COUNT(*) AS n FROM owner_agents WHERE set_aside_at IS NULL")
+        return int(c.fetchone()["n"])
+
+
+async def _three_paired_agents(on: Any) -> dict[str, dict[str, Any]]:
+    """Agents made on three standalone workers, A < B < C by created_at, then paired."""
+    on.roster = []
+    agents = {}
+    for name, created in (("AtticWorker", "2026-01-01 08:00:00"),
+                          ("ServerWorker", "2026-01-02 08:00:00"),
+                          ("DesktopWorker", "2026-01-03 08:00:00")):
+        with on(name):
+            agents[name] = await owner_agent.ensure_here()
+            _set_created(agents[name]["id"], created)
+            _no_quiet(agents[name]["id"])
+    on.roster = ["AtticWorker", "DesktopWorker", "ServerWorker"]
+    return agents
+
+
+@pytest.mark.asyncio
+async def test_paired_agents_settle_on_the_earliest_and_never_revive(two_workers: Any) -> None:
+    # S1, S9: A (Attic) < B (Server) < C (Desktop). C hears of B before A.
+    agents = await _three_paired_agents(two_workers)
+    names = ("AtticWorker", "DesktopWorker", "ServerWorker")
+    _deliver_setting(two_workers, "ServerWorker", _publish(two_workers, "ServerWorker"), "DesktopWorker")
+    await _settle(two_workers, "DesktopWorker")
+    assert owner_agent.local_active() is None  # The desktop sets itself aside on B alone.
+    _sync_directories(two_workers, names)
+    await _settle(two_workers, *names)
+    _sync_directories(two_workers, names)
+    for name in names:
+        with two_workers(name):
+            assert (await owner_agent.read())["id"] == agents["AtticWorker"]["id"], name
+    for name in ("DesktopWorker", "ServerWorker"):
+        with two_workers(name):
+            set_aside = owner_agents.get(agents[name]["id"])
+            assert set_aside["set_aside_at"] and database.get_session(set_aside["conversation_session_id"])
+            assert database.get_system_setting(owner_agent.DIRECTORY_PREFIX + DEVICES[name]) == "[]"
+            agent_posts.insert(agents[name]["id"], "Stays in the outbox", post_id=f"kept-{name}")
+            owner_agent.refuse_move(set_aside["conversation_session_id"])  # An ordinary chat.
+    # A leaves the account. Set-aside agents stay set aside (as after a
+    # restart: the state is stored), so the account has no agent.
+    two_workers.roster = ["DesktopWorker", "ServerWorker"]
+    for name in ("DesktopWorker", "ServerWorker"):
+        with two_workers(name):
+            assert await owner_agent.read() is None, name
+            assert await agent_poster.run_once() == 0, name
+            assert agent_posts.get(f"kept-{name}")["status"] == "pending"
+            assert owner_agent.local_active() is None
+    # A new create goes through the normal check and makes exactly one agent.
+    created = await owner_agent.ensure()
+    live = 0
+    for name in ("DesktopWorker", "ServerWorker"):
+        with two_workers(name):
+            live += _live_rows()
+            assert owner_agents.get(agents[name]["id"])["set_aside_at"]  # Never revived.
+    assert live == 1
+    assert created["id"] not in {agent["id"] for agent in agents.values()}
+
+
+@pytest.mark.asyncio
+async def test_a_set_aside_worker_forwards_create_to_the_home_worker_which_repairs_the_chat(
+    two_workers: Any,
+) -> None:
+    # S10: the server's agent is earlier; the desktop's is set aside. The
+    # server's chat was deleted; a create from the desktop gets a fresh one.
+    two_workers.roster = []
+    desktop = await owner_agent.ensure_here()
+    _set_created(desktop["id"], "2026-01-02 08:00:00")
+    with two_workers("ServerWorker"):
+        server = await owner_agent.ensure_here()
+        _set_created(server["id"], "2026-01-01 08:00:00")
+    two_workers.roster = ["DesktopWorker", "ServerWorker"]
+    _sync_directories(two_workers, ("DesktopWorker", "ServerWorker"))
+    await _settle(two_workers, "DesktopWorker")
+    with two_workers("ServerWorker"):
+        database.delete_session(server["conversation_session_id"])
+    got = await owner_agent.ensure()
+    assert got["id"] == server["id"] and got["remote"] is True
+    assert got["conversation_session_id"] != server["conversation_session_id"]
+    with two_workers("ServerWorker"):
+        assert database.get_session(got["conversation_session_id"])
+    assert owner_agents.get(desktop["id"])["set_aside_at"]
+    assert _live_rows() == 0
+
+
+async def _stale_entry_of_a_set_aside_agent(on: Any) -> tuple[dict[str, Any], str]:
+    """B (the server) published its agent, then set it aside (A, since removed, was earlier).
+
+    Returns B's agent and its old display copy, which some workers still have.
+    """
+    on.roster = ["AtticWorker", "DesktopWorker", "ServerWorker"]
+    with on("ServerWorker"):
+        agent = await owner_agent.ensure_here()
+        _set_created(agent["id"], "2026-01-01 08:00:00")
+    stale = _publish(on, "ServerWorker")
+    with on("ServerWorker"):
+        assert owner_agents.set_aside(agent["id"])
+    return agent, stale
+
+
+@pytest.mark.asyncio
+async def test_a_stale_copy_never_retires_an_agent_created_since(two_workers: Any) -> None:
+    # S11: the attic (taking the POST) has B's withdrawal; the requested home,
+    # the desktop, still has B's old copy, which ranks earlier than any new agent.
+    b_agent, stale = await _stale_entry_of_a_set_aside_agent(two_workers)
+    _deliver_setting(two_workers, "ServerWorker", stale, "DesktopWorker")
+    _deliver_setting(two_workers, "ServerWorker", _publish(two_workers, "ServerWorker"), "AtticWorker")
+    with two_workers("AtticWorker"):
+        created = await owner_agent.ensure("dev_desktop")
+    assert created["home_device_id"] == "dev_desktop" and created["id"] != b_agent["id"]
+    await _settle(two_workers, "DesktopWorker")  # B answers that it holds no agent.
+    assert owner_agents.get(created["id"])["set_aside_at"] is None
+    assert (await owner_agent.read())["id"] == created["id"]
+    assert (await owner_agent.ensure())["id"] == created["id"]
+
+
+@pytest.mark.asyncio
+async def test_a_later_agent_retires_only_when_the_earlier_home_confirms(two_workers: Any) -> None:
+    # S11: two standalone agents meet; the server's is earlier.
+    two_workers.roster = []
+    desktop = await owner_agent.ensure_here()
+    _set_created(desktop["id"], "2026-01-02 08:00:00")
+    _no_quiet(desktop["id"])
+    with two_workers("ServerWorker"):
+        server = await owner_agent.ensure_here()
+        _set_created(server["id"], "2026-01-01 08:00:00")
+    two_workers.roster = ["DesktopWorker", "ServerWorker"]
+    _sync_directories(two_workers, ("DesktopWorker", "ServerWorker"))
+    agent_posts.insert(desktop["id"], "Still the agent here", post_id="unconfirmed")
+    for unconfirmed in ("offline", "older"):
+        getattr(two_workers, unconfirmed).add("ServerWorker")
+        assert await owner_agent.settle() is False, unconfirmed
+        getattr(two_workers, unconfirmed).clear()
+        # Until confirmed, the desktop's agent is served and posts as before.
+        assert (await owner_agent.read())["id"] == desktop["id"]
+    assert await agent_poster.run_once() == 1
+    assert await owner_agent.settle() is True
+    assert owner_agents.get(desktop["id"])["set_aside_at"]
+    assert (await owner_agent.read())["id"] == server["id"]
+    assert (await owner_agent.ensure())["id"] == server["id"]
+    assert await agent_poster.run_once() == 0
+
+
+@pytest.mark.asyncio
+async def test_create_forwarded_on_a_stale_copy_keeps_the_chosen_home(two_workers: Any) -> None:
+    # S12: the attic still has B's old copy and B is reachable, but B no
+    # longer holds that agent. The owner chose the desktop.
+    b_agent, stale = await _stale_entry_of_a_set_aside_agent(two_workers)
+    _deliver_setting(two_workers, "ServerWorker", stale, "AtticWorker")
+    with two_workers("AtticWorker"):
+        created = await owner_agent.ensure("dev_desktop")
+    assert created["home_device_id"] == "dev_desktop" and created["id"] != b_agent["id"]
+    with two_workers("ServerWorker"):
+        assert _live_rows() == 0  # B created nothing.
+    assert owner_agents.get_for_owner()["id"] == created["id"]
+    _sync_directories(two_workers, ("AtticWorker", "DesktopWorker", "ServerWorker"))
+    with two_workers("AtticWorker"):
+        assert (await owner_agent.ensure("dev_desktop"))["id"] == created["id"]
+
+
+@pytest.mark.asyncio
+async def test_create_repairs_the_replacement_agent_the_survey_finds(two_workers: Any) -> None:
+    # S14: the attic still has B's retired agent; B now holds a replacement
+    # whose chat the owner deleted.
+    _retired, stale = await _stale_entry_of_a_set_aside_agent(two_workers)
+    with two_workers("ServerWorker"):
+        replacement = await owner_agent.ensure_here()
+        database.delete_session(replacement["conversation_session_id"])
+    _deliver_setting(two_workers, "ServerWorker", stale, "AtticWorker")
+    with two_workers("AtticWorker"):
+        got = await owner_agent.ensure()
+    assert got["id"] == replacement["id"] and got["remote"] is True
+    assert got["conversation_session_id"] != replacement["conversation_session_id"]
+    with two_workers("ServerWorker"):
+        assert database.get_session(got["conversation_session_id"])
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_peer_never_holds_up_the_watch_loop_or_the_poster(
+    two_workers: Any, monkeypatch: MonkeyPatch,
+) -> None:
+    # S13: the earlier agent's worker accepts the confirmation call and hangs.
+    import asyncio
+
+    from app.core.watch_manager import WatchManager
+    from app.network import control
+
+    two_workers.roster = []
+    desktop = await owner_agent.ensure_here()
+    _set_created(desktop["id"], "2026-01-02 08:00:00")
+    _no_quiet(desktop["id"])
+    with two_workers("ServerWorker"):
+        server = await owner_agent.ensure_here()
+        _set_created(server["id"], "2026-01-01 08:00:00")
+    two_workers.roster = ["DesktopWorker", "ServerWorker"]
+    _sync_directories(two_workers, ("DesktopWorker", "ServerWorker"))
+    agent_posts.insert(desktop["id"], "Not held up", post_id="on-time")
+    gate, answer = asyncio.Event(), control.call
+
+    async def stalled(device_id: str, action: str, body: dict[str, Any]) -> dict[str, Any]:
+        await gate.wait()
+        return await answer(device_id, action, body)
+
+    monkeypatch.setattr(control, "call", stalled)
+    manager = WatchManager()
+    await asyncio.wait_for(manager.run_agent(), timeout=2)
+    assert agent_posts.get("on-time")["status"] == "posted"
+    settling = manager._settle_task
+    await asyncio.wait_for(manager.run_agent(), timeout=2)  # The next pass: still one in flight.
+    assert manager._settle_task is settling and not settling.done()
+    gate.set()
+    await asyncio.wait_for(settling, timeout=2)
+    assert owner_agents.get(desktop["id"])["set_aside_at"]
+    assert (await owner_agent.read())["id"] == server["id"]
+    await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_hanging_earlier_peer_does_not_stop_the_next_being_asked(
+    two_workers: Any, monkeypatch: MonkeyPatch,
+) -> None:
+    # S15: A (attic) < B (server) < C (desktop). A hangs; B answers; C retires to B.
+    import asyncio
+
+    from app.network import control
+
+    agents = await _three_paired_agents(two_workers)
+    _sync_directories(two_workers, ("AtticWorker", "DesktopWorker", "ServerWorker"))
+    answer = control.call
+
+    async def attic_hangs(device_id: str, action: str, body: dict[str, Any]) -> dict[str, Any]:
+        if device_id == "dev_attic":
+            await asyncio.Event().wait()
+        return await answer(device_id, action, body)
+
+    monkeypatch.setattr(control, "call", attic_hangs)
+    monkeypatch.setattr(owner_agent, "PROBE_TIMEOUT_SECONDS", 0.05)
+    assert await asyncio.wait_for(owner_agent.settle(), timeout=2) is True
+    assert owner_agents.get(agents["DesktopWorker"]["id"])["set_aside_at"]
+    with two_workers("ServerWorker"):
+        assert owner_agents.get(agents["ServerWorker"]["id"])["set_aside_at"] is None
+
+
+def test_the_active_agent_rule_compares_stored_values_only() -> None:
+    dated = {"id": "b", "created_at": "2026-01-01T09:00:00+01:00"}
+    same_moment = {"id": "a", "created_at": "2026-01-01 08:00:00"}
+    undated = {"id": "0", "created_at": None}
+    later = {"id": "0", "created_at": "2026-01-02T00:00:00+00:00"}
+    # Same instant in two spellings: the smaller id wins. No created_at ranks last.
+    assert owner_agent.earliest([dated, undated, later, same_moment]) is same_moment
+    assert owner_agent.earliest([undated, later]) is later
+
+
+@pytest.mark.asyncio
+async def test_an_offline_worker_does_not_hide_an_agent_another_worker_holds(
+    two_workers: Any,
+) -> None:
+    # S6: from the desktop, an unrelated worker listed first is offline while
+    # the server holds the agent.
+    with two_workers("ServerWorker"):
+        held = await owner_agent.ensure_here()
+    two_workers.roster = ["AtticWorker", "DesktopWorker", "ServerWorker"]
+    two_workers.offline.add("AtticWorker")
+    got = await owner_agent.ensure()
+    assert got["id"] == held["id"] and got["remote"] is True
+    assert _agent_rows() == 0
+
+
+@pytest.mark.asyncio
+async def test_first_creation_announces_the_new_chat(
+    agent_env: AsyncMock, monkeypatch: MonkeyPatch,
+) -> None:
+    # S7: the home worker's open sidebar learns about the new conversation.
+    announce = AsyncMock()
+    monkeypatch.setattr(owner_agent, "_broadcast_created", announce)
+    agent = await owner_agent.ensure()
+    announce.assert_awaited_once_with(agent["conversation_session_id"])
+    await owner_agent.ensure()
+    announce.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_crash_between_chat_and_claim_leaves_one_chat(
+    two_workers: Any, monkeypatch: MonkeyPatch,
+) -> None:
+    # S8: the worker dies after saving the chat, before finishing the claim;
+    # the first retry finds the server offline and drops the claim.
+    finish = owner_agents.finish_claim
+
+    def crash(*_args: Any, **_kwargs: Any) -> bool:
+        raise RuntimeError("worker stopped")
+
+    monkeypatch.setattr(owner_agents, "finish_claim", crash)
+    with pytest.raises(RuntimeError):
+        await owner_agent.ensure_here()
+    monkeypatch.setattr(owner_agents, "finish_claim", finish)
+    two_workers.offline.add("ServerWorker")
+    with pytest.raises(ValueError, match="ServerWorker is offline"):
+        await owner_agent.ensure_here()
+    two_workers.offline.clear()
+    agent = await owner_agent.ensure_here()
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT id FROM sessions")
+        assert [row["id"] for row in c.fetchall()] == [agent["conversation_session_id"]]
+
+
+@pytest.mark.asyncio
+async def test_the_agent_conversation_cannot_be_moved_or_unpinned(agent_env: AsyncMock) -> None:
+    # S2: every move and resume-here reaches the owner's export, which refuses.
+    from app.network import handoff
+
+    agent = await owner_agent.ensure()
+    sid = agent["conversation_session_id"]
+    with pytest.raises(ValueError, match="agent's conversation"):
+        handoff.begin(sid, "dev_elsewhere")
+    with pytest.raises(ValueError, match="agent's conversation"):
+        owner_agent.refuse_move(sid)
+    other = str(uuid.uuid4())
+    database.create_session(other, agent["profile_id"], title="Ordinary chat")
+    owner_agent.refuse_move(other)  # Other chats move as before.
+
+
+@pytest.mark.asyncio
+async def test_a_conversation_owned_elsewhere_is_never_marked_delivered(
+    agent_env: AsyncMock, monkeypatch: MonkeyPatch,
+) -> None:
+    # S2: the conversation moved away before moves were refused. This worker
+    # only holds a mirror, so the post goes to a fresh conversation here.
+    from app.network import control
+
+    agent = await owner_agent.ensure()
+    _no_quiet(agent["id"])
+    moved = agent["conversation_session_id"]
+    monkeypatch.setattr(control, "owner_of",
+                        lambda row: "dev_elsewhere" if row["id"] == moved else None)
+    post_id = agent_poster.enqueue_post(agent["id"], "Not into a mirror")
+    assert agent_poster.deliver(post_id, moved) is False
+    assert agent_posts.get(post_id)["status"] == "pending"
+    assert await agent_poster.run_once() == 1
+    fresh = owner_agents.get(agent["id"])["conversation_session_id"]
+    assert fresh != moved
+    assert agent_posts.get(post_id)["session_id"] == fresh
+    assert not _events(moved)
+
+
+@pytest.mark.asyncio
+async def test_quiet_hours_starting_mid_backlog_hold_the_rest(
+    agent_env: AsyncMock, monkeypatch: MonkeyPatch,
+) -> None:
+    # S3: quiet hours begin after the first post of a three-post backlog.
+    agent = await owner_agent.ensure()
+    sid = agent["conversation_session_id"]
+    posts = [agent_poster.enqueue_post(agent["id"], f"Backlog {n}") for n in range(3)]
+    answers = iter([False, False])
+    monkeypatch.setattr(owner_agent, "in_quiet_hours", lambda *_a, **_k: next(answers, True))
+    assert await agent_poster.run_once() == 1
+    assert [agent_posts.get(p)["status"] for p in posts] == ["posted", "held", "held"]
+    assert [e["payload"]["data"]["text"] for e in _events(sid)] == ["Backlog 0"]
+    agent_env.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_enqueue_refuses_an_unknown_agent_or_empty_text(agent_env: AsyncMock) -> None:
+    with pytest.raises(ValueError, match="does not exist"):
+        agent_poster.enqueue_post(str(uuid.uuid4()), "text")
+    agent = await owner_agent.ensure()
+    with pytest.raises(ValueError, match="needs text"):
+        agent_poster.enqueue_post(agent["id"], "   ")

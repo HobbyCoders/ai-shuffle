@@ -236,6 +236,20 @@ async def _prepare_local_checkout(session: dict, session_id: str, me: str) -> bo
         )
 
 
+async def _refuse_agent_conversation(session_id: str) -> None:
+    """409 for moving, resuming elsewhere or unpinning the agent's conversation.
+
+    The owner side refuses the transfer too (``handoff._begin``); this check
+    also covers unpinning on the owning worker and words the refusal early.
+    """
+    from app.core import owner_agent
+
+    try:
+        await run_sync(owner_agent.refuse_move, session_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+
 @router.post("/{session_id}/adopt", response_model=AdoptSessionResponse)
 async def adopt_session_endpoint(
     request: Request,
@@ -260,6 +274,7 @@ async def adopt_session_endpoint(
     session = await require_session(request, session_id)
     # Resuming here commits, pushes and re-homes the checkout: owner Git.
     refuse_subagent_git(session)
+    await _refuse_agent_conversation(session_id)
 
     me = settings.effective_instance_id
     from app.network import control
@@ -378,6 +393,7 @@ async def move_session_to(session_id: str, session: dict, target_instance_id: st
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="target_instance_id is required",
         )
+    await _refuse_agent_conversation(session_id)
 
     # Already there — nothing to write. The owner decides: instance_id is per
     # worker and can still name a worker that has passed the chat on, which is
@@ -561,6 +577,7 @@ async def queue_move(request: Request, session_id: str, body: QueueMoveRequest,
     """
     session = await require_session(request, session_id)
     refuse_subagent_git(session)
+    await _refuse_agent_conversation(session_id)
     target = (body.target_instance_id or "").strip()
     if not target:
         from app.core.config import settings
