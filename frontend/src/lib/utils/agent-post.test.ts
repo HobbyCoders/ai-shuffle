@@ -11,12 +11,18 @@ describe('agentPostView', () => {
 			text: 'Main is red.', duty_name: 'Watch CI', trigger: 'CI failed on main',
 			duration_ms: 134_000, cost_usd: 0.042, run_session_id: 'run-1'
 		});
-		expect(v).toEqual({ text: 'Main is red.', source: ['Watch CI', 'CI failed on main', '2m 14s', '$0.042'], runSessionId: 'run-1' });
+		expect(v).toEqual({ text: 'Main is red.', source: ['Watch CI', 'CI failed on main', '2m 14s', '$0.042'], runSessionId: 'run-1', title: null });
 	});
 
 	it('leaves out what is missing, never a placeholder', () => {
 		const v = view({ text: 'Done.', duty_name: null, trigger: '  ', duration_ms: null, cost_usd: 0, run_session_id: null });
-		expect(v).toEqual({ text: 'Done.', source: [], runSessionId: null });
+		expect(v).toEqual({ text: 'Done.', source: [], runSessionId: null, title: null });
+	});
+
+	it('gives only the morning brief its title line', () => {
+		expect(view({ text: 'Good morning.', kind: 'brief', title: 'Morning brief, Wed 9 Dec' }).title).toBe('Morning brief, Wed 9 Dec');
+		expect(view({ text: 'Done.', title: 'Morning brief, Wed 9 Dec' }).title).toBeNull();
+		expect(view({ text: 'Good morning.', kind: 'brief', title: '  ' }).title).toBeNull();
 	});
 
 	it('leaves out a duration that would read 0s and a non-number cost', () => {
