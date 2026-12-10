@@ -19,9 +19,20 @@ vi.mock('$lib/api/client', () => ({
 		e && typeof e === 'object' && 'detail' in e ? String((e as { detail: unknown }).detail) : fallback,
 }));
 
+const agentApi = vi.hoisted(() => ({
+	agent: null as Record<string, unknown> | null,
+	retire: vi.fn(async () => true),
+}));
+vi.mock('$lib/api/owner-agent', () => ({
+	getOwnerAgent: async () => agentApi.agent,
+	startOwnerAgent: async () => agentApi.agent,
+	retireOwnerAgent: agentApi.retire,
+}));
+
 import { tick } from 'svelte';
 import SessionTitleMenu from './SessionTitleMenu.svelte';
 import { openHeaderDropdown } from '$lib/stores/header-dropdowns';
+import { ownerAgent } from '$lib/stores/agent.svelte';
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
@@ -63,6 +74,80 @@ const INSTALLS = [
 afterEach(() => {
 	openHeaderDropdown.set(null);
 	cleanup();
+	agentApi.agent = null;
+	ownerAgent.reset();
+});
+
+describe("SessionTitleMenu on the always-on agent's conversation (#2261)", () => {
+	async function asAgentChat() {
+		agentApi.agent = {
+			id: 'agent-1', name: 'Agent', conversation_session_id: 'session-a',
+			home_device_id: 'dev-self', status: 'idle', waiting_count: 0,
+		};
+		await ownerAgent.refresh();
+		mocks.workerInstalls.set(INSTALLS);
+		mocks.sessions.set([{ id: 'session-a', instance_id: 'dev-self', is_remote: false }]);
+		mocks.activeSession.set({ sessionId: 'session-a', title: 'Agent', messages: [{ role: 'user', content: 'hi' }] });
+	}
+	const kept = ['Fork chat', 'Fork to another worker…', 'Copy session ID', 'Download private backup', 'Export for sharing',
+		'Retire agent…'];
+	const labels = (els: Element[]) =>
+		els.map((el) => kept.find((k) => el.textContent?.trim().startsWith(k)) ?? el.textContent?.trim());
+
+	it('desktop menu: no Rename and no Delete; fork, copy and exports stay, and Retire agent is offered', async () => {
+		await asAgentChat();
+		renderMenu({ title: 'Agent' });
+		await openMenu('Agent');
+		expect(labels(screen.getAllByRole('menuitem'))).toEqual(kept);
+	});
+
+	it('phone sheet: no Rename and no Delete; fork, copy and exports stay, and Retire agent is offered', async () => {
+		await asAgentChat();
+		renderMenu({ title: 'Agent', variant: 'sheet' });
+		await fireEvent.click(screen.getByRole('button', { name: 'Chat actions' }));
+		const group = screen.getByRole('group', { name: 'Chat actions' });
+		expect(labels([...group.querySelectorAll('button')])).toEqual(kept);
+	});
+
+	it('Retire agent asks first, in plain words, then retires and frees the chat', async () => {
+		await asAgentChat();
+		renderMenu({ title: 'Agent' });
+		await openMenu('Agent');
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Retire agent…' }));
+		const dialog = await screen.findByRole('dialog', { name: 'Retire agent' });
+		expect(dialog.textContent).toContain('Your agent stops, and its duties stop running.');
+		expect(dialog.textContent).toContain('ordinary chat you can rename, settle or delete');
+		expect(dialog.textContent).toContain('"Runs on" menu');
+		expect(agentApi.retire).not.toHaveBeenCalled();
+		await fireEvent.click(screen.getByRole('button', { name: 'Retire agent' }));
+		await flush();
+		expect(agentApi.retire).toHaveBeenCalledOnce();
+		expect(ownerAgent.current).toBeNull();
+		// Now an ordinary chat: Rename and Delete are back, Retire is gone.
+		await openMenu('Agent');
+		expect(screen.getByRole('menuitem', { name: 'Rename chat' })).toBeTruthy();
+		expect(screen.getByRole('menuitem', { name: 'Delete' })).toBeTruthy();
+		expect(screen.queryByRole('menuitem', { name: 'Retire agent…' })).toBeNull();
+	});
+
+	it('cancelling the confirmation retires nothing; the sheet offers the same row', async () => {
+		await asAgentChat();
+		renderMenu({ title: 'Agent', variant: 'sheet' });
+		await fireEvent.click(screen.getByRole('button', { name: 'Chat actions' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Retire agent…' }));
+		await screen.findByRole('dialog', { name: 'Retire agent' });
+		await fireEvent.click(screen.getByText('Cancel', { selector: 'button' }));
+		expect(agentApi.retire).not.toHaveBeenCalled();
+		expect(ownerAgent.current).not.toBeNull();
+	});
+
+	it('an ordinary chat still offers Rename and Delete', async () => {
+		await asAgentChat();
+		renderMenu({ title: 'Other', sessionId: 'session-b' });
+		await openMenu('Other');
+		expect(screen.getByRole('menuitem', { name: 'Rename chat' })).toBeTruthy();
+		expect(screen.getByRole('menuitem', { name: 'Delete' })).toBeTruthy();
+	});
 });
 
 describe('SessionTitleMenu', () => {

@@ -34,6 +34,8 @@
 	import VaultPanel from '$lib/components/chat/VaultPanel.svelte';
 	import { subagentChats } from '$lib/stores/subagent-chats';
 	import NewSessionHero from './NewSessionHero.svelte';
+	import AgentGreeting from './AgentGreeting.svelte';
+	import { ownerAgent } from '$lib/stores/agent.svelte';
 	import ChatUnavailableNotice from './ChatUnavailableNotice.svelte';
 	import { unavailableChat, clearUnavailableChat } from '$lib/stores/unavailable-chat';
 	import VoiceCallPanel from '$lib/components/voice/VoiceCallPanel.svelte';
@@ -240,6 +242,10 @@
 	// leads with the agent and the "Runs on …" sentence, which stands in for
 	// the composer's chip row until the first message.
 	const showNewSessionHero = $derived(showEmptyHero && heroKind === 'new' && !unavailable);
+	// The owner's agent conversation greets instead of the cleared hint (#2261).
+	const agentGreetingName = $derived(
+		ownerAgent.isConversation($activeSession.sessionId) ? ownerAgent.current?.name ?? null : null
+	);
 
 	// Keep the editor mounted through call transitions so drafts and file chips survive.
 	const showComposer = true;
@@ -517,6 +523,9 @@
 			<div class="empty-hero-content">
 				{#if unavailable}
 					<ChatUnavailableNotice chat={unavailable} onDismiss={clearUnavailableChat} />
+				{:else if heroKind === 'cleared' && agentGreetingName && $activeSession.sessionId}
+					<!-- The owner's agent conversation before its first message (#2261). -->
+					<AgentGreeting name={agentGreetingName} sessionId={$activeSession.sessionId} />
 				{:else if heroKind !== 'new'}
 					<!-- Bound existing session with an empty transcript (cleared via the
 					     sessions-board broom, #558). Show its OWN title + a cleared

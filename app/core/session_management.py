@@ -138,6 +138,10 @@ def plan(caller_id, action, key, value):
         row = rows.get(session_id)
         try:
             check(caller_id, caller_owner, session_id, row)
+            if action != "unsettle":
+                # Refused before the batched write, which skips update_membership.
+                from app.core import owner_agent
+                owner_agent.refuse_settle(session_id)
         except (ValueError, PermissionError, LookupError) as exc:
             issues.append(_issue(session_id, "refused", exc))
             continue

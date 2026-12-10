@@ -45,6 +45,7 @@
 	// GitHub or GitLab: either one makes branch and PR controls usable.
 	import { sourceControlAuthenticated as githubAuthenticated, isAuthenticated, isAdmin } from '$lib/stores/auth.svelte';
 	import { canMoveSession } from './session-move';
+	import { ownerAgent } from '$lib/stores/agent.svelte';
 	import { git, gitStatus } from '$lib/stores/git.svelte';
 	import { subagentChats } from '$lib/stores/subagent-chats';
 	import { openHeaderDropdown, openDropdown, closeDropdown } from '$lib/stores/header-dropdowns';
@@ -127,6 +128,7 @@
 			sessionId: $activeSession.sessionId,
 			row: sessionRow,
 			isSubagent: isSubagentChat,
+			isAgentConversation: ownerAgent.isConversation($activeSession.sessionId),
 			viewerAuthenticated: $isAuthenticated,
 			viewerIsAdmin: $isAdmin
 		})

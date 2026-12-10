@@ -54,7 +54,13 @@ def enqueue_post(
     Blocking. Passing the same ``post_id`` again (a retried run) keeps the
     first post, so one outcome is posted once. The watch manager loop delivers
     it on its next pass; call ``watch_manager.notify()`` to make that sooner.
+
+    Harness reminder blocks the run echoed are removed first
+    (:func:`visible_text`), so they never reach the outbox, the agent's state
+    note or a card; text that was nothing but such blocks is refused like
+    empty text (a post with nothing to show is a run's failure to report).
     """
+    text = visible_text(text)
     if not str(text or "").strip():
         raise ValueError("An agent post needs text")
     agent = owner_agents.get(agent_id)
@@ -62,9 +68,25 @@ def enqueue_post(
         raise ValueError("Owner agent does not exist")
     return store.insert(
         agent_id, text, post_id=post_id, watch_id=watch_id, run_session_id=run_session_id,
-        trigger=trigger, duration_ms=duration_ms, cost_usd=cost_usd,
+        trigger=visible_text(trigger), duration_ms=duration_ms, cost_usd=cost_usd,
         proposed_actions=proposed_actions, task_id=task_id,
     )
+
+
+def visible_text(value: Any) -> Any:
+    """``value`` without harness reminder blocks; a fenced example of one stays.
+
+    The rule chat search uses (``harness_reminders.search_visible_text``,
+    which tracks Markdown fences line by line), so a duty that quotes a
+    snippet holding a reminder inside a ``` or ~~~ fence keeps it. Outer
+    whitespace is trimmed only when a block was removed. Non-strings pass.
+    """
+    from app.core.harness_reminders import search_visible_text
+
+    if not isinstance(value, str):
+        return value
+    visible = search_visible_text(value)
+    return visible if visible == value else visible.strip()
 
 
 def release_held(agent_id: str) -> int:
@@ -72,19 +94,48 @@ def release_held(agent_id: str) -> int:
     return store.release_held(agent_id)
 
 
-def note_data(post: dict[str, Any]) -> dict[str, Any]:
+def duty_name(watch_id: str | None) -> str | None:
+    """The duty's short name for the post card: its watch's description.
+
+    Read once, at delivery, and stored in the event: a duty renamed or stopped
+    later leaves earlier posts as they were. None when the post has no duty
+    or the watch is gone.
+    """
+    if not watch_id:
+        return None
+    from app.db import watches
+
+    row = watches.get(watch_id)
+    name = str((row or {}).get("description") or "").strip()
+    return name or None
+
+
+def note_data(post: dict[str, Any], duty: str | None = None) -> dict[str, Any]:
+    """The ``system.note`` data of one post, as the card reads it.
+
+    A post's text and trigger come from a run that may have seen harness
+    reminder blocks (the agent's own state note among them) and echoed one;
+    clients never read those blocks anywhere else. :func:`enqueue_post`
+    removes them; this does it again for rows queued before it did.
+    """
     return {
         "post_id": post["id"],
         "agent_id": post["agent_id"],
         "watch_id": post.get("watch_id"),
+        "duty_name": duty,
         "run_session_id": post.get("run_session_id"),
-        "trigger": post.get("trigger"),
+        "trigger": visible_text(post.get("trigger")),
         "duration_ms": post.get("duration_ms"),
         "cost_usd": post.get("cost_usd"),
-        # The transcript shows ``text`` until the dedicated post card exists.
-        "text": post["text"],
+        # The post card renders ``text`` as untrusted markdown (no HTML, no images).
+        "text": visible_text(post["text"]),
         "proposed_actions": post.get("proposed_actions"),
     }
+
+
+def is_blank(post: dict[str, Any]) -> bool:
+    """Whether a queued post has no text left to show once reminders are removed."""
+    return not str(visible_text(post.get("text")) or "").strip()
 
 
 def _turn_live(cursor: Any, session_id: str) -> bool:
@@ -101,14 +152,31 @@ def deliver(post_id: str, session_id: str) -> bool:
     Raises ``SessionMissingError`` when the conversation is gone. Returns
     False, writing nothing, while a turn is live in the conversation or when
     this worker no longer owns it (a mirror: the owner holds the transcript).
+
+    A row queued before :func:`enqueue_post` stripped reminder blocks may
+    have nothing left to show: it is marked posted with no event, so no blank
+    card appears (:func:`run_once` raises no attention for it either).
     """
     from app.db import database, session_events
-    from app.db.base import get_event_db
+    from app.db.base import get_db, get_event_db
 
     session = database.get_session(session_id)
     if session is not None and not owner_agent._owned_here(session):
         logger.warning("Agent conversation %s is owned elsewhere; post %s waits", session_id, post_id)
         return False
+    # Before the event transaction, so the session's event counter is not held
+    # for a read of another table. A post's watch never changes.
+    queued = store.get(post_id)
+    duty = duty_name(queued.get("watch_id")) if queued else None
+    if queued and is_blank(queued):
+        with get_db() as conn:
+            post = store.lock(post_id, conn)
+            if post is None:
+                return False
+            if post["status"] == store.PENDING:
+                store.mark_posted(post_id, session_id, conn)
+                logger.info("Agent post %s had only harness notes; marked posted, not shown", post_id)
+            return post["status"] in (store.PENDING, store.POSTED)
     try:
         with get_event_db() as conn:
             cursor = conn.cursor()
@@ -121,7 +189,7 @@ def deliver(post_id: str, session_id: str) -> bool:
                 return False
             session_events.append_events(session_id, [{
                 "id": post["event_id"], "type": "system.note",
-                "payload": {"subtype": SUBTYPE, "data": note_data(post)},
+                "payload": {"subtype": SUBTYPE, "data": note_data(post, duty)},
             }], _conn=conn)
             # The append holds the session's event counter until commit. A turn
             # that began meanwhile would put this note inside its reply.
@@ -162,6 +230,8 @@ async def run_once() -> int:
             await run_sync(store.hold_pending, agent["id"])
             break
         session_id, created = await run_sync(owner_agent.ensure_conversation, agent)
+        if not session_id:
+            break  # Retired or set aside during this pass: nothing more to post.
         if created:
             agent = await run_sync(owner_agents.get, agent["id"])
             await owner_agent._broadcast_created(session_id)
@@ -173,6 +243,8 @@ async def run_once() -> int:
             break
         if not posted:
             break  # A live turn: keep order and try again on the next pass.
+        if is_blank(post):
+            continue  # Marked posted with nothing shown: no card, no attention.
         delivered += 1
         await _raise_attention(session_id, post["id"])
     return delivered

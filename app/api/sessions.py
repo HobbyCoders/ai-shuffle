@@ -1629,6 +1629,25 @@ async def update_session(
     """Update session title or status. API users can only modify their accessible sessions."""
     existing = await require_session(request, session_id)
 
+    if session_status == "archived":
+        from app.network.session_active import update_membership
+        try:
+            await update_membership(existing, False)
+        except PermissionError as exc:  # the agent's conversation (#2261)
+            raise HTTPException(409, str(exc)) from exc
+        session_status = "active"
+    return client_view(await write_title_and_status(existing, title, session_status))
+
+
+async def write_title_and_status(existing: dict, title: Optional[str],
+                                 session_status: Optional[str] = None) -> Optional[dict]:
+    """The app's one title (and status) write: the row, its CLI transcript, open clients.
+
+    ``PATCH /sessions/{id}`` and renaming the always-on agent by talking
+    (``app.core.agent_settings``) both land here, so other tabs, devices and
+    a mirrored copy follow either one the same way.
+    """
+    session_id = existing["id"]
     # Sync title rename to Claude SDK session if available. Only a Claude CLI
     # conversation id (a UUID) names a transcript the CLI owns; a fluid
     # session's ``ses_...`` id never does, so there is nothing to rename there.
@@ -1640,10 +1659,6 @@ async def update_session(
         except Exception as e:
             logger.warning(f"Failed to rename SDK session {sdk_sid}: {e}")
 
-    if session_status == "archived":
-        from app.network.session_active import update_membership
-        await update_membership(existing, False)
-        session_status = "active"
     session = await run_sync(
         database.update_session,
         session_id=session_id,
@@ -1670,8 +1685,9 @@ async def update_session(
         except Exception:  # the write already committed
             logger.warning("Could not broadcast session update for %s", session_id, exc_info=True)
 
-    # The raw row (RETURNING *) carries server-only columns.
-    return client_view(session)
+    # The raw row (RETURNING *) carries server-only columns: callers that
+    # answer a client pass it through client_view.
+    return session
 
 
 @router.get("/{session_id}/context-usage")
@@ -1876,10 +1892,23 @@ async def _delete_session(existing: dict, background_tasks: BackgroundTasks, *,
     ``matches`` makes it conditional on the locked row (project removal):
     then only a chat this worker executes is deleted, and False means it
     was left alone because it no longer matched.
+
+    Every owner delete passes here (the chat DELETE, the batch delete and a
+    peer's forwarded "session-delete"), so the always-on agent's conversation
+    is refused here, once, with a 409 and one sentence (#2261). Project
+    removal (``matches``) never reaches it: its plan leaves the conversation
+    out (``projects.chat_in_removal``), so it stays as a no-project chat, and
+    a mirror is never this worker's to remove.
     """
+    from app.core import owner_agent
     from app.network import control, engine, membership
 
     session_id = existing["id"]
+    if matches is None:
+        try:
+            await run_sync(owner_agent.refuse_delete, session_id)
+        except PermissionError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     owner = control.owner_of(existing)
     if matches is not None:
         if owner is not None:

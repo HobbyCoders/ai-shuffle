@@ -489,7 +489,23 @@ def get_all_project_session_counts() -> Dict[str, int]:
 #     clone of that origin (or a reused ``local:<id>``) takes over. So removal
 #     never deletes by identity; those chats stay, uncounted.
 
-def _removal_binding(cursor, project_ids) -> Optional[Dict[str, Any]]:
+def _kept_agent_chat() -> Optional[str]:
+    """The active agent's conversation, which removal keeps (#2261).
+
+    Read before the removal's own connection. The conversation stays as a
+    no-project chat (``project_id`` is ON DELETE SET NULL) while the rest of
+    the project goes; a set-aside agent's old conversation is ordinary.
+    """
+    try:
+        from app.core.owner_agent import local_active
+
+        agent = local_active()
+    except Exception:  # noqa: BLE001 - no agent table yet reads as "no agent"
+        return None
+    return (agent or {}).get("conversation_session_id") or None
+
+
+def _removal_binding(cursor, project_ids, keep: Optional[str] = None) -> Optional[Dict[str, Any]]:
     from app.db.sessions import _deleting_worker
 
     removing = sorted(set(project_ids))
@@ -501,6 +517,7 @@ def _removal_binding(cursor, project_ids) -> Optional[Dict[str, Any]]:
         "project_ids": [row["id"] for row in rows],
         "runner": settings.effective_instance_id,
         "device_id": _deleting_worker()[0],
+        "keep": keep,
     }
 
 
@@ -508,6 +525,8 @@ def chat_in_removal(row: Dict[str, Any], binding: Dict[str, Any]) -> bool:
     """Whether removing ``binding``'s projects deletes this chat (see above)."""
     owner = row.get("owner_device_id")
     if owner and owner != binding["device_id"]:
+        return False
+    if binding.get("keep") and row.get("id") == binding["keep"]:
         return False
     return (row.get("project_id") in binding["project_ids"]
             and row.get("instance_id") in (None, binding["runner"]))
@@ -522,7 +541,11 @@ def _removal_chats_where(binding: Dict[str, Any]) -> tuple:
     ids = binding["project_ids"]
     where = ("(owner_device_id IS NULL OR owner_device_id = %s) "
              f"AND project_id IN ({phs(len(ids))}) AND (instance_id IS NULL OR instance_id = %s)")
-    return where, (binding["device_id"], *ids, binding["runner"])
+    params: tuple = (binding["device_id"], *ids, binding["runner"])
+    if binding.get("keep"):
+        where += " AND id <> %s"
+        params += (binding["keep"],)
+    return where, params
 
 
 def _removal_chats(cursor, binding: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -555,9 +578,10 @@ def project_removal_plan(project_ids) -> Optional[Dict[str, Any]]:
     """
     if not project_ids:
         return None
+    keep = _kept_agent_chat()
     with get_db() as conn:
         cursor = conn.cursor()
-        binding = _removal_binding(cursor, project_ids)
+        binding = _removal_binding(cursor, project_ids, keep)
         if binding is None:
             return None
         return {"binding": binding, "chats": _removal_chats(cursor, binding),
@@ -573,9 +597,10 @@ def project_removal_summary(project_ids) -> Optional[Dict[str, Any]]:
     """
     if not project_ids:
         return None
+    keep = _kept_agent_chat()
     with get_db() as conn:
         cursor = conn.cursor()
-        binding = _removal_binding(cursor, project_ids)
+        binding = _removal_binding(cursor, project_ids, keep)
         if binding is None:
             return None
         where, params = _removal_chats_where(binding)

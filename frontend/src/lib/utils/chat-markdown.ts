@@ -129,6 +129,28 @@ export interface ChatMedia {
 	hide?: ReadonlySet<string>;
 }
 let _media: ChatMedia | null = null;
+// renderUntrustedMarkdown: raw HTML as text, no images, no terminal buttons.
+let _untrusted = false;
+
+/**
+ * The address an untrusted link may open, or null. Only an absolute
+ * `http(s)://` or `mailto:` address, written exactly so: no control
+ * character or space anywhere (browsers drop those inside a scheme), nothing
+ * relative or protocol-relative (`/api/…` would reach this app signed in).
+ */
+export function untrustedHref(href: string): string | null {
+	if (!href || /[\u0000- \u007f-\u009f]/.test(href)) return null;
+	// A host right after `//`: the URL parser would read `https:///x` or `https://\x` as host `x`.
+	if (!/^(?:https?:\/\/[^/\\?#@]|mailto:)/i.test(href)) return null;
+	try {
+		const url = new URL(href);
+		if (url.protocol === 'mailto:') return url.href;
+		if ((url.protocol === 'http:' || url.protocol === 'https:') && url.hostname) return url.href;
+	} catch {
+		/* not an address */
+	}
+	return null;
+}
 
 /** A token that renders as a player, or as nothing because the gallery shows it. */
 function isPlacedMedia(token: Token): boolean {
@@ -140,13 +162,27 @@ const chatMarked = new Marked({
 	breaks: true,
 	gfm: true,
 	renderer: {
+		// Untrusted text: a tag is shown as written, never parsed.
+		html(token: Tokens.HTML | Tokens.Tag): string {
+			return _untrusted ? escapeHtml(token.text) : token.text;
+		},
 		image(this: Renderer, token: Tokens.Image): string {
+			// Untrusted text: nothing is fetched; the alt text stands in.
+			if (_untrusted) return escapeHtml(token.text);
 			if (!_media) return Renderer.prototype.image.call(this, token);
 			if (_media.hide?.has(token.href)) return '';
 			const kind = embedKind('image', token.href);
 			return kind ? mediaHtml(kind, token.href, token.text) : Renderer.prototype.image.call(this, token);
 		},
 		link(this: Renderer, token: Tokens.Link): string {
+			// Untrusted text: only a plain web or mail address is a link, opened
+			// away from the app; anything else (relative, data:, javascript:, an
+			// obfuscated scheme) is its text alone.
+			if (_untrusted) {
+				const text = this.parser.parseInline(token.tokens);
+				const href = untrustedHref(token.href);
+				return href ? `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${text}</a>` : text;
+			}
 			const kind = _media && embedKind('link', token.href);
 			if (!kind) return Renderer.prototype.link.call(this, token);
 			return _media?.hide?.has(token.href) ? '' : mediaHtml(kind, token.href, token.text);
@@ -162,13 +198,16 @@ const chatMarked = new Marked({
 		// Short inline code stays one chip on one line (see inline-code.ts).
 		codespan: renderInlineCode,
 		code(token: Tokens.Code): string {
+			// Untrusted text: a plain block, with no copy or terminal buttons.
+			if (_untrusted) return `<pre><code>${escapeHtml(token.text)}</code></pre>`;
 			return renderCodeBlock(token.text, token.lang, _highlightEnabled);
 		},
 		// Every table sits in a wrapper the message view decorates with a Copy
 		// menu. Settled tables also record their markdown source so "Copy as
 		// Markdown" keeps links and code; the streaming tail skips the registry.
 		table(this: Renderer, token: Tokens.Table): string {
-			const id = _highlightEnabled
+			// Untrusted text gets no Copy menu, so nothing is registered for one.
+			const id = _highlightEnabled && !_untrusted
 				? registerTable({
 						header: token.header.map((cell) => cell.text),
 						rows: token.rows.map((row) => row.map((cell) => cell.text)),
@@ -314,5 +353,20 @@ export function renderChatMarkdown(text: string, highlight: boolean, media?: Cha
 	} finally {
 		_highlightEnabled = true;
 		_media = null;
+	}
+}
+
+/**
+ * Parse markdown that may carry text copied from mail or a web page (the
+ * owner agent's posts, #2261). Raw HTML shows as the text it is, an image as
+ * its alt text (nothing remote is loaded), and code blocks get no terminal
+ * buttons. The caller still sanitises the result.
+ */
+export function renderUntrustedMarkdown(text: string): string {
+	_untrusted = true;
+	try {
+		return chatMarked.parse(text, { async: false }) as string;
+	} finally {
+		_untrusted = false;
 	}
 }

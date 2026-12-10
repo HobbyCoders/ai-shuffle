@@ -30,9 +30,24 @@ These shared services use the owner-only `/api/v1/owner` prefix:
   `worker_id`), with its conversation as a no-project chat pinned there, or returns the
   existing one, wherever it lives. Before creating, it asks every worker on the account
   whether it already holds the agent. A deleted conversation is replaced, and the
-  conversation can't be moved or unpinned. Nothing else creates the agent. `409` when
+  conversation can't be moved, unpinned, deleted, settled, snoozed or archived
+  (`DELETE /api/v1/sessions/{id}` and `PATCH /api/v1/sessions/{id}/active` answer `409`;
+  `POST /api/v1/sessions/batch-delete` skips it and deletes the rest). Renaming the
+  agent renames its conversation too. Nothing else creates the agent. `409` when
   no always-on worker is available, when a worker on the account is offline (creation
   can't confirm no agent exists), or when the chosen worker needs an update.
+  In the app, while no agent exists, a new chat's **Runs on** menu ends with
+  **Start your agent on** the worker it shows; once created, the agent is a row pinned
+  above the sidebar's lanes on every worker, and its posts arrive in its conversation.
+- `DELETE /api/v1/owner/agent` retires the agent, from any worker (others pass it to the
+  agent's own worker). The agent is set aside for good: its duties stop with the reason
+  "The agent was retired" (alert watches made in the chat keep running), posts not yet
+  delivered are dropped, the row leaves every worker, and its conversation becomes an
+  ordinary chat that can be renamed, settled or deleted. Answers `{"retired": true}`, or
+  `{"retired": false}` when there was no agent. `409` when the agent's worker is offline
+  or needs an update. A new agent can be started afterwards; it gets a new conversation.
+  In the app, the agent conversation's title menu offers **Retire agent…**, which asks
+  first.
 
 Both reads and writes require owner authentication (API keys are refused), and writes
 require same-origin CSRF validation. Installed clients and older workers can still use

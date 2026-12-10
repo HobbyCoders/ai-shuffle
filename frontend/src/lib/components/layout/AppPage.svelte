@@ -23,6 +23,7 @@
 	import { beginJourney, cancelJourney, claimNavigationOrigin, finishJourneyAfterPaint } from '$lib/services/journey-timing';
 	import { isAuthenticated, isAdmin } from '$lib/stores/auth.svelte';
 	import { memoryHealth } from '$lib/stores/memory-health.svelte';
+	import { ownerAgent } from '$lib/stores/agent.svelte';
 	import { activeSession, backgroundPermissions } from '$lib/stores/active-session';
 	import { isTranscriptProseDismissed, observeSessionRows, proseQuestionDismissals, proseQuestionSessions } from '$lib/stores/session/prose-questions';
 	import { vaultPending } from '$lib/stores/vault';
@@ -606,6 +607,15 @@
 	$effect(() => {
 		if (!$isAuthenticated || !$isAdmin) return;
 		return () => untrack(() => memoryHealth.reset());
+	});
+	// The owner's agent (#2261): the pinned row, the start entry and the
+	// agent chat's greeting read it. Watched here, not in the sidebar, because
+	// the phone's drawer mounts the sidebar only while it is open. Signing out
+	// or losing owner rights forgets it (same cleanup rule as above).
+	$effect(() => {
+		if (!$isAuthenticated || !$isAdmin) return;
+		const stop = untrack(() => ownerAgent.watch());
+		return () => untrack(() => { stop(); ownerAgent.reset(); });
 	});
 	const groupToolCalls = $derived(chatPreferences.current?.groupToolCalls !== false);
 	const openId = $derived($activeSession?.sessionId ?? null);

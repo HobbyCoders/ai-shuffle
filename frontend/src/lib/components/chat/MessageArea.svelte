@@ -134,6 +134,8 @@
 	// tool_result messages are always merged into tool_use messages to prevent
 	// flickering during streaming, so they have no component of their own.
 	import SystemMessage from '$lib/components/SystemMessage.svelte';
+	import AgentPostCard from './AgentPostCard.svelte';
+	import { isAgentPost } from '$lib/utils/agent-post';
 	import SubagentMessage from '$lib/components/SubagentMessage.svelte';
 	import TeamMemberMessage from '$lib/components/TeamMemberMessage.svelte';
 	import TodoList from '$lib/components/TodoList.svelte';
@@ -3377,6 +3379,9 @@
 	{:else if isApprovalOutcome(message)}
 		<!-- What the owner's answer did, right after that answer (#484). -->
 		<ApprovalOutcome data={message.systemData} content={message.content} />
+	{:else if isAgentPost(message)}
+		<!-- The owner agent's post, delivered without a model turn (#2261). -->
+		<AgentPostCard {message} />
 	{:else if message.type === 'system' && message.systemSubtype === 'session_plan'}
 		<PlanDisplay plan={message.systemData?.plan} onBeforeToggle={handleReaderDisclosure} />
 	{:else if message.type === 'system'}

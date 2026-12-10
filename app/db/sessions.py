@@ -888,6 +888,12 @@ def update_session(
             ``first_model`` on the FIRST write only (COALESCE) — that column
             records what the session started on and is never overwritten.
     """
+    if status == "archived":
+        # The legacy archive form settles: the agent's conversation refuses it
+        # here too, so no caller can skip the rule (PATCH checks it earlier).
+        from app.network import session_active
+
+        session_active.refuse_agent_settle(session_id, False)
     updates = ["updated_at = %s"]
     values = [datetime.now(timezone.utc).isoformat()]
 
@@ -2224,6 +2230,7 @@ def set_session_active(
         snoozed_until = None
     if engine.context() is not None:
         return session_active.write_shared(session_id, is_active, snoozed_until)
+    session_active.refuse_agent_settle(session_id, is_active)
     _ph = ph()
     with get_db() as conn:
         cursor = get_cursor(conn)
@@ -2253,6 +2260,9 @@ def set_sessions_active(
     """
     if not session_ids:
         return []
+    from app.network import session_active
+    for session_id in session_ids:
+        session_active.refuse_agent_settle(session_id, False if archived else is_active)
     _ph = ph()
     marks = ", ".join([_ph] * len(session_ids))
     status_sql, status_params = archive_status_sql(archived, _ph)

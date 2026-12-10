@@ -7,9 +7,40 @@
 import { forkSession, getErrorMessage } from '$lib/api/client';
 import { appData } from '$lib/stores/app-data.svelte';
 import { activeSession } from '$lib/stores/active-session';
+import { ownerAgent } from '$lib/stores/agent.svelte';
 import { notify } from '$lib/stores/notifications';
 import { copyText, COPY_ERROR_MESSAGE } from '$lib/utils/clipboard';
 import type { ForkTarget } from './fork-targets';
+
+/**
+ * The always-on agent's conversation (#2261): both menus drop Rename (the
+ * agent is renamed by talking to it) and Delete (the pinned row would open a
+ * dead chat; the server refuses it too). Fork, Copy session ID and the
+ * exports stay, and the title menu adds "Retire agent…", the way back.
+ */
+export function pinnedAgentChat(sessionId: string | null | undefined): boolean {
+	return ownerAgent.isConversation(sessionId);
+}
+
+/** The confirmation "Retire agent…" opens, in plain words. */
+export const RETIRE_AGENT_CONFIRM = {
+	title: 'Retire agent',
+	message:
+		'Your agent stops, and its duties stop running. This conversation becomes an ordinary chat ' +
+		'you can rename, settle or delete. You can start a new agent later from the "Runs on" menu.',
+	confirmLabel: 'Retire agent'
+} as const;
+
+/** Retire the always-on agent; its conversation stays open as an ordinary chat. */
+export async function retireAgent(): Promise<void> {
+	try {
+		await ownerAgent.retire();
+		notify('Agent retired', { severity: 'success' });
+	} catch (e) {
+		// The server says why (its worker is offline, or needs an update).
+		notify(getErrorMessage(e, 'Failed to retire the agent'), { severity: 'error' });
+	}
+}
 
 /** Copy the chat's id, so another chat can be pointed at this one.
  *  Call it straight from the click handler: the clipboard write needs the

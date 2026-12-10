@@ -19,7 +19,7 @@ import { hydrateModelRegistry } from '$lib/constants/models';
 import { buildModelPickerCatalog } from '$lib/constants/model-picker';
 import { __resetWatches } from '$lib/stores/watches';
 import { page } from '$app/state';
-import { appHistory, resetAppHistoryForTests } from '$lib/navigation/app-history.svelte';
+import { appHistory, leaveOverlays, resetAppHistoryForTests } from '$lib/navigation/app-history.svelte';
 
 vi.hoisted(() => {
 	vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 404, json: async () => ({}) }));
@@ -328,5 +328,25 @@ describe('the sheets', () => {
 		await tick();
 		expect(onOpenChange).toHaveBeenLastCalledWith(false);
 		expect(back).not.toHaveBeenCalled();
+	});
+
+	it('a navigation from inside it (a chat opened) closes it, popping its entry once (#2261)', async () => {
+		// "Start your agent" in the Setup sheet's Runs on menu opens the agent's
+		// chat: the sheet must leave first, not stay up over the new chat.
+		page.state = { mobileControls: true };
+		const onOpenChange = vi.fn();
+		const view = render(MobileComposerControlsSheet, { props: props({ open: true, sheet: 'setup', onOpenChange }) });
+		await appHistory.settled();
+		const back = vi.spyOn(history, 'back').mockImplementation(() => {});
+		const go = vi.spyOn(history, 'go').mockImplementation(() => {});
+		leaveOverlays();
+		expect(onOpenChange).toHaveBeenLastCalledWith(false);
+		await view.rerender(props({ open: false, onOpenChange }));
+		await waitFor(() => expect(back).toHaveBeenCalledOnce());
+		expect(go).not.toHaveBeenCalled();
+		// Closed, it holds nothing: a later navigation leaves it alone.
+		onOpenChange.mockClear();
+		leaveOverlays();
+		expect(onOpenChange).not.toHaveBeenCalled();
 	});
 });

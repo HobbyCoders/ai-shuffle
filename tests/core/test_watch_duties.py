@@ -242,7 +242,12 @@ async def test_duty_skips_the_creating_chat_settled_notice(
     data = dict(INBOX, source={"kind": "schedule", "interval_seconds": 900, "starts_at": later})
     watch = (await watches.create_from_conversation(chat["id"], data))["watch"]
     alert = make_watch(owner, source=data["source"])
-    database.set_session_active(chat["id"], False)
+    # The owner can't settle the agent's conversation (its writers refuse it);
+    # a settle replicated from an older peer still can, so write that state.
+    from app.db.base import get_db
+
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE sessions SET is_active=FALSE WHERE id=%s", (chat["id"],))
     database.set_session_active(owner["id"], False)
     await manager.WatchManager().run_once()
     assert notifications.get_notification("admin", "watch-survives-" + watch["id"]) is None

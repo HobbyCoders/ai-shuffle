@@ -29,7 +29,7 @@
 	 */
 	import { tick, untrack } from 'svelte';
 	import { obscuresTranscript } from '$lib/components/chat/transcript-reading-area';
-	import { appHistory, registerOverlayKeys } from '$lib/navigation/app-history.svelte';
+	import { appHistory, holdEntry, registerOverlayKeys } from '$lib/navigation/app-history.svelte';
 	import { page } from '$app/state';
 	import {
 		Check, ChevronDown, ChevronLeft, FilePen, Gauge, Hand, LoaderCircle, Lock,
@@ -535,6 +535,28 @@
 	// The panel's entries are its own: a chat entry never copies them.
 	registerOverlayKeys('mobileControls', 'mobileControlsPage');
 
+	/** Releases the panel's hold on its entry (`holdEntry`), while it has one. */
+	let releaseHold: (() => void) | null = null;
+
+	/**
+	 * A navigation from inside the panel (the Runs on menu's "Start your agent"
+	 * opens the agent's chat): the panel's entries are popped first, queued
+	 * ahead of the chat's own, then it closes.
+	 */
+	function leaveForNavigation() {
+		releaseHold = null;
+		if (historyEntry) {
+			historyEntry = false;
+			const hadPage = pageEntry;
+			void appHistory.back(
+				() => (hadPage && page.state?.mobileControlsPage ? 2 : 1),
+				(current) => !!current.mobileControls
+			);
+		}
+		pageEntry = false;
+		closePanel();
+	}
+
 	function pushPageEntry(target: Page) {
 		if (!historyEntry || pageEntry) return;
 		pageEntry = true;
@@ -570,6 +592,8 @@
 				void focusPanel();
 				if (!historyEntry) {
 					historyEntry = true;
+					releaseHold?.();
+					releaseHold = holdEntry(leaveForNavigation);
 					void appHistory.push((current) => ({ ...current, mobileControls: true })).then((ok) => {
 						// Router not ready (tests): Back just won't close the panel.
 						if (!ok) historyEntry = false;
@@ -581,6 +605,8 @@
 				// A name on the composer's context line: go straight to its selector.
 				if (setupRow && kind === 'setup' && pageName === 'main') void openSetupRow(setupRow);
 			} else {
+				releaseHold?.();
+				releaseHold = null;
 				setupDirect = false;
 				dismissHostedMenus();
 				resetPending = true;
@@ -618,6 +644,7 @@
 	$effect(() => () => {
 		clearTimeout(leaveTimer);
 		clearTimeout(renderTimer);
+		releaseHold?.();
 	});
 
 	// Android Back on a page pops that page's entry: return to the list.

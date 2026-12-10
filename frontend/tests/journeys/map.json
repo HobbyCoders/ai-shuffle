@@ -396,6 +396,31 @@
 			]
 		},
 		{
+			"why": "the always-on agent (#2261): its pinned sidebar row, the greeting and starters of its empty conversation, its conversation offering no move, rename or delete, and its post card with Show the work",
+			"journeys": ["agent-row", "agent-post"],
+			"globs": [
+				"frontend/tests/journeys/lib/owner-agent.mjs",
+				"frontend/src/lib/api/owner-agent.ts",
+				"frontend/src/lib/stores/agent.svelte.ts",
+				"frontend/src/lib/components/layout/sidebar/AgentRow.svelte",
+				"frontend/src/lib/components/layout/sidebar/agent-row.ts",
+				"frontend/src/lib/components/layout/AgentGreeting.svelte",
+				"frontend/src/lib/components/chat/AgentPostCard.svelte",
+				"frontend/src/lib/utils/agent-post.ts",
+				"frontend/src/lib/components/layout/Sidebar.svelte",
+				"frontend/src/lib/utils/chat-markdown.ts",
+				"frontend/src/lib/components/layout/AppPage.svelte",
+				"frontend/src/lib/components/layout/ChatView.svelte",
+				"frontend/src/lib/components/chat/MessageArea.svelte",
+				"frontend/src/lib/stores/session/v2/reducer.ts",
+				"frontend/src/lib/components/layout/SessionTitleMenu.svelte",
+				"frontend/src/lib/components/layout/SessionActionsMenu.svelte",
+				"frontend/src/lib/components/layout/session-actions.ts",
+				"frontend/src/lib/components/chat/session-move.ts",
+				"frontend/src/lib/components/chat/ContextPillBar.svelte"
+			]
+		},
+		{
 			"why": "@ file mentions in a chat that runs on another worker",
 			"journeys": ["remote-chat-mentions"],
 			"globs": [
