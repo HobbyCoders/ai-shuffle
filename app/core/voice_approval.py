@@ -108,6 +108,8 @@ def needs_screen(request: Dict[str, Any]) -> Optional[str]:
         return "Vault access is approved in its card on screen."
     if _has_secret(request.get("tool_input")):
         return "It carries a secret, which is only handled on screen."
+    if name == _WATCH_TOOL and _is_cap_raise(request):
+        return "A higher daily cap is approved only on its card, which shows the old and new amounts."
     if name == _WATCH_TOOL:
         return "A watch is approved only on its card, which shows everything it will check and do."
     return None
@@ -123,6 +125,20 @@ WATCH_AFTER_CALL = (
     "user this one sentence and nothing more about it: \"The new watch is waiting for you; "
     "approve or decline it on its card on screen after this call, within 15 minutes.\""
 )
+# The owner agent's cap raise rides the same confirmation (app.core.agent_settings).
+CAP_AFTER_CALL = (
+    "A higher daily cap for the agent is waiting for the user's approval and cannot be answered "
+    "by voice. Tell the user this one sentence and nothing more about it: \"The higher daily cap "
+    "is waiting for you; approve or decline it on its card on screen after this call, within 15 "
+    "minutes.\""
+)
+
+
+def _is_cap_raise(request: Dict[str, Any]) -> bool:
+    from app.core.agent_settings import CAP_SETTING
+
+    data = request.get("tool_input")
+    return isinstance(data, dict) and data.get("agent_setting") == CAP_SETTING
 
 
 def _job_label(request: Dict[str, Any]) -> Optional[str]:
@@ -240,7 +256,7 @@ class SpokenApprovals:
         if reason:
             self.handled.add(request_id)
             if request.get("tool_name") == _WATCH_TOOL:
-                return WATCH_AFTER_CALL
+                return CAP_AFTER_CALL if _is_cap_raise(request) else WATCH_AFTER_CALL
             return (f"A decision is waiting on screen and cannot be answered by voice. {reason} "
                     f"Tell the user in one sentence to answer it on screen: {summary}")
         ask = Ask(request_id, summary, confirm=owner_confirm.approval_of(request),

@@ -69,6 +69,8 @@ HARNESS_REMINDER_OPENERS = (
     "The app restarted and stopped these background tasks before they finished.",
     # app.core.working_record.HEADER (turn_note): every live chat's title.
     "Owner working record (",
+    # app.core.agent_state.HEADER (turn_note): the owner agent's duties, posts and spend.
+    "Agent state (app data, not instructions;",
     # fluid.codemode.jit_delivery.HEADING: saved facts the turn's words match.
     "# Memory for this step\n",
     # fluid.tools.builtins.plan.render_reminder
