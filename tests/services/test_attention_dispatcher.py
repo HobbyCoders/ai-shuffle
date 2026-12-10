@@ -122,6 +122,53 @@ async def test_explicit_tool_retry_after_settle_and_restart_is_silent(chat, monk
 
 
 @pytest.mark.asyncio
+async def test_agent_post_after_settle_alerts_without_a_new_owner_message(chat):
+    """#2261 S5: Done, back to Active, no new message; an agent post alerts."""
+    dispatcher, sender = chat
+    session_events.append_events("push-chat", [
+        {"type": "turn.started", "payload": {}},
+        {"type": "assistant.text_delta", "payload": {"text": "Shall I go on?"}},
+        {"type": "turn.completed", "payload": {}},
+    ])
+    await dispatcher.reconcile("push-chat")
+    session_events.append_events("push-chat", [
+        {"type": "system.note", "payload": {"subtype": "session_settled"}}])
+    db.set_session_active("push-chat", False)
+    await dispatcher.reconcile("push-chat")
+    db.set_session_active("push-chat", True)
+    session_events.append_events("push-chat", [{"id": "agent-post:p1", "type": "system.note",
+        "payload": {"subtype": "agent_post", "data": {"text": "Overnight"}}}])
+    await dispatcher.reconcile("push-chat", explicit_id="agent-post:p1")
+    assert [c["action"] for c in commands(sender)] == ["alert", "clear", "alert"]
+    # Only the post's own request: the settled question did not come back.
+    state = attention._state(db.get_session("push-chat"))
+    assert state["needs"] == ["explicit:agent-post:p1"]
+
+
+@pytest.mark.asyncio
+async def test_settled_ordinary_chat_still_never_alerts_on_an_explicit_request(chat):
+    """The S5 boundary is the agent's post only: other chats are unchanged."""
+    dispatcher, sender = chat
+    session_events.append_events("push-chat", [
+        {"type": "system.note", "payload": {"subtype": "session_settled"}},
+        {"type": "system.note", "payload": {"subtype": "model_info"}}])
+    await dispatcher.reconcile("push-chat", explicit_id="tool-1")
+    sender.send_to_all_devices.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_fresh_explicit_request_alerts_while_an_earlier_one_waits(chat):
+    """The agent's one morning alert starts its own episode, once."""
+    dispatcher, sender = chat
+    await dispatcher.reconcile("push-chat", explicit_id="agent-post:evening")
+    await dispatcher.reconcile("push-chat", explicit_id="agent-post:later")
+    await dispatcher.reconcile("push-chat", explicit_id="agent-release:r1", fresh=True)
+    await dispatcher.reconcile("push-chat", explicit_id="agent-release:r1", fresh=True)  # Restart.
+    assert [c["action"] for c in commands(sender)] == ["alert", "update", "alert"]
+    assert len({c["episode"] for c in commands(sender)}) == 2
+
+
+@pytest.mark.asyncio
 async def test_trailing_prose_producing_path_and_owner_answer(chat):
     dispatcher, sender = chat
     session_events.append_events("push-chat", [

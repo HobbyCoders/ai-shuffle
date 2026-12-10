@@ -260,7 +260,9 @@ def _duty_row(row: dict[str, Any], duty: dict[str, Any] | None, cost: float,
               tz: tzinfo, zone: str, today: date) -> str:
     from app.core import watch_sources
 
-    parts = [f"- {'duty' if duty else 'alert'} {quoted(row.get('description'), 60)} id {row['id']}"]
+    label = ("morning brief" if duty and duty.get("kind") == "brief"
+             else "duty" if duty else "alert")
+    parts = [f"- {label} {quoted(row.get('description'), 60)} id {row['id']}"]
     if duty:
         parts.append("does " + quoted(duty.get("instruction"), 70))
     parts.append("trigger " + quoted(_trigger(row, zone), 90))

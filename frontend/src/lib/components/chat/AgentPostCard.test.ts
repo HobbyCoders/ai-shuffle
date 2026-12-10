@@ -22,6 +22,15 @@ describe('AgentPostCard', () => {
 		expect(source.textContent).toContain('<img src=x onerror=alert(1)>');
 	});
 
+	it('heads the morning brief with its title line as plain text, and no other post', () => {
+		const brief = card({ text: 'Two things came in.', kind: 'brief', title: 'Morning brief, Wed 9 Dec <b>x</b>' });
+		const title = brief.container.querySelector('.post-title')!;
+		expect(title.textContent).toBe('Morning brief, Wed 9 Dec <b>x</b>');
+		expect(title.querySelector('b')).toBeNull();
+		// A title on an ordinary post (or a missing kind) is not shown.
+		expect(card({ text: 'Done.', title: 'Morning brief, Wed 9 Dec' }).container.querySelector('.post-title')).toBeNull();
+	});
+
 	it('opens a link in the post text away from the app, and shows a disallowed one as text', () => {
 		const view = card({ text: '[Run](https://ci.example/run) and [Log](/api/files/by-path?path=x)' });
 		const links = [...view.container.querySelectorAll('.post-body a')];

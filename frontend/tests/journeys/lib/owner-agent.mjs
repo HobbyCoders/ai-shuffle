@@ -85,13 +85,14 @@ export async function simulateOwnerAgent(page, status, { conversation, waiting =
 }
 
 /** Append one agent post to the conversation's open feed; the number of feeds it reached. */
-export function deliverAgentPost(page, conversationId, data) {
+export function deliverAgentPost(page, conversationId, data, { seq = 1_000_000 } = {}) {
 	const event = {
 		type: 'system.note',
 		subtype: 'agent_post',
 		id: `agent-post:${data.post_id}`,
-		// Past any real row, so the reducer never treats it as already seen.
-		seq: 1_000_000,
+		// Past any real row, so the reducer never treats it as already seen;
+		// posts delivered one after another each take the next `seq`.
+		seq,
 		session_id: conversationId,
 		created_at: new Date().toISOString(),
 		data

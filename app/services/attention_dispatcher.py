@@ -19,8 +19,12 @@ from app.db.async_database import run_sync
 logger = logging.getLogger(__name__)
 
 
-def reduce_attention(previous, needs, user_position, *, active=True, explicit_id=None, now=None):
-    """Pure state machine with bounded durable identity receipts for replay."""
+def reduce_attention(previous, needs, user_position, *, active=True, explicit_id=None, now=None,
+                     fresh=False):
+    """Pure state machine with bounded durable identity receipts for replay.
+
+    ``fresh`` with a new ``explicit_id``: alert in a new episode even when
+    something already waits (an explicit id seen before never re-alerts)."""
     now = time.time() if now is None else now
     state = dict(previous or {})
     state.pop("title", None)  # Discard titles from older, synced receipts.
@@ -49,7 +53,9 @@ def reduce_attention(previous, needs, user_position, *, active=True, explicit_id
         return state, False
     was_pending, pending = bool(old_needs), bool(needs)
     new_need = bool(needs - seen.keys())
-    action = "alert" if pending and not was_pending and new_need else "update" if pending else "clear"
+    renewed = bool(fresh and explicit_id and explicit is not None)
+    action = ("alert" if pending and (not was_pending or renewed) and new_need
+              else "update" if pending else "clear")
     seen.update(dict.fromkeys(sorted(needs)))
     state.update(needs=sorted(needs), seen=list(seen)[-200:], calls=list(calls)[-200:],
                  explicit=explicit)
@@ -90,7 +96,7 @@ def _state(row):
     return dict(parse_jsonb(row.get("push_attention_state")) or {})
 
 
-def _transition(session_id, worker_id, private_needs, explicit_id=None):
+def _transition(session_id, worker_id, private_needs, explicit_id=None, fresh=False):
     with get_db() as conn:
         c = conn.cursor()
         c.execute("SELECT * FROM sessions WHERE id=%s FOR NO KEY UPDATE", (session_id,))
@@ -111,13 +117,19 @@ def _transition(session_id, worker_id, private_needs, explicit_id=None):
         position = [user_epoch, user_seq]
         # Background/child sessions may start outside Active. Only an actual
         # settlement boundary (not is_active=False alone) dismisses their waits.
-        c.execute("""SELECT event_type FROM session_events WHERE session_id=%s AND
+        # A post the owner's agent made after it (#2261) is a new boundary, as
+        # a turn is: the settlement already dismissed the prose and cards
+        # before it, so only the post's own request is live. Only the agent's
+        # conversation has such notes, so other chats are unchanged.
+        c.execute("""SELECT event_type, payload->>'subtype' AS subtype FROM session_events
+            WHERE session_id=%s AND
             (event_type IN ('turn.started', 'message.user') OR
-             (event_type='system.note' AND payload->>'subtype'='session_settled')) ORDER BY seq DESC LIMIT 1""", (session_id,))
+             (event_type='system.note' AND payload->>'subtype' IN ('session_settled', 'agent_post')))
+            ORDER BY seq DESC LIMIT 1""", (session_id,))
         boundary = c.fetchone()
-        active = not (boundary and boundary["event_type"] == "system.note")
+        active = not (boundary and boundary["subtype"] == "session_settled")
         state, changed = reduce_attention(previous, needs, position, active=active,
-            explicit_id=explicit_id)
+            explicit_id=explicit_id, fresh=fresh)
         if state != previous:
             c.execute("UPDATE sessions SET push_attention_state=%s WHERE id=%s", (json.dumps(state), session_id))
     if state != previous:
@@ -208,12 +220,15 @@ class AttentionDispatcher:
                 if item.attention_id and item.session_id == session_id and item.expires_at > now
                 and not (item.result if hasattr(item, "result") else item.decision).done()}
 
-    async def reconcile(self, session_id, explicit_id=None):
+    async def reconcile(self, session_id, explicit_id=None, *, fresh=False):
+        """``fresh``: a new explicit request starts its own alert even while an
+        earlier one still waits (the agent's one morning alert)."""
         async with self.lock:
             worker_id = await run_sync(self.worker_id)
             if not worker_id:
                 return {"sent": False, "reason": "worker identity unavailable"}
-            state = await run_sync(_transition, session_id, worker_id, self.private_needs(session_id), explicit_id)
+            state = await run_sync(_transition, session_id, worker_id, self.private_needs(session_id), explicit_id,
+                                   fresh)
             if state is None:
                 return {"sent": False, "reason": "only the chat's owner worker may send"}
             from app.services.push_notification import push_notification_service, delivered_count, failure_reason

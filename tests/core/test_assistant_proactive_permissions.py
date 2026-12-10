@@ -940,6 +940,24 @@ async def test_on_the_antigravity_lane_a_work_run_has_no_web_tools(
         await adapter._registry.aclose()
 
 
+async def test_on_the_claude_lane_a_work_runs_web_tools_are_only_the_apps_own(
+    admitted: Any, workspace: Path
+) -> None:
+    """Granted web.fetch and web.search, the run's web readers are the app's
+    bridged ones only. A CLI-side server named "builtins" is not the app's,
+    though the work-run ceiling strips that prefix (``WorkRunCeiling`` lists
+    ``mcp__builtins__WebFetch``), so the CLI hook refuses it like the CLI's own."""
+    watch, event_now, meta = make_work(admitted, ["web.search", "web.fetch"])
+    profile = database.get_profile(watch["agent_id"])
+    _, projected = await built(profile, event_now["session_id"],
+                               turns.get_turn(event_now["turn_id"])["overrides"])
+    policy = ha._delegated_tool_policy(projected, None, [])
+    for web in sorted(_WEB):
+        for name in (web, f"mcp__builtins__{web}"):
+            refusal = policy(name, {"query": "x", "url": "https://example.com/"})
+            assert refusal and f"mcp__fluid_bundled__{web}" in refusal, name
+
+
 async def test_a_work_tool_no_picker_lists_is_left_out_by_any_restriction(
     admitted: Any, workspace: Path, monkeypatch: MonkeyPatch
 ) -> None:

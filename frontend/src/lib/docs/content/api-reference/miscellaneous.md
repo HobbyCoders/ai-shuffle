@@ -24,8 +24,9 @@ These shared services use the owner-only `/api/v1/owner` prefix:
   published copy with `remote: true`. If two workers that each created an agent are
   paired, every worker treats the one created first as the agent. The other is set
   aside for good: it is kept, but its chat becomes an ordinary chat and it posts
-  nothing. If the agent's worker later leaves the account, there is no agent until
-  one is created again.
+  nothing; its duties stop with a reason that says another worker's agent is kept,
+  and its posts not yet delivered are dropped. If the agent's worker later leaves
+  the account, there is no agent until one is created again.
 - `POST /api/v1/owner/agent` creates that agent on an always-on worker (optional
   `worker_id`), with its conversation as a no-project chat pinned there, or returns the
   existing one, wherever it lives. Before creating, it asks every worker on the account
@@ -39,6 +40,16 @@ These shared services use the owner-only `/api/v1/owner` prefix:
   In the app, while no agent exists, a new chat's **Runs on** menu ends with
   **Start your agent on** the worker it shows; once created, the agent is a row pinned
   above the sidebar's lanes on every worker, and its posts arrive in its conversation.
+  During its quiet hours (22:00 to 07:00 unless changed by asking the agent) posts are
+  held. Asking the agent for a morning brief ("give me a morning brief at 7") creates
+  one duty, confirmed on the usual duty card; nothing creates it otherwise, and asking
+  again changes it. It runs at the end of quiet hours by default, on the agent's
+  drafting model when one is set. When quiet hours end the brief arrives first, headed
+  "Morning brief" and the date, with the held posts beneath it in the order they were
+  made, and a linked phone is told once. Without a brief, or with it paused, the held
+  posts arrive when quiet hours end. A brief that fails or has nothing to say does not
+  keep them waiting: they arrive when its run ends, or 15 minutes after quiet hours
+  end at the latest.
 - `DELETE /api/v1/owner/agent` retires the agent, from any worker (others pass it to the
   agent's own worker). The agent is set aside for good: its duties stop with the reason
   "The agent was retired" (alert watches made in the chat keep running), posts not yet

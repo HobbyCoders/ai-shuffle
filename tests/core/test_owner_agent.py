@@ -429,10 +429,7 @@ async def test_quiet_hours_hold_posts_and_release_them_afterwards(
     assert (await owner_agent.read())["status"] == "quiet"
     assert (await owner_agent.read())["waiting_count"] == 2
     assert not _events(sid)
-    # A later slice releases them after the morning brief; still quiet, the
-    # poster holds them again on its next pass.
-    assert agent_poster.release_held(agent["id"]) == 2
-    assert agent_posts.get(first)["status"] == "pending"
+    # Still quiet: the next pass keeps them held.
     assert await agent_poster.run_once() == 0
     assert agent_posts.get(first)["status"] == "held"
     # Quiet hours end: released and delivered in order.
@@ -790,6 +787,32 @@ async def test_a_later_agent_retires_only_when_the_earlier_home_confirms(two_wor
     assert await owner_agent.settle() is True
     assert owner_agents.get(desktop["id"])["set_aside_at"]
     assert (await owner_agent.read())["id"] == server["id"]
+
+
+@pytest.mark.asyncio
+async def test_setting_an_agent_aside_stops_its_duties_and_drops_its_posts(two_workers: Any) -> None:
+    """After an account merge the later agent goes the way a retire does, saying why."""
+    from app.db import watches
+
+    two_workers.roster = []
+    desktop = await owner_agent.ensure_here()
+    _set_created(desktop["id"], "2026-01-02 08:00:00")
+    with two_workers("ServerWorker"):
+        server = await owner_agent.ensure_here()
+        _set_created(server["id"], "2026-01-01 08:00:00")
+    duty = _watch(desktop, "work", "the CI duty")
+    alert = _watch(desktop, "alert", "an alert the owner made here")
+    agent_posts.insert(desktop["id"], "Not delivered yet", post_id="undelivered")
+    two_workers.roster = ["DesktopWorker", "ServerWorker"]
+    _sync_directories(two_workers, ("DesktopWorker", "ServerWorker"))
+    assert await owner_agent.settle() is True
+    assert owner_agents.get(desktop["id"])["set_aside_at"]
+    stopped = watches.get(duty)
+    assert (stopped["status"], stopped["reason"], stopped["failures"]) == (
+        "stopped", owner_agent.SET_ASIDE_REASON, 0)
+    assert watches.get(alert)["status"] == "active"
+    assert agent_posts.get("undelivered") is None
+    assert await agent_poster.run_once() == 0
     assert (await owner_agent.ensure())["id"] == server["id"]
     assert await agent_poster.run_once() == 0
 

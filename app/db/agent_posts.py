@@ -3,8 +3,15 @@
 A post is written here first and delivered by ``app.core.agent_poster`` as a
 ``system.note`` (subtype ``agent_post``) under its stable ``event_id``, so a
 restart or retry never shows it twice. Status: ``pending`` (waiting for
-delivery), ``held`` (kept back during quiet hours) or ``posted``. No foreign
-keys: a deleted conversation or watch must not block saving a post.
+delivery), ``held`` (kept back during quiet hours, and after them until the
+morning brief is ready) or ``posted``. No foreign keys: a deleted
+conversation or watch must not block saving a post.
+
+``kind`` is ``post`` or ``brief`` (the morning brief's own post). Held posts
+leave ``held`` only through :func:`release`, which gives them one
+``agent_post_releases`` row: they are delivered brief first, then in the
+order they were made, and the release's one phone alert is raised once all
+of them are posted (``announced_at``).
 """
 
 from __future__ import annotations
@@ -21,6 +28,8 @@ PENDING = "pending"
 HELD = "held"
 POSTED = "posted"
 STATUSES = (PENDING, HELD, POSTED)
+KIND_POST = "post"
+KIND_BRIEF = "brief"
 EVENT_ID_PREFIX = "agent-post:"
 MAX_TEXT_CHARS = 20000
 
@@ -47,6 +56,20 @@ def create_schema(cursor: Any) -> None:
         "CREATE INDEX IF NOT EXISTS idx_agent_posts_undelivered "
         "ON agent_posts(agent_id, created_at) WHERE status <> 'posted'"
     )
+    # Added by S9 to a table that already shipped (no catalog probe).
+    cursor.execute("ALTER TABLE agent_posts ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'post'")
+    cursor.execute("ALTER TABLE agent_posts ADD COLUMN IF NOT EXISTS release_id TEXT")
+    cursor.execute("ALTER TABLE agent_posts ADD COLUMN IF NOT EXISTS released_at TIMESTAMPTZ")
+    cursor.execute("""CREATE TABLE IF NOT EXISTS agent_post_releases (
+        id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        announced_at TIMESTAMPTZ
+    )""")
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_agent_post_releases_open "
+        "ON agent_post_releases(agent_id) WHERE announced_at IS NULL"
+    )
 
 
 def event_id_for(post_id: str) -> str:
@@ -64,9 +87,15 @@ def insert(
     agent_id: str, text: str, *, post_id: str | None = None, watch_id: str | None = None,
     run_session_id: str | None = None, trigger: str | None = None,
     duration_ms: int | None = None, cost_usd: float | None = None,
-    proposed_actions: Any = None, task_id: str | None = None,
+    proposed_actions: Any = None, task_id: str | None = None, kind: str = KIND_POST,
 ) -> str:
-    """Save a pending post; the same ``post_id`` twice keeps the first one."""
+    """Save a post; the same ``post_id`` twice keeps the first one.
+
+    A brief's post is saved ``held``: it is only ever delivered through a
+    release, ahead of the posts held with it.
+    """
+    if kind not in (KIND_POST, KIND_BRIEF):
+        raise ValueError("Unknown post kind")
     pid = post_id or str(uuid.uuid4())
     # The enqueue moment, to the microsecond: posts are delivered in this
     # order, and NOW() is one value for a whole transaction.
@@ -74,12 +103,13 @@ def insert(
     with get_db() as conn:
         conn.cursor().execute(
             "INSERT INTO agent_posts (id,agent_id,watch_id,run_session_id,trigger,text,"
-            "duration_ms,cost_usd,proposed_actions,task_id,event_id,created_at) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
+            "duration_ms,cost_usd,proposed_actions,task_id,event_id,created_at,kind,status) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
             (pid, agent_id, watch_id, run_session_id, trigger, text[:MAX_TEXT_CHARS],
              duration_ms, cost_usd,
              None if proposed_actions is None else json.dumps(proposed_actions),
-             task_id, event_id_for(pid), created_at),
+             task_id, event_id_for(pid), created_at, kind,
+             HELD if kind == KIND_BRIEF else PENDING),
         )
     return pid
 
@@ -98,12 +128,20 @@ def lock(post_id: str, conn: Any) -> dict[str, Any] | None:
     return parse(c.fetchone())
 
 
+#: Delivery order: released posts before unreleased ones, earlier releases
+#: first, the brief first within its release, then the order they were made.
+DELIVERY_ORDER = (
+    "CASE WHEN released_at IS NULL THEN 1 ELSE 0 END, released_at, release_id, "
+    "CASE WHEN kind='brief' THEN 0 ELSE 1 END, created_at, id"
+)
+
+
 def undelivered(agent_id: str, status: str = PENDING, limit: int = 32) -> list[dict[str, Any]]:
     with get_db() as conn:
         c = conn.cursor()
         c.execute(
             "SELECT * FROM agent_posts WHERE agent_id=%s AND status=%s "
-            "ORDER BY created_at, id LIMIT %s", (agent_id, status, limit),
+            f"ORDER BY {DELIVERY_ORDER} LIMIT %s", (agent_id, status, limit),
         )
         return [parse(row) for row in c.fetchall()]
 
@@ -129,15 +167,63 @@ def hold_pending(agent_id: str) -> int:
         return c.rowcount
 
 
-def release_held(agent_id: str) -> int:
-    """Move every held post back to pending so the poster delivers it."""
+def release(agent_id: str) -> str | None:
+    """Release every held post of the agent as one release; its id, or None.
+
+    One transaction: the release row and every held post moving to pending
+    with that release's id commit together, so a restart finds either all of
+    them released or none. Only ``agent_poster.run_once`` calls this, once
+    its release rule allows it.
+    """
+    release_id = str(uuid.uuid4())
     with get_db() as conn:
         c = conn.cursor()
         c.execute(
-            "UPDATE agent_posts SET status='pending' WHERE agent_id=%s AND status='held'",
+            "UPDATE agent_posts SET status='pending',release_id=%s,released_at=%s "
+            "WHERE agent_id=%s AND status='held'",
+            (release_id, datetime.now(timezone.utc), agent_id),
+        )
+        if c.rowcount == 0:
+            return None
+        c.execute(
+            "INSERT INTO agent_post_releases (id,agent_id) VALUES (%s,%s)", (release_id, agent_id),
+        )
+    return release_id
+
+
+def releases_to_announce(agent_id: str) -> list[dict[str, Any]]:
+    """Releases not announced yet whose every post is posted, oldest first.
+
+    Each with ``shown`` (posts that put a card in the conversation, i.e. have
+    an event) and ``brief`` (whether one of them is the morning brief).
+    """
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute(
+            "SELECT r.id FROM agent_post_releases r WHERE r.agent_id=%s AND r.announced_at IS NULL"
+            " AND NOT EXISTS (SELECT 1 FROM agent_posts p WHERE p.release_id=r.id"
+            " AND p.status <> 'posted') ORDER BY r.created_at, r.id",
             (agent_id,),
         )
-        return c.rowcount
+        ids = [row["id"] for row in c.fetchall()]
+        result = []
+        for release_id in ids:
+            c.execute(
+                "SELECT p.kind FROM agent_posts p JOIN session_events e ON e.id=p.event_id"
+                " WHERE p.release_id=%s",
+                (release_id,),
+            )
+            kinds = [row["kind"] for row in c.fetchall()]
+            result.append({"id": release_id, "shown": len(kinds), "brief": KIND_BRIEF in kinds})
+        return result
+
+
+def mark_announced(release_id: str) -> None:
+    with get_db() as conn:
+        conn.cursor().execute(
+            "UPDATE agent_post_releases SET announced_at=NOW() WHERE id=%s AND announced_at IS NULL",
+            (release_id,),
+        )
 
 
 def mark_posted(post_id: str, session_id: str, conn: Any) -> bool:

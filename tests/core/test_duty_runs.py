@@ -506,7 +506,12 @@ async def test_a_run_whose_duty_stops_being_allowed_is_stopped(
     await settle_pass(store.get(watch["id"]), ev)
     [post] = posts(agent_id())
     assert post["text"] == f"I couldn't finish \"my usage this week\": {line}."
-    assert store.get(watch["id"])["failures"] == 1
+    after = store.get(watch["id"])
+    if why == "app paused it":
+        # Already paused, saying why: the run does not count or reword it.
+        assert (after["failures"], after["reason"]) == (0, "End date reached")
+    else:
+        assert after["failures"] == 1
 
 
 async def test_the_run_counts_toward_the_owners_spending_limit(
@@ -872,6 +877,53 @@ async def test_the_agents_cap_holds_events_and_says_so_once_a_day(
     )
 
 
+async def test_the_cap_notice_counts_only_the_events_the_cap_refuses(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock,
+) -> None:
+    """A cheaper duty's event still fits under the cap: it is not "waiting"."""
+    big = await make_duty(chat, daily_budget_usd=5)
+    small = await make_duty(chat, description="my open pull requests", daily_budget_usd=5,
+                            duty=dict(duty_data()["duty"], per_run_cap_usd=0.1))
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE owner_agents SET daily_cap_usd=0.7 WHERE id=%s",
+                              (agent_id(),))
+    spent = pending_event(small)
+    with get_db() as conn:  # $0.50 spent today already.
+        conn.cursor().execute(
+            "UPDATE watch_events SET status='delivered',cost_usd=0.5,admitted_at=%s WHERE id=%s",
+            (watch_values.now(), spent["id"]),
+        )
+    pending_event(small)  # $0.10 more fits under $0.70.
+    held = pending_event(big)  # $0.50 more does not.
+    assert not await duty_runs.admit(store.get(big["id"]), held)
+    [notice] = posts(agent_id())
+    assert "so 1 event is waiting until tomorrow" in notice["text"]
+
+
+async def test_replacing_a_duty_while_its_run_is_in_flight_stops_the_run_silently(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, stops: AsyncMock,
+) -> None:
+    watch = await make_duty(chat)
+    ev = await fire(watch, pending_event(watch))
+    sid = work_session_id(ev["id"])
+    turn = run_turn(ev)
+    created = await watches.create_from_conversation(
+        chat["id"], duty_data(replace_watch_id=watch["id"], description="my usage, shorter"))
+    old = store.get(watch["id"])
+    assert (old["status"], old["reason"]) == ("stopped", "Replaced")
+    await duty_runs.enforce()
+    stops.assert_awaited_once_with(sid, "stop", turn_id=turn["id"], source="watch")
+    assert store.outcome(ev["id"])["kind"] == store.OUTCOME_CANCELLED
+    book(sid, turn, 0.1)
+    end(turn, "aborted", stop_reason="interrupted")
+    await settle_pass(old, ev)
+    # No post and no failure: the owner replaced it. Its cost still counts.
+    assert posts(agent_id()) == []
+    assert (store.get(watch["id"])["failures"], store.get(watch["id"])["reason"]) == (0, "Replaced")
+    assert event(ev["id"])["cost_usd"] == pytest.approx(0.1)
+    assert store.get(created["watch"]["id"])["status"] == "active"
+
+
 async def test_the_agents_cap_holds_across_midnight_and_on_renewal(
     owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock,
 ) -> None:
@@ -904,7 +956,7 @@ async def test_the_agents_cap_holds_across_midnight_and_on_renewal(
     # Back to pending: its reservation is freed and it is held like the rest.
     assert renewed["status"] == "pending" and renewed["turn_id"] is None
     assert store.agent_spent(agent_id(), start) == pytest.approx(0.3)
-    assert store.agent_held(agent_id()) == 2
+    assert store.agent_cap_held(agent_id(), 0.5, start) == 2
     [notice] = posts(agent_id())  # Still the one notice of the day.
     assert "1 event is waiting" in notice["text"]
     # Room again: the renewal passes and the run counts on today's date.
