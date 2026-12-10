@@ -771,7 +771,7 @@ def tools(session_id: str) -> list[Any]:
 
         properties["duty"] = {"type": "object"}
         work = (
-            " Action work runs a background duty and needs duty {agent_id, instruction (up to"
+            " Action work runs a background duty and needs duty {instruction (up to"
             f" {INSTRUCTION_MAX} characters), model (a Claude model or 'prov:<providerId>:"
             "<modelId>'), provider_id?, capabilities, per_run_cap_usd}; capabilities are "
             + ", ".join(CAPABILITIES)

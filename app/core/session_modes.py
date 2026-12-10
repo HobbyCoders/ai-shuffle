@@ -53,7 +53,13 @@ from typing import Any, List, Mapping, Optional, Tuple
 from fluid.permissions.edit_guard import edit_stays_in_project
 from fluid.permissions.modes import ACCEPT_EDITS_TOOLS as _FLUID_ACCEPT_EDITS_TOOLS
 
-from app.core.tool_access import DENY_ALL, ToolAccess, intersect_tool_surfaces, resolve_tool_access
+from app.core.tool_access import (
+    DENY_ALL,
+    ToolAccess,
+    intersect_tool_surfaces,
+    resolve_tool_access,
+    tool_permitted,
+)
 
 # The three sidepanel surfaces. Order is the switcher's order.
 SESSION_MODES: Tuple[str, ...] = ("code", "chat", "voice")
@@ -959,10 +965,23 @@ def work_lane_tool_access(config: Optional[Mapping[str, Any]], proactive: Any,
     """
     if not work_lane(proactive, session_id):
         return ToolAccess(allowed=None, disallowed=[DENY_ALL])
-    access = narrow_tool_access_for_proactive(resolve_tool_access(config), proactive)
-    blocked = list(access.disallowed or [])
+    from app.core.watches import tool_surface
+
+    # The agent's lists can only narrow the duty's tools, and only the tools
+    # its picker can name: a work-run-only tool (the outcome tool, GitHubRead)
+    # is the duty's to grant, so no allow list or deny pattern removes it.
+    profile = resolve_tool_access(config)
+    duty = list(tool_surface(proactive) or [])
+    surface = [
+        name for name in duty
+        if _work_tool_leaf(name) in WORK_RUN_ONLY_TOOLS
+        or tool_permitted(name, profile.allowed, profile.disallowed)
+    ]
+    blocked = proactive_denied_tools(proactive)
     blocked.extend(name for name in CHAT_MODE_DENIED_TOOLS if name not in blocked)
-    return ToolAccess(allowed=access.allowed, disallowed=blocked)
+    if not surface:
+        blocked.append(DENY_ALL)
+    return ToolAccess(allowed=surface or None, disallowed=blocked)
 
 
 def turn_tool_surface(allowed: Optional[List[str]], disallowed: Optional[List[str]],
@@ -1060,6 +1079,11 @@ WORK_FILE_TOOLS = frozenset(WORK_CAPABILITY_TOOLS["files"])
 #: its outcome to the run engine (``app.core.duty_runs``). It writes only the
 #: run's own outcome row in the app's database, never anything outside it.
 WORK_OUTCOME_TOOL = "DutyOutcome"
+
+#: Tools registered only for a work run, so no profile's tool picker can list
+#: them: the duty's confirmed capabilities alone govern them, and the outcome
+#: tool is always there (``work_lane_tool_access``).
+WORK_RUN_ONLY_TOOLS = frozenset({WORK_OUTCOME_TOOL, "GitHubRead"})
 
 #: Gmail is ONE generic tool whose ``action`` argument decides what it does,
 #: so sending cannot be blocked by tool name. Each mail capability is an
