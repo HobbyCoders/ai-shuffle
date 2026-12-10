@@ -163,10 +163,14 @@ def _cost(event: dict[str, Any]) -> float:
 
 
 def _spent(watch_ids: list[str], events: list[dict[str, Any]], start: datetime) -> dict[str, float]:
+    """Per watch, as the agent's daily cap counts it (``watches._agent_spent``):
+    a run in flight whatever day it was admitted (it is still spending), a
+    finished one if it was admitted today."""
     totals = dict.fromkeys(watch_ids, 0.0)
     for event in events:
         admitted = _at(event.get("admitted_at") or event.get("created_at"))
-        if event["status"] in _SPENT and admitted and admitted >= start and event["watch_id"] in totals:
+        today = event["status"] in _IN_FLIGHT or bool(admitted and admitted >= start)
+        if event["status"] in _SPENT and today and event["watch_id"] in totals:
             totals[event["watch_id"]] += _cost(event)
     return totals
 
@@ -335,8 +339,11 @@ def render(agent: dict[str, Any], now: datetime | None = None) -> str:
         _Section("Runs in progress", runs, "none", lambda n: f"- ...and {n} more."),
     ]
     cap = float(agent.get("daily_cap_usd") or 0.0)
+    held = watch_store.agent_held(agent["id"]) if duty_total >= cap else 0
     tail = [(f"Background spend today: {_money(duty_total)} of the {_money(cap)} daily cap for duty runs "
-             f"(resets {_when(resets, tz, today)}). Messages the owner types here are not counted.")]
+             f"(resets {_when(resets, tz, today)})."
+             + (f" The cap is holding {held} run{'s' if held != 1 else ''} until then." if held else "")
+             + " Messages the owner types here are not counted.")]
     return "\n".join(_fit(head, sections, tail, NOTE_BYTES))
 
 

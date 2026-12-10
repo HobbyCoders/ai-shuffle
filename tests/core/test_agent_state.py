@@ -147,6 +147,44 @@ async def test_an_event_without_admitted_at_counts_from_its_creation(made: dict[
 
 
 @pytest.mark.asyncio
+async def test_a_run_admitted_before_midnight_and_still_running_counts_today(
+    made: dict[str, Any],
+) -> None:
+    """Admitted at 23:55, still running at 00:05: the agent's daily cap counts
+    it (``watches.reserve``), so the note and the settings report do too. A run
+    that finished yesterday does not. At the cap, the note says what it holds."""
+    from datetime import timedelta
+
+    from app.core import agent_settings
+    from app.core.spending_limits import day_window
+
+    inbox = add_duty(made, 1, description="the support inbox")
+    now = datetime(2026, 12, 10, 0, 5, tzinfo=UTC)
+    with get_db() as conn:
+        c = conn.cursor()
+        for status, cost, admitted in (("running", None, now - timedelta(minutes=10)),
+                                       ("delivered", 0.4, now - timedelta(hours=2)),
+                                       ("pending", None, None)):
+            c.execute(
+                "INSERT INTO watch_events (id,watch_id,event_key,payload,status,cost_usd,"
+                "reserved_usd,admitted_at) VALUES (%s,%s,%s,'{}'::jsonb,%s,%s,%s,%s)",
+                (str(uuid.uuid4()), inbox, str(uuid.uuid4()), status, cost,
+                 0.25 if status != "pending" else 0.0, admitted),
+            )
+        c.execute("UPDATE owner_agents SET daily_cap_usd=0.25 WHERE id=%s", (made["id"],))
+    agent = owner_agents.get(made["id"])
+    _day, start, _resets, _zone = day_window(now)
+    assert store.agent_spent(made["id"], start) == pytest.approx(0.25)
+    assert agent_state.spend_today([inbox], now) == {inbox: pytest.approx(0.25)}
+    assert agent_settings.spend_report(agent, now)["total_usd"] == pytest.approx(0.25)
+    text = agent_state.render(agent, now)
+    assert ("Background spend today: $0.25 of the $0.25 daily cap for duty runs "
+            "(resets ") in text
+    assert "The cap is holding 1 run until then." in text
+    assert len(text.encode("utf-8")) <= agent_state.NOTE_BYTES
+
+
+@pytest.mark.asyncio
 async def test_note_stays_within_its_bytes_under_a_flood_and_counts_what_it_cut(
     made: dict[str, Any],
 ) -> None:

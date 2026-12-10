@@ -39,6 +39,7 @@ too much for an inventory request — so this module reads the module-level
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import re
 import time
@@ -120,6 +121,34 @@ def harness_tools() -> List[Dict[str, Any]]:
             row["delegated_note"] = DELEGATED_MISSING_NOTE
     rows.sort(key=lambda r: r["name"])
     return rows
+
+
+@functools.lru_cache(maxsize=1)
+def _harness_names() -> frozenset:
+    """The Harness group's names (fluid's builtins), as ``harness_tools`` lists them."""
+    from fluid.tools.builtins import register_builtins
+    from fluid.tools.registry import ToolRegistry
+
+    registry = ToolRegistry()
+    register_builtins(registry)
+    return frozenset(spec.name for spec in registry.list_tools(loaded_only=False))
+
+
+def picker_names(tool: str) -> Tuple[str, ...]:
+    """Every name an agent's tool list can give ``tool`` by, from the groups
+    the picker lists it in: the Harness group's bare name (a fluid builtin),
+    the App group's ``mcp__builtins__`` name (a bridged builtin), or both
+    (GetUsage is both). Empty for a tool no group lists, such as a duty's
+    run-only tools (``app_tools`` leaves them out).
+    """
+    from app.core.session_modes import WORK_RUN_ONLY_TOOLS
+    from app.mcp.builtin_tools import get_builtin_tool_names
+
+    names = [tool] if tool in _harness_names() else []
+    app_name = f"mcp__builtins__{tool}"
+    if tool not in WORK_RUN_ONLY_TOOLS and app_name in get_builtin_tool_names():
+        names.append(app_name)
+    return tuple(names)
 
 
 # fluid builtins the DelegatedLoop serves to the claude CLI itself, beside the

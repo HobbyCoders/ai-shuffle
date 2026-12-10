@@ -12,6 +12,7 @@ events and ``usage_log`` settlement.
 from __future__ import annotations
 
 import asyncio
+import math
 import uuid
 from datetime import timedelta
 from typing import Any
@@ -575,7 +576,11 @@ def spent_elsewhere(chat_duty: dict[str, Any], cost: float) -> None:
 
 def owner_limit(usd: float) -> None:
     limits_db.update(spending_limits.assistant_id(),
-                     {"spend_limit_enabled": True, "daily_spend_limit_usd": usd})
+                     {"spend_limit_enabled": True, "daily_spend_limit_usd": max(usd, 0.5)})
+    if usd < 0.5:  # Below what the settings accept; the gate reads any stored value.
+        with get_db() as conn:
+            conn.cursor().execute("UPDATE assistant_limits SET daily_spend_limit_usd=%s WHERE id=%s",
+                                  (usd, spending_limits.assistant_id()))
 
 
 async def test_a_lowered_owner_limit_cannot_hold_admitted_runs_forever_across_midnight(
@@ -647,6 +652,104 @@ async def test_pausing_a_duty_frees_a_reservation_the_owners_limit_was_holding(
     _, start, _, _ = spending_limits.day_window()
     assert store.agent_spent(agent_id(), start) == pytest.approx(0.5)
     assert posts(agent_id()) == []
+
+
+def roomy(watch: dict[str, Any], per_run_cap: float) -> None:
+    """Set the duty's per-run cap; lift its own budget and its agent's cap out
+    of the way, so only the owner's limit decides."""
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("UPDATE agent_duties SET per_run_cap_usd=%s WHERE watch_id=%s",
+                  (per_run_cap, watch["id"]))
+        c.execute("UPDATE watches SET daily_budget_usd=1000 WHERE id=%s", (watch["id"],))
+        c.execute("UPDATE owner_agents SET daily_cap_usd=1000 WHERE id=%s", (agent_id(),))
+
+
+async def test_a_run_admitted_a_hair_under_the_owners_limit_starts(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock,
+) -> None:
+    """$4.99996 spent against $5: admitted, so started, not released every pass."""
+    other = await make_duty(chat, description="my open pull requests")
+    spent_elsewhere(other, 4.99996)
+    watch = await make_duty(chat)
+    roomy(watch, 0.5)
+    owner_limit(5)
+    ev = pending_event(watch)
+    await manager.WatchManager().run_once()
+    assert event(ev["id"])["status"] == "running"
+
+
+async def test_a_run_whose_own_reservation_is_all_that_is_left_under_the_limit_waits(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock,
+) -> None:
+    """$0.50 spent against $0.50, a $0.20 run admitted: it must not start."""
+    other = await make_duty(chat, description="my open pull requests")
+    spent_elsewhere(other, 0.5)
+    watch = await make_duty(chat)
+    roomy(watch, 0.2)
+    owner_limit(0.5)
+    ev = pending_event(watch)
+    assert await duty_runs.admit(watch, ev)  # Admitted before the limit was reached.
+    await settle_pass(watch, ev)
+    assert event(ev["id"])["status"] == "pending"
+    assert turns.get_turn_by_command(work_session_id(ev["id"]), ev["id"]) is None
+
+
+async def test_a_run_that_exactly_fills_the_duty_budget_and_agent_cap_is_admitted(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock,
+) -> None:
+    """$0.10 + $0.20 spent and a $0.30 run against $0.60: it fits exactly.
+    In floats that sums to 0.6000000000000001, and the duty would pause."""
+    watch = await make_duty(chat)
+    for cost in (0.1, 0.2):
+        spent_elsewhere(watch, cost)
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("UPDATE agent_duties SET per_run_cap_usd=0.3 WHERE watch_id=%s", (watch["id"],))
+        c.execute("UPDATE watches SET daily_budget_usd=0.6 WHERE id=%s", (watch["id"],))
+        c.execute("UPDATE owner_agents SET daily_cap_usd=0.6 WHERE id=%s", (agent_id(),))
+    ev = pending_event(watch)
+    assert await duty_runs.admit(store.get(watch["id"]), ev)
+    assert store.get(watch["id"])["status"] == "active"
+    # A cent more and both refuse.
+    assert store.over_cap(0.3, 0.31, 0.6) and not store.over_cap(math.fsum([0.1, 0.2]), 0.3, 0.6)
+
+
+#: Other spend today, as separate settled runs, against the owner's limits and
+#: a run's reservations below: sub-cent, exact-dollar and float-noisy sums.
+OWNER_LIMIT_SPEND = ((), (0.1,), (0.1, 0.1), (0.1, 0.2), (0.3,), (0.1, 0.2, 0.2), (0.5,),
+                     (0.49999,), (1.0, 0.2), (0.7, 0.5), (4.99996,), (2.5, 2.5))
+OWNER_LIMITS = (0.2, 0.3, 0.4, 0.5, 1.2, 5.0)
+RESERVATIONS = (0.1, 0.2, 0.3, 0.5)
+
+
+@pytest.mark.parametrize("spend", OWNER_LIMIT_SPEND, ids=str)
+async def test_admission_and_start_agree_on_the_owners_limit_in_every_state(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, spend: tuple[float, ...],
+) -> None:
+    """In any one state, the gate that admits a run and the check that starts
+    it give the same answer: an event admitted there is never released there,
+    and one that the limit already stopped without it is never started."""
+    other = await make_duty(chat, description="my open pull requests")
+    for cost in spend:
+        spent_elsewhere(other, cost)
+    ev = pending_event(await make_duty(chat))
+    for limit in OWNER_LIMITS:
+        owner_limit(limit)
+        # The admission gate's answer, the event still pending.
+        reached = spending_limits.status()["limit_reached"]
+        assert reached == (math.fsum(spend) >= limit), (limit, spend)
+        for reserve in RESERVATIONS:
+            with get_db() as conn:
+                conn.cursor().execute(
+                    "UPDATE watch_events SET status='admitted',reserved_usd=%s WHERE id=%s",
+                    (reserve, ev["id"]))
+            # The start check's answer for the same state, the event admitted.
+            started = spending_limits.status(None, ev["id"])["limit_reached"]
+            assert started == reached, (limit, spend, reserve)
+            with get_db() as conn:
+                conn.cursor().execute(
+                    "UPDATE watch_events SET status='pending' WHERE id=%s", (ev["id"],))
 
 
 async def test_a_cap_lowered_through_agent_settings_refuses_the_next_run(

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import uuid
 from datetime import datetime, timedelta
 from typing import Any
@@ -573,6 +574,19 @@ class AgentCapReached(Exception):
         self.spent, self.cap = spent, cap
 
 
+#: Float noise allowed at a money cap: summing $0.10 + $0.20 + $0.20 must not
+#: pass a $0.50 cap. Far below a cent, so it never admits real spend.
+MONEY_TOLERANCE_USD = 1e-9
+
+
+def over_cap(spent: float, adding: float, cap: float) -> bool:
+    """Whether ``spent`` plus ``adding`` passes ``cap``. Every money cap in
+    this store (a duty's daily budget, its agent's daily cap) is checked by
+    this one comparison. Amounts that sum to the cap in cents fit: binary
+    floats put 0.1 + 0.2 + 0.3 just above 0.6, which the tolerance absorbs."""
+    return math.fsum([float(spent), float(adding)]) > float(cap) + MONEY_TOLERANCE_USD
+
+
 def _agent_lock(c: Any, agent_id: str) -> None:
     """Serialize every reservation against one agent's daily cap (#2261)."""
     key = int(hashlib.sha256(("agent-cap:" + agent_id).encode()).hexdigest()[:15], 16)
@@ -589,10 +603,10 @@ def _agent_spent(c: Any, agent_id: str, since: datetime, exclude: str | None = N
         "SELECT e.id,e.status,e.cost_usd,e.reserved_usd FROM watch_events e"
         " JOIN agent_duties d ON d.watch_id=e.watch_id WHERE d.agent_id=%s"
         " AND (e.status IN ('admitted','running')"
-        " OR (e.status='delivered' AND e.admitted_at>=%s))",
+        " OR (e.status='delivered' AND COALESCE(e.admitted_at,e.created_at)>=%s))",
         (agent_id, since),
     )
-    return sum(
+    return math.fsum(
         float(r["cost_usd"] if r["cost_usd"] is not None else r["reserved_usd"])
         for r in c.fetchall() if r["id"] != exclude
     )
@@ -644,7 +658,7 @@ def reserve(
             agent_id, cap, since = agent
             _agent_lock(c, agent_id)
             spent = _agent_spent(c, agent_id, since, exclude=eid)
-            if spent + reserve_usd > cap + 1e-9:
+            if over_cap(spent, reserve_usd, cap):
                 raise AgentCapReached(spent, cap)
         c.execute("SELECT * FROM watches WHERE id=%s", (wid,))
         watch = parse(c.fetchone())
@@ -659,7 +673,7 @@ def reserve(
         )
         rows = [parse(r) for r in c.fetchall()]
         stamp = now()
-        spent = sum(
+        spent = math.fsum(
             float(r["cost_usd"] if r["cost_usd"] is not None else r["reserved_usd"])
             for r in rows
             if r["status"] != "delivered"
@@ -673,7 +687,7 @@ def reserve(
             reason = "End date reached"
         elif count >= max_per_hour:
             reason = "Event flood: hourly firing limit reached"
-        elif spent + reserve_usd > watch["daily_budget_usd"]:
+        elif over_cap(spent, reserve_usd, watch["daily_budget_usd"]):
             reason = "Daily budget reached (including reserved in-flight cost)"
         if reason:
             c.execute("UPDATE watches SET status='paused',reason=%s WHERE id=%s", (reason, wid))
@@ -746,7 +760,7 @@ def renew_admission(
             (watch["id"], eid),
         )
         rows = [parse(row) for row in c.fetchall()]
-        spent = sum(
+        spent = math.fsum(
             float(row["cost_usd"] if row["cost_usd"] is not None else row["reserved_usd"])
             for row in rows
             if row["status"] != "delivered"
@@ -754,7 +768,7 @@ def renew_admission(
         )
         if watch.get("ends_at") and at(watch["ends_at"]) <= stamp:
             reason = "End date reached"
-        elif spent + event["reserved_usd"] > watch["daily_budget_usd"]:
+        elif over_cap(spent, event["reserved_usd"], watch["daily_budget_usd"]):
             reason = "Daily budget reached (including reserved in-flight cost)"
         else:
             reason = None
@@ -766,7 +780,7 @@ def renew_admission(
         if agent is not None:
             agent_id, cap, since = agent
             used = _agent_spent(c, agent_id, since, exclude=eid)
-            if used + float(event["reserved_usd"]) > cap + 1e-9:
+            if over_cap(used, event["reserved_usd"], cap):
                 # Committed, then raised: freeing the reservation is the point.
                 c.execute(
                     "UPDATE watch_events SET status='pending' WHERE id=%s AND status='admitted'",

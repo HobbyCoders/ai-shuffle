@@ -7522,6 +7522,24 @@ def _native_provider(name: Any) -> bool:
     return bool(name) and name not in {DelegatedLoop.provider, "acp", _ANTIGRAVITY_KIND}
 
 
+#: The CLI's own web tools, which a background (proactive) run never uses: it
+#: gets the app's bounded, SSRF-guarded readers of the same names over the bridge.
+_PROACTIVE_CLI_WEB_TOOLS = frozenset({"WebFetch", "WebSearch"})
+
+
+def _work_granted(options: SessionOptions) -> frozenset:
+    """The tools a work run's ceiling grants; empty for any other session."""
+    if not _work_run(options):
+        return frozenset()
+    from app.core.session_modes import work_run_ceiling
+
+    proactive = options.extra.get("assistant_proactive") or {}
+    try:
+        return work_run_ceiling(proactive.get("capabilities"), proactive.get("scratch_dir")).tools
+    except (ValueError, TypeError):
+        return frozenset()
+
+
 def _delegated_disallowed(options: SessionOptions, registry: Any = None) -> list:
     """``--disallowed-tools`` for the delegated (claude CLI) leg.
 
@@ -7572,7 +7590,11 @@ def _delegated_disallowed(options: SessionOptions, registry: Any = None) -> list
         from app.core.session_modes import proactive_denied_tools
         banned.update(proactive_denied_tools(options.extra["assistant_proactive"]))
         # Use our bounded/SSRF-guarded web readers, not arbitrary CLI copies.
-        banned.update({"WebFetch", "WebSearch"})
+        # The bridge serves those readers under the same bare names and judges
+        # them by this list, so a work run leaves off the ones its duty grants;
+        # its PreToolUse policy refuses the CLI's own copy instead
+        # (``_delegated_tool_policy``).
+        banned.update(_PROACTIVE_CLI_WEB_TOOLS - _work_granted(options))
     if _chat_file_lane(options):
         # Withholding auto-approval is insufficient: the CLI also auto-approves
         # cwd reads. Only our bundled, handle-confined attachment reader is safe.
@@ -7800,6 +7822,11 @@ def _delegated_tool_policy(
         )
         if denial:
             return denial
+        if (options.extra.get("assistant_proactive") is not None
+                and name in _PROACTIVE_CLI_WEB_TOOLS):
+            # The CLI's own copy (the app's reader is mcp__fluid_bundled__<name>).
+            return (f"Background runs use the app's own {name} "
+                    f"({_BUNDLED_CLI_PREFIX}{name}), not this one.")
         shell_cwd = cwd if isinstance(cwd, str) and os.path.isabs(cwd) else session_cwd
         denial = tool_denial(options.extra.get("app_session_id"), name, tool_input, shell_cwd)
         if denial:

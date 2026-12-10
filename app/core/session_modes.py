@@ -967,26 +967,27 @@ def work_lane_tool_access(config: Optional[Mapping[str, Any]], proactive: Any,
         return ToolAccess(allowed=None, disallowed=[DENY_ALL])
     from app.core.watches import tool_surface
 
-    # The agent's lists can only narrow the duty's tools, and only the tools
-    # its picker can name: a work-run-only tool (the outcome tool, GitHubRead)
-    # is the duty's to grant, so no allow list or deny pattern removes it.
-    # Any other tool is decided once for all its spellings (``GetUsage`` and
-    # ``mcp__builtins__GetUsage`` are one tool; the delegated leg expands one
-    # into the other): denied if a deny entry matches any spelling, allowed
-    # only if an allow entry does.
+    # The agent's lists can only narrow the duty's tools. Each tool is decided
+    # once, by the names its picker really lists it under (the catalog's:
+    # ``Read`` only by its Harness name, ``gmail_invoke`` only by its App
+    # name, ``GetUsage`` by both), and every spelling of it then follows that
+    # one answer: removed if a deny entry matches any of its names, kept only
+    # if an allow entry does. A tool no picker lists (the outcome tool,
+    # GitHubRead) is the duty's alone to grant: no list removes it.
+    from app.core.tool_catalog import picker_names
+
     profile = resolve_tool_access(config)
 
     def permitted(leaf: str) -> bool:
-        names = (leaf, "mcp__builtins__" + leaf, "mcp__fluid_bundled__mcp__builtins__" + leaf)
+        names = picker_names(leaf)
+        if not names:
+            return True
         if profile.disallowed and any(matches_any(n, profile.disallowed) for n in names):
             return False
         return not profile.allowed or any(matches_any(n, profile.allowed) for n in names)
 
     duty = list(tool_surface(proactive) or [])
-    surface = [
-        name for name in duty
-        if _work_tool_leaf(name) in WORK_RUN_ONLY_TOOLS or permitted(_work_tool_leaf(name))
-    ]
+    surface = [name for name in duty if permitted(_work_tool_leaf(name))]
     blocked = proactive_denied_tools(proactive)
     blocked.extend(name for name in CHAT_MODE_DENIED_TOOLS if name not in blocked)
     if not surface:

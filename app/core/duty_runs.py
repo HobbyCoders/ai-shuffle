@@ -325,13 +325,12 @@ async def deliver(watch: dict[str, Any], event: dict[str, Any], token: str) -> N
     if not current or current["status"] != "active":
         await run_sync(store.release_admission, event["id"], "cancelled")
         return
-    limits = await run_sync(spending_limits.status)
-    # Today's spend counts this run's own reservation: the run waits only
-    # when everything else has already reached the owner's limit.
-    if limits["spend_limit_enabled"] and (
-        limits["spent_today_usd"] - float(event["reserved_usd"] or 0)
-        >= limits["daily_spend_limit_usd"]
-    ):
+    # The admission gate's own predicate, with this event's reservation left
+    # out: in the state it was admitted in, it is never held here. Only a
+    # change since then (the owner lowered the limit, other spend landed, a
+    # restart between admission and start) holds it.
+    limits = await run_sync(spending_limits.status, None, event["id"])
+    if limits["limit_reached"]:
         await run_sync(store.release_admission, event["id"], "pending")
         return
     if values.at(event["deadline_at"]) <= values.now():
