@@ -307,6 +307,7 @@ _PREVIEW_DEV_CHANGE = re.compile(
     r"|POST /api/v1/agents"
     r"|PUT /api/v1/agents/[^/]+"
     r"|POST /api/v1/owner/agent"
+    r"|DELETE /api/v1/owner/agent"
     r"|PUT /api/v1/away-mode"
     r"|PUT /api/v1/models/claude/api-key/[^/]+/models"
     r"|PUT /api/v1/models/claude/subscription/models)"
@@ -327,7 +328,7 @@ def _preview_may_change_dev_data(request: Request) -> bool:
     Only these changes: add (or clone) a project, set one up on a worker, cancel that
     setup, remove or retarget a worker's copy, point a project at another
     repository or take an unheld one off the list, create or update an agent,
-    create the owner's always-on agent, and toggle global Away. Every other
+    create or retire the owner's always-on agent, and toggle global Away. Every other
     owner-only change (deleting or relinking a project; deleting, importing or
     restoring an agent) stays refused even here.
     """

@@ -23,6 +23,11 @@ describe('canMoveSession', () => {
 		expect(canMoveSession({ ...saved, isSubagent: true })).toBe(false);
 	});
 
+	it("refuses the always-on agent's conversation (pinned; the server refuses the move)", () => {
+		expect(canMoveSession({ ...saved, isAgentConversation: true })).toBe(false);
+		expect(canMoveSession({ ...saved, isAgentConversation: false })).toBe(true);
+	});
+
 	it('allows a chat started by an API-key user (the move carries that user over)', () => {
 		expect(canMoveSession({ ...saved, row: { api_user_id: 'key-user' } })).toBe(true);
 	});

@@ -127,6 +127,37 @@ def set_aside(agent_id: str) -> bool:
         return c.rowcount == 1
 
 
+def retire(agent_id: str, reason: str) -> dict[str, Any] | None:
+    """The owner retires agent ``agent_id``: all of it in one transaction, or nothing.
+
+    Sets the agent aside, stops every duty it owns that is not stopped yet
+    (``watches.stop_in``: its pending events are cancelled, ``reason`` is
+    shown on it) and deletes its undelivered posts. A failure anywhere rolls
+    all of it back, so the agent stays live and asking again redoes the lot.
+    Returns ``{"stopped": [watch ids], "dropped": n}``, or None when the
+    agent is not live (already retired or set aside, or a claim).
+
+    Lock order: the agent row, then the duties' connectors and watch rows
+    (``stop_in``'s fixed order), then the post rows. A delivery holding a
+    post row finishes first; a post it marked posted is kept.
+    """
+    from app.db import watches
+
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute(
+            "UPDATE owner_agents SET set_aside_at=NOW(),updated_at=NOW() "
+            "WHERE id=%s AND set_aside_at IS NULL AND conversation_session_id IS NOT NULL",
+            (agent_id,),
+        )
+        if c.rowcount != 1:
+            return None
+        c.execute("SELECT watch_id FROM agent_duties WHERE agent_id=%s ORDER BY watch_id", (agent_id,))
+        stopped = watches.stop_in(c, [row["watch_id"] for row in c.fetchall()], reason)
+        c.execute("DELETE FROM agent_posts WHERE agent_id=%s AND status <> 'posted'", (agent_id,))
+        return {"stopped": stopped, "dropped": c.rowcount}
+
+
 #: Columns the owner changes by talking (``app.core.agent_settings`` validates them).
 SETTINGS = ("name", "quiet_start", "quiet_end", "triage_model", "draft_model", "daily_cap_usd")
 

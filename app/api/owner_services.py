@@ -127,6 +127,21 @@ async def create_owner_agent(body: OwnerAgentCreate | None = None) -> Any:
         raise HTTPException(409, str(exc)) from exc
 
 
+@_agent_routes.delete("/agent")
+async def retire_owner_agent() -> Any:
+    """Retire the owner's agent: it stops, its duties stop, its chat becomes ordinary.
+
+    ``{"retired": false}`` when no agent is active (a repeat is harmless); 409
+    with a sentence when the agent's worker is offline or needs an update.
+    """
+    from app.core import owner_agent
+
+    try:
+        return await owner_agent.retire()
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 router.include_router(_routes, prefix="/api/v1/owner")
 router.include_router(_agent_routes, prefix="/api/v1/owner")
 # Thin aliases for installed desktop/mobile clients and older workers.

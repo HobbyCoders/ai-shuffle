@@ -476,8 +476,11 @@ async def finish(
 
 def _owner_stopped(watch: dict[str, Any]) -> bool:
     """Whether the owner paused, stopped or replaced the duty (no reason set,
-    or replaced on a confirmed card), not the app pausing it for a reason."""
-    return watch["status"] != "active" and watch.get("reason") in (None, "", "Replaced")
+    replaced on a confirmed card, or stopped because the owner retired the
+    agent), not the app pausing it for a reason."""
+    from app.core.owner_agent import RETIRED_REASON
+
+    return watch["status"] != "active" and watch.get("reason") in (None, "", "Replaced", RETIRED_REASON)
 
 
 def _why_stop(run: dict[str, Any], now: Any) -> tuple[str, str] | None:

@@ -43,6 +43,10 @@ STATUS_QUIET = "quiet"
 PROBE_TIMEOUT_SECONDS = 10  # One peer's answer in ``settle``.
 MOVE_REFUSAL = ("This is the agent's conversation. It stays on the agent's worker "
                 "and can't be moved or unpinned.")
+DELETE_REFUSAL = ("This is the agent's conversation. It can't be deleted "
+                  "while the agent uses it.")
+SETTLE_REFUSAL = ("This is the agent's conversation. It stays active while the agent "
+                  "uses it, so it can't be settled, snoozed or archived.")
 
 
 # ---------------------------------------------------------------------------
@@ -119,6 +123,8 @@ def ensure_conversation(agent: dict[str, Any]) -> tuple[str, bool]:
     A conversation this worker no longer owns (moved away before moves were
     refused) counts as gone: posts are never written into a mirror.
     Returns ``(session_id, created)``. Only the agent's home worker calls this.
+    An agent retired or set aside meanwhile keeps the conversation it has
+    (``created`` False) and the fresh chat is deleted again.
     """
     current = agent.get("conversation_session_id")
     if _usable(current):
@@ -130,16 +136,20 @@ def ensure_conversation(agent: dict[str, Any]) -> tuple[str, bool]:
     with get_db() as conn:
         row = store.lock(agent["id"], conn) or {}
         winner = row.get("conversation_session_id")
-        # A concurrent caller may have replaced it already: keep theirs.
-        keep_winner = bool(winner and winner != current and _usable(winner))
+        if not row or row.get("set_aside_at"):
+            # Never attach a chat to an agent that is no longer live.
+            keep_winner = True
+        else:
+            # A concurrent caller may have replaced it already: keep theirs.
+            keep_winner = bool(winner and winner != current and _usable(winner))
         if not keep_winner:
             conn.cursor().execute(
                 "UPDATE owner_agents SET conversation_session_id=%s,profile_id=%s,"
-                "updated_at=NOW() WHERE id=%s", (fresh, profile_id, agent["id"]),
+                "updated_at=NOW() WHERE id=%s AND set_aside_at IS NULL", (fresh, profile_id, agent["id"]),
             )
     if keep_winner:
         database.delete_session(fresh)
-        return winner, False
+        return winner or current, False
     logger.info("Owner agent %s has a new conversation %s", agent["id"], fresh)
     return fresh, True
 
@@ -235,9 +245,14 @@ def _member_ids() -> set[str]:
 
 
 def member_entries() -> list[dict[str, Any]]:
-    """Agents published by workers that are still members of the account."""
+    """Agents published by workers that are still members of the account.
+
+    An agent this worker had retired on its home worker (``retire``) is left
+    out until that worker's withdrawn copy syncs here.
+    """
     members = _member_ids()
-    return [entry for entry in cached_entries() if entry["placement_device_id"] in members]
+    return [entry for entry in cached_entries()
+            if entry["placement_device_id"] in members and entry.get("id") not in _RETIRED_HERE]
 
 
 def local_active() -> dict[str, Any] | None:
@@ -301,10 +316,21 @@ def remote_active() -> dict[str, Any] | None:
 
 
 def is_conversation(session_id: str | None) -> bool:
-    """Whether ``session_id`` is the active agent's conversation."""
+    """Whether ``session_id`` is the active agent's conversation.
+
+    Every owner delete and settle asks this (``refuse_delete``,
+    ``refuse_settle``), so a chat no published display copy names is answered
+    without reading the account's membership: ``remote_active`` only ever
+    returns one of those copies.
+    """
     if not session_id:
         return False
-    agent = local_active() or remote_active()
+    agent = local_active()
+    if agent is None:
+        if not any(entry.get("conversation_session_id") == session_id
+                   for entry in cached_entries()):
+            return False
+        agent = remote_active()
     return bool(agent) and agent.get("conversation_session_id") == session_id
 
 
@@ -312,6 +338,29 @@ def refuse_move(session_id: str | None) -> None:
     """Refuse to move or unpin the agent's conversation off its home worker."""
     if is_conversation(session_id):
         raise ValueError(MOVE_REFUSAL)
+
+
+def refuse_delete(session_id: str | None) -> None:
+    """Refuse the owner's delete of the active agent's conversation (blocking).
+
+    One rule for every entry a delete comes through (the chat DELETE, the
+    batch delete, a peer's forwarded "session-delete"): they all pass
+    ``app.api.sessions._delete_session``, which calls this. A set-aside
+    agent's old conversation is an ordinary chat and stays deletable.
+    """
+    if is_conversation(session_id):
+        raise PermissionError(DELETE_REFUSAL)
+
+
+def refuse_settle(session_id: str | None) -> None:
+    """Refuse to settle, snooze or archive the active agent's conversation (blocking).
+
+    The pinned row has no un-settle, so a settled conversation would drop out
+    of the owner's view until the next message. Every write that settles a
+    chat calls this first, through ``session_active.refuse_agent_settle``.
+    """
+    if is_conversation(session_id):
+        raise PermissionError(SETTLE_REFUSAL)
 
 
 def _home_device_id() -> str:
@@ -557,12 +606,18 @@ async def repair_here(agent_id: str) -> dict[str, Any] | None:
 
     Never creates an agent: a caller forwarding on a display copy that has
     gone stale then carries on through the normal check and placement.
+    Under the creation lock, so a retire here runs wholly before or after it.
+    Only the control action calls this, never code already holding the lock
+    (``ensure_here`` reaches a repair on another worker, over the network).
     """
-    agent = await run_sync(local_active)
+    async with _creation_lock():
+        agent = await run_sync(local_active)
+        if agent is None or agent["id"] != agent_id:
+            return None
+        _sid, created = await run_sync(ensure_conversation, agent)
+        agent = await run_sync(local_active)
     if agent is None or agent["id"] != agent_id:
-        return None
-    _sid, created = await run_sync(ensure_conversation, agent)
-    agent = await run_sync(store.get, agent_id)
+        return None  # Set aside meanwhile (an account merge's settle pass).
     if created:
         await _broadcast_created(agent["conversation_session_id"])
         await run_sync(publish)
@@ -639,13 +694,106 @@ async def ensure(worker_id: str | None = None) -> dict[str, Any]:
     return await _ensure_on(target)
 
 
+# ---------------------------------------------------------------------------
+# Retiring the agent (the owner's way back)
+# ---------------------------------------------------------------------------
+#
+# Retiring sets the agent aside exactly as ``settle`` does after a merge
+# (``owner_agents.set_aside``, permanent): every reader here then treats this
+# worker as holding no agent, its conversation becomes an ordinary chat, and
+# the next ``ensure`` creates a fresh agent with a fresh conversation (the
+# one-live-row index ignores set-aside rows). Its duties stop and its
+# undelivered posts are dropped. Alert watches the owner made in the
+# conversation are ordinary watches (no ``agent_duties`` row) and stay.
+
+RETIRED_REASON = "The agent was retired"
+
+#: Agent ids this worker retired on their home worker, hidden from
+#: ``member_entries`` until the home worker's withdrawn copy syncs here.
+_RETIRED_HERE: set[str] = set()
+
+
+def _retire_local(agent_id: str | None = None) -> bool:
+    """Retire this worker's active agent (blocking); True when this call did.
+
+    With ``agent_id``, only that agent: a forwarded request on a stale copy
+    retires nothing. Setting it aside, stopping its duties and dropping its
+    undelivered posts commit together (``owner_agents.retire``): if any of it
+    fails, none of it happened and the agent is still there to retire again.
+    """
+    agent = local_active()
+    if agent is None or (agent_id is not None and agent["id"] != agent_id):
+        return False
+    done = store.retire(agent["id"], RETIRED_REASON)
+    if done is None:
+        return False
+    logger.info("Owner agent %s retired by the owner (%d duties stopped, %d undelivered posts dropped)",
+                agent["id"], len(done["stopped"]), done["dropped"])
+    return True
+
+
+async def retire_here(agent_id: str | None = None) -> dict[str, Any]:
+    """Retire the agent this worker holds; ``{"retired": bool}``, idempotent."""
+    from app.core.watch_manager import watch_manager
+
+    async with _creation_lock():  # Never beside a creation or a repair here.
+        retired = await run_sync(_retire_local, agent_id)
+    # Every time, not only when this call retired: a retire whose commit
+    # landed just before a crash still withdraws the copy when asked again.
+    await run_sync(publish)
+    watch_manager.notify()
+    return {"retired": retired}
+
+
+async def retire() -> dict[str, Any]:
+    """The owner retires the agent, wherever it lives (``DELETE /owner/agent``).
+
+    On its home worker it is retired here; elsewhere the request goes to the
+    home worker, as creation does. Raises ``ValueError`` (a sentence for the
+    owner) when the home worker is offline or too old. No active agent
+    answers ``{"retired": False}``.
+    """
+    from app.core import watch_placement
+    from app.network import control
+
+    known = None if await run_sync(local_active) is not None else await run_sync(remote_active)
+    if known is None:
+        # Held here, or held nowhere (which still withdraws this worker's copy).
+        return await retire_here()
+    target = known["placement_device_id"]
+    try:
+        answer = await control.call(target, CONTROL_ACTION, {"operation": "retire", "agent_id": known["id"]})
+    except control.ControlRefused as exc:
+        label = await run_sync(watch_placement.label, target)
+        if exc.unknown_action:
+            raise ValueError(f"{label} needs an AI Shuffle update before its agent can be retired. "
+                             "Update it, then try again.") from exc
+        raise ValueError(str(exc)) from exc
+    except control.RunnerUnreachable as exc:
+        # maybe-applied: retiring is idempotent on the home worker; asking again answers cleanly.
+        label = await run_sync(watch_placement.label, target)
+        raise ValueError(f"The agent's worker {label} is offline. Bring it online, "
+                         "then retire the agent again.") from exc
+    retired = answer.get("retired") if isinstance(answer, dict) else None
+    if not isinstance(retired, bool):
+        raise ValueError(f"{await run_sync(watch_placement.label, target)} gave an answer this "
+                         "worker could not read; try again.")
+    # Either answer from its home worker means that agent is no longer active
+    # there: retired now, or earlier (a lost answer, another worker first).
+    # A set-aside agent never comes back, so hide its copy until the home
+    # worker's withdrawn copy syncs here.
+    _RETIRED_HERE.add(known["id"])
+    return {"retired": retired}
+
+
 async def handle(body: dict[str, Any], from_device: str) -> dict[str, Any]:
     """Authenticated owner-worker control for the agent.
 
     ``read`` reports whether this worker holds the agent or a creation claim;
     ``ensure`` creates the agent here (after checking every other worker), or
     with ``agent_id`` only repairs that agent and answers ``None`` when it is
-    not held here.
+    not held here; ``retire`` with ``agent_id`` retires that agent if this
+    worker holds it.
     """
     operation = body.get("operation")
     if operation == "read":
@@ -654,4 +802,9 @@ async def handle(body: dict[str, Any], from_device: str) -> dict[str, Any]:
         if body.get("agent_id"):
             return {"agent": await repair_here(str(body["agent_id"]))}
         return {"agent": await ensure_here()}
+    if operation == "retire":
+        agent_id = body.get("agent_id")
+        if not isinstance(agent_id, str) or not agent_id:
+            raise ValueError("agent_id is required to retire the agent")
+        return await retire_here(agent_id)
     raise ValueError("Unknown owner agent control operation")

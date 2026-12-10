@@ -126,6 +126,9 @@
 	import { broadcastDialog, hostBroadcastDialog, openBroadcastDialog, closeBroadcastDialog } from '$lib/stores/broadcast-dialog.svelte';
 	import type { SheetAnchor } from './sidebar/sheet-anchor';
 	import { byStart, placeRows } from './sidebar/lanes';
+	import AgentRow from './sidebar/AgentRow.svelte';
+	import { agentRowState } from './sidebar/agent-row';
+	import { ownerAgent } from '$lib/stores/agent.svelte';
 	import { rowKeyTarget } from './sidebar/row-keys';
 	import type { WorkspaceNavItem } from './sidebar/workspace-items';
 	import {
@@ -271,6 +274,12 @@
 	// cannot prove another worker's project removed.
 	const sidebarSessions = $derived(
 		$sessions.filter((s) => isVisibleSidebarSession(s, liveKeys, $clusterCatalogIncomplete))
+	);
+	// The project and device filters offer what the lanes can show: the
+	// always-on agent's conversation is its own pinned row, never in a lane, so
+	// it adds no "No project" or worker option of its own (#2261).
+	const filterSessions = $derived.by(() =>
+		agentChatId ? sidebarSessions.filter((s) => s.id !== agentChatId) : sidebarSessions
 	);
 
 	// A row's right-click menu. It reads the live row, so a chat deleted or
@@ -469,7 +478,7 @@
 	const projectNames = $derived.by(() => {
 		const oldest = new Map<string, { at: number; id: string; name: string }>();
 		const ownHere = new Set<string>();
-		for (const s of sidebarSessions) {
+		for (const s of filterSessions) {
 			const key = groupKey(s);
 			if (!s.is_remote) ownHere.add(key);
 			const at = sessionStartedAt(s);
@@ -486,7 +495,7 @@
 
 	const projectOptions = $derived.by((): ProjectFilterOption[] => {
 		const map = new Map<string, ProjectFilterOption>();
-		for (const s of sidebarSessions) {
+		for (const s of filterSessions) {
 			const key = groupKey(s);
 			let option = map.get(key);
 			if (!option) {
@@ -536,7 +545,7 @@
 
 	const deviceOptions = $derived.by((): FilterOption[] => {
 		const map = new Map<string, string>();
-		for (const s of sidebarSessions) {
+		for (const s of filterSessions) {
 			const id = sessionDeviceId(s);
 			if (!map.has(id)) {
 				map.set(id, id === '__local__' ? 'This device' : s.device_name || 'Unknown device');
@@ -606,9 +615,8 @@
 		return () => clearTimeout(timer);
 	});
 
-	// Every chat's row, filters or not: "Message all active chats" reaches the
-	// chats a project or device filter hides too.
-	const allRows = $derived.by((): CardRow[] =>
+	// Every chat's row, the agent's conversation included.
+	const everyRow = $derived.by((): CardRow[] =>
 		sidebarSessions
 			.map((s) => {
 				const branch = branchLabel(s);
@@ -642,6 +650,27 @@
 			})
 			.sort((a, b) => b.ts - a.ts)
 	);
+	// The owner's agent (#2261) is pinned above the lanes, never in them: its
+	// conversation cannot be settled, snoozed, selected or messaged in bulk.
+	// AppPage keeps the answer fresh (ownerAgent.watch).
+	const agent = $derived(isAdmin ? ownerAgent.current : null);
+	const agentChatId = $derived(agent?.conversation_session_id ?? null);
+	const agentRow = $derived(
+		agent && agentChatId
+			? agentRowState(agent, everyRow.find((r) => r.session.id === agentChatId)?.status)
+			: null
+	);
+	// A post or a turn moves the conversation's row: re-read the count and
+	// status then, rather than at the next minute's poll.
+	let agentChatTs: number | null = null;
+	$effect(() => {
+		const ts = agentChatId ? (everyRow.find((r) => r.session.id === agentChatId)?.ts ?? null) : null;
+		if (ts !== null && agentChatTs !== null && ts !== agentChatTs) untrack(() => void ownerAgent.refresh());
+		agentChatTs = ts;
+	});
+	// Every other chat's row, filters or not: "Message all active chats" reaches
+	// the chats a project or device filter hides too.
+	const allRows = $derived(agentChatId ? everyRow.filter((r) => r.session.id !== agentChatId) : everyRow);
 	const rows = $derived(allRows.filter((r) => passesFilters(r.session)));
 
 	// "Needs you" lifts every ACTIVE row parked on a prompt out of Active, so an
@@ -1486,6 +1515,14 @@
 				</div>
 			{/if}
 
+			{#if agent && agentChatId && agentRow}
+				<AgentRow
+					name={agent.name}
+					state={agentRow}
+					active={agentChatId === activeId && !ownsPanel}
+					onOpen={() => { sheet = null; cancelSelection(); onOpenSession(agentChatId); }}
+				/>
+			{/if}
 		</div>
 
 		<!-- Delegated from the rows, which carry their own roles: arrows move

@@ -14,10 +14,11 @@
 	 * or from the worker list removes the focused row, so focus moves to the
 	 * first row of the new list.
 	 */
-	import { ChevronLeft, Copy, GitFork, Pencil, Trash2 } from 'lucide-svelte';
+	import { ChevronLeft, Copy, GitFork, Pencil, Power, Trash2 } from 'lucide-svelte';
 	import { floatingMenu } from '$lib/components/ui/floating-menu';
 	import ChatExportActions from './ChatExportActions.svelte';
 	import type { ForkTarget } from './fork-targets';
+	import { pinnedAgentChat } from './session-actions';
 
 	interface Props {
 		sessionId: string;
@@ -35,6 +36,8 @@
 		onFork: (target?: ForkTarget) => void;
 		onCopyId: () => void;
 		onDelete: () => void;
+		/** "Retire agent…" on the agent's conversation; omitted, the row is not offered. */
+		onRetire?: () => void;
 		/** An export started: the host closes the menu, keeping focus. */
 		onExportStart: () => void;
 		/** Tab left the first or last row. */
@@ -52,9 +55,14 @@
 		onFork,
 		onCopyId,
 		onDelete,
+		onRetire,
 		onExportStart,
 		onTabOut
 	}: Props = $props();
+
+	// The always-on agent's conversation: no Rename (the agent is renamed by
+	// talking to it) and no Delete (the pinned row would open a dead chat).
+	const pinned = $derived(pinnedAgentChat(sessionId));
 
 	$effect(() => {
 		if (!menuEl) return;
@@ -95,9 +103,11 @@
 			</button>
 		{/each}
 	{:else}
-		<button type="button" class="dropdown-item" role="menuitem" onclick={onRename}>
-			<Pencil size={16} strokeWidth={1.5} aria-hidden="true" />Rename chat
-		</button>
+		{#if !pinned}
+			<button type="button" class="dropdown-item" role="menuitem" onclick={onRename}>
+				<Pencil size={16} strokeWidth={1.5} aria-hidden="true" />Rename chat
+			</button>
+		{/if}
 		<button type="button" class="dropdown-item" role="menuitem" onclick={() => onFork()}>
 			<GitFork size={16} strokeWidth={1.5} aria-hidden="true" />Fork chat
 		</button>
@@ -114,10 +124,17 @@
 			<div class="dropdown-divider" role="separator"></div>
 			<ChatExportActions {sessionId} menu onStart={onExportStart} />
 		{/if}
-		<div class="dropdown-divider" role="separator"></div>
-		<button type="button" class="dropdown-item danger" role="menuitem" onclick={onDelete}>
-			<Trash2 size={16} strokeWidth={1.5} aria-hidden="true" />Delete
-		</button>
+		{#if !pinned}
+			<div class="dropdown-divider" role="separator"></div>
+			<button type="button" class="dropdown-item danger" role="menuitem" onclick={onDelete}>
+				<Trash2 size={16} strokeWidth={1.5} aria-hidden="true" />Delete
+			</button>
+		{:else if onRetire}
+			<div class="dropdown-divider" role="separator"></div>
+			<button type="button" class="dropdown-item danger" role="menuitem" onclick={onRetire}>
+				<Power size={16} strokeWidth={1.5} aria-hidden="true" />Retire agent…
+			</button>
+		{/if}
 	{/if}
 </div>
 

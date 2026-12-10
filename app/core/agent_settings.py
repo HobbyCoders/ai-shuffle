@@ -18,6 +18,7 @@ lands only on the cap the owner saw (``owner_agents.update_settings``'s
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 import uuid
@@ -26,6 +27,8 @@ from typing import Any
 
 from app.db import owner_agents as store
 from app.db.async_database import run_sync
+
+logger = logging.getLogger(__name__)
 
 TOOL = "AgentSettings"
 TOOL_NAMES = (TOOL, f"mcp__builtins__{TOOL}")
@@ -210,6 +213,25 @@ def _apply(session_id: str, values: dict[str, Any], expect_cap: float | None = N
     return row
 
 
+async def _retitle_conversation(session_id: str, name: str) -> None:
+    """Give the agent's conversation its new name as its title.
+
+    Rename chat is not offered there, so the title follows the agent's name
+    through the app's own title write (other tabs, devices and the mirrored
+    copy follow it as they follow any rename). The name is already saved, so
+    a failure here is logged, not reported as a failed rename.
+    """
+    from app.api.sessions import write_title_and_status
+    from app.db import database
+
+    try:
+        existing = await run_sync(database.get_session, session_id)
+        if existing is not None:
+            await write_title_and_status(existing, name)
+    except Exception:  # noqa: BLE001 - see above
+        logger.warning("Could not retitle the agent's conversation %s", session_id, exc_info=True)
+
+
 def _sentence(values: dict[str, Any], row: dict[str, Any]) -> list[str]:
     parts = []
     if "name" in values:
@@ -294,6 +316,8 @@ async def change(session_id: str, args: dict[str, Any]) -> dict[str, Any]:
         row = await run_sync(_apply, session_id, values)
         if row is None:
             raise ValueError("The agent changed while saving; nothing was changed")
+        if "name" in values:
+            await _retitle_conversation(session_id, row["name"])
         parts = _sentence(values, row)
     elif raise_to is None:
         return {"confirmation": "Nothing changed: those are already the settings.",

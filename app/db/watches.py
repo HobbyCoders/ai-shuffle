@@ -459,6 +459,41 @@ def set_status(wid: str, owner: str, status: str, reason: str | None = None) -> 
     return row
 
 
+def stop_in(cursor: Any, watch_ids: list[str], reason: str) -> list[str]:
+    """Stop ``watch_ids`` inside the caller's transaction; the ids this stopped.
+
+    What ``set_status`` does for a stop, for several watches in one commit
+    (retiring the owner agent stops all its duties with it). Locks are taken
+    in a fixed order: every connector first, sorted, then each watch by id,
+    so two of these, or this and ``set_status``, never wait on each other in
+    a cycle. Stopped and mid-transfer watches are left as they are.
+    """
+    if not watch_ids:
+        return []
+    rows = []
+    for wid in sorted(set(watch_ids)):
+        cursor.execute("SELECT * FROM watches WHERE id=%s", (wid,))
+        row = parse(cursor.fetchone())
+        if row:
+            rows.append(row)
+    for connector_id in sorted({r["source"].get("connector_id") for r in rows} - {None, ""}):
+        lock_connector(cursor, connector_id)
+    stopped = []
+    for row in rows:
+        cursor.execute(
+            "UPDATE watches SET status='stopped',reason=%s,revision=revision+1,updated_at=NOW() "
+            "WHERE id=%s AND status <> 'stopped' AND worker_id NOT LIKE 'transfer:%%'",
+            (reason, row["id"]),
+        )
+        if cursor.rowcount:
+            stopped.append(row["id"])
+        cursor.execute(
+            "UPDATE watch_events SET status='cancelled' WHERE watch_id=%s AND status='pending'",
+            (row["id"],),
+        )
+    return stopped
+
+
 def lock_connector(cursor: Any, connector_id: str) -> None:
     """Keep sequence allocation, commit and cursor reads ordered per connector."""
     key = int(hashlib.sha256(("watch-ingress:" + connector_id).encode()).hexdigest()[:15], 16)

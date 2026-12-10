@@ -1,7 +1,8 @@
 <script lang="ts">
 	/**
 	 * SessionTitleMenu — the bound chat's actions (Rename / Fork / Copy session
-	 * ID / Export / Delete).
+	 * ID / Export / Delete; on the always-on agent's conversation, Retire agent
+	 * instead of Rename and Delete).
 	 *
 	 * Export (private backup and sharing copy) shows once the chat has messages.
 	 * On a desktop the same rows also open from a right-click on a sidebar row
@@ -20,7 +21,7 @@
 	 */
 	import { onDestroy } from 'svelte';
 	import { obscuresTranscript } from '$lib/components/chat/transcript-reading-area';
-	import { ChevronDown, ChevronLeft, Copy, GitFork, Pencil, Trash2, X } from 'lucide-svelte';
+	import { ChevronDown, ChevronLeft, Copy, GitFork, Pencil, Power, Trash2, X } from 'lucide-svelte';
 	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
 	import { focusTrap } from '$lib/components/ui/focus-trap';
 	import { portal } from '$lib/components/ui/portal';
@@ -30,7 +31,15 @@
 	import { activeSession } from '$lib/stores/active-session';
 	import ChatExportActions from './ChatExportActions.svelte';
 	import SessionActionsMenu from './SessionActionsMenu.svelte';
-	import { copySessionId, deleteSessionById, forkSessionTo, renameSessionTo } from './session-actions';
+	import {
+		copySessionId,
+		deleteSessionById,
+		forkSessionTo,
+		pinnedAgentChat,
+		renameSessionTo,
+		retireAgent,
+		RETIRE_AGENT_CONFIRM
+	} from './session-actions';
 	import { openHeaderDropdown, toggleDropdown, closeDropdown } from '$lib/stores/header-dropdowns';
 
 	interface Props {
@@ -63,8 +72,12 @@
 	let renaming = $state(false);
 	let renameValue = $state('');
 	let pendingDelete = $state(false);
+	/** "Retire agent…" is waiting for its confirmation. */
+	let pendingRetire = $state(false);
 	/** The menu shows the workers to fork to instead of the actions. */
 	let pickingWorker = $state(false);
+	/** The always-on agent's conversation: no Rename, no Delete (see pinnedAgentChat). */
+	const pinned = $derived(pinnedAgentChat(sessionId));
 
 	// The owner decides, as on the runner badge; instance_id only counts on a
 	// row with no owner.
@@ -115,6 +128,7 @@
 		if (open) closeMenu();
 		if (renaming) cancelRename();
 		if (pendingDelete) pendingDelete = false;
+		if (pendingRetire) pendingRetire = false;
 	});
 
 	// Register outside-click / Escape on the next frame so the opening click
@@ -249,6 +263,17 @@
 		pendingDelete = false;
 	}
 
+	function startRetire() {
+		if (sheet) closeSheet();
+		else closeMenu();
+		pendingRetire = true;
+	}
+
+	async function confirmRetire() {
+		pendingRetire = false;
+		await retireAgent();
+	}
+
 	onDestroy(() => closeDropdown('session-title'));
 </script>
 
@@ -306,7 +331,9 @@
 						</div>
 					{:else}
 						<div class="stm-list" role="group" aria-label="Chat actions">
-							<button type="button" class="sheet-row" disabled={renaming} onclick={startRename}><Pencil size={17} aria-hidden="true" />Rename chat</button>
+							{#if !pinned}
+								<button type="button" class="sheet-row" disabled={renaming} onclick={startRename}><Pencil size={17} aria-hidden="true" />Rename chat</button>
+							{/if}
 							<button type="button" class="sheet-row" disabled={renaming} onclick={() => handleFork()}><GitFork size={17} aria-hidden="true" />Fork chat</button>
 							{#if targets.length}
 								<button type="button" class="sheet-row" disabled={renaming} onclick={() => (pickingWorker = true)}><GitFork size={17} aria-hidden="true" />Fork to another worker…</button>
@@ -315,7 +342,11 @@
 							{#if canExport && sessionId}
 								<ChatExportActions {sessionId} sheet disabled={renaming} onStart={closeSheet} />
 							{/if}
-							<button type="button" class="sheet-row danger" disabled={renaming} onclick={startDelete}><Trash2 size={17} aria-hidden="true" />Delete</button>
+							{#if !pinned}
+								<button type="button" class="sheet-row danger" disabled={renaming} onclick={startDelete}><Trash2 size={17} aria-hidden="true" />Delete</button>
+							{:else}
+								<button type="button" class="sheet-row danger" disabled={renaming} onclick={startRetire}><Power size={17} aria-hidden="true" />Retire agent…</button>
+							{/if}
 						</div>
 					{/if}
 				</div>
@@ -370,6 +401,7 @@
 				onFork={handleFork}
 				onCopyId={handleCopyId}
 				onDelete={startDelete}
+				onRetire={startRetire}
 				onExportStart={closeMenuKeepingFocus}
 				onTabOut={tabOutOfMenu}
 			/>
@@ -386,6 +418,16 @@
 	danger
 	onConfirm={confirmDelete}
 	onCancel={cancelDelete}
+/>
+
+<ConfirmDialog
+	open={pendingRetire}
+	title={RETIRE_AGENT_CONFIRM.title}
+	message={RETIRE_AGENT_CONFIRM.message}
+	confirmLabel={RETIRE_AGENT_CONFIRM.confirmLabel}
+	danger
+	onConfirm={confirmRetire}
+	onCancel={() => (pendingRetire = false)}
 />
 
 <style>

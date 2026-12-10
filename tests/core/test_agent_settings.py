@@ -225,6 +225,28 @@ async def test_rename_reaches_the_directory_copy(made: dict[str, Any], monkeypat
 
 
 @pytest.mark.asyncio
+async def test_rename_retitles_the_conversation_through_the_app_title_write(
+    made: dict[str, Any],
+) -> None:
+    """Rename chat is not offered on the agent's conversation; its title follows the name."""
+    from app.core.sync_engine import sync_engine
+
+    conversation = made["conversation_session_id"]
+    assert database.get_session(conversation)["title"] == "Agent"
+    with patch.object(sync_engine, "broadcast_user_session_updated", AsyncMock()) as broadcast:
+        error, value = await call(conversation, action="update", name="Scout Two")
+        assert not error, value
+        assert database.get_session(conversation)["title"] == "Scout Two"
+        broadcast.assert_awaited_once()
+        assert broadcast.await_args.kwargs["session_id"] == conversation
+        assert broadcast.await_args.kwargs["updates"] == {"title": "Scout Two"}
+        # A change that is not a rename leaves the title alone.
+        error, value = await call(conversation, action="update", quiet_start="23:00")
+        assert not error, value
+        broadcast.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_settings_tool_refuses_outside_the_agent_conversation(made: dict[str, Any]) -> None:
     other = database.create_session(str(uuid.uuid4()), "owner-agent-profile", mode="chat",
                                     is_active=True, target_instance_id=settings.effective_instance_id)

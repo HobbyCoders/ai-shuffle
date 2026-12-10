@@ -195,6 +195,24 @@ async def test_unlinked_folder_project_keeps_shared_id_only_chats(mock_db, tmp_p
     assert database.get_session("shared-only")["project_v2_id"] == local
 
 
+async def test_removal_keeps_the_active_agent_conversation_as_a_no_project_chat(project, monkeypatch):
+    """Deleting the agent's conversation is refused everywhere (#2261); removal leaves it out."""
+    from app.core import owner_agent
+
+    database.create_session("agent-chat", "default", project_id="proj")
+    database.create_session("legacy", "default", project_id="proj")
+    monkeypatch.setattr(owner_agent, "local_active",
+                        lambda *a, **kw: {"conversation_session_id": "agent-chat"})
+    monkeypatch.setattr(owner_agent, "is_conversation", lambda sid: sid == "agent-chat")
+
+    assert project_removal.preview(["proj"])["chats"] == 1
+    result = await project_removal.remove_projects(["proj"], BackgroundTasks())
+
+    assert result == {"removed": ["proj"], "kept": [], "chats_removed": 1}
+    assert database.get_session("legacy") is None
+    assert database.get_session("agent-chat")["project_id"] is None
+
+
 def test_preview_counts_the_planned_chats_without_loading_them(project, monkeypatch):
     """The Workers tab polls this on every worker: it counts in the database,
     and the count is the number of chats the removal plan would delete."""

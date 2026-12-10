@@ -34,6 +34,11 @@
 	import { floatingMenu } from '$lib/components/ui/floating-menu';
 	import { menuHost as hostMenu } from '$lib/components/ui/menu-host';
 	import { closeDropdown, openDropdown, openHeaderDropdown } from '$lib/stores/header-dropdowns';
+	import { isAdmin } from '$lib/stores/auth.svelte';
+	import { ownerAgent } from '$lib/stores/agent.svelte';
+	import { openSessionFromList } from '$lib/services/session-navigation';
+	import { notify } from '$lib/stores/notifications';
+	import { getErrorMessage } from '$lib/api/client';
 
 	const LOCAL_ROW_ID = '__local__';
 
@@ -157,7 +162,30 @@
 		}
 		if (open) {
 			void load();
+			if ($isAdmin) void ownerAgent.refresh();
 			void focusOnOpen();
+		}
+	}
+
+	// "Start your agent on <worker>" (#2261): only once this worker has said
+	// no agent exists, so a slow first answer never offers a start the server
+	// would turn into "already exists". It is an action, not a worker choice:
+	// it never changes the pick, and starts the agent on the worker shown.
+	const offerAgent = $derived($isAdmin && ownerAgent.loaded && !ownerAgent.current);
+
+	async function startAgent() {
+		if (ownerAgent.starting) return;
+		// Always the worker the menu names: with no id the server picks an
+		// always-on worker itself, which may not be this one (or none exists).
+		const target = intent?.id ?? selfInstall?.id ?? null;
+		closeMenu(false);
+		try {
+			const agent = await ownerAgent.start(target);
+			// As a pick from a chat list: open overlays (the phone's Setup sheet)
+			// leave first, and Back returns to New chat.
+			if (agent.conversation_session_id) openSessionFromList(agent.conversation_session_id);
+		} catch (e) {
+			notify.error(getErrorMessage(e, 'Your agent could not be started.'));
 		}
 	}
 
@@ -192,7 +220,10 @@
 	// Rows arrive after the open (the worker list loads): keep exactly one of
 	// them in the Tab order once they render.
 	$effect(() => {
+		// The start entry comes and goes (and disables while starting) too.
 		void rows;
+		void offerAgent;
+		void ownerAgent.starting;
 		if (!open) return;
 		void tick().then(() => {
 			const list = menuItems();
@@ -260,6 +291,17 @@
 				emptyText={!loading && peers.length === 0 ? 'No other workers available.' : null}
 				onSelect={select}
 			/>
+			{#if offerAgent}
+				<div class="agent-sep" role="separator"></div>
+				<button
+					type="button"
+					class="agent-start"
+					role="menuitem"
+					data-agent-start
+					disabled={ownerAgent.starting}
+					onclick={startAgent}
+				>Start your agent on {label}</button>
+			{/if}
 		</div>
 	{/if}
 </div>
@@ -282,6 +324,27 @@
 		animation: runs-on-in 150ms cubic-bezier(0.16, 1, 0.3, 1);
 	}
 	.runs-on-menu:global([data-placement='top']) { animation-name: runs-on-in-up; }
+	/* The menu's divider; below it an action, so no status dot and no check. */
+	.agent-sep { height: 1px; margin: 4px 0; background: var(--border-subtle); }
+	.agent-start {
+		display: flex;
+		align-items: center;
+		width: 100%;
+		min-height: var(--menu-row);
+		padding: 7px 10px;
+		background: transparent;
+		border: none;
+		border-radius: var(--menu-row-radius);
+		color: var(--foreground);
+		font-size: 13px;
+		text-align: left;
+		cursor: pointer;
+		transition: background-color 120ms ease;
+	}
+	.agent-start:hover:not(:disabled) { background: var(--hover-overlay); }
+	.agent-start:active:not(:disabled) { background: var(--selection-bg); }
+	.agent-start:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+	.agent-start:disabled { cursor: progress; opacity: 0.6; }
 	@keyframes runs-on-in { from { opacity: 0; transform: translateY(-4px) scale(0.98); } }
 	@keyframes runs-on-in-up { from { opacity: 0; transform: translateY(4px) scale(0.98); } }
 	@media (prefers-reduced-motion: reduce) {

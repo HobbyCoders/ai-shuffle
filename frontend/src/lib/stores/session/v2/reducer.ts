@@ -973,6 +973,33 @@ function appendMessage(state: V2SessionState, msg: ChatMessage, seq: number): V2
 }
 
 /**
+ * Place an owner-agent post (`system.note` / `agent_post`, #2261).
+ *
+ * A post is not part of any turn. It never closes an open reply or thinking
+ * block, so a reply streaming when it lands goes on in the same bubble (its
+ * deltas find it by id), and it lands in event order: a reload replays the
+ * same events and draws the same order, and the server's projection only
+ * ever sees an append. The one exception is a send the server has not
+ * confirmed (an optimistic row, no origin seq): the server delivered the post
+ * before that send's turn, so the post goes ahead of it, which is where the
+ * log puts it. Optimistic rows exist only in a live page, never on replay.
+ * A post already shown (the same event id) is not added again.
+ */
+function insertAgentPost(state: V2SessionState, msg: ChatMessage, seq: number): V2SessionState {
+	if (state.messageOriginSeq.has(msg.id) || state.messages.some((m) => m.id === msg.id)) return state;
+	const messages = state.messages;
+	let at = messages.length;
+	// Trailing rows no event made (no origin seq) are the page's own: unconfirmed sends.
+	while (at > 0 && !state.messageOriginSeq.has(messages[at - 1].id)) at--;
+	const next = appendMessage(state, msg, seq);
+	if (at === messages.length) return next;
+	const placed = next.messages;
+	placed.pop();
+	placed.splice(at, 0, msg);
+	return next;
+}
+
+/**
  * Take messages out of the transcript, and their origin seqs with them.
  *
  * `messageOriginSeq` must hold only rows still in `messages`: `message.user`
@@ -2812,6 +2839,11 @@ function reduceInternal(
 				...(data ? { systemData: data } : {}),
 				timestamp: stampTs(event, createdAt) || undefined,
 			};
+			// The owner agent's post (#2261) is not part of any turn: it never
+			// closes a reply that is streaming and lands in event order (ahead of
+			// only an unconfirmed send), the same live and on reload (see
+			// insertAgentPost).
+			if (msg.systemSubtype === 'agent_post') return insertAgentPost(state, msg, seq);
 			return appendMessage(closeOpen(state), msg, seq);
 		}
 

@@ -105,10 +105,29 @@ def _record_active(cursor, session_id: str, active: bool,
     return engine.record(cursor, "session_active", session_id, record, force=True)
 
 
+def refuse_agent_settle(session_id: str, active: bool) -> None:
+    """Every settle, snooze or archive write passes here before its transaction (#2261).
+
+    Raises ``PermissionError`` (``owner_agent.refuse_settle``) for the active
+    agent's conversation: the owner writers below (``write_shared``,
+    ``write_shared_many``, ``_write`` for the peer "session-active" control)
+    and ``app.db.sessions.set_session_active`` / ``set_sessions_active`` for a
+    worker that is not networked all call it, so no entry can skip it.
+    Activating is never refused. Replicated membership (``project``) is not
+    checked: refusing a peer's signed record would leave workers disagreeing.
+    Read outside the write's transaction, so no lock is held for it.
+    """
+    if not active:
+        from app.core import owner_agent
+
+        owner_agent.refuse_settle(session_id)
+
+
 def write_shared(session_id: str, active: bool, snoozed_until: Optional[str] = None) -> Optional[dict]:
     """Commit a sidebar edit here, even when its execution owner is offline."""
     if not isinstance(active, bool):
         raise ValueError("boolean is_active is required")
+    refuse_agent_settle(session_id, active)
     with get_db() as conn:
         cur = conn.cursor()
         # Incoming replication locks network_state before projecting sessions.
@@ -136,6 +155,8 @@ def write_shared_many(session_ids: list[str], active: bool) -> list[dict]:
     """
     if not isinstance(active, bool):
         raise ValueError("boolean is_active is required")
+    for session_id in session_ids:
+        refuse_agent_settle(session_id, active)
     rows = []
     with get_db() as conn:
         cur = conn.cursor()
@@ -253,6 +274,7 @@ def _write(session_id: str, active: bool, *, archived: Optional[bool] = None,
     lasts as long as every peer is offline) it is committed like any other
     local write and the scanner publishes the row once publishing resumes.
     """
+    refuse_agent_settle(session_id, False if archived else active)
     with get_db() as conn:
         cur = conn.cursor()
         store.lock_state(cur)
@@ -341,6 +363,9 @@ async def update_membership(existing: dict, active: bool, archived: Optional[boo
 
     ``snoozed_until`` (canonical ISO UTC, with ``active=False``) snoozes;
     without it a settle or activate clears any snooze.
+
+    Settling, snoozing or archiving the always-on agent's conversation raises
+    ``PermissionError`` (``refuse_agent_settle``, in the writer, #2261).
     """
     session_id = existing["id"]
     active = False if archived else active
