@@ -67,14 +67,14 @@ def _quiet_off(agent_id: str) -> None:
 
 
 def add_duty(agent: dict[str, Any], n: int, *, instruction: str = "Draft replies and flag refunds",
-             description: str | None = None) -> str:
+             description: str | None = None, per_run: float = 0.25) -> str:
     data = {
         "description": description or f"inbox number {n}",
         "source": {"kind": "schedule", "interval_seconds": 900 + n},
         "action": "work",
         "daily_budget_usd": 1,
         "duty": {"agent_id": agent["id"], "instruction": instruction, "model": "haiku",
-                 "capabilities": ["mail.read"], "per_run_cap_usd": 0.25},
+                 "capabilities": ["mail.read"], "per_run_cap_usd": per_run},
     }
     row = watches.prepare(agent["conversation_session_id"], data)
     duty = row.pop("duty")
@@ -182,6 +182,43 @@ async def test_a_run_admitted_before_midnight_and_still_running_counts_today(
             "(resets ") in text
     assert "The cap is holding 1 run until then." in text
     assert len(text.encode("utf-8")) <= agent_state.NOTE_BYTES
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cap, costs, per_run, held", [
+    (5.00, [4.70], 0.50, True),     # below the cap, by less than one run
+    (0.75, [0.50], 0.50, True),     # the cap lowered through AgentSettings
+    (0.80, [0.70, 0.10], 0.10, True),  # at the cap in cents; the floats sum to 0.7999999999999999
+    (0.80, [0.60, 0.10], 0.10, False),  # room for exactly one more run
+    (5.00, [1.00], 0.50, False),
+])
+async def test_the_note_says_the_cap_holds_a_run_exactly_when_reserve_refuses_it(
+    made: dict[str, Any], cap: float, costs: list[float], per_run: float, held: bool,
+) -> None:
+    from app.core import agent_settings, duty_runs
+    from app.core.spending_limits import day_window
+
+    duties = [add_duty(made, n, per_run=per_run) for n in range(len(costs))]
+    for duty, cost in zip(duties, costs):
+        add_spend(duty, cost)  # One duty each: only the agent's cap is compared below.
+    waiting = str(uuid.uuid4())
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("INSERT INTO watch_events (id,watch_id,event_key,payload,status,reserved_usd)"
+                  " VALUES (%s,%s,%s,'{}'::jsonb,'pending',0)", (waiting, duties[0], waiting))
+        c.execute("UPDATE owner_agents SET daily_cap_usd=%s WHERE id=%s", (cap, made["id"]))
+    agent = owner_agents.get(made["id"])
+    text = agent_state.render(agent)
+    assert ("The cap is holding 1 run until then." in text) is held, text
+    assert len(text.encode("utf-8")) <= agent_state.NOTE_BYTES
+    assert agent_settings.spend_report(agent)["total_usd"] == pytest.approx(sum(costs))
+    _day, start, _resets, _zone = day_window()
+    try:
+        store.reserve(duties[0], waiting, per_run, agent=(agent["id"], duty_runs.daily_cap(agent), start))
+        refused = False
+    except store.AgentCapReached:
+        refused = True
+    assert refused is held
 
 
 @pytest.mark.asyncio

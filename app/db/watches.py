@@ -636,6 +636,22 @@ def agent_held(agent_id: str) -> int:
         return int((c.fetchone() or {}).get("n") or 0)
 
 
+def agent_cap_held(agent_id: str, cap: float, since: datetime) -> int:
+    """Pending events of the agent's active duties that ``reserve`` would
+    refuse now for the daily cap: the same spend (``_agent_spent``) and the
+    same comparison (``over_cap``) against each duty's per-run cap."""
+    with get_db() as conn:
+        c = conn.cursor()
+        spent = _agent_spent(c, agent_id, since)
+        c.execute(
+            "SELECT d.per_run_cap_usd FROM watch_events e JOIN agent_duties d ON d.watch_id=e.watch_id"
+            " JOIN watches w ON w.id=e.watch_id WHERE d.agent_id=%s AND e.status='pending'"
+            " AND w.status='active'",
+            (agent_id,),
+        )
+        return sum(1 for r in c.fetchall() if over_cap(spent, float(r["per_run_cap_usd"]), cap))
+
+
 def reserve(
     wid: str, eid: str, reserve_usd: float, *, max_per_hour: int = 20,
     deadline_seconds: int = ADMISSION_SECONDS,

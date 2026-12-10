@@ -769,6 +769,9 @@ async def test_a_cap_lowered_through_agent_settings_refuses_the_next_run(
     assert event(held["id"])["status"] == "pending"
     [notice] = posts(agent_id())
     assert "$0.75 limit for background work" in notice["text"]
+    # The agent's own note agrees, though $0.50 is still below $0.75.
+    from app.core import agent_state
+    assert "The cap is holding 1 run until then." in agent_state.render(owner_agents.get(agent_id()))
 
 
 async def test_a_work_run_gets_no_agent_settings_identity_or_state_note(

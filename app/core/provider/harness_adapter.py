@@ -851,7 +851,7 @@ class HarnessAdapter:
             # Resolving the CLI stats PATH entries on disk. A missing CLI
             # raises ClaudeCliMissingError here, before any engine is built.
             claude_cmd = await run_sync(_resolve_claude_cmd)
-            delegated_blocked = _delegated_disallowed(options, self._registry)
+            delegated_blocked = _delegated_disallowed(options, self._registry, claude_lane=True)
             _install_bridge_tool_filter(options)
             from app.core.usage_limits import claude_mod_usage_sink
             from app.core import claude_cli_models
@@ -7540,8 +7540,14 @@ def _work_granted(options: SessionOptions) -> frozenset:
         return frozenset()
 
 
-def _delegated_disallowed(options: SessionOptions, registry: Any = None) -> list:
+def _delegated_disallowed(options: SessionOptions, registry: Any = None, *,
+                          claude_lane: bool = False) -> list:
     """``--disallowed-tools`` for the delegated (claude CLI) leg.
+
+    ``claude_lane``: True only from the claude CLI connect. It lets a work run
+    keep the bridged web readers its duty grants (see the proactive source
+    below); every other caller, the Antigravity connect included, gets the
+    bare web names denied for every background run, as before #2261.
 
     Five sources, unioned:
 
@@ -7591,10 +7597,15 @@ def _delegated_disallowed(options: SessionOptions, registry: Any = None) -> list
         banned.update(proactive_denied_tools(options.extra["assistant_proactive"]))
         # Use our bounded/SSRF-guarded web readers, not arbitrary CLI copies.
         # The bridge serves those readers under the same bare names and judges
-        # them by this list, so a work run leaves off the ones its duty grants;
-        # its PreToolUse policy refuses the CLI's own copy instead
-        # (``_delegated_tool_policy``).
-        banned.update(_PROACTIVE_CLI_WEB_TOOLS - _work_granted(options))
+        # them by this list. On the claude lane a work run leaves off the ones
+        # its duty grants, and PreToolUse refuses the CLI's own copy by name
+        # instead (``_delegated_tool_policy``). Never on the ACP lane: there
+        # the loop maps an agent's call to a bridged tool by the bare name in
+        # its title or _meta (``AcpLoop._bridged_name``), so the agent's own
+        # web tool would pass as the app's reader. A duty's web capability is
+        # not available on that lane yet (fails closed).
+        granted = _work_granted(options) if claude_lane else frozenset()
+        banned.update(_PROACTIVE_CLI_WEB_TOOLS - granted)
     if _chat_file_lane(options):
         # Withholding auto-approval is insufficient: the CLI also auto-approves
         # cwd reads. Only our bundled, handle-confined attachment reader is safe.

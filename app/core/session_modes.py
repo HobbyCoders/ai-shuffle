@@ -972,16 +972,20 @@ def work_lane_tool_access(config: Optional[Mapping[str, Any]], proactive: Any,
     # ``Read`` only by its Harness name, ``gmail_invoke`` only by its App
     # name, ``GetUsage`` by both), and every spelling of it then follows that
     # one answer: removed if a deny entry matches any of its names, kept only
-    # if an allow entry does. A tool no picker lists (the outcome tool,
-    # GitHubRead) is the duty's alone to grant: no list removes it.
+    # if an allow entry does. The run-only pair (the outcome tool,
+    # GitHubRead) is the duty's alone to grant: no list removes it. Any other
+    # tool no picker lists cannot be named by a list, so a profile with any
+    # restriction leaves it out (fails closed).
     from app.core.tool_catalog import picker_names
 
     profile = resolve_tool_access(config)
 
     def permitted(leaf: str) -> bool:
+        if leaf in WORK_RUN_ONLY_TOOLS:
+            return True
         names = picker_names(leaf)
         if not names:
-            return True
+            return not (profile.allowed or profile.disallowed)
         if profile.disallowed and any(matches_any(n, profile.disallowed) for n in names):
             return False
         return not profile.allowed or any(matches_any(n, profile.allowed) for n in names)
