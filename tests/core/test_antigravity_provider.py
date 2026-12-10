@@ -2118,6 +2118,47 @@ async def test_usage_reads_only_on_demand(mock_db, fake_agy, monkeypatch):
     assert writes[1:] == [("fail", ("row-1", "antigravity", "unavailable"))] * 2
 
 
+async def test_popover_refresh_reads_usage_after_a_background_pass(mock_db, monkeypatch):
+    """Opening the popover while, or just after, a pass it did not ask for runs
+    (the composer's plain read) still reads /usage; reopening stays bounded."""
+    from app.core import provider_usage
+
+    for name in provider_usage.FAL_KEY_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+    row = await _personal_row()
+    reads = []
+
+    async def read(r):
+        reads.append(r["id"])
+        return _quota_reply(_quota_bucket())
+    monkeypatch.setattr(ag, "read_usage", read)
+
+    async def settled(monitor):
+        for _ in range(200):
+            if not monitor.refreshing:
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError("the refresh never finished")
+
+    # Joins the plain read's pass, which skips the on-demand read.
+    monitor = provider_usage.ProviderUsageMonitor()
+    monitor.request_refresh()
+    assert monitor.request_refresh(force=True, cooldown=30, on_demand=True) is not None
+    await settled(monitor)
+    assert reads == [row["id"]]
+
+    # Lands inside the 30 s cooldown that a plain read's pass started.
+    db.delete_provider_usage_snapshot(row["id"])  # else the reading above is still cooling
+    monitor = provider_usage.ProviderUsageMonitor()
+    await monitor.request_refresh()
+    assert monitor.request_refresh(force=True, cooldown=30, on_demand=True) is not None
+    await settled(monitor)
+    assert reads == [row["id"]] * 2
+    # Reopening within 30 s of that read starts nothing.
+    assert monitor.request_refresh(force=True, cooldown=30, on_demand=True) is None
+    assert reads == [row["id"]] * 2
+
+
 # --- sign-in lifecycle: one per row, ended by sign-out, delete or idleness --------
 
 async def _personal_row(name="Antigravity"):

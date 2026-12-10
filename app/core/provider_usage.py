@@ -1041,6 +1041,11 @@ class ProviderUsageMonitor:
         # refreshed (0 for credential saves, which must probe the new key).
         self._recent_window: float = FORCED_REFRESH_COOLDOWN_SECONDS
         self._on_demand = False
+        # On-demand sources (Antigravity's /usage) read only in an on-demand
+        # pass, so a popover refresh is spaced from the last such pass and a
+        # background pass it finds running is followed by one.
+        self._last_on_demand_finished: Optional[float] = None
+        self._on_demand_queued = False
         self._network_refresh_queued = False
         self._stopping = False
 
@@ -1055,9 +1060,14 @@ class ProviderUsageMonitor:
             await asyncio.gather(self._poll_task, return_exceptions=True)
         self._poll_task = None
 
+    def _pass_running(self) -> bool:
+        return self._poll_task is not None and not self._poll_task.done()
+
     @property
     def refreshing(self) -> bool:
-        return self._poll_task is not None and not self._poll_task.done()
+        # A queued on-demand pass counts, so a client polling for the result
+        # does not stop between the running pass and the one it waits for.
+        return self._pass_running() or self._on_demand_queued
 
     def request_refresh(self, force: bool = False, *, cooldown: float = 0.0,
                         on_demand: bool = False) -> Optional[asyncio.Task]:
@@ -1066,12 +1076,17 @@ class ProviderUsageMonitor:
         Unforced reads start a pass at most every 300 s. A forced refresh skips
         that spacing but still waits ``cooldown`` seconds after the last pass
         (user-initiated refreshes pass ``FORCED_REFRESH_COOLDOWN_SECONDS``;
-        credential saves pass 0 so a new key is probed at once).
+        credential saves pass 0 so a new key is probed at once). An on-demand
+        refresh waits only for the last on-demand pass: one that finds a
+        background pass running queues an on-demand pass after it.
         """
-        if self.refreshing:
+        if self._pass_running():
+            if on_demand and not self._on_demand:
+                self._queue_on_demand(cooldown)
             return self._poll_task
         spacing = cooldown if force else 300
-        if self._last_poll_finished is not None and time.monotonic() - self._last_poll_finished < spacing:
+        last = self._last_on_demand_finished if on_demand else self._last_poll_finished
+        if last is not None and time.monotonic() - last < spacing:
             return None
         self._recent_window = cooldown if force else FORCED_REFRESH_COOLDOWN_SECONDS
         # The usage popover's refresh; sources read only on demand
@@ -1080,11 +1095,23 @@ class ProviderUsageMonitor:
         self._poll_task = asyncio.create_task(self._run_poll())
         return self._poll_task
 
+    def _queue_on_demand(self, cooldown: float) -> None:
+        if self._on_demand_queued:
+            return
+        self._on_demand_queued = True
+
+        def follow_up(_task):
+            self._on_demand_queued = False
+            if not self._stopping:
+                self.request_refresh(force=True, cooldown=cooldown, on_demand=True)
+
+        self._poll_task.add_done_callback(follow_up)
+
     def request_network_refresh(self) -> None:
         """Do not lose a sync arrival racing the currently running pass."""
         if self._stopping:
             return
-        if self.refreshing:
+        if self._pass_running():
             if not self._network_refresh_queued:
                 self._network_refresh_queued = True
 
@@ -1103,12 +1130,15 @@ class ProviderUsageMonitor:
             await asyncio.shield(task)
 
     async def _run_poll(self) -> None:
+        on_demand = self._on_demand
         try:
             await asyncio.wait_for(self._poll_providers(), timeout=90)
         except Exception:
             logger.warning("Provider usage refresh failed")
         finally:
             self._last_poll_finished = time.monotonic()
+            if on_demand:
+                self._last_on_demand_finished = self._last_poll_finished
 
     async def _poll_providers(self) -> None:
         from app.db import database as db

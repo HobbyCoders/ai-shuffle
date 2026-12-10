@@ -44,7 +44,9 @@ popover keeps the rows it already shows.
 | `minimax_plan` | `GET https://www.minimax.io/v1/token_plan/remains` | MiniMax M Plan key (the inference key) | Subscription | 5-hour and weekly text-model windows, as percent remaining | Polled on demand, 300 s | Documented API | [Usage](https://platform.minimax.io/console/usage) |
 
 `antigravity_usage` runs Google's own binary in the row's private home, only when
-the usage popover refreshes (the 30 s forced-refresh cooldown applies). The
+the usage popover refreshes, at most once every 30 s. A background pass (a plain
+read, a sync arrival) never reads it and does not hold back the popover's read:
+a popover refresh that finds one running gets its own pass right after it. The
 signed-in reply reported in #1752 groups model quotas under
 `command.data.groups[].buckets[]`. Each valid weekly or 5-hour bucket supplies
 its own ID, remaining fraction and reset time. An unrecognized reply, a timeout
@@ -197,7 +199,10 @@ refresh skips the monitor's 300 s spacing, but it cannot bypass any of these
 limits:
 
 - A worker starts at most one poll pass every 30 s. Inside that window the API
-  returns the cached rows with `cooldown_until`.
+  returns the cached rows with `cooldown_until`. The popover's own refresh is
+  timed from the last popover pass instead, because only that pass reads the
+  on-demand sources (Antigravity); the per-snapshot rule below still keeps it
+  from re-reading anything a background pass just read.
 - A pass skips any provider whose snapshot was written or attempted in the last
   30 s. This applies to every worker that shares the database. It needs no
   budget claim and no round trip to the coordinator. The snapshot timestamp is
