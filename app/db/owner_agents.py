@@ -155,7 +155,13 @@ def retire(agent_id: str, reason: str) -> dict[str, Any] | None:
         c.execute("SELECT watch_id FROM agent_duties WHERE agent_id=%s ORDER BY watch_id", (agent_id,))
         stopped = watches.stop_in(c, [row["watch_id"] for row in c.fetchall()], reason)
         c.execute("DELETE FROM agent_posts WHERE agent_id=%s AND status <> 'posted'", (agent_id,))
-        return {"stopped": stopped, "dropped": c.rowcount}
+        dropped = c.rowcount
+        # A release cut short is closed with the agent: it is never alerted.
+        c.execute(
+            "UPDATE agent_post_releases SET announced_at=NOW() WHERE agent_id=%s AND announced_at IS NULL",
+            (agent_id,),
+        )
+        return {"stopped": stopped, "dropped": dropped}
 
 
 #: Columns the owner changes by talking (``app.core.agent_settings`` validates them).

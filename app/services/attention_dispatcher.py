@@ -24,7 +24,8 @@ def reduce_attention(previous, needs, user_position, *, active=True, explicit_id
     """Pure state machine with bounded durable identity receipts for replay.
 
     ``fresh`` with a new ``explicit_id``: alert in a new episode even when
-    something already waits (an explicit id seen before never re-alerts)."""
+    something already waits, a card or question included (an explicit id
+    seen before never re-alerts)."""
     now = time.time() if now is None else now
     state = dict(previous or {})
     state.pop("title", None)  # Discard titles from older, synced receipts.
@@ -53,8 +54,12 @@ def reduce_attention(previous, needs, user_position, *, active=True, explicit_id
         return state, False
     was_pending, pending = bool(old_needs), bool(needs)
     new_need = bool(needs - seen.keys())
-    renewed = bool(fresh and explicit_id and explicit is not None)
-    action = ("alert" if pending and (not was_pending or renewed) and new_need
+    # A fresh request (the agent's morning) alerts even while a card or a
+    # question already waits; it is not kept as the wait itself then, so
+    # answering that card or question still clears attention. ``explicit_id``
+    # is None for an id already in ``calls``: a replay never alerts twice.
+    renewed = bool(fresh and explicit_id and active)
+    action = ("alert" if pending and ((not was_pending and new_need) or renewed)
               else "update" if pending else "clear")
     seen.update(dict.fromkeys(sorted(needs)))
     state.update(needs=sorted(needs), seen=list(seen)[-200:], calls=list(calls)[-200:],

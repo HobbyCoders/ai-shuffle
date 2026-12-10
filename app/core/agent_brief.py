@@ -38,9 +38,13 @@ def _when(value: Any) -> str | None:
     return moment.isoformat(timespec="minutes") if moment else None
 
 
-def _posts(agent_id: str, now: datetime, titles: dict[str, str]) -> tuple[list[dict], list[dict], int]:
-    """``(held, last_24h, held_total)``: held posts oldest first; delivered
-    posts of the last 24 hours oldest first, one line each."""
+def _posts(
+    agent_id: str, now: datetime, titles: dict[str, str],
+) -> tuple[list[dict], list[dict], int, int]:
+    """``(held, last_24h, held_total, last_24h_total)``: held posts (the brief's
+    own row is not one) oldest first; delivered posts of the last 24 hours
+    oldest first, one line each; the totals count what :data:`READ_LIMIT`
+    left unread."""
     from app.db import agent_posts
     from app.db.base import get_db
 
@@ -62,7 +66,14 @@ def _posts(agent_id: str, now: datetime, titles: dict[str, str]) -> tuple[list[d
              "line": _text(r.get("text"), LINE_TEXT_CHARS)}
             for r in reversed(c.fetchall())
         ]
-    return held, recent, agent_posts.count(agent_id, agent_posts.HELD)
+        c.execute(
+            "SELECT COUNT(*) FILTER (WHERE status='held' AND kind<>%s) AS held,"
+            " COUNT(*) FILTER (WHERE status='posted' AND posted_at>=%s) AS recent"
+            " FROM agent_posts WHERE agent_id=%s",
+            (agent_posts.KIND_BRIEF, now - timedelta(hours=24), agent_id),
+        )
+        totals = c.fetchone()
+    return held, recent, int(totals["held"]), int(totals["recent"])
 
 
 _NEEDS = {"interaction": "a question or approval card", "prose": "a question in the chat",
@@ -139,13 +150,13 @@ def context(agent: dict[str, Any], now: datetime | None = None) -> dict[str, Any
 
     now = now or datetime.now(UTC)
     titles = {row["id"]: row.get("description") or "" for row in watch_store.list_watches()}
-    held, recent, held_total = _posts(agent["id"], now, titles)
+    held, recent, held_total, recent_total = _posts(agent["id"], now, titles)
     spend = spend_report(agent, now)
     _day, start, _resets, _zone = day_window(now)
     data: dict[str, Any] = {
         "now": now.isoformat(timespec="minutes"),
         "held_posts": {"items": held, "left_out": max(0, held_total - len(held))},
-        "posts_last_24h": {"items": recent, "left_out": 0},
+        "posts_last_24h": {"items": recent, "left_out": max(0, recent_total - len(recent))},
         "chats_waiting_on_owner": {"items": _waiting_chats(agent, now), "left_out": 0},
         "spend_today": {
             "total_usd": spend["total_usd"], "daily_cap_usd": daily_cap(agent),

@@ -169,6 +169,53 @@ async def test_a_fresh_explicit_request_alerts_while_an_earlier_one_waits(chat):
 
 
 @pytest.mark.asyncio
+async def test_the_morning_alert_is_not_lost_behind_a_trailing_question(chat):
+    """A question the agent asked before bed still waits: the morning still alerts, once."""
+    dispatcher, sender = chat
+    session_events.append_events("push-chat", [
+        {"type": "turn.started", "payload": {}},
+        {"type": "assistant.text_delta", "payload": {"text": "Want me to watch the deploy too?"}},
+        {"type": "turn.completed", "payload": {}},
+    ])
+    await dispatcher.reconcile("push-chat")
+    session_events.append_events("push-chat", [{"id": "agent-post:b1", "type": "system.note",
+        "payload": {"subtype": "agent_post", "data": {"text": "Good morning"}}}])
+    await dispatcher.reconcile("push-chat", explicit_id="agent-release:r1", fresh=True)
+    await dispatcher.reconcile("push-chat", explicit_id="agent-release:r1", fresh=True)  # Restart.
+    await dispatcher.reconcile("push-chat")  # Any later wake.
+    assert [c["action"] for c in commands(sender)] == ["alert", "alert"]
+    assert len({c["episode"] for c in commands(sender)}) == 2
+    # The question still owns the wait: answering it clears attention.
+    session_events.append_events("push-chat", [{"type": "message.user", "payload": {"content": "No"}}])
+    await dispatcher.reconcile("push-chat")
+    assert commands(sender)[-1]["action"] == "clear"
+
+
+@pytest.mark.asyncio
+async def test_the_morning_alert_is_not_lost_behind_an_open_card(chat):
+    dispatcher, sender = chat
+    card = interactions.create_interaction("push-chat", "permission", {}, None)
+    await dispatcher.reconcile("push-chat")
+    await dispatcher.reconcile("push-chat", explicit_id="agent-release:r1", fresh=True)
+    await dispatcher.reconcile("push-chat", explicit_id="agent-release:r1", fresh=True)
+    assert [c["action"] for c in commands(sender)] == ["alert", "alert"]
+    interactions.cancel_interaction(card["id"])
+    await dispatcher.reconcile("push-chat")
+    assert commands(sender)[-1]["action"] == "clear"  # The morning request does not keep it open.
+
+
+@pytest.mark.asyncio
+async def test_an_ordinary_explicit_request_behind_a_waiting_card_still_only_updates(chat):
+    """Without ``fresh`` nothing changes: a waiting chat is not alerted again."""
+    dispatcher, sender = chat
+    interactions.create_interaction("push-chat", "question", {}, 120)
+    await dispatcher.reconcile("push-chat")
+    await dispatcher.reconcile("push-chat", explicit_id="agent-post:p1")
+    await dispatcher.reconcile("push-chat", explicit_id="agent-post:p2")
+    assert [c["action"] for c in commands(sender)] == ["alert", "update", "update"]
+
+
+@pytest.mark.asyncio
 async def test_trailing_prose_producing_path_and_owner_answer(chat):
     dispatcher, sender = chat
     session_events.append_events("push-chat", [

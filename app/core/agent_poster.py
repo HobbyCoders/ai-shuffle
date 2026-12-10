@@ -19,12 +19,15 @@ Rules:
   nothing overtakes the brief. A release (``agent_posts.release``) delivers
   the brief first, then the held posts in the order they were made, and
   raises one phone alert for the whole release once all are posted
-  (:func:`_announce`), never one per post.
+  (:func:`_announce`), never one per post. A release cut short by quiet
+  hours coming back keeps its posts and ends with the next one, under that
+  one alert.
 - A deleted conversation, or one this worker no longer owns, is replaced
   (``owner_agent.ensure_conversation``) and the post goes there. Delivery is
   never recorded against a mirror.
 - After a post outside a release is delivered the conversation raises
-  explicit attention, so a linked phone is told.
+  explicit attention, so a linked phone is told; a release that finished
+  before it is announced first, so that post only updates the alert.
 
 Dormant until the owner creates the agent: with no ``owner_agents`` row this
 does nothing.
@@ -154,8 +157,12 @@ def brief_pending(agent: dict[str, Any], began: datetime, ended: datetime) -> bo
         due = watch_sources.next_daily(watch["source"], began - timedelta(microseconds=1))
     except (KeyError, ValueError):
         return False
-    if due > ended or watch_values.at(watch["created_at"]) >= due:
-        return False  # Not this morning's, or it did not exist yet when it was due.
+    # A schedule counts from ``starts_at`` when set (``watch_sources.next_due``),
+    # and never from before the duty existed.
+    starts = max(watch_values.at(watch["created_at"]),
+                 watch_values.at(watch["source"].get("starts_at") or watch["created_at"]))
+    if due > ended or starts >= due:
+        return False  # Not this morning's, or it did not start yet when it was due.
     # A daily schedule keys its event by the occurrence (watch_sources.poll).
     event = watch_store.get_event(watch_store.event_id(watch["id"], due.isoformat()))
     # No event yet: due but not fired (the loop, or the worker was off); the
@@ -316,25 +323,35 @@ async def _raise_attention(session_id: str, explicit_id: str, *, fresh: bool = F
 
 
 async def _announce(agent_id: str) -> None:
-    """One phone alert per finished release, then mark it announced.
+    """One phone alert for the releases that finished, then mark them announced.
 
-    A release is finished when every post in it is posted. The alert's id is
-    the release's, so a restart between the alert and the mark raises it
-    again under the same id, which the dispatcher's durable receipts drop.
-    ``fresh``: the morning starts its own alert even when an earlier post is
-    still unanswered. A release that showed nothing raises nothing.
+    The one place a release alerts. A release is finished when every post in
+    it is posted. Several finished together (a release interrupted by quiet
+    hours coming back ends with the next one) still raise one alert, under
+    the oldest shown release's id: a release finishing later is newer, so
+    after a restart between the alert and the mark the id is the same and
+    the dispatcher's durable receipts drop the repeat. ``fresh``: the morning
+    alerts even while an earlier post or question is unanswered; a release
+    after one already announced since quiet hours ended (a brief later than
+    the grace) is an ordinary request instead, so one morning alerts once.
+    Releases that showed nothing (every post blank or dropped) raise nothing
+    and are marked all the same, so none stays open.
     """
     agent = await run_sync(owner_agents.get, agent_id)
     session_id = (agent or {}).get("conversation_session_id")
     if not session_id or agent.get("set_aside_at"):
         return
-    for release in await run_sync(store.releases_to_announce, agent_id):
-        if release["shown"]:
-            await _raise_attention(session_id, RELEASE_ALERT_PREFIX + release["id"], fresh=True)
-            # ``shown`` counts the brief too, so the line says posts, not held posts.
-            logger.info("Agent %s released %d post(s)%s; one alert raised", agent_id,
-                        release["shown"], ", the morning brief first" if release["brief"] else "")
-        await run_sync(store.mark_announced, release["id"])
+    releases = await run_sync(store.releases_to_announce, agent_id)
+    shown = [release for release in releases if release["shown"]]
+    if shown:
+        window = quiet_window(agent, _now())
+        fresh = window is None or not await run_sync(store.announced_since, agent_id, window[1])
+        await _raise_attention(session_id, RELEASE_ALERT_PREFIX + shown[0]["id"], fresh=fresh)
+        # ``shown`` counts the brief too, so the line says posts, not held posts.
+        logger.info("Agent %s released %d post(s)%s; one alert raised", agent_id,
+                    sum(release["shown"] for release in shown),
+                    ", the morning brief first" if any(r["brief"] for r in shown) else "")
+    await run_sync(store.mark_announced, [release["id"] for release in releases])
 
 
 async def run_once() -> int:
@@ -373,6 +390,9 @@ async def run_once() -> int:
             continue  # Marked posted with nothing shown: no card, no attention.
         delivered += 1
         if not post.get("release_id"):
+            # A release interrupted by a live turn ends just before this post:
+            # its alert first, so this post only updates it (one alert, not two).
+            await _announce(agent["id"])
             await _raise_attention(session_id, store.event_id_for(post["id"]))
     await _announce(agent["id"])
     return delivered

@@ -168,25 +168,33 @@ def hold_pending(agent_id: str) -> int:
 
 
 def release(agent_id: str) -> str | None:
-    """Release every held post of the agent as one release; its id, or None.
+    """Release every held post of the agent; the new release's id, or None.
 
-    One transaction: the release row and every held post moving to pending
-    with that release's id commit together, so a restart finds either all of
-    them released or none. Only ``agent_poster.run_once`` calls this, once
-    its release rule allows it.
+    A post held back again in the middle of its release (quiet hours came
+    back) keeps that release, so the release still ends, and is announced,
+    only once all of its posts are posted. The others form one new release.
+    One transaction: the release row and the posts moving to pending commit
+    together, so a restart finds either all of them released or none. Only
+    ``agent_poster.run_once`` calls this, once its release rule allows it.
     """
     release_id = str(uuid.uuid4())
+    # To the microsecond, as posts are: ``releases_to_announce`` orders by it.
+    now = datetime.now(timezone.utc)
     with get_db() as conn:
         c = conn.cursor()
         c.execute(
-            "UPDATE agent_posts SET status='pending',release_id=%s,released_at=%s "
-            "WHERE agent_id=%s AND status='held'",
-            (release_id, datetime.now(timezone.utc), agent_id),
+            "UPDATE agent_posts SET status='pending',release_id=COALESCE(release_id,%s),"
+            "released_at=COALESCE(released_at,%s) WHERE agent_id=%s AND status='held'",
+            (release_id, now, agent_id),
         )
         if c.rowcount == 0:
             return None
+        c.execute("SELECT 1 FROM agent_posts WHERE release_id=%s LIMIT 1", (release_id,))
+        if c.fetchone() is None:
+            return None  # Only posts resuming their own release.
         c.execute(
-            "INSERT INTO agent_post_releases (id,agent_id) VALUES (%s,%s)", (release_id, agent_id),
+            "INSERT INTO agent_post_releases (id,agent_id,created_at) VALUES (%s,%s,%s)",
+            (release_id, agent_id, now),
         )
     return release_id
 
@@ -218,12 +226,28 @@ def releases_to_announce(agent_id: str) -> list[dict[str, Any]]:
         return result
 
 
-def mark_announced(release_id: str) -> None:
+def mark_announced(release_ids: list[str]) -> None:
+    """Close these releases together: a restart finds all of them open or none."""
+    if not release_ids:
+        return
+    marks = ",".join(["%s"] * len(release_ids))
     with get_db() as conn:
         conn.cursor().execute(
-            "UPDATE agent_post_releases SET announced_at=NOW() WHERE id=%s AND announced_at IS NULL",
-            (release_id,),
+            f"UPDATE agent_post_releases SET announced_at=NOW() WHERE id IN ({marks})"
+            " AND announced_at IS NULL",
+            tuple(release_ids),
         )
+
+
+def announced_since(agent_id: str, since: datetime) -> bool:
+    """Whether a release of the agent was announced at or after ``since``."""
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute(
+            "SELECT 1 FROM agent_post_releases WHERE agent_id=%s AND announced_at>=%s LIMIT 1",
+            (agent_id, since),
+        )
+        return c.fetchone() is not None
 
 
 def mark_posted(post_id: str, session_id: str, conn: Any) -> bool:

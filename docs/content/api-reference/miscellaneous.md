@@ -49,7 +49,8 @@ These shared services use the owner-only `/api/v1/owner` prefix:
   made, and a linked phone is told once. Without a brief, or with it paused, the held
   posts arrive when quiet hours end. A brief that fails or has nothing to say does not
   keep them waiting: they arrive when its run ends, or 15 minutes after quiet hours
-  end at the latest.
+  end at the latest. The phone is told once for the morning even when the agent's
+  chat already waits on you; a brief that arrives after that is a post like any other.
 - `DELETE /api/v1/owner/agent` retires the agent, from any worker (others pass it to the
   agent's own worker). The agent is set aside for good: its duties stop with the reason
   "The agent was retired" (alert watches made in the chat keep running), posts not yet
