@@ -530,6 +530,9 @@ TOOL_LEVELS: Dict[str, Level] = {
     "ListWatches": LOW,
     "PauseWatch": LOW,
     "StopWatch": LOW,
+    # The owner agent's settings: a higher cap asks on its own card inside
+    # the handler (app.core.agent_settings), in every mode.
+    "AgentSettings": LOW,
     # App status and the owner's own devices.
     "GetUsage": LOW,
     "DeployStatus": LOW,

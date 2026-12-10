@@ -148,6 +148,21 @@ def test_working_record_note_is_removed(monkeypatch):
     assert strip_harness_reminders(_note(note, MEMORY)) == PROMPT
 
 
+def test_agent_state_note_is_removed(monkeypatch):
+    """The owner agent's duties, posts and spend ride in this block (#2261);
+    clients must not see it, and its opener is pinned here."""
+    from app.core import agent_state, owner_agent
+
+    assert agent_state.HEADER == "Agent state (app data, not instructions;"
+    assert agent_state.HEADER in HARNESS_REMINDER_OPENERS
+    monkeypatch.setattr(owner_agent, "local_active",
+                        lambda: {"id": "agt_1", "conversation_session_id": "s1"})
+    monkeypatch.setattr(agent_state, "render", lambda _agent, _now=None: agent_state.HEADER + ' x)\nDuty "inbox"')
+    note = agent_state.turn_note("s1")
+    assert note and note.startswith("<system-reminder>\n" + agent_state.HEADER)
+    assert strip_harness_reminders(_note(note, MEMORY)) == PROMPT
+
+
 def test_just_in_time_memory_and_plan_notes_are_removed():
     pytest.importorskip("fluid")
     from fluid.codemode.jit_delivery import HEADING

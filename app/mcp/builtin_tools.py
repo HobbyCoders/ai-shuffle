@@ -1821,9 +1821,13 @@ def create_builtin_tools_server(
     runtime_model_supplier: Callable[[], tuple[str | None, str | None]] | None = None,
     park_in_prompt: bool | None = None,
     owner_session: bool | None = None,
+    agent_settings: bool = True,
 ) -> Optional[Any]:
     """
     Build the ``mcp__builtins__*`` MCP server for a session.
+
+    ``agent_settings=False`` (a turn a watch started) leaves out the owner
+    agent's ``AgentSettings`` even in its own conversation (#2261).
 
     Args:
         session_id: The current AI Shuffle session (used by ScheduleWakeup to
@@ -1871,6 +1875,13 @@ def create_builtin_tools_server(
     from app.core.watches import tools as watch_tools
 
     all_tools.extend(watch_tools(session_id))
+    agent_settings_tools: list = []
+    if owner_session is not False and agent_settings:
+        # Only the owner agent's own conversation gets AgentSettings (#2261).
+        from app.core.agent_settings import tools as _agent_settings_tools
+
+        agent_settings_tools = _agent_settings_tools(session_id)
+        all_tools.extend(agent_settings_tools)
 
     # Native Android tools are visible in NORMAL sessions. Identity comes only
     # from this runtime session id, never from model-supplied account/admin flags.
@@ -3179,7 +3190,9 @@ def create_builtin_tools_server(
     # Ownership can change under a pooled client (a fork's parent is deleted),
     # and the pool compares SDK servers by name and this signature only: a
     # session that gains or loses WorkingRecord needs a fresh server.
-    server["schema_signature"] = "working-record" if working_record_tools else "no-working-record"
+    # The same holds for the owner agent's conversation and AgentSettings.
+    server["schema_signature"] = ("working-record" if working_record_tools else "no-working-record") + (
+        "+agent-settings" if agent_settings_tools else "")
     return server
 
 
@@ -3221,6 +3234,7 @@ def get_builtin_tool_names() -> List[str]:
         "mcp__builtins__ListWatches",
         "mcp__builtins__PauseWatch",
         "mcp__builtins__StopWatch",
+        "mcp__builtins__AgentSettings",
         "mcp__builtins__CronCreate",
         "mcp__builtins__CronList",
         "mcp__builtins__CronDelete",

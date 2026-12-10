@@ -54,6 +54,11 @@ _WATCH_IN_THE_APP = (
     "The agent wants to set up a watch. Review it in the app, which shows everything it will"
     " check and do."
 )
+# The owner agent's cap raise rides the same confirmation (app.core.agent_settings).
+_CAP_IN_THE_APP = (
+    "The agent wants a higher daily cap. Review it in the app, which shows the old and new"
+    " amounts."
+)
 _NOT_CONFIRMED = "Couldn't confirm that answer. Send a new reply or answer it in the app."
 #: "yes 4821" in any case, with any spacing, and nothing else.
 _CODED_REPLY = re.compile(r"\s*(yes|no)\s*([0-9]{4})\s*", re.ASCII | re.IGNORECASE)
@@ -111,7 +116,8 @@ async def deliver_permission_prompt(
                     "skipping prompt delivery", connector_id,
                 )
                 continue
-            text = _WATCH_IN_THE_APP if watch else waiting_for_owner_text(tool_name)
+            cap = watch and isinstance(tool_input, dict) and tool_input.get("agent_setting") == "daily_cap_usd"
+            text = (_CAP_IN_THE_APP if cap else _WATCH_IN_THE_APP) if watch else waiting_for_owner_text(tool_name)
             if action is not None:
                 # A command prefix makes the adapter drop "yes 4821" before it gets here.
                 codeable = None if instance.config.get("command_prefix") else interaction_id
