@@ -17,11 +17,13 @@ card shows all of it:
   sentence that hands the draft to Gmail: Google serves ``RAW`` only for
   body-only drafts (an attachment or another MIME part is refused there); the
   message must be one ``text/plain`` part with no parameter but ``charset``,
-  decoded strictly; only the headers in :data:`ALLOWED_HEADERS`, each once
-  (any other is refused by name); From's one address must be the signed-in
-  account, and the From header as written (display name and all) is shown on
-  the card; no control characters but tab and line ends; no HTML version; and
-  ``FULL_CONTENT`` must agree with ``RAW`` on recipients, subject and body.
+  decoded strictly; the RAW bytes hold no control byte but tab and line ends
+  (checked before anything is parsed); only the headers in
+  :data:`ALLOWED_HEADERS`, each once (any other is refused by name); From is
+  the bare signed-in address or a plain display name before it
+  (:func:`_from_line`), bound as written and shown with encoded words decoded;
+  no HTML version; and ``FULL_CONTENT`` must agree with ``RAW`` on
+  recipients, subject and body.
 * On approval, :meth:`GoogleSendExecutor.execute` reads the draft again with
   the same check and compares digests. A draft that changed in Gmail is not
   sent: the row fails with a sentence and the new version is prepared as a new
@@ -34,12 +36,11 @@ card shows all of it:
   reply carrying the sent message's id (a tool error, a timeout, a dropped
   connection, an empty or text-only reply) is :class:`SendUncertain`, which
   the registry settles as ``unsure``.
-* Interrupted sends (a restart while ``executing``):
-  :meth:`GoogleSendExecutor.probe` answers ``absent`` while the draft is
-  still in Gmail (nothing consumed it; ``execute`` sends it if unchanged and
-  re-asks if it changed), and ``unknown`` for a draft that is gone (sent, or
-  discarded by the owner; nothing tells which), which the registry records as
-  ``unsure`` for the owner to settle.
+* Interrupted sends (a restart or a cancellation while ``executing``):
+  :meth:`GoogleSendExecutor.probe` always answers ``unknown``, which the
+  registry records as ``unsure`` for the owner to settle. Nothing records
+  whether ``send_message`` had left before the interruption, and a draft
+  still in Gmail does not prove it had not, so nothing is sent again.
 
 Google's ``-32021`` (a confirmation the app cannot answer) and a refused
 sign-in mean Google did not send: the row fails and the owner is told why.
@@ -48,7 +49,7 @@ sign-in mean Google did not send: the row fails and the owner is told why.
 ``replyToMessageId`` ("The ID of the message to reply to"), a draft carries
 the ``threadId`` it belongs to, and ``send_message`` with a ``draftId`` sends
 the draft as is. So a reply is a draft created as one, approved and sent the
-same way; the kind only changes the card's title.
+same way; only the card's ``kind`` differs.
 """
 from __future__ import annotations
 
@@ -62,6 +63,7 @@ import re
 import unicodedata
 from email import policy as email_policy
 from email.errors import MessageError
+from email.header import decode_header, make_header
 from email.message import EmailMessage
 from email.parser import BytesParser
 from email.utils import parseaddr
@@ -113,11 +115,49 @@ def _named(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9-]", "?", name)[:60] or "?"
 
 
+_CONTROL_SENTENCE = "This draft has a control character the card can't show; send it from Gmail."
+#: Control bytes RAW may not hold: all but tab, LF, and CR immediately before LF.
+_CONTROL_BYTES = re.compile(rb"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]|\r(?!\n)")
+_FROM_SENTENCE = "This draft's From line has a form the card can't show; send it from Gmail."
+_ATOMS = r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:[ \t]+[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*"
+_QUOTED = r'"[\t\x20\x21\x23-\x5b\x5d-\x7e]*"'  # One quoted string: no backslash, ASCII.
+_ENCODED = r"=\?[A-Za-z0-9._-]+\?[QqBb]\?[\x21-\x3e\x40-\x7e]*\?="
+_ENCODED_WORDS = rf"{_ENCODED}(?:[ \t]+{_ENCODED})*"
+
+
 def _plain(text: str) -> str:
     """``text`` when it holds no control character but tab, CR and LF; else refused."""
     if any(unicodedata.category(ch) == "Cc" and ch not in "\t\r\n" for ch in text):
-        raise NotShowable("This draft has a control character the card can't show; send it from Gmail.")
+        raise NotShowable(_CONTROL_SENTENCE)
     return text
+
+
+def _from_form(account: str) -> re.Pattern[str]:
+    """The two From shapes the card can show: the bare address, or a plain name before ``<address>``."""
+    address = rf"(?i:{re.escape(account)})"
+    return re.compile(rf"(?P<bare>{address})|(?P<name>{_ENCODED_WORDS}|{_QUOTED}|{_ATOMS})[ \t]*<{address}>")
+
+
+def _from_line(written: str, account: str) -> str:
+    """The From value as written, unfolded, when it has a shape :func:`_from_form` allows.
+
+    No comment, group, second address, backslash or text after ``>``: the
+    digest binds this exact text, so any change to it makes a new card.
+    """
+    value = re.sub(r"\r?\n(?=[ \t])", "", written)
+    match = _from_form(account).fullmatch(value)
+    if match is None or ("=?" in (match["name"] or "") and not re.fullmatch(_ENCODED_WORDS, match["name"])):
+        raise NotShowable(_FROM_SENTENCE)  # Encoded words mixed with plain atoms included.
+    _plain(_shown_from(value))
+    return value
+
+
+def _shown_from(sender: str) -> str:
+    """The From value as the card shows it: encoded words in the display name decoded."""
+    name, angle, rest = sender.partition("<")
+    if not angle or not re.fullmatch(_ENCODED_WORDS, name.strip()):
+        return sender
+    return f"{make_header(decode_header(name.strip()))} <{rest}"
 
 
 class SendUncertain(TimeoutError):
@@ -182,21 +222,26 @@ def _body(message: EmailMessage) -> str:
 def _parse_raw(raw: Any, account: str) -> dict[str, Any]:
     """Sender, To, Cc, Bcc, subject and body from Google's RAW copy; :class:`NotShowable` otherwise.
 
-    Refused: RAW that does not parse without a defect or has no blank line
-    between headers and body; a header outside :data:`ALLOWED_HEADERS` or a
-    repeated one (named in the sentence); a multipart message or one not
-    ``text/plain``; a ``Content-Type`` parameter other than ``charset``; a
-    transfer encoding or charset that does not decode strictly; a control
-    character other than tab, CR and LF in the sender, subject or body; and a
-    From whose one address is not the signed-in ``account``.
+    Refused: RAW bytes holding a control byte other than tab, LF or CR before
+    LF (checked before anything is parsed or decoded); no blank line between
+    headers and body; RAW that does not parse without a defect; a header
+    outside :data:`ALLOWED_HEADERS` or a repeated one (named in the
+    sentence); a multipart message or one not ``text/plain``; a
+    ``Content-Type`` parameter other than ``charset``; a transfer encoding or
+    charset that does not decode strictly; a control character in the decoded
+    subject or body; and a From line :func:`_from_line` refuses.
 
-    ``sender`` is the From header's decoded value as written (display name,
-    group label, quotes): the card shows it and the digest binds it.
+    ``sender`` is the From value exactly as written (unfolded): the digest
+    binds it, and the card shows it with encoded words decoded.
     """
     if not isinstance(raw, str) or not raw or not account:
         raise NotShowable()
     try:
         data = base64.b64decode(raw + "=" * (-len(raw) % 4), altchars=b"-_", validate=True)
+        if _CONTROL_BYTES.search(data):
+            raise NotShowable(_CONTROL_SENTENCE)
+        # Line ends are LF or CRLF only now, so the first empty line is where
+        # the parser ends the headers.
         if not re.search(rb"\r?\n\r?\n", data):
             raise NotShowable()  # No header/body separator.
         message = BytesParser(policy=_STRICT).parsebytes(data)
@@ -214,8 +259,9 @@ def _parse_raw(raw: Any, account: str) -> dict[str, Any]:
         if (sender is None or len(sender.addresses) != 1
                 or sender.addresses[0].addr_spec.lower() != account.lower()):
             raise NotShowable()  # A Send As alias, or no From: the card shows the account's own mail.
+        written = next(value for name, value in message.raw_items() if name.lower() == "from")
         subject = _header(message, "subject")
-        return {"sender": _plain(str(sender)), "to": _addresses(message, "to"), "cc": _addresses(message, "cc"),
+        return {"sender": _from_line(written, account), "to": _addresses(message, "to"), "cc": _addresses(message, "cc"),
                 "bcc": _addresses(message, "bcc"), "subject": _plain(str(subject) if subject is not None else ""),
                 "body": _plain(_lines(_body(message)))}
     except NotShowable:
@@ -315,9 +361,11 @@ class GoogleSendExecutor:
         if not payload.get("draft_id"):
             return {"type": "expired", "fields": {}}
         # The cards UI's email shape (top-level keys). ``from`` is the From
-        # header as Google holds it, display name and all: the digest binds it.
-        return {"type": "email", "kind": self.kind, "from": payload.get("sender"),
-                **{key: payload.get(key) for key in ("to", "cc", "bcc", "subject", "body")}, "note": CARD_NOTE}
+        # line the digest binds, encoded words decoded. ``editable`` empty:
+        # no Edit (the owner changes the draft in Gmail).
+        return {"type": "email", "kind": self.kind, "from": _shown_from(str(payload.get("sender") or "")),
+                **{key: payload.get(key) for key in ("to", "cc", "bcc", "subject", "body")}, "note": CARD_NOTE,
+                "editable": list(self.editable)}
 
     async def _still_claimed(self, action: dict[str, Any], token: str) -> bool:
         from app.db import agent_actions as store
@@ -383,29 +431,14 @@ class GoogleSendExecutor:
         return {"message_id": message_id, "thread_id": str(sent.get("threadId") or ""), "draft_digest": stored}
 
     async def probe(self, action: dict[str, Any]) -> Literal["sent", "absent", "unknown"]:
-        """Whether an interrupted send went: never ``sent``.
+        """Always ``unknown``: an interrupted Gmail send ends ``unsure`` for the owner to settle.
 
-        * The draft is still in Gmail: ``absent``. Nothing consumed it (Gmail
-          removes a draft it sends), so after a restart the registry may send
-          it: :meth:`execute` re-reads it first, so a changed draft is
-          re-asked, never sent. After a send that timed out the registry does
-          not believe ``absent`` (the send may still complete) and the row
-          ends ``unsure``.
-        * The draft is gone, or anything else: ``unknown``. It was sent or the
-          owner discarded it, and nothing tells which, so the row ends
-          ``unsure`` and the owner settles it. A message in sent mail that
-          looks like it is not evidence.
+        Nothing records whether ``send_message`` left before a restart or a
+        cancellation. A draft still in Gmail does not prove it had not (the
+        request may still be completing), and a gone draft may have been
+        discarded, so neither is read as an answer and nothing is sent again.
         """
-        draft_id = (action.get("payload") or {}).get("draft_id")
-        if not draft_id:
-            return "unknown"
-        try:
-            await snapshot(draft_id)
-            return "absent"
-        except NotShowable:
-            return "absent"  # Still there, changed: execute refuses it with a sentence.
-        except (DraftMissing, gw.GoogleError):
-            return "unknown"
+        return "unknown"
 
 
 def resolve_provider(agent_id: str, kind: str) -> str | None:

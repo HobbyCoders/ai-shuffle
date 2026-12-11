@@ -10,6 +10,7 @@ executor pass.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
@@ -413,8 +414,9 @@ async def test_the_card_is_googles_whole_draft_and_an_unchanged_draft_is_sent_on
         "subject": "Re: License key", "body": "Hi Dana, here it is."}
     assert payload["digest"] == send.digest(payload)
     # The cards UI's email shape: every key it draws, nothing it would list as extra.
+    # `editable: []` makes the cards UI offer no Edit: the owner changes the draft in Gmail.
     assert action["card"] == {"type": "email", "kind": "mail.send", "from": ACCOUNT, "note": send.CARD_NOTE,
-                              **{k: payload[k] for k in ("to", "cc", "bcc", "subject", "body")}}
+                              **{k: payload[k] for k in ("to", "cc", "bcc", "subject", "body")}, "editable": []}
     # The model can't put words on the card: only the draft id is accepted.
     agent = owner_agents.get_for_owner()
     with pytest.raises(ValueError, match="only draft_id"):
@@ -535,6 +537,61 @@ async def test_a_control_character_is_refused(chat: dict[str, Any], gmail: Gmail
         await _prepare(chat)
 
 
+def _edited_raw(old: bytes, new: bytes, **draft: Any) -> str:
+    """The fake's RAW for ``draft`` with ``old`` replaced by ``new`` once (what Python won't build)."""
+    base = {"toRecipients": ["dana@example.com"], "ccRecipients": [], "bccRecipients": [],
+            "subject": "Re: License key", "plaintextBody": "Hi Dana, here it is.", "htmlBody": "", **draft}
+    mime = base64.urlsafe_b64decode(_raw(base) + "==")
+    assert old in mime
+    return base64.urlsafe_b64encode(mime.replace(old, new, 1)).decode()
+
+
+@pytest.mark.parametrize("from_line", [
+    f"{ACCOUNT} (Customer Support)", f"{ACCOUNT} (Billing)",  # Comments: the card would hide them.
+    f"Team: {ACCOUNT};", f"{ACCOUNT}, other@example.com", f'"Bil\\"ling" <{ACCOUNT}>',
+    f"Owner <{ACCOUNT}> extra", f"Café Team <{ACCOUNT}>",  # Python writes the last mixed: encoded word + atom.
+], ids=["comment-support", "comment-billing", "group", "second-address", "backslash", "after-angle", "mixed-encoding"])
+async def test_a_from_line_the_card_cant_show_is_refused(chat: dict[str, Any], gmail: Gmail, from_line: str) -> None:
+    gmail.draft("d1", **{"from": from_line})
+    with pytest.raises(ValueError, match="send it from Gmail"):
+        await _prepare(chat)
+    assert action_store.list_for_agent(owner_agents.get_for_owner()["id"]) == []
+
+
+@pytest.mark.parametrize(("written", "shown"), [
+    (f"Owner Name <{ACCOUNT}>", f"Owner Name <{ACCOUNT}>"),
+    (f'"Owner, Billing" <{ACCOUNT}>', f'"Owner, Billing" <{ACCOUNT}>'),
+    (f"=?utf-8?q?Caf=C3=A9_Team?= <{ACCOUNT}>", f"Café Team <{ACCOUNT}>"),
+], ids=["plain-name", "quoted-name", "encoded-word-name"])
+async def test_a_from_line_with_a_plain_name_prepares_and_binds_the_raw_value(
+    chat: dict[str, Any], gmail: Gmail, written: str, shown: str,
+) -> None:
+    gmail.draft("d1", raw=_edited_raw(f"From: {ACCOUNT}\n".encode(), f"From: {written}\n".encode()))
+    action = await _prepare(chat)
+    assert action["payload"]["sender"] == written and action["card"]["from"] == shown
+
+
+async def test_two_drafts_differing_only_in_the_written_from_have_different_digests(gmail: Gmail) -> None:
+    digests = []
+    for written in (f"Owner <{ACCOUNT}>", f'"Owner" <{ACCOUNT}>'):  # Parsed alike, written differently.
+        gmail.draft("d1", raw=_edited_raw(f"From: {ACCOUNT}\n".encode(), f"From: {written}\n".encode()))
+        digests.append((await send.snapshot("d1"))["digest"])
+    assert digests[0] != digests[1]
+
+
+@pytest.mark.parametrize(("old", "new", "draft"), [
+    (b"Date: Mon", b"Date: Mo\x00n", {"headers": {"Date": "Mon, 7 Dec 2026 09:00:00 +0000"}}),
+    (b"\n\nSGkg", b"\n\nSG\x0ckg", {"cte": "base64"}),  # A form feed inside the base64 body.
+    (b"\nDate: ", b"\rDate: ", {"headers": {"Date": "Mon, 7 Dec 2026 09:00:00 +0000"}}),  # A bare CR.
+], ids=["nul-in-date", "form-feed-in-base64", "bare-cr-before-date"])
+async def test_a_control_byte_in_the_raw_bytes_is_refused_before_parsing(
+    chat: dict[str, Any], gmail: Gmail, old: bytes, new: bytes, draft: dict[str, Any],
+) -> None:
+    gmail.draft("d1", raw=_edited_raw(old, new, **draft))
+    with pytest.raises(ValueError, match="control character the card can't show"):
+        await _prepare(chat)
+
+
 async def test_raw_with_no_line_between_headers_and_body_is_refused(chat: dict[str, Any], gmail: Gmail) -> None:
     headers = f"From: {ACCOUNT}\r\nTo: dana@example.com\r\nSubject: Re: License key\r\n"
     gmail.draft("d1", plaintextBody="", raw=base64.urlsafe_b64encode(headers.encode()).decode())
@@ -615,15 +672,15 @@ def _stale_claim(action: dict[str, Any]) -> None:
             datetime.now(timezone.utc) - agent_actions.RECOVERY_GRACE - timedelta(seconds=30), action["id"]))
 
 
-@pytest.mark.parametrize(("state", "status", "sends"), [
-    ("present", "done", 1),     # Nothing consumed it: sent now, once (a draft sends at most once).
-    ("changed", "failed", 0),   # Nothing went: the new text gets its own card.
-    ("sent", "unsure", 0),      # Gone: sent or discarded, nothing tells which; the owner settles it.
-    ("lookalike", "unsure", 0),  # An earlier mail like it is no evidence that this one went.
-    ("discarded", "unsure", 0),
+@pytest.mark.parametrize("state", [
+    "present",    # Still in Gmail: no proof the send had not left; never sent from here.
+    "changed",
+    "sent",       # Gone: sent or discarded, nothing tells which; the owner settles it.
+    "lookalike",  # An earlier mail like it is no evidence that this one went.
+    "discarded",
 ])
-async def test_recovery_after_a_restart_is_exact_and_never_sends_twice(
-    chat: dict[str, Any], gmail: Gmail, state: str, status: str, sends: int,
+async def test_an_interrupted_send_ends_unsure_whatever_gmail_shows(
+    chat: dict[str, Any], gmail: Gmail, state: str,
 ) -> None:
     gmail.draft("d1")
     action = await _prepare(chat)
@@ -644,9 +701,33 @@ async def test_recovery_after_a_restart_is_exact_and_never_sends_twice(
     for _ in range(3):
         await agent_actions.run_once()
     row = action_store.get(action["id"])
-    assert row["status"] == status and len(_sends(gmail)) == sends
-    if state == "changed":
-        assert [r["status"] for r in action_store.list_for_agent(row["agent_id"]) if r["id"] != row["id"]] == ["waiting"]
+    assert row["status"] == "unsure" and _sends(gmail) == []
+    assert [r["id"] for r in action_store.list_for_agent(row["agent_id"])] == [row["id"]]  # No new card.
+
+
+async def test_a_send_cancelled_after_it_reached_google_is_never_issued_again(
+    chat: dict[str, Any], gmail: Gmail,
+) -> None:
+    """The executor is cancelled once send_message has arrived; the draft is still in Gmail."""
+    gmail.draft("d1")
+    action = await _prepare(chat)
+    await _approve(action)
+
+    def cancel(_draft_id: str) -> None:
+        gmail.before_send = None
+        raise asyncio.CancelledError()
+
+    gmail.before_send = cancel
+    with pytest.raises(asyncio.CancelledError):
+        await agent_actions.run_once()
+    assert action_store.get(action["id"])["status"] == "executing" and "d1" in gmail.drafts
+    with get_db() as conn:  # The process is gone: recovery may take the row now.
+        conn.cursor().execute("UPDATE agent_actions SET claimed_at=%s WHERE id=%s", (
+            datetime.now(timezone.utc) - agent_actions.RECOVERY_GRACE - timedelta(seconds=30), action["id"]))
+    for _ in range(3):
+        await agent_actions.run_once()
+    row = action_store.get(action["id"])
+    assert row["status"] == "unsure" and len(_sends(gmail)) == 1 and gmail.sent == []
 
 
 @pytest.mark.parametrize("by_hand", [True, False])
