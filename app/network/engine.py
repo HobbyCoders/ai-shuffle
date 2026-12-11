@@ -806,7 +806,7 @@ def materialize(
             from app.db.session_locks import lock_handoff_creation, lock_handoff_history
             lock_handoff_creation(cursor, [record_id])
             lock_handoff_history(cursor, record_id)
-            _delete_mirrored_session_runtime(cursor, record_id)
+            _delete_mirrored_session_runtime(cursor, record_id, origin_device_id)
         if coll.name == "connectors":
             # The local delete's own path: its journal data goes too (#1399).
             from app.db.connectors import delete_connector_row
@@ -1248,7 +1248,7 @@ _SESSION_CHILD_COLLECTIONS = frozenset({"session_tags", "session_runtime", "sess
                                         "pending_interactions"})
 
 
-def _delete_mirrored_session_runtime(cursor, session_id: str) -> None:
+def _delete_mirrored_session_runtime(cursor, session_id: str, signer: Optional[str]) -> None:
     """Drop what this worker holds of a chat whose tombstone it applies.
 
     The local delete's table list (``sessions._SESSION_RUNTIME_TABLES``): none
@@ -1256,10 +1256,12 @@ def _delete_mirrored_session_runtime(cursor, session_id: str) -> None:
     to none of it, and a mirror kept the deleted chat's transcript and turn
     prompts. Also when the row never reached this worker but events did.
 
-    ``runs`` and ``session_event_counters`` stay: they hold no text, and
-    deleting them would take R and C, which a tombstone's apply never took. A
-    late event is refused by the chat's tombstone record (#1222), not by its
-    counter.
+    Only for a tombstone its owner signed (or with no owner known here): one a
+    former owner signed after a hand-off still applies as it always did, but
+    leaves the transcript. ``runs`` and ``session_event_counters`` stay: they
+    hold no text, and deleting them would take R and C, which a tombstone's
+    apply never took. A late event is refused by the chat's tombstone record
+    (#1222), not by its counter.
 
     Lock order (app/db/session_locks.py): the caller holds N, X and H; then S
     (the lock the caller's DELETE takes anyway), the rows, and the DELETE.
@@ -1271,8 +1273,12 @@ def _delete_mirrored_session_runtime(cursor, session_id: str) -> None:
     from app.db.sessions import _SESSION_RUNTIME_TABLES, DELETED_CHATS
     if session_id == DELETED_CHATS:
         return  # the reserved id of every deleted chat's receipt (turns rows), not a chat
-    cursor.execute("SELECT id FROM sessions WHERE id = %s FOR UPDATE", (session_id,))
-    cursor.fetchall()
+    cursor.execute("SELECT owner_device_id FROM sessions WHERE id = %s FOR UPDATE", (session_id,))
+    row = cursor.fetchone()
+    if row is not None and row["owner_device_id"] not in (None, signer):
+        logger.info("Chat %s deleted by %s, not its owner %s: its transcript stays",
+                    session_id, signer, row["owner_device_id"])
+        return
     store.delete_mirrored_session_events(cursor, session_id)
     for table in _SESSION_RUNTIME_TABLES:
         if table not in ("runs", "session_event_counters", "session_events"):
@@ -2158,12 +2164,6 @@ def _apply_in_order(cursor, ctx: NetworkContext, env: Envelope, member: Member, 
         store.insert_op(cursor, env.to_dict(), _lane(coll))
         return "lost"
 
-    if env.op == OP_DELETE and _foreign_session_tombstone(cursor, coll, env.record_id, env.origin_device_id):
-        # Keep the chat, its transcript and our sync record; keep the op for
-        # forwarding so the origin's stream has no gap.
-        store.insert_op(cursor, env.to_dict(), _lane(coll))
-        return "lost"
-
     if env.collection == "membership":
         _apply_membership(cursor, ctx, plaintext)
 
@@ -3010,27 +3010,6 @@ def _check_local(cursor, ctx: NetworkContext, coll: policy.Collection, record_id
                                losing_record=redact_secrets(losing), winning_clock=int(known["clock"]),
                                winning_device_id=known["origin_device_id"])
     return row is not None
-
-
-def _foreign_session_tombstone(cursor, coll: policy.Collection, record_id: str, origin_device_id: str) -> bool:
-    """A chat's tombstone signed by a worker that does not own it here.
-
-    A former owner whose scan missed a hand-off can sign one; applying it would
-    erase the new owner's chat and transcript. Only a known owner refuses: with
-    no row (events that arrived before their chat) or a legacy row with no
-    owner, the tombstone applies. A plain read, so no lock is taken before the
-    delete's own C then S; the apply already holds the chat's hand-off lock.
-    """
-    if coll.name != "sessions":
-        return False
-    cursor.execute("SELECT owner_device_id FROM sessions WHERE id = %s", (record_id,))
-    row = cursor.fetchone()
-    owner = row["owner_device_id"] if row else None
-    if owner is None or owner == origin_device_id:
-        return False
-    logger.info("Kept chat %s: its tombstone from %s does not come from its owner %s",
-                record_id, origin_device_id, owner)
-    return True
 
 
 def _keep_attachments_before_delete(cursor, ctx: NetworkContext, coll: policy.Collection, record_id: str,
@@ -4099,8 +4078,6 @@ def apply_snapshot_items(cursor, coll: policy.Collection, items: Sequence[Mappin
                                losing_record={"_deleted": True},
                                winning_clock=int(existing["clock"]) if existing else int(item["clock"]),
                                winning_device_id=existing["origin_device_id"] if existing else ctx.device_id)
-            continue
-        if item["deleted"] and _foreign_session_tombstone(cursor, coll, item["record_id"], item["origin_device_id"]):
             continue
         if item["deleted"]:
             if present is not False:  # see _apply_in_order

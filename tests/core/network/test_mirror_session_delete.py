@@ -171,8 +171,12 @@ def database_row(worker, session_id):
 
 
 @pytest.mark.parametrize("path", ["envelope", "snapshot"])
-def test_a_former_owners_tombstone_keeps_the_new_owners_chat(workers, path):
-    """A hand-off race: the former owner's tombstone reaches the new owner."""
+def test_a_former_owners_tombstone_keeps_the_new_owners_transcript(workers, path):
+    """A hand-off race: the former owner's tombstone reaches the new owner.
+
+    It applies as any winning tombstone always did (the row goes), but it
+    does not come from the chat's owner here, so the transcript stays.
+    """
     a, b = workers("a"), workers("b")
     with a.active():
         engine.create_network("Home")
@@ -191,15 +195,55 @@ def test_a_former_owners_tombstone_keeps_the_new_owners_chat(workers, path):
             engine.apply_snapshot_chunk(chunk)
     else:
         exchange(a, b)
-    row = database_row(b, "moved")
-    assert row is not None and row["owner_device_id"] == b.device_id
-    held = _held(b, "moved")
-    assert held["session_events"] == 2 and held["session_event_counters"] == 1 and held["turns"] == 1, held
-    assert held["event_records"] == 2, held
+    assert database_row(b, "moved") is None
     record = _session_record(b, "moved")
-    assert not record["deleted"], record
+    assert record["deleted"] and record["origin_device_id"] == a.device_id, record
+    held = _held(b, "moved")
+    assert held == {"session_events": 2, "session_event_counters": 1, "turns": 1, "event_records": 2}, held
+
+
+def _losers(worker, record_id):
+    """Losing device -> winning device of each conflict recorded for the record."""
+    return {r["losing_device_id"]: r["winning_device_id"] for r in worker.sql(
+        "SELECT losing_device_id, winning_device_id FROM sync_conflicts WHERE record_id = ?", (record_id,))}
+
+
+def test_a_new_owners_tombstone_reaching_a_mirror_that_still_names_the_old_owner(workers):
+    """A hands the chat to B, B deletes it at once; C hears B's tombstone before A's move.
+
+    C still names A as the owner. The tombstone is accepted on its version
+    alone, so A's older move that arrives later cannot bring the chat back.
+    """
+    a, b, c = workers("a"), workers("b"), workers("c")
+    with a.active():
+        engine.create_network("Home")
+    join(a, b)
+    join(a, c)
+    _new_session(a, "moved", "Moved")
+    converge([a, b, c])
+    _moved_to(a, "moved", b)
+    with a.active():
+        engine.record_after_commit("sessions", "moved")  # the move, signed by A
+        move_clock = _session_record(a, "moved")["clock"]
+    _moved_to(b, "moved", b)  # B accepted the hand-off and saw A's clock
     with b.active():
-        assert not sessions.chat_was_deleted("moved")
+        with get_db() as conn:
+            store.observe_clock(conn.cursor(), move_clock)
+        assert sessions.delete_session("moved")
+        engine.scan_all()
+    assert database_row(c, "moved")["owner_device_id"] == a.device_id
+
+    exchange(b, c)  # B's tombstone first
+    exchange(a, c)  # then A's move
+    assert database_row(c, "moved") is None
+    record = _session_record(c, "moved")
+    assert record["deleted"] and record["origin_device_id"] == b.device_id, record
+    # Nothing refused B's tombstone: only A's versions are recorded as losers to it.
+    assert _losers(c, "moved") == {a.device_id: b.device_id}
+    with c.active():
+        assert sessions.chat_was_deleted("moved")
+    # The accepted cost: C named A, so B's tombstone left the transcript there.
+    assert _held(c, "moved")["session_events"] == 2
 
 
 def test_a_chat_deleted_from_the_mirror_leaves_no_event_records(workers):
@@ -233,6 +277,27 @@ def test_a_chat_deleted_from_the_mirror_leaves_no_event_records(workers):
     assert _own_ops(b) == own_ops
     # The owner keeps its own event versions for the 30-day prune.
     assert _held(a, "gone")["event_records"] == 2
+
+
+def test_a_tombstone_through_sync_clears_events_whose_row_never_arrived(workers):
+    a, b = workers("a"), workers("b")
+    with a.active():
+        engine.create_network("Home")
+    join(a, b)
+    _new_session(a, "early", "Early")
+    converge([a, b])
+    # Its events came, its row did not (yet).
+    b.sql("DELETE FROM sessions WHERE id = 'early'")
+    b.sql("DELETE FROM sync_records WHERE collection = 'sessions' AND record_id = 'early'")
+    assert _held(b, "early")["session_events"] == 2
+    with a.active():
+        assert sessions.delete_session("early")
+        engine.scan_all()
+    converge([a, b])
+    with b.active():
+        assert sessions.chat_was_deleted("early")
+    assert _held(b, "early")["session_events"] == 0
+    assert _held(b, "early")["event_records"] == 0
 
 
 def test_a_tombstone_for_the_receipt_id_keeps_the_receipts(workers):
