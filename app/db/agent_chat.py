@@ -47,7 +47,6 @@ RETENTION = timedelta(days=30)
 #: up (:func:`expire`), and :func:`queue_posts` looks no further back, so a
 #: connector that was stopped for days sends no backlog when it starts.
 STALE_AFTER = timedelta(days=1)
-COMMAND_PREFIX = "agent-chat:"
 _SETTLED = ("completed", "aborted", "parked")
 _PROGRESS = "progress"  # agent_posts.kind of a task's progress line.
 
@@ -209,18 +208,12 @@ def release_message(connector_id: str, platform_chat_id: str, message_id: str) -
         )
 
 
-def command_id(connector_id: str, platform_chat_id: str, message_id: str) -> str:
-    """The ``command_id`` of the turn one inbound message starts: the same on every try."""
-    return f"{COMMAND_PREFIX}{connector_id}:{platform_chat_id}:{message_id}"
-
-
 def set_command(connector_id: str, platform_chat_id: str, message_id: str,
-                submitting: bool = True) -> None:
+                value: str | None) -> None:
     """Record, before the turn is submitted, the command id it will carry.
 
-    ``submitting=False`` clears it again when no turn was made (refused).
+    ``None`` clears it again when no turn was made (refused).
     """
-    value = command_id(connector_id, platform_chat_id, message_id) if submitting else None
     with get_db() as conn:
         conn.cursor().execute(
             "UPDATE agent_chat_inbound SET command_id=%s WHERE connector_id=%s "

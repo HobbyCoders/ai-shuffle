@@ -470,7 +470,7 @@ async def test_a_turn_submitted_but_not_recorded_still_answers_the_chat(
     await send(question)
     monkeypatch.setattr(store, "set_turn", recorded)  # Started again.
     [turn] = chat_turns(agent["conversation_session_id"])
-    assert turn["command_id"] == store.command_id(CID, OWNER_ID, question.platform_message_id)
+    assert turn["command_id"] == agent_chat.command_id(CID, OWNER_ID, question.platform_message_id)
     await send(question)  # Telegram's repeat of it is still one turn.
     assert len(chat_turns(agent["conversation_session_id"])) == 1
     finish(turn, "Nothing new.")

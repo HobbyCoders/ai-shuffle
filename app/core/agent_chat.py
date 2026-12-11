@@ -345,7 +345,8 @@ async def _owner_message(instance: Any, link: dict[str, Any], agent: dict[str, A
     try:
         # The turn's command id is recorded on the claim first, so a pass can
         # find the turn even if this stops between submitting and recording it.
-        await run_sync(store.set_command, message.connector_id, chat, message_id)
+        await run_sync(store.set_command, message.connector_id, chat, message_id,
+                       command_id(message.connector_id, chat, message_id))
         turn_id = await _submit(agent, message)
     except Exception:  # noqa: BLE001 - the claim is released, so a repeat can try again
         logger.warning("Agent chat could not start a turn", exc_info=True)
@@ -354,7 +355,7 @@ async def _owner_message(instance: Any, link: dict[str, Any], agent: dict[str, A
         return
     if not turn_id:
         # No turn will ever carry the id: nothing for a pass to look for.
-        await run_sync(store.set_command, message.connector_id, chat, message_id, False)
+        await run_sync(store.set_command, message.connector_id, chat, message_id, None)
         await _say(instance, chat, REFUSED)
         return
     await run_sync(store.set_turn, message.connector_id, chat, message_id, turn_id)
@@ -381,6 +382,11 @@ async def _command_reply(link: dict[str, Any], agent: dict[str, Any], message: A
     return None
 
 
+def command_id(connector_id: str, platform_chat_id: str, message_id: str) -> str:
+    """The ``command_id`` of the turn one inbound message starts: the same on every try."""
+    return f"agent-chat:{connector_id}:{platform_chat_id}:{message_id}"
+
+
 async def _submit(agent: dict[str, Any], message: Any) -> str | None:
     """Enqueue the owner's message as a turn in the agent's conversation."""
     from app.core import owner_agent, turn_manager
@@ -400,8 +406,8 @@ async def _submit(agent: dict[str, Any], message: Any) -> str | None:
         profile_id=(session or {}).get("profile_id") or agent.get("profile_id"),
         # Not the authenticated owner in the app: the chat ceiling.
         overrides={CALLER_KEY: CALLER_UNKNOWN},
-        command_id=store.command_id(message.connector_id, str(message.platform_chat_id),
-                                    str(message.platform_message_id)),
+        command_id=command_id(message.connector_id, str(message.platform_chat_id),
+                              str(message.platform_message_id)),
         payload={
             "connector_sender": {
                 "connector_id": message.connector_id,
