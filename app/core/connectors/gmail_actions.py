@@ -566,6 +566,82 @@ def build_app_message(
     return msg.as_bytes()
 
 
+class UnansweredSend(Exception):
+    """The connection closed after a request went out and before Gmail answered.
+
+    Not an ``OSError`` or ``HTTPException``, so httplib2's retry loop lets it
+    through instead of sending the request again.
+    """
+
+
+_NO_REPLAY_HTTP: Optional[type] = None
+
+
+def _no_replay_http_class() -> type:
+    """An ``httplib2.Http`` that never sends a request again after one went unanswered.
+
+    httplib2 resends a request whose connection closed before the response
+    (``BadStatusLine``/``RemoteDisconnected`` on the first try), POST included
+    and regardless of ``RETRIES`` or googleapiclient's ``num_retries``: for a
+    send that is a second email. Its connections refuse a new request while
+    the last one has no response, so the resend raises :class:`UnansweredSend`
+    instead. A request after a complete response (google-auth's retry after a
+    401 token refresh) still goes, because Gmail answered the first.
+    """
+    global _NO_REPLAY_HTTP
+    if _NO_REPLAY_HTTP is not None:
+        return _NO_REPLAY_HTTP
+    import urllib.parse
+
+    import httplib2
+
+    def once(base: type) -> type:
+        class _Once(base):  # type: ignore[misc, valid-type]
+            _unanswered = False
+
+            def request(self, *args: Any, **kwargs: Any) -> Any:
+                if self._unanswered:
+                    raise UnansweredSend("The connection to Gmail closed before it answered.")
+                self._unanswered = True
+                return super().request(*args, **kwargs)
+
+            def getresponse(self, *args: Any, **kwargs: Any) -> Any:
+                response = super().getresponse(*args, **kwargs)
+                self._unanswered = False
+                return response
+        return _Once
+
+    class _NoReplayHttp(httplib2.Http):
+        def request(self, uri: str, method: str = "GET", body: Any = None, headers: Any = None,
+                    redirections: int = httplib2.DEFAULT_MAX_REDIRECTS, connection_type: Any = None) -> Any:
+            if connection_type is None:
+                connection_type = once(httplib2.SCHEME_TO_CONNECTION[urllib.parse.urlsplit(uri).scheme.lower()])
+            return super().request(uri, method, body, headers, redirections, connection_type)
+
+    _NO_REPLAY_HTTP = _NoReplayHttp
+    return _NoReplayHttp
+
+
+def _no_replay_transport(conn: Any) -> Any:
+    """A fresh authorized transport for one approved send, or None without credentials.
+
+    Only the approved send uses it; every other call keeps the service's own
+    transport. It shares the connected credentials (as ``build_thread_client``
+    does), follows no redirects and never resends an unanswered request.
+    """
+    credentials = getattr(conn, "_credentials", None)
+    if credentials is None:
+        return None
+    import socket
+
+    import google_auth_httplib2
+    from googleapiclient.http import DEFAULT_HTTP_TIMEOUT_SEC
+
+    inner = _no_replay_http_class()(timeout=socket.getdefaulttimeout() or DEFAULT_HTTP_TIMEOUT_SEC)
+    inner.follow_redirects = False
+    return google_auth_httplib2.AuthorizedHttp(credentials, http=inner)
+
+
 def _send_date() -> str:
     """Now, as the Date header the SMTP policy writes back unchanged."""
     return format_datetime(datetime.now(timezone.utc).replace(microsecond=0))
@@ -650,8 +726,13 @@ async def _app_send(conn, params, ctx):
     except (ValueError, TypeError) as exc:
         return _app_err("not_sent", f"The stored email could not be written as a message ({exc}).")
     send_body["raw"] = base64.urlsafe_b64encode(raw).decode("ascii")
+    transport = _no_replay_transport(conn)
+    if transport is None:
+        return _app_err("retry", "Gmail connector is not connected.")
+    request = conn._service.users().messages().send(userId="me", body=send_body)
     try:
-        result = await _call(conn._service.users().messages().send(userId="me", body=send_body))
+        # One POST at most: an unanswered send surfaces as "unknown", never a resend.
+        result = await asyncio.to_thread(request.execute, http=transport, num_retries=0)
     except Exception as exc:  # noqa: BLE001 - classified for the caller
         return _write_failure(exc, "email")
     return _ok(message_id=result.get("id"), thread_id=result.get("threadId"), rfc822_message_id=message_id)

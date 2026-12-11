@@ -13,6 +13,8 @@ from __future__ import annotations
 import base64
 import email
 import re
+import socket
+import threading
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from email import policy
@@ -23,6 +25,7 @@ from unittest.mock import AsyncMock
 
 import httplib2
 import pytest
+from google.oauth2.credentials import Credentials
 from googleapiclient.errors import HttpError
 from pytest import MonkeyPatch
 
@@ -75,10 +78,13 @@ def sent_copy(mid: str, *, subject: str = "Your license key", body: str = "Hi Da
 
 
 class _Call:
-    def __init__(self, fn: Any) -> None:
+    def __init__(self, fn: Any, transports: list[Any] | None = None) -> None:
         self._fn = fn
+        self._transports = transports
 
-    def execute(self) -> Any:
+    def execute(self, http: Any = None, num_retries: int = 0) -> Any:
+        if self._transports is not None:
+            self._transports.append(http)  # Which transport the send went out on.
         return self._fn()
 
 
@@ -97,6 +103,7 @@ class FakeGmail:
         self.date = ""  # The Date header the app's sends carry (pinned by the fixture).
         self.address = MAILBOX  # The mailbox the connection signs in as.
         self.ignore_msgid_query = False  # True: a Message-ID search answers with whatever is in Sent.
+        self.send_transports: list[Any] = []
 
     def users(self) -> FakeGmail:
         return self
@@ -135,7 +142,7 @@ class FakeGmail:
                                "payload": {"mimeType": "text/plain", "headers": headers,
                                            "body": {"data": b64(text)}}}
             return {"id": mid, "threadId": body.get("threadId", f"thr-{mid}"), "labelIds": ["SENT"]}
-        return _Call(run)
+        return _Call(run, self.send_transports)
 
     def trash(self, userId: str, id: str) -> _Call:
         def run() -> dict[str, Any]:
@@ -182,6 +189,7 @@ def gmail(monkeypatch: MonkeyPatch) -> Iterator[tuple[GmailConnector, FakeGmail]
                           config={"client_id": "cid", "client_secret": "s", "refresh_token": "r"},
                           on_incoming_message=AsyncMock(), on_permission_response=AsyncMock())
     conn._service = service
+    conn._credentials = Credentials(token="test-token")
     conn._email_address = MAILBOX
     conn._status = ConnectorStatus.CONNECTED
     database.create_connector(CID, "gmail", "Support inbox", {}, [], is_active=True)
@@ -269,6 +277,7 @@ async def test_an_approved_send_sends_exactly_the_stored_mime_once(agent: dict[s
     assert len(service.sent) == 1
     assert service.raw() == _expected_send(action["id"], service.date)
     assert "threadId" not in service.sent[0]
+    assert isinstance(service.send_transports[0].http, gmail_actions._no_replay_http_class())
     row = _row(action)
     assert row["status"] == "done" and row["attempts"] == 1
     assert row["result"] == {"message_id": "sent-1", "thread_id": "thr-sent-1",
@@ -690,7 +699,7 @@ async def test_probe_without_a_usable_connector_is_unsure(agent: dict[str, Any],
     assert len(service.sent) == 1
 
 
-@pytest.mark.parametrize("stop", ["reply_read_failed", "helper_unknown", "service_gone"])
+@pytest.mark.parametrize("stop", ["reply_read_failed", "helper_unknown", "service_gone", "no_credentials"])
 async def test_a_path_that_stopped_before_the_send_keeps_it_approved_and_sends_once_later(
     agent: dict[str, Any], gmail: Any, monkeypatch: MonkeyPatch, stop: str,
 ) -> None:
@@ -706,13 +715,18 @@ async def test_a_path_that_stopped_before_the_send_keeps_it_approved_and_sends_o
         async def old_runtime(action_id: str, params: Any, context: Any = None) -> Any:
             return {"success": False, "error": f"Unknown action: {action_id}"}
         monkeypatch.setattr(conn, "execute_action", old_runtime)
-    else:
+    elif stop == "service_gone":
         monkeypatch.setattr(conn, "_service", None)
+    else:
+        credentials = conn._credentials
+        monkeypatch.setattr(conn, "_credentials", None)  # No transport can be built for the send.
     await agent_actions.run_once()
     row = _row(action)
     assert row["status"] == "approved" and row["attempts"] == 0 and service.sent == []
     monkeypatch.setattr(conn, "execute_action", real)
     monkeypatch.setattr(conn, "_service", service)
+    if stop == "no_credentials":
+        monkeypatch.setattr(conn, "_credentials", credentials)
     await agent_actions.run_once()
     await agent_actions.run_once()
     assert _row(action)["status"] == "done" and len(service.sent) == 1
@@ -888,6 +902,109 @@ async def test_no_model_path_reaches_the_app_helpers(agent: dict[str, Any], gmai
         answer = await invoke({"action": action_id, "params": params})
         assert "Unknown action" in re.sub(r"\s+", " ", str(answer))
     assert service.sent == [] and service.trashed == []
+
+
+# ---------------------------------------------------------------------------
+# The transport under the send
+# ---------------------------------------------------------------------------
+
+
+class HangsUpAfterThePost:
+    """A local server that reads each request in full, then closes without answering."""
+
+    def __init__(self, answer: bool = False) -> None:
+        self.answer = answer  # True: answer 200 (and close) like a server that took the request.
+        self.posts = 0
+        self._sock = socket.socket()
+        self._sock.bind(("127.0.0.1", 0))
+        self._sock.listen(8)
+        self._sock.settimeout(0.2)
+        self.url = f"http://127.0.0.1:{self._sock.getsockname()[1]}"
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        while not self._stop.is_set():
+            try:
+                client, _ = self._sock.accept()
+            except OSError:
+                continue
+            with client:
+                client.settimeout(5)
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    chunk = client.recv(65536)
+                    if not chunk:
+                        break
+                    data += chunk
+                head, _, body = data.partition(b"\r\n\r\n")
+                length = int(re.search(rb"(?i)content-length:\s*(\d+)", head).group(1)) if b"ength" in head else 0
+                while len(body) < length:
+                    chunk = client.recv(65536)
+                    if not chunk:
+                        break
+                    body += chunk
+                if head.startswith(b"POST"):
+                    self.posts += 1  # Gmail took it; the answer never comes back.
+                if self.answer:
+                    client.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+
+    def close(self) -> None:
+        self._stop.set()
+        self._thread.join(2)
+        self._sock.close()
+
+
+@pytest.fixture
+def hangs_up() -> Iterator[HangsUpAfterThePost]:
+    server = HangsUpAfterThePost()
+    yield server
+    server.close()
+
+
+def test_httplib2_itself_posts_twice_when_the_connection_closes_unanswered(hangs_up: HangsUpAfterThePost) -> None:
+    # The hazard, pinned: httplib2 (0.32) resends a request whose connection
+    # closed before the response, POST included, whatever num_retries says.
+    with pytest.raises(Exception):  # noqa: B017 - the library's own disconnect error
+        httplib2.Http(timeout=5).request(hangs_up.url + "/send", "POST", body=b"x")
+    assert hangs_up.posts == 2
+
+
+def test_the_no_replay_transport_still_makes_a_new_request_after_an_answer() -> None:
+    # google-auth retries once after a 401 token refresh: Gmail answered, so that goes.
+    server = HangsUpAfterThePost(answer=True)
+    try:
+        http = gmail_actions._no_replay_http_class()(timeout=5)
+        for _ in range(2):
+            response, content = http.request(server.url + "/send", "POST", body=b"x")
+            assert response.status == 200 and content == b"{}"
+        assert server.posts == 2
+    finally:
+        server.close()
+
+
+async def test_the_approved_send_is_posted_once_when_gmail_hangs_up_unanswered(
+    hangs_up: HangsUpAfterThePost,
+) -> None:
+    # The real googleapiclient Gmail service, pointed at the local server.
+    from googleapiclient.discovery import build
+
+    creds = Credentials(token="test-token")
+    conn = GmailConnector(connector_id=CID, connector_type="gmail",
+                          config={"client_id": "cid", "client_secret": "s", "refresh_token": "r"},
+                          on_incoming_message=AsyncMock(), on_permission_response=AsyncMock())
+    conn._credentials = creds
+    conn._service = build("gmail", "v1", credentials=creds, static_discovery=True,
+                          client_options={"api_endpoint": hangs_up.url})
+    conn._email_address = MAILBOX
+    params = {"from": MAILBOX, "to": ["dana@example.com"], "cc": [], "bcc": [], "subject": "Hi",
+              "body": "Hello", "message_id_header": "<aishuffle-transport-1@example.com>"}
+    result = await conn.execute_action("app.send", params, context={gmail_actions.APP_CONTEXT_KEY: "transport-1"})
+    assert hangs_up.posts == 1
+    assert result["success"] is False and result["outcome"] == "unknown"
+    with pytest.raises(action_executors.MayStillComplete):
+        action_executors._settle(result, "sent")
 
 
 def test_register_all_registers_the_mail_kinds(monkeypatch: MonkeyPatch) -> None:
