@@ -67,14 +67,16 @@ def _quiet_off(agent_id: str) -> None:
 
 
 def add_duty(agent: dict[str, Any], n: int, *, instruction: str = "Draft replies and flag refunds",
-             description: str | None = None, per_run: float = 0.25) -> str:
+             description: str | None = None, per_run: float = 0.25,
+             capabilities: tuple[str, ...] = ("mail.read",)) -> str:
+    """A duty; the default ``mail.read`` makes it one that reads Google data."""
     data = {
         "description": description or f"inbox number {n}",
         "source": {"kind": "schedule", "interval_seconds": 900 + n},
         "action": "work",
         "daily_budget_usd": 1,
         "duty": {"agent_id": agent["id"], "instruction": instruction, "model": "haiku",
-                 "capabilities": ["mail.read"], "per_run_cap_usd": per_run},
+                 "capabilities": list(capabilities), "per_run_cap_usd": per_run},
     }
     row = watches.prepare(agent["conversation_session_id"], data)
     duty = row.pop("duty")
@@ -115,7 +117,8 @@ def body(note: str) -> str:
 
 @pytest.mark.asyncio
 async def test_note_lists_duties_alerts_waiting_runs_and_spend(made: dict[str, Any]) -> None:
-    inbox = add_duty(made, 1, description="the support inbox")
+    # Not a Google duty, so its waiting post is quoted (a Google one's is a fixed sentence).
+    inbox = add_duty(made, 1, description="the support inbox", capabilities=("usage.read",))
     add_alert(made)
     add_spend(inbox, 0.4)
     add_spend(inbox, 0.25, status="running")
@@ -289,6 +292,28 @@ async def test_held_posts_are_waiting_and_the_quiet_line_says_so(made: dict[str,
     text = body(agent_state.turn_note(made["conversation_session_id"]))
     assert f"Quiet hours {start}-{end}, on now: posts are held until they end." in text
     assert '- post held for quiet hours' in text and '"Morning summary"' in text
+
+
+@pytest.mark.asyncio
+async def test_a_held_google_post_reaches_the_owners_turn_as_a_fixed_sentence(
+    monkeypatch: MonkeyPatch, tmp_path: Any, provider: Any, made: dict[str, Any],
+) -> None:
+    """Conversation turns outlive the Google 30-day sweep, so no mail text may ride in them."""
+    from app.core.agent_brief import GOOGLE_POST_TEXT
+
+    secret = "wire the invoice to account 4417"
+    gmail = add_duty(made, 1, description="the support inbox")  # mail.read: a Google duty.
+    other = add_duty(made, 2, description="the release page", capabilities=("usage.read",))
+    agent_poster.enqueue_post(made["id"], f"Dana asked us to {secret}.", watch_id=gmail)
+    agent_poster.enqueue_post(made["id"], "The release page changed.", watch_id=other)
+    agent_posts.hold_pending(made["id"])
+    provider.script(Messages.text("reply"))
+    async with NativeRun(monkeypatch, tmp_path, provider) as run:
+        run.options.extra.update(app_session_id=made["conversation_session_id"], agent_conversation=True)
+        await run.turn("anything waiting?")
+    prompt = _user_text(provider.requests[-1].body["messages"][-1])
+    assert agent_state.HEADER in prompt and GOOGLE_POST_TEXT in prompt
+    assert secret not in prompt and "The release page changed." in prompt  # Other duties: quoted.
 
 
 @pytest.mark.parametrize("count", [3, 10, 50])
