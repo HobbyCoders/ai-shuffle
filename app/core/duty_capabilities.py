@@ -23,6 +23,8 @@ WORDS: dict[str, str] = {
     "usage.read": "check usage",
     "mail.read": "read mail",
     "mail.draft": "write drafts",
+    "calendar.read": "read your calendar",
+    "drive.read": "read your Google Drive",
 }
 
 # The names, in the ceiling's order.

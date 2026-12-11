@@ -1,0 +1,429 @@
+"""The owner's Google Workspace grant: sign-in, storage, access tokens, sign-out.
+
+One synced settings row, :data:`SETTING`, holds ``{client_id, refresh_token,
+email, scopes, granted_at, granted_on_device}``. ``refresh_token`` is only
+ever stored as an ``enc:`` envelope under this worker's data key, and sync
+re-encrypts it for each worker (``app.network.policy._setting_secrets``).
+The row is written at sign-in and deleted at sign-out, never on a refresh, so
+workers never race to rewrite it.
+
+The client secret is not copied here. It stays in the connector's Google app
+setting (``connector_google_oauth``, entered under Settings > Plugins), and
+is read from there, in memory, for each token request. A grant whose client id
+no longer matches that setting needs a new sign-in.
+
+Access tokens live only in this process's memory, keyed by a digest of the
+refresh token, on the worker that uses them. Nothing here logs, returns or
+raises a token, a code, a client secret or a provider response body.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import time
+import weakref
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any
+from urllib.parse import urlsplit
+
+import httpx
+
+from app.core.google_workspace import GoogleError, GoogleNeedsSignIn
+
+logger = logging.getLogger(__name__)
+
+SETTING = "google_workspace_grant"
+CALLBACK = "/api/v1/google/callback"
+
+AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+TOKEN_URL = "https://oauth2.googleapis.com/token"
+REVOKE_URL = "https://oauth2.googleapis.com/revoke"
+USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo"
+
+HTTP_TIMEOUT = 30
+# Refresh an access token this many seconds before Google says it expires.
+REFRESH_MARGIN = 120
+
+_G = "https://www.googleapis.com/auth/"
+
+#: The scopes each capability needs, from Google's per-tool reference
+#: (developers.google.com/workspace/*/reference/mcp, read 2026-12-11).
+CAPABILITY_SCOPES: dict[str, tuple[str, ...]] = {
+    "mail.read": (_G + "gmail.readonly",),
+    "mail.draft": (_G + "gmail.compose",),
+    # Every pinned Calendar read tool accepts calendar.readonly.
+    "calendar.read": (_G + "calendar.readonly",),
+    "drive.read": (_G + "drive.readonly",),
+}
+
+#: What the sign-in asks for: the least that covers the allowed tools.
+#: Google's Gmail MCP guide also lists gmail.modify (labels, trash, spam) and
+#: gmail.settings.basic (filters); no allowed tool needs either, so neither
+#: is requested. gmail.compose covers drafts and sending a draft (the app's own
+#: send, a later slice). ``openid email`` names the account.
+REQUESTED_SCOPES: tuple[str, ...] = (
+    "openid", "email", *(scope for needed in CAPABILITY_SCOPES.values() for scope in needed),
+)
+
+# Status sentences the agent can repeat when this worker cannot use the grant.
+_PROBLEMS = {
+    "no_client": ("You are signed in to Google, but this worker has no Google sign-in client to renew it "
+                  "with: enter the client in Settings > Plugins > Google app on this worker."),
+    "client_changed": ("You are signed in to Google with a sign-in client that is no longer the one saved "
+                       "in Settings > Plugins > Google app, so sign in to Google again."),
+    "unreadable": ("The saved Google sign-in cannot be read on this worker, so sign in to Google again."),
+}
+
+
+@dataclass(frozen=True)
+class Grant:
+    """A stored grant, decrypted in memory. Internal only."""
+
+    client_id: str
+    refresh_token: str = field(repr=False)
+    email: str = ""
+    scopes: tuple[str, ...] = ()
+    granted_at: str = ""
+    granted_on_device: str = ""
+
+
+# ─── fake endpoints for the dev loop ──────────────────────────────────────────
+
+
+def dev_base() -> str | None:
+    """A fake Google origin for a disposable dev instance, or ``None``.
+
+    Only on the dev loop's own throwaway data (``disposable_preview_data``),
+    and only ``http://127.0.0.1:<port>`` written to ``fake-google-url`` next to
+    the launcher's marker: a real install never reads it, and a real grant is
+    never sent anywhere but Google.
+    """
+    try:
+        from app.preview_run import disposable_preview_data
+
+        if not disposable_preview_data():
+            return None
+        from app.core.config import settings
+
+        raw = (settings.effective_data_dir.resolve().parent / "fake-google-url").read_text().strip()
+    except (OSError, ValueError, ImportError):
+        return None
+    parts = urlsplit(raw)
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+    if (parts.scheme == "http" and parts.hostname == "127.0.0.1" and port
+            and not parts.username and not parts.password and parts.path in ("", "/")
+            and not parts.query and not parts.fragment):
+        return f"http://127.0.0.1:{port}"
+    return None
+
+
+def endpoints() -> dict[str, str]:
+    base = dev_base()
+    if base:
+        return {"authorize": base + "/o/oauth2/v2/auth", "token": base + "/token",
+                "revoke": base + "/revoke", "userinfo": base + "/v1/userinfo"}
+    return {"authorize": AUTHORIZE_URL, "token": TOKEN_URL, "revoke": REVOKE_URL, "userinfo": USERINFO_URL}
+
+
+def http_client() -> httpx.AsyncClient:
+    """The one HTTP client factory for Google (tests replace it)."""
+    return httpx.AsyncClient(timeout=HTTP_TIMEOUT, follow_redirects=False)
+
+
+def _oauth_config():
+    from app.core.plugin_oauth import OAuthConfig
+
+    ends = endpoints()
+    return OAuthConfig(plugin_id="", service="google-workspace", service_url="",
+                       authorize_url=ends["authorize"], token_url=ends["token"],
+                       scopes=REQUESTED_SCOPES, revoke_url=ends["revoke"])
+
+
+# ─── storage ──────────────────────────────────────────────────────────────────
+
+
+def _raw() -> dict[str, Any] | None:
+    from app.db import database
+
+    value = database.get_system_setting(SETTING)
+    if not value:
+        return None
+    try:
+        data = json.loads(value)
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def load() -> Grant | None:
+    """The stored grant, or ``None`` when signed out. Raises
+    :class:`GoogleNeedsSignIn` (``unreadable``) for a row this worker cannot
+    decrypt or parse."""
+    from app.core import encryption
+
+    data = _raw()
+    if data is None:
+        return None
+    sealed = data.get("refresh_token")
+    try:
+        if not isinstance(sealed, str) or not encryption.is_encrypted(sealed):
+            raise ValueError("refresh token is not sealed")
+        token = encryption.decrypt_value(sealed)
+    except (RuntimeError, ValueError, TypeError):
+        raise GoogleNeedsSignIn("unreadable") from None
+    scopes = data.get("scopes")
+    return Grant(
+        client_id=str(data.get("client_id") or ""), refresh_token=token,
+        email=str(data.get("email") or ""),
+        scopes=tuple(s for s in scopes if isinstance(s, str)) if isinstance(scopes, list) else (),
+        granted_at=str(data.get("granted_at") or ""),
+        granted_on_device=str(data.get("granted_on_device") or ""))
+
+
+def save(grant: Grant) -> None:
+    """Write the row (sign-in only). The refresh token is sealed first."""
+    from app.core import encryption
+    from app.db import database
+
+    value = {"client_id": grant.client_id, "refresh_token": encryption.encrypt_value(grant.refresh_token),
+             "email": grant.email, "scopes": list(grant.scopes), "granted_at": grant.granted_at,
+             "granted_on_device": grant.granted_on_device}
+    database.set_system_setting(SETTING, json.dumps(value, separators=(",", ":")))
+
+
+def delete() -> bool:
+    from app.db import database
+
+    return database.delete_system_setting(SETTING)
+
+
+def _client_config() -> dict[str, str]:
+    """The connector's Google client, decrypted in memory. ``{}`` when the
+    credential store is locked."""
+    from app.api.connector_oauth import app_config
+
+    try:
+        return app_config()
+    except (RuntimeError, ValueError):
+        return {}
+
+
+def _client(grant: Grant):
+    """The OAuth client this grant was issued to, with its secret from the
+    connector's Google app setting. Raises :class:`GoogleNeedsSignIn`."""
+    from app.core.plugin_oauth import OAuthClient
+
+    config = _client_config()
+    if not config.get("client_id") or not config.get("client_secret"):
+        raise GoogleNeedsSignIn("no_client")
+    if config["client_id"] != grant.client_id:
+        raise GoogleNeedsSignIn("client_changed")
+    return OAuthClient(config["client_id"], config["client_secret"])
+
+
+def capabilities_for(scopes: tuple[str, ...] | list[str]) -> list[str]:
+    granted = set(scopes)
+    return [name for name, needed in CAPABILITY_SCOPES.items() if granted.issuperset(needed)]
+
+
+def status() -> dict[str, Any]:
+    """Signed in or not, as whom, with which scopes and capabilities, and, when
+    this worker cannot use the grant, why, in one sentence. Never a secret."""
+    config = _client_config()
+    configured = bool(config.get("client_id") and config.get("client_secret"))
+    try:
+        grant = load()
+    except GoogleNeedsSignIn:
+        data = _raw() or {}
+        return {"signed_in": True, "usable": False, "problem": "unreadable", "message": _PROBLEMS["unreadable"],
+                "email": str(data.get("email") or ""), "scopes": [], "capabilities": [],
+                "client_configured": configured}
+    if grant is None:
+        return {"signed_in": False, "usable": False, "email": "", "scopes": [], "capabilities": [],
+                "client_configured": configured,
+                "message": "You are not signed in to Google." if configured else
+                ("You are not signed in to Google, and no Google sign-in client is entered yet "
+                 "(Settings > Plugins > Google app).")}
+    problem = None
+    if not configured:
+        problem = "no_client"
+    elif config["client_id"] != grant.client_id:
+        problem = "client_changed"
+    capabilities = capabilities_for(grant.scopes)
+    missing = [name for name in CAPABILITY_SCOPES if name not in capabilities]
+    result: dict[str, Any] = {
+        "signed_in": True, "usable": problem is None, "email": grant.email, "scopes": list(grant.scopes),
+        "capabilities": capabilities, "missing_capabilities": missing, "granted_at": grant.granted_at,
+        "granted_on_device": grant.granted_on_device, "client_configured": configured,
+    }
+    if problem:
+        result["problem"], result["message"] = problem, _PROBLEMS[problem]
+    else:
+        result["message"] = f"Signed in to Google as {grant.email or 'an unnamed account'}."
+    return result
+
+
+def fingerprint(state: dict[str, Any] | None = None) -> str:
+    """A digest naming one sign-in (not a secret): changes with a new grant."""
+    state = state if state is not None else status()
+    material = json.dumps([state.get("email"), state.get("granted_at"), sorted(state.get("scopes") or [])])
+    return hashlib.sha256(material.encode()).hexdigest()[:16]
+
+
+# ─── access tokens (memory only) ──────────────────────────────────────────────
+
+# digest(refresh token) -> (access token, expires at, epoch seconds)
+_tokens: dict[str, tuple[str, float]] = {}
+_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = weakref.WeakKeyDictionary()
+
+
+def _lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _locks.get(loop)
+    if lock is None:
+        lock = _locks[loop] = asyncio.Lock()
+    return lock
+
+
+def _digest(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def forget_tokens() -> None:
+    _tokens.clear()
+
+
+def _map_oauth_error(exc: Exception) -> GoogleError:
+    reason = getattr(exc, "reason", "")
+    if reason in ("refused", "needs_sign_in"):
+        return GoogleNeedsSignIn("refused")
+    return GoogleError("unavailable" if reason == "unavailable" else "bad_response")
+
+
+async def access_token(*, stale: str | None = None) -> str:
+    """A current access token for the stored grant.
+
+    ``stale``: a token Google just refused (401). A new one is fetched unless
+    another caller already replaced it, so concurrent 401s refresh once.
+    Raises :class:`GoogleNeedsSignIn` or :class:`GoogleError`.
+    """
+    from app.core import plugin_oauth
+    from app.db.async_database import run_sync
+
+    grant = await run_sync(load)
+    if grant is None:
+        raise GoogleNeedsSignIn()
+    key = _digest(grant.refresh_token)
+    async with _lock():
+        cached = _tokens.get(key)
+        if cached and (stale is None or cached[0] != stale) and cached[1] - REFRESH_MARGIN > time.time():
+            return cached[0]
+        client = await run_sync(_client, grant)
+        previous = plugin_oauth.TokenSet(access_token="-", refresh_token=grant.refresh_token,
+                                         scopes=grant.scopes)
+        try:
+            async with http_client() as http:
+                tokens = await plugin_oauth.refresh_tokens(_oauth_config(), client, previous, http=http)
+        except plugin_oauth.PluginOAuthError as exc:
+            if exc.reason in ("refused", "needs_sign_in"):
+                _tokens.pop(key, None)
+            raise _map_oauth_error(exc) from None
+        expires = tokens.expires_at if tokens.expires_at is not None else time.time() + 3000
+        # One grant per install: drop tokens of an older sign-in.
+        _tokens.clear()
+        _tokens[key] = (tokens.access_token, expires)
+        return tokens.access_token
+
+
+# ─── sign-in and sign-out ─────────────────────────────────────────────────────
+
+
+def start(redirect_uri: str):
+    """Build Google's authorize request for the connector's client. Returns a
+    ``plugin_oauth.AuthorizationRequest`` (state and PKCE verifier stay on
+    this worker). Raises :class:`GoogleNeedsSignIn` (``no_client``) or
+    ``plugin_oauth.PluginOAuthError`` (``invalid_redirect``/``invalid_client``)."""
+    from app.core import plugin_oauth
+
+    config = _client_config()
+    if not config.get("client_id") or not config.get("client_secret"):
+        raise GoogleNeedsSignIn("no_client")
+    client = plugin_oauth.OAuthClient(config["client_id"], config["client_secret"])
+    return plugin_oauth.start_sign_in(_oauth_config(), client, redirect_uri)
+
+
+async def _email(http: httpx.AsyncClient, token: str) -> str:
+    try:
+        response = await http.get(endpoints()["userinfo"], headers={"Authorization": "Bearer " + token})
+    except httpx.HTTPError:
+        raise GoogleError("unavailable") from None
+    if response.status_code != 200 or len(response.content) > 64 * 1024:
+        raise GoogleError("bad_response")
+    try:
+        email = response.json().get("email")
+    except (ValueError, AttributeError):
+        raise GoogleError("bad_response") from None
+    if not isinstance(email, str) or "@" not in email or len(email) > 320:
+        raise GoogleError("bad_response")
+    return email
+
+
+async def complete(auth, code: str, *, device_id: str = "") -> dict[str, Any]:
+    """Exchange ``code`` for the started request ``auth``, name the account,
+    store the grant and seed the in-memory access token. Returns
+    :func:`status`. Raises :class:`GoogleError` (fixed wording)."""
+    from app.core import plugin_oauth
+    from app.db.async_database import run_sync
+
+    config = await run_sync(_client_config)
+    if config.get("client_id") != auth.client_id or not config.get("client_secret"):
+        raise GoogleNeedsSignIn("client_changed")
+    client = plugin_oauth.OAuthClient(config["client_id"], config["client_secret"])
+    try:
+        async with http_client() as http:
+            tokens = await plugin_oauth.exchange_code(
+                _oauth_config(), client, code=code, code_verifier=auth.code_verifier,
+                redirect_uri=auth.redirect_uri, http=http)
+            if not tokens.refresh_token:
+                # Google sends one only with access_type=offline on a consent screen.
+                raise GoogleError("bad_response")
+            email = await _email(http, tokens.access_token)
+    except plugin_oauth.PluginOAuthError as exc:
+        raise _map_oauth_error(exc) from None
+    grant = Grant(client_id=client.client_id, refresh_token=tokens.refresh_token, email=email,
+                  scopes=tuple(tokens.scopes), granted_at=datetime.now(timezone.utc).isoformat(),
+                  granted_on_device=device_id)
+    await run_sync(save, grant)
+    _tokens.clear()
+    _tokens[_digest(grant.refresh_token)] = (
+        tokens.access_token, tokens.expires_at if tokens.expires_at is not None else time.time() + 3000)
+    return await run_sync(status)
+
+
+async def sign_out() -> dict[str, Any]:
+    """Revoke the refresh token at Google, then delete the row (the deletion
+    syncs) and forget the access tokens. Revoking first keeps a failed delete
+    retryable; a revoke Google does not accept still removes the grant."""
+    from app.core import plugin_oauth
+    from app.db.async_database import run_sync
+
+    try:
+        grant = await run_sync(load)
+    except GoogleNeedsSignIn:
+        grant = None  # unreadable here: nothing to revoke, still remove it
+    revoked = False
+    if grant is not None:
+        async with http_client() as http:
+            revoked = await plugin_oauth.revoke_token(
+                _oauth_config(), plugin_oauth.OAuthClient(grant.client_id), grant.refresh_token, http=http)
+        if not revoked:
+            logger.warning("Google did not confirm revoking the Workspace sign-in; removing it anyway")
+    removed = await run_sync(delete)
+    _tokens.clear()
+    return {"signed_out": removed, "revoked": revoked}

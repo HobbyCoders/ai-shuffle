@@ -2,6 +2,7 @@
 	import ActionButton from '$lib/components/settings/rows/ActionButton.svelte';
 	import { onMount, onDestroy } from 'svelte';
 	import { api } from '$lib/api/client';
+	import { openSignInPopup } from '$lib/utils/sign-in-popup';
 	let { name = '', config = {}, connectorId, onConnected }: { name?: string; config?: Record<string, any>; connectorId?: string; onConnected: () => void } = $props();
 	type Status = { configured: boolean; client_id: string; redirect_uri: string; suggested_redirect_uri: string; environment_managed: boolean };
 	let status = $state<Status | null>(null);
@@ -36,7 +37,7 @@
 	onDestroy(() => { window.removeEventListener('message', receive); stop(); popup?.close(); });
 	async function connect() {
 		error = '';
-		popup = window.open('about:blank', '_blank', 'popup,width=560,height=740');
+		popup = openSignInPopup();
 		if (!popup) { error = 'Allow pop-ups for this app, then try again.'; return; }
 		busy = true;
 		try {

@@ -208,10 +208,11 @@ def _automation_secrets(record, transform):
 
 def _setting_secrets(record, transform):
     # Other settings (especially worker-local OAuth state) are not JSON secrets.
-    if record.get("key") not in ("connector_google_oauth", "connector_plaid_app") or not record.get("value"):
+    if record.get("key") not in ("connector_google_oauth", "connector_plaid_app",
+                                 "google_workspace_grant") or not record.get("value"):
         return ()
     config = json.loads(record["value"])
-    record["value"] = json.dumps(_map_secret_keys(config, ("client_secret",), transform),
+    record["value"] = json.dumps(_map_secret_keys(config, ("client_secret", "refresh_token"), transform),
                                separators=(",", ":"), ensure_ascii=False)
     return ("value",)
 
