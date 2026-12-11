@@ -13,9 +13,17 @@ running, paused or stopped is its duty's status, read through :func:`state`,
 so pausing or stopping the duty by its watch id (the running-tasks panel,
 PauseWatch, a retire) keeps the task in step with no second write.
 
-Every write that touches the duty takes the agent's row lock first, the order
-``owner_agents.retire`` and ``agent_duties.lock_live_agent`` take it, so a
-change, a cancel and a retire never wait on each other in a cycle.
+Lock order, one for every path: the agent's row (``owner_agents``) first,
+always, as ``owner_agents.retire`` and ``agent_duties.lock_live_agent`` take
+it; then the task's and its duty's rows (``agent_tasks``, ``agent_duties``,
+``watches``). Past the agent's lock, task and watch rows come in either order
+(a change locks the old watch, then the task; a report the task, then the
+watch): the agent's lock serializes every such path for one agent, so none
+waits on another in a cycle. A path that locks only watch rows (a pause, a
+run's checkpoint or reservation) never waits on a task row after them.
+
+``conn=`` callers: on entry, hold no task, duty or watch row lock of this
+agent unless the agent's row lock was taken first.
 """
 
 from __future__ import annotations
@@ -74,6 +82,18 @@ def parse(row: Any) -> dict[str, Any] | None:
 def lock_agent(conn: Any, agent_id: str) -> None:
     """The agent's row lock, first, as every duty write takes it (live or not)."""
     conn.cursor().execute("SELECT id FROM owner_agents WHERE id=%s FOR UPDATE", (agent_id,))
+
+
+def lock_agent_of(conn: Any, task_id: str) -> str | None:
+    """Lock the agent of ``task_id`` (first, see the module's lock order);
+    its id, or None when there is no such task."""
+    c = conn.cursor()
+    c.execute("SELECT agent_id FROM agent_tasks WHERE id=%s", (task_id,))
+    found = c.fetchone()
+    if not found:
+        return None
+    lock_agent(conn, found["agent_id"])
+    return found["agent_id"]
 
 
 def lock(conn: Any, task_id: str) -> dict[str, Any] | None:
@@ -226,11 +246,8 @@ def end(task_id: str, status: str, reason: str) -> dict[str, Any] | None:
         raise ValueError("A task ends as done or cancelled")
     with get_db() as conn:
         c = conn.cursor()
-        c.execute("SELECT agent_id FROM agent_tasks WHERE id=%s", (task_id,))
-        found = c.fetchone()
-        if not found:
+        if lock_agent_of(conn, task_id) is None:
             return None
-        lock_agent(conn, found["agent_id"])
         task = lock(conn, task_id)
         if task["status"] != OPEN:
             return task
@@ -245,8 +262,10 @@ def end(task_id: str, status: str, reason: str) -> dict[str, Any] | None:
 
 
 def record_progress(task_id: str, line: str, step: int | None = None) -> dict[str, Any] | None:
-    """Store a run's progress line (and the step it reached) on an open task."""
+    """Store a run's progress line (and the step it reached) on an open task.
+    Locks the agent's row, then the task's."""
     with get_db() as conn:
+        lock_agent_of(conn, task_id)
         task = lock(conn, task_id)
         if not task or task["status"] != OPEN:
             return None
@@ -270,12 +289,12 @@ def claim_handoff(task_id: str, project_id: str, *, conn: Any = None) -> dict[st
     commits with the count); every read, lock and write runs on it and this
     neither commits nor rolls back. Without it, its own transaction.
 
-    Locks, in this order: the agent's row (``owner_agents``), the task's row,
-    then the task's active duty (its ``agent_duties`` and ``watches`` rows),
-    the order ``end`` and ``owner_agents.retire`` take. A caller may already
-    hold the agent's lock; one that holds the task's, a duty's or a watch's
-    lock without the agent's taken first risks a deadlock with a retire or an
-    end. That is documented, not detected: take the agent's lock first."""
+    Locks the agent's row first, then the task's row, then the task's active
+    duty (its ``agent_duties`` and ``watches`` rows): the module's one lock
+    order. ``conn`` precondition: the caller holds no task, duty or watch row
+    lock of this agent unless it took the agent's row lock first (documented,
+    not detected; breaking it risks a deadlock with a change, an end or a
+    retire)."""
     from app.db.agent_duties import lock_live_agent
 
     with nullcontext(conn) if conn is not None else get_db() as conn:
@@ -321,11 +340,14 @@ def record_report(
 
     ``conn``: the caller's transaction (with the receipt that dedupes a report
     delivered twice); this neither commits nor rolls back on it. Without it,
-    its own transaction. Locks only the task's row (the update): a caller may
-    hold the agent's lock first; one holding a duty's or a watch's lock first
-    risks a deadlock with ``end`` (agent, task, then watch)."""
+    its own transaction. Locks the agent's row first, then the task's (the
+    module's one lock order). ``conn`` precondition: the caller holds no
+    task, duty or watch row lock of this agent unless it took the agent's row
+    lock first (documented, not detected)."""
     with nullcontext(conn) if conn is not None else get_db() as conn:
         c = conn.cursor()
+        if lock_agent_of(conn, task_id) is None:
+            return None
         c.execute(
             "UPDATE agent_tasks SET handoff_cost_usd=handoff_cost_usd+%s,"
             "progress=COALESCE(%s::text,progress),progress_at=CASE WHEN %s::text IS NULL THEN progress_at"
