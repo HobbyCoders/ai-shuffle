@@ -1011,6 +1011,40 @@ async def test_deleting_a_chat_whose_spend_is_charged_does_not_count_it_twice(
     assert task_handoff._spend(stored, task_runs.for_task(task["task_id"]))[0] == pytest.approx(0.5)
 
 
+async def test_deleting_a_running_chat_keeps_its_live_spend_in_the_tasks_figure(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
+    stops: AsyncMock, tmp_path: Path,
+) -> None:
+    from app.core.query_persistence import usage_settlement_key
+    from app.db import analytics
+
+    task = await handoff_task(chat, handoff_budget_usd=1)
+    first, second = await started_handoffs(task, 2)
+    running = turns.start_turn(first["start_turn_id"])
+    live_cost(first["session_id"], running, 0.8)  # Live in A's running attempt, not booked.
+    sid = second["session_id"]
+    finish(sid, turns.start_turn(second["start_turn_id"]), "Half done.", 0.1)
+    figure = lambda: task_handoff._spend(task_store.get(task["task_id"]),  # noqa: E731
+                                         task_runs.for_task(task["task_id"]))[0]
+    assert figure() == pytest.approx(0.9)
+    delete_chat(first["session_id"])
+    assert figure() == pytest.approx(0.9)
+    # A's attempt settling late cannot book on the deleted chat: nothing is added.
+    with pytest.raises(ValueError, match="Unknown usage session"):
+        analytics.settle_turn_usage(first["session_id"],
+                                    usage_settlement_key(first["session_id"], running), cost_usd=0.85)
+    assert figure() == pytest.approx(0.9)
+    more = continuation(sid)  # B passes the budget: stopped by the pass, then refused.
+    live_cost(sid, more, 0.15)
+    await task_handoff.enforce_budgets()
+    assert [c.args[0] for c in stops.await_args_list] == [sid]
+    book(sid, more, 0.15)
+    end(more, "aborted", stop_reason="interrupted")
+    events, provider = await engine_turn(sid, continuation(sid), "auto_continue", tmp_path)
+    assert [e["code"] for e in events] == ["task_budget"]
+    provider.assert_not_called()
+
+
 async def test_a_tasks_chat_is_never_moved(
     owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
 ) -> None:

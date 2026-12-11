@@ -39,8 +39,10 @@ report (:func:`enforce_budgets`). Every budget check reads one figure,
 :func:`_spend`: what is charged, plus what the task's chats booked and is not
 charged yet, plus the live unbooked cost of each running turn's current
 attempt. The figure only grows: deleting one of the task's chats first
-charges what it booked and was not charged yet (``task_runs.charge_deleted``,
-in the delete's transaction, whatever the task's status). It is checked
+charges its whole share of it, what it booked and was not charged yet plus
+the live cost of a turn still running (``task_runs.charge_deleted``, in the
+delete's transaction, whatever the task's status). What that last attempt
+spends between the delete and its actual stop is not counted. It is checked
 before a new hand-off (:func:`admit_spend`, just before
 the transaction that binds it), at the start of every turn in the chat
 (:func:`refuse_turn`), and by every limit-loop pass, which stops the running
@@ -519,24 +521,46 @@ async def route_report(session_id: str, settled: dict[str, Any], outcome: str) -
 _LIVE = ("running", "interrupting", "draining")
 
 
-def _unbooked(session_id: str, turn: dict[str, Any]) -> float:
+def _unbooked(session_id: str, turn: dict[str, Any], conn: Any = None) -> float:
     """What the turn's current attempt has cost so far and not booked. Blocking.
 
     Per attempt: the settlement key names the attempt
     (``query_persistence.usage_settlement_key``), so an earlier attempt's
     booking on the same turn id does not hide a resumed attempt's live
-    spend, and a booked attempt is not counted twice."""
+    spend, and a booked attempt is not counted twice. ``conn``: read in the
+    caller's transaction (a session delete, ``task_runs.charge_deleted``)."""
+    from contextlib import nullcontext
+
     from app.core.query_persistence import usage_settlement_key
     from app.core.spending_limits import _in_flight
     from app.db.base import get_db
 
-    with get_db() as conn:
-        c = conn.cursor()
+    with nullcontext(conn) if conn is not None else get_db() as db:
+        c = db.cursor()
         c.execute("SELECT 1 FROM usage_log WHERE session_id=%s AND settlement_key=%s LIMIT 1",
                   (session_id, usage_settlement_key(session_id, turn)))
         if c.fetchone():
             return 0.0
         return _in_flight(c, {session_id: None}, [turn])
+
+
+def live_turns(session_id: str, conn: Any = None) -> list[dict[str, Any]]:
+    """The chat's turns whose current attempt may still be spending. Blocking."""
+    from contextlib import nullcontext
+
+    from app.db import turns
+    from app.db.base import get_db
+
+    with nullcontext(conn) if conn is not None else get_db() as db:
+        c = db.cursor()
+        c.execute(f"SELECT * FROM turns WHERE session_id=%s AND state IN ({','.join(['%s'] * len(_LIVE))})"
+                  " ORDER BY position", (session_id, *_LIVE))
+        return turns._rows(c.fetchall())
+
+
+def live_usd(session_id: str, conn: Any = None) -> float:
+    """The live unbooked cost of the chat's live turns, as :func:`_spend` counts it."""
+    return sum(_unbooked(session_id, turn, conn) for turn in live_turns(session_id, conn))
 
 
 def _spend(task: dict[str, Any], handoffs: list[dict[str, Any]]) -> tuple[float, list[tuple[str, str]]]:
@@ -547,21 +571,16 @@ def _spend(task: dict[str, Any], handoffs: list[dict[str, Any]]) -> tuple[float,
     beyond what is charged, plus the live unbooked cost of each live turn's
     current attempt (:func:`_unbooked`), whoever started it. ``handoffs``:
     all of the task's, read after any charge (their ``counted_usd`` is what
-    is charged)."""
-    from app.db import task_runs, turns
-    from app.db.base import get_db
+    is charged). It only grows: a deleted chat's whole share moves to the
+    charged total first (``task_runs.charge_deleted``)."""
+    from app.db import task_runs
 
     spent = float(task.get("handoff_cost_usd") or 0)
     running: list[tuple[str, str]] = []
     for handoff in handoffs:
         sid = handoff["session_id"]
         spent += max(0.0, task_runs.booked_usd(sid) - float(handoff.get("counted_usd") or 0))
-        with get_db() as conn:
-            c = conn.cursor()
-            c.execute(f"SELECT * FROM turns WHERE session_id=%s AND state IN ({','.join(['%s'] * len(_LIVE))})"
-                      " ORDER BY position", (sid, *_LIVE))
-            live = turns._rows(c.fetchall())
-        for turn in live:
+        for turn in live_turns(sid):
             spent += _unbooked(sid, turn)
             if turn["state"] == "running":
                 running.append((sid, turn["id"]))
