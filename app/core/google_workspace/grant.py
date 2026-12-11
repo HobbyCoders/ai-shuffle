@@ -22,6 +22,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import threading
 import time
 import weakref
 from dataclasses import dataclass, field
@@ -320,8 +321,13 @@ def fingerprint(state: dict[str, Any] | None = None) -> str:
 # digest(refresh token) -> (access token, expires at, epoch seconds)
 _tokens: dict[str, tuple[str, float]] = {}
 # Bumped by every sign-out on this worker; a sign-in started before it is
-# cancelled (``app.api.google_signin``).
+# cancelled (``app.api.google_signin``). A sign-in's save checks it and
+# writes the row as ONE step under ``_store_lock``, and a sign-out raises it
+# and deletes the row as one step under the same lock, so a save either
+# lands before the delete (which removes it) or sees the new count and
+# writes nothing.
 _sign_out_epoch = 0
+_store_lock = threading.Lock()
 # Digests of refresh tokens Google CONFIRMED it no longer accepts
 # (``invalid_grant``) on this worker. Timeouts and 5xx never land here; a new
 # sign-in brings a new refresh token and so a new digest.
@@ -457,17 +463,41 @@ async def complete(auth, code: str, *, device_id: str = "", epoch: int | None = 
             email = await _email(http, tokens.access_token)
     except plugin_oauth.PluginOAuthError as exc:
         raise _map_oauth_error(exc) from None
-    if epoch is not None and epoch != _sign_out_epoch:
-        raise GoogleError("signed_out_meanwhile")
     grant = Grant(client_id=client.client_id, refresh_token=tokens.refresh_token, email=email,
                   scopes=tuple(tokens.scopes), granted_at=datetime.now(timezone.utc).isoformat(),
                   granted_on_device=device_id)
-    await run_sync(save, grant)
+    if not await run_sync(_save_unless_signed_out, grant, epoch):
+        raise GoogleError("signed_out_meanwhile")
     _tokens.clear()
     _refused.clear()
     _tokens[_digest(grant.refresh_token)] = (
         tokens.access_token, tokens.expires_at if tokens.expires_at is not None else time.time() + 3000)
     return await run_sync(status)
+
+
+def _save_unless_signed_out(grant: Grant, epoch: int | None) -> bool:
+    """Write ``grant`` only if no sign-out happened since ``epoch`` (blocking).
+    The check and the write are one step against :func:`_sign_out_and_take`."""
+    with _store_lock:
+        if epoch is not None and epoch != _sign_out_epoch:
+            return False
+        save(grant)
+        return True
+
+
+def _sign_out_and_take() -> tuple[bool, Grant | None]:
+    """Raise the sign-out count, read the grant and delete its row as one
+    step (blocking): a save that was under way has either landed (and is
+    returned here to be revoked) or will see the new count and write
+    nothing. Returns (row removed, the grant it held or None)."""
+    global _sign_out_epoch
+    with _store_lock:
+        _sign_out_epoch += 1
+        try:
+            taken = load()
+        except GoogleNeedsSignIn:
+            taken = None  # unreadable here: nothing to revoke, still remove it
+        return delete(), taken
 
 
 def connector_shares_client(client_id: str) -> bool:
@@ -489,9 +519,11 @@ def connector_shares_client(client_id: str) -> bool:
 
 
 async def sign_out() -> dict[str, Any]:
-    """Revoke the refresh token at Google, then delete the row (the deletion
-    syncs) and forget the access tokens. Revoking first keeps a failed delete
-    retryable; a revoke Google does not accept still removes the grant.
+    """Delete the row (the deletion syncs) and cancel every sign-in under
+    way, as one step (:func:`_sign_out_and_take`), then revoke the refresh
+    token the row held at Google and forget the access tokens. A failed
+    delete raises before anything is revoked, so it can be retried; a revoke
+    Google does not accept still leaves the grant removed.
 
     When a Gmail connector is signed in with the same Google client, the
     grant is removed here WITHOUT revoking it at Google (``kept_at_google``):
@@ -499,12 +531,8 @@ async def sign_out() -> dict[str, Any]:
     from app.core import plugin_oauth
     from app.db.async_database import run_sync
 
-    global _sign_out_epoch
-    _sign_out_epoch += 1  # first: no sign-in started before this can still save
-    try:
-        grant = await run_sync(load)
-    except GoogleNeedsSignIn:
-        grant = None  # unreadable here: nothing to revoke, still remove it
+    removed, grant = await run_sync(_sign_out_and_take)
+    _tokens.clear()
     revoked = kept = False
     if grant is not None:
         kept = await run_sync(connector_shares_client, grant.client_id)
@@ -513,7 +541,5 @@ async def sign_out() -> dict[str, Any]:
                 revoked = await plugin_oauth.revoke_token(
                     _oauth_config(), plugin_oauth.OAuthClient(grant.client_id), grant.refresh_token, http=http)
             if not revoked:
-                logger.warning("Google did not confirm revoking the Workspace sign-in; removing it anyway")
-    removed = await run_sync(delete)
-    _tokens.clear()
+                logger.warning("Google did not confirm revoking the Workspace sign-in; it is removed here anyway")
     return {"signed_out": removed, "revoked": revoked, "kept_at_google": kept}

@@ -780,6 +780,12 @@ def create_session(
     def _insert(cursor: Any) -> SessionRow:
         cursor.execute(sql, params)
         row = row_to_dict(cursor.fetchone())
+        if parent_session_id and fork_point_message_index is not None:
+            # A fork copies the conversation, so it keeps the Google fence's
+            # stored fact (app/core/google_workspace/fence.py) with it.
+            cursor.execute(
+                "UPDATE sessions SET google_data_at = (SELECT p.google_data_at FROM sessions p WHERE p.id = %s) "
+                "WHERE id = %s", (parent_session_id, session_id))
         if work_session:
             from app.db.watches import mark_work_session
 

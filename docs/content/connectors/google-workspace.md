@@ -45,7 +45,7 @@ A duty with any of these cannot also have `web.fetch`, `web.search` or `github.r
 
 ## In your conversation with the agent
 
-While your agent's conversation has Google's tools, anything that could carry text out of your worker asks you first, every time, and shows what it would send. That covers web search and fetch, image and other media tools, plugin and MCP tools, chat-app posts, starting or messaging other chats, and handing work to another worker. Choosing **Always allow** does not stop the questions. When nobody can answer, such as a scheduled wake-up, the call is refused.
+Once your agent's conversation has had Google's tools, anything that could carry text out of your worker asks you first, every time, and shows what it would send. This stays on for that conversation for good, even after you sign out or restart the worker, because what it read is still in the conversation. It covers web search and fetch, image and other media tools, plugin and MCP tools, chat-app posts, starting or messaging other chats, handing work to another worker, adding to your working record and renaming the agent. It applies in every permission mode, including Bypass. Choosing **Always allow**, a saved rule or a hook that approves tools does not stop the questions. When nobody can answer, such as a scheduled wake-up, the call is refused.
 
 Reading files on the worker, Google's own read tools and the sign-in check never ask.
 
@@ -53,7 +53,7 @@ Reading files on the worker, Google's own read tools and the sign-in check never
 
 Google sometimes holds messages back from apps. When it does, your agent says how many threads were withheld and why. It never reports them as no mail.
 
-Once you are signed in, your agent's mail goes through Google only. It does not switch back to the Gmail connector to read what Google withheld, and it does not draft through the connector either. Right after a sign-in or a restart, or when Google cannot be reached, the mail tools say so until Google answers. Signing out hands mail back to the Gmail connector.
+Once you are signed in, your agent's conversation and its duties read and draft mail through Google only. They do not switch back to the Gmail connector to read what Google withheld, and they do not draft through the connector either. Right after a sign-in or a restart, when Google cannot be reached, or when Google changed a mail tool so the app switched it off, the mail tools say so. Signing out hands mail back to the Gmail connector. An alert you set up on the Gmail connector itself still watches your inbox through the connector.
 
 | Google's reason | What it means |
 | --- | --- |

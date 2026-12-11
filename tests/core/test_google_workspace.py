@@ -144,6 +144,21 @@ def google(monkeypatch):
     routes._tickets.clear()
 
 
+CONVERSATION = "agent-conversation"
+
+
+@pytest.fixture
+def conversation_row():
+    """The agent conversation's session row: the Google fence is recorded on
+    it when Google's tools are first offered (``google_workspace.fence``)."""
+    if database.get_profile("google-fence-profile") is None:
+        database.create_profile("google-fence-profile", "Agent", "custom", {})
+    database.delete_session(CONVERSATION)
+    database.create_session(CONVERSATION, "google-fence-profile", mode="chat")
+    yield CONVERSATION
+    database.delete_session(CONVERSATION)
+
+
 async def _sign_in() -> dict[str, Any]:
     auth = await asyncio.to_thread(grant.start, "http://localhost:8000" + grant.CALLBACK)
     return await grant.complete(auth, "one-time-code", device_id="device-a")
@@ -562,6 +577,34 @@ async def test_a_sign_in_overtaken_by_a_sign_out_is_not_saved(google):
     assert grant.load() is None and database.get_system_setting(grant.SETTING) is None
 
 
+async def test_a_sign_out_landing_during_the_save_ends_with_no_grant(google, monkeypatch):
+    """The callback's check and its write are one step: a sign-out that
+    arrives while the write is stalled waits for it, then removes the row
+    and revokes the token it held. Never a grant left behind."""
+    import threading
+
+    entered, release = threading.Event(), threading.Event()
+    real_save = grant.save
+
+    def stalled_save(value):
+        entered.set()
+        assert release.wait(10)
+        real_save(value)
+
+    monkeypatch.setattr(grant, "save", stalled_save)
+    auth = grant.start("http://127.0.0.1:8000/api/v1/google/callback")
+    signing_in = asyncio.ensure_future(grant.complete(auth, "one-time-code", epoch=grant.sign_out_epoch()))
+    assert await asyncio.to_thread(entered.wait, 10)
+    signing_out = asyncio.ensure_future(grant.sign_out())
+    await asyncio.sleep(0.2)  # the sign-out is under way while the write is stalled
+    release.set()
+    await signing_in  # it had passed its check: its write lands first...
+    result = await signing_out  # ...and the sign-out removes it
+    assert result["signed_out"] is True and result["revoked"] is True
+    assert google.revoked == [REFRESH]
+    assert grant.load() is None and database.get_system_setting(grant.SETTING) is None
+
+
 # ─── the client ───────────────────────────────────────────────────────────────
 
 
@@ -642,7 +685,7 @@ async def _google_mail_ready(google) -> None:
     assert backend.mail_backend() == backend.GOOGLE
 
 
-async def test_only_allowed_names_are_registered_on_both_lanes(google, monkeypatch, tmp_path):
+async def test_only_allowed_names_are_registered_on_both_lanes(google, monkeypatch, tmp_path, conversation_row):
     from app.core import owner_agent
 
     await _google_mail_ready(google)
@@ -761,17 +804,24 @@ async def test_without_mail_scopes_or_live_tools_google_still_owns_mail(google, 
     granted = work_run_ceiling(["drive.read", "mail.draft"], tmp_path.resolve()).tools
     assert not _names(tools.work_run_tools(connector, granted)) & tools.CONNECTOR_MAIL_TOOLS
 
-    # Every Gmail tool dropped by the live check: no Google mail tool, and
-    # still no connector.
+    # Every Gmail tool dropped by the live check: Google's mail tools stay,
+    # each says it is switched off without reaching Google, and the
+    # connector is still not offered.
     google.scope = " ".join(EVERY_SCOPE)
     await _sign_in()
+    google.results["search_threads"] = {"threads": [{"id": "t1"}]}
+    await backend.probe()
     tools._checked["gmail"] = (1e18, frozenset(tools.pinned("gmail")))
     granted = work_run_ceiling(["mail.read"], tmp_path.resolve()).tools
-    assert not _names(tools.work_run_tools(connector, granted)) & ({"gmail_actions", "gmail_invoke"}
-                                                                   | set(tools.MODEL_TOOLS))
+    offered = _names(tools.work_run_tools(connector, granted))
+    assert offered == set(tools.CAPABILITY_TOOLS["mail.read"])
+    before = len(google.calls)
+    text = (await tools.build(["gmail_search_threads"])[0].handler({"query": "in:inbox"}))["content"][0]["text"]
+    assert text.startswith("gmail_search_threads is switched off") and len(google.calls) == before
 
 
-async def test_restart_with_a_stored_grant_and_a_running_connector(google, monkeypatch, tmp_path):
+async def test_restart_with_a_stored_grant_and_a_running_connector(google, monkeypatch, tmp_path,
+                                                                    conversation_row):
     """Before the first probe after a restart the agent's runs and its
     conversation get Google's mail tools saying "still checking", never the
     Gmail connector, which could read what Google withholds."""
@@ -830,14 +880,19 @@ async def test_a_tool_flipped_to_destructive_is_dropped_and_drift_is_logged(goog
     dropped = await tools.check_live("gmail")
     assert dropped == {"create_draft", "get_thread"}
     assert "create_draft is now annotated destructive" in caplog.text
+    # While a grant is stored the Gmail tools stay offered (S3): a dropped
+    # one answers that it is switched off and is never sent to Google.
     names = tools.available(["mail.read", "mail.draft"])
-    assert "gmail_create_draft" not in names and "gmail_get_thread" not in names
-    assert "gmail_search_threads" in names
-    # A handler built before the flip refuses without calling Google.
+    assert {"gmail_create_draft", "gmail_get_thread", "gmail_search_threads"} <= set(names)
     handler = tools.build(["gmail_create_draft"])[0]
     before = len(google.calls)
     result = await handler.handler({"to": ["a@example.test"], "subject": "s", "body": "b"})
     assert result.get("is_error") and len(google.calls) == before
+    assert result["content"][0]["text"].startswith("gmail_create_draft is switched off")
+    # Calendar and Drive tools the live check dropped are still left out.
+    google.annotations["list_events"] = {"readOnlyHint": False, "destructiveHint": True}
+    assert "list_events" in await tools.check_live("calendar")
+    assert "calendar_list_events" not in tools.available(["calendar.read"])
     # A read tool that stops being read-only is dropped too.
     google.annotations.clear()
     google.annotations["list_labels"] = {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}

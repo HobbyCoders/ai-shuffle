@@ -2611,6 +2611,15 @@ def _run_column_migrations(cursor: Any) -> None:
         cursor.execute("ALTER TABLE sessions ADD COLUMN permission_ceiling TEXT")
         migrations_applied.append("sessions.permission_ceiling")
 
+    # When Google's Gmail, Calendar or Drive tools were first put in this
+    # conversation's catalog (app/core/google_workspace/fence.py). Written
+    # once, never cleared: from then on every tool that could carry that text
+    # off the worker asks the owner. NULL on every pre-existing row. Worker
+    # local, additive, no index, no SCHEMA_VERSION bump.
+    if table_exists(cursor, "sessions") and not column_exists(cursor, "sessions", "google_data_at"):
+        cursor.execute("ALTER TABLE sessions ADD COLUMN google_data_at TIMESTAMP WITH TIME ZONE")
+        migrations_applied.append("sessions.google_data_at")
+
     # API-user run configuration. ``model`` / ``effort`` are the preconfigured
     # selection every connector/API session created FOR this user binds at
     # create_session (and re-binds on each connector turn, since ``connector``

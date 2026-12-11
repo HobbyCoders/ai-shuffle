@@ -2529,8 +2529,13 @@ async def _stream_to_websocket_turn(
                                 "session instead."
                             )
                         )
-                    if tool_name in CHAT_MODE_READ_TOOLS:
-                        # Inside the fence: approve without prompting. The user
+                    from app.core.background_permissions import google_fence_asks as _fence_asks
+
+                    if tool_name in CHAT_MODE_READ_TOOLS and not await _fence_asks(
+                            tool_name, tool_input, _sid, source=getattr(context, "tool_source", None)):
+                        # Inside the fence: approve without prompting (unless
+                        # the Google fence asks below: a prefixed name that is
+                        # not the app's own registration). The user
                         # uploaded this file to this chat a moment ago, and the
                         # runtimes only route a read here when their own glob
                         # was not certain enough to allow it themselves — asking
@@ -2642,6 +2647,61 @@ async def _stream_to_websocket_turn(
                         request_permission=_request_permission,
                     )
 
+                # The Google fence (app.core.background_permissions): this
+                # conversation has held Google's tools (a stored fact), so a
+                # tool that could carry that text out asks on EACH call and
+                # shows what would go, before the mode (Bypass too), the
+                # profile's allows and saved rules below; a turn nobody can
+                # answer is refused, never waited on. Decided here whichever
+                # leg asked and whether or not it flagged an owner check;
+                # ``tool_source`` is the registration the leg resolved.
+                from app.core import background_permissions as _bp
+
+                if await _bp.google_fence_asks(tool_name, tool_input, _sid,
+                                               source=getattr(context, "tool_source", None)):
+                    # An external agent's leg (the claude CLI, ACP) can put one
+                    # call through two checks; the native engine has one.
+                    _delegated_leg = bool(getattr(context, "fence_two_checks", False))
+                    if _delegated_leg and _bp.fence_approved(_sid, tool_name, tool_input):
+                        return PermissionResultAllow(updated_input=tool_input)
+                    from app.core.generation_resolver import turn_context as _turn_context
+                    from app.core.turn_sources import PERSON_PRESENT_TURN_SOURCES
+
+                    _turn = _turn_context(_sid)
+                    _present = _turn is not None and (
+                        not _turn.unattended or _turn.voice_mode
+                        or _turn.turn_source in PERSON_PRESENT_TURN_SOURCES)
+                    if not _present:
+                        logger.info("[WS] %s refused: Google fence on a turn nobody can answer", tool_name)
+                        return PermissionResultDeny(message=_bp.GOOGLE_FENCE_NO_OWNER)
+                    result = await _request_permission(
+                        request_id=f"perm-{_sid}-{uuid.uuid4().hex[:8]}",
+                        session_id=_sid,
+                        profile_id=_profile_id,
+                        tool_name=tool_name,
+                        tool_input=tool_input,
+                        broadcast_func=_broadcast,
+                        tool_use_id=_ctx_tool_use_id,
+                        agent_id=_ctx_agent_id,
+                        title="Text leaving this worker",
+                        display_name=_ctx_display_name,
+                        description=_bp.fence_prompt(tool_input),
+                        decision_reason=_bp.GOOGLE_FENCE_REASON,
+                        blocked_path=_ctx_blocked_path,
+                        skip_saved_rules=True,
+                    )
+                    if isinstance(result, _DeferSentinel):
+                        return PermissionResultDeny(message=_bp.GOOGLE_FENCE_NO_OWNER)
+                    if isinstance(result, PermissionResultAllow):
+                        if not isinstance(getattr(result, "updated_input", None), dict):
+                            result = PermissionResultAllow(updated_input=tool_input)
+                        elif result.updated_input != tool_input:
+                            # The owner approved what the card showed, nothing else.
+                            return PermissionResultDeny(message=_bp.GOOGLE_FENCE_CHANGED)
+                        if _delegated_leg:
+                            _bp.remember_fence_approval(_sid, tool_name, tool_input)
+                    return result
+
                 # Handle AskUserQuestion (SDK) and AskUser (fluid)
                 # specially — post durable questions without holding the turn.
                 from app.core.user_question_handler import (
@@ -2748,43 +2808,6 @@ async def _stream_to_websocket_turn(
                 from app.core.session_modes import COMPUTER_USE_REQUEST_ACCESS
 
                 _owner_asks = bool(getattr(context, "assistant_owner", False))
-                if _owner_asks:
-                    # The Google fence (app.core.background_permissions): this
-                    # conversation holds Google data, so a tool that could
-                    # send it out asks on EACH call and shows what would go,
-                    # and a turn nobody can answer is refused, never waited on.
-                    from app.core import background_permissions as _bp
-
-                    if _bp.google_fenced(tool_name, {"session_id": _sid}):
-                        from app.core.generation_resolver import turn_context as _turn_context
-                        from app.core.turn_sources import PERSON_PRESENT_TURN_SOURCES
-
-                        _turn = _turn_context(_sid)
-                        _present = _turn is not None and (
-                            not _turn.unattended or _turn.voice_mode
-                            or _turn.turn_source in PERSON_PRESENT_TURN_SOURCES)
-                        if not _present:
-                            logger.info("[WS] %s refused: Google fence on a turn nobody can answer", tool_name)
-                            return PermissionResultDeny(message=_bp.GOOGLE_FENCE_NO_OWNER)
-                        result = await _request_permission(
-                            request_id=f"perm-{_sid}-{uuid.uuid4().hex[:8]}",
-                            session_id=_sid,
-                            profile_id=_profile_id,
-                            tool_name=tool_name,
-                            tool_input=tool_input,
-                            broadcast_func=_broadcast,
-                            tool_use_id=_ctx_tool_use_id,
-                            agent_id=_ctx_agent_id,
-                            title="Text leaving this worker",
-                            display_name=_ctx_display_name,
-                            description=_bp.GOOGLE_FENCE_REASON + "\n" + _bp.outgoing_text(tool_input),
-                            decision_reason=_bp.GOOGLE_FENCE_REASON,
-                            blocked_path=_ctx_blocked_path,
-                            skip_saved_rules=True,
-                        )
-                        if isinstance(result, _DeferSentinel):
-                            return PermissionResultDeny(message=_bp.GOOGLE_FENCE_NO_OWNER)
-                        return result
                 if _owner_asks and tool_name != COMPUTER_USE_REQUEST_ACCESS:
                     result = await _request_permission(
                         request_id=f"perm-{_sid}-{uuid.uuid4().hex[:8]}",

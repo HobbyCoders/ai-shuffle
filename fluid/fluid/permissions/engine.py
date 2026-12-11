@@ -15,7 +15,9 @@ calls in a row force one ``ask`` checkpoint (then reset), breaking the
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
+import logging
 import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -23,6 +25,8 @@ from typing import Any
 
 from fluid.permissions.rules import Rule, match_rule
 from fluid.tools.registry import ToolSpec
+
+log = logging.getLogger(__name__)
 
 _WRITE_RISKS = {"write", "destructive"}
 
@@ -106,6 +110,28 @@ class PermissionEngine:
         # owns the session sets it to the session's scratch folder; a host
         # may set its own first.
         self.edit_roots: Any = None
+        # A host check a person must pass before anything else may allow the
+        # call: ``owner_first(spec, input) -> reason | None`` (sync or async).
+        # When it gives a reason the gate asks first, before the PreToolUse
+        # hooks run, and nothing that would otherwise allow (the policy, an
+        # allow rule, an earlier allow_always, a hook's allow) stands in for
+        # that answer; a rule's or a hook's deny still wins. None = no check.
+        self.owner_first: Callable[..., Any] | None = None
+
+    async def owner_first_reason(self, spec: Any, input: dict[str, Any]) -> str | None:
+        """:attr:`owner_first`'s reason for this call, or None. A check that
+        fails asks (with a generic reason) rather than letting the call by."""
+        check = self.owner_first
+        if check is None or spec is None:
+            return None
+        try:
+            reason = check(spec, input)
+            if inspect.isawaitable(reason):
+                reason = await reason
+        except Exception:  # noqa: BLE001 - doubt asks
+            log.warning("owner-first check failed for %s; asking", getattr(spec, "name", "?"), exc_info=True)
+            return "the host's approval check could not run, so this call needs your approval"
+        return str(reason) if reason else None
 
     def extra_edit_roots(self) -> list[str]:
         """:attr:`edit_roots` as a list, read when an edit is judged (the

@@ -413,8 +413,9 @@ def available(capabilities: Iterable[str]) -> list[str]:
     ``google``), Google's mail tools for the asked mail capabilities are
     registered whatever the grant's state, and each answers why when Google
     cannot serve it (``backend.mail_problem``). Calendar and Drive need
-    working access with their scopes. Tools the last live check dropped are
-    left out. Sync (database read).
+    working access with their scopes. Calendar and Drive tools the last live
+    check dropped are left out; Gmail tools stay and answer that they are
+    switched off. Sync (database read).
     """
     from app.core.google_workspace import grant
 
@@ -431,7 +432,11 @@ def available(capabilities: Iterable[str]) -> list[str]:
             continue
         for name in CAPABILITY_TOOLS[capability]:
             service, google_tool, _ = MODEL_TOOLS[name]
-            if google_tool not in dropped_now(service):
+            # Google's own Gmail tools stay while a grant is stored: one the
+            # live check dropped answers that it is switched off and is never
+            # sent to Google (``_build_one``), so the run is told why instead
+            # of losing the tool without a word.
+            if service == "gmail" or google_tool not in dropped_now(service):
                 names.append(name)
     return names
 
@@ -473,22 +478,12 @@ def work_run_tools(all_tools: list, granted: Iterable[str]) -> list:
     return select(all_tools, names, google_mail=_google_mail())
 
 
-# The owner agent's conversations that have been offered Google's tools in
-# this process. Sticky: earlier Google results stay in the conversation's
-# context after a sign-out, so its outward tools keep asking until the worker
-# restarts (``app.core.background_permissions``).
-_FENCED: set[str] = set()
-
-
-def fenced(session_id: str | None) -> bool:
-    """Whether ``session_id`` is a conversation that has held Google's tools."""
-    return bool(session_id) and session_id in _FENCED
-
-
 def conversation_tools(all_tools: list, session_id: str | None, owner_session: bool | None) -> list:
     """For the owner agent's conversation only: the status tool, and the
     Google tools every capability allows now. Other sessions are unchanged.
-    Offering Google tools marks the conversation :func:`fenced`."""
+    Offering Google tools first records the stored fence fact on the
+    conversation (``google_workspace.fence.mark``); when that cannot be
+    written, no Google tool is offered."""
     if not session_id or owner_session is False:
         return all_tools
     try:
@@ -505,7 +500,14 @@ def conversation_tools(all_tools: list, session_id: str | None, owner_session: b
         logger.warning("Google tool selection failed for the agent conversation", exc_info=True)
         return [*select(all_tools, [], google_mail=True), _status_tool()]
     if names:
-        _FENCED.add(session_id)
+        from app.core.google_workspace import fence
+
+        try:
+            fence.mark(session_id)
+        except Exception:  # noqa: BLE001 - never offered unfenced
+            logger.warning("Could not record the Google fence on %s; its Google tools are withheld",
+                           session_id, exc_info=True)
+            names = []
     return [*select(all_tools, names, google_mail=_google_mail()), _status_tool()]
 
 

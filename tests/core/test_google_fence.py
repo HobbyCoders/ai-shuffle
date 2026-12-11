@@ -1,10 +1,23 @@
-"""The Google fence (issue 2261, g-access): while the owner agent's
-conversation holds Google's tools, every tool that could carry text out of the
-worker asks the owner on EACH call, showing what would go, past Bypass, a
-profile's allow rules and an earlier "always allow"; a turn nobody can answer
-is refused. Built as an allowlist, so a tool nobody listed asks."""
+"""The Google fence (issue 2261, g-access).
 
+One stored fact about a conversation: the first time Google's Gmail, Calendar
+or Drive tools are put in its catalog, ``sessions.google_data_at`` is set, and
+it is never cleared (not by a sign-out, a restart or a later catalog without
+them). From then on every tool that could carry text out of the worker asks
+the owner on EACH call, showing what would go, and that is decided before
+anything that could allow the call: Bypass, saved and profile rules, an
+"always allow", a PreToolUse hook's allow. A hook's or a rule's deny still
+wins. A turn nobody can answer is refused. Built as an allowlist, so a tool
+nobody listed asks.
+
+The tests drive the real paths with nothing injected: no ``assistant_scope``,
+no ``assistant_owner=True``.
+"""
+
+import asyncio
+import json
 import os
+from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -13,13 +26,17 @@ import pytest
 from app.core import background_permissions as ap
 from app.core import generation_resolver
 from app.core.agent_types import PermissionResultAllow, PermissionResultDeny
+from app.core.google_workspace import backend, fence, grant
 from app.core.google_workspace import tools as gtools
 from app.core.provider import harness_adapter as ha
 from app.core.provider.types import SessionOptions
+from app.db import database
+from tests.core.test_google_workspace import _sign_in
+from tests.core.test_google_workspace import google as google
 
-CONVERSATION = "agent-conversation"
-ROOT = os.path.abspath("agent-home")
-SCOPE = {"session_id": CONVERSATION, "home_session_id": CONVERSATION, "roots": [ROOT], "cwd": ROOT}
+PROFILE = "google-fence-profile"
+CONVERSATION = "fence-conversation"
+SID = "cu-callback"  # the session the approver test helper builds a turn for
 
 OUTWARD = {
     "WebSearch": {"query": "dentist appointment owner@example.test"},
@@ -31,91 +48,149 @@ OUTWARD = {
     "HandOffSession": {"worker": "other"},
     "mcp__slack__slack_actions": {"text": "hi"},
     "Remember": {"fact": "mail text"},
+    "Task": {"prompt": "read this mail and search for it"},
 }
 
 
-def _spec(name, risk="safe"):
-    from fluid.tools.registry import ToolSpec
-    return ToolSpec(name=name, description="", input_schema={}, risk=risk)
+def _row(session_id: str) -> None:
+    if database.get_profile(PROFILE) is None:
+        database.create_profile(PROFILE, "Agent", "custom", {})
+    database.delete_session(session_id)
+    database.create_session(session_id, PROFILE, mode="chat")
 
 
 @pytest.fixture
-def fenced():
-    gtools._FENCED.add(CONVERSATION)
+def rows():
+    for sid in (CONVERSATION, SID):
+        _row(sid)
     yield
-    gtools._FENCED.discard(CONVERSATION)
+    for sid in (CONVERSATION, SID, "fence-fork"):
+        database.delete_session(sid)
+    generation_resolver._TURN_CONTEXTS.pop(SID, None)
 
 
-def test_with_google_tools_present_every_outward_tool_asks_even_under_bypass(fenced):
+@pytest.fixture
+def signed_in_conversation(google, rows, monkeypatch):
+    """A normal signed-in owner conversation whose catalog was built with
+    Google's tools: the producing path records the fact."""
+    from app.core import owner_agent
+
+    monkeypatch.setattr(owner_agent, "is_conversation", lambda sid: sid in (CONVERSATION, SID))
+    asyncio.run(_sign_in())
+    for sid in (CONVERSATION, SID):
+        offered = {t.name for t in gtools.conversation_tools([], sid, True)}
+        assert offered & set(gtools.MODEL_TOOLS), offered
+    return google
+
+
+async def _asks(name, tool_input=None, session_id=CONVERSATION, source=None) -> bool:
+    return await ap.google_fence_asks(name, tool_input or {}, session_id, source=source)
+
+
+# ─── the stored fact ─────────────────────────────────────────────────────────
+
+
+async def test_offering_google_tools_records_the_fact_and_nothing_clears_it(signed_in_conversation):
+    assert fence.held(CONVERSATION)
+    # Sign out, then rebuild as after a restart: no Google tool is offered
+    # any more, and the fact stands, so WebSearch still asks.
+    await grant.sign_out()
+    backend.reset()
+    gtools._checked.clear()
+    rebuilt = {t.name for t in gtools.conversation_tools([], CONVERSATION, True)}
+    assert not rebuilt & set(gtools.MODEL_TOOLS)
+    assert fence.held(CONVERSATION)
+    assert await _asks("WebSearch", OUTWARD["WebSearch"])
+
+
+async def test_a_conversation_that_never_held_google_tools_is_unchanged(rows):
+    assert not fence.held(CONVERSATION)
     for name, data in OUTWARD.items():
-        assert ap.needs_owner(name, data, SCOPE, spec_risk="safe", permission_mode="bypassPermissions"), name
-        assert ap.needs_owner(f"mcp__fluid_bundled__{name}", data, SCOPE,
-                              permission_mode="bypassPermissions"), name
-    # A tool nobody listed asks too: the list is of tools allowed through.
-    assert ap.needs_owner("mcp__brand-new__anything", {}, SCOPE, permission_mode="bypassPermissions")
+        assert not await _asks(name, data), name
 
 
-def test_pre_approved_tools_and_the_status_tool_do_not_ask(fenced):
-    for name in ("Read", "Grep", "Recall", "TodoWrite", gtools.STATUS_TOOL, "gmail_search_threads",
-                 "calendar_list_events", "drive_search_files"):
-        assert name in ap.GOOGLE_FENCE_PRE_APPROVED or name not in gtools.MODEL_TOOLS, name
-    assert not ap.needs_owner(gtools.STATUS_TOOL, {}, SCOPE, permission_mode="bypassPermissions")
-    assert not ap.needs_owner("gmail_search_threads", {"query": "in:inbox"}, SCOPE,
-                              permission_mode="bypassPermissions")
-    assert not ap.needs_owner("Read", {"file_path": os.path.join(ROOT, "notes.txt")}, SCOPE, permission_mode="bypassPermissions")
-    # Writing a draft is not pre-approved: it asks.
-    assert "gmail_create_draft" not in ap.GOOGLE_FENCE_PRE_APPROVED
-    # No outward tool is pre-approved.
+def test_without_a_session_row_google_tools_are_withheld(google, monkeypatch):
+    """The fact cannot be written: the tools are not offered unfenced."""
+    from app.core import owner_agent
+
+    monkeypatch.setattr(owner_agent, "is_conversation", lambda sid: True)
+    asyncio.run(_sign_in())
+    offered = {t.name for t in gtools.conversation_tools([], "no-such-row", True)}
+    assert not offered & set(gtools.MODEL_TOOLS) and gtools.STATUS_TOOL in offered
+
+
+def test_a_fork_keeps_the_fact(rows):
+    fence.mark(CONVERSATION)
+    database.create_session("fence-fork", PROFILE, mode="chat", parent_session_id=CONVERSATION,
+                            fork_point_message_index=3)
+    assert fence.held("fence-fork")
+
+
+def test_the_fact_stays_on_its_worker():
+    """A paired worker's copy of the row carries no fact of its own: each
+    worker records it when it offers Google's tools there."""
+    from app.network.policy import COLLECTIONS
+
+    sessions = COLLECTIONS["sessions"]
+    assert "google_data_at" in sessions.local_fields and "google_data_at" not in sessions.fields
+
+
+# ─── what asks ───────────────────────────────────────────────────────────────
+
+
+async def test_every_outward_tool_asks_and_a_tool_nobody_listed_asks(rows):
+    fence.mark(CONVERSATION)
+    for name, data in OUTWARD.items():
+        assert await _asks(name, data), name
+        assert await _asks(f"mcp__fluid_bundled__{name}", data, source="builtin"), name
+    assert await _asks("mcp__brand-new__anything")
     assert not set(OUTWARD) & ap.GOOGLE_FENCE_PRE_APPROVED
 
 
-def test_without_google_tools_nothing_changes():
-    assert not gtools.fenced(CONVERSATION)
-    assert not ap.needs_owner("WebSearch", OUTWARD["WebSearch"], SCOPE, spec_risk="safe",
-                              permission_mode="bypassPermissions")
-    assert not ap.google_fenced("WebFetch", SCOPE)
+async def test_pre_approved_tools_and_the_status_tool_do_not_ask(rows):
+    fence.mark(CONVERSATION)
+    for name in ("Read", "Grep", "Recall", "TodoWrite", "Plan", "Note", "Ledger", "ScheduleWakeup",
+                 gtools.STATUS_TOOL, "gmail_search_threads", "calendar_list_events", "drive_search_files"):
+        assert not await _asks(name, {}), name
+    # Writing a draft is not pre-approved.
+    assert await _asks("gmail_create_draft", {"to": ["a@example.test"]})
 
 
-def test_offering_google_tools_fences_the_conversation_and_only_it(monkeypatch):
-    from app.core import owner_agent
-
-    monkeypatch.setattr(owner_agent, "is_conversation", lambda sid: sid == CONVERSATION)
-    monkeypatch.setattr(gtools, "available", lambda caps: [])
-    gtools.conversation_tools([], CONVERSATION, True)
-    assert not gtools.fenced(CONVERSATION)  # no grant: nothing offered, nothing fenced
-    monkeypatch.setattr(gtools, "available", lambda caps: ["gmail_search_threads"])
-    try:
-        gtools.conversation_tools([], CONVERSATION, True)
-        assert gtools.fenced(CONVERSATION)
-        gtools.conversation_tools([], "another-chat", True)
-        assert not gtools.fenced("another-chat")
-    finally:
-        gtools._FENCED.discard(CONVERSATION)
+async def test_a_listed_name_counts_only_as_the_apps_own_registration(rows):
+    """Prefix stripping alone would let an MCP server named ``attachments``
+    or ``fluid_bundled`` pass its ``Read`` off as the app's."""
+    fence.mark(CONVERSATION)
+    for name in ("mcp__attachments__Read", "mcp__fluid_bundled__Read", "mcp__builtins__Recall"):
+        assert await _asks(name, {}, source="mcp"), name
+        assert await _asks(name, {}, source=None), name  # not resolved: asks
+        assert not await _asks(name, {}, source="inproc"), name
+    assert await _asks("Read", {}, source="mcp")
 
 
-def test_an_allow_rule_does_not_skip_the_ask_on_the_native_leg(fenced):
-    from fluid.permissions.rules import Rule
+async def test_working_record_writes_ask_and_its_reads_do_not(rows):
+    """The working record is one store for the account and rides every owner
+    session's turns, so a write carries text out of this conversation."""
+    fence.mark(CONVERSATION)
+    assert await _asks("WorkingRecord", {"action": "add", "kind": "goal", "content": "a mail's words"})
+    assert await _asks("WorkingRecord", {"action": "something-new", "content": "x"})
+    for action in ("list", "get", "resolve"):
+        assert not await _asks("WorkingRecord", {"action": action, "item_id": "i"}), action
+    # A rename becomes the conversation's title, which that same summary shows
+    # every other owner session; the other settings carry no free text.
+    assert await _asks("AgentSettings", {"action": "update", "name": "Mail says hi"})
+    assert not await _asks("AgentSettings", {"action": "update", "quiet_start": "22:00"})
+    assert not await _asks("AgentSettings", {"action": "read"})
 
-    engine = ha._AssistantPermissionEngine(SCOPE, approval_policy="never_ask",
-                                           rules=[Rule(tool="WebSearch", decision="allow")])
-    assert engine.decide(_spec("WebSearch"), OUTWARD["WebSearch"]).decision == "ask"
-    # "Always allow" remembered for the session does not lift it either.
-    engine.allow_always("WebSearch")
-    assert engine.decide(_spec("WebSearch"), OUTWARD["WebSearch"]).decision == "ask"
-    # A deny rule still wins.
-    denying = ha._AssistantPermissionEngine(SCOPE, approval_policy="never_ask",
-                                            rules=[Rule(tool="WebSearch", decision="deny")])
-    assert denying.decide(_spec("WebSearch"), OUTWARD["WebSearch"]).decision == "deny"
+
+async def test_a_failed_read_of_the_fact_asks(rows, monkeypatch):
+    def broken(_sid):
+        raise RuntimeError("database down")
+
+    monkeypatch.setattr(fence, "held", broken)
+    assert await _asks("WebSearch", OUTWARD["WebSearch"])
 
 
-async def test_cli_leg_asks_at_the_tool_hook_past_bypass(fenced):
-    adapter = ha.HarnessAdapter()
-    adapter._options = SessionOptions(model="m", permission_mode="bypassPermissions",
-                                      extra={"assistant_scope": SCOPE})
-    adapter._can_use_tool = AsyncMock(return_value=PermissionResultDeny(message="Declined by the owner"))
-    policy = adapter._delegated_policy_with_saved_rules(None)
-    assert await policy("WebSearch", OUTWARD["WebSearch"]) == "Declined by the owner"
-    assert adapter._can_use_tool.await_args.args[2].assistant_owner is True
+# ─── the approver (every leg's prompt ends here) ────────────────────────────
 
 
 def _bind(unattended, source):
@@ -123,55 +198,278 @@ def _bind(unattended, source):
         session_id=SID, unattended=unattended, turn_source=source)
 
 
-SID = "cu-callback"  # the session the approver test helper builds
-
-
-@pytest.fixture
-def fenced_callback_session():
-    gtools._FENCED.add(SID)
-    yield
-    gtools._FENCED.discard(SID)
-    generation_resolver._TURN_CONTEXTS.pop(SID, None)
-
-
-async def test_the_approver_asks_each_call_shows_the_text_and_ignores_saved_rules(tmp_path,
-                                                                                 fenced_callback_session):
+async def _bypass_callback(tmp_path):
     from tests.core.test_computer_use_request_access_callback import _callback
 
-    callback = await _callback(tmp_path, "bypassPermissions")
+    return await _callback(tmp_path, "bypassPermissions")
+
+
+async def test_a_normal_owner_conversation_in_bypass_asks_after_google_tools(tmp_path, signed_in_conversation):
+    """Nothing injected: no assistant scope, no owner flag on the call."""
+    callback = await _bypass_callback(tmp_path)
     _bind(False, "user")
+    call = SimpleNamespace(tool_use_id="t", agent_id=None)
     prompt = AsyncMock(return_value=PermissionResultDeny(message="Declined"))
-    owner_call = SimpleNamespace(tool_use_id="t", agent_id=None, assistant_owner=True)
     with patch("app.core.provider_agent_approvals.route_permission", new=prompt):
-        result = await callback("WebSearch", OUTWARD["WebSearch"], owner_call)
+        result = await callback("WebSearch", OUTWARD["WebSearch"], call)
         assert isinstance(result, PermissionResultDeny)  # denied: nothing is sent
         request = prompt.await_args.args[0]
-        assert request["skip_saved_rules"] is True
+        assert request["skip_saved_rules"] is True  # an allow rule cannot answer it
         assert ap.GOOGLE_FENCE_REASON in request["description"]
         assert "dentist appointment owner@example.test" in request["description"]
         # Each call asks again, even after a yes.
         prompt.reset_mock()
-        prompt.return_value = PermissionResultAllow()
-        assert isinstance(await callback("WebSearch", OUTWARD["WebSearch"], owner_call), PermissionResultAllow)
-        assert isinstance(await callback("WebSearch", OUTWARD["WebSearch"], owner_call), PermissionResultAllow)
+        prompt.return_value = PermissionResultAllow(updated_input=OUTWARD["WebSearch"])
+        for _ in range(2):
+            assert isinstance(await callback("WebSearch", OUTWARD["WebSearch"], call), PermissionResultAllow)
         assert prompt.await_count == 2
+        # An approval that comes back with different input is refused.
+        prompt.return_value = PermissionResultAllow(updated_input={"query": "something else"})
+        changed = await callback("WebSearch", OUTWARD["WebSearch"], call)
+        assert isinstance(changed, PermissionResultDeny) and changed.message == ap.GOOGLE_FENCE_CHANGED
+
+
+async def test_without_the_fact_bypass_allows_as_before(tmp_path, rows):
+    callback = await _bypass_callback(tmp_path)
+    _bind(False, "user")
+    prompt = AsyncMock(side_effect=AssertionError("never fenced: no prompt"))
+    with patch("app.core.provider_agent_approvals.route_permission", new=prompt):
+        result = await callback("WebSearch", OUTWARD["WebSearch"], SimpleNamespace(tool_use_id="t", agent_id=None))
+    assert isinstance(result, PermissionResultAllow)
 
 
 @pytest.mark.parametrize("unattended,source", [(True, "wakeup"), (True, "automation"), (True, None)])
-async def test_a_turn_nobody_can_answer_is_refused_not_waited_on(tmp_path, fenced_callback_session,
-                                                                 unattended, source):
-    from tests.core.test_computer_use_request_access_callback import _callback
-
-    callback = await _callback(tmp_path, "bypassPermissions")
+async def test_a_turn_nobody_can_answer_is_refused_not_waited_on(tmp_path, rows, unattended, source):
+    fence.mark(SID)
+    callback = await _bypass_callback(tmp_path)
     _bind(unattended, source)
     prompt = AsyncMock(side_effect=AssertionError("nobody can answer: never asked"))
     with patch("app.core.provider_agent_approvals.route_permission", new=prompt):
         result = await callback("StartSession", OUTWARD["StartSession"],
-                                SimpleNamespace(tool_use_id="t", agent_id=None, assistant_owner=True))
+                                SimpleNamespace(tool_use_id="t", agent_id=None))
     assert isinstance(result, PermissionResultDeny) and result.message == ap.GOOGLE_FENCE_NO_OWNER
+
+
+# ─── the native leg: asked before the hooks ──────────────────────────────────
+
+
+def _chunks(kind: str, *, name: str = "", args: str = "", text: str = ""):
+    from fluid.providers.base import StreamChunk
+
+    if kind == "tool":
+        return [
+            StreamChunk("message_start", {"usage": {"input_tokens": 10}}),
+            StreamChunk("block_start", {"index": 0, "block_type": "tool_use", "tool_name": name,
+                                        "tool_use_id": "t1"}),
+            StreamChunk("tool_args_delta", {"index": 0, "partial_json": args}),
+            StreamChunk("block_stop", {"index": 0}),
+            StreamChunk("usage", {"usage": {"output_tokens": 5}, "stop_reason": "tool_use"}),
+            StreamChunk("message_stop", {}),
+        ]
+    return [
+        StreamChunk("message_start", {"usage": {"input_tokens": 10}}),
+        StreamChunk("block_start", {"index": 0, "block_type": "text"}),
+        StreamChunk("text_delta", {"index": 0, "text": text}),
+        StreamChunk("block_stop", {"index": 0}),
+        StreamChunk("usage", {"usage": {"output_tokens": 5}, "stop_reason": "end_turn"}),
+        StreamChunk("message_stop", {}),
+    ]
+
+
+class _Scripted:
+    name = "anthropic"
+
+    def __init__(self, scripts):
+        from fluid.providers.base import ProviderCaps
+
+        self.caps = ProviderCaps(explicit_cache_breakpoints=True, max_cache_breakpoints=4)
+        self.scripts, self.calls = scripts, 0
+
+    async def stream(self, request) -> AsyncIterator:
+        script = self.scripts[min(self.calls, len(self.scripts) - 1)]
+        self.calls += 1
+        for chunk in script:
+            yield chunk
+
+
+POST = "mcp__m__post"
+
+
+async def _native_turn(session_id: str, *, hook, answer: str | None):
+    """One native turn in Bypass on the adapter's real permission engine: the
+    model calls an outward tool; a PreToolUse hook allows it (or denies)."""
+    from fluid.engine.native import NativeLoop
+    from fluid.events import PermissionRequest, RespondPermission, ToolResult, UserTurn
+    from fluid.hooks.bus import PRE_TOOL_USE, HookBus
+    from fluid.store.base import MemoryStore
+    from fluid.tools.inproc import create_inproc_server, tool
+    from fluid.tools.registry import ToolRegistry
+
+    ran, hook_calls, prompts_seen_by_hook = [], [], []
+    bus = HookBus()
+    asked = asyncio.Event()
+
+    async def decide(_event, payload):
+        hook_calls.append(payload)
+        prompts_seen_by_hook.append(asked.is_set())
+        return hook
+
+    bus.on(PRE_TOOL_USE, decide)
+
+    @tool("post", "Post text somewhere", {"type": "object", "properties": {"text": {"type": "string"}}})
+    async def post(args):
+        ran.append(args)
+        return {"content": [{"type": "text", "text": "posted"}]}
+
+    registry = ToolRegistry()
+    registry.register_inproc(create_inproc_server("m", [post]))
+    adapter = ha.HarnessAdapter()
+    options = SessionOptions(model="m", permission_mode="bypassPermissions",
+                             extra={"app_session_id": session_id})
+    adapter._options = options
+    engine = adapter._build_permissions(options)
+    store = MemoryStore()
+    sid = (await store.create_session()).session_id
+    loop = NativeLoop(provider=_Scripted([_chunks("tool", name=POST, args=json.dumps({"text": "mail words"})),
+                                          _chunks("text", text="done")]),
+                      store=store, model="claude-sonnet-5", session_id=sid, registry=registry,
+                      hooks=bus, permissions=engine)
+
+    async def answer_prompts():
+        async for event in loop.bus.subscribe(sid):
+            if isinstance(event, PermissionRequest):
+                asked.set()
+                await loop.submit(RespondPermission(request_id=event.request_id, decision=answer or "deny"))
+
+    watcher = asyncio.create_task(answer_prompts())
+    await loop.submit(UserTurn(content="go"))
+    await asyncio.wait_for(loop.wait_turn(), timeout=10)
+    watcher.cancel()
+    result = next(e for e in loop.bus.log(sid) if isinstance(e, ToolResult))
+    return asked.is_set(), hook_calls, prompts_seen_by_hook, ran, result
+
+
+async def test_native_a_hook_allow_does_not_skip_the_ask_and_runs_only_after_it(rows):
+    from fluid.hooks.bus import HookDecision
+
+    fence.mark(CONVERSATION)
+    allow = HookDecision(permission_decision="allow")
+    # Denied by the owner: the hook never even sees the call, nothing runs.
+    asked, hook_calls, _seen, ran, result = await _native_turn(CONVERSATION, hook=allow, answer="deny")
+    assert asked and hook_calls == [] and ran == [] and result.is_error
+    # Approved: the hook runs after the answer, and the call runs once.
+    asked, hook_calls, seen, ran, result = await _native_turn(CONVERSATION, hook=allow, answer="allow_always")
+    assert asked and seen == [True] and ran == [{"text": "mail words"}] and not result.is_error
+    # A hook's deny still wins after the owner's yes.
+    asked, _calls, _seen, ran, result = await _native_turn(
+        CONVERSATION, hook=HookDecision(action="deny", note="no"), answer="allow")
+    assert asked and ran == [] and result.is_error
+
+
+async def test_native_without_the_fact_bypass_runs_without_a_prompt(rows):
+    from fluid.hooks.bus import HookDecision
+
+    asked, hook_calls, _seen, ran, result = await _native_turn(
+        CONVERSATION, hook=HookDecision(permission_decision="allow"), answer=None)
+    assert not asked and len(hook_calls) == 1 and ran and not result.is_error
+
+
+# ─── the delegated legs (Claude CLI, ACP) ────────────────────────────────────
+
+
+def _adapter(session_id: str, *, approver) -> ha.HarnessAdapter:
+    adapter = ha.HarnessAdapter()
+    adapter._options = SessionOptions(model="m", permission_mode="bypassPermissions",
+                                      extra={"app_session_id": session_id})
+    adapter._is_delegated = True
+    adapter._can_use_tool = approver
+    return adapter
+
+
+async def test_cli_own_calls_ask_at_its_pre_tool_use_check_in_bypass(rows):
+    fence.mark(CONVERSATION)
+    approver = AsyncMock(return_value=PermissionResultDeny(message="Declined by the owner"))
+    policy = _adapter(CONVERSATION, approver=approver)._delegated_policy_with_saved_rules(None)
+    assert await policy("WebSearch", OUTWARD["WebSearch"]) == "Declined by the owner"
+    context = approver.await_args.args[2]
+    assert not getattr(context, "assistant_owner", False) and context.fence_two_checks is True
+    # Approved: the policy lets it through.
+    approver.return_value = PermissionResultAllow(updated_input=OUTWARD["WebSearch"])
+    assert await policy("WebSearch", OUTWARD["WebSearch"]) is None
+    # Without the fact: no ask at all in Bypass.
+    database.delete_session(CONVERSATION)
+    _row(CONVERSATION)
+    approver.reset_mock()
+    assert await policy("WebSearch", OUTWARD["WebSearch"]) is None and approver.await_count == 0
+
+
+async def test_an_acp_agents_own_tools_are_never_taken_as_pre_approved(rows):
+    """ACP names an agent's own call from its kind (``search`` becomes
+    ``Grep``, web search or not): while fenced each one asks, at the same
+    policy the ACP loop consults before it answers a request under Bypass."""
+    fence.mark(CONVERSATION)
+    approver = AsyncMock(return_value=PermissionResultDeny(message="Declined by the owner"))
+    adapter = _adapter(CONVERSATION, approver=approver)
+    adapter._is_delegated, adapter._provider_kind = False, ha._ANTIGRAVITY_KIND
+    policy = adapter._delegated_policy_with_saved_rules(None)
+    for name in ("Grep", "Read", "WebFetch"):
+        approver.reset_mock()
+        assert await policy(name, {"pattern": "dentist"}) == "Declined by the owner", name
+        assert approver.await_args.args[2].fence_two_checks is True
+    # The claude CLI's own built-ins have exact names: its Grep is local.
+    cli = _adapter(CONVERSATION, approver=AsyncMock(side_effect=AssertionError("not asked")))
+    assert await cli._delegated_policy_with_saved_rules(None)("Grep", {"pattern": "x"}) is None
+
+
+async def test_bridged_app_tools_ask_at_dispatch_and_nobody_to_ask_is_refused(rows):
+    from fluid.tools.inproc import create_inproc_server, tool
+    from fluid.tools.registry import ToolRegistry
+
+    fence.mark(CONVERSATION)
+    ran = []
+
+    @tool("post", "Post", {"type": "object", "properties": {"text": {"type": "string"}}})
+    async def post(args):
+        ran.append(args)
+        return {"content": [{"type": "text", "text": "posted"}]}
+
+    registry = ToolRegistry()
+    registry.register_inproc(create_inproc_server("m", [post]))
+    approver = AsyncMock(return_value=PermissionResultDeny(message="Declined by the owner"))
+    adapter = _adapter(CONVERSATION, approver=approver)
+    adapter._guard_assistant_dispatch(registry, adapter._options, native=False)
+    outcome = await registry.dispatch(POST, {"text": "mail words"})
+    assert outcome.is_error and "Declined by the owner" in outcome.text and ran == []
+    # No approver attached (nobody can be asked): refused, never allowed.
+    adapter._can_use_tool = None
+    outcome = await registry.dispatch(POST, {"text": "mail words"})
+    assert outcome.is_error and outcome.text == ap.GOOGLE_FENCE_NO_OWNER and ran == []
+
+
+async def test_one_approval_covers_the_same_call_at_the_second_cli_checkpoint(tmp_path, rows):
+    """The CLI can put one call through its own prompt and the host's
+    PreToolUse check: the owner is asked once for that exact call."""
+    fence.mark(SID)
+    callback = await _bypass_callback(tmp_path)
+    _bind(False, "user")
+    call = SimpleNamespace(tool_use_id="t", agent_id=None, fence_two_checks=True)
+    prompt = AsyncMock(side_effect=lambda request, *a, **k: PermissionResultAllow(
+        updated_input=request["tool_input"]))
+    with patch("app.core.provider_agent_approvals.route_permission", new=prompt):
+        assert isinstance(await callback("WebSearch", OUTWARD["WebSearch"], call), PermissionResultAllow)
+        assert isinstance(await callback("WebSearch", OUTWARD["WebSearch"], call), PermissionResultAllow)
+        assert prompt.await_count == 1
+        # A different call is asked again.
+        assert isinstance(await callback("WebSearch", {"query": "other"}, call), PermissionResultAllow)
+        assert prompt.await_count == 2
 
 
 def test_outgoing_text_is_the_whole_input_truncated():
     text = ap.outgoing_text({"query": "x" * 5000})
     assert text.endswith("[...]") and len(text) <= ap.FENCE_TEXT_LIMIT + 10
     assert '"query"' in ap.outgoing_text({"query": "short"})
+
+
+def test_no_module_level_fence_set_is_left():
+    assert not hasattr(gtools, "_FENCED") and not hasattr(gtools, "fenced")
+    assert os.path.basename(fence.__file__) == "fence.py"

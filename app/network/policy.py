@@ -486,7 +486,7 @@ _register(Collection(
     late_fields=("speed",),
     local_fields=("instance_id", "sdk_session_id", "worktree_id", "worktree_branch", "worktree_path",
                   "cloud_branch", "working_set_ref", "context_usage_json", "v2_stream",
-                  "workspace_facts"),
+                  "workspace_facts", "google_data_at"),
     scan_skip=("context_usage_json", "workspace_facts"),
     notes="Session catalog. Owner-ordered: only the owner device publishes. speed (standard|fast|ultrafast) "
           "is optional and refines fast; an older owner's row omits it, which clears it."))

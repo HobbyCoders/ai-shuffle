@@ -172,6 +172,72 @@ async def test_code_mode_hook_allow_never_overrides_a_deny_rule() -> None:
     assert seen == [] and ran == []
 
 
+async def test_code_mode_owner_first_asks_before_the_hook_and_a_hook_allow_cannot_answer() -> None:
+    """``PermissionEngine.owner_first``: the person is asked before any hook
+    sees the call; a hook's allow never stands in, its deny still wins."""
+    hook_saw_answer: list[bool] = []
+    answered: list[bool] = []
+
+    async def owner_first(spec, tool_input):
+        return "needs the owner"
+
+    def engine() -> PermissionEngine:
+        permissions = PermissionEngine("never_ask")  # Bypass
+        permissions.owner_first = owner_first
+        return permissions
+
+    async def ask(spec, tool_input):
+        answered.append(True)
+        return ("deny", "Declined", None)
+
+    bus, registry, _seen, ran = _recording_bus(hook=HookDecision(permission_decision="allow"))
+
+    async def record(_event, _payload):
+        hook_saw_answer.append(bool(answered))
+        return HookDecision(permission_decision="allow")
+
+    bus.on(PRE_TOOL_USE, record)
+    ctx = ToolCtx(session_id="ses_cm")
+    bridge = HostBridge(registry, engine(), hooks=bus, ctx=ctx, on_permission=ask)
+    reply = await bridge.on_host_call(TOOL, {"n": 2}, tool_use_id="tu")
+    assert reply.denied and reply.message == "Declined" and hook_saw_answer == [] and ran == []
+
+    async def approve(spec, tool_input):
+        answered.append(True)
+        return ("allow", None, None)
+
+    bridge = HostBridge(registry, engine(), hooks=bus, ctx=ctx, on_permission=approve)
+    reply = await bridge.on_host_call(TOOL, {"n": 2}, tool_use_id="tu")
+    assert not reply.denied and hook_saw_answer == [True] and ran == [1]
+
+    # Nobody to ask: denied, whatever the hook says.
+    bridge = HostBridge(registry, engine(), hooks=bus, ctx=ctx)
+    assert (await bridge.on_host_call(TOOL, {"n": 2})).denied
+
+    # A hook that rewrites an approved call: refused, not run with new input.
+    rewriting = HookBus()
+
+    async def rewrite(_event, _payload):
+        return HookDecision(action="modify", replacement_input={"n": 99})
+
+    rewriting.on(PRE_TOOL_USE, rewrite)
+    _bus, registry2, _seen, ran2 = _recording_bus()
+    bridge = HostBridge(registry2, engine(), hooks=rewriting, ctx=ctx, on_permission=approve)
+    reply = await bridge.on_host_call(TOOL, {"n": 2}, tool_use_id="tu")
+    assert reply.denied and "changed after it was approved" in reply.message and ran2 == []
+
+
+async def test_a_failing_owner_first_check_asks() -> None:
+    permissions = PermissionEngine("never_ask")
+
+    def broken(spec, tool_input):
+        raise RuntimeError("database down")
+
+    permissions.owner_first = broken
+    _bus, registry, _seen, _ran = _recording_bus()
+    assert await permissions.owner_first_reason(registry.get(TOOL), {}) is not None
+
+
 # ─── the delegated leg's bundled bridge ─────────────────────────────────────
 
 
