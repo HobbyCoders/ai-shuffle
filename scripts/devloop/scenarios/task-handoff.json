@@ -1,0 +1,26 @@
+{
+  "description": "In the agent's conversation (#2261 T5), starts a task that may hand work to the Dev sandbox project (up to 3 hand-offs, $2 budget). The goal carries [script:task-handoff-run], so the task's run prepares a session.start card.",
+  "steps": [
+    {
+      "text": "I'll get the price column added in Dev sandbox; I'll ask before starting a chat there.",
+      "tool_calls": [
+        {
+          "name": "AgentTask",
+          "input": {
+            "action": "create",
+            "title": "Add a price column",
+            "goal": "Get a price column added to the desks table in Dev sandbox. [script:task-handoff-run]",
+            "steps": ["Hand the change to Dev sandbox", "Check the report"],
+            "every_minutes": 60,
+            "projects": ["Dev sandbox"],
+            "max_handoffs": 3,
+            "handoff_budget_usd": 2
+          }
+        }
+      ]
+    },
+    {
+      "text": "The task is set up."
+    }
+  ]
+}

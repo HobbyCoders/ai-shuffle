@@ -911,7 +911,8 @@ class DevClaude(script.Fake):
         tps = fake_ai._number(params.get("tps"), fake_ai._number(data.get("tps"), 0.0))
         latency = fake_ai._number(params.get("latency_ms"),
                                   fake_ai._number(data.get("latency_ms"), 0.0))
-        for step in data["steps"]:
+        steps, _matched = fake_ai.scenario_steps(data, prompt)
+        for step in steps:
             if self.interrupted:
                 break
             if step.get("compact"):

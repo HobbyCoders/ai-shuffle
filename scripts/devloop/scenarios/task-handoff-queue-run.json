@@ -1,0 +1,39 @@
+{
+  "description": "A task's background run (#2261 T5) that prepares one session.start card for a Dev sandbox chat whose prompt carries [script:handoff-chat-slow], then a post that carries the card. Put [script:task-handoff-queue-run] in a task's goal.",
+  "steps": [
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "mcp__builtins__PrepareAction",
+          "input": {
+            "kind": "session.start",
+            "payload": {
+              "project": "Dev sandbox",
+              "prompt": "In the desks table, add a size column (default 0), then report what changed. [script:handoff-chat-slow]"
+            },
+            "summary": "Start a Dev sandbox chat to add the size column",
+            "why": "The first step needs a code change in Dev sandbox."
+          }
+        }
+      ]
+    },
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "mcp__builtins__DutyOutcome",
+          "input": {
+            "outcome": "post",
+            "text": "The size column needs a code change in Dev sandbox. Approve the card and I'll start a chat there.",
+            "progress": "Waiting for you to approve the Dev sandbox chat.",
+            "step": 1
+          }
+        }
+      ]
+    },
+    {
+      "text": "Done."
+    }
+  ]
+}

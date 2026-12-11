@@ -138,7 +138,9 @@ def _prepare_args(args: Any) -> dict[str, Any]:
     replaces = args.get("replaces_action_id")
     if replaces is not None and not (isinstance(replaces, str) and replaces.strip()):
         raise ValueError("replaces_action_id must be the id of the action this one replaces")
-    return {"kind": args.get("kind"), "payload": args["payload"], "summary": args.get("summary"),
+    kind = args.get("kind")  # Normalized once, as agent_actions.prepare stores it.
+    return {"kind": kind.strip() if isinstance(kind, str) else kind, "payload": args["payload"],
+            "summary": args.get("summary"),
             "why": args.get("why"), "replaces_id": replaces.strip() if replaces else None}
 
 
@@ -163,7 +165,7 @@ def _run_context(session_id: str | None) -> dict[str, Any]:
     if store.outcome(marker["event_id"]) is not None:
         raise ValueError("This run's outcome is already recorded, so nothing was prepared; stop now.")
     return {"agent_id": duty["agent_id"], "event_id": marker["event_id"],
-            "watch_id": marker["watch_id"], "session_id": session_id}
+            "watch_id": marker["watch_id"], "session_id": session_id, "task_id": duty.get("task_id")}
 
 
 def _conversation_agent(session_id: str | None) -> dict[str, Any]:
@@ -225,6 +227,11 @@ async def prepare_in_run(session_id: str | None, args: Any) -> dict[str, Any]:
     clean = _prepare_args(args)
     async with action_lock():
         run = await run_sync(_run_context, session_id)
+        if clean["kind"] == "session.start" and not run["task_id"]:
+            # Only a task's run: the executor would refuse an ordinary duty's card.
+            from app.core.task_handoff import START_REFUSAL
+
+            raise ValueError(START_REFUSAL)
         await run_sync(_check_caps, run["agent_id"], run["event_id"])
         action = await agent_actions.prepare(
             run["agent_id"], clean["kind"], clean["payload"], summary=clean["summary"],
@@ -246,6 +253,10 @@ async def prepare_in_conversation(session_id: str | None, args: Any) -> dict[str
     from app.core import agent_actions
 
     clean = _prepare_args(args)
+    if clean["kind"] == "session.start":  # Before any card exists (task_handoff).
+        from app.core.task_handoff import START_REFUSAL
+
+        raise ValueError(START_REFUSAL)
     async with action_lock():
         ctx = await run_sync(_conversation_context, session_id)
         await run_sync(_check_caps, ctx["agent_id"], None)
