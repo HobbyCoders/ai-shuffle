@@ -11,8 +11,8 @@ moves the next run twice.
 app writes it, in the transaction that creates the session and counts the
 hand-off (``task_handoff.bind``). Report routing finds a session's task here,
 never in anything the session or a model wrote. ``counted_usd`` is how much of
-the booked spend of the hand-off's own work (``task_handoff.own_turns``: not a
-later turn the owner started there) is already charged to the task's budget;
+the session's booked spend (all of it: the chat belongs to the task) is
+already charged to the task's budget;
 ``reported_turn_id`` is the receipt of the last report delivered, so a report
 delivered twice is recorded once.
 """
@@ -148,9 +148,8 @@ def for_task(task_id: str) -> list[dict[str, Any]]:
 
 def open_handoffs() -> list[dict[str, Any]]:
     """Hand-offs the budget check reads each pass, by task: those of open
-    tasks, and those of ended tasks whose chat still has a turn running (the
-    cap applies to a hand-off's work until it is over, whatever the task's
-    status; ``task_handoff`` sorts the hand-off's own turns from the owner's).
+    tasks, and those of ended tasks whose chat has a turn running (the
+    budget holds the chat whatever the task's status).
 
     One already stopped at the budget stays listed, so a stop that did not
     take is tried again while its turn still runs."""
@@ -164,24 +163,14 @@ def open_handoffs() -> list[dict[str, Any]]:
         return [row_to_dict(row) for row in c.fetchall()]
 
 
-def booked_usd(session_id: str, turn_ids: list[str], conn: Any = None) -> dict[str, float]:
-    """What ``usage_log`` has booked for each of ``turn_ids`` (in the session).
-
-    A turn with nothing booked is absent. The turn is read from the row's
-    settlement key, as ``spending_limits.turn_spend`` reads it."""
-    from app.db.analytics import _TURN_ID_LEN
-
-    if not turn_ids:
-        return {}
-    turn = f"substr(settlement_key, length(session_id)+6, {_TURN_ID_LEN})"
+def booked_usd(session_id: str, conn: Any = None) -> float:
+    """What ``usage_log`` has booked for the session (a hand-off's chat is new
+    when it is bound, so this is everything since the hand-off began)."""
     with (nullcontext(conn) if conn is not None else get_db()) as db:
         c = db.cursor()
-        c.execute(
-            f"SELECT {turn} AS turn_id, COALESCE(SUM(cost_usd),0) AS spent FROM usage_log"
-            f" WHERE session_id=%s AND settlement_key IS NOT NULL"
-            f" AND {turn} IN ({','.join(['%s'] * len(turn_ids))}) GROUP BY {turn}",
-            (session_id, *turn_ids))
-        return {row["turn_id"]: max(0.0, float(row["spent"] or 0)) for row in c.fetchall()}
+        c.execute("SELECT COALESCE(SUM(cost_usd),0) AS spent FROM usage_log WHERE session_id=%s",
+                  (session_id,))
+        return max(0.0, float(c.fetchone()["spent"] or 0))
 
 
 def set_step(task_id: str, step: int) -> bool:

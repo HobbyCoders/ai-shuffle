@@ -2242,22 +2242,9 @@ def _delete_receipt(receipt_id, prefix=REMOTE_RECEIPT_PREFIX):
 # it comes to rest, through the same wake path Task completions use.
 # ---------------------------------------------------------------------------
 
-#: Stop reasons of a settled row whose message was absorbed into the turn
-#: already running (a steer, held progress notes): a receipt, never work of
-#: its own. The origin lookup below skips these rows, and so does any walk of
-#: a chat's work that must agree with it (``task_handoff.own_turns``).
-ABSORBED_STOP_REASONS = ("steered", "held_progress")
-
-
-def absorbed(turn):
-    """Whether ``turn`` is an absorbed message's receipt (:data:`ABSORBED_STOP_REASONS`)."""
-    return turn.get("state") in ("completed", "aborted") and (turn.get("stop_reason") or "") in ABSORBED_STOP_REASONS
-
-
 def _origin_turn(session_id, settled):
     """The turn that began the work ``settled`` finished (itself, or the most
-    recent user/queue/peer turn before a continuation, skipping absorbed
-    receipts: :func:`absorbed`)."""
+    recent user/queue/peer turn before a continuation)."""
     from app.db import turns
     from app.db.base import get_db
     if turns.logical_source(settled) in _ORIGIN_SOURCES:
@@ -2270,10 +2257,9 @@ def _origin_turn(session_id, settled):
                        "CAST(payload ->> 'continued_turn' AS TEXT) IN ('true','1') AND "
                        "payload ->> 'birth_source' IN ('user','queue','api','agent_message'))) "
                        "AND state IN ('completed','aborted') "
-                       f"AND COALESCE(stop_reason, '') NOT IN ({','.join(['%s'] * len(ABSORBED_STOP_REASONS))}) "
+                       "AND COALESCE(stop_reason, '') NOT IN ('steered', 'held_progress') "
                        "AND position <= %s "
-                       "ORDER BY position DESC LIMIT 1",
-                       (session_id, *ABSORBED_STOP_REASONS, settled.get("position") or 0))
+                       "ORDER BY position DESC LIMIT 1", (session_id, settled.get("position") or 0))
         return turns._row(cursor.fetchone())
 
 

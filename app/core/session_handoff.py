@@ -223,8 +223,10 @@ def request(session_id: str, worker: str, note: str = "") -> Dict[str, Any]:
 
     if archive_guard.is_archived(session_id):
         raise ValueError(archive_guard.refusal("This chat", "be handed off to another worker"))
+    from app.core import task_handoff
     from app.network.handoff import check_unfinished_wakes
 
+    task_handoff.refuse_move(session_id)
     check_unfinished_wakes(session_id)
     row = resolve_worker(worker)
     _refuse_incapable(session_id, row["device_id"])
