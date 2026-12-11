@@ -783,7 +783,7 @@ _GOOGLE_FENCE_SAFE_INPUT: Dict[str, Callable[[Mapping[str, Any]], bool]] = {
 
 GOOGLE_FENCE_REASON = (
     "Your agent can read your Google mail, calendar or Drive in this conversation, so anything that could carry "
-    "that text out of this worker asks you first, every time. Check what it would send:"
+    "that text out of this worker asks you first, for each distinct outgoing call. Check what it would send:"
 )
 GOOGLE_FENCE_NO_OWNER = (
     "Denied: this conversation holds Google mail, calendar or Drive data, so this tool needs the owner's yes on "

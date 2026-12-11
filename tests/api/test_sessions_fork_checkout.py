@@ -252,6 +252,22 @@ def test_a_refused_move_keeps_the_fork_and_says_why(fork_client, repo, target_on
     assert sessions_db.get_session(resp.json()["session_id"]) is not None
 
 
+def test_a_chat_that_held_google_tools_forks_to_no_other_worker(fork_client, repo, target_online):
+    from app.core.google_workspace import fence
+
+    _parent, base, _tip = repo
+    fence.mark(PARENT_SID)
+    resp = fork_client.post(f"/{PARENT_SID}/fork", json={"target_instance_id": TARGET})
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == f"{fence.MOVE_REFUSAL} Nothing was forked."
+    assert _fork_branches(base) == ""
+    assert [r for r in sessions_db.get_sessions() if r.get("parent_session_id") == PARENT_SID] == []
+    # A fork on this worker is still made, and keeps the fact.
+    resp = fork_client.post(f"/{PARENT_SID}/fork", json={})
+    assert resp.status_code == 200, resp.text
+    assert fence.held(resp.json()["session_id"])
+
+
 def test_an_offline_target_forks_nothing(fork_client, repo, monkeypatch):
     from app.core import placement
 

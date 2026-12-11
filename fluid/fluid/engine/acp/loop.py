@@ -916,10 +916,7 @@ class AcpLoop:
         permission card, the host's policy and saved rules, and the proxy
         checks, so they all agree.
         """
-        title = str(call.get("title") or "")
-        meta = call.get("_meta") if isinstance(call.get("_meta"), Mapping) else {}
-        candidates = [str(meta.get(k)) for k in ("toolName", "tool_name", "mcpTool") if meta.get(k)]
-        candidates.append(title)
+        meta, candidates = self._name_candidates(call)
         served = self.bridged_tools()
         for text in candidates:
             for name in served:
@@ -932,6 +929,29 @@ class AcpLoop:
                     return f"mcp__{BUNDLED_SERVER_NAME}__{name}", False
         titled = self._agy_titled(call, served)
         return (titled, True) if titled else None
+
+    @staticmethod
+    def _name_candidates(call: Mapping[str, Any]) -> tuple[Mapping[str, Any], list[str]]:
+        """The call's ``_meta`` and the texts that may name its tool, title last."""
+        meta = call.get("_meta") if isinstance(call.get("_meta"), Mapping) else {}
+        candidates = [str(meta.get(k)) for k in ("toolName", "tool_name", "mcpTool") if meta.get(k)]
+        return meta, [*candidates, str(call.get("title") or "")]
+
+    def _bridge_qualified(self, call: Mapping[str, Any]) -> bool:
+        """Whether the call names its bridged tool with the bridge's prefix
+        (or agy's titled form), not only by a bare name that a server on the
+        agent's side could also use. A host policy that takes
+        ``bare_bridge_name`` hears about the bare case (``_permission``)."""
+        _meta, candidates = self._name_candidates(call)
+        served = self.bridged_tools()
+        server = BUNDLED_SERVER_NAME
+        for text in candidates:
+            for name in served:
+                for spelled in (f"mcp__{server}__{name}", f"{server}/{name}", f"{server}_{name}",
+                                f"mcp_{server}_{name}"):
+                    if text == spelled or text.startswith(spelled + " ") or text.startswith(spelled + ":"):
+                        return True
+        return self._agy_titled(call, served) is not None
 
     @staticmethod
     def _agy_titled(call: Mapping[str, Any], served: list[str]) -> str | None:
@@ -1863,15 +1883,20 @@ class AcpLoop:
             return await self._elicit(params)
         raise RpcFailure(-32601, f"{method} is not supported by this client")
 
-    async def _policy_denial(self, name: str, data: dict[str, Any], *, unmapped_kind: bool = False) -> str | None:
+    async def _policy_denial(self, name: str, data: dict[str, Any], *, unmapped_kind: bool = False,
+                             bare_bridge_name: bool = False) -> str | None:
         """``unmapped_kind``: the call's kind is none of the agent's own
-        tools (``KIND_TOOL_NAMES``), told to a policy that takes it."""
+        tools (``KIND_TOOL_NAMES``); ``bare_bridge_name``: a bridged name
+        read off a bare tool name (``_bridge_qualified``). Each is told to a
+        policy that takes it."""
         if self.tool_policy is None:
             return None
         try:
             extra: dict[str, Any] = {"cwd": self.cwd} if _accepts(self.tool_policy, "cwd") else {}
             if unmapped_kind and _accepts(self.tool_policy, "unmapped_kind"):
                 extra["unmapped_kind"] = True
+            if bare_bridge_name and _accepts(self.tool_policy, "bare_bridge_name"):
+                extra["bare_bridge_name"] = True
             verdict = await asyncio.to_thread(self.tool_policy, name, data, **extra)
             if inspect.isawaitable(verdict):
                 verdict = await verdict
@@ -1930,7 +1955,8 @@ class AcpLoop:
             # the counterpart of ToolSearch, which no leg asks the owner about.
             return allow("allow_once", "allow_always")
         denial = await self._policy_denial(
-            name, data, unmapped_kind=str(call.get("kind") or "other") not in KIND_TOOL_NAMES)
+            name, data, unmapped_kind=str(call.get("kind") or "other") not in KIND_TOOL_NAMES,
+            bare_bridge_name=name.startswith(f"mcp__{BUNDLED_SERVER_NAME}__") and not self._bridge_qualified(call))
         if denial:
             logger.info("ACP permission for %s refused by policy: %s", name, denial)
             if mapper is not None and call.get("toolCallId"):

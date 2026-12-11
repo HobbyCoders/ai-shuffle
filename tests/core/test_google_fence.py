@@ -126,6 +126,45 @@ def test_a_fork_keeps_the_fact(rows):
     assert fence.held("fence-fork")
 
 
+def test_a_chat_with_the_fact_never_starts_running_on_another_worker(rows, monkeypatch):
+    """The owner-side start of every move and resume-here (``handoff.begin``)
+    refuses it, and so do the move, hand-off and unpin requests on its worker."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.api import sessions
+    from app.core.config import settings
+    from app.network import handoff
+
+    class Local:
+        def __init__(self, app):
+            self.app = app
+
+        async def __call__(self, scope, receive, send):
+            scope["shuffle.ingress"] = "local"
+            await self.app(scope, receive, send)
+
+    monkeypatch.setattr(settings, "shuffle_local_access", True)
+    fence.mark(CONVERSATION)
+    with pytest.raises(ValueError, match="read your Google mail"):
+        handoff.begin(CONVERSATION, "dev_elsewhere")
+    app = FastAPI()
+    app.include_router(sessions.router)
+    with TestClient(Local(app), base_url="http://127.0.0.1:8000", client=("127.0.0.1", 43210),
+                    headers={"Origin": "http://127.0.0.1:8000"}) as chats:
+        for path, body in (("move", {"target_instance_id": "dev_elsewhere"}),
+                           ("handoff", {"target_instance_id": "dev_elsewhere"}),
+                           ("adopt", {"follow": True})):
+            response = chats.post(f"/api/v1/sessions/{CONVERSATION}/{path}", json=body)
+            assert response.status_code == 409, (path, response.text)
+            assert response.json()["detail"] == fence.MOVE_REFUSAL
+    assert database.get_session(CONVERSATION)["instance_id"] == settings.effective_instance_id
+    # Without the fact the owner side starts the export as before.
+    with patch.object(handoff.project_resolver, "resolve_project_v2", side_effect=RuntimeError("past it")):
+        with pytest.raises(RuntimeError, match="past it"):
+            handoff.begin(SID, "dev_elsewhere")
+
+
 def test_the_fact_stays_on_its_worker():
     """A paired worker's copy of the row carries no fact of its own: each
     worker records it when it offers Google's tools there."""
@@ -419,6 +458,48 @@ async def test_an_acp_agents_own_tools_are_never_taken_as_pre_approved(rows):
     # The claude CLI's own built-ins have exact names: its Grep is local.
     cli = _adapter(CONVERSATION, approver=AsyncMock(side_effect=AssertionError("not asked")))
     assert await cli._delegated_policy_with_saved_rules(None)("Grep", {"pattern": "x"}) is None
+
+
+async def test_an_acp_tool_named_like_an_app_tool_asks_unless_bridge_qualified(rows, tmp_path):
+    """S14: an ACP agent's own MCP tool called ``GetUsage`` (an allowlisted
+    app tool the bridge also serves) reports ``_meta.toolName: "GetUsage"``.
+    The ACP loop's mapper reads it as the bridged tool, but a bare name is
+    not proof of the app's registration: in a fenced conversation it asks.
+    The same tool named bridge-qualified stays pre-approved."""
+    import sys
+
+    from fluid.engine.acp.antigravity import AntigravitySpec
+    from fluid.engine.acp.loop import AcpLoop
+    from fluid.store.base import MemoryStore
+    from fluid.tools.registry import ToolOutcome, ToolRegistry, ToolSpec
+
+    async def usage(args, ctx):
+        return ToolOutcome(text="usage")
+
+    registry = ToolRegistry()
+    registry.register_builtin(ToolSpec(name="GetUsage", description="usage",
+                                       input_schema={"type": "object"}), usage)
+    fence.mark(CONVERSATION)
+    approver = AsyncMock(return_value=PermissionResultDeny(message="Declined by the owner"))
+    adapter = _adapter(CONVERSATION, approver=approver)
+    adapter._is_delegated, adapter._provider_kind = False, ha._ANTIGRAVITY_KIND
+    spec = AntigravitySpec.build(sys.executable, auth_mode="oauth-personal", home=str(tmp_path / "home"),
+                                 api_key=None)
+    loop = AcpLoop(store=MemoryStore(), spec=spec, cwd=str(tmp_path), registry=registry,
+                   permission_mode="bypassPermissions",
+                   tool_policy=adapter._delegated_policy_with_saved_rules(None))
+    adapter._engine = loop
+    options = [{"optionId": "yes", "kind": "allow_once"}, {"optionId": "no", "kind": "reject_once"}]
+
+    async def answer(tool_name: str) -> dict:
+        call = {"toolCallId": "c1", "title": tool_name, "kind": "other", "_meta": {"toolName": tool_name}}
+        return (await loop._permission({"toolCall": call, "options": options}))["outcome"]
+
+    assert await answer("GetUsage") == {"outcome": "selected", "optionId": "no"}
+    assert approver.await_count == 1  # the owner was asked, and said no
+    approver.reset_mock()
+    assert await answer("mcp__fluid_bundled__GetUsage") == {"outcome": "selected", "optionId": "yes"}
+    assert approver.await_count == 0  # the app's own read tool: pre-approved
 
 
 async def test_bridged_app_tools_ask_at_dispatch_and_nobody_to_ask_is_refused(rows):

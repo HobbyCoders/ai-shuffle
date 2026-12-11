@@ -14,6 +14,11 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+#: The fact is local to the worker that holds the conversation (never
+#: synced), so a conversation that has it never starts running elsewhere.
+MOVE_REFUSAL = ("This chat has read your Google mail, calendar or Drive, so it stays on "
+                "this worker: it can't be moved, handed off or forked to another worker.")
+
 
 def mark(session_id: str) -> None:
     """Record the fact on ``session_id`` (blocking; idempotent: the first
@@ -45,3 +50,15 @@ def held(session_id: str | None) -> bool:
         return False
     value = row["google_data_at"] if hasattr(row, "keys") else row[0]
     return value is not None
+
+
+def refuse_leaving(session_id: str | None) -> None:
+    """Raise ``ValueError(MOVE_REFUSAL)`` when ``session_id`` holds the fact
+    (blocking). A failed read refuses too."""
+    try:
+        fenced = held(session_id)
+    except Exception:
+        logger.warning("Could not read the Google fence of %s; refusing the move", session_id, exc_info=True)
+        fenced = True
+    if fenced:
+        raise ValueError(MOVE_REFUSAL)

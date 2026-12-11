@@ -3938,7 +3938,8 @@ class HarnessAdapter:
         inner_kind = inner is not None and _policy_accepts(inner, "unmapped_kind")
 
         async def policy(name: str, tool_input: Dict[str, Any], cwd: Optional[str] = None,
-                         agent_id: Optional[str] = None, unmapped_kind: bool = False) -> Optional[str]:
+                         agent_id: Optional[str] = None, unmapped_kind: bool = False,
+                         bare_bridge_name: bool = False) -> Optional[str]:
             # fluid's to_thread only builds this coroutine; it runs on the
             # loop. ``inner`` may read the database and run Git (the checkout
             # lock), so it runs in a thread.
@@ -3956,6 +3957,14 @@ class HarnessAdapter:
             # The Google fence, before anything that could allow the call:
             # a saved Deny still wins, then the owner is asked, in every mode.
             source = self._tool_source(name)
+            if self._provider_kind == _ANTIGRAVITY_KIND and (
+                    bare_bridge_name or not name.startswith(_BUNDLED_CLI_PREFIX)):
+                # An ACP call counts as the app's own tool only when the agent
+                # named it bridge-qualified; a bare name another server could
+                # also use is the agent's (``AcpLoop._bridge_qualified``).
+                from app.core.background_permissions import SOURCE_EXTERNAL_AGENT
+
+                source = SOURCE_EXTERNAL_AGENT
             if await self._fence_asks(name, tool_input, source=source):
                 if self.permission_mode != "bypassPermissions":
                     try:

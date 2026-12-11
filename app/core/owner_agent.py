@@ -338,9 +338,13 @@ def is_conversation(session_id: str | None) -> bool:
 
 
 def refuse_move(session_id: str | None) -> None:
-    """Refuse to move or unpin the agent's conversation off its home worker."""
+    """Refuse to move or unpin the agent's conversation off its home worker,
+    and any chat that has held Google's tools (``fence.refuse_leaving``)."""
     if is_conversation(session_id):
         raise ValueError(MOVE_REFUSAL)
+    from app.core.google_workspace import fence
+
+    fence.refuse_leaving(session_id)
 
 
 def refuse_delete(session_id: str | None) -> None:
