@@ -331,9 +331,11 @@ export function memberStateLabel(status: SwarmTask['status']): string {
 }
 
 // ── Watches (#371 step 3) ────────────────────────────────────────────────────
-// A watch is the owner's, not one chat's: every panel lists all of them. It
-// is a row with what it watches, when it last fired and what it has cost,
-// with Pause (or Resume) and Stop. Stop is terminal, so it confirms first.
+// A chat lists the watches it created (`watchesForChat`). A watch whose
+// creating chat is gone, or not known, is listed in every chat instead, so it
+// can always be paused or stopped. A row says what it watches, when it last
+// fired and what it has cost, with Pause (or Resume) and Stop. Stop is
+// terminal, so it confirms first.
 
 export type WatchRowState = 'active' | 'paused' | 'stopping' | 'stopped';
 
@@ -383,9 +385,10 @@ export interface WatchSource {
 export const watchKey = (id: string) => `watch:${id}`;
 
 /**
- * Rows for the watches the panel shows: every one not stopped, plus any the
- * owner stopped from this panel (they read "Stopped" until the list closes).
- * Order is the server's (oldest first), so rows keep their place.
+ * Rows for the account's watches: every one not stopped, plus any the owner
+ * stopped from this panel (they read "Stopped" until the list closes). Order
+ * is the server's (oldest first), so rows keep their place. A chat shows the
+ * subset `watchesForChat` picks.
  */
 export function buildWatchRows(
 	list: readonly WatchSource[],
@@ -424,6 +427,64 @@ export function buildWatchRows(
 		});
 	}
 	return rows;
+}
+
+/**
+ * Whether a chat exists on this account: `true` when known to exist, `false`
+ * when it is gone or could not be confirmed, `null` while that is still being
+ * found out (stores/watch-chats.ts).
+ */
+export type ChatExists = (chatId: string) => boolean | null;
+
+/**
+ * Whether the chat `chatId` lists a watch made by `creatingSessionId`. Its own
+ * chat always does. Every chat does when no creating chat is known (a row
+ * synced from an offline worker carries none) or when that chat is gone or
+ * cannot be confirmed: hiding a watch whose chat is gone would leave nowhere
+ * to pause or stop it. Only while its chat's existence is still being looked
+ * up is it held back, so a watch whose chat exists does not flash in every chat.
+ */
+export function listedInChat(
+	creatingSessionId: string | null | undefined,
+	chatId: string | null | undefined,
+	exists: ChatExists
+): boolean {
+	if (!creatingSessionId) return true;
+	if (creatingSessionId === chatId) return true;
+	return exists(creatingSessionId) === false;
+}
+
+/** The rows the chat `chatId` lists (see `listedInChat`). */
+export function watchesForChat<T extends Pick<WatchListRow, 'sessionId'>>(
+	rows: readonly T[],
+	chatId: string | null | undefined,
+	exists: ChatExists
+): T[] {
+	return rows.filter((row) => listedInChat(row.sessionId, chatId, exists));
+}
+
+/**
+ * Creating chats to look up: those of other chats' watches that the loaded
+ * sessions list (`listed`) does not hold, so it cannot vouch for them.
+ */
+export function chatsToConfirm(
+	rows: readonly Pick<WatchListRow, 'sessionId'>[],
+	chatId: string | null | undefined,
+	listed: ReadonlySet<string>
+): string[] {
+	const ids = new Set<string>();
+	for (const { sessionId } of rows) {
+		if (sessionId && sessionId !== chatId && !listed.has(sessionId)) ids.add(sessionId);
+	}
+	return [...ids];
+}
+
+/**
+ * Whether a chat exists, from the loaded sessions list and the looked-up
+ * answers: listed means it exists; otherwise the answer, or `null` before one.
+ */
+export function chatExistsFrom(listed: ReadonlySet<string>, answer: (chatId: string) => boolean | null): ChatExists {
+	return (chatId) => (listed.has(chatId) ? true : answer(chatId));
 }
 
 export function matchesWatchQuery(row: WatchListRow, query: string): boolean {

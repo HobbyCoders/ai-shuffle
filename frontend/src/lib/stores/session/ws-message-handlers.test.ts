@@ -69,6 +69,7 @@ import { get } from 'svelte/store';
 import { rateLimit } from '../rate-limit';
 import { sessionEphemeralCache } from '../session-cache';
 import { noteSentEffortPin } from './sent-effort-pin';
+import { __resetWatchChats, chatAnswer, watchChats } from '../watch-chats';
 import { _resetProseQuestions, proseQuestionSessions, observeSessionRows,
 	rememberLeavingProseQuestion } from './prose-questions';
 
@@ -1989,6 +1990,13 @@ describe('ws-message-handlers', () => {
 			} finally {
 				vi.useRealTimers();
 			}
+		});
+
+		it('records the chat as deleted, so its watches are listed in every chat at once', () => {
+			__resetWatchChats();
+			handlers.handleMessage({ type: 'user_session_deleted', session_id: 'other-session' });
+			expect(chatAnswer(get(watchChats), 'other-session')).toBe(false);
+			__resetWatchChats();
 		});
 
 		it('clears the attachments of a send queued in the deleted chat', () => {

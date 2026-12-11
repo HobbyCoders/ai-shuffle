@@ -17,6 +17,7 @@ import type { Project } from './types';
 import { createSubscribers } from './store-utils';
 import { activeSession } from './active-session';
 import { seedStreamingFromList } from './streaming-sessions';
+import { watchChats } from './watch-chats';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -1189,6 +1190,8 @@ export const appData = {
 		sessionPrefetch = null;
 		pendingSessionLoad = null;
 		_loadedSessionPages = INITIAL_SESSION_PAGES;
+		// Which chats exist was the previous account's answer.
+		watchChats.reset();
 		commitSessions([], {
 			total: 0, offset: 0, hasMore: false,
 			tagFilter: _state.sessionsTagFilter, cursor: null, cursorId: null,
@@ -1217,6 +1220,8 @@ export const appData = {
 			throw err;
 		}
 		acceptRowChange(change);
+		// Its watches keep running: list them in every chat at once.
+		watchChats.markDeleted(sessionId);
 	},
 
 	async renameSession(sessionId: string, title: string) {

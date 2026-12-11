@@ -27,11 +27,16 @@
 	 * composer sheet shows it as its "Running tasks" page. The host owns
 	 * the title, Back and Escape.
 	 *
-	 * Watches (#371 step 3) are the owner's, not this chat's, so every chat
-	 * lists all of them: what each watches, when it last fired and its cost,
-	 * with Pause / Resume and Stop (terminal, so it confirms). Stop all never
-	 * stops a watch. Each names the worker it runs on (#565) and can Move to
-	 * another; the Watches head says where new watches run and changes it. A
+	 * Watches (#371 step 3): a chat lists the watches it created, so the
+	 * agent's duties show only in the agent's conversation. A watch whose
+	 * creating chat was deleted (or cannot be confirmed, or is not named) is
+	 * listed in every chat instead, with "Open the chat it reports to", so it
+	 * can always be paused or stopped (running-tasks.ts `listedInChat`,
+	 * stores/watch-chats.ts). Each row: what it watches, when it last fired and
+	 * its cost, with Pause / Resume and Stop (terminal, so it confirms). Stop
+	 * all never stops a watch. Each names the worker it runs on (#565) and can
+	 * Move to another; the Watches head says where new watches run and changes
+	 * it, so a chat without watches of its own has no such head. A
 	 * move shows pending, unconfirmed, refused and fenced states as they are:
 	 * only the server's answer makes it "Moved". A row whose worker is offline
 	 * is the synced copy, not the watch itself, so its controls wait.
@@ -73,6 +78,7 @@
 	import { runningTasksOpen } from '$lib/stores/expansion-preferences';
 	import { swarms } from '$lib/stores/swarms';
 	import { watches } from '$lib/stores/watches';
+	import { chatAnswer, watchChats } from '$lib/stores/watch-chats';
 	import { refreshWorkerPresence, watchWorkerPresence, workerInstalls } from '$lib/stores/worker-presence';
 	import { usageTargetDeviceName } from '$lib/stores/usage-target';
 	import { stopSession, stopSessionTask } from '$lib/api/sessions';
@@ -100,6 +106,8 @@
 	import {
 		buildRows,
 		buildWatchRows,
+		chatExistsFrom,
+		chatsToConfirm,
 		countRows,
 		countSummary,
 		formatElapsed,
@@ -115,6 +123,7 @@
 		watchCostTitle,
 		watchCount,
 		watchSummary,
+		watchesForChat,
 		type RunFilter,
 		type RunRow,
 		type StoppedRecord,
@@ -247,16 +256,26 @@
 		sessionSwarms.filter((w) => !isSwarmActive(w) && !rows.some((r) => r.type === 'swarm' && r.id === w.id)).length
 	);
 	const showFinished = $derived(finishedSwarms > 0 && filter !== 'shell' && !query.trim());
-	const watchRows = $derived(buildWatchRows($watches.list, { stopping, stoppedHere: stoppedWatches }));
+	/** Every watch on the account; moves started here are reconciled across all of them. */
+	const allWatchRows = $derived(buildWatchRows($watches.list, { stopping, stoppedHere: stoppedWatches }));
+	// This chat lists the watches it created, and any whose creating chat is
+	// gone or unknown (listedInChat), so no watch is ever out of reach.
+	const listedChats = $derived(new Set(($sessions ?? []).map((s) => s.id)));
+	const chatExists = $derived(chatExistsFrom(listedChats, (id) => chatAnswer($watchChats, id)));
+	const watchRows = $derived(watchesForChat(allWatchRows, sessionId, chatExists));
+	$effect(() => watchChats.confirm(chatsToConfirm(allWatchRows, sessionId, listedChats)));
 	const liveWatches = $derived(watchRows.filter((w) => w.state !== 'stopped').length);
+	/** Live watches anywhere on the account, for the preference-only state. */
+	const accountLiveWatches = $derived(allWatchRows.filter((w) => w.state !== 'stopped').length);
 	const pausedWatches = $derived(watchRows.filter((w) => w.state === 'paused').length);
 	const shownWatches = $derived(visibleWatches(watchRows, filter, query));
 	/**
-	 * Nothing runs and no watch is live, but a worker is chosen for new
-	 * watches. The list stays reachable so a chosen worker that went offline
-	 * or left the network can still be changed or cleared (#565).
+	 * Nothing runs and no watch is live on the account, but a worker is chosen
+	 * for new watches. The list stays reachable so a chosen worker that went
+	 * offline or left the network can still be changed or cleared (#565). With
+	 * a watch live in another chat, this chat shows no Watches group at all.
 	 */
-	const prefOnly = $derived(!hasRunning && liveWatches === 0 && !!$watches.preferredWorkerId);
+	const prefOnly = $derived(!hasRunning && accountLiveWatches === 0 && !!$watches.preferredWorkerId);
 	/** Something to show: running work, a watch that is not stopped, or the preference. */
 	const hasContent = $derived(hasRunning || liveWatches > 0 || prefOnly);
 	$effect(() => { listed = variant === 'inline' && hasContent; });
@@ -581,7 +600,7 @@
 	// move so the server closes the old worker's transfer receipt; only its
 	// answer reads "Moved" (watches.reconcileMove).
 	$effect(() => {
-		for (const row of watchRows) {
+		for (const row of allWatchRows) {
 			const move = $watches.moves[row.id];
 			if (!move || move.confirming || (move.phase !== 'uncertain' && move.phase !== 'failed') || row.transferTo !== null) continue;
 			const at = placementOf(row, installs).worker;
@@ -814,7 +833,7 @@
 					: filter === 'watches'
 						? watchesUnknown
 							? 'Your watches could not be loaded.'
-							: 'No watches. Ask any chat to watch something for you.'
+							: 'No watches in this chat. Ask it to watch something for you.'
 						: watchesUnknown
 							? 'No tasks running. Your watches could not be loaded.'
 							: 'Nothing running'
@@ -999,14 +1018,19 @@
 					{#if row.state === 'paused'}<span class="state-chip on-name" class:roomy={size === 'roomy'}>{row.transferTo !== null ? 'Moving' : 'Paused'}</span>{/if}
 				</span>
 				<span class="row-meta">
-					<!-- In the one-line sheet row the chip leads the meta line instead,
-					     so the name keeps its room (CSS picks one of the two). -->
-					{#if row.state === 'paused' && size === 'roomy'}<span class="state-chip on-meta">{row.transferTo !== null ? 'Moving' : 'Paused'}</span>{/if}
-					<b
-						class="meta-time"
-						title={row.lastFiredAt ? `Last fired ${new Date(row.lastFiredAt).toLocaleString()}` : undefined}
-					>{#if fired.startsWith('Fired ')}<span class="fired-word">{'Fired '}</span>{fired.slice(6)}{:else}{fired}{/if}</b>
-					<span class="meta-worker meta-cost" title={watchCostTitle(row)}>{formatWatchCost(row.costUsd)}</span>
+					<!-- One group on a phone-width compact row, so the cost wraps under
+					     the time instead of being cut; no box of its own elsewhere. -->
+					<span class="meta-when">
+						<!-- In the one-line sheet row and the phone-width compact row the
+						     chip leads the meta line instead, so the name keeps its room
+						     (CSS picks one of the two). -->
+						{#if row.state === 'paused'}<span class="state-chip on-meta">{row.transferTo !== null ? 'Moving' : 'Paused'}</span>{/if}
+						<b
+							class="meta-time"
+							title={row.lastFiredAt ? `Last fired ${new Date(row.lastFiredAt).toLocaleString()}` : undefined}
+						>{#if fired.startsWith('Fired ')}<span class="fired-word">{'Fired '}</span>{fired.slice(6)}{:else}{fired}{/if}</b>
+						<span class="meta-worker meta-cost" title={watchCostTitle(row)}>{formatWatchCost(row.costUsd)}</span>
+					</span>
 					{#if size === 'compact' && placeName}
 						<span class="meta-worker meta-place" title={placeTitle} data-testid="watch-worker">
 							<span class="place-dot" class:online={place.worker?.online === true} class:offline={place.worker?.online === false} aria-hidden="true"></span>{placeName}
@@ -1914,9 +1938,12 @@
 		background: color-mix(in oklch, var(--warning) 14%, transparent);
 	}
 	.size-compact .state-chip { font-size: 0.625rem; padding: 0 5px; }
+	.size-compact .state-chip.on-meta { display: none; }
 	.watch.is-paused .row-icon { color: var(--muted-foreground); }
 	.watch.is-paused .meta-time { color: var(--muted-foreground); font-weight: 500; }
 	.meta-cost { font-variant-numeric: tabular-nums; }
+	/* A long worker name gives way; the cost is never cut to "$1…". */
+	.size-compact.watch .meta-cost { flex: none; max-width: none; overflow: visible; }
 	.icon-btn.resume { color: var(--primary); }
 	.watch-mark { display: grid; place-items: center; flex: none; width: 12px; height: 12px; color: var(--primary); }
 	/* Roomy rows (the sheet, phones): name over "Fired 5m ago · $0.42", so
@@ -1959,7 +1986,10 @@
 		.size-roomy .watch-text { display: contents; }
 		.size-roomy.watch .row-icon { grid-area: icon; align-self: start; }
 		.size-roomy.watch .row-name { grid-area: name; }
-		.size-roomy.watch .row-meta { grid-area: meta; }
+		/* With "Open the chat it reports to" beside Pause and Stop on a 320px
+		   sheet, the cost wraps under the time rather than cutting it short. */
+		.size-roomy.watch .row-meta { grid-area: meta; flex-wrap: wrap; row-gap: 0; }
+		.size-roomy.watch .meta-time { flex: none; max-width: 100%; }
 		.size-roomy.watch .row-actions { grid-area: actions; }
 		.size-roomy.watch .watch-place { grid-area: place; padding-bottom: 8px; }
 		.size-roomy.watch .paused-note { margin-top: 0; }
@@ -1977,16 +2007,53 @@
 			white-space: nowrap;
 		}
 	}
-	/* A phone-width browser on the web shell: same idea for compact rows. */
+	.meta-when { display: contents; }
+	/* Phone widths (web and phone shells), compact rows: the name (up to two
+	   lines) shares the first line with the actions (up to four), then
+	   "Fired 36m ago · $0.42" gets the full width, wrapping the cost under the
+	   time if it must, and the worker a line of its own. Beside four 32px
+	   actions at 320px no meta text would fit, whatever it wrapped to. */
 	@media (max-width: 520px) {
 		.size-compact.watch .row-inner {
-			grid-template-areas: 'icon name name' '. meta actions';
+			grid-template-columns: 20px minmax(0, 1fr) auto;
+			grid-template-areas: 'icon name actions' '. when when' '. place place';
 			row-gap: 0;
 			padding-top: 2px;
 		}
 		.size-compact.watch .row-icon { grid-area: icon; }
 		.size-compact.watch .row-name { grid-area: name; }
-		.size-compact.watch .row-meta { grid-area: meta; justify-self: start; }
+		.size-compact.watch .name-text {
+			white-space: normal;
+			display: -webkit-box;
+			-webkit-line-clamp: 2;
+			line-clamp: 2;
+			-webkit-box-orient: vertical;
+			line-height: 1.3;
+			overflow-wrap: anywhere;
+		}
+		.size-compact.watch .row-meta { display: contents; }
+		.size-compact.watch .meta-when {
+			grid-area: when;
+			display: flex;
+			flex-wrap: wrap;
+			align-items: baseline;
+			column-gap: 6px;
+			min-width: 0;
+		}
+		/* Beside four actions the name needs the chip's room; the meta line has it. */
+		.size-compact.watch .state-chip.on-name { display: none; }
+		.size-compact.watch .state-chip.on-meta { display: inline; align-self: center; }
+		.size-compact.watch .meta-cost::after { content: none; }
+		.size-compact.watch .meta-cost::before { content: '·'; margin-right: 6px; opacity: 0.6; }
+		.size-compact.watch .meta-place { grid-area: place; min-width: 0; padding-bottom: 4px; }
+		.size-compact.watch .meta-place::after { content: none; }
+		.size-compact.watch :is(.meta-time, .meta-cost, .meta-place) {
+			font-size: 0.6875rem;
+			line-height: 1.25;
+			text-align: left;
+			justify-self: start;
+			max-width: 100%;
+		}
 		.size-compact.watch .row-actions { grid-area: actions; }
 	}
 	.watch .paused-note { color: color-mix(in oklab, var(--warning) 72%, var(--foreground)); }

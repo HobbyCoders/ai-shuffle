@@ -38,6 +38,7 @@ import { unmarkQuestionSent } from './sent-questions';
 import { keepStopRecovery } from '$lib/utils/not-sent-hold';
 import { retireSends } from './send-run';
 import { takeSentEffortPin } from './sent-effort-pin';
+import { watchChats } from '../watch-chats';
 
 // ─── Interfaces ──────────────────────────────────────────────────────────────
 
@@ -819,6 +820,8 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 			if (!sessionId) return;
 			feedController.invalidate(sessionId);
 			setNeedsAttention(sessionId, 0);
+			// Its watches keep running: list them in every chat at once.
+			watchChats.markDeleted(sessionId);
 			streamingSessions.update(map => {
 				if (!map.has(sessionId)) return map;
 				const next = new Map(map);

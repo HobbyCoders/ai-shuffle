@@ -21,6 +21,10 @@
 //               caller to the card after the call and asks no yes or no; no
 //               card covers the call; after hanging up the card shows the
 //               scope headline; Deny
+//   own-chat   Approve a watch in a new chat X: X lists it under the last
+//              reply (on a phone with no text under an action); the seeded
+//              chat Y neither lists nor counts it; after X is deleted, Y
+//              lists it with Pause and Stop
 //   deny       Deny on the daily watch creates no watch
 //
 // The headline checks run at desktop and phone widths on the shared UI.
@@ -28,7 +32,9 @@
 // shell (npm run build, app.preview stamp, devloop up --no-vite), where the
 // same prompt is docked above the composer.
 import { runJourney, fakeAiTag } from './runner.mjs';
-import { CHAT, api, chatIdByToken, expect, openNewChat, pickAccess, typeAndSend, uniq, waitTurnSettled } from './lib/app.mjs';
+import {
+	CHAT, api, chatIdByToken, expect, gotoApp, isPhone, openNewChat, pickAccess, seededChatId, typeAndSend, uniq, waitChatOpen, waitTurnSettled
+} from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 import { callButton, callSession, endCall, fakeVoiceLog, spokenNotes, startCall, voiceBrowser } from './lib/voice.mjs';
 
@@ -98,7 +104,7 @@ function ask(scenario) {
 		await prompt(page, variant).waitFor({ timeout: 30_000 });
 		// Past the arming window that holds back a stray click or Enter.
 		await page.waitForTimeout(800);
-		ctx.before = before;
+		Object.assign(ctx, { before, token });
 	};
 }
 
@@ -377,6 +383,115 @@ const duringCallCase = {
 	}
 };
 
+/** Open the list under the last reply (if this chat shows one) and return its toggle, or null. */
+async function openInlineList(page) {
+	const toggle = page.getByTestId('tasks-toggle');
+	if (!(await toggle.count())) return null;
+	if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
+	return toggle;
+}
+
+/**
+ * Nothing in the row overlaps an action, nothing runs off screen, and the
+ * time and cost are never cut short (the name and worker may truncate).
+ */
+async function rowLayout(row) {
+	return row.evaluate((el) => {
+		const box = (n) => n.getBoundingClientRect();
+		const meet = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+		const actions = [...el.querySelectorAll('.row-actions button')].map(box);
+		const texts = [...el.querySelectorAll('.row-name, .meta-time, .meta-cost, .meta-place')].map((n) => ({ cls: n.className, r: box(n) }));
+		return {
+			width: innerWidth,
+			actions: actions.length,
+			overlaps: texts.filter((t) => actions.some((a) => meet(a, t.r))).map((t) => t.cls),
+			offscreen: [...actions, ...texts.map((t) => t.r)].some((r) => r.right > innerWidth + 0.5 || r.left < -0.5),
+			cut: [...el.querySelectorAll('.meta-time, .meta-cost')].filter((n) => n.scrollWidth > n.clientWidth + 1).map((n) => n.className),
+			smallestTap: Math.min(...actions.map((a) => Math.min(a.width, a.height)))
+		};
+	});
+}
+
+/** rowLayout at the phone's own width and again at 320px. */
+async function expectPhoneRow(page, row, log, where) {
+	const size = page.viewportSize();
+	try {
+		for (const width of [size.width, 320]) {
+			await page.setViewportSize({ width, height: size.height });
+			await row.scrollIntoViewIfNeeded();
+			const layout = await rowLayout(row);
+			log(`${where} row layout: ${JSON.stringify(layout)}`);
+			expect(layout.overlaps.length === 0, `${where} at ${width}px: no text under an action (${layout.overlaps.join(', ')})`);
+			expect(!layout.offscreen, `${where} at ${width}px: nothing in the row runs off screen`);
+			expect(layout.cut.length === 0, `${where} at ${width}px: the time and cost are not cut short (${layout.cut.join(', ')})`);
+		}
+	} finally {
+		await page.setViewportSize(size);
+	}
+}
+
+/**
+ * A chat lists the watches it created (#2261 follow-up). The watch is created
+ * for real (CreateWatch from a new chat X, approved); X lists it, the seeded
+ * chat Y neither lists nor counts it, and once X is deleted, Y lists it, so
+ * it can still be paused or stopped.
+ */
+const ownChatCase = {
+	name: 'own-chat',
+	viewports: ['desktop', 'phone'],
+	throttles: ['fast'],
+	allow: [{
+		kind: 'failed_requests', status: 404, url: /\/sessions\/[^/]+\/state$/,
+		reason: 'by design: chat Y asks whether the deleted chat X still exists, and the 404 is what says it is gone (stores/watch-chats.ts)'
+	}],
+	setup: ask('watch-ci-main'),
+	async act(ctx) {
+		const { page, status, variant, mark, log } = ctx;
+		const row = await approveAndList(ctx, 'The CI watch is set up.');
+		if (!row) return;
+		const chatX = row.creating_session_id;
+		const openChat = await chatIdByToken(page, ctx.token);
+		expect(openChat === chatX, `the watch was created by the open chat (${chatX}, open ${openChat})`);
+		const watchRow = page.locator(`[data-row="watch:${row.id}"]`);
+
+		await mark('chat X lists its watch');
+		await page.getByTestId('tasks-toggle').waitFor({ timeout: 30_000 });
+		await openInlineList(page);
+		await watchRow.waitFor({ timeout: 30_000 });
+		if (isPhone(variant)) await expectPhoneRow(page, watchRow, log, 'chat X');
+
+		await mark('chat Y neither lists nor counts it');
+		const listed = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/watches', { timeout: 30_000 });
+		await gotoApp(page, status, `/?session=${encodeURIComponent(seededChatId(status, 'no_project'))}`);
+		await listed;
+		await waitChatOpen(page);
+		expect(await watchRow.count() === 0, 'chat Y does not list chat X\'s watch');
+		const toggle = await openInlineList(page);
+		if (toggle) {
+			const label = (await toggle.innerText()).replace(/\s+/g, ' ');
+			const own = await page.locator('[data-row^="watch:"]').count();
+			const counted = Number(label.match(/(\d+) watch/)?.[1] ?? 0);
+			log(`chat Y head: ${label} (${own} watch rows)`);
+			expect(counted === own, `chat Y counts only the watches it lists (${label}; ${own} rows)`);
+		} else {
+			log('chat Y shows no task list: no line counts the watch');
+		}
+
+		await mark('delete chat X: chat Y lists its watch');
+		await deleteChat(`http://127.0.0.1:${status.app.local_port}`, chatX);
+		// The deletion broadcast marks X as gone (watch-chats markDeleted), so the
+		// row appears at once: well inside the 120s an "exists" answer is kept and
+		// the watches poll, whatever Y had learned about X before.
+		await page.getByTestId('tasks-toggle').waitFor({ timeout: 10_000 });
+		await openInlineList(page);
+		await watchRow.waitFor({ timeout: 10_000 });
+		if (isPhone(variant)) await expectPhoneRow(page, watchRow, log, 'chat Y');
+		expect(await watchRow.getByRole('button', { name: /^Pause watch/ }).count() === 1, 'the watch can still be paused from chat Y');
+		expect(await watchRow.getByRole('button', { name: /^Stop watch/ }).count() === 1, 'the watch can still be stopped from chat Y');
+		expect(await watchRow.getByRole('button', { name: /^Open the chat for watch/ }).count() === 1, 'the row still offers the chat it reports to');
+	}
+};
+
 const denyCase = {
 	name: 'deny',
 	viewports: ['desktop'],
@@ -392,6 +507,6 @@ await runJourney({
 	name: 'watch-confirm',
 	// The during-call case needs the fake microphone; the others ignore it.
 	browser: voiceBrowser,
-	cases: [dailyCase, ciCase, misleadingCase, queuedCase, duringCallCase, denyCase],
+	cases: [dailyCase, ciCase, misleadingCase, queuedCase, duringCallCase, ownChatCase, denyCase],
 	allow: [...DEV_INSTANCE_NOISE]
 });

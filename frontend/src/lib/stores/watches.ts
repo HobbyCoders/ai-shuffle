@@ -1,8 +1,9 @@
 /**
  * The owner's watches, shared by every running-tasks panel (#371 step 3).
  *
- * Watches belong to the account, not to one chat, so one list serves the
- * desktop inline panel, the sheet and the phone controls. The server sends no
+ * The server returns the account's watches, so one list serves the desktop
+ * inline panel, the sheet and the phone controls; each chat shows the subset
+ * it created (running-tasks.ts `watchesForChat`). The server sends no
  * live event for them: while at least one view tracks the list it is fetched
  * on mount, every POLL_MS while the page is visible, when the page becomes
  * visible again, and after each Pause, Resume, Stop or Move.
