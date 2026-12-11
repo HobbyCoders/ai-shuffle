@@ -473,16 +473,17 @@ def _plain(exc: Exception) -> str:
 #: A provider's "no such model" answer, matched one message (line) at a time:
 #: Anthropic's "There's an issue with the selected model (...). It may not
 #: exist ..." (through the Claude CLI), the Anthropic API's ``not_found_error``
-#: whose message names the model, an OpenAI-style ``model_not_found``, and
-#: "the model <id> does not exist" / "model '<id>' not found". Not a bare
-#: "selected model" ("... does not support images", a rate limit) or a 404 on
-#: its own.
+#: whose message names the model, an OpenAI-style ``model_not_found``,
+#: "the model <id> does not exist" / "model '<id>' not found", and Google's
+#: "models/<id> is not found for API version ...". Not a bare "selected
+#: model" ("... does not support images", a rate limit), a ``models/<id>``
+#: in another error, or a 404 on its own.
 _MODEL_MISSING = re.compile(
     r"issue with the selected model"
     r"|model_not_found"
     r"|not_found_error[^\w\n][^\n]{0,60}\bmodel\b"
-    r"|\bmodel\b(?:[^\w\n]{1,3}[\w.:/@\[\]-]{1,100})?[^\w\n]{1,3}(?:was |is )?"
-    r"(?:not found|does not exist|may not exist)",
+    r"|(?:\bmodel\b(?:[^\w\n]{1,3}[\w.:/@\[\]-]{1,100})?|\bmodels/[\w.:@-]{1,100})"
+    r"[^\w\n]{1,3}(?:was |is )?(?:not found|does not exist|may not exist)",
     re.IGNORECASE,
 )
 

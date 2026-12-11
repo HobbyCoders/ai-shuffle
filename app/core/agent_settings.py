@@ -110,9 +110,9 @@ class ModelUnchecked(ValueError):
     loaded right now (:func:`clean_model`); it may well be offered."""
 
 
-#: How long a check waits for the Claude Code sign-in probe that loads the
-#: subscription model list (the probe itself may take up to 15 s).
-LIST_WAIT_SECONDS = 5.0
+_probe_lock = threading.Lock()
+#: The one background read of the Claude Code sign-in (see :func:`_probe_soon`).
+_probe: threading.Thread | None = None
 
 
 def _probe_sign_in() -> None:
@@ -124,16 +124,30 @@ def _probe_sign_in() -> None:
         logger.warning("Could not read the Claude Code sign-in", exc_info=True)
 
 
+def _probe_soon() -> None:
+    """Read the Claude Code sign-in in the background (its probe may take up
+    to 15 s), unless a read started here is still running. Never waits: a
+    check answers "unknown" now and the next one finds the list."""
+    global _probe
+    with _probe_lock:
+        if _probe is not None and _probe.is_alive():
+            return
+        _probe = threading.Thread(target=_probe_sign_in, name="model-list-probe", daemon=True)
+        _probe.start()
+
+
 def _subscription_list_missing(selection: str) -> bool:
     """Whether bare ``selection`` may be a version the subscription CLI lists
-    but its list is not loaded, even after waiting briefly for the sign-in
-    probe that loads it. Blocking.
+    but its list is not loaded right now. Blocking (reads settings), never
+    waits on the CLI.
 
     The list (``claude_cli_models.catalog``) is used only while the sign-in it
     was captured under is known; after ``claude_cli_status.invalidate()`` (a
-    401, a saved-login switch) or before the first probe it reads as None.
-    An alias, an id outside subscription mode, and an id the owner turned off
-    for pickers are known whatever the list holds.
+    401, a saved-login switch) or before the first probe it reads as None, and
+    one background read of the sign-in is started (:func:`_probe_soon`). A
+    list never captured is left to the app's own capture (startup, a sign-in
+    switch, the next chat). An alias, an id outside subscription mode, and an
+    id the owner turned off for pickers are known whatever the list holds.
     """
     from app.core import claude_cli_models, claude_cli_status, model_registry
 
@@ -144,10 +158,8 @@ def _subscription_list_missing(selection: str) -> bool:
     if claude_cli_models.catalog() is not None:
         return False
     if claude_cli_status.peek() is None:
-        probe = threading.Thread(target=_probe_sign_in, name="model-list-probe", daemon=True)
-        probe.start()
-        probe.join(LIST_WAIT_SECONDS)  # A slow probe finishes alone and caches its result.
-    return claude_cli_models.catalog() is None
+        _probe_soon()
+    return True
 
 
 def _provider_list_missing(selection: str) -> bool:
@@ -187,21 +199,24 @@ def clean_model(field: str, model: Any, provider_id: Any) -> str | None:
         selection, provider = normalize_model_choice(model, provider_id or None)
     except ValueError as exc:
         if provider_id or model.startswith("prov:"):
-            picked = f"prov:{provider_id}:{model}" if provider_id else model
-            if _provider_list_missing(picked):
+            from app.core.query_options import decode_provider_model
+
+            prefixed = decode_provider_model(model)
+            # A prefixed model under another provider_id is a mismatch, said as such.
+            agrees = not (prefixed and provider_id and prefixed[0] != provider_id)
+            picked = model if prefixed else f"prov:{provider_id}:{model}"
+            if agrees and _provider_list_missing(picked):
                 raise ModelUnchecked(
                     f"{field}: '{model}' cannot be checked right now: the Claude API model list"
                     f" could not be read. {offered_hint()}") from None
             raise ValueError(f"{field}: {str(exc).rstrip('.')}. {offered_hint()}") from None
         selection, provider = model, None  # A bare id that is not a Claude model.
     if provider is None and not offered_natively(selection):
-        missing = _subscription_list_missing(selection)
-        if missing:
+        if _subscription_list_missing(selection):
             raise ModelUnchecked(f"{field}: '{selection}' cannot be checked right now: the Claude"
                                  f" model list is not loaded. {offered_hint()}")
-        if not offered_natively(selection):  # The list may have loaded just now.
-            raise ValueError(f"{field}: '{selection}' is not a model this install offers. "
-                             + offered_hint())
+        raise ValueError(f"{field}: '{selection}' is not a model this install offers. "
+                         + offered_hint())
     return selection
 
 

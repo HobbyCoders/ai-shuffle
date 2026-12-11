@@ -62,6 +62,7 @@ def listed(monkeypatch: MonkeyPatch) -> set[str]:
     monkeypatch.setattr(claude_cli_status, "_cached_at", time.monotonic())
     monkeypatch.setattr(claude_cli_status, "probe", lambda resolver=None: SIGNED_IN)
     monkeypatch.setattr(claude_cli_models, "disabled_models", lambda: sorted(disabled))
+    monkeypatch.setattr(agent_settings, "_probe", None)
     assert claude_cli_models.catalog() is not None
     return disabled
 
