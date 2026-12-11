@@ -447,3 +447,161 @@ async def test_a_device_on_another_worker_downloads_the_file_from_its_holder(
         sessions.create_session("unrelated", "owner-agent-profile")
         denied = client.get(f"/api/v1/artifacts/{entry['hash']}", params={"session_id": "unrelated"})
         assert denied.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# Review round 1
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_later_update_keeps_the_duty_and_run_and_files_can_still_be_attached(
+    agent_env: AsyncMock,
+) -> None:
+    agent = await _agent()
+    agent_poster.upsert_progress(agent["id"], TASK, "Step 1", watch_id=DUTY, run_session_id="run-1",
+                                 trigger="Scheduled", duration_ms=1200, cost_usd=0.01)
+    assert await agent_poster.run_once() == 1
+    agent_poster.upsert_progress(agent["id"], TASK, "Step 2")  # A run that passes only its words.
+    row = agent_posts.get(POST)
+    assert (row["watch_id"], row["run_session_id"], row["trigger"], row["duration_ms"], row["cost_usd"]) == (
+        DUTY, "run-1", "Scheduled", 1200, 0.01)
+    [entry] = agent_poster.attach_files(POST, [_write(_scratch(), "notes.txt", b"step two")])
+    assert entry["name"] == "notes.txt"
+    agent_poster.upsert_progress(agent["id"], TASK, "Step 3", run_session_id="run-2")
+    row = agent_posts.get(POST)
+    assert (row["watch_id"], row["run_session_id"], row["trigger"], row["files"]) == (
+        DUTY, "run-2", "Scheduled", [entry])
+    # The duty, once set, never changes.
+    with pytest.raises(ValueError, match="another duty"):
+        agent_poster.upsert_progress(agent["id"], TASK, "Step 4", watch_id="another-duty")
+    assert agent_posts.get(POST)["text"] == "Step 3"
+    assert await agent_poster.run_once() == 1
+    data = _notes(agent["conversation_session_id"])[-1]["payload"]["data"]
+    assert data["watch_id"] == DUTY and data["files"] == [entry]
+
+
+@pytest.mark.asyncio
+async def test_retiring_while_a_progress_line_is_held_drops_it_and_alerts_nobody(
+    agent_env: AsyncMock, monkeypatch: MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from app.network import engine
+
+    monkeypatch.setattr(owner_agent, "_RETIRED_HERE", set())
+    monkeypatch.setattr(engine, "cached_context", lambda: SimpleNamespace(device_id="dev_home"))
+    agent = await _agent()
+    sid = agent["conversation_session_id"]
+    agent_poster.upsert_progress(agent["id"], TASK, "Step 1", watch_id=DUTY)
+    assert await agent_poster.run_once() == 1
+    _quiet(agent["id"], inside=True)
+    agent_poster.upsert_progress(agent["id"], TASK, "Finished overnight", done=True)
+    assert await agent_poster.run_once() == 0
+    assert agent_posts.get(POST)["status"] == "held"
+    assert await owner_agent.retire() == {"retired": True}
+    assert agent_posts.get(POST) is None
+    _quiet(agent["id"], inside=False)
+    assert await agent_poster.run_once() == 0
+    agent_env.assert_not_awaited()
+    with pytest.raises(ValueError, match="does not exist"):
+        agent_poster.upsert_progress(agent["id"], TASK, "A run that finished after the retire")
+    with pytest.raises(ValueError, match="No such"):
+        agent_poster.attach_files(POST, [_write(_scratch(), "late.txt", b"late")])
+    # The card already shown stays as it was.
+    assert [n["id"] for n in _notes(sid)] == [f"agent-post:{POST}:1"]
+
+
+def _fold(session_id: str) -> list[dict[str, Any]]:
+    from app.api.sessions_helpers import project_event_messages
+    from app.db.session_events import get_events
+
+    return project_event_messages(session_id, get_events(session_id))
+
+
+@pytest.mark.asyncio
+async def test_the_server_fold_shows_one_card_where_the_first_revision_landed(agent_env: AsyncMock) -> None:
+    """What a mirror (or the home worker before any model turn) reads over REST."""
+    from app.db.session_events import append_events
+
+    agent = await _agent()
+    sid = agent["conversation_session_id"]
+    append_events(sid, [{"type": "message.user", "payload": {"content": "Compare the quotes"}, "turn_id": "t1"}])
+    agent_poster.upsert_progress(agent["id"], TASK, "Step 1", watch_id=DUTY)
+    assert await agent_poster.run_once() == 1
+    append_events(sid, [{"type": "message.user", "payload": {"content": "Thanks"}, "turn_id": "t2"}])
+    for step in (2, 3):
+        agent_poster.upsert_progress(agent["id"], TASK, f"Step {step}")
+        assert await agent_poster.run_once() == 1
+    shown = _fold(sid)
+    assert [(m["role"], m["content"]) for m in shown] == [
+        ("user", "Compare the quotes"), ("system", "Step 3"), ("user", "Thanks")]
+    card = shown[1]
+    assert card["id"] == f"agent-post:{POST}:1" and card["systemData"]["revision"] == 3
+
+
+def test_the_server_fold_ignores_an_older_revision_and_follows_a_rewind(agent_env: AsyncMock) -> None:
+    from app.db.session_events import append_events, get_events
+
+    sessions.create_session("fold-chat", "owner-agent-profile")
+
+    def note(revision: Any, text: str, post_id: str = POST) -> dict[str, Any]:
+        return {"type": "system.note", "turn_id": None, "payload": {
+            "subtype": "agent_post", "data": {"post_id": post_id, "revision": revision, "text": text}}}
+
+    append_events("fold-chat", [
+        {"type": "message.user", "payload": {"content": "first"}, "turn_id": "t1"},
+        note(2, "Step 2, delivered first"),
+        note(1, "Step 1, late"),  # An older revision changes nothing.
+        note(True, "a flag is not a revision"),
+        note(2, "Step 2 again"),  # Equal: nothing.
+        note(None, "Another post", post_id="other"),
+    ])
+    shown = _fold("fold-chat")
+    assert [m["content"] for m in shown] == ["first", "Step 2, delivered first", "Another post"]
+    append_events("fold-chat", [note(3, "Step 3")])
+    assert [m["content"] for m in _fold("fold-chat")] == ["first", "Step 3", "Another post"]
+    # A rewind to before the card removes it; a later revision then lands as a new card.
+    card_seq = get_events("fold-chat")[1]["seq"]
+    append_events("fold-chat", [{"type": "transcript.rewound", "payload": {"from_seq": card_seq}, "turn_id": "t2"},
+                                note(4, "Step 4")])
+    assert [m["content"] for m in _fold("fold-chat")] == ["first", "Step 4"]
+
+
+def test_a_file_name_drops_either_separator() -> None:
+    assert agent_poster._file_name("..\\report.csv") == "report.csv"
+    assert agent_poster._file_name("C:\\Users\\x\\sheet.xlsx") == "sheet.xlsx"
+
+
+@pytest.mark.asyncio
+async def test_an_attach_over_the_limit_stores_nothing(agent_env: AsyncMock) -> None:
+    agent = await _agent()
+    agent_poster.upsert_progress(agent["id"], TASK, "Step 1", watch_id=DUTY)
+    folder = _scratch()
+    paths = [_write(folder, f"f{n}.txt", f"file {n}".encode()) for n in range(6)]
+    assert len(agent_poster.attach_files(POST, paths[:4])) == 4
+    with pytest.raises(ValueError, match="at most 5"):
+        agent_poster.attach_files(POST, paths[4:6])
+    for n in (4, 5):
+        assert artifact_store.artifact_path(hashlib.sha256(f"file {n}".encode()).hexdigest()) is None
+    # A file already on the post is not counted twice.
+    assert len(agent_poster.attach_files(POST, [paths[0], paths[4]])) == 5
+
+
+@pytest.mark.asyncio
+async def test_a_folder_swapped_for_a_symlink_after_the_check_is_not_followed(
+    agent_env: AsyncMock, tmp_path: Path, monkeypatch: MonkeyPatch,
+) -> None:
+    agent = await _agent()
+    agent_poster.upsert_progress(agent["id"], TASK, "Step 1", watch_id=DUTY)
+    folder = _scratch()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_bytes(b"not for the agent")
+    (folder / "made-by-the-run").symlink_to(outside)
+    # Every resolve sees no symlink, as if the run swapped the folder in after the check.
+    with monkeypatch.context() as patch, pytest.raises(ValueError, match="cannot be opened"):
+        patch.setattr(Path, "resolve", lambda self, strict=False: self)
+        agent_poster.attach_files(POST, [str(folder / "made-by-the-run" / "secret.txt")])
+    assert not agent_posts.get(POST).get("files")
+    assert artifact_store.artifact_path(hashlib.sha256(b"not for the agent").hexdigest()) is None

@@ -43,6 +43,7 @@ does nothing.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import mimetypes
 import os
@@ -171,7 +172,7 @@ def _file_name(raw: str) -> str:
     """
     name = "".join(
         " " if unicodedata.category(ch) in ("Zs", "Zl", "Zp") else ch
-        for ch in Path(raw).name
+        for ch in re.split(r"[/\\]", raw)[-1]  # Either separator, on any OS.
         if unicodedata.category(ch) not in ("Cc", "Cf", "Cs", "Co", "Cn")
     )
     name = " ".join(name.split()).strip(" .") or "file"
@@ -194,8 +195,11 @@ def _scratch_file(scratch: Path, raw: Any, limit: int) -> tuple[bytes, str]:
     it inside the scratch folder (absolute, resolved, whole path parts); no
     part of the path is a symlink (the path is its own resolution, and the
     file is opened without following one); it is a regular file; and it is
-    at most ``limit`` bytes. The opened file is checked to be the one that
-    was inspected, so a swap in between is refused too.
+    at most ``limit`` bytes. The run that made the file can make symlinks in
+    its scratch folder, so the file is opened by walking down from the
+    folder one directory at a time, never following a symlink
+    (:func:`_open_beneath`): a part swapped for one after the check is
+    refused, not followed. What is read is checked on the opened file.
     """
     from app.core.session_modes import work_run_ceiling
 
@@ -203,28 +207,51 @@ def _scratch_file(scratch: Path, raw: Any, limit: int) -> tuple[bytes, str]:
         raise ValueError("Files can be attached only from inside the duty's scratch folder")
     path = Path(raw)
     try:
-        if path.resolve(strict=True) != path:
-            raise ValueError("A file reached through a symlink cannot be attached")
-        seen = os.lstat(path)
+        resolved = path.resolve(strict=True)
     except OSError as exc:
         raise ValueError("That file does not exist") from exc
-    if not stat.S_ISREG(seen.st_mode):
-        raise ValueError("Only regular files can be attached")
-    if seen.st_size > limit:
-        raise ValueError(f"A file over {limit // (1024 * 1024)} MB cannot be attached")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    if resolved != path:
+        raise ValueError("A file reached through a symlink cannot be attached")
     try:
-        fd = os.open(path, flags)
+        fd = _open_beneath(Path(scratch).resolve(strict=True), path)
     except OSError as exc:
         raise ValueError("That file cannot be opened") from exc
+    opened = os.fstat(fd)
+    if not stat.S_ISREG(opened.st_mode) or opened.st_size > limit:
+        os.close(fd)
+        if not stat.S_ISREG(opened.st_mode):
+            raise ValueError("Only regular files can be attached")
+        raise ValueError(f"A file over {limit // (1024 * 1024)} MB cannot be attached")
     with os.fdopen(fd, "rb") as fh:
-        opened = os.fstat(fh.fileno())
-        if (opened.st_dev, opened.st_ino) != (seen.st_dev, seen.st_ino) or not stat.S_ISREG(opened.st_mode):
-            raise ValueError("That file changed while it was being attached")
         data = fh.read(limit + 1)
     if len(data) > limit:
         raise ValueError(f"A file over {limit // (1024 * 1024)} MB cannot be attached")
     return data, _file_name(path.name)
+
+
+def _open_beneath(base: Path, path: Path) -> int:
+    """Open ``path`` (inside ``base``) read-only, following no symlink on the way.
+
+    Each directory below ``base`` is opened relative to the one before with
+    ``O_NOFOLLOW``, then the file itself; a symlink anywhere raises
+    ``OSError``. Without ``dir_fd`` (Windows, where making a symlink needs
+    rights a run does not have) the whole path is opened with ``O_NOFOLLOW``.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    if os.open not in os.supports_dir_fd:
+        return os.open(path, flags)
+    parts = path.relative_to(base).parts
+    if not parts:
+        raise IsADirectoryError(str(path))
+    directory = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for part in parts[:-1]:
+            below = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+            os.close(directory)
+            directory = below
+        return os.open(parts[-1], flags, dir_fd=directory)
+    finally:
+        os.close(directory)
 
 
 def attach_files(post_id: str, paths: list[str]) -> list[dict[str, Any]]:
@@ -260,6 +287,12 @@ def attach_files(post_id: str, paths: list[str]) -> list[dict[str, Any]]:
         raise ValueError(f"A post can carry at most {store.MAX_FILES} files")
     scratch = work_scratch_dir(post["watch_id"])
     read = [_scratch_file(scratch, raw, MAX_UPLOAD_SIZE) for raw in paths]
+    # Counted before anything is stored (the store's sha256), so a refused
+    # attach leaves no blob behind and starts no sync. ``store.attach``
+    # checks again under the row lock.
+    known = {entry.get("hash") for entry in post.get("files") or []}
+    if len(known | {hashlib.sha256(data).hexdigest() for data, _name in read}) > store.MAX_FILES:
+        raise ValueError(f"A post can carry at most {store.MAX_FILES} files")
     # Downloads are authorized through the conversation (artifact_access).
     owner_session = post.get("session_id") or agent.get("conversation_session_id")
     entries = []
@@ -551,8 +584,9 @@ async def _announce(agent_id: str) -> None:
     alerts even while an earlier post or question is unanswered; a release
     after one already announced since quiet hours ended (a brief later than
     the grace) is an ordinary request instead, so one morning alerts once.
-    Releases that showed nothing (every post blank or dropped) raise nothing
-    and are marked all the same, so none stays open.
+    Releases that showed nothing (every post blank or dropped, or progress
+    updates only) raise nothing and are marked all the same, so none stays
+    open, as silent: they are not this morning's alert (``announced_since``).
     """
     agent = await run_sync(owner_agents.get, agent_id)
     session_id = (agent or {}).get("conversation_session_id")

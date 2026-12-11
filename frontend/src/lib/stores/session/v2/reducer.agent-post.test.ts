@@ -252,6 +252,32 @@ describe('agent_post progress in place', () => {
 		expect(state.messages[2].content).toBe('Step 3 of 3');
 	});
 
+	it('keeps revision 2 when revision 1 arrives after it, live and on replay', () => {
+		const events = [...turn('t0', 'before'), progress(2, 'Step 2 of 3'), ...turn('t1', 'next'), progress(1, 'Step 1 of 3')];
+		const state = live(events);
+		expect(kinds(state.messages)).toEqual(['user:before', 'assistant:re before', 'post', 'user:next', 'assistant:re next']);
+		expect(state.messages[2]).toMatchObject({ id: 'agent-post:task-progress:t1:2', content: 'Step 2 of 3' });
+		const expected = withLogEpoch(state, 'epoch');
+		expect(withLogEpoch(reduceAll(events), 'epoch')).toStrictEqual(expected);
+		expect(projected(events).stepped).toStrictEqual(expected);
+		expect(shipped(events)).toStrictEqual(expected);
+	});
+
+	it('updates the card in place after a compaction, not below the boundary', () => {
+		const boundary = () => ev('system.compaction_boundary', {
+			subtype: 'compact_boundary', data: { compact_metadata: { trigger: 'auto', pre_tokens: 1000 } }
+		});
+		const events = [progress(1, 'Step 1 of 3'), ...turn('t1', 'long chat'), boundary(), ...turn('t2', 'after'), progress(2, 'Step 2 of 3')];
+		const state = live(events);
+		expect(state.messages.map((m) => m.systemSubtype ?? `${m.role}:${m.content}`)).toEqual([
+			'agent_post', 'user:long chat', 'assistant:re long chat', 'compact_boundary', 'user:after', 'assistant:re after'
+		]);
+		expect(state.messages[0].content).toBe('Step 2 of 3');
+		const expected = withLogEpoch(state, 'epoch');
+		expect(withLogEpoch(reduceAll(events), 'epoch')).toStrictEqual(expected);
+		expect(shipped(events)).toStrictEqual(expected);
+	});
+
 	it('updates an ordinary post that gained files (revision 0, then 1) in place', () => {
 		const files = [{ hash: 'a'.repeat(64), name: 'report.csv', size: 12, mime: 'text/csv' }];
 		const state = live([
