@@ -255,6 +255,76 @@ describe('AgentActionCard', () => {
 		expect(sent().request_id).not.toBe(first);
 	});
 
+	it('takes a Send again whose reply was lost as tried once the row returns unsure again, and says how many times', async () => {
+		rows = [action({ status: 'unsure', decision: 'approve', decided_via: 'app', attempts: 1 })];
+		const view = await drawn();
+		expect(view.queryByTestId('resend-tried')).toBeNull();
+		let lose!: () => void;
+		post.mockImplementationOnce(() => new Promise((_, reject) => { lose = () => reject(new TypeError('Failed to fetch')); }));
+		await fireEvent.click(view.getByRole('button', { name: 'Send again' }));
+		expect(post.mock.calls[0][1]).toMatchObject({ decision: 'resend', expected_attempts: 1 });
+		const first = post.mock.calls[0][1].request_id;
+		// It went, nobody could confirm it again: attempts 2, the same text and hash.
+		rows = [action({ status: 'unsure', decision: 'resend', decided_via: 'app', attempts: 2, updated_at: '2026-12-09T12:30:00Z' })];
+		await agentActions.refresh();
+		lose();
+		await waitFor(() => expect(view.getByRole('button', { name: 'Send again' }).hasAttribute('disabled')).toBe(false));
+		expect(view.getByTestId('resend-tried').textContent).toBe("Tried 2 times. Couldn't tell whether the last one went.");
+		expect(view.container.querySelector('.notice')).toBeNull(); // No "couldn't reach, try again".
+		expect(view.getByTestId('resend-warning').textContent).toContain('sends it a second time');
+		expect(view.getByRole('button', { name: 'Send again' }).getAttribute('aria-describedby')).toContain(view.getByTestId('resend-tried').id);
+		// Another tap is a new, informed send on the new count.
+		post.mockRejectedValueOnce({ status: 409, detail: 'x', body: { detail: { code: 'refused', message: 'Not yet.', action: null } } });
+		await fireEvent.click(view.getByRole('button', { name: 'Send again' }));
+		expect(post.mock.calls[1][1]).toMatchObject({ expected_attempts: 2 });
+		expect(post.mock.calls[1][1].request_id).not.toBe(first);
+	});
+
+	it('drops a "couldn’t reach" line once the row shows the tap went through', async () => {
+		rows = [action({ status: 'unsure', decision: 'approve', decided_via: 'app', attempts: 1 })];
+		const view = await drawn();
+		post.mockRejectedValueOnce({ status: 409, detail: 'x', body: { detail: { code: 'unavailable', message: "Your agent's worker can't be reached right now.", action: null } } });
+		await fireEvent.click(view.getByRole('button', { name: 'Send again' }));
+		await waitFor(() => expect(view.getByText("Your agent's worker can't be reached right now.")).toBeTruthy());
+		rows = [action({ status: 'unsure', decision: 'resend', decided_via: 'app', attempts: 2, updated_at: '2026-12-09T12:30:00Z' })];
+		await agentActions.refresh();
+		await waitFor(() => expect(view.queryByText("Your agent's worker can't be reached right now.")).toBeNull());
+		expect(view.getByTestId('resend-tried').textContent).toContain('Tried 2 times.');
+	});
+
+	it('redraws a Send again made on an older attempt count instead of sending, then sends on the current one', async () => {
+		// A second device still showed attempts 1; the server has 2 and refuses.
+		rows = [action({ status: 'unsure', decision: 'approve', decided_via: 'app', attempts: 1 })];
+		const view = await drawn();
+		const current = action({ status: 'unsure', decision: 'resend', decided_via: 'app', attempts: 2, updated_at: '2026-12-09T12:30:00Z' });
+		post.mockRejectedValueOnce({ status: 409, detail: 'x', body: { detail: { code: 'needs_card', message: 'This was already sent again since that card was shown; look at it again.', action: current } } });
+		await fireEvent.click(view.getByRole('button', { name: 'Send again' }));
+		await waitFor(() => expect(view.getByTestId('resend-tried').textContent).toContain('Tried 2 times.'));
+		expect(view.getByText('This changed since you saw it. Check it and decide again.')).toBeTruthy();
+		post.mockRejectedValueOnce({ status: 409, detail: 'x', body: { detail: { code: 'refused', message: 'Not yet.', action: null } } });
+		await fireEvent.click(view.getByRole('button', { name: 'Send again' }));
+		expect(post.mock.calls[1][1]).toMatchObject({ expected_attempts: 2 });
+	});
+
+	it('stops offering buttons once the action is gone (the agent retired elsewhere)', async () => {
+		const view = await drawn();
+		expect(view.getByRole('button', { name: 'Approve and send' })).toBeTruthy();
+		rows = [];
+		await agentActions.refresh();
+		await waitFor(() => expect(view.queryAllByRole('button')).toHaveLength(0));
+		expect(view.getByText('No longer on record')).toBeTruthy();
+	});
+
+	it('takes a decision answered 404 as gone, with no buttons left', async () => {
+		const view = await drawn();
+		// Only the decision's 404 says so here: the list asked after it gets no answer.
+		get.mockImplementation(() => new Promise(() => {}));
+		post.mockRejectedValueOnce({ status: 404, detail: 'x', body: { detail: { code: 'not_found', message: 'That action does not exist.', action: null } } });
+		await fireEvent.click(view.getByRole('button', { name: 'Approve and send' }));
+		await waitFor(() => expect(view.queryAllByRole('button')).toHaveLength(0));
+		expect(view.getByText('No longer on record')).toBeTruthy();
+	});
+
 	it('keeps a decision on its way, and its request id, when the card is drawn again', async () => {
 		rows = [action({ status: 'unsure', decision: 'approve', decided_via: 'app', attempts: 1 })];
 		const view = await drawn();
@@ -324,7 +394,14 @@ describe('AgentActionCard', () => {
 		expect(view.getAllByRole('button').map((b) => b.textContent?.trim())).toEqual(['Approve', 'Skip']);
 	});
 
-	it('keeps keyboard focus on the card after a decision, and says what happened', async () => {
+	it('offers no Edit on a type it does not know even when its envelope says its body is editable', async () => {
+		const comment = { type: 'github.comment', repo: 'a/b', body: 'LGTM', editable: ['body'] };
+		rows = [action({ kind: 'github.comment', card: comment, payload: { repo: 'a/b', body: 'LGTM' } })];
+		const view = await drawn({ entry: { ...entry, kind: 'github.comment', summary: 'Comment', card: comment } });
+		expect(view.getAllByRole('button').map((b) => b.textContent?.trim())).toEqual(['Approve', 'Skip']);
+	});
+
+	it('keeps keyboard focus on the card after a decision, and says what happened to which card', async () => {
 		const view = await drawn();
 		const approve = view.getByRole('button', { name: 'Approve and send' });
 		approve.focus();
@@ -332,11 +409,45 @@ describe('AgentActionCard', () => {
 		rows = [action({ status: 'approved', decision: 'approve', decided_via: 'app', updated_at: '2026-12-09T11:00:00Z' })];
 		await fireEvent.click(approve);
 		await waitFor(() => expect(document.activeElement).toBe(view.getByTestId('action-outcome')));
-		expect(view.getByTestId('action-announce').textContent).toMatch(/^Approved/);
+		expect(view.getByTestId('action-announce').textContent).toMatch(/^Approved.*: Reply to Dana$/);
 		// Drawn already decided: nothing is announced on arrival.
 		view.unmount();
 		const quiet = await drawn();
 		expect(quiet.getByTestId('action-announce').textContent).toBe('');
+	});
+
+	it('names which card an outcome is for even when the post already says its summary', async () => {
+		rows = [action({ status: 'done', decision: 'approve', decided_via: 'app' })];
+		const view = await drawn({ entry, postText: 'Reply to Dana' });
+		const outcome = view.getByTestId('action-outcome');
+		expect(outcome.querySelector('.what')).toBeNull(); // Not shown twice...
+		expect(outcome.textContent).toContain('Reply to Dana'); // ...but in its accessible name.
+		view.unmount();
+		// No summary at all: its code names it.
+		const bare = await drawn({ entry: { ...entry, summary: '' } });
+		expect(bare.getByTestId('action-outcome').textContent).toContain('#4821');
+	});
+
+	it('leaves focus where the owner moved it while a slow decision was on its way', async () => {
+		const composer = document.createElement('textarea');
+		document.body.appendChild(composer);
+		try {
+			const view = await drawn();
+			const approve = view.getByRole('button', { name: 'Approve and send' });
+			approve.focus();
+			let answer!: () => void;
+			const approved = action({ status: 'approved', decision: 'approve', decided_via: 'app', updated_at: '2026-12-09T11:00:00Z' });
+			post.mockImplementationOnce(() => new Promise((resolve) => { answer = () => resolve({ action: approved, already: false }); }));
+			await fireEvent.click(approve);
+			composer.focus(); // The owner tabbed to the composer meanwhile.
+			rows = [approved];
+			answer();
+			await waitFor(() => expect(view.getByTestId('action-outcome')).toBeTruthy());
+			await new Promise((r) => setTimeout(r, 0));
+			expect(document.activeElement).toBe(composer);
+		} finally {
+			composer.remove();
+		}
 	});
 
 	it('says what the pressed button does in the kind’s words while it is on its way', async () => {

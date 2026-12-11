@@ -206,4 +206,88 @@ describe('agentActions store (#2261 phase 2)', () => {
 		// Another decision is another request.
 		expect(post.mock.calls[1][1].request_id).not.toBe(id);
 	});
+
+	it('sends the attempt count with Send again, and takes a tap whose row moved on as delivered', async () => {
+		let rows = [action('a', { status: 'unsure', decision: 'approve', attempts: 1 })];
+		serve(() => rows);
+		agentActions.track(['a']);
+		await vi.advanceTimersByTimeAsync(60);
+		let lose!: () => void;
+		post.mockImplementationOnce(() => new Promise((_, reject) => { lose = () => reject(new TypeError('Failed to fetch')); }));
+		const tap = agentActions.decide('a', 'resend', { expectedHash: HASH });
+		expect(post.mock.calls[0][1]).toMatchObject({ decision: 'resend', expected_attempts: 1 });
+		const first = post.mock.calls[0][1].request_id;
+		// It went out and ended unsure again (one more attempt, same text); its reply is lost.
+		rows = [action('a', { status: 'unsure', decision: 'resend', attempts: 2, updated_at: '2026-12-09T12:30:00Z' })];
+		await agentActions.refresh();
+		lose();
+		// No "couldn't reach, try again": the row shows the tap went through.
+		await expect(tap).resolves.toMatchObject({ status: 'unsure', attempts: 2 });
+		// Another tap is a new, informed send, made on the new count.
+		post.mockResolvedValueOnce({ action: action('a', { status: 'approved', decision: 'resend', attempts: 2, updated_at: '2026-12-09T12:31:00Z' }), already: false });
+		await agentActions.decide('a', 'resend', { expectedHash: HASH });
+		expect(post.mock.calls[1][1]).toMatchObject({ expected_attempts: 2 });
+		expect(post.mock.calls[1][1].request_id).not.toBe(first);
+		// Only a resend carries the count.
+		post.mockResolvedValueOnce({ action: action('a', { status: 'done', decision: 'done', attempts: 2, updated_at: '2026-12-09T12:32:00Z' }), already: false });
+		await agentActions.decide('a', 'done', { expectedHash: HASH });
+		expect(post.mock.calls[2][1]).not.toHaveProperty('expected_attempts');
+	});
+
+	it('refuses a Send again from a second copy still drawing the old attempt count, and redraws it', async () => {
+		// The server, as #2277 plus the attempt check answers: a resend on another count is a stale card.
+		let row = action('a', { status: 'unsure', decision: 'approve', attempts: 1 });
+		let sends = 0;
+		serve(() => [row]);
+		post.mockImplementation(async (_path: string, body: Record<string, unknown>) => {
+			if (body.expected_attempts !== row.attempts)
+				throw { status: 409, detail: 'x', body: { detail: { code: 'needs_card', message: 'This was already sent again since that card was shown; look at it again.', action: row } } };
+			sends += 1;
+			row = action('a', { status: 'unsure', decision: 'resend', attempts: row.attempts + 1, updated_at: `2026-12-09T12:3${sends}:00Z` });
+			throw new TypeError('Failed to fetch'); // Sent, ended unsure again; the reply is lost.
+		});
+		agentActions.track(['a']);
+		await vi.advanceTimersByTimeAsync(60);
+		// A second device: its own copy of the store, drawing the same row.
+		vi.resetModules();
+		const other = (await import('./agentActions.svelte')).agentActions;
+		other.track(['a']);
+		await vi.advanceTimersByTimeAsync(60);
+		expect(other.get('a')?.attempts).toBe(1);
+
+		await agentActions.decide('a', 'resend', { expectedHash: HASH }).catch(() => {});
+		await vi.advanceTimersByTimeAsync(0);
+		expect(sends).toBe(1);
+		expect(agentActions.get('a')?.attempts).toBe(2);
+		// The old copy taps: refused, nothing sent, and it now holds the current row.
+		const stale = await other.decide('a', 'resend', { expectedHash: HASH }).catch((e) => e);
+		expect(stale).toMatchObject({ code: 'needs_card' });
+		expect(sends).toBe(1);
+		expect(other.get('a')?.attempts).toBe(2);
+		// Its next tap is made on what it now shows.
+		await other.decide('a', 'resend', { expectedHash: HASH }).catch(() => {});
+		expect(post.mock.calls.at(-1)?.[1]).toMatchObject({ expected_attempts: 2 });
+		expect(sends).toBe(2);
+		other.reset();
+	});
+
+	it('drops a row a by-id answer no longer has, and one a decision finds gone', async () => {
+		let rows = [action('a'), action('b')];
+		serve(() => rows);
+		agentActions.track(['a', 'b']);
+		await vi.advanceTimersByTimeAsync(60);
+		expect(agentActions.get('a')?.status).toBe('waiting');
+		// The agent was retired on another device: its actions are gone.
+		rows = [action('b')];
+		await agentActions.refresh();
+		expect(agentActions.get('a')).toBeUndefined();
+		expect(agentActions.isMissing('a')).toBe(true);
+		expect(agentActions.waiting.map((w) => w.id)).toEqual(['b']);
+		// Only the decision's 404 says so here: the list asked after it gets no answer.
+		get.mockImplementation(() => new Promise(() => {}));
+		post.mockRejectedValueOnce({ status: 404, detail: 'x', body: { detail: { code: 'not_found', message: 'That action does not exist.', action: null } } });
+		await agentActions.decide('b', 'approve', { expectedHash: HASH }).catch(() => {});
+		expect(agentActions.get('b')).toBeUndefined();
+		expect(agentActions.isMissing('b')).toBe(true);
+	});
 });

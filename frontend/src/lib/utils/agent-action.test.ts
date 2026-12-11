@@ -116,6 +116,12 @@ describe('editing', () => {
 		expect(editableBodyKey({ type: 'chat.post', channel: '#ops', text: 'Done', editable: ['text'] }, { text: 'Done' })).toBe('text');
 	});
 
+	it('never offers a body edit on a type it does not know, even when its envelope says body is editable', () => {
+		// Body editing is for email; the server refuses the rest.
+		expect(editableBodyKey({ type: 'github.comment', repo: 'a/b', body: 'LGTM', editable: ['body'] }, { body: 'LGTM' })).toBeNull();
+		expect(editableBodyKey({ type: 'github.comment', body: 'LGTM', text: 'x', editable: ['body', 'text'] }, { body: 'LGTM', text: 'x' })).toBe('text');
+	});
+
 	it('changes only that key', () => {
 		const payload = { body: 'old', to: ['dana@example.com'], subject: 'S' };
 		expect(editedPayload(payload, 'body', 'new')).toEqual({ body: 'new', to: ['dana@example.com'], subject: 'S' });

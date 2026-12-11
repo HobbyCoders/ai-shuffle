@@ -66,7 +66,11 @@ const inflightDecisions = new Map<string, Promise<AgentAction>>();
  * or the agent's worker could not be asked): the same tap again goes under
  * the same request id, so the server answers it as the first one instead of
  * acting twice (a resend above all). `at` and `attempts` are the row as it
- * stood then: once the row moves on, the tap is settled and forgotten.
+ * stood then: once the row moves on (a later update, another attempt count)
+ * the tap reached the server and is forgotten, and its request id joins
+ * `delivered` so a late failure of that same request is not reported as
+ * "couldn't reach". A Send again after that is a new tap, sent with the new
+ * attempt count: the server refuses one made on a card that predates it.
  */
 interface Unanswered {
 	decision: AgentActionDecision;
@@ -76,6 +80,7 @@ interface Unanswered {
 	attempts: number;
 }
 const unanswered = new Map<string, Unanswered>();
+const delivered = new Set<string>();
 
 function newer(a: AgentAction | undefined, b: AgentAction): boolean {
 	if (!a) return true;
@@ -87,7 +92,7 @@ function newer(a: AgentAction | undefined, b: AgentAction): boolean {
 
 /** Whether `action` is a later version of the row an unanswered tap was made on. */
 function movedOn(tap: Unanswered, action: AgentAction): boolean {
-	if ((action.attempts ?? 0) > tap.attempts) return true;
+	if ((action.attempts ?? 0) !== tap.attempts) return true;
 	const before = Date.parse(tap.at ?? '');
 	const now = Date.parse(action.updated_at ?? '');
 	return !Number.isNaN(before) && !Number.isNaN(now) && now > before;
@@ -103,7 +108,10 @@ function store(actions: AgentAction[]): void {
 			changed = true;
 		}
 		const tap = unanswered.get(action.id);
-		if (tap && movedOn(tap, action)) unanswered.delete(action.id);
+		if (tap && movedOn(tap, action)) {
+			unanswered.delete(action.id);
+			if (inflightDecisions.has(action.id)) delivered.add(tap.requestId);
+		}
 	}
 	if (changed) byId = next;
 	if (actions.some((a) => missing[a.id])) {
@@ -125,9 +133,25 @@ async function fetchIds(ids: string[], mine: number): Promise<void> {
 		if (mine !== epoch) return;
 		store(actions);
 		const got = new Set(actions.map((a) => a.id));
-		const gone = part.filter((id) => !got.has(id));
-		if (gone.length) missing = { ...missing, ...Object.fromEntries(gone.map((id) => [id, true as const])) };
+		forget(part.filter((id) => !got.has(id)));
 	}
+}
+
+/**
+ * Actions the agent's worker no longer has (asked by id and not returned, or
+ * a decision answered 404: the agent was retired, perhaps on another
+ * device): their cards stop offering buttons and say so.
+ */
+function forget(ids: string[]): void {
+	if (!ids.length) return;
+	missing = { ...missing, ...Object.fromEntries(ids.map((id) => [id, true as const])) };
+	if (ids.some((id) => byId[id])) {
+		const left = { ...byId };
+		for (const id of ids) delete left[id];
+		byId = left;
+	}
+	waitingIds = waitingIds.filter((id) => !ids.includes(id));
+	for (const id of ids) unanswered.delete(id);
 }
 
 async function fetchWaiting(mine: number): Promise<void> {
@@ -257,23 +281,28 @@ async function send(
 	decision: AgentActionDecision,
 	expectedHash: string,
 	editedPayload: Record<string, unknown> | null,
+	expectedAttempts: number | undefined,
 	requestId: string | undefined
 ): Promise<AgentAction> {
-	// The same tap (decision, hash and edit) after no definite answer reuses
-	// its request id; anything else is a new request.
-	const key = JSON.stringify([expectedHash, editedPayload]);
+	const known = byId[id];
+	// The attempt count of the row the card draws (a resend sends it).
+	const attempts = expectedAttempts ?? known?.attempts ?? 0;
+	// The same tap (decision, hash, edit, attempt count) after no definite
+	// answer reuses its request id; anything else is a new request.
+	const key = JSON.stringify([expectedHash, editedPayload, attempts]);
 	const tap = unanswered.get(id);
 	const reuse = tap && tap.decision === decision && tap.key === key ? tap.requestId : null;
-	const known = byId[id];
 	const mine = epoch;
 	unanswered.set(id, {
 		decision, key, requestId: requestId ?? reuse ?? randomUUID(),
 		at: reuse ? tap!.at : known?.updated_at ?? null,
-		attempts: reuse ? tap!.attempts : known?.attempts ?? 0
+		attempts: reuse ? tap!.attempts : attempts
 	});
 	const sent = unanswered.get(id)!.requestId;
 	try {
-		const { action } = await decideAgentAction(id, decision, { expectedHash, editedPayload, requestId: sent });
+		const { action } = await decideAgentAction(id, decision, {
+			expectedHash, editedPayload, requestId: sent, expectedAttempts: attempts
+		});
 		if (mine !== epoch) return action;
 		unanswered.delete(id);
 		store([action]);
@@ -284,9 +313,15 @@ async function send(
 		if (mine === epoch) {
 			if (!undetermined(error) && unanswered.get(id)?.requestId === sent) unanswered.delete(id);
 			if (error instanceof AgentActionError && error.action) store([error.action]);
+			if (error instanceof AgentActionError && (error.code === 'not_found' || error.status === 404)) forget([id]);
+			// No answer, but the row has moved on since this tap: it reached the
+			// server. The card already shows what happened; no "try again".
+			const now = byId[id];
+			if (undetermined(error) && delivered.has(sent) && now) return now;
 		}
 		throw error;
 	} finally {
+		delivered.delete(sent);
 		if (mine === epoch) {
 			void refresh();
 			void ownerAgent.refresh();
@@ -301,15 +336,17 @@ async function send(
  * list and the sidebar's count are asked again either way.
  *
  * One at a time per action: a call while one is on its way gets that one's
- * answer (no second request). `requestId` overrides the id the store picks
- * (tests).
+ * answer (no second request). `expectedAttempts` is the attempt count of the
+ * row the card draws (by default the one this store holds). `requestId`
+ * overrides the id the store picks (tests).
  */
 function decide(
 	id: string,
 	decision: AgentActionDecision,
-	{ expectedHash, editedPayload = null, requestId }: {
+	{ expectedHash, editedPayload = null, expectedAttempts, requestId }: {
 		expectedHash: string;
 		editedPayload?: Record<string, unknown> | null;
+		expectedAttempts?: number;
 		requestId?: string;
 	}
 ): Promise<AgentAction> {
@@ -317,7 +354,7 @@ function decide(
 	if (running) return running;
 	busyById = { ...busyById, [id]: decision };
 	const mine = epoch;
-	const run = send(id, decision, expectedHash, editedPayload, requestId).finally(() => {
+	const run = send(id, decision, expectedHash, editedPayload, expectedAttempts, requestId).finally(() => {
 		if (inflightDecisions.get(id) === run) inflightDecisions.delete(id);
 		if (mine === epoch) {
 			const rest = { ...busyById };
@@ -418,6 +455,7 @@ export const agentActions = {
 		pendingIds.clear();
 		inflightDecisions.clear();
 		unanswered.clear();
+		delivered.clear();
 		busyById = {};
 		byId = {};
 		missing = {};

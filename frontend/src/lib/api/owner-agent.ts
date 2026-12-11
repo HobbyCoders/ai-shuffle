@@ -175,21 +175,25 @@ export async function listAgentActions(
  * a different stored version is refused with `needs_card` and the current
  * action, so the card redraws instead of approving text the owner did not
  * see. `editedPayload` (approve only) carries the owner's edit. `requestId`
- * makes a retry safe. Throws an AgentActionError.
+ * makes a retry safe. A resend also carries `expectedAttempts`, the attempt
+ * count the card showed: a card drawn before the last send again is refused
+ * with `needs_card` instead of sending once more. Throws an AgentActionError.
  */
 export async function decideAgentAction(
 	id: string,
 	decision: AgentActionDecision,
-	{ expectedHash, editedPayload = null, requestId }: {
+	{ expectedHash, editedPayload = null, requestId, expectedAttempts }: {
 		expectedHash: string;
 		editedPayload?: Record<string, unknown> | null;
 		requestId: string;
+		expectedAttempts?: number;
 	}
 ): Promise<{ action: AgentAction; already: boolean }> {
 	let body: unknown;
 	try {
 		body = await api.post<unknown>(`/owner/agent/actions/${encodeURIComponent(id)}/decide`, {
-			decision, expected_hash: expectedHash, edited_payload: editedPayload, request_id: requestId
+			decision, expected_hash: expectedHash, edited_payload: editedPayload, request_id: requestId,
+			...(decision === 'resend' ? { expected_attempts: expectedAttempts ?? 0 } : {})
 		});
 	} catch (error) {
 		throw actionError(error, 'That decision could not be saved.');

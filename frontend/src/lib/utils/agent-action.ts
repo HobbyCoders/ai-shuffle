@@ -188,21 +188,20 @@ export function cardView(card: AgentActionCard | null | undefined): CardView {
 }
 
 /**
- * The payload key the owner may edit on the card: the body only, never a
- * recipient. The envelope may name it (`editable`); otherwise an email
- * card's `body` when the stored payload has one. Null: no Edit.
+ * The payload key the owner may edit on the card, never a recipient: an
+ * email's `body` (unless its envelope names other editable keys), or a
+ * `text` the envelope names as editable (a message). A type this app does
+ * not know offers no body edit, whatever it says. Null: no Edit.
  */
 export function editableBodyKey(card: AgentActionCard | null | undefined, payload: Record<string, unknown> | null | undefined): string | null {
 	if (!card || !payload) return null;
 	// Nothing on a session card is editable: the prompt goes as proposed.
 	if (card.type === 'session.start') return null;
+	const email = cardView(card).layout === 'email';
 	const named = Array.isArray(card.editable) ? card.editable.filter((k): k is string => typeof k === 'string') : null;
-	if (named) {
-		// Only a body-like key is offered; a recipient is never editable here.
-		const key = named.find((k) => k === 'body' || k === 'text');
-		return key && typeof payload[key] === 'string' ? key : null;
-	}
-	return cardView(card).layout === 'email' && typeof payload.body === 'string' ? 'body' : null;
+	// The body only on an email; `text` only when the envelope says so.
+	const key = named ? named.find((k) => (k === 'body' && email) || k === 'text') : email ? 'body' : undefined;
+	return key && typeof payload[key] === 'string' ? key : null;
 }
 
 /** The payload with only `key` replaced by the owner's text. */

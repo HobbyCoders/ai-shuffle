@@ -106,7 +106,16 @@
 	// Held by the store, per action: a decision on its way keeps the buttons
 	// locked (and its request id) even if this card is drawn again meanwhile.
 	const busy = $derived(agentActions.busy(id));
-	let notice = $state<{ text: string; tone: 'warn' | 'failed' | 'quiet' } | null>(null);
+	// `attempts`: set on "couldn't reach" (no answer), the row's attempt count
+	// then. Once the row shows another count that tap went through: the line
+	// goes, and the card says what happened instead.
+	let notice = $state<{ text: string; tone: 'warn' | 'failed' | 'quiet'; attempts?: number } | null>(null);
+	const shownNotice = $derived(notice?.attempts !== undefined && live && (live.attempts ?? 0) !== notice.attempts ? null : notice);
+	// Send again went out before (any count past the first send): said plainly,
+	// so another tap is an informed new send.
+	const tries = $derived(live?.status === 'unsure' && (live.attempts ?? 0) > 1 ? live.attempts : 0);
+	// Which card this is, for a screen reader: its summary, else its code.
+	const subject = $derived(entry.summary?.trim() || (live?.code ? `#${live.code}` : kindLabel(kind)));
 
 	const unreachable = $derived(!live && !agentActions.isMissing(id) ? agentActions.unavailable : null);
 
@@ -116,13 +125,15 @@
 	let outcomeButton = $state<HTMLButtonElement | null>(null);
 
 	// What happened, said once to a screen reader when it changes while the
-	// card is on screen (not for the state it was first drawn in).
+	// card is on screen (not for the state it was first drawn in), with which
+	// card it is: two replies settling together are told apart.
 	let announce = $state('');
 	let lastOutcome: string | null = null;
 	$effect(() => {
 		const text = live ? (outcome?.text ?? '') : null;
+		const which = subject;
 		untrack(() => {
-			if (lastOutcome !== null && text !== null && text !== lastOutcome) announce = text;
+			if (lastOutcome !== null && text !== null && text !== lastOutcome) announce = text ? `${text}: ${which}` : '';
 			if (text !== null) lastOutcome = text;
 		});
 	});
@@ -154,14 +165,17 @@
 
 	/**
 	 * After a decision the pressed button is usually gone (or was disabled
-	 * while it was on its way, which drops focus): keep focus on the card,
-	 * on the button again if it is still there, else on what the card says now.
+	 * while it was on its way, which drops focus to the page). Only then is
+	 * focus put back: on the button if it is still there, else on what the
+	 * card says now. If the owner moved on (the composer, another card), it
+	 * stays where they put it.
 	 */
 	async function keepFocus(pressed: Element | null) {
 		if (!pressed || !section) return;
 		await tick();
 		const active = document.activeElement;
-		if (active && active !== document.body && section.contains(active)) return;
+		const lost = !active || active === document.body || (active === pressed && !pressed.isConnected);
+		if (!lost) return;
 		if (pressed instanceof HTMLElement && pressed.isConnected && !(pressed as HTMLButtonElement).disabled) pressed.focus({ preventScroll: true });
 		else (outcomeButton ?? section).focus({ preventScroll: true });
 	}
@@ -179,13 +193,17 @@
 			if (draft !== String(live.payload[bodyKey] ?? '')) edited = editedPayload(live.payload, bodyKey, draft);
 		}
 		notice = null;
+		// The attempt count of the row drawn: a Send again made on a card from
+		// before the last one is refused (and redrawn), never a further send.
+		const attempts = live.attempts ?? 0;
 		try {
 			// The store reuses the request id of the same tap that got no answer.
-			await agentActions.decide(id, decision, { expectedHash: drawnHash, editedPayload: edited });
+			await agentActions.decide(id, decision, { expectedHash: drawnHash, editedPayload: edited, expectedAttempts: attempts });
 			editing = false;
 			opened = null;
 		} catch (error) {
 			const e = error instanceof AgentActionError ? error : null;
+			const noAnswer = !e || e.code === 'unavailable' || e.status === 0 || e.status === 408 || e.status >= 500;
 			if (e?.code === 'needs_card' && e.action && (e.action.status === 'waiting' || e.action.status === 'handed')) {
 				redraw(e.action, CHANGED);
 			} else if (e?.code === 'needs_card' && e.action) {
@@ -195,7 +213,11 @@
 				notice = { text: CHANGED, tone: 'warn' };
 			} else {
 				if (e?.code === 'already_decided' || e?.code === 'needs_card') editing = false;
-				notice = { text: e?.message || 'That decision could not be saved. Try again.', tone: e?.code === 'already_decided' ? 'quiet' : 'failed' };
+				notice = {
+					text: e?.message || 'That decision could not be saved. Try again.',
+					tone: e?.code === 'already_decided' ? 'quiet' : 'failed',
+					...(noAnswer ? { attempts } : {})
+				};
 			}
 		}
 		await keepFocus(pressed);
@@ -323,14 +345,15 @@
 				<button type="button" class="card-btn-secondary" disabled={!!busy} onclick={() => decide('skip')}>{busy === 'skip' ? 'Skipping…' : 'Skip'}</button>
 			{/if}
 		</div>
-		{#if notice}
-			<p class="notice" data-tone={notice.tone} role="status">{notice.text}</p>
+		{#if shownNotice}
+			<p class="notice" data-tone={shownNotice.tone} role="status">{shownNotice.text}</p>
 		{/if}
 	{:else if outcome}
 		<button type="button" class="line" aria-expanded={expanded} onclick={() => (opened = !expanded)} bind:this={outcomeButton} data-testid="action-outcome">
 			<span class="glyph" aria-hidden="true"><OutcomeIcon size={14} /></span>
 			<span class="outcome">{outcome.text}</span>
-			{#if !echoed}<span class="what">{entry.summary}</span>{/if}
+			<!-- Always in its name; shown unless the post's text already says it. -->
+			{#if !echoed && entry.summary}<span class="what">{entry.summary}</span>{:else}<span class="sr-only">: {subject}</span>{/if}
 			<span class="chev" class:open={expanded} aria-hidden="true"><ChevronDown size={14} /></span>
 		</button>
 		{#if outcome.by}
@@ -350,16 +373,19 @@
 		{#if live.status === 'unsure'}
 			<!-- The owner checked Sent: settle it. Send again goes through the
 			     app once more, on this card (never a second one). -->
+			{#if tries}
+				<p class="tried" id="{uid}-tried" data-testid="resend-tried">Tried {tries} times. Couldn't tell whether the last one went.</p>
+			{/if}
 			<div class="actions" data-testid="unsure-actions">
 				<button type="button" class="card-btn-primary approve" disabled={!!busy} onclick={() => decide('done')}>{busy === 'done' ? 'Saving…' : 'It went'}</button>
 				<button type="button" class="card-btn-secondary" disabled={!!busy} onclick={() => decide('dismiss')}>{busy === 'dismiss' ? 'Saving…' : "It didn't go"}</button>
-				<button type="button" class="card-btn-secondary" disabled={!!busy} onclick={() => decide(RESEND)} aria-describedby="{uid}-resend">{busy === RESEND ? busyLabel(kind) : 'Send again'}</button>
+				<button type="button" class="card-btn-secondary" disabled={!!busy} onclick={() => decide(RESEND)} aria-describedby={tries ? `${uid}-tried ${uid}-resend` : `${uid}-resend`}>{busy === RESEND ? busyLabel(kind) : 'Send again'}</button>
 			</div>
 			<!-- A resend is a new send: nothing drops a duplicate. -->
 			<p class="hint" id="{uid}-resend" data-testid="resend-warning">If the first one did go, Send again sends it a second time. Check Sent first.</p>
 		{/if}
-		{#if notice}
-			<p class="notice" data-tone={notice.tone} role="status">{notice.text}</p>
+		{#if shownNotice}
+			<p class="notice" data-tone={shownNotice.tone} role="status">{shownNotice.text}</p>
 		{/if}
 	{/if}
 	<p class="sr-only" aria-live="polite" data-testid="action-announce">{announce}</p>
@@ -525,13 +551,13 @@
 		resize: vertical;
 	}
 	.edit textarea:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
-	.hint, .meta, .rule, .by-line {
+	.hint, .meta, .rule, .by-line, .tried {
 		margin: 0;
 		font-size: 12px;
 		line-height: 1.45;
 		color: var(--muted-foreground);
 	}
-	.rule { color: var(--foreground); }
+	.rule, .tried { color: var(--foreground); }
 
 	.why {
 		display: flex;
