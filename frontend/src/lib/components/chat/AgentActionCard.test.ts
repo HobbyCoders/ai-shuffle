@@ -158,6 +158,28 @@ describe('AgentActionCard', () => {
 		expect(view.queryByRole('button', { name: 'Send again' })).toBeNull();
 	});
 
+	it('warns that Send again can send it twice, and retries an unanswered tap under the same request id', async () => {
+		rows = [action({ status: 'unsure', decision: 'approve', decided_via: 'app' })];
+		const view = await drawn();
+		const resend = view.getByRole('button', { name: 'Send again' });
+		expect(view.getByTestId('resend-warning').textContent).toContain('sends it a second time');
+		expect(resend.getAttribute('aria-describedby')).toBe(view.getByTestId('resend-warning').id);
+		const sent = () => post.mock.calls.at(-1)?.[1] as { request_id: string };
+		post.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+		await fireEvent.click(resend);
+		await waitFor(() => expect((resend as HTMLButtonElement).disabled).toBe(false));
+		const first = sent().request_id;
+		expect(first).toBeTruthy();
+		post.mockRejectedValueOnce({ status: 409, detail: 'x', body: { detail: { code: 'refused', message: 'Not yet.', action: null } } });
+		await fireEvent.click(resend);
+		expect(sent().request_id).toBe(first);
+		await waitFor(() => expect(view.getByText('Not yet.')).toBeTruthy());
+		// Answered: the next tap is a new request.
+		post.mockRejectedValueOnce({ status: 409, detail: 'x', body: { detail: { code: 'refused', message: 'Not yet.', action: null } } });
+		await fireEvent.click(resend);
+		expect(sent().request_id).not.toBe(first);
+	});
+
 	it('says what the owner found when they settled an unsure send', async () => {
 		rows = [action({ status: 'done', decision: 'done', decided_via: 'app', result: { owner: 'confirmed_sent' } })];
 		const went = await drawn();

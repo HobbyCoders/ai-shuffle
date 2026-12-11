@@ -42,6 +42,7 @@
 		whenLabel,
 		type ProposedAction
 	} from '$lib/utils/agent-action';
+	import { randomUUID } from '$lib/utils/id';
 
 	interface Props {
 		entry: ProposedAction;
@@ -50,6 +51,7 @@
 	}
 
 	let { entry, postText = null }: Props = $props();
+	const uid = $props.id();
 	/** The decision "Send again" sends for an unsure row (p2-store's settle follow-up). */
 	const RESEND: AgentActionDecision = 'resend';
 	const echoed = $derived(!!entry.summary && (postText ?? '').trim() === entry.summary.trim());
@@ -91,6 +93,8 @@
 	let draft = $state('');
 	let busy = $state<AgentActionDecision | null>(null);
 	let notice = $state<{ text: string; tone: 'warn' | 'failed' | 'quiet' } | null>(null);
+	/** The last tap's request id while it got no answer: the next same tap reuses it. */
+	let retry: { decision: AgentActionDecision; id: string } | null = null;
 
 	const unreachable = $derived(!live && !agentActions.isMissing(id) ? agentActions.unavailable : null);
 
@@ -119,14 +123,21 @@
 			}
 			if (draft !== String(live.payload[bodyKey] ?? '')) edited = editedPayload(live.payload, bodyKey, draft);
 		}
+		// A tap whose request got no answer is tried again under the same id, so
+		// the server answers it as the first one instead of acting twice (a
+		// resend above all). An edit always goes as a new request.
+		const requestId = !edited && retry?.decision === decision ? retry.id : randomUUID();
+		retry = { decision, id: requestId };
 		busy = decision;
 		notice = null;
 		try {
-			await agentActions.decide(id, decision, { expectedHash: hash, editedPayload: edited });
+			await agentActions.decide(id, decision, { expectedHash: hash, editedPayload: edited, requestId });
+			retry = null;
 			editing = false;
 			opened = null;
 		} catch (error) {
 			const e = error instanceof AgentActionError ? error : null;
+			if (e && e.status > 0 && e.status < 500) retry = null;
 			if (e?.code === 'needs_card' && e.action && e.action.status === 'waiting') {
 				redraw(e.action, 'This changed since you saw it. Check it and decide again.');
 			} else {
@@ -275,8 +286,10 @@
 			<div class="actions" data-testid="unsure-actions">
 				<button type="button" class="card-btn-primary approve" disabled={!!busy} onclick={() => decide('done')}>{busy === 'done' ? 'Saving…' : 'It went'}</button>
 				<button type="button" class="card-btn-secondary" disabled={!!busy} onclick={() => decide('dismiss')}>{busy === 'dismiss' ? 'Saving…' : "It didn't go"}</button>
-				<button type="button" class="card-btn-secondary" disabled={!!busy} onclick={() => decide(RESEND)}>{busy === RESEND ? 'Sending…' : 'Send again'}</button>
+				<button type="button" class="card-btn-secondary" disabled={!!busy} onclick={() => decide(RESEND)} aria-describedby="{uid}-resend">{busy === RESEND ? 'Sending…' : 'Send again'}</button>
 			</div>
+			<!-- A resend is a new send: nothing drops a duplicate. -->
+			<p class="hint" id="{uid}-resend" data-testid="resend-warning">If the first one did go, Send again sends it a second time. Check Sent first.</p>
 		{/if}
 		{#if notice}
 			<p class="notice" data-tone={notice.tone} role="status">{notice.text}</p>
