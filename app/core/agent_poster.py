@@ -234,8 +234,12 @@ def _open_beneath(base: Path, path: Path) -> int:
 
     Each directory below ``base`` is opened relative to the one before with
     ``O_NOFOLLOW``, then the file itself; a symlink anywhere raises
-    ``OSError``. Without ``dir_fd`` (Windows, where making a symlink needs
-    rights a run does not have) the whole path is opened with ``O_NOFOLLOW``.
+    ``OSError``. Without ``dir_fd`` (Windows) the path is opened as a whole
+    and Windows has no ``O_NOFOLLOW`` (the flag is 0), so a symlink or an
+    NTFS junction, which an unprivileged process can create, is followed
+    here. What protects there is the caller's earlier
+    ``path.resolve(strict=True) != path`` check; only the protection against
+    a folder swapped after that check is missing on Windows.
     """
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     if os.open not in os.supports_dir_fd:
