@@ -6,7 +6,7 @@
       "module": "telegram",
       "class": "TelegramConnector",
       "files": {
-        "telegram.py": "66e9327f23bdd6676a160791b08d20aa5c8de0a80565fbdaadb5191c59a96f48",
+        "telegram.py": "04742320258493a27e01320c7122051708830e62e5040165efbb8e0ba72c4b84",
         "telegram_actions.py": "b1f33a8a249e16fa582c7e00bb3da22770c52a55ab513ded25b9af9b54a89281"
       }
     },
@@ -145,5 +145,5 @@
     ]
   },
   "sdk": 1,
-  "release": "e5b405990d72334f"
+  "release": "7cf438400c4a5fda"
 }
