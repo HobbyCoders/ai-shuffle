@@ -43,9 +43,7 @@ Who takes what (keep this table and the code in step):
     ``_delete_mirrored_session_runtime``). A session upsert takes S (``FOR UPDATE``)
     before it reads the owner's deletion fact, so a delete still running is
     waited for and its fact seen (#1308).
-    Mirror events reserve C (``engine._lock_mirror_event_counters``); a
-    window or snapshot page reserves its tombstones' C there too, sorted with
-    the events', before any session row.
+    Mirror events reserve C (``engine._lock_mirror_event_counters``).
   - hand-off publication / acceptance / finalize: W, H (+ hold runs), C, S.
     Staging cleanup (``handoff._discard_history``): H (+ hold runs), S.
     None of them creates a header, so none needs X. Chunk rows are written

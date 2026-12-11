@@ -1821,7 +1821,7 @@ def _parent_wait_over(ctx: NetworkContext, env: Envelope) -> bool:
     return now - first >= DELETED_PARENT_WAIT_S
 
 
-def _lock_deleted_session_handoffs(cursor, items: Iterable[Mapping[str, Any]]) -> List[str]:
+def _lock_deleted_session_handoffs(cursor, items: Iterable[Mapping[str, Any]]) -> None:
     """Lock the hand-off creation (X) and headers (H) of every session this batch deletes.
 
     Right after network_state, before any counter: the tombstone's FK cascade
@@ -1839,7 +1839,6 @@ def _lock_deleted_session_handoffs(cursor, items: Iterable[Mapping[str, Any]]) -
     lock_handoff_creation(cursor, deleted)
     for sid in deleted:
         lock_handoff_history(cursor, sid)
-    return deleted
 
 
 def _lock_deleted_connectors(cursor, items: Iterable[Mapping[str, Any]]) -> None:
@@ -1859,7 +1858,7 @@ def _lock_deleted_connectors(cursor, items: Iterable[Mapping[str, Any]]) -> None
 
 
 def _lock_mirror_event_counters(cursor, record_ids: Iterable[str], *,
-                                existed: Iterable[str] = (), sessions: Iterable[str] = ()) -> set[str]:
+                                existed: Iterable[str] = ()) -> set[str]:
     """After network_state, take sorted counters BEFORE any mirror event rows.
 
     Delete takes C before sweeping events. Reconciliation's UPSERT can lock an
@@ -1878,10 +1877,8 @@ def _lock_mirror_event_counters(cursor, record_ids: Iterable[str], *,
     """
     from app.db.session_locks import deleted_sessions, mark_sessions_deleted
 
-    # ``sessions``: the batch's session tombstones, whose delete takes C before
-    # S; reserved with the events' counters, before any session row (review S4).
     session_ids = sorted({rid.split("|", 1)[0] for rid in record_ids
-                          if isinstance(rid, str) and "|" in rid} | set(sessions))
+                          if isinstance(rid, str) and "|" in rid})
     reserved, present = [], set()
     for sid in session_ids:
         cursor.execute(
@@ -3207,12 +3204,11 @@ def _apply_pending_chunk(origin: str, incarnation: int, ctx: NetworkContext,
             window = store.pending_prefix(cursor, origin, incarnation, next_seq, limit=APPLY_CHUNK)
             clears = _BatchClears(_ignored)
             _sign_unscanned(cursor, ctx, window, locked=True, clears=clears)
-            deleted_sessions = _lock_deleted_session_handoffs(cursor, window)
+            _lock_deleted_session_handoffs(cursor, window)
             _lock_deleted_connectors(cursor, window)
             _lock_mirror_event_counters(cursor, (data.get("record_id") for data in window
                                                 if isinstance(data, Mapping)
-                                                and data.get("collection") == "session_events"),
-                                        sessions=deleted_sessions)
+                                                and data.get("collection") == "session_events"))
             # Keep event and metadata runs inside the same bounded lock hold.
             # The shim's rollback fallback still reserves the whole window's
             # counters before applying envelopes individually.
@@ -3564,12 +3560,11 @@ def _apply_chunk(chunk: Sequence[Mapping[str, Any]], ctx: NetworkContext, result
                 # buffering needs no C; only the per-op fallback reserves here.
                 appended = _apply_event_append(cursor, chunk, ctx, part, _stream=stream)
                 if not appended:
-                    deleted_sessions = _lock_deleted_session_handoffs(cursor, chunk)
+                    _lock_deleted_session_handoffs(cursor, chunk)
                     _lock_deleted_connectors(cursor, chunk)
                     _lock_mirror_event_counters(cursor, (data.get("record_id") for data in chunk
                                                         if isinstance(data, Mapping)
-                                                        and data.get("collection") == "session_events"),
-                                                sessions=deleted_sessions)
+                                                        and data.get("collection") == "session_events"))
             for data in (() if appended else chunk):
                 if savepoints:
                     _savepoint(cursor, "SAVEPOINT apply_envelope")
@@ -4019,8 +4014,7 @@ def apply_snapshot_items(cursor, coll: policy.Collection, items: Sequence[Mappin
     store.observe_clock(cursor, max(int(item["clock"]) for item in items))
     ids = [item["record_id"] for item in items]
     if coll.name == "sessions":
-        _lock_mirror_event_counters(cursor, (), sessions=_lock_deleted_session_handoffs(
-            cursor, ({**item, "collection": coll.name} for item in items)))
+        _lock_deleted_session_handoffs(cursor, ({**item, "collection": coll.name} for item in items))
     if coll.name == "connectors":
         _lock_deleted_connectors(cursor, ({**item, "collection": coll.name} for item in items))
     if coll.name == "session_events":
