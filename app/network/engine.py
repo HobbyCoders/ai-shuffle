@@ -806,6 +806,7 @@ def materialize(
             from app.db.session_locks import lock_handoff_creation, lock_handoff_history
             lock_handoff_creation(cursor, [record_id])
             lock_handoff_history(cursor, record_id)
+            _delete_mirrored_session_runtime(cursor, record_id)
         if coll.name == "connectors":
             # The local delete's own path: its journal data goes too (#1399).
             from app.db.connectors import delete_connector_row
@@ -1245,6 +1246,41 @@ def record_after_commit(collection: str, record_id: str) -> None:
 # ``_lock_mirror_event_counters``.
 _SESSION_CHILD_COLLECTIONS = frozenset({"session_tags", "session_runtime", "session_active",
                                         "pending_interactions"})
+
+
+def _delete_mirrored_session_runtime(cursor, session_id: str) -> None:
+    """Drop what this worker holds of a chat whose tombstone it applies.
+
+    The local delete's table list (``sessions._SESSION_RUNTIME_TABLES``): none
+    of it has a foreign key to ``sessions``, so the tombstone's DELETE cascades
+    to none of it, and a mirror kept the deleted chat's transcript and turn
+    prompts. Also when the row never reached this worker but events did.
+
+    Lock order (app/db/session_locks.py): the caller holds N, X and H; then C
+    (before the events it guards), S, the rest, and the caller's DELETE of the
+    row. ``runs`` stays: its R comes before C, and a stream window already
+    holds its events' counters (``_lock_mirror_event_counters``). Its rows
+    are lease bookkeeping, no transcript.
+
+    Publishes nothing: the catalog publishes and retracts only chats with a
+    row here. The removed events' sync records go with them; the chat's own
+    tombstone record stays and refuses a late event (#1222).
+    """
+    from app.db.sessions import _SESSION_RUNTIME_TABLES
+    events = policy.collection("session_events")
+    cursor.execute("DELETE FROM session_event_counters WHERE session_id = %s", (session_id,))
+    cursor.execute("SELECT id FROM sessions WHERE id = %s FOR UPDATE", (session_id,))
+    cursor.fetchall()
+    cursor.execute("DELETE FROM session_events WHERE session_id = %s RETURNING seq", (session_id,))
+    ids = [events.record_id({"session_id": session_id, "seq": row["seq"]}) for row in cursor.fetchall()]
+    for start in range(0, len(ids), SNAPSHOT_SQL_BATCH):
+        part = ids[start:start + SNAPSHOT_SQL_BATCH]
+        cursor.execute("DELETE FROM sync_records WHERE collection = %s AND record_id IN ("
+                       + ", ".join(["%s"] * len(part)) + ")", (events.name, *part))
+    for table in _SESSION_RUNTIME_TABLES:
+        if table not in ("runs", "session_event_counters", "session_events"):
+            # Table names are a module-level literal tuple, never user input.
+            cursor.execute(f"DELETE FROM {table} WHERE session_id = %s", (session_id,))
 
 
 def _refuse_child_of_deleted_session(cursor, record: Mapping[str, Any]) -> None:

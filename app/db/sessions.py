@@ -1915,6 +1915,8 @@ def set_working_set_ref(session_id: str, value: Optional[str]) -> bool:
 #: found holding for sessions deleted months earlier. Deleting them here gives
 #: them the same lifetime the FK-carrying tables (``session_messages``,
 #: ``sync_log``, ``session_tags``, ``queued_messages``) already get for free.
+#: A mirror applying the chat's tombstone clears the same list
+#: (``engine._delete_mirrored_session_runtime``).
 _SESSION_RUNTIME_TABLES = (
     "turns",
     "session_events",

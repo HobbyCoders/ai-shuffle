@@ -1,0 +1,86 @@
+"""A chat deleted on its owner leaves no transcript on the workers that mirror it."""
+from app.db import database
+from app.db import network as store
+from app.db import session_events as events_db
+from app.db import sessions
+from app.db.base import get_db
+from app.network import engine, policy
+from tests.core.network.harness import converge, join
+from tests.core.network.test_control import _new_session
+
+
+def _held(worker, session_id):
+    """What ``worker`` still holds of one chat: rows and event sync records."""
+    counts = {}
+    for table in ("session_events", "session_event_counters", "turns"):
+        counts[table] = worker.sql(f"SELECT COUNT(*) AS n FROM {table} WHERE session_id = ?", (session_id,))[0]["n"]
+    counts["event_records"] = len([r for r in worker.sql(
+        "SELECT record_id FROM sync_records WHERE collection = 'session_events'")
+        if r["record_id"].split("|", 1)[0] == session_id])
+    return counts
+
+
+def _own_ops(worker):
+    return worker.sql("SELECT COUNT(*) AS n FROM sync_ops WHERE origin_device_id = ?", (worker.device_id,))[0]["n"]
+
+
+def test_a_peer_delete_clears_the_mirrored_transcript(workers):
+    a, b = workers("a"), workers("b")
+    with a.active():
+        engine.create_network("Home")
+    join(a, b)
+    _new_session(a, "gone", "Gone")
+    _new_session(a, "kept", "Kept")
+    converge([a, b])
+    with b.active():
+        # A queued turn of the chat held here too (one that ran here before a move).
+        b.sql("INSERT INTO turns (id, session_id, state, source, prompt) "
+              "VALUES ('turn-held', 'gone', 'completed', 'user', 'a private prompt')")
+    before = _held(b, "gone")
+    assert before["session_events"] == 2 and before["session_event_counters"] == 1, before
+    assert before["event_records"] == 2 and before["turns"] == 1, before
+    kept = _held(b, "kept")
+    assert kept["session_events"] == 2 and kept["event_records"] == 2, kept
+    own_ops = _own_ops(b)
+
+    with a.active():
+        assert sessions.delete_session("gone")
+        engine.scan_all()
+    converge([a, b])
+
+    with b.active():
+        assert database.get_session("gone") is None
+        assert sessions.chat_was_deleted("gone")
+        # The mirror publishes nothing for the deletion it applied.
+        assert engine.scan_all() == 0
+    assert _held(b, "gone") == {"session_events": 0, "session_event_counters": 0, "turns": 0,
+                                "event_records": 0}
+    assert _held(b, "kept") == kept
+    assert _own_ops(b) == own_ops
+    # The chat's own tombstone stays: it is what refuses a late event (#1222).
+    with b.active():
+        with get_db() as conn:
+            record = store.get_record(conn.cursor(), "sessions", "gone")
+    assert record["deleted"] and record["origin_device_id"] == a.device_id, record
+
+
+def test_a_tombstone_clears_events_of_a_chat_whose_row_never_arrived(workers):
+    """Events can reach a worker ahead of their chat's row; the tombstone removes them too."""
+    a, b = workers("a"), workers("b")
+    with a.active():
+        engine.create_network("Home")
+    join(a, b)
+    _new_session(a, "kept", "Kept")
+    converge([a, b])
+    with b.active():
+        b.sql("INSERT INTO session_events (id, session_id, seq, event_type, payload) "
+              "VALUES ('ev-1', 'early', 1, 'message.user', '{\"content\": \"a draft\"}')")
+        b.sql("INSERT INTO session_event_counters (session_id, next_seq) VALUES ('early', 1)")
+        assert database.get_session("early") is None
+        with get_db() as conn:
+            engine.materialize(conn.cursor(), policy.collection("sessions"), "early", None)
+        assert sessions.chat_was_deleted("early")
+        assert events_db.get_events("kept", 0)
+    assert _held(b, "early")["session_events"] == 0
+    assert _held(b, "early")["session_event_counters"] == 0
+    assert _held(b, "kept")["session_events"] == 2
