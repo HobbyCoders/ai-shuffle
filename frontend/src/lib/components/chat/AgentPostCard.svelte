@@ -3,7 +3,9 @@
 	 * AgentPostCard — a post the owner's agent made into its conversation
 	 * without a model turn (issue #2261): the post, a quiet source line (duty,
 	 * trigger, duration, cost; missing ones left out) and "Show the work",
-	 * which opens the run's own session.
+	 * which opens the run's own session. A task's progress line adds its status
+	 * and updated time (AgentPostProgress); files a run attached show as
+	 * download chips under the text (AgentPostFiles).
 	 *
 	 * The text may carry content copied from mail or web pages, so it renders
 	 * as assistant prose does, but through renderUntrustedMarkdown: raw HTML as
@@ -11,6 +13,8 @@
 	 */
 	import type { ChatMessage } from '$lib/stores/types';
 	import TurnSpeaker from './TurnSpeaker.svelte';
+	import AgentPostProgress from './AgentPostProgress.svelte';
+	import AgentPostFiles from './AgentPostFiles.svelte';
 	import { agentPostView } from '$lib/utils/agent-post';
 	import { renderUntrustedMarkdown } from '$lib/utils/chat-markdown';
 	import { sanitizeHtml } from '$lib/utils/sanitize';
@@ -33,10 +37,16 @@
 	{#if post.title}
 		<div class="post-title">{post.title}</div>
 	{/if}
+	{#if post.progress}
+		<AgentPostProgress progress={post.progress} />
+	{/if}
 	<div
 		class="prose prose-sm max-w-none wrap-break-word post-body"
 		style="overflow-wrap: anywhere; word-break: break-word;"
 	>{@html html}</div>
+	{#if post.files.length}
+		<AgentPostFiles files={post.files} />
+	{/if}
 	{#if post.source.length || post.runSessionId}
 		<div class="post-source">
 			<div class="parts">
