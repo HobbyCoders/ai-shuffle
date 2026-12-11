@@ -752,6 +752,25 @@ async def test_probe_absent_after_the_settle_window_sends_once(agent: dict[str, 
     assert row["status"] == "done" and row["attempts"] == 2 and len(service.sent) == 1
 
 
+async def test_a_second_attempt_that_also_dies_fails_at_the_two_attempt_limit(
+    agent: dict[str, Any], gmail: Any,
+) -> None:
+    # Both processes died after the claim and before the send: absent twice.
+    _conn, service = gmail
+    action = await _prepare(agent, "mail.send", dict(SEND))
+    await _approve(action)
+    _claimed_by_a_dead_process(action)
+    await agent_actions._recover()
+    assert _row(action)["status"] == "approved" and _row(action)["attempts"] == 1
+    _claimed_by_a_dead_process(action)
+    await agent_actions._recover()
+    row = _row(action)
+    assert row["status"] == "failed" and row["attempts"] == 2 and service.sent == []
+    assert row["error"] == "It did not go through after two tries."
+    await agent_actions.run_once()
+    assert service.sent == []
+
+
 async def test_probe_is_unsure_when_nothing_is_found_too_soon(agent: dict[str, Any], gmail: Any) -> None:
     _conn, service = gmail
     # Recovery waits longer than the settle window, but a call that fails
