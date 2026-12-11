@@ -665,6 +665,9 @@ def _run_column_migrations(cursor: Any) -> None:
     from app.db.agent_actions import create_schema as create_agent_actions_schema
 
     create_agent_actions_schema(cursor)
+    from app.db.agent_chat import create_schema as create_agent_chat_schema
+
+    create_agent_chat_schema(cursor)
 
     # Session messages profile tracking (v30)
     if table_exists(cursor, "session_messages"):
@@ -3703,7 +3706,7 @@ def migrations_fingerprint() -> str:
     from app.db import (
         schema_postgres, mobile_hub, network, owner_state, working_record, watches, watch_delivery,
         session_mode_migration, session_archive_migration, model_provider_slots, project_setup, stop_notices,
-        project_catalog_aliases, terminal_device_links, agent_actions,
+        project_catalog_aliases, terminal_device_links, agent_actions, agent_chat,
     )
     from app.core import owner_auth
 
@@ -3715,6 +3718,7 @@ def migrations_fingerprint() -> str:
         sys.modules[__name__], schema_postgres, mobile_hub, owner_auth, network, owner_state,
         working_record, watches, watch_delivery, session_mode_migration, session_archive_migration, model_provider_slots,
         project_setup, stop_notices, project_catalog_aliases, terminal_device_links, agent_actions,
+        agent_chat,
     ):
         path = getattr(module, "__file__", None)
         if not path:

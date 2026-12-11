@@ -64,6 +64,23 @@ See [How AI actions work](/docs/connectors#how-ai-actions-work). The agent can s
 - Admin actions only work when the bot is an admin of that chat.
 - Messages longer than 4,096 characters are split into several messages.
 
+## Your always-on agent in Telegram
+
+Link your private chat with the bot to your always-on agent, and that chat becomes a second window onto the agent's conversation: each post the agent makes shows up there, and what you send there goes to the agent, which answers in the same conversation you see in the app.
+
+1. Create your agent in the app, and run this Telegram connection on the agent's own worker.
+2. Under **Your account** on the connection, add your Telegram user id (your user id, not your name), and add your private chat to the allowed chats.
+3. Send `/agent` to the bot in your private chat. It answers **Linked.**
+
+- Only your own account can link, and only a private chat. A group chat can't be linked.
+- Posts held for quiet hours arrive when they are released. A long post is cut short; the rest is in the app.
+- A message you send from Telegram runs with the same limits as a chat in the app, in Ask mode: no shell and no file changes. The agent can still read files in your projects, and anything else it wants to do (start a session, change a setting) waits for your yes in the app. A message from Telegram can't approve what the agent asks you about.
+- A post changed after it reached Telegram isn't sent again. A long task's progress line arrives once, when the task is done.
+- A message Telegram keeps refusing, or one that couldn't be sent within a day (for example while the connection was off), is given up. Everything is still in the app.
+- Photos, files and voice notes can't reach the agent from here yet. Send text.
+- Anyone else who writes to a linked bot gets one line saying this chat takes messages only from its owner. Their messages never reach the agent.
+- Send `/agent off` to unlink. Retiring the agent, deleting the connection or moving it to another worker unlinks the chat too; send `/agent` again to link it where the agent runs.
+
 ## Troubleshooting
 
 **The bot does not answer.**
