@@ -7,6 +7,7 @@ from app.db import database
 from app.db import network as store
 from app.db import session_events as events_db
 from app.db import sessions
+from app.db.async_database import run_sync
 from app.db.base import get_db
 from app.network import engine, policy
 from tests.core.network.harness import converge, exchange, join
@@ -305,10 +306,12 @@ async def test_a_mirror_delete_whose_tombstone_arrived_first_succeeds(workers, m
         return json.loads(response.body)  # what the control transport hands back
 
     monkeypatch.setattr(control, "call", call)
+    existing = database_row(b, "gone")
     with b.active():
-        await sessions_api._delete_session(database.get_session("gone"), BackgroundTasks())
-        assert database.get_session("gone") is None
-        assert sessions.chat_was_deleted("gone")
+        await sessions_api._delete_session(existing, BackgroundTasks())
+    assert database_row(b, "gone") is None
+    with b.active():
+        assert await run_sync(sessions.chat_was_deleted, "gone")
     # The absent-row cleanup still ran: the counter the tombstone left is gone.
     assert _held(b, "gone") == {"session_events": 0, "session_event_counters": 0, "turns": 0,
                                 "event_records": 0}
