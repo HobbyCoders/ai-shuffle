@@ -20,7 +20,12 @@ back up. PostgreSQL resolves a cycle by aborting one side (DeadlockDetected).
 Who takes what (keep this table and the code in step):
 
   - local delete (``sessions.delete_session``): G, X, H, then R/C/S of the
-    sorted family. Its FK cascade deletes the staged hand-off rows, so H must
+    sorted family; for a task's chat (#2261) then the owner agent's row, its
+    ``task_handoffs`` row and the task's row (``task_runs.charge_deleted``,
+    level 9, the order every task-budget write takes them). Those writes
+    take no session lock after them, except ``task_handoff.bind``, whose S
+    is the chat it is creating, which no delete can see yet. The delete's FK
+    cascade deletes the staged hand-off rows, so H must
     be held before S: reaching H through the cascade after S deadlocks
     (#1215). H locks only headers that exist, so X keeps a new header from
     committing between the scan and the cascade. The owner's deletion fact

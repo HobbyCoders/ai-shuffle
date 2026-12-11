@@ -953,6 +953,64 @@ async def test_an_ended_tasks_chat_runs_under_its_budget_and_is_refused_over_it(
     provider.assert_not_called()
 
 
+def delete_chat(session_id: str) -> None:
+    """The real session delete (its transaction unlinks the chat's usage rows)."""
+    assert database.delete_session(session_id)
+    assert task_runs.booked_usd(session_id) == 0
+
+
+async def test_deleting_one_of_an_ended_tasks_chats_does_not_free_its_budget(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
+    tmp_path: Path,
+) -> None:
+    task = await handoff_task(chat, handoff_budget_usd=1)
+    first, second = await started_handoffs(task, 2)
+    await end_task(chat, task)
+    finish(first["session_id"], turns.start_turn(first["start_turn_id"]), "Done here.", 0.75)
+    sid = second["session_id"]
+    finish(sid, turns.start_turn(second["start_turn_id"]), "Half done.", 0.25)
+    delete_chat(first["session_id"])
+    assert task_store.get(task["task_id"])["handoff_cost_usd"] == pytest.approx(0.75)
+    assert task_store.get(task["task_id"])["status"] == task_store.CANCELLED
+    events, provider = await engine_turn(sid, continuation(sid), "auto_continue", tmp_path)
+    [refused] = events
+    assert refused["code"] == "task_budget" and "($1.00 so far" in refused["message"]
+    provider.assert_not_called()
+
+
+async def test_deleting_an_open_tasks_chat_keeps_its_spend_for_admission(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
+) -> None:
+    task = await handoff_task(chat, handoff_budget_usd=1)
+    [row] = await started_handoffs(task)
+    progress = task_store.get(task["task_id"])["progress"]
+    book(row["session_id"], turns.start_turn(row["start_turn_id"]), 1.2)  # Not charged yet.
+    delete_chat(row["session_id"])
+    stored = task_store.get(task["task_id"])
+    assert stored["handoff_cost_usd"] == pytest.approx(1.2) and stored["progress"] == progress
+    second = await propose(task, key="run-2:tool")
+    await approve(second)
+    await agent_actions.run_once()
+    view = agent_actions.view(agent_actions.store.get(second["id"]))
+    assert view["status"] == "failed" and "($1.20 so far" in view["error"]
+    assert len(handoff_rows(task)) == 1
+
+
+async def test_deleting_a_chat_whose_spend_is_charged_does_not_count_it_twice(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
+) -> None:
+    task = await handoff_task(chat, handoff_budget_usd=1)
+    [row] = await started_handoffs(task)
+    sid = row["session_id"]
+    book(sid, turns.start_turn(row["start_turn_id"]), 0.5)
+    await task_handoff.enforce_budgets()  # Charged: $0.50.
+    delete_chat(sid)
+    stored = task_store.get(task["task_id"])
+    assert stored["handoff_cost_usd"] == pytest.approx(0.5)
+    assert task_runs.handoff(sid)["counted_usd"] == 0
+    assert task_handoff._spend(stored, task_runs.for_task(task["task_id"]))[0] == pytest.approx(0.5)
+
+
 async def test_a_tasks_chat_is_never_moved(
     owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
 ) -> None:

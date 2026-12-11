@@ -2105,6 +2105,10 @@ def _delete_session_rows(session_id: str, matches: Optional[Callable[[dict], boo
             "WHERE parent_session_id = %s",
             (session_id,),
         )
+        # A task's chat: its uncharged spend goes to the task before its
+        # rows stop being the chat's, so the task's budget figure never drops.
+        from app.db import task_runs
+        task_runs.charge_deleted(conn, session_id)
         cursor.execute(
             "UPDATE usage_log SET session_id = NULL WHERE session_id = %s",
             (session_id,),

@@ -38,7 +38,10 @@ task's work). It is charged to ``agent_tasks.handoff_cost_usd`` from what
 report (:func:`enforce_budgets`). Every budget check reads one figure,
 :func:`_spend`: what is charged, plus what the task's chats booked and is not
 charged yet, plus the live unbooked cost of each running turn's current
-attempt. It is checked before a new hand-off (:func:`admit_spend`, just before
+attempt. The figure only grows: deleting one of the task's chats first
+charges what it booked and was not charged yet (``task_runs.charge_deleted``,
+in the delete's transaction, whatever the task's status). It is checked
+before a new hand-off (:func:`admit_spend`, just before
 the transaction that binds it), at the start of every turn in the chat
 (:func:`refuse_turn`), and by every limit-loop pass, which stops the running
 turns of all of the task's chats once it reaches the budget; the task's

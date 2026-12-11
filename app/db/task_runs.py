@@ -12,7 +12,8 @@ app writes it, in the transaction that creates the session and counts the
 hand-off (``task_handoff.bind``). Report routing finds a session's task here,
 never in anything the session or a model wrote. ``counted_usd`` is how much of
 the session's booked spend (all of it: the chat belongs to the task) is
-already charged to the task's budget;
+already charged to the task's budget (0 once the chat is deleted: its rows
+are then charged and unlinked, :func:`charge_deleted`);
 ``reported_turn_id`` is the receipt of the last report delivered, so a report
 delivered twice is recorded once.
 """
@@ -171,6 +172,32 @@ def booked_usd(session_id: str, conn: Any = None) -> float:
         c.execute("SELECT COALESCE(SUM(cost_usd),0) AS spent FROM usage_log WHERE session_id=%s",
                   (session_id,))
         return max(0.0, float(c.fetchone()["spent"] or 0))
+
+
+def charge_deleted(conn: Any, session_id: str) -> None:
+    """Before a deleted chat's ``usage_log`` rows are unlinked, in the delete's
+    transaction (``sessions._delete_session_rows``): if the chat is a task's,
+    add what it booked beyond what is charged to the task's charged total,
+    whatever the task's status, and set its ``counted_usd`` to 0, since none
+    of its rows are left booked to it. So the task's figure does not drop when
+    one of its chats is deleted, and spend already charged is not counted
+    again. The progress line and the duty are left alone.
+
+    Locks the agent's row, the hand-off row, then the task's (the order
+    ``task_handoff._locked`` and the task store take), after the delete's
+    own G, X, H, R, C and S locks."""
+    from app.db import agent_tasks as task_store
+
+    found = handoff(session_id, conn)
+    if not found:
+        return
+    task_store.lock_agent(conn, found["agent_id"])
+    locked = handoff(session_id, conn, lock=True)
+    delta = booked_usd(session_id, conn) - float(locked["counted_usd"] or 0)
+    if delta > 0:
+        conn.cursor().execute("UPDATE agent_tasks SET handoff_cost_usd=handoff_cost_usd+%s WHERE id=%s",
+                              (delta, locked["task_id"]))
+    set_counted(conn, session_id, 0.0)
 
 
 def set_step(task_id: str, step: int) -> bool:
