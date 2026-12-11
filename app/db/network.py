@@ -1570,6 +1570,10 @@ def delete_mirrored_session_events(cursor, session_id: str) -> int:
     from app.network import policy
 
     events = policy.collection("session_events")
+    # Rows in seq order, as compaction takes them (it deletes an earlier delta,
+    # then updates the later survivor): a heap-order DELETE could deadlock it.
+    cursor.execute("SELECT seq FROM session_events WHERE session_id = %s ORDER BY seq FOR UPDATE", (session_id,))
+    cursor.fetchall()
     cursor.execute("DELETE FROM session_events WHERE session_id = %s RETURNING seq", (session_id,))
     ids = [events.record_id({"session_id": session_id, "seq": row["seq"]}) for row in cursor.fetchall()]
     for start in range(0, len(ids), _EVENT_RECORD_BATCH):
