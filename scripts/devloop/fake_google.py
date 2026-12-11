@@ -26,9 +26,12 @@ at it:
 * Test controls (loopback, no token): ``POST /_fake/inbound``
   ``{"sender", "subject", "body", "count"}`` adds ``count`` (default 1)
   inbound threads; ``POST /_fake/drafts/<id>`` edits a draft as the owner
-  would in Gmail: ``{"body", "htmlBody", "attachments", "to"}``, or
-  ``{"discard": true}`` deletes it; ``GET /_fake/state`` lists threads, drafts
-  and sends.
+  would in Gmail: ``{"body", "htmlBody", "attachments", "to", "from",
+  "headers"}`` (``from`` and ``headers`` shape only the RAW copy, as a Send As
+  alias or a Reply-To would), or ``{"discard": true}`` deletes it;
+  ``POST /_fake/send`` ``{"stall": seconds}`` makes every ``send_message``
+  answer that late, with a 503 and the draft left unsent (0 turns it off);
+  ``GET /_fake/state`` lists threads, drafts and sends.
 
 ``--point DIR`` writes ``fake-google-url`` into each dev worker's directory (the
 parent of its data directory, next to the launcher's ``.branch-preview``
@@ -89,6 +92,7 @@ class State:
         self.drafts: dict[str, dict[str, Any]] = {}
         self.sent: list[dict[str, Any]] = []
         self.serial = 1
+        self.send_stall = 0.0  # Seconds a send_message waits before answering (0: at once).
 
     def record(self, entry: dict[str, Any]) -> None:
         if self.log is None:
@@ -108,8 +112,15 @@ def _thread(thread_id: str, message_id: str, at_ms: int, mail: dict[str, Any]) -
 
 def _raw(draft: dict[str, Any]) -> str:
     message = EmailMessage()
+    message["From"] = draft.get("from") or EMAIL
     message["To"] = ", ".join(draft["toRecipients"])
+    if draft["ccRecipients"]:
+        message["Cc"] = ", ".join(draft["ccRecipients"])
+    if draft["bccRecipients"]:
+        message["Bcc"] = ", ".join(draft["bccRecipients"])
     message["Subject"] = draft["subject"]
+    for name, value in (draft.get("headers") or {}).items():
+        message[name] = value
     message.set_content(draft["plaintextBody"])
     if draft.get("htmlBody"):
         message.add_alternative(draft["htmlBody"], subtype="html")
@@ -118,6 +129,10 @@ def _raw(draft: dict[str, Any]) -> str:
 
 class ToolError(Exception):
     """Answered as an MCP result with ``isError`` (Google's own wording)."""
+
+
+class Stall(Exception):
+    """Answer only after this many seconds (outside the state lock)."""
 
 
 def _tool_result(state: State, service: str, tool: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -175,7 +190,11 @@ def _tool_result(state: State, service: str, tool: str, args: dict[str, Any]) ->
                 if draft["attachments"]:
                     raise ToolError(RAW_REFUSED)
                 return {"id": draft["id"], "raw": _raw(draft)}
-            return {k: v for k, v in draft.items() if k != "attachments"}
+            return {k: v for k, v in draft.items() if k not in ("attachments", "from", "headers")}
+        if tool == "send_message" and args.get("draftId") and state.send_stall:
+            # Google takes longer than the app waits: the draft stays, nothing is sent.
+            state.record({"path": "/_fake/send-stalled", "draft": str(args["draftId"])})
+            raise Stall(state.send_stall)
         if tool == "send_message" and args.get("draftId"):
             draft = state.drafts.pop(str(args["draftId"]), None)
             if draft is None:
@@ -298,6 +317,13 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
                 state.record({"path": parts.path, "thread": f"thread-{n}", "count": count})
                 self._json(200, {"thread_id": f"thread-{n}", "message_id": f"msg-{n}", "count": count})
                 return
+            if parts.path == "/_fake/send":
+                stall = float(json.loads(raw or b"{}").get("stall") or 0)
+                with state.lock:
+                    state.send_stall = max(0.0, min(stall, 600.0))
+                state.record({"path": parts.path, "stall": state.send_stall})
+                self._json(200, {"stall": state.send_stall})
+                return
             if parts.path.startswith("/_fake/drafts/"):
                 change = json.loads(raw or b"{}")
                 with state.lock:
@@ -314,6 +340,10 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
                             draft["attachments"] = [str(name) for name in change["attachments"]]
                         if "to" in change:
                             draft["toRecipients"] = [str(to) for to in change["to"]]
+                        if "from" in change:
+                            draft["from"] = str(change["from"])
+                        if "headers" in change:
+                            draft["headers"] = {str(k): str(v) for k, v in dict(change["headers"]).items()}
                 state.record({"path": parts.path, "edited": draft is not None,
                               "discarded": bool(draft is not None and change.get("discard"))})
                 self._json(200 if draft is not None else 404, {"edited": draft is not None})
@@ -356,6 +386,10 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
                 except ToolError as exc:
                     self._json(200, {"jsonrpc": "2.0", "id": body.get("id"), "result": {
                         "content": [{"type": "text", "text": str(exc)}], "isError": True}})
+                    return
+                except Stall as stall:
+                    time.sleep(float(stall.args[0]))
+                    self._json(503, {"error": "unavailable"})
                     return
                 self._json(200, {"jsonrpc": "2.0", "id": body.get("id"), "result": {
                     "content": [{"type": "text", "text": json.dumps(result)}], "structuredContent": result}})

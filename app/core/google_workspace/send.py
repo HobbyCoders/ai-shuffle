@@ -9,14 +9,18 @@ What the owner approves is Google's copy, never the model's words, and the
 card shows all of it:
 
 * :meth:`GoogleSendExecutor.prepare` takes only a ``draft_id``. The app reads
-  that draft from Google (``get_draft``) and stores what Google holds: To, Cc,
-  Bcc, subject and the plain-text body, the draft's thread, and a digest over
-  them. Only a draft the card can show in full is accepted
-  (:func:`snapshot`): no HTML version, and Google's ``RAW`` copy one
-  ``text/plain`` part equal to the plain-text body Google reports. Google
-  serves ``RAW`` only for body-only drafts, so an attachment or another MIME
-  part is refused there. Anything else is refused with a sentence that hands
-  the draft to Gmail.
+  that draft from Google (``get_draft``) and stores what Google holds. One
+  strict parse of Google's ``RAW`` copy (:func:`_parse_raw`) gives the
+  sender, To, Cc, Bcc, subject and plain-text body; the card and the digest
+  come from it, with the draft's thread. Only a draft the card can show in
+  full is accepted (:func:`snapshot`), anything else is refused with a
+  sentence that hands the draft to Gmail: Google serves ``RAW`` only for
+  body-only drafts (an attachment or another MIME part is refused there); the
+  message must be one ``text/plain`` part with no parameter but ``charset``,
+  decoded strictly; From must be exactly the signed-in address; no header
+  that changes where replies go or who is told the mail was read
+  (:data:`HIDDEN_HEADERS`); no HTML version; and ``FULL_CONTENT`` must agree
+  with ``RAW`` on recipients, subject and body.
 * On approval, :meth:`GoogleSendExecutor.execute` reads the draft again with
   the same check and compares digests. A draft that changed in Gmail is not
   sent: the row fails with a sentence and the new version is prepared as a new
@@ -24,12 +28,16 @@ card shows all of it:
   (``send_message {draftId}`` on Google's full endpoint, the only call that can
   send), with no other await between the re-read and the send. Gmail sends a
   draft at most once: the draft id is gone after it is sent.
-* Interrupted sends: :meth:`GoogleSendExecutor.probe` answers ``absent`` while
-  the draft is still in Gmail (nothing was sent; sending it again is safe,
-  and a changed draft is re-asked by ``execute``), ``sent`` for a missing
-  draft only on positive evidence (a message in the account's sent mail since
-  the approval with the same recipients, subject and body), and ``unknown``
-  otherwise, which the registry records as ``unsure``.
+* Once ``send_message`` is issued, the app never issues it again by itself:
+  an answer that is not Google's own refusal (a timeout, a dropped
+  connection, an unreadable reply) is :class:`SendUncertain`, which the
+  registry settles as ``unsure``.
+* Interrupted sends (a restart while ``executing``):
+  :meth:`GoogleSendExecutor.probe` answers ``absent`` while the draft is
+  still in Gmail (nothing consumed it; ``execute`` sends it if unchanged and
+  re-asks if it changed), and ``unknown`` for a draft that is gone (sent, or
+  discarded by the owner; nothing tells which), which the registry records as
+  ``unsure`` for the owner to settle.
 
 Google's ``-32021`` (a confirmation the app cannot answer) and a refused
 sign-in mean Google did not send: the row fails and the owner is told why.
@@ -44,13 +52,16 @@ from __future__ import annotations
 
 import base64
 import binascii
+import codecs
 import hashlib
 import json
 import logging
 import re
-from datetime import datetime, timezone
 from email import policy as email_policy
+from email.errors import MessageError
+from email.message import EmailMessage
 from email.parser import BytesParser
+from email.utils import parseaddr
 from typing import Any, Literal
 
 from app.core import agent_actions
@@ -64,14 +75,18 @@ CONNECTOR_PROVIDER = "gmail_connector"
 KINDS = ("mail.send", "mail.reply")
 _DRAFT_ID = re.compile(r"[A-Za-z0-9_-]{1,256}")
 #: What a stored payload holds besides ``digest`` (the digest covers all of it).
-CONTENT_KEYS = ("draft_id", "thread_id", "to", "cc", "bcc", "subject", "body")
+CONTENT_KEYS = ("draft_id", "thread_id", "sender", "to", "cc", "bcc", "subject", "body")
 CARD_NOTE = ("This is the whole draft as Gmail holds it now. If it changes before it is sent, nothing "
              "is sent and you are asked again.")
 HAND_TO_GMAIL = ("This draft has formatting or attachments the card can't show; send it from Gmail.")
-#: How many of the account's sent threads since the approval the probe reads.
-PROBE_THREADS = 20
-#: Slack on the approval time when looking for the sent message (clock skew).
-PROBE_SLACK_SECONDS = 300
+#: Headers that send replies elsewhere, show another sender, or tell someone
+#: the mail was read. The card can't show them, so a draft with one is refused.
+HIDDEN_HEADERS = ("reply-to", "sender", "disposition-notification-to", "return-receipt-to")
+#: Headers a draft may carry at most once (a second copy could say something else).
+_SINGLE_HEADERS = ("from", "to", "cc", "bcc", "subject", "content-type", "content-transfer-encoding",
+                   "content-disposition")
+_ENCODINGS = ("7bit", "8bit", "quoted-printable", "base64")
+_STRICT = email_policy.default.clone(raise_on_defect=True)
 
 
 class DraftMissing(Exception):
@@ -85,6 +100,15 @@ class NotShowable(ValueError):
         super().__init__(HAND_TO_GMAIL)
 
 
+class SendUncertain(TimeoutError):
+    """``send_message`` was issued and Google's answer is not a refusal: it may have gone.
+
+    A :class:`TimeoutError` so the registry settles it as its timeout case: it
+    probes, never believes "absent" (the request may still complete at
+    Google), and the row ends ``unsure``. Nothing is sent again.
+    """
+
+
 def _missing(exc: gw.GoogleToolError) -> bool:
     return bool(re.search(r"not.?found|404|no such draft|does not exist", exc.detail, re.IGNORECASE))
 
@@ -93,38 +117,89 @@ def _recipients(value: Any) -> list[str]:
     return [str(item).strip() for item in value if str(item).strip()] if isinstance(value, list) else []
 
 
-def _text(value: Any) -> str:
-    """Body text compared with Unix line ends and trailing blank space dropped."""
-    return (value if isinstance(value, str) else "").replace("\r\n", "\n").replace("\r", "\n").rstrip()
+def _lines(value: Any) -> str:
+    """Text with MIME's CRLF line ends as ``\\n``; nothing else changed."""
+    return (value if isinstance(value, str) else "").replace("\r\n", "\n")
 
 
-def _raw_text(raw: Any) -> str | None:
-    """The body of Google's RAW copy when it is one plain-text part; ``None`` otherwise.
+def _header(message: EmailMessage, name: str) -> Any:
+    """A header Python parsed without a defect, or ``None`` when absent."""
+    value = message[name]
+    if value is not None and getattr(value, "defects", None):
+        raise NotShowable()
+    return value
 
-    ``None`` for anything the card could not show in full: a multipart
-    message (an HTML version, an attachment, an inline image), a part that is
-    not ``text/plain``, a file name or attachment disposition, or RAW that
-    does not parse.
+
+def _addresses(message: EmailMessage, name: str) -> list[str]:
+    header = _header(message, name)
+    return [str(address) for address in header.addresses] if header is not None else []
+
+
+def _specs(values: list[str]) -> list[str]:
+    """Bare addresses, lower-cased and sorted, to compare RAW with ``FULL_CONTENT``."""
+    return sorted(parseaddr(value)[1].lower() for value in values)
+
+
+def _body(message: EmailMessage) -> str:
+    """The single text part, decoded strictly (no lenient base64, no replaced characters)."""
+    content_type = _header(message, "content-type")
+    if content_type is not None and set(k.lower() for k in content_type.params) - {"charset"}:
+        raise NotShowable()  # format=flowed, delsp, name, ...: not shown as the card shows it.
+    disposition = _header(message, "content-disposition")
+    if disposition is not None and (disposition.content_disposition != "inline" or disposition.params):
+        raise NotShowable()
+    encoding = str(message.get("content-transfer-encoding") or "7bit").strip().lower()
+    if encoding not in _ENCODINGS:
+        raise NotShowable()
+    if encoding == "base64":
+        data = base64.b64decode("".join(str(message.get_payload()).split()), validate=True)
+    else:
+        data = message.get_payload(decode=True)
+    if message.defects or not isinstance(data, bytes):
+        raise NotShowable()  # Python decoded leniently past a defect.
+    charset = message.get_content_charset() or "us-ascii"
+    codecs.lookup(charset)
+    return data.decode(charset, errors="strict")
+
+
+def _parse_raw(raw: Any, account: str) -> dict[str, Any]:
+    """Sender, To, Cc, Bcc, subject and body from Google's RAW copy; :class:`NotShowable` otherwise.
+
+    Refused: RAW that does not parse without a defect; a multipart message or
+    one not ``text/plain``; a ``Content-Type`` parameter other than
+    ``charset``; a transfer encoding or charset that does not decode strictly;
+    a header in :data:`HIDDEN_HEADERS` or a repeated one; and a From that is
+    not exactly the signed-in ``account``.
     """
-    if not isinstance(raw, str) or not raw:
-        return None
+    if not isinstance(raw, str) or not raw or not account:
+        raise NotShowable()
     try:
-        data = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
-        message = BytesParser(policy=email_policy.default).parsebytes(data)
-        if message.is_multipart() or message.get_content_type() != "text/plain":
-            return None
-        if message.get_filename() or message.get_content_disposition() == "attachment":
-            return None
-        return _text(message.get_content())
-    except (ValueError, TypeError, LookupError, binascii.Error):
-        return None
+        data = base64.b64decode(raw + "=" * (-len(raw) % 4), altchars=b"-_", validate=True)
+        message = BytesParser(policy=_STRICT).parsebytes(data)
+        if not isinstance(message, EmailMessage) or message.defects or message.is_multipart():
+            raise NotShowable()
+        names = [name.lower() for name in message.keys()]
+        if any(name in HIDDEN_HEADERS for name in names) or any(
+                names.count(name) > 1 for name in _SINGLE_HEADERS):
+            raise NotShowable()
+        if message.get_content_type() != "text/plain":
+            raise NotShowable()
+        sender = _addresses(message, "from")
+        if len(sender) != 1 or parseaddr(sender[0])[1].lower() != account.lower():
+            raise NotShowable()  # A Send As alias, or no From: the card shows the account's own mail.
+        subject = _header(message, "subject")
+        return {"sender": sender[0], "to": _addresses(message, "to"), "cc": _addresses(message, "cc"),
+                "bcc": _addresses(message, "bcc"), "subject": str(subject) if subject is not None else "",
+                "body": _lines(_body(message))}
+    except NotShowable:
+        raise
+    except (ValueError, TypeError, LookupError, AttributeError, binascii.Error, MessageError):
+        raise NotShowable() from None
 
 
 def digest(payload: dict[str, Any]) -> str:
-    """sha256 over a payload's content (:data:`CONTENT_KEYS`), recipients compared case-blind."""
+    """sha256 over a payload's content (:data:`CONTENT_KEYS`), exactly as stored and shown."""
     content = {key: payload.get(key) for key in CONTENT_KEYS}
-    for key in ("to", "cc", "bcc"):
-        content[key] = sorted(str(item).lower() for item in content[key] or [])
     canonical = json.dumps(content, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode()).hexdigest()
 
@@ -148,24 +223,26 @@ async def snapshot(draft_id: str) -> dict[str, Any]:
                 raise NotShowable() from None
             raise
 
+    from app.core.google_workspace import grant
+
+    account = getattr(await run_sync(grant.load), "email", "") or ""
     full = await get("FULL_CONTENT")
     if str(full.get("id") or draft_id) != draft_id:
         raise gw.GoogleError("bad_response")
     if isinstance(full.get("htmlBody"), str) and full["htmlBody"].strip():
         raise NotShowable()
-    body = _text(full.get("plaintextBody"))
-    raw_body = _raw_text((await get("RAW")).get("raw"))
-    if raw_body is None or raw_body != body:
+    mail = _parse_raw((await get("RAW")).get("raw"), account)
+    # FULL_CONTENT must tell the same story as RAW. The body is compared as
+    # written, apart from one final line end RAW may add (MIME ends a part
+    # with one); trailing spaces or blank lines are never stripped.
+    body = _lines(full.get("plaintextBody"))
+    if mail["body"] not in (body, body + "\n"):
         raise NotShowable()
-    payload = {
-        "draft_id": draft_id,
-        "thread_id": str(full.get("threadId") or ""),
-        "to": _recipients(full.get("toRecipients")),
-        "cc": _recipients(full.get("ccRecipients")),
-        "bcc": _recipients(full.get("bccRecipients")),
-        "subject": str(full.get("subject") or ""),
-        "body": body,
-    }
+    if (any(_specs(mail[key]) != _specs(_recipients(full.get(field)))
+            for key, field in (("to", "toRecipients"), ("cc", "ccRecipients"), ("bcc", "bccRecipients")))
+            or mail["subject"] != str(full.get("subject") or "")):
+        raise NotShowable()
+    payload = {"draft_id": draft_id, "thread_id": str(full.get("threadId") or ""), **mail, "body": body}
     payload["digest"] = digest(payload)
     return payload
 
@@ -173,22 +250,6 @@ async def snapshot(draft_id: str) -> dict[str, Any]:
 def _sentence(exc: Exception) -> str:
     text = str(exc).strip()
     return text if text.endswith(".") else text + "."
-
-
-def _same_people(left: Any, right: Any) -> bool:
-    return sorted(item.lower() for item in _recipients(left)) == sorted(item.lower() for item in _recipients(right))
-
-
-def _epoch(value: Any) -> float | None:
-    if isinstance(value, datetime):
-        moment = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
-        return moment.timestamp()
-    if isinstance(value, str) and value:
-        try:
-            return _epoch(datetime.fromisoformat(value))
-        except ValueError:
-            return None
-    return None
 
 
 class GoogleSendExecutor:
@@ -265,9 +326,8 @@ class GoogleSendExecutor:
         try:
             fresh = await snapshot(payload["draft_id"])
         except DraftMissing:
-            # Gone since approval: discarded, sent from Gmail, or sent by an
-            # earlier attempt whose answer was lost. Raised so the registry
-            # probes: ``sent`` only on evidence, else ``unsure``; never resent.
+            # Gone since approval: discarded, or sent from Gmail. Raised so the
+            # registry probes, which answers ``unknown``: the row ends unsure.
             raise
         except NotShowable:
             raise agent_actions.ActionFailed(
@@ -288,13 +348,14 @@ class GoogleSendExecutor:
             # Refused before Google acted: no token, or a 401 after the one refresh.
             raise agent_actions.ActionFailed(f"{_sentence(exc)} Nothing was sent.") from None
         except gw.GoogleToolError as exc:
-            if _missing(exc):
-                raise  # The draft is gone: the registry probes, which never resends blindly.
             # Google answered that the call failed. A draft still in Gmail
             # proves nothing went (Gmail removes a draft it sends).
-            if await self._draft_present(payload["draft_id"]):
+            if not _missing(exc) and await self._draft_present(payload["draft_id"]):
                 raise agent_actions.ActionFailed("Google refused to send the draft, so nothing was sent.") from None
-            raise
+            raise SendUncertain() from None  # The draft is gone: never sent again.
+        except Exception:  # noqa: BLE001 - issued, answer lost (timeout, dropped connection, bad reply)
+            logger.warning("Action %s: Gmail send issued, answer lost; it ends unsure", action["id"])
+            raise SendUncertain() from None
         logger.info("Action %s sent Gmail draft through Google", action["id"])
         return {"message_id": str(sent.get("id") or ""), "thread_id": str(sent.get("threadId") or ""),
                 "draft_digest": stored}
@@ -307,19 +368,20 @@ class GoogleSendExecutor:
             return False
 
     async def probe(self, action: dict[str, Any]) -> Literal["sent", "absent", "unknown"]:
-        """Whether an interrupted send went.
+        """Whether an interrupted send went: never ``sent``.
 
-        * The draft is still in Gmail: ``absent``. Nothing was sent (Gmail
-          removes a draft it sends), and the registry may send again: a draft
-          sends at most once, and :meth:`execute` re-reads it first, so a
-          changed draft is re-asked, never sent.
-        * The draft is gone: ``sent`` only on positive evidence, a message in
-          the account's sent mail since the approval with the same
-          recipients, subject and body. The owner may have discarded it.
-        * Anything else: ``unknown`` (the row becomes ``unsure``).
+        * The draft is still in Gmail: ``absent``. Nothing consumed it (Gmail
+          removes a draft it sends), so after a restart the registry may send
+          it: :meth:`execute` re-reads it first, so a changed draft is
+          re-asked, never sent. After a send that timed out the registry does
+          not believe ``absent`` (the send may still complete) and the row
+          ends ``unsure``.
+        * The draft is gone, or anything else: ``unknown``. It was sent or the
+          owner discarded it, and nothing tells which, so the row ends
+          ``unsure`` and the owner settles it. A message in sent mail that
+          looks like it is not evidence.
         """
-        payload = action.get("payload") or {}
-        draft_id = payload.get("draft_id")
+        draft_id = (action.get("payload") or {}).get("draft_id")
         if not draft_id:
             return "unknown"
         try:
@@ -327,44 +389,8 @@ class GoogleSendExecutor:
             return "absent"
         except NotShowable:
             return "absent"  # Still there, changed: execute refuses it with a sentence.
-        except DraftMissing:
-            pass
-        except gw.GoogleError:
+        except (DraftMissing, gw.GoogleError):
             return "unknown"
-        return "sent" if await self._sent_since_approval(action, payload) else "unknown"
-
-    async def _sent_since_approval(self, action: dict[str, Any], payload: dict[str, Any]) -> bool:
-        approved = _epoch(action.get("decided_at")) or _epoch(action.get("updated_at"))
-        if approved is None:
-            return False
-        since = int(approved - PROBE_SLACK_SECONDS)
-        try:
-            found = await gw.call("gmail", "search_threads", {
-                "query": f"in:sent after:{since}", "pageSize": PROBE_THREADS, "view": "THREAD_VIEW_IDS_ONLY"})
-            for thread in (found.get("threads") or [])[:PROBE_THREADS]:
-                if not isinstance(thread, dict) or not thread.get("id"):
-                    continue
-                full = await gw.call("gmail", "get_thread", {"threadId": str(thread["id"]),
-                                                             "messageFormat": "PLAIN_TEXT"})
-                if any(_is_this(message, payload, since) for message in full.get("messages") or []):
-                    return True
-        except gw.GoogleError:
-            return False
-        return False
-
-
-def _is_this(message: Any, payload: dict[str, Any], since: int) -> bool:
-    """Whether a sent-mail message is this action's email (recipients, subject, body)."""
-    if not isinstance(message, dict) or "SENT" not in (message.get("labelIds") or []):
-        return False
-    try:
-        if int(message.get("internalDate") or 0) / 1000 < since:
-            return False
-    except (TypeError, ValueError):
-        return False
-    return (_same_people(message.get("toRecipients"), payload.get("to"))
-            and str(message.get("subject") or "") == payload.get("subject")
-            and _text(message.get("plaintextBody")) == _text(payload.get("body")))
 
 
 def resolve_provider(agent_id: str, kind: str) -> str | None:

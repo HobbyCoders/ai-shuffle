@@ -190,16 +190,19 @@ def _purge_transcript(session_id: str) -> None:
     sdk_id = (session or {}).get("sdk_session_id")
     if not sdk_id:
         return
-    _delete_session_data_by_session_id_sync(sdk_id)
-    cli_id: str | None = sdk_id
-    if looks_like_fluid_session_id(sdk_id):
-        cli_id = get_cli_session_id(sdk_id)  # Read first: it lives on a row the purge drops.
-        delete_fluid_session_data(sdk_id)
+    fluid = looks_like_fluid_session_id(sdk_id)
+    # The CLI file goes first: its name lives on a row the purge below drops,
+    # so a file that can't be removed now (locked) stops the sweep here and
+    # the next sweep still finds it.
+    cli_id = get_cli_session_id(sdk_id) if fluid else sdk_id
     if cli_id:
         try:
             delete_cli_file(session_id=cli_id)
         except (FileNotFoundError, ValueError):
             pass  # No such file, or not a CLI session id.
+    _delete_session_data_by_session_id_sync(sdk_id)
+    if fluid:
+        delete_fluid_session_data(sdk_id)
 
 
 def _run_sessions(watch_id: str, cutoff: datetime) -> int:

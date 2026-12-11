@@ -63,9 +63,10 @@ BATCH_LIMIT = 20
 WITHHELD_EVERY = 86400
 PAGE_SIZE = 50
 MAX_PAGES = 4
-#: How long, and how many, reported threads the cursor remembers.
-SEEN_SECONDS = 3 * 86400
-SEEN_MAX = 300
+#: A safety cap on the reported threads the cursor remembers. A thread is
+#: forgotten only by age (see :func:`poll`), never to make room: a poll that
+#: would pass the cap reports nothing and records nothing, and says so.
+SEEN_MAX = 5000
 #: Labels of a message the owner wrote.
 OWN_LABELS = frozenset({"SENT", "DRAFT"})
 
@@ -129,8 +130,13 @@ async def poll(watch: dict[str, Any], now: float | None = None) -> tuple[list[tu
     if scan is None:
         scan = {"after": int(since - OVERLAP_SECONDS), "token": None, "began": now}
     query = f"({watch['source'].get('query') or DEFAULT_QUERY}) after:{int(scan['after'])}"
+    # Forgotten only once no search can return it again: a thread recorded at
+    # T has its newest message from T or before, and every later search is
+    # bounded at or after this one's ``after:`` (``since`` only moves on). One
+    # more overlap of slack covers a clock that differs from Google's.
+    floor = int(scan["after"]) - OVERLAP_SECONDS
     seen = {tid: entry for tid, entry in (cursor.get("seen") or {}).items()
-            if isinstance(entry, list) and len(entry) == 2 and now - float(entry[1]) < SEEN_SECONDS}
+            if isinstance(entry, list) and len(entry) == 2 and float(entry[1]) >= floor}
     fresh: list[tuple[str, str]] = []
     withheld = 0
     token = scan.get("token") if isinstance(scan.get("token"), str) else None
@@ -173,7 +179,9 @@ async def poll(watch: dict[str, Any], now: float | None = None) -> tuple[list[tu
     for tid, marker in batch:
         seen[tid] = [marker, now]
     if len(seen) > SEEN_MAX:
-        seen = dict(sorted(seen.items(), key=lambda item: float(item[1][1]))[-SEEN_MAX:])
+        # Forgetting one could report it twice: stop instead, with nothing recorded.
+        raise ValueError(f"More than {SEEN_MAX} Gmail threads matched this duty since its last full "
+                         "check; narrow its query.")
     events: list[tuple[str, dict[str, Any]]] = []
     withheld_at = float(cursor.get("withheld_at") or 0)
     if batch:
