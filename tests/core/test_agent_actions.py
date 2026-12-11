@@ -563,11 +563,25 @@ async def test_send_again_only_from_the_cards_button_and_only_once(agent: dict[s
     retry = await agent_actions.decide(action["id"], agent_actions.RESEND, via="app", expected_hash=digest,
                                        request_id="card-9")
     assert retry["already"] is True
+    # A delayed duplicate tap (its own request id) while the resend is approved, then executing.
+    duplicate = await agent_actions.decide(action["id"], agent_actions.RESEND, via="app", expected_hash=digest,
+                                           request_id="card-10")
+    assert duplicate["already"] is True and duplicate["status"] == "approved"
+    assert store.claim(action["id"], "live-token")
+    agent_actions._IN_FLIGHT.add("live-token")
+    try:
+        during = await agent_actions.decide(action["id"], agent_actions.RESEND, via="app", expected_hash=digest,
+                                            request_id="card-11")
+        assert during["already"] is True and during["status"] == "executing"
+    finally:
+        agent_actions._IN_FLIGHT.discard("live-token")
+    assert store.finish(action["id"], "live-token", "approved", refund_attempt=True)
     await agent_actions.run_once()
     row = store.get(action["id"])
     assert row["status"] == "done" and len(mail.sent) == 1 and mail.sent[0][1] == MAIL
-    again = await agent_actions.decide(action["id"], agent_actions.RESEND, via="app", expected_hash=digest)
-    assert again["already"] is True
+    again = await agent_actions.decide(action["id"], agent_actions.RESEND, via="app", expected_hash=digest,
+                                       request_id="card-12")
+    assert again["already"] is True and again["status"] == "done"
     with pytest.raises(agent_actions.AlreadyDecided, match="Already sent at"):
         await agent_actions.decide(action["id"], "dismiss", via="app", expected_hash=digest)
     await agent_actions.run_once()
