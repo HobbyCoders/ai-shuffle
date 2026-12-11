@@ -1,0 +1,179 @@
+"""What a task's background runs and hand-offs leave behind (#2261, T2 and T5).
+
+``task_run_outcomes``: one row per work-run event of a task's duty, written by
+the run's ``DutyOutcome`` call next to its ``work_outcomes`` row: the progress
+line, the step reached, when to look again, whether the task is done and the
+files to attach. The run engine applies it once, when the run settles
+(``duty_runs.finish``); ``applied_at`` records that, so a retried settle never
+moves the next run twice.
+
+``task_handoffs``: one row per project session a task handed work to. Only the
+app writes it, in the transaction that creates the session and counts the
+hand-off (``task_handoff.bind``). Report routing finds a session's task here,
+never in anything the session or a model wrote. ``counted_usd`` is how much of
+the session's booked spend is already charged to the task's hand-off budget;
+``reported_turn_id`` is the receipt of the last report delivered, so a report
+delivered twice is recorded once.
+"""
+
+from __future__ import annotations
+
+import json
+from contextlib import nullcontext
+from typing import Any
+
+from app.db.base import get_db, row_to_dict
+
+
+def create_schema(cursor: Any) -> None:
+    cursor.execute("""CREATE TABLE IF NOT EXISTS task_run_outcomes (
+        event_id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL,
+        progress TEXT,
+        step INTEGER,
+        next_check_minutes INTEGER,
+        done BOOLEAN NOT NULL DEFAULT FALSE,
+        files JSONB NOT NULL DEFAULT '[]',
+        applied_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )""")
+    cursor.execute("""CREATE TABLE IF NOT EXISTS task_handoffs (
+        session_id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        action_id TEXT UNIQUE,
+        start_turn_id TEXT,
+        counted_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+        reported_turn_id TEXT,
+        stopped_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )""")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_task_handoffs_task ON task_handoffs(task_id)")
+
+
+def _parse(row: Any) -> dict[str, Any] | None:
+    row = row_to_dict(row)
+    if row and isinstance(row.get("files"), str):
+        row["files"] = json.loads(row["files"])
+    return row
+
+
+# ---------------------------------------------------------------------------
+# Run outcomes
+# ---------------------------------------------------------------------------
+
+def record_outcome(event_id: str, task_id: str, fields: dict[str, Any]) -> dict[str, Any]:
+    """Keep a task run's outcome fields; the first row for the event wins.
+
+    Returns the row as stored, which the caller compares with ``fields``.
+    """
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute(
+            "INSERT INTO task_run_outcomes (event_id,task_id,progress,step,next_check_minutes,done,files)"
+            " VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (event_id) DO NOTHING",
+            (event_id, task_id, fields.get("progress"), fields.get("step"),
+             fields.get("next_check_minutes"), bool(fields.get("done")),
+             json.dumps(list(fields.get("files") or []))),
+        )
+        c.execute("SELECT * FROM task_run_outcomes WHERE event_id=%s", (event_id,))
+        return _parse(c.fetchone())
+
+
+def outcome(event_id: str) -> dict[str, Any] | None:
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT * FROM task_run_outcomes WHERE event_id=%s", (event_id,))
+        return _parse(c.fetchone())
+
+
+def recent_progress(task_id: str, limit: int) -> list[dict[str, Any]]:
+    """The progress lines earlier runs of ``task_id`` applied, newest first."""
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute(
+            "SELECT event_id, progress, created_at FROM task_run_outcomes WHERE task_id=%s"
+            " AND applied_at IS NOT NULL AND progress IS NOT NULL"
+            " ORDER BY created_at DESC, event_id DESC LIMIT %s",
+            (task_id, limit))
+        return [row_to_dict(row) for row in c.fetchall()]
+
+
+def mark_applied(event_id: str) -> None:
+    with get_db() as conn:
+        conn.cursor().execute(
+            "UPDATE task_run_outcomes SET applied_at=NOW() WHERE event_id=%s AND applied_at IS NULL",
+            (event_id,))
+
+
+# ---------------------------------------------------------------------------
+# Hand-offs
+# ---------------------------------------------------------------------------
+
+def insert_handoff(conn: Any, *, session_id: str, task_id: str, agent_id: str, project_id: str,
+                   action_id: str | None, start_turn_id: str | None) -> None:
+    """The hand-off's row, on the caller's connection (the session's transaction)."""
+    conn.cursor().execute(
+        "INSERT INTO task_handoffs (session_id,task_id,agent_id,project_id,action_id,start_turn_id)"
+        " VALUES (%s,%s,%s,%s,%s,%s)",
+        (session_id, task_id, agent_id, project_id, action_id, start_turn_id),
+    )
+
+
+def handoff(session_id: str, conn: Any = None, *, lock: bool = False) -> dict[str, Any] | None:
+    """The hand-off that ``session_id`` is, or None (an ordinary chat)."""
+    with (nullcontext(conn) if conn is not None else get_db()) as db:
+        c = db.cursor()
+        c.execute("SELECT * FROM task_handoffs WHERE session_id=%s" + (" FOR UPDATE" if lock else ""),
+                  (session_id,))
+        return row_to_dict(c.fetchone())
+
+
+def handoff_for_action(action_id: str) -> dict[str, Any] | None:
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT * FROM task_handoffs WHERE action_id=%s", (action_id,))
+        return row_to_dict(c.fetchone())
+
+
+def for_task(task_id: str) -> list[dict[str, Any]]:
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT * FROM task_handoffs WHERE task_id=%s ORDER BY created_at, session_id",
+                  (task_id,))
+        return [row_to_dict(row) for row in c.fetchall()]
+
+
+def open_handoffs() -> list[dict[str, Any]]:
+    """Hand-offs of open tasks not stopped at their budget, with the task's
+    budget and spend: what the budget check reads each pass."""
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute(
+            "SELECT h.*, t.handoff_budget_usd, t.handoff_cost_usd FROM task_handoffs h"
+            " JOIN agent_tasks t ON t.id=h.task_id WHERE t.status='open' AND h.stopped_at IS NULL"
+            " ORDER BY h.created_at, h.session_id")
+        return [row_to_dict(row) for row in c.fetchall()]
+
+
+def booked_usd(session_id: str, conn: Any = None) -> float:
+    """What ``usage_log`` has booked for the session so far."""
+    with (nullcontext(conn) if conn is not None else get_db()) as db:
+        c = db.cursor()
+        c.execute("SELECT COALESCE(SUM(cost_usd),0) AS spent FROM usage_log WHERE session_id=%s",
+                  (session_id,))
+        return float(c.fetchone()["spent"] or 0)
+
+
+def set_counted(conn: Any, session_id: str, counted: float, *, reported_turn_id: str | None = None,
+                stopped: bool = False) -> None:
+    sets = ["counted_usd=%s"]
+    params: list[Any] = [counted]
+    if reported_turn_id is not None:
+        sets.append("reported_turn_id=%s")
+        params.append(reported_turn_id)
+    if stopped:
+        sets.append("stopped_at=COALESCE(stopped_at,NOW())")
+    conn.cursor().execute(f"UPDATE task_handoffs SET {','.join(sets)} WHERE session_id=%s",
+                          (*params, session_id))
