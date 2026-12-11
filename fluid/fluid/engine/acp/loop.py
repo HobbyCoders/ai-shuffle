@@ -949,7 +949,7 @@ class AcpLoop:
             for name in served:
                 for spelled in (f"mcp__{server}__{name}", f"{server}/{name}", f"{server}_{name}",
                                 f"mcp_{server}_{name}"):
-                    if text == spelled or text.startswith(spelled + " ") or text.startswith(spelled + ":"):
+                    if text == spelled or text.startswith((spelled + " ", spelled + ":")):
                         return True
         return self._agy_titled(call, served) is not None
 

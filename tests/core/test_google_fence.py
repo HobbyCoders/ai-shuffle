@@ -160,9 +160,9 @@ def test_a_chat_with_the_fact_never_starts_running_on_another_worker(rows, monke
             assert response.json()["detail"] == fence.MOVE_REFUSAL
     assert database.get_session(CONVERSATION)["instance_id"] == settings.effective_instance_id
     # Without the fact the owner side starts the export as before.
-    with patch.object(handoff.project_resolver, "resolve_project_v2", side_effect=RuntimeError("past it")):
-        with pytest.raises(RuntimeError, match="past it"):
-            handoff.begin(SID, "dev_elsewhere")
+    with patch.object(handoff.project_resolver, "resolve_project_v2", side_effect=RuntimeError("past it")), \
+            pytest.raises(RuntimeError, match="past it"):
+        handoff.begin(SID, "dev_elsewhere")
 
 
 def test_the_fact_stays_on_its_worker():
