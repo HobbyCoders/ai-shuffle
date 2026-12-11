@@ -183,12 +183,15 @@ REPLACE_GONE = "The watch to replace does not exist or is already stopped"
 
 
 def replace(
-    old_id: str, *, watch_id: str, duty: dict[str, Any] | None = None, **row: Any,
+    old_id: str, *, watch_id: str, duty: dict[str, Any] | None = None,
+    link: Any = None, **row: Any,
 ) -> str:
     """Stop ``old_id`` and create its successor ``watch_id`` in one transaction.
 
     The successor id is fixed per owner approval, so a retried call is a no-op,
     and a second approval to replace the same watch finds it already stopped.
+    ``link(conn, watch_id)`` (a task's, ``app.core.agent_tasks``) runs last, in
+    the same transaction.
     """
     before = get(old_id)
     with get_db() as conn:
@@ -232,7 +235,49 @@ def replace(
             from app.db import agent_duties
 
             agent_duties.create(conn, watch_id, duty)
+        if link is not None:
+            link(conn, watch_id)
     return watch_id
+
+
+#: How soon and how late a task may set its duty's next run (``set_next_at``).
+NEXT_AT_MIN = timedelta(minutes=15)
+NEXT_AT_MAX = timedelta(days=7)
+
+
+def set_next_at(watch_id: str, at: Any) -> datetime | None:
+    """Move schedule watch ``watch_id``'s next run to ``at``; the time stored, or None.
+
+    ``at`` is clamped to between :data:`NEXT_AT_MIN` and :data:`NEXT_AT_MAX`
+    from now. The cursor write is guarded by revision like ``checkpoint``,
+    under the row lock: a poll that read the row before this commits fails
+    its checkpoint and reads the new time on its next pass, and a checkpoint
+    that committed first is built on, never overwritten with an older cursor.
+    A paused watch takes it (a resume sets the time before it reactivates);
+    a stopped, moving or missing watch, or one that is not a schedule, does not.
+    """
+    from app.core.watch_values import at as moment_of
+
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT * FROM watches WHERE id=%s FOR UPDATE", (watch_id,))
+        watch = parse(c.fetchone())
+        if (
+            not watch or watch["status"] == "stopped"
+            or str(watch["worker_id"]).startswith("transfer:")
+            or (watch.get("source") or {}).get("kind") != "schedule"
+        ):
+            return None
+        stamp = now()
+        wanted = moment_of(at)
+        moment = min(max(wanted, stamp + NEXT_AT_MIN), stamp + NEXT_AT_MAX)
+        cursor = dict(watch.get("cursor") or {}, next_at=moment.isoformat())
+        c.execute(
+            "UPDATE watches SET cursor=%s,revision=revision+1,updated_at=NOW() "
+            "WHERE id=%s AND revision=%s",
+            (encode(cursor), watch_id, watch["revision"]),
+        )
+        return moment if c.rowcount else None
 
 
 def export_watch(

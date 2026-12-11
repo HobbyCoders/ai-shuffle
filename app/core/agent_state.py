@@ -301,6 +301,7 @@ def _waiting_rows(agent: dict[str, Any], titles: dict[str, str], tz: tzinfo,
 
 def render(agent: dict[str, Any], now: datetime | None = None) -> str:
     """The note's text (without the reminder wrapper), within ``NOTE_BYTES``."""
+    from app.core.agent_tasks import note_section as task_section
     from app.core.owner_agent import in_quiet_hours
     from app.core.spending_limits import day_window, owner_timezone
     from app.db import watches as watch_store
@@ -328,7 +329,9 @@ def render(agent: dict[str, Any], now: datetime | None = None) -> str:
          f"{local.strftime('%I:%M %p').lstrip('0')} {local.tzname() or zone}"),
     ]
     titles = {row["id"]: row.get("description") or "" for row in all_rows}
-    duty_rows = [_duty_row(row, duty, spent[row["id"]], tz, zone, today) for row, duty in watches]
+    # A task's hidden duty is listed once, as its task (Tasks, below); its spend still counts.
+    duty_rows = [_duty_row(row, duty, spent[row["id"]], tz, zone, today) for row, duty in watches
+                 if not (duty or {}).get("task_id")]
     waiting, waiting_total = _waiting_rows(agent, titles, tz, today)
     runs = [f"- {quoted(titles.get(e['watch_id']), 60)} running since "
             f"{_when(e.get('admitted_at') or e.get('created_at'), tz, today) or 'earlier'}"
@@ -340,6 +343,7 @@ def render(agent: dict[str, Any], now: datetime | None = None) -> str:
         _Section("Waiting for the owner", waiting, "nothing", lambda n: f"- ...and {n} more.",
                  total=waiting_total),
         _Section("Runs in progress", runs, "none", lambda n: f"- ...and {n} more."),
+        task_section(agent, moment, tz, today),
     ]
     from app.core.duty_runs import daily_cap
 

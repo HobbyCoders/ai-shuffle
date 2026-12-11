@@ -504,9 +504,14 @@ def confirmation(row: dict[str, Any], worker_name: str | None = None, **kwargs: 
     return " ".join(confirmation_parts(row, worker_name, **kwargs))
 
 
-async def create_from_conversation(session_id: str, data: dict[str, Any]) -> dict[str, Any]:
+async def create_from_conversation(
+    session_id: str, data: dict[str, Any], *, task: Any = None,
+) -> dict[str, Any]:
     # No model-supplied `confirmed` bit, bypass mode or saved allow rule can
     # authorize recurring work. Yes/no uses the existing durable owner card.
+    # ``task`` comes only from app.core.agent_tasks, never from tool input: its
+    # host-written terms join the card's scope (the headline an Allow must
+    # echo), and its ``link`` writes the task in the duty's own transaction.
     from app.core.permission_handler import permission_handler
     from app.core.agent_types import PermissionResultAllow
 
@@ -566,7 +571,9 @@ async def create_from_conversation(session_id: str, data: dict[str, Any]) -> dic
     scope, words = await run_sync(
         confirmation_parts, row, worker_name, zone=zone, connector=label
     )
-    if move_id:
+    if task is not None:
+        scope, words = task.card(scope, words)
+    elif move_id:
         scope = "Move this existing watch: " + scope
     elif old:
         scope = "Replace an existing watch with this: " + scope
@@ -628,19 +635,20 @@ async def create_from_conversation(session_id: str, data: dict[str, Any]) -> dic
     if row["source"]["kind"] == "connector":
         _, cursor = await sources.poll(dict(row, cursor={}))
     device = await run_sync(watch_placement.canonical, watch_placement.assistant_id())
-    wid = await run_sync(_create_local, row, duty, cursor, device, request, replace_id)
+    link = task.link if task is not None else None
+    wid = await run_sync(_create_local, row, duty, cursor, device, request, replace_id, link)
     return dict(watch=await run_sync(store.get, wid), confirmation=done)
 
 
 def _create_local(
     row: dict[str, Any], duty: dict[str, Any] | None, cursor: dict[str, Any], device: str,
-    watch_id: str, replace_id: str | None = None,
+    watch_id: str, replace_id: str | None = None, link: Any = None,
 ) -> str:
     from app.db import agent_duties
 
     if replace_id:
         return store.replace(
-            replace_id, watch_id=watch_id, duty=duty, **row, cursor=cursor,
+            replace_id, watch_id=watch_id, duty=duty, link=link, **row, cursor=cursor,
             creating_device_id=device,
         )
     with get_db() as conn:  # The watch and its duty commit together.
@@ -654,6 +662,8 @@ def _create_local(
         )
         if duty is not None:
             agent_duties.create(conn, wid, duty)
+        if link is not None:
+            link(conn, wid)
     return wid
 
 
@@ -794,12 +804,17 @@ def panel_rows(owner: str = "admin") -> list[dict[str, Any]]:
     duties = agent_duties.for_watches([r["id"] for r in rows if r["action"] == ACTION_WORK])
     result = []
     for row in rows:
+        task_id = (duties.get(row["id"]) or {}).get("task_id")
+        # A task's duty is listed once, as the task; the duties its changes
+        # replaced are not listed (app.core.agent_tasks).
+        if task_id and row["status"] == "stopped" and row.get("reason") == "Replaced":
+            continue
         due = sources.next_due(row) if row["status"] == "active" else None
         extra = {"duty": duties[row["id"]]} if row["id"] in duties else {}
         result.append(dict(
             row,
             kind="watch",
-            what=row["description"],
+            what=f"Task: {row['description']}" if task_id else row["description"],
             can_pause=row["status"] == "active",
             can_stop=row["status"] != "stopped",
             next_check_at=due.isoformat() if due else None,

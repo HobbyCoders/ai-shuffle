@@ -1887,6 +1887,10 @@ def create_builtin_tools_server(
         from app.core.agent_settings import tools as _agent_settings_tools
 
         agent_settings_tools = _agent_settings_tools(session_id)
+        # And AgentTask, on the same terms (app.core.agent_tasks).
+        from app.core.agent_tasks import tools as _agent_task_tools
+
+        agent_settings_tools = [*agent_settings_tools, *_agent_task_tools(session_id)]
         all_tools.extend(agent_settings_tools)
 
     # Native Android tools are visible in NORMAL sessions. Identity comes only
@@ -3270,6 +3274,7 @@ def get_builtin_tool_names() -> List[str]:
         "mcp__builtins__PauseWatch",
         "mcp__builtins__StopWatch",
         "mcp__builtins__AgentSettings",
+        "mcp__builtins__AgentTask",
         "mcp__builtins__CronCreate",
         "mcp__builtins__CronList",
         "mcp__builtins__CronDelete",
