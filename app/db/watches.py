@@ -180,6 +180,8 @@ def create(
 
 
 REPLACE_GONE = "The watch to replace does not exist or is already stopped"
+TASK_DUTY = ("That duty runs one of the agent's tasks: change it with AgentTask in the agent's"
+             " conversation, not by replacing the watch")
 
 
 def replace(
@@ -221,6 +223,11 @@ def replace(
             if c.fetchone():
                 return watch_id
             raise ValueError(REPLACE_GONE)
+        if link is None:
+            # A task's duty changes only through its own card (AgentTask change).
+            c.execute("SELECT task_id FROM agent_duties WHERE watch_id=%s", (old_id,))
+            if (row_to_dict(c.fetchone()) or {}).get("task_id"):
+                raise ValueError(TASK_DUTY)
         c.execute(
             "UPDATE watches SET status='stopped',reason='Replaced',revision=revision+1,"
             "updated_at=NOW() WHERE id=%s",

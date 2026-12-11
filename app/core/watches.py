@@ -538,6 +538,8 @@ async def create_from_conversation(
         # Existing investigate watches keep running; new ones are alerts or duties.
         raise ValueError(INVESTIGATE_GONE)
     old = await _replaceable(session_id, replace_id) if replace_id else None
+    if old and task is None and (old.get("duty") or {}).get("task_id"):
+        raise ValueError(store.TASK_DUTY)  # Re-checked under the lock (store.replace).
     if old and data.get("action") != ACTION_WORK:
         # The executor stops the old row and creates its successor in one transaction.
         # (A duty always runs here; the same-worker check below explains a mismatch.)
@@ -799,15 +801,20 @@ def tool_surface(meta: dict[str, Any]) -> list[str] | None:
 
 def panel_rows(owner: str = "admin") -> list[dict[str, Any]]:
     from app.db import agent_duties
+    from app.db.agent_tasks import duty_rank
 
     rows = [row for row in store.list_watches(owner) if row.get("reason") != "Transferred"]
     duties = agent_duties.for_watches([r["id"] for r in rows if r["action"] == ACTION_WORK])
+    # A task is listed once, by the duty that stands for it (app.core.agent_tasks).
+    stands: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        task_id = (duties.get(row["id"]) or {}).get("task_id")
+        if task_id and (task_id not in stands or duty_rank(row) > duty_rank(stands[task_id])):
+            stands[task_id] = row
     result = []
     for row in rows:
         task_id = (duties.get(row["id"]) or {}).get("task_id")
-        # A task's duty is listed once, as the task; the duties its changes
-        # replaced are not listed (app.core.agent_tasks).
-        if task_id and row["status"] == "stopped" and row.get("reason") == "Replaced":
+        if task_id and stands[task_id]["id"] != row["id"]:
             continue
         due = sources.next_due(row) if row["status"] == "active" else None
         extra = {"duty": duties[row["id"]]} if row["id"] in duties else {}

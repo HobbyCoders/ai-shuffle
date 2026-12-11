@@ -317,6 +317,54 @@ async def test_pausing_or_stopping_the_duty_by_its_watch_id_keeps_the_task_in_st
     assert not failed and value["task"]["status"] == "active"
     assert allow.await_args.kwargs["title"].startswith("Change the task")
     assert len(live_watches()) == 1
+    # Listed once, by the new duty (the stopped one is not replaced, only older).
+    [row] = [r for r in watches.panel_rows() if (r.get("duty") or {}).get("task_id")]
+    assert row["status"] == "active" and row["id"] == value["task"]["watch_id"]
+
+
+async def test_a_plain_watch_card_cannot_replace_a_tasks_duty(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, monkeypatch: MonkeyPatch,
+) -> None:
+    """CreateWatch's replace path (open on the chat lane too) is refused for a
+    task's duty, before any card and again under the lock."""
+    task = await create(chat)
+    data = dict(agent_tasks.watch_data(agent_tasks.clean(dict(TASK, every_minutes=30), agent())),
+                replace_watch_id=task["watch_id"])
+    with pytest.raises(ValueError, match="runs one of the agent's tasks"):
+        await watches.create_from_conversation(chat["id"], data)
+    assert allow.await_count == 1  # No second card.
+    # A listing that lost the duty's task still meets the store's own check.
+    real = watches._replaceable
+
+    async def blind(session_id: str, watch_id: str) -> dict[str, Any]:
+        return dict(await real(session_id, watch_id), duty=None)
+
+    monkeypatch.setattr(watches, "_replaceable", blind)
+    with pytest.raises(ValueError, match="runs one of the agent's tasks"):
+        await watches.create_from_conversation(chat["id"], data)
+    [watch] = live_watches()
+    assert watch["id"] == task["watch_id"] and agent_duties.get(watch["id"])["task_id"] == task["task_id"]
+
+
+async def test_a_handoff_is_claimed_only_while_the_agent_is_live_and_the_duty_active(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock,
+) -> None:
+    web = project("web")
+    task = await create(chat, projects=["web"], handoff_budget_usd=5, max_handoffs=3)
+    tid = task["task_id"]
+    await call(chat["id"], action="pause", task_id=tid)
+    with pytest.raises(ValueError, match="paused or not scheduled"):
+        agent_tasks.claim_handoff(tid, web["id"])
+    await call(chat["id"], action="resume", task_id=tid)
+    watch_store.set_status(task["watch_id"], "admin", "stopped")
+    with pytest.raises(ValueError, match="paused or not scheduled"):
+        agent_tasks.claim_handoff(tid, web["id"])
+    await call(chat["id"], action="change", task_id=tid, every_minutes=60)
+    assert agent_tasks.claim_handoff(tid, web["id"])["handoffs"] == 1
+    await owner_agent.retire_here()
+    with pytest.raises(ValueError, match="agent was retired"):
+        agent_tasks.claim_handoff(tid, web["id"])
+    assert store.get(tid)["handoffs"] == 1
 
 
 async def test_retiring_the_agent_stops_its_tasks(
@@ -342,9 +390,11 @@ async def test_only_the_agents_own_conversation_and_owner_turns_hold_the_tool(
 
     def names(**kwargs: Any) -> set[str]:
         server = builtin_tools.create_builtin_tools_server(session_id=chat["id"], is_admin=True, **kwargs)
-        return {t.name for t in server["tools"]} if "tools" in server else {
-            t.name for t in builtin_tools._server_tools(server)}
+        return {t.name for t in getattr(server, "tools", None) or server["instance"].tools}
 
+    assert {"AgentSettings", "AgentTask"} <= names()
+    # A chat-lane turn's server does not carry it (every list refuses it there too).
+    assert "AgentTask" not in names(agent_task=False) and "AgentSettings" in names(agent_task=False)
     assert "mcp__builtins__AgentTask" in builtin_tools.get_builtin_tool_names()
     assert background_permissions.declared("mcp__builtins__AgentTask")
     assert background_permissions.level("AgentTask", {}, {}) == background_permissions.LOW
@@ -410,7 +460,10 @@ async def test_the_tool_is_offered_only_on_an_owner_typed_code_lane_turn(
     def listed(**overrides: Any) -> bool:
         options, _ = query_options.build_options_from_profile(profile, session_id=chat["id"],
                                                               overrides=overrides)
-        return "mcp__builtins__AgentTask" in (options.allowed_tools or [])
+        registered = "+agent-task" in options.mcp_servers["builtins"]["schema_signature"]
+        allowed = "mcp__builtins__AgentTask" in (options.allowed_tools or [])
+        assert registered == allowed, (registered, allowed)  # Served only where offered.
+        return allowed
 
     assert listed(**{CALLER_KEY: CALLER_AUTHENTICATED})
     assert not listed(**{CALLER_KEY: CALLER_PREVIEW})
@@ -434,6 +487,14 @@ async def test_next_at_is_clamped_at_both_ends(
     assert watch_store.set_next_at(wid, inside) == inside
     assert watch_store.at(watch_store.get(wid)["cursor"]["next_at"]) == inside
     assert agent_tasks.set_next_check(task["task_id"], 2) >= now + timedelta(minutes=15)
+    # A run's value: clamped before any arithmetic, never an overflow; no bool.
+    week = now + timedelta(days=7)
+    for huge in (10**10, 10**400, float("inf")):
+        assert week <= agent_tasks.set_next_check(task["task_id"], huge) <= week + timedelta(seconds=5)
+    assert agent_tasks.set_next_check(task["task_id"], float("nan")) < now + timedelta(minutes=16)
+    for wrong in (True, "60", None):
+        with pytest.raises(ValueError, match="minutes must be a number"):
+            agent_tasks.set_next_check(task["task_id"], wrong)  # type: ignore[arg-type]
     watch_store.set_status(wid, "admin", "stopped")
     assert watch_store.set_next_at(wid, inside) is None
     assert agent_tasks.set_next_check(task["task_id"], 60) is None
@@ -488,6 +549,40 @@ async def test_the_note_lists_tasks_once_within_its_byte_budget_with_twenty(
     # starts a new line of the note, and the block still closes once.
     assert not any(line.startswith(("Owner:", close)) for line in lines[:-1])
     assert note.count(close) == 1 and note.endswith(close)
+
+
+async def test_the_list_and_the_note_see_new_open_tasks_past_any_number_of_old_ones(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock,
+) -> None:
+    aid = agent()["id"]
+    terms = {"title": "", "goal": "Old work", "steps": [], "projects": [], "max_handoffs": 0,
+             "handoff_budget_usd": 0.0}
+    with get_db() as conn:
+        for n in range(205):  # Ended long ago, the latest last.
+            store.insert(conn, f"task-ended{n:03d}", aid, dict(terms, title=f"Old {n:03d}"))
+            conn.cursor().execute(
+                "UPDATE agent_tasks SET status='done',created_at=%s,ended_at=%s WHERE id=%s",
+                (datetime(2026, 1, 1, tzinfo=UTC) + timedelta(minutes=n),
+                 datetime(2026, 2, 1, tzinfo=UTC) + timedelta(minutes=n), f"task-ended{n:03d}"))
+    task = await create(chat)
+    ids = [t["task_id"] for t in (await call(chat["id"], action="list"))[1]["tasks"]]
+    assert ids[0] == task["task_id"] and len(ids) == 11
+    assert ids[1:] == [f"task-ended{n:03d}" for n in range(204, 194, -1)]  # Latest ended, newest first.
+    with get_db() as conn:
+        for n in range(203):  # More open ones than one read takes: the note counts them all.
+            store.insert(conn, f"task-open{n:03d}", aid, dict(terms, title=f"Open {n:03d}"))
+    assert "Tasks (204):" in agent_state.turn_note(chat["id"]).splitlines()
+
+
+async def test_a_change_to_another_open_tasks_title_is_refused_before_the_card(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock,
+) -> None:
+    await create(chat)
+    other = await create(chat, title="Plan the move")
+    failed, value = await call(chat["id"], action="change", task_id=other["task_id"],
+                               title=f"  {TASK['title'].upper()} ")
+    assert failed and "is already open" in value
+    assert allow.await_count == 2  # The two creates only.
 
 
 async def test_the_watch_list_shows_a_task_once_as_the_task(
