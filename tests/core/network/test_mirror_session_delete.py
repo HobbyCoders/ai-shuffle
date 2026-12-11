@@ -146,6 +146,42 @@ def test_a_scan_that_missed_a_handoff_signs_no_tombstone(workers):
     assert not record["deleted"] and record["origin_device_id"] == a.device_id, record
 
 
+def test_a_scan_signs_no_tombstone_for_a_chat_handed_back_meanwhile(workers, monkeypatch):
+    """Phase one saw another owner; by the reread the chat is this worker's again.
+
+    A delete signed by the owner would clear the transcript on every mirror:
+    the scan skips it, and the next scan publishes the row.
+    """
+    a = workers("a")
+    with a.active():
+        engine.create_network("Home")
+        _new_session(a, "back", "Back")
+    a.sql("UPDATE sessions SET owner_device_id = 'elsewhere-device' WHERE id = 'back'")
+    with a.active():
+        engine.record_after_commit("sessions", "back")  # the move, signed by A
+    real_read_row = engine._read_row
+
+    def handed_back(cursor, coll, record_id):
+        if coll.name == "sessions" and record_id == "back":
+            cursor.execute("UPDATE sessions SET owner_device_id = %s WHERE id = 'back'", (a.device_id,))
+        return real_read_row(cursor, coll, record_id)
+
+    def ops():
+        return [r["op"] for r in a.sql("SELECT op FROM sync_ops WHERE collection = 'sessions' "
+                                       "AND record_id = 'back' ORDER BY seq")]
+
+    before = ops()
+    with a.active():
+        monkeypatch.setattr(engine, "_read_row", handed_back)
+        engine.scan_collection("sessions", owner_only=True, retain=())
+        monkeypatch.setattr(engine, "_read_row", real_read_row)
+        assert ops() == before
+        engine.scan_collection("sessions", owner_only=True, retain=())
+    assert ops() == before + ["upsert"]
+    record = _session_record(a, "back")
+    assert not record["deleted"] and record["origin_device_id"] == a.device_id, record
+
+
 def test_a_scan_retracts_once_a_row_owned_by_no_member(workers):
     """An owner nobody in the network will hear from: the chat is retracted once, as before."""
     a = workers("a")

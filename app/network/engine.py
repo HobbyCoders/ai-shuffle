@@ -1460,7 +1460,7 @@ def scan_collection(collection: str, *, ctx: Optional[NetworkContext] = None, ow
         with get_db() as conn:
             cursor = conn.cursor()
             for record_id, row in changed[start:start + SCAN_PUBLISH_BATCH]:
-                if row is None and owner_only and _moved_to_member(cursor, ctx, coll, record_id):
+                if row is None and owner_only and _owned_in_network(cursor, ctx, coll, record_id):
                     continue
                 try:
                     if record(cursor, collection, record_id, row, ctx=ctx) is not None:
@@ -1473,16 +1473,21 @@ def scan_collection(collection: str, *, ctx: Optional[NetworkContext] = None, ow
 SCAN_PUBLISH_BATCH = 200
 
 
-def _moved_to_member(cursor, ctx: NetworkContext, coll: policy.Collection, record_id: str) -> bool:
-    """Missing from the owner query because a hand-off moved it, not gone.
+def _owned_in_network(cursor, ctx: NetworkContext, coll: policy.Collection, record_id: str) -> bool:
+    """Missing from the owner query, yet not gone: a hand-off moved it.
 
     Reread in the publishing transaction: the row is still here and owned by
-    another active member of this network (every hand-off target is one), so
-    that worker publishes it now. Any other missing row is retracted as before.
+    this device (handed back since phase one; the next scan publishes it) or
+    by another active member of this network (every hand-off target is one;
+    that worker publishes it). Any other missing row is retracted as before.
     """
     row = _read_row(cursor, coll, record_id)
     owner = row.get("owner_device_id") if row is not None else None
-    member = ctx.member(owner) if owner and owner != ctx.device_id else None
+    if not owner:
+        return False
+    if owner == ctx.device_id:
+        return True
+    member = ctx.member(owner)
     return member is not None and member.status == membership.STATUS_ACTIVE
 
 
