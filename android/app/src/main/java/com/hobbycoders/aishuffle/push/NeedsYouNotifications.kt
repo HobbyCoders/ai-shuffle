@@ -60,10 +60,11 @@ internal object NeedsYouNotifications {
      * never holds up another chat's push. [display] orders them by version.
      * A version already shown (a push-state resync) asks the worker nothing;
      * [display] still makes the binding check under its lock.
+     * [fetch] stays the last parameter, so a trailing lambda is always the fetch.
      */
     fun receive(context: Context, data: Map<String, String>,
-                fetch: (Server, AttentionCommand) -> AgentNotice? = { server, command -> AgentNoticeFetcher.fetch(server, command) },
-                serverFor: (Context, String) -> Server? = { c, worker -> server(c, worker) }) {
+                serverFor: (Context, String) -> Server? = { c, worker -> server(c, worker) },
+                fetch: (Server, AttentionCommand) -> AgentNotice? = { server, command -> AgentNoticeFetcher.fetch(server, command) }) {
         val command = AttentionCommand.parse(data, System.currentTimeMillis() / 1000) ?: return
         if (AttentionPolicy.apply(receipt(context, command.session), command) == null) return
         val server = serverFor(context, command.worker) ?: return

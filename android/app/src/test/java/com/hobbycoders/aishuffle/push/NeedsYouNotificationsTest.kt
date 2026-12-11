@@ -82,7 +82,8 @@ class NeedsYouNotificationsTest {
         var fetched = false
         NeedsYouNotifications.receive(app, mapOf("type" to "attention", "worker_id" to "dev_unbound",
             "session_id" to "chat-123", "version" to "1", "episode" to "e", "action" to "alert",
-            "expires_at" to (System.currentTimeMillis() / 1000 + 600).toString())) { _, _ -> fetched = true; null }
+            "expires_at" to (System.currentTimeMillis() / 1000 + 600).toString()),
+            fetch = { _, _ -> fetched = true; null })
         assertFalse(fetched)
         assertEquals(0, manager.activeNotifications.size)
     }
