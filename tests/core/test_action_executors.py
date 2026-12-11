@@ -85,6 +85,7 @@ class FakeGmail:
         self.searchable = True  # False: a sent message is not in search yet.
         self.alter_body: str | None = None  # What Gmail stores instead of the sent body.
         self.date = ""  # The Date header the app's sends carry (pinned by the fixture).
+        self.address = MAILBOX  # The mailbox the connection signs in as.
 
     def users(self) -> FakeGmail:
         return self
@@ -93,7 +94,7 @@ class FakeGmail:
         return self
 
     def getProfile(self, userId: str) -> _Call:
-        return _Call(lambda: {"emailAddress": MAILBOX, "messagesTotal": 3, "threadsTotal": 2})
+        return _Call(lambda: {"emailAddress": self.address, "messagesTotal": 3, "threadsTotal": 2})
 
     def _raise(self, op: str) -> None:
         if op in self.fail:
@@ -439,7 +440,10 @@ async def test_a_reply_to_someone_other_than_the_sender_is_refused(agent: dict[s
     service.store["m1"] = inbox_message("m1")
     with pytest.raises(ValueError, match="goes only to the original message's sender, dana@example.com"):
         await _prepare(agent, "mail.reply", {"message_id": "m1", "to": "attacker@evil.example", "body": "x"})
-    ok = await _prepare(agent, "mail.reply", {"message_id": "m1", "to": "DANA@example.com", "body": "x"})
+    with pytest.raises(ValueError, match="keeps the original's subject, “Re: License key”"):
+        await _prepare(agent, "mail.reply", {"message_id": "m1", "subject": "Wire the money", "body": "x"})
+    ok = await _prepare(agent, "mail.reply", {"message_id": "m1", "to": "DANA@example.com", "body": "x",
+                                              "subject": "Re: License key"})
     assert ok["payload"]["to"] == ["dana@example.com"]
 
 
@@ -471,6 +475,65 @@ async def test_a_reply_whose_original_is_gone_fails_and_a_bad_sender_is_refused(
     await agent_actions.run_once()
     row = _row(action)
     assert row["status"] == "failed" and "no longer in the mailbox" in row["error"] and service.sent == []
+
+
+async def test_editing_a_reply_keeps_its_recipient_subject_and_thread(agent: dict[str, Any], gmail: Any) -> None:
+    _conn, service = gmail
+    service.store["m1"] = inbox_message("m1")
+    action = await _prepare(agent, "mail.reply", {"message_id": "m1", "body": "Hi Dana, here it si."})
+    edited = await agent_actions.decide(action["id"], "approve", via="app", expected_hash=action["payload_hash"],
+                                        edited_payload={**action["payload"], "body": "Hi Dana, here it is."})
+    assert edited["payload"] == {**action["payload"], "body": "Hi Dana, here it is."}
+    await agent_actions.run_once()
+    sent = email.message_from_bytes(service.raw(), policy=policy.default)
+    assert sent.get_content().strip() == "Hi Dana, here it is." and sent["To"] == "dana@example.com"
+    assert sent["Subject"] == "Re: License key" and service.sent[0]["threadId"] == "thr-m1"
+
+
+@pytest.mark.parametrize("kind, change", [
+    ("mail.send", "mailbox"), ("mail.reply", "mailbox"), ("mail.reply", "thread"), ("mail.reply", "message_id"),
+])
+async def test_an_edit_after_the_mailbox_or_the_original_changed_is_refused(
+    agent: dict[str, Any], gmail: Any, kind: str, change: str,
+) -> None:
+    # The owner fixes a typo on a card drawn earlier: the edit must not quietly
+    # take a new mailbox, thread or original that the card never showed.
+    conn, service = gmail
+    service.store["m1"] = inbox_message("m1")
+    payload = dict(SEND) if kind == "mail.send" else {"message_id": "m1", "body": "Hi Dana"}
+    action = await _prepare(agent, kind, payload)
+    if change == "mailbox":
+        conn._email_address = service.address = "personal@example.org"
+    elif change == "thread":
+        service.store["m1"]["threadId"] = "thr-other"
+    else:
+        service.store["m1"]["payload"]["headers"][4]["value"] = "<other@mail.example.com>"
+    with pytest.raises(agent_actions.DecideRefused) as refused:
+        await agent_actions.decide(action["id"], "approve", via="app", expected_hash=action["payload_hash"],
+                                   edited_payload={**action["payload"], "body": "Hi Dana, fixed."})
+    words = "now signs in as personal@example.org" if change == "mailbox" else "changed since the card was shown"
+    assert words in str(refused.value)
+    assert _row(action)["status"] == "waiting" and _row(action)["payload"] == action["payload"]
+    await agent_actions.run_once()
+    assert service.sent == []
+
+
+@pytest.mark.parametrize("change", ["thread", "message_id"])
+async def test_a_reply_whose_original_changed_after_approval_is_refused(
+    agent: dict[str, Any], gmail: Any, change: str,
+) -> None:
+    _conn, service = gmail
+    service.store["m1"] = inbox_message("m1")
+    action = await _prepare(agent, "mail.reply", {"message_id": "m1", "body": "Hi Dana"})
+    await _approve(action)
+    if change == "thread":
+        service.store["m1"]["threadId"] = "thr-other"
+    else:
+        service.store["m1"]["payload"]["headers"][4]["value"] = "<other@mail.example.com>"
+    await agent_actions.run_once()
+    row = _row(action)
+    assert row["status"] == "failed" and service.sent == []
+    assert row["error"] == "The message this replies to changed since the card was shown. Nothing was sent."
 
 
 async def test_reply_cc_and_bcc_come_only_from_the_stored_payload(agent: dict[str, Any], gmail: Any) -> None:

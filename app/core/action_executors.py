@@ -220,6 +220,14 @@ async def _mailbox(instance: Any) -> str:
     return address
 
 
+def _same_mailbox(payload: dict[str, Any], sender: str) -> None:
+    """Refuse when a card already showed another mailbox (an edit runs prepare again)."""
+    shown = str(payload.get("from") or "").strip()
+    if shown and shown.lower() != sender.lower():
+        raise ValueError(f"This Gmail connection now signs in as {sender}, not {shown} as the card showed; "
+                         "prepare it again.")
+
+
 def _only(payload: dict[str, Any], allowed: frozenset[str]) -> None:
     extra = sorted(set(payload) - allowed)
     if extra:
@@ -395,6 +403,7 @@ class _Mail:
         _only(payload, _SEND_KEYS)
         connector_id, account, instance = await _connection(payload)
         sender = await _mailbox(instance)
+        _same_mailbox(payload, sender)
         to = _addresses(payload.get("to"), "To")
         if not to:
             raise ValueError("An email needs at least one recipient in To.")
@@ -441,6 +450,7 @@ class _Reply(_Mail):
         message_id = _gmail_id(payload.get("message_id"))
         connector_id, account, instance = await _connection(payload)
         sender = await _mailbox(instance)
+        _same_mailbox(payload, sender)
         facts = await _call(instance, "app.reply_context", {"message_id": message_id}, "")
         if facts.get("success") is not True:
             raise ValueError(str(facts.get("error") or "Couldn't read the message to reply to.")
@@ -462,6 +472,15 @@ class _Reply(_Mail):
                       facts.get("from"), subject):
             if _CONTROL.search(str(value or "")):
                 raise ValueError("The original message has a malformed header, so it can't be answered here.")
+        # A card already showed these (an edit runs prepare again): never swap them silently.
+        for key, now in (("thread_id", facts.get("thread_id")), ("in_reply_to", facts.get("rfc822_message_id"))):
+            shown = str(payload.get(key) or "")
+            if shown and shown != str(now or ""):
+                raise ValueError("The message this replies to changed since the card was shown; "
+                                 "prepare the reply again.")
+        shown_subject = str(payload.get("subject") or "").strip()
+        if shown_subject and shown_subject != subject[:MAX_SUBJECT_CHARS].strip():
+            raise ValueError(f"A reply keeps the original's subject, “{subject}”; leave subject out.")
         return {
             "connector_id": connector_id, "account": account, "from": sender, "to": [recipient],
             "cc": cc, "bcc": bcc, "subject": _subject(subject[:MAX_SUBJECT_CHARS]),
