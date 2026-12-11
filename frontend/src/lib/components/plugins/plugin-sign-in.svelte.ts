@@ -14,6 +14,7 @@
  * manual setup and `relayText` says why.
  */
 import { getErrorMessage } from '$lib/api/client';
+import { openSignInPopup } from '$lib/utils/sign-in-popup';
 import {
 	startSignIn,
 	type ClientSource,
@@ -257,7 +258,7 @@ export class SignInFlow {
 		this.relayHost = '';
 		// Opened before the request so the browser treats it as the click's
 		// window. Not `noopener`: the callback page posts back to its opener.
-		const popup = window.open('about:blank', '_blank', 'popup,width=560,height=740');
+		const popup = openSignInPopup();
 		if (!popup) {
 			this.phase = 'error';
 			this.error = 'Allow pop-ups for this app, then try again.';

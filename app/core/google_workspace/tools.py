@@ -293,6 +293,7 @@ def withheld_sentence(count: int, reasons: Mapping[str, int], tool: str = "") ->
 
 SIGN_IN_SENTENCE = ("Google is not signed in or the sign-in stopped working. The owner signs in from the "
                     "AI Shuffle desktop app at /api/v1/google/sign-in.")
+SIGN_IN_MARKDOWN = "[Sign in to Google](/api/v1/google/sign-in)"
 MAX_RESULT_CHARS = 60_000
 _SERVICE_NAMES = {"gmail": "Gmail", "calendar": "Google Calendar", "drive": "Google Drive"}
 
@@ -383,8 +384,12 @@ def _status_tool() -> Any:
         state = await run_sync(grant.status)
         state["mail_backend"] = await run_sync(backend.mail_backend)
         state["sign_in_link"] = SIGN_IN_PATH
-        state["sign_in_note"] = ("Sign-in works only in the AI Shuffle desktop app or on an https address; "
-                                 "Google refuses plain-http addresses on a home network.")
+        # Host-written: the chat opens exactly this link in a sign-in window.
+        state["sign_in_markdown"] = SIGN_IN_MARKDOWN
+        state["sign_in_note"] = ("To offer sign-in, write sign_in_markdown exactly as given; the app opens it in "
+                                 "a sign-in window. Sign-in works only in the AI Shuffle desktop app or on an "
+                                 "https address; Google refuses plain-http addresses on a home network. After "
+                                 "the owner finishes, call this tool again to see the new sign-in.")
         return _text(json.dumps(state, ensure_ascii=False))
 
     return google_status

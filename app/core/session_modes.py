@@ -54,6 +54,10 @@ from fluid.permissions.edit_guard import edit_stays_in_project
 from fluid.permissions.modes import ACCEPT_EDITS_TOOLS as _FLUID_ACCEPT_EDITS_TOOLS
 
 from app.core.google_workspace.tools import CAPABILITY_TOOLS as _GOOGLE_TOOLS
+from app.core.google_workspace.tools import MODEL_TOOLS as _GOOGLE_MODEL_TOOLS
+from app.core.google_workspace.tools import STATUS_TOOL as _GOOGLE_STATUS_TOOL
+
+_GOOGLE_CONVERSATION_TOOLS = (*_GOOGLE_MODEL_TOOLS, _GOOGLE_STATUS_TOOL)
 from app.core.tool_access import (
     DENY_ALL,
     ToolAccess,
@@ -138,6 +142,11 @@ CHAT_MODE_TOOL_SURFACE: List[str] = [
         for name in ("CreateWatch", "ListWatches", "PauseWatch", "StopWatch")
     ),
     *(f"mcp__builtins__{name}" for name in [*CHAT_MODE_ORCHESTRATION_TOOLS, *CHAT_MODE_APP_TOOLS]),
+    # Google's read/draft tools and the sign-in status: registered only in the
+    # owner agent's conversation (google_workspace.tools.conversation_tools),
+    # so other chats have nothing under these names to reach.
+    *_GOOGLE_CONVERSATION_TOOLS,
+    *(f"mcp__builtins__{name}" for name in _GOOGLE_CONVERSATION_TOOLS),
 ]
 
 # Where the chat lane's attachments land, under the workspace root. ONE shared

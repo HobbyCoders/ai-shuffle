@@ -8,8 +8,9 @@ keeps serving mail, as in phase 1. Only one family is ever registered for a
 run (``tools.select``).
 
 The probe is a ``search_threads`` for inbound mail (:data:`PROBE_QUERY`).
-Its result lives in memory on this worker: after a restart, or a new grant,
-the first decision is ``connector`` while the probe runs in the background.
+Its result lives in memory on this worker: the app probes a stored grant at
+start (:func:`start`), and until a probe for the current grant has finished
+(just after a restart, or a new grant) the decision is ``connector``.
 Once Google has read inbound mail for a grant the answer stays ``google``
 until a later probe finds the inbox withheld again.
 """
@@ -126,6 +127,24 @@ async def probe() -> dict[str, Any]:
                   checked_at=time.time())
     logger.info("Google mail probe: inbound readable=%s, withheld=%d", readable, count)
     return last_probe()
+
+
+def start() -> None:
+    """At app start (on the loop): remember the loop, so a decision made in a
+    worker thread can start a probe, and probe a stored grant now rather than
+    leaving the first runs after a restart on the connector."""
+    global _task
+    remember_loop()
+    if _loop is None or (_task is not None and not _task.done()):
+        return
+
+    async def _boot_probe() -> None:
+        try:
+            await probe()
+        except Exception:  # noqa: BLE001 - a failed probe never blocks start
+            logger.debug("Google mail probe at start failed", exc_info=True)
+
+    _task = _loop.create_task(_boot_probe(), name="google-mail-probe")
 
 
 def reset() -> None:

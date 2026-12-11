@@ -46,7 +46,8 @@ TTL = 600
 MAX_PENDING = 16
 
 INSECURE = ("Google only accepts a sign-in from a secure address, so open your agent conversation in the "
-            "AI Shuffle desktop app on this computer and use this link there.")
+            "AI Shuffle desktop app and use this link there.")
+SIGNED_IN = "Signed in to Google"
 
 
 @dataclass(repr=False)
@@ -111,9 +112,10 @@ def _status_html(state: dict[str, Any]) -> str:
 async def sign_in_page(request: Request, token: str = Depends(require_admin)):
     """The page the agent links to: status, the address to register, and
     the sign-in and sign-out buttons. Refused off https/loopback."""
-    _no_preview(request)
+    # The transport sentence first: it is the one the owner can act on.
     if not _secure(request):
         return _page("Sign in to Google", f"<p>{html.escape(INSECURE)}</p>", status=403)
+    _no_preview(request)
     state = await run_sync(grant.status)
     body = [_status_html(state)]
     if state.get("client_configured"):
@@ -137,9 +139,9 @@ def _room(now: float) -> None:
 @router.post("/sign-in")
 async def start(request: Request, token: str = Depends(require_admin)):
     """Begin the sign-in: a 303 to Google with a fresh state and PKCE verifier."""
-    _no_preview(request)
     if not _secure(request):
         return _page("Sign in to Google", f"<p>{html.escape(INSECURE)}</p>", status=403)
+    _no_preview(request)
     from app.core.plugin_oauth import PluginOAuthError
 
     own = redirect_uri(request)
@@ -162,9 +164,9 @@ async def start(request: Request, token: str = Depends(require_admin)):
 
 
 def _done(state: str, title: str, message: str, status: int = 200) -> HTMLResponse:
+    again = "" if status == 200 and title == SIGNED_IN else '<p><a href="/api/v1/google/sign-in">Try again</a></p>'
     response = _page(title, f"<p>{html.escape(message)}</p><p>You can close this window and return to your "
-                            'agent conversation.</p><p><a href="/api/v1/google/sign-in">Google sign-in</a></p>',
-                     status=status)
+                            f"agent conversation.</p>{again}", status=status)
     response.delete_cookie(COOKIE_PREFIX + state[:16], path=CALLBACK)
     return response
 
@@ -212,7 +214,7 @@ async def callback(request: Request, state: str = "", code: str = "", error: str
         return _done(state, "Google sign-in did not complete", "The sign-in could not be saved. Try again.",
                      status=500)
     _probe_soon()
-    return _done(state, "Signed in to Google", result.get("message") or "Signed in to Google.")
+    return _done(state, SIGNED_IN, result.get("message") or "Signed in to Google.")
 
 
 @router.get("/status")
