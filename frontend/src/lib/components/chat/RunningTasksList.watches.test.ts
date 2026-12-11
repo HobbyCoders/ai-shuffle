@@ -245,7 +245,11 @@ describe('RunningTasksList watches', () => {
 		await fireEvent.click(await screen.findByRole('button', { name: 'Pause watch: Watch w1' }));
 		expect(mocks.setWatchStatus).toHaveBeenCalledWith('w1', 'paused');
 		const resume = await screen.findByRole('button', { name: 'Resume watch: Watch w1' });
-		expect(within(rowOf('Watch w1')).getByText('Paused')).toBeTruthy();
+		// Beside the name, or leading the meta line on a phone (CSS shows one).
+		expect(within(rowOf('Watch w1')).getAllByText('Paused').map((n) => n.className)).toEqual([
+			expect.stringContaining('on-name'),
+			expect.stringContaining('on-meta')
+		]);
 		expect(screen.getByTestId('tasks-toggle').textContent).toContain('All paused');
 		await fireEvent.click(resume);
 		expect(mocks.setWatchStatus).toHaveBeenLastCalledWith('w1', 'active');
@@ -453,7 +457,8 @@ describe('RunningTasksList watches', () => {
 			const box = note.closest('[data-testid="watch-move"]') as HTMLElement;
 			expect(box.textContent).toContain('runs nowhere until the move completes');
 			const row = rowOf('Watch w1');
-			expect(within(row).getByText('Moving')).toBeTruthy();
+			// Beside the name, or leading the meta line on a phone (CSS shows one).
+			expect(within(row).getAllByText('Moving')).toHaveLength(2);
 			expect(within(row).queryByText('Paused: Transfer pending')).toBeNull();
 			expect(within(row).queryByRole('button', { name: /Resume watch|Pause watch|Stop watch|^Move watch/ })).toBeNull();
 			await fireEvent.click(within(box).getByRole('button', { name: 'Retry move' }));

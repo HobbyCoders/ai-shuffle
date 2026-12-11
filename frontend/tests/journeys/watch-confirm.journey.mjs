@@ -391,7 +391,10 @@ async function openInlineList(page) {
 	return toggle;
 }
 
-/** Nothing in the row overlaps an action, and nothing runs off screen. */
+/**
+ * Nothing in the row overlaps an action, nothing runs off screen, and the
+ * time and cost are never cut short (the name and worker may truncate).
+ */
 async function rowLayout(row) {
 	return row.evaluate((el) => {
 		const box = (n) => n.getBoundingClientRect();
@@ -399,11 +402,32 @@ async function rowLayout(row) {
 		const actions = [...el.querySelectorAll('.row-actions button')].map(box);
 		const texts = [...el.querySelectorAll('.row-name, .meta-time, .meta-cost, .meta-place')].map((n) => ({ cls: n.className, r: box(n) }));
 		return {
+			width: innerWidth,
+			actions: actions.length,
 			overlaps: texts.filter((t) => actions.some((a) => meet(a, t.r))).map((t) => t.cls),
 			offscreen: [...actions, ...texts.map((t) => t.r)].some((r) => r.right > innerWidth + 0.5 || r.left < -0.5),
+			cut: [...el.querySelectorAll('.meta-time, .meta-cost')].filter((n) => n.scrollWidth > n.clientWidth + 1).map((n) => n.className),
 			smallestTap: Math.min(...actions.map((a) => Math.min(a.width, a.height)))
 		};
 	});
+}
+
+/** rowLayout at the phone's own width and again at 320px. */
+async function expectPhoneRow(page, row, log, where) {
+	const size = page.viewportSize();
+	try {
+		for (const width of [size.width, 320]) {
+			await page.setViewportSize({ width, height: size.height });
+			await row.scrollIntoViewIfNeeded();
+			const layout = await rowLayout(row);
+			log(`${where} row layout: ${JSON.stringify(layout)}`);
+			expect(layout.overlaps.length === 0, `${where} at ${width}px: no text under an action (${layout.overlaps.join(', ')})`);
+			expect(!layout.offscreen, `${where} at ${width}px: nothing in the row runs off screen`);
+			expect(layout.cut.length === 0, `${where} at ${width}px: the time and cost are not cut short (${layout.cut.join(', ')})`);
+		}
+	} finally {
+		await page.setViewportSize(size);
+	}
 }
 
 /**
@@ -434,12 +458,7 @@ const ownChatCase = {
 		await page.getByTestId('tasks-toggle').waitFor({ timeout: 30_000 });
 		await openInlineList(page);
 		await watchRow.waitFor({ timeout: 30_000 });
-		if (isPhone(variant)) {
-			const layout = await rowLayout(watchRow);
-			log(`row layout: ${JSON.stringify(layout)}`);
-			expect(layout.overlaps.length === 0, `no text under an action (${layout.overlaps.join(', ')})`);
-			expect(!layout.offscreen, 'nothing in the row runs off screen');
-		}
+		if (isPhone(variant)) await expectPhoneRow(page, watchRow, log, 'chat X');
 
 		await mark('chat Y neither lists nor counts it');
 		const listed = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/watches', { timeout: 30_000 });
@@ -460,9 +479,13 @@ const ownChatCase = {
 
 		await mark('delete chat X: chat Y lists its watch');
 		await deleteChat(`http://127.0.0.1:${status.app.local_port}`, chatX);
-		await page.getByTestId('tasks-toggle').waitFor({ timeout: 30_000 });
+		// The deletion broadcast marks X as gone (watch-chats markDeleted), so the
+		// row appears at once: well inside the 120s an "exists" answer is kept and
+		// the watches poll, whatever Y had learned about X before.
+		await page.getByTestId('tasks-toggle').waitFor({ timeout: 10_000 });
 		await openInlineList(page);
-		await watchRow.waitFor({ timeout: 30_000 });
+		await watchRow.waitFor({ timeout: 10_000 });
+		if (isPhone(variant)) await expectPhoneRow(page, watchRow, log, 'chat Y');
 		expect(await watchRow.getByRole('button', { name: /^Pause watch/ }).count() === 1, 'the watch can still be paused from chat Y');
 		expect(await watchRow.getByRole('button', { name: /^Stop watch/ }).count() === 1, 'the watch can still be stopped from chat Y');
 		expect(await watchRow.getByRole('button', { name: /^Open the chat for watch/ }).count() === 1, 'the row still offers the chat it reports to');

@@ -1018,14 +1018,19 @@
 					{#if row.state === 'paused'}<span class="state-chip on-name" class:roomy={size === 'roomy'}>{row.transferTo !== null ? 'Moving' : 'Paused'}</span>{/if}
 				</span>
 				<span class="row-meta">
-					<!-- In the one-line sheet row the chip leads the meta line instead,
-					     so the name keeps its room (CSS picks one of the two). -->
-					{#if row.state === 'paused' && size === 'roomy'}<span class="state-chip on-meta">{row.transferTo !== null ? 'Moving' : 'Paused'}</span>{/if}
-					<b
-						class="meta-time"
-						title={row.lastFiredAt ? `Last fired ${new Date(row.lastFiredAt).toLocaleString()}` : undefined}
-					>{#if fired.startsWith('Fired ')}<span class="fired-word">{'Fired '}</span>{fired.slice(6)}{:else}{fired}{/if}</b>
-					<span class="meta-worker meta-cost" title={watchCostTitle(row)}>{formatWatchCost(row.costUsd)}</span>
+					<!-- One group on a phone-width compact row, so the cost wraps under
+					     the time instead of being cut; no box of its own elsewhere. -->
+					<span class="meta-when">
+						<!-- In the one-line sheet row and the phone-width compact row the
+						     chip leads the meta line instead, so the name keeps its room
+						     (CSS picks one of the two). -->
+						{#if row.state === 'paused'}<span class="state-chip on-meta">{row.transferTo !== null ? 'Moving' : 'Paused'}</span>{/if}
+						<b
+							class="meta-time"
+							title={row.lastFiredAt ? `Last fired ${new Date(row.lastFiredAt).toLocaleString()}` : undefined}
+						>{#if fired.startsWith('Fired ')}<span class="fired-word">{'Fired '}</span>{fired.slice(6)}{:else}{fired}{/if}</b>
+						<span class="meta-worker meta-cost" title={watchCostTitle(row)}>{formatWatchCost(row.costUsd)}</span>
+					</span>
 					{#if size === 'compact' && placeName}
 						<span class="meta-worker meta-place" title={placeTitle} data-testid="watch-worker">
 							<span class="place-dot" class:online={place.worker?.online === true} class:offline={place.worker?.online === false} aria-hidden="true"></span>{placeName}
@@ -1933,9 +1938,12 @@
 		background: color-mix(in oklch, var(--warning) 14%, transparent);
 	}
 	.size-compact .state-chip { font-size: 0.625rem; padding: 0 5px; }
+	.size-compact .state-chip.on-meta { display: none; }
 	.watch.is-paused .row-icon { color: var(--muted-foreground); }
 	.watch.is-paused .meta-time { color: var(--muted-foreground); font-weight: 500; }
 	.meta-cost { font-variant-numeric: tabular-nums; }
+	/* A long worker name gives way; the cost is never cut to "$1…". */
+	.size-compact.watch .meta-cost { flex: none; max-width: none; overflow: visible; }
 	.icon-btn.resume { color: var(--primary); }
 	.watch-mark { display: grid; place-items: center; flex: none; width: 12px; height: 12px; color: var(--primary); }
 	/* Roomy rows (the sheet, phones): name over "Fired 5m ago · $0.42", so
@@ -1999,37 +2007,54 @@
 			white-space: nowrap;
 		}
 	}
-	/* Phone widths (web and phone shells), the same idea for compact rows: the
-	   name takes the full width, "36m ago · $0.42" shares the next line with
-	   the actions (up to four), and the worker gets a line of its own, so no
-	   part of the meta can run under an action at 320px. */
+	.meta-when { display: contents; }
+	/* Phone widths (web and phone shells), compact rows: the name (up to two
+	   lines) shares the first line with the actions (up to four), then
+	   "Fired 36m ago · $0.42" gets the full width, wrapping the cost under the
+	   time if it must, and the worker a line of its own. Beside four 32px
+	   actions at 320px no meta text would fit, whatever it wrapped to. */
 	@media (max-width: 520px) {
 		.size-compact.watch .row-inner {
-			grid-template-columns: 20px auto minmax(0, 1fr) auto;
-			grid-template-areas: 'icon name name name' '. time cost actions' '. place place place';
+			grid-template-columns: 20px minmax(0, 1fr) auto;
+			grid-template-areas: 'icon name actions' '. when when' '. place place';
 			row-gap: 0;
 			padding-top: 2px;
 		}
 		.size-compact.watch .row-icon { grid-area: icon; }
 		.size-compact.watch .row-name { grid-area: name; }
+		.size-compact.watch .name-text {
+			white-space: normal;
+			display: -webkit-box;
+			-webkit-line-clamp: 2;
+			line-clamp: 2;
+			-webkit-box-orient: vertical;
+			line-height: 1.3;
+			overflow-wrap: anywhere;
+		}
 		.size-compact.watch .row-meta { display: contents; }
-		.size-compact.watch .meta-time { grid-area: time; }
-		.size-compact.watch .meta-cost { grid-area: cost; min-width: 0; }
+		.size-compact.watch .meta-when {
+			grid-area: when;
+			display: flex;
+			flex-wrap: wrap;
+			align-items: baseline;
+			column-gap: 6px;
+			min-width: 0;
+		}
+		/* Beside four actions the name needs the chip's room; the meta line has it. */
+		.size-compact.watch .state-chip.on-name { display: none; }
+		.size-compact.watch .state-chip.on-meta { display: inline; align-self: center; }
 		.size-compact.watch .meta-cost::after { content: none; }
 		.size-compact.watch .meta-cost::before { content: '·'; margin-right: 6px; opacity: 0.6; }
 		.size-compact.watch .meta-place { grid-area: place; min-width: 0; padding-bottom: 4px; }
 		.size-compact.watch .meta-place::after { content: none; }
-		.size-compact.watch .row-meta > * { font-size: 0.6875rem; line-height: 1.25; text-align: left; justify-self: start; max-width: 100%; }
-		.size-compact.watch .row-actions { grid-area: actions; }
-		/* "36m ago" beside four actions; screen readers still hear "Fired". */
-		.size-compact.watch .fired-word {
-			position: absolute;
-			width: 1px;
-			height: 1px;
-			overflow: hidden;
-			clip-path: inset(50%);
-			white-space: nowrap;
+		.size-compact.watch :is(.meta-time, .meta-cost, .meta-place) {
+			font-size: 0.6875rem;
+			line-height: 1.25;
+			text-align: left;
+			justify-self: start;
+			max-width: 100%;
 		}
+		.size-compact.watch .row-actions { grid-area: actions; }
 	}
 	.watch .paused-note { color: color-mix(in oklab, var(--warning) 72%, var(--foreground)); }
 
