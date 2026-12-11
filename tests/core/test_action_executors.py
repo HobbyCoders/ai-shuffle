@@ -13,9 +13,11 @@ from __future__ import annotations
 import base64
 import email
 import re
+import time
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from email import policy
+from email.utils import formatdate
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -82,6 +84,7 @@ class FakeGmail:
         self.keep_message_id = True  # False: Gmail replaces our Message-ID with its own.
         self.searchable = True  # False: a sent message is not in search yet.
         self.alter_body: str | None = None  # What Gmail stores instead of the sent body.
+        self.date = ""  # The Date header the app's sends carry (pinned by the fixture).
 
     def users(self) -> FakeGmail:
         return self
@@ -173,6 +176,8 @@ def gmail(monkeypatch: MonkeyPatch) -> Iterator[tuple[GmailConnector, FakeGmail]
     monkeypatch.setattr(agent_actions, "EXECUTORS", {})
     monkeypatch.setattr(agent_actions, "_RESOLVERS", {})
     monkeypatch.setattr(action_executors, "CONNECT_WAIT_SECONDS", 0)
+    service.date = gmail_actions._send_date()  # Every send in a test carries this Date.
+    monkeypatch.setattr(gmail_actions, "_send_date", lambda: service.date)
     action_executors.register_all()
     yield conn, service
 
@@ -208,13 +213,14 @@ def _claimed_by_a_dead_process(action: dict[str, Any], seconds: int = 120) -> No
 SEND = {"to": "Dana Whitfield <dana@example.com>", "subject": "Your license key", "body": "Hi Dana,\nHere it is.\n"}
 
 
-def _expected_send(action_id: str, extra_headers: str = "") -> bytes:
+def _expected_send(action_id: str, date: str, extra_headers: str = "") -> bytes:
     body = base64.b64encode(SEND["body"].replace("\n", "\r\n").encode()).decode()
     return (
         "From: support@example.com\r\n"
         "To: Dana Whitfield <dana@example.com>\r\n"
         f"{extra_headers}"
         "Subject: Your license key\r\n"
+        f"Date: {date}\r\n"
         f"Message-ID: <aishuffle-{action_id}@example.com>\r\n"
         'Content-Type: text/plain; charset="utf-8"\r\n'
         "Content-Transfer-Encoding: base64\r\n"
@@ -246,7 +252,7 @@ async def test_an_approved_send_sends_exactly_the_stored_mime_once(agent: dict[s
     await agent_actions.run_once()
     await agent_actions.run_once()
     assert len(service.sent) == 1
-    assert service.raw() == _expected_send(action["id"])
+    assert service.raw() == _expected_send(action["id"], service.date)
     assert "threadId" not in service.sent[0]
     row = _row(action)
     assert row["status"] == "done" and row["attempts"] == 1
@@ -264,8 +270,8 @@ async def test_cc_and_bcc_are_sent_only_when_stored(agent: dict[str, Any], gmail
         await _approve(action)
     await agent_actions.run_once()
     raws = {service.raw(i) for i in range(2)}
-    assert _expected_send(plain["id"]) in raws
-    assert _expected_send(copied["id"], "Cc: boss@example.com\r\nBcc: audit@example.com\r\n") in raws
+    assert _expected_send(plain["id"], service.date) in raws
+    assert _expected_send(copied["id"], service.date, "Cc: boss@example.com\r\nBcc: audit@example.com\r\n") in raws
 
 
 async def test_an_edit_changes_only_the_body(agent: dict[str, Any], gmail: Any) -> None:
@@ -370,6 +376,7 @@ async def test_a_reply_goes_in_the_thread_to_the_sender_worked_out_at_preparatio
         "From: support@example.com\r\n"
         "To: dana@example.com\r\n"
         "Subject: Re: License key\r\n"
+        f"Date: {service.date}\r\n"
         f"Message-ID: <aishuffle-{action['id']}@example.com>\r\n"
         "In-Reply-To: <m1@mail.example.com>\r\n"
         "References: <older@mail.example.com> <m1@mail.example.com>\r\n"
@@ -472,6 +479,29 @@ async def test_probe_is_unsure_when_a_similar_mail_differs(agent: dict[str, Any]
     action = await _sent_then_crashed(agent, gmail, keep_message_id=False, alter_body="Something else")
     await agent_actions.run_once()
     assert _row(action)["status"] == "unsure" and len(service.sent) == 1
+
+
+@pytest.mark.parametrize("date", [
+    formatdate(time.time() - 600, usegmt=True),  # The same email went out before this action was claimed.
+    "",  # A copy with no Date cannot be placed in time.
+])
+async def test_probe_never_takes_an_identical_mail_it_cannot_place_for_this_send(
+    agent: dict[str, Any], gmail: Any, date: str,
+) -> None:
+    _conn, service = gmail
+    service.store["earlier"] = {
+        "id": "earlier", "threadId": "thr-earlier", "labelIds": ["SENT"],
+        "payload": {"mimeType": "text/plain", "headers": [
+            {"name": "From", "value": MAILBOX}, {"name": "To", "value": SEND["to"]},
+            {"name": "Subject", "value": SEND["subject"]}, *([{"name": "Date", "value": date}] if date else []),
+        ], "body": {"data": b64(SEND["body"])}},
+    }
+    action = await _prepare(agent, "mail.send", dict(SEND))
+    await _approve(action)
+    _claimed_by_a_dead_process(action)  # Died before the send call: nothing of ours is in Sent.
+    await agent_actions.run_once()
+    row = _row(action)
+    assert row["status"] == "unsure" and service.sent == []  # Not "sent", and never sent blindly.
 
 
 async def test_probe_is_unsure_when_search_fails(agent: dict[str, Any], gmail: Any) -> None:

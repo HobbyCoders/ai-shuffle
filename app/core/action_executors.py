@@ -27,7 +27,7 @@ import logging
 import re
 from datetime import datetime, timedelta, timezone
 from email.headerregistry import Address
-from email.utils import getaddresses, parseaddr
+from email.utils import getaddresses, parseaddr, parsedate_to_datetime
 from typing import Any, Literal
 
 from app.core import agent_actions
@@ -48,6 +48,8 @@ MAX_BODY_CHARS = 50_000
 SEARCH_SETTLE = timedelta(seconds=60)
 #: The fallback search starts this long before the decision (clock skew).
 SEARCH_SLACK = timedelta(minutes=10)
+#: A recovered match's Date may read this much before the claim (clock skew).
+CLAIM_SKEW = timedelta(seconds=30)
 #: How long a probe waits for the connector to come back after a restart.
 CONNECT_WAIT_SECONDS = 45
 _FALLBACK_LIMIT = 50
@@ -282,6 +284,16 @@ def _same_text(a: str, b: str) -> bool:
     return norm(a)[:9000] == norm(b)[:9000]
 
 
+def _header_time(value: Any) -> datetime | None:
+    """A message's Date header as an aware time; None when missing or unreadable."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return _when(parsedate_to_datetime(value))
+    except (TypeError, ValueError, IndexError):
+        return None
+
+
 async def _search(instance: Any, query: str, limit: int) -> dict[str, Any] | None:
     result = await _call(instance, "search_messages", {"query": query, "max_results": limit}, "")
     return result if result.get("success") is True and isinstance(result.get("messages"), list) else None
@@ -308,16 +320,27 @@ async def _probe_mail(action: dict[str, Any]) -> Probe:
     listed = await _search(instance, query, _FALLBACK_LIMIT)
     if listed is None:
         return "unknown"
+    if claimed is None:
+        return "unknown"
     subject = str(payload.get("subject") or "").strip()
     same = [m for m in listed["messages"] if str(m.get("subject") or "").strip() == subject]
+    truncated = len(listed["messages"]) >= _FALLBACK_LIMIT
+    identical: list[datetime | None] = []
     for message in same:
         read = await _call(instance, "read_message", {"message_id": message.get("id")}, "")
-        if read.get("success") is True and _same_text(str((read.get("message") or {}).get("body") or ""),
-                                                      str(payload.get("body") or "")):
-            return "sent"
-    if same or len(listed["messages"]) >= _FALLBACK_LIMIT:
+        if read.get("success") is not True:
+            return "unknown"  # A candidate that cannot be compared could be the one.
+        if _same_text(str((read.get("message") or {}).get("body") or ""), str(payload.get("body") or "")):
+            identical.append(_header_time(message.get("date")))
+    # The same text to the same person proves this send only when it is the one
+    # such message and dated after the claim: an identical earlier mail (the
+    # owner's, or another action's) must never be taken for this one.
+    if (len(identical) == 1 and not truncated and identical[0] is not None
+            and identical[0] >= claimed - CLAIM_SKEW):
+        return "sent"
+    if same or truncated:
         return "unknown"  # Something like it is there, or too much to be sure.
-    if claimed is None or datetime.now(timezone.utc) - claimed < SEARCH_SETTLE:
+    if datetime.now(timezone.utc) - claimed < SEARCH_SETTLE:
         return "unknown"  # Too soon for an empty search to mean it never went.
     return "absent"
 

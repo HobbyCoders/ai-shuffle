@@ -25,7 +25,8 @@ import re
 from email import policy
 from email.message import EmailMessage
 from email.mime.text import MIMEText
-from email.utils import getaddresses
+from datetime import datetime, timezone
+from email.utils import format_datetime, getaddresses
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from app.core.connectors.base import ActionDef
@@ -539,12 +540,13 @@ async def _original(conn: Any, message_id: str) -> Dict[str, Any]:
 
 def build_app_message(
     *, sender: str, to: List[str], cc: List[str], bcc: List[str], subject: str, body: str,
-    message_id: str, in_reply_to: str = "", references: str = "",
+    message_id: str, date: str, in_reply_to: str = "", references: str = "",
 ) -> bytes:
     """The exact bytes the app sends: only these headers, the body as UTF-8 base64.
 
     The ``SMTP`` policy refuses a header value with a line break, so a stored
-    field can never add a header.
+    field can never add a header. ``Date`` is when it is sent, which is what
+    lets a recovery search tell this message from an identical earlier one.
     """
     msg = EmailMessage(policy=policy.SMTP)
     msg["From"] = sender
@@ -554,12 +556,18 @@ def build_app_message(
     if bcc:
         msg["Bcc"] = ", ".join(bcc)
     msg["Subject"] = subject
+    msg["Date"] = date
     msg["Message-ID"] = message_id
     if in_reply_to:
         msg["In-Reply-To"] = in_reply_to
         msg["References"] = references or in_reply_to
     msg.set_content(body, charset="utf-8", cte="base64")
     return msg.as_bytes()
+
+
+def _send_date() -> str:
+    """Now, as the Date header the SMTP policy writes back unchanged."""
+    return format_datetime(datetime.now(timezone.utc).replace(microsecond=0))
 
 
 def _str_list(value: Any) -> Optional[List[str]]:
@@ -628,7 +636,8 @@ async def _app_send(conn, params, ctx):
         send_body["threadId"] = facts["thread_id"]
     try:
         raw = build_app_message(sender=sender, to=to, cc=cc, bcc=bcc, subject=subject, body=body,
-                                message_id=message_id, in_reply_to=in_reply_to, references=references)
+                                message_id=message_id, date=_send_date(),
+                                in_reply_to=in_reply_to, references=references)
     except (ValueError, TypeError) as exc:
         return _app_err("not_sent", f"The stored email could not be written as a message ({exc}).")
     send_body["raw"] = base64.urlsafe_b64encode(raw).decode("ascii")
