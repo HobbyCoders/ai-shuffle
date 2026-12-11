@@ -682,6 +682,44 @@ async def test_the_fallback_search_starts_from_the_claim_not_the_decision(
     assert row["status"] == "done" and row["attempts"] == 2 and len(service.sent) == 1
 
 
+async def test_probe_never_takes_another_actions_identical_email_sent_seconds_earlier(
+    agent: dict[str, Any], gmail: Any,
+) -> None:
+    # A1 went out; A2 (same person, subject and text) was claimed seconds later
+    # and its process died before the send. A1's copy carries A1's Message-ID.
+    _conn, service = gmail
+    first = await _prepare(agent, "mail.send", dict(SEND), key="first")
+    await _approve(first)
+    await agent_actions.run_once()
+    assert _row(first)["status"] == "done" and len(service.sent) == 1
+    second = await _prepare(agent, "mail.send", dict(SEND), key="second")
+    await _approve(second)
+    _claimed_by_a_dead_process(second)
+    with get_db() as conn:  # Claimed just before A1's copy is dated: well inside the 30 s window.
+        conn.cursor().execute("UPDATE agent_actions SET claimed_at=%s WHERE id=%s",
+                              (parsedate_to_datetime(service.date) - timedelta(seconds=5), second["id"]))
+    assert await action_executors._Mail().probe(_row(second)) == "unknown"
+    await agent_actions._settle_interrupted(_row(second), "dead-process-token")
+    assert _row(second)["status"] == "unsure" and len(service.sent) == 1
+
+
+@pytest.mark.parametrize("to, cc", [
+    ("Dana Whitfield <dana@example.com>", "boss@example.com"),  # Also copied to someone.
+    ("dana@example.com, eve@example.com", ""),  # Also to someone else.
+])
+async def test_probe_never_takes_an_identical_email_to_other_people(
+    agent: dict[str, Any], gmail: Any, to: str, cc: str,
+) -> None:
+    # Gmail kept no client Message-ID on this copy; only its recipients differ from the card's.
+    _conn, service = gmail
+    service.store["theirs"] = sent_copy("theirs", to=to, cc=cc, date=service.date)
+    action = await _prepare(agent, "mail.send", dict(SEND))
+    await _approve(action)
+    _claimed_by_a_dead_process(action)
+    await agent_actions.run_once()
+    assert _row(action)["status"] == "unsure" and service.sent == []
+
+
 async def test_probe_is_unsure_when_search_fails(agent: dict[str, Any], gmail: Any) -> None:
     _conn, service = gmail
     action = await _sent_then_crashed(agent, gmail)

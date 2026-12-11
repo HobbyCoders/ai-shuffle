@@ -300,6 +300,11 @@ def _bare(address: str) -> str:
     return parseaddr(address)[1].lower()
 
 
+def _address_set(headers: list[str]) -> set[str]:
+    """The bare addresses in header values, lowercased."""
+    return {addr.lower() for _name, addr in getaddresses([h for h in headers if h]) if addr}
+
+
 # ---------------------------------------------------------------------------
 # Probing an interrupted send
 # ---------------------------------------------------------------------------
@@ -364,16 +369,27 @@ async def _probe_mail(action: dict[str, Any]) -> Probe:
     same = [m for m in listed["messages"] if str(m.get("subject") or "").strip() == subject]
     # More pages (Gmail may stop a page short of the limit) could hold it.
     truncated = bool(listed.get("has_more")) or len(listed["messages"]) >= _FALLBACK_LIMIT
+    want_to = _address_set(payload.get("to") or [])
+    want_cc = _address_set(payload.get("cc") or [])
     identical: list[datetime | None] = []
     for message in same:
         read = await _call(instance, "read_message", {"message_id": message.get("id")}, "")
-        if read.get("success") is not True:
+        got = read.get("message") if read.get("success") is True else None
+        if not isinstance(got, dict):
             return "unknown"  # A candidate that cannot be compared could be the one.
-        if _same_text(str((read.get("message") or {}).get("body") or ""), str(payload.get("body") or "")):
-            identical.append(_header_time(message.get("date")))
-    # The same text to the same person proves this send only when it is the one
+        if not _same_text(str(got.get("body") or ""), str(payload.get("body") or "")):
+            continue
+        their_id = str(got.get("message_id") or "").strip()
+        if gmail_actions._APP_MESSAGE_ID.fullmatch(their_id) and their_id.lower() != own_id.lower():
+            continue  # Another action's identical email, never this one's.
+        if (_address_set([str(got.get("to") or "")]) != want_to
+                or _address_set([str(got.get("cc") or "")]) != want_cc):
+            continue  # Went to other people than the card showed.
+        identical.append(_header_time(got.get("date") or message.get("date")))
+    # The same text to the same people proves this send only when it is the one
     # such message and dated after the claim: an identical earlier mail (the
-    # owner's, or another action's) must never be taken for this one.
+    # owner's, or another action's) must never be taken for this one. A
+    # same-subject candidate that is not identical still leaves it unknown.
     if (len(identical) == 1 and not truncated and identical[0] is not None
             and identical[0] >= claimed - CLAIM_SKEW):
         return "sent"
