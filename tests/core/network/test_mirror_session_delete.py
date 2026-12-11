@@ -5,7 +5,6 @@ import pytest
 
 from app.db import database
 from app.db import network as store
-from app.db import session_events as events_db
 from app.db import sessions
 from app.db.async_database import run_sync
 from app.db.base import get_db
@@ -113,27 +112,6 @@ def test_an_owners_snapshot_tombstone_clears_the_mirrored_transcript(workers):
     assert _held(b, "gone") == {"session_events": 0, "session_event_counters": 1, "turns": 0,
                                 "event_records": 0}
     assert _held(b, "kept") == kept
-
-
-def test_a_tombstone_clears_events_of_a_chat_whose_row_never_arrived(workers):
-    """Events can reach a worker ahead of their chat's row; the tombstone removes them too."""
-    a, b = workers("a"), workers("b")
-    with a.active():
-        engine.create_network("Home")
-    join(a, b)
-    _new_session(a, "kept", "Kept")
-    converge([a, b])
-    with b.active():
-        b.sql("INSERT INTO session_events (id, session_id, seq, event_type, payload) "
-              "VALUES ('ev-1', 'early', 1, 'message.user', '{\"content\": \"a draft\"}')")
-        b.sql("INSERT INTO session_event_counters (session_id, next_seq) VALUES ('early', 1)")
-        assert database.get_session("early") is None
-        with get_db() as conn:
-            engine.materialize(conn.cursor(), policy.collection("sessions"), "early", None)
-        assert sessions.chat_was_deleted("early")
-        assert events_db.get_events("kept", 0)
-    assert _held(b, "early")["session_events"] == 0
-    assert _held(b, "kept")["session_events"] == 2
 
 
 def _moved_to(worker, session_id, owner):
@@ -317,7 +295,8 @@ async def test_a_mirror_delete_whose_tombstone_arrived_first_succeeds(workers, m
                                 "event_records": 0}
 
 
-def test_a_tombstone_through_sync_clears_events_whose_row_never_arrived(workers):
+def test_a_tombstone_keeps_events_whose_row_never_arrived(workers):
+    """No row here: nothing proves who owns the chat, so it is applied as before this fix."""
     a, b = workers("a"), workers("b")
     with a.active():
         engine.create_network("Home")
@@ -334,8 +313,67 @@ def test_a_tombstone_through_sync_clears_events_whose_row_never_arrived(workers)
     converge([a, b])
     with b.active():
         assert sessions.chat_was_deleted("early")
-    assert _held(b, "early")["session_events"] == 0
-    assert _held(b, "early")["event_records"] == 0
+    assert _held(b, "early")["session_events"] == 2
+    assert _held(b, "early")["event_records"] == 2
+
+
+def _forged_page(publisher, session_id, origin):
+    """A sessions snapshot page ``publisher`` signs, carrying a winning tombstone
+    whose origin field names ``origin``: only the publisher is authenticated."""
+    with publisher.active():
+        with get_db() as conn:
+            cursor = conn.cursor()
+            clock = int(store.get_record(cursor, "sessions", session_id)["clock"]) + 100
+            store.put_record(cursor, "sessions", session_id, clock=clock, origin_device_id=origin.device_id,
+                             content_hash="", deleted=True)
+        publisher.sql("DELETE FROM sessions WHERE id = ?", (session_id,))
+        return engine.snapshot_chunk("sessions", 0)
+
+
+@pytest.mark.parametrize("receiver", ["owner", "mirror"])
+def test_a_page_from_a_non_owner_naming_the_owner_keeps_the_transcript(workers, receiver):
+    a, b, c = workers("a"), workers("b"), workers("c")
+    with a.active():
+        engine.create_network("Home")
+    join(a, b)
+    join(a, c)
+    _new_session(b, "mine", "Mine")  # B owns it
+    converge([a, b, c])
+    target = b if receiver == "owner" else a
+    target.sql("INSERT INTO turns (id, session_id, state, source, prompt) "
+               "VALUES ('turn-mine', 'mine', 'completed', 'user', 'a private prompt')")
+    before = _held(target, "mine")
+    assert before["session_events"] == 2 and before["event_records"] == 2 and before["turns"] == 1, before
+
+    chunk = _forged_page(c, "mine", b)
+    with target.active():
+        engine.apply_snapshot_chunk(chunk)
+    assert database_row(target, "mine") is None  # the tombstone applies, as before this fix
+    assert _held(target, "mine") == before
+
+
+def test_a_second_tombstone_from_a_former_owner_keeps_the_transcript(workers):
+    """The first removes the new owner's row (as before this fix); the second finds no row."""
+    a, b = workers("a"), workers("b")
+    with a.active():
+        engine.create_network("Home")
+    join(a, b)
+    _new_session(a, "moved", "Moved")
+    converge([a, b])
+    _moved_to(b, "moved", b)
+    before = _held(b, "moved")
+    for _ in range(2):
+        with a.active():
+            with get_db() as conn:
+                cursor = conn.cursor()
+                known = store.get_record(cursor, "sessions", "moved")
+                if known["deleted"]:  # signable again: A holds a live version once more
+                    store.put_record(cursor, "sessions", "moved", clock=int(known["clock"]),
+                                     origin_device_id=a.device_id, content_hash="x", deleted=False)
+                assert engine.record(cursor, "sessions", "moved", None, ctx=engine.context()) is not None
+        exchange(a, b)
+        assert database_row(b, "moved") is None
+        assert _held(b, "moved") == before
 
 
 def test_a_tombstone_for_the_receipt_id_keeps_the_receipts(workers):

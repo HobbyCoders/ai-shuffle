@@ -755,11 +755,13 @@ def _billing_refresh_needed(cursor, coll, record_id, record):
 def materialize(
     cursor: Any, coll: policy.Collection, record_id: str,
     record: Optional[Mapping[str, Any]], *, origin_device_id: Optional[str] = None,
-    if_absent: bool = False,
+    if_absent: bool = False, signer: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:
     """Write (or delete) the domain row. Returns the row as re-read, or None.
 
     ``origin_device_id`` is the device that signed the record, when known.
+    ``signer``: whose signature this worker verified for a deletion (the
+    envelope's origin, or the snapshot page's publisher).
     ``if_absent``: the caller saw no row under lock (``_check_local``). A
     row inserted since is a local change no op carries yet, so the write
     then raises ``TransientApplyError`` (the op waits; its retry signs the
@@ -806,7 +808,8 @@ def materialize(
             from app.db.session_locks import lock_handoff_creation, lock_handoff_history
             lock_handoff_creation(cursor, [record_id])
             lock_handoff_history(cursor, record_id)
-            _delete_mirrored_session_runtime(cursor, record_id, origin_device_id)
+            if signer:
+                _delete_mirrored_session_runtime(cursor, record_id, signer)
         if coll.name == "connectors":
             # The local delete's own path: its journal data goes too (#1399).
             from app.db.connectors import delete_connector_row
@@ -1248,20 +1251,23 @@ _SESSION_CHILD_COLLECTIONS = frozenset({"session_tags", "session_runtime", "sess
                                         "pending_interactions"})
 
 
-def _delete_mirrored_session_runtime(cursor, session_id: str, signer: Optional[str]) -> None:
+def _delete_mirrored_session_runtime(cursor, session_id: str, signer: str) -> None:
     """Drop what this worker holds of a chat whose tombstone it applies.
 
     The local delete's table list (``sessions._SESSION_RUNTIME_TABLES``): none
     of it has a foreign key to ``sessions``, so the tombstone's DELETE cascades
     to none of it, and a mirror kept the deleted chat's transcript and turn
-    prompts. Also when the row never reached this worker but events did.
+    prompts.
 
-    Only for a tombstone its owner signed (or with no owner known here): one a
-    former owner signed after a hand-off still applies as it always did, but
-    leaves the transcript. ``runs`` and ``session_event_counters`` stay: they
-    hold no text, and deleting them would take R and C, which a tombstone's
-    apply never took. A late event is refused by the chat's tombstone record
-    (#1222), not by its counter.
+    Only when the row is here, its owner is another worker, and ``signer`` (the
+    envelope's verified signer, or a snapshot page's verified publisher, never
+    an item's origin field) is that owner. Every other tombstone applies as it
+    always did and leaves the runtime rows: a mirror that learns of the delete
+    through someone other than the owner, or before it has the row, keeps the
+    transcript rows as before this fix. ``runs`` and
+    ``session_event_counters`` stay: they hold no text, and deleting them
+    would take R and C, which a tombstone's apply never took. A late event is
+    refused by the chat's tombstone record (#1222), not by its counter.
 
     Lock order (app/db/session_locks.py): the caller holds N, X and H; then S
     (the lock the caller's DELETE takes anyway), the rows, and the DELETE.
@@ -1275,9 +1281,11 @@ def _delete_mirrored_session_runtime(cursor, session_id: str, signer: Optional[s
         return  # the reserved id of every deleted chat's receipt (turns rows), not a chat
     cursor.execute("SELECT owner_device_id FROM sessions WHERE id = %s FOR UPDATE", (session_id,))
     row = cursor.fetchone()
-    if row is not None and row["owner_device_id"] not in (None, signer):
-        logger.info("Chat %s deleted by %s, not its owner %s: its transcript stays",
-                    session_id, signer, row["owner_device_id"])
+    owner = row["owner_device_id"] if row is not None else None
+    ctx = cached_context()
+    if owner is None or owner != signer or ctx is None or owner == ctx.device_id:
+        if row is not None:
+            logger.info("Chat %s deleted through %s (owner %s): its transcript stays", session_id, signer, owner)
         return
     store.delete_mirrored_session_events(cursor, session_id)
     for table in _SESSION_RUNTIME_TABLES:
@@ -2202,7 +2210,8 @@ def _apply_in_order(cursor, ctx: NetworkContext, env: Envelope, member: Member, 
             # Absent when read under lock: a row inserted since is a newer
             # local change, which the scanner publishes over this tombstone.
             _keep_attachments_before_delete(cursor, ctx, coll, env.record_id, (env.clock, env.origin_device_id))
-            _materialize_op(cursor, coll, env.record_id, None, origin_device_id=env.origin_device_id)
+            _materialize_op(cursor, coll, env.record_id, None, origin_device_id=env.origin_device_id,
+                            signer=env.origin_device_id)
         store.put_record(cursor, env.collection, env.record_id, clock=env.clock, origin_device_id=env.origin_device_id,
                          content_hash="", deleted=True, order_seq=env.order_seq)
     else:
@@ -3957,7 +3966,8 @@ def apply_snapshot_chunk(chunk: Mapping[str, Any], *, ctx: NetworkContext | None
     coll = policy.collection(body["collection"])
     with nullcontext(_conn) if _conn is not None else get_db() as conn:
         applied, touched = apply_snapshot_items(conn.cursor(), coll, body["items"], ctx=ctx,
-                                                validated_membership=validated_membership)
+                                                validated_membership=validated_membership,
+                                                publisher=chunk["device_id"])
     if _touched is not None:
         _touched.extend(touched)
     if touched and _conn is None:
@@ -3973,9 +3983,11 @@ SNAPSHOT_SQL_BATCH = 500
 
 def apply_snapshot_items(cursor, coll: policy.Collection, items: Sequence[Mapping[str, Any]], *,
                          ctx: NetworkContext, validated_membership: bool = False,
-                         existed: Iterable[str] = ()
+                         existed: Iterable[str] = (), publisher: Optional[str] = None,
                          ) -> Tuple[int, List[Tuple[str, str, str]]]:
     """Apply one page of opened snapshot items in the caller's transaction.
+
+    ``publisher``: the device whose signature on the page was verified.
 
     The Lamport clock is observed once for the page, before any record lock
     (the order ``engine.record`` and ``_apply_chunk`` use), not once per item:
@@ -4084,7 +4096,7 @@ def apply_snapshot_items(cursor, coll: policy.Collection, items: Sequence[Mappin
                 _keep_attachments_before_delete(cursor, ctx, coll, item["record_id"],
                                                 (int(item["clock"]), item["origin_device_id"]))
                 _materialize_op(cursor, coll, item["record_id"], None, cached=known,
-                                origin_device_id=item["origin_device_id"])
+                                origin_device_id=item["origin_device_id"], signer=publisher)
             local_hash = ""
         else:
             prepared = _prepare_mirror(cursor, coll, item["record"], origin_device_id=item["origin_device_id"],
