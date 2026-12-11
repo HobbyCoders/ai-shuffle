@@ -11,7 +11,7 @@ from collections.abc import Callable
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.api import agent_notification
 from app.api.auth import require_admin
@@ -155,6 +155,12 @@ class ActionDecision(BaseModel):
     expected_hash: str = Field(..., min_length=64, max_length=64, pattern="^[0-9a-f]{64}$")
     edited_payload: dict[str, Any] | None = None
     request_id: str | None = Field(None, min_length=1, max_length=200)
+
+    @model_validator(mode="after")
+    def _resend_has_request_id(self) -> "ActionDecision":
+        if self.decision == "resend" and not (self.request_id or "").strip():
+            raise ValueError("resend needs a request_id, one per tap, so a retried tap never sends twice")
+        return self
 
 
 def _refused(exc: Exception) -> HTTPException:

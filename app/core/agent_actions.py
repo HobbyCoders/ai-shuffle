@@ -539,6 +539,17 @@ async def _edited(row: dict[str, Any], edited_payload: Any) -> dict[str, Any]:
         raise DecideRefused(str(exc), row) from exc
 
 
+def _resend_needs_request_id(decision: str, request_id: str | None) -> None:
+    """A send again needs the tap's own ``request_id``.
+
+    A resend that fails fast (an executor error probed "unknown") is
+    ``unsure`` again within moments, so a retried or doubled tap without the
+    same id would be a second send.
+    """
+    if decision == RESEND and not request_id:
+        raise DecideRefused("Send again needs a request_id, one per tap, so a retried tap never sends twice.")
+
+
 async def decide(
     action_id: str, decision: str, *, via: str, expected_hash: str,
     edited_payload: dict[str, Any] | None = None, by: str | None = None,
@@ -567,6 +578,7 @@ async def decide(
     if edited_payload is not None and decision != "approve":
         raise DecideRefused("Only an approval can carry an edit")
     request_id = str(request_id).strip()[:200] if request_id else None
+    _resend_needs_request_id(decision, request_id)
     edited = None
     if edited_payload is not None:
         current = await run_sync(store.get, action_id)
@@ -812,11 +824,15 @@ async def decide_anywhere(
     Forwarded calls always carry a ``request_id`` (one is made when the
     caller sent none), and a call that may have reached the home worker is
     sent once more with the same id: the home worker answers the repeat as
-    it answered the first, so nothing is decided or sent twice.
+    it answered the first, so nothing is decided or sent twice. A
+    :data:`RESEND` must bring the caller's own id (one per tap), checked
+    before one could be made here: an id made per call would let a
+    double tap through as two sends.
     """
     from app.core import owner_agent
     from app.core.owner_services import assistant_id
 
+    _resend_needs_request_id(decision, str(request_id).strip() if request_id else None)
     known = await _home()
     if known is None:
         await _owned(action_id, await run_sync(owner_agent.local_active))
@@ -856,7 +872,8 @@ async def handle_control(body: dict[str, Any], from_device: str) -> dict[str, An
     try:
         await _owned(action_id, agent)
         decided = await decide(
-            action_id, str(body.get("decision") or ""), via=str(body.get("via") or "app"),
+            # No default source: only "app" may resend, so a body without one is refused.
+            action_id, str(body.get("decision") or ""), via=str(body.get("via") or ""),
             expected_hash=str(body.get("expected_hash") or ""), edited_payload=body.get("edited_payload"),
             by=str(body.get("by") or from_device)[:200], request_id=body.get("request_id"),
         )

@@ -109,8 +109,11 @@ async def test_the_unsure_card_settles_or_sends_again(client: TestClient, mail: 
     assert client.get(URL, params={"state": "needs_owner"}).json()["actions"] == []
     waiting = await _prepared(client, key="turn-3:tool-1")
     refused = client.post(f"{URL}/{waiting['id']}/decide",
-                          json={"decision": "resend", "expected_hash": waiting["payload_hash"]})
+                          json={"decision": "resend", "expected_hash": waiting["payload_hash"], "request_id": "c-2"})
     assert refused.status_code == 409 and refused.json()["detail"]["code"] == "refused"
+    no_id = client.post(f"{URL}/{second['id']}/decide",
+                        json={"decision": "resend", "expected_hash": second["payload_hash"]})
+    assert no_id.status_code == 422 and "request_id" in no_id.text
 
 
 async def test_owner_only_and_same_origin(client: TestClient, mail: FakeMail) -> None:
