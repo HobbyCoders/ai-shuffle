@@ -2067,10 +2067,14 @@ async def _stream_to_websocket_turn(
         access = lane_tool_access(config, session_mode, owner_session=owner_coordinator,
                                   proactive=assistant_proactive, session_id=session_id)
         if agent_conversation:
+            from app.core.action_tools import CONVERSATION_NAMES
             from app.core.agent_settings import widen_access
 
             access = widen_access(access, config, agent_conversation=True,
                                   proactive=assistant_proactive)
+            # PrepareAction and DecideAction, on the same terms (#2261 phase 2).
+            access = widen_access(access, config, agent_conversation=True,
+                                  proactive=assistant_proactive, names=CONVERSATION_NAMES)
         return access
 
     # Only a work turn's lane reads the durable rows: that one goes off the

@@ -278,12 +278,114 @@ def _duty_row(row: dict[str, Any], duty: dict[str, Any] | None, cost: float,
     return "; ".join(parts) + "."
 
 
+#: Rows of each action section read per note; the headings count every one.
+#: Waiting rows are capped so hand-offs and recent decisions keep room too.
+_WAITING_ROWS = 6
+_HANDED_ROWS = 4
+_DECIDED_SHOWN = 3
+_VIA = {"app": "in the app", "typed": "typed here", "chat_app": "via chat app",
+        "rule": "by a standing rule"}
+
+
+def _action_head(row: dict[str, Any], titles: dict[str, str]) -> str:
+    """``#4821 mail.reply "summary" from "duty"``: every outside value quoted."""
+    source = titles.get(row.get("watch_id") or "")
+    origin = f" from {quoted(source, 50)}" if source else ""
+    # The kind passed agent_actions' a.b pattern: no spaces, quotes or breaks.
+    return f"- #{row['code']} {row['kind']} {quoted(row.get('summary'), 90)}{origin}"
+
+
+def _shown_posts(post_ids: list[str]) -> set[str]:
+    """Which of ``post_ids`` were delivered to the conversation. Blocking."""
+    if not post_ids:
+        return set()
+    from app.db.base import get_db
+
+    marks = ",".join(["%s"] * len(post_ids))
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute(f"SELECT id FROM agent_posts WHERE status='posted' AND id IN ({marks})",
+                  tuple(post_ids))
+        return {row["id"] for row in c.fetchall()}
+
+
+def _decided(agent_id: str, limit: int) -> list[dict[str, Any]]:
+    """The agent's last decided actions, newest decision first. Blocking."""
+    from app.db import agent_actions as actions
+    from app.db.base import get_db
+
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT * FROM agent_actions WHERE agent_id=%s AND decided_at IS NOT NULL "
+                  "ORDER BY decided_at DESC, id DESC LIMIT %s", (agent_id, limit))
+        return [actions.parse(row) for row in c.fetchall()]
+
+
+def _outcome(row: dict[str, Any]) -> str:
+    decision, status = row.get("decision"), row.get("status")
+    if decision == "approve":
+        if status == "done":
+            return "sent"
+        if status == "failed":
+            return "approved but failed: " + quoted(row.get("error"), 60)
+        if status == "unsure":
+            return "approved; can't tell whether it went"
+        return "approved, sending"
+    return {"skip": "skipped", "done": "marked done", "dismiss": "dismissed"}.get(decision or "", "decided")
+
+
+def action_sections(agent: dict[str, Any], titles: dict[str, str], tz: tzinfo,
+                    today: date) -> list[_Section]:
+    """The note's first three sections: waiting for approval, handed, decided recently.
+
+    Counts are exact (``total``) however many rows fit; together the first
+    two are ``owner_agent.waiting_count`` (waiting, handed or unsure).
+    Blocking.
+    """
+    from app.db import agent_actions as actions
+
+    waiting = actions.list_for_agent(agent["id"], statuses=(actions.WAITING,), limit=_WAITING_ROWS)
+    handed = actions.list_for_agent(agent["id"], statuses=(actions.HANDED, actions.UNSURE),
+                                    limit=_HANDED_ROWS)
+    shown = _shown_posts([row["post_id"] for row in waiting if row.get("post_id")])
+    waiting_rows = []
+    for row in waiting:
+        line = f"{_action_head(row, titles)}, since {_when(row.get('created_at'), tz, today) or 'earlier'}"
+        if row.get("original_payload") is not None:
+            line += ", edited"
+        if row.get("post_id") not in shown:
+            line += ", card not shown yet"
+        waiting_rows.append(line)
+    handed_rows = []
+    for row in handed:
+        what = ("can't tell whether it went (the owner should check)" if row["status"] == actions.UNSURE
+                else "only the owner can do this")
+        handed_rows.append(f"{_action_head(row, titles)}: {what}, since "
+                           f"{_when(row.get('created_at'), tz, today) or 'earlier'}")
+    decided_rows = [
+        f"{_action_head(row, titles)} {_outcome(row)} {_when(row.get('decided_at'), tz, today) or 'earlier'}"
+        f" {_VIA.get(row.get('decided_via') or '', '')}".rstrip()
+        for row in _decided(agent["id"], _DECIDED_SHOWN)
+    ]
+    def listed(n: int) -> str:
+        return f"- ...and {n} more; DecideAction list shows every one."
+
+    return [
+        _Section("Waiting for your approval", waiting_rows, "nothing", listed,
+                 total=actions.count(agent["id"], (actions.WAITING,))),
+        _Section("Handed to you", handed_rows, "nothing", listed,
+                 total=actions.count(agent["id"], (actions.HANDED, actions.UNSURE))),
+        _Section("Decided recently", decided_rows, "nothing", lambda n: f"- ...and {n} more."),
+    ]
+
+
 def _waiting_rows(agent: dict[str, Any], titles: dict[str, str], tz: tzinfo,
                   today: date) -> tuple[list[str], int]:
-    """What waits for the owner: posts held for quiet hours or not yet delivered.
+    """Posts that wait for the owner: held for quiet hours or not yet delivered.
 
-    Phase 2 adds approval cards here. Returns the rows read (at most 20 of
-    each kind) and the total count, which ``owner_agent.waiting_count`` gives.
+    Returns the rows read (at most 20 of each kind) and the total count,
+    which ``owner_agent.posts_waiting_count`` gives. Actions have their own
+    sections (:func:`action_sections`).
     """
     from app.core.owner_agent import posts_waiting_count
     from app.db import agent_posts as posts
@@ -334,10 +436,12 @@ def render(agent: dict[str, Any], now: datetime | None = None) -> str:
             f"{_when(e.get('admitted_at') or e.get('created_at'), tz, today) or 'earlier'}"
             for e in events if e["status"] in _IN_FLIGHT]
     sections = [
+        # What waits on the owner's decision comes first: it keeps its room.
+        *action_sections(agent, titles, tz, today),
         _Section("Duties and alerts", duty_rows, "none",
                  lambda n: f"- ...and {n} more; ListWatches lists every one."),
         # Only the first posts of each kind are read; the count is every one.
-        _Section("Waiting for the owner", waiting, "nothing", lambda n: f"- ...and {n} more.",
+        _Section("Posts held", waiting, "none", lambda n: f"- ...and {n} more.",
                  total=waiting_total),
         _Section("Runs in progress", runs, "none", lambda n: f"- ...and {n} more."),
     ]
