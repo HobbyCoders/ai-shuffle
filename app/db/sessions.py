@@ -2115,7 +2115,15 @@ def _delete_session_rows(session_id: str, matches: Optional[Callable[[dict], boo
         prune_consumed(cursor, session_id=session_id)
         # Unconsumed Stop authority is not mutable runtime state: its owning
         # install must still attempt cleanup even after this chat disappears.
+        # A copy of another worker's chat (deleted here once its owner
+        # confirmed) drops its event versions with its events: the owner's
+        # tombstone that follows finds no events left to name them.
+        mirror = worker[0] is not None and row.get("owner_device_id") not in (None, worker[0])
         for table in _SESSION_RUNTIME_TABLES:
+            if mirror and table == "session_events":
+                from app.db import network as network_store
+                network_store.delete_mirrored_session_events(cursor, session_id)
+                continue
             # Table names are a module-level literal tuple, never user input.
             cursor.execute(
                 f"DELETE FROM {table} WHERE session_id = %s", (session_id,)

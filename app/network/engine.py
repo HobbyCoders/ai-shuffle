@@ -1267,16 +1267,10 @@ def _delete_mirrored_session_runtime(cursor, session_id: str) -> None:
     tombstone record stays and refuses a late event (#1222).
     """
     from app.db.sessions import _SESSION_RUNTIME_TABLES
-    events = policy.collection("session_events")
     cursor.execute("DELETE FROM session_event_counters WHERE session_id = %s", (session_id,))
     cursor.execute("SELECT id FROM sessions WHERE id = %s FOR UPDATE", (session_id,))
     cursor.fetchall()
-    cursor.execute("DELETE FROM session_events WHERE session_id = %s RETURNING seq", (session_id,))
-    ids = [events.record_id({"session_id": session_id, "seq": row["seq"]}) for row in cursor.fetchall()]
-    for start in range(0, len(ids), SNAPSHOT_SQL_BATCH):
-        part = ids[start:start + SNAPSHOT_SQL_BATCH]
-        cursor.execute("DELETE FROM sync_records WHERE collection = %s AND record_id IN ("
-                       + ", ".join(["%s"] * len(part)) + ")", (events.name, *part))
+    store.delete_mirrored_session_events(cursor, session_id)
     for table in _SESSION_RUNTIME_TABLES:
         if table not in ("runs", "session_event_counters", "session_events"):
             # Table names are a module-level literal tuple, never user input.

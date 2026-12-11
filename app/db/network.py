@@ -1555,6 +1555,29 @@ def owed_session_tombstones(cursor, session_ids: Optional[List[str]] = None, *, 
     return [row["session_id"] for row in cursor.fetchall()]
 
 
+_EVENT_RECORD_BATCH = 500
+
+
+def delete_mirrored_session_events(cursor, session_id: str) -> int:
+    """Delete a mirrored chat's events and their sync records together.
+
+    For a copy of another worker's chat only: once its events are gone no one
+    can name their versions again, so they go in the same transaction. The
+    owner keeps its own for the 30-day prune. The caller holds the chat's C
+    (app/db/session_locks.py). Publishes nothing.
+    """
+    from app.network import policy
+
+    events = policy.collection("session_events")
+    cursor.execute("DELETE FROM session_events WHERE session_id = %s RETURNING seq", (session_id,))
+    ids = [events.record_id({"session_id": session_id, "seq": row["seq"]}) for row in cursor.fetchall()]
+    for start in range(0, len(ids), _EVENT_RECORD_BATCH):
+        part = ids[start:start + _EVENT_RECORD_BATCH]
+        cursor.execute("DELETE FROM sync_records WHERE collection = %s AND record_id IN ("
+                       + ", ".join(["%s"] * len(part)) + ")", (events.name, *part))
+    return len(ids)
+
+
 def forget_session_deletion(cursor, session_id: str) -> None:
     cursor.execute("DELETE FROM network_session_deletions WHERE session_id = %s", (session_id,))
 

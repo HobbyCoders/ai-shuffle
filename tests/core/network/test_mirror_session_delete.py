@@ -155,3 +155,36 @@ def test_a_former_owners_tombstone_keeps_the_new_owners_chat(workers, path):
     assert not record["deleted"], record
     with b.active():
         assert not sessions.chat_was_deleted("moved")
+
+
+def test_a_chat_deleted_from_the_mirror_leaves_no_event_records(workers):
+    """The mirror's UI asks the owner, then drops its copy before the tombstone arrives."""
+    a, b = workers("a"), workers("b")
+    with a.active():
+        engine.create_network("Home")
+    join(a, b)
+    _new_session(a, "gone", "Gone")
+    _new_session(a, "kept", "Kept")
+    converge([a, b])
+    kept = _held(b, "kept")
+    assert _held(b, "gone")["event_records"] == 2 and kept["event_records"] == 2
+    own_ops = _own_ops(b)
+
+    with a.active():  # the owner confirms the forwarded delete
+        assert sessions.delete_session("gone")
+    with b.active():  # then the mirror drops its copy (app/api/sessions.py)
+        assert sessions.delete_session("gone")
+    assert _held(b, "gone") == {"session_events": 0, "session_event_counters": 0, "turns": 0,
+                                "event_records": 0}
+
+    with a.active():
+        engine.scan_all()
+    converge([a, b])  # the owner's tombstone, through sync acceptance
+    with b.active():
+        assert engine.scan_all() == 0
+        assert sessions.chat_was_deleted("gone")
+    assert _held(b, "gone")["event_records"] == 0
+    assert _held(b, "kept") == kept
+    assert _own_ops(b) == own_ops
+    # The owner keeps its own event versions for the 30-day prune.
+    assert _held(a, "gone")["event_records"] == 2
