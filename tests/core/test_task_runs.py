@@ -188,6 +188,54 @@ async def test_next_check_minutes_is_clamped(
     assert low <= delay <= high
 
 
+async def test_a_step_reported_without_a_progress_line_is_kept(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock,
+) -> None:
+    task = await create(chat)
+    await run_once(task, {"outcome": "nothing", "step": 2})
+    assert task_store.get(task["task_id"])["step"] == 2
+    assert card(task) is None  # Nothing visible changes.
+
+
+async def test_a_file_beyond_what_the_card_can_carry_is_refused_while_the_run_can_fix_it(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock,
+) -> None:
+    task = await create(chat)
+    scratch = work_scratch_dir(task["watch_id"])
+    scratch.mkdir(parents=True, exist_ok=True)
+    drafts = []
+    for n in range(5):
+        (scratch / f"draft-{n}.md").write_text(f"draft {n}\n")
+        drafts.append(str(scratch / f"draft-{n}.md"))
+    await run_once(task, {"outcome": "nothing", "progress": "Five drafts", "files": drafts})
+    assert len(card(task)["files"]) == 5
+    (scratch / "final.md").write_text("final\n")
+    watch = watch_of(task)
+    ev = await fire(watch, pending_event(watch))
+    run_turn(ev)
+    tool = outcome_tool(ev, watch)[duty_runs.OUTCOME_TOOL]
+    result = await tool.handler({"outcome": "nothing", "progress": "Done", "done": True,
+                                 "files": [str(scratch / "final.md")]})
+    assert result["is_error"] and "at most 5" in result["content"][0]["text"]
+    assert task_runs.outcome(ev["id"]) is None
+    # A file already on the card is not a new one.
+    result = await tool.handler({"outcome": "nothing", "progress": "Done", "done": True,
+                                 "files": [drafts[0]]})
+    assert not result.get("is_error"), result
+
+
+async def test_the_task_block_holds_its_byte_limit_with_multibyte_text() -> None:
+    task = {"title": "机" * 80, "goal": "目" * 4000, "steps": ["段" * 120] * 12, "step": 3,
+            "last_progress": "進" * 495, "progress_at": None,
+            "projects": [{"id": "p1", "name": "web"}]}
+    earlier = [{"created_at": "2026-12-11T10:00:00", "progress": "報" * 500}] * 5
+    block = duty_runs.task_data(task, earlier)
+    assert len(block.encode()) <= duty_runs.TASK_DATA_MAX_BYTES
+    data = json.loads(block)
+    assert data["title"] == "机" * 80 and len(data["steps"]) == 12
+    assert all(step["step"].startswith("段") for step in data["steps"])
+
+
 @pytest.mark.parametrize(("args", "message"), [
     ({"outcome": "nothing", "next_check_minutes": -1}, "whole number"),
     ({"outcome": "nothing", "done": True}, "go with a progress line"),
@@ -479,8 +527,28 @@ async def test_a_conversation_start_for_a_task_needs_a_message_the_owner_typed(
     result = await orch.make_handler(lambda: chat["id"])("start", {
         "title": "Desks table", "prompt": "Add a price column", "request_id": "task-start-peer",
         "project": "web", "task_id": task["task_id"]}, ToolCtx())
-    assert result.is_error and "PrepareAction" in result.text and "Nothing was started" in result.text
+    assert result.is_error and "Nothing was started" in result.text
+    assert "only be started by the task's own background run" in result.text
+    assert "PrepareAction" not in result.text  # It would be refused there too (below).
     assert handoff_rows(task) == [] and task_store.get(task["task_id"])["handoffs"] == 0
+
+
+async def test_the_conversation_cannot_prepare_a_session_start_card(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
+) -> None:
+    # Refused before any card exists: approved, it would be refused at the
+    # executor (no task run binds it to its task).
+    from app.core import action_tools
+
+    task = await handoff_task(chat)
+    owner_turn(chat)
+    [prepare] = [t for t in action_tools.tools(chat["id"]) if t.name == "PrepareAction"]
+    result = await prepare.handler({"kind": "session.start", "summary": "Start a chat in web",
+                                    "payload": {"project": "web", "prompt": "Add a price column"}})
+    assert result["is_error"]
+    assert result["content"][0]["text"] == task_handoff.CONVERSATION_REFUSAL
+    assert agent_actions.list_local("all")["actions"] == []
+    assert handoff_rows(task) == []
 
 
 async def test_a_handoff_over_the_tasks_budget_is_stopped(
@@ -502,6 +570,126 @@ async def test_a_handoff_over_the_tasks_budget_is_stopped(
     # No further hand-off is counted once the budget is spent.
     with pytest.raises(ValueError, match="budget is spent"):
         task_store.claim_handoff(task["task_id"], projects["web"]["id"])
+
+
+def live_cost(session_id: str, turn: dict[str, Any], cost: float) -> None:
+    """A running turn's per-call cost, recorded as the runtime records it (not booked)."""
+    from app.db.session_events import append_events
+
+    append_events(session_id, [{"type": "turn.usage", "turn_id": turn["id"],
+                                "payload": {"usage": {"model_call_index": 0, "cost_usd": cost}}}])
+
+
+async def started_handoffs(task: dict[str, Any], count: int = 1) -> list[dict[str, Any]]:
+    for n in range(count):
+        await approve(await propose(task, key=f"run-{n}:tool"))
+    await agent_actions.run_once()
+    rows = handoff_rows(task)
+    assert len(rows) == count
+    return rows
+
+
+def owner_message(session_id: str, text: str = "Also add a chart") -> dict[str, Any]:
+    """A message the owner typed into the hand-off chat, queued."""
+    return turns.enqueue_turn(session_id, "user", prompt=text, person_entered=True,
+                              profile_id=database.get_session(session_id)["profile_id"])
+
+
+def finish(session_id: str, turn: dict[str, Any], text: str, cost: float) -> dict[str, Any]:
+    from app.db.session_events import append_events
+
+    append_events(session_id, [{"type": "message.assistant", "turn_id": turn["id"],
+                                "payload": {"content": text}}])
+    book(session_id, turn, cost)
+    end(turn)
+    return turns.get_turn(turn["id"])
+
+
+async def test_two_running_handoffs_are_stopped_together_at_the_tasks_shared_budget(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
+    stops: AsyncMock,
+) -> None:
+    task = await handoff_task(chat, handoff_budget_usd=1)
+    rows = await started_handoffs(task, 2)
+    for row in rows:  # $0.60 each, not booked yet: under $1 alone, $1.20 together.
+        live_cost(row["session_id"], turns.start_turn(row["start_turn_id"]), 0.6)
+    await task_handoff.enforce_budgets()
+    assert sorted(c.args[0] for c in stops.await_args_list) == sorted(r["session_id"] for r in rows)
+    assert all(row["stopped_at"] for row in handoff_rows(task))
+
+
+async def test_work_the_owner_does_in_the_chat_after_its_report_is_not_the_tasks(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
+    stops: AsyncMock,
+) -> None:
+    task = await handoff_task(chat, handoff_budget_usd=1)
+    [row] = await started_handoffs(task)
+    sid = row["session_id"]
+    settled = finish(sid, turns.start_turn(row["start_turn_id"]), "Added the price column.", 0.25)
+    await orch.report_settled_start(sid, settled, "completed")
+    reported = task_store.get(task["task_id"])
+    assert reported["handoff_cost_usd"] == pytest.approx(0.25)
+    # The owner then works in that chat himself: $0.80 booked, $0.30 more live.
+    mine = turns.start_turn(owner_message(sid)["id"])
+    book(sid, mine, 0.8)
+    live_cost(sid, mine, 0.3)
+    await task_handoff.enforce_budgets()
+    stops.assert_not_awaited()
+    end(mine)
+    await orch.report_settled_start(sid, turns.get_turn(mine["id"]), "completed")
+    stored = task_store.get(task["task_id"])
+    assert stored["handoff_cost_usd"] == pytest.approx(0.25)
+    assert stored["progress"] == reported["progress"]
+    task_store.claim_handoff(task["task_id"], projects["web"]["id"])  # Budget left: counted.
+
+
+async def test_a_stop_that_did_not_take_is_not_shown_and_is_tried_again(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
+    stops: AsyncMock,
+) -> None:
+    task = await handoff_task(chat, handoff_budget_usd=1)
+    [row] = await started_handoffs(task)
+    book(row["session_id"], turns.start_turn(row["start_turn_id"]), 1.2)
+    stops.side_effect = RuntimeError("the runner is gone")
+    await task_handoff.enforce_budgets()
+    assert task_runs.handoff(row["session_id"])["stopped_at"] is None
+    assert "Stopped the" not in (task_store.get(task["task_id"])["progress"] or "")
+    stops.side_effect = None
+    await task_handoff.enforce_budgets()
+    assert stops.await_count == 2
+    assert task_runs.handoff(row["session_id"])["stopped_at"] is not None
+    assert "reached the task's $1.00 budget" in task_store.get(task["task_id"])["progress"]
+
+
+async def test_a_message_queued_during_a_handoff_does_not_hold_back_its_report(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
+) -> None:
+    task = await handoff_task(chat)
+    [row] = await started_handoffs(task)
+    sid = row["session_id"]
+    turn = turns.start_turn(row["start_turn_id"])
+    owner_message(sid)  # Queued while the hand-off runs.
+    settled = finish(sid, turn, "Added the price column; tests pass.", 0.25)
+    await turn_scheduler._on_turn_settled_impl(sid, settled["id"], "completed")
+    stored = task_store.get(task["task_id"])
+    assert "Added the price column; tests pass." in stored["progress"]
+    assert stored["handoff_cost_usd"] == pytest.approx(0.25)
+    assert next_at(task) - datetime.now(UTC) <= timedelta(minutes=16)
+    assert task_runs.handoff(sid)["reported_turn_id"] == settled["id"]
+
+
+async def test_a_queued_continuation_of_the_handoff_is_waited_for(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
+) -> None:
+    task = await handoff_task(chat)
+    [row] = await started_handoffs(task)
+    sid = row["session_id"]
+    settled = finish(sid, turns.start_turn(row["start_turn_id"]), "Half done.", 0.1)
+    more = turns.enqueue_turn(sid, "auto_continue", prompt="Continue",
+                              profile_id=database.get_session(sid)["profile_id"])
+    await task_handoff.report_before_queued(sid, settled, "completed", more)
+    assert task_runs.handoff(sid)["reported_turn_id"] is None
+    assert task_store.get(task["task_id"])["progress"] is None
 
 
 async def test_start_session_offers_task_id_only_in_the_agent_conversation(

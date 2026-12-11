@@ -208,6 +208,10 @@ async def prepare_in_conversation(session_id: str | None, args: Any) -> dict[str
     from app.core import agent_actions
 
     clean = _prepare_args(args)
+    if clean["kind"] == "session.start":  # Before any card exists (task_handoff).
+        from app.core.task_handoff import CONVERSATION_REFUSAL
+
+        raise ValueError(CONVERSATION_REFUSAL)
     ctx = await run_sync(_conversation_context, session_id)
     action = await agent_actions.prepare(
         ctx["agent_id"], clean["kind"], clean["payload"], summary=clean["summary"],

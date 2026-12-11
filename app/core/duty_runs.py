@@ -158,15 +158,33 @@ def task_data(task: dict[str, Any], earlier: list[dict[str, Any]] | None = None)
     def size() -> int:
         return len(values.encode(data).replace("<", "\\u003c").encode())
 
+    def shorten(holder: Any, key: Any) -> None:
+        # The longest whole-character prefix (and an ellipsis) that fits, found
+        # by halving: a character's encoded size varies (escapes, UTF-8).
+        if size() <= TASK_DATA_MAX_BYTES or not holder[key]:
+            return
+        text, low, high = str(holder[key]), 0, len(str(holder[key])) - 1
+        while low < high:
+            mid = (low + high + 1) // 2
+            holder[key] = text[:mid] + "…"
+            low, high = (mid, high) if size() <= TASK_DATA_MAX_BYTES else (low, mid - 1)
+        holder[key] = text[:low] + "…" if low else ""
+
     while size() > TASK_DATA_MAX_BYTES and data["earlier_progress"]:
         data["earlier_progress"].pop()
-    if size() > TASK_DATA_MAX_BYTES:
-        over = size() - TASK_DATA_MAX_BYTES
-        goal = str(data["goal"])
-        # Cut by bytes, never inside a character; the owner's full goal is
-        # also the duty's instruction above the data.
-        data["goal"] = goal.encode()[:max(0, len(goal.encode()) - over - 16)].decode(
-            errors="ignore") + "…"
+    # Then the goal (the owner's full goal is also the duty's instruction
+    # above the data), the last progress line, every step, the title.
+    shorten(data, "goal")
+    shorten(data, "last_progress")
+    steps = [str(s["step"]) for s in data["steps"]]
+    cap = max(map(len, steps), default=0)
+    while size() > TASK_DATA_MAX_BYTES and cap > 0:  # Every step cut to one length.
+        cap = cap * 3 // 4
+        for entry, text in zip(data["steps"], steps):
+            entry["step"] = text[:cap] + "…" if len(text) > cap else text
+    while size() > TASK_DATA_MAX_BYTES and data["steps"]:
+        data["steps"].pop()
+    shorten(data, "title")
     return values.encode(data).replace("<", "\\u003c")
 
 
@@ -368,7 +386,7 @@ def record(session_id: str | None, args: Any) -> str:
     if task_id is not None:
         fields = _task_fields(args)
         if fields.get("files"):
-            _check_files(marker["watch_id"], fields["files"])
+            _check_files(marker["watch_id"], fields["files"], task_id)
         from app.db import task_runs
 
         # Written first, beside the outcome row, even with no task fields:
@@ -397,22 +415,34 @@ def _stored_fields(row: dict[str, Any]) -> tuple[Any, ...]:
             bool(row.get("done")), list(row.get("files") or []))
 
 
-def _check_files(watch_id: str, paths: list[str]) -> None:
+def _check_files(watch_id: str, paths: list[str], task_id: str) -> None:
     """Refuse, while the run can still fix it, a file the card could not take.
 
-    The check ``agent_poster.attach_files`` makes again when the run settles
-    (inside the duty's scratch folder, no symlink, a regular file within the
-    upload limit)."""
+    The checks ``agent_poster.attach_files`` makes again when the run settles:
+    inside the duty's scratch folder, no symlink, a regular file within the
+    upload limit, and at most ``agent_posts.MAX_FILES`` distinct files on the
+    task's card counting those earlier runs attached (by content, as the
+    card counts them)."""
     from app.api.projects import MAX_UPLOAD_SIZE
-    from app.core.agent_poster import _scratch_file
+    from app.core import agent_poster
     from app.core.session_modes import work_scratch_dir
+    from app.db import agent_posts
 
     scratch = work_scratch_dir(watch_id)
+    hashes = set()
     for raw in paths:
         try:
-            _scratch_file(scratch, raw, MAX_UPLOAD_SIZE)
+            data, _name = agent_poster._scratch_file(scratch, raw, MAX_UPLOAD_SIZE)
         except ValueError as exc:
             raise ValueError(f"{raw}: {exc}") from None
+        hashes.add(hashlib.sha256(data).hexdigest())
+    post = agent_posts.get(agent_poster.progress_post_id(task_id)) or {}
+    attached = {entry.get("hash") for entry in post.get("files") or []}
+    if len(attached | hashes) > agent_posts.MAX_FILES:
+        raise ValueError(f"The task's card already carries {len(attached)} file"
+                         f"{'s' if len(attached) != 1 else ''} and can carry at most"
+                         f" {agent_posts.MAX_FILES}: pass at most"
+                         f" {max(0, agent_posts.MAX_FILES - len(attached))} new files, or none")
 
 
 def outcome_tools(session_id: str | None) -> list[Any]:
@@ -810,7 +840,8 @@ def _apply_task(duty: dict[str, Any], watch: dict[str, Any], event: dict[str, An
 
     In an order a retried settle can repeat: the progress line (the task row,
     then the one card, updated only when its text or done changed, so a run
-    that reports nothing new changes nothing visible), the files, the next
+    that reports nothing new changes nothing visible) or else a step alone
+    (the task row only), the files, the next
     run (only before ``applied_at``, so it never moves twice), then done,
     which ends the task and stops its duty in one transaction, and last
     ``applied_at``. A refusal of one part (the agent retired, a file removed
@@ -842,6 +873,9 @@ def _apply_task(duty: dict[str, Any], watch: dict[str, Any], event: dict[str, An
                 )
             except ValueError as exc:
                 logger.info("Task %s progress not posted: %s", task_id, exc)
+    elif out.get("step") is not None:
+        # A step alone is kept (the next run starts from it) and shows nothing.
+        task_runs.set_step(task_id, out["step"])
     if out.get("files") and agent_posts.get(post_id):
         try:
             agent_poster.attach_files(post_id, list(out["files"]))

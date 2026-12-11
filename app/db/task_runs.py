@@ -11,7 +11,8 @@ moves the next run twice.
 app writes it, in the transaction that creates the session and counts the
 hand-off (``task_handoff.bind``). Report routing finds a session's task here,
 never in anything the session or a model wrote. ``counted_usd`` is how much of
-the session's booked spend is already charged to the task's hand-off budget;
+the booked spend of the hand-off's own work (``task_handoff.own_turns``: not a
+later turn the owner started there) is already charged to the task's budget;
 ``reported_turn_id`` is the receipt of the last report delivered, so a report
 delivered twice is recorded once.
 """
@@ -146,24 +147,61 @@ def for_task(task_id: str) -> list[dict[str, Any]]:
 
 
 def open_handoffs() -> list[dict[str, Any]]:
-    """Hand-offs of open tasks not stopped at their budget, with the task's
-    budget and spend: what the budget check reads each pass."""
+    """Hand-offs of open tasks, by task: what the budget check reads each pass.
+
+    One already stopped at the budget stays listed, so a stop that did not
+    take is tried again while its turn still runs."""
     with get_db() as conn:
         c = conn.cursor()
         c.execute(
-            "SELECT h.*, t.handoff_budget_usd, t.handoff_cost_usd FROM task_handoffs h"
-            " JOIN agent_tasks t ON t.id=h.task_id WHERE t.status='open' AND h.stopped_at IS NULL"
-            " ORDER BY h.created_at, h.session_id")
+            "SELECT h.* FROM task_handoffs h JOIN agent_tasks t ON t.id=h.task_id"
+            " WHERE t.status='open' ORDER BY h.task_id, h.created_at, h.session_id")
         return [row_to_dict(row) for row in c.fetchall()]
 
 
-def booked_usd(session_id: str, conn: Any = None) -> float:
-    """What ``usage_log`` has booked for the session so far."""
+def booked_usd(session_id: str, turn_ids: list[str], conn: Any = None) -> dict[str, float]:
+    """What ``usage_log`` has booked for each of ``turn_ids`` (in the session).
+
+    A turn with nothing booked is absent. The turn is read from the row's
+    settlement key, as ``spending_limits.turn_spend`` reads it."""
+    from app.db.analytics import _TURN_ID_LEN
+
+    if not turn_ids:
+        return {}
+    turn = f"substr(settlement_key, length(session_id)+6, {_TURN_ID_LEN})"
     with (nullcontext(conn) if conn is not None else get_db()) as db:
         c = db.cursor()
-        c.execute("SELECT COALESCE(SUM(cost_usd),0) AS spent FROM usage_log WHERE session_id=%s",
-                  (session_id,))
-        return float(c.fetchone()["spent"] or 0)
+        c.execute(
+            f"SELECT {turn} AS turn_id, COALESCE(SUM(cost_usd),0) AS spent FROM usage_log"
+            f" WHERE session_id=%s AND settlement_key IS NOT NULL"
+            f" AND {turn} IN ({','.join(['%s'] * len(turn_ids))}) GROUP BY {turn}",
+            (session_id, *turn_ids))
+        return {row["turn_id"]: max(0.0, float(row["spent"] or 0)) for row in c.fetchall()}
+
+
+def set_step(task_id: str, step: int) -> bool:
+    """Store the step a run reached on an open task, without a progress line.
+
+    The task's own setter (``agent_tasks.record_progress``) takes a line; a
+    run may report a step alone. Locks the agent's row, then the task's, the
+    order the task store takes them. Clamped as ``record_progress`` clamps."""
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT agent_id FROM agent_tasks WHERE id=%s", (task_id,))
+        found = c.fetchone()
+        if not found:
+            return False
+        c.execute("SELECT id FROM owner_agents WHERE id=%s FOR UPDATE", (found["agent_id"],))
+        c.execute("SELECT status, steps FROM agent_tasks WHERE id=%s FOR UPDATE", (task_id,))
+        task = row_to_dict(c.fetchone())
+        if not task or task["status"] != "open":
+            return False
+        steps = task.get("steps")
+        if isinstance(steps, str):
+            steps = json.loads(steps)
+        c.execute("UPDATE agent_tasks SET step=%s,updated_at=NOW() WHERE id=%s",
+                  (min(max(step, 0), len(steps or [])), task_id))
+        return True
 
 
 def set_counted(conn: Any, session_id: str, counted: float, *, reported_turn_id: str | None = None,

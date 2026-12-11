@@ -609,6 +609,11 @@ async def _on_turn_settled_impl(session_id: str, turn_id: str, outcome: str) -> 
     await hold_queued_progress(session_id)
     front = await asyncio.to_thread(turns_db.pop_ready, session_id)
     if front is not None:
+        # A task's hand-off chat reports to its task before a queued turn
+        # that is not its own work starts (the report below waits for it).
+        from app.core.task_handoff import report_before_queued
+
+        await report_before_queued(session_id, settled, outcome, front)
         kick(session_id)
         return
 
