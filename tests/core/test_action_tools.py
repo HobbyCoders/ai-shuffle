@@ -11,6 +11,7 @@ provider is involved.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -271,7 +272,7 @@ async def test_the_exact_forms_decide_what_the_card_showed(
 
 
 @pytest.mark.parametrize("typed", ["approve {a} and {b}", "approve {a}, {b}", "send #{a},and #{b}",
-                                   "approve {a} {b}."])
+                                   "approve {a}, {b}."])
 async def test_a_list_of_codes_decides_exactly_the_listed_ones(
     chat: dict[str, Any], mail: FakeMail, typed: str,
 ) -> None:
@@ -287,6 +288,22 @@ async def test_a_list_of_codes_decides_exactly_the_listed_ones(
         error, value = await decide_here(chat, decision=decision, code=c["code"])
         assert error and EXACT in value
     assert (status(a), status(b), status(c)) == ("approved", "approved", "waiting")
+
+
+@pytest.mark.parametrize("typed", ["send {a} {b}", "approve {a} {b}.", "skip #{a} #{b}"])
+async def test_codes_with_only_a_space_between_them_decide_nothing(
+    chat: dict[str, Any], mail: FakeMail, typed: str,
+) -> None:
+    """Review round 2, S1: "send 4821 4822" may be one reference written in two
+    groups, so codes need a comma or "and" between them."""
+    a = await propose(chat)
+    b = await propose(chat, BOB, {**MAIL, "to": "bob@example.com"}, asked="and Bob")
+    owner_turn(chat, typed.format(a=a["code"], b=b["code"]))
+    decision = "skip" if typed.startswith("skip") else "approve"
+    for row in (a, b):
+        error, value = await decide_here(chat, decision=decision, code=row["code"])
+        assert error and value == action_tools.exact_form(row["code"])
+    assert (status(a), status(b)) == ("waiting", "waiting")
 
 
 async def test_the_verb_must_be_the_one_the_model_names(chat: dict[str, Any], mail: FakeMail) -> None:
@@ -376,6 +393,8 @@ async def test_gate_2_only_a_turn_the_owner_typed_in_the_app(
     ({"user_id": "paired:dev-ctl"}, False, False),  # A directly paired controller.
     ({"user_id": "paired:dev-own"}, True, True),  # The install owner's own phone.
     ({"user_id": "paired:dev-own", "forwarded_by_device": "dev_other"}, True, False),
+    # Another worker forwarded it: an agent there may have written it.
+    ({"user_id": "admin", "forwarded_by_device": "dev_other"}, True, False),
     ({"user_id": "admin", "api_user_id": "key-1"}, True, False),
     ({}, True, False),  # No sender recorded.
 ])
@@ -460,6 +479,30 @@ async def test_gate_4_a_message_that_resumed_a_parked_turn_counts_from_its_own_a
     error, value = await decide_here(chat, decision="approve", code=row["code"])
     assert not error, value
     assert status(row) == "approved"
+
+
+async def test_gate_2_a_forwarded_message_that_resumed_a_parked_turn_decides_nothing(
+    chat: dict[str, Any], mail: FakeMail,
+) -> None:
+    """Review round 2, S2: the parked row was the owner's own; the message that
+    resumed it was forwarded by another worker. That message's provenance
+    is what the gate judges."""
+    row = await propose(chat)
+    parked = owner_turn(chat, "watch the build for me")
+    assert turns.park_turn(parked["id"], ["task-build"])
+    queued = turns.enqueue_turn(chat["id"], "user", prompt=f"skip {row['code']}",
+                                profile_id=chat["profile_id"],
+                                payload={**OWNER, "forwarded_by_device": "dev_other"},
+                                person_entered=True)
+    resumed = turns.start_turn(queued["id"], can_resume=lambda previous, new: True)
+    assert resumed and resumed["id"] == parked["id"]
+    # The resumed row drops the mark (it describes deliveries, not this row);
+    # the message's own queued row keeps it, and that is what the gate reads.
+    assert "forwarded_by_device" not in resumed["payload"]
+    assert resumed["payload"]["accepted_input_id"] == queued["id"]
+    error, value = await decide_here(chat, decision="skip", code=row["code"])
+    assert error and "Only a message the owner typed" in value
+    assert status(row) == "waiting"
 
 
 async def test_gate_4_an_approval_needs_the_hash_its_card_showed(
@@ -657,10 +700,13 @@ async def test_a_runs_post_carries_its_actions_and_nothing_is_refused_once_it_pr
     entries = json.loads(entries) if isinstance(entries, str) else entries
     assert entries == [agent_actions.proposed_entry(row)]
     assert status(row) == "waiting" and mail.sent == []
-    # After the outcome, the run cannot prepare more.
-    error, value = _value(await outcome_tool(ev, watch)[duty_runs.PREPARE_TOOL].handler(
-        {"kind": KIND, "payload": {**MAIL, "body": "more"}, "summary": "More", "why": "x"}))
-    assert error and "already recorded" in value
+    # After the outcome, the run cannot prepare more, nor replace what it posted.
+    for extra in ({}, {"replaces_action_id": row["id"]}):
+        error, value = _value(await outcome_tool(ev, watch)[duty_runs.PREPARE_TOOL].handler(
+            {"kind": KIND, "payload": {**MAIL, "body": "more"}, "summary": "More", "why": "x",
+             **extra}))
+        assert error and "already recorded" in value
+    assert status(row) == "waiting" and len(store.for_event(ev["id"])) == 1
 
 
 async def test_a_failure_post_carries_the_runs_actions(
@@ -702,35 +748,82 @@ async def test_a_cancelled_run_cancels_its_undecided_actions(
         await agent_actions.decide(row["id"], "skip", via="app", expected_hash=row["payload_hash"])
 
 
-async def test_prepare_overlapping_a_nothing_outcome_leaves_no_action_without_a_card(
+def _held_executor(monkeypatch: MonkeyPatch) -> tuple[asyncio.Event, asyncio.Event]:
+    """The fake executor's prepare waits for ``release`` once it has ``started``."""
+    started, release = asyncio.Event(), asyncio.Event()
+    real = FakeMail.prepare
+
+    async def held(self: FakeMail, payload: dict[str, Any]) -> dict[str, Any]:
+        started.set()
+        await release.wait()
+        return await real(self, payload)
+
+    monkeypatch.setattr(FakeMail, "prepare", held)
+    return started, release
+
+
+async def _overlap(tools: dict[str, Any], prepare_args: dict[str, Any], outcome_args: dict[str, Any],
+                   started: asyncio.Event, release: asyncio.Event) -> tuple[Any, Any]:
+    """PrepareAction and DutyOutcome in one model step, the outcome called while
+    the executor prepares: it must wait for the prepare to store its row."""
+    prepared = asyncio.create_task(tools[duty_runs.PREPARE_TOOL].handler(prepare_args))
+    await started.wait()
+    outcome = asyncio.create_task(tools[duty_runs.OUTCOME_TOOL].handler(outcome_args))
+    await asyncio.sleep(0.05)
+    assert not outcome.done(), _value(outcome.result())
+    release.set()
+    return _value(await prepared), _value(await outcome)
+
+
+async def test_a_nothing_outcome_in_the_same_step_waits_for_the_prepare(
     owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, mail: FakeMail,
     monkeypatch: MonkeyPatch,
 ) -> None:
-    """PrepareAction and DutyOutcome("nothing") in one model step: the outcome
-    lands while the executor prepares, so no post will carry the card."""
+    """The prepare stores its row first, so "nothing" is refused (the run
+    prepared an action) and the card stays for the run's post."""
+    watch = await make_duty(chat)
+    ev = await fire(watch, pending_event(watch))
+    run_turn(ev)
+    started, release = _held_executor(monkeypatch)
+    (error, value), (o_error, o_value) = await _overlap(
+        outcome_tool(ev, watch), {"kind": KIND, "payload": MAIL, "summary": DANA, "why": "asked"},
+        {"outcome": "nothing"}, started, release)
+    assert not error, value
+    assert o_error and "prepared 1 action" in o_value
+    [row] = store.for_event(ev["id"])
+    assert row["status"] == "waiting" and watch_store.outcome(ev["id"]) is None
+
+
+async def test_a_replacement_beside_a_post_outcome_leaves_the_new_card_live(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, mail: FakeMail,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Review round 2, S4: PrepareAction replacing A with B and DutyOutcome(post)
+    in one step. B is stored before the outcome, so the post carries B
+    waiting, not A replaced beside B cancelled."""
     watch = await make_duty(chat)
     ev = await fire(watch, pending_event(watch))
     turn = run_turn(ev)
-    tools = outcome_tool(ev, watch)
-    recorded: list[Any] = []
-    real = FakeMail.prepare
-
-    async def overlapping(self: FakeMail, payload: dict[str, Any]) -> dict[str, Any]:
-        recorded.append(_value(await tools[duty_runs.OUTCOME_TOOL].handler({"outcome": "nothing"})))
-        return await real(self, payload)
-
-    monkeypatch.setattr(FakeMail, "prepare", overlapping)
-    error, value = _value(await tools[duty_runs.PREPARE_TOOL].handler(
-        {"kind": KIND, "payload": MAIL, "summary": DANA, "why": "asked"}))
-    assert recorded and recorded[0][0] is False, recorded
-    assert error and "already recorded" in value
-    [row] = store.for_event(ev["id"])
-    assert row["status"] == "cancelled"
+    a = await _run_prepares(watch, ev)
+    started, release = _held_executor(monkeypatch)
+    (error, value), (o_error, o_value) = await _overlap(
+        outcome_tool(ev, watch),
+        {"kind": KIND, "payload": {**MAIL, "body": "Hello Dana"}, "summary": DANA, "why": "asked",
+         "replaces_action_id": a["id"]},
+        {"outcome": "post", "text": "Drafted a reply to Dana."}, started, release)
+    assert not error, value
+    assert not o_error, o_value
+    b = store.get(value["action_id"])
+    assert (status(a), b["status"]) == ("replaced", "waiting")
     book(work_session_id(ev["id"]), turn, 0.01)
     end(turn)
     await settle_pass(watch, ev)
-    assert posts(agent_id()) == []
-    assert owner_agent.waiting_count(owner_agent.local_active()) == 0
+    [post] = posts(agent_id())
+    entries = post["proposed_actions"]
+    entries = json.loads(entries) if isinstance(entries, str) else entries
+    assert b["id"] in [e["action_id"] for e in entries]
+    assert status(b) == "waiting"
+    assert owner_agent.waiting_count(owner_agent.local_active()) == 1
 
 
 async def test_a_run_that_posts_nothing_cancels_what_it_prepared(
@@ -770,6 +863,31 @@ async def test_one_run_prepares_at_most_its_cap(
     error, value = await one(99)
     assert error and f"already prepared {action_tools.RUN_CAP} actions" in value
     assert len(store.for_event(ev["id"])) == action_tools.RUN_CAP
+
+
+async def test_replaced_cards_count_toward_the_run_cap(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, mail: FakeMail,
+) -> None:
+    """Review round 2, S3: the run's post carries every card it made, replaced
+    ones included, so one draft replaced over and over still hits the cap."""
+    watch = await make_duty(chat)
+    ev = await fire(watch, pending_event(watch))
+    run_turn(ev)
+    prepare = outcome_tool(ev, watch)[duty_runs.PREPARE_TOOL]
+    previous = None
+    for n in range(action_tools.RUN_CAP + 1):
+        args = {"kind": KIND, "payload": {**MAIL, "body": f"draft {n}"}, "summary": "Reply",
+                "why": "x"}
+        if previous:
+            args["replaces_action_id"] = previous
+        error, value = _value(await prepare.handler(args))
+        if n < action_tools.RUN_CAP:
+            assert not error, value
+            previous = value["action_id"]
+    assert error and f"already prepared {action_tools.RUN_CAP} actions" in value
+    rows = store.for_event(ev["id"])
+    assert len(rows) == action_tools.RUN_CAP
+    assert [r["status"] for r in rows].count("waiting") == 1
 
 
 async def test_the_agent_holds_at_most_its_cap_of_open_actions(chat: dict[str, Any], mail: FakeMail) -> None:

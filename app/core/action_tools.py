@@ -44,7 +44,7 @@ CONVERSATION_NAMES = (*PREPARE_NAMES, *DECIDE_NAMES)
 #: mail, an inlined file) decides nothing.
 MAX_DECIDING_PROMPT = 2000
 LIST_LIMIT = 50
-#: At most this many actions (replaced cards aside) per background run...
+#: At most this many actions (replaced cards included) per background run...
 RUN_CAP = 10
 #: ...and this many waiting or handed on the owner at once, per agent.
 OPEN_CAP = 50
@@ -53,12 +53,13 @@ _PREPARE_FIELDS = {"kind", "payload", "summary", "why", "replaces_action_id"}
 _DECIDE_FIELDS = {"decision", "code", "action_id"}
 
 # The only messages that decide by typing, matched against the WHOLE trimmed
-# message: a verb, one or more 4-digit codes (optional "#") separated by
-# spaces, commas or "and", and one optional final "." or "!". ASCII only, one
+# message: a verb, one or more 4-digit codes (optional "#") separated by a
+# comma or "and" (never a bare space: "send 4821 4822" may be one reference
+# written in two groups), and one optional final "." or "!". ASCII only, one
 # line. The Telegram approve-by-reply slice reads the same shape.
 _CODE_FORM = r"#?[0-9]{4}"
 _TYPED = re.compile(
-    rf"(approve|send|skip)[ \t]+({_CODE_FORM}(?:(?:[ \t]*,[ \t]*(?:and[ \t]+)?|[ \t]+and[ \t]+|[ \t]+)"
+    rf"(approve|send|skip)[ \t]+({_CODE_FORM}(?:(?:[ \t]*,[ \t]*(?:and[ \t]+)?|[ \t]+and[ \t]+)"
     rf"{_CODE_FORM})*)[.!]?",
     re.IGNORECASE | re.ASCII,
 )
@@ -113,8 +114,11 @@ def exact_form(code: str) -> str:
 _PREPARE_LOCKS: weakref.WeakKeyDictionary[Any, asyncio.Lock] = weakref.WeakKeyDictionary()
 
 
-def _prepare_lock() -> asyncio.Lock:
-    """One lock per event loop: a cap check and its insert are one step here."""
+def action_lock() -> asyncio.Lock:
+    """One lock per event loop: a cap check and its insert are one step here,
+    and a run's outcome (``duty_runs.record``) is recorded under it too, so an
+    outcome lands either before a prepare starts (which then writes nothing)
+    or after it stored its row (which the outcome's post then carries)."""
     loop = asyncio.get_running_loop()
     lock = _PREPARE_LOCKS.get(loop)
     if lock is None:
@@ -204,11 +208,10 @@ def _check_caps(agent_id: str, event_id: str | None) -> None:
     """Refuse one more action past :data:`RUN_CAP` or :data:`OPEN_CAP`. Blocking."""
     from app.db import agent_actions as store
 
-    if event_id is not None:
-        made = [row for row in store.for_event(event_id) if row["status"] != store.REPLACED]
-        if len(made) >= RUN_CAP:
-            raise ValueError(f"This run already prepared {RUN_CAP} actions, the most one run may;"
-                             " nothing more was prepared. Say what else you found in your outcome.")
+    # Replaced rows count too: the run's post carries every card it made.
+    if event_id is not None and len(store.for_event(event_id)) >= RUN_CAP:
+        raise ValueError(f"This run already prepared {RUN_CAP} actions, the most one run may;"
+                         " nothing more was prepared. Say what else you found in your outcome.")
     if store.count(agent_id, (store.WAITING, store.HANDED)) >= OPEN_CAP:
         raise ValueError(f"{OPEN_CAP} actions already wait on the owner, the most there may be;"
                          " nothing was prepared. Tell the owner, so they can decide some first.")
@@ -220,7 +223,7 @@ async def prepare_in_run(session_id: str | None, args: Any) -> dict[str, Any]:
     from app.db import watches as watch_store
 
     clean = _prepare_args(args)
-    async with _prepare_lock():
+    async with action_lock():
         run = await run_sync(_run_context, session_id)
         await run_sync(_check_caps, run["agent_id"], run["event_id"])
         action = await agent_actions.prepare(
@@ -229,12 +232,12 @@ async def prepare_in_run(session_id: str | None, args: Any) -> dict[str, Any]:
             watch_id=run["watch_id"], event_id=run["event_id"], run_session_id=session_id,
             replaces_id=clean["replaces_id"],
         )
-    # The outcome may have been recorded while this one was being prepared
-    # (both called in one model step): its post may never carry this card, so
-    # it is not left waiting on one.
-    if not action.get("already") and await run_sync(watch_store.outcome, run["event_id"]) is not None:
-        await run_sync(_cancel_rows, [action["id"]])
-        raise ValueError("This run's outcome is already recorded, so nothing was prepared; stop now.")
+        # The run's own outcome waits on this lock, so only a stop (the watch
+        # manager's, which takes no lock) can have landed meanwhile: that run
+        # posts nothing, and its card is not left waiting on a post.
+        if not action.get("already") and await run_sync(watch_store.outcome, run["event_id"]) is not None:
+            await run_sync(_cancel_rows, [action["id"]])
+            raise ValueError("This run's outcome is already recorded, so nothing was prepared; stop now.")
     return _prepared(action)
 
 
@@ -243,7 +246,7 @@ async def prepare_in_conversation(session_id: str | None, args: Any) -> dict[str
     from app.core import agent_actions
 
     clean = _prepare_args(args)
-    async with _prepare_lock():
+    async with action_lock():
         ctx = await run_sync(_conversation_context, session_id)
         await run_sync(_check_caps, ctx["agent_id"], None)
         action = await agent_actions.prepare(
@@ -325,15 +328,15 @@ def _install_owner(payload: dict[str, Any]) -> bool:
     ``paired:<id>``, which counts only when that device's account owns this
     install (``account_owner_admin``, re-derived live from the device row,
     as ``session_modes.composer_owner`` does). A turn another worker forwarded
-    names a device this worker cannot check, so it does not count.
+    never counts, whoever it names: an agent on that worker can write one, and
+    this worker cannot tell it from a person typing.
     """
-    if payload.get("api_user_id"):
+    if payload.get("api_user_id") or "forwarded_by_device" in payload:
         return False
     sender = payload.get("user_id")
     if sender == "admin":
         return True
-    if not isinstance(sender, str) or not sender.startswith("paired:") \
-            or payload.get("forwarded_by_device"):
+    if not isinstance(sender, str) or not sender.startswith("paired:"):
         return False
     from app.core.account_hub import check_paired_client
     from app.db.pairing import get_paired_client
@@ -358,6 +361,14 @@ def _owner_turn(session_id: str) -> dict[str, Any]:
     if not turns.person_entered(live) or "question_request_id" in payload \
             or "question_answer_human_input" in payload or not _install_owner(payload):
         raise Refused(_NOT_TYPED)
+    # A message that resumed a parked turn ran in that turn's row, whose
+    # payload no longer says how the message was delivered. Its own queued row
+    # (``accepted_input_id``) still does: a forwarded one decides nothing.
+    if payload.get("continued_turn"):
+        resumer_id = payload.get("accepted_input_id")
+        resumer = turns.get_turn(resumer_id) if isinstance(resumer_id, str) and resumer_id else None
+        if resumer is None or not _install_owner(_payload(resumer)):
+            raise Refused(_NOT_TYPED)
     return live
 
 

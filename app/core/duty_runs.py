@@ -242,8 +242,13 @@ def outcome_tools(session_id: str | None) -> list[Any]:
         },
     )
     async def report(args: Any) -> dict[str, Any]:
+        from app.core.action_tools import action_lock
+
         try:
-            return text(await run_sync(record, session_id, args))
+            # A PrepareAction in the same model step stores its row first or
+            # writes nothing; never a card the post leaves out.
+            async with action_lock():
+                return text(await run_sync(record, session_id, args))
         except ValueError as exc:
             return dict(text(str(exc)), is_error=True)
 
