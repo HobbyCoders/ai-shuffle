@@ -100,11 +100,12 @@ def _published_count() -> int:
     return json.loads(database.get_system_setting("agent_directory:dev_home"))[0]["waiting_count"]
 
 
-def _age_claim(action_id: str, seconds: int = 120) -> None:
+def _age_claim(action_id: str) -> None:
+    """Claimed longer ago than the recovery grace."""
     with get_db() as conn:
         conn.cursor().execute(
             "UPDATE agent_actions SET claimed_at=%s WHERE id=%s",
-            (datetime.now(timezone.utc) - timedelta(seconds=seconds), action_id),
+            (datetime.now(timezone.utc) - agent_actions.RECOVERY_GRACE - timedelta(seconds=30), action_id),
         )
 
 
@@ -282,6 +283,39 @@ async def test_an_edit_keeps_the_original_and_only_editable_fields_change(
     assert mail.sent[0][1] == edited  # The edited text, exactly as approved.
 
 
+async def test_already_means_the_same_decision_on_the_card_now_stored_with_no_new_edit(
+    agent: dict[str, Any], mail: FakeMail,
+) -> None:
+    action = await _prepare(agent)
+    await _approve(action, request_id="phone-1")
+    # An edit arriving after an unedited approval was never applied: not "already".
+    with pytest.raises(agent_actions.AlreadyDecided, match="Already approved at"):
+        await _approve(action, edited_payload={**MAIL, "body": "Changed"}, request_id="laptop-1")
+    # The first call's request id with another decision is not that call.
+    with pytest.raises(agent_actions.AlreadyDecided):
+        await agent_actions.decide(action["id"], "skip", via="app", expected_hash=action["payload_hash"],
+                                   request_id="phone-1")
+    with pytest.raises(agent_actions.AlreadyDecided):  # A hash that was never this card's.
+        await agent_actions.decide(action["id"], "approve", via="app", expected_hash="0" * 64)
+    assert store.get(action["id"])["payload"] == MAIL
+
+    other = await _prepare(agent, key="turn-2:tool-1")
+    edited = {**MAIL, "body": "Hello Dana"}
+    await _approve(other, edited_payload=edited, request_id="phone-2")
+    with pytest.raises(agent_actions.AlreadyDecided):  # A device still showing the text before the edit.
+        await _approve(other, request_id="laptop-2")
+    current = await agent_actions.decide(other["id"], "approve", via="app",
+                                         expected_hash=agent_actions.payload_hash(edited))
+    assert current["already"] is True
+
+
+async def test_an_edit_over_the_size_limit_is_a_refusal(agent: dict[str, Any], mail: FakeMail) -> None:
+    action = await _prepare(agent)
+    with pytest.raises(agent_actions.DecideRefused, match="too large"):
+        await _approve(action, edited_payload={**MAIL, "body": "x" * (agent_actions.MAX_PAYLOAD_BYTES + 1)})
+    assert store.get(action["id"])["status"] == "waiting"
+
+
 async def test_a_replacement_retires_the_old_card(agent: dict[str, Any], mail: FakeMail) -> None:
     old = await _prepare(agent)
     new = await _prepare(agent, key="turn-2:tool-1", replaces_id=old["id"],
@@ -441,6 +475,36 @@ async def test_an_error_during_the_call_is_probed_not_resent(
     assert store.get(action["id"])["status"] == status and len(mail.sent) == 1
 
 
+async def test_a_call_that_times_out_is_never_sent_again(
+    agent: dict[str, Any], mail: FakeMail, monkeypatch: MonkeyPatch,
+) -> None:
+    """The provider may still finish a request we stopped waiting for, so "absent" is not believed."""
+    import asyncio
+
+    # Recovery in another process never probes a call (or its probe) still running here.
+    assert agent_actions.RECOVERY_GRACE.total_seconds() > 2 * agent_actions.EXECUTE_TIMEOUT_SECONDS
+    action = await _prepare(agent)
+    await _approve(action)
+
+    async def hang(row: dict[str, Any], token: str) -> dict[str, Any]:
+        mail.sent.append((row["id"], row["payload"], token))
+        await asyncio.sleep(5)
+        return {}
+
+    monkeypatch.setattr(mail, "execute", hang)
+    monkeypatch.setattr(agent_actions, "EXECUTE_TIMEOUT_SECONDS", 0.05)
+    mail.probe_answer = "absent"
+    await agent_actions.run_once()
+    await agent_actions.run_once()
+    row = store.get(action["id"])
+    assert row["status"] == "unsure" and len(mail.sent) == 1 and mail.probes == 1
+    mail.probe_answer = "sent"
+    other = await _prepare(agent, key="turn-2:tool-1")
+    await _approve(other)
+    await agent_actions.run_once()
+    assert store.get(other["id"])["status"] == "done"  # A probe that finds it is still believed.
+
+
 async def test_not_running_here_leaves_it_approved_and_a_refusal_fails_it(
     agent: dict[str, Any], mail: FakeMail,
 ) -> None:
@@ -501,6 +565,29 @@ async def test_codes_avoid_open_recent_and_permission_codes(
     assert len(free) == 10000 - len({open_action["code"], recent["code"], "1234", "5678"})
 
 
+async def test_a_permission_code_avoids_open_and_recent_action_codes(
+    agent: dict[str, Any], mail: FakeMail, monkeypatch: MonkeyPatch,
+) -> None:
+    """The other direction: "yes 4821" and "send 4821" arrive in the same chat."""
+    from app.db import interactions
+
+    open_action = await _prepare(agent, key="open")
+    recent = await _prepare(agent, key="recent")
+    old = await _prepare(agent, key="old")
+    for row, days in ((recent, 10), (old, 31)):
+        with get_db() as conn:
+            conn.cursor().execute(
+                "UPDATE agent_actions SET status='done',updated_at=%s WHERE id=%s",
+                (datetime.now(timezone.utc) - timedelta(days=days), row["id"]),
+            )
+    request = interactions.create_interaction("chat-session", "permission", {"request_id": "r1"}, 900)
+    offered: list[list[str]] = []
+    monkeypatch.setattr(store.secrets, "choice", lambda free: offered.append(free) or free[0])
+    assert interactions.assign_chat_code(request["id"], "telegram-1:42") is not None
+    free = set(offered[0])
+    assert open_action["code"] not in free and recent["code"] not in free and old["code"] in free
+
+
 async def test_open_codes_are_unique(agent: dict[str, Any], mail: FakeMail) -> None:
     codes = [(await _prepare(agent, key=f"k{n}"))["code"] for n in range(30)]
     assert len(set(codes)) == 30
@@ -540,6 +627,33 @@ async def test_retire_cancels_approved_rows_before_they_run(agent: dict[str, Any
     assert await owner_agent.retire_here() == {"retired": True}
     assert store.get(action["id"])["status"] == "cancelled"
     assert await agent_actions.run_once() == 0 and mail.sent == []
+
+
+async def test_a_retire_during_the_executors_prepare_saves_nothing(
+    agent: dict[str, Any], mail: FakeMail, monkeypatch: MonkeyPatch,
+) -> None:
+    """A real executor's prepare makes network calls; the owner may retire the agent meanwhile."""
+    real = mail.prepare
+
+    async def retire_meanwhile(payload: dict[str, Any]) -> dict[str, Any]:
+        assert await owner_agent.retire_here() == {"retired": True}
+        return await real(payload)
+
+    monkeypatch.setattr(mail, "prepare", retire_meanwhile)
+    with pytest.raises(ValueError, match="does not exist"):
+        await _prepare(agent)
+    assert store.list_for_agent(agent["id"]) == []
+
+
+async def test_a_local_decide_is_only_for_the_agent_held_here(
+    agent: dict[str, Any], mail: FakeMail,
+) -> None:
+    action = await _prepare(agent)
+    assert await owner_agent.retire_here() == {"retired": True}
+    successor = await owner_agent.ensure()
+    assert successor["id"] != agent["id"]
+    with pytest.raises(agent_actions.NotFound):
+        await agent_actions.decide_anywhere(action["id"], "approve", expected_hash=action["payload_hash"])
 
 
 async def test_a_failed_retire_leaves_the_actions_and_the_agent_as_they_were(

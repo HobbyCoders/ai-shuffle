@@ -79,6 +79,18 @@ async def test_decide_requires_the_hash_and_refuses_unknown_ids(client: TestClie
     assert store.get(action["id"])["status"] == "waiting"
 
 
+async def test_an_edit_over_the_size_limit_is_refused_not_a_server_error(
+    client: TestClient, mail: FakeMail,
+) -> None:
+    action = await _prepared(client)
+    big = {**MAIL, "body": "x" * (agent_actions.MAX_PAYLOAD_BYTES + 1)}
+    refused = client.post(f"{URL}/{action['id']}/decide", json={
+        "decision": "approve", "expected_hash": action["payload_hash"], "edited_payload": big})
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["detail"]["code"] == "refused" and "too large" in refused.json()["detail"]["message"]
+    assert store.get(action["id"])["status"] == "waiting"
+
+
 async def test_owner_only_and_same_origin(client: TestClient, mail: FakeMail) -> None:
     action = await _prepared(client)
     database.create_api_user("connector-user", "Telegram connector", auth.hash_api_key("connector-key"))

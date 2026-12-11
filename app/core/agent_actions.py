@@ -52,11 +52,13 @@ NEVER_KINDS = frozenset({"money.pay", "money.refund", "money.move", "account.pas
 OWNER_PROVIDER = "owner"
 DECISIONS = ("approve", "skip", "done", "dismiss")
 VIAS = ("app", "typed", "chat_app")
-#: How long a claimed row may stay ``executing`` without a live call in this
-#: process before it is probed (a crash or restart left it).
-RECOVERY_GRACE = timedelta(seconds=30)
-#: Longest one executor call may take; past it the row is probed.
+#: Longest one executor call (and, separately, one probe) may take.
 EXECUTE_TIMEOUT_SECONDS = 120
+#: How long a claimed row may stay ``executing`` without a live call in this
+#: process before it is probed (a crash or restart left it). Longer than a
+#: call plus its probe, so a process starting while another still runs the
+#: call (an overlapping restart) never probes a send that is still in flight.
+RECOVERY_GRACE = timedelta(seconds=2 * EXECUTE_TIMEOUT_SECONDS + 60)
 #: A send the provider showed absent is sent again at most this often in all.
 MAX_ATTEMPTS = 2
 MAX_PAYLOAD_BYTES = 64 * 1024
@@ -430,19 +432,27 @@ def _status_refusal(row: dict[str, Any], decision: str) -> DecideRefused | None:
 
 def _apply(
     action_id: str, decision: str, via: str, expected_hash: str, by: str | None,
-    request_id: str | None, edited: dict[str, Any] | None,
+    request_id: str | None, edited: dict[str, Any] | None, has_edit: bool,
 ) -> tuple[dict[str, Any], bool]:
-    """The decision in one locked transaction; ``(row, already)``. Blocking."""
+    """The decision in one locked transaction; ``(row, already)``. Blocking.
+
+    On a decided row, ``already`` only for the same decision and either the
+    same ``request_id`` (a retried forwarded call, answered as the first time
+    even though an edit moved the hash) or no new edit and the row's current
+    hash. Anything else would be answered as if it had been applied when it
+    was not, so it is refused with when and from where it was decided.
+    """
     from app.db.base import get_db
 
     with get_db() as conn:
         row = store.lock(action_id, conn)
         if row is None:
             raise NotFound("That action does not exist.")
-        if request_id and row.get("decided_request_id") == request_id:
-            return row, True  # A retried forwarded call: answered as the first time.
         if row.get("decision"):
-            if row["decision"] == decision and edited is None:
+            if row["decision"] == decision and (
+                (request_id and row.get("decided_request_id") == request_id)
+                or (not has_edit and row["payload_hash"] == expected_hash)
+            ):
                 return row, True
             raise AlreadyDecided(already_sentence(row), row)
         refused = _status_refusal(row, decision)
@@ -469,7 +479,10 @@ async def _edited(row: dict[str, Any], edited_payload: Any) -> dict[str, Any]:
     if executor is None:
         raise DecideRefused(_refusal(row["kind"]), row)
     editable = frozenset(getattr(executor, "editable", ()) or ())
-    edited = _check_payload(edited_payload)
+    try:
+        edited = _check_payload(edited_payload)
+    except ValueError as exc:
+        raise DecideRefused(str(exc), row) from exc
     original = row["payload"] or {}
     changed = {key for key in set(edited) | set(original) if edited.get(key) != original.get(key)}
     if changed - editable:
@@ -503,6 +516,7 @@ async def decide(
         raise DecideRefused("Unknown decision source")
     if not isinstance(expected_hash, str) or not expected_hash.strip():
         raise DecideRefused("expected_hash is required: the hash of the card that was shown")
+    expected_hash = expected_hash.strip()
     if edited_payload is not None and decision != "approve":
         raise DecideRefused("Only an approval can carry an edit")
     request_id = str(request_id).strip()[:200] if request_id else None
@@ -511,12 +525,12 @@ async def decide(
         current = await run_sync(store.get, action_id)
         if current is None:
             raise NotFound("That action does not exist.")
-        if not (request_id and current.get("decided_request_id") == request_id) and not current.get("decision"):
+        if not current.get("decision"):  # A decided row is answered (or refused) by _apply.
             if current["payload_hash"] != expected_hash:
                 raise NeedsCard("This action changed since that card was shown; look at it again.", current)
             edited = await _edited(current, edited_payload)
-    row, already = await run_sync(_apply, action_id, decision, via, expected_hash.strip(), by,
-                                  request_id, edited)
+    row, already = await run_sync(_apply, action_id, decision, via, expected_hash, by,
+                                  request_id, edited, edited_payload is not None)
     if not already:
         logger.info("Action %s %s %s", action_id, _DONE_WORDS[decision], _VIA_WORDS.get(via, via))
         if row["status"] == store.APPROVED:
@@ -538,8 +552,13 @@ _IN_FLIGHT: set[str] = set()
 _NO_EXECUTOR_LOGGED: set[str] = set()
 
 
-async def _settle_interrupted(action: dict[str, Any], token: str, *, error: str | None = None) -> str:
-    """Probe a call that may have gone, and move its row on; the new status."""
+async def _settle_interrupted(action: dict[str, Any], token: str, *, error: str | None = None,
+                              resend: bool = True) -> str:
+    """Probe a call that may have gone, and move its row on; the new status.
+
+    ``resend`` False (a call that timed out, which the provider may still be
+    completing): "absent" is not believed yet, so the row becomes ``unsure``.
+    """
     executor = EXECUTORS.get((action["kind"], action["provider"]))
     answer = "unknown"
     if executor is not None:
@@ -549,9 +568,9 @@ async def _settle_interrupted(action: dict[str, Any], token: str, *, error: str 
             logger.warning("Probe failed for action %s", action["id"], exc_info=True)
     if answer == "sent":
         status, kwargs = store.DONE, {"result": {"recovered": "sent"}}
-    elif answer == "absent" and int(action.get("attempts") or 0) < MAX_ATTEMPTS:
+    elif answer == "absent" and resend and int(action.get("attempts") or 0) < MAX_ATTEMPTS:
         status, kwargs = store.APPROVED, {}
-    elif answer == "absent":
+    elif answer == "absent" and resend:
         status, kwargs = store.FAILED, {"error": error or "It did not go through after two tries."}
     else:
         status, kwargs = store.UNSURE, {"error": "Couldn't tell whether this went. Check your Sent folder."}
@@ -599,6 +618,12 @@ async def _execute(action: dict[str, Any]) -> bool:
             return True
         except asyncio.CancelledError:
             raise  # Left executing: the next process probes it.
+        except TimeoutError:
+            # The request may still complete at the provider after we stopped
+            # waiting, so an "absent" now proves nothing: sent -> done, else unsure.
+            logger.warning("Action %s timed out while executing; probing", action["id"])
+            await _settle_interrupted(claimed, token, resend=False)
+            return True
         except Exception as exc:  # noqa: BLE001 - may have gone: probe, never blindly resend
             logger.warning("Action %s failed while executing; probing", action["id"], exc_info=True)
             await _settle_interrupted(claimed, token, error=str(exc)[:500] or None)
@@ -724,6 +749,13 @@ async def list_actions(state: str = "open", ids: list[str] | None = None, limit:
     return {"agent_id": answer.get("agent_id"), "actions": actions, "remote": True}
 
 
+async def _owned(action_id: str, agent: dict[str, Any] | None) -> None:
+    """NotFound unless the action belongs to ``agent``, the one held here."""
+    row = await run_sync(store.get, action_id)
+    if agent is None or row is None or row["agent_id"] != agent["id"]:
+        raise NotFound("That action does not exist.")
+
+
 async def decide_anywhere(
     action_id: str, decision: str, *, expected_hash: str, edited_payload: dict[str, Any] | None = None,
     request_id: str | None = None, via: str = "app",
@@ -735,10 +767,12 @@ async def decide_anywhere(
     sent once more with the same id: the home worker answers the repeat as
     it answered the first, so nothing is decided or sent twice.
     """
+    from app.core import owner_agent
     from app.core.owner_services import assistant_id
 
     known = await _home()
     if known is None:
+        await _owned(action_id, await run_sync(owner_agent.local_active))
         return await decide(action_id, decision, via=via, expected_hash=expected_hash,
                             edited_payload=edited_payload, by=assistant_id(), request_id=request_id)
     answer = await _call_home(known, {
@@ -773,9 +807,7 @@ async def handle_control(body: dict[str, Any], from_device: str) -> dict[str, An
         return {"ok": True, **listed}
     action_id = str(body.get("action_id") or "")
     try:
-        row = await run_sync(store.get, action_id)
-        if row is None or row["agent_id"] != agent["id"]:
-            raise NotFound("That action does not exist.")
+        await _owned(action_id, agent)
         decided = await decide(
             action_id, str(body.get("decision") or ""), via=str(body.get("via") or "app"),
             expected_hash=str(body.get("expected_hash") or ""), edited_payload=body.get("edited_payload"),

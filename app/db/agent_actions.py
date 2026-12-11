@@ -61,7 +61,7 @@ RULE_ASK = "ask"
 RULE_ALWAYS = "always"
 RULE_NEVER = "never"
 
-#: A code is not drawn again for the agent within this long of its row's last change.
+#: A code is not drawn again within this long of its row's last change.
 CODE_COOLDOWN = timedelta(days=30)
 
 _COLUMNS = (
@@ -236,17 +236,27 @@ def _permission_codes(cursor: Any, now: int) -> set[str]:
     return taken
 
 
-def _draw_code(cursor: Any, agent_id: str) -> str:
-    """A four-digit code free among the agent's open and recent rows and every
-    connector chat's permission codes. The caller holds the code lock."""
+def codes_in_use(cursor: Any) -> set[str]:
+    """Action codes nothing else may take: every open row's, and any row's
+    changed within :data:`CODE_COOLDOWN`. The caller holds the connector code
+    lock (``interactions._CHAT_CODE_LOCK_KEY``).
+
+    Both directions use it: :func:`_draw_code` for a new action, and
+    ``interactions.assign_chat_code`` for a permission request, whose "yes
+    4821" arrives in the same chat as "send 4821".
+    """
     since = datetime.now(timezone.utc) - CODE_COOLDOWN
     cursor.execute(
-        f"SELECT code FROM agent_actions WHERE agent_id=%s AND (status IN ({_marks(OPEN)}) "
-        "OR updated_at > %s)",
-        (agent_id, *OPEN, since),
+        f"SELECT code FROM agent_actions WHERE status IN ({_marks(OPEN)}) OR updated_at > %s",
+        (*OPEN, since),
     )
-    taken = {row["code"] for row in rows_to_list(cursor.fetchall())}
-    taken |= _permission_codes(cursor, int(time.time()))
+    return {row["code"] for row in rows_to_list(cursor.fetchall())}
+
+
+def _draw_code(cursor: Any) -> str:
+    """A four-digit code free among open and recent actions and every
+    connector chat's permission codes. The caller holds the code lock."""
+    taken = codes_in_use(cursor) | _permission_codes(cursor, int(time.time()))
     free = [f"{n:04d}" for n in range(10000) if f"{n:04d}" not in taken]
     if not free:
         raise ValueError("The agent has too many actions waiting for a new one to get a code. "
@@ -269,19 +279,28 @@ def insert(row: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     inserted (the same ``(agent_id, idem_key)`` again keeps the first row) and,
     with ``replaces_id``, the old row set to ``replaced``. If the old row was
     decided meanwhile nothing is saved (``ReplacedGone``).
+
+    The agent's row is locked first and must still be live (ValueError
+    otherwise), the order ``owner_agents.retire`` takes: a retire during the
+    executor's ``prepare`` either commits first, and nothing is saved, or
+    waits for this insert and then cancels the new row.
     """
+    from app.db import owner_agents
     from app.db.interactions import _CHAT_CODE_LOCK_KEY
 
     action_id = row.get("id") or str(uuid.uuid4())
     with get_db() as conn:
         c = conn.cursor()
+        agent = owner_agents.lock(row["agent_id"], conn)
+        if not agent or agent.get("set_aside_at") or not agent.get("conversation_session_id"):
+            raise ValueError("Owner agent does not exist")
         c.execute("SELECT pg_advisory_xact_lock(%s)", (_CHAT_CODE_LOCK_KEY,))
         c.execute("SELECT * FROM agent_actions WHERE agent_id=%s AND idem_key=%s",
                   (row["agent_id"], row["idem_key"]))
         existing = parse(c.fetchone())
         if existing is not None:
             return existing, False
-        values = dict(row, id=action_id, code=_draw_code(c, row["agent_id"]))
+        values = dict(row, id=action_id, code=_draw_code(c))
         params = [json.dumps(values.get(key)) if key in _JSON_COLUMNS and values.get(key) is not None
                   else values.get(key) for key in _COLUMNS]
         now = datetime.now(timezone.utc)

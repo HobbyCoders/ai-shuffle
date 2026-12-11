@@ -63,8 +63,8 @@ def test_two_decisions_at_once_decide_once() -> None:
     row, _ = store.insert(_row(agent_id, "k"))
     digest = row["payload_hash"]
     results = _race(
-        lambda: agent_actions._apply(row["id"], "approve", "app", digest, "phone", "r-1", None),
-        lambda: agent_actions._apply(row["id"], "skip", "chat_app", digest, "chat", "r-2", None),
+        lambda: agent_actions._apply(row["id"], "approve", "app", digest, "phone", "r-1", None, False),
+        lambda: agent_actions._apply(row["id"], "skip", "chat_app", digest, "chat", "r-2", None, False),
     )
     winners = [result for result in results if isinstance(result, tuple)]
     losers = [result for result in results if isinstance(result, Exception)]
@@ -73,7 +73,8 @@ def test_two_decisions_at_once_decide_once() -> None:
     assert store.get(row["id"])["decision"] == winners[0][0]["decision"]
     # The same approval twice at once: one applies, the other is told it already did.
     other, _ = store.insert(_row(agent_id, "k2"))
-    twice = _race(*[lambda rid=rid: agent_actions._apply(other["id"], "approve", "app", digest, None, rid, None)
+    twice = _race(*[lambda rid=rid: agent_actions._apply(other["id"], "approve", "app", digest, None, rid,
+                                                         None, False)
                     for rid in ("a", "b")])
     assert sorted(already for _r, already in twice) == [False, True]
 
@@ -122,7 +123,8 @@ def test_a_crashed_claim_is_probed_once_and_never_sent_twice(monkeypatch: Monkey
     assert store.claim(row["id"], "dead-process")
     with get_db() as conn:
         conn.cursor().execute("UPDATE agent_actions SET claimed_at=%s WHERE id=%s",
-                              (datetime.now(timezone.utc) - timedelta(minutes=5), row["id"]))
+                              (datetime.now(timezone.utc) - agent_actions.RECOVERY_GRACE - timedelta(minutes=1),
+                               row["id"]))
     probe = Probe()
     monkeypatch.setattr(agent_actions, "EXECUTORS", {("mail.send", "fake_mail"): probe})
     monkeypatch.setattr(owner_agent, "local_active", lambda: {"id": agent_id})
@@ -152,6 +154,33 @@ def test_retire_cancels_actions_in_its_one_transaction(monkeypatch: MonkeyPatch)
     monkeypatch.setattr(store, "cancel_open_in", real)
     done = owner_agents.retire(agent_id, "retired")
     assert done["cancelled"] == 1 and store.get(row["id"])["status"] == "cancelled"
+
+
+def test_an_insert_racing_a_retire_never_leaves_a_waiting_row(monkeypatch: MonkeyPatch) -> None:
+    """The retire holds the agent row while it cancels; an insert then waits and is refused."""
+    import time
+
+    from app.db import agent_actions as store
+    from app.db import owner_agents
+
+    agent_id = _agent()
+    real = store.cancel_open_in
+
+    def slow(cursor: Any, aid: str) -> int:
+        cancelled = real(cursor, aid)
+        time.sleep(0.6)  # Still inside the retire's transaction.
+        return cancelled
+
+    monkeypatch.setattr(store, "cancel_open_in", slow)
+
+    def late_insert() -> Any:
+        time.sleep(0.2)
+        return store.insert(_row(agent_id, "during-retire"))
+
+    retired, inserted = _race(lambda: owner_agents.retire(agent_id, "retired"), late_insert)
+    assert retired["cancelled"] == 0
+    assert isinstance(inserted, ValueError) and "does not exist" in str(inserted)
+    assert store.list_for_agent(agent_id) == []
 
 
 def test_an_existing_database_gains_the_tables_on_upgrade() -> None:
