@@ -458,6 +458,9 @@ class _Reply(_Mail):
         recipient = facts.get("recipient")
         if not recipient:
             raise ValueError("Can't tell who to reply to: the original message's sender isn't one clear address.")
+        if str(recipient).lower() == sender.lower():  # Reply-To stays ignored: the sender is the recipient.
+            raise ValueError("That message is one this mailbox sent, so a reply would go to the owner; "
+                             "reply to the other party's message in the thread instead.")
         asked = [_bare(a) for a in _addresses(payload.get("to"), "To")]
         if asked and asked != [recipient.lower()]:
             raise ValueError(f"A reply goes only to the original message's sender, {recipient}. "

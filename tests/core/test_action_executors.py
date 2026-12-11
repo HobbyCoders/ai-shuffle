@@ -477,6 +477,13 @@ async def test_a_reply_whose_original_is_gone_fails_and_a_bad_sender_is_refused(
     assert row["status"] == "failed" and "no longer in the mailbox" in row["error"] and service.sent == []
 
 
+async def test_a_reply_to_the_owners_own_message_is_refused(agent: dict[str, Any], gmail: Any) -> None:
+    _conn, service = gmail
+    service.store["mine"] = inbox_message("mine", sender="Support <SUPPORT@example.com>")
+    with pytest.raises(ValueError, match="one this mailbox sent.*reply to the other party's message in the thread"):
+        await _prepare(agent, "mail.reply", {"message_id": "mine", "body": "Following up"})
+
+
 async def test_editing_a_reply_keeps_its_recipient_subject_and_thread(agent: dict[str, Any], gmail: Any) -> None:
     _conn, service = gmail
     service.store["m1"] = inbox_message("m1")
