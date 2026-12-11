@@ -114,7 +114,7 @@ CUT = "\n\n… The rest is in the app."
 # Approving by reply: what the chat is told (one sentence each).
 NO_ID_APPROVAL = ("Telegram didn't identify that message, so nothing was decided "
                   "(it couldn't be told from a repeat); send it again.")
-FORWARDED_APPROVAL = "A forwarded message can't decide anything; type the reply yourself, like send 4821."
+FORWARDED_APPROVAL = "A forwarded message can't decide anything; type the reply yourself."
 ATTACHMENT_APPROVAL = ("Nothing was decided, because a reply that decides has to be text on its own; "
                        "send it again without the attachment.")
 EDIT_REFUSAL = ("Nothing was decided, because changes can't be made by reply: tell the agent the change "
@@ -784,8 +784,8 @@ def action_text(agent_name: str, action: dict[str, Any]) -> str:
     if body:
         lines += [""] + body
     if handed:
-        lines += ["", f"The agent can't do this for you. Reply done {code} once you've done it, "
-                      f"or dismiss {code}."]
+        lines += ["", (f"The agent can't do this for you. Reply done {code} once you've done it, "
+                       f"or dismiss {code}.")]
     else:
         lines += ["", f"Reply send {code} to approve exactly this, or skip {code}."]
     return "\n".join(lines)
