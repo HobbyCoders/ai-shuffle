@@ -62,7 +62,12 @@ These shared services use the owner-only `/api/v1/owner` prefix:
   work still running, reaches the budget. A chat already running can go over the budget
   by what it spends between two passes. A message you send into a hand-off chat while its
   turn is running joins that turn, so it is the task's work: the task pays for it and it
-  is reported to the task.
+  is reported to the task. Ending a task (cancelled or done) does not stop a hand-off
+  chat's turn that is already running: it finishes, and the budget still stops it if it
+  goes over. After that, the chat does not go on with the task's work on its own; turns you
+  start yourself in that chat run as usual and are not charged to the task. A chat doing
+  work for a task cannot be moved to another worker until that work has finished or the
+  task has ended.
 - `DELETE /api/v1/owner/agent` retires the agent, from any worker (others pass it to the
   agent's own worker). The agent is set aside for good: its duties stop with the reason
   "The agent was retired" (alert watches made in the chat keep running), posts not yet

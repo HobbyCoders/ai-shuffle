@@ -147,7 +147,10 @@ def for_task(task_id: str) -> list[dict[str, Any]]:
 
 
 def open_handoffs() -> list[dict[str, Any]]:
-    """Hand-offs of open tasks, by task: what the budget check reads each pass.
+    """Hand-offs the budget check reads each pass, by task: those of open
+    tasks, and those of ended tasks whose chat still has a turn running (the
+    cap applies to a hand-off's work until it is over, whatever the task's
+    status; ``task_handoff`` sorts the hand-off's own turns from the owner's).
 
     One already stopped at the budget stays listed, so a stop that did not
     take is tried again while its turn still runs."""
@@ -155,7 +158,9 @@ def open_handoffs() -> list[dict[str, Any]]:
         c = conn.cursor()
         c.execute(
             "SELECT h.* FROM task_handoffs h JOIN agent_tasks t ON t.id=h.task_id"
-            " WHERE t.status='open' ORDER BY h.task_id, h.created_at, h.session_id")
+            " WHERE t.status='open' OR EXISTS (SELECT 1 FROM turns x WHERE x.session_id=h.session_id"
+            " AND x.state IN ('running','interrupting','draining'))"
+            " ORDER BY h.task_id, h.created_at, h.session_id")
         return [row_to_dict(row) for row in c.fetchall()]
 
 

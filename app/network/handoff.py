@@ -968,9 +968,11 @@ def _begin(sid, target, remote, note, wake_barrier, timing, plain: bool = False)
     control._require_owned(sid)
     # Every move and resume-here of a chat reaches its owner here, whichever
     # worker asked: the always-on agent's conversation never leaves its home.
-    from app.core import owner_agent
+    # A chat doing a task's work stays where its budget is metered.
+    from app.core import owner_agent, task_handoff
 
     owner_agent.refuse_move(sid)
+    task_handoff.refuse_move(sid)
     session = database.get_session(sid)
     project = project_resolver.resolve_project_v2(session)
     branch = project_resolver._effective_branch(session)
