@@ -565,14 +565,36 @@ async def test_a_replaced_action_points_at_the_new_code(
     old = await mirrored(agent)
     new = await prepare(agent, "turn-2:tool-1", payload={**MAIL, "body": "Hello Dana."},
                         replaces_id=old["id"])
-    await send(msg(f"send {old['code']}"))
-    assert bot.texts()[-1] == agent_chat.REPLACED.format(code=old["code"], new=new["code"])
+    await send(msg(f"send {old['code']}"))  # The new card has not reached this chat yet.
+    assert bot.texts()[-1] == agent_chat.REPLACED_UNPOSTED.format(code=old["code"])
     assert row(old)["status"] == "replaced" and row(new)["status"] == "waiting"
     await agent_chat.run_once()
     assert bot.texts()[-1].startswith(f"Agent · #{new['code']} ·") and "Hello Dana." in bot.texts()[-1]
+    await send(msg(f"send {old['code']}"))  # Shown now: its code is named.
+    assert bot.texts()[-1] == agent_chat.REPLACED.format(code=old["code"], new=new["code"])
     await send(msg(f"send {new['code']}"))
     await agent_actions.run_once()
     assert [sent[1]["body"] for sent in mail.sent] == ["Hello Dana."]
+
+
+@pytest.mark.parametrize("chain", [1, 2])
+async def test_a_replacement_already_decided_is_said_so_and_nothing_is_promised(
+    bot: FakeTelegram, agent: dict[str, Any], mail: FakeMail, chain: int,
+) -> None:
+    await link(bot)
+    old = await mirrored(agent)
+    newest = old
+    for step in range(chain):  # 2: replaced, and its replacement replaced again.
+        newest = await prepare(agent, f"turn-{step + 2}:tool-1", payload={**MAIL, "body": f"Version {step + 2}"},
+                               replaces_id=newest["id"])
+    # Skipped in the app before its card reached this chat.
+    await agent_actions.decide(newest["id"], "skip", via="app", expected_hash=newest["payload_hash"])
+    await send(msg(f"send {old['code']}"))
+    reply = bot.texts()[-1]
+    prefix = agent_chat.REPLACED_DECIDED.format(code=old["code"], new=newest["code"], already="")
+    assert reply.startswith(prefix) and re.fullmatch(r"Already skipped at .+ from the app\.", reply[len(prefix):])
+    assert row(old)["status"] == "replaced" and row(newest)["decided_via"] == "app"
+    assert mail.sent == []
 
 
 async def test_a_hand_off_is_information_with_done_or_dismiss(

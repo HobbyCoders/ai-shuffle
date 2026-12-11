@@ -133,6 +133,12 @@ REPLACED = ("Nothing was sent, because #{code} was replaced by a newer version, 
             "here first, then reply send {new}.")
 REPLACED_UNPOSTED = ("Nothing was sent, because #{code} was replaced by a newer version, which comes "
                      "here once it's posted.")
+REPLACED_DECIDED = ("Nothing was sent, because #{code} was replaced by a newer version, #{new}, which "
+                    "was already decided. {already}")
+REPLACED_ENDED = ("Nothing was sent, because #{code} was replaced by a newer version, #{new}, which is "
+                  "no longer waiting; see it in the app.")
+REPLACED_GIVEN_UP = ("Nothing was sent, because #{code} was replaced by a newer version, #{new}, which "
+                     "couldn't be shown in this chat; decide it in the app.")
 DECIDE_FAILED = "Couldn't record that just now, so nothing was decided; send it again in a moment."
 YES_NO_HINT = ("Nothing was approved: for #{code} reply send {code} or skip {code} "
                "(yes and no answer only permission questions).")
@@ -932,7 +938,7 @@ def _unshown_reply(link: dict[str, Any], row: dict[str, Any] | None, code: str) 
     if row is None:
         return NO_SUCH_CODE.format(code=code)
     if row["status"] == "replaced":
-        return _replaced_reply(row, code)
+        return _replaced_reply(link, row, code)
     if row.get("decision"):
         return agent_actions.already_sentence(row)
     if row["status"] not in store.SHOWN_STATUSES:
@@ -942,12 +948,30 @@ def _unshown_reply(link: dict[str, Any], row: dict[str, Any] | None, code: str) 
     return NOT_SHOWN.format(code=code)
 
 
-def _replaced_reply(row: dict[str, Any], code: str) -> str:
-    """Blocking. Names the newer code only once a chat may see and decide it."""
-    newer = store.latest_replacement(row["id"])
-    if newer is None or newer["status"] not in store.SHOWN_STATUSES or not store.post_posted(newer["post_id"]):
+def _replaced_reply(link: dict[str, Any], row: dict[str, Any], code: str) -> str:
+    """Blocking. Judged by the newest version in the chain of replacements.
+
+    Its code is named only once this chat was shown it; a newer version not
+    shown yet is promised only while it can still come; one already decided
+    or ended is said so, with nothing promised.
+    """
+    from app.core import agent_actions
+
+    newer = store.latest_replacement(row["id"])  # Follows the chain, bounded, never loops.
+    if newer is None:
         return REPLACED_UNPOSTED.format(code=code)
-    return REPLACED.format(code=code, new=newer["code"])
+    new = newer["code"]
+    if newer["status"] not in store.SHOWN_STATUSES:
+        if newer.get("decision"):
+            return REPLACED_DECIDED.format(code=code, new=new, already=agent_actions.already_sentence(newer))
+        return REPLACED_ENDED.format(code=code, new=new)
+    shown = store.shown_by_code(link["id"], new)
+    if (shown is not None and shown["action_id"] == newer["id"] and shown["payload_hash"] == newer["payload_hash"]
+            and store.post_posted(newer["post_id"])):
+        return REPLACED.format(code=code, new=new)
+    if store.action_given_up(link["id"], newer["id"], newer["payload_hash"]):
+        return REPLACED_GIVEN_UP.format(code=code, new=new)
+    return REPLACED_UNPOSTED.format(code=code)
 
 
 def _already_reply(action_id: str, fallback: str) -> str:
@@ -959,11 +983,11 @@ def _already_reply(action_id: str, fallback: str) -> str:
     return agent_actions.already_sentence(row) if row else fallback
 
 
-def _refused_reply(row: dict[str, Any] | None, code: str, sentence: str) -> str:
+def _refused_reply(link: dict[str, Any], row: dict[str, Any] | None, code: str, sentence: str) -> str:
     """Blocking (a replaced row reads its replacement)."""
     status = (row or {}).get("status")
     if status == "replaced":
-        return _replaced_reply(row, code)
+        return _replaced_reply(link, row, code)
     if status == "handed":
         return (f"#{code} is yours to do, so it can't be sent from here: reply done {code} once you've "
                 f"done it, or dismiss {code}.")
@@ -1013,14 +1037,14 @@ async def _approval_reply(link: dict[str, Any], agent: dict[str, Any], message: 
         _wake()  # The version waiting now is queued for this chat on the next pass.
         row = exc.action or found["action"]
         if row is not None and row["status"] == "replaced":
-            return await run_sync(_replaced_reply, row, code)
+            return await run_sync(_replaced_reply, link, row, code)
         return CHANGED.format(code=code)
     except agent_actions.AlreadyDecided as exc:
         return str(exc)
     except agent_actions.NotFound:
         return NO_SUCH_CODE.format(code=code)
     except agent_actions.DecideRefused as exc:
-        return await run_sync(_refused_reply, exc.action, code, str(exc))
+        return await run_sync(_refused_reply, link, exc.action, code, str(exc))
     except Exception:  # noqa: BLE001 - released, so the same reply can try again
         logger.warning("Agent chat could not record a decision", exc_info=True)
         await run_sync(store.release_message, message.connector_id, str(message.platform_chat_id),
