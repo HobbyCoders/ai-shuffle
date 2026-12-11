@@ -558,17 +558,33 @@ async def test_a_from_line_the_card_cant_show_is_refused(chat: dict[str, Any], g
     assert action_store.list_for_agent(owner_agents.get_for_owner()["id"]) == []
 
 
-@pytest.mark.parametrize(("written", "shown"), [
-    (f"Owner Name <{ACCOUNT}>", f"Owner Name <{ACCOUNT}>"),
-    (f'"Owner, Billing" <{ACCOUNT}>', f'"Owner, Billing" <{ACCOUNT}>'),
-    (f"=?utf-8?q?Caf=C3=A9_Team?= <{ACCOUNT}>", f"Café Team <{ACCOUNT}>"),
-], ids=["plain-name", "quoted-name", "encoded-word-name"])
-async def test_a_from_line_with_a_plain_name_prepares_and_binds_the_raw_value(
-    chat: dict[str, Any], gmail: Gmail, written: str, shown: str,
+@pytest.mark.parametrize("written", [
+    f"=?utf-8?q?Caf=C3=A9_Team?= <{ACCOUNT}>",                        # Used to be decoded for the card.
+    f"=?utf-16?q?=00B=00i=00l=00l=00i=00n=00g?= <{ACCOUNT}>",          # Decoders disagree on it.
+    f"=?utf-8?q?Caf=C3=A9?= =?utf-8?q?_Team?= <{ACCOUNT}>",            # Adjacent words: spacing differs.
+    f"=?utf-8?q?Billing_=3Cother=40example=2Ecom=3E?= <{ACCOUNT}>",     # Decodes to a second address.
+    f"=?utf-8?q?a<b?= <{ACCOUNT}>",                                     # A literal < inside the word.
+    f'"=?utf-8?q?Caf=C3=A9?=" <{ACCOUNT}>',                              # Some clients decode it in quotes.
+    f"Café Team <{ACCOUNT}>",                                      # A raw non-ASCII byte.
+], ids=["encoded-word", "utf16-q-word", "adjacent-words", "encoded-angle-address", "literal-angle",
+        "quoted-encoded-word", "non-ascii-byte"])
+async def test_a_from_line_with_anything_to_decode_is_refused(
+    chat: dict[str, Any], gmail: Gmail, written: str,
+) -> None:
+    gmail.draft("d1", raw=_edited_raw(f"From: {ACCOUNT}\n".encode(), f"From: {written}\n".encode()))
+    with pytest.raises(ValueError, match="From line has a form the card can't show; send it from Gmail"):
+        await _prepare(chat)
+    assert action_store.list_for_agent(owner_agents.get_for_owner()["id"]) == []
+
+
+@pytest.mark.parametrize("written", [f"Owner Name <{ACCOUNT}>", f'"Owner, Billing" <{ACCOUNT}>'],
+                         ids=["plain-name", "quoted-name"])
+async def test_a_from_line_with_a_plain_name_prepares_and_the_card_shows_the_bound_value(
+    chat: dict[str, Any], gmail: Gmail, written: str,
 ) -> None:
     gmail.draft("d1", raw=_edited_raw(f"From: {ACCOUNT}\n".encode(), f"From: {written}\n".encode()))
     action = await _prepare(chat)
-    assert action["payload"]["sender"] == written and action["card"]["from"] == shown
+    assert action["card"]["from"] == action["payload"]["sender"] == written  # Character for character.
 
 
 async def test_two_drafts_differing_only_in_the_written_from_have_different_digests(gmail: Gmail) -> None:

@@ -20,10 +20,12 @@ card shows all of it:
   decoded strictly; the RAW bytes hold no control byte but tab and line ends
   (checked before anything is parsed); only the headers in
   :data:`ALLOWED_HEADERS`, each once (any other is refused by name); From is
-  the bare signed-in address or a plain display name before it
-  (:func:`_from_line`), bound as written and shown with encoded words decoded;
-  no HTML version; and ``FULL_CONTENT`` must agree with ``RAW`` on
-  recipients, subject and body.
+  the bare signed-in address or a plain ASCII display name before it
+  (:func:`_from_line`), shown and bound exactly as written; no HTML version;
+  and ``FULL_CONTENT`` must agree with ``RAW`` on recipients, subject and
+  body. Nothing in From is decoded (an encoded word is refused): if your
+  Google display name has letters outside plain English letters, digits and
+  common punctuation, the agent cannot send drafts yet; send them from Gmail.
 * On approval, :meth:`GoogleSendExecutor.execute` reads the draft again with
   the same check and compares digests. A draft that changed in Gmail is not
   sent: the row fails with a sentence and the new version is prepared as a new
@@ -63,7 +65,6 @@ import re
 import unicodedata
 from email import policy as email_policy
 from email.errors import MessageError
-from email.header import decode_header, make_header
 from email.message import EmailMessage
 from email.parser import BytesParser
 from email.utils import parseaddr
@@ -121,8 +122,6 @@ _CONTROL_BYTES = re.compile(rb"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]|\r(?!\n)")
 _FROM_SENTENCE = "This draft's From line has a form the card can't show; send it from Gmail."
 _ATOMS = r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:[ \t]+[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*"
 _QUOTED = r'"[\t\x20\x21\x23-\x5b\x5d-\x7e]*"'  # One quoted string: no backslash, ASCII.
-_ENCODED = r"=\?[A-Za-z0-9._-]+\?[QqBb]\?[\x21-\x3e\x40-\x7e]*\?="
-_ENCODED_WORDS = rf"{_ENCODED}(?:[ \t]+{_ENCODED})*"
 
 
 def _plain(text: str) -> str:
@@ -135,29 +134,21 @@ def _plain(text: str) -> str:
 def _from_form(account: str) -> re.Pattern[str]:
     """The two From shapes the card can show: the bare address, or a plain name before ``<address>``."""
     address = rf"(?i:{re.escape(account)})"
-    return re.compile(rf"(?P<bare>{address})|(?P<name>{_ENCODED_WORDS}|{_QUOTED}|{_ATOMS})[ \t]*<{address}>")
+    return re.compile(rf"(?P<bare>{address})|(?P<name>{_QUOTED}|{_ATOMS})[ \t]*<{address}>")
 
 
 def _from_line(written: str, account: str) -> str:
     """The From value as written, unfolded, when it has a shape :func:`_from_form` allows.
 
-    No comment, group, second address, backslash or text after ``>``: the
-    digest binds this exact text, so any change to it makes a new card.
+    Plain ASCII only, nothing decoded: no encoded word (``=?``), comment,
+    group, second address, backslash or text after ``>``. The card shows
+    this exact text and the digest binds it, so any change makes a new card.
     """
     value = re.sub(r"\r?\n(?=[ \t])", "", written)
-    match = _from_form(account).fullmatch(value)
-    if match is None or ("=?" in (match["name"] or "") and not re.fullmatch(_ENCODED_WORDS, match["name"])):
-        raise NotShowable(_FROM_SENTENCE)  # Encoded words mixed with plain atoms included.
-    _plain(_shown_from(value))
+    match = _from_form(account).fullmatch(value) if value.isascii() else None
+    if match is None or "=?" in (match["name"] or ""):
+        raise NotShowable(_FROM_SENTENCE)
     return value
-
-
-def _shown_from(sender: str) -> str:
-    """The From value as the card shows it: encoded words in the display name decoded."""
-    name, angle, rest = sender.partition("<")
-    if not angle or not re.fullmatch(_ENCODED_WORDS, name.strip()):
-        return sender
-    return f"{make_header(decode_header(name.strip()))} <{rest}"
 
 
 class SendUncertain(TimeoutError):
@@ -232,7 +223,7 @@ def _parse_raw(raw: Any, account: str) -> dict[str, Any]:
     subject or body; and a From line :func:`_from_line` refuses.
 
     ``sender`` is the From value exactly as written (unfolded): the digest
-    binds it, and the card shows it with encoded words decoded.
+    binds it and the card shows it, character for character.
     """
     if not isinstance(raw, str) or not raw or not account:
         raise NotShowable()
@@ -255,13 +246,14 @@ def _parse_raw(raw: Any, account: str) -> dict[str, Any]:
                 raise NotShowable(f"This draft has more than one {_named(name)} header; send it from Gmail.")
         if message.get_content_type() != "text/plain":
             raise NotShowable()
+        written = next((value for name, value in message.raw_items() if name.lower() == "from"), "")
+        written = _from_line(written, account)  # As written, before anything parses it.
         sender = _header(message, "from")
         if (sender is None or len(sender.addresses) != 1
                 or sender.addresses[0].addr_spec.lower() != account.lower()):
             raise NotShowable()  # A Send As alias, or no From: the card shows the account's own mail.
-        written = next(value for name, value in message.raw_items() if name.lower() == "from")
         subject = _header(message, "subject")
-        return {"sender": _from_line(written, account), "to": _addresses(message, "to"), "cc": _addresses(message, "cc"),
+        return {"sender": written, "to": _addresses(message, "to"), "cc": _addresses(message, "cc"),
                 "bcc": _addresses(message, "bcc"), "subject": _plain(str(subject) if subject is not None else ""),
                 "body": _plain(_lines(_body(message)))}
     except NotShowable:
@@ -361,9 +353,9 @@ class GoogleSendExecutor:
         if not payload.get("draft_id"):
             return {"type": "expired", "fields": {}}
         # The cards UI's email shape (top-level keys). ``from`` is the From
-        # line the digest binds, encoded words decoded. ``editable`` empty:
+        # line the digest binds, character for character. ``editable`` empty:
         # no Edit (the owner changes the draft in Gmail).
-        return {"type": "email", "kind": self.kind, "from": _shown_from(str(payload.get("sender") or "")),
+        return {"type": "email", "kind": self.kind, "from": payload.get("sender"),
                 **{key: payload.get(key) for key in ("to", "cc", "bcc", "subject", "body")}, "note": CARD_NOTE,
                 "editable": list(self.editable)}
 
