@@ -6,14 +6,15 @@ settings' rule (``agent_settings.clean_model``), and a refusal names what is
 offered so the model can correct its call in the same turn. A saved duty whose
 model is no longer offered (a row an earlier build wrote, a model since
 disabled for pickers) is fired by the real watch manager pass and runs
-nothing; the agent's conversation is told once. A run whose provider says its
-model does not exist reports that cause in plain words.
+nothing; the agent's conversation is told once. Only a known absence skips: a
+model list that cannot be read right now lets the run go. A run whose
+provider says its model does not exist reports that cause in plain words.
 """
 
 from __future__ import annotations
 
+import asyncio
 import threading
-import time
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -37,6 +38,8 @@ from app.db import agent_duties, database, turns
 from app.db import watches as store
 from app.db.base import get_db
 from app.db.session_events import append_events
+from tests.core.test_agent_settings import SIGNED_IN
+from tests.core.test_agent_settings import listed as listed
 from tests.core.test_duty_runs import (
     agent_id,
     book,
@@ -56,36 +59,6 @@ from tests.core.test_watches import owner as owner
 
 ALIASES = "haiku, sonnet, opus or fable"
 PROVIDER_FORM = "'prov:<providerId>:<modelId>'"
-
-
-EMAIL = "owner@example.invalid"
-SIGNED_IN = claude_cli_status.ClaudeCliStatus(installed=True, signed_in=True, email=EMAIL,
-                                              cli_version="2.1.325")
-
-
-def listing(*versions: str) -> dict[str, Any] | None:
-    """The Claude Code CLI's list as its ``initialize`` reply gives it."""
-    return claude_cli_models.parse_initialize({
-        "claude_code_version": "2.1.325", "account": {"email": EMAIL},
-        "models": [{"value": v, "displayName": v} for v in ("opus", "sonnet", "haiku", "fable",
-                                                             *versions)],
-    })
-
-
-@pytest.fixture
-def listed(monkeypatch: MonkeyPatch) -> set[str]:
-    """A subscription sign-in whose captured Claude Code list offers the
-    aliases and two versions, read through the real cache and sign-in check
-    (``claude_cli_models.catalog``); a re-probe of the sign-in finds the same
-    account. Returns the ids the owner disabled for pickers (empty)."""
-    disabled: set[str] = set()
-    monkeypatch.setattr(claude_cli_models, "_snapshot", listing("claude-mythos-5-1", "claude-opus-4-6"))
-    monkeypatch.setattr(claude_cli_status, "_cached", SIGNED_IN)
-    monkeypatch.setattr(claude_cli_status, "_cached_at", time.monotonic())
-    monkeypatch.setattr(claude_cli_status, "probe", lambda resolver=None: SIGNED_IN)
-    monkeypatch.setattr(claude_cli_models, "disabled_models", lambda: sorted(disabled))
-    assert claude_cli_models.catalog() is not None
-    return disabled
 
 
 @pytest.fixture
@@ -339,7 +312,7 @@ async def test_a_list_that_loads_after_the_fire_neither_skips_it_nor_posts(
     for _ in range(100):  # The slow probe finishes on its own and caches the sign-in.
         if claude_cli_models.catalog() is not None:
             break
-        time.sleep(0.02)
+        await asyncio.sleep(0.02)
     admitted, row = await _admits(watch)
     assert not admitted and row["status"] == "cancelled"
     [post] = posts(agent_id())
