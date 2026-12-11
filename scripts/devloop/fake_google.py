@@ -193,7 +193,6 @@ def _tool_result(state: State, service: str, tool: str, args: dict[str, Any]) ->
             return {k: v for k, v in draft.items() if k not in ("attachments", "from", "headers")}
         if tool == "send_message" and args.get("draftId") and state.send_stall:
             # Google takes longer than the app waits: the draft stays, nothing is sent.
-            state.record({"path": "/_fake/send-stalled", "draft": str(args["draftId"])})
             raise Stall(state.send_stall)
         if tool == "send_message" and args.get("draftId"):
             draft = state.drafts.pop(str(args["draftId"]), None)
@@ -388,6 +387,7 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
                         "content": [{"type": "text", "text": str(exc)}], "isError": True}})
                     return
                 except Stall as stall:
+                    state.record({"path": "/_fake/send-stalled", "seconds": float(stall.args[0])})
                     time.sleep(float(stall.args[0]))
                     self._json(503, {"error": "unavailable"})
                     return
