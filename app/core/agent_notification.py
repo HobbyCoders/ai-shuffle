@@ -60,19 +60,32 @@ def clip(text: Any, limit: int) -> str:
 
 
 def first_line(text: Any) -> str:
-    """The first line of a post that says something, with Markdown marks removed."""
+    """The first line of a post that says something, with Markdown marks removed.
+
+    Unsafe characters go first, so a line of nothing but a BOM or zero-width
+    marks (quoted mail) is skipped like a blank one. Code blocks, rules and
+    tables are skipped whole; they are judged before backticks are removed.
+    """
+    fenced = False
     for raw in str(agent_poster.visible_text(text) or "").splitlines():
-        line = _EMPHASIS.sub("", _LEAD.sub("", _LINK.sub(r"\1", raw))).strip()
-        if line and not line.startswith(("```", "~~~", "---", "|")):
+        bare = " ".join(_UNSAFE.sub(" ", raw).split())
+        if bare.startswith(("```", "~~~")):
+            fenced = not fenced
+            continue
+        if fenced or bare.startswith(("---", "|")):
+            continue
+        line = " ".join(_EMPHASIS.sub("", _LEAD.sub("", _LINK.sub(r"\1", bare))).split())
+        if line:
             return line
     return ""
 
 
 def _actions(post: dict[str, Any]) -> list[dict[str, Any]]:
+    """The post's proposed actions that have a summary left to show."""
     value = post.get("proposed_actions")
     if isinstance(value, str):
         value = parse_jsonb(value)
-    return [a for a in value if isinstance(a, dict) and str(a.get("summary") or "").strip()] \
+    return [a for a in value if isinstance(a, dict) and clip(a.get("summary"), BODY_MAX)] \
         if isinstance(value, list) else []
 
 
@@ -133,8 +146,8 @@ def notice(session_id: Any, version: Any) -> dict[str, str] | None:
 
     None for anything but the active agent's conversation on this worker at
     its current, showing attention version raised by one of its posts.
-    ``focus`` is the post id whose card the tap scrolls to (an action's card
-    is drawn inside its post's card).
+    ``focus`` is the id of the post the body's text came from, whose card the
+    tap scrolls to (an action's card is drawn inside its post's card).
     """
     if not valid_id(session_id) or not isinstance(version, int) or version <= 0:
         return None
@@ -146,18 +159,25 @@ def notice(session_id: Any, version: Any) -> dict[str, str] | None:
         return None
     posts = _subject_posts(state.get("subject"), agent["id"], session_id)
     lead = next((p for p in posts if first_line(p.get("text")) or _actions(p)), None)
-    if lead is None or not valid_id(lead.get("id")):
+    if lead is None:
         return None
-    title = clip(agent.get("name") or "Your agent", TITLE_MAX)
+    title = clip(agent.get("name"), TITLE_MAX) or "Your agent"
     actions = [a for p in posts for a in _actions(p)]
     if lead.get("kind") == agent_posts.KIND_BRIEF:
-        kind, body = KIND_BRIEF, first_line(lead.get("text")) or "Your morning brief is ready"
+        kind, body, source = KIND_BRIEF, first_line(lead.get("text")) or "Your morning brief is ready", lead
     elif actions:
+        # The line names the first action, so the tap goes to the post holding it.
         kind, body = KIND_ACTION, _action_line(actions)
+        source = next(p for p in posts if _actions(p))
     else:
-        kind, body = KIND_POST, first_line(lead.get("text"))
+        kind, body, source = KIND_POST, first_line(lead.get("text")), lead
+    if not valid_id(source.get("id")):
+        return None
     others = len(posts) - 1
     if others > 0 and kind != KIND_ACTION:
         more = f" (+{others} more)"
         body = clip(body, BODY_MAX - len(more)) + more
-    return {"title": title, "body": clip(body, BODY_MAX), "focus": lead["id"], "kind": kind}
+    body = clip(body, BODY_MAX)
+    if not body:
+        return None  # Nothing left to show: the phone shows its fixed text.
+    return {"title": title, "body": body, "focus": source["id"], "kind": kind}

@@ -58,20 +58,27 @@ internal object NeedsYouNotifications {
     /**
      * Not synchronized: the text is fetched outside the lock, so a slow worker
      * never holds up another chat's push. [display] orders them by version.
+     * A version already shown (a push-state resync) asks the worker nothing;
+     * [display] still makes the binding check under its lock.
      */
     fun receive(context: Context, data: Map<String, String>,
-                fetch: (Server, AttentionCommand) -> AgentNotice? = { server, command -> AgentNoticeFetcher.fetch(server, command) }) {
+                fetch: (Server, AttentionCommand) -> AgentNotice? = { server, command -> AgentNoticeFetcher.fetch(server, command) },
+                serverFor: (Context, String) -> Server? = { c, worker -> server(c, worker) }) {
         val command = AttentionCommand.parse(data, System.currentTimeMillis() / 1000) ?: return
-        val server = server(context, command.worker) ?: return
+        if (AttentionPolicy.apply(receipt(context, command.session), command) == null) return
+        val server = serverFor(context, command.worker) ?: return
         val notice = if (command.action == "clear") null else fetch(server, command)
         display(context, command, server, notice)
+    }
+    private fun receipt(context: Context, session: String): AttentionReceipt {
+        val old = runCatching { JSONObject(prefs(context).getString("receipt:$session", "{}")!!) }.getOrDefault(JSONObject())
+        return AttentionReceipt(old.optLong("version"), old.optString("episode"))
     }
     @Synchronized
     internal fun display(context: Context, command: AttentionCommand, server: Server, notice: AgentNotice? = null) {
         val prefs = prefs(context)
         val key = "receipt:${command.session}"
-        val old = runCatching { JSONObject(prefs.getString(key, "{}")!!) }.getOrDefault(JSONObject())
-        val decision = AttentionPolicy.apply(AttentionReceipt(old.optLong("version"), old.optString("episode")), command) ?: return
+        val decision = AttentionPolicy.apply(receipt(context, command.session), command) ?: return
         // Disk failure must not allow a display whose receipt will be lost on restart.
         if (!prefs.edit().putString(key, JSONObject().put("version", decision.receipt.version)
                 .put("episode", decision.receipt.episode).put("worker", command.worker).toString()).commit()) return

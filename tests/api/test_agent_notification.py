@@ -163,6 +163,45 @@ async def test_mail_text_is_bounded_stripped_and_can_approve_nothing(phone: Any)
     assert len(ask(phone).json()["body"]) == agent_notification.BODY_MAX
 
 
+async def test_a_release_whose_action_is_in_a_later_post_focuses_that_post(phone: Any, relay: AsyncMock) -> None:
+    quiet_now()
+    plain = agent_poster.enqueue_post(agent()["id"], "The nightly backup finished.")
+    actions = [{"action_id": "a1", "code": "4821", "kind": "mail.reply", "summary": "Reply to Dana Whitfield"}]
+    asks = agent_poster.enqueue_post(agent()["id"], "One reply is drafted.", proposed_actions=actions)
+    assert await agent_poster.run_once() == 0  # Both held.
+    morning(this_morning())  # Quiet hours ended; no brief is due, so they go out together.
+    await agent_poster.run_once()
+    [command] = [c.kwargs["data"] for c in relay.send_to_all_devices.call_args_list]  # One alert.
+    body = ask(phone, version=int(command["version"])).json()
+    assert {agent_posts.get(plain)["status"], agent_posts.get(asks)["status"]} == {"posted"}
+    # The line names the second post's action, so the tap goes to that card.
+    assert body == {"title": agent()["name"], "body": "Reply to Dana Whitfield is ready to send",
+                    "focus": asks, "kind": "action"}
+
+
+async def test_invisible_characters_never_leave_an_empty_line(phone: Any) -> None:
+    bom, zw = chr(0xFEFF), chr(0x200B)
+    # A quoted mail's leading BOM is a blank line, not the text: the next line is shown.
+    pid = await post(bom + "\nInvoice #42 arrived")
+    assert ask(phone).json() == {"title": agent()["name"], "body": "Invoice #42 arrived", "focus": pid, "kind": "post"}
+    # A summary of nothing visible is no action: the post's own line is shown.
+    actions = [{"action_id": "a1", "code": "4821", "kind": "mail.send", "summary": zw + bom}]
+    await post("Two things came in.", proposed_actions=actions)
+    assert ask(phone).json()["body"] == "Two things came in." and ask(phone).json()["kind"] == "post"
+    # A name of nothing visible gets the usual title.
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE owner_agents SET name=%s", (zw * 3,))
+    assert ask(phone).json()["title"] == "Your agent"
+    # A post with nothing visible at all has no text: the phone shows its fixed text.
+    await post(zw + "\n" + bom)
+    refused(ask(phone))
+
+
+async def test_a_leading_code_block_is_skipped_not_named_by_its_language(phone: Any) -> None:
+    await post("```python\nprint('hi')\n```\n---\n| a | b |\nThe script ran cleanly.")
+    assert ask(phone).json()["body"] == "The script ran cleanly."
+
+
 async def test_a_held_then_released_morning_shows_the_brief_line_and_counts_the_rest(
     phone: Any, chat: dict[str, Any], allow: AsyncMock, relay: AsyncMock,
 ) -> None:

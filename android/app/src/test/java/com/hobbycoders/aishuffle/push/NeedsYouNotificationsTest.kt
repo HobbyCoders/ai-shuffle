@@ -86,6 +86,23 @@ class NeedsYouNotificationsTest {
         assertFalse(fetched)
         assertEquals(0, manager.activeNotifications.size)
     }
+    @Test fun aVersionAlreadyShownAsksTheWorkerNothingANewerOneDoes() {
+        val fetched = mutableListOf<Long>()
+        fun push(version: Long) = NeedsYouNotifications.receive(app, mapOf("type" to "attention", "worker_id" to "dev_worker",
+            "session_id" to "chat-123", "version" to version.toString(), "episode" to "episode-one", "action" to "alert",
+            "body" to "A chat needs you", "expires_at" to (System.currentTimeMillis() / 1000 + 600).toString()),
+            fetch = { _, command -> fetched += command.version; AgentNotice("Ada", "New text", "post-$version", "post") },
+            serverFor = { _, worker -> server.takeIf { worker == "dev_worker" } })
+        push(1)
+        assertEquals(listOf(1L), fetched)
+        // A push-state resync of what is on screen: no request, nothing changes.
+        push(1)
+        assertEquals(listOf(1L), fetched)
+        assertEquals("New text", manager.activeNotifications.single().notification.extras
+            .getCharSequence(Notification.EXTRA_TEXT).toString())
+        push(2)
+        assertEquals(listOf(1L, 2L), fetched)
+    }
     @Test fun persistedReceiptsBlockReplayAfterClearAndMissingSyncCancels() {
         NeedsYouNotifications.display(app, command(1), server)
         NeedsYouNotifications.display(app, command(2, "clear"), server)

@@ -2397,11 +2397,14 @@
 	const FOCUS_WAIT_MS = 15_000;
 	let focusDeadline: { focus: PendingFocus; at: number } | null = null;
 	$effect(() => {
+		// Checked first: with no focus waiting (every ordinary chat) the effect
+		// reads nothing else, so streaming updates never re-run it.
 		const focus = $pendingFocus;
+		if (!focus) return;
 		const sessionId = $activeSession.sessionId;
 		const settled = $pendingDeepLink === null && !$activeSession.isLoadingSession;
 		const container = containerRef;
-		if (!focus || !settled || !container) return;
+		if (!settled || !container) return;
 		if (sessionId !== focus.sessionId) {
 			if (sessionId) pendingFocus.set(null); // The reader went elsewhere.
 			return;
