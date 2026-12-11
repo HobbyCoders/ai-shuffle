@@ -1,6 +1,6 @@
 """The owner agent's linked chat: the link, its outbox and the inbound claims.
 
-``app.core.agent_chat`` owns the rules; this module only stores. Three
+``app.core.agent_chat`` owns the rules; this module only stores. Four
 tables, local to the agent's home worker (like ``agent_posts``, in no sync
 collection) and with no foreign keys (a deleted agent, post or turn must not
 block a write here):
@@ -21,6 +21,12 @@ block a write here):
   before that the turn's ``command_id``, so the turn is found even if the
   app stops between submitting it and recording it.
   Strangers' messages are never stored.
+- ``agent_chat_shown``: one row per version of an action (its
+  ``payload_hash``) shown in a linked chat, with the code it showed and how
+  many of its message parts went. A reply ``send 4821`` decides only what a
+  complete row says that chat was shown: that row's action and hash.
+  Outbox rows of kind ``action`` (``ref_id`` ``<action id>:<payload hash>``)
+  send them, in order with the posts.
 
 A post is mirrored once it is final (:func:`final`): a task's progress line
 only when done. A post changed after it was mirrored is not sent again.
@@ -35,6 +41,12 @@ from app.db.base import get_db, row_to_dict
 
 KIND_POST = "post"
 KIND_REPLY = "reply"
+KIND_ACTION = "action"
+#: Actions a linked chat is shown: the ones waiting on the owner's decision.
+#: ``unsure`` and the rest are the app's to show.
+SHOWN_STATUSES = ("waiting", "handed")
+#: Rows whose shown record is kept past :data:`RETENTION` (still undecided or running).
+_OPEN_ACTION = ("waiting", "approved", "executing", "handed", "unsure")
 PENDING = "pending"
 SENT = "sent"
 SKIPPED = "skipped"
@@ -89,6 +101,21 @@ def create_schema(cursor: Any) -> None:
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         PRIMARY KEY (connector_id, platform_chat_id, message_id)
     )""")
+    cursor.execute("""CREATE TABLE IF NOT EXISTS agent_chat_shown (
+        link_id TEXT NOT NULL,
+        action_id TEXT NOT NULL,
+        payload_hash TEXT NOT NULL,
+        code TEXT NOT NULL,
+        parts_sent INTEGER NOT NULL DEFAULT 0,
+        parts INTEGER NOT NULL DEFAULT 0,
+        text_hash TEXT,
+        shown_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (link_id, action_id, payload_hash)
+    )""")
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_agent_chat_shown_code ON agent_chat_shown(link_id, code)"
+    )
 
 
 def _now() -> datetime:
@@ -175,6 +202,7 @@ def unlink(link_id: str) -> bool:
         c.execute("DELETE FROM agent_chat_links WHERE id=%s", (link_id,))
         removed = c.rowcount == 1
         c.execute("DELETE FROM agent_chat_outbox WHERE link_id=%s", (link_id,))
+        c.execute("DELETE FROM agent_chat_shown WHERE link_id=%s", (link_id,))
         return removed
 
 
@@ -437,3 +465,168 @@ def sweep() -> None:
         c = conn.cursor()
         c.execute("DELETE FROM agent_chat_inbound WHERE created_at<%s", (cutoff,))
         c.execute("DELETE FROM agent_chat_outbox WHERE status<>'pending' AND sent_at<%s", (cutoff,))
+        # What a chat was shown stays while its action is open (cards never expire).
+        c.execute(
+            "DELETE FROM agent_chat_shown WHERE created_at<%s AND action_id NOT IN (SELECT id FROM "
+            f"agent_actions WHERE status IN ({','.join(['%s'] * len(_OPEN_ACTION))}))",
+            (cutoff, *_OPEN_ACTION),
+        )
+
+
+# ---------------------------------------------------------------------------
+# Approving by reply: what each chat was shown (reads ``agent_actions``, never writes it)
+# ---------------------------------------------------------------------------
+
+def action_ref(action_id: str, payload_hash: str) -> str:
+    """The outbox ``ref_id`` of one version of an action."""
+    return f"{action_id}:{payload_hash}"
+
+
+def queue_actions(link_row: dict[str, Any]) -> int:
+    """Queue each version of the agent's open actions this chat has not been shown.
+
+    Only once its post is posted (the thread shows the card first; quiet
+    hours hold both), oldest post first. A version is queued once per link:
+    a new ``payload_hash`` is a new version. Actions open when the chat was
+    linked are queued too, since the owner still has to decide them.
+    """
+    marks = ",".join(["%s"] * len(SHOWN_STATUSES))
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute(
+            "SELECT a.id, a.payload_hash FROM agent_actions a JOIN agent_posts p ON p.id=a.post_id "
+            f"WHERE a.agent_id=%s AND a.status IN ({marks}) AND p.status='posted' "
+            "AND NOT EXISTS (SELECT 1 FROM agent_chat_outbox o WHERE o.link_id=%s AND o.kind=%s "
+            "AND o.ref_id=a.id || ':' || a.payload_hash) "
+            "AND NOT EXISTS (SELECT 1 FROM agent_chat_shown s WHERE s.link_id=%s AND s.action_id=a.id "
+            "AND s.payload_hash=a.payload_hash AND s.shown_at IS NOT NULL) "
+            "ORDER BY p.posted_at, a.created_at, a.id",
+            (link_row["agent_id"], *SHOWN_STATUSES, link_row["id"], KIND_ACTION, link_row["id"]),
+        )
+        refs = [action_ref(row["id"], row["payload_hash"]) for row in c.fetchall()]
+        return sum(_queue(c, link_row["id"], KIND_ACTION, ref) for ref in refs)
+
+
+def action_given_up(link_id: str, action_id: str, payload_hash: str) -> bool:
+    """Whether this version's message to the chat was given up (refused too often, or stale)."""
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute(
+            "SELECT 1 FROM agent_chat_outbox WHERE link_id=%s AND kind=%s AND ref_id=%s AND status IN (%s,%s)",
+            (link_id, KIND_ACTION, action_ref(action_id, payload_hash), FAILED, EXPIRED),
+        )
+        return c.fetchone() is not None
+
+
+def parts_sent(link_id: str, action_id: str, payload_hash: str, text_hash: str) -> int:
+    """How many parts of this exact text already went to the chat (a retry resumes there).
+
+    0 when the text differs from the one those parts came from (an upgrade
+    changed how a card reads, the agent was renamed): the parts would no
+    longer line up, so it starts again from the first.
+    """
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute(
+            "SELECT parts_sent, text_hash FROM agent_chat_shown WHERE link_id=%s AND action_id=%s "
+            "AND payload_hash=%s",
+            (link_id, action_id, payload_hash),
+        )
+        row = c.fetchone()
+        return int(row["parts_sent"]) if row and row["text_hash"] == text_hash else 0
+
+
+def record_part(link_id: str, action_id: str, payload_hash: str, code: str, sent: int, parts: int,
+                text_hash: str) -> None:
+    """Record that ``sent`` of ``parts`` parts of one text went; the last one makes the version shown."""
+    now = _now()
+    shown_at = now if sent >= parts else None
+    with get_db() as conn:
+        conn.cursor().execute(
+            "INSERT INTO agent_chat_shown (link_id,action_id,payload_hash,code,parts_sent,parts,text_hash,"
+            "shown_at,created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+            "ON CONFLICT (link_id,action_id,payload_hash) DO UPDATE SET parts_sent=EXCLUDED.parts_sent,"
+            "parts=EXCLUDED.parts,code=EXCLUDED.code,text_hash=EXCLUDED.text_hash,"
+            "shown_at=COALESCE(agent_chat_shown.shown_at,EXCLUDED.shown_at)",
+            (link_id, action_id, payload_hash, code, sent, parts, text_hash, shown_at, now),
+        )
+
+
+def shown_by_code(link_id: str, code: str) -> dict[str, Any] | None:
+    """The latest version shown in full in this chat under ``code``; None when none was."""
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute(
+            "SELECT * FROM agent_chat_shown WHERE link_id=%s AND code=%s AND shown_at IS NOT NULL "
+            "ORDER BY shown_at DESC LIMIT 1",
+            (link_id, code),
+        )
+        return row_to_dict(c.fetchone())
+
+
+def action_by_code(agent_id: str, code: str) -> dict[str, Any] | None:
+    """The agent's action with ``code``: the open one, else the latest to change."""
+    from app.db.agent_actions import parse
+
+    marks = ",".join(["%s"] * len(_OPEN_ACTION))
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute(
+            f"SELECT * FROM agent_actions WHERE agent_id=%s AND code=%s "
+            f"ORDER BY (status IN ({marks})) DESC, updated_at DESC, id DESC LIMIT 1",
+            (agent_id, code, *_OPEN_ACTION),
+        )
+        return parse(c.fetchone())
+
+
+def post_posted(post_id: str | None) -> bool:
+    """Whether the agent post carrying an action's card is posted (not held or queued)."""
+    if not post_id:
+        return False
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT 1 FROM agent_posts WHERE id=%s AND status='posted'", (post_id,))
+        return c.fetchone() is not None
+
+
+def still_showable(link_id: str, action_id: str, payload_hash: str) -> bool:
+    """Whether the link still exists and this version still waits on the owner."""
+    marks = ",".join(["%s"] * len(SHOWN_STATUSES))
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute(
+            "SELECT 1 FROM agent_chat_links l JOIN agent_actions a ON a.agent_id=l.agent_id "
+            f"WHERE l.id=%s AND a.id=%s AND a.payload_hash=%s AND a.status IN ({marks})",
+            (link_id, action_id, payload_hash, *SHOWN_STATUSES),
+        )
+        return c.fetchone() is not None
+
+
+def latest_replacement(action_id: str) -> dict[str, Any] | None:
+    """The newest version that replaced ``action_id``, following a chain of replacements."""
+    from app.db.agent_actions import parse
+
+    found, seen = None, {action_id}
+    with get_db() as conn:
+        c = conn.cursor()
+        current = action_id
+        for _ in range(50):
+            c.execute("SELECT * FROM agent_actions WHERE replaces_id=%s ORDER BY created_at DESC, id DESC "
+                      "LIMIT 1", (current,))
+            row = parse(c.fetchone())
+            if row is None or row["id"] in seen:
+                break
+            found, current = row, row["id"]
+            seen.add(current)
+    return found
+
+
+def open_codes(agent_id: str, status: str) -> list[str]:
+    """Codes of the agent's actions in ``status`` (``waiting`` or ``handed``), oldest first."""
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute(
+            "SELECT code FROM agent_actions WHERE agent_id=%s AND status=%s ORDER BY created_at, id",
+            (agent_id, status),
+        )
+        return [row["code"] for row in c.fetchall()]

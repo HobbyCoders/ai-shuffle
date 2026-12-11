@@ -2071,6 +2071,9 @@ async def _stream_to_websocket_turn(
 
             access = widen_access(access, config, agent_conversation=True,
                                   proactive=assistant_proactive)
+            from app.core.agent_tasks import widen_access as widen_tasks
+
+            access = widen_tasks(access, config, session_mode=session_mode, proactive=assistant_proactive)
         return access
 
     # Only a work turn's lane reads the durable rows: that one goes off the

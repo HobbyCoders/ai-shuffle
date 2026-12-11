@@ -667,6 +667,7 @@ jobs:
             tests/db/test_session_delete_lock_order_postgres.py
             tests/db/test_agent_memory_postgres.py tests/db/test_recall_index_retirement_postgres.py
             tests/db/test_agent_actions_postgres.py tests/db/test_agent_chat_postgres.py
+            tests/db/test_agent_tasks_postgres.py
             tests/db/test_agent_session_search_postgres.py tests/db/test_session_recall_postgres.py
             tests/db/test_assistant_postgres.py tests/db/test_fluid_replay_postgres.py
             tests/db/test_handoff_import_postgres.py tests/db/test_session_orchestration_postgres.py

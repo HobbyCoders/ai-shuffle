@@ -131,7 +131,8 @@ def _duties(agent: dict[str, Any]) -> list[dict]:
             due = None
         rows.append({
             "duty": _text(watch.get("description"), 80),
-            "kind": duty.get("kind") or "ordinary",
+            # A task's hidden duty is listed once, as the task it runs.
+            "kind": "task" if duty.get("task_id") else (duty.get("kind") or "ordinary"),
             "status": watch.get("status"),
             "reason": _text(watch.get("reason"), 120) or None,
             "failures_in_a_row": int(watch.get("failures") or 0),

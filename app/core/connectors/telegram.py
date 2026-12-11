@@ -27,6 +27,12 @@ from importlib.util import find_spec
 
 AIOGRAM_AVAILABLE = find_spec("aiogram") is not None
 
+#: Any of these set means the text was not typed by the sender: a forward
+#: (current and older Bot API fields), a channel's automatic forward, or an
+#: inline bot's message sent from the sender's account.
+_NOT_TYPED_FIELDS = ("forward_origin", "forward_from", "forward_from_chat", "forward_sender_name",
+                     "forward_date", "is_automatic_forward", "via_bot")
+
 
 class TelegramConnector(BaseConnector):
     """
@@ -194,7 +200,11 @@ class TelegramConnector(BaseConnector):
             platform_user_name=user.full_name if user else "Unknown",
             text=message.text or "",
             platform_message_id=str(message.message_id),
-            metadata={"chat_type": message.chat.type},
+            # "forwarded": words the owner did not type himself (a forward, or
+            # an inline bot's text sent in his name), which can never decide
+            # an approval in the agent's chat (app.core.agent_chat).
+            metadata={"chat_type": message.chat.type, "forwarded": any(
+                getattr(message, field, None) for field in _NOT_TYPED_FIELDS)},
         )
         await self.emit_durable_trigger("watch_message_received", {
             "message_id": chat_id + ":" + str(message.message_id),

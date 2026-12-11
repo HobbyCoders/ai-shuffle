@@ -74,12 +74,24 @@ Link your private chat with the bot to your always-on agent, and that chat becom
 
 - Only your own account can link, and only a private chat. A group chat can't be linked.
 - Posts held for quiet hours arrive when they are released. A long post is cut short; the rest is in the app.
-- A message you send from Telegram runs with the same limits as a chat in the app, in Ask mode: no shell and no file changes. The agent can still read files in your projects, and anything else it wants to do (start a session, change a setting) waits for your yes in the app. A message from Telegram can't approve what the agent asks you about.
+- A message you send from Telegram runs with the same limits as a chat in the app, in Ask mode: no shell and no file changes. The agent can still read files in your projects, and anything else it wants to do (start a session, change a setting) waits for your yes in the app. A message from Telegram can't approve what the agent asks you about, and writing "send Dana's reply" approves nothing: reply with the code instead (see below).
 - A post changed after it reached Telegram isn't sent again. A long task's progress line arrives once, when the task is done.
 - A message Telegram keeps refusing, or one that couldn't be sent within a day (for example while the connection was off), is given up. Everything is still in the app.
 - Photos, files and voice notes can't reach the agent from here yet. Send text.
 - Anyone else who writes to a linked bot gets one line saying this chat takes messages only from its owner. Their messages never reach the agent.
 - Send `/agent off` to unlink. Retiring the agent, deleting the connection or moving it to another worker unlinks the chat too; send `/agent` again to link it where the agent runs.
+
+### Approving from Telegram
+
+Each thing the agent wants to send, post or delete arrives in the chat as its own message once its card is in the conversation. It shows the whole card (who it goes to, the subject and the full text) and the same four-digit code as the card in the app. A long one comes in numbered parts; nothing is cut.
+
+- Reply `send 4821` to approve exactly what that message showed, or `skip 4821` to drop it. The app then sends it, and the card in the app says it was decided from the chat app.
+- Things only you can do (a payment, a refund, a password) arrive as information. Reply `done 4821` once you've done it, or `dismiss 4821`.
+- The reply must be the code command on its own, typed by you. "Send it" without a code, a forwarded message, a message sent through an inline bot, a photo with a caption, or anything after the code decides nothing, and the chat says why.
+- If the chat says the Telegram plugin needs an update, turn the connection off, update the plugin in Plugins, and turn it back on. Until then, decide in the app.
+- To change the text, tell the agent the change in a normal message. It makes a new version with a new code, which arrives in the chat; the old code no longer works.
+- If something was already decided in the app, the chat tells you when and where. If it changed since the chat showed it, the chat shows the new version instead of sending. If it never fully reached the chat, decide it in the app.
+- `yes 4821` and `no 4821` still answer the permission questions the bot asks; they don't approve the agent's actions.
 
 ## Troubleshooting
 
