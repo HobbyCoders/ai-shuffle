@@ -1,0 +1,17 @@
+{
+  "description": "Claude Code lane: the owner types 'skip 4821 [script:action-skip]' in the agent's conversation (#2261 phase 2); DecideAction runs on the app's bundled MCP bridge with code 4821 and the owner's words. Needs a waiting action whose code is 4821 and whose card was delivered before the message.",
+  "steps": [
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "mcp__fluid_bundled__mcp__builtins__DecideAction",
+          "input": {"decision": "skip", "code": "4821", "owner_words": "skip 4821"}
+        }
+      ]
+    },
+    {
+      "text": "Skipped #4821; nothing was sent."
+    }
+  ]
+}

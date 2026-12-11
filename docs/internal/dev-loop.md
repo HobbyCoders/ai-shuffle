@@ -577,6 +577,8 @@ fake AI's:
 | `compact-then-tools` | automatic compaction first, then four tool calls in the same turn, for a restoration note that goes out in parts |
 | `compact-twice` | one turn that works, compacts automatically, works, compacts again and works on, holding its last tool for 20 s so the live work fold can be checked (the `compaction-live` journey) |
 | `/compact` | manual compaction: the app's compaction route, then the boundary and the conversation replayed as fresh frames (#679) |
+| `action-skip` | in the agent's conversation, `DecideAction` skips the waiting action whose code is 4821, quoting "skip 4821" (#2261). It passes only on a message the owner typed: a turn sent through the agent browser's preview link is refused, by design |
+| `action-injected` | `DecideAction` lists what is waiting, then tries to skip #4822 with words that are only in a card's text: refused, because they are not in the owner's message |
 
 Every compaction plays a replay fixture from `scripts/devloop/fake_claude/compaction/`
 (`<trigger>-<outcome>.json`: `auto` or `manual`; `fluid`, `summarizer` or

@@ -1,0 +1,48 @@
+{
+  "description": "A duty's work run that proposes outside actions (#2261 phase 2): PrepareAction for a mail reply (refused where no mail executor is registered), PrepareAction for a payment (a never-kind, stored as a hand-off), then DutyOutcome with a post that carries the cards. Put [script:action-run] in a duty's instruction.",
+  "steps": [
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "mcp__builtins__PrepareAction",
+          "input": {
+            "kind": "mail.reply",
+            "payload": {"to": "dana@example.com", "subject": "Re: License key", "body": "Hi Dana, here is your key."},
+            "summary": "Reply to Dana about her key",
+            "why": "She asked twice this week."
+          }
+        }
+      ]
+    },
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "mcp__builtins__PrepareAction",
+          "input": {
+            "kind": "money.pay",
+            "payload": {"to": "Example Plumbing", "amount": "120.00", "invoice": "INV-7"},
+            "summary": "Pay the plumber's invoice INV-7",
+            "why": "It is due on Friday."
+          }
+        }
+      ]
+    },
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "mcp__builtins__DutyOutcome",
+          "input": {
+            "outcome": "post",
+            "text": "Dana asked for her key again, and the plumber's invoice is due Friday. I prepared what I could for you to decide."
+          }
+        }
+      ]
+    },
+    {
+      "text": "Done."
+    }
+  ]
+}
