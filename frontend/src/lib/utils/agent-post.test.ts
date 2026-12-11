@@ -11,12 +11,12 @@ describe('agentPostView', () => {
 			text: 'Main is red.', duty_name: 'Watch CI', trigger: 'CI failed on main',
 			duration_ms: 134_000, cost_usd: 0.042, run_session_id: 'run-1'
 		});
-		expect(v).toEqual({ text: 'Main is red.', source: ['Watch CI', 'CI failed on main', '2m 14s', '$0.042'], runSessionId: 'run-1', title: null });
+		expect(v).toEqual({ text: 'Main is red.', source: ['Watch CI', 'CI failed on main', '2m 14s', '$0.042'], runSessionId: 'run-1', title: null, progress: null, files: [] });
 	});
 
 	it('leaves out what is missing, never a placeholder', () => {
 		const v = view({ text: 'Done.', duty_name: null, trigger: '  ', duration_ms: null, cost_usd: 0, run_session_id: null });
-		expect(v).toEqual({ text: 'Done.', source: [], runSessionId: null, title: null });
+		expect(v).toEqual({ text: 'Done.', source: [], runSessionId: null, title: null, progress: null, files: [] });
 	});
 
 	it('gives only the morning brief its title line', () => {
@@ -31,6 +31,36 @@ describe('agentPostView', () => {
 
 	it('falls back to the message content for the text', () => {
 		expect(view({}, 'From content').text).toBe('From content');
+	});
+
+	it('reads a progress line: done and the time it was updated, only for kind progress', () => {
+		expect(view({ text: 'Step 2 of 5', kind: 'progress', done: false, updated_at: '2026-12-09T19:14:00+00:00' }).progress)
+			.toEqual({ done: false, updatedAt: '2026-12-09T19:14:00+00:00' });
+		expect(view({ text: 'Done', kind: 'progress', done: true, updated_at: 'not a time' }).progress)
+			.toEqual({ done: true, updatedAt: null });
+		expect(view({ text: 'Done', kind: 'progress', done: 'yes' }).progress).toEqual({ done: false, updatedAt: null });
+		expect(view({ text: 'x', done: true, updated_at: '2026-12-09T19:14:00+00:00' }).progress).toBeNull();
+	});
+
+	it('links each file to the artifact route scoped to the conversation, dropping malformed entries', () => {
+		const hash = 'a'.repeat(64);
+		const files = view({
+			text: 'x', session_id: 'chat 1',
+			files: [
+				{ hash, name: '<b>q3</b>.csv', size: 1536, mime: 'text/csv' },
+				{ hash: '../../etc/passwd', name: 'bad' },
+				{ hash: 'B'.repeat(64), name: 'upper' },
+				null,
+				{ hash: 'b'.repeat(64), name: '  ', size: -1 }
+			]
+		}).files;
+		expect(files).toEqual([
+			{ hash, name: '<b>q3</b>.csv', size: 1536, href: `/api/v1/artifacts/${hash}?session_id=chat%201` },
+			{ hash: 'b'.repeat(64), name: 'file', size: null, href: `/api/v1/artifacts/${'b'.repeat(64)}?session_id=chat%201` }
+		]);
+		const many = Array.from({ length: 7 }, (_, i) => ({ hash: String(i).repeat(64), name: `f${i}` }));
+		expect(view({ text: 'x', files: many }).files).toHaveLength(5);
+		expect(view({ text: 'x', files: 'nope' }).files).toEqual([]);
 	});
 
 	it('recognises the subtype', () => {

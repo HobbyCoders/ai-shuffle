@@ -28,6 +28,14 @@ Rules:
 - After a post outside a release is delivered the conversation raises
   explicit attention, so a linked phone is told; a release that finished
   before it is announced first, so that post only updates the alert.
+- A long task has one progress post (:func:`upsert_progress`), updated in
+  place: each update is delivered as a new event with the same ``post_id``,
+  which the transcript reducer draws where the first one sits. It alerts the
+  phone once, when the task is done (:func:`_alert_completions`), never per
+  update. Quiet hours hold its updates like any post.
+- Files a run made are attached to its post (:func:`attach_files`): copied
+  from inside the duty's scratch folder into the artifact store and drawn as
+  chips that download through ``/api/v1/artifacts/<hash>``.
 
 Dormant until the owner creates the agent: with no ``owner_agents`` row this
 does nothing.
@@ -35,8 +43,15 @@ does nothing.
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import mimetypes
+import os
+import re
+import stat
+import unicodedata
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 from app.core import owner_agent
@@ -93,6 +108,200 @@ def enqueue_post(
         trigger=visible_text(trigger), duration_ms=duration_ms, cost_usd=cost_usd,
         proposed_actions=proposed_actions, task_id=task_id, kind=kind,
     )
+
+
+_TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
+
+
+def progress_post_id(task_id: str) -> str:
+    """The stable post id of task ``task_id``'s progress line."""
+    if not isinstance(task_id, str) or not _TASK_ID.fullmatch(task_id):
+        raise ValueError("Invalid task id for a progress post")
+    return store.PROGRESS_ID_PREFIX + task_id
+
+
+def _active_agent(agent_id: str) -> dict[str, Any]:
+    agent = owner_agents.get(agent_id)
+    if agent is None or agent.get("set_aside_at"):
+        raise ValueError("Owner agent does not exist")
+    return agent
+
+
+def upsert_progress(
+    agent_id: str, task_id: str, text: str, *, done: bool = False,
+    watch_id: str | None = None, run_session_id: str | None = None, trigger: str | None = None,
+    duration_ms: int | None = None, cost_usd: float | None = None,
+) -> str:
+    """Set task ``task_id``'s progress line to ``text``; returns its post id.
+
+    One post per task (``task-progress:<task id>``), shown as one card in the
+    agent's conversation whose text and "updated" time change where it sits.
+    The first call makes it; each later call updates it in place. ``done``:
+    the task finished; the phone is told now, once, and the line is final (a
+    later call changes nothing). Blocking; delivered by the next poster pass,
+    as :func:`enqueue_post` is. ``watch_id`` is the task's duty, whose scratch
+    folder :func:`attach_files` reads. Text is cleaned as
+    :func:`enqueue_post` cleans it; empty text is refused.
+    """
+    post_id = progress_post_id(task_id)
+    text = visible_text(text)
+    if not str(text or "").strip():
+        raise ValueError("A progress update needs text")
+    _active_agent(agent_id)
+    store.upsert_progress(
+        agent_id, post_id, text, task_id=task_id, done=done, watch_id=watch_id,
+        run_session_id=run_session_id, trigger=visible_text(trigger),
+        duration_ms=duration_ms, cost_usd=cost_usd,
+    )
+    return post_id
+
+
+#: Mime types stored as plain bytes: a browser may run or render them.
+_ACTIVE_MIME = re.compile(
+    r"text/html|(text|application)/([\w.-]+\+)?xml|image/svg\+xml|.*javascript.*|.*ecmascript.*",
+    re.IGNORECASE)
+_NAME_LIMIT = 120
+
+
+def _file_name(raw: str) -> str:
+    """A file name safe to show and to send as a download name.
+
+    Only the last path part; control, format (bidirectional overrides,
+    zero-width) and separator characters removed; at most 120 characters,
+    keeping the extension. Still untrusted text: the card renders it as text.
+    """
+    name = "".join(
+        " " if unicodedata.category(ch) in ("Zs", "Zl", "Zp") else ch
+        for ch in re.split(r"[/\\]", raw)[-1]  # Either separator, on any OS.
+        if unicodedata.category(ch) not in ("Cc", "Cf", "Cs", "Co", "Cn")
+    )
+    name = " ".join(name.split()).strip(" .") or "file"
+    if len(name) > _NAME_LIMIT:
+        stem, dot, ext = name.rpartition(".")
+        ext = dot + ext if stem and len(ext) <= 16 else ""
+        name = name[: _NAME_LIMIT - len(ext)].rstrip(" .") + ext
+    return name
+
+
+def _file_mime(name: str) -> str:
+    guessed = mimetypes.guess_type(name)[0]
+    return guessed if guessed and not _ACTIVE_MIME.fullmatch(guessed) else "application/octet-stream"
+
+
+def _scratch_file(scratch: Path, raw: Any, limit: int) -> tuple[bytes, str]:
+    """Read file ``raw`` from inside ``scratch``; its bytes and shown name.
+
+    Refused (``ValueError``) unless: the work run ceiling's own check puts
+    it inside the scratch folder (absolute, resolved, whole path parts); no
+    part of the path is a symlink (the path is its own resolution, and the
+    file is opened without following one); it is a regular file; and it is
+    at most ``limit`` bytes. The run that made the file can make symlinks in
+    its scratch folder, so the file is opened by walking down from the
+    folder one directory at a time, never following a symlink
+    (:func:`_open_beneath`): a part swapped for one after the check is
+    refused, not followed. What is read is checked on the opened file.
+    """
+    from app.core.session_modes import work_run_ceiling
+
+    if not work_run_ceiling([], scratch)._inside(raw):
+        raise ValueError("Files can be attached only from inside the duty's scratch folder")
+    path = Path(raw)
+    try:
+        resolved = path.resolve(strict=True)
+    except OSError as exc:
+        raise ValueError("That file does not exist") from exc
+    if resolved != path:
+        raise ValueError("A file reached through a symlink cannot be attached")
+    try:
+        fd = _open_beneath(Path(scratch).resolve(strict=True), path)
+    except OSError as exc:
+        raise ValueError("That file cannot be opened") from exc
+    opened = os.fstat(fd)
+    if not stat.S_ISREG(opened.st_mode) or opened.st_size > limit:
+        os.close(fd)
+        if not stat.S_ISREG(opened.st_mode):
+            raise ValueError("Only regular files can be attached")
+        raise ValueError(f"A file over {limit // (1024 * 1024)} MB cannot be attached")
+    with os.fdopen(fd, "rb") as fh:
+        data = fh.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"A file over {limit // (1024 * 1024)} MB cannot be attached")
+    return data, _file_name(path.name)
+
+
+def _open_beneath(base: Path, path: Path) -> int:
+    """Open ``path`` (inside ``base``) read-only, following no symlink on the way.
+
+    Each directory below ``base`` is opened relative to the one before with
+    ``O_NOFOLLOW``, then the file itself; a symlink anywhere raises
+    ``OSError``. Without ``dir_fd`` (Windows, where making a symlink needs
+    rights a run does not have) the whole path is opened with ``O_NOFOLLOW``.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    if os.open not in os.supports_dir_fd:
+        return os.open(path, flags)
+    parts = path.relative_to(base).parts
+    if not parts:
+        raise IsADirectoryError(str(path))
+    directory = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for part in parts[:-1]:
+            below = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+            os.close(directory)
+            directory = below
+        return os.open(parts[-1], flags, dir_fd=directory)
+    finally:
+        os.close(directory)
+
+
+def attach_files(post_id: str, paths: list[str]) -> list[dict[str, Any]]:
+    """Copy files a run made into the artifact store and show them on its post.
+
+    ``paths``: absolute paths inside the scratch folder of the post's duty
+    (``session_modes.work_scratch_dir(watch_id)``). At most
+    ``agent_posts.MAX_FILES`` on the post in all, each within the upload
+    limit (``api.projects.MAX_UPLOAD_SIZE``). All or nothing: every file is
+    checked (:func:`_scratch_file`) before any is stored, and the post
+    changes only once all are stored. The post records
+    ``[{hash, name, size, mime}]`` and is delivered again in place, its card
+    drawing one chip per file. Returns the post's files. Blocking. Raises
+    ``ValueError`` for anything refused.
+    """
+    from app.api.projects import MAX_UPLOAD_SIZE
+    from app.core.artifact_store import store_bytes
+    from app.core.config import settings
+    from app.core.session_modes import work_scratch_dir
+
+    post = store.get(post_id)
+    if post is None:
+        raise ValueError("No such agent post")
+    agent = _active_agent(post["agent_id"])
+    if not post.get("watch_id"):
+        raise ValueError("Only a duty's post can carry files")
+    if (not isinstance(paths, (list, tuple)) or not paths
+            or not all(isinstance(p, str) for p in paths) or len(set(paths)) != len(paths)):
+        raise ValueError("Pass a list of distinct file paths")
+    # Files already on the post are counted once stored (a retried run
+    # attaching the same files again changes nothing).
+    if len(paths) > store.MAX_FILES:
+        raise ValueError(f"A post can carry at most {store.MAX_FILES} files")
+    scratch = work_scratch_dir(post["watch_id"])
+    read = [_scratch_file(scratch, raw, MAX_UPLOAD_SIZE) for raw in paths]
+    # Counted before anything is stored (the store's sha256), so a refused
+    # attach leaves no blob behind and starts no sync. ``store.attach``
+    # checks again under the row lock.
+    known = {entry.get("hash") for entry in post.get("files") or []}
+    if len(known | {hashlib.sha256(data).hexdigest() for data, _name in read}) > store.MAX_FILES:
+        raise ValueError(f"A post can carry at most {store.MAX_FILES} files")
+    # Downloads are authorized through the conversation (artifact_access).
+    owner_session = post.get("session_id") or agent.get("conversation_session_id")
+    entries = []
+    for data, name in read:
+        mime = _file_mime(name)
+        row = store_bytes(data, mime=mime, filename=name, created_by_session=owner_session,
+                          runner_id=settings.effective_instance_id)
+        entries.append({"hash": row["hash"], "name": name, "size": len(data), "mime": mime})
+    return store.attach(post_id, entries)
 
 
 def visible_text(value: Any) -> Any:
@@ -206,7 +415,14 @@ def duty_name(watch_id: str | None) -> str | None:
     return name or None
 
 
-def note_data(post: dict[str, Any], duty: str | None = None) -> dict[str, Any]:
+def _iso(value: Any) -> str | None:
+    if isinstance(value, datetime):
+        return (value if value.tzinfo else value.replace(tzinfo=timezone.utc)).isoformat()
+    return str(value) if value else None
+
+
+def note_data(post: dict[str, Any], duty: str | None = None,
+              session_id: str | None = None) -> dict[str, Any]:
     """The ``system.note`` data of one post, as the card reads it.
 
     A post's text and trigger come from a run that may have seen harness
@@ -217,6 +433,12 @@ def note_data(post: dict[str, Any], duty: str | None = None) -> dict[str, Any]:
     A brief carries ``kind`` and its title line ("Morning brief, Wed 9 Dec",
     the delivery day in the owner's zone), written here so every client shows
     the same day.
+
+    A post changed since it was made carries ``revision`` (the reducer keeps
+    only the newest, in the first one's place); a progress line also
+    ``kind``, ``task_id``, ``done`` and ``updated_at``. Files carry
+    ``files`` and ``session_id``, the conversation that authorizes their
+    download. A post that never changed has none of these keys.
     """
     extra: dict[str, Any] = {}
     if post.get("kind") == store.KIND_BRIEF:
@@ -225,6 +447,18 @@ def note_data(post: dict[str, Any], duty: str | None = None) -> dict[str, Any]:
         local = datetime.now(timezone.utc).astimezone(owner_timezone()[0])
         extra = {"kind": store.KIND_BRIEF,
                  "title": f"Morning brief, {local:%a} {local.day} {local:%b}"}
+    if post.get("kind") == store.KIND_PROGRESS:
+        extra = {"kind": store.KIND_PROGRESS, "task_id": post.get("task_id"),
+                 "done": bool(post.get("done")),
+                 "updated_at": _iso(post.get("updated_at") or post.get("created_at"))}
+    if post.get("revision"):
+        extra["revision"] = int(post["revision"])
+    if post.get("files"):
+        extra["files"] = [
+            {key: entry.get(key) for key in ("hash", "name", "size", "mime")}
+            for entry in post["files"]
+        ]
+        extra["session_id"] = session_id or post.get("session_id")
     return {
         **extra,
         "post_id": post["id"],
@@ -239,6 +473,22 @@ def note_data(post: dict[str, Any], duty: str | None = None) -> dict[str, Any]:
         "text": visible_text(post["text"]),
         "proposed_actions": post.get("proposed_actions"),
     }
+
+
+def _file_events(post: dict[str, Any], session_id: str) -> list[dict[str, Any]]:
+    """One ``artifact.created`` per file, so the conversation references it.
+
+    A download names the conversation (``?session_id=``); when the bytes were
+    first stored by another session (the same content), this event is what
+    lets that conversation's readers fetch them (``artifact_access``). Stable
+    ids: delivering a later revision adds none twice.
+    """
+    return [{
+        "id": f"agent-post-file:{session_id}:{post['id']}:{entry['hash']}",
+        "type": "artifact.created",
+        "payload": {key: entry.get(key) for key in ("hash", "mime", "size")}
+        | {"filename": entry.get("name")},
+    } for entry in post.get("files") or []]
 
 
 def is_blank(post: dict[str, Any]) -> bool:
@@ -295,9 +545,9 @@ def deliver(post_id: str, session_id: str) -> bool:
                 return True
             if post["status"] != store.PENDING or _turn_live(cursor, session_id):
                 return False
-            session_events.append_events(session_id, [{
+            session_events.append_events(session_id, [*_file_events(post, session_id), {
                 "id": post["event_id"], "type": "system.note",
-                "payload": {"subtype": SUBTYPE, "data": note_data(post, duty)},
+                "payload": {"subtype": SUBTYPE, "data": note_data(post, duty, session_id)},
             }], _conn=conn)
             # The append holds the session's event counter until commit. A turn
             # that began meanwhile would put this note inside its reply.
@@ -334,8 +584,9 @@ async def _announce(agent_id: str) -> None:
     alerts even while an earlier post or question is unanswered; a release
     after one already announced since quiet hours ended (a brief later than
     the grace) is an ordinary request instead, so one morning alerts once.
-    Releases that showed nothing (every post blank or dropped) raise nothing
-    and are marked all the same, so none stays open.
+    Releases that showed nothing (every post blank or dropped, or progress
+    updates only) raise nothing and are marked all the same, so none stays
+    open, as silent: they are not this morning's alert (``announced_since``).
     """
     agent = await run_sync(owner_agents.get, agent_id)
     session_id = (agent or {}).get("conversation_session_id")
@@ -390,10 +641,29 @@ async def run_once() -> int:
         if is_blank(post):
             continue  # Marked posted with nothing shown: no card, no attention.
         delivered += 1
-        if not post.get("release_id"):
+        if post.get("kind") == store.KIND_PROGRESS:
+            continue  # Alerts only once done, after the pass (_alert_completions).
+        if not post.get("release_id") and not post.get("alerted_at"):
             # A release interrupted by a live turn ends just before this post:
             # its alert first, so this post only updates it (one alert, not two).
             await _announce(agent["id"])
             await _raise_attention(session_id, store.event_id_for(post["id"]))
+            await run_sync(store.mark_alerted, post["id"])
     await _announce(agent["id"])
+    await _alert_completions(agent["id"])
     return delivered
+
+
+async def _alert_completions(agent_id: str) -> None:
+    """The one phone alert of each task whose progress line was delivered done.
+
+    Never per update: only a line marked ``done`` alerts, and only once
+    (``alerted_at``). Read from the rows after the pass, so an alert a
+    restart cut off is raised by the next pass, under the same explicit id,
+    which the dispatcher never alerts twice. A line done inside a release is
+    covered by the release's alert instead (``mark_announced``).
+    """
+    for post in await run_sync(store.completions_to_alert, agent_id):
+        if post.get("session_id"):
+            await _raise_attention(post["session_id"], store.event_id_for(post["id"]))
+        await run_sync(store.mark_alerted, post["id"])

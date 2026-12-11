@@ -3706,7 +3706,7 @@ def migrations_fingerprint() -> str:
     from app.db import (
         schema_postgres, mobile_hub, network, owner_state, working_record, watches, watch_delivery,
         session_mode_migration, session_archive_migration, model_provider_slots, project_setup, stop_notices,
-        project_catalog_aliases, terminal_device_links, agent_actions,
+        project_catalog_aliases, terminal_device_links, agent_actions, agent_posts,
     )
     from app.core import owner_auth
 
@@ -3718,6 +3718,7 @@ def migrations_fingerprint() -> str:
         sys.modules[__name__], schema_postgres, mobile_hub, owner_auth, network, owner_state,
         working_record, watches, watch_delivery, session_mode_migration, session_archive_migration, model_provider_slots,
         project_setup, stop_notices, project_catalog_aliases, terminal_device_links, agent_actions,
+        agent_posts,
     ):
         path = getattr(module, "__file__", None)
         if not path:
