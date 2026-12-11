@@ -5,7 +5,8 @@ order cycle cannot show there. Here two real transactions overlap: an owner's
 confirmed change (``watches.replace`` and the task's ``link``) holds the agent
 and the old duty's watch row when a report or a reschedule for the same task
 arrives. Both take the agent's row first, so one waits for the other; with the
-agent lock left out PostgreSQL aborts one with a deadlock.
+agent lock left out PostgreSQL aborts one with a deadlock. A caller already
+holding the agent's lock passes its connection, and never waits on itself.
 """
 
 from __future__ import annotations
@@ -41,24 +42,26 @@ def _duty(agent_id: str) -> dict[str, Any]:
     return {"agent_id": agent_id, "instruction": TERMS["goal"], "model": "haiku", "per_run_cap_usd": 0.5}
 
 
-def _task(monkeypatch: MonkeyPatch) -> tuple[str, str, dict[str, Any]]:
-    """A live agent with one open task scheduled by one active duty: the
-    task's id, its duty's watch id and the row a change replaces it with."""
+def _task(monkeypatch: MonkeyPatch, row: dict[str, Any] | None = None) -> tuple[str, str, dict[str, Any]]:
+    """An open task scheduled by one active duty, of a new live agent (or of
+    ``row``'s agent): the task's id, its duty's watch id and the row a change
+    replaces it with."""
     from app.core.config import settings
     from app.db import agent_duties, watches
     from app.db import agent_tasks as store
     from app.db.base import get_db
     from tests.db.test_assistant_postgres import live_agent
 
-    identity = "tasks-pg-" + uuid4().hex
-    monkeypatch.setattr(settings, "instance_id", identity)
-    agent_id = live_agent(identity)
-    row = _row(identity, agent_id)
+    if row is None:
+        identity = "tasks-pg-" + uuid4().hex
+        monkeypatch.setattr(settings, "instance_id", identity)
+        row = _row(identity, live_agent(identity))
+    agent_id = row["agent_id"]
     task_id = "task-" + uuid4().hex
     with get_db() as conn:
         wid = watches.create(**row, cursor={}, conn=conn)
         agent_duties.create(conn, wid, _duty(agent_id))
-        store.insert(conn, task_id, agent_id, TERMS)
+        store.insert(conn, task_id, agent_id, dict(TERMS, title=f"{TERMS['title']} {task_id}"))
         store.link_duty(conn, task_id, wid)
     return task_id, wid, row
 
@@ -157,3 +160,33 @@ def test_a_change_and_a_concurrent_reschedule_both_commit(monkeypatch: MonkeyPat
     assert moved is not None
     assert watches.at(watches.get(changed)["cursor"]["next_at"]) == moved
     assert "next_at" not in (watches.get(wid)["cursor"] or {})
+
+
+def test_progress_on_the_callers_connection_after_a_reschedule_of_another_task(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """A run reschedules task A on its connection (which takes the agent's row
+    lock) and then records progress for task B of the same agent. On that
+    connection it completes; a call on its own connection, the only way the
+    old ``record_progress`` without ``conn`` could run, waits for the agent's
+    lock until the caller commits, so inside the caller it would wait forever."""
+    from app.core import agent_tasks
+    from app.db import agent_tasks as store
+    from app.db.base import get_db
+
+    first, _wid, row = _task(monkeypatch)
+    second, _other, _row_ = _task(monkeypatch, row)
+    with ThreadPoolExecutor(1) as pool:
+        with get_db() as conn:
+            assert agent_tasks.set_next_check(first, 60, conn=conn)
+            done = pool.submit(agent_tasks.record_progress, second, "Shortlist ready", conn=conn)
+            assert done.result(timeout=10)["progress"] == "Shortlist ready"
+            alone = pool.submit(agent_tasks.record_progress, second, "On its own connection")
+            deadline = time.monotonic() + 10
+            while not _waiting_on_a_lock():
+                assert time.monotonic() < deadline, "the separate call never waited on the agent's lock"
+                time.sleep(0.02)
+            assert not alone.done()
+        # The caller committed: the call that waited goes through.
+        assert alone.result(timeout=10)["progress"] == "On its own connection"
+    assert store.get(second)["progress"] == "On its own connection"

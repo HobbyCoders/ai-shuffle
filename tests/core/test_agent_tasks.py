@@ -737,6 +737,31 @@ async def test_on_the_callers_connection_a_handoff_and_a_report_commit_or_roll_b
     refused("agent was retired")
 
 
+async def test_on_the_callers_connection_progress_and_completion_commit_or_roll_back_with_it(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock,
+) -> None:
+    task = await create(chat)
+    tid, wid = task["task_id"], task["watch_id"]
+
+    def kept() -> tuple[Any, ...]:
+        row = store.get(tid)
+        return row["progress"], row["step"], row["status"], watch_store.get(wid)["status"]
+
+    before = kept()
+    with pytest.raises(RuntimeError), get_db() as conn:  # The caller's transaction fails.
+        assert agent_tasks.set_next_check(tid, 60, conn=conn)
+        assert agent_tasks.record_progress(tid, "Found three desks", step=1, conn=conn)["step"] == 1
+        assert agent_tasks.complete(tid, conn=conn)["status"] == "done"
+        raise RuntimeError("the run's receipt did not save")
+    assert kept() == before  # No progress, still open, its duty still active.
+    with get_db() as conn:
+        agent_tasks.record_progress(tid, "Found three desks", step=1, conn=conn)
+    assert kept()[:2] == ("Found three desks", 1)
+    with get_db() as conn:
+        agent_tasks.complete(tid, conn=conn)
+    assert kept()[2:] == ("done", "stopped")
+
+
 # ---------------------------------------------------------------------------
 # An existing database
 # ---------------------------------------------------------------------------

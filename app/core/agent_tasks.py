@@ -532,16 +532,20 @@ def for_run(task_id: str) -> dict[str, Any] | None:
     }
 
 
-def record_progress(task_id: str, line: str, step: int | None = None) -> dict[str, Any] | None:
+def record_progress(
+    task_id: str, line: str, step: int | None = None, *, conn: Any = None,
+) -> dict[str, Any] | None:
     """Store a run's progress line (one line, at most ``store.PROGRESS_MAX``
     characters) and, when given, the step it reached (clamped to the plan).
-    None when the task is not open."""
+    None when the task is not open. ``conn``: the caller's transaction,
+    neither committed nor rolled back here; the locks it takes and what a
+    caller may hold: ``store.record_progress``."""
     text = " ".join(str(line or "").split())
     if not text:
         raise ValueError("A progress line needs text")
     if step is not None and (isinstance(step, bool) or not isinstance(step, int)):
         raise ValueError("step must be a whole number")
-    return store.record_progress(task_id, text, step)
+    return store.record_progress(task_id, text, step, conn=conn)
 
 
 def set_next_check(task_id: str, minutes: int | float, *, conn: Any = None) -> datetime | None:
@@ -578,9 +582,11 @@ def set_next_check(task_id: str, minutes: int | float, *, conn: Any = None) -> d
         return watch_store.set_next_at(live[0], now() + timedelta(minutes=minutes), conn=conn)
 
 
-def complete(task_id: str) -> dict[str, Any] | None:
-    """Mark the task done and stop its duty in the same transaction."""
-    return store.end(task_id, store.DONE, "Task done")
+def complete(task_id: str, *, conn: Any = None) -> dict[str, Any] | None:
+    """Mark the task done and stop its duty in the same transaction.
+    ``conn``: the caller's transaction, neither committed nor rolled back
+    here; the locks it takes and what a caller may hold: ``store.end``."""
+    return store.end(task_id, store.DONE, "Task done", conn=conn)
 
 
 def record_report(
