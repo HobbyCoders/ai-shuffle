@@ -348,41 +348,77 @@ def _install_owner(payload: dict[str, Any]) -> bool:
         return False
 
 
+def _typed_by_owner(turn: dict[str, Any]) -> bool:
+    """Whether the install owner typed this row's own text in the app. Blocking."""
+    from app.db import turns
+
+    payload = _payload(turn)
+    # A question-card answer is entered by the owner, but its prompt repeats
+    # the question and options the model wrote: never the owner's own words.
+    return (turns.person_entered(turn) and "question_request_id" not in payload
+            and "question_answer_human_input" not in payload and _install_owner(payload))
+
+
+def _resuming_input(live: dict[str, Any]) -> dict[str, Any] | None:
+    """The queued row whose message resumed the parked turn ``live``, found
+    only from what the server wrote when it absorbed it: this session, this
+    parent turn, a steered row, and its admission order (``insert_order``,
+    which the resume copies to ``accepted_input_order``). Never an id that
+    came in a payload: a forwarded message can name any row there. None when
+    no single row matches. Blocking."""
+    from app.db.base import get_db
+
+    order = _payload(live).get("accepted_input_order")
+    if not isinstance(order, int) or isinstance(order, bool):
+        return None
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT * FROM turns WHERE session_id=%s AND parent_turn_id=%s "
+            "AND state='completed' AND stop_reason='steered' "
+            "AND COALESCE(CAST(payload ->> 'accepted_input_order' AS BIGINT), insert_order)=%s "
+            "LIMIT 2",
+            (live["session_id"], live["id"], order),
+        )
+        rows = cursor.fetchall()
+    return dict(rows[0]) if len(rows) == 1 else None
+
+
 def _owner_turn(session_id: str) -> dict[str, Any]:
-    """The live turn, when the install owner typed it in the app; refused otherwise. Blocking."""
+    """The row holding the live turn's message, when the install owner typed
+    it in the app; refused otherwise. Blocking.
+
+    A message that resumed a parked turn ran in that turn's row, whose payload
+    no longer says how the message was delivered. The message's own queued
+    row still does, so that row is both what is authenticated and what is
+    read: a forwarded one decides nothing, and its text is the one parsed.
+    """
     from app.db import turns
 
     live = turns.get_live_turn(session_id)
     if not live or live.get("state") != "running":
         raise Refused("There is no running turn to read the owner's message from.")
-    payload = _payload(live)
-    # A question-card answer is entered by the owner, but its prompt repeats
-    # the question and options the model wrote: never the owner's own words.
-    if not turns.person_entered(live) or "question_request_id" in payload \
-            or "question_answer_human_input" in payload or not _install_owner(payload):
-        raise Refused(_NOT_TYPED)
-    # A message that resumed a parked turn ran in that turn's row, whose
-    # payload no longer says how the message was delivered. Its own queued row
-    # (``accepted_input_id``) still does: a forwarded one decides nothing.
-    if payload.get("continued_turn"):
-        resumer_id = payload.get("accepted_input_id")
-        resumer = turns.get_turn(resumer_id) if isinstance(resumer_id, str) and resumer_id else None
-        if resumer is None or not _install_owner(_payload(resumer)):
+    message = live
+    if _payload(live).get("continued_turn"):
+        message = _resuming_input(live)
+        if message is None:
             raise Refused(_NOT_TYPED)
-    return live
+    if not _typed_by_owner(message):
+        raise Refused(_NOT_TYPED)
+    return message
 
 
-def _turn_began(live: dict[str, Any]) -> datetime | None:
+def _turn_began(message: dict[str, Any]) -> datetime | None:
     """When the owner's message arrived: the later of its receipt and its row's
-    ``created_at``. A parked turn the message resumed keeps the parked row's
-    older ``created_at``, so the receipt counts there; the receipt is the
+    ``created_at`` (for a message that resumed a parked turn, its own queued
+    row, never the parked row's older one); the receipt is the
     app's clock and ``created_at`` the database's (as is a card's
     ``posted_at``), so the later one never counts a card posted after the
     message as shown before it. Whole seconds: a card posted in the same
     second as the message was not read before it, whatever a clock's
     precision."""
-    moments = [m.replace(microsecond=0) for m in (_moment(_payload(live).get("owner_message_at")),
-                                                  _moment(live.get("created_at"))) if m is not None]
+    moments = [m.replace(microsecond=0) for m in (_moment(_payload(message).get("owner_message_at")),
+                                                  _moment(message.get("created_at"))) if m is not None]
     return max(moments) if moments else None
 
 
@@ -466,8 +502,8 @@ def check_decision(session_id: str | None, args: dict[str, Any]) -> tuple[dict[s
         agent = _conversation_agent(session_id)
     except PermissionError as exc:
         raise Refused(str(exc)) from exc
-    live = _owner_turn(str(session_id))
-    prompt = str(live.get("prompt") or "")
+    message = _owner_turn(str(session_id))
+    prompt = str(message.get("prompt") or "")
     if len(prompt) > MAX_DECIDING_PROMPT:
         raise Refused("A decision must be typed as a short message of its own; this message is too "
                       "long to decide anything. Ask the owner to send it on its own.")
@@ -480,7 +516,7 @@ def check_decision(session_id: str | None, args: dict[str, Any]) -> tuple[dict[s
 
         said = f" {already_sentence(row)}" if row.get("decision") else ""
         raise Refused(f"#{row['code']} is not waiting for a decision (it is {row['status']}).{said}")
-    shown = _delivered_card(row, _turn_began(live))
+    shown = _delivered_card(row, _turn_began(message))
     if decision == "skip":
         return row, decision, str((shown or {}).get("payload_hash") or row["payload_hash"])
     if shown is None:
