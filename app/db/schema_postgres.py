@@ -2258,6 +2258,9 @@ def create_postgres_schema(cursor: Any) -> None:
     from app.db.agent_posts import create_schema as create_agent_posts_schema
 
     create_agent_posts_schema(cursor)
+    from app.db.agent_actions import create_schema as create_agent_actions_schema
+
+    create_agent_actions_schema(cursor)
 
     # ==================================================================
     # SEED DATA

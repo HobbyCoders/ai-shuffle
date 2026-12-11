@@ -8,9 +8,9 @@ The legacy aliases may be removed in a later release after clients have upgraded
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.api.auth import require_admin
@@ -140,6 +140,75 @@ async def retire_owner_agent() -> Any:
         return await owner_agent.retire()
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
+
+
+class ActionDecision(BaseModel):
+    """The owner's decision on one pending action, from a card.
+
+    ``expected_hash`` is the ``payload_hash`` of the card that was shown;
+    ``edited_payload`` (approve only) is the card's edited payload;
+    ``request_id`` makes a retry of this request safe.
+    """
+    model_config = ConfigDict(extra="forbid")
+    decision: Literal["approve", "skip", "done", "dismiss"]
+    expected_hash: str = Field(..., min_length=64, max_length=64, pattern="^[0-9a-f]{64}$")
+    edited_payload: dict[str, Any] | None = None
+    request_id: str | None = Field(None, min_length=1, max_length=200)
+
+
+def _refused(exc: Exception) -> HTTPException:
+    from app.core import agent_actions
+
+    if isinstance(exc, agent_actions.DecideRefused):
+        status = 404 if isinstance(exc, agent_actions.NotFound) else 409
+        return HTTPException(status, agent_actions.refusal_body(exc))
+    return HTTPException(409, {"code": "unavailable", "message": str(exc), "action": None})
+
+
+@_agent_routes.get("/agent/actions")
+async def list_agent_actions(
+    state: Literal["open", "needs_owner", "all"] = "open",
+    ids: str | None = Query(None, max_length=4000),
+    limit: int = Query(50, ge=1, le=200),
+) -> Any:
+    """The agent's pending actions, newest first, from whichever worker holds it.
+
+    ``state``: ``open`` (waiting, approved, executing, handed, unsure),
+    ``needs_owner`` (waiting, handed, unsure) or ``all``. ``ids``: a
+    comma-separated list of action ids (at most 100) to read only those.
+    """
+    from app.core import agent_actions
+
+    wanted = [part.strip() for part in ids.split(",") if part.strip()] if ids else None
+    if wanted and len(wanted) > 100:
+        raise HTTPException(422, "At most 100 ids")
+    try:
+        return await agent_actions.list_actions(state, wanted, limit)
+    except agent_actions.Unavailable as exc:
+        raise _refused(exc) from exc
+
+
+@_agent_routes.post("/agent/actions/{action_id}/decide")
+async def decide_agent_action(action_id: str, body: ActionDecision) -> Any:
+    """Approve, skip, mark done or dismiss one action, exactly as its card showed it.
+
+    ``{"action": {...}, "already": bool}``; 409 ``{"detail": {"code",
+    "message", "action"}}`` when refused (``needs_card``: the card is out of
+    date; ``already_decided``: decided differently before; ``refused``;
+    ``unavailable``: the agent's worker could not be asked), 404 for an
+    unknown action.
+    """
+    from app.core import agent_actions
+
+    try:
+        decided = await agent_actions.decide_anywhere(
+            action_id, body.decision, expected_hash=body.expected_hash,
+            edited_payload=body.edited_payload, request_id=body.request_id,
+        )
+    except (agent_actions.DecideRefused, agent_actions.Unavailable) as exc:
+        raise _refused(exc) from exc
+    already = decided.pop("already")
+    return {"action": decided, "already": already}
 
 
 router.include_router(_routes, prefix="/api/v1/owner")

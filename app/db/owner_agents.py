@@ -141,7 +141,7 @@ def retire(agent_id: str, reason: str) -> dict[str, Any] | None:
     (``stop_in``'s fixed order), then the post rows. A delivery holding a
     post row finishes first; a post it marked posted is kept.
     """
-    from app.db import watches
+    from app.db import agent_actions, watches
 
     with get_db() as conn:
         c = conn.cursor()
@@ -161,7 +161,10 @@ def retire(agent_id: str, reason: str) -> dict[str, Any] | None:
             "UPDATE agent_post_releases SET announced_at=NOW() WHERE agent_id=%s AND announced_at IS NULL",
             (agent_id,),
         )
-        return {"stopped": stopped, "dropped": dropped}
+        # Its actions nothing was sent for are cancelled with it (a send
+        # already executing finishes; an unsure one stays as the record).
+        cancelled = agent_actions.cancel_open_in(c, agent_id)
+        return {"stopped": stopped, "dropped": dropped, "cancelled": cancelled}
 
 
 #: Columns the owner changes by talking (``app.core.agent_settings`` validates them).
