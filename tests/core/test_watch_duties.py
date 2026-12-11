@@ -159,7 +159,7 @@ def test_creation_and_the_ceiling_share_one_vocabulary(monkeypatch: pytest.Monke
 @pytest.mark.parametrize(("changes", "message"), [
     ({"capabilities": ["mail.read", "web.fetch"]}, "cannot also fetch"),
     ({"capabilities": ["send_email"]}, "Unknown duty capability"),
-    ({"model": "not-a-real-model"}, "not a Claude model"),
+    ({"model": "not-a-real-model"}, "not a model this install offers"),
     ({"model": ""}, "one model"),
     ({"per_run_cap_usd": 2}, "at most the daily budget"),
     ({"instruction": "x" * (watches.INSTRUCTION_MAX + 1)}, "printable characters"),

@@ -27,7 +27,9 @@ the limit loop.
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import re
 from datetime import timedelta
 from typing import Any
 
@@ -269,6 +271,45 @@ def cap_notice(agent: dict[str, Any], day: str, start: Any) -> None:
         logger.info("Agent %s cap notice not posted: the agent is gone", agent["id"])
 
 
+#: What to tell the agent when a duty's model cannot run (the owner reads it).
+MODEL_FIX = "tell me which model to use and I'll change the duty"
+
+
+def model_unavailable(watch: dict[str, Any], duty: dict[str, Any]) -> bool:
+    """Whether ``duty``'s saved model is not one this install offers now. Blocking.
+
+    The rule a new duty's model passes (``agent_settings.model_problem``): a
+    row an earlier build wrote, or a model since disabled for pickers, retired
+    or dropped by its provider, fails it. Then the agent's conversation is
+    told once per duty and model value (the post id carries both), however
+    many ticks or scheduled runs find it, and the caller starts nothing.
+
+    A model the install cannot check right now (its list is not loaded)
+    passes: the run goes ahead, a model really gone is reported from the
+    provider's answer (:func:`_turn_reason`), and no false notice spends the
+    duty's one post.
+    """
+    from app.core import agent_poster
+    from app.core.agent_settings import model_problem
+
+    model = str(duty.get("model") or "")
+    if model_problem(model) is None:
+        return False
+    key = hashlib.sha256(model.encode()).hexdigest()[:16]
+    try:
+        agent_poster.enqueue_post(
+            duty["agent_id"],
+            f"I can't run {values.encode(watch['description'])}: its model"
+            f" {values.encode(model)} is not available on this install, so its runs are"
+            f" skipped. To fix it, {MODEL_FIX}.",
+            post_id=f"duty-model:{watch['id']}:{key}", watch_id=watch["id"],
+            trigger=fired_phrase(watch),
+        )
+    except ValueError:
+        logger.info("Duty %s model notice not posted: its agent is gone", watch["id"])
+    return True
+
+
 async def admit(watch: dict[str, Any], event: dict[str, Any]) -> bool:
     """Reserve the run's cap for pending ``event``; False stops this watch's pass."""
     from app.core import spending_limits
@@ -280,6 +321,14 @@ async def admit(watch: dict[str, Any], event: dict[str, Any]) -> bool:
     if agent is None:
         await run_sync(store.set_status, watch["id"], watch["owner"], "paused",
                        "Its agent no longer exists")
+        return False
+    if await run_sync(model_unavailable, watch, duty):
+        # Skipped before anything is reserved; not a failure, so the duty stays
+        # active and runs again once its model is offered or changed.
+        await run_sync(store.skip_pending, event["id"])
+        from app.core.watch_manager import watch_manager
+
+        watch_manager.notify()  # Deliver the notice on the next pass.
         return False
     day, start, _, _ = await run_sync(spending_limits.day_window)
     try:
@@ -343,6 +392,10 @@ async def deliver(watch: dict[str, Any], event: dict[str, Any], token: str) -> N
     # limit allows it (``_run_watch`` admits nothing while it is reached).
     current = await run_sync(store.get, watch["id"])
     if not current or current["status"] != "active":
+        await run_sync(store.release_admission, event["id"], "cancelled")
+        return
+    if await run_sync(model_unavailable, watch, duty):
+        # Admitted before its model went away (or before a restart): freed unrun.
         await run_sync(store.release_admission, event["id"], "cancelled")
         return
     # The admission gate's own predicate, with this event's reservation left
@@ -417,7 +470,48 @@ def _plain(exc: Exception) -> str:
     return (text[:1].lower() + text[1:]) if text else "it could not start"
 
 
-def _turn_reason(turn: dict[str, Any] | None) -> str:
+#: A provider's "no such model" answer, matched one message (line) at a time:
+#: Anthropic's "There's an issue with the selected model (...). It may not
+#: exist ..." (through the Claude CLI), the Anthropic API's ``not_found_error``
+#: whose message names the model, an OpenAI-style ``model_not_found``,
+#: "the model <id> does not exist" / "model '<id>' not found", and Google's
+#: "models/<id> is not found for API version ...". Not a bare "selected
+#: model" ("... does not support images", a rate limit), a ``models/<id>``
+#: in another error, or a 404 on its own.
+_MODEL_MISSING = re.compile(
+    r"issue with the selected model"
+    r"|model_not_found"
+    r"|not_found_error[^\w\n][^\n]{0,60}\bmodel\b"
+    r"|(?:\bmodel\b(?:[^\w\n]{1,3}[\w.:/@\[\]-]{1,100})?|\bmodels/[\w.:@-]{1,100})"
+    r"[^\w\n]{1,3}(?:was |is )?(?:not found|does not exist|may not exist)",
+    re.IGNORECASE,
+)
+
+
+def _model_missing(turn: dict[str, Any]) -> bool:
+    """Whether a failed run's provider said its model does not exist. Blocking.
+
+    The turn row keeps only a safe summary of a delegated CLI's failed result
+    (``turns.provider_result_error``); the provider's words are on the turn's
+    terminal event (``errors`` on ``turn.completed``, ``message`` on
+    ``turn.aborted``).
+    """
+    from app.db.session_events import get_turn_terminal
+
+    terminal = get_turn_terminal(turn["session_id"], turn["id"]) or {}
+    errors = terminal.get("errors")
+    parts = [turn.get("error"), terminal.get("message"),
+             *(errors if isinstance(errors, list) else [errors])]
+    return says_model_missing(*parts)
+
+
+def says_model_missing(*messages: Any) -> bool:
+    """Whether any one of a failed run's messages says its model does not exist."""
+    # One message per line, so words from two messages never make one match.
+    return bool(_MODEL_MISSING.search("\n".join(str(m) for m in messages if m)))
+
+
+def _turn_reason(turn: dict[str, Any] | None, model: str | None = None) -> str:
     """Why a run whose turn ended without an outcome did not finish. Blocking."""
     from app.db import spending_limits as limits_db
 
@@ -430,6 +524,9 @@ def _turn_reason(turn: dict[str, Any] | None) -> str:
     if turn.get("interrupt_mode") == "stop":
         return "it was stopped"
     if turn.get("error"):
+        if model and _model_missing(turn):
+            return (f"the provider could not find its model {values.encode(model)} (it may not"
+                    f" exist, or this account cannot use it). To fix it, {MODEL_FIX}")
         return "the model run failed"
     return "it ended without reporting a result"
 
@@ -470,7 +567,7 @@ async def finish(
         elif outcome and outcome["kind"] == store.OUTCOME_STOPPED:
             reason = outcome["text"]
         elif not outcome:
-            reason = await run_sync(_turn_reason, turn)
+            reason = await run_sync(_turn_reason, turn, (duty or {}).get("model"))
     if reason:
         text = f"I couldn't finish {values.encode(watch['description'])}: {reason}."
         if current.get("status") == "active" and int(current.get("failures") or 0) + 1 >= 3:

@@ -21,6 +21,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+import threading
 import uuid
 from datetime import datetime
 from typing import Any
@@ -91,12 +92,98 @@ def offered_natively(selection: str) -> bool:
     return selection in offered or normalize_picked(selection) in offered
 
 
+def offered_hint() -> str:
+    """What to name instead of a refused model: the aliases offered now and the
+    provider form, so the model can correct its call in the same turn."""
+    from app.core.model_registry import model_values, selectable_model_values
+
+    offered = set(selectable_model_values())
+    aliases = [alias for alias in model_values() if alias in offered]
+    first = (", ".join(aliases[:-1]) + " or " + aliases[-1] if len(aliases) > 1
+             else aliases[0] if aliases else "")
+    native = f"an alias ({first})" if first else "a model from the model list"
+    return f"Use {native}, or 'prov:<providerId>:<modelId>' for a provider's model."
+
+
+class ModelUnchecked(ValueError):
+    """A model refused only because the list that would offer it is not
+    loaded right now (:func:`clean_model`); it may well be offered."""
+
+
+_probe_lock = threading.Lock()
+#: The one background read of the Claude Code sign-in (see :func:`_probe_soon`).
+_probe: threading.Thread | None = None
+
+
+def _probe_sign_in() -> None:
+    from app.core import claude_cli_status
+
+    try:
+        claude_cli_status.get_status()
+    except Exception:  # noqa: BLE001 — an unreadable sign-in leaves the list unknown
+        logger.warning("Could not read the Claude Code sign-in", exc_info=True)
+
+
+def _probe_soon() -> None:
+    """Read the Claude Code sign-in in the background (its probe may take up
+    to 15 s), unless a read started here is still running. Never waits: a
+    check answers "unknown" now and the next one finds the list."""
+    global _probe
+    with _probe_lock:
+        if _probe is not None and _probe.is_alive():
+            return
+        _probe = threading.Thread(target=_probe_sign_in, name="model-list-probe", daemon=True)
+        _probe.start()
+
+
+def _subscription_list_missing(selection: str) -> bool:
+    """Whether bare ``selection`` may be a version the subscription CLI lists
+    but its list is not loaded right now. Blocking (reads settings), never
+    waits on the CLI.
+
+    The list (``claude_cli_models.catalog``) is used only while the sign-in it
+    was captured under is known; after ``claude_cli_status.invalidate()`` (a
+    401, a saved-login switch) or before the first probe it reads as None, and
+    one background read of the sign-in is started (:func:`_probe_soon`). A
+    list never captured is left to the app's own capture (startup, a sign-in
+    switch, the next chat). An alias, an id outside subscription mode, and an
+    id the owner turned off for pickers are known whatever the list holds.
+    """
+    from app.core import claude_cli_models, claude_cli_status, model_registry
+
+    if not model_registry.keeps_own_id(selection) or selection in model_registry.model_values():
+        return False
+    if selection in claude_cli_models.disabled_models():
+        return False
+    if claude_cli_models.catalog() is not None:
+        return False
+    if claude_cli_status.peek() is None:
+        _probe_soon()
+    return True
+
+
+def _provider_list_missing(selection: str) -> bool:
+    """Whether provider pick ``selection`` names the built-in Claude API row
+    while its key's own model list has not been read (the read failed or was
+    skipped), so the row's built-in list cannot say the model is not offered."""
+    from app.core import claude_api_provider
+    from app.core.query_options import decode_provider_model
+
+    decoded = decode_provider_model(selection)
+    return bool(decoded) and claude_api_provider.is_claude_api_id(decoded[0]) \
+        and claude_api_provider.models_unread()
+
+
 def clean_model(field: str, model: Any, provider_id: Any) -> str | None:
     """A model the owner's providers offer now, or None to clear it.
 
-    A provider's model must be one that enabled provider lists; a bare id must
-    be one the model picker offers (:func:`offered_natively`): ``claude-`` and
-    a made-up suffix is not a model.
+    The one rule for a model the agent picks: its settings (``validate``) and
+    each duty's model (``watches.prepare_duty``, and :func:`model_problem`
+    before a saved duty runs). A provider's model must be one that enabled
+    provider lists; a bare id must be one the model picker offers
+    (:func:`offered_natively`): ``claude-`` and a made-up suffix is not a model.
+    A refusal ends with :func:`offered_hint`. When the list that would decide
+    is not loaded, the refusal is a :class:`ModelUnchecked` that says so.
     """
     from app.core.automation_service import normalize_model_choice
 
@@ -111,11 +198,54 @@ def clean_model(field: str, model: Any, provider_id: Any) -> str | None:
     try:
         selection, provider = normalize_model_choice(model, provider_id or None)
     except ValueError as exc:
-        raise ValueError(f"{field}: {exc}") from None
-    if provider is None and not offered_natively(selection):
-        raise ValueError(f"{field}: '{selection}' is not a model this install offers; "
-                         "pick one from the model list")
+        if provider_id or model.startswith("prov:"):
+            from app.core.query_options import decode_provider_model
+
+            prefixed = decode_provider_model(model)
+            # A prefixed model under another provider_id is a mismatch, said as such.
+            agrees = not (prefixed and provider_id and prefixed[0] != provider_id)
+            picked = model if prefixed else f"prov:{provider_id}:{model}"
+            if agrees and _provider_list_missing(picked):
+                raise ModelUnchecked(
+                    f"{field}: '{model}' cannot be checked right now: the Claude API model list"
+                    f" could not be read. {offered_hint()}") from None
+            raise ValueError(f"{field}: {str(exc).rstrip('.')}. {offered_hint()}") from None
+        selection, provider = model, None  # A bare id that is not a Claude model.
+    if provider is None:
+        from app.core import claude_cli_models
+
+        # One view of the list for both reads: a background read that loads it
+        # in between must not turn "not loaded" into "not offered".
+        with claude_cli_models.pinned():
+            if offered_natively(selection):
+                return selection
+            if _subscription_list_missing(selection):
+                raise ModelUnchecked(f"{field}: '{selection}' cannot be checked right now: the"
+                                     f" Claude model list is not loaded. {offered_hint()}")
+            raise ValueError(f"{field}: '{selection}' is not a model this install offers. "
+                             + offered_hint())
     return selection
+
+
+def model_problem(selection: str) -> str | None:
+    """Why a saved model choice is not one this install offers now, or None.
+
+    :func:`clean_model`'s rule, for a value stored by an earlier build or
+    since retired, disabled for pickers or dropped by its provider. Only what
+    the install positively knows: while the list that would decide is not
+    loaded (:class:`ModelUnchecked`) the answer is None, and a model that is
+    really gone is reported from the provider's own answer to the run.
+    Blocking.
+    """
+    if not selection:
+        return f"model: no model is saved. {offered_hint()}"
+    try:
+        clean_model("model", selection, None)
+    except ModelUnchecked:
+        return None
+    except ValueError as exc:
+        return str(exc)
+    return None
 
 
 _FIELDS = {"action", "name", "quiet_start", "quiet_end", "triage_model", "triage_provider_id",
@@ -436,7 +566,7 @@ def tools(session_id: str | None) -> list[Any]:
 
     clock = {"type": "string", "description": "24-hour HH:MM in the owner's time zone"}
     model = {"type": ["string", "null"],
-             "description": "A Claude model id or 'prov:<providerId>:<modelId>'; null for the default"}
+             "description": "haiku, sonnet, opus, fable or 'prov:<providerId>:<modelId>'; null for the default"}
 
     @tool(
         TOOL,

@@ -546,6 +546,19 @@ def get_events(
     return rows
 
 
+def get_turn_terminal(session_id: str, turn_id: str) -> Optional[Dict[str, Any]]:
+    """The payload of turn ``turn_id``'s ``turn.completed`` or ``turn.aborted`` event."""
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT payload FROM session_events WHERE session_id=%s AND turn_id=%s"
+            " AND event_type IN ('turn.completed','turn.aborted') ORDER BY seq DESC LIMIT 1",
+            (session_id, turn_id),
+        )
+        row = cursor.fetchone()
+    return _parse_payload(row["payload"]) if row else None
+
+
 def get_latest_task_updates(session_id: str) -> List[Dict[str, Any]]:
     """Latest durable task projection per id, including pre-fix stale starts."""
     with get_db() as conn:
