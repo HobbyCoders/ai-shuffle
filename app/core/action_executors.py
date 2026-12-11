@@ -46,14 +46,17 @@ MAX_BODY_CHARS = 50_000
 #: A search that finds nothing proves "absent" only once Gmail has had this
 #: long since the claim to index a message that did go (unverified; kept short).
 SEARCH_SETTLE = timedelta(seconds=60)
-#: The fallback search starts this long before the decision (clock skew).
+#: The fallback search starts this long before the claim (clock skew).
 SEARCH_SLACK = timedelta(minutes=10)
 #: A recovered match's Date may read this much before the claim (clock skew).
 CLAIM_SKEW = timedelta(seconds=30)
 #: How long a probe waits for the connector to come back after a restart.
 CONNECT_WAIT_SECONDS = 45
 _FALLBACK_LIMIT = 50
-_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+#: Control characters and the Unicode line separators the email package also breaks lines on.
+_CONTROL = re.compile(r"[\x00-\x1f\x7f\x85  ]")
+#: An RFC 2047 encoded word: a mail client would show it decoded, not as the card does.
+_ENCODED_WORD = re.compile(r"=\?[^?\s]*\?[bBqQ]\?[^?\s]*\?=")
 _DOMAIN = re.compile(r"[A-Za-z0-9.-]{1,253}")
 _RE = re.compile(r"(?i)^re:")
 
@@ -246,6 +249,8 @@ def _addresses(value: Any, what: str) -> list[str]:
         raise ValueError(f"{what} must be an address or a list of addresses.")
     if any(_CONTROL.search(item) for item in items):
         raise ValueError(f"{what} can't contain line breaks.")
+    if any(_ENCODED_WORD.search(item) for item in items):
+        raise ValueError(f"{what} can't contain encoded text (=?...?=); write names plainly.")
     out: list[str] = []
     seen: set[str] = set()
     for name, addr in getaddresses(items):
@@ -268,6 +273,8 @@ def _subject(value: Any) -> str:
         raise ValueError("The subject must be text.")
     if _CONTROL.search(value):
         raise ValueError("The subject can't contain line breaks.")
+    if _ENCODED_WORD.search(value):
+        raise ValueError("The subject can't contain encoded text (=?...?=); write it plainly.")
     if len(value) > MAX_SUBJECT_CHARS:
         raise ValueError("The subject is too long.")
     return value.strip()
@@ -294,6 +301,24 @@ def message_id_header(action_id: str, sender: str) -> str:
     if not _DOMAIN.fullmatch(domain) or not re.fullmatch(r"[A-Za-z0-9-]{1,80}", action_id):
         raise ActionFailed("The stored sender can't carry the app's message id. Nothing was sent.")
     return f"<aishuffle-{action_id}@{domain}>"
+
+
+def _writable(prepared: dict[str, Any]) -> dict[str, Any]:
+    """The prepared email, once it has been written as the message the app would send.
+
+    Anything the email package refuses then (after approval) is refused now,
+    while the agent can still fix it.
+    """
+    try:
+        gmail_actions.build_app_message(
+            sender=prepared["from"], to=prepared["to"], cc=prepared["cc"], bcc=prepared["bcc"],
+            subject=prepared["subject"], body=prepared["body"],
+            message_id=message_id_header("prepare", prepared["from"]), date=gmail_actions._send_date(),
+            in_reply_to=prepared.get("in_reply_to") or "", references=prepared.get("references") or "",
+        )
+    except (ValueError, TypeError, ActionFailed) as exc:
+        raise ValueError(f"This can't be written as an email ({exc}).") from None
+    return prepared
 
 
 def _bare(address: str) -> str:
@@ -427,8 +452,8 @@ class _Mail:
         bcc = _addresses(payload.get("bcc"), "Bcc")
         if len(to) + len(cc) + len(bcc) > MAX_RECIPIENTS:
             raise ValueError(f"An email can go to at most {MAX_RECIPIENTS} people.")
-        return {"connector_id": connector_id, "account": account, "from": sender, "to": to, "cc": cc,
-                "bcc": bcc, "subject": _subject(payload.get("subject")), "body": _body(payload.get("body"))}
+        return _writable({"connector_id": connector_id, "account": account, "from": sender, "to": to, "cc": cc,
+                          "bcc": bcc, "subject": _subject(payload.get("subject")), "body": _body(payload.get("body"))})
 
     def card(self, payload: dict[str, Any]) -> dict[str, Any]:
         return {
@@ -500,7 +525,7 @@ class _Reply(_Mail):
         shown_subject = str(payload.get("subject") or "").strip()
         if shown_subject and shown_subject != subject[:MAX_SUBJECT_CHARS].strip():
             raise ValueError(f"A reply keeps the original's subject, “{subject}”; leave subject out.")
-        return {
+        return _writable({
             "connector_id": connector_id, "account": account, "from": sender, "to": [recipient],
             "cc": cc, "bcc": bcc, "subject": _subject(subject[:MAX_SUBJECT_CHARS]),
             "body": _body(payload.get("body")), "message_id": message_id,
@@ -508,7 +533,7 @@ class _Reply(_Mail):
             "in_reply_to": str(facts.get("rfc822_message_id") or ""),
             "references": str(facts.get("references") or ""),
             "original": {"from": str(facts.get("from") or "")[:300], "subject": original_subject[:300]},
-        }
+        })
 
     def _params(self, action: dict[str, Any]) -> dict[str, Any]:
         payload = action["payload"]

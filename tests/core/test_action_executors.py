@@ -316,6 +316,13 @@ async def test_an_edit_changes_only_the_body(agent: dict[str, Any], gmail: Any) 
     ({**SEND, "to": ""}, "at least one recipient"),
     ({**SEND, "to": "dana@example.com\nBcc: evil@example.net"}, "line breaks"),
     ({**SEND, "subject": "Hi\r\nBcc: evil@example.net"}, "line breaks"),
+    # Line breaks the email package also splits on, refused now rather than after approval.
+    ({**SEND, "subject": "Hi Bcc: evil@example.net"}, "line breaks"),
+    ({**SEND, "subject": "Hi there"}, "line breaks"),
+    ({**SEND, "to": "Dana\x85 <dana@example.com>"}, "line breaks"),
+    # Encoded words a mail client would show decoded (here with a line break), not as the card does.
+    ({**SEND, "subject": "=?utf-8?q?Hi=0D=0ABcc:_evil@example.net?="}, "encoded text"),
+    ({**SEND, "cc": "=?utf-8?b?RGFuYQ0KQmNjOiBldmls?= <dana@example.com>"}, "encoded text"),
     ({**SEND, "to": "not an address"}, "isn't valid"),
     ({**SEND, "body": "   "}, "needs a body"),
     ({**SEND, "html": "<img src=x>"}, "doesn't take: html"),
@@ -326,6 +333,13 @@ async def test_a_malformed_send_is_refused_at_preparation(
 ) -> None:
     with pytest.raises(ValueError, match=words):
         await _prepare(agent, "mail.send", payload)
+
+
+def test_preparation_writes_the_message_once_so_a_bad_header_fails_before_approval() -> None:
+    prepared = {"from": MAILBOX, "to": ["dana@example.com"], "cc": [], "bcc": [], "subject": "Hi", "body": "x"}
+    assert action_executors._writable(dict(prepared)) == prepared
+    with pytest.raises(ValueError, match="can't be written as an email"):
+        action_executors._writable({**prepared, "subject": "Hi Bcc: evil@example.net"})
 
 
 async def test_a_refusal_fails_it_and_a_rate_limit_keeps_it_approved(agent: dict[str, Any], gmail: Any) -> None:
