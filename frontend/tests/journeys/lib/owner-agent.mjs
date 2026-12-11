@@ -17,11 +17,17 @@ export const AGENT_NAME = 'Journey agent';
 /**
  * Make the page see an owner agent whose conversation is seeded chat
  * `conversation`. Call before the page loads.
+ *
+ * `actions` (optional): the agent's pending actions, answered by the actions
+ * API in the page (`GET .../owner/agent/actions`, `POST .../{id}/decide`) the
+ * way the server answers it: a decision needs the row's current hash, an
+ * approval with an edit sends the edited body. Each decision is recorded in
+ * `window.__agentDecisions`. Without it those calls reach the real server.
  */
-export async function simulateOwnerAgent(page, status, { conversation, waiting = 0, state = 'idle' }) {
+export async function simulateOwnerAgent(page, status, { conversation, waiting = 0, state = 'idle', actions = null }) {
 	const id = seededChatId(status, conversation);
 	await page.addInitScript(
-		({ id, name, waiting, state }) => {
+		({ id, name, waiting, state, actions }) => {
 			const original = window.fetch.bind(window);
 			const encoder = new TextEncoder();
 			window.__agentFeeds = [];
@@ -48,9 +54,58 @@ export async function simulateOwnerAgent(page, status, { conversation, waiting =
 				}
 				return window.__agentFeeds.length;
 			};
+			const json = (body, status = 200) =>
+				new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+			const rows = actions ? new Map(actions.map((a) => [a.id, structuredClone(a)])) : null;
+			window.__agentDecisions = [];
+			const NEEDS_OWNER = ['waiting', 'handed', 'unsure'];
+			const OPEN = [...NEEDS_OWNER, 'approved', 'executing'];
+			const listActions = (input) => {
+				const q = new URL(typeof input === 'string' ? input : input.url, location.href).searchParams;
+				const ids = q.get('ids')?.split(',');
+				const want = q.get('state') === 'needs_owner' ? NEEDS_OWNER : q.get('state') === 'open' ? OPEN : null;
+				const list = [...rows.values()]
+					.filter((a) => (!ids || ids.includes(a.id)) && (!want || want.includes(a.status)))
+					.sort((a, b) => b.created_at.localeCompare(a.created_at));
+				return json({ agent_id: 'journey-agent', actions: list, remote: false });
+			};
+			const decideAction = (actionId, body) => {
+				const row = rows.get(actionId);
+				if (!row) return json({ detail: { code: 'not_found', message: 'That action does not exist.', action: null } }, 404);
+				window.__agentDecisions.push({ id: actionId, ...body });
+				const refuse = (code, message) => json({ detail: { code, message, action: row } }, 409);
+				if (body.expected_hash !== row.payload_hash) return refuse('needs_card', 'This changed since you saw it.');
+				const allowed = row.status === 'handed' ? ['done', 'dismiss']
+					: row.status === 'waiting' ? ['approve', 'skip'] : row.status === 'unsure' ? ['done', 'dismiss', 'send_again'] : [];
+				if (!allowed.includes(body.decision)) return refuse('refused', 'That decision does not fit this action now.');
+				// As the server: a send again names the attempt count its card showed.
+				if (body.decision === 'send_again' && body.expected_attempts !== (row.attempts ?? 0))
+					return refuse('needs_card', 'This was already sent again since that card was shown; look at it again.');
+				const now = new Date().toISOString();
+				Object.assign(row, { decision: body.decision, decided_via: 'app', decided_at: now, updated_at: now });
+				if (body.decision === 'approve') {
+					if (body.edited_payload) {
+						row.original_payload = row.payload;
+						row.payload = body.edited_payload;
+						row.card = { ...row.card, body: body.edited_payload.body };
+						row.payload_hash = 'e'.repeat(64);
+						row.edited = true;
+					}
+					// The app's executor sends it at once here.
+					Object.assign(row, { status: 'done', executed_at: now, attempts: 1 });
+				} else if (body.decision === 'send_again') {
+					row.status = 'approved';
+				} else {
+					row.status = body.decision === 'done' ? 'done' : 'skipped';
+				}
+				return json({ action: row, already: false });
+			};
 			window.fetch = async (input, init) => {
 				const method = (init?.method || (typeof input === 'object' && input.method) || 'GET').toUpperCase();
 				const path = pathOf(input);
+				if (rows && path === '/api/v1/owner/agent/actions' && method === 'GET') return listActions(input);
+				const decide = rows && method === 'POST' && path.match(/^\/api\/v1\/owner\/agent\/actions\/([^/]+)\/decide$/);
+				if (decide) return decideAction(decodeURIComponent(decide[1]), JSON.parse(init?.body || '{}'));
 				if (path === '/api/v1/owner/agent' && (method === 'GET' || method === 'DELETE')) {
 					// Retiring sets the simulated agent aside as the server would:
 					// from then on the page sees no agent.
@@ -79,7 +134,7 @@ export async function simulateOwnerAgent(page, status, { conversation, waiting =
 				return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
 			};
 		},
-		{ id, name: AGENT_NAME, waiting, state }
+		{ id, name: AGENT_NAME, waiting, state, actions }
 	);
 	return id;
 }

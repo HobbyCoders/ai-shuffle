@@ -20,6 +20,7 @@
 	import { sanitizeHtml } from '$lib/utils/sanitize';
 	import { openSessionLink, sessionHref } from '$lib/services/session-navigation';
 	import { ownerAgent } from '$lib/stores/agent.svelte';
+	import AgentActionCard, { proposedActions } from './AgentActionCard.svelte';
 
 	interface Props {
 		message: ChatMessage;
@@ -54,6 +55,9 @@
 	{#if post.files.length}
 		<AgentPostFiles files={post.files} />
 	{/if}
+	{#each proposedActions(message.systemData) as entry (entry.action_id)}
+		<AgentActionCard {entry} postText={post.text} />
+	{/each}
 	{#if post.source.length || post.runSessionId}
 		<div class="post-source">
 			<div class="parts">

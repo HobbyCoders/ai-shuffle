@@ -319,4 +319,22 @@ describe('AppPage memory health answer (#1042)', () => {
    reset.mockRestore();
   }
  });
+
+ // #2261: the agent's pending actions hold email bodies and recipients.
+ it('forgets the agent’s actions with the agent on sign-out and when owner rights go', async () => {
+  const { agentActions } = await import('$lib/stores/agentActions.svelte');
+  const reset = vi.spyOn(agentActions, 'reset');
+  try {
+   const view = render(AppPage, { shell });
+   await waitFor(() => expect(mocks.initGlobalStt).toHaveBeenCalledOnce());
+   expect(reset).not.toHaveBeenCalled();
+   admin.set(false); await tick();
+   expect(reset).toHaveBeenCalledOnce();
+   admin.set(true); await tick();
+   view.unmount();
+   expect(reset).toHaveBeenCalledTimes(2);
+  } finally {
+   reset.mockRestore();
+  }
+ });
 });

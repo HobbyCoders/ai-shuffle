@@ -32,6 +32,13 @@ describe('AgentPostCard', () => {
 		expect(card({ text: 'Done.', title: 'Morning brief, Wed 9 Dec' }).container.querySelector('.post-title')).toBeNull();
 	});
 
+	it('draws one approval card per proposed action, each once, inside the post', () => {
+		const item = (id: string) => ({ action_id: id, code: '4821', kind: 'mail.send', summary: `Send ${id}`, card: { type: 'email', body: 'x' }, payload_hash: 'e'.repeat(64) });
+		const view = card({ text: 'Two replies are ready.', proposed_actions: [item('a1'), item('a2'), item('a1'), { action_id: 'bad' }] });
+		expect([...view.container.querySelectorAll('[data-agent-action]')].map((el) => el.getAttribute('data-agent-action'))).toEqual(['a1', 'a2']);
+		expect(card({ text: 'Done.' }).container.querySelector('[data-agent-action]')).toBeNull();
+	});
+
 	it('opens a link in the post text away from the app, and shows a disallowed one as text', () => {
 		const view = card({ text: '[Run](https://ci.example/run) and [Log](/api/files/by-path?path=x)' });
 		const links = [...view.container.querySelectorAll('.post-body a')];
