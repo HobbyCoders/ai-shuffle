@@ -13,6 +13,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.api import agent_notification
 from app.api.auth import require_admin
 from app.core import owner_services as service
 from app.core import spending_limits as limits
@@ -213,5 +214,7 @@ async def decide_agent_action(action_id: str, body: ActionDecision) -> Any:
 
 router.include_router(_routes, prefix="/api/v1/owner")
 router.include_router(_agent_routes, prefix="/api/v1/owner")
+# The phone's agent notification text: a mobile key, not require_admin (#2261).
+router.include_router(agent_notification.router)
 # Thin aliases for installed desktop/mobile clients and older workers.
 router.include_router(_routes, prefix=LEGACY_HTTP_PREFIX, include_in_schema=False)
