@@ -64,6 +64,21 @@ See [How AI actions work](/docs/connectors#how-ai-actions-work). The agent can s
 - Admin actions only work when the bot is an admin of that chat.
 - Messages longer than 4,096 characters are split into several messages.
 
+## Your always-on agent in Telegram
+
+Link your private chat with the bot to your always-on agent, and that chat becomes a second window onto the agent's conversation: each post the agent makes shows up there, and what you send there goes to the agent, which answers in the same conversation you see in the app.
+
+1. Create your agent in the app, and run this Telegram connection on the agent's own worker.
+2. Under **Your account** on the connection, add your Telegram user id (your user id, not your name), and add your private chat to the allowed chats.
+3. Send `/agent` to the bot in your private chat. It answers **Linked.**
+
+- Only your own account can link, and only a private chat. A group chat can't be linked.
+- Posts held for quiet hours arrive when they are released. A long post is cut short; the rest is in the app.
+- A message you send from Telegram runs without shell or file tools, and it can't approve what the agent asks you about in the app.
+- Photos, files and voice notes can't reach the agent from here yet. Send text.
+- Anyone else who writes to a linked bot gets one line saying this chat takes messages only from its owner. Their messages never reach the agent.
+- Send `/agent off` to unlink. Retiring the agent unlinks the chat too.
+
 ## Troubleshooting
 
 **The bot does not answer.**

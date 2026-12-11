@@ -1,0 +1,505 @@
+"""The owner agent's linked Telegram chat: a second window onto its conversation.
+
+Issue #2261, phase 3. The owner sends ``/agent`` to his Telegram bot from one
+of his own accounts and that private chat is linked to the agent:
+
+- **Out:** every post the agent makes (``agent_posts``, never the transcript)
+  is sent there once, after it is posted in the conversation. A post held for
+  quiet hours goes when its release posts it.
+- **In:** a message he sends there is a turn in the agent's conversation,
+  and the agent's reply to it is sent back to the chat.
+- **Everyone else** who messages a linked bot, and anyone but the owner who
+  sends ``/agent``, gets :data:`STRANGER_LINE` and nothing more: never a turn,
+  never stored, at most once per :data:`STRANGER_QUIET` per sender.
+
+Who the owner is: only the connector's verified sender
+(``connector_service.sender_is_owner``: the platform's immutable user id,
+saved by the owner on the connector), read fresh on every message, never a
+name or anything in the text. Linking also needs a private chat (Telegram
+``chat.type`` ``private``, whose chat id is the sender's own id), the
+connector running on this worker and this worker holding the active agent.
+A group chat is never linked. ``/agent off`` unlinks; retiring the agent (or
+an account merge setting it aside) unlinks on the next pass.
+
+The turn an owner message starts is NOT the owner typing in the app:
+- its source is ``connector`` (:data:`SOURCE`), which is not one of the app's
+  owner entry sources (``turns.OWNER_ENTRY_SOURCES``) and never carries
+  ``person_entered``, so whatever needs the owner's own typing in the app
+  (``DecideAction``) refuses it;
+- it is stamped with the caller ``unknown`` (``session_modes.CALLER_KEY``),
+  which keeps the chat ceiling on both lanes: no shell, no file tools
+  (``session_modes.owner_workspace_chat``);
+- the ``connector`` source pins its permission mode to Ask
+  (``turn_manager``). A forwarded or quoted message is only text in it.
+
+Exactly once: posts and replies go through ``agent_chat_outbox``, one row
+per message per linked chat, sent in order by :func:`run_once` (the watch
+manager loop's pass) and marked sent as soon as Telegram accepts it. A
+restart re-sends nothing that was marked and loses nothing that was not.
+The one window no app can close is a crash after Telegram accepted a
+message and before the mark commits: that message is sent again (a
+duplicate rather than a loss). A repeated delivery of the same Telegram
+message is claimed once (``agent_chat_inbound``) and is one turn.
+
+Attachments and voice notes are refused with a sentence for now.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections import deque
+from datetime import timedelta
+from typing import Any
+
+from app.db import agent_chat as store
+from app.db.async_database import run_sync
+
+logger = logging.getLogger(__name__)
+
+#: The only connector type that can be linked.
+CONNECTOR_TYPE = "telegram"
+#: The turn source of an owner message from the linked chat (see the module doc).
+SOURCE = "connector"
+LINK_COMMAND = "/agent"
+UNLINK_ARGS = frozenset({"off", "stop", "unlink"})
+
+STRANGER_LINE = "This chat takes messages only from its owner."
+GROUP_REFUSAL = ("A group chat can't be linked to your agent. Send /agent to the bot "
+                 "in your private chat with it.")
+NO_AGENT = "You don't have an agent yet. Start it in the app, then send /agent again."
+ATTACHMENT_REFUSAL = ("Photos, files and voice notes can't reach the agent from here yet. "
+                      "Send it as text, or use the app.")
+NO_MESSAGE_ID = ("Telegram didn't identify that message, so it wasn't sent to the agent "
+                 "(it couldn't be told from a repeat). Send it again.")
+NOT_LINKED = "This chat isn't linked to your agent. Send /agent to link it."
+BUSY = "Couldn't pass that to the agent just now. Send it again in a moment."
+REFUSED = "The agent can't take messages right now. Open the app to see why."
+RETIRED_NOTICE = "Your agent was retired, so this chat is no longer linked to it."
+EMPTY_REPLY = "The agent finished without a written reply. The details are in the app."
+FAILED_REPLY = "The agent couldn't answer that. The details are in the app."
+STOPPED_REPLY = "The agent was stopped before it answered."
+CUT = "\n\n… The rest is in the app."
+
+#: One stranger hears :data:`STRANGER_LINE` at most once in this long.
+STRANGER_QUIET = 600.0
+#: And a connector sends at most this many such lines a minute in all.
+STRANGER_LINES_PER_MINUTE = 10
+#: Telegram's limit for one message, in UTF-16 code units.
+TELEGRAM_LIMIT = 4096
+#: The longest a pass waits for one send before treating it as failed.
+SEND_TIMEOUT_SECONDS = 20.0
+#: How long a turn's reply waiter wakes the pass for (the pass checks anyway).
+REPLY_WAIT_SECONDS = 3600.0
+_MAX_BACKOFF = timedelta(minutes=10)
+
+_told: dict[tuple[str, str], float] = {}
+_lines: dict[str, deque[float]] = {}
+_waiters: set[asyncio.Task[Any]] = set()
+
+
+# ---------------------------------------------------------------------------
+# Small rules
+# ---------------------------------------------------------------------------
+
+def command(text: str | None) -> tuple[str | None, str]:
+    """``("/agent", "off")`` for ``/agent off`` (also ``/agent@SomeBot off``); else ``(None, "")``."""
+    words = str(text or "").strip().split(None, 1)
+    if not words or not words[0].startswith("/"):
+        return None, ""
+    name = words[0].split("@", 1)[0].lower()
+    return name, (words[1].strip().lower() if len(words) > 1 else "")
+
+
+def fit(text: str, limit: int = TELEGRAM_LIMIT) -> str:
+    """``text`` cut to ``limit`` UTF-16 units, ending with :data:`CUT` when cut."""
+    def units(value: str) -> int:
+        return len(value.encode("utf-16-le", errors="surrogatepass")) // 2
+
+    if units(text) <= limit:
+        return text
+    room = limit - units(CUT)
+    out, used = [], 0
+    for char in text:
+        width = units(char)
+        if used + width > room:
+            break
+        out.append(char)
+        used += width
+    return "".join(out).rstrip() + CUT
+
+
+def _private(message: Any) -> bool:
+    """A one-to-one chat with the sender: Telegram's ``private`` type, whose id is the sender's."""
+    chat_type = (getattr(message, "metadata", None) or {}).get("chat_type")
+    return chat_type == "private" and str(message.platform_chat_id) == str(message.platform_user_id)
+
+
+def _may_tell_stranger(connector_id: str, sender: str, now: float | None = None) -> bool:
+    """Whether a stranger may hear the line now; records it when so."""
+    now = time.monotonic() if now is None else now
+    key = (connector_id, sender)
+    if now - _told.get(key, -STRANGER_QUIET) < STRANGER_QUIET:
+        return False
+    recent = _lines.setdefault(connector_id, deque())
+    while recent and now - recent[0] >= 60.0:
+        recent.popleft()
+    if len(recent) >= STRANGER_LINES_PER_MINUTE:
+        return False
+    recent.append(now)
+    if len(_told) > 4096:
+        for stale in [k for k, at in _told.items() if now - at >= STRANGER_QUIET]:
+            del _told[stale]
+    _told[key] = now
+    return True
+
+
+# ---------------------------------------------------------------------------
+# Inbound: one entry point, called by the connector manager for every message
+# ---------------------------------------------------------------------------
+
+PASS = "pass"          # Not ours: the connector's ordinary path handles it.
+DROP = "drop"          # Ours, nothing to say (a check could not be made).
+STRANGER = "stranger"  # Anyone but the owner on a linked bot, or sending /agent.
+SAY = "say"            # Answer with ``text`` (link, unlink, refusals).
+OWNER = "owner"        # The verified owner in his linked chat.
+
+
+def _route(message: Any) -> dict[str, Any]:
+    """Decide what a message is (blocking). The link command is carried out here."""
+    from app.core import owner_agent
+    from app.core.connector_service import sender_is_owner
+    from app.db import database
+    from app.network import ownership
+
+    row = database.get_connector(message.connector_id)
+    if not row or row.get("type") != CONNECTOR_TYPE:
+        return {"kind": PASS}
+    if ownership.enrolled() and not ownership.owns(row):
+        return {"kind": PASS}  # Not this worker's connector: the manager drops it.
+    owner = sender_is_owner(message.connector_id, message.platform_user_id)
+    name, arg = command(message.text)
+    active = owner_agent.local_active()
+    link = store.get_link(message.connector_id, message.platform_chat_id)
+    if link is not None and (active is None or active["id"] != link["agent_id"]):
+        store.unlink(link["id"])  # Its agent was retired or set aside.
+        link = None
+    if link is not None and owner and str(message.platform_user_id) == link["platform_user_id"]:
+        return {"kind": OWNER, "link": link, "agent": active}
+    if name == LINK_COMMAND:
+        if not owner:
+            return {"kind": STRANGER}
+        if arg in UNLINK_ARGS:
+            return {"kind": SAY, "text": NOT_LINKED, "claim": True}
+        return {"kind": SAY, "text": _link(message, active), "claim": True}
+    if active is not None and store.connector_linked(message.connector_id):
+        if owner:
+            return {"kind": SAY, "text": _elsewhere(active), "claim": True}
+        return {"kind": STRANGER}
+    return {"kind": PASS}
+
+
+def _elsewhere(agent: dict[str, Any]) -> str:
+    return (f"This bot is linked to {agent.get('name') or 'your agent'} in your private chat "
+            "with it. Write there.")
+
+
+def _link(message: Any, agent: dict[str, Any] | None) -> str:
+    """Link the owner's private chat to the agent held here (blocking); the line to send."""
+    from app.core import owner_agent, watch_placement
+
+    if not _private(message):
+        return GROUP_REFUSAL
+    if agent is None:
+        remote = owner_agent.remote_active()
+        if remote is None:
+            return NO_AGENT
+        label = watch_placement.label(remote["placement_device_id"])
+        return (f"Your agent runs on {label}. Run this Telegram connector on {label}, "
+                "then send /agent again.")
+    _row, created = store.link(agent["id"], message.connector_id, str(message.platform_chat_id),
+                               str(message.platform_user_id))
+    name = agent.get("name") or "your agent"
+    if not created:
+        return f"This chat is already linked to {name}."
+    logger.info("Agent %s linked to chat %s of connector %s", agent["id"],
+                message.platform_chat_id, message.connector_id)
+    return (f"Linked. {name}'s posts now show up here, and what you send here goes to {name}. "
+            "Send /agent off to stop.")
+
+
+async def intercept(message: Any, place: Any = None) -> bool:
+    """Handle ``message`` if it belongs to the agent's chat; True when it did.
+
+    Called by ``ConnectorManager.handle_incoming_message`` for every message,
+    before tool-approval replies and before the connector's own API-user
+    path; False hands the message back to them. ``place`` is the chat's
+    position in the manager's per-chat queue, taken on arrival: an owner
+    message waits for it, so his messages become turns in the order sent.
+    Never raises.
+    """
+    from app.core.connectors.manager import connector_manager
+
+    instance = connector_manager.get_running_instance(message.connector_id)
+    if instance is None or getattr(instance, "connector_type", None) != CONNECTOR_TYPE:
+        return False
+    try:
+        route = await run_sync(_route, message)
+    except Exception:  # noqa: BLE001 - fail closed: nothing reaches a model unchecked
+        logger.warning("Agent chat could not check a message; dropped", exc_info=True)
+        return True
+    kind = route["kind"]
+    if kind == PASS:
+        return False
+    if kind == STRANGER:
+        if _may_tell_stranger(message.connector_id, str(message.platform_user_id or "")):
+            await _say(instance, message.platform_chat_id, STRANGER_LINE)
+        return True
+    try:
+        if kind == SAY:
+            # Not queued behind the chat: a link is never a turn, and an
+            # API-user turn still running in this chat may hold it for long.
+            if await _claim(message, None):
+                await _say(instance, message.platform_chat_id, route["text"])
+            return True
+        if place is not None:
+            await place
+        await _owner_message(instance, route["link"], route["agent"], message)
+    except Exception:  # noqa: BLE001 - one message's failure never breaks the chat
+        logger.warning("Agent chat message failed", exc_info=True)
+    return True
+
+
+async def _claim(message: Any, link_id: str | None) -> bool:
+    """Claim the owner's message once; False for a repeat (told nothing)."""
+    message_id = str(message.platform_message_id or "").strip()
+    if not message_id:
+        return True  # Nothing to tell a repeat by; the caller decides.
+    return await run_sync(store.claim_message, message.connector_id,
+                          str(message.platform_chat_id), message_id, link_id)
+
+
+async def _owner_message(instance: Any, link: dict[str, Any], agent: dict[str, Any],
+                         message: Any) -> None:
+    """The owner's message in his linked chat: a command, a refusal or a turn."""
+    chat = str(message.platform_chat_id)
+    message_id = str(message.platform_message_id or "").strip()
+    if not message_id:
+        await _say(instance, chat, NO_MESSAGE_ID)
+        return
+    if not await _claim(message, link["id"]):
+        return  # A repeated delivery: it was handled the first time.
+    reply = await _command_reply(link, agent, message)
+    if reply is not None:
+        await _say(instance, chat, reply)
+        return
+    if message.attachments or not str(message.text or "").strip():
+        # Telegram passes a photo, file or voice note with no text.
+        await _say(instance, chat, ATTACHMENT_REFUSAL)
+        return
+    try:
+        turn_id = await _submit(agent, message)
+    except Exception:  # noqa: BLE001 - the claim is released, so a repeat can try again
+        logger.warning("Agent chat could not start a turn", exc_info=True)
+        await run_sync(store.release_message, message.connector_id, chat, message_id)
+        await _say(instance, chat, BUSY)
+        return
+    if not turn_id:
+        await _say(instance, chat, REFUSED)
+        return
+    await run_sync(store.set_turn, message.connector_id, chat, message_id, turn_id)
+    _wake_when_settled(turn_id)
+
+
+async def _command_reply(link: dict[str, Any], agent: dict[str, Any], message: Any) -> str | None:
+    """What a command in the linked chat answers, or None when the message is not one.
+
+    Commands are handled here, before a message becomes a turn. ``send 4821``
+    and ``skip 4821`` (approving by reply) belong here too.
+    """
+    name, arg = command(message.text)
+    if name == LINK_COMMAND:
+        if arg in UNLINK_ARGS:
+            await run_sync(store.unlink, link["id"])
+            logger.info("Agent chat %s unlinked by the owner", link["id"])
+            return (f"Unlinked. This chat no longer gets {agent.get('name') or 'your agent'}'s posts. "
+                    "Send /agent to link it again.")
+        return f"This chat is already linked to {agent.get('name') or 'your agent'}."
+    if name in ("/start", "/help"):
+        return (f"This chat is linked to {agent.get('name') or 'your agent'}: its posts show up here "
+                "and what you send goes to it. Send /agent off to unlink.")
+    return None
+
+
+async def _submit(agent: dict[str, Any], message: Any) -> str | None:
+    """Enqueue the owner's message as a turn in the agent's conversation."""
+    from app.core import owner_agent, turn_manager
+    from app.core.session_modes import CALLER_KEY, CALLER_UNKNOWN
+    from app.db import database
+
+    session_id, created = await run_sync(owner_agent.ensure_conversation, agent)
+    if not session_id:
+        return None
+    if created:
+        await owner_agent._broadcast_created(session_id)
+    session = await run_sync(database.get_session, session_id)
+    return await turn_manager.submit_async(
+        session_id,
+        SOURCE,
+        prompt=str(message.text),
+        profile_id=(session or {}).get("profile_id") or agent.get("profile_id"),
+        # Not the authenticated owner in the app: the chat ceiling.
+        overrides={CALLER_KEY: CALLER_UNKNOWN},
+        payload={
+            "connector_sender": {
+                "connector_id": message.connector_id,
+                "platform_user_id": str(message.platform_user_id),
+            },
+            "agent_chat": {"chat": str(message.platform_chat_id),
+                           "message_id": str(message.platform_message_id)},
+        },
+    )
+
+
+def _wake_when_settled(turn_id: str) -> None:
+    """Wake the pass as soon as the turn settles, so the reply goes at once."""
+    async def wait() -> None:
+        from app.core import turn_manager
+        from app.core.watch_manager import watch_manager
+
+        try:
+            await turn_manager.wait_settled(turn_id, timeout=REPLY_WAIT_SECONDS)
+        finally:
+            watch_manager.notify()
+
+    task = asyncio.create_task(wait(), name="agent-chat-reply")
+    _waiters.add(task)
+    task.add_done_callback(_waiters.discard)
+
+
+async def _say(instance: Any, chat: str, text: str) -> bool:
+    from app.core.connectors.base import OutgoingMessage
+
+    try:
+        async with asyncio.timeout(SEND_TIMEOUT_SECONDS):
+            return bool(await instance.send_message(OutgoingMessage(platform_chat_id=str(chat), text=fit(text))))
+    except Exception:  # noqa: BLE001 - best effort
+        logger.warning("Agent chat could not send to chat %s", chat, exc_info=True)
+        return False
+
+
+# ---------------------------------------------------------------------------
+# Out: the pass
+# ---------------------------------------------------------------------------
+
+def _plan() -> tuple[list[dict[str, Any]], list[tuple[dict[str, Any], list[dict[str, Any]]]]]:
+    """Unlink what lost its agent, queue new posts and replies (blocking).
+
+    Returns ``(dropped links, [(link, due rows)])``. A link whose owner
+    account is no longer the connector's verified owner is kept but sent
+    nothing until it is again.
+    """
+    from app.core import owner_agent
+    from app.core.connector_service import sender_is_owner
+
+    active = owner_agent.local_active()
+    dropped, plan = [], []
+    for link in store.links():
+        if active is None or active["id"] != link["agent_id"]:
+            if store.unlink(link["id"]):
+                dropped.append(link)
+            continue
+        if not sender_is_owner(link["connector_id"], link["platform_user_id"]):
+            continue
+        store.queue_posts(link)
+        store.queue_replies(link)
+        rows = store.due(link["id"])
+        if rows:
+            plan.append((link, rows))
+    store.sweep()
+    return dropped, plan
+
+
+def _post_text(post_id: str) -> str | None:
+    """A post as the chat shows it; None when there is nothing to show (blocking)."""
+    from app.core import agent_poster
+    from app.db import agent_posts, owner_agents
+
+    post = agent_posts.get(post_id)
+    if post is None or agent_poster.is_blank(post):
+        return None
+    agent = owner_agents.get(post["agent_id"]) or {}
+    head = agent.get("name") or "Agent"
+    if post.get("kind") == agent_posts.KIND_BRIEF:
+        head = f"{head} · Morning brief"
+    elif duty := agent_poster.duty_name(post.get("watch_id")):
+        head = f"{head} · {duty}"
+    # Approval lines (an action's summary and its code) are added after the text.
+    return f"{head}\n\n{agent_poster.visible_text(post['text']).strip()}"
+
+
+def _reply_text(link: dict[str, Any], ref_id: str) -> str | None:
+    """The agent's reply to one of the owner's messages (blocking)."""
+    from app.core import turn_outcome
+    from app.db import turns
+
+    inbound = store.get_inbound(link["connector_id"], ref_id)
+    turn = turns.get_turn(inbound["turn_id"]) if inbound and inbound.get("turn_id") else None
+    if turn is None:
+        return None
+    session_id = turn["session_id"]
+    text = turn_outcome.extract_final_assistant_text(session_id, turn["id"])
+    if text:
+        return text
+    outcome = turn_outcome.final_turn_outcome(session_id, turn["id"])
+    if outcome["interrupted"]:
+        return STOPPED_REPLY
+    return FAILED_REPLY if outcome["error"] or turn.get("state") == "aborted" else EMPTY_REPLY
+
+
+def _text_for(link: dict[str, Any], row: dict[str, Any]) -> str | None:
+    if row["kind"] == store.KIND_POST:
+        return _post_text(row["ref_id"])
+    return _reply_text(link, row["ref_id"])
+
+
+def _backoff(attempts: int) -> timedelta:
+    return min(timedelta(seconds=15 * (2 ** min(attempts, 8))), _MAX_BACKOFF)
+
+
+async def run_once() -> int:
+    """One pass: send what is waiting for each linked chat; how many went. Never raises."""
+    try:
+        return await _run_once()
+    except Exception:  # noqa: BLE001 - the next pass tries again
+        logger.warning("Agent chat pass failed", exc_info=True)
+        return 0
+
+
+async def _run_once() -> int:
+    from app.core.connectors.manager import connector_manager
+
+    dropped, plan = await run_sync(_plan)
+    for link in dropped:
+        logger.info("Agent chat %s unlinked: its agent is no longer active", link["id"])
+        instance = connector_manager.get_running_instance(link["connector_id"])
+        if instance is not None:
+            await _say(instance, link["platform_chat_id"], RETIRED_NOTICE)
+    sent = 0
+    for link, rows in plan:
+        instance = connector_manager.get_running_instance(link["connector_id"])
+        if instance is None:
+            continue  # Not running here now: everything waits, in order.
+        for row in rows:
+            key = (link["id"], row["kind"], row["ref_id"])
+            text = await run_sync(_text_for, link, row)
+            if text is None:
+                await run_sync(store.mark, *key, store.SKIPPED)
+                continue
+            if not await _say(instance, link["platform_chat_id"], text):
+                await run_sync(store.retry_later, *key, _backoff(int(row.get("attempts") or 0)))
+                break  # Keep the order: the rest wait behind this one.
+            await run_sync(store.mark, *key, store.SENT)
+            sent += 1
+    return sent
