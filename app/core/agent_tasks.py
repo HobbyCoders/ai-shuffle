@@ -585,6 +585,22 @@ def claim_handoff(task_id: str, project_id: str) -> dict[str, Any]:
 # Tool surface
 # ---------------------------------------------------------------------------
 
+def widen_access(access: Any, config: Any, *, session_mode: Any, proactive: Any = None) -> Any:
+    """``access`` plus ``AgentTask`` on the agent conversation's code lane.
+
+    Callers pass it only for the agent's own conversation, after
+    ``agent_settings.widen_access``, whose rules it shares. A turn a watch
+    started never holds it, on any lane; a turn that keeps the chat ceiling
+    (a chat app's) is not widened, so a task is created or changed only from
+    a turn the owner typed in the app.
+    """
+    from app.core.agent_settings import widen_access as widen
+
+    if proactive is None and session_mode != "code":
+        return access
+    return widen(access, config, agent_conversation=True, proactive=proactive, names=TOOL_NAMES)
+
+
 def tools(session_id: str | None) -> list[Any]:
     """The ``AgentTask`` tool for the agent's own conversation; [] elsewhere."""
     from app.core.agent_settings import is_agent_conversation

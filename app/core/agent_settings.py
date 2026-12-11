@@ -518,7 +518,8 @@ def watch_turn_in_conversation(session_id: str | None, proactive: Any, owner_lan
     return proactive is not None and (owner_lane or is_agent_conversation(session_id))
 
 
-def widen_access(access: Any, config: Any, *, agent_conversation: bool, proactive: Any = None) -> Any:
+def widen_access(access: Any, config: Any, *, agent_conversation: bool, proactive: Any = None,
+                 names: tuple[str, ...] = TOOL_NAMES) -> Any:
     """``access`` plus ``AgentSettings`` in the agent's own conversation.
 
     The chat lane's ceiling lists the owner's tools by name; this tool exists
@@ -531,7 +532,7 @@ def widen_access(access: Any, config: Any, *, agent_conversation: bool, proactiv
     event data, or a work run) never gets it, on any lane and whatever its
     grant names: it is denied outright, so only a message the owner typed can
     change the settings. Callers pass ``agent_conversation`` for such a turn
-    whatever its lane.
+    whatever its lane. ``names``: the tool to widen (``AgentTask`` passes its own).
     """
     from app.core.tool_access import ToolAccess, resolve_tool_access, tool_permitted
 
@@ -539,14 +540,14 @@ def widen_access(access: Any, config: Any, *, agent_conversation: bool, proactiv
         return access
     if proactive is not None:
         denied = list(access.disallowed or [])
-        kept = [name for name in access.allowed or [] if name not in TOOL_NAMES]
+        kept = [name for name in access.allowed or [] if name not in names]
         return ToolAccess(allowed=kept or access.allowed,
-                          disallowed=[*denied, *(name for name in TOOL_NAMES if name not in denied)])
+                          disallowed=[*denied, *(name for name in names if name not in denied)])
     allowed = access.allowed
     if not allowed:
         return access
     own = resolve_tool_access(config)
-    extra = [name for name in TOOL_NAMES if name not in allowed
+    extra = [name for name in names if name not in allowed
              and tool_permitted(name, own.allowed, own.disallowed)
              and tool_permitted(name, None, access.disallowed)]
     if not extra:

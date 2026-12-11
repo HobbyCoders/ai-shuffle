@@ -1,0 +1,19 @@
+{
+  "description": "In the agent's conversation (#2261 T1), lists its tasks with AgentTask list.",
+  "steps": [
+    {
+      "text": "Here is what is in progress.",
+      "tool_calls": [
+        {
+          "name": "mcp__fluid_bundled__mcp__builtins__AgentTask",
+          "input": {
+            "action": "list"
+          }
+        }
+      ]
+    },
+    {
+      "text": "That's everything in progress."
+    }
+  ]
+}

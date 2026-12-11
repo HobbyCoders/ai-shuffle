@@ -355,6 +355,67 @@ async def test_only_the_agents_own_conversation_and_owner_turns_hold_the_tool(
     assert ceiling.check("mcp__builtins__AgentTask", {}) and "mcp__builtins__AgentTask" not in ceiling.tools
 
 
+@pytest.mark.parametrize("cfg", [
+    {},
+    {"tool_selection_mode": "allow",
+     "allowed_tools": ["Read", "WebSearch", "mcp__builtins__AgentSettings", "mcp__builtins__AgentTask"]},
+], ids=["unrestricted", "allow-list"])
+async def test_the_tool_is_offered_only_on_an_owner_typed_code_lane_turn(
+    owner: dict[str, Any], chat: dict[str, Any], monkeypatch: MonkeyPatch, tmp_path: Any,
+    cfg: dict[str, Any],
+) -> None:
+    """The permission callback's list (query_engine._lane_access:
+    lane_tool_access, then both widenings) and the options builder offer
+    AgentTask on a turn the owner typed on the conversation's code lane, and
+    on no watch alert, work run or chat-lane turn (the chat ceiling a chat
+    app's or the preview cookie's turn keeps), whatever the profile lists."""
+    from app.core import agent_settings, config, query_options
+    from app.core.session_modes import lane_tool_access
+    from app.core.tool_access import tool_permitted
+
+    database.create_profile("tasks-profile", "Tasks", "custom", cfg)
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE sessions SET profile_id='tasks-profile' WHERE id=%s", (chat["id"],))
+    profile = database.get_profile("tasks-profile")
+    cfg = profile["config"]
+
+    def offered(lane: str, proactive: Any) -> bool:
+        access = lane_tool_access(cfg, lane, owner_session=lane == "chat", proactive=proactive,
+                                  session_id=chat["id"])
+        access = agent_settings.widen_access(access, cfg, agent_conversation=True, proactive=proactive)
+        access = agent_tasks.widen_access(access, cfg, session_mode=lane, proactive=proactive)
+        return tool_permitted("mcp__builtins__AgentTask", access.allowed, access.disallowed)
+
+    assert offered("code", None)
+    assert not offered("chat", None)  # A chat app's turn keeps the ceiling.
+    for proactive in ({"kind": "watch", "action": "alert", "watch_id": "w"},
+                      {"kind": "watch", "action": "work", "watch_id": "w"}):
+        for lane in ("code", "chat"):
+            assert not offered(lane, proactive), (lane, proactive["action"])
+    # AgentSettings is widened as before, on both lanes.
+    for lane in ("code", "chat"):
+        access = agent_settings.widen_access(
+            lane_tool_access(cfg, lane, owner_session=lane == "chat", session_id=chat["id"]), cfg,
+            agent_conversation=True)
+        assert tool_permitted("mcp__builtins__AgentSettings", access.allowed, access.disallowed), lane
+
+    # The production options builder: the owner's typed turn in the app
+    # (stamped authenticated: the code lane) and the preview cookie's turn
+    # (the chat ceiling). Watch turns are refused above, in the callback's list.
+    from app.core.session_modes import CALLER_AUTHENTICATED, CALLER_KEY, CALLER_PREVIEW
+
+    monkeypatch.setitem(config._runtime_overrides, "workspace_dir", tmp_path)
+    monkeypatch.setattr(query_options, "get_security_instructions", lambda *a, **kw: "")
+
+    def listed(**overrides: Any) -> bool:
+        options, _ = query_options.build_options_from_profile(profile, session_id=chat["id"],
+                                                              overrides=overrides)
+        return "mcp__builtins__AgentTask" in (options.allowed_tools or [])
+
+    assert listed(**{CALLER_KEY: CALLER_AUTHENTICATED})
+    assert not listed(**{CALLER_KEY: CALLER_PREVIEW})
+
+
 # ---------------------------------------------------------------------------
 # The next-run setter
 # ---------------------------------------------------------------------------
