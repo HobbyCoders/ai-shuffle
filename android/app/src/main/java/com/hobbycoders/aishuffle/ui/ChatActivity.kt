@@ -710,7 +710,7 @@ class ChatActivity : NativeScreen() {
          */
         internal fun pushQuery(session: String?, focus: String?): String {
             if (session == null || !com.hobbycoders.aishuffle.push.AttentionCommand.validId(session)) return ""
-            val card = focus?.takeIf { com.hobbycoders.aishuffle.push.AttentionCommand.validId(it) }
+            val card = focus?.takeIf { com.hobbycoders.aishuffle.push.AgentNotice.validFocus(it) }
             return "?session=$session" + (card?.let { "&focus=$it" } ?: "")
         }
         private const val EXTRA_OFFLINE_WORKER = "offline_worker"

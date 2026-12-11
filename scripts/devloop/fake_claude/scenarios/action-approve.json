@@ -1,0 +1,18 @@
+{
+  "description": "Claude Code lane: the owner types exactly 'approve 4823' in the agent's conversation (#2261 phase 2), no tag (the prompts list picks this scenario); DecideAction approve 4823 shows the permission card on an Ask-first profile and approves after Allow. Needs a waiting action whose code is 4823 and whose card was delivered before the message.",
+  "prompts": ["approve 4823"],
+  "steps": [
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "mcp__fluid_bundled__mcp__builtins__DecideAction",
+          "input": {"decision": "approve", "code": "4823"}
+        }
+      ]
+    },
+    {
+      "text": "Approved #4823: the app sends exactly what the card shows."
+    }
+  ]
+}

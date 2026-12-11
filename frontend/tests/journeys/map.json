@@ -396,10 +396,12 @@
 			]
 		},
 		{
-			"why": "the always-on agent (#2261): its pinned sidebar row, the greeting and starters of its empty conversation, its conversation offering no move, rename or delete, its post card with Show the work, and the approval cards in its posts with the waiting strip above its composer",
-			"journeys": ["agent-row", "agent-post", "agent-actions"],
+			"why": "the always-on agent (#2261): its pinned sidebar row, the greeting and starters of its empty conversation, its conversation offering no move, rename or delete, its post card with Show the work, a task's progress card updated in place with its file chips, and the approval cards in its posts with the waiting strip above its composer",
+			"journeys": ["agent-row", "agent-post", "agent-progress", "agent-actions"],
 			"globs": [
 				"frontend/tests/journeys/lib/owner-agent.mjs",
+				"frontend/src/lib/components/chat/AgentPostProgress.svelte",
+				"frontend/src/lib/components/chat/AgentPostFiles.svelte",
 				"frontend/src/lib/components/chat/AgentActionCard.svelte",
 				"frontend/src/lib/components/chat/WaitingStrip.svelte",
 				"frontend/src/lib/stores/agentActions.svelte.ts",

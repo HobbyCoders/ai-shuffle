@@ -107,7 +107,8 @@ def test_differential_streams_tools_answers_compaction_cost_and_user_occurrences
             assert_route_parity(client, chat, limit, before)
 
 
-@pytest.mark.parametrize("reason", ["rewind", "discarded", "restored", "approval", "reopened-tool", "reminder", "oversize"])
+@pytest.mark.parametrize("reason", ["rewind", "discarded", "restored", "approval", "reopened-tool", "reminder",
+                                    "agent-post", "oversize"])
 def test_nonlocal_or_oversize_event_shapes_fall_back_without_changing_pages(chat, api, monkeypatch, reason):
     from app.api.sessions_helpers import load_event_message_window
     from app.db import session_message_windows
@@ -138,6 +139,15 @@ def test_nonlocal_or_oversize_event_shapes_fall_back_without_changing_pages(chat
         rows += [("tool.use", {"tool_use_id": "shared", "name": "Read", "input": {"late": True}}, "b")]
     elif reason == "reminder":
         rows += [("message.user", {"content": "hi\n<system•reminder>\n# Memory\nsecret fixture\n</system•reminder>"}, "b")]
+    elif reason == "agent-post":
+        # A task's progress line delivered in the first turn and updated in the
+        # last: the update belongs to the first card (in the counted prefix),
+        # not a new bubble in the folded suffix.
+        def note(revision, text):
+            return ("system.note", {"subtype": "agent_post", "data": {
+                "post_id": "task-progress:t1", "revision": revision, "text": text}}, None)
+        rows[3:3] = [note(1, "Step 1")]
+        rows += [note(3, "Step 3")]
     else:
         monkeypatch.setattr(session_message_windows, "MAX_WINDOW_SOURCE_ROWS", 2)
     append(chat, rows)
@@ -145,6 +155,12 @@ def test_nonlocal_or_oversize_event_shapes_fall_back_without_changing_pages(chat
     with TestClient(api) as client:
         for limit, before in ((1, None), (3, None), (3, 4)):
             assert_route_parity(client, chat, limit, before)
+        if reason == "agent-post":  # Revisions out of order: tests/core/test_agent_progress.py.
+            shown = client.get(f"/api/v1/sessions/{chat}").json()["messages"]
+            cards = [m for m in shown if m.get("systemSubtype") == "agent_post"]
+            assert [(c["content"], c["systemData"]["revision"]) for c in cards] == [("Step 3", 3)]
+            # After the first user message and its tool card, where Step 1 landed.
+            assert shown.index(cards[0]) == 2
 
 
 def test_legacy_fallback_and_event_only_nonbubble_history_do_not_resurrect_rows(chat, api):

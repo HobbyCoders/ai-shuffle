@@ -984,9 +984,34 @@ function appendMessage(state: V2SessionState, msg: ChatMessage, seq: number): V2
  * before that send's turn, so the post goes ahead of it, which is where the
  * log puts it. Optimistic rows exist only in a live page, never on replay.
  * A post already shown (the same event id) is not added again.
+ *
+ * A post changed after it was made (a task's progress line, files attached)
+ * comes again as a new event with the same `post_id` and a higher
+ * `revision`. Its data replaces the shown card's where that card sits, as a
+ * `task.updated` replaces a task summary: the card keeps its id and the
+ * first event's position, live, on replay and on a mirror. A revision no
+ * newer than the shown one (a late or replayed frame) changes nothing.
  */
 function insertAgentPost(state: V2SessionState, msg: ChatMessage, seq: number): V2SessionState {
 	if (state.messageOriginSeq.has(msg.id) || state.messages.some((m) => m.id === msg.id)) return state;
+	const data = msg.systemData as Record<string, unknown> | undefined;
+	const postId = str(data?.post_id);
+	const index = postId
+		? state.messages.findIndex(
+				(m) => m.systemSubtype === 'agent_post' && str((m.systemData as Record<string, unknown> | undefined)?.post_id) === postId
+			)
+		: -1;
+	if (index >= 0) {
+		const shown = state.messages[index];
+		const revision = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
+		if (revision(data?.revision) <= revision((shown.systemData as Record<string, unknown> | undefined)?.revision)) {
+			return state;
+		}
+		return {
+			...state,
+			messages: replaceById(state.messages, shown.id, { content: msg.content, systemData: msg.systemData })
+		};
+	}
 	const messages = state.messages;
 	let at = messages.length;
 	// Trailing rows no event made (no origin seq) are the page's own: unconfirmed sends.

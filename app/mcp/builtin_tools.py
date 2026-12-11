@@ -1890,11 +1890,14 @@ def create_builtin_tools_server(
         from app.core.agent_settings import tools as _agent_settings_tools
 
         agent_settings_tools = _agent_settings_tools(session_id)
+        # And PrepareAction and DecideAction, on the same terms (app.core.action_tools).
+        from app.core.action_tools import tools as _action_tools
+
         # And AgentTask, on the same terms (app.core.agent_tasks).
         from app.core.agent_tasks import tools as _agent_task_tools
 
         agent_task_tools = _agent_task_tools(session_id) if agent_task else []
-        agent_settings_tools = [*agent_settings_tools, *agent_task_tools]
+        agent_settings_tools = [*agent_settings_tools, *_action_tools(session_id), *agent_task_tools]
         all_tools.extend(agent_settings_tools)
 
     # Native Android tools are visible in NORMAL sessions. Identity comes only
@@ -3218,8 +3221,9 @@ def create_builtin_tools_server(
 
 def _work_run_tools(all_tools: list, work_run: dict, session_id: Optional[str]) -> list:
     """Only what a duty's run may call: its ceiling's tools, GitHubRead when
-    granted, and its outcome tool. A ceiling that cannot be built gives none."""
-    from app.core.session_modes import WORK_OUTCOME_TOOL, work_run_ceiling
+    granted, and its outcome and PrepareAction tools. A ceiling that cannot be
+    built gives none."""
+    from app.core.session_modes import WORK_OUTCOME_TOOL, WORK_PREPARE_TOOL, work_run_ceiling
 
     try:
         granted = work_run_ceiling(
@@ -3237,6 +3241,10 @@ def _work_run_tools(all_tools: list, work_run: dict, session_id: Optional[str]) 
         from app.core.duty_runs import outcome_tools
 
         extra.extend(outcome_tools(session_id))
+    if WORK_PREPARE_TOOL in granted:
+        from app.core.action_tools import run_tools as prepare_tools
+
+        extra.extend(prepare_tools(session_id))
     return [t for t in [*all_tools, *extra] if getattr(t, "name", None) in granted]
 
 
@@ -3279,6 +3287,8 @@ def get_builtin_tool_names() -> List[str]:
         "mcp__builtins__PauseWatch",
         "mcp__builtins__StopWatch",
         "mcp__builtins__AgentSettings",
+        "mcp__builtins__PrepareAction",
+        "mcp__builtins__DecideAction",
         "mcp__builtins__AgentTask",
         "mcp__builtins__CronCreate",
         "mcp__builtins__CronList",
