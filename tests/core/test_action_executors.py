@@ -338,6 +338,13 @@ async def test_a_malformed_send_is_refused_at_preparation(
 def test_preparation_writes_the_message_once_so_a_bad_header_fails_before_approval() -> None:
     prepared = {"from": MAILBOX, "to": ["dana@example.com"], "cc": [], "bcc": [], "subject": "Hi", "body": "x"}
     assert action_executors._writable(dict(prepared)) == prepared
+    # Each address must read back as the one stored: one stored entry that a mail
+    # client would read as two is refused; a quoted local part reads back intact.
+    for key in ("to", "cc", "bcc"):
+        with pytest.raises(ValueError, match=f"{key.capitalize()} would read differently"):
+            action_executors._writable({**prepared, key: ["dana@example.com, mallory@evil.example"]})
+    quoted = {**prepared, "to": ['"dana,ops"@example.com'], "cc": ["Dana Whitfield <dana@example.com>"]}
+    assert action_executors._writable(dict(quoted)) == quoted
     with pytest.raises(ValueError, match="can't be written as an email"):
         action_executors._writable({**prepared, "subject": "Hi Bcc: evil@example.net"})
 
@@ -610,6 +617,22 @@ async def test_adjacent_encoded_words_join_and_an_edge_line_break_is_refused_not
     for mid in ("m2", "m3"):
         with pytest.raises(ValueError, match="malformed header"):
             await _prepare(agent, "mail.reply", {"message_id": mid, "body": "x"}, key=mid)
+
+
+async def test_a_reply_that_would_read_differently_once_written_is_refused_before_any_card(
+    agent: dict[str, Any], gmail: Any,
+) -> None:
+    _conn, service = gmail
+    # Joined, these two words spell an encoded word with a space in it, which the
+    # card would show as is and a mail client would decode a second time.
+    service.store["m1"] = inbox_message(
+        "m1", subject="=?UTF-8?Q?=3D?= =?US-ASCII?Q?=3Futf-8=3Fq=3FHello_World=3F=3D?=")
+    with pytest.raises(ValueError, match="the subject would read differently once sent"):
+        await _prepare(agent, "mail.reply", {"message_id": "m1", "body": "x"})
+    # A long subject that the writer folds over several lines still reads back the same.
+    long_subject = "Your order — " + " ".join(f"item{i} café" for i in range(60))
+    ok = await _prepare(agent, "mail.send", {**SEND, "subject": long_subject}, key="long")
+    assert ok["payload"]["subject"] == long_subject.strip()
 
 
 @pytest.mark.parametrize("change", ["thread", "message_id"])

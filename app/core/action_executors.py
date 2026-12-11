@@ -25,6 +25,7 @@ does not, every interrupted send ends unsure, which is safe.
 from __future__ import annotations
 
 import asyncio
+import email
 import logging
 import re
 from email import policy
@@ -320,7 +321,7 @@ def _writable(prepared: dict[str, Any]) -> dict[str, Any]:
     while the agent can still fix it.
     """
     try:
-        gmail_actions.build_app_message(
+        raw = gmail_actions.build_app_message(
             sender=prepared["from"], to=prepared["to"], cc=prepared["cc"], bcc=prepared["bcc"],
             subject=prepared["subject"], body=prepared["body"],
             message_id=message_id_header("prepare", prepared["from"]), date=gmail_actions._send_date(),
@@ -328,6 +329,19 @@ def _writable(prepared: dict[str, Any]) -> dict[str, Any]:
         )
     except (ValueError, TypeError, ActionFailed) as exc:
         raise ValueError(f"This can't be written as an email ({exc}).") from None
+    # What a mail client reads back must be what the card shows: text that only
+    # looks decoded (an inner =?...?= word) is refused here. Runs of spaces are
+    # compared as one, because the writer's folding of a long non-ASCII subject
+    # can add a space where it splits encoded words.
+    written = email.message_from_bytes(raw, policy=policy.SMTP)
+    if " ".join(str(written["Subject"] or "").split()) != " ".join(prepared["subject"].split()):
+        raise ValueError("This can't be written as an email: the subject would read differently once sent.")
+    for key in ("to", "cc", "bcc"):
+        header = written[key.capitalize()]
+        read_back = [(a.display_name, a.addr_spec) for a in header.addresses] if header is not None else []
+        if read_back != [parseaddr(a) for a in prepared[key]]:
+            raise ValueError(f"This can't be written as an email: {key.capitalize()} would read differently "
+                             "once sent.")
     return prepared
 
 
