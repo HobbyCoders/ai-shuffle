@@ -94,7 +94,7 @@ def msg(text: str, *, user: str = OWNER_ID, chat: str | None = None, chat_type: 
         connector_id=CID, platform_chat_id=chat or user, platform_user_id=user,
         platform_user_name="Someone", text=text,
         platform_message_id=str(next(_ids)) if message_id == "auto" else message_id,
-        attachments=attachments or [], metadata={"chat_type": chat_type},
+        attachments=attachments or [], metadata={"chat_type": chat_type, "forwarded": False},
     )
 
 
