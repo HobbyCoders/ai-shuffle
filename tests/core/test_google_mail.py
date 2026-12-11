@@ -635,6 +635,16 @@ async def test_the_sweep_clears_a_google_duty_after_thirty_days_and_runs_again_s
     run = work_session_id(event_id)
     database.create_session(run, chat["profile_id"], hidden=True,
                             work_session={"watch_id": duty["id"], "event_id": event_id})
+    # The engine's own transcript of the run, kept outside ``sessions``, and its outcome.
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("UPDATE sessions SET sdk_session_id = 'ses_run1' WHERE id = %s", (run,))
+        c.execute("INSERT INTO fluid_sessions (session_id, created_at) VALUES ('ses_run1', 0)")
+        c.execute("INSERT INTO fluid_session_nodes (session_id, node_id, ts, message) VALUES "
+                  "('ses_run1', 'n1', 0, %s)", (json.dumps({"text": "Dana's mail about invoice 42"}),))
+        c.execute("INSERT INTO fluid_session_events (session_id, seq, event) VALUES ('ses_run1', 1, %s)",
+                  (json.dumps({"text": "Dana's mail about invoice 42"}),))
+    watch_store.record_outcome(event_id, watch_store.OUTCOME_POST, "Dana asked about invoice 42.")
     done = _action(agent["id"], duty["id"], "p-done", "done")
     post = _posted(agent, duty["id"], run, [{"action_id": done, "summary": "Reply to Dana",
                                              "card": {"type": "email", "fields": {"body": "Hi Dana"}}}])
@@ -662,7 +672,14 @@ async def test_the_sweep_clears_a_google_duty_after_thirty_days_and_runs_again_s
     totals = retention.sweep(later)
     assert totals["duties"] == 1 and totals["sessions"] == 1 and totals["posts"] == 1
 
-    assert database.get_session(run) is None  # The hidden run is gone.
+    assert database.get_session(run) is None  # The hidden run is gone, with the engine's transcript.
+    with get_db() as conn:
+        c = conn.cursor()
+        for table in ("fluid_sessions", "fluid_session_nodes", "fluid_session_events"):
+            c.execute(f"SELECT count(*) AS n FROM {table} WHERE session_id = 'ses_run1'")
+            assert c.fetchone()["n"] == 0, table
+        c.execute("SELECT kind, text FROM work_outcomes WHERE event_id = %s", (event_id,))
+        assert dict(c.fetchone()) == {"kind": "post", "text": None}
     with get_db() as conn:
         c = conn.cursor()
         c.execute("SELECT id, payload, summary FROM watch_events WHERE id IN (%s,%s)", (event_id, other_event))

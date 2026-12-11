@@ -5,11 +5,15 @@ A duty whose granted capabilities include one that reads Google data
 ``session_modes.WORK_DATA_CAPABILITIES``) leaves that data in five places.
 Once a day :func:`sweep` clears, for everything older than :data:`EXPIRY`:
 
-* the hidden run sessions (``work_sessions``), deleted with
-  ``sessions.delete_session``, which also sends their tombstones to the
+* the hidden run sessions (``work_sessions``): first the transcript the
+  engine keeps outside ``sessions`` (the native engine's ``fluid_*`` rows,
+  which also empties the search cache ``session_recall_text``; the session
+  store's rows; a delegated CLI's own file), the purges a chat delete makes
+  (``app.api.sessions._cleanup_session_artifacts``), then the session itself
+  with ``sessions.delete_session``, which also sends its tombstone to the
   mirrors on other workers;
 * the payload and summary of its finished watch events (``delivered`` or
-  ``cancelled``);
+  ``cancelled``), and the text of their outcomes (``work_outcomes``);
 * the files in its scratch folder (``session_modes.work_scratch_dir``),
   never following a link;
 * the text of its posts (``agent_posts``) and of each post's event in the
@@ -156,7 +160,46 @@ def _watch_events(watch_id: str, cutoff: datetime) -> int:
                 (json.dumps(kept), row["id"], *FINISHED_EVENTS),
             )
             cleared += cur.rowcount or 0
+        # The run's own words (its DutyOutcome text) for those events.
+        cur.execute(
+            f"UPDATE work_outcomes SET text = NULL WHERE text IS NOT NULL AND event_id IN ("
+            f"SELECT id FROM watch_events WHERE watch_id = %s AND status IN ({marks}) AND created_at < %s)",
+            (watch_id, *FINISHED_EVENTS, cutoff),
+        )
     return cleared
+
+
+def _purge_transcript(session_id: str) -> None:
+    """The run's transcript kept outside ``sessions``; raises when a store could not be cleared.
+
+    The same purges a chat delete makes, synchronously: ``sessions`` has no
+    foreign key into these stores. Run before the session row goes, which
+    holds the engine's id: a purge that fails leaves the session for the next
+    sweep, and a purge run twice removes nothing more.
+    """
+    from app.core.cli_sessions import delete_session as delete_cli_file
+    from app.core.pg_session_store import _delete_session_data_by_session_id_sync
+    from app.core.provider.fluid_transcript import (
+        delete_fluid_session_data,
+        get_cli_session_id,
+        looks_like_fluid_session_id,
+    )
+    from app.db import database
+
+    session = database.get_session(session_id)
+    sdk_id = (session or {}).get("sdk_session_id")
+    if not sdk_id:
+        return
+    _delete_session_data_by_session_id_sync(sdk_id)
+    cli_id: str | None = sdk_id
+    if looks_like_fluid_session_id(sdk_id):
+        cli_id = get_cli_session_id(sdk_id)  # Read first: it lives on a row the purge drops.
+        delete_fluid_session_data(sdk_id)
+    if cli_id:
+        try:
+            delete_cli_file(session_id=cli_id)
+        except (FileNotFoundError, ValueError):
+            pass  # No such file, or not a CLI session id.
 
 
 def _run_sessions(watch_id: str, cutoff: datetime) -> int:
@@ -176,6 +219,7 @@ def _run_sessions(watch_id: str, cutoff: datetime) -> int:
         if not str(session_id).startswith(WORK_SESSION_PREFIX):
             continue
         try:
+            _purge_transcript(session_id)
             if sessions.delete_session(session_id):
                 deleted += 1
         except Exception:  # noqa: BLE001 - the next sweep tries again
