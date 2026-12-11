@@ -54,12 +54,43 @@ let stopWatching: (() => void) | null = null;
 let followTimer: ReturnType<typeof setTimeout> | null = null;
 let followStep = 0;
 
+/**
+ * The owner's decision on its way, per action: kept here, not on the card,
+ * so switching chats or scrolling the card out of the drawn window and back
+ * neither unlocks its buttons nor forgets the request id.
+ */
+let busyById = $state<Record<string, AgentActionDecision>>({});
+const inflightDecisions = new Map<string, Promise<AgentAction>>();
+/**
+ * The last tap per action that got no definite answer (no reply, a timeout,
+ * or the agent's worker could not be asked): the same tap again goes under
+ * the same request id, so the server answers it as the first one instead of
+ * acting twice (a resend above all). `at` and `attempts` are the row as it
+ * stood then: once the row moves on, the tap is settled and forgotten.
+ */
+interface Unanswered {
+	decision: AgentActionDecision;
+	requestId: string;
+	key: string;
+	at: string | null;
+	attempts: number;
+}
+const unanswered = new Map<string, Unanswered>();
+
 function newer(a: AgentAction | undefined, b: AgentAction): boolean {
 	if (!a) return true;
 	const at = Date.parse(a.updated_at ?? '');
 	const bt = Date.parse(b.updated_at ?? '');
 	// Same or unknown times: the later answer wins.
 	return Number.isNaN(at) || Number.isNaN(bt) || bt >= at;
+}
+
+/** Whether `action` is a later version of the row an unanswered tap was made on. */
+function movedOn(tap: Unanswered, action: AgentAction): boolean {
+	if ((action.attempts ?? 0) > tap.attempts) return true;
+	const before = Date.parse(tap.at ?? '');
+	const now = Date.parse(action.updated_at ?? '');
+	return !Number.isNaN(before) && !Number.isNaN(now) && now > before;
 }
 
 function store(actions: AgentAction[]): void {
@@ -71,6 +102,8 @@ function store(actions: AgentAction[]): void {
 			next[action.id] = action;
 			changed = true;
 		}
+		const tap = unanswered.get(action.id);
+		if (tap && movedOn(tap, action)) unanswered.delete(action.id);
 	}
 	if (changed) byId = next;
 	if (actions.some((a) => missing[a.id])) {
@@ -181,12 +214,7 @@ function track(ids: string[]): () => void {
 	};
 }
 
-/**
- * The owner's decision. Resolves to the action as it stands now; rejects
- * with an AgentActionError whose `action` (when present) is the current
- * version, which is stored so the card redraws from it. The waiting list
- * and the sidebar's count are asked again either way.
- */
+/** Whether a drawn card is approved and still on its way. */
 function sending(): boolean {
 	for (const id of tracked.keys()) {
 		const status = byId[id]?.status;
@@ -214,28 +242,91 @@ function followUp(): void {
 	scheduleFollowUp();
 }
 
-async function decide(
+/**
+ * Whether a refused call may still have been applied: no reply at all, a
+ * timeout, a server error, or the agent's worker could not be asked (a
+ * forwarded decision whose reply was lost is answered `unavailable`).
+ */
+function undetermined(error: unknown): boolean {
+	if (!(error instanceof AgentActionError)) return true;
+	return error.code === 'unavailable' || error.status === 0 || error.status === 408 || error.status >= 500;
+}
+
+async function send(
 	id: string,
 	decision: AgentActionDecision,
-	{ expectedHash, editedPayload = null, requestId = randomUUID() }: {
-		expectedHash: string;
-		editedPayload?: Record<string, unknown> | null;
-		requestId?: string;
-	}
+	expectedHash: string,
+	editedPayload: Record<string, unknown> | null,
+	requestId: string | undefined
 ): Promise<AgentAction> {
+	// The same tap (decision, hash and edit) after no definite answer reuses
+	// its request id; anything else is a new request.
+	const key = JSON.stringify([expectedHash, editedPayload]);
+	const tap = unanswered.get(id);
+	const reuse = tap && tap.decision === decision && tap.key === key ? tap.requestId : null;
+	const known = byId[id];
+	const mine = epoch;
+	unanswered.set(id, {
+		decision, key, requestId: requestId ?? reuse ?? randomUUID(),
+		at: reuse ? tap!.at : known?.updated_at ?? null,
+		attempts: reuse ? tap!.attempts : known?.attempts ?? 0
+	});
+	const sent = unanswered.get(id)!.requestId;
 	try {
-		const { action } = await decideAgentAction(id, decision, { expectedHash, editedPayload, requestId });
+		const { action } = await decideAgentAction(id, decision, { expectedHash, editedPayload, requestId: sent });
+		if (mine !== epoch) return action;
+		unanswered.delete(id);
 		store([action]);
 		if (!['waiting', 'handed', 'unsure'].includes(action.status)) waitingIds = waitingIds.filter((w) => w !== id);
 		if (action.status === 'approved' || action.status === 'executing') followUp();
 		return action;
 	} catch (error) {
-		if (error instanceof AgentActionError && error.action) store([error.action]);
+		if (mine === epoch) {
+			if (!undetermined(error) && unanswered.get(id)?.requestId === sent) unanswered.delete(id);
+			if (error instanceof AgentActionError && error.action) store([error.action]);
+		}
 		throw error;
 	} finally {
-		void refresh();
-		void ownerAgent.refresh();
+		if (mine === epoch) {
+			void refresh();
+			void ownerAgent.refresh();
+		}
 	}
+}
+
+/**
+ * The owner's decision on one action. Resolves to the action as it stands
+ * now; rejects with an AgentActionError whose `action` (when present) is the
+ * current version, which is stored so the card redraws from it. The waiting
+ * list and the sidebar's count are asked again either way.
+ *
+ * One at a time per action: a call while one is on its way gets that one's
+ * answer (no second request). `requestId` overrides the id the store picks
+ * (tests).
+ */
+function decide(
+	id: string,
+	decision: AgentActionDecision,
+	{ expectedHash, editedPayload = null, requestId }: {
+		expectedHash: string;
+		editedPayload?: Record<string, unknown> | null;
+		requestId?: string;
+	}
+): Promise<AgentAction> {
+	const running = inflightDecisions.get(id);
+	if (running) return running;
+	busyById = { ...busyById, [id]: decision };
+	const mine = epoch;
+	const run = send(id, decision, expectedHash, editedPayload, requestId).finally(() => {
+		if (inflightDecisions.get(id) === run) inflightDecisions.delete(id);
+		if (mine === epoch) {
+			const rest = { ...busyById };
+			delete rest[id];
+			busyById = rest;
+		}
+	});
+	inflightDecisions.set(id, run);
+	return run;
 }
 
 function beginWatching(): () => void {
@@ -279,6 +370,10 @@ export const agentActions = {
 	get unavailable(): string | null {
 		return unavailable;
 	},
+	/** The decision on its way for this action, or null. */
+	busy(id: string): AgentActionDecision | null {
+		return busyById[id] ?? null;
+	},
 	track,
 	refresh,
 	decide,
@@ -294,10 +389,23 @@ export const agentActions = {
 			if (watchers === 0) {
 				stopWatching?.();
 				stopWatching = null;
+				// Nothing asks once the conversation is left: no follow-up, and no
+				// first ask for cards that are no longer drawn.
+				if (followTimer) clearTimeout(followTimer);
+				followTimer = null;
+				if (batchTimer && tracked.size === 0) {
+					clearTimeout(batchTimer);
+					batchTimer = null;
+				}
 			}
 		};
 	},
-	/** Forget everything (sign-out, tests) and drop answers on their way. */
+	/**
+	 * Forget every answer (sign-out, loss of owner rights, the agent retired)
+	 * and drop answers on their way. Nothing is asked until something asks
+	 * again. Cards still drawn stay registered (each releases itself when it
+	 * goes) and are asked for afresh by the next refresh.
+	 */
 	reset(): void {
 		epoch++;
 		inflight = null;
@@ -308,7 +416,9 @@ export const agentActions = {
 		followTimer = null;
 		followStep = 0;
 		pendingIds.clear();
-		tracked.clear();
+		inflightDecisions.clear();
+		unanswered.clear();
+		busyById = {};
 		byId = {};
 		missing = {};
 		waitingIds = [];

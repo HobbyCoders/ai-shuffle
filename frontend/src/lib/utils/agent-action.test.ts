@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { AgentAction } from '$lib/api/owner-agent';
 import {
 	approveLabel,
+	busyLabel,
 	cardView,
 	editableBodyKey,
 	editedPayload,
@@ -68,9 +69,20 @@ describe('cardView', () => {
 	it('lists any field it does not know, so nothing that goes out is hidden', () => {
 		const view = cardView({ ...email, attachments: ['invoice.pdf'], reply_to: 'x@example.com' });
 		expect(view.rows).toEqual([
-			{ label: 'Attachments', value: 'invoice.pdf' },
-			{ label: 'Reply to', value: 'x@example.com' }
+			{ label: 'Attachments', value: 'invoice.pdf', key: 'attachments' },
+			{ label: 'Reply to', value: 'x@example.com', key: 'reply_to' }
 		]);
+	});
+
+	it('lists a type it does not know field by field, even with a body, and never as an email', () => {
+		const comment = cardView({ type: 'github.comment', account: 'Work GitHub', repo: 'a/b', body: 'LGTM' });
+		expect(comment.layout).toBe('fields');
+		expect(comment.body).toBeNull();
+		// The account is in the header; it is not listed again.
+		expect(comment.account).toBe('Work GitHub');
+		expect(comment.rows).toEqual([{ label: 'Repo', value: 'a/b', key: 'repo' }, { label: 'Body', value: 'LGTM', key: 'body' }]);
+		// No type at all, but an address and a body: an email.
+		expect(cardView({ to: ['a@example.com'], body: 'Hi' }).layout).toBe('email');
 	});
 
 	it('draws one message to Trash, and a hand-off and an unknown kind as their fields', () => {
@@ -84,8 +96,8 @@ describe('cardView', () => {
 		expect(trash.rows).toEqual([{ label: 'Date', value: 'Tue 8 Dec' }]);
 		const handoff = cardView({ type: 'handoff', fields: { amount: '$49', customer: 'leo@example.com' } });
 		expect(handoff.layout).toBe('handoff');
-		expect(handoff.rows).toEqual([{ label: 'Amount', value: '$49' }, { label: 'Customer', value: 'leo@example.com' }]);
-		expect(cardView({ type: 'unavailable', fields: { text: 'hi' } }).rows).toEqual([{ label: 'Text', value: 'hi' }]);
+		expect(handoff.rows).toEqual([{ label: 'Amount', value: '$49', key: 'amount' }, { label: 'Customer', value: 'leo@example.com', key: 'customer' }]);
+		expect(cardView({ type: 'unavailable', fields: { text: 'hi' } }).rows).toEqual([{ label: 'Text', value: 'hi', key: 'text' }]);
 	});
 });
 
@@ -96,6 +108,12 @@ describe('editing', () => {
 		expect(editableBodyKey({ ...email, editable: ['to'] }, { body: 'x', to: ['a'] })).toBeNull();
 		expect(editableBodyKey({ type: 'trash', message: {} }, { message_id: 'm' })).toBeNull();
 		expect(editableBodyKey(email, null)).toBeNull();
+	});
+
+	it('offers Edit on a type it does not know only when the envelope names the field', () => {
+		// A body on an unknown type is not an email's: the server would refuse an edit.
+		expect(editableBodyKey({ type: 'github.comment', repo: 'a/b', body: 'LGTM' }, { body: 'LGTM' })).toBeNull();
+		expect(editableBodyKey({ type: 'chat.post', channel: '#ops', text: 'Done', editable: ['text'] }, { text: 'Done' })).toBe('text');
 	});
 
 	it('changes only that key', () => {
@@ -129,16 +147,26 @@ describe('words', () => {
 		expect(approveLabel('runs.start', { type: 'session.start' })).toBe('Approve and start');
 		expect(isLongBody('short')).toBe(false);
 		expect(isLongBody('x'.repeat(1201))).toBe(true);
-		expect(isLongBody(Array(20).fill('a').join('\n'))).toBe(true);
+		// The fold: over 1,200 characters or more than 18 lines.
+		expect(isLongBody(Array(18).fill('a').join('\n'))).toBe(false);
+		expect(isLongBody(Array(19).fill('a').join('\n'))).toBe(true);
 		const view = cardView({ type: 'session.start', project: { id: 'p9' }, prompt: 'Go', model: 'model-x', extra: 'kept' });
 		expect(view).toMatchObject({ layout: 'session', bodyLabel: 'Prompt', body: 'Go' });
 		expect(view.addresses).toEqual([{ label: 'Project', value: 'p9' }, { label: 'Model', value: 'model-x' }]);
-		expect(view.rows).toEqual([{ label: 'Extra', value: 'kept' }]);
+		expect(view.rows).toEqual([{ label: 'Extra', value: 'kept', key: 'extra' }]);
 		expect(editableBodyKey({ type: 'session.start', editable: ['prompt', 'body'] }, { body: 'x', prompt: 'y' })).toBeNull();
 		expect(outcomeLine(action({ kind: 'session.start', status: 'executing', decision: 'approve' }), now).text).toBe('Starting now…');
 		expect(outcomeLine(action({ kind: 'session.start', status: 'failed', decision: 'approve', error: 'No such project.' }), now).text).toBe('Not started: No such project.');
 		expect(outcomeLine(action({ kind: 'session.start', status: 'done', decision: 'approve' }), now).text).toMatch(/^Started exactly as approved/);
 		expect(outcomeLine(action({ kind: 'mail.send', status: 'executing', decision: 'approve' }), now).text).toBe('Sending now…');
+	});
+
+	it('says what the pressed button is doing in the kind’s own words', () => {
+		expect(busyLabel('mail.reply')).toBe('Sending…');
+		expect(busyLabel('session.start')).toBe('Starting…');
+		expect(busyLabel('mail.trash')).toBe('Moving…');
+		expect(busyLabel('chat.post')).toBe('Posting…');
+		expect(busyLabel('calendar.invite')).toBe('Saving…');
 	});
 
 	it('says what the owner found for an unsure send, and that a resend is going', () => {

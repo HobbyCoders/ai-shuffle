@@ -180,6 +180,174 @@ describe('AgentActionCard', () => {
 		expect(sent().request_id).not.toBe(first);
 	});
 
+	it('settles an edited send that ended unsure with the hash of the edited version it draws', async () => {
+		// The owner edited the body and approved; the send timed out. The post
+		// still carries the original's hash; the stored row has the edit's.
+		const editedBody = 'Hello Dana,\n\nFixed now.';
+		const unsure = () => action({
+			status: 'unsure', decision: 'approve', decided_via: 'app', edited: true, attempts: 1,
+			payload: { ...action().payload, body: editedBody }, payload_hash: NEW_HASH, card: { ...card, body: editedBody }
+		});
+		rows = [unsure()];
+		const view = await drawn();
+		expect(view.getByTestId('action-body').textContent).toBe(editedBody);
+		for (const [name, decision] of [['It went', 'done'], ["It didn't go", 'dismiss'], ['Send again', 'resend']]) {
+			post.mockRejectedValueOnce({ status: 409, detail: 'x', body: { detail: { code: 'refused', message: 'Not yet.', action: null } } });
+			await fireEvent.click(view.getByRole('button', { name }));
+			await waitFor(() => expect(view.getByRole('button', { name: 'It went' }).hasAttribute('disabled')).toBe(false));
+			expect(post).toHaveBeenLastCalledWith('/owner/agent/actions/act-1/decide', expect.objectContaining({ decision, expected_hash: NEW_HASH }));
+		}
+		// The same after a reload: a fresh card, a fresh store.
+		view.unmount();
+		agentActions.reset();
+		const again = await drawn();
+		post.mockResolvedValueOnce({ action: { ...unsure(), status: 'done', decision: 'done', result: { owner: 'confirmed_sent' }, updated_at: '2026-12-09T13:00:00Z' }, already: false });
+		await fireEvent.click(again.getByRole('button', { name: 'It went' }));
+		expect(post.mock.calls.at(-1)?.[1].expected_hash).toBe(NEW_HASH);
+		await waitFor(() => expect(again.getByTestId('action-outcome').textContent).toContain('You checked: it was sent'));
+	});
+
+	it('takes a needs_card on an unsure or handed card as the new version to decide on', async () => {
+		const LATER = 'e'.repeat(64);
+		rows = [action({ status: 'unsure', decision: 'approve', decided_via: 'app' })];
+		const view = await drawn();
+		const current = action({ status: 'unsure', decision: 'approve', decided_via: 'app', payload_hash: LATER, card: { ...card, body: 'Stored body.' }, updated_at: '2026-12-09T12:00:00Z' });
+		post.mockRejectedValueOnce({ status: 409, detail: 'x', body: { detail: { code: 'needs_card', message: 'x', action: current } } });
+		await fireEvent.click(view.getByRole('button', { name: 'It went' }));
+		await waitFor(() => expect(view.getByTestId('action-body').textContent).toBe('Stored body.'));
+		expect(view.getByText('This changed since you saw it. Check it and decide again.')).toBeTruthy();
+		post.mockRejectedValueOnce({ status: 409, detail: 'x', body: { detail: { code: 'refused', message: 'Not yet.', action: null } } });
+		await fireEvent.click(view.getByRole('button', { name: 'It went' }));
+		expect(post.mock.calls.at(-1)?.[1].expected_hash).toBe(LATER);
+		view.unmount();
+		agentActions.reset();
+
+		const handoff = { type: 'handoff', fields: { amount: '$49' } };
+		rows = [action({ id: 'act-2', kind: 'money.refund', status: 'handed', rule: 'never', card: handoff })];
+		const handed = await drawn({ entry: { action_id: 'act-2', code: '5150', kind: 'money.refund', summary: 'Refund Leo', card: handoff, payload_hash: HASH } });
+		const newer = action({ id: 'act-2', kind: 'money.refund', status: 'handed', rule: 'never', payload_hash: LATER, card: { type: 'handoff', fields: { amount: '$59' } }, updated_at: '2026-12-09T12:00:00Z' });
+		post.mockRejectedValueOnce({ status: 409, detail: 'x', body: { detail: { code: 'needs_card', message: 'x', action: newer } } });
+		await fireEvent.click(handed.getByRole('button', { name: 'Done' }));
+		await waitFor(() => expect(handed.container.textContent).toContain('$59'));
+		post.mockResolvedValueOnce({ action: { ...newer, status: 'done', decision: 'done', updated_at: '2026-12-09T13:00:00Z' }, already: false });
+		await fireEvent.click(handed.getByRole('button', { name: 'Done' }));
+		expect(post.mock.calls.at(-1)?.[1].expected_hash).toBe(LATER);
+	});
+
+	it('keeps Send again’s request id when the agent’s worker could not be asked, and drops it once the row moves on', async () => {
+		rows = [action({ status: 'unsure', decision: 'approve', decided_via: 'app', attempts: 1 })];
+		const view = await drawn();
+		const sent = () => post.mock.calls.at(-1)?.[1] as { request_id: string };
+		// A forwarded decision whose reply was lost comes back as 409 unavailable: it may have gone.
+		post.mockRejectedValueOnce({ status: 409, detail: 'x', body: { detail: { code: 'unavailable', message: "Your agent's worker can't be reached right now.", action: null } } });
+		await fireEvent.click(view.getByRole('button', { name: 'Send again' }));
+		await waitFor(() => expect(view.getByText("Your agent's worker can't be reached right now.")).toBeTruthy());
+		const first = sent().request_id;
+		post.mockRejectedValueOnce({ status: 504, detail: 'Gateway timeout' });
+		await fireEvent.click(view.getByRole('button', { name: 'Send again' }));
+		expect(sent().request_id).toBe(first);
+		await waitFor(() => expect(view.getByRole('button', { name: 'Send again' }).hasAttribute('disabled')).toBe(false));
+		// The resend did go, and failed to be sure again: a later row. A new tap is a new request.
+		rows = [action({ status: 'unsure', decision: 'resend', decided_via: 'app', attempts: 2, updated_at: '2026-12-09T12:30:00Z' })];
+		await agentActions.refresh();
+		post.mockRejectedValueOnce({ status: 409, detail: 'x', body: { detail: { code: 'refused', message: 'Not yet.', action: null } } });
+		await fireEvent.click(view.getByRole('button', { name: 'Send again' }));
+		expect(sent().request_id).not.toBe(first);
+	});
+
+	it('keeps a decision on its way, and its request id, when the card is drawn again', async () => {
+		rows = [action({ status: 'unsure', decision: 'approve', decided_via: 'app', attempts: 1 })];
+		const view = await drawn();
+		let answer!: (value: unknown) => void;
+		post.mockImplementationOnce(() => new Promise((resolve, reject) => { answer = () => reject(new TypeError('Failed to fetch')); }));
+		await fireEvent.click(view.getByRole('button', { name: 'Send again' }));
+		const first = (post.mock.calls.at(-1)?.[1] as { request_id: string }).request_id;
+		// Switch to another chat and back while it is on its way.
+		view.unmount();
+		const back = await drawn();
+		expect(back.getByRole('button', { name: 'Sending…' }).hasAttribute('disabled')).toBe(true);
+		expect(back.getByRole('button', { name: 'It went' }).hasAttribute('disabled')).toBe(true);
+		answer(null);
+		await waitFor(() => expect(back.getByRole('button', { name: 'Send again' }).hasAttribute('disabled')).toBe(false));
+		// No answer came: drawn again, the same tap is the same request.
+		back.unmount();
+		const third = await drawn();
+		post.mockRejectedValueOnce({ status: 409, detail: 'x', body: { detail: { code: 'refused', message: 'Not yet.', action: null } } });
+		await fireEvent.click(third.getByRole('button', { name: 'Send again' }));
+		expect((post.mock.calls.at(-1)?.[1] as { request_id: string }).request_id).toBe(first);
+		expect(post).toHaveBeenCalledTimes(2);
+	});
+
+	it('retries the same edit under the same request id, and a different edit as a new one', async () => {
+		const view = await drawn();
+		await fireEvent.click(view.getByRole('button', { name: 'Edit' }));
+		await fireEvent.input(view.getByTestId('action-edit-body'), { target: { value: 'Hello Dana,\n\nFixed.' } });
+		post.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+		await fireEvent.click(view.getByRole('button', { name: 'Approve and send' }));
+		await waitFor(() => expect(view.getByRole('button', { name: 'Approve and send' }).hasAttribute('disabled')).toBe(false));
+		const first = post.mock.calls[0][1].request_id;
+		post.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+		await fireEvent.click(view.getByRole('button', { name: 'Approve and send' }));
+		await waitFor(() => expect(view.getByRole('button', { name: 'Approve and send' }).hasAttribute('disabled')).toBe(false));
+		expect(post.mock.calls[1][1].request_id).toBe(first);
+		await fireEvent.input(view.getByTestId('action-edit-body'), { target: { value: 'Hello Dana,\n\nFixed, thanks.' } });
+		post.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+		await fireEvent.click(view.getByRole('button', { name: 'Approve and send' }));
+		expect(post.mock.calls[2][1].request_id).not.toBe(first);
+	});
+
+	it('uses the card design tokens, so its secondary buttons and badge are drawn', async () => {
+		const view = await drawn();
+		expect(view.container.querySelector('section.action')?.classList.contains('card-system')).toBe(true);
+	});
+
+	it('edits a field the envelope names even when it has no body, and hides it from the list meanwhile', async () => {
+		const post1 = { type: 'chat.post', channel: '#ops', text: 'Deploy done.', editable: ['text'] };
+		rows = [action({ kind: 'chat.post', card: post1, payload: { channel: '#ops', text: 'Deploy done.' } })];
+		const view = await drawn({ entry: { ...entry, kind: 'chat.post', summary: 'Post to #ops', card: post1 } });
+		await fireEvent.click(view.getByRole('button', { name: 'Edit' }));
+		const box = view.getByTestId('action-edit-body') as HTMLTextAreaElement;
+		expect(box.value).toBe('Deploy done.');
+		expect(document.activeElement).toBe(box);
+		const listed = [...view.container.querySelectorAll('.env dt')].map((dt) => dt.textContent);
+		expect(listed).toEqual(['Channel']);
+		await fireEvent.input(box, { target: { value: 'Deploy done, all green.' } });
+		post.mockResolvedValueOnce({ action: action({ kind: 'chat.post', card: post1, status: 'approved', decision: 'approve', edited: true, updated_at: '2026-12-09T11:00:00Z' }), already: false });
+		await fireEvent.click(view.getByRole('button', { name: 'Approve and post' }));
+		expect(post.mock.calls[0][1].edited_payload).toEqual({ channel: '#ops', text: 'Deploy done, all green.' });
+	});
+
+	it('offers no Edit on a type it does not know that happens to carry a body', async () => {
+		const comment = { type: 'github.comment', repo: 'a/b', body: 'LGTM' };
+		rows = [action({ kind: 'github.comment', card: comment, payload: { repo: 'a/b', body: 'LGTM' } })];
+		const view = await drawn({ entry: { ...entry, kind: 'github.comment', summary: 'Comment', card: comment } });
+		expect(view.getAllByRole('button').map((b) => b.textContent?.trim())).toEqual(['Approve', 'Skip']);
+	});
+
+	it('keeps keyboard focus on the card after a decision, and says what happened', async () => {
+		const view = await drawn();
+		const approve = view.getByRole('button', { name: 'Approve and send' });
+		approve.focus();
+		post.mockResolvedValueOnce({ action: action({ status: 'approved', decision: 'approve', decided_via: 'app', updated_at: '2026-12-09T11:00:00Z' }), already: false });
+		rows = [action({ status: 'approved', decision: 'approve', decided_via: 'app', updated_at: '2026-12-09T11:00:00Z' })];
+		await fireEvent.click(approve);
+		await waitFor(() => expect(document.activeElement).toBe(view.getByTestId('action-outcome')));
+		expect(view.getByTestId('action-announce').textContent).toMatch(/^Approved/);
+		// Drawn already decided: nothing is announced on arrival.
+		view.unmount();
+		const quiet = await drawn();
+		expect(quiet.getByTestId('action-announce').textContent).toBe('');
+	});
+
+	it('says what the pressed button does in the kind’s words while it is on its way', async () => {
+		const sessionCard = { type: 'session.start', project: { id: 'p1', name: 'Shop site' }, prompt: 'Go', model: 'model-x' };
+		rows = [action({ kind: 'session.start', card: sessionCard, payload: { prompt: 'Go' } })];
+		const view = await drawn({ entry: { ...entry, kind: 'session.start', card: sessionCard } });
+		post.mockImplementationOnce(() => new Promise(() => {}));
+		await fireEvent.click(view.getByRole('button', { name: 'Approve and start' }));
+		expect(view.getByRole('button', { name: 'Starting…' })).toBeTruthy();
+	});
+
 	it('draws a coding session with its project, model and whole prompt, and nothing to edit', async () => {
 		const sessionCard = { type: 'session.start', project: { id: 'p1', name: 'Shop site' }, prompt: 'Fix the flaky\ncheckout test.', model: 'model-x', model_label: 'Model X' };
 		rows = [action({ kind: 'session.start', provider: 'runs', card: sessionCard, payload: { project_id: 'p1', prompt: sessionCard.prompt, model: 'model-x' } })];
@@ -283,6 +451,34 @@ describe('WaitingStrip', () => {
 		expect(scroll).toHaveBeenCalledWith(expect.objectContaining({ block: 'center' }));
 		expect(ring).toHaveBeenCalledWith(expect.any(Array), expect.objectContaining({ duration: 2000 }));
 		target.remove();
+	});
+
+	it('moves focus to the card it shows, and is a labelled region that announces only a change of count', async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			rows = [action({ id: 'old', created_at: '2026-12-08T09:00:00Z', summary: 'Oldest one' }), action({ id: 'new', summary: 'Newer' })];
+			const target = document.createElement('section');
+			target.setAttribute('data-agent-action', 'old');
+			target.tabIndex = -1;
+			document.body.appendChild(target);
+			const view = render(WaitingStrip);
+			await waitFor(() => expect(view.getByTestId('waiting-strip').getAttribute('data-waiting-count')).toBe('2'));
+			const strip = view.getByTestId('waiting-strip');
+			expect(strip.getAttribute('role')).toBe('region');
+			expect(strip.getAttribute('aria-label')).toBe('Waiting actions');
+			expect(view.getByTestId('waiting-announce').textContent).toBe('');
+			await fireEvent.click(view.getByRole('button', { name: /Show the oldest/ }));
+			expect(document.activeElement).toBe(target);
+			// A minute passes: the age ticks, nothing is announced.
+			await vi.advanceTimersByTimeAsync(61_000);
+			expect(view.getByTestId('waiting-announce').textContent).toBe('');
+			rows = [rows[0]];
+			await agentActions.refresh();
+			await waitFor(() => expect(view.getByTestId('waiting-announce').textContent).toBe('1 waiting for you'));
+			target.remove();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('is gone when nothing waits', async () => {

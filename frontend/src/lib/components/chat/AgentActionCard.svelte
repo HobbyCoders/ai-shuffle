@@ -14,10 +14,12 @@
 	 * after a restart and on another device. Once decided it collapses to one
 	 * line ("Sent exactly as approved, 9:41 AM") that opens to what went.
 	 *
-	 * Approving sends the hash of the content on screen. If the stored action
-	 * changed since (`needs_card`), the card redraws with the current content
-	 * and asks again instead of approving. Edit changes the body only, never a
-	 * recipient, and approves against the original's hash.
+	 * Every decision sends the hash of exactly the content on screen: the
+	 * proposal while it waits, the stored version (edits included) once it is
+	 * past that. If the stored action changed since (`needs_card`), the card
+	 * redraws with the current content and asks again instead of deciding.
+	 * Edit changes the body only, never a recipient, and approves against the
+	 * original's hash.
 	 *
 	 * Things the agent may never do (pay, refund, change a password, move
 	 * money) arrive handed to the owner: a hand-off card with Done and Dismiss.
@@ -26,16 +28,18 @@
 	 * shown as plain text, so no link or image in it does anything.
 	 */
 	import '../deck/cards/card-design-system.css';
-	import { untrack } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import { Check, ChevronDown, CircleAlert, CircleHelp, CircleMinus, Clock, Hand, Mail, MessageSquare, SquareTerminal, Trash2, Zap } from 'lucide-svelte';
 	import { AgentActionError, type AgentActionCard, type AgentActionDecision } from '$lib/api/owner-agent';
 	import { agentActions } from '$lib/stores/agentActions.svelte';
 	import {
 		approveLabel,
+		busyLabel,
 		cardPhase,
 		cardView,
 		editableBodyKey,
 		editedPayload,
+		fieldLabel,
 		handedRule,
 		isLongBody,
 		kindLabel,
@@ -43,7 +47,6 @@
 		whenLabel,
 		type ProposedAction
 	} from '$lib/utils/agent-action';
-	import { randomUUID } from '$lib/utils/id';
 
 	interface Props {
 		entry: ProposedAction;
@@ -78,7 +81,12 @@
 	// the shown envelope; a different one (edited) is listed as stored.
 	const liveCard = $derived(live && live.card?.type === 'unavailable' && live.payload_hash === hash ? card : live?.card);
 	// Undecided: what was shown. Decided: what was (or will be) sent, edits included.
-	const drawn = $derived(phase === 'waiting' || phase === 'handed' || !live ? card : liveCard);
+	const undecided = $derived(phase === 'waiting' || phase === 'handed' || !live);
+	const drawn = $derived(undecided ? card : liveCard);
+	// The hash a decision sends: always that of exactly what is drawn. Past
+	// waiting (an unsure send settled or sent again) that is the stored
+	// version, which an edit gave a new hash.
+	const drawnHash = $derived(undecided || !live ? hash : live.payload_hash);
 	const view = $derived(cardView(drawn));
 	// Only a session's prompt folds; an email's body is always shown whole.
 	const foldable = $derived(view.layout === 'session' && isLongBody(view.body));
@@ -95,19 +103,47 @@
 	const expanded = $derived(opened ?? live?.status === 'unsure');
 	let editing = $state(false);
 	let draft = $state('');
-	let busy = $state<AgentActionDecision | null>(null);
+	// Held by the store, per action: a decision on its way keeps the buttons
+	// locked (and its request id) even if this card is drawn again meanwhile.
+	const busy = $derived(agentActions.busy(id));
 	let notice = $state<{ text: string; tone: 'warn' | 'failed' | 'quiet' } | null>(null);
-	/** The last tap's request id while it got no answer: the next same tap reuses it. */
-	let retry: { decision: AgentActionDecision; id: string } | null = null;
 
 	const unreachable = $derived(!live && !agentActions.isMissing(id) ? agentActions.unavailable : null);
 
-	function startEdit() {
+	let section = $state<HTMLElement | null>(null);
+	let editBox = $state<HTMLTextAreaElement | null>(null);
+	let editButton = $state<HTMLButtonElement | null>(null);
+	let outcomeButton = $state<HTMLButtonElement | null>(null);
+
+	// What happened, said once to a screen reader when it changes while the
+	// card is on screen (not for the state it was first drawn in).
+	let announce = $state('');
+	let lastOutcome: string | null = null;
+	$effect(() => {
+		const text = live ? (outcome?.text ?? '') : null;
+		untrack(() => {
+			if (lastOutcome !== null && text !== null && text !== lastOutcome) announce = text;
+			if (text !== null) lastOutcome = text;
+		});
+	});
+
+	async function startEdit() {
 		if (!live || !bodyKey) return;
 		draft = String(live.payload?.[bodyKey] ?? '');
 		notice = null;
 		editing = true;
+		await tick();
+		editBox?.focus();
 	}
+
+	async function cancelEdit() {
+		editing = false;
+		notice = null;
+		await tick();
+		editButton?.focus();
+	}
+
+	const CHANGED = 'This changed since you saw it. Check it and decide again.';
 
 	function redraw(action: { card: AgentActionCard; payload_hash: string }, text: string) {
 		shownCard = action.card;
@@ -116,41 +152,53 @@
 		notice = { text, tone: 'warn' };
 	}
 
+	/**
+	 * After a decision the pressed button is usually gone (or was disabled
+	 * while it was on its way, which drops focus): keep focus on the card,
+	 * on the button again if it is still there, else on what the card says now.
+	 */
+	async function keepFocus(pressed: Element | null) {
+		if (!pressed || !section) return;
+		await tick();
+		const active = document.activeElement;
+		if (active && active !== document.body && section.contains(active)) return;
+		if (pressed instanceof HTMLElement && pressed.isConnected && !(pressed as HTMLButtonElement).disabled) pressed.focus({ preventScroll: true });
+		else (outcomeButton ?? section).focus({ preventScroll: true });
+	}
+
 	async function decide(decision: AgentActionDecision, edit = false) {
 		if (busy || !live) return;
+		const pressed = section?.contains(document.activeElement) ? document.activeElement : null;
 		let edited: Record<string, unknown> | null = null;
 		if (edit && bodyKey && live.payload) {
 			// The edit is applied to the payload the card shows, never to another version.
 			if (live.payload_hash !== hash) {
-				redraw(live, 'This changed since you saw it. Check it and decide again.');
+				redraw(live, CHANGED);
 				return;
 			}
 			if (draft !== String(live.payload[bodyKey] ?? '')) edited = editedPayload(live.payload, bodyKey, draft);
 		}
-		// A tap whose request got no answer is tried again under the same id, so
-		// the server answers it as the first one instead of acting twice (a
-		// resend above all). An edit always goes as a new request.
-		const requestId = !edited && retry?.decision === decision ? retry.id : randomUUID();
-		retry = { decision, id: requestId };
-		busy = decision;
 		notice = null;
 		try {
-			await agentActions.decide(id, decision, { expectedHash: hash, editedPayload: edited, requestId });
-			retry = null;
+			// The store reuses the request id of the same tap that got no answer.
+			await agentActions.decide(id, decision, { expectedHash: drawnHash, editedPayload: edited });
 			editing = false;
 			opened = null;
 		} catch (error) {
 			const e = error instanceof AgentActionError ? error : null;
-			if (e && e.status > 0 && e.status < 500) retry = null;
-			if (e?.code === 'needs_card' && e.action && e.action.status === 'waiting') {
-				redraw(e.action, 'This changed since you saw it. Check it and decide again.');
+			if (e?.code === 'needs_card' && e.action && (e.action.status === 'waiting' || e.action.status === 'handed')) {
+				redraw(e.action, CHANGED);
+			} else if (e?.code === 'needs_card' && e.action) {
+				// Past waiting the card draws the stored version, which the store
+				// now holds: the next decision is for what is on screen.
+				editing = false;
+				notice = { text: CHANGED, tone: 'warn' };
 			} else {
 				if (e?.code === 'already_decided' || e?.code === 'needs_card') editing = false;
 				notice = { text: e?.message || 'That decision could not be saved. Try again.', tone: e?.code === 'already_decided' ? 'quiet' : 'failed' };
 			}
-		} finally {
-			busy = null;
 		}
+		await keepFocus(pressed);
 	}
 
 	function KindIcon(k: string) {
@@ -167,6 +215,9 @@
 </script>
 
 {#snippet envelope(readonly: boolean)}
+	{@const rows = editing && !readonly ? view.rows.filter((row) => row.key !== bodyKey) : view.rows}
+	<!-- (While editing, the field being edited is the box, not also a row.) -->
+
 	{#if view.addresses.length || view.subject}
 		<dl class="env">
 			{#each view.addresses as row (row.label)}
@@ -180,36 +231,39 @@
 	{#if view.inReplyTo}
 		<p class="reply-to">In reply to {view.inReplyTo}</p>
 	{/if}
-	{#if view.body !== null}
-		{#if editing && !readonly}
-			<label class="edit">
-				<span class="sr-only">Body</span>
-				<textarea bind:value={draft} rows={Math.min(16, Math.max(5, draft.split('\n').length + 1))} disabled={!!busy} data-testid="action-edit-body"></textarea>
-			</label>
-			<p class="hint">Only the body can change. The recipients stay as shown.</p>
-		{:else}
-			{#if view.bodyLabel}<p class="body-label">{view.bodyLabel}</p>{/if}
-			<!-- A long prompt starts folded, never cut: the whole text is in the
-			     block and the button under it says how long it is. -->
-			<div class="body" class:folded={foldable && !unfolded} id="{uid}-body" data-testid="action-body">{view.body}</div>
-			{#if foldable}
-				<button type="button" class="unfold" aria-expanded={unfolded} aria-controls="{uid}-body" onclick={() => (unfolded = !unfolded)} data-testid="action-unfold">
-					{unfolded ? 'Show less' : `Show the whole ${(view.bodyLabel ?? 'text').toLowerCase()} (${view.body.length.toLocaleString()} characters)`}
-				</button>
-			{/if}
+	{#if editing && !readonly && bodyKey}
+		<!-- The editable field, wherever the envelope draws it (an email's body,
+		     a message's text): only it changes. -->
+		<label class="edit">
+			<span class="sr-only">{bodyKey === 'body' ? 'Body' : fieldLabel(bodyKey)}</span>
+			<textarea bind:this={editBox} bind:value={draft} rows={Math.min(16, Math.max(5, draft.split('\n').length + 1))} disabled={!!busy} data-testid="action-edit-body"></textarea>
+		</label>
+		<p class="hint">{bodyKey === 'body' && view.layout === 'email' ? 'Only the body can change. The recipients stay as shown.' : 'Only this text can change. Everything else stays as shown.'}</p>
+	{:else if view.body !== null}
+		{#if view.bodyLabel}<p class="body-label">{view.bodyLabel}</p>{/if}
+		<!-- A long prompt starts folded, never cut: the whole text is in the
+		     block and the button under it says how long it is. -->
+		<div class="body" class:folded={foldable && !unfolded} id="{uid}-body" data-testid="action-body">{view.body}</div>
+		{#if foldable}
+			<button type="button" class="unfold" aria-expanded={unfolded} aria-controls="{uid}-body" onclick={() => (unfolded = !unfolded)} data-testid="action-unfold">
+				{unfolded ? 'Show less' : `Show the whole ${(view.bodyLabel ?? 'text').toLowerCase()} (${view.body.length.toLocaleString()} characters)`}
+			</button>
 		{/if}
 	{/if}
-	{#if view.rows.length}
+	{#if rows.length}
 		<dl class="env rows">
-			{#each view.rows as row, i (i)}
+			{#each rows as row, i (i)}
 				<dt>{row.label}</dt><dd>{row.value}</dd>
 			{/each}
 		</dl>
 	{/if}
 {/snippet}
 
+<!-- tabindex -1: the waiting strip's Show moves focus here (never in the Tab order). -->
 <section
-	class="action"
+	bind:this={section}
+	tabindex="-1"
+	class="action card-system"
 	class:handed
 	class:settled={!!live && phase !== 'waiting' && phase !== 'handed'}
 	data-agent-action={id}
@@ -236,7 +290,7 @@
 				{#if view.account}<span class="sep" aria-hidden="true">·</span><span class="account">{view.account}</span>{/if}
 			</span>
 			{#if live.code}<span class="code" title="Its code: you can also say “send {live.code}”">#{live.code}</span>{/if}
-			<span class="card-badge {handed ? 'card-badge--warning' : live.status === 'unsure' ? 'card-badge--warning' : 'card-badge--primary'} badge">
+			<span class="card-badge {handed ? 'card-badge--warning' : 'card-badge--primary'} badge">
 				{handed ? 'Yours to do' : 'Waiting for you'}
 			</span>
 		</header>
@@ -259,12 +313,12 @@
 				<button type="button" class="card-btn-primary approve" disabled={!!busy} onclick={() => decide('done')}>{busy === 'done' ? 'Saving…' : 'Done'}</button>
 				<button type="button" class="card-btn-secondary" disabled={!!busy} onclick={() => decide('dismiss')}>{busy === 'dismiss' ? 'Saving…' : 'Dismiss'}</button>
 			{:else if editing}
-				<button type="button" class="card-btn-primary approve" disabled={!!busy || !draft.trim()} onclick={() => decide('approve', true)}>{busy === 'approve' ? 'Sending…' : approveLabel(kind, card)}</button>
-				<button type="button" class="card-btn-secondary" disabled={!!busy} onclick={() => { editing = false; notice = null; }}>Cancel</button>
+				<button type="button" class="card-btn-primary approve" disabled={!!busy || !draft.trim()} onclick={() => decide('approve', true)}>{busy === 'approve' ? busyLabel(kind) : approveLabel(kind, card)}</button>
+				<button type="button" class="card-btn-secondary" disabled={!!busy} onclick={cancelEdit}>Cancel</button>
 			{:else}
-				<button type="button" class="card-btn-primary approve" disabled={!!busy} onclick={() => decide('approve')}>{busy === 'approve' ? 'Sending…' : approveLabel(kind, card)}</button>
+				<button type="button" class="card-btn-primary approve" disabled={!!busy} onclick={() => decide('approve')}>{busy === 'approve' ? busyLabel(kind) : approveLabel(kind, card)}</button>
 				{#if bodyKey}
-					<button type="button" class="card-btn-secondary" disabled={!!busy} onclick={startEdit}>Edit</button>
+					<button type="button" class="card-btn-secondary" disabled={!!busy} onclick={startEdit} bind:this={editButton}>Edit</button>
 				{/if}
 				<button type="button" class="card-btn-secondary" disabled={!!busy} onclick={() => decide('skip')}>{busy === 'skip' ? 'Skipping…' : 'Skip'}</button>
 			{/if}
@@ -273,7 +327,7 @@
 			<p class="notice" data-tone={notice.tone} role="status">{notice.text}</p>
 		{/if}
 	{:else if outcome}
-		<button type="button" class="line" aria-expanded={expanded} onclick={() => (opened = !expanded)} data-testid="action-outcome">
+		<button type="button" class="line" aria-expanded={expanded} onclick={() => (opened = !expanded)} bind:this={outcomeButton} data-testid="action-outcome">
 			<span class="glyph" aria-hidden="true"><OutcomeIcon size={14} /></span>
 			<span class="outcome">{outcome.text}</span>
 			{#if !echoed}<span class="what">{entry.summary}</span>{/if}
@@ -299,7 +353,7 @@
 			<div class="actions" data-testid="unsure-actions">
 				<button type="button" class="card-btn-primary approve" disabled={!!busy} onclick={() => decide('done')}>{busy === 'done' ? 'Saving…' : 'It went'}</button>
 				<button type="button" class="card-btn-secondary" disabled={!!busy} onclick={() => decide('dismiss')}>{busy === 'dismiss' ? 'Saving…' : "It didn't go"}</button>
-				<button type="button" class="card-btn-secondary" disabled={!!busy} onclick={() => decide(RESEND)} aria-describedby="{uid}-resend">{busy === RESEND ? 'Sending…' : 'Send again'}</button>
+				<button type="button" class="card-btn-secondary" disabled={!!busy} onclick={() => decide(RESEND)} aria-describedby="{uid}-resend">{busy === RESEND ? busyLabel(kind) : 'Send again'}</button>
 			</div>
 			<!-- A resend is a new send: nothing drops a duplicate. -->
 			<p class="hint" id="{uid}-resend" data-testid="resend-warning">If the first one did go, Send again sends it a second time. Check Sent first.</p>
@@ -308,6 +362,7 @@
 			<p class="notice" data-tone={notice.tone} role="status">{notice.text}</p>
 		{/if}
 	{/if}
+	<p class="sr-only" aria-live="polite" data-testid="action-announce">{announce}</p>
 </section>
 
 <style>
@@ -330,6 +385,8 @@
 		background: var(--card);
 		color: var(--card-foreground, var(--foreground));
 	}
+	/* Focused only by the waiting strip's jump, which rings it instead. */
+	.action:focus { outline: none; }
 	.action.handed {
 		--ac-accent: var(--warning);
 		border-color: var(--border);
@@ -394,13 +451,15 @@
 
 	.env {
 		display: grid;
-		grid-template-columns: max-content minmax(0, 1fr);
+		/* A label takes what it needs up to 40% (12rem at most): a long key
+		   from a hand-off wraps instead of crushing its value. */
+		grid-template-columns: fit-content(min(40%, 12rem)) minmax(0, 1fr);
 		gap: 2px 10px;
 		margin: 0;
 		font-size: 13px;
 		line-height: 1.45;
 	}
-	.env dt { color: var(--muted-foreground); }
+	.env dt { min-width: 0; color: var(--muted-foreground); overflow-wrap: anywhere; }
 	/* pre-wrap: a field this app does not know may hold lines; keep them. */
 	.env dd { margin: 0; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 	.env .subject { font-weight: 500; }
@@ -505,8 +564,7 @@
 		border-radius: var(--radius-control, 8px);
 		min-height: 36px;
 	}
-	.actions .approve { order: 3; margin-left: auto; }
-	.actions:not(.editing) .card-btn-secondary { order: 1; }
+	/* Approve first, then Edit and Skip: the order they are read and tabbed in. */
 
 	.notice {
 		margin: 2px 0 0;
@@ -561,7 +619,7 @@
 	/* Phones and narrow panes: the approve button takes its own row, full
 	   width, where a thumb reaches it; the others share the row under it. */
 	@container (max-width: 420px) {
-		.actions .approve { order: 0; flex: 1 1 100%; margin-left: 0; }
+		.actions .approve { flex: 1 1 100%; }
 		.actions .card-btn-secondary { flex: 1 1 0; }
 		/* A decided card's summary gets its own line under the outcome
 		   instead of a few truncated letters beside it. */

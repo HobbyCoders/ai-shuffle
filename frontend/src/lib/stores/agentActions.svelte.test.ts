@@ -148,4 +148,62 @@ describe('agentActions store (#2261 phase 2)', () => {
 		await vi.advanceTimersByTimeAsync(120_000);
 		expect(get.mock.calls.length).toBe(after);
 	});
+
+	it('stops following an approval once the conversation is left', async () => {
+		const rows = [action('a')];
+		serve(() => rows);
+		const stop = agentActions.watch();
+		const release = agentActions.track(['a']);
+		await vi.advanceTimersByTimeAsync(60);
+		const approved = action('a', { status: 'approved', decision: 'approve', updated_at: '2026-12-09T11:00:00Z' });
+		post.mockResolvedValueOnce({ action: approved, already: false });
+		rows[0] = approved;
+		await agentActions.decide('a', 'approve', { expectedHash: HASH });
+		await vi.advanceTimersByTimeAsync(0);
+		release();
+		stop();
+		const after = get.mock.calls.length;
+		await vi.advanceTimersByTimeAsync(40_000);
+		expect(get.mock.calls.length).toBe(after);
+	});
+
+	it('forgets every answer and decision on reset, asks nothing by itself, and asks again for cards still drawn', async () => {
+		serve(() => [action('a')]);
+		const release = agentActions.track(['a']);
+		await vi.advanceTimersByTimeAsync(60);
+		post.mockImplementationOnce(() => new Promise(() => {}));
+		void agentActions.decide('a', 'approve', { expectedHash: HASH }).catch(() => {});
+		expect(agentActions.busy('a')).toBe('approve');
+		agentActions.reset();
+		expect(agentActions.get('a')).toBeUndefined();
+		expect(agentActions.busy('a')).toBeNull();
+		expect(agentActions.waiting).toEqual([]);
+		const asked = get.mock.calls.length;
+		await vi.advanceTimersByTimeAsync(120_000);
+		expect(get.mock.calls.length).toBe(asked);
+		await agentActions.refresh();
+		expect(get.mock.calls.some((c) => String(c[0]).includes('ids=a'))).toBe(true);
+		expect(agentActions.get('a')?.status).toBe('waiting');
+		release();
+	});
+
+	it('locks one decision per action, and reuses its id only for the same tap after no definite answer', async () => {
+		serve(() => [action('a', { status: 'unsure', attempts: 1 })]);
+		agentActions.track(['a'])();
+		await vi.advanceTimersByTimeAsync(60);
+		let fail!: () => void;
+		post.mockImplementationOnce(() => new Promise((_, reject) => { fail = () => reject({ status: 409, detail: 'x', body: { detail: { code: 'unavailable', message: 'x', action: null } } }); }));
+		const first = agentActions.decide('a', 'resend', { expectedHash: HASH });
+		// A second tap while the first is on its way sends nothing.
+		const second = agentActions.decide('a', 'resend', { expectedHash: HASH });
+		expect(post).toHaveBeenCalledTimes(1);
+		fail();
+		await expect(first).rejects.toMatchObject({ code: 'unavailable' });
+		await expect(second).rejects.toMatchObject({ code: 'unavailable' });
+		const id = post.mock.calls[0][1].request_id;
+		post.mockRejectedValueOnce({ status: 409, detail: 'x', body: { detail: { code: 'refused', message: 'x', action: null } } });
+		await agentActions.decide('a', 'done', { expectedHash: HASH }).catch(() => {});
+		// Another decision is another request.
+		expect(post.mock.calls[1][1].request_id).not.toBe(id);
+	});
 });

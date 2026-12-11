@@ -60,6 +60,8 @@ export function proposedActions(data: unknown): ProposedAction[] {
 export interface CardRow {
 	label: string;
 	value: string;
+	/** The envelope field it lists, for a row drawn from one. */
+	key?: string;
 }
 
 export interface CardView {
@@ -90,7 +92,7 @@ const EMAIL_KEYS = new Set(['type', 'kind', 'account', 'from', 'to', 'cc', 'bcc'
 const TRASH_KEYS = new Set(['type', 'kind', 'account', 'from', 'message', 'note', 'editable']);
 const SESSION_KEYS = new Set(['type', 'kind', 'account', 'project', 'prompt', 'model', 'model_label', 'note', 'editable']);
 
-/** A body longer than this starts folded, with a way to read all of it. */
+/** A prompt over 1,200 characters or more than 18 lines starts folded, with a way to read all of it. */
 export const LONG_BODY_CHARS = 1200;
 export const LONG_BODY_LINES = 18;
 
@@ -98,7 +100,8 @@ export function isLongBody(text: string | null | undefined): boolean {
 	return !!text && (text.length > LONG_BODY_CHARS || text.split('\n').length > LONG_BODY_LINES);
 }
 
-function label(key: string): string {
+/** A field's key as a label: `reply_to` → "Reply to". */
+export function fieldLabel(key: string): string {
 	const words = key.replace(/[_-]+/g, ' ').trim();
 	return words ? words.charAt(0).toUpperCase() + words.slice(1) : key;
 }
@@ -119,7 +122,7 @@ export function plainValue(value: unknown): string {
 function rowsOf(source: Record<string, unknown>, skip: Set<string>): CardRow[] {
 	return Object.entries(source)
 		.filter(([key, value]) => !skip.has(key) && plainValue(value) !== '')
-		.map(([key, value]) => ({ label: label(key), value: plainValue(value) }));
+		.map(([key, value]) => ({ label: fieldLabel(key), value: plainValue(value), key }));
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -133,7 +136,7 @@ function filled(value: unknown): string | null {
 
 /**
  * How to draw an envelope (app/core/action_executors.py `card()`): an email
- * (`type: email`, or anything with an address or a body), one message to
+ * (`type: email`, or no type and an address or a body), one message to
  * Trash (`type: trash`), a coding session to start (`type: session.start`),
  * a hand-off, or every field listed.
  */
@@ -175,8 +178,10 @@ export function cardView(card: AgentActionCard | null | undefined): CardView {
 		if (value) addresses.push({ label: name, value });
 	}
 	const body = typeof c.body === 'string' ? c.body : null;
-	const email = c.type === 'email' || addresses.length > 0 || body !== null;
-	if (!email) return { ...base, layout: 'fields', rows: rowsOf(c, new Set(['type', 'kind', 'editable', 'note'])) };
+	// An email says so, or names no type and has an address or a body. A type
+	// this app does not know is listed field by field, even with a `body`.
+	const email = c.type === 'email' || (c.type == null && (addresses.length > 0 || body !== null));
+	if (!email) return { ...base, layout: 'fields', rows: rowsOf(c, new Set(['type', 'kind', 'account', 'editable', 'note'])) };
 	const original = record(c.in_reply_to);
 	const inReplyTo = original ? [filled(original.from), filled(original.subject)].filter(Boolean).join(' · ') || null : null;
 	return { ...base, layout: 'email', addresses, subject: filled(c.subject), body, inReplyTo, rows: rowsOf(c, EMAIL_KEYS) };
@@ -231,6 +236,15 @@ export function approveLabel(kind: string, card: AgentActionCard | null | undefi
 	if (kind === 'chat.post') return 'Approve and post';
 	if (kind === 'session.start' || (card as Record<string, unknown> | null | undefined)?.type === 'session.start') return 'Approve and start';
 	return 'Approve';
+}
+
+/** The pressed button's words while the decision is on its way. */
+export function busyLabel(kind: string): string {
+	if (kind === 'session.start') return 'Starting…';
+	if (kind === 'chat.post') return 'Posting…';
+	if (kind === 'mail.trash') return 'Moving…';
+	if (kind.startsWith('mail.')) return 'Sending…';
+	return 'Saving…';
 }
 
 /** An approved action on its way, in its own words: a session starts, mail sends. */
@@ -376,7 +390,8 @@ export function agentActionCard(root: ParentNode, actionId: string): HTMLElement
 }
 
 /**
- * Scroll an action's card to the middle of its scroller and ring it for two
+ * Scroll an action's card to the middle of its scroller, move focus to it
+ * (a keyboard or screen reader user lands on it too) and ring it for two
  * seconds. False when it is not drawn (nothing moves then). The same
  * behaviour as the phone notification's `focusAgentPost`; once that is on
  * main this calls it with the card's own element.
@@ -386,6 +401,7 @@ export function focusAgentAction(actionId: string, root: ParentNode = document):
 	if (!card) return false;
 	const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 	card.scrollIntoView?.({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
+	card.focus?.({ preventScroll: true });
 	card.animate?.(
 		[
 			{ outline: '2px solid var(--ring)', outlineOffset: '3px' },
