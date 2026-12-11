@@ -205,7 +205,7 @@ def _parse_raw(raw: Any, account: str) -> dict[str, Any]:
         names = [name.lower() for name in message.keys()]
         for name in message.keys():
             if name.lower() not in ALLOWED_HEADERS:
-                raise NotShowable(f"This draft has a {_named(name)} header the card can't show; send it from Gmail.")
+                raise NotShowable(f"This draft has a header the card can't show ({_named(name)}); send it from Gmail.")
             if names.count(name.lower()) > 1:
                 raise NotShowable(f"This draft has more than one {_named(name)} header; send it from Gmail.")
         if message.get_content_type() != "text/plain":

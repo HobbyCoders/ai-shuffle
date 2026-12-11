@@ -511,7 +511,7 @@ async def test_a_header_outside_the_allowed_set_is_refused_by_name(
     chat: dict[str, Any], gmail: Gmail, name: str,
 ) -> None:
     gmail.draft("d1", headers={name: "<mailto:mallory@example.com>"})
-    with pytest.raises(ValueError, match=f"This draft has a {name} header the card can't show; send it from Gmail"):
+    with pytest.raises(ValueError, match=rf"This draft has a header the card can't show \({name}\); send it from Gmail"):
         await _prepare(chat)
     assert action_store.list_for_agent(owner_agents.get_for_owner()["id"]) == [] and _sends(gmail) == []
 
