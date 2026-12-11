@@ -640,6 +640,28 @@ async def test_a_connector_not_running_here_keeps_it_approved_and_the_card_says_
     assert _row(action)["status"] == "done" and len(service.sent) == 1
 
 
+@pytest.mark.parametrize("status", [ConnectorStatus.ERROR, ConnectorStatus.CONNECTING])
+async def test_a_connector_that_is_not_connected_keeps_it_approved(
+    agent: dict[str, Any], gmail: Any, status: ConnectorStatus,
+) -> None:
+    # A packaged connector whose worker crashed (ERROR) or that is still
+    # starting is in the manager but can't send: the card waits, nothing is tried.
+    conn, service = gmail
+    action = await _prepare(agent, "mail.send", dict(SEND))
+    await _approve(action)
+    conn._status = status
+    await agent_actions.run_once()
+    row = _row(action)
+    assert row["status"] == "approved" and row["attempts"] == 0 and service.sent == []
+    assert agent_actions.view(row)["card"]["note"] == (
+        "The Gmail connection “Support inbox” isn't connected on the agent's worker right now, "
+        "so this waits until then.")
+    assert await action_executors._Mail().probe(row) == "unknown"
+    conn._status = ConnectorStatus.CONNECTED
+    await agent_actions.run_once()
+    assert _row(action)["status"] == "done" and len(service.sent) == 1
+
+
 async def test_an_outdated_connector_runtime_waits_for_its_update(
     agent: dict[str, Any], gmail: Any, monkeypatch: MonkeyPatch,
 ) -> None:

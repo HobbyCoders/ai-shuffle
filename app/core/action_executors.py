@@ -70,10 +70,20 @@ def _manager() -> Any:
     return connector_manager
 
 
-def _live(connector_id: str) -> Any | None:
-    """The Gmail connector running in this process under that id, or None."""
+def _present(connector_id: str) -> Any | None:
+    """The Gmail connector running in this process under that id, in any state, or None."""
     instance = _manager().get_running_instance(connector_id) if connector_id else None
     if instance is None or getattr(instance, "connector_type", None) != CONNECTOR_TYPE:
+        return None
+    return instance
+
+
+def _live(connector_id: str) -> Any | None:
+    """That Gmail connector when it is connected (not starting, failed or crashed), or None."""
+    from app.core.connectors.base import ConnectorStatus
+
+    instance = _present(connector_id)
+    if instance is None or getattr(instance, "status", None) != ConnectorStatus.CONNECTED:
         return None
     return instance
 
@@ -92,7 +102,10 @@ def _outdated(instance: Any) -> bool:
 def availability_note(payload: dict[str, Any], *, then: str = "this waits until then") -> str | None:
     """Why the app can't perform this here right now, as a sentence; None when it can."""
     account = payload.get("account") or "Gmail"
-    instance = _live(str(payload.get("connector_id") or ""))
+    connector_id = str(payload.get("connector_id") or "")
+    instance = _live(connector_id)
+    if instance is None and _present(connector_id) is not None:
+        return f"The Gmail connection “{account}” isn't connected on the agent's worker right now, so {then}."
     if instance is None:
         return f"The Gmail connection “{account}” isn't running on the agent's worker, so {then}."
     if _outdated(instance):
@@ -154,16 +167,12 @@ async def _write(instance: Any, helper: str, params: dict[str, Any], action_id: 
 
 
 async def _wait_for(connector_id: str) -> Any | None:
-    """The live connector, waiting a little for one that is still starting."""
-    from app.core.connectors.base import ConnectorStatus
-
+    """The connected connector, waiting a little for one that is still starting; None if it never is."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + CONNECT_WAIT_SECONDS
     while True:
         instance = _live(connector_id)
-        if instance is not None and getattr(instance, "status", None) == ConnectorStatus.CONNECTED:
-            return instance
-        if loop.time() >= deadline:
+        if instance is not None or loop.time() >= deadline:
             return instance
         await asyncio.sleep(1)
 
