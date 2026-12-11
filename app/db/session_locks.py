@@ -43,8 +43,9 @@ Who takes what (keep this table and the code in step):
     session FK: a deleted chat gets no staging.
   - bulk membership / settlement: G, N, then R/C/S of the sorted sessions.
   - incoming sync: N first. A session tombstone takes X then H (whole batch,
-    sorted, before any counter) and then S through its DELETE
-    (``engine.materialize``). A session upsert takes S (``FOR UPDATE``)
+    sorted, before any counter), then S, the chat's runtime rows (never R or
+    C) and the DELETE (``engine.materialize``,
+    ``_delete_mirrored_session_runtime``). A session upsert takes S (``FOR UPDATE``)
     before it reads the owner's deletion fact, so a delete still running is
     waited for and its fact seen (#1308).
     Mirror events reserve C (``engine._lock_mirror_event_counters``).
