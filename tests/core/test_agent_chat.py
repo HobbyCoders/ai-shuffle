@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -41,6 +42,8 @@ class FakeTelegram:
     def __init__(self) -> None:
         self.sent: list[tuple[str, str]] = []
         self.fail = False
+        self.refuse: str | None = None  # Telegram refuses any message holding this text.
+        self.after_send: Callable[[str], None] | None = None
         self.cancel_on: str | None = None
         self.config: dict[str, Any] = {}
         self.send_ack_reaction = AsyncMock()
@@ -50,9 +53,11 @@ class FakeTelegram:
     async def send_message(self, message: Any) -> bool:
         if self.cancel_on is not None and self.cancel_on in message.text:
             raise asyncio.CancelledError  # The worker stops in the middle of the pass.
-        if self.fail:
+        if self.fail or (self.refuse is not None and self.refuse in message.text):
             return False
         self.sent.append((message.platform_chat_id, message.text))
+        if self.after_send is not None:
+            self.after_send(message.text)
         return True
 
     def texts(self, chat: str = OWNER_ID) -> list[str]:
@@ -347,6 +352,133 @@ async def test_the_owner_elsewhere_on_a_linked_bot_is_pointed_at_his_chat(
     assert chat_turns(agent["conversation_session_id"]) == []
 
 
+async def queued_behind_a_busy_chat(monkeypatch: MonkeyPatch, *messages: IncomingMessage,
+                                    meanwhile: Callable[[], Any] | None = None) -> None:
+    """Send ``messages`` while the chat's queue is held (an earlier turn still runs).
+
+    Each is decided on arrival and waits for its place; ``meanwhile`` runs
+    once all of them were decided, then the queue moves.
+    """
+    decided = []
+    real = agent_chat._decide
+
+    async def counted(message: Any) -> dict[str, Any]:
+        route = await real(message)
+        decided.append(route["kind"])
+        return route
+
+    monkeypatch.setattr(agent_chat, "_decide", counted)
+    lock = asyncio.Lock()
+    connector_manager._message_locks[(CID, OWNER_ID)] = lock
+    await lock.acquire()
+    tasks = [asyncio.create_task(send(message)) for message in messages]
+    for _ in range(500):
+        if len(decided) >= len(messages):
+            break
+        await asyncio.sleep(0.01)
+    assert decided == [agent_chat.OWNER] * len(messages)  # All taken as the owner's on arrival.
+    if meanwhile is not None and asyncio.iscoroutine(result := meanwhile()):
+        await result
+    lock.release()
+    await asyncio.gather(*tasks)
+
+
+async def test_a_message_right_after_agent_off_is_not_a_turn(
+    bot: FakeTelegram, agent: dict[str, Any], monkeypatch: MonkeyPatch,
+) -> None:
+    await link(bot)
+    await queued_behind_a_busy_chat(monkeypatch, msg("/agent off"), msg("hello"))
+    assert store.links() == []
+    assert chat_turns(agent["conversation_session_id"]) == []
+    # "hello" went the way any message to an unlinked bot goes.
+    assert bot.texts()[-2:][0].startswith("Unlinked.")
+    assert bot.texts()[-1] == CONNECTOR_NEEDS_API_USER_MESSAGE
+
+
+@pytest.mark.parametrize("change", ["owner removed", "agent retired"])
+async def test_what_changed_while_a_message_waited_decides_it(
+    bot: FakeTelegram, agent: dict[str, Any], monkeypatch: MonkeyPatch, change: str,
+) -> None:
+    await link(bot)
+
+    def meanwhile() -> Any:
+        if change == "owner removed":
+            return database.update_connector(CID, config={"owner_sender_ids": []})
+        return owner_agent.retire_here()
+
+    await queued_behind_a_busy_chat(monkeypatch, msg("hello"), meanwhile=meanwhile)
+    assert chat_turns(agent["conversation_session_id"]) == []
+    if change == "owner removed":
+        assert bot.texts()[-1] == agent_chat.STRANGER_LINE
+    else:
+        assert store.links() == []
+
+
+async def test_other_connectors_and_unlinked_permission_answers_pass_the_hook_untouched(
+    bot: FakeTelegram, agent: dict[str, Any], monkeypatch: MonkeyPatch,
+) -> None:
+    from app.core import connector_permissions
+
+    answers = AsyncMock(return_value=True)  # As if each answered a waiting tool request.
+    monkeypatch.setattr(connector_permissions, "answer_from_chat", answers)
+    database.create_connector("dc-1", "discord", "Discord", {"owner_sender_ids": [OWNER_ID]}, [],
+                              is_active=True)
+    discord = FakeTelegram()
+    discord.connector_type = "discord"
+    monkeypatch.setitem(connector_manager._connectors, "dc-1", discord)
+    on_discord = msg("/agent")
+    on_discord.connector_id = "dc-1"
+    await send(on_discord)
+    yes = msg("yes 4821")  # The owner answering an API-user turn's request by code.
+    await send(yes)
+    assert [call.args[0] for call in answers.await_args_list] == [on_discord, yes]
+    assert discord.sent == [] and bot.sent == []
+    assert store.links() == [] and inbound_rows() == []
+
+
+async def test_a_telegram_turn_stays_in_ask_mode_when_the_conversation_is_looser(
+    bot: FakeTelegram, agent: dict[str, Any],
+) -> None:
+    sid = agent["conversation_session_id"]
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE sessions SET permission_mode='bypassPermissions' WHERE id=%s",
+                              (sid,))
+    await link(bot)
+    await send(msg("Clean up my downloads folder"))
+    [turn] = chat_turns(sid)
+    row = database.get_session(sid)
+    assert row["permission_mode"] == "bypassPermissions"
+    # An app turn in this conversation would run in bypass; this one runs in Ask.
+    assert session_modes.turn_permission_mode({}, row, {}) == "bypassPermissions"
+    assert session_modes.turn_permission_mode(turn["overrides"], row, {}) == "default"
+    caller = session_modes.turn_caller(turn["overrides"])
+    assert session_modes.runtime_session_mode(row, caller=caller) == "chat"
+    assert not session_modes.owner_workspace_chat(row, caller=caller)
+
+
+async def test_a_turn_submitted_but_not_recorded_still_answers_the_chat(
+    bot: FakeTelegram, agent: dict[str, Any], monkeypatch: MonkeyPatch,
+) -> None:
+    await link(bot)
+
+    def stopped(*_args: Any) -> None:
+        raise RuntimeError("the worker stopped here")
+
+    recorded = store.set_turn
+    monkeypatch.setattr(store, "set_turn", stopped)
+    question = msg("Anything from the bank?")
+    await send(question)
+    monkeypatch.setattr(store, "set_turn", recorded)  # Started again.
+    [turn] = chat_turns(agent["conversation_session_id"])
+    assert turn["command_id"] == store.command_id(CID, OWNER_ID, question.platform_message_id)
+    await send(question)  # Telegram's repeat of it is still one turn.
+    assert len(chat_turns(agent["conversation_session_id"])) == 1
+    finish(turn, "Nothing new.")
+    assert await agent_chat.run_once() == 1
+    assert bot.texts()[-1] == "Nothing new."
+    assert await agent_chat.run_once() == 0
+
+
 # ---------------------------------------------------------------------------
 # Out: mirroring posts
 # ---------------------------------------------------------------------------
@@ -450,6 +582,116 @@ async def test_a_removed_owner_account_gets_nothing_more(
     assert bot.texts()[-1] == agent_chat.STRANGER_LINE
 
 
+def retry_now() -> None:
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE agent_chat_outbox SET next_attempt_at=NULL")
+
+
+async def test_a_message_telegram_keeps_refusing_is_given_up_and_the_rest_go(
+    bot: FakeTelegram, agent: dict[str, Any],
+) -> None:
+    linked = await link(bot)
+    bad = await post(agent, "refused every time")
+    await post(agent, "fine")
+    bot.refuse = "refused every time"  # A 400 for this text, or the bot blocked.
+    for _ in range(agent_chat.MAX_ATTEMPTS - 1):
+        assert await agent_chat.run_once() == 0  # "fine" waits behind it, in order.
+        retry_now()
+    assert await agent_chat.run_once() == 1
+    assert [t for t in bot.texts() if t.startswith("Agent")] == ["Agent\n\nfine"]
+    statuses = {row["ref_id"]: row["status"] for row in store.outbox(linked["id"])}
+    assert statuses[bad] == store.FAILED and set(statuses.values()) == {store.FAILED, store.SENT}
+    assert await agent_chat.run_once() == 0  # Never tried again.
+    with get_db() as conn:  # And swept with the rest after the retention.
+        conn.cursor().execute("UPDATE agent_chat_outbox SET sent_at=%s",
+                              (datetime.now(timezone.utc) - store.RETENTION - timedelta(days=1),))
+    store.sweep()
+    assert store.outbox(linked["id"]) == []
+
+
+async def test_a_message_not_sent_within_a_day_is_given_up_not_sent_in_a_burst(
+    bot: FakeTelegram, agent: dict[str, Any], monkeypatch: MonkeyPatch,
+) -> None:
+    linked = await link(bot)
+    await post(agent, "while the connector was off")
+    monkeypatch.delitem(connector_manager._connectors, CID)
+    assert await agent_chat.run_once() == 0
+    with get_db() as conn:  # Two days later.
+        conn.cursor().execute("UPDATE agent_chat_outbox SET created_at=%s WHERE status='pending'",
+                              (datetime.now(timezone.utc) - timedelta(days=2),))
+    monkeypatch.setitem(connector_manager._connectors, CID, bot)
+    await post(agent, "today")
+    assert await agent_chat.run_once() == 1
+    assert [t for t in bot.texts() if t.startswith("Agent")] == ["Agent\n\ntoday"]
+    assert store.EXPIRED in {row["status"] for row in store.outbox(linked["id"])}
+
+
+@pytest.mark.parametrize("fate", ["deleted", "moved to another worker"])
+async def test_a_deleted_or_moved_connector_ends_its_link(
+    bot: FakeTelegram, agent: dict[str, Any], monkeypatch: MonkeyPatch, fate: str,
+) -> None:
+    from app.network import ownership
+
+    linked = await link(bot)
+    if fate == "deleted":
+        database.delete_connector(CID)
+    else:  # Its row still says who the owner is; the connector runs elsewhere.
+        monkeypatch.setattr(ownership, "enrolled", lambda: True)
+        monkeypatch.setattr(ownership, "owns", lambda row: False)
+    await post(agent, "nowhere to go")
+    assert await agent_chat.run_once() == 0
+    assert store.links() == [] and store.outbox(linked["id"]) == []
+    assert all("nowhere to go" not in text for text in bot.texts())
+
+
+async def test_unlinking_during_a_pass_stops_what_it_had_loaded(
+    bot: FakeTelegram, agent: dict[str, Any],
+) -> None:
+    linked = await link(bot)
+    for n in (1, 2, 3):
+        await post(agent, f"post {n}")
+
+    def unlinked_meanwhile(text: str) -> None:
+        if "post 1" in text:  # /agent off handled while post 1 was on its way.
+            store.unlink(linked["id"])
+
+    bot.after_send = unlinked_meanwhile
+    await agent_chat.run_once()
+    assert [t for t in bot.texts() if t.startswith("Agent")] == ["Agent\n\npost 1"]
+
+
+async def test_a_post_is_mirrored_once_in_its_final_form(
+    bot: FakeTelegram, agent: dict[str, Any],
+) -> None:
+    def progress(post_id: str, text: str, *, done: bool | None = None) -> None:
+        """What the progress slice does to its one line: updated in place and posted again."""
+        with get_db() as conn:
+            c = conn.cursor()
+            c.execute("UPDATE agent_posts SET kind='progress',text=%s,posted_at=%s WHERE id=%s",
+                      (text, datetime.now(timezone.utc), post_id))
+            if done is not None:  # Its column (with revision) arrives with that slice.
+                c.execute("ALTER TABLE agent_posts ADD COLUMN IF NOT EXISTS done BOOLEAN NOT NULL "
+                          "DEFAULT FALSE")
+                c.execute("UPDATE agent_posts SET done=%s WHERE id=%s", (done, post_id))
+
+    running = await post(agent, "Step 1 of 3")
+    progress(running, "Step 1 of 3")  # A task still running when the chat is linked...
+    await link(bot)
+    assert await agent_chat.run_once() == 0  # ...is not skipped, and not sent each step.
+    progress(running, "Step 2 of 3", done=False)
+    assert await agent_chat.run_once() == 0
+    progress(running, "Done: the report is ready", done=True)
+    assert await agent_chat.run_once() == 1
+    report = await post(agent, "Weekly report")
+    assert await agent_chat.run_once() == 1
+    with get_db() as conn:  # Both changed again after they were mirrored (files attached).
+        conn.cursor().execute("UPDATE agent_posts SET text=text || ' (with files)',posted_at=%s "
+                              "WHERE id IN (%s,%s)", (datetime.now(timezone.utc), running, report))
+    assert await agent_chat.run_once() == 0
+    assert [t for t in bot.texts() if t.startswith("Agent")] == [
+        "Agent\n\nDone: the report is ready", "Agent\n\nWeekly report"]
+
+
 # ---------------------------------------------------------------------------
 # Unlink and retire
 # ---------------------------------------------------------------------------
@@ -543,3 +785,17 @@ def test_an_existing_database_gains_the_tables_on_upgrade() -> None:
     assert created and row["agent_id"] == "agent-1"
     assert store.claim_message(CID, OWNER_ID, "9", row["id"])
     assert store.outbox(row["id"]) == []
+
+
+def test_a_change_to_the_agent_chat_tables_reruns_the_migrations(monkeypatch: MonkeyPatch) -> None:
+    from pathlib import Path
+
+    before = database.migrations_fingerprint()
+    real = Path.read_bytes
+
+    def edited(path: Path) -> bytes:
+        data = real(path)
+        return data + b"\n# a new column" if path == Path(store.__file__) else data
+
+    monkeypatch.setattr(Path, "read_bytes", edited)
+    assert database.migrations_fingerprint() != before

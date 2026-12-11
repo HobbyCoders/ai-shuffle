@@ -27,8 +27,10 @@ The turn an owner message starts is NOT the owner typing in the app:
   ``person_entered``, so whatever needs the owner's own typing in the app
   (``DecideAction``) refuses it;
 - it is stamped with the caller ``unknown`` (``session_modes.CALLER_KEY``),
-  which keeps the chat ceiling on both lanes: no shell, no file tools
-  (``session_modes.owner_workspace_chat``);
+  which keeps the app's owner chat ceiling on both lanes
+  (``session_modes.owner_workspace_chat`` is False): no shell and no file
+  changes; file reads only inside registered projects, and the coordination
+  tools wait for the owner's yes in the app;
 - the ``connector`` source pins its permission mode to Ask
   (``turn_manager``). A forwarded or quoted message is only text in it.
 
@@ -39,7 +41,13 @@ restart re-sends nothing that was marked and loses nothing that was not.
 The one window no app can close is a crash after Telegram accepted a
 message and before the mark commits: that message is sent again (a
 duplicate rather than a loss). A repeated delivery of the same Telegram
-message is claimed once (``agent_chat_inbound``) and is one turn.
+message is claimed once (``agent_chat_inbound``) and is one turn. A
+message Telegram refuses :data:`MAX_ATTEMPTS` times, or one still waiting
+after ``store.STALE_AFTER`` (the connector stopped), is given up and logged:
+the chat is a live window, and everything stays in the app.
+
+A post changed after it was mirrored (files attached, text updated) is not
+sent again. A task's progress line is mirrored once, when it is done.
 
 Attachments and voice notes are refused with a sentence for now.
 """
@@ -92,6 +100,13 @@ TELEGRAM_LIMIT = 4096
 SEND_TIMEOUT_SECONDS = 20.0
 #: How long a turn's reply waiter wakes the pass for (the pass checks anyway).
 REPLY_WAIT_SECONDS = 3600.0
+#: Sends of one message before it is given up (marked ``failed``), so one
+#: message Telegram never takes cannot hold back the chat. With the backoff
+#: (15 s doubling), the last try is about 8 minutes after the first. A refusal is not told apart from a passing outage
+#: (the connector reports only that a send failed), so the link is kept:
+#: if the owner blocked the bot, each later message is given up the same way
+#: until he unblocks it or sends ``/agent off``.
+MAX_ATTEMPTS = 6
 _MAX_BACKOFF = timedelta(minutes=10)
 
 _told: dict[tuple[str, str], float] = {}
@@ -166,18 +181,35 @@ SAY = "say"            # Answer with ``text`` (link, unlink, refusals).
 OWNER = "owner"        # The verified owner in his linked chat.
 
 
+HERE = "here"            # A Telegram connector this worker owns.
+GONE = "gone"            # Deleted, or no longer a Telegram connector.
+ELSEWHERE = "elsewhere"  # Another worker owns it.
+
+
+def connector_place(connector_id: str) -> str:
+    """Where the connector is: :data:`HERE`, :data:`GONE` or :data:`ELSEWHERE` (blocking).
+
+    The one check a message (:func:`_route`) and a pass (:func:`_plan`)
+    both make, so they never disagree about a connector.
+    """
+    from app.db import database
+    from app.network import ownership
+
+    row = database.get_connector(connector_id)
+    if not row or row.get("type") != CONNECTOR_TYPE:
+        return GONE
+    if ownership.enrolled() and not ownership.owns(row):
+        return ELSEWHERE
+    return HERE
+
+
 def _route(message: Any) -> dict[str, Any]:
     """Decide what a message is (blocking). The link command is carried out here."""
     from app.core import owner_agent
     from app.core.connector_service import sender_is_owner
-    from app.db import database
-    from app.network import ownership
 
-    row = database.get_connector(message.connector_id)
-    if not row or row.get("type") != CONNECTOR_TYPE:
-        return {"kind": PASS}
-    if ownership.enrolled() and not ownership.owns(row):
-        return {"kind": PASS}  # Not this worker's connector: the manager drops it.
+    if connector_place(message.connector_id) != HERE:
+        return {"kind": PASS}  # Not this worker's Telegram connector: the manager's to handle.
     owner = sender_is_owner(message.connector_id, message.platform_user_id)
     name, arg = command(message.text)
     active = owner_agent.local_active()
@@ -236,20 +268,25 @@ async def intercept(message: Any, place: Any = None) -> bool:
     before tool-approval replies and before the connector's own API-user
     path; False hands the message back to them. ``place`` is the chat's
     position in the manager's per-chat queue, taken on arrival: an owner
-    message waits for it, so his messages become turns in the order sent.
-    Never raises.
+    message waits for it, so his messages become turns in the order sent,
+    and is decided again after the wait. Never raises.
     """
     from app.core.connectors.manager import connector_manager
 
     instance = connector_manager.get_running_instance(message.connector_id)
     if instance is None or getattr(instance, "connector_type", None) != CONNECTOR_TYPE:
         return False
-    try:
-        route = await run_sync(_route, message)
-    except Exception:  # noqa: BLE001 - fail closed: nothing reaches a model unchecked
-        logger.warning("Agent chat could not check a message; dropped", exc_info=True)
-        return True
+    route = await _decide(message)
+    if route["kind"] == OWNER and place is not None:
+        await place
+        # Decided again once the messages before it have run: one of them may
+        # have unlinked the chat (/agent off), or the agent may have been
+        # retired or the owner's id removed while this one waited. What it
+        # is now is what counts, never what it was on arrival.
+        route = await _decide(message)
     kind = route["kind"]
+    if kind == DROP:
+        return True
     if kind == PASS:
         return False
     if kind == STRANGER:
@@ -263,12 +300,19 @@ async def intercept(message: Any, place: Any = None) -> bool:
             if await _claim(message, None):
                 await _say(instance, message.platform_chat_id, route["text"])
             return True
-        if place is not None:
-            await place
         await _owner_message(instance, route["link"], route["agent"], message)
     except Exception:  # noqa: BLE001 - one message's failure never breaks the chat
         logger.warning("Agent chat message failed", exc_info=True)
     return True
+
+
+async def _decide(message: Any) -> dict[str, Any]:
+    """:func:`_route` off the loop; :data:`DROP` when the check itself failed."""
+    try:
+        return await run_sync(_route, message)
+    except Exception:  # noqa: BLE001 - fail closed: nothing reaches a model unchecked
+        logger.warning("Agent chat could not check a message; dropped", exc_info=True)
+        return {"kind": DROP}
 
 
 async def _claim(message: Any, link_id: str | None) -> bool:
@@ -298,6 +342,9 @@ async def _owner_message(instance: Any, link: dict[str, Any], agent: dict[str, A
         # Telegram passes a photo, file or voice note with no text.
         await _say(instance, chat, ATTACHMENT_REFUSAL)
         return
+    # The turn's command id is recorded on the claim first, so a pass can find
+    # the turn even if this stops between submitting it and recording it.
+    await run_sync(store.set_command, message.connector_id, chat, message_id)
     try:
         turn_id = await _submit(agent, message)
     except Exception:  # noqa: BLE001 - the claim is released, so a repeat can try again
@@ -351,6 +398,8 @@ async def _submit(agent: dict[str, Any], message: Any) -> str | None:
         profile_id=(session or {}).get("profile_id") or agent.get("profile_id"),
         # Not the authenticated owner in the app: the chat ceiling.
         overrides={CALLER_KEY: CALLER_UNKNOWN},
+        command_id=store.command_id(message.connector_id, str(message.platform_chat_id),
+                                    str(message.platform_message_id)),
         payload={
             "connector_sender": {
                 "connector_id": message.connector_id,
@@ -394,11 +443,16 @@ async def _say(instance: Any, chat: str, text: str) -> bool:
 # ---------------------------------------------------------------------------
 
 def _plan() -> tuple[list[dict[str, Any]], list[tuple[dict[str, Any], list[dict[str, Any]]]]]:
-    """Unlink what lost its agent, queue new posts and replies (blocking).
+    """Unlink what lost its agent or connector, queue new posts and replies (blocking).
 
-    Returns ``(dropped links, [(link, due rows)])``. A link whose owner
-    account is no longer the connector's verified owner is kept but sent
-    nothing until it is again.
+    Returns ``(retired links, [(link, due rows)])``; a retired link's chat is
+    told why. A link whose connector was deleted or now runs on another
+    worker is unlinked without a word (nothing here can reach the chat): it
+    worked only where the agent and the connector meet, and kept, it would
+    only pile up messages to send in one burst if the connector came back.
+    The owner links again with ``/agent``. A link whose owner account is no
+    longer the connector's verified owner is kept but sent nothing until it
+    is again.
     """
     from app.core import owner_agent
     from app.core.connector_service import sender_is_owner
@@ -410,10 +464,21 @@ def _plan() -> tuple[list[dict[str, Any]], list[tuple[dict[str, Any], list[dict[
             if store.unlink(link["id"]):
                 dropped.append(link)
             continue
+        place = connector_place(link["connector_id"])
+        if place != HERE:
+            if store.unlink(link["id"]):
+                logger.info("Agent chat %s unlinked: its connector %s", link["id"],
+                            "was deleted" if place == GONE else "runs on another worker")
+            continue
         if not sender_is_owner(link["connector_id"], link["platform_user_id"]):
             continue
+        if active.get("conversation_session_id"):
+            store.reconcile_turns(link, active["conversation_session_id"])
         store.queue_posts(link)
         store.queue_replies(link)
+        if expired := store.expire(link["id"]):
+            logger.warning("Agent chat %s: %d message(s) not sent within %s, given up",
+                           link["id"], expired, store.STALE_AFTER)
         rows = store.due(link["id"])
         if rows:
             plan.append((link, rows))
@@ -495,11 +560,22 @@ async def _run_once() -> int:
             key = (link["id"], row["kind"], row["ref_id"])
             text = await run_sync(_text_for, link, row)
             if text is None:
-                await run_sync(store.mark, *key, store.SKIPPED)
+                if not await run_sync(store.mark, *key, store.SKIPPED):
+                    break  # Unlinked meanwhile: nothing more goes to this chat.
                 continue
             if not await _say(instance, link["platform_chat_id"], text):
-                await run_sync(store.retry_later, *key, _backoff(int(row.get("attempts") or 0)))
-                break  # Keep the order: the rest wait behind this one.
-            await run_sync(store.mark, *key, store.SENT)
+                attempts = int(row.get("attempts") or 0) + 1
+                if attempts < MAX_ATTEMPTS:
+                    await run_sync(store.retry_later, *key, _backoff(attempts - 1))
+                    break  # Keep the order: the rest wait behind this one.
+                # Telegram keeps refusing it (a malformed message, or the bot
+                # blocked): give it up so the rest are not held behind it.
+                logger.warning("Agent chat %s: %s %s refused %d times, given up",
+                               link["id"], row["kind"], row["ref_id"], attempts)
+                if not await run_sync(store.mark, *key, store.FAILED):
+                    break
+                continue
+            if not await run_sync(store.mark, *key, store.SENT):
+                break  # Unlinked while it was sent: send nothing more after it.
             sent += 1
     return sent

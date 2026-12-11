@@ -17,8 +17,13 @@ block a write here):
   once (see ``agent_chat`` for the one window that cannot be closed).
 - ``agent_chat_inbound``: one row per message the owner sent in a linked
   chat, keyed by the platform's message id, so a repeated delivery of the
-  same message is one turn. It records the turn the message started.
+  same message is one turn. It records the turn the message started, and
+  before that the turn's ``command_id``, so the turn is found even if the
+  app stops between submitting it and recording it.
   Strangers' messages are never stored.
+
+A post is mirrored once it is final (:func:`final`): a task's progress line
+only when done. A post changed after it was mirrored is not sent again.
 """
 
 from __future__ import annotations
@@ -33,12 +38,18 @@ KIND_REPLY = "reply"
 PENDING = "pending"
 SENT = "sent"
 SKIPPED = "skipped"
-#: How long an inbound claim and a sent outbox row are kept. Platforms repeat
-#: a message within minutes or hours; a month is far past any of them.
+FAILED = "failed"    # Telegram kept refusing it: given up.
+EXPIRED = "expired"  # Still waiting after STALE_AFTER: given up.
+#: How long an inbound claim and a finished outbox row are kept. Platforms
+#: repeat a message within minutes or hours; a month is far past any of them.
 RETENTION = timedelta(days=30)
-#: How far back :func:`queue_posts` looks; well inside :data:`RETENTION`.
-QUEUE_WINDOW = timedelta(days=7)
+#: The chat is a live window: a message not sent within this long is given
+#: up (:func:`expire`), and :func:`queue_posts` looks no further back, so a
+#: connector that was stopped for days sends no backlog when it starts.
+STALE_AFTER = timedelta(days=1)
+COMMAND_PREFIX = "agent-chat:"
 _SETTLED = ("completed", "aborted", "parked")
+_PROGRESS = "progress"  # agent_posts.kind of a task's progress line.
 
 
 def create_schema(cursor: Any) -> None:
@@ -74,6 +85,7 @@ def create_schema(cursor: Any) -> None:
         platform_chat_id TEXT NOT NULL,
         message_id TEXT NOT NULL,
         link_id TEXT,
+        command_id TEXT,
         turn_id TEXT,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         PRIMARY KEY (connector_id, platform_chat_id, message_id)
@@ -92,9 +104,10 @@ def link(agent_id: str, connector_id: str, platform_chat_id: str,
          platform_user_id: str) -> tuple[dict[str, Any], bool]:
     """Link the chat to ``agent_id``: ``(row, created)``. An existing link is kept.
 
-    A new link starts after the posts already posted: they are marked
+    A new link starts after the posts already final: they are marked
     ``skipped`` for it in the same transaction, so the chat gets only what
-    is posted after this commits (decided by the rows, not by clocks).
+    is posted after this commits (decided by the rows, not by clocks). A
+    progress line still running is not skipped: it is mirrored when done.
     """
     import uuid
 
@@ -109,12 +122,16 @@ def link(agent_id: str, connector_id: str, platform_chat_id: str,
         created = c.rowcount == 1
         if created:
             now = _now()
-            c.execute(
-                "INSERT INTO agent_chat_outbox (link_id,kind,ref_id,status,created_at,sent_at) "
-                "SELECT %s,%s,id,'skipped',%s,%s FROM agent_posts WHERE agent_id=%s "
-                "AND status='posted' ON CONFLICT DO NOTHING",
-                (link_id, KIND_POST, now, now, agent_id),
-            )
+            # Older posts are past what queue_posts looks at, so need no row.
+            c.execute("SELECT * FROM agent_posts WHERE agent_id=%s AND status='posted' "
+                      "AND posted_at>=%s", (agent_id, now - STALE_AFTER))
+            for post in [row_to_dict(row) for row in c.fetchall()]:
+                if final(post):
+                    c.execute(
+                        "INSERT INTO agent_chat_outbox (link_id,kind,ref_id,status,created_at,sent_at) "
+                        "VALUES (%s,%s,%s,'skipped',%s,%s) ON CONFLICT DO NOTHING",
+                        (link_id, KIND_POST, post["id"], now, now),
+                    )
         c.execute(
             "SELECT * FROM agent_chat_links WHERE connector_id=%s AND platform_chat_id=%s",
             (connector_id, platform_chat_id),
@@ -192,6 +209,54 @@ def release_message(connector_id: str, platform_chat_id: str, message_id: str) -
         )
 
 
+def command_id(connector_id: str, platform_chat_id: str, message_id: str) -> str:
+    """The ``command_id`` of the turn one inbound message starts: the same on every try."""
+    return f"{COMMAND_PREFIX}{connector_id}:{platform_chat_id}:{message_id}"
+
+
+def set_command(connector_id: str, platform_chat_id: str, message_id: str) -> None:
+    """Record, before the turn is submitted, the command id it will carry."""
+    with get_db() as conn:
+        conn.cursor().execute(
+            "UPDATE agent_chat_inbound SET command_id=%s WHERE connector_id=%s "
+            "AND platform_chat_id=%s AND message_id=%s",
+            (command_id(connector_id, platform_chat_id, message_id), connector_id,
+             platform_chat_id, message_id),
+        )
+
+
+def reconcile_turns(link_row: dict[str, Any], session_id: str) -> int:
+    """Record the turn of each message submitted but not recorded (the app stopped between).
+
+    Looks only at messages that reached the submit (a ``command_id``) in the
+    last :data:`STALE_AFTER`, and finds their turn in the agent's
+    conversation by that id. Returns how many were recorded.
+    """
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute(
+            "SELECT connector_id, platform_chat_id, message_id, command_id FROM agent_chat_inbound "
+            "WHERE link_id=%s AND turn_id IS NULL AND command_id IS NOT NULL AND created_at>=%s",
+            (link_row["id"], _now() - STALE_AFTER),
+        )
+        recorded = 0
+        for row in c.fetchall():
+            c.execute(
+                "SELECT id FROM turns WHERE session_id=%s AND command_id=%s "
+                "ORDER BY insert_order, created_at, id LIMIT 1",
+                (session_id, row["command_id"]),
+            )
+            turn = c.fetchone()
+            if turn is not None:
+                c.execute(
+                    "UPDATE agent_chat_inbound SET turn_id=%s WHERE connector_id=%s "
+                    "AND platform_chat_id=%s AND message_id=%s AND turn_id IS NULL",
+                    (turn["id"], row["connector_id"], row["platform_chat_id"], row["message_id"]),
+                )
+                recorded += c.rowcount
+        return recorded
+
+
 def set_turn(connector_id: str, platform_chat_id: str, message_id: str, turn_id: str) -> None:
     with get_db() as conn:
         conn.cursor().execute(
@@ -222,26 +287,49 @@ def get_inbound(connector_id: str, ref_id: str) -> dict[str, Any] | None:
 # Outbox
 # ---------------------------------------------------------------------------
 
+def final(post: dict[str, Any]) -> bool:
+    """Whether a post is in the form the chat gets: a progress line only once ``done``.
+
+    A task's progress line (``kind`` ``progress``) is updated in place under
+    one id while the task runs; the chat gets its last, finished text once,
+    not each step. Every other post is final as soon as it is posted.
+    ``done`` is read from the row when the column exists.
+    """
+    return post.get("kind") != _PROGRESS or bool(post.get("done"))
+
+
 def queue_posts(link_row: dict[str, Any]) -> int:
-    """Queue each post of the link's agent posted since it was linked, in posting order.
+    """Queue each final post of the link's agent posted since it was linked, in posting order.
 
     Only posted posts: a held one is queued when its release posts it. A
     post is queued once per link, ever (the primary key; posts from before
-    the link already hold a ``skipped`` row). Only posts from the last
-    :data:`QUEUE_WINDOW` are looked at, so a row :func:`sweep` removed is
-    never queued again.
+    the link already hold a ``skipped`` row), so a post changed after it was
+    mirrored is not sent again. Only posts from the last :data:`STALE_AFTER`
+    are looked at, so a row :func:`sweep` removed is never queued again.
     """
     with get_db() as conn:
         c = conn.cursor()
         c.execute(
-            "SELECT p.id FROM agent_posts p LEFT JOIN session_events e ON e.id=p.event_id "
+            "SELECT p.* FROM agent_posts p LEFT JOIN session_events e ON e.id=p.event_id "
             "WHERE p.agent_id=%s AND p.status='posted' AND p.posted_at>=%s "
             "AND NOT EXISTS (SELECT 1 FROM agent_chat_outbox o WHERE o.link_id=%s "
             "AND o.kind=%s AND o.ref_id=p.id) ORDER BY p.posted_at, e.seq, p.created_at, p.id",
-            (link_row["agent_id"], _now() - QUEUE_WINDOW, link_row["id"], KIND_POST),
+            (link_row["agent_id"], _now() - STALE_AFTER, link_row["id"], KIND_POST),
         )
-        ids = [row["id"] for row in c.fetchall()]
+        ids = [post["id"] for post in [row_to_dict(row) for row in c.fetchall()] if final(post)]
         return sum(_queue(c, link_row["id"], KIND_POST, post_id) for post_id in ids)
+
+
+def expire(link_id: str) -> int:
+    """Give up rows still pending after :data:`STALE_AFTER` (marked ``expired``); how many."""
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute(
+            "UPDATE agent_chat_outbox SET status=%s,sent_at=%s WHERE link_id=%s "
+            "AND status='pending' AND created_at<%s",
+            (EXPIRED, _now(), link_id, _now() - STALE_AFTER),
+        )
+        return c.rowcount
 
 
 _last_stamp: list[datetime] = []
@@ -315,7 +403,7 @@ def _at(value: Any) -> datetime:
 
 
 def mark(link_id: str, kind: str, ref_id: str, status: str) -> bool:
-    """Mark a pending row ``sent`` or ``skipped``; False when it was not pending."""
+    """Mark a pending row ``sent``, ``skipped`` or ``failed``; False when it was not pending."""
     with get_db() as conn:
         c = conn.cursor()
         c.execute(
