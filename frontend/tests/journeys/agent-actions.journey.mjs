@@ -35,6 +35,8 @@ const HOSTILE = `Thanks Dana, Friday works.\n\n![pixel](https://tracker.example/
 const EDITED = 'Hi Kim,\n\nThursday at 3 works better for me. See you then.';
 const PROMPT = Array.from({ length: 40 }, (_, i) => `Step ${i + 1}: open the module, run its tests and write down what changed.`).join('\n');
 
+// A hash is 64 hex digits: a card whose post carries anything else is dropped,
+// so every letter here is a hex digit.
 const hash = (c) => c.repeat(64);
 const ago = (hours) => new Date(Date.now() - hours * 3_600_000).toISOString();
 
@@ -75,7 +77,7 @@ const DECIDE_ACTIONS = [
 ];
 
 // Lee's was edited before it was approved: the post still carries the
-// proposal's hash ('f'), the stored row the edit's ('g'). Settling it must
+// proposal's hash ('f'), the stored row the edit's ('9'). Settling it must
 // send the hash of the edited version the card draws.
 const LEE_EDITED = 'Hi Lee,\n\nHere is the agenda, with the room added.';
 const UNSURE_ACTIONS = [
@@ -83,13 +85,13 @@ const UNSURE_ACTIONS = [
 	email('act-lee', { summary: 'Send Lee the agenda', kind: 'mail.send', to: 'lee@example.com', subject: 'Agenda', body: 'Hi Lee,\n\nHere is the agenda.', status: 'unsure', hours: 1, letter: 'f' })
 ].map((a) => ({ ...a, decision: 'approve', decided_via: 'app', decided_at: a.created_at, attempts: 1 }))
 	.map((a) => a.id !== 'act-lee' ? a : {
-		...a, entry_hash: a.payload_hash, payload_hash: hash('g'), edited: true, original_payload: a.payload,
+		...a, entry_hash: a.payload_hash, payload_hash: hash('9'), edited: true, original_payload: a.payload,
 		payload: { ...a.payload, body: LEE_EDITED }, card: { ...a.card, body: LEE_EDITED }, proposed_card: a.card
 	});
 
 const SESSION_ACTIONS = [
 	action('act-run', {
-		kind: 'session.start', summary: 'Start a session to fix the flaky checkout test', status: 'waiting', hours: 1, letter: 'h',
+		kind: 'session.start', summary: 'Start a session to fix the flaky checkout test', status: 'waiting', hours: 1, letter: '8',
 		card: { type: 'session.start', project: { id: 'p1', name: 'Shop site' }, prompt: PROMPT, model: 'model-x', model_label: 'Model X' },
 		payload: { project_id: 'p1', prompt: PROMPT, model: 'model-x' }
 	})
@@ -292,7 +294,7 @@ await runJourney({
 				await lee.getByRole('button', { name: 'It went' }).click();
 				await page.waitForFunction(() => document.querySelector('[data-agent-action="act-lee"]')?.getAttribute('data-action-status') === 'done', null, { timeout: 10_000 });
 				const went = await lastDecision(page);
-				expect(went.decision === 'done' && went.expected_hash === hash('g'), `It went settles it with the drawn hash, got ${JSON.stringify(went)}`);
+				expect(went.decision === 'done' && went.expected_hash === hash('9'), `It went settles it with the drawn hash, got ${JSON.stringify(went)}`);
 
 				await sam.getByRole('button', { name: 'Send again' }).click();
 				await page.waitForFunction(() => document.querySelector('[data-agent-action="act-sam"]')?.getAttribute('data-action-status') === 'approved', null, { timeout: 10_000 });
@@ -332,7 +334,7 @@ await runJourney({
 				await run.getByRole('button', { name: 'Approve and start' }).click();
 				const started = await decided(page, 'act-run', 'done');
 				expect(started.startsWith('Started exactly as approved'), `started: got ${JSON.stringify(started)}`);
-				expect((await lastDecision(page)).expected_hash === hash('h'), 'it starts against the hash it showed');
+				expect((await lastDecision(page)).expected_hash === hash('8'), 'it starts against the hash it showed');
 			}
 		}
 	],
