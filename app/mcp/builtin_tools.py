@@ -1823,12 +1823,14 @@ def create_builtin_tools_server(
     owner_session: bool | None = None,
     agent_settings: bool = True,
     work_run: Optional[dict] = None,
+    agent_task: bool = True,
 ) -> Optional[Any]:
     """
     Build the ``mcp__builtins__*`` MCP server for a session.
 
     ``agent_settings=False`` (a turn a watch started) leaves out the owner
-    agent's ``AgentSettings`` even in its own conversation (#2261).
+    agent's ``AgentSettings`` even in its own conversation (#2261), and
+    ``agent_task=False`` (a chat-lane turn) leaves out ``AgentTask``.
 
     Args:
         session_id: The current AI Shuffle session (used by ScheduleWakeup to
@@ -1882,6 +1884,7 @@ def create_builtin_tools_server(
 
     all_tools.extend(watch_tools(session_id))
     agent_settings_tools: list = []
+    agent_task_tools: list = []
     if owner_session is not False and agent_settings:
         # Only the owner agent's own conversation gets AgentSettings (#2261).
         from app.core.agent_settings import tools as _agent_settings_tools
@@ -1891,6 +1894,11 @@ def create_builtin_tools_server(
         from app.core.action_tools import tools as _action_tools
 
         agent_settings_tools = [*agent_settings_tools, *_action_tools(session_id)]
+        # And AgentTask, on the same terms (app.core.agent_tasks).
+        from app.core.agent_tasks import tools as _agent_task_tools
+
+        agent_task_tools = _agent_task_tools(session_id) if agent_task else []
+        agent_settings_tools = [*agent_settings_tools, *agent_task_tools]
         all_tools.extend(agent_settings_tools)
 
     # Native Android tools are visible in NORMAL sessions. Identity comes only
@@ -3207,6 +3215,7 @@ def create_builtin_tools_server(
     # and for a duty's work run, which has its own surface.
     server["schema_signature"] = "work-run" if work_run is not None else (
         ("working-record" if working_record_tools else "no-working-record")
+        + ("+agent-task" if agent_task_tools else "")
         + ("+agent-settings" if agent_settings_tools else ""))
     return server
 
@@ -3281,6 +3290,7 @@ def get_builtin_tool_names() -> List[str]:
         "mcp__builtins__AgentSettings",
         "mcp__builtins__PrepareAction",
         "mcp__builtins__DecideAction",
+        "mcp__builtins__AgentTask",
         "mcp__builtins__CronCreate",
         "mcp__builtins__CronList",
         "mcp__builtins__CronDelete",
