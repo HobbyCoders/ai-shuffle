@@ -534,6 +534,8 @@ async def decide(
 #: Tokens of calls running in this process; a row claimed under any other
 #: token was left by a process that is gone.
 _IN_FLIGHT: set[str] = set()
+#: Approved rows already reported as having no executor in this process.
+_NO_EXECUTOR_LOGGED: set[str] = set()
 
 
 async def _settle_interrupted(action: dict[str, Any], token: str, *, error: str | None = None) -> str:
@@ -576,8 +578,10 @@ async def _execute(action: dict[str, Any]) -> bool:
     """Claim and perform one runnable row; True when its status changed."""
     executor = EXECUTORS.get((action["kind"], action["provider"]))
     if executor is None:
-        logger.warning("No executor for %s via %s; action %s stays approved",
-                       action["kind"], action["provider"], action["id"])
+        if action["id"] not in _NO_EXECUTOR_LOGGED:  # Once, not every loop pass.
+            _NO_EXECUTOR_LOGGED.add(action["id"])
+            logger.warning("No executor for %s via %s; action %s stays approved",
+                           action["kind"], action["provider"], action["id"])
         return False
     token = uuid.uuid4().hex
     _IN_FLIGHT.add(token)

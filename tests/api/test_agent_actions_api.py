@@ -112,3 +112,22 @@ async def test_the_owners_phone_passes_and_another_paired_device_does_not(
         assert decided.status_code == status, decided.text
         assert remote.get(URL).status_code == 403  # No credential at all.
     assert store.get(action["id"])["status"] == ("approved" if owner_admin else "waiting")
+
+
+def test_a_preview_cookie_may_decide_only_on_a_disposable_instance() -> None:
+    """The dev loop's only way in is the preview cookie; an installed worker's stays read-only."""
+    from unittest.mock import patch
+
+    from starlette.requests import Request
+
+    from app.core.preview_access import mutation_allowed
+
+    path = "/api/v1/owner/agent/actions/a1/decide"
+    request = Request({"type": "http", "method": "POST", "path": path, "headers": []})
+    assert mutation_allowed(path, "POST")
+    for disposable in (True, False):
+        with patch("app.preview_run.disposable_preview_data", return_value=disposable):
+            assert auth._preview_may_change_dev_data(request) == disposable
+    other = Request({"type": "http", "method": "POST", "path": path + "/x", "headers": []})
+    with patch("app.preview_run.disposable_preview_data", return_value=True):
+        assert not auth._preview_may_change_dev_data(other)
