@@ -469,8 +469,8 @@ async def test_a_provider_model_not_found_is_said_in_plain_words(
     ("The model `gpt-9` does not exist or you do not have access to it.",),
     ("Error code: 404 - {'error': {'code': 'model_not_found'}}",),
     ("Provider returned status 404", "model 'claude-made-up' not found"),
-    ("models/gemini-2.5-pro is not found for API version v1beta, or is not supported for"
-     " generateContent.",),
+    (("models/gemini-2.5-pro is not found for API version v1beta, or is not supported for"
+      " generateContent."),),
 ])
 def test_a_missing_model_is_recognised(messages: tuple[str, ...]) -> None:
     assert duty_runs.says_model_missing(*messages)
