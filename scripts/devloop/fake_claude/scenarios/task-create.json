@@ -1,0 +1,26 @@
+{
+  "description": "In the agent's conversation (#2261 T1), starts a task through the app's bundled MCP bridge: AgentTask create with a title, goal, three steps and a six-hourly check-in. The owner sees the task card and the call waits for the answer.",
+  "steps": [
+    {
+      "text": "I'll research standing desks over the next few days and keep you posted, checking in every 6 hours.",
+      "tool_calls": [
+        {
+          "name": "mcp__fluid_bundled__mcp__builtins__AgentTask",
+          "input": {
+            "action": "create",
+            "title": "Research standing desks",
+            "goal": "Compare five standing desks under $600 and keep me posted.",
+            "steps": ["Find candidates", "Compare them", "Write it up"],
+            "every_minutes": 360,
+            "model": "haiku",
+            "per_run_cap_usd": 0.25,
+            "daily_budget_usd": 1
+          }
+        }
+      ]
+    },
+    {
+      "text": "The task is set up; I'll post progress as I go."
+    }
+  ]
+}

@@ -65,6 +65,7 @@
 	import { openBroadcastDialog } from '$lib/stores/broadcast-dialog.svelte';
 	import { initGlobalStt } from '$lib/services/globalStt';
 	import { pendingDeepLink, deepLinkSessionId as deepLinkSessionIdFrom } from '$lib/stores/pending-deep-link';
+	import { pendingFocus, deepLinkFocus } from '$lib/stores/deep-link-focus';
 
 	interface Props {
 		/** Renders the app shell (sidebar/top bar chrome) around MainPanel. */
@@ -244,6 +245,8 @@
 		if (!opening) recoveringOpening.set(null);
 		if (deepLinkSessionId) {
 			pendingDeepLink.set(deepLinkSessionId);
+			// A tapped agent notification also names the card to show (#2261).
+			pendingFocus.set(deepLinkFocus(bootSearch, deepLinkSessionId));
 			// Never a permanent spinner: if boot fails before the open, let go.
 			setTimeout(() => pendingDeepLink.update((id) => (id === deepLinkSessionId ? null : id)), 20_000);
 			// Show the linked chat from the first frame. The view saved by the
@@ -380,6 +383,7 @@
 			}
 			const url = new URL(window.location.href);
 			url.searchParams.delete('session');
+			url.searchParams.delete('focus');
 			history.replaceState(history.state, '', url.pathname + url.search + url.hash);
 			// The open has bound the session (or will on the next frame when the
 			// sidebar overlay closes first); its own loading state takes over.

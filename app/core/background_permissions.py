@@ -538,6 +538,9 @@ TOOL_LEVELS: Dict[str, Level] = {
     # on the owner's own typed words, which its server-side gate checks.
     "PrepareAction": LOW,
     "DecideAction": LOW,
+    # The owner agent's tasks: create and change ask on the watch card inside
+    # the handler (app.core.agent_tasks), in every mode.
+    "AgentTask": LOW,
     # App status and the owner's own devices.
     "GetUsage": LOW,
     "DeployStatus": LOW,
