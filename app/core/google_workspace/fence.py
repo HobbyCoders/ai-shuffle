@@ -6,7 +6,9 @@ cleared: not by a sign-out, a restart, or a later catalog without them. Its
 earlier results stay in the conversation's context, so from then on every
 tool that could carry their text off the worker asks the owner
 (``app.core.background_permissions.google_fence_asks``). Read from the
-database on every check; nothing is kept in memory.
+database on every check; nothing is kept in memory. The owner publishes it
+with the session's row; a paired worker's copy keeps it, so a chat made from
+that copy ("Fork here") is fenced too, and no record without it clears it.
 """
 from __future__ import annotations
 
@@ -14,8 +16,7 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-#: The fact is local to the worker that holds the conversation (never
-#: synced), so a conversation that has it never starts running elsewhere.
+#: A conversation that has the fact never starts running on another worker.
 MOVE_REFUSAL = ("This chat has read your Google mail, calendar or Drive, so it stays on "
                 "this worker: it can't be moved, handed off or forked to another worker.")
 
@@ -33,6 +34,12 @@ def mark(session_id: str) -> None:
             (session_id,))
         if cursor.rowcount != 1:
             raise LookupError("no session row to record the Google fence on")
+    try:  # A bare UPDATE wakes no publish: ask for this chat's row now.
+        from app.network import transport
+
+        transport.request_scan(["sessions"], session_ids=[session_id], owned_only=True)
+    except Exception:  # the periodic full pass publishes it anyway
+        logger.debug("Could not wake the catalog publish for %s", session_id, exc_info=True)
 
 
 def held(session_id: str | None) -> bool:

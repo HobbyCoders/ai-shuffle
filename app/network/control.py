@@ -1344,7 +1344,7 @@ def fork_here(session_id: str, *, title: Optional[str] = None, api_user_id: Opti
     """
     import uuid
     from app.db import database
-    from app.db.base import transaction
+    from app.db.base import get_cursor, transaction
     from app.network import catalog
     from app.core.model_speed import stored_pair
     original = database.get_session(session_id)
@@ -1367,6 +1367,11 @@ def fork_here(session_id: str, *, title: Optional[str] = None, api_user_id: Opti
                 context_window=original.get("context_window"), **stored_pair(prior=original),
                 mode=original.get("mode"), **bound,
                 _conn=txn)
+            # The copy carries the transcript, so it keeps the Google fence's
+            # fact; a failed read fails the whole fork.
+            get_cursor(txn).execute(
+                "UPDATE sessions SET google_data_at = (SELECT p.google_data_at FROM sessions p WHERE p.id = %s) "
+                "WHERE id = %s", (session_id, new_id))
             if creator:
                 from app.db import mobile_tool_identity
                 mobile_tool_identity.bind(new_id, creator, new=True, conn=txn)

@@ -165,13 +165,14 @@ def test_a_chat_with_the_fact_never_starts_running_on_another_worker(rows, monke
         handoff.begin(SID, "dev_elsewhere")
 
 
-def test_the_fact_stays_on_its_worker():
-    """A paired worker's copy of the row carries no fact of its own: each
-    worker records it when it offers Google's tools there."""
+def test_the_fact_travels_with_the_owners_row():
+    """Paired workers get it, so a copy made there is fenced
+    (tests/core/network/test_google_fence_replication.py)."""
     from app.network.policy import COLLECTIONS
 
     sessions = COLLECTIONS["sessions"]
-    assert "google_data_at" in sessions.local_fields and "google_data_at" not in sessions.fields
+    assert "google_data_at" in sessions.fields and "google_data_at" in sessions.late_fields
+    assert "google_data_at" not in sessions.local_fields
 
 
 # ─── what asks ───────────────────────────────────────────────────────────────
