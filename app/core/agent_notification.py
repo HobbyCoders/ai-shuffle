@@ -37,6 +37,11 @@ KIND_BRIEF = "brief"
 KIND_ACTION = "action"
 #: The ids the push itself carries (``AttentionCommand.validId`` on Android).
 _ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+#: A post id, the ``focus`` the tap opens: a task's progress line is
+#: ``task-progress:<task id>`` and task ids may hold ``.`` and ``:``. Still
+#: nothing a URL query or markup gives meaning to. The same rule is
+#: ``AgentNotice.validFocus`` on Android and ``validPostId`` on the web.
+_POST_ID = re.compile(r"[A-Za-z0-9_.:-]{1,200}")
 #: Kinds whose card ends in a send; the rest are "waiting for your OK".
 _SEND_KINDS = frozenset({"mail.send", "mail.reply", "mail.forward", "chat.post", "calendar.invite"})
 #: Control characters, and the bidi/zero-width marks that can make a line read
@@ -51,6 +56,10 @@ _EMPHASIS = re.compile(r"(\*\*|__|\*|_|`+|~~)")
 
 def valid_id(value: Any) -> bool:
     return isinstance(value, str) and _ID.fullmatch(value) is not None
+
+
+def valid_post_id(value: Any) -> bool:
+    return isinstance(value, str) and _POST_ID.fullmatch(value) is not None
 
 
 def clip(text: Any, limit: int) -> str:
@@ -171,7 +180,7 @@ def notice(session_id: Any, version: Any) -> dict[str, str] | None:
         source = next(p for p in posts if _actions(p))
     else:
         kind, body, source = KIND_POST, first_line(lead.get("text")), lead
-    if not valid_id(source.get("id")):
+    if not valid_post_id(source.get("id")):
         return None
     others = len(posts) - 1
     if others > 0 and kind != KIND_ACTION:

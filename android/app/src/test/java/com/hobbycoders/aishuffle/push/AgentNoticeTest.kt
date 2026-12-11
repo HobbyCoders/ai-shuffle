@@ -27,6 +27,16 @@ class AgentNoticeTest {
             AgentNotice.parse(200, "application/json; charset=utf-8", good))
     }
 
+    @Test fun aFinishedTasksAlertKeepsItsProgressCardAsTheFocus() {
+        // A task's progress line is task-progress:<task id>, and task ids may hold . and :.
+        val focus = "task-progress:build.v2:42"
+        assertEquals(focus, AgentNotice.parse(200, json, answer(mapOf("focus" to focus, "kind" to "post")))?.focus)
+        assertFalse(AttentionCommand.validId(focus))  // A session or worker id keeps the stricter rule.
+        for (bad in listOf("a b", "a/b", "a?b", "a&b", "a#b", "\"]", "", "x".repeat(201))) {
+            assertFalse(bad, AgentNotice.validFocus(bad))
+        }
+    }
+
     @Test fun anythingElseFallsBackToTheFixedText() {
         val rlo = Char(0x202E).toString()
         val bad = listOf(
