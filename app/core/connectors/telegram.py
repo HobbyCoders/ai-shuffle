@@ -194,7 +194,10 @@ class TelegramConnector(BaseConnector):
             platform_user_name=user.full_name if user else "Unknown",
             text=message.text or "",
             platform_message_id=str(message.message_id),
-            metadata={"chat_type": message.chat.type},
+            # "forwarded": someone else's words, which can never decide an
+            # approval in the agent's chat (app.core.agent_chat).
+            metadata={"chat_type": message.chat.type, "forwarded": bool(
+                getattr(message, "forward_origin", None) or getattr(message, "forward_date", None))},
         )
         await self.emit_durable_trigger("watch_message_received", {
             "message_id": chat_id + ":" + str(message.message_id),
