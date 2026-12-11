@@ -1,0 +1,11 @@
+{
+  "description": "The provider says the requested model does not exist (HTTP 404, Anthropic's wording). Put [script:model-not-found] in a duty's instruction to see how a failed run reports it (#2261).",
+  "steps": [
+    {
+      "error": {
+        "status": 404,
+        "message": "There's an issue with the selected model (fake-ai). It may not exist or you may not have access to it. Run --model to pick a different model."
+      }
+    }
+  ]
+}

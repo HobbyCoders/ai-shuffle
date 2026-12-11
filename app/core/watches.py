@@ -248,7 +248,7 @@ def prepare_duty(raw: Any, daily_budget: float, *, agent_id: str) -> dict[str, A
     belongs to it. A ``duty.agent_id`` the model sends must name that agent.
     """
     from app.core import duty_capabilities
-    from app.core.automation_service import normalize_model_choice
+    from app.core.agent_settings import clean_model
 
     if not isinstance(raw, dict):
         raise ValueError(
@@ -279,7 +279,9 @@ def prepare_duty(raw: Any, daily_budget: float, *, agent_id: str) -> dict[str, A
     provider_id = raw.get("provider_id")
     if provider_id is not None and (not isinstance(provider_id, str) or not provider_id.strip()):
         raise ValueError("duty.provider_id must be a provider id")
-    model, _ = normalize_model_choice(raw["model"], provider_id)
+    # The agent settings' rule: a model the model picker or an enabled provider
+    # offers now. The owner's card therefore never shows an id that cannot run.
+    model = clean_model("duty.model", raw["model"], provider_id)
     cap = raw.get("per_run_cap_usd")
     if (
         isinstance(cap, bool)
@@ -836,8 +838,9 @@ def tools(session_id: str) -> list[Any]:
         properties["duty"] = {"type": "object"}
         work = (
             " Action work runs a background duty and needs duty {instruction (up to"
-            f" {INSTRUCTION_MAX} characters), model (a Claude model or 'prov:<providerId>:"
-            "<modelId>'), provider_id?, capabilities, per_run_cap_usd}; capabilities are "
+            f" {INSTRUCTION_MAX} characters), model (haiku, sonnet, opus, fable or"
+            " 'prov:<providerId>:<modelId>'), provider_id?, capabilities, per_run_cap_usd};"
+            " capabilities are "
             + ", ".join(CAPABILITIES)
             + "; mail.read or mail.draft cannot be combined with web.fetch. A duty stays on"
             " this worker. A morning brief is a duty with duty.kind 'brief' (one per agent;"

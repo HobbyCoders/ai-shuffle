@@ -1,0 +1,59 @@
+{
+  "description": "The agent asks for a duty on a model this install does not offer, reads the refusal and asks again on an alias in the same turn (#2261). Loads CreateWatch with ToolSearch first. Send it in the agent's conversation; approve the card for the second call.",
+  "steps": [
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "ToolSearch",
+          "input": {
+            "query": "select:mcp__builtins__CreateWatch"
+          }
+        }
+      ]
+    },
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "mcp__builtins__CreateWatch",
+          "input": {
+            "description": "the nightly build",
+            "source": {"kind": "schedule", "interval_seconds": 3600, "starts_at": "2099-01-01T00:00:00+00:00"},
+            "action": "work",
+            "daily_budget_usd": 1,
+            "duty": {
+              "instruction": "Check the nightly build and tell me if it failed",
+              "model": "claude-sonnet-4-5",
+              "capabilities": [],
+              "per_run_cap_usd": 0.25
+            }
+          }
+        }
+      ]
+    },
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "mcp__builtins__CreateWatch",
+          "input": {
+            "description": "the nightly build",
+            "source": {"kind": "schedule", "interval_seconds": 3600, "starts_at": "2099-01-01T00:00:00+00:00"},
+            "action": "work",
+            "daily_budget_usd": 1,
+            "duty": {
+              "instruction": "Check the nightly build and tell me if it failed",
+              "model": "sonnet",
+              "capabilities": [],
+              "per_run_cap_usd": 0.25
+            }
+          }
+        }
+      ]
+    },
+    {
+      "text": "Done: I'll check the nightly build on Sonnet."
+    }
+  ]
+}

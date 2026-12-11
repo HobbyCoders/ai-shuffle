@@ -91,12 +91,28 @@ def offered_natively(selection: str) -> bool:
     return selection in offered or normalize_picked(selection) in offered
 
 
+def offered_hint() -> str:
+    """What to name instead of a refused model: the aliases offered now and the
+    provider form, so the model can correct its call in the same turn."""
+    from app.core.model_registry import model_values, selectable_model_values
+
+    offered = set(selectable_model_values())
+    aliases = [alias for alias in model_values() if alias in offered]
+    first = (", ".join(aliases[:-1]) + " or " + aliases[-1] if len(aliases) > 1
+             else aliases[0] if aliases else "")
+    native = f"an alias ({first})" if first else "a model from the model list"
+    return f"Use {native}, or 'prov:<providerId>:<modelId>' for a provider's model."
+
+
 def clean_model(field: str, model: Any, provider_id: Any) -> str | None:
     """A model the owner's providers offer now, or None to clear it.
 
-    A provider's model must be one that enabled provider lists; a bare id must
-    be one the model picker offers (:func:`offered_natively`): ``claude-`` and
-    a made-up suffix is not a model.
+    The one rule for a model the agent picks: its settings (``validate``) and
+    each duty's model (``watches.prepare_duty``, and :func:`model_problem`
+    before a saved duty runs). A provider's model must be one that enabled
+    provider lists; a bare id must be one the model picker offers
+    (:func:`offered_natively`): ``claude-`` and a made-up suffix is not a model.
+    A refusal ends with :func:`offered_hint`.
     """
     from app.core.automation_service import normalize_model_choice
 
@@ -111,11 +127,26 @@ def clean_model(field: str, model: Any, provider_id: Any) -> str | None:
     try:
         selection, provider = normalize_model_choice(model, provider_id or None)
     except ValueError as exc:
-        raise ValueError(f"{field}: {exc}") from None
+        if provider_id or model.startswith("prov:"):
+            raise ValueError(f"{field}: {str(exc).rstrip('.')}. {offered_hint()}") from None
+        selection, provider = model, None  # A bare id that is not a Claude model.
     if provider is None and not offered_natively(selection):
-        raise ValueError(f"{field}: '{selection}' is not a model this install offers; "
-                         "pick one from the model list")
+        raise ValueError(f"{field}: '{selection}' is not a model this install offers. "
+                         + offered_hint())
     return selection
+
+
+def model_problem(selection: str) -> str | None:
+    """Why a saved model choice is not one this install offers now, or None.
+
+    :func:`clean_model`'s rule, for a value stored by an earlier build or
+    since retired, disabled for pickers or dropped by its provider. Blocking.
+    """
+    try:
+        clean_model("model", selection, None)
+    except ValueError as exc:
+        return str(exc)
+    return None
 
 
 _FIELDS = {"action", "name", "quiet_start", "quiet_end", "triage_model", "triage_provider_id",
@@ -436,7 +467,7 @@ def tools(session_id: str | None) -> list[Any]:
 
     clock = {"type": "string", "description": "24-hour HH:MM in the owner's time zone"}
     model = {"type": ["string", "null"],
-             "description": "A Claude model id or 'prov:<providerId>:<modelId>'; null for the default"}
+             "description": "haiku, sonnet, opus, fable or 'prov:<providerId>:<modelId>'; null for the default"}
 
     @tool(
         TOOL,

@@ -870,6 +870,16 @@ def release_admission(eid: str, status: str) -> bool:
         return bool(c.rowcount)
 
 
+def skip_pending(eid: str) -> bool:
+    """Cancel pending event ``eid`` that its duty cannot run; nothing was reserved."""
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute(
+            "UPDATE watch_events SET status='cancelled' WHERE id=%s AND status='pending'", (eid,)
+        )
+        return bool(c.rowcount)
+
+
 def settle(eid: str, cost: float) -> None:
     with get_db() as conn:
         c = conn.cursor()
