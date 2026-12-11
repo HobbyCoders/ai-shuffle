@@ -342,21 +342,30 @@ def test_preparation_writes_the_message_once_so_a_bad_header_fails_before_approv
         action_executors._writable({**prepared, "subject": "Hi Bcc: evil@example.net"})
 
 
-async def test_a_refusal_fails_it_and_a_rate_limit_keeps_it_approved(agent: dict[str, Any], gmail: Any) -> None:
+async def test_a_refusal_or_a_rate_limit_fails_a_send_and_only_trash_waits(agent: dict[str, Any], gmail: Any) -> None:
+    # After a send's POST was written the app never posts it again by itself,
+    # whatever Gmail answered: a 429 is a refusal like a 400 or 403.
     _conn, service = gmail
-    refused = await _prepare(agent, "mail.send", dict(SEND), key="refused")
-    await _approve(refused)
-    service.fail["send"] = http_error(400)
+    for status, error in ((400, "Gmail refused the email (status 400). Nothing was sent."),
+                          (403, "Gmail refused the email (status 403). Nothing was sent."),
+                          (429, "Gmail refused the email for now because of too many requests. Nothing was sent.")):
+        action = await _prepare(agent, "mail.send", dict(SEND), key=f"refused-{status}")
+        await _approve(action)
+        service.fail["send"] = http_error(status)
+        await agent_actions.run_once()
+        row = _row(action)
+        assert (row["status"], row["error"], row["attempts"]) == ("failed", error, 1)
+    await agent_actions.run_once()  # The fake's failure was used up: a resend would now go through.
+    assert service.sent == []
+    # Trash twice is harmless, so a 429 there waits and runs once later.
+    service.store["m1"] = inbox_message("m1")
+    trash = await _prepare(agent, "mail.trash", {"message_id": "m1"}, key="trash")
+    await _approve(trash)
+    service.fail["trash"] = http_error(429)
     await agent_actions.run_once()
-    row = _row(refused)
-    assert row["status"] == "failed" and row["error"] == "Gmail refused the email (status 400). Nothing was sent."
-    slowed = await _prepare(agent, "mail.send", dict(SEND), key="slowed")
-    await _approve(slowed)
-    service.fail["send"] = http_error(429)
+    assert _row(trash)["status"] == "approved" and _row(trash)["attempts"] == 0
     await agent_actions.run_once()
-    assert _row(slowed)["status"] == "approved" and _row(slowed)["attempts"] == 0
-    await agent_actions.run_once()
-    assert _row(slowed)["status"] == "done" and len(service.sent) == 1
+    assert _row(trash)["status"] == "done"
 
 
 async def test_an_unclear_error_is_probed_and_a_fresh_one_is_unsure_never_resent(
@@ -1047,6 +1056,89 @@ async def test_the_approved_send_is_posted_once_when_gmail_hangs_up_unanswered(
     assert result["success"] is False and result["outcome"] == "unknown"
     with pytest.raises(action_executors.MayStillComplete):
         action_executors._settle(result, "sent")
+
+
+class AnswersFromAScript(HangsUpAfterThePost):
+    """A local Gmail that answers each send POST with the next status in a script.
+
+    It also serves the OAuth token endpoint, so a 401 runs google-auth's real
+    refresh. ``events`` keeps the order: each send with the status it got,
+    and each token refresh.
+    """
+
+    def __init__(self, statuses: list[int]) -> None:
+        self.statuses = list(statuses)
+        self.events: list[str] = []
+        self.auth: list[str] = []
+        super().__init__()
+
+    def _serve(self) -> None:
+        while not self._stop.is_set():
+            try:
+                client, _ = self._sock.accept()
+            except OSError:
+                continue
+            with client:
+                client.settimeout(5)
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    chunk = client.recv(65536)
+                    if not chunk:
+                        break
+                    data += chunk
+                head, _, body = data.partition(b"\r\n\r\n")
+                match = re.search(rb"(?i)content-length:\s*(\d+)", head)
+                while match and len(body) < int(match.group(1)):
+                    body += client.recv(65536)
+                if b" /token " in head.split(b"\r\n")[0]:
+                    self.events.append("token")
+                    status, reply = 200, b'{"access_token": "fresh-token", "expires_in": 3600}'
+                else:
+                    status = self.statuses.pop(0) if self.statuses else 200
+                    self.posts += 1
+                    self.events.append(f"send:{status}")
+                    auth = re.search(rb"(?i)authorization:\s*([^\r\n]*)", head)
+                    self.auth.append(auth.group(1).decode() if auth else "")
+                    reply = (b'{"id": "g-1", "threadId": "t-1", "labelIds": ["SENT"]}' if status == 200 else
+                             b'{"error": {"code": %d, "message": "no", "errors": []}}' % status)
+                client.sendall(b"HTTP/1.1 %d X\r\nContent-Type: application/json\r\nContent-Length: %d\r\n"
+                               b"Connection: close\r\n\r\n%s" % (status, len(reply), reply))
+
+
+@pytest.mark.parametrize("statuses, events, outcome", [
+    ([429], ["send:429"], "failed"),
+    ([401, 200], ["send:401", "token", "send:200"], "done"),
+    ([401, 429], ["send:401", "token", "send:429"], "failed"),
+])
+async def test_the_send_is_posted_again_only_after_a_complete_401(
+    agent: dict[str, Any], gmail: Any, statuses: list[int], events: list[str], outcome: str,
+) -> None:
+    # The real googleapiclient service and google-auth refresh, against a local Gmail.
+    from googleapiclient.discovery import build
+
+    conn, _fake = gmail
+    action = await _prepare(agent, "mail.send", dict(SEND))
+    await _approve(action)
+    server = AnswersFromAScript(statuses)
+    try:
+        creds = Credentials(token="stale-token", refresh_token="r", client_id="cid", client_secret="s",
+                            token_uri=server.url + "/token")
+        conn._credentials = creds
+        conn._service = build("gmail", "v1", credentials=creds, static_discovery=True,
+                              client_options={"api_endpoint": server.url})
+        await agent_actions.run_once()
+        row = _row(action)
+        assert server.events == events and row["status"] == outcome
+        if outcome == "failed":
+            assert row["error"] == ("Gmail refused the email for now because of too many requests. "
+                                    "Nothing was sent.")
+        else:
+            assert server.auth == ["Bearer stale-token", "Bearer fresh-token"]
+        for _ in range(2):  # Later passes never post this approval again.
+            await agent_actions.run_once()
+        assert server.posts == len(statuses) and _row(action)["status"] == outcome
+    finally:
+        server.close()
 
 
 def test_register_all_registers_the_mail_kinds(monkeypatch: MonkeyPatch) -> None:

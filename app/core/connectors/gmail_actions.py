@@ -488,11 +488,19 @@ def _check_failure(exc: BaseException, what: str) -> Dict[str, Any]:
     return _app_err("retry", f"Gmail could not be reached to read {what.lower()}.", status=status)
 
 
-def _write_failure(exc: BaseException, what: str) -> Dict[str, Any]:
-    """The write call itself failed: refused, or it may have gone."""
+def _write_failure(exc: BaseException, what: str, *, wait_on_429: bool) -> Dict[str, Any]:
+    """The write call itself failed: refused, or it may have gone.
+
+    Only a write that is harmless twice (Trash) may wait out a 429 and run
+    again. Once a send's POST was written the app never posts it again by
+    itself, so a 429 there is a refusal like any other.
+    """
     status = _http_status(exc)
     if status == 429:
-        return _app_err("retry", f"Gmail asked to slow down, so the {what} waits.", status=status)
+        if wait_on_429:
+            return _app_err("retry", f"Gmail asked to slow down, so the {what} waits.", status=status)
+        return _app_err("not_sent", f"Gmail refused the {what} for now because of too many requests.",
+                        status=status)
     if status is not None and 400 <= status < 500 and status != 408:
         return _app_err("not_sent", f"Gmail refused the {what} (status {status}).", status=status)
     return _app_err("unknown", f"Gmail did not answer the {what} clearly.", status=status)
@@ -639,6 +647,9 @@ def _no_replay_transport(conn: Any) -> Any:
 
     inner = _no_replay_http_class()(timeout=socket.getdefaulttimeout() or DEFAULT_HTTP_TIMEOUT_SEC)
     inner.follow_redirects = False
+    # AuthorizedHttp keeps google-auth's refresh-and-retry on 401: a complete 401
+    # answer is Gmail refusing the credentials before taking the mail, so the
+    # retry is allowed, at most the library's own limit (two refreshes).
     return google_auth_httplib2.AuthorizedHttp(credentials, http=inner)
 
 
@@ -734,7 +745,7 @@ async def _app_send(conn, params, ctx):
         # One POST at most: an unanswered send surfaces as "unknown", never a resend.
         result = await asyncio.to_thread(request.execute, http=transport, num_retries=0)
     except Exception as exc:  # noqa: BLE001 - classified for the caller
-        return _write_failure(exc, "email")
+        return _write_failure(exc, "email", wait_on_429=False)
     return _ok(message_id=result.get("id"), thread_id=result.get("threadId"), rfc822_message_id=message_id)
 
 
@@ -752,7 +763,7 @@ async def _app_trash(conn, params, ctx):
     except Exception as exc:  # noqa: BLE001 - classified for the caller
         if _http_status(exc) == 404:
             return _app_err("not_sent", "That message is no longer in the mailbox.", status=404)
-        return _write_failure(exc, "move to Trash")
+        return _write_failure(exc, "move to Trash", wait_on_429=True)
     labels = result.get("labelIds")
     if isinstance(labels, list) and "TRASH" not in labels:
         return _app_err("unknown", "Gmail answered without putting the message in Trash.")
