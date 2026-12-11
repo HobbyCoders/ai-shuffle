@@ -659,6 +659,13 @@ async def test_a_stop_that_did_not_take_is_not_shown_and_is_tried_again(
     assert stops.await_count == 2
     assert task_runs.handoff(row["session_id"])["stopped_at"] is not None
     assert "reached the task's $1.00 budget" in task_store.get(task["task_id"])["progress"]
+    # The stopped turn then settles: its "interrupted" report does not replace why.
+    end(turns.get_turn(row["start_turn_id"]), "aborted", stop_reason="interrupted")
+    await orch.report_settled_start(row["session_id"], turns.get_turn(row["start_turn_id"]), "aborted")
+    stored = task_store.get(task["task_id"])
+    assert "reached the task's $1.00 budget" in stored["progress"]
+    assert stored["handoff_cost_usd"] == pytest.approx(1.2)
+    assert task_runs.handoff(row["session_id"])["reported_turn_id"] == row["start_turn_id"]
 
 
 async def test_a_message_queued_during_a_handoff_does_not_hold_back_its_report(

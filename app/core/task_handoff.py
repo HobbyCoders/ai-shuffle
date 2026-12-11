@@ -450,7 +450,12 @@ def _report(session_id: str, settled: dict[str, Any], outcome: str) -> dict[str,
         locked = _locked(conn, session_id)
         if not locked or locked.get("reported_turn_id") == settled["id"]:
             return None  # Delivered before: its receipt is here.
+        if locked.get("stopped_at") is not None and outcome == "aborted":
+            # Stopped at the budget: the card keeps saying why, not "interrupted".
+            line = None
         task = _charge(conn, locked, own, line, reported_turn_id=settled["id"])
+    if line is None:
+        return None
     if task is None:
         logger.info("Report of hand-off chat %s not recorded: its task is not open", session_id)
         return None
