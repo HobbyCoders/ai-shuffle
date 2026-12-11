@@ -18,6 +18,7 @@ import { api } from '$lib/api/client';
 import { hydrateModelRegistry } from '$lib/constants/models';
 import { buildModelPickerCatalog } from '$lib/constants/model-picker';
 import { __resetWatches } from '$lib/stores/watches';
+import { __resetWatchChats } from '$lib/stores/watch-chats';
 import { page } from '$app/state';
 import { appHistory, leaveOverlays, resetAppHistoryForTests } from '$lib/navigation/app-history.svelte';
 
@@ -36,6 +37,7 @@ afterEach(() => {
 	appMode.set('code');
 	activeSession.newChat();
 	__resetWatches();
+	__resetWatchChats();
 	page.state = {};
 	document.querySelectorAll('.mcp-portal').forEach((n) => n.remove());
 });
@@ -315,6 +317,7 @@ describe('the sheets', () => {
 		expect(onTasksChange).not.toHaveBeenCalledWith(expect.objectContaining({ shown: true }));
 		view.unmount();
 		__resetWatches();
+		__resetWatchChats();
 
 		list = [watch('theirs', 'chat-elsewhere'), watch('orphan', 'chat-deleted')];
 		render(MobileComposerControlsSheet, { props: props({ open: false, onTasksChange }) });
