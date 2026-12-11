@@ -544,6 +544,48 @@ async def test_an_edit_after_the_mailbox_or_the_original_changed_is_refused(
     assert service.sent == []
 
 
+@pytest.mark.parametrize("change", ["message_id_appears", "references", "original_sender_name"])
+async def test_an_edit_compares_every_stored_threading_field_even_an_empty_one(
+    agent: dict[str, Any], gmail: Any, change: str,
+) -> None:
+    _conn, service = gmail
+    service.store["m1"] = inbox_message("m1")
+    headers = service.store["m1"]["payload"]["headers"]
+    if change == "message_id_appears":
+        headers[4]["value"] = ""  # The card was drawn with no In-Reply-To.
+    action = await _prepare(agent, "mail.reply", {"message_id": "m1", "body": "Hi Dana"})
+    if change == "message_id_appears":
+        assert action["payload"]["in_reply_to"] == ""
+        headers[4]["value"] = "<late@mail.example.com>"
+    elif change == "references":
+        headers[5]["value"] = "<swapped@mail.example.com>"
+    else:
+        headers[0]["value"] = "Dana from Billing <dana@example.com>"
+    with pytest.raises(agent_actions.DecideRefused, match="changed since the card was shown"):
+        await agent_actions.decide(action["id"], "approve", via="app", expected_hash=action["payload_hash"],
+                                   edited_payload={**action["payload"], "body": "Hi Dana, fixed."})
+    assert _row(action)["status"] == "waiting" and _row(action)["payload"] == action["payload"]
+
+
+async def test_a_reply_to_an_encoded_subject_shows_and_sends_it_decoded(agent: dict[str, Any], gmail: Any) -> None:
+    _conn, service = gmail
+    service.store["m1"] = inbox_message("m1", subject="=?UTF-8?Q?Caf=C3=A9_order?=")
+    action = await _prepare(agent, "mail.reply", {"message_id": "m1", "body": "On its way."})
+    assert action["payload"]["subject"] == action["card"]["subject"] == "Re: Café order"
+    assert action["card"]["in_reply_to"]["subject"] == "Café order"
+    await _approve(action)
+    await agent_actions.run_once()
+    sent = email.message_from_bytes(service.raw(), policy=policy.default)
+    assert sent["Subject"] == "Re: Café order" and _row(action)["status"] == "done"
+    # The agent itself still can't put encoded text in a header it writes.
+    with pytest.raises(ValueError, match="encoded text"):
+        await _prepare(agent, "mail.send", {**SEND, "subject": "=?UTF-8?Q?Caf=C3=A9?="}, key="enc")
+    # An inherited subject that holds a line break once decoded is refused before any card.
+    service.store["m2"] = inbox_message("m2", subject="=?UTF-8?Q?Hi=0D=0ABcc=3A_x=40evil=2Eexample?=")
+    with pytest.raises(ValueError, match="malformed header"):
+        await _prepare(agent, "mail.reply", {"message_id": "m2", "body": "x"}, key="m2")
+
+
 @pytest.mark.parametrize("change", ["thread", "message_id"])
 async def test_a_reply_whose_original_changed_after_approval_is_refused(
     agent: dict[str, Any], gmail: Any, change: str,

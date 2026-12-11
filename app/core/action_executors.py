@@ -27,6 +27,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from email.errors import HeaderParseError
+from email.header import decode_header, make_header
 from email.headerregistry import Address
 from email.utils import getaddresses, parseaddr
 from typing import Any, Literal
@@ -259,6 +261,14 @@ def _addresses(value: Any, what: str) -> list[str]:
     return out
 
 
+def _decoded(value: Any) -> str:
+    """A header Gmail returned, as a mail client shows it (RFC 2047 words decoded)."""
+    try:
+        return str(make_header(decode_header(str(value or ""))))
+    except (HeaderParseError, LookupError, UnicodeError, ValueError):
+        raise ValueError("The original message has a malformed header, so it can't be answered here.") from None
+
+
 def _subject(value: Any) -> str:
     if value is None:
         return ""
@@ -453,29 +463,31 @@ class _Reply(_Mail):
         bcc = _addresses(payload.get("bcc"), "Bcc")
         if 1 + len(cc) + len(bcc) > MAX_RECIPIENTS:
             raise ValueError(f"An email can go to at most {MAX_RECIPIENTS} people.")
-        original_subject = str(facts.get("subject") or "")
-        subject = original_subject.strip() if _RE.match(original_subject.strip()) else f"Re: {original_subject.strip()}"
-        for value in (facts.get("thread_id"), facts.get("rfc822_message_id"), facts.get("references"),
-                      facts.get("from"), subject):
-            if _CONTROL.search(str(value or "")):
-                raise ValueError("The original message has a malformed header, so it can't be answered here.")
-        # A card already showed these (an edit runs prepare again): never swap them silently.
-        for key, now in (("thread_id", facts.get("thread_id")), ("in_reply_to", facts.get("rfc822_message_id"))):
-            shown = str(payload.get(key) or "")
-            if shown and shown != str(now or ""):
-                raise ValueError("The message this replies to changed since the card was shown; "
-                                 "prepare the reply again.")
-        shown_subject = str(payload.get("subject") or "").strip()
-        if shown_subject and shown_subject != subject[:MAX_SUBJECT_CHARS].strip():
+        # Gmail hands headers over as written, so an inherited subject may still be
+        # encoded (=?UTF-8?Q?...?=): the card and the reply carry it decoded.
+        original_subject = _decoded(facts.get("subject")).strip()
+        original = {"from": _decoded(facts.get("from"))[:300], "subject": original_subject[:300]}
+        subject = (original_subject if _RE.match(original_subject) else f"Re: {original_subject}")
+        subject = subject[:MAX_SUBJECT_CHARS].strip()
+        threading = {"thread_id": str(facts.get("thread_id") or ""),
+                     "in_reply_to": str(facts.get("rfc822_message_id") or ""),
+                     "references": str(facts.get("references") or "")}
+        if any(_CONTROL.search(value) for value in (*threading.values(), original["from"], subject)) \
+                or _ENCODED_WORD.search(subject):
+            raise ValueError("The original message has a malformed header, so it can't be answered here.")
+        # A card already showed these (an edit runs prepare again): any stored key,
+        # even an empty one, must still match, so nothing is swapped in silently.
+        if any(key in payload and str(payload.get(key) or "") != now for key, now in threading.items()) \
+                or ("original" in payload and payload.get("original") != original):
+            raise ValueError("The message this replies to changed since the card was shown; "
+                             "prepare the reply again.")
+        if "subject" in payload and str(payload.get("subject") or "").strip() != subject:
             raise ValueError(f"A reply keeps the original's subject, “{subject}”; leave subject out.")
         return _writable({
             "connector_id": connector_id, "account": account, "from": sender, "to": [recipient],
-            "cc": cc, "bcc": bcc, "subject": _subject(subject[:MAX_SUBJECT_CHARS]),
+            "cc": cc, "bcc": bcc, "subject": _subject(subject),
             "body": _body(payload.get("body")), "message_id": message_id,
-            "thread_id": str(facts.get("thread_id") or ""),
-            "in_reply_to": str(facts.get("rfc822_message_id") or ""),
-            "references": str(facts.get("references") or ""),
-            "original": {"from": str(facts.get("from") or "")[:300], "subject": original_subject[:300]},
+            **threading, "original": original,
         })
 
     def _params(self, action: dict[str, Any]) -> dict[str, Any]:
