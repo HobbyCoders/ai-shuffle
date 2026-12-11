@@ -203,11 +203,13 @@ def _row(action: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
-def _claimed_by_a_dead_process(action: dict[str, Any], seconds: int = 120) -> None:
+def _claimed_by_a_dead_process(action: dict[str, Any]) -> None:
+    """Claimed by a process that is gone, just long enough ago for recovery to probe it."""
     assert store.claim(action["id"], "dead-process-token")
     with get_db() as conn:
         conn.cursor().execute("UPDATE agent_actions SET claimed_at=%s WHERE id=%s",
-                              (datetime.now(timezone.utc) - timedelta(seconds=seconds), action["id"]))
+                              (datetime.now(timezone.utc) - agent_actions.RECOVERY_GRACE - timedelta(seconds=30),
+                               action["id"]))
 
 
 SEND = {"to": "Dana Whitfield <dana@example.com>", "subject": "Your license key", "body": "Hi Dana,\nHere it is.\n"}
@@ -333,6 +335,21 @@ async def test_an_unclear_error_is_probed_and_a_fresh_one_is_unsure_never_resent
     assert row["status"] == "unsure" and "Couldn't tell" in row["error"]
     await agent_actions.run_once()
     assert service.sent == []  # Unsure is never sent again by the app.
+
+
+async def test_an_unclear_error_is_never_resent_even_when_sent_looks_empty(
+    agent: dict[str, Any], gmail: Any, monkeypatch: MonkeyPatch,
+) -> None:
+    # Gmail may still be finishing a send it did not answer clearly, so an
+    # empty Sent search (here already past the settle window) is not believed.
+    _conn, service = gmail
+    monkeypatch.setattr(action_executors, "SEARCH_SETTLE", timedelta(0))
+    action = await _prepare(agent, "mail.send", dict(SEND))
+    await _approve(action)
+    service.fail["send"] = http_error(503)
+    await agent_actions.run_once()
+    await agent_actions.run_once()
+    assert _row(action)["status"] == "unsure" and service.sent == []
 
 
 async def test_a_changed_mailbox_refuses_the_send(agent: dict[str, Any], gmail: Any) -> None:
@@ -482,7 +499,8 @@ async def test_probe_is_unsure_when_a_similar_mail_differs(agent: dict[str, Any]
 
 
 @pytest.mark.parametrize("date", [
-    formatdate(time.time() - 600, usegmt=True),  # The same email went out before this action was claimed.
+    # The same email went out five minutes before this action was claimed.
+    formatdate(time.time() - agent_actions.RECOVERY_GRACE.total_seconds() - 330, usegmt=True),
     "",  # A copy with no Date cannot be placed in time.
 ])
 async def test_probe_never_takes_an_identical_mail_it_cannot_place_for_this_send(
@@ -524,12 +542,14 @@ async def test_probe_absent_after_the_settle_window_sends_once(agent: dict[str, 
 
 async def test_probe_is_unsure_when_nothing_is_found_too_soon(agent: dict[str, Any], gmail: Any) -> None:
     _conn, service = gmail
+    # Recovery waits longer than the settle window, but a call that fails
+    # outright is probed at once: then an empty search proves nothing yet.
     action = await _sent_then_crashed(agent, gmail, searchable=False)
-    with get_db() as conn:  # Claimed 40 s ago: recovered, but too soon for an empty search to count.
+    with get_db() as conn:
         conn.cursor().execute("UPDATE agent_actions SET claimed_at=%s WHERE id=%s",
                               (datetime.now(timezone.utc) - timedelta(seconds=40), action["id"]))
-    await agent_actions.run_once()
-    assert _row(action)["status"] == "unsure" and len(service.sent) == 1
+    assert await action_executors._Mail().probe(_row(action)) == "unknown"
+    assert len(service.sent) == 1
 
 
 async def test_probe_without_the_connector_is_unsure(agent: dict[str, Any], gmail: Any,

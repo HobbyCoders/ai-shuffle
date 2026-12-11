@@ -115,6 +115,15 @@ async def _call(instance: Any, helper: str, params: dict[str, Any], action_id: s
     return result if isinstance(result, dict) else {"success": False, "error": "Unreadable answer"}
 
 
+class MayStillComplete(TimeoutError):
+    """The call may have reached Gmail and may still complete there.
+
+    A ``TimeoutError`` on purpose: the action pass probes it and believes only
+    "sent" (done), never "absent", so the row becomes unsure rather than being
+    sent again while Gmail might still be finishing the first send.
+    """
+
+
 def _settle(result: dict[str, Any], what: str) -> dict[str, Any]:
     """The helper's answer as the action pass needs it, or the matching exception."""
     if result.get("success") is True:
@@ -127,8 +136,9 @@ def _settle(result: dict[str, Any], what: str) -> dict[str, Any]:
         raise NotRunningHere(error)
     if error.startswith("Unknown action"):
         raise NotRunningHere("The Gmail connector runtime has no app helpers")  # Old runtime: nothing ran.
-    # No outcome (an unexpected error) or "unknown": it may have gone. Probe, never resend blindly.
-    raise RuntimeError(error or "No clear answer from Gmail")
+    # No outcome (an unexpected error) or "unknown": it may have gone, or Gmail
+    # may still be finishing it, so an empty Sent search proves nothing yet.
+    raise MayStillComplete(error or "No clear answer from Gmail")
 
 
 async def _wait_for(connector_id: str) -> Any | None:
