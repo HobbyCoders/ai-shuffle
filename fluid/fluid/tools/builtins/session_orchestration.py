@@ -91,10 +91,11 @@ EFFORT_PROPERTY = {
 }
 
 
-def start_session_spec(model_examples=()) -> ToolSpec:
+def start_session_spec(model_examples=(), task_handoff=False) -> ToolSpec:
     """StartSession's spec. ``model_examples`` (app-format ids such as the
     owner's subagent default) are named in the ``model`` description; any
-    eligible model is accepted and validated by the host."""
+    eligible model is accepted and validated by the host. ``task_handoff``
+    adds ``task_id`` (the host offers it only where a start may serve a task)."""
     examples = list(dict.fromkeys(str(value) for value in model_examples if value))
     properties = {
         "title": {"type": "string", "maxLength": 160},
@@ -108,6 +109,10 @@ def start_session_spec(model_examples=()) -> ToolSpec:
             + MODEL_OVERRIDE_RULE + " Unsupported effort, context window and fast mode fall "
             "back to the model's defaults."
             + (f" Examples: {', '.join(examples[:8])}." if examples else ""))}}
+    if task_handoff:
+        properties["task_id"] = {"type": "string", "minLength": 1, "maxLength": 100, "description": (
+            "One of your open tasks: the chat runs in Ask mode in a project that task names "
+            "(pass project), counts against its hand-offs, and reports to the task, not to you.")}
     return ToolSpec(name="StartSession", description=(_START_DESCRIPTION + "Follow MessageSession's peer-coordination rules."),
         input_schema={"type": "object", "properties": properties,
                       "required": ["title", "prompt", "request_id"], "additionalProperties": False},

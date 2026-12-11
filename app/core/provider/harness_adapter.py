@@ -2520,7 +2520,8 @@ class HarnessAdapter:
                 {"name": target.name, "description": target.description}
                 for target in declared
             ]
-            _install_task_contract(self._registry, contract)
+            _install_task_contract(self._registry, contract,
+                                   bool(getattr(options, "aih_agent_conversation", False)))
             compiled = await run_sync(
                 self._compile_prompt_sections,
                 self._prompt_inputs["system"], self._prompt_inputs["append_system"],
@@ -10367,7 +10368,9 @@ def _task_roster_signature(contract: Any) -> str:
     )
 
 
-def _install_task_contract(registry: ToolRegistry, contract: Any) -> None:
+def _install_task_contract(
+    registry: ToolRegistry, contract: Any, agent_conversation: bool = False
+) -> None:
     """Register fluid's Task handler under the app's contract text/schema."""
     import dataclasses
 
@@ -10407,10 +10410,11 @@ def _install_task_contract(registry: ToolRegistry, contract: Any) -> None:
             "Swarm", description=f"{swarm.description} {SWARM_SCOPE_RULES}",
         )
     # StartSession's ``model`` names the same subagent default as an example
-    # (#1830). A no-op when this session has no StartSession tool.
+    # (#1830); the agent conversation's also takes ``task_id`` (#2261). A
+    # no-op when this session has no StartSession tool.
     from app.core.session_orchestration import start_session_spec
 
-    spec = start_session_spec()
+    spec = start_session_spec(agent_conversation=agent_conversation)
     registry.amend_spec(
         "StartSession", description=spec.description, input_schema=spec.input_schema,
     )
@@ -10434,7 +10438,8 @@ def _amend_native_task_spec(
         contract = _native_task_contract(options)
         if contract is None:
             return None
-        _install_task_contract(registry, contract)
+        _install_task_contract(registry, contract,
+                               bool(getattr(options, "aih_agent_conversation", False)))
         return _task_roster_signature(contract)
     except Exception:  # noqa: BLE001 — must never break session connect
         logger.warning(

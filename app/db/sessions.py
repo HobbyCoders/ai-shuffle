@@ -1915,6 +1915,8 @@ def set_working_set_ref(session_id: str, value: Optional[str]) -> bool:
 #: found holding for sessions deleted months earlier. Deleting them here gives
 #: them the same lifetime the FK-carrying tables (``session_messages``,
 #: ``sync_log``, ``session_tags``, ``queued_messages``) already get for free.
+#: A mirror applying the chat's tombstone clears the same list
+#: (``engine._delete_mirrored_session_runtime``).
 _SESSION_RUNTIME_TABLES = (
     "turns",
     "session_events",
@@ -2105,6 +2107,10 @@ def _delete_session_rows(session_id: str, matches: Optional[Callable[[dict], boo
             "WHERE parent_session_id = %s",
             (session_id,),
         )
+        # A task's chat: its uncharged spend goes to the task before its
+        # rows stop being the chat's, so the task's budget figure never drops.
+        from app.db import task_runs
+        task_runs.charge_deleted(conn, session_id)
         cursor.execute(
             "UPDATE usage_log SET session_id = NULL WHERE session_id = %s",
             (session_id,),
@@ -2113,7 +2119,16 @@ def _delete_session_rows(session_id: str, matches: Optional[Callable[[dict], boo
         prune_consumed(cursor, session_id=session_id)
         # Unconsumed Stop authority is not mutable runtime state: its owning
         # install must still attempt cleanup even after this chat disappears.
+        # A copy of another worker's chat (deleted here once its owner
+        # confirmed) drops its event versions with its events: the owner's
+        # tombstone that follows finds no events left to name them.
+        mirror = (worker[0] is not None and row is not None
+                  and row.get("owner_device_id") not in (None, worker[0]))
         for table in _SESSION_RUNTIME_TABLES:
+            if mirror and table == "session_events":
+                from app.db import network as network_store
+                network_store.delete_mirrored_session_events(cursor, session_id)
+                continue
             # Table names are a module-level literal tuple, never user input.
             cursor.execute(
                 f"DELETE FROM {table} WHERE session_id = %s", (session_id,)

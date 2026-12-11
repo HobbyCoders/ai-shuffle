@@ -1,0 +1,14 @@
+{
+  "description": "A project chat a task handed work to (#2261 T5): one shell command (a permission prompt, since the chat runs in Ask mode), then a short report, which goes back to the task. Its prompt carries [script:handoff-chat].",
+  "steps": [
+    {
+      "text": "Adding the column.",
+      "tool_calls": [
+        {"name": "Bash", "input": {"command": "git status --short", "description": "Check the working tree"}}
+      ]
+    },
+    {
+      "text": "Added a price column (default 0) to the desks table and a test for it; the tests pass. Nothing else is left."
+    }
+  ]
+}

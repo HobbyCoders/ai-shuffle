@@ -2122,7 +2122,7 @@ def create_builtin_tools_server(
 
     def _orchestration_bridge(spec, handler):
         if spec.name == "StartSession":
-            spec = start_session_spec()  # names the subagent default as an example (#1830)
+            spec = start_session_spec(session_id)  # the subagent default as an example (#1830)
         async def invoke(args: dict) -> dict:
             ctx = ToolCtx(cwd=cwd or ".", session_id=session_id)
             ctx.extra["session_orchestration"] = orchestration_handler(lambda: session_id)

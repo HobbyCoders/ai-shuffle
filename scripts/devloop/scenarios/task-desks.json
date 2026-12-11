@@ -1,0 +1,26 @@
+{
+  "description": "In the agent's conversation (#2261 T2), starts a task that runs three times: AgentTask create with three steps, an hourly check-in and the files capability. The goal carries [script:task-desks-run], so each of the task's runs plays that scenario.",
+  "steps": [
+    {
+      "text": "I'll shortlist standing desks over the next few runs and keep the card up to date.",
+      "tool_calls": [
+        {
+          "name": "AgentTask",
+          "input": {
+            "action": "create",
+            "title": "Shortlist standing desks",
+            "goal": "Shortlist three standing desks under $600 and write the comparison to a file. [script:task-desks-run]",
+            "steps": ["Find candidates", "Compare them", "Write it up"],
+            "every_minutes": 60,
+            "capabilities": ["files"],
+            "per_run_cap_usd": 0.25,
+            "daily_budget_usd": 1
+          }
+        }
+      ]
+    },
+    {
+      "text": "The task is set up; its card will show where it stands."
+    }
+  ]
+}

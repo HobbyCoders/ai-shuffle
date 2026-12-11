@@ -51,6 +51,20 @@ These shared services use the owner-only `/api/v1/owner` prefix:
   keep them waiting: they arrive when its run ends, or 15 minutes after quiet hours
   end at the latest. The phone is told once for the morning even when the agent's
   chat already waits on you; a brief that arrives after that is a post like any other.
+  A task the agent keeps working on may hand work only to the projects named on the card
+  you confirmed for it. The task's background run asks first: a card shows the project,
+  the whole prompt and the model, and the chat starts, in Ask mode, only after you approve
+  it. The one exception is asking the agent yourself, in a message you type in its
+  conversation, to start that chat for the task: your message is the approval. A coding
+  chat started for a task is the task's chat for good. Everything spent in it counts
+  toward the task's hand-off budget, including what you type there, and none of it counts
+  toward the agent's daily cap. The budget is checked before each hand-off starts and
+  before every turn in the task's chats, and every limit pass stops the task's running
+  chats once its spend, counting work still running, reaches the budget. A chat already
+  running can go over the budget by what it spends between two passes. At the budget the
+  chat stops and refuses further turns. Ending a task (cancelled or done) does not stop
+  its chat: it can finish what it is doing and be used afterwards, under the same budget.
+  The chat cannot be moved to another worker.
 - `DELETE /api/v1/owner/agent` retires the agent, from any worker (others pass it to the
   agent's own worker). The agent is set aside for good: its duties stop with the reason
   "The agent was retired" (alert watches made in the chat keep running), posts not yet
