@@ -1266,7 +1266,9 @@ def _delete_mirrored_session_runtime(cursor, session_id: str) -> None:
     row here. The removed events' sync records go with them; the chat's own
     tombstone record stays and refuses a late event (#1222).
     """
-    from app.db.sessions import _SESSION_RUNTIME_TABLES
+    from app.db.sessions import _SESSION_RUNTIME_TABLES, DELETED_CHATS
+    if session_id == DELETED_CHATS:
+        return  # the reserved id of every deleted chat's receipt (turns rows), not a chat
     cursor.execute("DELETE FROM session_event_counters WHERE session_id = %s", (session_id,))
     cursor.execute("SELECT id FROM sessions WHERE id = %s FOR UPDATE", (session_id,))
     cursor.fetchall()

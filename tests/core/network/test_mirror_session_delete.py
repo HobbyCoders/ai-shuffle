@@ -188,3 +188,16 @@ def test_a_chat_deleted_from_the_mirror_leaves_no_event_records(workers):
     assert _own_ops(b) == own_ops
     # The owner keeps its own event versions for the 30-day prune.
     assert _held(a, "gone")["event_records"] == 2
+
+
+def test_a_tombstone_for_the_receipt_id_keeps_the_receipts(workers):
+    """``deleted-chats`` names the receipts of deleted chats, not a chat."""
+    b = workers("b")
+    with b.active():
+        engine.create_network("Home")
+        with get_db() as conn:
+            engine.materialize(conn.cursor(), policy.collection("sessions"), "earlier", None)
+        assert sessions.chat_was_deleted("earlier")
+        with get_db() as conn:
+            engine.materialize(conn.cursor(), policy.collection("sessions"), sessions.DELETED_CHATS, None)
+        assert sessions.chat_was_deleted("earlier")
