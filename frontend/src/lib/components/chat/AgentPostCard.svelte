@@ -16,6 +16,7 @@
 	import { sanitizeHtml } from '$lib/utils/sanitize';
 	import { openSessionLink, sessionHref } from '$lib/services/session-navigation';
 	import { ownerAgent } from '$lib/stores/agent.svelte';
+	import AgentActionCard, { proposedActions } from './AgentActionCard.svelte';
 
 	interface Props {
 		message: ChatMessage;
@@ -37,6 +38,9 @@
 		class="prose prose-sm max-w-none wrap-break-word post-body"
 		style="overflow-wrap: anywhere; word-break: break-word;"
 	>{@html html}</div>
+	{#each proposedActions(message.systemData) as entry (entry.action_id)}
+		<AgentActionCard {entry} postText={post.text} />
+	{/each}
 	{#if post.source.length || post.runSessionId}
 		<div class="post-source">
 			<div class="parts">
