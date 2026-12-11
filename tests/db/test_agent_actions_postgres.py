@@ -192,7 +192,9 @@ def _unsure_row(agent_id: str, key: str) -> dict[str, Any]:
         conn.cursor().execute(
             "UPDATE agent_actions SET status='unsure',decision='approve',decided_via='app',decided_at=NOW(),"
             "attempt_token='dead',attempts=1,claimed_at=NOW() WHERE id=%s", (row["id"],))
-    return row
+    # The row as an unsure card draws it (attempts 1), not as inserted: a Send
+    # again names the count its card showed, and a stale count is refused.
+    return store.get(row["id"])
 
 
 def test_settle_unsure_writes_only_an_unsure_row() -> None:
