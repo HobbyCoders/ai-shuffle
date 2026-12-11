@@ -112,18 +112,26 @@ def handoff_note(task: dict[str, Any]) -> str:
 def check_start(sender_id: str, task_id: Any, project_id: str | None, remote: bool) -> dict[str, Any]:
     """The open task a conversation StartSession names, or ValueError. Blocking.
 
-    Only the agent's own conversation, only a start in a named project on
-    this worker, only the agent's own open task naming that project. The
+    Only the agent's own conversation, only on a turn the owner typed there
+    (this start skips the approval card, so a peer's message or event text
+    must not be able to make one: those go through
+    ``PrepareAction(kind="session.start")``), only a start in a named project
+    on this worker, only the agent's own open task naming that project. The
     count and budget are checked again in the chat's transaction (:func:`bind`).
     """
     from app.core.agent_settings import is_agent_conversation
     from app.core.owner_agent import local_active
     from app.db import agent_tasks as task_store
+    from app.db import turns
 
     if not isinstance(task_id, str) or not task_id.strip() or len(task_id) > 100:
         raise ValueError("task_id must be the id of one of your open tasks")
     if not is_agent_conversation(sender_id):
         raise ValueError("task_id works only in your agent conversation; nothing was started.")
+    if not turns.person_entered(turns.get_live_turn(sender_id)):
+        raise ValueError("A task's chat starts this way only on a message the owner typed here; for"
+                         " anything else, prepare it with PrepareAction(kind=\"session.start\") so the"
+                         " owner approves its card. Nothing was started.")
     if remote or not project_id:
         raise ValueError("A task's chat starts in one of the task's projects on this worker: pass"
                          " project and omit worker; nothing was started.")

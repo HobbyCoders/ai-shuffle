@@ -290,12 +290,17 @@ def handoff_rows(task: dict[str, Any]) -> list[dict[str, Any]]:
     return task_runs.for_task(task["task_id"])
 
 
-def owner_turn(chat: dict[str, Any]) -> None:
-    """The owner's message in the conversation that asks for the start."""
-    turn = turns.enqueue_turn(chat["id"], "user", prompt="Hand the table work to web",
-                              profile_id=chat["profile_id"])
+def owner_turn(chat: dict[str, Any], *, typed: bool = True) -> None:
+    """The live turn in the conversation that asks for the start: the owner's
+    typed message, or (``typed=False``) a message another chat sent."""
+    if typed:
+        turn = turns.enqueue_turn(chat["id"], "user", prompt="Hand the table work to web",
+                                  profile_id=chat["profile_id"], person_entered=True)
+    else:
+        turn = turns.enqueue_turn(chat["id"], "agent_message", prompt="Hand the table work to web",
+                                  profile_id=chat["profile_id"])
     with get_db() as conn:
-        conn.cursor().execute("UPDATE turns SET state='completed' WHERE id=%s", (turn["id"],))
+        conn.cursor().execute("UPDATE turns SET state='running' WHERE id=%s", (turn["id"],))
 
 
 async def test_an_approved_handoff_starts_one_ask_chat_in_the_named_project_even_from_bypass(
@@ -460,6 +465,22 @@ async def test_a_conversation_start_in_a_project_the_task_does_not_name_is_refus
         "project": "api", "task_id": task["task_id"]}, ToolCtx())
     assert result.is_error and "may hand work only to “web”" in result.text
     assert handoff_rows(task) == []
+
+
+async def test_a_conversation_start_for_a_task_needs_a_message_the_owner_typed(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
+    monkeypatch: MonkeyPatch,
+) -> None:
+    # This start skips the approval card, so a peer's message (which may relay
+    # web or mail text) cannot make one: it is told to prepare a card instead.
+    monkeypatch.setattr(orch, "_principal", lambda sid: None)
+    task = await handoff_task(chat)
+    owner_turn(chat, typed=False)
+    result = await orch.make_handler(lambda: chat["id"])("start", {
+        "title": "Desks table", "prompt": "Add a price column", "request_id": "task-start-peer",
+        "project": "web", "task_id": task["task_id"]}, ToolCtx())
+    assert result.is_error and "PrepareAction" in result.text and "Nothing was started" in result.text
+    assert handoff_rows(task) == [] and task_store.get(task["task_id"])["handoffs"] == 0
 
 
 async def test_a_handoff_over_the_tasks_budget_is_stopped(
