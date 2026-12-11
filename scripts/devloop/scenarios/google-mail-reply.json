@@ -1,0 +1,45 @@
+{
+  "description": "A google_mail duty's work run drafts a reply in Gmail (#2261 g-mail): reads thread-2 (the first thread added through scripts/devloop/fake_google.py POST /_fake/inbound), creates a reply draft through gmail_create_draft, then posts. Put [script:google-mail-reply] in the duty's instruction. The send itself is prepared by the app from Google's copy of the draft, never from this text.",
+  "steps": [
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "mcp__builtins__gmail_get_thread",
+          "input": {
+            "threadId": "thread-2"
+          }
+        }
+      ]
+    },
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "mcp__builtins__gmail_create_draft",
+          "input": {
+            "to": ["dana@example.com"],
+            "subject": "Re: Invoice 42",
+            "body": "Hi Dana, invoice 42 is attached to your account page. Thanks!",
+            "replyToMessageId": "msg-2"
+          }
+        }
+      ]
+    },
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "mcp__builtins__DutyOutcome",
+          "input": {
+            "outcome": "post",
+            "text": "Dana asked about invoice 42. I drafted a reply in Gmail for you to approve."
+          }
+        }
+      ]
+    },
+    {
+      "text": "Done."
+    }
+  ]
+}

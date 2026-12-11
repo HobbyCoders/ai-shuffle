@@ -16,7 +16,13 @@ at it:
   (annotated destructive); ``tools/call`` answers from canned data. A Gmail
   search whose query contains ``withheld`` comes back with four threads
   withheld under ``DATA_PROTECTION_POLICY``; any other search finds one
-  readable inbound thread.
+  readable inbound thread plus any added below, honouring ``after:<epoch>``.
+  Drafts are kept: ``create_draft``, ``get_draft`` (FULL_CONTENT or RAW) and
+  ``send_message`` by ``draftId``, which removes the draft as Gmail does.
+* Test controls (loopback, no token): ``POST /_fake/inbound``
+  ``{"sender", "subject", "body"}`` adds an inbound thread;
+  ``POST /_fake/drafts/<id>`` ``{"body"}`` edits a draft as the owner would in
+  Gmail; ``GET /_fake/state`` lists threads, drafts and sends.
 
 ``--point DIR`` writes ``fake-google-url`` into each dev worker's directory (the
 parent of its data directory, next to the launcher's ``.branch-preview``
@@ -27,8 +33,12 @@ tokens or codes.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
+import re
 import secrets
+import time
+from email.message import EmailMessage
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -65,6 +75,13 @@ class State:
         self.refresh: dict[str, str] = {}  # refresh token -> scope
         self.access: set[str] = set()
         self.revoked = 0
+        now_ms = int(time.time() * 1000)
+        self.threads: dict[str, dict[str, Any]] = {"thread-1": _thread("thread-1", "msg-1", now_ms, {
+            "sender": "friend@example.com", "subject": "Lunch on Friday?",
+            "body": "Lunch on Friday? (fake inbound mail)"})}
+        self.drafts: dict[str, dict[str, Any]] = {}
+        self.sent: list[dict[str, Any]] = []
+        self.serial = 1
 
     def record(self, entry: dict[str, Any]) -> None:
         if self.log is None:
@@ -73,13 +90,74 @@ class State:
             out.write(json.dumps(entry) + "\n")
 
 
-def _tool_result(service: str, tool: str, args: dict[str, Any]) -> dict[str, Any]:
-    if service == "gmail" and tool == "search_threads":
-        if "withheld" in str(args.get("query") or ""):
-            return {"threads": [], "omittedContent": WITHHELD}
-        return READABLE
-    if service == "gmail" and tool == "create_draft":
-        return {"id": "draft-1", "threadId": args.get("threadId") or "thread-new"}
+def _thread(thread_id: str, message_id: str, at_ms: int, mail: dict[str, Any]) -> dict[str, Any]:
+    message = {"id": message_id, "threadId": thread_id, "internalDate": str(at_ms),
+               "sender": str(mail.get("sender") or "someone@example.com"),
+               "toRecipients": [EMAIL], "subject": str(mail.get("subject") or "(no subject)"),
+               "snippet": str(mail.get("body") or "")[:80], "plaintextBody": str(mail.get("body") or ""),
+               "labelIds": ["INBOX", "UNREAD"]}
+    return {"id": thread_id, "messages": [message], "messageCount": 1}
+
+
+def _raw(draft: dict[str, Any]) -> str:
+    message = EmailMessage()
+    message["To"] = ", ".join(draft["toRecipients"])
+    message["Subject"] = draft["subject"]
+    message.set_content(draft["plaintextBody"])
+    return base64.urlsafe_b64encode(message.as_bytes()).decode().rstrip("=")
+
+
+class ToolError(Exception):
+    """Answered as an MCP result with ``isError`` (Google's own wording)."""
+
+
+def _tool_result(state: State, service: str, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+    if service != "gmail":
+        return {"ok": True, "note": "fake data"}
+    with state.lock:
+        if tool == "search_threads":
+            query = str(args.get("query") or "")
+            if "withheld" in query:
+                return {"threads": [], "omittedContent": WITHHELD}
+            after = re.search(r"after:(\d+)", query)
+            floor = int(after.group(1)) * 1000 if after else 0
+            found = [t for t in state.threads.values() if int(t["messages"][-1]["internalDate"]) >= floor]
+            if not found and not after:
+                return READABLE
+            return {"threads": found[::-1], "resultCountEstimate": len(found)}
+        if tool == "get_thread":
+            thread = state.threads.get(str(args.get("threadId") or ""))
+            if thread is None:
+                raise ToolError("Requested entity was not found.")
+            return thread
+        if tool == "create_draft":
+            state.serial += 1
+            n = state.serial
+            reply_to = str(args.get("replyToMessageId") or "")
+            thread_id = next((t["id"] for t in state.threads.values()
+                              if any(m["id"] == reply_to for m in t["messages"])), f"thread-new-{n}")
+            draft = {"id": f"draft-{n}", "messageId": f"msg-draft-{n}", "threadId": thread_id,
+                     "toRecipients": list(args.get("to") or []), "ccRecipients": list(args.get("cc") or []),
+                     "bccRecipients": list(args.get("bcc") or []), "subject": str(args.get("subject") or ""),
+                     "plaintextBody": str(args.get("body") or ""), "labelIds": ["DRAFT"]}
+            state.drafts[draft["id"]] = draft
+            return draft
+        if tool == "get_draft":
+            draft = state.drafts.get(str(args.get("draftId") or ""))
+            if draft is None:
+                raise ToolError("Requested entity was not found.")
+            if args.get("messageFormat") == "RAW":
+                return {"id": draft["id"], "raw": _raw(draft)}
+            return dict(draft)
+        if tool == "send_message" and args.get("draftId"):
+            draft = state.drafts.pop(str(args["draftId"]), None)
+            if draft is None:
+                raise ToolError("Requested entity was not found.")
+            state.serial += 1
+            sent = {"id": f"sent-{state.serial}", "threadId": draft["threadId"], "labelIds": ["SENT"]}
+            state.sent.append({**sent, "draft_id": draft["id"], "subject": draft["subject"],
+                               "body": draft["plaintextBody"]})
+            return sent
     return {"ok": True, "note": "fake data"}
 
 
@@ -121,6 +199,11 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
                 self.send_header("Location", location)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
+                return
+            if parts.path == "/_fake/state":
+                with state.lock:
+                    self._json(200, {"threads": sorted(state.threads), "drafts": state.drafts,
+                                     "sent": state.sent})
                 return
             if parts.path == "/v1/userinfo":
                 token = self.headers.get("Authorization", "").removeprefix("Bearer ")
@@ -169,6 +252,25 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
                 state.record({"path": parts.path, "known_refresh_token": known})
                 self._json(200, {})
                 return
+            if parts.path == "/_fake/inbound":
+                mail = json.loads(raw or b"{}")
+                with state.lock:
+                    state.serial += 1
+                    n = state.serial
+                    state.threads[f"thread-{n}"] = _thread(f"thread-{n}", f"msg-{n}",
+                                                           int(time.time() * 1000), mail)
+                state.record({"path": parts.path, "thread": f"thread-{n}"})
+                self._json(200, {"thread_id": f"thread-{n}", "message_id": f"msg-{n}"})
+                return
+            if parts.path.startswith("/_fake/drafts/"):
+                change = json.loads(raw or b"{}")
+                with state.lock:
+                    draft = state.drafts.get(parts.path.rsplit("/", 1)[1])
+                    if draft is not None and "body" in change:
+                        draft["plaintextBody"] = str(change["body"])
+                state.record({"path": parts.path, "edited": draft is not None})
+                self._json(200 if draft is not None else 404, {"edited": draft is not None})
+                return
             segments = parts.path.strip("/").split("/")
             if len(segments) == 3 and segments[0] in SERVICES and segments[1] == "mcp" \
                     and segments[2] in ("v1self", "v1"):
@@ -202,7 +304,12 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
                 self._json(200, {"jsonrpc": "2.0", "id": body.get("id"), "result": {"tools": listed}})
                 return
             if method == "tools/call":
-                result = _tool_result(service, str(params.get("name")), params.get("arguments") or {})
+                try:
+                    result = _tool_result(state, service, str(params.get("name")), params.get("arguments") or {})
+                except ToolError as exc:
+                    self._json(200, {"jsonrpc": "2.0", "id": body.get("id"), "result": {
+                        "content": [{"type": "text", "text": str(exc)}], "isError": True}})
+                    return
                 self._json(200, {"jsonrpc": "2.0", "id": body.get("id"), "result": {
                     "content": [{"type": "text", "text": json.dumps(result)}], "structuredContent": result}})
                 return
