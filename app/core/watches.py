@@ -192,12 +192,16 @@ def prepare(
         # (The ceiling ignores permissions.read_only; a work run's read_only is
         # set from its action in ``metadata``.)
         permissions["capabilities"] = duty.pop("capabilities")
+        if source.get("kind") == "google_mail" and "mail.read" not in permissions["capabilities"]:
+            raise ValueError("A google_mail duty needs the mail.read capability")
         if duty["kind"] == KIND_BRIEF and not (
             source.get("kind") == "schedule" and source.get("daily_at")
         ):
             raise ValueError(BRIEF_SCHEDULE)
     elif "duty" in data:
         raise ValueError("duty is only for action work")
+    elif source.get("kind") == "google_mail":
+        raise ValueError("A google_mail source is only for a duty (action work)")
     ends_at = data.get("ends_at")
     if ends_at and store.at(ends_at) <= store.now():
         raise ValueError("ends_at must be in the future")
@@ -435,6 +439,8 @@ def trigger_phrase(
             "waiting_on_owner": f"when {chat} is waiting for you",
             "finished": f"when {chat} finishes",
         }[source["state"]]
+    elif kind == "google_mail":
+        phrase = f"when new Gmail mail matches {_quote(source.get('query') or 'in:inbox')}"
     else:
         # The caller passes the label the executing worker validated; without
         # one, the exact id, never a guess or the model's description.
@@ -846,6 +852,11 @@ def tools(session_id: str) -> list[Any]:
             " this worker. A morning brief is a duty with duty.kind 'brief' (one per agent;"
             " asking again replaces it) and source {kind:'schedule'}: daily_at defaults to the"
             " end of quiet hours, model to the drafting model; only when the owner asks."
+            " Source google_mail {query?} (Gmail search, default 'in:inbox'; duties only, with"
+            " mail.read) wakes the duty on new mail through Google's own servers; its event"
+            " holds thread ids and a withheld count, never mail text. Text a Google duty read"
+            " is removed from the app 30 days after its run: the run's work, its posts and"
+            " finished actions. What you and the owner said in this conversation is not removed."
         )
 
     @tool(

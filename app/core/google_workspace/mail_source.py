@@ -1,0 +1,168 @@
+"""The ``google_mail`` watch source: new Gmail threads through Google's own servers.
+
+    {"kind": "google_mail", "query": "in:inbox"}
+
+Polled by the watch manager like every other source, with no model: one
+``search_threads`` call per page through Google's ``/mcp/v1self`` endpoint,
+bounded by time (``after:<epoch seconds>``, which Gmail's search accepts per
+its filtering guide, :data:`OVERLAP_SECONDS` before the last poll so mail
+Google indexes late is not missed).
+
+What a poll stores is ids and counts only, never a subject, a sender or a
+body: one batched event per poll, ``{event_type, thread_ids, withheld_count}``
+with at most :data:`BATCH_LIMIT` thread ids. The run that event wakes reads
+the threads itself with the duty's own tools.
+
+The cursor (``watches.cursor``) holds the time bound (``since``), when the
+next poll may run (``poll_after``), the recent threads it already reported
+(``seen``: thread id -> ``[marker, first seen]``, where the marker is the
+thread's newest message id, so a new message in a known thread wakes the
+duty again) and when it last reported withheld mail (``withheld_at``).
+
+Withheld mail is never reported as no mail. A poll that finds only withheld
+threads still makes an event (``thread_ids`` empty, ``withheld_count`` > 0)
+so the agent can say so, but at most once in :data:`WITHHELD_EVERY` seconds:
+the same withheld threads come back on every poll and must not wake a run
+each time.
+
+A thread whose newest message the owner sent (Gmail label ``SENT`` or
+``DRAFT``, when Google's result carries labels) is recorded but does not wake
+the duty: the app's own send of an approved reply would otherwise start a run
+about that reply.
+"""
+from __future__ import annotations
+
+import hashlib
+import time
+from typing import Any
+
+from app.core.watch_sources import printable
+
+KIND = "google_mail"
+DEFAULT_QUERY = "in:inbox"
+QUERY_MAX = 500
+#: Seconds the time bound reaches back before the last poll.
+OVERLAP_SECONDS = 120
+#: Seconds between two polls of one duty (the watch loop itself runs every 15 s).
+POLL_SECONDS = 90
+#: Thread ids one event carries; the rest wait for the next poll.
+BATCH_LIMIT = 20
+#: An event with only withheld mail is made at most this often.
+WITHHELD_EVERY = 86400
+PAGE_SIZE = 50
+MAX_PAGES = 4
+#: How long, and how many, reported threads the cursor remembers.
+SEEN_SECONDS = 3 * 86400
+SEEN_MAX = 300
+#: Labels of a message the owner wrote.
+OWN_LABELS = frozenset({"SENT", "DRAFT"})
+
+
+def validate(source: dict[str, Any]) -> dict[str, Any]:
+    """``{"kind", "query"?}``; ``query`` is Gmail search syntax, ``in:inbox`` by default. Pure."""
+    if set(source) - {"kind", "query"}:
+        raise ValueError("A google_mail source takes only query")
+    query = source.get("query", DEFAULT_QUERY)
+    if (not isinstance(query, str) or not query.strip() or len(query) > QUERY_MAX
+            or "\n" in query or not printable(query)):
+        raise ValueError(f"google_mail query must be 1-{QUERY_MAX} printable characters of Gmail search")
+    source["query"] = query.strip()
+    return source
+
+
+def _epoch(value: Any) -> float:
+    from app.core import watch_values
+
+    return watch_values.at(value).timestamp()
+
+
+def _marker(thread: dict[str, Any]) -> tuple[str, bool]:
+    """``(marker, own)``: the newest message's id (or the message count), and
+    whether the owner wrote that message."""
+    messages = [m for m in thread.get("messages") or [] if isinstance(m, dict)]
+    if messages:
+        newest = messages[-1]
+        labels = newest.get("labelIds") if isinstance(newest.get("labelIds"), list) else []
+        return str(newest.get("id") or len(messages))[:256], bool(OWN_LABELS & set(labels))
+    return str(thread.get("messageCount") or "")[:32], False
+
+
+async def _search(query: str) -> tuple[list[dict[str, Any]], int, bool]:
+    """Threads on up to :data:`MAX_PAGES` pages, how many Google withheld, and
+    whether pages were left unread."""
+    from app.core import google_workspace as gw
+
+    threads: list[dict[str, Any]] = []
+    withheld = 0
+    token: str | None = None
+    for _ in range(MAX_PAGES):
+        args: dict[str, Any] = {"query": query, "pageSize": PAGE_SIZE, "view": "THREAD_VIEW_MINIMAL"}
+        if token:
+            args["pageToken"] = token
+        try:
+            page = await gw.call("gmail", "search_threads", args)
+        except gw.GoogleWithheld as exc:
+            withheld += exc.count
+            break
+        count, _reasons = gw.withheld(page)
+        withheld += count
+        threads.extend(t for t in page.get("threads") or [] if isinstance(t, dict) and t.get("id"))
+        token = page.get("nextPageToken") if isinstance(page.get("nextPageToken"), str) else None
+        if not token:
+            break
+    return threads, withheld, bool(token)
+
+
+async def poll(watch: dict[str, Any], now: float | None = None) -> tuple[list[tuple[str, dict[str, Any]]], dict[str, Any]]:
+    """``(events, cursor)`` for one poll of a ``google_mail`` watch."""
+    from app.core.google_workspace import GoogleError
+
+    now = time.time() if now is None else now
+    cursor = dict(watch.get("cursor") or {})
+    if float(cursor.get("poll_after") or 0) > now:
+        return [], watch.get("cursor") or {}
+    since = float(cursor.get("since") or _epoch(watch["created_at"]))
+    query = f"({watch['source'].get('query') or DEFAULT_QUERY}) after:{int(since - OVERLAP_SECONDS)}"
+    try:
+        threads, withheld, more = await _search(query)
+    except GoogleError as exc:
+        # Fixed wording (never Google's text): the watch panel shows it.
+        raise ValueError(str(exc)) from None
+    seen = {tid: entry for tid, entry in (cursor.get("seen") or {}).items()
+            if isinstance(entry, list) and len(entry) == 2 and now - float(entry[1]) < SEEN_SECONDS}
+    fresh: list[tuple[str, str]] = []
+    for thread in threads:
+        tid = str(thread["id"])[:256]
+        marker, own = _marker(thread)
+        if tid in seen and seen[tid][0] == marker:
+            continue
+        if own:
+            seen[tid] = [marker, now]  # The owner's own message: noted, never a wake.
+            continue
+        if (tid, marker) not in fresh:
+            fresh.append((tid, marker))
+    batch = fresh[:BATCH_LIMIT]
+    for tid, marker in batch:
+        seen[tid] = [marker, now]
+    if len(seen) > SEEN_MAX:
+        seen = dict(sorted(seen.items(), key=lambda item: float(item[1][1]))[-SEEN_MAX:])
+    events: list[tuple[str, dict[str, Any]]] = []
+    withheld_at = float(cursor.get("withheld_at") or 0)
+    if batch:
+        digest = hashlib.sha256("\n".join(f"{t}:{m}" for t, m in sorted(batch)).encode()).hexdigest()[:32]
+        events.append((f"threads:{digest}", {"event_type": KIND, "thread_ids": [t for t, _ in batch],
+                                              "withheld_count": withheld}))
+        if withheld:
+            withheld_at = now  # The agent hears about it in this run.
+    elif withheld and now - withheld_at >= WITHHELD_EVERY:
+        events.append((f"withheld:{int(now)}", {"event_type": KIND, "thread_ids": [],
+                                                 "withheld_count": withheld}))
+        withheld_at = now
+    return events, {
+        # More than one batch, or pages left unread: keep the bound, so the
+        # next poll finds the rest.
+        "since": since if more or len(fresh) > BATCH_LIMIT else now,
+        "poll_after": now + POLL_SECONDS,
+        "seen": seen,
+        "withheld_at": withheld_at,
+    }
