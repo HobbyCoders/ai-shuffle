@@ -665,6 +665,9 @@ def _run_column_migrations(cursor: Any) -> None:
     from app.db.agent_actions import create_schema as create_agent_actions_schema
 
     create_agent_actions_schema(cursor)
+    from app.db.agent_tasks import create_schema as create_agent_tasks_schema
+
+    create_agent_tasks_schema(cursor)
 
     # Session messages profile tracking (v30)
     if table_exists(cursor, "session_messages"):
