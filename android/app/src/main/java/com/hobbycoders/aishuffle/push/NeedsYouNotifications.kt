@@ -90,7 +90,7 @@ internal object NeedsYouNotifications {
         if (!manager.areNotificationsEnabled()) return
         val tap = Intent(context, ChatActivity::class.java).putExtra(ChatActivity.EXTRA_SERVER_ID, server.id)
             .putExtra("push_worker_id", command.worker).putExtra("push_session_id", command.session)
-            .apply { if (notice != null) putExtra(EXTRA_FOCUS, notice.focus) }
+            .putExtra(EXTRA_FOCUS, notice?.focus)
             .setData(android.net.Uri.parse("shuffle-attention:${command.session}"))
         val intent = PendingIntent.getActivity(context, 0, tap, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         // For a NEW episode, remove the previous notification so onlyAlertOnce
