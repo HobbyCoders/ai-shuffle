@@ -421,6 +421,27 @@ def test_creating_while_the_list_is_unknown_says_so(
     assert prepare_model(chat, "opus") == "opus"
 
 
+def test_a_list_loaded_midway_through_a_check_never_reads_as_not_offered(
+    listed: set[str], monkeypatch: MonkeyPatch,
+) -> None:
+    """The background read loads the list between the check's "is it offered"
+    and "is the list loaded" reads: the check keeps one view, so a listed
+    version is "cannot be checked" (and runs), never "not offered"."""
+    loaded = claude_cli_models._snapshot
+    monkeypatch.setattr(claude_cli_models, "_snapshot", None)
+    offered_natively = agent_settings.offered_natively
+
+    def then_load(selection: str) -> bool:
+        answer = offered_natively(selection)
+        claude_cli_models._snapshot = loaded  # The read lands now (restored by monkeypatch).
+        return answer
+
+    monkeypatch.setattr(agent_settings, "offered_natively", then_load)
+    with pytest.raises(agent_settings.ModelUnchecked):
+        agent_settings.clean_model("duty.model", "claude-mythos-5-1", None)
+    assert agent_settings.model_problem("claude-mythos-5-1") is None  # The list is loaded now.
+
+
 # ---------------------------------------------------------------------------
 # A run the provider refused: its model does not exist
 # ---------------------------------------------------------------------------

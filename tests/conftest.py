@@ -260,6 +260,16 @@ def _no_real_claude_cli_probe(monkeypatch):
     monkeypatch.setattr(claude_cli_status, "_default_resolver", _missing)
     claude_cli_status.invalidate()
     yield
+    # A model check started a background read of the sign-in
+    # (agent_settings._probe_soon): let it end on this test's resolver, before
+    # the real one is restored, so it can never run the machine's own CLI or
+    # write the cache during a later test.
+    agent_settings = sys.modules.get("app.core.agent_settings")
+    probe = getattr(agent_settings, "_probe", None)
+    if probe is not None:
+        probe.join(10)
+        assert not probe.is_alive(), "agent_settings' sign-in read outlived its test"
+        agent_settings._probe = None
     claude_cli_status.invalidate()
 
 

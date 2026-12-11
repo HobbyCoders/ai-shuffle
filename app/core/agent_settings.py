@@ -211,12 +211,19 @@ def clean_model(field: str, model: Any, provider_id: Any) -> str | None:
                     f" could not be read. {offered_hint()}") from None
             raise ValueError(f"{field}: {str(exc).rstrip('.')}. {offered_hint()}") from None
         selection, provider = model, None  # A bare id that is not a Claude model.
-    if provider is None and not offered_natively(selection):
-        if _subscription_list_missing(selection):
-            raise ModelUnchecked(f"{field}: '{selection}' cannot be checked right now: the Claude"
-                                 f" model list is not loaded. {offered_hint()}")
-        raise ValueError(f"{field}: '{selection}' is not a model this install offers. "
-                         + offered_hint())
+    if provider is None:
+        from app.core import claude_cli_models
+
+        # One view of the list for both reads: a background read that loads it
+        # in between must not turn "not loaded" into "not offered".
+        with claude_cli_models.pinned():
+            if offered_natively(selection):
+                return selection
+            if _subscription_list_missing(selection):
+                raise ModelUnchecked(f"{field}: '{selection}' cannot be checked right now: the"
+                                     f" Claude model list is not loaded. {offered_hint()}")
+            raise ValueError(f"{field}: '{selection}' is not a model this install offers. "
+                             + offered_hint())
     return selection
 
 

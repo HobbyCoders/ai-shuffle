@@ -62,6 +62,10 @@ def listed(monkeypatch: MonkeyPatch) -> set[str]:
     monkeypatch.setattr(claude_cli_status, "_cached_at", time.monotonic())
     monkeypatch.setattr(claude_cli_status, "probe", lambda resolver=None: SIGNED_IN)
     monkeypatch.setattr(claude_cli_models, "disabled_models", lambda: sorted(disabled))
+    live = agent_settings._probe
+    if live is not None:  # Never drop a running sign-in read: let it end first.
+        live.join(10)
+        assert not live.is_alive()
     monkeypatch.setattr(agent_settings, "_probe", None)
     assert claude_cli_models.catalog() is not None
     return disabled
