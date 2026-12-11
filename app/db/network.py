@@ -1563,8 +1563,9 @@ def delete_mirrored_session_events(cursor, session_id: str) -> int:
 
     For a copy of another worker's chat only: once its events are gone no one
     can name their versions again, so they go in the same transaction. The
-    owner keeps its own for the 30-day prune. The caller holds the chat's C
-    (app/db/session_locks.py). Publishes nothing.
+    owner keeps its own for the 30-day prune. A local delete calls it holding
+    the chat's C; a tombstone's apply, holding N, X, H and S (see
+    app/db/session_locks.py). Publishes nothing.
     """
     from app.network import policy
 

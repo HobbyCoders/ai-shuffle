@@ -1256,20 +1256,21 @@ def _delete_mirrored_session_runtime(cursor, session_id: str) -> None:
     to none of it, and a mirror kept the deleted chat's transcript and turn
     prompts. Also when the row never reached this worker but events did.
 
-    Lock order (app/db/session_locks.py): the caller holds N, X and H; then C
-    (before the events it guards), S, the rest, and the caller's DELETE of the
-    row. ``runs`` stays: its R comes before C, and a stream window already
-    holds its events' counters (``_lock_mirror_event_counters``). Its rows
-    are lease bookkeeping, no transcript.
+    ``runs`` and ``session_event_counters`` stay: they hold no text, and
+    deleting them would take R and C, which a tombstone's apply never took. A
+    late event is refused by the chat's tombstone record (#1222), not by its
+    counter.
+
+    Lock order (app/db/session_locks.py): the caller holds N, X and H; then S
+    (the lock the caller's DELETE takes anyway), the rows, and the DELETE.
 
     Publishes nothing: the catalog publishes and retracts only chats with a
-    row here. The removed events' sync records go with them; the chat's own
-    tombstone record stays and refuses a late event (#1222).
+    row here. The removed events' sync records go with them; their sync_ops
+    envelopes stay until the transcript prune.
     """
     from app.db.sessions import _SESSION_RUNTIME_TABLES, DELETED_CHATS
     if session_id == DELETED_CHATS:
         return  # the reserved id of every deleted chat's receipt (turns rows), not a chat
-    cursor.execute("DELETE FROM session_event_counters WHERE session_id = %s", (session_id,))
     cursor.execute("SELECT id FROM sessions WHERE id = %s FOR UPDATE", (session_id,))
     cursor.fetchall()
     store.delete_mirrored_session_events(cursor, session_id)

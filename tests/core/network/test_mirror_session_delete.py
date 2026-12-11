@@ -55,7 +55,9 @@ def test_a_peer_delete_clears_the_mirrored_transcript(workers):
         assert sessions.chat_was_deleted("gone")
         # The mirror publishes nothing for the deletion it applied.
         assert engine.scan_all() == 0
-    assert _held(b, "gone") == {"session_events": 0, "session_event_counters": 0, "turns": 0,
+    # The counter (a number, no text) stays: removing it would take C, a lock
+    # the tombstone's apply never took.
+    assert _held(b, "gone") == {"session_events": 0, "session_event_counters": 1, "turns": 0,
                                 "event_records": 0}
     assert _held(b, "kept") == kept
     assert _own_ops(b) == own_ops
@@ -64,6 +66,50 @@ def test_a_peer_delete_clears_the_mirrored_transcript(workers):
         with get_db() as conn:
             record = store.get_record(conn.cursor(), "sessions", "gone")
     assert record["deleted"] and record["origin_device_id"] == a.device_id, record
+
+
+def test_a_late_event_for_a_mirrored_deleted_chat_is_still_refused(workers, monkeypatch):
+    """The counter left behind does not let a late copy of an event back in (#1222)."""
+    from app.db import session_locks
+
+    a, b = workers("a"), workers("b")
+    with a.active():
+        engine.create_network("Home")
+    join(a, b)
+    _new_session(a, "gone", "Gone")
+    converge([a, b])
+    with a.active():
+        late = engine.snapshot_chunk("session_events", 0)  # copies made before the delete
+        assert sessions.delete_session("gone")
+        engine.scan_all()
+    converge([a, b])
+    assert _held(b, "gone")["session_event_counters"] == 1
+    monkeypatch.setattr(session_locks, "_DELETED", {})  # a restart: only the durable record answers
+    with b.active():
+        engine.apply_snapshot_chunk(late)
+    assert _held(b, "gone") == {"session_events": 0, "session_event_counters": 1, "turns": 0,
+                                "event_records": 0}
+
+
+def test_an_owners_snapshot_tombstone_clears_the_mirrored_transcript(workers):
+    a, b = workers("a"), workers("b")
+    with a.active():
+        engine.create_network("Home")
+    join(a, b)
+    _new_session(a, "gone", "Gone")
+    _new_session(a, "kept", "Kept")
+    converge([a, b])
+    kept = _held(b, "kept")
+    with a.active():
+        assert sessions.delete_session("gone")
+        engine.scan_all()
+        chunk = engine.snapshot_chunk("sessions", 0)
+    with b.active():
+        engine.apply_snapshot_chunk(chunk)
+        assert database.get_session("gone") is None
+    assert _held(b, "gone") == {"session_events": 0, "session_event_counters": 1, "turns": 0,
+                                "event_records": 0}
+    assert _held(b, "kept") == kept
 
 
 def test_a_tombstone_clears_events_of_a_chat_whose_row_never_arrived(workers):
@@ -84,7 +130,6 @@ def test_a_tombstone_clears_events_of_a_chat_whose_row_never_arrived(workers):
         assert sessions.chat_was_deleted("early")
         assert events_db.get_events("kept", 0)
     assert _held(b, "early")["session_events"] == 0
-    assert _held(b, "early")["session_event_counters"] == 0
     assert _held(b, "kept")["session_events"] == 2
 
 
