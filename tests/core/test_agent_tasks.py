@@ -655,6 +655,59 @@ async def test_the_run_side_reads_and_writes_the_task(
     assert agent_tasks.complete(tid)["status"] == "done"  # Idempotent.
 
 
+async def test_on_the_callers_connection_a_handoff_and_a_report_commit_or_roll_back_with_it(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock,
+) -> None:
+    web = project("web")
+    task = await create(chat, projects=["web"], handoff_budget_usd=5, max_handoffs=3)
+    tid, wid = task["task_id"], task["watch_id"]
+
+    def kept() -> tuple[Any, ...]:
+        row = store.get(tid)
+        return (row["handoffs"], row["handoff_cost_usd"], row["progress"], row["updated_at"],
+                watch_store.get(wid)["cursor"].get("next_at"))
+
+    before = kept()
+    with pytest.raises(RuntimeError), get_db() as conn:  # The caller's transaction fails.
+        assert agent_tasks.claim_handoff(tid, web["id"], conn=conn)["handoffs"] == 1
+        reported = agent_tasks.record_report(tid, "Half done", cost_usd=1.5, conn=conn)
+        assert reported["handoff_cost_usd"] == 1.5
+        raise RuntimeError("the session did not start")
+    assert kept() == before  # Nothing counted, spent or rescheduled.
+    with get_db() as conn:
+        agent_tasks.claim_handoff(tid, web["id"], conn=conn)
+        agent_tasks.record_report(tid, "Draft PR opened", cost_usd=1.5, conn=conn)
+    row = store.get(tid)
+    assert (row["handoffs"], row["handoff_cost_usd"]) == (1, 1.5)
+    assert row["progress"].endswith("Draft PR opened")
+
+    # Every refusal raises on the caller's connection and writes nothing.
+    def refused(match: str, project_id: str = web["id"]) -> None:
+        before = kept()
+        with get_db() as conn:
+            with pytest.raises(ValueError, match=match):
+                agent_tasks.claim_handoff(tid, project_id, conn=conn)
+        assert kept() == before
+
+    refused("not named", "some-other-project")
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE agent_tasks SET handoffs=3 WHERE id=%s", (tid,))
+    refused("all 3")
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE agent_tasks SET handoffs=1,handoff_cost_usd=5 WHERE id=%s", (tid,))
+    refused("budget is spent")
+    await call(chat["id"], action="pause", task_id=tid)
+    refused("paused or not scheduled")
+    await call(chat["id"], action="cancel", task_id=tid)
+    refused("not open")
+    before = kept()
+    with get_db() as conn:
+        assert agent_tasks.record_report(tid, "Late", cost_usd=1.0, conn=conn) is None
+    assert kept() == before
+    await owner_agent.retire_here()
+    refused("agent was retired")
+
+
 # ---------------------------------------------------------------------------
 # An existing database
 # ---------------------------------------------------------------------------

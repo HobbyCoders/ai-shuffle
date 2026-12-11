@@ -21,6 +21,7 @@ change, a cancel and a retire never wait on each other in a cycle.
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from typing import Any
 
 from app.db.base import get_db, row_to_dict
@@ -259,14 +260,25 @@ def record_progress(task_id: str, line: str, step: int | None = None) -> dict[st
         return lock(conn, task_id)
 
 
-def claim_handoff(task_id: str, project_id: str) -> dict[str, Any]:
+def claim_handoff(task_id: str, project_id: str, *, conn: Any = None) -> dict[str, Any]:
     """Count one hand-off to ``project_id``. ValueError (nothing counted) unless
     the agent is live, the task is open with an active duty (not paused or
     stopped), the owner named that project when confirming, a hand-off is
-    left and budget remains."""
+    left and budget remains.
+
+    ``conn``: the caller's transaction (the session the hand-off pays for
+    commits with the count); every read, lock and write runs on it and this
+    neither commits nor rolls back. Without it, its own transaction.
+
+    Locks, in this order: the agent's row (``owner_agents``), the task's row,
+    then the task's active duty (its ``agent_duties`` and ``watches`` rows),
+    the order ``end`` and ``owner_agents.retire`` take. A caller may already
+    hold the agent's lock; one that holds the task's, a duty's or a watch's
+    lock without the agent's taken first risks a deadlock with a retire or an
+    end. That is documented, not detected: take the agent's lock first."""
     from app.db.agent_duties import lock_live_agent
 
-    with get_db() as conn:
+    with nullcontext(conn) if conn is not None else get_db() as conn:
         c = conn.cursor()
         c.execute("SELECT agent_id FROM agent_tasks WHERE id=%s", (task_id,))
         found = c.fetchone()
@@ -301,9 +313,18 @@ def claim_handoff(task_id: str, project_id: str) -> dict[str, Any]:
         return parse(c.fetchone())
 
 
-def record_report(task_id: str, line: str | None, cost_usd: float) -> dict[str, Any] | None:
-    """A hand-off's cost and its report line on an open task, in one update."""
-    with get_db() as conn:
+def record_report(
+    task_id: str, line: str | None, cost_usd: float, *, conn: Any = None,
+) -> dict[str, Any] | None:
+    """A hand-off's cost and its report line on an open task, in one update;
+    None (nothing recorded) when the task is not open.
+
+    ``conn``: the caller's transaction (with the receipt that dedupes a report
+    delivered twice); this neither commits nor rolls back on it. Without it,
+    its own transaction. Locks only the task's row (the update): a caller may
+    hold the agent's lock first; one holding a duty's or a watch's lock first
+    risks a deadlock with ``end`` (agent, task, then watch)."""
+    with nullcontext(conn) if conn is not None else get_db() as conn:
         c = conn.cursor()
         c.execute(
             "UPDATE agent_tasks SET handoff_cost_usd=handoff_cost_usd+%s,"

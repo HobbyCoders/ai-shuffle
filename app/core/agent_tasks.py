@@ -544,19 +544,19 @@ def record_progress(task_id: str, line: str, step: int | None = None) -> dict[st
     return store.record_progress(task_id, text, step)
 
 
-def set_next_check(task_id: str, minutes: int | float) -> datetime | None:
+def set_next_check(task_id: str, minutes: int | float, *, conn: Any = None) -> datetime | None:
     """Set when the task's duty runs next: ``minutes`` from now, clamped to
     15 minutes .. 7 days (``watches.set_next_at``). The time set, or None
-    when the task is not open or has no live duty."""
+    when the task is not open or has no live duty.
+
+    ``conn``: the caller's transaction, neither committed nor rolled back here.
+    Locks the task's row, then its duty's watch row (``end``'s order)."""
+    from contextlib import nullcontext
+
     from app.core.watch_values import now
     from app.db import watches as watch_store
+    from app.db.base import get_db
 
-    task = store.get(task_id)
-    if not task or task["status"] != store.OPEN:
-        return None
-    found = store.duties_for([task_id]).get(task_id)
-    if not found or found[0]["status"] == "stopped":
-        return None
     if isinstance(minutes, bool) or not isinstance(minutes, (int, float)):
         raise ValueError("minutes must be a number")
     # Clamped before the timedelta (a huge value would overflow it); the store
@@ -564,7 +564,14 @@ def set_next_check(task_id: str, minutes: int | float) -> datetime | None:
     if isinstance(minutes, float) and math.isnan(minutes):
         minutes = 0.0
     minutes = float(min(max(minutes, 0), EVERY_MAX_MINUTES))  # Exact for any int, and inf.
-    return watch_store.set_next_at(found[0]["id"], now() + timedelta(minutes=minutes))
+    with nullcontext(conn) if conn is not None else get_db() as conn:
+        task = store.lock(conn, task_id)
+        if not task or task["status"] != store.OPEN:
+            return None
+        live = store.live_duties(conn, task_id)
+        if not live:
+            return None
+        return watch_store.set_next_at(live[0], now() + timedelta(minutes=minutes), conn=conn)
 
 
 def complete(task_id: str) -> dict[str, Any] | None:
@@ -572,24 +579,39 @@ def complete(task_id: str) -> dict[str, Any] | None:
     return store.end(task_id, store.DONE, "Task done")
 
 
-def record_report(task_id: str, text: str, *, cost_usd: float = 0.0) -> dict[str, Any] | None:
+def record_report(
+    task_id: str, text: str, *, cost_usd: float = 0.0, conn: Any = None,
+) -> dict[str, Any] | None:
     """A handed-off session reported back: its cost goes to the task's hand-off
     budget (never the agent's daily cap), its text becomes the progress line,
-    and the task runs again as soon as the clamp allows."""
+    and the task runs again as soon as the clamp allows. None, recording
+    nothing, when the task is not open.
+
+    ``conn``: the caller's transaction (with the receipt that dedupes a report
+    delivered twice): the report and the next run are written on it, neither
+    committed nor rolled back here. Locks the task's row, then its duty's
+    watch row; see ``store.record_report`` for what a caller may hold."""
+    from contextlib import nullcontext
+
+    from app.db.base import get_db
+
     line = " ".join(str(text or "").split())
     cost = float(cost_usd) if isinstance(cost_usd, (int, float)) and math.isfinite(cost_usd) else 0.0
-    task = store.record_report(task_id, "Report from a project session: " + line if line else None,
-                               cost)
-    if task is not None:
-        set_next_check(task_id, 0)
+    with nullcontext(conn) if conn is not None else get_db() as conn:
+        task = store.record_report(task_id, "Report from a project session: " + line if line else None,
+                                   cost, conn=conn)
+        if task is not None:
+            set_next_check(task_id, 0, conn=conn)
     return task
 
 
-def claim_handoff(task_id: str, project_id: str) -> dict[str, Any]:
+def claim_handoff(task_id: str, project_id: str, *, conn: Any = None) -> dict[str, Any]:
     """Count one hand-off. Raises ValueError, counting nothing, unless the
     agent is live, the task is open and its duty active, the project was named
-    at confirmation and the count and budget allow it (``store.claim_handoff``)."""
-    return store.claim_handoff(task_id, project_id)
+    at confirmation and the count and budget allow it. ``conn``: the caller's
+    transaction, neither committed nor rolled back here; the locks it takes and
+    what a caller may already hold: ``store.claim_handoff``."""
+    return store.claim_handoff(task_id, project_id, conn=conn)
 
 
 # ---------------------------------------------------------------------------
