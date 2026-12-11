@@ -529,6 +529,35 @@ async def test_gate_2_a_forwarded_wake_naming_an_owner_turn_as_its_input_decides
     assert status(row) == "waiting"
 
 
+@pytest.mark.parametrize("matches", [0, 2])
+async def test_gate_2_a_resumed_turn_with_no_single_resuming_row_decides_nothing(
+    chat: dict[str, Any], mail: FakeMail, matches: int,
+) -> None:
+    """The resuming row is found from what the server wrote; when no row, or
+    more than one, matches, the gate refuses rather than guess."""
+    row = await propose(chat)
+    other = owner_turn(chat, f"skip {row['code']}")
+    parked = owner_turn(chat, "watch the build for me")
+    assert turns.park_turn(parked["id"], ["task-build"])
+    queued = turns.enqueue_turn(chat["id"], "user", prompt=f"skip {row['code']}",
+                                profile_id=chat["profile_id"], payload=OWNER, person_entered=True)
+    resumed = turns.start_turn(queued["id"], can_resume=lambda previous, new: True)
+    assert resumed and resumed["id"] == parked["id"]
+    with get_db() as conn:
+        if matches == 0:
+            conn.cursor().execute("UPDATE turns SET insert_order=insert_order + 1000 WHERE id=%s",
+                                  (queued["id"],))
+        else:
+            order = resumed["payload"]["accepted_input_order"]
+            payload = {**(turns.get_turn(other["id"]) or {})["payload"], "accepted_input_order": order}
+            conn.cursor().execute(
+                "UPDATE turns SET parent_turn_id=%s, state='completed', stop_reason='steered', "
+                "payload=%s WHERE id=%s", (parked["id"], json.dumps(payload), other["id"]))
+    error, value = await decide_here(chat, decision="skip", code=row["code"])
+    assert error and "Only a message the owner typed" in value
+    assert status(row) == "waiting"
+
+
 async def test_gate_3_a_resumed_turn_reads_its_own_messages_text_not_the_merged_prompt(
     chat: dict[str, Any], mail: FakeMail,
 ) -> None:
