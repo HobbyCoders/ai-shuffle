@@ -180,6 +180,55 @@ describe('AgentActionCard', () => {
 		expect(sent().request_id).not.toBe(first);
 	});
 
+	it('draws a coding session with its project, model and whole prompt, and nothing to edit', async () => {
+		const sessionCard = { type: 'session.start', project: { id: 'p1', name: 'Shop site' }, prompt: 'Fix the flaky\ncheckout test.', model: 'model-x', model_label: 'Model X' };
+		rows = [action({ kind: 'session.start', provider: 'runs', card: sessionCard, payload: { project_id: 'p1', prompt: sessionCard.prompt, model: 'model-x' } })];
+		const view = await drawn({ entry: { ...entry, kind: 'session.start', summary: 'Start a session on the shop site', card: sessionCard } });
+		const env = [...view.container.querySelectorAll('.env dt')].map((dt) => `${dt.textContent}=${dt.nextElementSibling?.textContent}`);
+		expect(env).toEqual(['Project=Shop site', 'Model=Model X']);
+		expect(view.getByText('Prompt')).toBeTruthy();
+		expect(view.getByTestId('action-body').textContent).toBe('Fix the flaky\ncheckout test.');
+		expect(view.queryByTestId('action-unfold')).toBeNull();
+		expect(view.queryByRole('button', { name: 'Edit' })).toBeNull();
+		expect(view.container.textContent).toContain('Coding session');
+		post.mockResolvedValueOnce({ action: action({ kind: 'session.start', card: sessionCard, status: 'done', decision: 'approve', decided_via: 'app' }), already: false });
+		await fireEvent.click(view.getByRole('button', { name: 'Approve and start' }));
+		expect(post).toHaveBeenCalledWith('/owner/agent/actions/act-1/decide', expect.objectContaining({ decision: 'approve', expected_hash: HASH, edited_payload: null }));
+		await waitFor(() => expect(view.getByTestId('action-outcome').textContent).toContain('Started exactly as approved'));
+	});
+
+	it('folds a long prompt, says how long it is, and opens it whole', async () => {
+		const prompt = Array.from({ length: 60 }, (_, i) => `Step ${i + 1}: check the module and write down what changed in it.`).join('\n');
+		const sessionCard = { type: 'session.start', project: { id: 'p1', name: 'Shop site' }, prompt, model: 'model-x', model_label: 'Model X' };
+		rows = [action({ kind: 'session.start', card: sessionCard, payload: { prompt } })];
+		const view = await drawn({ entry: { ...entry, kind: 'session.start', card: sessionCard } });
+		const body = view.getByTestId('action-body');
+		// Folded, never cut: the whole text is there.
+		expect(body.classList.contains('folded')).toBe(true);
+		expect(body.textContent).toBe(prompt);
+		const unfold = view.getByTestId('action-unfold');
+		expect(unfold.textContent).toContain(`Show the whole prompt (${prompt.length.toLocaleString()} characters)`);
+		expect(unfold.getAttribute('aria-controls')).toBe(body.id);
+		await fireEvent.click(unfold);
+		expect(body.classList.contains('folded')).toBe(false);
+		expect(unfold.getAttribute('aria-expanded')).toBe('true');
+		expect(unfold.textContent).toContain('Show less');
+	});
+
+	it('lists every field of a card type it does not know, keeping lines, with Approve and Skip working', async () => {
+		const odd = { type: 'calendar.invite', title: 'Planning', attendees: ['a@example.com', 'b@example.com'], agenda: 'One\nTwo' };
+		rows = [action({ kind: 'calendar.invite', card: odd, payload: { title: 'Planning' } })];
+		const view = await drawn({ entry: { ...entry, kind: 'calendar.invite', summary: 'Invite the team', card: odd } });
+		const rowsText = [...view.container.querySelectorAll('.env dt')].map((dt) => `${dt.textContent}=${dt.nextElementSibling?.textContent}`);
+		expect(rowsText).toEqual(['Title=Planning', 'Attendees=a@example.com, b@example.com', 'Agenda=One\nTwo']);
+		expect(view.queryByRole('button', { name: 'Edit' })).toBeNull();
+		expect(view.getByRole('button', { name: 'Approve' })).toBeTruthy();
+		post.mockResolvedValueOnce({ action: action({ kind: 'calendar.invite', card: odd, status: 'skipped', decision: 'skip', decided_via: 'app' }), already: false });
+		await fireEvent.click(view.getByRole('button', { name: 'Skip' }));
+		expect(post).toHaveBeenLastCalledWith('/owner/agent/actions/act-1/decide', expect.objectContaining({ decision: 'skip', expected_hash: HASH }));
+		await waitFor(() => expect(view.getByTestId('action-outcome').textContent).toContain('Skipped'));
+	});
+
 	it('says what the owner found when they settled an unsure send', async () => {
 		rows = [action({ status: 'done', decision: 'done', decided_via: 'app', result: { owner: 'confirmed_sent' } })];
 		const went = await drawn();

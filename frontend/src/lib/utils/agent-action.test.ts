@@ -5,6 +5,8 @@ import {
 	cardView,
 	editableBodyKey,
 	editedPayload,
+	isLongBody,
+	kindLabel,
 	outcomeLine,
 	proposedActions,
 	waitedFor
@@ -119,6 +121,24 @@ describe('words', () => {
 		expect(outcomeLine(action({ status: 'done', decision: 'done', kind: 'money.refund' }), now).text).toBe('Done by you');
 		expect(outcomeLine(action({ status: 'skipped', decision: 'dismiss' }), now).text).toBe('Dismissed');
 		expect(outcomeLine(action({ status: 'done', decision: 'approve', kind: 'mail.trash' }), now).text).toBe('Moved to Trash exactly as approved');
+	});
+
+	it('names a coding session and folds only a long prompt', () => {
+		expect(kindLabel('session.start')).toBe('Coding session');
+		expect(approveLabel('session.start', null)).toBe('Approve and start');
+		expect(approveLabel('runs.start', { type: 'session.start' })).toBe('Approve and start');
+		expect(isLongBody('short')).toBe(false);
+		expect(isLongBody('x'.repeat(1201))).toBe(true);
+		expect(isLongBody(Array(20).fill('a').join('\n'))).toBe(true);
+		const view = cardView({ type: 'session.start', project: { id: 'p9' }, prompt: 'Go', model: 'model-x', extra: 'kept' });
+		expect(view).toMatchObject({ layout: 'session', bodyLabel: 'Prompt', body: 'Go' });
+		expect(view.addresses).toEqual([{ label: 'Project', value: 'p9' }, { label: 'Model', value: 'model-x' }]);
+		expect(view.rows).toEqual([{ label: 'Extra', value: 'kept' }]);
+		expect(editableBodyKey({ type: 'session.start', editable: ['prompt', 'body'] }, { body: 'x', prompt: 'y' })).toBeNull();
+		expect(outcomeLine(action({ kind: 'session.start', status: 'executing', decision: 'approve' }), now).text).toBe('Starting now…');
+		expect(outcomeLine(action({ kind: 'session.start', status: 'failed', decision: 'approve', error: 'No such project.' }), now).text).toBe('Not started: No such project.');
+		expect(outcomeLine(action({ kind: 'session.start', status: 'done', decision: 'approve' }), now).text).toMatch(/^Started exactly as approved/);
+		expect(outcomeLine(action({ kind: 'mail.send', status: 'executing', decision: 'approve' }), now).text).toBe('Sending now…');
 	});
 
 	it('says what the owner found for an unsure send, and that a resend is going', () => {

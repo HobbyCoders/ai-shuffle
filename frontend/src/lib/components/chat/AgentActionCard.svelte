@@ -27,7 +27,7 @@
 	 */
 	import '../deck/cards/card-design-system.css';
 	import { untrack } from 'svelte';
-	import { Check, ChevronDown, CircleAlert, CircleHelp, CircleMinus, Clock, Hand, Mail, MessageSquare, Trash2, Zap } from 'lucide-svelte';
+	import { Check, ChevronDown, CircleAlert, CircleHelp, CircleMinus, Clock, Hand, Mail, MessageSquare, SquareTerminal, Trash2, Zap } from 'lucide-svelte';
 	import { AgentActionError, type AgentActionCard, type AgentActionDecision } from '$lib/api/owner-agent';
 	import { agentActions } from '$lib/stores/agentActions.svelte';
 	import {
@@ -37,6 +37,7 @@
 		editableBodyKey,
 		editedPayload,
 		handedRule,
+		isLongBody,
 		kindLabel,
 		outcomeLine,
 		whenLabel,
@@ -79,6 +80,9 @@
 	// Undecided: what was shown. Decided: what was (or will be) sent, edits included.
 	const drawn = $derived(phase === 'waiting' || phase === 'handed' || !live ? card : liveCard);
 	const view = $derived(cardView(drawn));
+	// Only a session's prompt folds; an email's body is always shown whole.
+	const foldable = $derived(view.layout === 'session' && isLongBody(view.body));
+	let unfolded = $state(false);
 	// The app's sentence about why it can't run this yet is worked out live.
 	const note = $derived(phase === 'waiting' || phase === 'sending' ? cardView(live?.card).note : null);
 	const outcome = $derived(live ? outcomeLine(live) : null);
@@ -153,6 +157,7 @@
 		if (k === 'mail.trash') return Trash2;
 		if (k.startsWith('mail.')) return Mail;
 		if (k === 'chat.post') return MessageSquare;
+		if (k === 'session.start') return SquareTerminal;
 		return Zap;
 	}
 	const Icon = $derived(KindIcon(kind));
@@ -183,7 +188,15 @@
 			</label>
 			<p class="hint">Only the body can change. The recipients stay as shown.</p>
 		{:else}
-			<div class="body" data-testid="action-body">{view.body}</div>
+			{#if view.bodyLabel}<p class="body-label">{view.bodyLabel}</p>{/if}
+			<!-- A long prompt starts folded, never cut: the whole text is in the
+			     block and the button under it says how long it is. -->
+			<div class="body" class:folded={foldable && !unfolded} id="{uid}-body" data-testid="action-body">{view.body}</div>
+			{#if foldable}
+				<button type="button" class="unfold" aria-expanded={unfolded} aria-controls="{uid}-body" onclick={() => (unfolded = !unfolded)} data-testid="action-unfold">
+					{unfolded ? 'Show less' : `Show the whole ${(view.bodyLabel ?? 'text').toLowerCase()} (${view.body.length.toLocaleString()} characters)`}
+				</button>
+			{/if}
 		{/if}
 	{/if}
 	{#if view.rows.length}
@@ -388,7 +401,8 @@
 		line-height: 1.45;
 	}
 	.env dt { color: var(--muted-foreground); }
-	.env dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+	/* pre-wrap: a field this app does not know may hold lines; keep them. */
+	.env dd { margin: 0; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 	.env .subject { font-weight: 500; }
 	.env.rows { font-size: 12px; }
 	.reply-to {
@@ -410,6 +424,33 @@
 		overflow-wrap: anywhere;
 		word-break: break-word;
 	}
+	.body-label {
+		margin: 2px 0 0;
+		font-size: 13px;
+		line-height: 1.45;
+		color: var(--muted-foreground);
+	}
+	/* About twelve lines, fading out at the bottom so it reads as more below. */
+	.body.folded {
+		max-height: calc(13.5px * 1.55 * 12 + 20px);
+		overflow: hidden;
+		-webkit-mask-image: linear-gradient(to bottom, #000 70%, transparent);
+		mask-image: linear-gradient(to bottom, #000 70%, transparent);
+	}
+	.unfold {
+		align-self: flex-start;
+		margin: 0;
+		padding: 2px 0;
+		border: 0;
+		background: none;
+		color: var(--primary);
+		font: inherit;
+		font-size: 12.5px;
+		font-weight: 500;
+		cursor: pointer;
+	}
+	.unfold:hover { text-decoration: underline; }
+	.unfold:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 4px; }
 	.edit textarea {
 		display: block;
 		width: 100%;

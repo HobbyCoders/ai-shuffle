@@ -63,8 +63,13 @@ export interface CardRow {
 }
 
 export interface CardView {
-	/** `email`, `trash`, `handoff`, or `fields` (anything else: every field listed). */
-	layout: 'email' | 'trash' | 'handoff' | 'fields';
+	/**
+	 * `email`, `trash`, `session` (start a coding session), `handoff`, or
+	 * `fields`: a type this app does not know yet, every field listed.
+	 */
+	layout: 'email' | 'trash' | 'session' | 'handoff' | 'fields';
+	/** What the body is called on the card ("Prompt"); null for an email's body. */
+	bodyLabel: string | null;
 	/** The connection it goes through ("Support inbox"), when named. */
 	account: string | null;
 	/** Address lines (From, To, Cc, Bcc), each only when it has someone. */
@@ -83,6 +88,15 @@ export interface CardView {
 const EMAIL_KEYS = new Set(['type', 'kind', 'account', 'from', 'to', 'cc', 'bcc', 'subject', 'body',
 	'in_reply_to', 'note', 'editable']);
 const TRASH_KEYS = new Set(['type', 'kind', 'account', 'from', 'message', 'note', 'editable']);
+const SESSION_KEYS = new Set(['type', 'kind', 'account', 'project', 'prompt', 'model', 'model_label', 'note', 'editable']);
+
+/** A body longer than this starts folded, with a way to read all of it. */
+export const LONG_BODY_CHARS = 1200;
+export const LONG_BODY_LINES = 18;
+
+export function isLongBody(text: string | null | undefined): boolean {
+	return !!text && (text.length > LONG_BODY_CHARS || text.split('\n').length > LONG_BODY_LINES);
+}
 
 function label(key: string): string {
 	const words = key.replace(/[_-]+/g, ' ').trim();
@@ -120,11 +134,25 @@ function filled(value: unknown): string | null {
 /**
  * How to draw an envelope (app/core/action_executors.py `card()`): an email
  * (`type: email`, or anything with an address or a body), one message to
- * Trash (`type: trash`), a hand-off, or every field listed.
+ * Trash (`type: trash`), a coding session to start (`type: session.start`),
+ * a hand-off, or every field listed.
  */
 export function cardView(card: AgentActionCard | null | undefined): CardView {
 	const c = record(card) ?? {};
-	const base = { account: filled(c.account), addresses: [], subject: null, body: null, inReplyTo: null, note: filled(c.note) };
+	const base = { account: filled(c.account), addresses: [], subject: null, body: null, bodyLabel: null, inReplyTo: null, note: filled(c.note) };
+	if (c.type === 'session.start') {
+		// The project, the model and the whole prompt the session starts with.
+		const project = record(c.project);
+		const rows: CardRow[] = [];
+		const where = project ? filled(project.name) ?? filled(project.id) : filled(c.project);
+		if (where) rows.push({ label: 'Project', value: where });
+		const model = filled(c.model_label) ?? filled(c.model);
+		if (model) rows.push({ label: 'Model', value: model });
+		return {
+			...base, layout: 'session', addresses: rows, body: typeof c.prompt === 'string' ? c.prompt : null,
+			bodyLabel: 'Prompt', rows: rowsOf(c, SESSION_KEYS)
+		};
+	}
 	if (c.type === 'handoff' || c.type === 'unavailable') {
 		return { ...base, account: null, note: null, layout: c.type === 'handoff' ? 'handoff' : 'fields', rows: rowsOf(record(c.fields) ?? {}, new Set()) };
 	}
@@ -161,6 +189,8 @@ export function cardView(card: AgentActionCard | null | undefined): CardView {
  */
 export function editableBodyKey(card: AgentActionCard | null | undefined, payload: Record<string, unknown> | null | undefined): string | null {
 	if (!card || !payload) return null;
+	// Nothing on a session card is editable: the prompt goes as proposed.
+	if (card.type === 'session.start') return null;
 	const named = Array.isArray(card.editable) ? card.editable.filter((k): k is string => typeof k === 'string') : null;
 	if (named) {
 		// Only a body-like key is offered; a recipient is never editable here.
@@ -185,6 +215,7 @@ export function kindLabel(kind: string): string {
 		case 'mail.forward': return 'Forward';
 		case 'mail.trash': return 'Delete';
 		case 'chat.post': return 'Message';
+		case 'session.start': return 'Coding session';
 		default: return kind.startsWith('money.') || kind.startsWith('account.') ? 'Handed to you' : 'Action';
 	}
 }
@@ -198,12 +229,23 @@ export function approveLabel(kind: string, card: AgentActionCard | null | undefi
 	}
 	if (kind.startsWith('mail.')) return 'Approve and send';
 	if (kind === 'chat.post') return 'Approve and post';
+	if (kind === 'session.start' || (card as Record<string, unknown> | null | undefined)?.type === 'session.start') return 'Approve and start';
 	return 'Approve';
+}
+
+/** An approved action on its way, in its own words: a session starts, mail sends. */
+function progressWords(kind: string): { waiting: string; now: string; not: string } {
+	if (kind === 'session.start') return { waiting: 'Waiting to start.', now: 'Starting now…', not: 'Not started' };
+	if (kind === 'chat.post') return { waiting: 'Waiting to post.', now: 'Posting now…', not: 'Not posted' };
+	if (kind === 'mail.trash') return { waiting: 'Waiting to move it.', now: 'Moving to Trash…', not: 'Not moved' };
+	if (kind.startsWith('mail.')) return { waiting: 'Waiting to send.', now: 'Sending now…', not: 'Not sent' };
+	return { waiting: 'Waiting to run.', now: 'Running now…', not: 'Not done' };
 }
 
 function doneVerb(kind: string): string {
 	if (kind === 'mail.trash') return 'Moved to Trash';
 	if (kind === 'chat.post') return 'Posted';
+	if (kind === 'session.start') return 'Started';
 	if (kind.startsWith('mail.')) return 'Sent';
 	return 'Done';
 }
@@ -298,11 +340,11 @@ export function outcomeLine(action: AgentAction, now: Date = new Date()): Outcom
 			};
 		case 'approved':
 			if (action.decision === 'resend') return { text: `Sending again${decided ? `, ${decided}` : ''}…`, by, tone: 'live' };
-			return { text: `Approved${decided ? `, ${decided}` : ''}. Waiting to send.`, by, tone: 'live' };
+			return { text: `Approved${decided ? `, ${decided}` : ''}. ${progressWords(action.kind).waiting}`, by, tone: 'live' };
 		case 'executing':
-			return { text: 'Sending now…', by, tone: 'live' };
+			return { text: progressWords(action.kind).now, by, tone: 'live' };
 		case 'failed':
-			return { text: `Not sent: ${action.error?.trim() || 'the provider refused it.'}`, by, tone: 'failed' };
+			return { text: `${progressWords(action.kind).not}: ${action.error?.trim() || 'the provider refused it.'}`, by, tone: 'failed' };
 		case 'unsure':
 			return { text: 'Could not tell whether this was sent: check Sent', by, tone: 'warn' };
 		case 'skipped':
