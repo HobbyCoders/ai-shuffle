@@ -17,10 +17,11 @@ card shows all of it:
   sentence that hands the draft to Gmail: Google serves ``RAW`` only for
   body-only drafts (an attachment or another MIME part is refused there); the
   message must be one ``text/plain`` part with no parameter but ``charset``,
-  decoded strictly; From must be exactly the signed-in address; no header
-  that changes where replies go or who is told the mail was read
-  (:data:`HIDDEN_HEADERS`); no HTML version; and ``FULL_CONTENT`` must agree
-  with ``RAW`` on recipients, subject and body.
+  decoded strictly; only the headers in :data:`ALLOWED_HEADERS`, each once
+  (any other is refused by name); From's one address must be the signed-in
+  account, and the From header as written (display name and all) is shown on
+  the card; no control characters but tab and line ends; no HTML version; and
+  ``FULL_CONTENT`` must agree with ``RAW`` on recipients, subject and body.
 * On approval, :meth:`GoogleSendExecutor.execute` reads the draft again with
   the same check and compares digests. A draft that changed in Gmail is not
   sent: the row fails with a sentence and the new version is prepared as a new
@@ -29,9 +30,10 @@ card shows all of it:
   send), with no other await between the re-read and the send. Gmail sends a
   draft at most once: the draft id is gone after it is sent.
 * Once ``send_message`` is issued, the app never issues it again by itself:
-  an answer that is not Google's own refusal (a timeout, a dropped
-  connection, an unreadable reply) is :class:`SendUncertain`, which the
-  registry settles as ``unsure``.
+  anything but a definite refusal (``-32021`` or a refused sign-in) or a
+  reply carrying the sent message's id (a tool error, a timeout, a dropped
+  connection, an empty or text-only reply) is :class:`SendUncertain`, which
+  the registry settles as ``unsure``.
 * Interrupted sends (a restart while ``executing``):
   :meth:`GoogleSendExecutor.probe` answers ``absent`` while the draft is
   still in Gmail (nothing consumed it; ``execute`` sends it if unchanged and
@@ -57,6 +59,7 @@ import hashlib
 import json
 import logging
 import re
+import unicodedata
 from email import policy as email_policy
 from email.errors import MessageError
 from email.message import EmailMessage
@@ -74,17 +77,22 @@ PROVIDER = "google_mcp"
 CONNECTOR_PROVIDER = "gmail_connector"
 KINDS = ("mail.send", "mail.reply")
 _DRAFT_ID = re.compile(r"[A-Za-z0-9_-]{1,256}")
+#: A Gmail message id, the receipt ``send_message`` returns for a sent draft.
+_MESSAGE_ID = _DRAFT_ID
 #: What a stored payload holds besides ``digest`` (the digest covers all of it).
 CONTENT_KEYS = ("draft_id", "thread_id", "sender", "to", "cc", "bcc", "subject", "body")
 CARD_NOTE = ("This is the whole draft as Gmail holds it now. If it changes before it is sent, nothing "
              "is sent and you are asked again.")
 HAND_TO_GMAIL = ("This draft has formatting or attachments the card can't show; send it from Gmail.")
-#: Headers that send replies elsewhere, show another sender, or tell someone
-#: the mail was read. The card can't show them, so a draft with one is refused.
-HIDDEN_HEADERS = ("reply-to", "sender", "disposition-notification-to", "return-receipt-to")
-#: Headers a draft may carry at most once (a second copy could say something else).
-_SINGLE_HEADERS = ("from", "to", "cc", "bcc", "subject", "content-type", "content-transfer-encoding",
-                   "content-disposition")
+#: The only headers a draft's RAW copy may carry, each at most once: what the
+#: card shows or binds (From, To, Cc, Bcc, Subject), the body's MIME framing,
+#: and headers that change nothing a recipient sees or where replies go (Date,
+#: Message-ID, and a reply's In-Reply-To and References, which only thread it).
+#: Any other header, or a repeat, refuses the draft and is named.
+ALLOWED_HEADERS = frozenset({
+    "from", "to", "cc", "bcc", "subject", "date", "message-id", "mime-version",
+    "content-type", "content-transfer-encoding", "in-reply-to", "references",
+})
 _ENCODINGS = ("7bit", "8bit", "quoted-printable", "base64")
 _STRICT = email_policy.default.clone(raise_on_defect=True)
 
@@ -94,10 +102,22 @@ class DraftMissing(Exception):
 
 
 class NotShowable(ValueError):
-    """The draft has content the card can't show in full (:data:`HAND_TO_GMAIL`)."""
+    """The draft has content the card can't show in full (:data:`HAND_TO_GMAIL`, or a sentence)."""
 
-    def __init__(self) -> None:
-        super().__init__(HAND_TO_GMAIL)
+    def __init__(self, sentence: str = HAND_TO_GMAIL) -> None:
+        super().__init__(sentence)
+
+
+def _named(name: str) -> str:
+    """A header name fit to quote back: header-name characters only, at most 60."""
+    return re.sub(r"[^A-Za-z0-9-]", "?", name)[:60] or "?"
+
+
+def _plain(text: str) -> str:
+    """``text`` when it holds no control character but tab, CR and LF; else refused."""
+    if any(unicodedata.category(ch) == "Cc" and ch not in "\t\r\n" for ch in text):
+        raise NotShowable("This draft has a control character the card can't show; send it from Gmail.")
+    return text
 
 
 class SendUncertain(TimeoutError):
@@ -145,9 +165,6 @@ def _body(message: EmailMessage) -> str:
     content_type = _header(message, "content-type")
     if content_type is not None and set(k.lower() for k in content_type.params) - {"charset"}:
         raise NotShowable()  # format=flowed, delsp, name, ...: not shown as the card shows it.
-    disposition = _header(message, "content-disposition")
-    if disposition is not None and (disposition.content_disposition != "inline" or disposition.params):
-        raise NotShowable()
     encoding = str(message.get("content-transfer-encoding") or "7bit").strip().lower()
     if encoding not in _ENCODINGS:
         raise NotShowable()
@@ -165,32 +182,42 @@ def _body(message: EmailMessage) -> str:
 def _parse_raw(raw: Any, account: str) -> dict[str, Any]:
     """Sender, To, Cc, Bcc, subject and body from Google's RAW copy; :class:`NotShowable` otherwise.
 
-    Refused: RAW that does not parse without a defect; a multipart message or
-    one not ``text/plain``; a ``Content-Type`` parameter other than
-    ``charset``; a transfer encoding or charset that does not decode strictly;
-    a header in :data:`HIDDEN_HEADERS` or a repeated one; and a From that is
-    not exactly the signed-in ``account``.
+    Refused: RAW that does not parse without a defect or has no blank line
+    between headers and body; a header outside :data:`ALLOWED_HEADERS` or a
+    repeated one (named in the sentence); a multipart message or one not
+    ``text/plain``; a ``Content-Type`` parameter other than ``charset``; a
+    transfer encoding or charset that does not decode strictly; a control
+    character other than tab, CR and LF in the sender, subject or body; and a
+    From whose one address is not the signed-in ``account``.
+
+    ``sender`` is the From header's decoded value as written (display name,
+    group label, quotes): the card shows it and the digest binds it.
     """
     if not isinstance(raw, str) or not raw or not account:
         raise NotShowable()
     try:
         data = base64.b64decode(raw + "=" * (-len(raw) % 4), altchars=b"-_", validate=True)
+        if not re.search(rb"\r?\n\r?\n", data):
+            raise NotShowable()  # No header/body separator.
         message = BytesParser(policy=_STRICT).parsebytes(data)
         if not isinstance(message, EmailMessage) or message.defects or message.is_multipart():
             raise NotShowable()
         names = [name.lower() for name in message.keys()]
-        if any(name in HIDDEN_HEADERS for name in names) or any(
-                names.count(name) > 1 for name in _SINGLE_HEADERS):
-            raise NotShowable()
+        for name in message.keys():
+            if name.lower() not in ALLOWED_HEADERS:
+                raise NotShowable(f"This draft has a {_named(name)} header the card can't show; send it from Gmail.")
+            if names.count(name.lower()) > 1:
+                raise NotShowable(f"This draft has more than one {_named(name)} header; send it from Gmail.")
         if message.get_content_type() != "text/plain":
             raise NotShowable()
-        sender = _addresses(message, "from")
-        if len(sender) != 1 or parseaddr(sender[0])[1].lower() != account.lower():
+        sender = _header(message, "from")
+        if (sender is None or len(sender.addresses) != 1
+                or sender.addresses[0].addr_spec.lower() != account.lower()):
             raise NotShowable()  # A Send As alias, or no From: the card shows the account's own mail.
         subject = _header(message, "subject")
-        return {"sender": sender[0], "to": _addresses(message, "to"), "cc": _addresses(message, "cc"),
-                "bcc": _addresses(message, "bcc"), "subject": str(subject) if subject is not None else "",
-                "body": _lines(_body(message))}
+        return {"sender": _plain(str(sender)), "to": _addresses(message, "to"), "cc": _addresses(message, "cc"),
+                "bcc": _addresses(message, "bcc"), "subject": _plain(str(subject) if subject is not None else ""),
+                "body": _plain(_lines(_body(message)))}
     except NotShowable:
         raise
     except (ValueError, TypeError, LookupError, AttributeError, binascii.Error, MessageError):
@@ -287,13 +314,10 @@ class GoogleSendExecutor:
     def card(self, payload: dict[str, Any]) -> dict[str, Any]:
         if not payload.get("draft_id"):
             return {"type": "expired", "fields": {}}
-        return {
-            "type": "email",
-            "title": "Send this reply" if self.kind == "mail.reply" else "Send this email",
-            "source": "gmail_draft",
-            "fields": {key: payload.get(key) for key in ("to", "cc", "bcc", "subject", "body")},
-            "note": CARD_NOTE,
-        }
+        # The cards UI's email shape (top-level keys). ``from`` is the From
+        # header as Google holds it, display name and all: the digest binds it.
+        return {"type": "email", "kind": self.kind, "from": payload.get("sender"),
+                **{key: payload.get(key) for key in ("to", "cc", "bcc", "subject", "body")}, "note": CARD_NOTE}
 
     async def _still_claimed(self, action: dict[str, Any], token: str) -> bool:
         from app.db import agent_actions as store
@@ -347,25 +371,16 @@ class GoogleSendExecutor:
         except gw.GoogleNeedsSignIn as exc:
             # Refused before Google acted: no token, or a 401 after the one refresh.
             raise agent_actions.ActionFailed(f"{_sentence(exc)} Nothing was sent.") from None
-        except gw.GoogleToolError as exc:
-            # Google answered that the call failed. A draft still in Gmail
-            # proves nothing went (Gmail removes a draft it sends).
-            if not _missing(exc) and await self._draft_present(payload["draft_id"]):
-                raise agent_actions.ActionFailed("Google refused to send the draft, so nothing was sent.") from None
-            raise SendUncertain() from None  # The draft is gone: never sent again.
-        except Exception:  # noqa: BLE001 - issued, answer lost (timeout, dropped connection, bad reply)
-            logger.warning("Action %s: Gmail send issued, answer lost; it ends unsure", action["id"])
+        except Exception:  # noqa: BLE001 - issued: any other error (a tool error, timeout, dropped connection)
+            logger.warning("Action %s: Gmail send issued, answer unclear; it ends unsure", action["id"])
             raise SendUncertain() from None
+        message_id = sent.get("id") if isinstance(sent, dict) else None
+        if not isinstance(message_id, str) or not _MESSAGE_ID.fullmatch(message_id):
+            # No send receipt (an empty or text-only reply): nothing proves it went.
+            logger.warning("Action %s: Gmail send issued, no message id came back; it ends unsure", action["id"])
+            raise SendUncertain()
         logger.info("Action %s sent Gmail draft through Google", action["id"])
-        return {"message_id": str(sent.get("id") or ""), "thread_id": str(sent.get("threadId") or ""),
-                "draft_digest": stored}
-
-    async def _draft_present(self, draft_id: str) -> bool:
-        try:
-            await gw.call("gmail", "get_draft", {"draftId": draft_id, "messageFormat": "MINIMAL"})
-            return True
-        except gw.GoogleError:
-            return False
+        return {"message_id": message_id, "thread_id": str(sent.get("threadId") or ""), "draft_digest": stored}
 
     async def probe(self, action: dict[str, Any]) -> Literal["sent", "absent", "unknown"]:
         """Whether an interrupted send went: never ``sent``.

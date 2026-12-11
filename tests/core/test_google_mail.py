@@ -49,14 +49,15 @@ RAW_REFUSED = "RAW format is only supported for body-only drafts without attachm
 
 ACCOUNT = "owner@example.test"  # The signed-in address (tests.core.test_google_workspace).
 #: Draft keys that shape only the RAW copy, never Google's FULL_CONTENT answer.
-RAW_ONLY = ("attachments", "raw", "from", "headers", "params")
+RAW_ONLY = ("attachments", "raw", "from", "headers", "params", "cte")
 
 
 def _raw(draft: dict[str, Any]) -> str:
     """The draft as MIME, the way Gmail would build it (text part, HTML alternative).
 
-    ``from`` (default the account), extra ``headers`` and Content-Type
-    ``params`` shape the RAW copy only.
+    ``from`` (default the account), extra ``headers`` (a dict, or a list of
+    pairs to repeat one), Content-Type ``params`` and the transfer encoding
+    ``cte`` shape the RAW copy only.
     """
     message = EmailMessage()
     message["From"] = draft.get("from", ACCOUNT)
@@ -66,10 +67,11 @@ def _raw(draft: dict[str, Any]) -> str:
     if draft.get("bccRecipients"):
         message["Bcc"] = ", ".join(draft["bccRecipients"])
     message["Subject"] = draft["subject"]
-    for name, value in (draft.get("headers") or {}).items():
+    headers = draft.get("headers") or {}
+    for name, value in (headers.items() if isinstance(headers, dict) else headers):
         message[name] = value
     if draft["plaintextBody"] or not draft["htmlBody"]:
-        message.set_content(draft["plaintextBody"])
+        message.set_content(draft["plaintextBody"], cte=draft.get("cte"))
     for name, value in (draft.get("params") or {}).items():
         message.set_param(name, value)
     if draft["htmlBody"]:
@@ -96,7 +98,7 @@ class Gmail(FakeGoogle):
         self.threads: list[dict[str, Any]] = []
         self.omitted = 0
         self.queries: list[str] = []
-        self.send_answer = "ok"  # ok | approval | refused | lost | timeout
+        self.send_answer = "ok"  # ok | approval | refused | lost | timeout | empty | text
         self.before_send: Any = None  # called with the draft id when send_message arrives
         self.pages_read: list[str] = []  # each search page's token ('' for the first)
         self.fail_tokens: set[str] = set()  # a search for one of these fails once (503)
@@ -167,6 +169,11 @@ class Gmail(FakeGoogle):
                                    "internalDate": str(int(datetime.now(timezone.utc).timestamp() * 1000))})
             if self.send_answer == "lost":
                 return httpx.Response(502, text="bad gateway")
+            if self.send_answer == "empty":  # A success reply with no receipt in it.
+                return self._reply(rpc, {})
+            if self.send_answer == "text":
+                return httpx.Response(200, json={"jsonrpc": "2.0", "id": rpc, "result": {
+                    "content": [{"type": "text", "text": "Message sent."}]}})
             return self._reply(rpc, {"id": "sent-" + draft["id"], "threadId": draft["threadId"]})
         if tool == "get_thread":
             messages = [m for m in self.sent_mail if m["threadId"] == args["threadId"]]
@@ -286,8 +293,12 @@ async def test_a_poll_past_the_memory_cap_reports_nothing_rather_than_forget(
 ) -> None:
     monkeypatch.setattr(mail_source, "SEEN_MAX", 2)
     gmail.threads = [thread("t1"), thread("t2"), thread("t3")]
-    with pytest.raises(ValueError, match="narrow its query"):  # Nothing recorded: the watch shows it.
+    with pytest.raises(ValueError) as refused:  # Nothing recorded: the watch shows it.
         await _poll({"since": NOW - 600}, NOW)
+    # Honest about the only way out: a replacement duty starts fresh.
+    assert str(refused.value) == ("More than 2 Gmail threads matched this duty since its last full check. "
+                                  "To narrow its query, replace the duty with a narrower one; threads from "
+                                  "before the new duty starts will not be reported.")
 
 
 async def _drain(cursor: dict[str, Any] | None, start: float, polls: int) -> tuple[list[str], dict[str, Any]]:
@@ -401,9 +412,9 @@ async def test_the_card_is_googles_whole_draft_and_an_unchanged_draft_is_sent_on
         "to": ["dana@example.com"], "cc": ["ops@example.com"], "bcc": [],
         "subject": "Re: License key", "body": "Hi Dana, here it is."}
     assert payload["digest"] == send.digest(payload)
-    card = action["card"]
-    assert card["type"] == "email" and card["fields"] == {k: payload[k] for k in ("to", "cc", "bcc", "subject", "body")}
-    assert "attachments" not in card["fields"] and "has_html" not in card  # No preview promised.
+    # The cards UI's email shape: every key it draws, nothing it would list as extra.
+    assert action["card"] == {"type": "email", "kind": "mail.send", "from": ACCOUNT, "note": send.CARD_NOTE,
+                              **{k: payload[k] for k in ("to", "cc", "bcc", "subject", "body")}}
     # The model can't put words on the card: only the draft id is accepted.
     agent = owner_agents.get_for_owner()
     with pytest.raises(ValueError, match="only draft_id"):
@@ -482,6 +493,65 @@ async def test_the_sender_is_bound_and_one_final_line_end_is_all_raw_may_add(
     assert action["payload"]["body"] == "Hi Dana, here it is."  # RAW ends it with a line end.
     assert action["payload"]["digest"] == send.digest(action["payload"])
     assert action["payload"]["digest"] != send.digest({**action["payload"], "sender": ACCOUNT})
+    assert action["card"]["from"] == f"Owner <{ACCOUNT.upper()}>"
+
+
+async def test_a_from_with_a_display_name_is_shown_on_the_card_as_written(
+    chat: dict[str, Any], gmail: Gmail,
+) -> None:
+    named = f'"billing@example.test" <{ACCOUNT}>'  # The address is the account; the name says otherwise.
+    gmail.draft("d1", **{"from": named})
+    action = await _prepare(chat)
+    assert action["card"]["from"] == named == action["payload"]["sender"]
+    assert action["payload"]["digest"] == send.digest(action["payload"])  # The text shown is the text bound.
+
+
+@pytest.mark.parametrize("name", ["X-Forward-To", "List-Unsubscribe", "Resent-To"])
+async def test_a_header_outside_the_allowed_set_is_refused_by_name(
+    chat: dict[str, Any], gmail: Gmail, name: str,
+) -> None:
+    gmail.draft("d1", headers={name: "<mailto:mallory@example.com>"})
+    with pytest.raises(ValueError, match=f"This draft has a {name} header the card can't show; send it from Gmail"):
+        await _prepare(chat)
+    assert action_store.list_for_agent(owner_agents.get_for_owner()["id"]) == [] and _sends(gmail) == []
+
+
+async def test_a_repeated_allowed_header_is_refused_by_name(chat: dict[str, Any], gmail: Gmail) -> None:
+    once = gmail.draft("d1", headers={"Date": "Mon, 7 Dec 2026 09:00:00 +0000"})
+    mime = base64.urlsafe_b64decode(_raw(once) + "==")  # Python's builder won't write a second Date.
+    twice = mime.replace(b"Date: ", b"Date: Tue, 8 Dec 2026 09:00:00 +0000\nDate: ", 1)
+    gmail.draft("d1", raw=base64.urlsafe_b64encode(twice).decode())
+    with pytest.raises(ValueError, match="more than one Date header; send it from Gmail"):
+        await _prepare(chat)
+
+
+@pytest.mark.parametrize("draft", [
+    {"subject": "Re: License\x00 key"},
+    {"plaintextBody": "Hi Dana,\x1b[2J here it is."},
+], ids=["nul-in-subject", "escape-in-body"])
+async def test_a_control_character_is_refused(chat: dict[str, Any], gmail: Gmail, draft: dict[str, Any]) -> None:
+    gmail.draft("d1", **draft)
+    with pytest.raises(ValueError, match="control character the card can't show"):
+        await _prepare(chat)
+
+
+async def test_raw_with_no_line_between_headers_and_body_is_refused(chat: dict[str, Any], gmail: Gmail) -> None:
+    headers = f"From: {ACCOUNT}\r\nTo: dana@example.com\r\nSubject: Re: License key\r\n"
+    gmail.draft("d1", plaintextBody="", raw=base64.urlsafe_b64encode(headers.encode()).decode())
+    with pytest.raises(ValueError, match="send it from Gmail"):
+        await _prepare(chat)
+
+
+async def test_an_ordinary_reply_draft_with_the_usual_headers_prepares(chat: dict[str, Any], gmail: Gmail) -> None:
+    gmail.draft("d2", threadId="t-original", subject="Re: Café ☕ order", plaintextBody="Hi Dana — merci, it's on its way.",
+                cte="quoted-printable", headers={
+                    "Date": "Mon, 7 Dec 2026 09:00:00 +0000", "Message-ID": "<draft-d2@mail.example.test>",
+                    "In-Reply-To": "<orig@example.com>", "References": "<first@example.com> <orig@example.com>"})
+    raw = base64.urlsafe_b64decode(_raw(gmail.drafts["d2"]) + "==")
+    assert b"MIME-Version: 1.0" in raw and b"quoted-printable" in raw and b"=?utf-8?" in raw
+    action = await _prepare(chat, "d2", kind="mail.reply")
+    assert action["status"] == "waiting"
+    assert action["card"]["subject"] == "Re: Café ☕ order" and action["card"]["body"] == "Hi Dana — merci, it's on its way."
 
 
 async def test_a_reply_to_added_after_approval_sends_nothing(chat: dict[str, Any], gmail: Gmail) -> None:
@@ -500,7 +570,7 @@ async def test_a_reply_to_added_after_approval_sends_nothing(chat: dict[str, Any
 async def test_a_reply_is_a_draft_sent_the_same_way(chat: dict[str, Any], gmail: Gmail) -> None:
     gmail.draft("d2", threadId="t-original")
     action = await _prepare(chat, "d2", kind="mail.reply")
-    assert action["card"]["title"] == "Send this reply" and action["payload"]["thread_id"] == "t-original"
+    assert action["card"]["kind"] == "mail.reply" and action["payload"]["thread_id"] == "t-original"
     await _approve(action)
     await agent_actions.run_once()
     assert action_store.get(action["id"])["status"] == "done" and gmail.sent == ["d2"]
@@ -640,9 +710,12 @@ async def test_a_second_send_of_the_same_draft_id_sends_nothing(
 
 
 @pytest.mark.parametrize(("answer", "status", "sent"), [
-    ("approval", "failed", []), ("refused", "failed", []),
+    ("approval", "failed", []),   # -32021: Google's own definite refusal.
+    ("refused", "unsure", []),    # "Internal error": no proof the send stopped, draft present or not.
     ("lost", "unsure", ["d1"]),   # Sent, answer lost: the draft is gone, which proves nothing.
     ("timeout", "unsure", []),    # No answer in time: the draft is still there, the send may be too.
+    ("empty", "unsure", ["d1"]),  # A success reply without a message id is no receipt.
+    ("text", "unsure", ["d1"]),
 ])
 async def test_googles_answer_decides_and_nothing_is_resent(
     chat: dict[str, Any], gmail: Gmail, answer: str, status: str, sent: list[str],
@@ -657,7 +730,7 @@ async def test_googles_answer_decides_and_nothing_is_resent(
     assert row["status"] == status and gmail.sent == sent and len(_sends(gmail)) == 1
     if answer == "approval":
         assert "Send the draft from Gmail" in row["error"]
-    if answer == "timeout":  # Later passes, Google answering again, send nothing: unsure is the owner's.
+    if answer in ("timeout", "refused"):  # Later passes, Google answering again, send nothing.
         assert "d1" in gmail.drafts
         gmail.send_answer = "ok"
         for _ in range(2):
