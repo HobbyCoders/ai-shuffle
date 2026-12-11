@@ -285,7 +285,7 @@ def _waiting_rows(agent: dict[str, Any], titles: dict[str, str], tz: tzinfo,
     Phase 2 adds approval cards here. Returns the rows read (at most 20 of
     each kind) and the total count, which ``owner_agent.waiting_count`` gives.
     """
-    from app.core.owner_agent import waiting_count
+    from app.core.owner_agent import posts_waiting_count
     from app.db import agent_posts as posts
 
     rows = []
@@ -296,7 +296,7 @@ def _waiting_rows(agent: dict[str, Any], titles: dict[str, str], tz: tzinfo,
             origin = f" from {quoted(source, 50)}" if source else ""
             rows.append(f"- {label} ({_when(post.get('created_at'), tz, today) or 'earlier'}){origin}: "
                         f"{quoted(post.get('text'), 90)}")
-    return rows, waiting_count(agent)
+    return rows, posts_waiting_count(agent)
 
 
 def render(agent: dict[str, Any], now: datetime | None = None) -> str:

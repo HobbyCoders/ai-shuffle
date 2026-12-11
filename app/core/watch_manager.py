@@ -189,10 +189,11 @@ class WatchManager:
 
         Does nothing until the owner has created the agent.
         """
-        from app.core import agent_poster, owner_agent
+        from app.core import agent_actions, agent_poster, owner_agent
 
         self._start_settle()
         await agent_poster.run_once()
+        await agent_actions.run_once()
         await run_sync(owner_agent.publish)
 
     def _start_settle(self) -> None:

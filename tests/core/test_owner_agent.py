@@ -155,8 +155,10 @@ async def test_display_copy_is_published_as_a_shared_device_setting(
         "id": agent["id"], "name": "Agent",
         "conversation_session_id": agent["conversation_session_id"],
         "home_device_id": agent["home_device_id"], "created_at": agent["created_at"],
-        "status": "idle", "waiting_count": 1,
+        # Actions waiting for the owner (phase 2); a queued post is not one.
+        "status": "idle", "waiting_count": 0,
     }]
+    assert owner_agent.posts_waiting_count(agent) == 1
     assert agent["created_at"]
     assert owner_agent.cached_entries() == [dict(published[0], placement_device_id="dev_home")]
 
@@ -427,7 +429,8 @@ async def test_quiet_hours_hold_posts_and_release_them_afterwards(
     assert await agent_poster.run_once() == 0
     assert {agent_posts.get(p)["status"] for p in (first, second)} == {"held"}
     assert (await owner_agent.read())["status"] == "quiet"
-    assert (await owner_agent.read())["waiting_count"] == 2
+    assert owner_agent.posts_waiting_count(agent) == 2
+    assert (await owner_agent.read())["waiting_count"] == 0  # Held posts are not counted.
     assert not _events(sid)
     # Still quiet: the next pass keeps them held.
     assert await agent_poster.run_once() == 0

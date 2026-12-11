@@ -393,6 +393,7 @@ def assign_chat_code(interaction_id: str, chat: str) -> Optional[str]:
 
     None when the request is no longer pending, or every code is in use.
     """
+    from app.db import agent_actions
     from app.db.connectors import ANSWER_CLAIM_TTL_SECONDS
 
     now = int(time.time())
@@ -408,7 +409,8 @@ def assign_chat_code(interaction_id: str, chat: str) -> Optional[str]:
         row = cursor.fetchone()
         if row is None:
             return None
-        open_codes = _open_chat_codes(cursor, chat)
+        # The agent's pending actions take "send 4821" replies in the same chats.
+        open_codes = set(_open_chat_codes(cursor, chat)) | agent_actions.codes_in_use(cursor)
         used = _used_chat_codes(cursor, used_key, now)
         free = [f"{n:04d}" for n in range(10000) if f"{n:04d}" not in open_codes and f"{n:04d}" not in used]
         if not free:
