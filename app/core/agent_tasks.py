@@ -550,7 +550,10 @@ def set_next_check(task_id: str, minutes: int | float, *, conn: Any = None) -> d
     when the task is not open or has no live duty.
 
     ``conn``: the caller's transaction, neither committed nor rolled back here.
-    Locks the task's row, then its duty's watch row (``end``'s order)."""
+    Locks the agent's row first, then the task's, then its duty's watch row
+    (``app.db.agent_tasks``' one lock order). ``conn`` precondition: the caller
+    holds no task, duty or watch row lock of this agent unless it took the
+    agent's row lock first (documented, not detected)."""
     from contextlib import nullcontext
 
     from app.core.watch_values import now
@@ -565,6 +568,7 @@ def set_next_check(task_id: str, minutes: int | float, *, conn: Any = None) -> d
         minutes = 0.0
     minutes = float(min(max(minutes, 0), EVERY_MAX_MINUTES))  # Exact for any int, and inf.
     with nullcontext(conn) if conn is not None else get_db() as conn:
+        store.lock_agent_of(conn, task_id)  # First: a change holds it, then the watch, then the task.
         task = store.lock(conn, task_id)
         if not task or task["status"] != store.OPEN:
             return None
@@ -589,8 +593,10 @@ def record_report(
 
     ``conn``: the caller's transaction (with the receipt that dedupes a report
     delivered twice): the report and the next run are written on it, neither
-    committed nor rolled back here. Locks the task's row, then its duty's
-    watch row; see ``store.record_report`` for what a caller may hold."""
+    committed nor rolled back here. Locks the agent's row first, then the
+    task's, then its duty's watch row (``app.db.agent_tasks``' one lock
+    order). ``conn`` precondition: the caller holds no task, duty or watch row
+    lock of this agent unless it took the agent's row lock first."""
     from contextlib import nullcontext
 
     from app.db.base import get_db

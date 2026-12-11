@@ -1,0 +1,159 @@
+"""Agent tasks on disposable PostgreSQL: a change racing the run side (#2261 T1).
+
+The unit suite runs on pg_shim, where ``FOR UPDATE`` never blocks, so a lock
+order cycle cannot show there. Here two real transactions overlap: an owner's
+confirmed change (``watches.replace`` and the task's ``link``) holds the agent
+and the old duty's watch row when a report or a reschedule for the same task
+arrives. Both take the agent's row first, so one waits for the other; with the
+agent lock left out PostgreSQL aborts one with a deadlock.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+from uuid import uuid4
+
+import pytest
+from pytest import MonkeyPatch
+
+from tests.db.postgres_harness import pg_schema as pg_schema
+from tests.db.postgres_harness import requires_real_pg
+
+pytestmark = requires_real_pg
+
+TERMS = {"title": "Research standing desks", "goal": "Compare five desks under $600",
+         "steps": ["Find candidates", "Compare"], "projects": [], "max_handoffs": 0,
+         "handoff_budget_usd": 0.0}
+
+
+def _row(identity: str, agent_id: str) -> dict[str, Any]:
+    return {"owner": "admin", "creating_session_id": None, "worker_id": identity, "agent_id": agent_id,
+            "description": TERMS["title"], "source": {"kind": "schedule", "interval_seconds": 3600},
+            "filter": {}, "action": "work", "permissions": {"tools": [], "read_only": True},
+            "daily_budget_usd": 1.0}
+
+
+def _duty(agent_id: str) -> dict[str, Any]:
+    return {"agent_id": agent_id, "instruction": TERMS["goal"], "model": "haiku", "per_run_cap_usd": 0.5}
+
+
+def _task(monkeypatch: MonkeyPatch) -> tuple[str, str, dict[str, Any]]:
+    """A live agent with one open task scheduled by one active duty: the
+    task's id, its duty's watch id and the row a change replaces it with."""
+    from app.core.config import settings
+    from app.db import agent_duties, watches
+    from app.db import agent_tasks as store
+    from app.db.base import get_db
+    from tests.db.test_assistant_postgres import live_agent
+
+    identity = "tasks-pg-" + uuid4().hex
+    monkeypatch.setattr(settings, "instance_id", identity)
+    agent_id = live_agent(identity)
+    row = _row(identity, agent_id)
+    task_id = "task-" + uuid4().hex
+    with get_db() as conn:
+        wid = watches.create(**row, cursor={}, conn=conn)
+        agent_duties.create(conn, wid, _duty(agent_id))
+        store.insert(conn, task_id, agent_id, TERMS)
+        store.link_duty(conn, task_id, wid)
+    return task_id, wid, row
+
+
+def _waiting_on_a_lock() -> bool:
+    """Whether another backend of this database is blocked on a row lock."""
+    from app.db.base import get_db
+
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT COUNT(*) AS n FROM pg_stat_activity WHERE datname=current_database()"
+                  " AND wait_event_type='Lock' AND pid <> pg_backend_pid()")
+        return int(c.fetchone()["n"]) > 0
+
+
+def _change_racing(task_id: str, wid: str, row: dict[str, Any], other: Callable[[], Any]) -> tuple[Any, Any]:
+    """Approve a change to the task while ``other`` runs against it.
+
+    The change holds the agent and the old watch row when ``other`` starts; it
+    goes on to lock the task's row only once ``other`` is blocked on a lock,
+    so the two transactions truly overlap. Each result, or what it raised."""
+    from app.core import agent_tasks
+    from app.db import agent_tasks as store
+    from app.db import watches
+
+    old = store.get(task_id)
+    agent_id = old["agent_id"]
+    card = agent_tasks._Card(task_id, agent_id, dict(TERMS, steps=["Compare"]), old=old)
+    holding = threading.Event()
+
+    def link(conn: Any, watch_id: str) -> None:
+        holding.set()  # The agent and the old watch are locked; the task is not yet.
+        deadline = time.monotonic() + 10
+        while not _waiting_on_a_lock():
+            assert time.monotonic() < deadline, "the other transaction never reached a lock"
+            time.sleep(0.02)
+        card.link(conn, watch_id)
+
+    def change() -> str:
+        return watches.replace(wid, watch_id="watch-" + uuid4().hex, duty=_duty(agent_id), link=link,
+                               task_id=task_id, **row, cursor={})
+
+    def later() -> Any:
+        assert holding.wait(10)
+        return other()
+
+    def guarded(call: Callable[[], Any]) -> Any:
+        try:
+            return call()
+        except Exception as exc:  # noqa: BLE001 - a deadlock victim is part of the result
+            return exc
+
+    with ThreadPoolExecutor(2) as pool:
+        changed, reported = pool.map(guarded, (change, later))
+    return changed, reported
+
+
+def _settled(task_id: str, changed: Any) -> dict[str, Any]:
+    """The change committed: the old duty stopped, the new one scheduling the task."""
+    from app.db import agent_duties, watches
+    from app.db import agent_tasks as store
+
+    assert isinstance(changed, str), changed
+    assert agent_duties.get(changed)["task_id"] == task_id
+    assert watches.get(changed)["status"] == "active"
+    task = store.get(task_id)
+    assert task["steps"] == ["Compare"]
+    return task
+
+
+def test_a_change_and_a_concurrent_report_both_commit(monkeypatch: MonkeyPatch) -> None:
+    from app.core import agent_tasks
+    from app.db import watches
+
+    task_id, wid, row = _task(monkeypatch)
+    changed, reported = _change_racing(
+        task_id, wid, row, lambda: agent_tasks.record_report(task_id, "Shortlist ready", cost_usd=0.25))
+    assert not isinstance(reported, Exception), reported
+    task = _settled(task_id, changed)
+    assert watches.get(wid)["status"] == "stopped"
+    # The report waited for the change, then wrote on top of it.
+    assert task["handoff_cost_usd"] == pytest.approx(0.25)
+    assert "Shortlist ready" in task["progress"]
+    assert watches.get(changed)["cursor"].get("next_at")
+
+
+def test_a_change_and_a_concurrent_reschedule_both_commit(monkeypatch: MonkeyPatch) -> None:
+    from app.core import agent_tasks
+    from app.db import watches
+
+    task_id, wid, row = _task(monkeypatch)
+    changed, moved = _change_racing(task_id, wid, row, lambda: agent_tasks.set_next_check(task_id, 120))
+    assert not isinstance(moved, Exception), moved
+    _settled(task_id, changed)
+    # Rescheduled the duty that stands after the change, not the stopped one.
+    assert moved is not None
+    assert watches.at(watches.get(changed)["cursor"]["next_at"]) == moved
+    assert "next_at" not in (watches.get(wid)["cursor"] or {})

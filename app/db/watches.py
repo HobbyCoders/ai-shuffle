@@ -182,18 +182,28 @@ def create(
 REPLACE_GONE = "The watch to replace does not exist or is already stopped"
 TASK_DUTY = ("That duty runs one of the agent's tasks: change it with AgentTask in the agent's"
              " conversation, not by replacing the watch")
+TASK_OWN_DUTY = "A task's change replaces only that task's own duty"
+
+
+def task_mismatch(old_task_id: str | None, task_id: str | None) -> str | None:
+    """Why a replace must not stop a duty of ``old_task_id`` for ``task_id``
+    (the task being changed, None for a plain watch), or None when it may."""
+    if (old_task_id or None) == (task_id or None):
+        return None
+    return TASK_DUTY if old_task_id and not task_id else TASK_OWN_DUTY
 
 
 def replace(
     old_id: str, *, watch_id: str, duty: dict[str, Any] | None = None,
-    link: Any = None, **row: Any,
+    link: Any = None, task_id: str | None = None, **row: Any,
 ) -> str:
     """Stop ``old_id`` and create its successor ``watch_id`` in one transaction.
 
     The successor id is fixed per owner approval, so a retried call is a no-op,
     and a second approval to replace the same watch finds it already stopped.
     ``link(conn, watch_id)`` (a task's, ``app.core.agent_tasks``) runs last, in
-    the same transaction.
+    the same transaction. ``task_id``: the task being changed (None for a plain
+    watch); the old duty must belong to exactly that task (:func:`task_mismatch`).
     """
     before = get(old_id)
     with get_db() as conn:
@@ -223,11 +233,11 @@ def replace(
             if c.fetchone():
                 return watch_id
             raise ValueError(REPLACE_GONE)
-        if link is None:
-            # A task's duty changes only through its own card (AgentTask change).
-            c.execute("SELECT task_id FROM agent_duties WHERE watch_id=%s", (old_id,))
-            if (row_to_dict(c.fetchone()) or {}).get("task_id"):
-                raise ValueError(TASK_DUTY)
+        # A task's duty changes only through its own task's card (AgentTask change).
+        c.execute("SELECT task_id FROM agent_duties WHERE watch_id=%s", (old_id,))
+        refused = task_mismatch((row_to_dict(c.fetchone()) or {}).get("task_id"), task_id)
+        if refused:
+            raise ValueError(refused)
         c.execute(
             "UPDATE watches SET status='stopped',reason='Replaced',revision=revision+1,"
             "updated_at=NOW() WHERE id=%s",

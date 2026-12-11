@@ -346,6 +346,35 @@ async def test_a_plain_watch_card_cannot_replace_a_tasks_duty(
     assert watch["id"] == task["watch_id"] and agent_duties.get(watch["id"])["task_id"] == task["task_id"]
 
 
+async def test_one_tasks_change_cannot_replace_another_tasks_duty(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, monkeypatch: MonkeyPatch,
+) -> None:
+    """A change carries the id of the task it changes; the old duty must be
+    that task's, before the card and again in the store under the lock."""
+    first = await create(chat)
+    second = await create(chat, title="Plan the garden")
+    row = store.get(second["task_id"])
+    terms = agent_tasks.clean({}, agent(), agent_tasks._terms_of(row, *store.duties_for([row["id"]])[row["id"]]))
+    card = agent_tasks._Card(row["id"], agent()["id"], dict(terms, every_minutes=60), old=row)
+    data = dict(agent_tasks.watch_data(card.terms), replace_watch_id=first["watch_id"])
+    with pytest.raises(ValueError, match="only that task's own duty"):
+        await watches.create_from_conversation(chat["id"], data, task=card)
+    assert allow.await_count == 2  # The two creates; the refusal asked nothing.
+    # A listing that names the wrong task still meets the store's own check.
+    real = watches._replaceable
+
+    async def misread(session_id: str, watch_id: str) -> dict[str, Any]:
+        found = await real(session_id, watch_id)
+        return dict(found, duty=dict(found["duty"], task_id=row["id"]))
+
+    monkeypatch.setattr(watches, "_replaceable", misread)
+    with pytest.raises(ValueError, match="only that task's own duty"):
+        await watches.create_from_conversation(chat["id"], data, task=card)
+    assert allow.await_count == 3  # Past the card: refused in the store's transaction.
+    assert {w["id"] for w in live_watches()} == {first["watch_id"], second["watch_id"]}
+    assert store.get(first["task_id"])["title"] == TASK["title"]
+
+
 async def test_a_handoff_is_claimed_only_while_the_agent_is_live_and_the_duty_active(
     owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock,
 ) -> None:
@@ -722,3 +751,16 @@ async def test_an_existing_database_gains_the_table_on_upgrade(owner: dict[str, 
     database.init_database()
     assert count("agent_tasks") == 0
     assert database.get_system_setting(database.MIGRATIONS_FINGERPRINT_KEY) == database.migrations_fingerprint()
+
+
+async def test_an_edit_to_the_tasks_schema_reruns_the_migration_pass(
+    tmp_path: Any, monkeypatch: MonkeyPatch,
+) -> None:
+    """``init_database`` skips the pass on a matching fingerprint, so the module must be in it."""
+    from pathlib import Path
+
+    before = database.migrations_fingerprint()
+    edited = tmp_path / "agent_tasks.py"
+    edited.write_bytes(Path(store.__file__).read_bytes() + b"\n# a new column\n")
+    monkeypatch.setattr(store, "__file__", str(edited))
+    assert database.migrations_fingerprint() not in ("", before)
