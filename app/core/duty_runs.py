@@ -280,9 +280,14 @@ def model_unavailable(watch: dict[str, Any], duty: dict[str, Any]) -> bool:
 
     The rule a new duty's model passes (``agent_settings.model_problem``): a
     row an earlier build wrote, or a model since disabled for pickers, retired
-    or dropped by its provider, fails it. Then the agent's conversation is told
-    once per duty and model value (the post id carries both), however many
-    ticks or scheduled runs find it, and the caller starts nothing.
+    or dropped by its provider, fails it. Then the agent's conversation is
+    told once per duty and model value (the post id carries both), however
+    many ticks or scheduled runs find it, and the caller starts nothing.
+
+    A model the install cannot check right now (its list is not loaded)
+    passes: the run goes ahead, a model really gone is reported from the
+    provider's answer (:func:`_turn_reason`), and no false notice spends the
+    duty's one post.
     """
     from app.core import agent_poster
     from app.core.agent_settings import model_problem
@@ -465,12 +470,19 @@ def _plain(exc: Exception) -> str:
     return (text[:1].lower() + text[1:]) if text else "it could not start"
 
 
-#: A provider's "no such model" answer: Anthropic's "There's an issue with the
-#: selected model (...). It may not exist or you may not have access to it",
-#: an OpenAI-style ``model_not_found``, or a 404 that names the model.
+#: A provider's "no such model" answer, matched one message (line) at a time:
+#: Anthropic's "There's an issue with the selected model (...). It may not
+#: exist ..." (through the Claude CLI), the Anthropic API's ``not_found_error``
+#: whose message names the model, an OpenAI-style ``model_not_found``, and
+#: "the model <id> does not exist" / "model '<id>' not found". Not a bare
+#: "selected model" ("... does not support images", a rate limit) or a 404 on
+#: its own.
 _MODEL_MISSING = re.compile(
-    r"selected model|model_not_found|\bmodel\b[^.\n]{0,120}\b(?:not found|(?:may|does) not exist"
-    r"|is not available)|\b(?:404|not found)\b[^.\n]{0,120}\bmodel\b",
+    r"issue with the selected model"
+    r"|model_not_found"
+    r"|not_found_error[^\w\n][^\n]{0,60}\bmodel\b"
+    r"|\bmodel\b(?:[^\w\n]{1,3}[\w.:/@\[\]-]{1,100})?[^\w\n]{1,3}(?:was |is )?"
+    r"(?:not found|does not exist|may not exist)",
     re.IGNORECASE,
 )
 
@@ -489,7 +501,13 @@ def _model_missing(turn: dict[str, Any]) -> bool:
     errors = terminal.get("errors")
     parts = [turn.get("error"), terminal.get("message"),
              *(errors if isinstance(errors, list) else [errors])]
-    return bool(_MODEL_MISSING.search(" ".join(str(p) for p in parts if p)))
+    return says_model_missing(*parts)
+
+
+def says_model_missing(*messages: Any) -> bool:
+    """Whether any one of a failed run's messages says its model does not exist."""
+    # One message per line, so words from two messages never make one match.
+    return bool(_MODEL_MISSING.search("\n".join(str(m) for m in messages if m)))
 
 
 def _turn_reason(turn: dict[str, Any] | None, model: str | None = None) -> str:

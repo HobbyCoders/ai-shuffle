@@ -330,6 +330,18 @@ def virtual_row(include_token: bool = False) -> Optional[Dict[str, Any]]:
     return row
 
 
+def models_unread() -> bool:
+    """Whether the active key's model list is still the built-in one: no
+    curation and no catalog read for it (a failed or skipped
+    :func:`refresh_models_once`), or the key cannot be read. Then a model the
+    row does not list may still be one the key offers. Blocking."""
+    try:
+        key = _active_key()
+        return bool(key) and curated_models(key) is None and _cached_models(key) is None
+    except Exception:  # noqa: BLE001 — an unreadable key or cache is not knowledge
+        return True
+
+
 def refresh_models_once() -> bool:
     """Read the active key's catalog when the saved list belongs to another key.
 

@@ -21,6 +21,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+import threading
 import uuid
 from datetime import datetime
 from typing import Any
@@ -104,6 +105,63 @@ def offered_hint() -> str:
     return f"Use {native}, or 'prov:<providerId>:<modelId>' for a provider's model."
 
 
+class ModelUnchecked(ValueError):
+    """A model refused only because the list that would offer it is not
+    loaded right now (:func:`clean_model`); it may well be offered."""
+
+
+#: How long a check waits for the Claude Code sign-in probe that loads the
+#: subscription model list (the probe itself may take up to 15 s).
+LIST_WAIT_SECONDS = 5.0
+
+
+def _probe_sign_in() -> None:
+    from app.core import claude_cli_status
+
+    try:
+        claude_cli_status.get_status()
+    except Exception:  # noqa: BLE001 — an unreadable sign-in leaves the list unknown
+        logger.warning("Could not read the Claude Code sign-in", exc_info=True)
+
+
+def _subscription_list_missing(selection: str) -> bool:
+    """Whether bare ``selection`` may be a version the subscription CLI lists
+    but its list is not loaded, even after waiting briefly for the sign-in
+    probe that loads it. Blocking.
+
+    The list (``claude_cli_models.catalog``) is used only while the sign-in it
+    was captured under is known; after ``claude_cli_status.invalidate()`` (a
+    401, a saved-login switch) or before the first probe it reads as None.
+    An alias, an id outside subscription mode, and an id the owner turned off
+    for pickers are known whatever the list holds.
+    """
+    from app.core import claude_cli_models, claude_cli_status, model_registry
+
+    if not model_registry.keeps_own_id(selection) or selection in model_registry.model_values():
+        return False
+    if selection in claude_cli_models.disabled_models():
+        return False
+    if claude_cli_models.catalog() is not None:
+        return False
+    if claude_cli_status.peek() is None:
+        probe = threading.Thread(target=_probe_sign_in, name="model-list-probe", daemon=True)
+        probe.start()
+        probe.join(LIST_WAIT_SECONDS)  # A slow probe finishes alone and caches its result.
+    return claude_cli_models.catalog() is None
+
+
+def _provider_list_missing(selection: str) -> bool:
+    """Whether provider pick ``selection`` names the built-in Claude API row
+    while its key's own model list has not been read (the read failed or was
+    skipped), so the row's built-in list cannot say the model is not offered."""
+    from app.core import claude_api_provider
+    from app.core.query_options import decode_provider_model
+
+    decoded = decode_provider_model(selection)
+    return bool(decoded) and claude_api_provider.is_claude_api_id(decoded[0]) \
+        and claude_api_provider.models_unread()
+
+
 def clean_model(field: str, model: Any, provider_id: Any) -> str | None:
     """A model the owner's providers offer now, or None to clear it.
 
@@ -112,7 +170,8 @@ def clean_model(field: str, model: Any, provider_id: Any) -> str | None:
     before a saved duty runs). A provider's model must be one that enabled
     provider lists; a bare id must be one the model picker offers
     (:func:`offered_natively`): ``claude-`` and a made-up suffix is not a model.
-    A refusal ends with :func:`offered_hint`.
+    A refusal ends with :func:`offered_hint`. When the list that would decide
+    is not loaded, the refusal is a :class:`ModelUnchecked` that says so.
     """
     from app.core.automation_service import normalize_model_choice
 
@@ -128,11 +187,21 @@ def clean_model(field: str, model: Any, provider_id: Any) -> str | None:
         selection, provider = normalize_model_choice(model, provider_id or None)
     except ValueError as exc:
         if provider_id or model.startswith("prov:"):
+            picked = f"prov:{provider_id}:{model}" if provider_id else model
+            if _provider_list_missing(picked):
+                raise ModelUnchecked(
+                    f"{field}: '{model}' cannot be checked right now: the Claude API model list"
+                    f" could not be read. {offered_hint()}") from None
             raise ValueError(f"{field}: {str(exc).rstrip('.')}. {offered_hint()}") from None
         selection, provider = model, None  # A bare id that is not a Claude model.
     if provider is None and not offered_natively(selection):
-        raise ValueError(f"{field}: '{selection}' is not a model this install offers. "
-                         + offered_hint())
+        missing = _subscription_list_missing(selection)
+        if missing:
+            raise ModelUnchecked(f"{field}: '{selection}' cannot be checked right now: the Claude"
+                                 f" model list is not loaded. {offered_hint()}")
+        if not offered_natively(selection):  # The list may have loaded just now.
+            raise ValueError(f"{field}: '{selection}' is not a model this install offers. "
+                             + offered_hint())
     return selection
 
 
@@ -140,10 +209,18 @@ def model_problem(selection: str) -> str | None:
     """Why a saved model choice is not one this install offers now, or None.
 
     :func:`clean_model`'s rule, for a value stored by an earlier build or
-    since retired, disabled for pickers or dropped by its provider. Blocking.
+    since retired, disabled for pickers or dropped by its provider. Only what
+    the install positively knows: while the list that would decide is not
+    loaded (:class:`ModelUnchecked`) the answer is None, and a model that is
+    really gone is reported from the provider's own answer to the run.
+    Blocking.
     """
+    if not selection:
+        return f"model: no model is saved. {offered_hint()}"
     try:
         clean_model("model", selection, None)
+    except ModelUnchecked:
+        return None
     except ValueError as exc:
         return str(exc)
     return None

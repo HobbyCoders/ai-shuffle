@@ -12,6 +12,8 @@ model does not exist reports that cause in plain words.
 
 from __future__ import annotations
 
+import threading
+import time
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -19,7 +21,16 @@ from unittest.mock import AsyncMock
 import pytest
 from pytest import MonkeyPatch
 
-from app.core import duty_runs, watches
+from app.core import (
+    agent_settings,
+    claude_api_models,
+    claude_auth_mode,
+    claude_cli_models,
+    claude_cli_status,
+    duty_runs,
+    watches,
+)
+from app.core import claude_api_provider as cap
 from app.core import watch_manager as manager
 from app.core.session_modes import work_session_id
 from app.db import agent_duties, database, turns
@@ -47,17 +58,44 @@ ALIASES = "haiku, sonnet, opus or fable"
 PROVIDER_FORM = "'prov:<providerId>:<modelId>'"
 
 
+EMAIL = "owner@example.invalid"
+SIGNED_IN = claude_cli_status.ClaudeCliStatus(installed=True, signed_in=True, email=EMAIL,
+                                              cli_version="2.1.325")
+
+
+def listing(*versions: str) -> dict[str, Any] | None:
+    """The Claude Code CLI's list as its ``initialize`` reply gives it."""
+    return claude_cli_models.parse_initialize({
+        "claude_code_version": "2.1.325", "account": {"email": EMAIL},
+        "models": [{"value": v, "displayName": v} for v in ("opus", "sonnet", "haiku", "fable",
+                                                             *versions)],
+    })
+
+
 @pytest.fixture
-def offered(monkeypatch: MonkeyPatch) -> set[str]:
+def listed(monkeypatch: MonkeyPatch) -> set[str]:
+    """A subscription sign-in whose captured Claude Code list offers the
+    aliases and two versions, read through the real cache and sign-in check
+    (``claude_cli_models.catalog``); a re-probe of the sign-in finds the same
+    account. Returns the ids the owner disabled for pickers (empty)."""
+    disabled: set[str] = set()
+    monkeypatch.setattr(claude_cli_models, "_snapshot", listing("claude-mythos-5-1", "claude-opus-4-6"))
+    monkeypatch.setattr(claude_cli_status, "_cached", SIGNED_IN)
+    monkeypatch.setattr(claude_cli_status, "_cached_at", time.monotonic())
+    monkeypatch.setattr(claude_cli_status, "probe", lambda resolver=None: SIGNED_IN)
+    monkeypatch.setattr(claude_cli_models, "disabled_models", lambda: sorted(disabled))
+    assert claude_cli_models.catalog() is not None
+    return disabled
+
+
+@pytest.fixture
+def offered(listed: set[str], monkeypatch: MonkeyPatch) -> set[str]:
     """What this install offers: the aliases, two versions a subscription CLI
     lists, minus any the owner disabled for pickers (the returned set), and
     one provider model (``prov:p1:gpt-6-luna``)."""
-    from app.core import claude_cli_models, model_registry, provider_agent
+    from app.core import provider_agent
 
-    disabled: set[str] = set()
-    monkeypatch.setattr(claude_cli_models, "versioned_entries",
-                        lambda: [{"value": "claude-mythos-5-1"}, {"value": "claude-opus-4-6"}])
-    monkeypatch.setattr(model_registry, "_disabled_subscription_models", lambda *a: set(disabled))
+    disabled = listed
     monkeypatch.setattr(provider_agent, "validate_provider_model",
                         lambda pid, mid, **kw: SimpleNamespace(
                             ok=(pid, mid) == ("p1", "gpt-6-luna"), reason=f"'{mid}' is not listed"))
@@ -233,6 +271,146 @@ async def test_an_event_admitted_before_its_model_went_away_is_freed_unrun(
     assert len(posts(agent_id())) == 1
 
 
+def test_an_empty_saved_model_is_a_problem() -> None:
+    problem = agent_settings.model_problem("")
+    assert problem is not None and ALIASES in problem
+
+
+# ---------------------------------------------------------------------------
+# A model the install cannot check right now runs: only a known absence skips
+# ---------------------------------------------------------------------------
+
+
+def _set_model(watch: dict[str, Any], model: str) -> None:
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE agent_duties SET model=%s WHERE watch_id=%s",
+                              (model, watch["id"]))
+
+
+async def _admits(watch: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+    """Fire ``watch`` once through the admission gate: (admitted, event row)."""
+    ev = pending_event(watch)
+    admitted = await duty_runs.admit(store.get(watch["id"]), event(ev["id"]))
+    row = event(ev["id"])
+    if admitted:  # Free the reservation, so the next fire is judged alone.
+        store.release_admission(ev["id"], "cancelled")
+    return admitted, row
+
+
+async def test_a_dropped_sign_in_is_read_again_before_a_listed_version_is_judged(
+    owner: dict[str, Any], chat: dict[str, Any], listed: set[str], allow: AsyncMock,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """A 401 or a saved-login switch drops the sign-in (``invalidate``), which
+    hides the list: it is read again, and the listed version runs."""
+    watch = await make_duty(chat, duty=dict(duty_data()["duty"], model="claude-opus-4-6"))
+    probes: list[int] = []
+    monkeypatch.setattr(claude_cli_status, "probe",
+                        lambda resolver=None: probes.append(1) or SIGNED_IN)
+    claude_cli_status.invalidate()
+    assert claude_cli_models.catalog() is None
+    admitted, row = await _admits(watch)
+    assert admitted and row["reserved_usd"] > 0
+    assert probes == [1] and posts(agent_id()) == []
+
+
+async def test_a_list_that_loads_after_the_fire_neither_skips_it_nor_posts(
+    owner: dict[str, Any], chat: dict[str, Any], listed: set[str], allow: AsyncMock,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """The 08:00 fire finds the list unloaded and the sign-in probe slow: the
+    run goes ahead (a model really gone is reported from the provider's
+    answer) and no notice is spent. Once the list loads a minute later, an id
+    it does not hold (the owner's ``claude-sonnet-4-5``) skips and posts."""
+    watch = await make_duty(chat, duty=dict(duty_data()["duty"], model="claude-mythos-5-1"))
+    gate = threading.Event()
+    monkeypatch.setattr(agent_settings, "LIST_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(claude_cli_status, "probe",
+                        lambda resolver=None: gate.wait(10) and SIGNED_IN)
+    claude_cli_status.invalidate()
+    try:
+        for model in ("claude-mythos-5-1", "claude-sonnet-4-5"):
+            _set_model(watch, model)
+            admitted, row = await _admits(watch)
+            assert admitted and row["reserved_usd"] > 0, model
+        assert posts(agent_id()) == []
+    finally:
+        gate.set()
+    for _ in range(100):  # The slow probe finishes on its own and caches the sign-in.
+        if claude_cli_models.catalog() is not None:
+            break
+        time.sleep(0.02)
+    admitted, row = await _admits(watch)
+    assert not admitted and row["status"] == "cancelled"
+    [post] = posts(agent_id())
+    assert '"claude-sonnet-4-5" is not available' in post["text"]
+    _set_model(watch, "claude-mythos-5-1")
+    assert (await _admits(watch))[0]
+
+
+async def test_an_id_the_owner_turned_off_is_refused_while_the_list_is_unknown(
+    owner: dict[str, Any], chat: dict[str, Any], listed: set[str], allow: AsyncMock,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """No list captured yet (a fresh install starting up): a version still
+    runs, but one the owner turned off for pickers is known not to be offered."""
+    watch = await make_duty(chat, duty=dict(duty_data()["duty"], model="claude-opus-4-6"))
+    monkeypatch.setattr(claude_cli_models, "_snapshot", None)
+    assert claude_cli_models.catalog() is None
+    assert (await _admits(watch))[0] and posts(agent_id()) == []
+    listed.add("claude-opus-4-6")
+    admitted, row = await _admits(watch)
+    assert not admitted and row["status"] == "cancelled" and row["reserved_usd"] in (None, 0)
+    [post] = posts(agent_id())
+    assert '"claude-opus-4-6" is not available' in post["text"]
+
+
+async def test_a_claude_api_model_runs_while_the_keys_list_cannot_be_read(
+    owner: dict[str, Any], chat: dict[str, Any], listed: set[str], allow: AsyncMock,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """The key's own catalog was never read and reading it fails: the row's
+    built-in list cannot say the model is gone, so the run goes ahead. Once
+    the key's catalog is read and does not list it, the fire skips and posts."""
+    monkeypatch.setattr(claude_auth_mode, "key_pin", lambda: None)
+    monkeypatch.setattr(claude_auth_mode, "stored_api_key", lambda: "sk-ant-test-key")
+    monkeypatch.setattr(cap, "_refresh_tried", {})
+    reads: list[str] = []
+
+    async def list_models(key: str, *, client: Any = None) -> list[dict[str, str]]:
+        reads.append(key)
+        raise claude_api_models.CatalogError("Could not read the model list from Anthropic.")
+
+    monkeypatch.setattr(claude_api_models, "list_models", list_models)
+    watch = await make_duty(chat)
+    _set_model(watch, "prov:claude-api:claude-new-only")
+    for _ in range(2):  # The failed read is not retried within its cooldown.
+        admitted, row = await _admits(watch)
+        assert admitted and row["reserved_usd"] > 0
+    assert reads == ["sk-ant-test-key"] and posts(agent_id()) == []
+    cap.remember_models("sk-ant-test-key", [{"id": "claude-other", "label": "Other"}])
+    admitted, row = await _admits(watch)
+    assert not admitted and row["status"] == "cancelled"
+    [post] = posts(agent_id())
+    assert '"prov:claude-api:claude-new-only" is not available' in post["text"]
+
+
+def test_creating_while_the_list_is_unknown_says_so(
+    owner: dict[str, Any], chat: dict[str, Any], listed: set[str], monkeypatch: MonkeyPatch,
+) -> None:
+    """Creation stays strict, but its refusal does not claim the model is not
+    offered: it says the list is not loaded, and names the aliases, which
+    always pass."""
+    monkeypatch.setattr(claude_cli_models, "_snapshot", None)
+    with pytest.raises(agent_settings.ModelUnchecked) as refused:
+        prepare_model(chat, "claude-mythos-5-1")
+    message = str(refused.value)
+    assert message.startswith("duty.model: 'claude-mythos-5-1' cannot be checked right now: the"
+                              " Claude model list is not loaded.")
+    assert ALIASES in message and "not a model this install offers" not in message
+    assert prepare_model(chat, "opus") == "opus"
+
+
 # ---------------------------------------------------------------------------
 # A run the provider refused: its model does not exist
 # ---------------------------------------------------------------------------
@@ -273,6 +451,47 @@ async def test_a_provider_model_not_found_is_said_in_plain_words(
     )
     current = store.get(watch["id"])
     assert current["failures"] == 1 and "could not find its model" in current["reason"]
+
+
+@pytest.mark.parametrize("messages", [
+    (NOT_FOUND,),
+    ('{"type":"error","error":{"type":"not_found_error","message":"model: claude-sonnet-4-5"}}',),
+    ("The model `gpt-9` does not exist or you do not have access to it.",),
+    ("Error code: 404 - {'error': {'code': 'model_not_found'}}",),
+    ("Provider returned status 404", "model 'claude-made-up' not found"),
+])
+def test_a_missing_model_is_recognised(messages: tuple[str, ...]) -> None:
+    assert duty_runs.says_model_missing(*messages)
+
+
+@pytest.mark.parametrize("messages", [
+    ("The selected model does not support images.",),
+    ("Rate limit exceeded for the selected model.",),
+    ("Provider returned status 404", "Rate limit exceeded for the model, try again later."),
+    # Joined on one line these would read "model claude-opus-4-6 Not found".
+    ("Tool error in model claude-opus-4-6", "Not found: notes.txt"),
+    ("The model's tool call failed: file not found",),
+    ("provider returned HTTP 529: Overloaded",),
+])
+def test_other_failures_naming_a_model_are_not_a_missing_model(messages: tuple[str, ...]) -> None:
+    assert not duty_runs.says_model_missing(*messages)
+
+
+async def test_a_404_with_an_unrelated_model_message_keeps_the_plain_wording(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock,
+) -> None:
+    watch = await make_duty(chat)
+    ev = await fire(watch, pending_event(watch))
+    sid = work_session_id(ev["id"])
+    turn = run_turn(ev)
+    book(sid, turn, 0.0)
+    append_events(sid, [{"type": "turn.completed", "turn_id": turn["id"], "payload": {
+        "is_error": True, "errors": ["Rate limit exceeded for the selected model."],
+        "api_error_status": 404}}])
+    end(turn, error="Provider returned status 404")
+    await settle_pass(watch, ev)
+    [post] = posts(agent_id())
+    assert post["text"] == "I couldn't finish \"my usage this week\": the model run failed."
 
 
 async def test_other_provider_failures_keep_their_wording(
