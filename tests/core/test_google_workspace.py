@@ -202,8 +202,10 @@ async def test_status_names_why_a_worker_cannot_renew(google):
     await _sign_in()
     database.delete_system_setting(connector_oauth.SETTING)
     state = gw.status()
-    assert state["signed_in"] and not state["usable"] and state["problem"] == "no_client"
+    assert state["stored"] and not state["signed_in"] and not state["usable"] and state["problem"] == "no_client"
     assert "Settings > Plugins > Google app" in state["message"]
+    # A grant that does not work here lists nothing the agent "can" do.
+    assert state["capabilities"] == [] and state["missing_capabilities"] == [] and state["scopes"] == []
     await connector_oauth.configure(connector_oauth.GoogleApp(
         client_id="other.apps.googleusercontent.com", client_secret=CLIENT_SECRET,
         redirect_uri="https://preview.test" + connector_oauth.CALLBACK),
@@ -214,8 +216,12 @@ async def test_status_names_why_a_worker_cannot_renew(google):
     with pytest.raises(gw.GoogleNeedsSignIn) as caught:
         await gw.call("gmail", "list_labels", {})
     assert caught.value.reason == "client_changed"
-    # Neither case falls through to an empty mailbox: no Google mail tools.
-    assert tools.available(["mail.read", "calendar.read"]) == []
+    # Neither case falls through to an empty mailbox or to the connector: the
+    # Google mail tools stay and say to sign in again; Calendar needs working access.
+    assert tools.available(["mail.read", "calendar.read"]) == list(tools.CAPABILITY_TOOLS["mail.read"])
+    handler = tools.build(["gmail_search_threads"])[0]
+    text = (await handler.handler({"query": "in:inbox"}))["content"][0]["text"]
+    assert "sign in to Google again" in text
 
 
 async def test_sign_out_revokes_and_removes_the_grant(google):
@@ -248,8 +254,15 @@ async def test_sign_out_keeps_a_gmail_connector_on_the_same_client_signed_in(goo
     with TestClient(_app(local=True), base_url="http://localhost:8000") as client:
         page = client.post("/api/v1/google/sign-out?page=1")
     assert page.status_code == 200 and google.revoked == []
-    assert "Gmail connector uses the same Google sign-in client" in page.text
-    assert "Google Account &gt; Security &gt; Third-party apps and services" in page.text
+    text = page.text.replace("&#x27;", "'")
+    # Only what is true: removed here, paired workers on their next sync, the
+    # connector still connected, and Google still lists the app.
+    assert "access to Gmail, Calendar and Drive was removed on this worker" in text
+    assert "Your other paired workers lose it when they next sync" in text
+    assert "Gmail connector uses the same Google sign-in client" in text
+    assert "the connector stays connected" in text and "Google still lists this app" in text
+    assert "Google Account &gt; Security &gt; Third-party apps and services" in text
+    assert "no longer has access" not in text
 
     # A connector on ANOTHER client does not stop the revoke.
     await _sign_in()
@@ -259,11 +272,12 @@ async def test_sign_out_keeps_a_gmail_connector_on_the_same_client_signed_in(goo
     assert (await grant.sign_out())["revoked"] is True and google.revoked == [REFRESH]
 
 
-async def test_a_grant_google_no_longer_accepts_needs_sign_in_and_retires_the_google_family(google, tmp_path):
+async def test_a_grant_google_no_longer_accepts_needs_sign_in_and_never_falls_back(google, tmp_path):
     await _google_mail_ready(google)
     granted = work_run_ceiling(["mail.read"], tmp_path.resolve()).tools
     connector = [SimpleNamespace(name="gmail_actions"), SimpleNamespace(name="gmail_invoke")]
-    assert _names(tools.work_run_tools(connector, granted)) == set(tools.CAPABILITY_TOOLS["mail.read"])
+    google_family = set(tools.CAPABILITY_TOOLS["mail.read"])
+    assert _names(tools.work_run_tools(connector, granted)) == google_family
 
     # Transient: a timeout-like 503 changes nothing about the grant.
     grant.forget_tokens()
@@ -271,7 +285,7 @@ async def test_a_grant_google_no_longer_accepts_needs_sign_in_and_retires_the_go
     with pytest.raises(gw.GoogleError) as caught:
         await gw.call("gmail", "list_labels", {})
     assert caught.value.reason == "unavailable" and not isinstance(caught.value, gw.GoogleNeedsSignIn)
-    assert gw.status()["usable"] and backend.mail_backend() == backend.GOOGLE
+    assert gw.status()["signed_in"] and backend.mail_problem() is None
 
     # Confirmed: the owner removed access in his Google account.
     google.refresh_failure = httpx.Response(400, json={"error": "invalid_grant",
@@ -281,20 +295,34 @@ async def test_a_grant_google_no_longer_accepts_needs_sign_in_and_retires_the_go
     assert caught.value.reason == "revoked"
     refreshes = google.refreshes
     state = gw.status()
-    assert state["signed_in"] and not state["usable"] and state["problem"] == "revoked"
+    # Stored, but not working: say so and list no capability.
+    assert state["stored"] and not state["signed_in"] and state["problem"] == "revoked"
+    assert state["capabilities"] == [] and state["scopes"] == []
     assert "sign in to Google again" in state["message"]
     _no_secret(json.dumps(state))
     assert database.get_system_setting(grant.SETTING) is not None  # the row stays
-    # The stale family is not chosen again, and Google is not asked again.
-    assert backend.mail_backend() == backend.CONNECTOR
-    assert _names(tools.work_run_tools(connector, granted)) == {"gmail_actions", "gmail_invoke"}
+    # Google stays the mail family: the run's Gmail tools say to sign in
+    # again, and the connector is not put in their place.
+    assert backend.mail_backend() == backend.GOOGLE
+    assert _names(tools.work_run_tools(connector, granted)) == google_family
+    handler = tools.build(["gmail_search_threads"])[0]
+    text = (await handler.handler({"query": "in:inbox"}))["content"][0]["text"]
+    assert "sign in to Google again" in text
     with pytest.raises(gw.GoogleNeedsSignIn):
         await gw.call("gmail", "list_labels", {})
-    assert google.refreshes == refreshes
+    assert google.refreshes == refreshes  # and Google is not asked again
+
+    # The page and the status tool say sign-in is needed and list nothing.
+    with TestClient(_app(local=True), base_url="http://localhost:8000") as client:
+        page = client.get("/api/v1/google/sign-in").text
+    assert "sign in to Google again" in page and "Your agent can" not in page and "Not granted" not in page
+    told = json.loads((await tools._status_tool().handler({}))["content"][0]["text"])
+    assert told["signed_in"] is False and told["capabilities"] == []
+
     # A new sign-in clears it.
     google.refresh_failure = None
     await _sign_in()
-    assert gw.status()["usable"]
+    assert gw.status()["signed_in"]
 
 
 # ─── the routes ───────────────────────────────────────────────────────────────
@@ -489,6 +517,51 @@ def test_an_expired_desktop_ticket_is_refused(google, desktop):
         assert browser.get(link, follow_redirects=False).status_code == 400
 
 
+def test_a_handoff_from_another_loopback_origin_does_not_burn_the_ticket(google, desktop):
+    """The origin is checked before the ticket is spent: a request to the same
+    worker under another loopback name cannot use up the browser's link."""
+    with TestClient(_app(local=True), base_url="http://127.0.0.1:8000", headers=desktop) as app_window:
+        started = app_window.post("/api/v1/google/sign-in", follow_redirects=False)
+    link = started.text.split('href="', 1)[1].split('"', 1)[0].replace("&amp;", "&")
+    with TestClient(_app(local=True, owner=None), base_url="http://localhost:8000") as elsewhere:
+        assert elsewhere.get(link, follow_redirects=False).status_code == 400
+    assert len(routes._tickets) == 1
+    with TestClient(_app(local=True, owner=None), base_url="http://127.0.0.1:8000") as browser:
+        assert browser.get(link, follow_redirects=False).status_code == 303
+
+
+def test_sign_out_cancels_every_waiting_sign_in(google, desktop):
+    """An older consent tab cannot save a fresh grant after a sign-out: not
+    one waiting at Google, not a ticket the browser has not opened yet."""
+    with TestClient(_app(local=True), base_url="http://127.0.0.1:8000", headers=desktop) as app_window:
+        first = app_window.post("/api/v1/google/sign-in", follow_redirects=False)
+        second = app_window.post("/api/v1/google/sign-in", follow_redirects=False)
+    at_google, unopened = (r.text.split('href="', 1)[1].split('"', 1)[0].replace("&amp;", "&")
+                           for r in (first, second))
+    with TestClient(_app(local=True, owner=None), base_url="http://127.0.0.1:8000") as browser:
+        redeemed = browser.get(at_google, follow_redirects=False)
+        state = parse_qs(urlsplit(redeemed.headers["location"]).query)["state"][0]
+        with TestClient(_app(local=True), base_url="http://127.0.0.1:8000") as owner:
+            assert owner.post("/api/v1/google/sign-out").json()["signed_out"] is False
+        assert routes._pending == {} and routes._tickets == {}
+        # The consent tab comes back from Google: refused, nothing saved.
+        assert browser.get(f"/api/v1/google/callback?state={state}&code=one-time-code").status_code == 400
+        assert browser.get(unopened, follow_redirects=False).status_code == 400
+    assert grant.load() is None
+
+
+async def test_a_sign_in_overtaken_by_a_sign_out_is_not_saved(google):
+    """The same guard in the grant itself: a token exchange that was already
+    under way when the owner signed out does not write the row back."""
+    auth = grant.start("http://127.0.0.1:8000/api/v1/google/callback")
+    epoch = grant.sign_out_epoch()
+    await grant.sign_out()
+    with pytest.raises(gw.GoogleError) as caught:
+        await grant.complete(auth, "one-time-code", epoch=epoch)
+    assert caught.value.reason == "signed_out_meanwhile"
+    assert grant.load() is None and database.get_system_setting(grant.SETTING) is None
+
+
 # ─── the client ───────────────────────────────────────────────────────────────
 
 
@@ -624,20 +697,27 @@ def test_the_ceiling_refuses_send_reply_and_forward_in_every_spelling(tmp_path):
 
 
 async def test_one_mail_family_per_run(google, tmp_path):
+    """The stored grant chooses the family, never a probe."""
     from app.core.session_modes import work_run_ceiling as ceiling
 
     granted = ceiling(["mail.read", "mail.draft"], tmp_path.resolve()).tools
     connector = [SimpleNamespace(name="gmail_actions"), SimpleNamespace(name="gmail_invoke")]
     google_family = {*tools.CAPABILITY_TOOLS["mail.read"], *tools.CAPABILITY_TOOLS["mail.draft"]}
     # No grant: the connector serves mail.
+    assert backend.mail_backend() == backend.CONNECTOR
     assert _names(tools.work_run_tools(connector, granted)) == {"gmail_actions", "gmail_invoke"}
-    # Signed in, first probe not run yet: the connector, until it completes.
+    # Signed in, first probe not run yet: Google, and its tools say "still checking".
     await _sign_in()
     backend.reset()
-    assert backend.mail_backend() == backend.CONNECTOR
-    # Whatever a completed probe found, the grant works and Google serves
-    # mail: withheld mail is reported as withheld, never read through the
-    # connector instead; an empty inbox and an empty first page are mail too.
+    assert backend.mail_backend() == backend.GOOGLE
+    assert _names(tools.work_run_tools(connector, granted)) == google_family
+    assert backend.mail_problem() == backend.CHECKING
+    search = tools.build(["gmail_search_threads"])[0]
+    before = len(google.calls)
+    text = (await search.handler({"query": "in:inbox"}))["content"][0]["text"]
+    assert text == backend.CHECKING and len(google.calls) == before
+    # Whatever a completed probe found, Google serves mail: withheld mail is
+    # reported as withheld; an empty inbox and an empty first page are mail too.
     for found, readable, count in (
             ({"threads": [], "omittedContent": OMITTED}, False, 3),
             ({"threads": []}, False, 0),
@@ -647,37 +727,99 @@ async def test_one_mail_family_per_run(google, tmp_path):
         google.results["search_threads"] = found
         probe = await backend.probe()
         assert probe["ok"] is True and probe["readable"] is readable and probe["withheld"] == count, found
-        assert backend.mail_backend() == backend.GOOGLE, found
+        assert backend.mail_backend() == backend.GOOGLE and backend.mail_problem() is None, found
         assert _names(tools.work_run_tools(connector, granted)) == google_family, found
-    # A probe that cannot reach Google decides nothing: still the connector
-    # for a grant no probe has completed for.
+    # A first probe that cannot reach Google: still Google, "unreachable",
+    # never the connector.
     backend.reset()
     google.results.pop("search_threads")
     google.reject_tokens.update(f"access-token-{n}" for n in range(1, 50))
     assert (await backend.probe())["ok"] is False
+    assert backend.mail_backend() == backend.GOOGLE
+    assert backend.mail_problem() == backend.UNREACHABLE
+    assert _names(tools.work_run_tools(connector, granted)) == google_family
+    # Signed out: the connector again.
+    google.reject_tokens.clear()
+    await grant.sign_out()
     assert backend.mail_backend() == backend.CONNECTOR
+    assert _names(tools.work_run_tools(connector, granted)) == {"gmail_actions", "gmail_invoke"}
+
+
+async def test_without_mail_scopes_or_live_tools_google_still_owns_mail(google, tmp_path):
+    connector = [SimpleNamespace(name="gmail_actions"), SimpleNamespace(name="gmail_invoke")]
+    # Granular consent: the owner unticked Gmail at sign-in.
+    google.scope = " ".join(s for s in EVERY_SCOPE if "gmail" not in s)
+    await _sign_in()
+    assert "mail.read" not in gw.status()["capabilities"]
+    granted = work_run_ceiling(["mail.read"], tmp_path.resolve()).tools
+    assert _names(tools.work_run_tools(connector, granted)) == set(tools.CAPABILITY_TOOLS["mail.read"])
+    text = (await tools.build(["gmail_list_labels"])[0].handler({}))["content"][0]["text"]
+    assert "does not allow reading mail" in text and "allow Gmail" in text
+
+    # A duty that drafts next to Drive drafts through Google, never into the
+    # connector's mailbox.
+    granted = work_run_ceiling(["drive.read", "mail.draft"], tmp_path.resolve()).tools
+    assert not _names(tools.work_run_tools(connector, granted)) & tools.CONNECTOR_MAIL_TOOLS
+
+    # Every Gmail tool dropped by the live check: no Google mail tool, and
+    # still no connector.
+    google.scope = " ".join(EVERY_SCOPE)
+    await _sign_in()
+    tools._checked["gmail"] = (1e18, frozenset(tools.pinned("gmail")))
+    granted = work_run_ceiling(["mail.read"], tmp_path.resolve()).tools
+    assert not _names(tools.work_run_tools(connector, granted)) & ({"gmail_actions", "gmail_invoke"}
+                                                                   | set(tools.MODEL_TOOLS))
+
+
+async def test_restart_with_a_stored_grant_and_a_running_connector(google, monkeypatch, tmp_path):
+    """Before the first probe after a restart the agent's runs and its
+    conversation get Google's mail tools saying "still checking", never the
+    Gmail connector, which could read what Google withholds."""
+    from app.core import owner_agent
+
+    await _sign_in()
+    await asyncio.to_thread(database.create_connector, "same-client-gmail", "gmail", "Mail", {
+        "client_id": CLIENT_ID, "client_secret": encryption.encrypt_value(CLIENT_SECRET),
+        "refresh_token": encryption.encrypt_value("connector-refresh")}, [])
+    google.results["search_threads"] = {"threads": [], "omittedContent": OMITTED}
+    backend.reset()  # the restart
+    monkeypatch.setattr(backend, "_loop", None)
+    connector = [SimpleNamespace(name="gmail_actions"), SimpleNamespace(name="gmail_invoke")]
+    monkeypatch.setattr(owner_agent, "is_conversation", lambda sid: sid == "agent-conversation")
+    conversation = _names(tools.conversation_tools(connector, "agent-conversation", True))
+    assert not conversation & tools.CONNECTOR_MAIL_TOOLS
+    assert set(tools.CAPABILITY_TOOLS["mail.read"]) <= conversation
+    granted = work_run_ceiling(["mail.read"], tmp_path.resolve()).tools
+    assert _names(tools.work_run_tools(connector, granted)) == set(tools.CAPABILITY_TOOLS["mail.read"])
+    assert backend.mail_problem() == backend.CHECKING
+    # The start-up probe finds only withheld mail: Google still serves, and
+    # the run hears what was withheld.
+    backend.start()
+    await backend._task
+    assert backend.mail_problem() is None and backend.mail_backend() == backend.GOOGLE
+    text = (await tools.build(["gmail_search_threads"])[0].handler({"query": "in:inbox"}))["content"][0]["text"]
+    assert text.startswith("Google withheld 3 of these threads")
 
 
 async def test_after_a_restart_the_app_probes_a_stored_grant_at_start(google, monkeypatch):
-    import asyncio
-
     await _sign_in()
     google.results["search_threads"] = {"threads": [{"id": "t1"}]}
     # A restart: the probe result and the remembered loop are gone.
     backend.reset()
     monkeypatch.setattr(backend, "_loop", None)
-    # A run decided in a worker thread before start cannot probe on its own.
-    assert await asyncio.to_thread(backend.mail_backend) == backend.CONNECTOR
-    assert backend._task is None
+    # A run decided in a worker thread before start cannot probe on its own;
+    # Google is still the family and says "still checking".
+    assert await asyncio.to_thread(backend.mail_backend) == backend.GOOGLE
+    assert backend._task is None and backend.mail_problem() == backend.CHECKING
 
     backend.start()
     await backend._task
-    assert backend.mail_backend() == backend.GOOGLE
+    assert backend.mail_problem() is None
     # And a later stale decision in a worker thread schedules onto the app loop.
     backend.reset()
-    assert await asyncio.to_thread(backend.mail_backend) == backend.CONNECTOR
+    assert await asyncio.to_thread(backend.mail_backend) == backend.GOOGLE
     await asyncio.wrap_future(backend._task)
-    assert backend.mail_backend() == backend.GOOGLE
+    assert backend.mail_problem() is None
 
 
 async def test_a_tool_flipped_to_destructive_is_dropped_and_drift_is_logged(google, caplog):

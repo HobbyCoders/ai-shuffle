@@ -53,6 +53,8 @@ _MESSAGES = {
     "tool_error": "Google refused the call.",
     "unknown_service": "Unknown Google service.",
     "withheld": "Google withheld the results.",
+    "signed_out_meanwhile": ("You signed out of Google while this sign-in was in progress, so it was not "
+                             "saved. Start it again if you want to sign in."),
 }
 
 

@@ -122,9 +122,10 @@
   const GOOGLE_SIGN_IN = '/api/v1/google/sign-in';
   function googleSignIn(href) {
     try {
+      // The whole resolved address, compared exactly: a bare '?' or '#' leaves
+      // .search and .hash empty but stays in .href.
       const url = new URL(href, location.href);
-      return !url.username && !url.password && url.pathname === GOOGLE_SIGN_IN && !url.search && !url.hash &&
-        (url.origin === workerOrigin() || url.origin === location.origin);
+      return [workerOrigin(), location.origin].some(origin => origin && url.href === origin + GOOGLE_SIGN_IN);
     } catch (_) { return false; }
   }
   function signInElsewhere() {

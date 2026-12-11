@@ -109,5 +109,6 @@ def test_a_grant_stored_by_a_peer_that_predates_it_reads_after_that_peer_upgrade
         assert loaded is not None and loaded.refresh_token == TOKEN
         assert loaded.email == "owner@example.test" and loaded.scopes == SCOPES
         state = grant.status()
-        assert state["signed_in"] and state.get("problem") != "unreadable"
+        # Stored and readable (this peer has no sign-in client, so it cannot renew).
+        assert state["stored"] and state.get("problem") != "unreadable"
     assert _plain_token_tables(b) == []

@@ -173,8 +173,10 @@ test('the exact Google sign-in link asks for a computer and is never saved; near
     assert.deepEqual(g.messages.map(m => [m.type, m.reason]), [['error', 'google_sign_in']], href);
   }
   // A query, fragment, trailing slash or the callback is not the sign-in link:
-  // each is a worker URL and keeps today's authenticated native save.
+  // each is a worker URL and keeps today's authenticated native save. A bare
+  // '?' or '#' counts too: URL drops it from .search and .hash, not from .href.
   for (const href of ['https://worker.example/api/v1/google/sign-in?next=x', 'https://worker.example/api/v1/google/sign-in#x',
+    'https://worker.example/api/v1/google/sign-in?', 'https://worker.example/api/v1/google/sign-in#', '/api/v1/google/sign-in?',
     'https://worker.example/api/v1/google/sign-in/', 'https://worker.example/api/v1/google/callback?state=s']) {
     const f = fixture(undefined, {runtime});
     f.handlers.click({target: new f.Anchor(href, null), defaultPrevented: false, preventDefault() {}});

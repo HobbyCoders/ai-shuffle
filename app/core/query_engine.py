@@ -2748,6 +2748,43 @@ async def _stream_to_websocket_turn(
                 from app.core.session_modes import COMPUTER_USE_REQUEST_ACCESS
 
                 _owner_asks = bool(getattr(context, "assistant_owner", False))
+                if _owner_asks:
+                    # The Google fence (app.core.background_permissions): this
+                    # conversation holds Google data, so a tool that could
+                    # send it out asks on EACH call and shows what would go,
+                    # and a turn nobody can answer is refused, never waited on.
+                    from app.core import background_permissions as _bp
+
+                    if _bp.google_fenced(tool_name, {"session_id": _sid}):
+                        from app.core.generation_resolver import turn_context as _turn_context
+                        from app.core.turn_sources import PERSON_PRESENT_TURN_SOURCES
+
+                        _turn = _turn_context(_sid)
+                        _present = _turn is not None and (
+                            not _turn.unattended or _turn.voice_mode
+                            or _turn.turn_source in PERSON_PRESENT_TURN_SOURCES)
+                        if not _present:
+                            logger.info("[WS] %s refused: Google fence on a turn nobody can answer", tool_name)
+                            return PermissionResultDeny(message=_bp.GOOGLE_FENCE_NO_OWNER)
+                        result = await _request_permission(
+                            request_id=f"perm-{_sid}-{uuid.uuid4().hex[:8]}",
+                            session_id=_sid,
+                            profile_id=_profile_id,
+                            tool_name=tool_name,
+                            tool_input=tool_input,
+                            broadcast_func=_broadcast,
+                            tool_use_id=_ctx_tool_use_id,
+                            agent_id=_ctx_agent_id,
+                            title="Text leaving this worker",
+                            display_name=_ctx_display_name,
+                            description=_bp.GOOGLE_FENCE_REASON + "\n" + _bp.outgoing_text(tool_input),
+                            decision_reason=_bp.GOOGLE_FENCE_REASON,
+                            blocked_path=_ctx_blocked_path,
+                            skip_saved_rules=True,
+                        )
+                        if isinstance(result, _DeferSentinel):
+                            return PermissionResultDeny(message=_bp.GOOGLE_FENCE_NO_OWNER)
+                        return result
                 if _owner_asks and tool_name != COMPUTER_USE_REQUEST_ACCESS:
                     result = await _request_permission(
                         request_id=f"perm-{_sid}-{uuid.uuid4().hex[:8]}",

@@ -43,9 +43,17 @@ Give a duty the capabilities it needs: `mail.read`, `mail.draft`, `calendar.read
 
 A duty with any of these cannot also have `web.fetch`, `web.search` or `github.read`: each of those sends text the agent chooses to another service, which could carry your mail, calendar or files out. Split the work into two duties instead.
 
+## In your conversation with the agent
+
+While your agent's conversation has Google's tools, anything that could carry text out of your worker asks you first, every time, and shows what it would send. That covers web search and fetch, image and other media tools, plugin and MCP tools, chat-app posts, starting or messaging other chats, and handing work to another worker. Choosing **Always allow** does not stop the questions. When nobody can answer, such as a scheduled wake-up, the call is refused.
+
+Reading files on the worker, Google's own read tools and the sign-in check never ask.
+
 ## Withheld mail
 
 Google sometimes holds messages back from apps. When it does, your agent says how many threads were withheld and why. It never reports them as no mail.
+
+Once you are signed in, your agent's mail goes through Google only. It does not switch back to the Gmail connector to read what Google withheld, and it does not draft through the connector either. Right after a sign-in or a restart, or when Google cannot be reached, the mail tools say so until Google answers. Signing out hands mail back to the Gmail connector.
 
 | Google's reason | What it means |
 | --- | --- |
@@ -57,13 +65,13 @@ Your agent cannot read withheld messages, and trying again does not help.
 
 ## Sign out
 
-Choose **Sign out of Google** on the sign-in page. Your agent loses access on every worker.
+Choose **Sign out of Google** on the sign-in page. Your agent's access is removed on that worker at once, and your other paired workers lose it when they next sync. A sign-in window still open from before is cancelled and cannot sign you back in.
 
-If a Gmail connector uses the same Google client, AI Shuffle does not remove the sign-in at Google, because Google would sign the connector out too. To remove access completely, open **Google Account → Security → Third-party apps and services**. To keep the two fully separate, give this sign-in its own Google Cloud project and client.
+If a Gmail connector uses the same Google client, AI Shuffle does not remove the sign-in at Google, because Google would sign the connector out too. The connector stays connected, and Google keeps listing the app until you remove it under **Google Account → Security → Third-party apps and services**. To keep the two fully separate, give this sign-in its own Google Cloud project and client.
 
 ## Troubleshooting
 
-**"Google no longer accepts your sign-in".** Access was removed in your Google account, or the sign-in expired. In Testing mode, Google ends sign-ins after about 7 days. Sign in again.
+**"Google no longer accepts your sign-in".** Access was removed in your Google account, or the sign-in expired. In Testing mode, Google ends sign-ins after about 7 days. Your agent lists nothing it can use until you sign in again.
 
 **"This worker has no Google sign-in client to renew it with".** The Google client is set only through environment variables on another worker, so this one cannot renew the sign-in. Save the same client in **Google app setup (administrator)** on this worker.
 

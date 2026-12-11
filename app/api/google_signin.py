@@ -83,6 +83,8 @@ class _Pending:
     request: Any  # plugin_oauth.AuthorizationRequest (state and verifier stay here)
     return_origin: str
     desktop: bool = False
+    # grant.sign_out_epoch() when it started: a sign-out since then cancels it.
+    epoch: int = 0
 
 
 _pending: dict[str, _Pending] = {}
@@ -151,10 +153,12 @@ def _insecure() -> HTMLResponse:
 
 
 def _status_html(state: dict[str, Any]) -> str:
+    """What works, from :func:`grant.status`: a stored grant this worker
+    cannot use says to sign in again and lists nothing the agent "can" do."""
     parts = [f"<p>{html.escape(state.get('message') or '')}</p>"]
     if state.get("signed_in") and state.get("capabilities"):
         parts.append("<p>Your agent can: " + html.escape(", ".join(state["capabilities"])) + ".</p>")
-    if state.get("missing_capabilities"):
+    if state.get("signed_in") and state.get("missing_capabilities"):
         parts.append("<p>Not granted: " + html.escape(", ".join(state["missing_capabilities"]))
                      + ". Sign in again and tick every permission to add them.</p>")
     return "".join(parts)
@@ -174,11 +178,11 @@ async def sign_in_page(request: Request, token: str = Depends(require_admin)):
     if state.get("client_configured"):
         body.append("<p>Your Google sign-in client must list this return address: <code>"
                     + html.escape(origin + CALLBACK) + "</code></p>")
-        label = "Sign in to Google again" if state.get("signed_in") else "Sign in to Google"
+        label = "Sign in to Google again" if state.get("stored") else "Sign in to Google"
         if _desktop_app(request):
             label += " in your browser"
         body.append(f'<form method="post" action="/api/v1/google/sign-in"><button>{label}</button></form>')
-    if state.get("signed_in"):
+    if state.get("stored"):
         body.append('<form method="post" action="/api/v1/google/sign-out?page=1"><button>Sign out of Google'
                     '</button></form>')
     return _page("Google for your agent", "".join(body))
@@ -227,7 +231,8 @@ async def start(request: Request, token: str = Depends(require_admin)):
     _room(now)
     if _desktop_app(request):
         ticket = secrets.token_urlsafe(32)
-        _pending[auth.state] = _Pending(now + TTL, None, None, auth, origin, desktop=True)
+        _pending[auth.state] = _Pending(now + TTL, None, None, auth, origin, desktop=True,
+                                        epoch=grant.sign_out_epoch())
         _tickets[_digest(ticket)] = (auth.state, now + TICKET_TTL)
         link = html.escape(f"{HANDOFF}?ticket={ticket}")
         return _page("Continue in your browser",
@@ -238,7 +243,7 @@ async def start(request: Request, token: str = Depends(require_admin)):
                      "close this window and return to your agent conversation.</p>")
     response = _redirect(auth.url)
     browser = _bind_browser(response, auth.state, origin)
-    _pending[auth.state] = _Pending(now + TTL, browser, _digest(token), auth, origin)
+    _pending[auth.state] = _Pending(now + TTL, browser, _digest(token), auth, origin, epoch=grant.sign_out_epoch())
     return response
 
 
@@ -257,11 +262,20 @@ async def handoff(request: Request, ticket: str = ""):
         # ticket for the system browser.
         return _page("Open this in your browser", f"<p>{html.escape(IN_APP)}</p>", status=409)
     now = time.monotonic()
-    entry = _tickets.pop(_digest(ticket), None) if ticket else None
+    key = _digest(ticket) if ticket else ""
+    entry = _tickets.get(key) if key else None
     pending = _pending.get(entry[0]) if entry is not None and entry[1] > now else None
     if (pending is None or not pending.desktop or pending.browser is not None or pending.expires <= now
-            or _web_origin(str(request.base_url)) != pending.return_origin):
+            or pending.epoch != grant.sign_out_epoch()):
+        if entry is not None:
+            del _tickets[key]  # spent, expired or signed out: it can never work
         return _page("Google sign-in", f"<p>{html.escape(EXPIRED)}</p>", status=400)
+    if _web_origin(str(request.base_url)) != pending.return_origin:
+        # Checked before the ticket is spent: a request from another loopback
+        # origin cannot burn it for the browser the app opened.
+        return _page("Google sign-in", f"<p>{html.escape(EXPIRED)}</p>", status=400)
+    # Spent before any await: a second redemption finds nothing.
+    del _tickets[key]
     response = _redirect(pending.request.url)
     pending.browser = _bind_browser(response, pending.request.state, pending.return_origin)
     return response
@@ -311,6 +325,7 @@ async def callback(request: Request, state: str = "", code: str = "", error: str
     browser = request.cookies.get(COOKIE_PREFIX + state[:16], "") if state else ""
     if (pending is None or not browser or pending.browser is None
             or not secrets.compare_digest(_digest(browser), pending.browser)
+            or pending.epoch != grant.sign_out_epoch()
             or not _callback_allowed(request, pending, owner)):
         raise HTTPException(400, EXPIRED)
     # Consume before any await: a replayed callback finds nothing.
@@ -321,7 +336,8 @@ async def callback(request: Request, state: str = "", code: str = "", error: str
     try:
         from app.core.config import settings
 
-        result = await grant.complete(pending.request, code, device_id=settings.effective_instance_id or "")
+        result = await grant.complete(pending.request, code, device_id=settings.effective_instance_id or "",
+                                      epoch=pending.epoch)
     except GoogleError as exc:
         return _done(state, "Google sign-in did not complete", str(exc), status=400)
     except Exception as exc:  # noqa: BLE001 - never log codes or provider bodies
@@ -344,26 +360,41 @@ async def status(request: Request, token: str = Depends(require_admin)):
     return result
 
 
-KEPT_AT_GOOGLE = ("Google still lists this sign-in, because your Gmail connector uses the same Google sign-in "
-                  "client and removing it at Google would sign the connector out too. To remove access "
-                  "completely, use Google Account > Security > Third-party apps and services.")
-NOT_REVOKED = ("Google did not confirm removing access; you can also remove it in Google Account > Security > "
+REMOVED_HERE = "Your agent's access to Gmail, Calendar and Drive was removed on this worker."
+PAIRED_LATER = "Your other paired workers lose it when they next sync."
+REVOKED_AT_GOOGLE = "Google confirmed that it removed the access too."
+KEPT_AT_GOOGLE = ("Your Gmail connector uses the same Google sign-in client, so access was not removed at Google: "
+                  "the connector stays connected, and Google still lists this app until you remove it under "
+                  "Google Account > Security > Third-party apps and services.")
+NOT_REVOKED = ("Google did not confirm removing the access; to be sure, remove it under Google Account > Security > "
                "Third-party apps and services.")
+NOT_SIGNED_IN = "You were not signed in to Google on this worker."
+
+
+def sign_out_message(result: dict[str, Any]) -> str:
+    """Only what is true after :func:`grant.sign_out` returned ``result``."""
+    if not result.get("signed_out"):
+        return NOT_SIGNED_IN
+    if result.get("kept_at_google"):
+        return " ".join((REMOVED_HERE, PAIRED_LATER, KEPT_AT_GOOGLE))
+    if result.get("revoked"):
+        return " ".join((REMOVED_HERE, PAIRED_LATER, REVOKED_AT_GOOGLE))
+    return " ".join((REMOVED_HERE, PAIRED_LATER, NOT_REVOKED))
 
 
 @router.post("/sign-out")
 async def sign_out(request: Request, page: int = 0, token: str = Depends(require_admin)):
     """Delete the grant on every worker, revoking it at Google unless a Gmail
-    connector shares the client."""
+    connector shares the client. Every sign-in still waiting on this worker
+    is cancelled, so an older consent tab cannot save a new grant afterwards."""
     _no_preview(request)
     from app.core.google_workspace import backend
 
     result = await grant.sign_out()
+    _pending.clear()
+    _tickets.clear()
     backend.reset()
-    note = (KEPT_AT_GOOGLE if result.get("kept_at_google")
-            else NOT_REVOKED if result["signed_out"] and not result["revoked"] else "")
-    result["message"] = " ".join(filter(None, [
-        "Your agent no longer has access to Gmail, Calendar or Drive.", note]))
+    result["message"] = sign_out_message(result)
     if page:
         return _page("Signed out of Google", f"<p>{html.escape(result['message'])}</p>")
     return JSONResponse(result)

@@ -701,17 +701,96 @@ for _connector in ("bluebubbles", "discord", "gmail", "homeassistant", "hue", "i
                    "plaid", "signal", "slack", "spotify", "telegram", "whatsapp"):
     TOOL_LEVELS[f"{_connector}_actions"] = LOW
     TOOL_LEVELS[f"{_connector}_invoke"] = HIGH
-# Google's own Gmail, Calendar and Drive tools (app.core.google_workspace):
-# each reads private data or writes a draft, like ``gmail_invoke``. The status
-# tool returns only who is signed in and which capabilities.
-def _google_levels() -> None:
+# Google's own Gmail, Calendar and Drive tools (app.core.google_workspace),
+# registered only in the owner agent's conversation. Reading is low: while
+# they are there, every tool that could carry what they read out of the worker
+# asks the owner on each call (the Google fence below). Writing a draft asks.
+# The status tool returns only who is signed in and which capabilities.
+def _google_levels() -> frozenset:
     from app.core.google_workspace.tools import MODEL_TOOLS, STATUS_TOOL
 
-    TOOL_LEVELS.update(dict.fromkeys(MODEL_TOOLS, HIGH))
+    reads = frozenset(name for name, (_service, _tool, capability) in MODEL_TOOLS.items()
+                      if capability != "mail.draft")
+    TOOL_LEVELS.update({name: (LOW if name in reads else HIGH) for name in MODEL_TOOLS})
     TOOL_LEVELS[STATUS_TOOL] = LOW
+    return reads | {STATUS_TOOL}
 
 
-_google_levels()
+_GOOGLE_READ_TOOLS = _google_levels()
+
+# ---------------------------------------------------------------------------
+# The Google fence
+# ---------------------------------------------------------------------------
+#
+# Once the owner agent's conversation has held Google's tools
+# (``google_workspace.tools.fenced``), private mail, calendar and Drive text
+# can sit in its context. From then on EVERY tool not listed here asks the
+# owner on each call, showing what it would send, whatever the session's mode,
+# a profile's allow rules, a saved rule or an earlier "always allow"; a turn
+# nobody can answer (a wake-up, a watch, any unattended source) is refused.
+# An allowlist on purpose: a tool nobody listed (any MCP, plugin or connector
+# tool, web search and fetch, media generation, chat-app posts, StartSession,
+# Task, hand-offs, messages to other sessions, memory that other sessions
+# read) asks. Listed: tools that read on this worker or change only the
+# agent's own state, Google's own read tools, and the sign-in status. A
+# listed tool still keeps its level in TOOL_LEVELS (a secret file still asks).
+GOOGLE_FENCE_PRE_APPROVED: frozenset = frozenset({
+    # Reading on this worker.
+    "Read", "NotebookRead", "LS", "LSP", "Grep", "Glob", "ToolSearch", "Skill",
+    "HistoryExpand", "HistorySearch", "SessionSearch", "SessionView", "ListSessions",
+    "ListAgents", "TaskGet", "TaskList", "TaskOutput", "Recall",
+    "GetUsage", "GetAppErrors", "GetAppLogs", "WorktreeReport", "ListWatches", "CronList",
+    "mcp__chat-access__ChatResources",
+    *(f"mcp__app-config__{name}" for name in (
+        "getAutomation", "getAutomationRuns", "getConfigCapabilities", "getConnectorStatus", "getHook",
+        "getProfile", "getSubagent", "listAutomations", "listConnectors", "listHooks", "listMcpServers",
+        "listProfiles", "listProjects", "listSubagents")),
+    # Questions to the owner, on this worker's own prompt.
+    "AskUser", "AskUserQuestion",
+    # The agent's own state and actions.
+    "Plan", "Note", "TodoWrite", "TodoRead", "Ledger", "WorkingRecord", "ScheduleWakeup",
+    "AgentSettings", "PauseWatch", "StopWatch", "TaskStop",
+    # Google's own read tools and the sign-in status.
+    *_GOOGLE_READ_TOOLS,
+})
+
+GOOGLE_FENCE_REASON = (
+    "Your agent can read your Google mail, calendar or Drive in this conversation, so anything that could carry "
+    "that text out of this worker asks you first, every time. Check what it would send:"
+)
+GOOGLE_FENCE_NO_OWNER = (
+    "Denied: this conversation holds Google mail, calendar or Drive data, so this tool needs the owner's yes on "
+    "each call, and nobody can answer on this turn. Tell the owner what you wanted to do and wait for them."
+)
+#: How much of a call's input the prompt shows.
+FENCE_TEXT_LIMIT = 2000
+
+
+def google_fenced(name: Any, scope: Optional[Scope]) -> bool:
+    """Whether this call asks because of the Google fence."""
+    if not scope or canonical(name) in GOOGLE_FENCE_PRE_APPROVED:
+        return False
+    try:
+        from app.core.google_workspace.tools import fenced
+
+        # The conversation itself (its Task subagents share its id). A chat it
+        # starts holds only the prompt the owner approved on StartSession.
+        return fenced(scope.get("session_id"))
+    except Exception:  # noqa: BLE001 - doubt asks
+        logger.warning("Could not read the Google fence; asking the owner", exc_info=True)
+        return True
+
+
+def outgoing_text(tool_input: Any) -> str:
+    """What a fenced call would send, for the prompt: its whole input,
+    truncated. Never shortened to a summary the model wrote."""
+    import json
+
+    try:
+        text = json.dumps(tool_input, ensure_ascii=False, indent=1, sort_keys=True, default=str)
+    except (TypeError, ValueError):
+        text = str(tool_input)
+    return text if len(text) <= FENCE_TEXT_LIMIT else text[:FENCE_TEXT_LIMIT] + "\n[...]"
 
 
 _PREFIXES = ("mcp__fluid_bundled__", "mcp__builtins__", "mcp__attachments__")
@@ -743,6 +822,8 @@ def level(name: Any, tool_input: Any, scope: Scope, *, spec_risk: Optional[str] 
     """
     key = canonical(name)
     data = tool_input if isinstance(tool_input, Mapping) else {}
+    if google_fenced(key, scope):
+        return HIGH
     try:
         if key == "run_python":
             return _python_level(data.get("code"), scope)
@@ -850,7 +931,11 @@ def needs_owner(name: Any, tool_input: Any, scope: Optional[Scope], *, spec_risk
     ``permission_mode`` is the session's live mode; a tool whose own consent
     covers the call in that mode (:data:`OWN_CONSENT_TOOLS`) does not ask first.
     """
-    if not scope or own_consent_covers(name, tool_input, permission_mode):
+    if not scope:
+        return False
+    if google_fenced(name, scope):
+        return True  # a tool's own card or grant does not show what leaves
+    if own_consent_covers(name, tool_input, permission_mode):
         return False
     return level(name, tool_input, scope, spec_risk=spec_risk) == HIGH
 

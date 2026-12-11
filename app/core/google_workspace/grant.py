@@ -259,20 +259,27 @@ def capabilities_for(scopes: tuple[str, ...] | list[str]) -> list[str]:
 
 
 def status() -> dict[str, Any]:
-    """Signed in or not, as whom, with which scopes and capabilities, and, when
-    this worker cannot use the grant, why, in one sentence. Never a secret."""
+    """The owner's Google sign-in on this worker. Never a secret.
+
+    ``stored``: a grant row exists here (whatever its state).
+    ``signed_in`` (and its older name ``usable``): the access works on this
+    worker; only then are ``scopes``, ``capabilities`` and
+    ``missing_capabilities`` listed. A stored grant this worker cannot use
+    (no client to renew with, a changed client, unreadable, or one Google
+    confirmed it no longer accepts) carries ``problem`` and a ``message``
+    saying to sign in again, and lists no capability."""
     config = _client_config()
     configured = bool(config.get("client_id") and config.get("client_secret"))
     try:
         grant = load()
     except GoogleNeedsSignIn:
         data = _raw() or {}
-        return {"signed_in": True, "usable": False, "problem": "unreadable", "message": _PROBLEMS["unreadable"],
-                "email": str(data.get("email") or ""), "scopes": [], "capabilities": [],
-                "client_configured": configured}
+        return {"stored": True, "signed_in": False, "usable": False, "problem": "unreadable",
+                "message": _PROBLEMS["unreadable"], "email": str(data.get("email") or ""), "scopes": [],
+                "capabilities": [], "missing_capabilities": [], "client_configured": configured}
     if grant is None:
-        return {"signed_in": False, "usable": False, "email": "", "scopes": [], "capabilities": [],
-                "client_configured": configured,
+        return {"stored": False, "signed_in": False, "usable": False, "email": "", "scopes": [], "capabilities": [],
+                "missing_capabilities": [], "client_configured": configured,
                 "message": "You are not signed in to Google." if configured else
                 ("You are not signed in to Google, and no Google sign-in client is entered yet "
                  "(Settings > Plugins > Google app).")}
@@ -283,11 +290,15 @@ def status() -> dict[str, Any]:
         problem = "client_changed"
     elif _digest(grant.refresh_token) in _refused:
         problem = "revoked"
-    capabilities = capabilities_for(grant.scopes)
-    missing = [name for name in CAPABILITY_SCOPES if name not in capabilities]
+    # A stored grant is not working access: when this worker cannot use it,
+    # no capability is listed, so nothing says what the agent "can" do.
+    works = problem is None
+    capabilities = capabilities_for(grant.scopes) if works else []
+    missing = [name for name in CAPABILITY_SCOPES if name not in capabilities] if works else []
     result: dict[str, Any] = {
-        "signed_in": True, "usable": problem is None, "email": grant.email, "scopes": list(grant.scopes),
-        "capabilities": capabilities, "missing_capabilities": missing, "granted_at": grant.granted_at,
+        "stored": True, "signed_in": works, "usable": works, "email": grant.email,
+        "scopes": list(grant.scopes) if works else [], "capabilities": capabilities,
+        "missing_capabilities": missing, "granted_at": grant.granted_at,
         "granted_on_device": grant.granted_on_device, "client_configured": configured,
     }
     if problem:
@@ -308,6 +319,9 @@ def fingerprint(state: dict[str, Any] | None = None) -> str:
 
 # digest(refresh token) -> (access token, expires at, epoch seconds)
 _tokens: dict[str, tuple[str, float]] = {}
+# Bumped by every sign-out on this worker; a sign-in started before it is
+# cancelled (``app.api.google_signin``).
+_sign_out_epoch = 0
 # Digests of refresh tokens Google CONFIRMED it no longer accepts
 # (``invalid_grant``) on this worker. Timeouts and 5xx never land here; a new
 # sign-in brings a new refresh token and so a new digest.
@@ -325,6 +339,11 @@ def _lock() -> asyncio.Lock:
 
 def _digest(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
+
+
+def sign_out_epoch() -> int:
+    """How many sign-outs this process has seen."""
+    return _sign_out_epoch
 
 
 def forget_tokens() -> None:
@@ -413,10 +432,13 @@ async def _email(http: httpx.AsyncClient, token: str) -> str:
     return email
 
 
-async def complete(auth, code: str, *, device_id: str = "") -> dict[str, Any]:
+async def complete(auth, code: str, *, device_id: str = "", epoch: int | None = None) -> dict[str, Any]:
     """Exchange ``code`` for the started request ``auth``, name the account,
     store the grant and seed the in-memory access token. Returns
-    :func:`status`. Raises :class:`GoogleError` (fixed wording)."""
+    :func:`status`. Raises :class:`GoogleError` (fixed wording).
+
+    ``epoch``: :func:`sign_out_epoch` when the sign-in started; a sign-out
+    since then (even during the exchange) means nothing is saved."""
     from app.core import plugin_oauth
     from app.db.async_database import run_sync
 
@@ -435,6 +457,8 @@ async def complete(auth, code: str, *, device_id: str = "") -> dict[str, Any]:
             email = await _email(http, tokens.access_token)
     except plugin_oauth.PluginOAuthError as exc:
         raise _map_oauth_error(exc) from None
+    if epoch is not None and epoch != _sign_out_epoch:
+        raise GoogleError("signed_out_meanwhile")
     grant = Grant(client_id=client.client_id, refresh_token=tokens.refresh_token, email=email,
                   scopes=tuple(tokens.scopes), granted_at=datetime.now(timezone.utc).isoformat(),
                   granted_on_device=device_id)
@@ -475,6 +499,8 @@ async def sign_out() -> dict[str, Any]:
     from app.core import plugin_oauth
     from app.db.async_database import run_sync
 
+    global _sign_out_epoch
+    _sign_out_epoch += 1  # first: no sign-in started before this can still save
     try:
         grant = await run_sync(load)
     except GoogleNeedsSignIn:
