@@ -236,15 +236,22 @@ def link_duty(conn: Any, task_id: str, watch_id: str) -> None:
         raise ValueError("The task's duty was not created; nothing was scheduled")
 
 
-def end(task_id: str, status: str, reason: str) -> dict[str, Any] | None:
+def end(task_id: str, status: str, reason: str, *, conn: Any = None) -> dict[str, Any] | None:
     """Close ``task_id`` as ``done`` or ``cancelled`` and stop its duty, in one
     transaction. Returns the row, or None when it does not exist. Ending an
-    ended task changes nothing."""
+    ended task changes nothing.
+
+    ``conn``: the caller's transaction; every read, lock and write runs on it
+    and this neither commits nor rolls back. Without it, its own transaction.
+    Locks the agent's row first, then the task's, then its duties' rows (the
+    module's one lock order). ``conn`` precondition: the caller holds no task,
+    duty or watch row lock of this agent unless it took the agent's row lock
+    first (documented, not detected)."""
     from app.db import watches
 
     if status not in (DONE, CANCELLED):
         raise ValueError("A task ends as done or cancelled")
-    with get_db() as conn:
+    with nullcontext(conn) if conn is not None else get_db() as conn:
         c = conn.cursor()
         if lock_agent_of(conn, task_id) is None:
             return None
@@ -261,10 +268,19 @@ def end(task_id: str, status: str, reason: str) -> dict[str, Any] | None:
         return lock(conn, task_id)
 
 
-def record_progress(task_id: str, line: str, step: int | None = None) -> dict[str, Any] | None:
+def record_progress(
+    task_id: str, line: str, step: int | None = None, *, conn: Any = None,
+) -> dict[str, Any] | None:
     """Store a run's progress line (and the step it reached) on an open task.
-    Locks the agent's row, then the task's."""
-    with get_db() as conn:
+
+    ``conn``: the caller's transaction; every read, lock and write runs on it
+    and this neither commits nor rolls back. Without it, its own transaction.
+    Locks the agent's row first, then the task's (the module's one lock
+    order). ``conn`` precondition: the caller holds no task, duty or watch row
+    lock of this agent unless it took the agent's row lock first. A caller
+    that holds the agent's lock on its own connection must pass it: a call
+    without ``conn`` would wait on that caller's lock forever."""
+    with nullcontext(conn) if conn is not None else get_db() as conn:
         lock_agent_of(conn, task_id)
         task = lock(conn, task_id)
         if not task or task["status"] != OPEN:
