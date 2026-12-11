@@ -11,8 +11,9 @@ from collections.abc import Callable
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.api import agent_notification
 from app.api.auth import require_admin
 from app.core import owner_services as service
 from app.core import spending_limits as limits
@@ -147,13 +148,24 @@ class ActionDecision(BaseModel):
 
     ``expected_hash`` is the ``payload_hash`` of the card that was shown;
     ``edited_payload`` (approve only) is the card's edited payload;
-    ``request_id`` makes a retry of this request safe.
+    ``request_id`` makes a retry of this request safe; ``expected_attempts``
+    (``send_again`` only, required there) is the attempt count the card
+    showed. The first value, ``resend``, is refused like any unknown one.
     """
     model_config = ConfigDict(extra="forbid")
-    decision: Literal["approve", "skip", "done", "dismiss"]
+    decision: Literal["approve", "skip", "done", "dismiss", "send_again"]
     expected_hash: str = Field(..., min_length=64, max_length=64, pattern="^[0-9a-f]{64}$")
     edited_payload: dict[str, Any] | None = None
     request_id: str | None = Field(None, min_length=1, max_length=200)
+    expected_attempts: int | None = Field(None, ge=0, strict=True)
+
+    @model_validator(mode="after")
+    def _resend_has_request_id(self) -> "ActionDecision":
+        if self.decision == "send_again" and not (self.request_id or "").strip():
+            raise ValueError("send_again needs a request_id, one per tap, so a retried tap never sends twice")
+        if self.decision == "send_again" and self.expected_attempts is None:
+            raise ValueError("send_again needs expected_attempts, the attempt count the card showed")
+        return self
 
 
 def _refused(exc: Exception) -> HTTPException:
@@ -192,6 +204,10 @@ async def list_agent_actions(
 async def decide_agent_action(action_id: str, body: ActionDecision) -> Any:
     """Approve, skip, mark done or dismiss one action, exactly as its card showed it.
 
+    An ``unsure`` action (nobody could tell whether it went) takes ``done``
+    (it went), ``dismiss`` (it didn't; the owner handles it) or ``send_again``
+    (send it once more; this card button is the only way to cause that).
+
     ``{"action": {...}, "already": bool}``; 409 ``{"detail": {"code",
     "message", "action"}}`` when refused (``needs_card``: the card is out of
     date; ``already_decided``: decided differently before; ``refused``;
@@ -203,7 +219,8 @@ async def decide_agent_action(action_id: str, body: ActionDecision) -> Any:
     try:
         decided = await agent_actions.decide_anywhere(
             action_id, body.decision, expected_hash=body.expected_hash,
-            edited_payload=body.edited_payload, request_id=body.request_id,
+            edited_payload=body.edited_payload, request_id=body.request_id, via="app",
+            expected_attempts=body.expected_attempts,
         )
     except (agent_actions.DecideRefused, agent_actions.Unavailable) as exc:
         raise _refused(exc) from exc
@@ -213,5 +230,7 @@ async def decide_agent_action(action_id: str, body: ActionDecision) -> Any:
 
 router.include_router(_routes, prefix="/api/v1/owner")
 router.include_router(_agent_routes, prefix="/api/v1/owner")
+# The phone's agent notification text: a mobile key, not require_admin (#2261).
+router.include_router(agent_notification.router)
 # Thin aliases for installed desktop/mobile clients and older workers.
 router.include_router(_routes, prefix=LEGACY_HTTP_PREFIX, include_in_schema=False)

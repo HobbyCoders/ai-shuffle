@@ -6,7 +6,7 @@
       "module": "telegram",
       "class": "TelegramConnector",
       "files": {
-        "telegram.py": "66e9327f23bdd6676a160791b08d20aa5c8de0a80565fbdaadb5191c59a96f48",
+        "telegram.py": "04742320258493a27e01320c7122051708830e62e5040165efbb8e0ba72c4b84",
         "telegram_actions.py": "b1f33a8a249e16fa582c7e00bb3da22770c52a55ab513ded25b9af9b54a89281"
       }
     },
@@ -114,7 +114,7 @@
       "class": "GmailConnector",
       "files": {
         "gmail.py": "bce2ed7517325ca72c485ff8e82b519b7ed7bcecd449944a88c0027bf738bb81",
-        "gmail_actions.py": "5d822d18f57077ec12f1e3ac9db0fbd887c3e6be0c488d463b092812373195b2",
+        "gmail_actions.py": "68a9d56b7949cd4ca74811732f3ab3cd75636e0272f9527bae775105b7f8a52a",
         "gmail_history.py": "75c7e35dedc2b0324aeb767963a3a5c259c64102c2bcc53281f19d8e01a9132e"
       }
     },
@@ -145,5 +145,5 @@
     ]
   },
   "sdk": 1,
-  "release": "e4e7d39334ae0375"
+  "release": "7cf438400c4a5fda"
 }

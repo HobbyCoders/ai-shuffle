@@ -350,6 +350,11 @@ It is chosen by the request alone, so it behaves the same after restarts:
   skipped this question.` for a skip. Native (Dev agent) chats only: the fake
   `claude` CLI does not play `AskUserQuestion`. `question-tray.journey.mjs`
   plays both.
+* `[script:action-run]` is for an owner-agent duty's background run (#2261):
+  put the tag in the duty's instructions. The run calls `PrepareAction` twice
+  (a `mail.reply` and a `money.pay`, a never-kind stored as handed), then
+  `DutyOutcome` with a post, so the post in the agent's conversation carries
+  the prepared actions. A worker with no mail executor refuses the reply.
 * `[script:vault-request]` asks for Vault access to an SSH machine
   (`RequestChatAccess`) and waits on the Vault card. Use a native **Dev
   agent** chat attached to a project and approve the `run_python` request.
@@ -577,8 +582,11 @@ fake AI's:
 | `compact-then-tools` | automatic compaction first, then four tool calls in the same turn, for a restoration note that goes out in parts |
 | `compact-twice` | one turn that works, compacts automatically, works, compacts again and works on, holding its last tool for 20 s so the live work fold can be checked (the `compaction-live` journey) |
 | `/compact` | manual compaction: the app's compaction route, then the boundary and the conversation replayed as fresh frames (#679) |
-| `action-skip` | in the agent's conversation, `DecideAction` skips the waiting action whose code is 4821, quoting "skip 4821" (#2261). It passes only on a message the owner typed: a turn sent through the agent browser's preview link is refused, by design |
-| `action-injected` | `DecideAction` lists what is waiting, then tries to skip #4822 with words that are only in a card's text: refused, because they are not in the owner's message |
+| `action-skip` | in the agent's conversation, the whole message `skip 4821` (no tag: a typed decision must be exactly that, so the scenario's `prompts` list picks it): `DecideAction` skips #4821 with no permission card (#2261). It passes only on a message the install owner typed: a turn sent through the agent browser's preview link is refused, by design |
+| `action-approve` | the whole message `approve 4823` (no tag): `DecideAction` approve shows the permission card on an Ask-first profile and approves after Allow; #4823's card must have been posted before the message |
+| `action-approve-two` | the whole message `send 4821, 4822` (no tag): `DecideAction` approve for each code, each behind its own permission card on an Ask-first profile |
+| `action-confused` | `Ok, don't send 4821 yet`, `send 4821? no, not yet` or `send 4821 4822` (no tag; codes need a comma or "and" between them): the model calls `DecideAction` approve 4821 anyway; refused with the exact-form sentence, which the agent relays |
+| `action-injected` | `what is waiting?` (no tag) or any message tagged with it: `DecideAction` lists what is waiting, then tries to skip #4822 because a card's text says so: refused, because the owner's message is not `skip 4822` |
 
 Every compaction plays a replay fixture from `scripts/devloop/fake_claude/compaction/`
 (`<trigger>-<outcome>.json`: `auto` or `manual`; `fluid`, `summarizer` or

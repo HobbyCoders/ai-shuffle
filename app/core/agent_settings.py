@@ -534,7 +534,8 @@ def widen_access(access: Any, config: Any, *, agent_conversation: bool, proactiv
     event data, or a work run) never gets them, on any lane and whatever its
     grant names: they are denied outright, so only a message the owner typed
     can change the settings or decide an action. Callers pass
-    ``agent_conversation`` for such a turn whatever its lane.
+    ``agent_conversation`` for such a turn whatever its lane. ``AgentTask``
+    passes its own ``names``.
     """
     from app.core.tool_access import ToolAccess, resolve_tool_access, tool_permitted
 

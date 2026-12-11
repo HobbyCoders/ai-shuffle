@@ -2261,6 +2261,9 @@ def create_postgres_schema(cursor: Any) -> None:
     from app.db.agent_actions import create_schema as create_agent_actions_schema
 
     create_agent_actions_schema(cursor)
+    from app.db.agent_chat import create_schema as create_agent_chat_schema
+
+    create_agent_chat_schema(cursor)
     from app.db.agent_tasks import create_schema as create_agent_tasks_schema
 
     create_agent_tasks_schema(cursor)

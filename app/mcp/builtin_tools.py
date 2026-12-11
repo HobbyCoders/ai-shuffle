@@ -1893,12 +1893,11 @@ def create_builtin_tools_server(
         # And PrepareAction and DecideAction, on the same terms (app.core.action_tools).
         from app.core.action_tools import tools as _action_tools
 
-        agent_settings_tools = [*agent_settings_tools, *_action_tools(session_id)]
         # And AgentTask, on the same terms (app.core.agent_tasks).
         from app.core.agent_tasks import tools as _agent_task_tools
 
         agent_task_tools = _agent_task_tools(session_id) if agent_task else []
-        agent_settings_tools = [*agent_settings_tools, *agent_task_tools]
+        agent_settings_tools = [*agent_settings_tools, *_action_tools(session_id), *agent_task_tools]
         all_tools.extend(agent_settings_tools)
 
     # Native Android tools are visible in NORMAL sessions. Identity comes only

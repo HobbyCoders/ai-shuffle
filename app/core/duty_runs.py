@@ -471,8 +471,13 @@ def outcome_tools(session_id: str | None) -> list[Any]:
          "additionalProperties": False},
     )
     async def report(args: Any) -> dict[str, Any]:
+        from app.core.action_tools import action_lock
+
         try:
-            return text(await run_sync(record, session_id, args))
+            # A PrepareAction in the same model step stores its row first or
+            # writes nothing; never a card the post leaves out.
+            async with action_lock():
+                return text(await run_sync(record, session_id, args))
         except ValueError as exc:
             return dict(text(str(exc)), is_error=True)
 
@@ -822,7 +827,8 @@ def _turn_reason(turn: dict[str, Any] | None, model: str | None = None) -> str:
 
 
 async def _cancel_actions(event_id: str) -> None:
-    """Cancel a cancelled run's undecided actions and refresh the waiting count."""
+    """Cancel the undecided actions of a run nothing was posted for, and refresh
+    the waiting count."""
     from app.core import owner_agent
     from app.core.action_tools import cancel_for_event
 
@@ -943,15 +949,18 @@ async def finish(
         text = f"I couldn't finish {values.encode(watch['description'])}: {reason}."
         if current.get("status") == "active" and int(current.get("failures") or 0) + 1 >= 3:
             text += " That is three runs in a row, so I paused this duty."
-    if cancelled or duty is None:
-        # Nothing is posted, so nothing the run prepared is left waiting on a
-        # card the owner never gets (an approval already given stands).
-        await _cancel_actions(event["id"])
+    posted = False
     if text and duty is not None:
         try:
             await run_sync(_post, duty, watch, event, text, turn, cost)
+            posted = True
         except ValueError:
             logger.info("Duty %s outcome not posted: its agent is gone", watch["id"])
+    if not posted:
+        # Cancelled, "nothing", or no agent to post for: no post carries what
+        # the run prepared, so none of it is left waiting on a card the owner
+        # never gets (an approval already given stands).
+        await _cancel_actions(event["id"])
     if (task_out is not None and not cancelled and not reason and outcome
             and outcome["kind"] in (store.OUTCOME_POST, store.OUTCOME_NOTHING)):
         await run_sync(_apply_task, duty, watch, event, turn, cost, task_out)
