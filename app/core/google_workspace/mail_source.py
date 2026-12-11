@@ -17,7 +17,19 @@ The cursor (``watches.cursor``) holds the time bound (``since``), when the
 next poll may run (``poll_after``), the recent threads it already reported
 (``seen``: thread id -> ``[marker, first seen]``, where the marker is the
 thread's newest message id, so a new message in a known thread wakes the
-duty again) and when it last reported withheld mail (``withheld_at``).
+duty again), when it last reported withheld mail (``withheld_at``) and,
+while a search spans more polls than one, where it stands (``scan``: the
+query's time bound, the page token to read next and when the scan began).
+
+A search that matches more than one poll can take (more than
+:data:`BATCH_LIMIT` new threads, or more than :data:`MAX_PAGES` pages) goes
+on where the last poll stopped: the page token is kept in the cursor, which
+the watch manager stores in the same transaction as that poll's event, so a
+poll that stops half way records nothing and the next one reads the same
+pages again. When the last page is read, the time bound moves to when the
+scan began; mail that arrived meanwhile is newer than that and comes in the
+next scan. Gmail lists newest first, so a thread arriving mid-scan can only
+push older ones down a page (read twice, reported once), never skip one.
 
 Withheld mail is never reported as no mail. A poll that finds only withheld
 threads still makes an event (``thread_ids`` empty, ``withheld_count`` > 0)
@@ -87,60 +99,76 @@ def _marker(thread: dict[str, Any]) -> tuple[str, bool]:
     return str(thread.get("messageCount") or "")[:32], False
 
 
-async def _search(query: str) -> tuple[list[dict[str, Any]], int, bool]:
-    """Threads on up to :data:`MAX_PAGES` pages, how many Google withheld, and
-    whether pages were left unread."""
+async def _page(query: str, token: str | None) -> tuple[list[dict[str, Any]], int, str | None]:
+    """One page of threads, how many Google withheld on it, and the next page's token."""
     from app.core import google_workspace as gw
 
-    threads: list[dict[str, Any]] = []
-    withheld = 0
-    token: str | None = None
-    for _ in range(MAX_PAGES):
-        args: dict[str, Any] = {"query": query, "pageSize": PAGE_SIZE, "view": "THREAD_VIEW_MINIMAL"}
-        if token:
-            args["pageToken"] = token
-        try:
-            page = await gw.call("gmail", "search_threads", args)
-        except gw.GoogleWithheld as exc:
-            withheld += exc.count
-            break
-        count, _reasons = gw.withheld(page)
-        withheld += count
-        threads.extend(t for t in page.get("threads") or [] if isinstance(t, dict) and t.get("id"))
-        token = page.get("nextPageToken") if isinstance(page.get("nextPageToken"), str) else None
-        if not token:
-            break
-    return threads, withheld, bool(token)
+    args: dict[str, Any] = {"query": query, "pageSize": PAGE_SIZE, "view": "THREAD_VIEW_MINIMAL"}
+    if token:
+        args["pageToken"] = token
+    try:
+        page = await gw.call("gmail", "search_threads", args)
+    except gw.GoogleWithheld as exc:
+        return [], exc.count, None  # Nothing readable and no token: the scan ends here.
+    count, _reasons = gw.withheld(page)
+    threads = [t for t in page.get("threads") or [] if isinstance(t, dict) and t.get("id")]
+    following = page.get("nextPageToken")
+    return threads, count, following if isinstance(following, str) and following else None
 
 
 async def poll(watch: dict[str, Any], now: float | None = None) -> tuple[list[tuple[str, dict[str, Any]]], dict[str, Any]]:
     """``(events, cursor)`` for one poll of a ``google_mail`` watch."""
-    from app.core.google_workspace import GoogleError
+    from app.core.google_workspace import GoogleError, GoogleToolError
 
     now = time.time() if now is None else now
     cursor = dict(watch.get("cursor") or {})
     if float(cursor.get("poll_after") or 0) > now:
         return [], watch.get("cursor") or {}
     since = float(cursor.get("since") or _epoch(watch["created_at"]))
-    query = f"({watch['source'].get('query') or DEFAULT_QUERY}) after:{int(since - OVERLAP_SECONDS)}"
-    try:
-        threads, withheld, more = await _search(query)
-    except GoogleError as exc:
-        # Fixed wording (never Google's text): the watch panel shows it.
-        raise ValueError(str(exc)) from None
+    scan = cursor.get("scan") if isinstance(cursor.get("scan"), dict) else None
+    if scan is None:
+        scan = {"after": int(since - OVERLAP_SECONDS), "token": None, "began": now}
+    query = f"({watch['source'].get('query') or DEFAULT_QUERY}) after:{int(scan['after'])}"
     seen = {tid: entry for tid, entry in (cursor.get("seen") or {}).items()
             if isinstance(entry, list) and len(entry) == 2 and now - float(entry[1]) < SEEN_SECONDS}
     fresh: list[tuple[str, str]] = []
-    for thread in threads:
-        tid = str(thread["id"])[:256]
-        marker, own = _marker(thread)
-        if tid in seen and seen[tid][0] == marker:
-            continue
-        if own:
-            seen[tid] = [marker, now]  # The owner's own message: noted, never a wake.
-            continue
-        if (tid, marker) not in fresh:
-            fresh.append((tid, marker))
+    withheld = 0
+    token = scan.get("token") if isinstance(scan.get("token"), str) else None
+    resume: str | None = token
+    done = False
+    for _ in range(MAX_PAGES):
+        try:
+            threads, count, following = await _page(query, token)
+        except GoogleToolError:
+            if token is None or token != scan.get("token"):
+                raise ValueError("Google could not search this mailbox just now.") from None
+            # A kept page token Google no longer takes: start the scan again from
+            # its bound (what was reported stays in ``seen``) instead of failing forever.
+            cursor.pop("scan", None)
+            return [], {**cursor, "poll_after": now + POLL_SECONDS}
+        except GoogleError as exc:
+            # Fixed wording (never Google's text): the watch panel shows it.
+            raise ValueError(str(exc)) from None
+        withheld += count
+        for thread in threads:
+            tid = str(thread["id"])[:256]
+            marker, own = _marker(thread)
+            if tid in seen and seen[tid][0] == marker:
+                continue
+            if own:
+                seen[tid] = [marker, now]  # The owner's own message: noted, never a wake.
+                continue
+            if (tid, marker) not in fresh:
+                fresh.append((tid, marker))
+        if len(fresh) > BATCH_LIMIT:
+            resume = token  # This page still holds unreported threads: read it again.
+            break
+        resume, token = following, following
+        if following is None:
+            done = True
+            break
+        if len(fresh) == BATCH_LIMIT:
+            break
     batch = fresh[:BATCH_LIMIT]
     for tid, marker in batch:
         seen[tid] = [marker, now]
@@ -158,11 +186,14 @@ async def poll(watch: dict[str, Any], now: float | None = None) -> tuple[list[tu
         events.append((f"withheld:{int(now)}", {"event_type": KIND, "thread_ids": [],
                                                  "withheld_count": withheld}))
         withheld_at = now
-    return events, {
-        # More than one batch, or pages left unread: keep the bound, so the
-        # next poll finds the rest.
-        "since": since if more or len(fresh) > BATCH_LIMIT else now,
+    state: dict[str, Any] = {
+        # The bound moves only when the scan has read its last page; until then
+        # the next poll goes on from ``scan``.
+        "since": float(scan["began"]) if done else since,
         "poll_after": now + POLL_SECONDS,
         "seen": seen,
         "withheld_at": withheld_at,
     }
+    if not done:
+        state["scan"] = {"after": int(scan["after"]), "token": resume, "began": float(scan["began"])}
+    return events, state

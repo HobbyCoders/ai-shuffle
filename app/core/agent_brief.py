@@ -10,6 +10,12 @@ text at most a few hundred characters. When it does not fit, whole items are
 dropped in this order, oldest first within each, and each section says how
 many it left out: the posts of the last 24 hours, then the waiting chats,
 then duties (from the end of the list), then the held posts.
+
+A post from a duty that reads Google mail, calendar or Drive comes in as
+:data:`GOOGLE_POST_TEXT`, never its text: the brief run's prompt is stored
+with the brief duty, which the 30-day sweep of Google duties does not
+select, so a copy here would outlive the sweep. The brief still says that
+the duty posted, and when.
 """
 
 from __future__ import annotations
@@ -26,6 +32,8 @@ HELD_TEXT_CHARS = 400
 LINE_TEXT_CHARS = 160
 #: Rows read per section before fitting; the counts still cover every one.
 READ_LIMIT = 50
+#: What the brief gets for a post from a duty that reads Google data.
+GOOGLE_POST_TEXT = "A post from a duty that reads Google mail, calendar or Drive; open it in the conversation to read it."
 
 
 def _text(value: Any, limit: int) -> str:
@@ -45,12 +53,18 @@ def _posts(
     own row is not one) oldest first; delivered posts of the last 24 hours
     oldest first, one line each; the totals count what :data:`READ_LIMIT`
     left unread."""
+    from app.core.google_workspace.retention import google_duties
     from app.db import agent_posts
     from app.db.base import get_db
 
+    google = set(google_duties())
+
+    def text(post: dict[str, Any], limit: int) -> str:
+        return GOOGLE_POST_TEXT if post.get("watch_id") in google else _text(post.get("text"), limit)
+
     held = [
         {"at": _when(p.get("created_at")), "duty": titles.get(p.get("watch_id") or ""),
-         "text": _text(p.get("text"), HELD_TEXT_CHARS)}
+         "text": text(p, HELD_TEXT_CHARS)}
         for p in agent_posts.undelivered(agent_id, agent_posts.HELD, limit=READ_LIMIT)
         if p.get("kind") != agent_posts.KIND_BRIEF
     ]
@@ -63,7 +77,7 @@ def _posts(
         )
         recent = [
             {"at": _when(r.get("posted_at")), "duty": titles.get(r.get("watch_id") or ""),
-             "line": _text(r.get("text"), LINE_TEXT_CHARS)}
+             "line": text(r, LINE_TEXT_CHARS)}
             for r in reversed(c.fetchall())
         ]
         c.execute(

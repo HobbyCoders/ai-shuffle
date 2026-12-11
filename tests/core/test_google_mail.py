@@ -23,7 +23,7 @@ import pytest
 from pytest import MonkeyPatch
 from unittest.mock import AsyncMock
 
-from app.core import agent_actions, session_modes, watches
+from app.core import agent_actions, agent_brief, session_modes, watches
 from app.core import google_workspace as gw
 from app.core.google_workspace import backend, mail_source, retention, send
 from app.core.session_modes import work_session_id
@@ -36,40 +36,68 @@ from tests.core.test_google_workspace import FakeGoogle, _sign_in
 from tests.core.test_google_workspace import google as google
 from tests.core.test_watch_duties import chat as chat
 from tests.core.test_watches import owner as owner
+from tests.core.test_morning_brief import fire_brief, make_brief, morning, quiet_now, this_morning
 
 NOW = 1_800_000_000.0
 
 
-def _raw(attachments: list[str]) -> str:
+#: Google's get_draft reference: RAW "is only supported for body-only drafts
+#: without attachments or non-body MIME parts".
+RAW_REFUSED = "RAW format is only supported for body-only drafts without attachments or non-body MIME parts."
+
+
+def _raw(draft: dict[str, Any]) -> str:
+    """The draft as MIME, the way Gmail would build it (text part, HTML alternative)."""
     message = EmailMessage()
-    message["To"] = "dana@example.com"
-    message["Subject"] = "Re: License key"
-    message.set_content("Hi Dana, here it is.")
-    for name in attachments:
-        message.add_attachment(b"%PDF-1.4 fake", maintype="application", subtype="pdf", filename=name)
+    message["To"] = ", ".join(draft["toRecipients"])
+    message["Subject"] = draft["subject"]
+    if draft["plaintextBody"] or not draft["htmlBody"]:
+        message.set_content(draft["plaintextBody"])
+    if draft["htmlBody"]:
+        if draft["plaintextBody"]:
+            message.add_alternative(draft["htmlBody"], subtype="html")
+        else:
+            message.set_content(draft["htmlBody"], subtype="html")
     return base64.urlsafe_b64encode(message.as_bytes()).decode().rstrip("=")
 
 
 class Gmail(FakeGoogle):
-    """The fake with Gmail state: drafts, sends and threads."""
+    """The fake with Gmail state: drafts, sent mail and threads, behaving as Google documents.
+
+    RAW is refused for a draft with attachments; a sent draft's id is gone,
+    so a second send of it fails; sent mail can be searched (``in:sent``) and
+    read (``get_thread``).
+    """
 
     def __init__(self) -> None:
         super().__init__()
         self.drafts: dict[str, dict[str, Any]] = {}
         self.sent: list[str] = []
+        self.sent_mail: list[dict[str, Any]] = []
         self.threads: list[dict[str, Any]] = []
         self.omitted = 0
         self.queries: list[str] = []
         self.send_answer = "ok"  # ok | approval | refused | lost
+        self.before_send: Any = None  # called with the draft id when send_message arrives
+        self.pages_read: list[str] = []  # each search page's token ('' for the first)
+        self.fail_tokens: set[str] = set()  # a search for one of these fails once (503)
 
     def draft(self, draft_id: str = "d1", **changes: Any) -> dict[str, Any]:
         draft = {"id": draft_id, "threadId": "t-" + draft_id, "messageId": "m-" + draft_id,
                  "toRecipients": ["dana@example.com"], "ccRecipients": [], "bccRecipients": [],
                  "subject": "Re: License key", "plaintextBody": "Hi Dana, here it is.", "htmlBody": "",
-                 "attachments": ["invoice.pdf"]}
+                 "attachments": []}
         draft.update(changes)
         self.drafts[draft_id] = draft
         return draft
+
+    def send_by_hand(self, draft_id: str) -> None:
+        """The owner sends the draft from Gmail himself."""
+        draft = self.drafts.pop(draft_id)
+        self.sent_mail.append({"id": "own-" + draft_id, "threadId": draft["threadId"], "labelIds": ["SENT"],
+                               "toRecipients": draft["toRecipients"], "subject": draft["subject"],
+                               "plaintextBody": draft["plaintextBody"],
+                               "internalDate": str(int(datetime.now(timezone.utc).timestamp() * 1000))})
 
     @staticmethod
     def _reply(rpc_id: Any, result: dict[str, Any], *, error: bool = False) -> httpx.Response:
@@ -95,8 +123,10 @@ class Gmail(FakeGoogle):
             if draft is None:
                 return self._reply(rpc, {"text": "Requested entity was not found."}, error=True)
             if args.get("messageFormat") == "RAW":
-                return self._reply(rpc, {"id": draft["id"], "raw": _raw(draft["attachments"])})
-            return self._reply(rpc, {k: v for k, v in draft.items() if k != "attachments"})
+                if draft["attachments"]:
+                    return self._reply(rpc, {"text": RAW_REFUSED}, error=True)
+                return self._reply(rpc, {"id": draft["id"], "raw": draft.get("raw") or _raw(draft)})
+            return self._reply(rpc, {k: v for k, v in draft.items() if k not in ("attachments", "raw")})
         if tool == "send_message":
             assert request.url.path == "/mcp/v1" and set(args) == {"draftId"}
             if self.send_answer == "approval":
@@ -104,15 +134,39 @@ class Gmail(FakeGoogle):
                                                  "error": {"code": -32021, "message": "needs elicitation"}})
             if self.send_answer == "refused":
                 return self._reply(rpc, {"text": "Internal error"}, error=True)
-            draft = self.drafts.pop(args["draftId"])
+            if self.before_send is not None:
+                self.before_send(args["draftId"])
+            draft = self.drafts.pop(args["draftId"], None)
+            if draft is None:  # Sent already, or discarded: a draft sends at most once.
+                return self._reply(rpc, {"text": "Requested entity was not found."}, error=True)
             self.sent.append(draft["id"])
+            self.sent_mail.append({"id": "sent-" + draft["id"], "threadId": draft["threadId"],
+                                   "labelIds": ["SENT"], "toRecipients": draft["toRecipients"],
+                                   "subject": draft["subject"], "plaintextBody": draft["plaintextBody"],
+                                   "internalDate": str(int(datetime.now(timezone.utc).timestamp() * 1000))})
             if self.send_answer == "lost":
                 return httpx.Response(502, text="bad gateway")
             return self._reply(rpc, {"id": "sent-" + draft["id"], "threadId": draft["threadId"]})
+        if tool == "get_thread":
+            messages = [m for m in self.sent_mail if m["threadId"] == args["threadId"]]
+            if not messages:
+                return self._reply(rpc, {"text": "Requested entity was not found."}, error=True)
+            return self._reply(rpc, {"id": args["threadId"], "messages": messages})
+        if tool == "search_threads" and args["query"].startswith("in:sent"):
+            self.queries.append(args["query"])
+            ids = list(dict.fromkeys(m["threadId"] for m in reversed(self.sent_mail)))
+            return self._reply(rpc, {"threads": [{"id": tid} for tid in ids[:int(args["pageSize"])]]})
         if tool == "search_threads":
             assert request.url.path == "/mcp/v1self"
             self.queries.append(args["query"])
-            start = int(args.get("pageToken") or 0)
+            token = args.get("pageToken") or ""
+            self.pages_read.append(token)
+            if token in self.fail_tokens:
+                self.fail_tokens.discard(token)
+                return httpx.Response(503, text="unavailable")
+            if token and not token.isdigit():
+                return self._reply(rpc, {"text": "Invalid page token."}, error=True)
+            start = int(token or 0)
             page = self.threads[start:start + int(args["pageSize"])]
             result: dict[str, Any] = {"threads": page}
             if start + len(page) < len(self.threads):
@@ -183,8 +237,51 @@ async def test_one_event_carries_at_most_twenty_threads_and_the_rest_follow(gmai
     assert cursor["since"] == NOW - 600  # The bound stays until every thread was reported.
     events, cursor = await _poll(cursor, NOW + 100)
     assert events[0][1]["thread_ids"] == [f"t{i:02d}" for i in range(20, 25)]
-    assert cursor["since"] == NOW + 100
+    assert cursor["since"] == NOW and "scan" not in cursor  # Mail since the scan began comes next.
     assert (await _poll(cursor, NOW + 200))[0] == []
+
+
+async def _drain(cursor: dict[str, Any] | None, start: float, polls: int) -> tuple[list[str], dict[str, Any]]:
+    """Poll ``polls`` times; a poll that fails records nothing, as the watch manager does."""
+    reported: list[str] = []
+    for n in range(polls):
+        try:
+            events, cursor = await _poll(cursor, start + n * 100)
+        except ValueError:
+            continue
+        reported += [tid for _, payload in events for tid in payload["thread_ids"]]
+    return reported, cursor or {}
+
+
+async def test_a_thread_past_the_fourth_page_is_reported(gmail: Gmail) -> None:
+    pages = mail_source.MAX_PAGES * mail_source.PAGE_SIZE
+    gmail.threads = [thread(f"t{i:03d}") for i in range(pages + 1)]
+    known = {f"t{i:03d}": [f"m-t{i:03d}", NOW - 60] for i in range(pages)}
+    reported, cursor = await _drain({"since": NOW - 600, "seen": known}, NOW, 3)
+    assert reported == [f"t{pages:03d}"]  # On the fifth page, behind 200 threads already reported.
+    # Read once; the scan that reached it ended, so the bound moved to when it began
+    # (this fake ignores ``after:``, so the next poll starts a fresh scan over the same threads).
+    assert gmail.pages_read.count(str(pages)) == 1 and cursor["since"] == NOW
+
+
+async def test_a_long_search_survives_a_poll_that_stops_between_pages(gmail: Gmail) -> None:
+    total = mail_source.MAX_PAGES * mail_source.PAGE_SIZE + 30
+    gmail.threads = [thread(f"t{i:03d}") for i in range(total)]
+    known = {f"t{i:03d}": [f"m-t{i:03d}", NOW - 60] for i in range(120)}
+    gmail.fail_tokens = {"100"}  # The poll dies after reading two pages.
+    reported, cursor = await _drain({"since": NOW - 600, "seen": known}, NOW, 30)
+    assert gmail.fail_tokens == set()
+    assert sorted(reported) == [f"t{i:03d}" for i in range(120, total)]  # Each once, none lost.
+    assert cursor["since"] > NOW - 600  # The scan finished and the bound moved.
+
+
+async def test_a_page_token_google_no_longer_takes_restarts_the_scan(gmail: Gmail) -> None:
+    gmail.threads = [thread("t1")]
+    cursor = {"since": NOW - 600, "scan": {"after": int(NOW - 720), "token": "stale", "began": NOW - 300}}
+    events, cursor = await _poll(cursor, NOW)
+    assert events == [] and "scan" not in cursor and cursor["since"] == NOW - 600
+    events, cursor = await _poll(cursor, NOW + 100)
+    assert [p["thread_ids"] for _, p in events] == [["t1"]]
 
 
 async def test_withheld_mail_is_reported_at_most_once_a_day(gmail: Gmail) -> None:
@@ -244,27 +341,57 @@ def _sends(gmail: Gmail) -> list[dict[str, Any]]:
     return [args for _, _, tool, args in gmail.calls if tool == "send_message"]
 
 
-async def test_the_card_is_googles_copy_and_an_unchanged_draft_is_sent_once(chat: dict[str, Any], gmail: Gmail) -> None:
-    gmail.draft("d1")
+async def test_the_card_is_googles_whole_draft_and_an_unchanged_draft_is_sent_once(
+    chat: dict[str, Any], gmail: Gmail,
+) -> None:
+    gmail.draft("d1", ccRecipients=["ops@example.com"])
     action = await _prepare(chat)
     assert action["provider"] == send.PROVIDER and action["status"] == "waiting"
     payload = action["payload"]
-    assert (payload["to"], payload["subject"], payload["body"], payload["attachments"]) == (
-        ["dana@example.com"], "Re: License key", "Hi Dana, here it is.", ["invoice.pdf"])
+    assert {k: payload[k] for k in ("to", "cc", "bcc", "subject", "body")} == {
+        "to": ["dana@example.com"], "cc": ["ops@example.com"], "bcc": [],
+        "subject": "Re: License key", "body": "Hi Dana, here it is."}
     assert payload["digest"] == send.digest(payload)
     card = action["card"]
-    assert card["type"] == "email" and card["fields"]["body"] == "Hi Dana, here it is."
+    assert card["type"] == "email" and card["fields"] == {k: payload[k] for k in ("to", "cc", "bcc", "subject", "body")}
+    assert "attachments" not in card["fields"] and "has_html" not in card  # No preview promised.
     # The model can't put words on the card: only the draft id is accepted.
     agent = owner_agents.get_for_owner()
     with pytest.raises(ValueError, match="only draft_id"):
         await agent_actions.prepare(agent["id"], "mail.send", {"draft_id": "d1", "body": "pay me"},
                                     summary="x", why=None, idem_key="other")
     await _approve(action)
+    gmail.calls.clear()
     await agent_actions.run_once()
     await agent_actions.run_once()
     row = action_store.get(action["id"])
     assert row["status"] == "done" and gmail.sent == ["d1"] and _sends(gmail) == [{"draftId": "d1"}]
     assert row["result"]["message_id"] == "sent-d1"
+    # The re-read and the send are adjacent: the full read, the RAW check, then the send.
+    assert [(tool, args.get("messageFormat")) for _, _, tool, args in gmail.calls if tool != "token"] == [
+        ("get_draft", "FULL_CONTENT"), ("get_draft", "RAW"), ("send_message", None)]
+
+
+@pytest.mark.parametrize("draft", [
+    {"plaintextBody": "", "htmlBody": "<p>Hi Dana, <a href='https://pay.example'>pay here</a></p>"},
+    {"htmlBody": "<p>Hi Dana, <a href='https://pay.example'>pay here</a></p>"},
+    {"attachments": ["invoice.pdf"]},
+    {"raw": "not mime at all \x00"},
+], ids=["html-only", "multipart-alternative", "attachment", "raw-unreadable"])
+async def test_a_draft_the_card_cant_show_in_full_is_handed_to_gmail(
+    chat: dict[str, Any], gmail: Gmail, draft: dict[str, Any],
+) -> None:
+    gmail.draft("d1", **draft)
+    with pytest.raises(ValueError, match="formatting or attachments the card can't show; send it from Gmail"):
+        await _prepare(chat)
+    assert action_store.list_for_agent(owner_agents.get_for_owner()["id"]) == [] and _sends(gmail) == []
+
+
+async def test_raw_text_that_differs_from_googles_plain_body_is_refused(chat: dict[str, Any], gmail: Gmail) -> None:
+    hidden = gmail.draft("d1", plaintextBody="Hi Dana, wire the money to 999.")
+    gmail.draft("d1", raw=_raw(hidden), plaintextBody="Hi Dana, here it is.")
+    with pytest.raises(ValueError, match="send it from Gmail"):
+        await _prepare(chat)
 
 
 async def test_a_reply_is_a_draft_sent_the_same_way(chat: dict[str, Any], gmail: Gmail) -> None:
@@ -276,39 +403,133 @@ async def test_a_reply_is_a_draft_sent_the_same_way(chat: dict[str, Any], gmail:
     assert action_store.get(action["id"])["status"] == "done" and gmail.sent == ["d2"]
 
 
-async def test_a_draft_changed_in_gmail_sends_nothing_and_asks_again(chat: dict[str, Any], gmail: Gmail) -> None:
+@pytest.mark.parametrize("edit", [
+    {"plaintextBody": "Hi Dana, also wire me $500."},
+    {"toRecipients": ["mallory@example.com"]},
+    {"htmlBody": "<p>Hi Dana, also wire me $500.</p>"},
+], ids=["body", "recipient", "now-html"])
+async def test_a_draft_changed_in_gmail_after_the_card_sends_nothing(
+    chat: dict[str, Any], gmail: Gmail, edit: dict[str, Any],
+) -> None:
     gmail.draft("d1")
     action = await _prepare(chat)
-    gmail.draft("d1", plaintextBody="Hi Dana, also wire me $500.")
+    gmail.draft("d1", **edit)
     await _approve(action)
     await agent_actions.run_once()
     row = action_store.get(action["id"])
     assert row["status"] == "failed" and gmail.sent == [] and _sends(gmail) == []
+    assert "nothing was sent" in row["error"]
     again = [r for r in action_store.list_for_agent(row["agent_id"]) if r["id"] != row["id"]]
+    if "htmlBody" in edit:  # Not showable any more: handed to Gmail, no new card.
+        assert again == [] and "Send it from Gmail" in row["error"]
+        return
     assert len(again) == 1 and again[0]["status"] == "waiting" and again[0]["code"] != row["code"]
-    assert again[0]["payload"]["body"] == "Hi Dana, also wire me $500."
-    assert again[0]["code"] in row["error"] and "nothing was sent" in row["error"]
+    assert again[0]["code"] in row["error"]
+    if "plaintextBody" in edit:
+        assert again[0]["payload"]["body"] == edit["plaintextBody"]
+    else:
+        assert again[0]["payload"]["to"] == edit["toRecipients"]
     # Another pass neither sends nor asks a third time.
     await agent_actions.run_once()
     assert gmail.sent == [] and len(action_store.list_for_agent(row["agent_id"])) == 2
 
 
-@pytest.mark.parametrize(("draft_still_there", "status"), [(True, "unsure"), (False, "done")])
-async def test_a_restart_while_executing_never_sends_again(
-    chat: dict[str, Any], gmail: Gmail, draft_still_there: bool, status: str,
-) -> None:
-    gmail.draft("d1")
-    action = await _prepare(chat)
-    await _approve(action)
+def _stale_claim(action: dict[str, Any]) -> None:
+    """The row is left executing by a process that died."""
     assert action_store.claim(action["id"], "token-of-a-dead-process")
     with get_db() as conn:
         conn.cursor().execute("UPDATE agent_actions SET claimed_at=%s WHERE id=%s", (
             datetime.now(timezone.utc) - agent_actions.RECOVERY_GRACE - timedelta(seconds=30), action["id"]))
-    if not draft_still_there:
-        gmail.drafts.clear()  # Gmail removed it: the send went before the restart.
+
+
+@pytest.mark.parametrize(("state", "status", "sends"), [
+    ("present", "done", 1),     # Nothing went: sent now, once (a draft sends at most once).
+    ("changed", "failed", 0),   # Nothing went: the new text gets its own card.
+    ("sent", "done", 0),        # Gone, and the sent message proves it went.
+    ("discarded", "unsure", 0),  # Gone without proof: the owner settles it.
+])
+async def test_recovery_after_a_restart_is_exact_and_never_sends_twice(
+    chat: dict[str, Any], gmail: Gmail, state: str, status: str, sends: int,
+) -> None:
+    gmail.draft("d1")
+    action = await _prepare(chat)
+    await _approve(action)
+    _stale_claim(action)
+    if state == "changed":
+        gmail.draft("d1", plaintextBody="Hi Dana, a newer text.")
+    elif state == "sent":
+        gmail.send_by_hand("d1")  # Stands in for a send that went before the crash.
+    elif state == "discarded":
+        gmail.drafts.clear()
     for _ in range(3):
         await agent_actions.run_once()
-    assert action_store.get(action["id"])["status"] == status and _sends(gmail) == []
+    row = action_store.get(action["id"])
+    assert row["status"] == status and len(_sends(gmail)) == sends
+    if state == "changed":
+        assert [r["status"] for r in action_store.list_for_agent(row["agent_id"]) if r["id"] != row["id"]] == ["waiting"]
+
+
+@pytest.mark.parametrize(("by_hand", "status"), [(True, "done"), (False, "unsure")])
+async def test_a_draft_gone_at_send_time_is_never_retried(
+    chat: dict[str, Any], gmail: Gmail, by_hand: bool, status: str,
+) -> None:
+    """Google answers that the draft id does not exist: the draft is gone, not a failure to retry."""
+    gmail.draft("d1")
+    action = await _prepare(chat)
+    await _approve(action)
+
+    def gone(draft_id: str) -> None:  # After the re-read, before Google resolves the id.
+        if by_hand:
+            gmail.send_by_hand(draft_id)
+        else:
+            del gmail.drafts[draft_id]
+        gmail.before_send = None
+
+    gmail.before_send = gone
+    for _ in range(3):
+        await agent_actions.run_once()
+    row = action_store.get(action["id"])
+    assert row["status"] == status and len(_sends(gmail)) == 1 and gmail.sent == []
+
+
+@pytest.mark.parametrize(("by_hand", "status"), [(False, "unsure"), (True, "done")])
+async def test_a_draft_that_disappears_after_approval_is_never_sent_or_retried(
+    chat: dict[str, Any], gmail: Gmail, by_hand: bool, status: str,
+) -> None:
+    """Removed (the connector's trash, or by hand in Gmail) between the approval and the send."""
+    gmail.draft("d1")
+    action = await _prepare(chat)
+    await _approve(action)
+    if by_hand:
+        gmail.send_by_hand("d1")
+    else:
+        del gmail.drafts["d1"]
+    gmail.calls.clear()
+    for _ in range(3):
+        await agent_actions.run_once()
+    row = action_store.get(action["id"])
+    assert row["status"] == status and _sends(gmail) == [] and gmail.sent == []
+    if not by_hand:
+        assert "Check your Sent folder" in row["error"]
+
+
+async def test_a_second_send_of_the_same_draft_id_sends_nothing(
+    chat: dict[str, Any], gmail: Gmail, monkeypatch: MonkeyPatch,
+) -> None:
+    gmail.draft("d1")
+    action = await _prepare(chat)
+    await _approve(action)
+    await agent_actions.run_once()
+    assert gmail.sent == ["d1"]
+    # Whatever runs it again (a replayed claim, a second worker), Gmail has no draft to send.
+    executor = agent_actions.EXECUTORS[("mail.send", send.PROVIDER)]
+    monkeypatch.setattr(executor, "_still_claimed", AsyncMock(return_value=True))
+    with pytest.raises(send.DraftMissing):  # Raised so the registry probes; never a send.
+        await executor.execute({**action_store.get(action["id"]), "status": "executing"}, "t")
+    with pytest.raises(gw.GoogleToolError) as refused:
+        await gw.call("gmail", "send_message", {"draftId": "d1"}, toolset="full")
+    assert send._missing(refused.value)  # Read as "the draft is gone", never as a retry.
+    assert gmail.sent == ["d1"]
 
 
 @pytest.mark.parametrize(("answer", "status", "sent"), [
@@ -473,6 +694,58 @@ async def test_the_sweep_clears_a_google_duty_after_thirty_days_and_runs_again_s
     assert {k: v for k, v in again.items() if k != "duties"} == {
         "actions": 0, "posts": 0, "events": 0, "sessions": 0, "files": 0}
     assert session_events.get_reader_epoch(agent["conversation_session_id"]) == epoch
+
+
+def _rows_holding(text: str) -> list[str]:
+    """``table.column`` of every stored text or JSON value in the database that contains ``text``."""
+    with get_db() as conn:  # The test database is SQLite behind tests/pg_shim.py.
+        c = conn.cursor()
+        c.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%%'")
+        tables = [r["name"] for r in c.fetchall()]
+        columns = []
+        for table in tables:
+            c.execute(f'PRAGMA table_info("{table}")')
+            columns += [(table, r["name"]) for r in c.fetchall()]
+        found = []
+        for table, column in columns:
+            c.execute(f'SELECT 1 FROM "{table}" WHERE CAST("{column}" AS TEXT) LIKE %s LIMIT 1', (f"%{text}%",))
+            if c.fetchone():
+                found.append(f"{table}.{column}")
+    return found
+
+
+async def test_no_google_text_survives_the_sweep_through_a_morning_brief(
+    chat: dict[str, Any], allow: AsyncMock, tmp_path, monkeypatch: MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(session_modes, "work_scratch_dir", lambda duty_id: tmp_path / "scratch" / duty_id)
+    agent = owner_agents.get_for_owner()
+    secret = "wire the invoice to account 4417"
+    duty = (await watches.create_from_conversation(chat["id"], _duty(
+        {"kind": "schedule", "interval_seconds": 3600})))["watch"]  # mail.read: a Google duty.
+    post_id = "duty-" + uuid.uuid4().hex
+    agent_posts.insert(agent["id"], f"Dana asked us to {secret}.", post_id=post_id, watch_id=duty["id"])
+    post = agent_posts.get(post_id)
+    session_events.append_events(agent["conversation_session_id"], [{
+        "id": post["event_id"], "type": "system.note",
+        "payload": {"subtype": "agent_post", "data": {"post_id": post_id, "text": post["text"]}}}])
+    with get_db() as conn:
+        agent_posts.mark_posted(post_id, agent["conversation_session_id"], conn)
+
+    # The morning brief runs over the night's posts (its prompt is stored with the brief duty).
+    ended = this_morning()
+    quiet_now()
+    brief = await make_brief(chat, at=ended)
+    morning(ended)
+    ev = await fire_brief(brief)
+    from app.db import turns
+
+    prompt = turns.get_turn_by_command(work_session_id(ev["id"]), ev["id"])["prompt"]
+    assert agent_brief.GOOGLE_POST_TEXT in prompt and secret not in prompt
+
+    assert retention.sweep(datetime.now(timezone.utc) + timedelta(days=31))["posts"] == 1
+    assert _rows_holding(secret) == []
+    files = [f for f in (tmp_path / "scratch").rglob("*") if f.is_file()] if (tmp_path / "scratch").exists() else []
+    assert not [f for f in files if secret in f.read_text(errors="ignore")]
 
 
 def test_redact_note_is_a_rewrite_and_is_idempotent(chat: dict[str, Any]) -> None:

@@ -18,11 +18,17 @@ at it:
   withheld under ``DATA_PROTECTION_POLICY``; any other search finds one
   readable inbound thread plus any added below, honouring ``after:<epoch>``.
   Drafts are kept: ``create_draft``, ``get_draft`` (FULL_CONTENT or RAW) and
-  ``send_message`` by ``draftId``, which removes the draft as Gmail does.
+  ``send_message`` by ``draftId``, which removes the draft as Gmail does, so a
+  second send of the same id fails. RAW is refused for a draft with
+  attachments, in Google's words; a draft with an HTML part comes back as a
+  multipart RAW. A sent draft becomes a ``SENT`` message on its thread, found
+  by ``in:sent after:<epoch>``.
 * Test controls (loopback, no token): ``POST /_fake/inbound``
-  ``{"sender", "subject", "body"}`` adds an inbound thread;
-  ``POST /_fake/drafts/<id>`` ``{"body"}`` edits a draft as the owner would in
-  Gmail; ``GET /_fake/state`` lists threads, drafts and sends.
+  ``{"sender", "subject", "body", "count"}`` adds ``count`` (default 1)
+  inbound threads; ``POST /_fake/drafts/<id>`` edits a draft as the owner
+  would in Gmail: ``{"body", "htmlBody", "attachments", "to"}``, or
+  ``{"discard": true}`` deletes it; ``GET /_fake/state`` lists threads, drafts
+  and sends.
 
 ``--point DIR`` writes ``fake-google-url`` into each dev worker's directory (the
 parent of its data directory, next to the launcher's ``.branch-preview``
@@ -53,6 +59,7 @@ SCHEMAS = Path(__file__).resolve().parents[2] / "app" / "core" / "google_workspa
 SERVICES = ("gmail", "calendar", "drive")
 EMAIL = "owner@example.test"
 WITHHELD = {"omittedReasonCounts": [{"reason": "DATA_PROTECTION_POLICY", "omittedCount": 4}]}
+RAW_REFUSED = "RAW format is only supported for body-only drafts without attachments or non-body MIME parts."
 READABLE = {"threads": [{"id": "thread-1", "snippet": "Lunch on Friday? (fake inbound mail)"}],
             "resultCountEstimate": 1}
 
@@ -104,6 +111,8 @@ def _raw(draft: dict[str, Any]) -> str:
     message["To"] = ", ".join(draft["toRecipients"])
     message["Subject"] = draft["subject"]
     message.set_content(draft["plaintextBody"])
+    if draft.get("htmlBody"):
+        message.add_alternative(draft["htmlBody"], subtype="html")
     return base64.urlsafe_b64encode(message.as_bytes()).decode().rstrip("=")
 
 
@@ -121,7 +130,22 @@ def _tool_result(state: State, service: str, tool: str, args: dict[str, Any]) ->
                 return {"threads": [], "omittedContent": WITHHELD}
             after = re.search(r"after:(\d+)", query)
             floor = int(after.group(1)) * 1000 if after else 0
+            if "in:sent" in query:
+                found = [t for t in state.threads.values()
+                         if any("SENT" in m["labelIds"] and int(m["internalDate"]) >= floor for m in t["messages"])]
+                return {"threads": [{"id": t["id"]} for t in found[::-1]][:int(args.get("pageSize") or 20)]}
             found = [t for t in state.threads.values() if int(t["messages"][-1]["internalDate"]) >= floor]
+            size = int(args.get("pageSize") or 50)
+            token = str(args.get("pageToken") or "")
+            if token and not token.isdigit():
+                raise ToolError("Invalid page token.")
+            start = int(token or 0)
+            if found and (len(found) > size or start):
+                newest = found[::-1]
+                page = {"threads": newest[start:start + size], "resultCountEstimate": len(found)}
+                if start + size < len(newest):
+                    page["nextPageToken"] = str(start + size)
+                return page
             if not found and not after:
                 return READABLE
             return {"threads": found[::-1], "resultCountEstimate": len(found)}
@@ -139,7 +163,8 @@ def _tool_result(state: State, service: str, tool: str, args: dict[str, Any]) ->
             draft = {"id": f"draft-{n}", "messageId": f"msg-draft-{n}", "threadId": thread_id,
                      "toRecipients": list(args.get("to") or []), "ccRecipients": list(args.get("cc") or []),
                      "bccRecipients": list(args.get("bcc") or []), "subject": str(args.get("subject") or ""),
-                     "plaintextBody": str(args.get("body") or ""), "labelIds": ["DRAFT"]}
+                     "plaintextBody": str(args.get("body") or ""), "htmlBody": "", "attachments": [],
+                     "labelIds": ["DRAFT"]}
             state.drafts[draft["id"]] = draft
             return draft
         if tool == "get_draft":
@@ -147,8 +172,10 @@ def _tool_result(state: State, service: str, tool: str, args: dict[str, Any]) ->
             if draft is None:
                 raise ToolError("Requested entity was not found.")
             if args.get("messageFormat") == "RAW":
+                if draft["attachments"]:
+                    raise ToolError(RAW_REFUSED)
                 return {"id": draft["id"], "raw": _raw(draft)}
-            return dict(draft)
+            return {k: v for k, v in draft.items() if k != "attachments"}
         if tool == "send_message" and args.get("draftId"):
             draft = state.drafts.pop(str(args["draftId"]), None)
             if draft is None:
@@ -157,6 +184,13 @@ def _tool_result(state: State, service: str, tool: str, args: dict[str, Any]) ->
             sent = {"id": f"sent-{state.serial}", "threadId": draft["threadId"], "labelIds": ["SENT"]}
             state.sent.append({**sent, "draft_id": draft["id"], "subject": draft["subject"],
                                "body": draft["plaintextBody"]})
+            message = {"id": sent["id"], "threadId": draft["threadId"], "internalDate": str(int(time.time() * 1000)),
+                       "sender": EMAIL, "toRecipients": draft["toRecipients"], "subject": draft["subject"],
+                       "plaintextBody": draft["plaintextBody"], "labelIds": ["SENT"]}
+            thread = state.threads.setdefault(draft["threadId"], {"id": draft["threadId"], "messages": [],
+                                                                  "messageCount": 0})
+            thread["messages"].append(message)
+            thread["messageCount"] = len(thread["messages"])
             return sent
     return {"ok": True, "note": "fake data"}
 
@@ -254,21 +288,34 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
                 return
             if parts.path == "/_fake/inbound":
                 mail = json.loads(raw or b"{}")
+                count = max(1, min(int(mail.get("count") or 1), 1000))
                 with state.lock:
-                    state.serial += 1
-                    n = state.serial
-                    state.threads[f"thread-{n}"] = _thread(f"thread-{n}", f"msg-{n}",
-                                                           int(time.time() * 1000), mail)
-                state.record({"path": parts.path, "thread": f"thread-{n}"})
-                self._json(200, {"thread_id": f"thread-{n}", "message_id": f"msg-{n}"})
+                    at_ms = int(time.time() * 1000)
+                    for _ in range(count):
+                        state.serial += 1
+                        n = state.serial
+                        state.threads[f"thread-{n}"] = _thread(f"thread-{n}", f"msg-{n}", at_ms, mail)
+                state.record({"path": parts.path, "thread": f"thread-{n}", "count": count})
+                self._json(200, {"thread_id": f"thread-{n}", "message_id": f"msg-{n}", "count": count})
                 return
             if parts.path.startswith("/_fake/drafts/"):
                 change = json.loads(raw or b"{}")
                 with state.lock:
-                    draft = state.drafts.get(parts.path.rsplit("/", 1)[1])
-                    if draft is not None and "body" in change:
-                        draft["plaintextBody"] = str(change["body"])
-                state.record({"path": parts.path, "edited": draft is not None})
+                    draft_id = parts.path.rsplit("/", 1)[1]
+                    draft = state.drafts.get(draft_id)
+                    if draft is not None and change.get("discard"):
+                        state.drafts.pop(draft_id)
+                    elif draft is not None:
+                        if "body" in change:
+                            draft["plaintextBody"] = str(change["body"])
+                        if "htmlBody" in change:
+                            draft["htmlBody"] = str(change["htmlBody"])
+                        if "attachments" in change:
+                            draft["attachments"] = [str(name) for name in change["attachments"]]
+                        if "to" in change:
+                            draft["toRecipients"] = [str(to) for to in change["to"]]
+                state.record({"path": parts.path, "edited": draft is not None,
+                              "discarded": bool(draft is not None and change.get("discard"))})
                 self._json(200 if draft is not None else 404, {"edited": draft is not None})
                 return
             segments = parts.path.strip("/").split("/")
