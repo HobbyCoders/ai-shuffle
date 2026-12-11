@@ -202,6 +202,28 @@ async def test_a_leading_code_block_is_skipped_not_named_by_its_language(phone: 
     assert ask(phone).json()["body"] == "The script ran cleanly."
 
 
+async def test_a_finished_task_alert_shows_its_line_and_focuses_its_progress_card(
+    phone: Any, relay: AsyncMock,
+) -> None:
+    agent_poster.upsert_progress(agent()["id"], "quotes-42", "Step 1 of 2: reading the quotes")
+    assert await agent_poster.run_once() == 1
+    assert relay.send_to_all_devices.call_count == 0  # A running line never alerts.
+    pid = agent_poster.upsert_progress(agent()["id"], "quotes-42", "Quotes compared: West is cheapest", done=True)
+    assert await agent_poster.run_once() == 1
+    [command] = [c.kwargs["data"] for c in relay.send_to_all_devices.call_args_list]
+    assert command["action"] == "alert"
+    # The focus is the post's stable id, the one the card exposes, not an event id.
+    assert pid == "task-progress:quotes-42"
+    assert ask(phone, version=int(command["version"])).json() == {
+        "title": agent()["name"], "body": "Quotes compared: West is cheapest", "focus": pid, "kind": "post"}
+    # A session id keeps the stricter rule: the post id's colon is refused there.
+    client, headers = phone
+    refused(client.get(PATH, headers=headers, params={"session_id": pid, "version": int(command["version"])}))
+    assert not agent_notification.valid_id(pid) and agent_notification.valid_post_id(pid)
+    for bad in ("a b", "a/b", "a?b", "a&b", "a#b", '"]', "", "x" * 201):
+        assert not agent_notification.valid_post_id(bad), bad
+
+
 async def test_a_held_then_released_morning_shows_the_brief_line_and_counts_the_rest(
     phone: Any, chat: dict[str, Any], allow: AsyncMock, relay: AsyncMock,
 ) -> None:

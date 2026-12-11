@@ -23,7 +23,10 @@ const agentApi = vi.hoisted(() => ({
 	agent: null as Record<string, unknown> | null,
 	retire: vi.fn(async () => true),
 }));
-vi.mock('$lib/api/owner-agent', () => ({
+// The real module (its error class and the action calls the card store uses),
+// with only the agent calls this test drives replaced.
+vi.mock('$lib/api/owner-agent', async (importOriginal) => ({
+	...(await importOriginal<typeof import('$lib/api/owner-agent')>()),
 	getOwnerAgent: async () => agentApi.agent,
 	startOwnerAgent: async () => agentApi.agent,
 	retireOwnerAgent: agentApi.retire,

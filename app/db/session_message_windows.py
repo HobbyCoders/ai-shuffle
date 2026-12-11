@@ -2,8 +2,9 @@
 
 Only summarize *boundaries*, never message payloads. PostgreSQL counts the cold
 prefix's bubbles/assistant turns; Python runs the SAME fold over a complete
-suffix. Rewinds, discarded model attempts and approval retry cards need
-nonlocal reducer state and fail closed to full replay. No derived state,
+suffix. Rewinds, discarded model attempts, approval retry cards and agent
+posts delivered more than once (revisions updating one card) need nonlocal
+reducer state and fail closed to full replay. No derived state,
 source-rewrite assumptions or rollout of the default-off canonical transcript
 producer is involved.
 """
@@ -61,6 +62,8 @@ def read_event_message_window(session_id: str, limit: int, before: int | None) -
                          THEN NULLIF(payload->>'tool_use_id','') END AS tool,
                     CASE WHEN event_type = 'assistant.thinking_delta'
                          THEN NULLIF(payload->>'subtype','') END AS subtype,
+                    CASE WHEN event_type = 'system.note' AND payload->>'subtype' = 'agent_post'
+                         THEN NULLIF(payload->'data'->>'post_id','') END AS post_id,
                     CASE WHEN event_type = 'message.assistant'
                          THEN COALESCE(payload->>'kind','') <> 'thinking'
                               AND LENGTH(BTRIM(COALESCE(payload->>'content',''), %s)) > 0
@@ -155,7 +158,11 @@ def read_event_message_window(session_id: str, limit: int, before: int | None) -
                     (SELECT id FROM session_events WHERE session_id = %s ORDER BY seq LIMIT 1) AS epoch,
                     COALESCE((SELECT BOOL_OR(unsafe) FROM e), FALSE)
                         OR EXISTS (SELECT 1 FROM typed
-                                   WHERE seq >= source_start AND first_seq < source_start) AS unsafe
+                                   WHERE seq >= source_start AND first_seq < source_start)
+                        -- An agent post delivered again (a later revision)
+                        -- updates its first card in place, not a new bubble.
+                        OR EXISTS (SELECT 1 FROM e WHERE post_id IS NOT NULL
+                                   GROUP BY post_id HAVING COUNT(*) > 1) AS unsafe
                 FROM anchor
             )
             SELECT summary.total, page_start, page_end, message_offset, source_start,

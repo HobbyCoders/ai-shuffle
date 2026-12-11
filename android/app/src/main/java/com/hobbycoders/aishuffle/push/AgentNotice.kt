@@ -30,6 +30,14 @@ internal data class AgentNotice(val title: String, val body: String, val focus: 
         val KINDS = setOf("post", "brief", "action")
         /** Bidi overrides and zero-width marks: a line must read as what it is. */
         private val UNSAFE = (0x200B..0x200F) + (0x202A..0x202E) + (0x2066..0x2069) + listOf(0xFEFF)
+        /**
+         * A post id, the card a tap opens: a task's progress line is
+         * `task-progress:<task id>`, and task ids may hold `.` and `:`. Session
+         * and worker ids keep [AttentionCommand.validId]. The server's
+         * `agent_notification._POST_ID` and the web's `validPostId` match it.
+         */
+        private val POST_ID = Regex("[A-Za-z0-9_.:-]{1,200}")
+        fun validFocus(value: String?) = value != null && POST_ID.matches(value)
 
         private fun line(value: Any?, max: Int): String? = (value as? String)?.takeIf { text ->
             text.isNotBlank() && text.length <= max && text.none { it.isISOControl() || it.code in UNSAFE }
@@ -42,7 +50,7 @@ internal data class AgentNotice(val title: String, val body: String, val focus: 
             val json = runCatching { JSONObject(raw) }.getOrNull() ?: return null
             val title = line(json.opt("title"), TITLE_MAX) ?: return null
             val body = line(json.opt("body"), BODY_MAX) ?: return null
-            val focus = (json.opt("focus") as? String)?.takeIf { AttentionCommand.validId(it) } ?: return null
+            val focus = (json.opt("focus") as? String)?.takeIf { validFocus(it) } ?: return null
             val kind = (json.opt("kind") as? String)?.takeIf { it in KINDS } ?: return null
             return AgentNotice(title, body, focus, kind)
         }

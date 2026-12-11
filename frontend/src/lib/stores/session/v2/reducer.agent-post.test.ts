@@ -190,3 +190,105 @@ describe('agent_post', () => {
 		expect(kinds(state.messages)).toEqual(['user:run the tests', 'assistant:Started', 'post']);
 	});
 });
+
+/** A task's progress line (#2261 T3): one post, a new event per update, the same `post_id`. */
+const progress = (revision: number, text: string, extra: Record<string, unknown> = {}) =>
+	ev('system.note', {
+		id: `agent-post:task-progress:t1:${revision}`,
+		subtype: 'agent_post',
+		data: {
+			post_id: 'task-progress:t1', kind: 'progress', task_id: 't1', revision, done: false,
+			updated_at: `2026-12-09T14:${String(revision).padStart(2, '0')}:00+00:00`, text, ...extra
+		}
+	});
+
+describe('agent_post progress in place', () => {
+	const turn = (id: string, text: string) => [
+		ev('turn.started', { turn_id: id }),
+		ev('message.user', { turn_id: id, content: text }),
+		ev('assistant.text_delta', { turn_id: id, text: `re ${text}` }),
+		ev('turn.completed', { turn_id: id })
+	];
+	const updates = () => [
+		...turn('t0', 'before'),
+		progress(1, 'Step 1 of 3'),
+		...turn('t1', 'between'),
+		progress(2, 'Step 2 of 3'),
+		...turn('t2', 'after'),
+		progress(3, 'Step 3 of 3', { done: true })
+	];
+
+	it('replaces the card where the first update put it, keeping its id', () => {
+		const state = live(updates());
+		expect(kinds(state.messages)).toEqual([
+			'user:before', 'assistant:re before', 'post',
+			'user:between', 'assistant:re between', 'user:after', 'assistant:re after'
+		]);
+		const card = state.messages[2];
+		expect(card.id).toBe('agent-post:task-progress:t1:1');
+		expect(card.content).toBe('Step 3 of 3');
+		expect(card.systemData).toMatchObject({ revision: 3, done: true, updated_at: '2026-12-09T14:03:00+00:00' });
+		expect(state.messages.filter((m) => m.systemSubtype === 'agent_post')).toHaveLength(1);
+	});
+
+	it('replays on reload, through the projection and through reducer.cjs exactly as it streamed', () => {
+		const events = updates();
+		const expected = withLogEpoch(live(events), 'epoch');
+		expect(withLogEpoch(reduceAll(events), 'epoch')).toStrictEqual(expected);
+		const { whole, stepped } = projected(events);
+		expect(whole).toStrictEqual(expected);
+		expect(stepped).toStrictEqual(expected);
+		expect(shipped(events)).toStrictEqual(expected);
+	});
+
+	it('ignores a late or replayed revision no newer than the one shown', () => {
+		const events = updates();
+		let state = live(events);
+		const shown = state.messages;
+		for (const late of [progress(2, 'Step 2 of 3'), progress(3, 'Step 3 again, duplicated'), progress(1, 'Step 1 of 3')]) {
+			state = reduce(state, { ...late, seq: late.seq + 100 });
+		}
+		expect(state.messages).toBe(shown);
+		expect(state.messages[2].content).toBe('Step 3 of 3');
+	});
+
+	it('keeps revision 2 when revision 1 arrives after it, live and on replay', () => {
+		const events = [...turn('t0', 'before'), progress(2, 'Step 2 of 3'), ...turn('t1', 'next'), progress(1, 'Step 1 of 3')];
+		const state = live(events);
+		expect(kinds(state.messages)).toEqual(['user:before', 'assistant:re before', 'post', 'user:next', 'assistant:re next']);
+		expect(state.messages[2]).toMatchObject({ id: 'agent-post:task-progress:t1:2', content: 'Step 2 of 3' });
+		const expected = withLogEpoch(state, 'epoch');
+		expect(withLogEpoch(reduceAll(events), 'epoch')).toStrictEqual(expected);
+		expect(projected(events).stepped).toStrictEqual(expected);
+		expect(shipped(events)).toStrictEqual(expected);
+	});
+
+	it('updates the card in place after a compaction, not below the boundary', () => {
+		const boundary = () => ev('system.compaction_boundary', {
+			subtype: 'compact_boundary', data: { compact_metadata: { trigger: 'auto', pre_tokens: 1000 } }
+		});
+		const events = [progress(1, 'Step 1 of 3'), ...turn('t1', 'long chat'), boundary(), ...turn('t2', 'after'), progress(2, 'Step 2 of 3')];
+		const state = live(events);
+		expect(state.messages.map((m) => m.systemSubtype ?? `${m.role}:${m.content}`)).toEqual([
+			'agent_post', 'user:long chat', 'assistant:re long chat', 'compact_boundary', 'user:after', 'assistant:re after'
+		]);
+		expect(state.messages[0].content).toBe('Step 2 of 3');
+		const expected = withLogEpoch(state, 'epoch');
+		expect(withLogEpoch(reduceAll(events), 'epoch')).toStrictEqual(expected);
+		expect(shipped(events)).toStrictEqual(expected);
+	});
+
+	it('updates an ordinary post that gained files (revision 0, then 1) in place', () => {
+		const files = [{ hash: 'a'.repeat(64), name: 'report.csv', size: 12, mime: 'text/csv' }];
+		const state = live([
+			post(),
+			...turn('t1', 'next'),
+			ev('system.note', {
+				id: 'agent-post:p1:1', subtype: 'agent_post',
+				data: { post_id: 'p1', text: 'Two pull requests need review.', revision: 1, files, session_id: 's1' }
+			})
+		]);
+		expect(kinds(state.messages)).toEqual(['post', 'user:next', 'assistant:re next']);
+		expect(state.messages[0]).toMatchObject({ id: 'agent-post:p1', systemData: { revision: 1, files } });
+	});
+});

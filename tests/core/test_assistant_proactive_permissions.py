@@ -708,8 +708,10 @@ async def test_work_lane_needs_validated_provenance_not_an_id_or_mode(
 async def test_an_agent_profile_cannot_take_the_work_run_only_tools_away(
     admitted: Any, mode: str
 ) -> None:
-    """The outcome tool always stays; GitHubRead follows the duty's capabilities
-    alone (no picker can list it); a listable tool stays narrowed by the profile."""
+    """The outcome tool and PrepareAction always stay; GitHubRead follows the
+    duty's capabilities alone (no picker can list it); a listable tool stays
+    narrowed by the profile."""
+    always = set(modes.WORK_ALWAYS_GRANTED)
     config = {"tool_selection_mode": mode, "allowed_tools": ["Read", "WebSearch"],
               "disallowed_tools": ["*"]}
 
@@ -720,11 +722,12 @@ async def test_an_agent_profile_cannot_take_the_work_run_only_tools_away(
         assert modes.DENY_ALL not in (access.disallowed or [])
         return {modes._work_tool_leaf(name) for name in access.allowed or ()}
 
-    assert surface([]) == {modes.WORK_OUTCOME_TOOL}
-    assert surface(["github.read"]) == {modes.WORK_OUTCOME_TOOL, "GitHubRead"}
+    assert always == {modes.WORK_OUTCOME_TOOL, modes.WORK_PREPARE_TOOL}
+    assert surface([]) == always
+    assert surface(["github.read"]) == {*always, "GitHubRead"}
     # A tool the picker lists is still only what the profile allows.
     expected = {"WebSearch"} if mode == "allow" else set()
-    assert surface(["web.search", "usage.read"]) == {modes.WORK_OUTCOME_TOOL, *expected}
+    assert surface(["web.search", "usage.read"]) == {*always, *expected}
 
 
 def served_name(tool: str) -> str:

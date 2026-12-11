@@ -128,7 +128,7 @@ async def test_note_lists_duties_alerts_waiting_runs_and_spend(made: dict[str, A
     assert f'- duty "the support inbox" id {inbox}; does "Draft replies and flag refunds"' in text
     assert "today $0.65; active." in text
     assert '- alert "the release page"' in text
-    assert "Waiting for the owner (1):" in text
+    assert "Posts held (1):" in text
     assert '"Two refunds need you"' in text and 'from "the support inbox"' in text
     assert 'Runs in progress (1):\n- "the support inbox" running since' in text
     assert "Background spend today: $0.65 of the $5.00 daily cap" in text
@@ -233,11 +233,11 @@ async def test_note_stays_within_its_bytes_under_a_flood_and_counts_what_it_cut(
     size = len(note.encode("utf-8"))
     assert size <= agent_state.NOTE_BYTES
     text = body(note)
-    assert "Duties and alerts (60):" in text and "Waiting for the owner (30):" in text
+    assert "Duties and alerts (60):" in text and "Posts held (30):" in text
     shown = text.count("\n- duty ")
     assert 0 < shown < 60
     assert f"- ...and {60 - shown} more; ListWatches lists every one." in text
-    assert "- ...and " in text.split("Waiting for the owner (30):", 1)[1]
+    assert "- ...and " in text.split("Posts held (30):", 1)[1]
     # Whole rows only: every row line ends where a row ends.
     for line in text.splitlines():
         if line.startswith("- duty "):

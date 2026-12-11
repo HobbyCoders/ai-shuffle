@@ -32,6 +32,7 @@
 	import PermissionQueue from '$lib/components/PermissionQueue.svelte';
 	import QuestionTray from '$lib/components/chat/QuestionTray.svelte';
 	import VaultPanel from '$lib/components/chat/VaultPanel.svelte';
+	import WaitingStrip from '$lib/components/chat/WaitingStrip.svelte';
 	import { subagentChats } from '$lib/stores/subagent-chats';
 	import NewSessionHero from './NewSessionHero.svelte';
 	import AgentGreeting from './AgentGreeting.svelte';
@@ -635,6 +636,8 @@
 					{:else}
 						<QuestionTray requests={$activeSession.pendingQuestions ?? []} sent={$sentQuestions} working={$activeSession.isStreaming} connected={$activeWsConnected} onRespond={handleQuestionResponse} />
 					{/if}
+					<!-- What the owner's agent is waiting on (#2261), in its conversation only. -->
+					{#if ownerAgent.isConversation($activeSession.sessionId)}<WaitingStrip />{/if}
 					<ChatInput compact={!showEmptyHero} newSession={showNewSessionHero} {onBrowserToggle} {onBrowserPreload} {browserOpen} {terminal} />
 				{/key}
 		</div>

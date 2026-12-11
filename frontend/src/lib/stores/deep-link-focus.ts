@@ -12,8 +12,13 @@
  */
 import { writable } from 'svelte/store';
 
-/** The ids the server issues for posts (and the phone accepts): no punctuation beyond - and _. */
-const POST_ID = /^[A-Za-z0-9_-]{1,128}$/;
+/**
+ * The ids the server issues for posts (and the phone accepts): a task's
+ * progress line is `task-progress:<task id>`, and task ids may hold `.` and
+ * `:`. No other punctuation beyond - and _. The same rule as
+ * `agent_notification._POST_ID` on the server and `AgentNotice.validFocus`.
+ */
+const POST_ID = /^[A-Za-z0-9_.:-]{1,200}$/;
 /** How long the ring stays on the card. */
 export const FOCUS_RING_MS = 2000;
 
@@ -35,12 +40,15 @@ export function deepLinkFocus(search: string, sessionId: string | null): Pending
 	return sessionId && validPostId(postId) ? { sessionId, postId } : null;
 }
 
-/** The rendered card of one agent post under `root`, or null when it is not drawn. */
+/**
+ * The rendered card of one agent post under `root`, or null when it is not
+ * drawn. A card carries its post's stable id (AgentPostCard), not the id of
+ * the event it was drawn from, which can carry a revision.
+ */
 export function agentPostCard(root: ParentNode, postId: string): HTMLElement | null {
 	if (!validPostId(postId)) return null;
-	const want = `agent-post:${postId}`;
 	for (const element of root.querySelectorAll<HTMLElement>('[data-agent-post]')) {
-		if (element.getAttribute('data-agent-post') === want) return element;
+		if (element.getAttribute('data-agent-post') === postId) return element;
 	}
 	return null;
 }

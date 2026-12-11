@@ -52,7 +52,13 @@ NEVER_KINDS = frozenset({"money.pay", "money.refund", "money.move", "account.pas
 #: The provider stored on a never-kind's row: nobody but the owner.
 OWNER_PROVIDER = "owner"
 #: "Send again" on an ``unsure`` row: only the card's own button (via ``app``).
-RESEND = "resend"
+#: A new value, not the first one (#2277's ``"resend"``): a home worker that
+#: does not check the card's attempt count refuses it as unknown, so a guarded
+#: worker and an unguarded one can never send again through each other.
+RESEND = "send_again"
+#: The first value, never accepted as a decision now; only read back from rows
+#: decided with it before (see :func:`already_sentence`).
+LEGACY_RESEND = "resend"
 DECISIONS = ("approve", "skip", "done", "dismiss", RESEND)
 VIAS = ("app", "typed", "chat_app")
 #: How the owner settles an ``unsure`` row: it went, it didn't go, send it again.
@@ -393,7 +399,7 @@ class NotFound(DecideRefused):
 
 _DONE_WORDS = {
     "approve": "approved", "skip": "skipped", "done": "marked done", "dismiss": "dismissed",
-    RESEND: "set to send again",
+    RESEND: "set to send again", LEGACY_RESEND: "set to send again",
 }
 _VIA_WORDS = {"app": "from the app", "typed": "in the conversation", "chat_app": "from the chat app",
               "rule": "by a standing rule"}
@@ -427,7 +433,7 @@ def _when(value: Any, now: datetime | None = None) -> str:
 
 def already_sentence(row: dict[str, Any]) -> str:
     """"Already approved at 9:41 AM from the app" for a decided row."""
-    if row.get("decision") in ("approve", RESEND) and row["status"] == store.DONE:
+    if row.get("decision") in ("approve", RESEND, LEGACY_RESEND) and row["status"] == store.DONE:
         verb = "sent"
     else:
         verb = _DONE_WORDS.get(row.get("decision") or "", "decided")
@@ -440,7 +446,8 @@ def _status_refusal(row: dict[str, Any], decision: str) -> DecideRefused | None:
     if status == store.REPLACED:
         return NeedsCard("This card was replaced by a newer version; decide the new card.", row)
     if status == store.CANCELLED:
-        return DecideRefused("This action was cancelled when the agent was retired.", row)
+        return DecideRefused("This action was cancelled when the agent was retired or the run that"
+                             " prepared it ended without posting it.", row)
     if decision == RESEND:
         return DecideRefused("Only an action that may not have gone can be sent again.", row)
     if decision in ("done", "dismiss") and status != store.HANDED:
@@ -455,6 +462,7 @@ def _status_refusal(row: dict[str, Any], decision: str) -> DecideRefused | None:
 def _apply(
     action_id: str, decision: str, via: str, expected_hash: str, by: str | None,
     request_id: str | None, edited: dict[str, Any] | None, has_edit: bool,
+    expected_attempts: int | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """The decision in one locked transaction; ``(row, already)``. Blocking.
 
@@ -478,7 +486,8 @@ def _apply(
             return row, True  # A retried forwarded call: answered as the first time.
         if row["status"] == store.UNSURE and decision in UNSURE_DECISIONS:
             # No edit can reach here: decide() takes one only with "approve".
-            return _settle_unsure(conn, row, decision, via, expected_hash, by, request_id), False
+            return _settle_unsure(conn, row, decision, via, expected_hash, by, request_id,
+                                  expected_attempts), False
         if row.get("decision"):
             if row["decision"] == decision and not has_edit and row["payload_hash"] == expected_hash:
                 return row, True
@@ -510,7 +519,7 @@ _UNSURE_OUTCOMES: dict[str, tuple[str, dict[str, Any] | None, str | None]] = {
 
 def _settle_unsure(
     conn: Any, row: dict[str, Any], decision: str, via: str, expected_hash: str, by: str | None,
-    request_id: str | None,
+    request_id: str | None, expected_attempts: int | None = None,
 ) -> dict[str, Any]:
     """The owner settles a send nobody could confirm, in the caller's locked transaction.
 
@@ -518,13 +527,17 @@ def _settle_unsure(
     handle it (``skipped``, not counted as waiting). :data:`RESEND`: send the
     stored text once more through the normal claim, only from the card's
     button (via ``app``): a typed sentence or a chat-app code can settle it
-    but never cause a send.
+    but never cause a send. A resend must name the attempt count its card
+    showed: the same text sent again since (a lost reply, another device)
+    has a higher count, and that card is refused rather than sending again.
     """
     if decision == RESEND and via != "app":
         raise DecideRefused("Only the Send again button on the card can send this again. "
                             "Here you can say it went or it didn't go.", row)
     if row["payload_hash"] != expected_hash:
         raise NeedsCard("This action changed since that card was shown; look at it again.", row)
+    if decision == RESEND and expected_attempts != int(row.get("attempts") or 0):
+        raise NeedsCard("This was already sent again since that card was shown; look at it again.", row)
     status, result, error = _UNSURE_OUTCOMES[decision]
     store.settle_unsure(conn, row["id"], status=status, decision=decision, via=via, by=by,
                         request_id=request_id, result=result, error=error)
@@ -577,10 +590,26 @@ def _resend_needs_request_id(decision: str, request_id: str | None) -> None:
         raise DecideRefused("Send again needs a request_id, one per tap, so a retried tap never sends twice.")
 
 
+def _resend_attempts(decision: str, expected_attempts: Any) -> int | None:
+    """The attempt count the card showed: required for a send again, a whole number.
+
+    A tap whose reply was lost, or a second device still drawing the card,
+    shows an older count than a row that was sent again since; that tap is
+    refused (:class:`NeedsCard`), never a further send.
+    """
+    if decision != RESEND:
+        return None
+    if expected_attempts is None:
+        raise DecideRefused("Send again needs expected_attempts, the attempt count the card showed.")
+    if isinstance(expected_attempts, bool) or not isinstance(expected_attempts, int) or expected_attempts < 0:
+        raise DecideRefused("expected_attempts must be a whole number")
+    return expected_attempts
+
+
 async def decide(
     action_id: str, decision: str, *, via: str, expected_hash: str,
     edited_payload: dict[str, Any] | None = None, by: str | None = None,
-    request_id: str | None = None,
+    request_id: str | None = None, expected_attempts: int | None = None,
 ) -> dict[str, Any]:
     """The owner's decision on one action; its view with ``already``.
 
@@ -592,7 +621,9 @@ async def decide(
     decided. ``request_id`` makes a forwarded call safe to retry: a retry
     with the same id answers as the first call did. ``done`` and ``dismiss``
     apply to ``handed`` and ``unsure`` rows; :data:`RESEND` only to an
-    ``unsure`` row and only via ``app``; ``edited_payload`` only with
+    ``unsure`` row, only via ``app`` and only with ``expected_attempts``
+    equal to the row's attempts (a card drawn before the last send again is
+    refused with :class:`NeedsCard`); ``edited_payload`` only with
     ``approve`` (the original is kept in ``original_payload``).
     """
     if decision not in DECISIONS:
@@ -606,6 +637,7 @@ async def decide(
         raise DecideRefused("Only an approval can carry an edit")
     request_id = _clean_request_id(request_id)
     _resend_needs_request_id(decision, request_id)
+    expected_attempts = _resend_attempts(decision, expected_attempts)
     edited = None
     if edited_payload is not None:
         current = await run_sync(store.get, action_id)
@@ -616,7 +648,7 @@ async def decide(
                 raise NeedsCard("This action changed since that card was shown; look at it again.", current)
             edited = await _edited(current, edited_payload)
     row, already = await run_sync(_apply, action_id, decision, via, expected_hash, by,
-                                  request_id, edited, edited_payload is not None)
+                                  request_id, edited, edited_payload is not None, expected_attempts)
     if not already:
         logger.info("Action %s %s %s", action_id, _DONE_WORDS[decision], _VIA_WORDS.get(via, via))
         if row["status"] == store.APPROVED:
@@ -842,9 +874,14 @@ async def _owned(action_id: str, agent: dict[str, Any] | None) -> None:
         raise NotFound("That action does not exist.")
 
 
+#: What the owner reads when the agent's worker is too old to send again.
+OLD_HOME_SEND_AGAIN = ("The worker that runs the agent needs updating before Send again works from here. "
+                       "Nothing was sent. Update it, or check Sent and say whether it went.")
+
+
 async def decide_anywhere(
     action_id: str, decision: str, *, expected_hash: str, edited_payload: dict[str, Any] | None = None,
-    request_id: str | None = None, via: str,
+    request_id: str | None = None, via: str, expected_attempts: int | None = None,
 ) -> dict[str, Any]:
     """:func:`decide` on the agent's home worker, wherever the owner is.
 
@@ -854,24 +891,30 @@ async def decide_anywhere(
     it answered the first, so nothing is decided or sent twice. A
     :data:`RESEND` must bring the caller's own id (one per tap), checked
     before one could be made here: an id made per call would let a
-    double tap through as two sends.
+    double tap through as two sends. It also brings the attempt count its
+    card showed (see :func:`decide`).
     """
     from app.core import owner_agent
     from app.core.owner_services import assistant_id
 
     request_id = _clean_request_id(request_id)
     _resend_needs_request_id(decision, request_id)
+    expected_attempts = _resend_attempts(decision, expected_attempts)
     known = await _home()
     if known is None:
         await _owned(action_id, await run_sync(owner_agent.local_active))
         return await decide(action_id, decision, via=via, expected_hash=expected_hash,
-                            edited_payload=edited_payload, by=assistant_id(), request_id=request_id)
+                            edited_payload=edited_payload, by=assistant_id(), request_id=request_id,
+                            expected_attempts=expected_attempts)
     answer = await _call_home(known, {
         "operation": "decide", "action_id": action_id, "decision": decision, "via": via,
         "expected_hash": expected_hash, "edited_payload": edited_payload, "by": assistant_id(),
-        "request_id": request_id or uuid.uuid4().hex,
+        "request_id": request_id or uuid.uuid4().hex, "expected_attempts": expected_attempts,
     }, retry_maybe=True)
     if not answer.get("ok"):
+        if decision == RESEND and answer.get("message") == "Unknown decision":
+            # A home worker from before the attempt check: it sent nothing.
+            raise DecideRefused(OLD_HOME_SEND_AGAIN)
         raise refusal_from(answer)
     action = answer.get("action") if isinstance(answer.get("action"), dict) else {}
     return dict(action, already=bool(answer.get("already")))
@@ -904,6 +947,7 @@ async def handle_control(body: dict[str, Any], from_device: str) -> dict[str, An
             action_id, str(body.get("decision") or ""), via=str(body.get("via") or ""),
             expected_hash=str(body.get("expected_hash") or ""), edited_payload=body.get("edited_payload"),
             by=str(body.get("by") or from_device)[:200], request_id=body.get("request_id"),
+            expected_attempts=body.get("expected_attempts"),
         )
     except DecideRefused as exc:
         return {"ok": False, **refusal_body(exc)}
