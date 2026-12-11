@@ -10,6 +10,10 @@ Nothing here permanently deletes mail: ``trash_message`` moves to Trash
 which is why it is risk tier "write" rather than "destructive".
 
 The legacy ``send_email`` action id is preserved for existing automations.
+
+The ``app.*`` handlers at the end are the app's own: they perform a send,
+reply or trash the owner approved on a card (#2261). They are deliberately
+outside ``GMAIL_ACTIONS`` and ``_HANDLERS``, so no model tool can name them.
 """
 
 from __future__ import annotations
@@ -17,7 +21,11 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import re
+from email import policy
+from email.message import EmailMessage
 from email.mime.text import MIMEText
+from email.utils import getaddresses
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from app.core.connectors.base import ActionDef
@@ -425,6 +433,231 @@ async def _untrash_message(conn, params, ctx):
 
 
 # ---------------------------------------------------------------------------
+# App-only actions: what the owner approved, performed by the app (#2261)
+# ---------------------------------------------------------------------------
+#
+# Not in GMAIL_ACTIONS and not in _HANDLERS. The gateway tools, the connectors
+# API and automation steps only reach execute() with catalog ids (the first
+# two check the catalog; automation steps pass no context), and execute()
+# dispatches an ``app.`` id only when the context carries APP_CONTEXT_KEY,
+# which only app/core/action_executors.py sets. Every failure says whether the
+# message could have gone: ``not_sent`` (Gmail refused, or a check failed
+# before the send), ``retry`` (nothing sent; try again later) or ``unknown``
+# (the send call may have reached Gmail). Anything unexpected carries no
+# outcome, which the app treats as ``unknown`` and never resends blindly.
+
+APP_PREFIX = "app."
+#: Context key carrying the approved action's id; nothing but the app sets it.
+APP_CONTEXT_KEY = "approved_action_id"
+_APP_HANDLERS: Dict[str, Handler] = {}
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_APP_MESSAGE_ID = re.compile(r"<aishuffle-[A-Za-z0-9-]{1,80}@[A-Za-z0-9.-]{1,253}>")
+_GMAIL_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+#: Longest References header kept on a reply (oldest ids drop first).
+_MAX_REFERENCES = 2000
+
+
+def _app_handler(action_id: str) -> Callable[[Handler], Handler]:
+    def deco(fn: Handler) -> Handler:
+        _APP_HANDLERS[action_id] = fn
+        return fn
+    return deco
+
+
+def _app_err(outcome: str, message: str, **extra: Any) -> Dict[str, Any]:
+    return {"success": False, "outcome": outcome, "error": message, **extra}
+
+
+def _http_status(exc: BaseException) -> Optional[int]:
+    """The HTTP status of a googleapiclient ``HttpError``; None for anything else."""
+    try:
+        return int(getattr(getattr(exc, "resp", None), "status", None))
+    except (TypeError, ValueError):
+        return None
+
+
+def _check_failure(exc: BaseException, what: str) -> Dict[str, Any]:
+    """A read before the send failed: nothing was sent."""
+    status = _http_status(exc)
+    if status == 404:
+        return _app_err("not_sent", f"{what} is no longer in the mailbox.", status=status)
+    if status is not None and 400 <= status < 500 and status not in (408, 429):
+        return _app_err("not_sent", f"Gmail refused to read {what.lower()} (status {status}).", status=status)
+    return _app_err("retry", f"Gmail could not be reached to read {what.lower()}.", status=status)
+
+
+def _write_failure(exc: BaseException, what: str) -> Dict[str, Any]:
+    """The write call itself failed: refused, or it may have gone."""
+    status = _http_status(exc)
+    if status == 429:
+        return _app_err("retry", f"Gmail asked to slow down, so the {what} waits.", status=status)
+    if status is not None and 400 <= status < 500 and status != 408:
+        return _app_err("not_sent", f"Gmail refused the {what} (status {status}).", status=status)
+    return _app_err("unknown", f"Gmail did not answer the {what} clearly.", status=status)
+
+
+def reply_recipient(from_header: str) -> Optional[str]:
+    """The one address a reply to a message with this From goes to, or None.
+
+    The same rule at preparation and at send time, so a changed sender is
+    noticed rather than followed.
+    """
+    if not isinstance(from_header, str) or _CONTROL.search(from_header):
+        return None
+    addresses = [addr for _name, addr in getaddresses([from_header]) if addr]
+    if len(addresses) != 1 or addresses[0].count("@") != 1 or any(c.isspace() for c in addresses[0]):
+        return None
+    return addresses[0]
+
+
+def _references(original_refs: str, original_id: str) -> str:
+    ids = (original_refs or "").split() + ([original_id] if original_id else [])
+    while ids and len(" ".join(ids)) > _MAX_REFERENCES:
+        ids.pop(0)
+    return " ".join(ids)
+
+
+async def _original(conn: Any, message_id: str) -> Dict[str, Any]:
+    """The facts a reply is built from (raises what Gmail raised)."""
+    original = await _call(conn._service.users().messages().get(
+        userId="me", id=message_id, format="metadata",
+        metadataHeaders=["From", "Subject", "Message-ID", "References"],
+    ))
+    headers = original.get("payload", {}).get("headers", [])
+    sender = conn._get_header(headers, "From")
+    rfc822_id = conn._get_header(headers, "Message-ID").strip()
+    return {
+        "message_id": message_id,
+        "thread_id": original.get("threadId") or "",
+        "from": sender,
+        "recipient": reply_recipient(sender),
+        "subject": conn._get_header(headers, "Subject"),
+        "rfc822_message_id": rfc822_id,
+        "references": _references(conn._get_header(headers, "References"), rfc822_id),
+    }
+
+
+def build_app_message(
+    *, sender: str, to: List[str], cc: List[str], bcc: List[str], subject: str, body: str,
+    message_id: str, in_reply_to: str = "", references: str = "",
+) -> bytes:
+    """The exact bytes the app sends: only these headers, the body as UTF-8 base64.
+
+    The ``SMTP`` policy refuses a header value with a line break, so a stored
+    field can never add a header.
+    """
+    msg = EmailMessage(policy=policy.SMTP)
+    msg["From"] = sender
+    msg["To"] = ", ".join(to)
+    if cc:
+        msg["Cc"] = ", ".join(cc)
+    if bcc:
+        msg["Bcc"] = ", ".join(bcc)
+    msg["Subject"] = subject
+    msg["Message-ID"] = message_id
+    if in_reply_to:
+        msg["In-Reply-To"] = in_reply_to
+        msg["References"] = references or in_reply_to
+    msg.set_content(body, charset="utf-8", cte="base64")
+    return msg.as_bytes()
+
+
+def _str_list(value: Any) -> Optional[List[str]]:
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        return None
+    return value
+
+
+@_app_handler("app.reply_context")
+async def _app_reply_context(conn, params, ctx):
+    """Read-only: who a reply to ``message_id`` goes to, and its threading headers."""
+    message_id = str(params.get("message_id") or "").strip()
+    if not _GMAIL_ID.fullmatch(message_id):
+        return _app_err("not_sent", "That is not a Gmail message id.")
+    try:
+        facts = await _original(conn, message_id)
+    except Exception as exc:  # noqa: BLE001 - classified for the caller
+        return _check_failure(exc, "The message to reply to")
+    return _ok(**facts)
+
+
+@_app_handler("app.send")
+async def _app_send(conn, params, ctx):
+    """Send exactly the approved fields, with the app's own Message-ID.
+
+    A reply is sent only while the original message's sender, thread and
+    Message-ID are still the ones the card was prepared from.
+    """
+    sender = str(params.get("from") or "")
+    to, cc, bcc = (_str_list(params.get(k)) for k in ("to", "cc", "bcc"))
+    subject, body = params.get("subject"), params.get("body")
+    message_id = str(params.get("message_id_header") or "")
+    if (to is None or cc is None or bcc is None or not to or not isinstance(subject, str)
+            or not isinstance(body, str) or not body.strip()
+            or not _APP_MESSAGE_ID.fullmatch(message_id)):
+        return _app_err("not_sent", "The stored email is incomplete, so it was not sent.")
+    if any(_CONTROL.search(v) for v in [sender, subject, *to, *cc, *bcc]):
+        return _app_err("not_sent", "The stored email has a line break in a header, so it was not sent.")
+    mailbox = str(getattr(conn, "_email_address", "") or "")
+    if not mailbox or mailbox.lower() != sender.lower():
+        return _app_err("not_sent", f"This Gmail connection now signs in as {mailbox or 'an unknown address'}, "
+                        f"not {sender} as the card showed.", code="account_changed")
+    reply = params.get("reply")
+    send_body: Dict[str, Any] = {}
+    in_reply_to = references = ""
+    if reply is not None:
+        if not isinstance(reply, dict) or not _GMAIL_ID.fullmatch(str(reply.get("message_id") or "")):
+            return _app_err("not_sent", "The stored reply is incomplete, so it was not sent.")
+        try:
+            facts = await _original(conn, str(reply["message_id"]))
+        except Exception as exc:  # noqa: BLE001 - classified for the caller
+            return _check_failure(exc, "The message this replies to")
+        stored = str(reply.get("recipient") or "")
+        now = facts["recipient"]
+        if not now or now.lower() != stored.lower() or [a.lower() for a in to] != [stored.lower()]:
+            return _app_err("not_sent", f"The message this replies to now comes from {now or 'no clear address'}, "
+                            f"not {stored} as the card showed.", code="recipient_changed")
+        if (facts["thread_id"] != str(reply.get("thread_id") or "")
+                or facts["rfc822_message_id"] != str(reply.get("rfc822_message_id") or "")):
+            return _app_err("not_sent", "The message this replies to changed since the card was shown.",
+                            code="original_changed")
+        in_reply_to = facts["rfc822_message_id"]
+        references = str(reply.get("references") or "")
+        if _CONTROL.search(in_reply_to) or _CONTROL.search(references):
+            return _app_err("not_sent", "The original message has a malformed header, so no reply was sent.")
+        send_body["threadId"] = facts["thread_id"]
+    try:
+        raw = build_app_message(sender=sender, to=to, cc=cc, bcc=bcc, subject=subject, body=body,
+                                message_id=message_id, in_reply_to=in_reply_to, references=references)
+    except (ValueError, TypeError) as exc:
+        return _app_err("not_sent", f"The stored email could not be written as a message ({exc}).")
+    send_body["raw"] = base64.urlsafe_b64encode(raw).decode("ascii")
+    try:
+        result = await _call(conn._service.users().messages().send(userId="me", body=send_body))
+    except Exception as exc:  # noqa: BLE001 - classified for the caller
+        return _write_failure(exc, "email")
+    return _ok(message_id=result.get("id"), thread_id=result.get("threadId"), rfc822_message_id=message_id)
+
+
+@_app_handler("app.trash")
+async def _app_trash(conn, params, ctx):
+    """Move one message to Trash (reversible; Gmail purges Trash after ~30 days)."""
+    message_id = str(params.get("message_id") or "").strip()
+    if not _GMAIL_ID.fullmatch(message_id):
+        return _app_err("not_sent", "That is not a Gmail message id.")
+    try:
+        result = await _call(conn._service.users().messages().trash(userId="me", id=message_id))
+    except Exception as exc:  # noqa: BLE001 - classified for the caller
+        if _http_status(exc) == 404:
+            return _app_err("not_sent", "That message is no longer in the mailbox.", status=404)
+        return _write_failure(exc, "move to Trash")
+    labels = result.get("labelIds")
+    if isinstance(labels, list) and "TRASH" not in labels:
+        return _app_err("unknown", "Gmail answered without putting the message in Trash.")
+    return _ok(message_id=result.get("id") or message_id, trashed=True)
+
+
+# ---------------------------------------------------------------------------
 # Dispatch
 # ---------------------------------------------------------------------------
 
@@ -434,8 +667,13 @@ async def execute(
     params: Optional[Dict[str, Any]],
     context: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Dispatch one catalog action against a live GmailConnector."""
-    handler = _HANDLERS.get(action_id)
+    """Dispatch one catalog action (or, for the app only, an ``app.`` one) against a live GmailConnector."""
+    if action_id.startswith(APP_PREFIX):
+        # Only the app's own executors pass the marker; any other caller gets "unknown".
+        marked = isinstance(context, dict) and bool(context.get(APP_CONTEXT_KEY))
+        handler = _APP_HANDLERS.get(action_id) if marked else None
+    else:
+        handler = _HANDLERS.get(action_id)
     if handler is None:
         return _err(f"Unknown action: {action_id}")
     if getattr(conn, "_service", None) is None:
