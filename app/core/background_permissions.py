@@ -533,6 +533,9 @@ TOOL_LEVELS: Dict[str, Level] = {
     # The owner agent's settings: a higher cap asks on its own card inside
     # the handler (app.core.agent_settings), in every mode.
     "AgentSettings": LOW,
+    # The owner agent's tasks: create and change ask on the watch card inside
+    # the handler (app.core.agent_tasks), in every mode.
+    "AgentTask": LOW,
     # App status and the owner's own devices.
     "GetUsage": LOW,
     "DeployStatus": LOW,
