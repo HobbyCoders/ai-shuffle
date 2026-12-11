@@ -265,6 +265,19 @@ def test_nothing_is_written_outside_the_dev_instance(tmp_path):
     assert not any(outside.rglob("*"))
 
 
+def test_an_exact_owner_message_picks_its_scenario_without_a_tag():
+    """A typed decision must be the whole message (#2261), so the action
+    scenarios are picked by their ``prompts`` list, never by a tag."""
+    from scripts.devloop.fake_claude import cli
+
+    assert cli.scenario_for_prompt("  skip 4821\n") == "action-skip"
+    assert cli.scenario_for_prompt("approve 4823") == "action-approve"
+    assert cli.scenario_for_prompt("send 4821? no, not yet") == "action-confused"
+    assert cli.scenario_for_prompt("Note from the app.\n\nskip 4821") == "action-skip"
+    assert cli.scenario_for_prompt("skip 4821 please") is None
+    assert cli.scenario_for_prompt("hello") is None
+
+
 # ─── compaction ─────────────────────────────────────────────────────────────
 
 

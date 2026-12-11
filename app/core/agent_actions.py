@@ -420,7 +420,8 @@ def _status_refusal(row: dict[str, Any], decision: str) -> DecideRefused | None:
     if status == store.REPLACED:
         return NeedsCard("This card was replaced by a newer version; decide the new card.", row)
     if status == store.CANCELLED:
-        return DecideRefused("This action was cancelled when the agent was retired.", row)
+        return DecideRefused("This action was cancelled when the agent was retired or the run that"
+                             " prepared it ended without posting it.", row)
     if decision in ("done", "dismiss") and status != store.HANDED:
         return DecideRefused("Only a hand-off can be marked done or dismissed.", row)
     if decision in ("approve", "skip") and status == store.HANDED:

@@ -1,0 +1,18 @@
+{
+  "description": "Claude Code lane: a confused model (#2261 phase 2). The owner types a message that is not an exact decision ('Ok, don't send 4821 yet' or 'send 4821? no, not yet'), no tag; the model calls DecideAction approve 4821 anyway. The server refuses with the exact-form sentence and the agent relays it. Needs a waiting action whose code is 4821.",
+  "prompts": ["Ok, don't send 4821 yet", "send 4821? no, not yet"],
+  "steps": [
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "mcp__fluid_bundled__mcp__builtins__DecideAction",
+          "input": {"decision": "approve", "code": "4821"}
+        }
+      ]
+    },
+    {
+      "text": "Nothing was decided. To decide by typing, send exactly `approve 4821` or `skip 4821` as the whole message, or use the buttons on the card."
+    }
+  ]
+}

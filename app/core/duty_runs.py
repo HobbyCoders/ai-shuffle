@@ -553,7 +553,8 @@ def _turn_reason(turn: dict[str, Any] | None, model: str | None = None) -> str:
 
 
 async def _cancel_actions(event_id: str) -> None:
-    """Cancel a cancelled run's undecided actions and refresh the waiting count."""
+    """Cancel the undecided actions of a run nothing was posted for, and refresh
+    the waiting count."""
     from app.core import owner_agent
     from app.core.action_tools import cancel_for_event
 
@@ -606,15 +607,18 @@ async def finish(
         text = f"I couldn't finish {values.encode(watch['description'])}: {reason}."
         if current.get("status") == "active" and int(current.get("failures") or 0) + 1 >= 3:
             text += " That is three runs in a row, so I paused this duty."
-    if cancelled or duty is None:
-        # Nothing is posted, so nothing the run prepared is left waiting on a
-        # card the owner never gets (an approval already given stands).
-        await _cancel_actions(event["id"])
+    posted = False
     if text and duty is not None:
         try:
             await run_sync(_post, duty, watch, event, text, turn, cost)
+            posted = True
         except ValueError:
             logger.info("Duty %s outcome not posted: its agent is gone", watch["id"])
+    if not posted:
+        # Cancelled, "nothing", or no agent to post for: no post carries what
+        # the run prepared, so none of it is left waiting on a card the owner
+        # never gets (an approval already given stands).
+        await _cancel_actions(event["id"])
     # No turn: no model call was made. A turn whose booking never arrived
     # keeps its whole reservation as spend (never guessed at $0).
     settled = cost if cost is not None else float(event["reserved_usd"]) if turn else 0.0
