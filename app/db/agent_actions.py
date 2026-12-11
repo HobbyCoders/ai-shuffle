@@ -338,6 +338,28 @@ def record_decision(
     conn.cursor().execute(f"UPDATE agent_actions SET {','.join(sets)} WHERE id=%s", (*params, action_id))
 
 
+def settle_unsure(
+    conn: Any, action_id: str, *, status: str, decision: str, via: str, by: str | None,
+    request_id: str | None, result: Any, error: str | None,
+) -> None:
+    """The owner's word on an ``unsure`` row, in the caller's transaction (which holds the row lock).
+
+    ``approved`` (send it again) clears the old claim, so the pass claims it
+    afresh with a new token; ``done`` stamps ``executed_at``.
+    """
+    sets = ["status=%s", "decision=%s", "decided_via=%s", "decided_by=%s", "decided_request_id=%s",
+            "decided_at=NOW()", "updated_at=NOW()", "result=%s", "error=%s"]
+    params: list[Any] = [status, decision, via, by, request_id,
+                         None if result is None else json.dumps(result), error]
+    if status == DONE:
+        sets.append("executed_at=NOW()")
+    if status == APPROVED:
+        sets += ["attempt_token=NULL", "claimed_at=NULL"]
+    conn.cursor().execute(
+        f"UPDATE agent_actions SET {','.join(sets)} WHERE id=%s AND status='unsure'", (*params, action_id),
+    )
+
+
 def runnable(agent_id: str, limit: int = 50) -> list[dict[str, Any]]:
     """Approved rows whose ``depends_on`` (if any) is ``done``, in decision order."""
     with get_db() as conn:
