@@ -435,7 +435,7 @@ async def test_native_without_the_fact_bypass_runs_without_a_prompt(rows):
     assert not asked and len(hook_calls) == 1 and ran and not result.is_error
 
 
-# ─── the delegated legs (Claude CLI, ACP) ────────────────────────────────────
+# ─── the delegated leg (Claude CLI) ─────────────────────────────────────────
 
 
 def _adapter(session_id: str, *, approver) -> ha.HarnessAdapter:
@@ -462,66 +462,6 @@ async def test_cli_own_calls_ask_at_its_pre_tool_use_check_in_bypass(rows):
     _row(CONVERSATION)
     approver.reset_mock()
     assert await policy("WebSearch", OUTWARD["WebSearch"]) is None and approver.await_count == 0
-
-
-async def test_an_acp_agents_own_tools_are_never_taken_as_pre_approved(rows):
-    """ACP names an agent's own call from its kind (``search`` becomes
-    ``Grep``, web search or not): while fenced each one asks, at the same
-    policy the ACP loop consults before it answers a request under Bypass."""
-    fence.mark(CONVERSATION)
-    approver = AsyncMock(return_value=PermissionResultDeny(message="Declined by the owner"))
-    adapter = _adapter(CONVERSATION, approver=approver)
-    adapter._is_delegated, adapter._provider_kind = False, ha._ANTIGRAVITY_KIND
-    policy = adapter._delegated_policy_with_saved_rules(None)
-    for name in ("Grep", "Read", "WebFetch"):
-        approver.reset_mock()
-        assert await policy(name, {"pattern": "dentist"}) == "Declined by the owner", name
-        assert approver.await_args.args[2].fence_two_checks is True
-    # The claude CLI's own built-ins have exact names: its Grep is local.
-    cli = _adapter(CONVERSATION, approver=AsyncMock(side_effect=AssertionError("not asked")))
-    assert await cli._delegated_policy_with_saved_rules(None)("Grep", {"pattern": "x"}) is None
-
-
-async def test_an_acp_tool_named_like_an_app_tool_asks_unless_bridge_qualified(rows, tmp_path):
-    """S14: an ACP agent's own MCP tool called ``GetUsage`` (an allowlisted
-    app tool the bridge also serves) reports ``_meta.toolName: "GetUsage"``.
-    The ACP loop's mapper reads it as the bridged tool, but a bare name is
-    not proof of the app's registration: in a fenced conversation it asks.
-    The same tool named bridge-qualified stays pre-approved."""
-    import sys
-
-    from fluid.engine.acp.antigravity import AntigravitySpec
-    from fluid.engine.acp.loop import AcpLoop
-    from fluid.store.base import MemoryStore
-    from fluid.tools.registry import ToolOutcome, ToolRegistry, ToolSpec
-
-    async def usage(args, ctx):
-        return ToolOutcome(text="usage")
-
-    registry = ToolRegistry()
-    registry.register_builtin(ToolSpec(name="GetUsage", description="usage",
-                                       input_schema={"type": "object"}), usage)
-    fence.mark(CONVERSATION)
-    approver = AsyncMock(return_value=PermissionResultDeny(message="Declined by the owner"))
-    adapter = _adapter(CONVERSATION, approver=approver)
-    adapter._is_delegated, adapter._provider_kind = False, ha._ANTIGRAVITY_KIND
-    spec = AntigravitySpec.build(sys.executable, auth_mode="oauth-personal", home=str(tmp_path / "home"),
-                                 api_key=None)
-    loop = AcpLoop(store=MemoryStore(), spec=spec, cwd=str(tmp_path), registry=registry,
-                   permission_mode="bypassPermissions",
-                   tool_policy=adapter._delegated_policy_with_saved_rules(None))
-    adapter._engine = loop
-    options = [{"optionId": "yes", "kind": "allow_once"}, {"optionId": "no", "kind": "reject_once"}]
-
-    async def answer(tool_name: str) -> dict:
-        call = {"toolCallId": "c1", "title": tool_name, "kind": "other", "_meta": {"toolName": tool_name}}
-        return (await loop._permission({"toolCall": call, "options": options}))["outcome"]
-
-    assert await answer("GetUsage") == {"outcome": "selected", "optionId": "no"}
-    assert approver.await_count == 1  # the owner was asked, and said no
-    approver.reset_mock()
-    assert await answer("mcp__fluid_bundled__GetUsage") == {"outcome": "selected", "optionId": "yes"}
-    assert approver.await_count == 0  # the app's own read tool: pre-approved
 
 
 async def test_bridged_app_tools_ask_at_dispatch_and_nobody_to_ask_is_refused(rows):
@@ -579,6 +519,77 @@ def test_an_approval_is_spent_by_its_second_checkpoint_and_expires():
     with patch("time.monotonic", return_value=10**9):
         assert not ap.fence_approved(sid, "WebFetch", {"url": "u"})
     assert ap.FENCE_APPROVAL_REUSE_SECONDS == 5.0
+
+
+# ─── the Antigravity (ACP) lane: never fenced, so a fenced chat never runs there
+
+
+def _acp_adapter(session_id: str) -> ha.HarnessAdapter:
+    """A connected Antigravity adapter, minus the agent process."""
+    adapter = ha.HarnessAdapter()
+    adapter._options = SessionOptions(model="gemini-3.1-pro",
+                                      extra={"app_session_id": session_id, "provider_id": "agy-row"})
+    adapter._provider_kind = ha._ANTIGRAVITY_KIND
+    adapter._engine = SimpleNamespace(submit=AsyncMock())
+    return adapter
+
+
+async def test_a_chat_with_the_fact_never_starts_a_turn_on_antigravity(rows, monkeypatch):
+    """Every turn start on the lane (a message, a resume, a fork's first
+    turn) passes ``_check_antigravity_turn``: refused there, before the row
+    check and before anything reaches the agent."""
+    from app.core import antigravity
+    from app.core.environment import ProviderTurnRefused
+
+    monkeypatch.setattr(antigravity, "turn_row", AsyncMock(side_effect=AssertionError("no provider request")))
+    fence.mark(CONVERSATION)
+    database.create_session("fence-fork", PROFILE, mode="chat", parent_session_id=CONVERSATION,
+                            fork_point_message_index=3)
+    for session_id, start in ((CONVERSATION, "send_query"), (CONVERSATION, "send_resume"),
+                              ("fence-fork", "send_query")):
+        adapter = _acp_adapter(session_id)
+        with pytest.raises(ProviderTurnRefused) as refused:
+            await (adapter.send_query("summarise my inbox") if start == "send_query" else adapter.send_resume())
+        assert str(refused.value) == fence.ACP_REFUSAL
+        adapter._engine.submit.assert_not_awaited()
+
+
+async def test_an_ordinary_antigravity_chat_goes_on_to_its_row_check(rows, monkeypatch):
+    from app.core import antigravity
+    from app.core.environment import ProviderTurnRefused
+
+    monkeypatch.setattr(antigravity, "turn_row", lambda *a: ("the row check ran", None))
+    with pytest.raises(ProviderTurnRefused, match="the row check ran"):
+        await _acp_adapter(CONVERSATION).send_query("hi")
+
+
+def test_on_antigravity_the_agent_conversation_gets_no_google_tools_and_no_fact(google, rows, monkeypatch,
+                                                                                tmp_path):
+    """Built through the real options path: an Antigravity row gets the
+    sign-in status (which says why) and none of Google's tools, and the
+    fact is not recorded. The same conversation on another model gets them."""
+    from app.core import owner_agent, query_options
+    from app.core.provider.sdk_tool_records import recorded_sdk_server_tools
+
+    monkeypatch.setattr(owner_agent, "is_conversation", lambda sid: sid == CONVERSATION)
+    asyncio.run(_sign_in())
+    real = database.resolve_model_provider
+    monkeypatch.setattr(database, "resolve_model_provider", lambda pid, **kw: (
+        {"id": "agy-row", "provider_type": "antigravity", "enabled": True} if pid == "agy-row" else real(pid, **kw)))
+
+    def built(overrides: dict) -> dict:
+        profile = {"id": PROFILE, "config": {"cwd": str(tmp_path)}}
+        options, _ = query_options.build_options_from_profile(profile, session_id=CONVERSATION,
+                                                              overrides=overrides)
+        return {t.name: t for t in recorded_sdk_server_tools(options.mcp_servers["builtins"])}
+
+    tools = built({"provider": "agy-row", "model": "gemini-3.1-pro"})
+    assert not set(tools) & set(gtools.MODEL_TOOLS) and gtools.STATUS_TOOL in tools
+    assert not fence.held(CONVERSATION)
+    status = asyncio.run(tools[gtools.STATUS_TOOL].handler({}))
+    assert json.loads(status["content"][0]["text"])["google_tools"] == gtools.ACP_NOTE
+    tools = built({"model": "opus"})
+    assert set(tools) & set(gtools.MODEL_TOOLS) and fence.held(CONVERSATION)
 
 
 def test_outgoing_text_is_the_whole_input_truncated():

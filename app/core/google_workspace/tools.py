@@ -380,7 +380,13 @@ def build(names: Iterable[str]) -> list[Any]:
     return [_build_one(tool, name) for name in dict.fromkeys(names) if name in MODEL_TOOLS]
 
 
-def _status_tool() -> Any:
+#: The status tool's word on an Antigravity model, where Google's tools are
+#: never offered (a fenced chat never runs there: ``fence.ACP_REFUSAL``).
+ACP_NOTE = ("Google's Gmail, Calendar and Drive tools are not available on an Antigravity model; "
+            "switch this chat to a Claude or GPT model to use them.")
+
+
+def _status_tool(lane_note: str | None = None) -> Any:
     from app.mcp.inproc import tool
 
     @tool(STATUS_TOOL,
@@ -401,6 +407,8 @@ def _status_tool() -> Any:
                                  "a sign-in window. Sign-in works only in the AI Shuffle desktop app or on an "
                                  "https address; Google refuses plain-http addresses on a home network. After "
                                  "the owner finishes, call this tool again to see the new sign-in.")
+        if lane_note:
+            state["google_tools"] = lane_note
         return _text(json.dumps(state, ensure_ascii=False))
 
     return google_status
@@ -478,12 +486,15 @@ def work_run_tools(all_tools: list, granted: Iterable[str]) -> list:
     return select(all_tools, names, google_mail=_google_mail())
 
 
-def conversation_tools(all_tools: list, session_id: str | None, owner_session: bool | None) -> list:
+def conversation_tools(all_tools: list, session_id: str | None, owner_session: bool | None, *,
+                       google_tools: bool = True) -> list:
     """For the owner agent's conversation only: the status tool, and the
     Google tools every capability allows now. Other sessions are unchanged.
     Offering Google tools first records the stored fence fact on the
     conversation (``google_workspace.fence.mark``); when that cannot be
-    written, no Google tool is offered."""
+    written, no Google tool is offered. ``google_tools=False`` (an
+    Antigravity model) offers none and records nothing: the status tool says
+    why (:data:`ACP_NOTE`)."""
     if not session_id or owner_session is False:
         return all_tools
     try:
@@ -494,6 +505,8 @@ def conversation_tools(all_tools: list, session_id: str | None, owner_session: b
     except Exception:  # noqa: BLE001 - Google never blocks the conversation
         logger.warning("Could not tell whether this is the agent conversation", exc_info=True)
         return all_tools
+    if not google_tools:
+        return [*select(all_tools, [], google_mail=_google_mail()), _status_tool(ACP_NOTE)]
     try:
         names = available(CAPABILITY_TOOLS)
     except Exception:  # noqa: BLE001 - Google never blocks the conversation

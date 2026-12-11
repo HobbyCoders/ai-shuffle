@@ -1823,6 +1823,7 @@ def create_builtin_tools_server(
     owner_session: bool | None = None,
     agent_settings: bool = True,
     work_run: Optional[dict] = None,
+    google_tools: bool = True,
 ) -> Optional[Any]:
     """
     Build the ``mcp__builtins__*`` MCP server for a session.
@@ -1864,6 +1865,9 @@ def create_builtin_tools_server(
             run's ceiling grants (``session_modes.work_run_ceiling``), plus
             GitHubRead when granted and the run's ``DutyOutcome`` tool.
             Every call is still checked by the run's dispatch fence.
+        google_tools: False on an Antigravity model: the owner agent's
+            conversation gets Google's sign-in status only, never its Gmail,
+            Calendar or Drive tools (``google_workspace.tools.conversation_tools``).
 
     Returns:
         In-process MCP server config, or ``None`` if the tool helpers are
@@ -3185,7 +3189,7 @@ def create_builtin_tools_server(
         # Google's Gmail, Calendar and Drive read/draft tools: only in the
         # owner agent's conversation (app/core/google_workspace/tools.py).
         from app.core.google_workspace.tools import conversation_tools
-        all_tools = conversation_tools(all_tools, session_id, owner_session)
+        all_tools = conversation_tools(all_tools, session_id, owner_session, google_tools=google_tools)
     if work_run is not None:
         all_tools = _work_run_tools(all_tools, work_run, session_id)
 

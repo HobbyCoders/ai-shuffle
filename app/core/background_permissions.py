@@ -730,7 +730,8 @@ _GOOGLE_READ_TOOLS = _google_levels()
 # profile's or session's allow rules, a saved rule, an earlier "always allow",
 # a PreToolUse hook's allow); a deny from any of them still wins. A turn
 # nobody can answer (a wake-up, a watch, any unattended source) is refused.
-# It does not depend on the session's lane or on the coordinator scope.
+# It does not depend on the coordinator scope. It has no Antigravity (ACP)
+# lane: a fenced chat never starts a turn there (``fence.ACP_REFUSAL``).
 #
 # An allowlist on purpose: a tool nobody listed (any MCP, plugin or connector
 # tool, web search and fetch, media generation, chat-app posts, StartSession,
@@ -799,23 +800,17 @@ FENCE_TEXT_LIMIT = 2000
 
 #: The app's own registrations: what a prefixed listed name must resolve to.
 _APP_SOURCES = ("builtin", "inproc")
-#: Never exempt: an external MCP server's tool, and an external agent's own
-#: tool named only from the agent's description of it (an ACP agent's call
-#: is named from its ``kind``, and ``search`` becomes ``Grep`` whether it
-#: greps a folder or searches the web).
-SOURCE_EXTERNAL_AGENT = "external-agent"
-_NOT_APP_SOURCES = ("mcp", SOURCE_EXTERNAL_AGENT)
+#: Never exempt: an external MCP server's tool.
+_NOT_APP_SOURCES = ("mcp",)
 
 
 def google_fence_exempt(name: Any, tool_input: Any = None, *, source: Optional[str] = None) -> bool:
     """Whether this call is pre-approved inside the Google fence.
 
     ``source`` is the registration the runtime resolved the name to
-    (``ToolSpec.source``: ``builtin``, ``inproc`` or ``mcp``),
-    :data:`SOURCE_EXTERNAL_AGENT` for an ACP agent's own tool, or None when
+    (``ToolSpec.source``: ``builtin``, ``inproc`` or ``mcp``), or None when
     the caller has no registry (the claude CLI's own built-ins, whose names
-    are exact). An external MCP tool or an ACP agent's own tool is never
-    exempt, and a prefixed name (``mcp__<server>__<tool>``) is
+    are exact). An external MCP tool is never exempt, and a prefixed name (``mcp__<server>__<tool>``) is
     exempt only when it resolved to the app's own registration: prefix
     stripping alone would let a server called ``attachments`` or
     ``fluid_bundled`` pass its ``Read`` off as the app's.
@@ -840,8 +835,9 @@ async def google_fence_asks(name: Any, tool_input: Any, session_id: Optional[str
     """Whether this call must have the owner's yes first: the session holds
     the stored Google fact (``google_workspace.fence.held``) and the call is
     not :func:`google_fence_exempt`. Read from the database on each check;
-    nothing else decides it (not the lane, the scope, the mode or a rule).
-    A failed read asks."""
+    nothing else decides it (not the scope, the mode or a rule). A fenced
+    chat never runs on the ACP lane (``fence.ACP_REFUSAL``). A failed read
+    asks."""
     if not session_id or google_fence_exempt(name, tool_input, source=source):
         return False
     from app.core.google_workspace import fence
@@ -854,7 +850,7 @@ async def google_fence_asks(name: Any, tool_input: Any, session_id: Optional[str
         return True
 
 
-# One call can pass two checkpoints on the CLI and ACP legs (the runtime's
+# One call can pass two checkpoints on the CLI leg (the runtime's
 # own prompt and the host's dispatch or PreToolUse check). The owner's yes at
 # the first serves the second check of that same call only: it is used once,
 # within this window, so a repeated call (whose file may have changed) asks

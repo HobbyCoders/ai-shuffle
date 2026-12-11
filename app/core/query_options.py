@@ -2181,6 +2181,8 @@ def build_options_from_profile(
             park_in_prompt=not is_antigravity_row(main_provider_row),
             # A duty's run: only its granted tools and its outcome tool.
             work_run=work_meta if work_turn else None,
+            # The Google fence has no Antigravity lane: no Google tools there.
+            google_tools=not is_antigravity_row(main_provider_row),
         )
         if builtins_srv:
             mcp_servers_dict["builtins"] = builtins_srv

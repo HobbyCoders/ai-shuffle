@@ -47,6 +47,10 @@ A duty with any of these cannot also have `web.fetch`, `web.search` or `github.r
 
 Once your agent's conversation has had Google's tools, anything that could carry text out of your worker asks you first for each distinct outgoing call and shows what it would send. When one call passes two checks on its way out, your answer at the first covers the second; the same call made again asks again. This stays on for that conversation for good, even after you sign out or restart the worker, because what it read is still in the conversation. It covers web search and fetch, image and other media tools, plugin and MCP tools, chat-app posts, starting or messaging other chats, handing work to another worker, adding to your working record and renaming the agent. It applies in every permission mode, including Bypass. That conversation, and any fork of it, also stays on its worker: it can't be moved, handed off or forked to another worker. Choosing **Always allow**, a saved rule or a hook that approves tools does not stop the questions. When nobody can answer, such as a scheduled wake-up, the call is refused.
 
+Google's tools are not available when the agent runs on an Antigravity model, and a conversation that has had them can't run on one: pick a Claude or GPT model for it.
+
+The ask-first protection needs every paired worker to be on a build that has it. On a worker that has not updated yet, a copy made with **Fork here** from the agent's conversation does not ask.
+
 Reading files on the worker, Google's own read tools and the sign-in check never ask.
 
 ## Withheld mail

@@ -2286,7 +2286,8 @@ class HarnessAdapter:
     async def _check_antigravity_turn(self) -> None:
         """Decide this turn from the stored row, not the copy taken at connect.
 
-        Refuses a turn on a deleted or disabled row, and an unattended turn
+        Refuses a turn in a chat that has read the owner's Google data
+        (``google_workspace.fence``), a turn on a deleted or disabled row, and an unattended turn
         on a guarded personal-sign-in row (the guard is read afresh, so
         restoring it applies to the very next turn). A changed key, agent
         environment or binary restarts the agent process before the turn.
@@ -2299,6 +2300,12 @@ class HarnessAdapter:
         entered = getattr(self, "_next_turn_person_entered", False)
         self._next_turn_person_entered = False
         options = self._options
+        from app.core.google_workspace import fence
+
+        # The Google fence has no Antigravity lane: a chat that has read the
+        # owner's Google data never starts a turn here.
+        if await run_sync(fence.held_or_doubt, await run_sync(self._resolve_app_session_id)):
+            raise ProviderTurnRefused(fence.ACP_REFUSAL)
         provider_id = ((options.extra if options is not None else None) or {}).get("provider_id")
         refusal, row = await run_sync(antigravity.turn_row, provider_id, options, source, entered)
         if refusal:
@@ -3938,8 +3945,7 @@ class HarnessAdapter:
         inner_kind = inner is not None and _policy_accepts(inner, "unmapped_kind")
 
         async def policy(name: str, tool_input: Dict[str, Any], cwd: Optional[str] = None,
-                         agent_id: Optional[str] = None, unmapped_kind: bool = False,
-                         bare_bridge_name: bool = False) -> Optional[str]:
+                         agent_id: Optional[str] = None, unmapped_kind: bool = False) -> Optional[str]:
             # fluid's to_thread only builds this coroutine; it runs on the
             # loop. ``inner`` may read the database and run Git (the checkout
             # lock), so it runs in a thread.
@@ -3954,18 +3960,11 @@ class HarnessAdapter:
                 denial = await denial
             if denial:
                 return denial
-            # The Google fence, before anything that could allow the call:
-            # a saved Deny still wins, then the owner is asked, in every mode.
+            # The Google fence on the claude CLI (a fenced chat never runs on
+            # the ACP lane), before anything that could allow the call: a
+            # saved Deny still wins, then the owner is asked, in every mode.
             source = self._tool_source(name)
-            if self._provider_kind == _ANTIGRAVITY_KIND and (
-                    bare_bridge_name or not name.startswith(_BUNDLED_CLI_PREFIX)):
-                # An ACP call counts as the app's own tool only when the agent
-                # named it bridge-qualified; a bare name another server could
-                # also use is the agent's (``AcpLoop._bridge_qualified``).
-                from app.core.background_permissions import SOURCE_EXTERNAL_AGENT
-
-                source = SOURCE_EXTERNAL_AGENT
-            if await self._fence_asks(name, tool_input, source=source):
+            if self._is_delegated and await self._fence_asks(name, tool_input, source=source):
                 if self.permission_mode != "bypassPermissions":
                     try:
                         if await self._saved_rule_decision(name, tool_input) == "deny":
@@ -4488,11 +4487,6 @@ class HarnessAdapter:
         return needs_owner(tool_name, tool_input, _assistant_scope(self._options), spec_risk=spec_risk,
                            permission_mode=mode)
 
-    @property
-    def _external_agent(self) -> bool:
-        """The claude CLI or an ACP agent runs the turn (not the native engine)."""
-        return self._is_delegated or self._provider_kind == _ANTIGRAVITY_KIND
-
     def _tool_source(self, tool_name: str) -> Optional[str]:
         """The registration this session's registry resolves ``tool_name`` to
         (``ToolSpec.source``), or None when it serves no such tool."""
@@ -4510,12 +4504,8 @@ class HarnessAdapter:
         Never for a background work run, which has its own ceiling."""
         if _work_run(self._options):
             return False
-        from app.core.background_permissions import SOURCE_EXTERNAL_AGENT, google_fence_asks
+        from app.core.background_permissions import google_fence_asks
 
-        if source is None and self._provider_kind == _ANTIGRAVITY_KIND:
-            # An ACP agent's own tool: named from the agent's own label for
-            # it, so no name of it is taken on trust.
-            source = SOURCE_EXTERNAL_AGENT
         session_id = await run_sync(self._resolve_app_session_id)
         return await google_fence_asks(tool_name, tool_input, session_id, source=source)
 
@@ -4534,7 +4524,7 @@ class HarnessAdapter:
             result = await self._can_use_tool(
                 self._permission_tool_name(tool_name), tool_input,
                 SimpleNamespace(tool_use_id=None, agent_id=agent_id, delegated=self._is_delegated,
-                                fence_two_checks=self._external_agent, tool_source=source,
+                                fence_two_checks=self._is_delegated, tool_source=source,
                                 decision_reason=GOOGLE_FENCE_REASON),
             )
         except asyncio.CancelledError:
@@ -4834,7 +4824,7 @@ class HarnessAdapter:
                     # For the Google fence: the registration behind the name,
                     # and whether this leg can put one call through two checks.
                     tool_source=self._tool_source(ev.name),
-                    fence_two_checks=self._external_agent,
+                    fence_two_checks=self._is_delegated,
                     # The CLI's reason for asking: the approver refuses a
                     # safety check under Bypass and shows the reason under Ask.
                     decision_reason=ev.reason,
@@ -6873,13 +6863,14 @@ class HarnessAdapter:
         # by _delegated_tool_policy.
         from app.core.checkout_lock import install_registry_guard
         install_registry_guard(registry, options.extra.get("app_session_id"), options.cwd)
-        if _assistant_scope(options) is not None or (not native and not _work_run(options)):
+        if _assistant_scope(options) is not None or (self._is_delegated and not _work_run(options)):
             # The claude CLI skips PreToolUse for the bundled app tools and
             # an external agent's leg has no permission engine, so the Google
-            # fence and the owner check for them run at dispatch (the native
-            # leg asks through its engine). On both legs a saved Deny on a
-            # tool with its own consent is enforced here for an owner chat,
-            # since the owner gate no longer asks before it.
+            # fence (the CLI's; a fenced chat never runs on ACP) and the owner
+            # check for them run at dispatch (the native leg asks through its
+            # engine). On both legs a saved Deny on a tool with its own
+            # consent is enforced here for an owner chat, since the owner gate
+            # no longer asks before it.
             self._guard_assistant_dispatch(registry, options, native=native)
         return registry
 
@@ -6899,7 +6890,7 @@ class HarnessAdapter:
             agent_id = ctx.extra.get("agent_id") if ctx is not None else None
             spec = registry.get(name)
             source = getattr(spec, "source", None) if spec is not None else None
-            if not native and await self._fence_asks(name, input, source=source):
+            if self._is_delegated and await self._fence_asks(name, input, source=source):
                 # The Google fence for a bridged tool, whatever the mode.
                 denial = await self._ask_fence(name, input, agent_id=agent_id, source=source)
             elif not assistant:
