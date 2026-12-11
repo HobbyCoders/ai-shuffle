@@ -149,10 +149,11 @@ class ActionDecision(BaseModel):
     ``expected_hash`` is the ``payload_hash`` of the card that was shown;
     ``edited_payload`` (approve only) is the card's edited payload;
     ``request_id`` makes a retry of this request safe; ``expected_attempts``
-    (resend only, required there) is the attempt count the card showed.
+    (``send_again`` only, required there) is the attempt count the card
+    showed. The first value, ``resend``, is refused like any unknown one.
     """
     model_config = ConfigDict(extra="forbid")
-    decision: Literal["approve", "skip", "done", "dismiss", "resend"]
+    decision: Literal["approve", "skip", "done", "dismiss", "send_again"]
     expected_hash: str = Field(..., min_length=64, max_length=64, pattern="^[0-9a-f]{64}$")
     edited_payload: dict[str, Any] | None = None
     request_id: str | None = Field(None, min_length=1, max_length=200)
@@ -160,10 +161,10 @@ class ActionDecision(BaseModel):
 
     @model_validator(mode="after")
     def _resend_has_request_id(self) -> "ActionDecision":
-        if self.decision == "resend" and not (self.request_id or "").strip():
-            raise ValueError("resend needs a request_id, one per tap, so a retried tap never sends twice")
-        if self.decision == "resend" and self.expected_attempts is None:
-            raise ValueError("resend needs expected_attempts, the attempt count the card showed")
+        if self.decision == "send_again" and not (self.request_id or "").strip():
+            raise ValueError("send_again needs a request_id, one per tap, so a retried tap never sends twice")
+        if self.decision == "send_again" and self.expected_attempts is None:
+            raise ValueError("send_again needs expected_attempts, the attempt count the card showed")
         return self
 
 
@@ -204,7 +205,7 @@ async def decide_agent_action(action_id: str, body: ActionDecision) -> Any:
     """Approve, skip, mark done or dismiss one action, exactly as its card showed it.
 
     An ``unsure`` action (nobody could tell whether it went) takes ``done``
-    (it went), ``dismiss`` (it didn't; the owner handles it) or ``resend``
+    (it went), ``dismiss`` (it didn't; the owner handles it) or ``send_again``
     (send it once more; this card button is the only way to cause that).
 
     ``{"action": {...}, "already": bool}``; 409 ``{"detail": {"code",

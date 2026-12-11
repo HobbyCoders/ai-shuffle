@@ -103,7 +103,12 @@ async def test_the_unsure_card_settles_or_sends_again(client: TestClient, mail: 
     went = client.post(f"{URL}/{first['id']}/decide",
                        json={"decision": "done", "expected_hash": first["payload_hash"]})
     assert went.status_code == 200 and went.json()["action"]["status"] == "done"
-    resend = {"decision": "resend", "expected_hash": second["payload_hash"]}
+    resend = {"decision": "send_again", "expected_hash": second["payload_hash"]}
+    # The first value (#2277) is refused like any unknown decision, with or without a count.
+    for extra in ({}, {"expected_attempts": 0}):
+        first_value = client.post(f"{URL}/{second['id']}/decide",
+                                  json={**resend, "decision": "resend", "request_id": "c-old", **extra})
+        assert first_value.status_code == 422 and "send_again" in first_value.text, first_value.text
     for count in (None, "0", 0.5, -1, True):  # Required for a resend, and a whole number.
         body = {**resend, "request_id": "c-0"} | ({} if count is None else {"expected_attempts": count})
         odd = client.post(f"{URL}/{second['id']}/decide", json=body)
@@ -123,7 +128,8 @@ async def test_the_unsure_card_settles_or_sends_again(client: TestClient, mail: 
     assert [sent[0] for sent in mail.sent] == [second["id"]]  # Sent once.
     waiting = await _prepared(client, key="turn-3:tool-1")
     refused = client.post(f"{URL}/{waiting['id']}/decide", json={
-        "decision": "resend", "expected_hash": waiting["payload_hash"], "request_id": "c-2", "expected_attempts": 0})
+        "decision": "send_again", "expected_hash": waiting["payload_hash"], "request_id": "c-2",
+        "expected_attempts": 0})
     assert refused.status_code == 409 and refused.json()["detail"]["code"] == "refused"
     no_id = client.post(f"{URL}/{second['id']}/decide", json={**resend, "expected_attempts": 0})
     assert no_id.status_code == 422 and "request_id" in no_id.text

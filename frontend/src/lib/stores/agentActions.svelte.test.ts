@@ -193,9 +193,9 @@ describe('agentActions store (#2261 phase 2)', () => {
 		await vi.advanceTimersByTimeAsync(60);
 		let fail!: () => void;
 		post.mockImplementationOnce(() => new Promise((_, reject) => { fail = () => reject({ status: 409, detail: 'x', body: { detail: { code: 'unavailable', message: 'x', action: null } } }); }));
-		const first = agentActions.decide('a', 'resend', { expectedHash: HASH });
+		const first = agentActions.decide('a', 'send_again', { expectedHash: HASH });
 		// A second tap while the first is on its way sends nothing.
-		const second = agentActions.decide('a', 'resend', { expectedHash: HASH });
+		const second = agentActions.decide('a', 'send_again', { expectedHash: HASH });
 		expect(post).toHaveBeenCalledTimes(1);
 		fail();
 		await expect(first).rejects.toMatchObject({ code: 'unavailable' });
@@ -214,18 +214,18 @@ describe('agentActions store (#2261 phase 2)', () => {
 		await vi.advanceTimersByTimeAsync(60);
 		let lose!: () => void;
 		post.mockImplementationOnce(() => new Promise((_, reject) => { lose = () => reject(new TypeError('Failed to fetch')); }));
-		const tap = agentActions.decide('a', 'resend', { expectedHash: HASH });
-		expect(post.mock.calls[0][1]).toMatchObject({ decision: 'resend', expected_attempts: 1 });
+		const tap = agentActions.decide('a', 'send_again', { expectedHash: HASH });
+		expect(post.mock.calls[0][1]).toMatchObject({ decision: 'send_again', expected_attempts: 1 });
 		const first = post.mock.calls[0][1].request_id;
 		// It went out and ended unsure again (one more attempt, same text); its reply is lost.
-		rows = [action('a', { status: 'unsure', decision: 'resend', attempts: 2, updated_at: '2026-12-09T12:30:00Z' })];
+		rows = [action('a', { status: 'unsure', decision: 'send_again', attempts: 2, updated_at: '2026-12-09T12:30:00Z' })];
 		await agentActions.refresh();
 		lose();
 		// No "couldn't reach, try again": the row shows the tap went through.
 		await expect(tap).resolves.toMatchObject({ status: 'unsure', attempts: 2 });
 		// Another tap is a new, informed send, made on the new count.
-		post.mockResolvedValueOnce({ action: action('a', { status: 'approved', decision: 'resend', attempts: 2, updated_at: '2026-12-09T12:31:00Z' }), already: false });
-		await agentActions.decide('a', 'resend', { expectedHash: HASH });
+		post.mockResolvedValueOnce({ action: action('a', { status: 'approved', decision: 'send_again', attempts: 2, updated_at: '2026-12-09T12:31:00Z' }), already: false });
+		await agentActions.decide('a', 'send_again', { expectedHash: HASH });
 		expect(post.mock.calls[1][1]).toMatchObject({ expected_attempts: 2 });
 		expect(post.mock.calls[1][1].request_id).not.toBe(first);
 		// Only a resend carries the count.
@@ -243,7 +243,7 @@ describe('agentActions store (#2261 phase 2)', () => {
 			if (body.expected_attempts !== row.attempts)
 				throw { status: 409, detail: 'x', body: { detail: { code: 'needs_card', message: 'This was already sent again since that card was shown; look at it again.', action: row } } };
 			sends += 1;
-			row = action('a', { status: 'unsure', decision: 'resend', attempts: row.attempts + 1, updated_at: `2026-12-09T12:3${sends}:00Z` });
+			row = action('a', { status: 'unsure', decision: 'send_again', attempts: row.attempts + 1, updated_at: `2026-12-09T12:3${sends}:00Z` });
 			throw new TypeError('Failed to fetch'); // Sent, ended unsure again; the reply is lost.
 		});
 		agentActions.track(['a']);
@@ -255,17 +255,17 @@ describe('agentActions store (#2261 phase 2)', () => {
 		await vi.advanceTimersByTimeAsync(60);
 		expect(other.get('a')?.attempts).toBe(1);
 
-		await agentActions.decide('a', 'resend', { expectedHash: HASH }).catch(() => {});
+		await agentActions.decide('a', 'send_again', { expectedHash: HASH }).catch(() => {});
 		await vi.advanceTimersByTimeAsync(0);
 		expect(sends).toBe(1);
 		expect(agentActions.get('a')?.attempts).toBe(2);
 		// The old copy taps: refused, nothing sent, and it now holds the current row.
-		const stale = await other.decide('a', 'resend', { expectedHash: HASH }).catch((e) => e);
+		const stale = await other.decide('a', 'send_again', { expectedHash: HASH }).catch((e) => e);
 		expect(stale).toMatchObject({ code: 'needs_card' });
 		expect(sends).toBe(1);
 		expect(other.get('a')?.attempts).toBe(2);
 		// Its next tap is made on what it now shows.
-		await other.decide('a', 'resend', { expectedHash: HASH }).catch(() => {});
+		await other.decide('a', 'send_again', { expectedHash: HASH }).catch(() => {});
 		expect(post.mock.calls.at(-1)?.[1]).toMatchObject({ expected_attempts: 2 });
 		expect(sends).toBe(2);
 		other.reset();

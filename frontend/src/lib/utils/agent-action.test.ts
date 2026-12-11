@@ -180,6 +180,9 @@ describe('words', () => {
 			.toMatchObject({ text: expect.stringMatching(/^You checked: it was sent/), by: 'Checked in the app' });
 		expect(outcomeLine(action({ status: 'skipped', decision: 'dismiss', result: { owner: 'did_not_go' } }), now).text)
 			.toMatch(/^You said it didn't go.*Nothing more will be sent\.$/);
+		expect(outcomeLine(action({ status: 'approved', decision: 'send_again', decided_via: 'app' }), now))
+			.toMatchObject({ text: expect.stringMatching(/^Sending again/), by: 'Sent again in the app' });
+		// A row decided under Send again's first name still reads the same.
 		expect(outcomeLine(action({ status: 'approved', decision: 'resend', decided_via: 'app' }), now))
 			.toMatchObject({ text: expect.stringMatching(/^Sending again/), by: 'Sent again in the app' });
 	});

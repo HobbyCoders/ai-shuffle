@@ -65,9 +65,15 @@ export type AgentActionStatus =
 
 /**
  * `done` / `dismiss` settle a hand-off, or an unsure send the owner checked
- * ("it went" / "it didn't go"); `resend` sends an unsure one once more.
+ * ("it went" / "it didn't go"); `send_again` sends an unsure one once more.
  */
-export type AgentActionDecision = 'approve' | 'skip' | 'done' | 'dismiss' | 'resend';
+export type AgentActionDecision = 'approve' | 'skip' | 'done' | 'dismiss' | 'send_again';
+
+/**
+ * A row's stored decision: one of the above, or `resend`, the first name of
+ * Send again (rows decided with it before the attempt check). Only ever read.
+ */
+export type StoredAgentActionDecision = AgentActionDecision | 'resend';
 
 /** What the card shows: the executor's envelope, a hand-off, or `unavailable`. */
 export type AgentActionCard = { type?: string } & Record<string, unknown>;
@@ -90,7 +96,7 @@ export interface AgentAction {
 	post_id: string | null;
 	replaces_id: string | null;
 	depends_on: string | null;
-	decision: AgentActionDecision | null;
+	decision: StoredAgentActionDecision | null;
 	decided_via: string | null;
 	attempts: number;
 	result: unknown;
@@ -175,7 +181,7 @@ export async function listAgentActions(
  * a different stored version is refused with `needs_card` and the current
  * action, so the card redraws instead of approving text the owner did not
  * see. `editedPayload` (approve only) carries the owner's edit. `requestId`
- * makes a retry safe. A resend also carries `expectedAttempts`, the attempt
+ * makes a retry safe. `send_again` also carries `expectedAttempts`, the attempt
  * count the card showed: a card drawn before the last send again is refused
  * with `needs_card` instead of sending once more. Throws an AgentActionError.
  */
@@ -193,7 +199,7 @@ export async function decideAgentAction(
 	try {
 		body = await api.post<unknown>(`/owner/agent/actions/${encodeURIComponent(id)}/decide`, {
 			decision, expected_hash: expectedHash, edited_payload: editedPayload, request_id: requestId,
-			...(decision === 'resend' ? { expected_attempts: expectedAttempts ?? 0 } : {})
+			...(decision === 'send_again' ? { expected_attempts: expectedAttempts ?? 0 } : {})
 		});
 	} catch (error) {
 		throw actionError(error, 'That decision could not be saved.');

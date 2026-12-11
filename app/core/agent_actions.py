@@ -52,7 +52,13 @@ NEVER_KINDS = frozenset({"money.pay", "money.refund", "money.move", "account.pas
 #: The provider stored on a never-kind's row: nobody but the owner.
 OWNER_PROVIDER = "owner"
 #: "Send again" on an ``unsure`` row: only the card's own button (via ``app``).
-RESEND = "resend"
+#: A new value, not the first one (#2277's ``"resend"``): a home worker that
+#: does not check the card's attempt count refuses it as unknown, so a guarded
+#: worker and an unguarded one can never send again through each other.
+RESEND = "send_again"
+#: The first value, never accepted as a decision now; only read back from rows
+#: decided with it before (see :func:`already_sentence`).
+LEGACY_RESEND = "resend"
 DECISIONS = ("approve", "skip", "done", "dismiss", RESEND)
 VIAS = ("app", "typed", "chat_app")
 #: How the owner settles an ``unsure`` row: it went, it didn't go, send it again.
@@ -393,7 +399,7 @@ class NotFound(DecideRefused):
 
 _DONE_WORDS = {
     "approve": "approved", "skip": "skipped", "done": "marked done", "dismiss": "dismissed",
-    RESEND: "set to send again",
+    RESEND: "set to send again", LEGACY_RESEND: "set to send again",
 }
 _VIA_WORDS = {"app": "from the app", "typed": "in the conversation", "chat_app": "from the chat app",
               "rule": "by a standing rule"}
@@ -427,7 +433,7 @@ def _when(value: Any, now: datetime | None = None) -> str:
 
 def already_sentence(row: dict[str, Any]) -> str:
     """"Already approved at 9:41 AM from the app" for a decided row."""
-    if row.get("decision") in ("approve", RESEND) and row["status"] == store.DONE:
+    if row.get("decision") in ("approve", RESEND, LEGACY_RESEND) and row["status"] == store.DONE:
         verb = "sent"
     else:
         verb = _DONE_WORDS.get(row.get("decision") or "", "decided")
@@ -867,6 +873,11 @@ async def _owned(action_id: str, agent: dict[str, Any] | None) -> None:
         raise NotFound("That action does not exist.")
 
 
+#: What the owner reads when the agent's worker is too old to send again.
+OLD_HOME_SEND_AGAIN = ("The worker that runs the agent needs updating before Send again works from here. "
+                       "Nothing was sent. Update it, or check Sent and say whether it went.")
+
+
 async def decide_anywhere(
     action_id: str, decision: str, *, expected_hash: str, edited_payload: dict[str, Any] | None = None,
     request_id: str | None = None, via: str, expected_attempts: int | None = None,
@@ -900,6 +911,9 @@ async def decide_anywhere(
         "request_id": request_id or uuid.uuid4().hex, "expected_attempts": expected_attempts,
     }, retry_maybe=True)
     if not answer.get("ok"):
+        if decision == RESEND and answer.get("message") == "Unknown decision":
+            # A home worker from before the attempt check: it sent nothing.
+            raise DecideRefused(OLD_HOME_SEND_AGAIN)
         raise refusal_from(answer)
     action = answer.get("action") if isinstance(answer.get("action"), dict) else {}
     return dict(action, already=bool(answer.get("already")))

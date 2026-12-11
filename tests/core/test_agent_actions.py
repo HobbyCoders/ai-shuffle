@@ -1066,6 +1066,56 @@ async def test_an_unsure_action_settled_from_another_worker(
     assert owner_agent.waiting_count(agent) == 0
 
 
+async def test_send_again_never_crosses_a_worker_without_the_attempt_check(
+    agent: dict[str, Any], mail: FakeMail, monkeypatch: MonkeyPatch,
+) -> None:
+    """The value changed with the check, so a guarded and an unguarded worker refuse each other."""
+    again = await _unsure(agent, mail, "again")
+    shown = store.get(again["id"])["attempts"]
+    calls = _forwarding(monkeypatch, agent, [])
+    # A forwarding worker from before the check sends the first value: refused here, nothing sent.
+    old = {"operation": "decide", "agent_id": agent["id"], "action_id": again["id"],
+           "decision": agent_actions.LEGACY_RESEND, "via": "app", "expected_hash": again["payload_hash"],
+           "request_id": "tap-old"}
+    for body in (old, {**old, "expected_attempts": shown}):
+        answer = await owner_agent.handle(dict(body), "dev_away")
+        assert answer["ok"] is False and answer["message"] == "Unknown decision"
+    with pytest.raises(agent_actions.DecideRefused, match="Unknown decision"):
+        await agent_actions.decide(again["id"], agent_actions.LEGACY_RESEND, via="app",
+                                   expected_hash=again["payload_hash"], request_id="tap-old", expected_attempts=shown)
+    await agent_actions.run_once()
+    assert mail.sent == [] and store.get(again["id"])["status"] == "unsure"
+
+    # A home from before the check knows only the first value: it refuses the new one, and the
+    # owner reads what to do. The relay never falls back to the first value.
+    monkeypatch.setattr(agent_actions, "DECISIONS",
+                        ("approve", "skip", "done", "dismiss", agent_actions.LEGACY_RESEND))
+    with pytest.raises(agent_actions.DecideRefused) as refused:
+        await agent_actions.decide_anywhere(again["id"], agent_actions.RESEND, via="app",
+                                            expected_hash=again["payload_hash"], request_id="tap-new",
+                                            expected_attempts=shown)
+    assert str(refused.value) == agent_actions.OLD_HOME_SEND_AGAIN
+    assert [call["decision"] for call in calls] == [agent_actions.RESEND]
+    await agent_actions.run_once()
+    assert mail.sent == [] and store.get(again["id"])["status"] == "unsure"
+
+
+async def test_a_row_sent_again_under_the_first_value_still_reads_as_sent(
+    agent: dict[str, Any], mail: FakeMail,
+) -> None:
+    action = await _prepare(agent)
+    await _approve(action)
+    await agent_actions.run_once()
+    with get_db() as conn:  # As a dev instance stored it before the value changed.
+        conn.cursor().execute("UPDATE agent_actions SET decision=%s WHERE id=%s",
+                              (agent_actions.LEGACY_RESEND, action["id"]))
+    assert store.get(action["id"])["status"] == "done"
+    with pytest.raises(agent_actions.AlreadyDecided, match="^Already sent at "):
+        await agent_actions.decide(action["id"], "skip", via="chat_app", expected_hash=action["payload_hash"])
+    approved = dict(store.get(action["id"]), status="approved")
+    assert agent_actions.already_sentence(approved).startswith("Already set to send again at ")
+
+
 def test_an_edit_to_the_actions_schema_reruns_the_migration_pass(
     tmp_path: Any, monkeypatch: MonkeyPatch,
 ) -> None:

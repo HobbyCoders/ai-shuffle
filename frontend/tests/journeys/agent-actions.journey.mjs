@@ -308,7 +308,7 @@ await runJourney({
 				await sam.getByRole('button', { name: 'Send again' }).click();
 				await page.waitForFunction(() => document.querySelector('[data-agent-action="act-sam"]')?.getAttribute('data-action-status') === 'approved', null, { timeout: 10_000 });
 				const resend = await lastDecision(page);
-				expect(resend.decision === 'resend' && resend.expected_hash === hash('e') && !!resend.request_id && resend.expected_attempts === 1,
+				expect(resend.decision === 'send_again' &&resend.expected_hash === hash('e') && !!resend.request_id && resend.expected_attempts === 1,
 					`Send again resends with the shown hash and attempt count, got ${JSON.stringify(resend)}`);
 				expect(((await sam.getByTestId('action-outcome').textContent()) || '').includes('Sending again'), 'the same card says it is sending again');
 				expect((await sam.getByRole('button', { name: 'Send again' }).count()) === 0, 'Send again is gone once pressed');

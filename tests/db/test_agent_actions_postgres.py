@@ -202,7 +202,7 @@ def test_settle_unsure_writes_only_an_unsure_row() -> None:
     agent_id = _agent()
     row = _unsure_row(agent_id, "k")
     with get_db() as conn:
-        store.settle_unsure(conn, row["id"], status="approved", decision="resend", via="app", by=None,
+        store.settle_unsure(conn, row["id"], status="approved", decision="send_again", via="app", by=None,
                             request_id="tap-1", result=None, error=None)
     settled = store.get(row["id"])
     assert (settled["status"], settled["attempt_token"], settled["claimed_at"]) == ("approved", None, None)
@@ -213,7 +213,7 @@ def test_settle_unsure_writes_only_an_unsure_row() -> None:
     assert store.get(row["id"])["status"] == "approved"
 
 
-@pytest.mark.parametrize("rival", ["dismiss", "resend"])
+@pytest.mark.parametrize("rival", ["dismiss", "send_again"])
 def test_two_settlements_of_one_unsure_row_at_once_send_at_most_once(
     monkeypatch: MonkeyPatch, rival: str,
 ) -> None:
@@ -239,17 +239,17 @@ def test_two_settlements_of_one_unsure_row_at_once_send_at_most_once(
 
     def settle(decision: str, by: str, tap: str) -> Any:
         start.wait()
-        shown = row["attempts"] if decision == "resend" else None
+        shown = row["attempts"] if decision == "send_again" else None
         return agent_actions._apply(row["id"], decision, "app", digest, by, tap, None, False, shown)
 
-    results = _race(lambda: settle("resend", "phone", "tap-1"), lambda: settle(rival, "laptop", "tap-2"))
+    results = _race(lambda: settle("send_again", "phone", "tap-1"), lambda: settle(rival, "laptop", "tap-2"))
     applied = [result for result in results if isinstance(result, tuple) and result[1] is False]
     assert len(applied) == 1  # Exactly one settlement wins.
     for result in results:
         if isinstance(result, Exception):
             assert isinstance(result, agent_actions.AlreadyDecided)
         elif result[1] is True:
-            assert result[0]["decision"] == "resend"  # The other tap of the same button.
+            assert result[0]["decision"] == "send_again"  # The other tap of the same button.
 
     class Mail:
         sent: list[str] = []
@@ -268,7 +268,7 @@ def test_two_settlements_of_one_unsure_row_at_once_send_at_most_once(
     asyncio.run(agent_actions.run_once())
     asyncio.run(agent_actions.run_once())
     final = store.get(row["id"])
-    if final["decision"] == "resend":
+    if final["decision"] == "send_again":
         assert final["status"] == "done" and mail.sent == [row["id"]]
     else:
         assert final["status"] == "skipped" and mail.sent == []

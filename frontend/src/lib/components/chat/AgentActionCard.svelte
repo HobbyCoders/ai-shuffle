@@ -57,7 +57,7 @@
 	let { entry, postText = null }: Props = $props();
 	const uid = $props.id();
 	/** The decision "Send again" sends for an unsure row (p2-store's settle follow-up). */
-	const RESEND: AgentActionDecision = 'resend';
+	const RESEND: AgentActionDecision = 'send_again';
 	const echoed = $derived(!!entry.summary && (postText ?? '').trim() === entry.summary.trim());
 
 	const id = $derived(entry.action_id);

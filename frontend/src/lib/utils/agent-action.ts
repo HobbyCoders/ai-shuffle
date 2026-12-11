@@ -12,7 +12,7 @@
  * it in mail or on a web page: it is shown as plain text, never as markdown
  * or HTML, so a link or image in it is inert text.
  */
-import type { AgentAction, AgentActionCard } from '$lib/api/owner-agent';
+import type { AgentAction, AgentActionCard, StoredAgentActionDecision } from '$lib/api/owner-agent';
 import { formatMessageTime } from './message-time';
 
 /** One item of a post's `proposed_actions` (app/core/agent_actions.py:proposed_entry). */
@@ -330,6 +330,11 @@ function ownerResult(result: unknown): string | null {
 	return typeof owner === 'string' ? owner : null;
 }
 
+/** Whether a stored decision was Send again, under its name or its first one (`resend`). */
+export function sentAgain(decision: StoredAgentActionDecision | null | undefined): boolean {
+	return decision === 'send_again' || decision === 'resend';
+}
+
 /** The line a card shows once it is no longer waiting for the owner. */
 export function outcomeLine(action: AgentAction, now: Date = new Date()): Outcome {
 	const decided = whenLabel(action.decided_at, now);
@@ -341,7 +346,7 @@ export function outcomeLine(action: AgentAction, now: Date = new Date()): Outcom
 	// An unsure send the owner settled after checking Sent.
 	const owner = ownerResult(action.result);
 	const verb = owner ? 'checked' : action.decision === 'skip' ? 'skipped' : action.decision === 'dismiss' ? 'dismissed'
-		: action.decision === 'done' ? 'marked done' : action.decision === 'resend' ? 'sent again' : 'approved';
+		: action.decision === 'done' ? 'marked done' : sentAgain(action.decision) ? 'sent again' : 'approved';
 	const by = action.decision && via ? `${verb.charAt(0).toUpperCase() + verb.slice(1)} ${via}` : '';
 	switch (action.status) {
 		case 'done':
@@ -352,7 +357,7 @@ export function outcomeLine(action: AgentAction, now: Date = new Date()): Outcom
 				by, tone: 'done'
 			};
 		case 'approved':
-			if (action.decision === 'resend') return { text: `Sending again${decided ? `, ${decided}` : ''}…`, by, tone: 'live' };
+			if (sentAgain(action.decision)) return { text: `Sending again${decided ? `, ${decided}` : ''}…`, by, tone: 'live' };
 			return { text: `Approved${decided ? `, ${decided}` : ''}. ${progressWords(action.kind).waiting}`, by, tone: 'live' };
 		case 'executing':
 			return { text: progressWords(action.kind).now, by, tone: 'live' };

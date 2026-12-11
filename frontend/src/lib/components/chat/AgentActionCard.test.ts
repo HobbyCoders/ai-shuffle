@@ -143,7 +143,7 @@ describe('AgentActionCard', () => {
 		expect(view.queryByRole('button', { name: /Approve/ })).toBeNull();
 		const buttons = ['It went', "It didn't go", 'Send again'];
 		expect(buttons.every((name) => view.getByRole('button', { name }))).toBe(true);
-		for (const [name, decision] of [['It went', 'done'], ["It didn't go", 'dismiss'], ['Send again', 'resend']]) {
+		for (const [name, decision] of [['It went', 'done'], ["It didn't go", 'dismiss'], ['Send again', 'send_again']]) {
 			post.mockRejectedValueOnce({ status: 409, detail: 'x', body: { detail: { code: 'refused', message: 'Not yet.', action: null } } });
 			await fireEvent.click(view.getByRole('button', { name }));
 			expect(post).toHaveBeenLastCalledWith('/owner/agent/actions/act-1/decide', expect.objectContaining({ decision, expected_hash: HASH }));
@@ -152,7 +152,7 @@ describe('AgentActionCard', () => {
 		await waitFor(() => expect(view.getByText('Not yet.')).toBeTruthy());
 		expect(view.getByRole('button', { name: 'Send again' })).toBeTruthy();
 		// Send again goes on this card: it shows it is sending, then what happened.
-		post.mockResolvedValueOnce({ action: action({ status: 'approved', decision: 'resend', decided_via: 'app', decided_at: new Date().toISOString(), updated_at: '2026-12-09T12:00:00Z' }), already: false });
+		post.mockResolvedValueOnce({ action: action({ status: 'approved', decision: 'send_again', decided_via: 'app', decided_at: new Date().toISOString(), updated_at: '2026-12-09T12:00:00Z' }), already: false });
 		await fireEvent.click(view.getByRole('button', { name: 'Send again' }));
 		await waitFor(() => expect(view.getByTestId('action-outcome').textContent).toContain('Sending again'));
 		expect(view.queryByRole('button', { name: 'Send again' })).toBeNull();
@@ -191,7 +191,7 @@ describe('AgentActionCard', () => {
 		rows = [unsure()];
 		const view = await drawn();
 		expect(view.getByTestId('action-body').textContent).toBe(editedBody);
-		for (const [name, decision] of [['It went', 'done'], ["It didn't go", 'dismiss'], ['Send again', 'resend']]) {
+		for (const [name, decision] of [['It went', 'done'], ["It didn't go", 'dismiss'], ['Send again', 'send_again']]) {
 			post.mockRejectedValueOnce({ status: 409, detail: 'x', body: { detail: { code: 'refused', message: 'Not yet.', action: null } } });
 			await fireEvent.click(view.getByRole('button', { name }));
 			await waitFor(() => expect(view.getByRole('button', { name: 'It went' }).hasAttribute('disabled')).toBe(false));
@@ -248,7 +248,7 @@ describe('AgentActionCard', () => {
 		expect(sent().request_id).toBe(first);
 		await waitFor(() => expect(view.getByRole('button', { name: 'Send again' }).hasAttribute('disabled')).toBe(false));
 		// The resend did go, and failed to be sure again: a later row. A new tap is a new request.
-		rows = [action({ status: 'unsure', decision: 'resend', decided_via: 'app', attempts: 2, updated_at: '2026-12-09T12:30:00Z' })];
+		rows = [action({ status: 'unsure', decision: 'send_again', decided_via: 'app', attempts: 2, updated_at: '2026-12-09T12:30:00Z' })];
 		await agentActions.refresh();
 		post.mockRejectedValueOnce({ status: 409, detail: 'x', body: { detail: { code: 'refused', message: 'Not yet.', action: null } } });
 		await fireEvent.click(view.getByRole('button', { name: 'Send again' }));
@@ -262,10 +262,10 @@ describe('AgentActionCard', () => {
 		let lose!: () => void;
 		post.mockImplementationOnce(() => new Promise((_, reject) => { lose = () => reject(new TypeError('Failed to fetch')); }));
 		await fireEvent.click(view.getByRole('button', { name: 'Send again' }));
-		expect(post.mock.calls[0][1]).toMatchObject({ decision: 'resend', expected_attempts: 1 });
+		expect(post.mock.calls[0][1]).toMatchObject({ decision: 'send_again', expected_attempts: 1 });
 		const first = post.mock.calls[0][1].request_id;
 		// It went, nobody could confirm it again: attempts 2, the same text and hash.
-		rows = [action({ status: 'unsure', decision: 'resend', decided_via: 'app', attempts: 2, updated_at: '2026-12-09T12:30:00Z' })];
+		rows = [action({ status: 'unsure', decision: 'send_again', decided_via: 'app', attempts: 2, updated_at: '2026-12-09T12:30:00Z' })];
 		await agentActions.refresh();
 		lose();
 		await waitFor(() => expect(view.getByRole('button', { name: 'Send again' }).hasAttribute('disabled')).toBe(false));
@@ -286,7 +286,7 @@ describe('AgentActionCard', () => {
 		post.mockRejectedValueOnce({ status: 409, detail: 'x', body: { detail: { code: 'unavailable', message: "Your agent's worker can't be reached right now.", action: null } } });
 		await fireEvent.click(view.getByRole('button', { name: 'Send again' }));
 		await waitFor(() => expect(view.getByText("Your agent's worker can't be reached right now.")).toBeTruthy());
-		rows = [action({ status: 'unsure', decision: 'resend', decided_via: 'app', attempts: 2, updated_at: '2026-12-09T12:30:00Z' })];
+		rows = [action({ status: 'unsure', decision: 'send_again', decided_via: 'app', attempts: 2, updated_at: '2026-12-09T12:30:00Z' })];
 		await agentActions.refresh();
 		await waitFor(() => expect(view.queryByText("Your agent's worker can't be reached right now.")).toBeNull());
 		expect(view.getByTestId('resend-tried').textContent).toContain('Tried 2 times.');
@@ -296,7 +296,7 @@ describe('AgentActionCard', () => {
 		// A second device still showed attempts 1; the server has 2 and refuses.
 		rows = [action({ status: 'unsure', decision: 'approve', decided_via: 'app', attempts: 1 })];
 		const view = await drawn();
-		const current = action({ status: 'unsure', decision: 'resend', decided_via: 'app', attempts: 2, updated_at: '2026-12-09T12:30:00Z' });
+		const current = action({ status: 'unsure', decision: 'send_again', decided_via: 'app', attempts: 2, updated_at: '2026-12-09T12:30:00Z' });
 		post.mockRejectedValueOnce({ status: 409, detail: 'x', body: { detail: { code: 'needs_card', message: 'This was already sent again since that card was shown; look at it again.', action: current } } });
 		await fireEvent.click(view.getByRole('button', { name: 'Send again' }));
 		await waitFor(() => expect(view.getByTestId('resend-tried').textContent).toContain('Tried 2 times.'));
