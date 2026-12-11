@@ -239,7 +239,8 @@ def test_two_settlements_of_one_unsure_row_at_once_send_at_most_once(
 
     def settle(decision: str, by: str, tap: str) -> Any:
         start.wait()
-        return agent_actions._apply(row["id"], decision, "app", digest, by, tap, None, False)
+        shown = row["attempts"] if decision == "resend" else None
+        return agent_actions._apply(row["id"], decision, "app", digest, by, tap, None, False, shown)
 
     results = _race(lambda: settle("resend", "phone", "tap-1"), lambda: settle(rival, "laptop", "tap-2"))
     applied = [result for result in results if isinstance(result, tuple) and result[1] is False]

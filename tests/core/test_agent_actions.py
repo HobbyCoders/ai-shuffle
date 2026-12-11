@@ -603,7 +603,7 @@ async def test_the_owner_says_whether_an_unsure_action_went(
     assert again["already"] is True
     with pytest.raises(agent_actions.AlreadyDecided):  # Settled: it can't be turned into a send.
         await agent_actions.decide(action["id"], agent_actions.RESEND, via="app",
-                                   expected_hash=action["payload_hash"], request_id="card-1")
+                                   expected_hash=action["payload_hash"], request_id="card-1", expected_attempts=1)
     for _ in range(2):
         await agent_actions.run_once()
     assert mail.sent == [] and mail.probes == 0
@@ -612,15 +612,17 @@ async def test_the_owner_says_whether_an_unsure_action_went(
 async def test_send_again_only_from_the_cards_button_and_only_once(agent: dict[str, Any], mail: FakeMail) -> None:
     action = await _unsure(agent, mail)
     digest = action["payload_hash"]
+    shown = store.get(action["id"])["attempts"]
     for via in ("typed", "chat_app"):  # A sentence or a chat-app code never causes a send.
         with pytest.raises(agent_actions.DecideRefused, match="Send again button"):
             await agent_actions.decide(action["id"], agent_actions.RESEND, via=via, expected_hash=digest,
-                                       request_id="card-1")
+                                       request_id="card-1", expected_attempts=shown)
     with pytest.raises(agent_actions.NeedsCard):
         await agent_actions.decide(action["id"], agent_actions.RESEND, via="app", expected_hash="0" * 64,
-                                   request_id="card-2")
+                                   request_id="card-2", expected_attempts=shown)
     with pytest.raises(agent_actions.DecideRefused, match="needs a request_id"):
-        await agent_actions.decide(action["id"], agent_actions.RESEND, via="app", expected_hash=digest)
+        await agent_actions.decide(action["id"], agent_actions.RESEND, via="app", expected_hash=digest,
+                                   expected_attempts=shown)
     stale = await _approve(action)  # A card still showing the first approval.
     assert stale["already"] is True and stale["status"] == "unsure"
     with pytest.raises(agent_actions.AlreadyDecided):
@@ -629,21 +631,21 @@ async def test_send_again_only_from_the_cards_button_and_only_once(agent: dict[s
     assert mail.sent == []
 
     resent = await agent_actions.decide(action["id"], agent_actions.RESEND, via="app", expected_hash=digest,
-                                        request_id="card-9")
+                                        request_id="card-9", expected_attempts=shown)
     assert (resent["status"], resent["already"]) == ("approved", False)
     assert owner_agent.waiting_count(agent) == 0 and _published_count() == 0
     retry = await agent_actions.decide(action["id"], agent_actions.RESEND, via="app", expected_hash=digest,
-                                       request_id="card-9")
+                                       request_id="card-9", expected_attempts=shown)
     assert retry["already"] is True
     # A delayed duplicate tap (its own request id) while the resend is approved, then executing.
     duplicate = await agent_actions.decide(action["id"], agent_actions.RESEND, via="app", expected_hash=digest,
-                                           request_id="card-10")
+                                           request_id="card-10", expected_attempts=shown)
     assert duplicate["already"] is True and duplicate["status"] == "approved"
     assert store.claim(action["id"], "live-token")
     agent_actions._IN_FLIGHT.add("live-token")
     try:
         during = await agent_actions.decide(action["id"], agent_actions.RESEND, via="app", expected_hash=digest,
-                                            request_id="card-11")
+                                            request_id="card-11", expected_attempts=shown)
         assert during["already"] is True and during["status"] == "executing"
     finally:
         agent_actions._IN_FLIGHT.discard("live-token")
@@ -652,7 +654,7 @@ async def test_send_again_only_from_the_cards_button_and_only_once(agent: dict[s
     row = store.get(action["id"])
     assert row["status"] == "done" and len(mail.sent) == 1 and mail.sent[0][1] == MAIL
     again = await agent_actions.decide(action["id"], agent_actions.RESEND, via="app", expected_hash=digest,
-                                       request_id="card-12")
+                                       request_id="card-12", expected_attempts=shown)
     assert again["already"] is True and again["status"] == "done"
     with pytest.raises(agent_actions.AlreadyDecided, match="Already sent at"):
         await agent_actions.decide(action["id"], "dismiss", via="app", expected_hash=digest)
@@ -675,17 +677,52 @@ async def test_a_resend_that_times_out_is_unsure_again_and_never_sent_by_itself(
     monkeypatch.setattr(mail, "execute", hang)
     monkeypatch.setattr(agent_actions, "EXECUTE_TIMEOUT_SECONDS", 0.05)
     mail.probe_answer = "absent"
+    shown = store.get(action["id"])["attempts"]
     await agent_actions.decide(action["id"], agent_actions.RESEND, via="app",
-                               expected_hash=action["payload_hash"], request_id="card-1")
+                               expected_hash=action["payload_hash"], request_id="card-1", expected_attempts=shown)
     for _ in range(3):
         await agent_actions.run_once()
-    assert store.get(action["id"])["status"] == "unsure" and len(mail.sent) == 1
+    row = store.get(action["id"])
+    assert row["status"] == "unsure" and len(mail.sent) == 1 and row["attempts"] == shown + 1
     assert owner_agent.waiting_count(agent) == 1
     retry = await agent_actions.decide(action["id"], agent_actions.RESEND, via="app",
-                                       expected_hash=action["payload_hash"], request_id="card-1")
+                                       expected_hash=action["payload_hash"], request_id="card-1",
+                                       expected_attempts=shown)
     assert retry["already"] is True  # The same tap, retried, is not a second "send again".
+    # Its reply was lost and the card made a new id (or another device still draws the old card):
+    # the count it showed is behind the row's, so it is refused and nothing is sent.
+    with pytest.raises(agent_actions.NeedsCard, match="already sent again") as stale:
+        await agent_actions.decide(action["id"], agent_actions.RESEND, via="app",
+                                   expected_hash=action["payload_hash"], request_id="card-2",
+                                   expected_attempts=shown)
+    assert stale.value.action["attempts"] == shown + 1  # The redraw shows the current count.
     await agent_actions.run_once()
-    assert len(mail.sent) == 1
+    assert len(mail.sent) == 1 and store.get(action["id"])["status"] == "unsure"
+
+
+async def test_send_again_needs_the_attempt_count_its_card_showed(agent: dict[str, Any], mail: FakeMail) -> None:
+    action = await _unsure(agent, mail)
+    digest = action["payload_hash"]
+    shown = store.get(action["id"])["attempts"]
+    for missing in ({}, {"expected_attempts": None}):
+        with pytest.raises(agent_actions.DecideRefused, match="needs expected_attempts"):
+            await agent_actions.decide(action["id"], agent_actions.RESEND, via="app", expected_hash=digest,
+                                       request_id="card-1", **missing)
+    for odd in (True, "1", 1.0, -1):
+        with pytest.raises(agent_actions.DecideRefused, match="whole number"):
+            await agent_actions.decide(action["id"], agent_actions.RESEND, via="app", expected_hash=digest,
+                                       request_id="card-1", expected_attempts=odd)
+    with pytest.raises(agent_actions.NeedsCard):  # Ahead of the row is as stale as behind it.
+        await agent_actions.decide(action["id"], agent_actions.RESEND, via="app", expected_hash=digest,
+                                   request_id="card-1", expected_attempts=shown + 1)
+    assert store.get(action["id"])["status"] == "unsure"
+    await agent_actions.run_once()
+    assert mail.sent == []
+    resent = await agent_actions.decide(action["id"], agent_actions.RESEND, via="app", expected_hash=digest,
+                                        request_id="card-2", expected_attempts=shown)
+    assert (resent["status"], resent["already"]) == ("approved", False)
+    await agent_actions.run_once()
+    assert len(mail.sent) == 1  # Sent once.
 
 
 async def test_send_again_is_only_for_an_unsure_action(agent: dict[str, Any], mail: FakeMail) -> None:
@@ -694,7 +731,8 @@ async def test_send_again_is_only_for_an_unsure_action(agent: dict[str, Any], ma
     for action in (waiting, handed):
         with pytest.raises(agent_actions.DecideRefused, match="may not have gone"):
             await agent_actions.decide(action["id"], agent_actions.RESEND, via="app",
-                                       expected_hash=action["payload_hash"], request_id="card-1")
+                                       expected_hash=action["payload_hash"], request_id="card-1",
+                                       expected_attempts=0)
     assert await agent_actions.run_once() == 0 and mail.sent == []
 
 
@@ -978,25 +1016,34 @@ async def test_an_unsure_action_settled_from_another_worker(
     gone = await _unsure(agent, mail, "gone")
     again = await _unsure(agent, mail, "again")
     _forwarding(monkeypatch, agent, [])
+    shown = store.get(again["id"])["attempts"]
     # Only the app's card may send again: other sources, and a body with no source, are refused.
     for via in ("typed", "chat_app", ""):
         with pytest.raises(agent_actions.DecideRefused):
             await agent_actions.decide_anywhere(again["id"], agent_actions.RESEND, via=via,
-                                                expected_hash=again["payload_hash"], request_id="tap-x")
+                                                expected_hash=again["payload_hash"], request_id="tap-x",
+                                                expected_attempts=shown)
     body = {"operation": "decide", "agent_id": agent["id"], "action_id": again["id"],
-            "decision": agent_actions.RESEND, "expected_hash": again["payload_hash"], "request_id": "tap-y"}
+            "decision": agent_actions.RESEND, "expected_hash": again["payload_hash"], "request_id": "tap-y",
+            "expected_attempts": shown}
     for raw in (body, {**body, "via": ""}, {**body, "via": None}):
         answer = await owner_agent.handle(dict(raw), "dev_away")
         assert answer["ok"] is False and answer["message"] == "Unknown decision source"
     with pytest.raises(agent_actions.DecideRefused, match="needs a request_id"):
         await agent_actions.decide_anywhere(again["id"], agent_actions.RESEND, expected_hash=again["payload_hash"],
-                                            via="app")
+                                            via="app", expected_attempts=shown)
     with pytest.raises(agent_actions.DecideRefused, match="needs a request_id"):  # Blank is no id.
         await agent_actions.decide_anywhere(again["id"], agent_actions.RESEND, expected_hash=again["payload_hash"],
-                                            via="app", request_id="   ")
+                                            via="app", request_id="   ", expected_attempts=shown)
+    with pytest.raises(agent_actions.DecideRefused, match="needs expected_attempts"):
+        await agent_actions.decide_anywhere(again["id"], agent_actions.RESEND, expected_hash=again["payload_hash"],
+                                            via="app", request_id="tap-z")
     for odd in (123, True, {"id": "tap"}):  # Raw control JSON: never turned into text.
         answer = await owner_agent.handle({**body, "via": "app", "request_id": odd}, "dev_away")
         assert answer["ok"] is False and answer["message"] == "request_id must be text"
+    for stale in (None, "1", shown + 1):  # Forwarded with no count, a text count or a stale one.
+        answer = await owner_agent.handle({**body, "via": "app", "expected_attempts": stale}, "dev_away")
+        assert answer["ok"] is False
     assert store.get(again["id"])["status"] == "unsure"
     await agent_actions.run_once()
     assert mail.sent == []
@@ -1008,8 +1055,10 @@ async def test_an_unsure_action_settled_from_another_worker(
     # The answer to a forwarded Send again is lost: the retry carries the same id and sends nothing more.
     calls = _forwarding(monkeypatch, agent, [control.MaybeApplied("timed out")])
     resent = await agent_actions.decide_anywhere(again["id"], agent_actions.RESEND, via="app",
-                                                 expected_hash=again["payload_hash"], request_id="tap-1")
+                                                 expected_hash=again["payload_hash"], request_id="tap-1",
+                                                 expected_attempts=shown)
     assert len(calls) == 2 and calls[0]["request_id"] == calls[1]["request_id"] == "tap-1"
+    assert calls[0]["expected_attempts"] == calls[1]["expected_attempts"] == shown
     assert calls[0]["via"] == "app" and resent["status"] == "approved" and resent["already"] is True
     await agent_actions.run_once()
     await agent_actions.run_once()
