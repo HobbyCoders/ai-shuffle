@@ -157,12 +157,27 @@ async function phoneWidth(page, variant, width = 412) {
 	await painted(page);
 }
 
-/** On the phone, also at 360 px (the narrowest phone it is checked at), then back. */
-async function checkNarrowest(page, variant, where) {
+/**
+ * On the phone, also at 360 px (the narrowest phone it is checked at), then
+ * back. `also` runs there too, before the width is restored.
+ */
+async function checkNarrowest(page, variant, where, also = null) {
 	if (variant.viewport !== 'phone') return;
 	await phoneWidth(page, variant, 360);
 	await checkLayout(page, `360px ${where}`);
+	if (also) await also(`360px ${where}`);
 	await phoneWidth(page, variant, 412);
+}
+
+/** The strip sits in the composer's column, edge to edge with it. */
+async function checkStripEdges(page, where) {
+	const edges = await page.evaluate(() => {
+		const strip = document.querySelector('[data-testid="waiting-strip"]').getBoundingClientRect();
+		const composer = document.querySelector('.chat-input-container').getBoundingClientRect();
+		return { strip: [strip.left, strip.right], composer: [composer.left, composer.right] };
+	});
+	expect(Math.abs(edges.strip[0] - edges.composer[0]) <= 1 && Math.abs(edges.strip[1] - edges.composer[1]) <= 1,
+		`${where}: the strip lines up with the composer, got ${JSON.stringify(edges)}`);
 }
 
 async function openConversation(ctx, actions) {
@@ -189,15 +204,9 @@ await runJourney({
 				const strip = page.getByTestId('waiting-strip');
 				await page.waitForFunction(() => document.querySelector('[data-testid="waiting-strip"]')?.getAttribute('data-waiting-count') === '4', null, { timeout: 10_000 });
 				await checkLayout(page, `${variant.viewport} waiting`);
-				await checkNarrowest(page, variant, 'waiting');
-				// The strip sits in the composer's column, edge to edge with it.
-				const edges = await page.evaluate(() => {
-					const strip = document.querySelector('[data-testid="waiting-strip"]').getBoundingClientRect();
-					const composer = document.querySelector('.chat-input-container').getBoundingClientRect();
-					return { strip: [strip.left, strip.right], composer: [composer.left, composer.right] };
-				});
-				expect(Math.abs(edges.strip[0] - edges.composer[0]) <= 1 && Math.abs(edges.strip[1] - edges.composer[1]) <= 1,
-					`the strip lines up with the composer, got ${JSON.stringify(edges)}`);
+				await checkStripEdges(page, `${variant.viewport} waiting`);
+				// At 360 px as well, before going back to 412.
+				await checkNarrowest(page, variant, 'waiting', (where) => checkStripEdges(page, where));
 
 				// The body is the agent's (maybe copied from mail): plain text only.
 				const body = cardOf(page, 'act-dana').getByTestId('action-body');
@@ -299,7 +308,8 @@ await runJourney({
 				await sam.getByRole('button', { name: 'Send again' }).click();
 				await page.waitForFunction(() => document.querySelector('[data-agent-action="act-sam"]')?.getAttribute('data-action-status') === 'approved', null, { timeout: 10_000 });
 				const resend = await lastDecision(page);
-				expect(resend.decision === 'resend' && resend.expected_hash === hash('e') && !!resend.request_id, `Send again resends with the shown hash, got ${JSON.stringify(resend)}`);
+				expect(resend.decision === 'resend' && resend.expected_hash === hash('e') && !!resend.request_id && resend.expected_attempts === 1,
+					`Send again resends with the shown hash and attempt count, got ${JSON.stringify(resend)}`);
 				expect(((await sam.getByTestId('action-outcome').textContent()) || '').includes('Sending again'), 'the same card says it is sending again');
 				expect((await sam.getByRole('button', { name: 'Send again' }).count()) === 0, 'Send again is gone once pressed');
 				expect((await page.locator('[data-agent-action="act-sam"]').count()) === 1, 'no second card');

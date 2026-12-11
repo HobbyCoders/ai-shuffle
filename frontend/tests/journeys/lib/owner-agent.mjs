@@ -78,6 +78,9 @@ export async function simulateOwnerAgent(page, status, { conversation, waiting =
 				const allowed = row.status === 'handed' ? ['done', 'dismiss']
 					: row.status === 'waiting' ? ['approve', 'skip'] : row.status === 'unsure' ? ['done', 'dismiss', 'resend'] : [];
 				if (!allowed.includes(body.decision)) return refuse('refused', 'That decision does not fit this action now.');
+				// As the server: a send again names the attempt count its card showed.
+				if (body.decision === 'resend' && body.expected_attempts !== (row.attempts ?? 0))
+					return refuse('needs_card', 'This was already sent again since that card was shown; look at it again.');
 				const now = new Date().toISOString();
 				Object.assign(row, { decision: body.decision, decided_via: 'app', decided_at: now, updated_at: now });
 				if (body.decision === 'approve') {
