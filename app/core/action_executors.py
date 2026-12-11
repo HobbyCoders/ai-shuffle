@@ -232,6 +232,14 @@ def _only(payload: dict[str, Any], allowed: frozenset[str]) -> None:
         raise ValueError(f"This kind of action doesn't take: {', '.join(extra)}.")
 
 
+def _plain_ascii(addr: str, what: str) -> None:
+    """Refuse an address the message can't carry as written (no IDNA conversion here)."""
+    if not addr.isascii():
+        raise ValueError(f"{what} has an address with non-ASCII characters ({addr}). Write the address in "
+                         "plain ASCII, with the domain in its ASCII \"xn--\" form "
+                         "(for example alice@xn--bcher-kva.example).")
+
+
 def _addresses(value: Any, what: str) -> list[str]:
     """Addresses as the card shows them and the message carries them."""
     if value is None or value == "" or value == []:
@@ -249,6 +257,7 @@ def _addresses(value: Any, what: str) -> list[str]:
     out: list[str] = []
     seen: set[str] = set()
     for name, addr in getaddresses(items):
+        _plain_ascii(addr, what)
         try:
             if addr.count("@") != 1 or any(c.isspace() for c in addr):
                 raise ValueError
@@ -330,16 +339,20 @@ def _writable(prepared: dict[str, Any]) -> dict[str, Any]:
     except (ValueError, TypeError, ActionFailed) as exc:
         raise ValueError(f"This can't be written as an email ({exc}).") from None
     # What a mail client reads back must be what the card shows: text that only
-    # looks decoded (an inner =?...?= word) is refused here. Runs of spaces are
-    # compared as one, because the writer's folding of a long non-ASCII subject
-    # can add a space where it splits encoded words.
+    # looks decoded (an inner =?...?= word) is refused here. The stdlib folder
+    # may drop or add a space between encoded words, so the subject and names are
+    # compared without whitespace: only a change in the characters themselves is
+    # refused. Each address (addr-spec) must read back exactly, entry for entry.
+    def words(text: str) -> str:
+        return "".join(text.split())
+
     written = email.message_from_bytes(raw, policy=policy.SMTP)
-    if " ".join(str(written["Subject"] or "").split()) != " ".join(prepared["subject"].split()):
+    if words(str(written["Subject"] or "")) != words(prepared["subject"]):
         raise ValueError("This can't be written as an email: the subject would read differently once sent.")
     for key in ("to", "cc", "bcc"):
         header = written[key.capitalize()]
-        read_back = [(a.display_name, a.addr_spec) for a in header.addresses] if header is not None else []
-        if read_back != [parseaddr(a) for a in prepared[key]]:
+        read_back = [(words(a.display_name), a.addr_spec) for a in header.addresses] if header is not None else []
+        if read_back != [(words(name), addr) for name, addr in map(parseaddr, prepared[key])]:
             raise ValueError(f"This can't be written as an email: {key.capitalize()} would read differently "
                              "once sent.")
     return prepared
@@ -473,6 +486,7 @@ class _Reply(_Mail):
         recipient = facts.get("recipient")
         if not recipient:
             raise ValueError("Can't tell who to reply to: the original message's sender isn't one clear address.")
+        _plain_ascii(str(recipient), "The original message's sender")
         if str(recipient).lower() == sender.lower():  # Reply-To stays ignored: the sender is the recipient.
             raise ValueError("That message is one this mailbox sent, so a reply would go to the owner; "
                              "reply to the other party's message in the thread instead.")

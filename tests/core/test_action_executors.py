@@ -619,6 +619,21 @@ async def test_adjacent_encoded_words_join_and_an_edge_line_break_is_refused_not
             await _prepare(agent, "mail.reply", {"message_id": mid, "body": "x"}, key=mid)
 
 
+async def test_an_address_that_is_not_plain_ascii_is_refused_and_its_xn_form_prepares(
+    agent: dict[str, Any], gmail: Any,
+) -> None:
+    # The writer would put an encoded word inside the domain: not a valid address.
+    _conn, service = gmail
+    for key in ("to", "cc", "bcc"):
+        with pytest.raises(ValueError, match=r'non-ASCII characters \(alice@bücher.example\).*"xn--" form'):
+            await _prepare(agent, "mail.send", {**SEND, key: "Alice <alice@bücher.example>"}, key=key)
+    service.store["m1"] = inbox_message("m1", sender="Alice <alice@bücher.example>")
+    with pytest.raises(ValueError, match="The original message's sender has an address with non-ASCII"):
+        await _prepare(agent, "mail.reply", {"message_id": "m1", "body": "x"}, key="reply")
+    ok = await _prepare(agent, "mail.send", {**SEND, "to": "Alice <alice@xn--bcher-kva.example>"}, key="xn")
+    assert ok["payload"]["to"] == ["Alice <alice@xn--bcher-kva.example>"]
+
+
 async def test_a_reply_that_would_read_differently_once_written_is_refused_before_any_card(
     agent: dict[str, Any], gmail: Any,
 ) -> None:
@@ -629,6 +644,13 @@ async def test_a_reply_that_would_read_differently_once_written_is_refused_befor
         "m1", subject="=?UTF-8?Q?=3D?= =?US-ASCII?Q?=3Futf-8=3Fq=3FHello_World=3F=3D?=")
     with pytest.raises(ValueError, match="the subject would read differently once sent"):
         await _prepare(agent, "mail.reply", {"message_id": "m1", "body": "x"})
+    # Whitespace the writer adds or drops between encoded words is accepted: only words count.
+    subject = "🍽️ Réservation confirmée : dîner  d’équipe à 19 h au Café de la Paix"
+    ok = await _prepare(agent, "mail.send", {**SEND, "subject": subject}, key="fr")
+    assert ok["payload"]["subject"] == subject
+    name = "株式会社サンプルカスタマーサポートセンター <help@example.com>"
+    ok = await _prepare(agent, "mail.send", {**SEND, "to": name}, key="ja")
+    assert ok["payload"]["to"] == [name]
     # A long subject that the writer folds over several lines still reads back the same.
     long_subject = "Your order — " + " ".join(f"item{i} café" for i in range(60))
     ok = await _prepare(agent, "mail.send", {**SEND, "subject": long_subject}, key="long")
