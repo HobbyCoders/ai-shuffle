@@ -87,7 +87,8 @@ Each thing the agent wants to send, post or delete arrives in the chat as its ow
 
 - Reply `send 4821` to approve exactly what that message showed, or `skip 4821` to drop it. The app then sends it, and the card in the app says it was decided from the chat app.
 - Things only you can do (a payment, a refund, a password) arrive as information. Reply `done 4821` once you've done it, or `dismiss 4821`.
-- The reply must be the code command on its own, typed by you. "Send it" without a code, a forwarded message, a photo with a caption, or anything after the code decides nothing, and the chat says why.
+- The reply must be the code command on its own, typed by you. "Send it" without a code, a forwarded message, a message sent through an inline bot, a photo with a caption, or anything after the code decides nothing, and the chat says why.
+- If the chat says the Telegram plugin needs an update, turn the connection off, update the plugin in Plugins, and turn it back on. Until then, decide in the app.
 - To change the text, tell the agent the change in a normal message. It makes a new version with a new code, which arrives in the chat; the old code no longer works.
 - If something was already decided in the app, the chat tells you when and where. If it changed since the chat showed it, the chat shows the new version instead of sending. If it never fully reached the chat, decide it in the app.
 - `yes 4821` and `no 4821` still answer the permission questions the bot asks; they don't approve the agent's actions.

@@ -115,6 +115,9 @@ CUT = "\n\n… The rest is in the app."
 NO_ID_APPROVAL = ("Telegram didn't identify that message, so nothing was decided "
                   "(it couldn't be told from a repeat); send it again.")
 FORWARDED_APPROVAL = "A forwarded message can't decide anything; type the reply yourself."
+#: The connector runtime predates the forwarded flag, so a forward can't be told apart.
+UPDATE_PLUGIN = ("Nothing was decided, because the Telegram plugin needs an update before replies here "
+                 "can decide: update it in Plugins, and decide in the app meanwhile.")
 ATTACHMENT_APPROVAL = ("Nothing was decided, because a reply that decides has to be text on its own; "
                        "send it again without the attachment.")
 EDIT_REFUSAL = ("Nothing was decided, because changes can't be made by reply: tell the agent the change "
@@ -327,6 +330,15 @@ async def intercept(message: Any, place: Any = None) -> bool:
     if instance is None or getattr(instance, "connector_type", None) != CONNECTOR_TYPE:
         return False
     route = await _decide(message)
+    if route["kind"] == OWNER and _permission_reply(message):
+        # "yes 1234" answering a permission request is answered now, never
+        # behind the chat: the turn holding the chat may be the one waiting
+        # for it. Only a code that is one of this chat's actions waits.
+        if await _yes_no_hint_or_none(route["link"], message.text) is None:
+            from app.core import connector_permissions
+
+            if await connector_permissions.answer_from_chat(message):
+                return True
     if route["kind"] == OWNER and place is not None:
         await place
         # Decided again once the messages before it have run: one of them may
@@ -343,18 +355,15 @@ async def intercept(message: Any, place: Any = None) -> bool:
         if _may_tell_stranger(message.connector_id, str(message.platform_user_id or "")):
             await _say(instance, message.platform_chat_id, STRANGER_LINE)
         return True
-    if kind == OWNER and _yes_no(message.text):
-        # "yes 4821" answers the connector's permission requests, which run
-        # first; only a code that is an action's here gets the reply to send.
-        try:
-            hint = await run_sync(_yes_no_hint, route["link"], message.text)
-        except Exception:  # noqa: BLE001 - nothing decided; the permission path reads it
-            hint = None
-        if hint is None:
-            return False
-        if await _claim(message, route["link"]["id"]):
-            await _say(instance, message.platform_chat_id, hint)
-        return True
+    if kind == OWNER and _permission_reply(message):
+        # Only a code that is an action's here gets the reply to send; any
+        # other goes on below as the owner's message. A linked chat's owner
+        # message never goes back to the connector's API-user path.
+        hint = await _yes_no_hint_or_none(route["link"], message.text)
+        if hint is not None:
+            if await _claim(message, route["link"]["id"]):
+                await _say(instance, message.platform_chat_id, hint)
+            return True
     try:
         if kind == SAY:
             # Not queued behind the chat: a link is never a turn, and an
@@ -713,6 +722,19 @@ def _yes_no(text: str | None) -> bool:
     return _CODED_REPLY.fullmatch(text or "") is not None
 
 
+def _permission_reply(message: Any) -> bool:
+    """``yes 4821`` / ``no 4821`` as text alone (an attachment makes it the owner's message)."""
+    return not message.attachments and _yes_no(message.text)
+
+
+async def _yes_no_hint_or_none(link: dict[str, Any], text: str) -> str | None:
+    try:
+        return await run_sync(_yes_no_hint, link, text)
+    except Exception:  # noqa: BLE001 - nothing decided; the permission path reads it
+        logger.warning("Agent chat could not read a yes/no code", exc_info=True)
+        return None
+
+
 def _yes_no_hint(link: dict[str, Any], text: str) -> str | None:
     """For ``yes 4821`` naming one of this chat's actions, the reply to send instead (blocking).
 
@@ -860,7 +882,10 @@ async def _send_action(instance: Any, link: dict[str, Any], ref_id: str) -> bool
         return None
     code, parts, text_hash, done = plan
     record = (link["id"], action_id, shown_hash, code)
-    for index in range(min(done, len(parts)), len(parts)):
+    start = min(done, len(parts))
+    for index in range(start, len(parts)):
+        if index > start and not await run_sync(store.still_showable, link["id"], action_id, shown_hash):
+            return None  # Unlinked, decided or changed between parts: send no more of it.
         if not await _say(instance, link["platform_chat_id"], parts[index]):
             return False
         # The hash is recorded with the parts it went with; the last part makes it decidable.
@@ -918,13 +943,24 @@ def _unshown_reply(link: dict[str, Any], row: dict[str, Any] | None, code: str) 
 
 
 def _replaced_reply(row: dict[str, Any], code: str) -> str:
+    """Blocking. Names the newer code only once a chat may see and decide it."""
     newer = store.latest_replacement(row["id"])
-    if newer is None:
+    if newer is None or newer["status"] not in store.SHOWN_STATUSES or not store.post_posted(newer["post_id"]):
         return REPLACED_UNPOSTED.format(code=code)
     return REPLACED.format(code=code, new=newer["code"])
 
 
+def _already_reply(action_id: str, fallback: str) -> str:
+    """When and where it was decided (blocking: it reads the owner's time zone)."""
+    from app.core import agent_actions
+    from app.db import agent_actions as actions_store
+
+    row = actions_store.get(action_id)
+    return agent_actions.already_sentence(row) if row else fallback
+
+
 def _refused_reply(row: dict[str, Any] | None, code: str, sentence: str) -> str:
+    """Blocking (a replaced row reads its replacement)."""
     status = (row or {}).get("status")
     if status == "replaced":
         return _replaced_reply(row, code)
@@ -946,15 +982,19 @@ async def _approval_reply(link: dict[str, Any], agent: dict[str, Any], message: 
     """
     from app.core import agent_actions
     from app.core.owner_services import assistant_id
-    from app.db import agent_actions as actions_store
 
     verb, code = parsed["verb"], parsed["code"]
-    if (getattr(message, "metadata", None) or {}).get("forwarded"):
+    forwarded = (getattr(message, "metadata", None) or {}).get("forwarded")
+    if forwarded is True:
         return FORWARDED_APPROVAL
     if message.attachments:
         return ATTACHMENT_APPROVAL
     if code is None:
         return await run_sync(_bare_reply, agent, verb)
+    if forwarded is not False:
+        # Fail closed: only a runtime that reports forwards can say this one
+        # was typed by the owner. An older one keeps running until updated.
+        return UPDATE_PLUGIN
     if parsed["extra"]:
         return EDIT_REFUSAL.format(verb=verb, code=code)
     found = await run_sync(_lookup, link, agent, code)
@@ -980,14 +1020,13 @@ async def _approval_reply(link: dict[str, Any], agent: dict[str, Any], message: 
     except agent_actions.NotFound:
         return NO_SUCH_CODE.format(code=code)
     except agent_actions.DecideRefused as exc:
-        return _refused_reply(exc.action, code, str(exc))
+        return await run_sync(_refused_reply, exc.action, code, str(exc))
     except Exception:  # noqa: BLE001 - released, so the same reply can try again
         logger.warning("Agent chat could not record a decision", exc_info=True)
         await run_sync(store.release_message, message.connector_id, str(message.platform_chat_id),
                        str(message.platform_message_id))
         return DECIDE_FAILED
     if decided.get("already"):
-        row = await run_sync(actions_store.get, shown["action_id"])
-        return agent_actions.already_sentence(row) if row else DECIDED[decision].format(code=code)
+        return await run_sync(_already_reply, shown["action_id"], DECIDED[decision].format(code=code))
     logger.info("Action %s %s from the linked chat", shown["action_id"], decision)
     return DECIDED[decision].format(code=code)

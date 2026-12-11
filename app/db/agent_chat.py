@@ -1,6 +1,6 @@
 """The owner agent's linked chat: the link, its outbox and the inbound claims.
 
-``app.core.agent_chat`` owns the rules; this module only stores. Three
+``app.core.agent_chat`` owns the rules; this module only stores. Four
 tables, local to the agent's home worker (like ``agent_posts``, in no sync
 collection) and with no foreign keys (a deleted agent, post or turn must not
 block a write here):
@@ -577,6 +577,29 @@ def action_by_code(agent_id: str, code: str) -> dict[str, Any] | None:
             (agent_id, code, *_OPEN_ACTION),
         )
         return parse(c.fetchone())
+
+
+def post_posted(post_id: str | None) -> bool:
+    """Whether the agent post carrying an action's card is posted (not held or queued)."""
+    if not post_id:
+        return False
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT 1 FROM agent_posts WHERE id=%s AND status='posted'", (post_id,))
+        return c.fetchone() is not None
+
+
+def still_showable(link_id: str, action_id: str, payload_hash: str) -> bool:
+    """Whether the link still exists and this version still waits on the owner."""
+    marks = ",".join(["%s"] * len(SHOWN_STATUSES))
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute(
+            "SELECT 1 FROM agent_chat_links l JOIN agent_actions a ON a.agent_id=l.agent_id "
+            f"WHERE l.id=%s AND a.id=%s AND a.payload_hash=%s AND a.status IN ({marks})",
+            (link_id, action_id, payload_hash, *SHOWN_STATUSES),
+        )
+        return c.fetchone() is not None
 
 
 def latest_replacement(action_id: str) -> dict[str, Any] | None:

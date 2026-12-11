@@ -11,8 +11,11 @@ stand-ins.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -217,6 +220,45 @@ async def test_an_action_telegram_keeps_refusing_is_given_up_and_its_code_says_u
     assert row(action)["status"] == "waiting"
 
 
+async def test_an_action_not_shown_within_a_day_is_given_up_and_its_code_says_use_the_app(
+    bot: FakeTelegram, agent: dict[str, Any], mail: FakeMail, monkeypatch: MonkeyPatch,
+) -> None:
+    await link(bot)
+    real = bot.send_message
+    monkeypatch.setattr(bot, "send_message", AsyncMock(return_value=False))  # Telegram down.
+    action = await mirrored(agent)
+    with get_db() as conn:  # A day later, still not shown.
+        conn.cursor().execute("UPDATE agent_chat_outbox SET created_at=%s, next_attempt_at=NULL",
+                              (datetime.now(timezone.utc) - timedelta(days=2),))
+    await agent_chat.run_once()
+    [given_up] = [r for r in store.outbox(store.links()[0]["id"]) if r["kind"] == store.KIND_ACTION]
+    assert given_up["status"] == store.EXPIRED
+    monkeypatch.setattr(bot, "send_message", real)
+    await send(msg(f"send {action['code']}"))
+    assert bot.texts()[-1] == agent_chat.GIVEN_UP.format(code=action["code"])
+    assert row(action)["status"] == "waiting"
+
+
+async def test_unlinking_forgets_what_the_chat_was_shown(
+    bot: FakeTelegram, agent: dict[str, Any], mail: FakeMail,
+) -> None:
+    old = await link(bot)
+    action = await mirrored(agent)
+    assert store.shown_by_code(old["id"], action["code"]) is not None
+    await send(msg("/agent off"))
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT count(*) AS n FROM agent_chat_shown WHERE link_id=%s", (old["id"],))
+        assert c.fetchone()["n"] == 0
+    await send(msg("/agent"))
+    await send(msg(f"send {action['code']}"))  # Linked again, but not shown again yet.
+    assert bot.texts()[-1] == agent_chat.NOT_SHOWN.format(code=action["code"])
+    assert row(action)["status"] == "waiting"
+    await agent_chat.run_once()  # Shown to the new link, then decidable.
+    await send(msg(f"send {action['code']}"))
+    assert row(action)["status"] == "approved"
+
+
 async def test_the_agents_own_words_cannot_draw_fake_card_fields(
     bot: FakeTelegram, agent: dict[str, Any], mail: FakeMail,
 ) -> None:
@@ -339,6 +381,89 @@ async def test_quoted_text_from_someone_else_is_only_a_turn_never_a_decision(
     assert row(action)["status"] == "waiting"
     [turn] = chat_turns(agent["conversation_session_id"])
     assert turn["prompt"] == quoted  # An ordinary chat-lane turn, which holds no DecideAction.
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("forward_origin", SimpleNamespace(type="hidden_user", sender_user_name="Someone else")),
+    ("forward_from", SimpleNamespace(id=7)), ("forward_from_chat", SimpleNamespace(id=-100)),
+    ("forward_sender_name", "Someone else"), ("forward_date", 1797000000),
+    ("is_automatic_forward", True), ("via_bot", SimpleNamespace(id=99, is_bot=True)),
+    (None, None),
+])
+async def test_the_telegram_connector_marks_every_message_the_owner_did_not_type(
+    field: str | None, value: Any,
+) -> None:
+    from app.core.connectors.telegram import TelegramConnector
+
+    delivered = AsyncMock()
+    connector = TelegramConnector("tg-flag", "telegram", {"allowed_chat_ids": [OWNER_ID]},
+                                  delivered, AsyncMock())
+    connector.emit_durable_trigger = AsyncMock()  # type: ignore[method-assign]
+    message = SimpleNamespace(chat=SimpleNamespace(id=int(OWNER_ID), type="private"),
+                              from_user=SimpleNamespace(id=int(OWNER_ID), full_name="Owner"),
+                              text="send 4821", message_id=5)
+    if field is not None:
+        setattr(message, field, value)
+    await connector._handle_message(message)
+    await asyncio.gather(*connector._chat_tasks)
+    [incoming] = [call.args[0] for call in delivered.await_args_list]
+    assert incoming.metadata["forwarded"] is (field is not None)
+
+
+async def test_a_runtime_that_reports_no_forwarded_flag_decides_nothing(
+    bot: FakeTelegram, agent: dict[str, Any], mail: FakeMail,
+) -> None:
+    await link(bot)
+    action = await mirrored(agent)
+    old_runtime = msg(f"send {action['code']}")
+    del old_runtime.metadata["forwarded"]  # A connector runtime from before the flag.
+    await send(old_runtime)
+    assert bot.texts()[-1] == agent_chat.UPDATE_PLUGIN
+    assert row(action)["status"] == "waiting" and mail.sent == []
+    bare = msg("send it")
+    del bare.metadata["forwarded"]
+    await send(bare)  # No code: it still names the code, which decides nothing either.
+    assert bot.texts()[-1] == f"Nothing was decided, because a reply here needs the code: reply send {action['code']}."
+
+
+async def test_a_permission_answer_is_not_held_behind_the_turn_waiting_for_it(
+    bot: FakeTelegram, agent: dict[str, Any], monkeypatch: MonkeyPatch,
+) -> None:
+    from app.core import connector_permissions
+    from app.core.connectors.manager import connector_manager
+
+    await link(bot)
+    answers = AsyncMock(return_value=True)  # As if it answered the open request "1234".
+    monkeypatch.setattr(connector_permissions, "answer_from_chat", answers)
+    lock = asyncio.Lock()
+    connector_manager._message_locks[(CID, OWNER_ID)] = lock
+    await lock.acquire()  # An API-user turn holds the chat, waiting for this very answer.
+    try:
+        await asyncio.wait_for(send(msg("yes 1234")), timeout=5)
+    finally:
+        lock.release()
+    assert answers.await_count == 1
+
+
+@pytest.mark.parametrize("case", ["attachment", "permission path declined"])
+async def test_a_coded_yes_in_the_linked_chat_never_becomes_an_api_user_turn(
+    bot: FakeTelegram, agent: dict[str, Any], monkeypatch: MonkeyPatch, case: str,
+) -> None:
+    from app.core import connector_permissions
+    from app.core.connectors.manager import connector_manager
+
+    await link(bot)
+    api_user_turn = AsyncMock()
+    monkeypatch.setattr(connector_manager, "_handle_incoming_message", api_user_turn)
+    if case == "attachment":
+        await send(msg("yes 1234", attachments=[{"type": "photo"}]))
+        assert bot.texts()[-1] == agent_chat.ATTACHMENT_REFUSAL
+    else:  # Not an open request, or the permission path's database read failed.
+        monkeypatch.setattr(connector_permissions, "answer_from_chat", AsyncMock(return_value=False))
+        monkeypatch.setattr(agent_chat, "_submit", AsyncMock(return_value="turn-x"))
+        await send(msg("yes 1234"))
+        assert agent_chat._submit.await_count == 1  # type: ignore[attr-defined]
+    assert api_user_turn.await_count == 0
 
 
 async def test_a_reply_without_a_message_id_decides_nothing(
@@ -539,6 +664,10 @@ async def test_action_codes_never_take_a_permission_code_and_yes_no_stay_with_pe
     ("sending 4821", None),
     ("send 48211", None),
     ("yes 4821", None),
+    ("send ٤٨٢١", None),  # Arabic-Indic digits are not a code.
+    ("send ４８２１", None),  # Neither are full-width ones.
+    ("/send@SomeBot 4821", None),
+    ("send 4821 5678", {"verb": "send", "code": "4821", "extra": "5678"}),  # Two codes: an edit.
 ])
 def test_only_a_leading_command_is_an_approval(text: str, parsed: dict[str, Any] | None) -> None:
     assert agent_chat.approval(text) == parsed
