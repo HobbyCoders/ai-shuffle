@@ -185,22 +185,15 @@ def set_step(task_id: str, step: int) -> bool:
     The task's own setter (``agent_tasks.record_progress``) takes a line; a
     run may report a step alone. Locks the agent's row, then the task's, the
     order the task store takes them. Clamped as ``record_progress`` clamps."""
+    from app.db import agent_tasks as task_store
+
     with get_db() as conn:
-        c = conn.cursor()
-        c.execute("SELECT agent_id FROM agent_tasks WHERE id=%s", (task_id,))
-        found = c.fetchone()
-        if not found:
+        task_store.lock_agent_of(conn, task_id)
+        task = task_store.lock(conn, task_id)
+        if not task or task["status"] != task_store.OPEN:
             return False
-        c.execute("SELECT id FROM owner_agents WHERE id=%s FOR UPDATE", (found["agent_id"],))
-        c.execute("SELECT status, steps FROM agent_tasks WHERE id=%s FOR UPDATE", (task_id,))
-        task = row_to_dict(c.fetchone())
-        if not task or task["status"] != "open":
-            return False
-        steps = task.get("steps")
-        if isinstance(steps, str):
-            steps = json.loads(steps)
-        c.execute("UPDATE agent_tasks SET step=%s,updated_at=NOW() WHERE id=%s",
-                  (min(max(step, 0), len(steps or [])), task_id))
+        conn.cursor().execute("UPDATE agent_tasks SET step=%s,updated_at=NOW() WHERE id=%s",
+                              (min(max(step, 0), len(task.get("steps") or [])), task_id))
         return True
 
 
