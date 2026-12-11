@@ -1,0 +1,27 @@
+{
+  "description": "Claude Code lane: the owner types exactly 'send 4821, 4822' in the agent's conversation (#2261 phase 2), no tag (the prompts list picks this scenario); DecideAction approve runs for each code, each behind the permission card on an Ask-first profile. Needs waiting actions 4821 and 4822 whose cards were delivered before the message.",
+  "prompts": ["send 4821, 4822"],
+  "steps": [
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "mcp__fluid_bundled__mcp__builtins__DecideAction",
+          "input": {"decision": "approve", "code": "4821"}
+        }
+      ]
+    },
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "mcp__fluid_bundled__mcp__builtins__DecideAction",
+          "input": {"decision": "approve", "code": "4822"}
+        }
+      ]
+    },
+    {
+      "text": "Approved #4821 and #4822: the app sends exactly what the cards show."
+    }
+  ]
+}
