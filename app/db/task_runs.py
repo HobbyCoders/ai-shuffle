@@ -197,6 +197,28 @@ def set_step(task_id: str, step: int) -> bool:
         return True
 
 
+def follow_duty(post_id: str, task_id: str, watch_id: str) -> bool:
+    """Move task ``task_id``'s progress card to ``watch_id`` when a schedule
+    change replaced the duty it was made under. True when it moved.
+
+    Only to a live (not stopped) duty of the same task and agent, and only a
+    card not yet done. A run's files are checked in its own duty's scratch
+    folder and ``agent_poster.attach_files`` reads the card's duty's folder,
+    so the card follows the run before its files are attached. Locks only the
+    card's row (not part of the task store's lock order)."""
+    from app.db.agent_posts import KIND_PROGRESS
+
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute(
+            "UPDATE agent_posts SET watch_id=%s WHERE id=%s AND task_id=%s AND kind=%s AND NOT done"
+            " AND (watch_id IS NULL OR watch_id<>%s) AND EXISTS (SELECT 1 FROM agent_duties d"
+            " JOIN watches w ON w.id=d.watch_id WHERE d.watch_id=%s AND d.task_id=agent_posts.task_id"
+            " AND d.agent_id=agent_posts.agent_id AND w.status<>'stopped')",
+            (watch_id, post_id, task_id, KIND_PROGRESS, watch_id, watch_id))
+        return c.rowcount > 0
+
+
 def set_counted(conn: Any, session_id: str, counted: float, *, reported_turn_id: str | None = None,
                 stopped: bool = False) -> None:
     sets = ["counted_usd=%s"]

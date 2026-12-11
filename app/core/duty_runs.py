@@ -838,7 +838,8 @@ def _apply_task(duty: dict[str, Any], watch: dict[str, Any], event: dict[str, An
                 turn: dict[str, Any] | None, cost: float | None, out: dict[str, Any]) -> None:
     """Apply a task run's outcome fields once. Blocking.
 
-    In an order a retried settle can repeat: the progress line (the task row,
+    In an order a retried settle can repeat: the card follows this run's duty
+    when a schedule change replaced it (``task_runs.follow_duty``), the progress line (the task row,
     then the one card, updated only when its text or done changed, so a run
     that reports nothing new changes nothing visible) or else a step alone
     (the task row only), the files, the next
@@ -855,6 +856,10 @@ def _apply_task(duty: dict[str, Any], watch: dict[str, Any], event: dict[str, An
     task_id = out["task_id"]
     progress, done = out.get("progress"), bool(out.get("done"))
     post_id = agent_poster.progress_post_id(task_id)
+    if progress or out.get("files"):
+        # After a schedule change the card follows this run's duty (the task's
+        # replacement), so its files are read from the folder they were checked in.
+        task_runs.follow_duty(post_id, task_id, watch["id"])
     if progress:
         current = agent_posts.get(post_id)
         unchanged = bool(current) and (

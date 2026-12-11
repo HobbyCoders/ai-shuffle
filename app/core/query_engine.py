@@ -2246,6 +2246,17 @@ async def _stream_to_websocket_turn(
         yield {"type": "error", "message": _limited, "code": "assistant_limit"}
         return
 
+    # A task's hand-off chat: a turn continuing the task's work does not start
+    # once the task's budget for project work is used up (the owner's own
+    # turns there are not refused).
+    from app.core import task_handoff
+
+    _over_task_budget = await task_handoff.refuse_turn(session_id, loop_guard_turn)
+    if _over_task_budget:
+        logger.warning(f"[WS] Turn refused for session {session_id}: task budget")
+        yield {"type": "error", "message": _over_task_budget, "code": "task_budget"}
+        return
+
     # Cross-install uploads: the turn's blobs were lifted on the SENDING
     # install; write them into the now-resolved working dir and rewrite the
     # prompt's uploader-absolute paths to the local ones. Done here — after the
