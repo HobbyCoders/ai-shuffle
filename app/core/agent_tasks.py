@@ -346,13 +346,10 @@ def _open_task(agent: dict[str, Any], task_id: Any) -> dict[str, Any]:
 
 def listing(session_id: str) -> dict[str, Any]:
     agent = _agent_for(session_id)
-    tasks = store.for_agent(agent["id"], open_only=False)
+    # Open tasks first, then the latest ended ones, newest first.
+    tasks = store.for_agent(agent["id"]) + store.latest_ended(agent["id"], 10)
     duties = store.duties_for([t["id"] for t in tasks])
-    rows = [view(t, duties.get(t["id"])) for t in tasks]
-    # Open tasks first, then the latest ended ones.
-    open_rows = [r for r in rows if r["status"] not in (store.DONE, store.CANCELLED)]
-    ended = [r for r in rows if r["status"] in (store.DONE, store.CANCELLED)][-10:]
-    return {"tasks": open_rows + ended}
+    return {"tasks": [view(t, duties.get(t["id"])) for t in tasks]}
 
 
 # ---------------------------------------------------------------------------
@@ -395,23 +392,29 @@ def note_section(agent: dict[str, Any], now: datetime, tz: tzinfo, today: date) 
             line += f"; last: {quoted(task['progress'], NOTE_PROGRESS_BYTES)}"
         rows.append(line)
     return _Section("Tasks", rows, "none", lambda n: f"- ...and {n} more; AgentTask list shows every one.",
-                    total=len(tasks))
+                    total=max(store.count_open(agent["id"]), len(tasks)))
 
 
 # ---------------------------------------------------------------------------
 # Talking to it: create, change, pause, resume, cancel
 # ---------------------------------------------------------------------------
 
-def _prepare_create(session_id: str, args: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+def _title_free(agent_id: str, title: str, other_than: str | None = None) -> None:
+    """Refuse, before any card, a title another open task has (``_Card.link``
+    checks again under the lock)."""
     from app.db.base import get_db
 
+    with get_db() as conn:
+        same = store.open_titled(conn, agent_id, store.title_key(title), other_than=other_than)
+    if same:
+        raise ValueError(f"A task called {_quote(title)} is already open (id {same});"
+                         " change that one instead")
+
+
+def _prepare_create(session_id: str, args: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     agent = _agent_for(session_id)
     terms = clean(args, agent)
-    with get_db() as conn:
-        same = store.open_titled(conn, agent["id"], store.title_key(terms["title"]))
-    if same:
-        raise ValueError(f"A task called {_quote(terms['title'])} is already open (id {same});"
-                         " change that one instead")
+    _title_free(agent["id"], terms["title"])
     return agent, terms
 
 
@@ -441,6 +444,7 @@ def _prepare_change(session_id: str, args: dict[str, Any]) -> dict[str, Any]:
     terms = clean({k: v for k, v in args.items() if k not in ("action", "task_id")}, agent, current)
     if live and {k: terms.get(k) for k in _TERMS} == {k: current.get(k) for k in _TERMS}:
         raise ValueError("Nothing to change: those are already the task's terms")
+    _title_free(agent["id"], terms["title"], other_than=task["id"])
     starts_at = None
     if live:
         due = _next_run(found[0])
@@ -553,8 +557,14 @@ def set_next_check(task_id: str, minutes: int | float) -> datetime | None:
     found = store.duties_for([task_id]).get(task_id)
     if not found or found[0]["status"] == "stopped":
         return None
-    minutes = float(minutes) if isinstance(minutes, (int, float)) and math.isfinite(minutes) else 0.0
-    return watch_store.set_next_at(found[0]["id"], now() + timedelta(minutes=max(minutes, 0.0)))
+    if isinstance(minutes, bool) or not isinstance(minutes, (int, float)):
+        raise ValueError("minutes must be a number")
+    # Clamped before the timedelta (a huge value would overflow it); the store
+    # clamps the time again, to 15 minutes .. 7 days from its own now.
+    if isinstance(minutes, float) and math.isnan(minutes):
+        minutes = 0.0
+    minutes = float(min(max(minutes, 0), EVERY_MAX_MINUTES))  # Exact for any int, and inf.
+    return watch_store.set_next_at(found[0]["id"], now() + timedelta(minutes=minutes))
 
 
 def complete(task_id: str) -> dict[str, Any] | None:
@@ -576,8 +586,9 @@ def record_report(task_id: str, text: str, *, cost_usd: float = 0.0) -> dict[str
 
 
 def claim_handoff(task_id: str, project_id: str) -> dict[str, Any]:
-    """Count one hand-off; refused unless the project was named at
-    confirmation and the count and budget allow it (``store.claim_handoff``)."""
+    """Count one hand-off. Raises ValueError, counting nothing, unless the
+    agent is live, the task is open and its duty active, the project was named
+    at confirmation and the count and budget allow it (``store.claim_handoff``)."""
     return store.claim_handoff(task_id, project_id)
 
 

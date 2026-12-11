@@ -100,6 +100,18 @@ def for_agent(agent_id: str, *, open_only: bool = True, limit: int = 200) -> lis
         return [parse(row) for row in c.fetchall()]
 
 
+def latest_ended(agent_id: str, limit: int = 10) -> list[dict[str, Any]]:
+    """The agent's ``limit`` most recently ended tasks, newest first."""
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute(
+            "SELECT * FROM agent_tasks WHERE agent_id=%s AND status<>'open'"
+            " ORDER BY ended_at DESC,id DESC LIMIT %s",
+            (agent_id, limit),
+        )
+        return [parse(row) for row in c.fetchall()]
+
+
 def count_open(agent_id: str) -> int:
     with get_db() as conn:
         c = conn.cursor()
@@ -108,11 +120,16 @@ def count_open(agent_id: str) -> int:
         return int(c.fetchone()["n"])
 
 
+def duty_rank(watch: dict[str, Any]) -> tuple[bool, Any, str]:
+    """Which of a task's duties stands for it (the highest wins): the newest
+    one that is not stopped, else the newest of all (an ended or stopped task
+    still names the duty that ran it). The one rule for every reader."""
+    return watch["status"] != "stopped", watch["created_at"], watch["id"]
+
+
 def duties_for(task_ids: list[str]) -> dict[str, tuple[dict[str, Any], dict[str, Any]]]:
-    """``{task_id: (watch, duty)}`` in one read: the duty that schedules each
-    task now, the newest one that is not stopped, else the newest of all (an
-    ended or stopped task still names the duty that ran it). A task never
-    scheduled is absent."""
+    """``{task_id: (watch, duty)}`` in one read: the duty that stands for each
+    task (:func:`duty_rank`). A task never scheduled is absent."""
     from app.db import watches
 
     if not task_ids:
@@ -123,15 +140,16 @@ def duties_for(task_ids: list[str]) -> dict[str, tuple[dict[str, Any], dict[str,
         c.execute(
             "SELECT d.task_id AS duty_task_id, d.model AS duty_model,"
             " d.per_run_cap_usd AS duty_per_run_cap_usd, d.instruction AS duty_instruction, w.*"
-            f" FROM agent_duties d JOIN watches w ON w.id=d.watch_id WHERE d.task_id IN ({marks})"
-            " ORDER BY (w.status='stopped') DESC, w.created_at, w.id",
+            f" FROM agent_duties d JOIN watches w ON w.id=d.watch_id WHERE d.task_id IN ({marks})",
             tuple(task_ids),
         )
         found: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
         for row in c.fetchall():
             watch = watches.parse(row)
             duty = {key[5:]: watch.pop(key) for key in list(watch) if key.startswith("duty_")}
-            found[duty["task_id"]] = (watch, dict(duty, watch_id=watch["id"]))  # Last wins.
+            best = found.get(duty["task_id"])
+            if best is None or duty_rank(watch) > duty_rank(best[0]):
+                found[duty["task_id"]] = (watch, dict(duty, watch_id=watch["id"]))
         return found
 
 
@@ -242,19 +260,40 @@ def record_progress(task_id: str, line: str, step: int | None = None) -> dict[st
 
 
 def claim_handoff(task_id: str, project_id: str) -> dict[str, Any]:
-    """Count one hand-off to ``project_id``, refused unless the owner named that
-    project when confirming, a hand-off is left and budget remains."""
+    """Count one hand-off to ``project_id``. ValueError (nothing counted) unless
+    the agent is live, the task is open with an active duty (not paused or
+    stopped), the owner named that project when confirming, a hand-off is
+    left and budget remains."""
+    from app.db.agent_duties import lock_live_agent
+
     with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT agent_id FROM agent_tasks WHERE id=%s", (task_id,))
+        found = c.fetchone()
+        if not found:
+            raise ValueError("The task is not open")
+        try:
+            lock_live_agent(conn, found["agent_id"])  # First, as retire takes it.
+        except ValueError:
+            raise ValueError("The agent was retired; the task hands off no work") from None
         task = lock(conn, task_id)
         if not task or task["status"] != OPEN:
             raise ValueError("The task is not open")
+        c.execute(
+            "SELECT 1 FROM agent_duties d JOIN watches w ON w.id=d.watch_id"
+            # Locked (after the task, as ``end`` orders them): a pause that
+            # commits first is seen; one that comes later waits for this claim.
+            " WHERE d.task_id=%s AND w.status='active' FOR UPDATE",
+            (task_id,),
+        )
+        if not c.fetchone():
+            raise ValueError("The task is paused or not scheduled; it hands off no work")
         if project_id not in {p.get("id") for p in task.get("projects") or []}:
             raise ValueError("That project was not named when the owner confirmed the task")
         if task["handoffs"] >= task["max_handoffs"]:
             raise ValueError(f"The task has used all {task['max_handoffs']} of its hand-offs")
         if task["handoff_cost_usd"] >= task["handoff_budget_usd"]:
             raise ValueError("The task's hand-off budget is spent")
-        c = conn.cursor()
         c.execute(
             "UPDATE agent_tasks SET handoffs=handoffs+1,updated_at=NOW() WHERE id=%s RETURNING *",
             (task_id,),

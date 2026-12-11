@@ -2171,6 +2171,7 @@ def build_options_from_profile(
             is_admin=not api_user_id,
             owner_session=owner_session,
             agent_settings=assistant_proactive is None,
+            agent_task=session_mode == "code",
             model=model_to_use,
             provider_id=provider_id,
             # This server may outlive newer, equivalent MCP instances on reuse.
