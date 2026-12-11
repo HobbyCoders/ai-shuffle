@@ -211,7 +211,6 @@ def _message_summary(conn: Any, msg_data: Dict[str, Any]) -> Dict[str, Any]:
         "thread_id": msg_data.get("threadId"),
         "from": conn._get_header(headers, "From"),
         "to": conn._get_header(headers, "To"),
-        "cc": conn._get_header(headers, "Cc"),
         "subject": conn._get_header(headers, "Subject"),
         "date": conn._get_header(headers, "Date"),
         "message_id": conn._get_header(headers, "Message-ID"),
@@ -225,7 +224,7 @@ async def _fetch_summaries(conn: Any, stubs: List[Dict[str, Any]]) -> List[Dict[
     for stub in stubs:
         msg_data = await _call(conn._service.users().messages().get(
             userId="me", id=stub["id"], format="metadata",
-            metadataHeaders=["From", "To", "Cc", "Subject", "Date", "Message-ID"],
+            metadataHeaders=["From", "To", "Subject", "Date", "Message-ID"],
         ))
         out.append(_message_summary(conn, msg_data))
     return out
@@ -314,8 +313,7 @@ async def _search_messages(conn, params, ctx):
         userId="me", q=query, maxResults=max_results,
     ))
     stubs = response.get("messages", []) or []
-    return _ok(messages=await _fetch_summaries(conn, stubs), count=len(stubs), query=query,
-               has_more=bool(response.get("nextPageToken")))
+    return _ok(messages=await _fetch_summaries(conn, stubs), count=len(stubs), query=query)
 
 
 @_handler("list_messages")

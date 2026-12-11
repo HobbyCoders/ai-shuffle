@@ -13,11 +13,10 @@ from __future__ import annotations
 import base64
 import email
 import re
-import time
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from email import policy
-from email.utils import formatdate, parsedate_to_datetime
+from email.utils import formatdate
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -28,7 +27,6 @@ from googleapiclient.errors import HttpError
 from pytest import MonkeyPatch
 
 from app.core import action_executors, agent_actions, owner_agent
-from app.core.action_executors import _when
 from app.core.connectors import gmail_actions
 from app.core.connectors.base import ConnectorStatus
 from app.core.connectors.gmail import GmailConnector
@@ -98,7 +96,7 @@ class FakeGmail:
         self.alter_body: str | None = None  # What Gmail stores instead of the sent body.
         self.date = ""  # The Date header the app's sends carry (pinned by the fixture).
         self.address = MAILBOX  # The mailbox the connection signs in as.
-        self.page_size = 500  # Most hits one list page returns, whatever maxResults says.
+        self.ignore_msgid_query = False  # True: a Message-ID search answers with whatever is in Sent.
 
     def users(self) -> FakeGmail:
         return self
@@ -154,11 +152,7 @@ class FakeGmail:
             self.queries.append(q)
             self._raise("list")
             hits = [m for m in self.store.values() if m.get("searchable", True) and self._matches(m, q)]
-            page = min(maxResults, self.page_size)  # Gmail may stop a page short of maxResults.
-            answer: dict[str, Any] = {"messages": [{"id": m["id"], "threadId": m["threadId"]} for m in hits[:page]]}
-            if len(hits) > page:
-                answer["nextPageToken"] = "page-2"
-            return answer
+            return {"messages": [{"id": m["id"], "threadId": m["threadId"]} for m in hits[:maxResults]]}
         return _Call(run)
 
     @staticmethod
@@ -168,16 +162,13 @@ class FakeGmail:
     def _matches(self, message: dict[str, Any], q: str) -> bool:
         for token in q.split():
             key, _, value = token.partition(":")
-            if key == "rfc822msgid" and self._header(message, "message-id").strip("<>") != value:
+            if (key == "rfc822msgid" and not self.ignore_msgid_query
+                    and self._header(message, "message-id").strip("<>") != value):
                 return False
             if key == "in" and value == "sent" and "SENT" not in message["labelIds"]:
                 return False
             if key == "to" and value.lower() not in self._header(message, "to").lower():
                 return False
-            if key == "after":
-                date = self._header(message, "date")  # Gmail uses its internal date; undated copies stay in.
-                if date and parsedate_to_datetime(date).timestamp() < int(value):
-                    return False
         return True
 
     def raw(self, i: int = -1) -> bytes:
@@ -373,21 +364,6 @@ async def test_an_unclear_error_is_probed_and_a_fresh_one_is_unsure_never_resent
     assert service.sent == []  # Unsure is never sent again by the app.
 
 
-async def test_an_unclear_error_is_never_resent_even_when_sent_looks_empty(
-    agent: dict[str, Any], gmail: Any, monkeypatch: MonkeyPatch,
-) -> None:
-    # Gmail may still be finishing a send it did not answer clearly, so an
-    # empty Sent search (here already past the settle window) is not believed.
-    _conn, service = gmail
-    monkeypatch.setattr(action_executors, "SEARCH_SETTLE", timedelta(0))
-    action = await _prepare(agent, "mail.send", dict(SEND))
-    await _approve(action)
-    service.fail["send"] = http_error(503)
-    await agent_actions.run_once()
-    await agent_actions.run_once()
-    assert _row(action)["status"] == "unsure" and service.sent == []
-
-
 async def test_a_packaged_connector_dying_mid_call_is_never_sent_or_trashed_again(
     agent: dict[str, Any], gmail: Any, monkeypatch: MonkeyPatch,
 ) -> None:
@@ -395,7 +371,6 @@ async def test_a_packaged_connector_dying_mid_call_is_never_sent_or_trashed_agai
     # call, the proxy raises (package_proxy: "Connector worker stopped") even
     # though Gmail may already have taken the request, and Sent may not show it yet.
     conn, service = gmail
-    monkeypatch.setattr(action_executors, "SEARCH_SETTLE", timedelta(0))
     service.searchable = False
     service.store["m1"] = inbox_message("m1")
     real = conn.execute_action
@@ -609,187 +584,138 @@ async def _sent_then_crashed(agent: dict[str, Any], gmail: Any, **service_flags:
     return action
 
 
+async def _crashed_before_the_send(agent: dict[str, Any]) -> dict[str, Any]:
+    """The process died after the claim and before calling Gmail."""
+    action = await _prepare(agent, "mail.send", dict(SEND))
+    await _approve(action)
+    _claimed_by_a_dead_process(action)
+    return action
+
+
+async def _recover_twice_and_check(action: dict[str, Any], service: FakeGmail, status: str, sends: int) -> None:
+    for _ in range(2):
+        await agent_actions.run_once()
+    row = _row(action)
+    assert row["status"] == status and len(service.sent) == sends, (row["status"], len(service.sent))
+    if status == "unsure":
+        assert row["error"] == "Couldn't tell whether this went. Check your Sent folder."
+
+
 async def test_probe_finds_our_message_id_in_sent(agent: dict[str, Any], gmail: Any) -> None:
     _conn, service = gmail
     action = await _sent_then_crashed(agent, gmail)
-    await agent_actions.run_once()
-    assert _row(action)["status"] == "done" and len(service.sent) == 1
+    await _recover_twice_and_check(action, service, "done", 1)
+    assert _row(action)["result"] == {"recovered": "sent"}
     assert f"rfc822msgid:aishuffle-{action['id']}@example.com" in service.queries
 
 
-async def test_probe_falls_back_to_recipient_subject_and_body(agent: dict[str, Any], gmail: Any) -> None:
+async def test_a_send_gmail_took_whose_copy_is_gone_is_unsure_and_never_sent_again(
+    agent: dict[str, Any], gmail: Any,
+) -> None:
+    # The owner deleted the Sent copy (or Gmail has not indexed it) before recovery.
+    _conn, service = gmail
+    action = await _sent_then_crashed(agent, gmail)
+    del service.store["sent-1"]
+    await _recover_twice_and_check(action, service, "unsure", 1)
+
+
+async def test_a_send_whose_message_id_gmail_did_not_keep_is_unsure(agent: dict[str, Any], gmail: Any) -> None:
     _conn, service = gmail
     action = await _sent_then_crashed(agent, gmail, keep_message_id=False)
-    await agent_actions.run_once()
-    assert _row(action)["status"] == "done" and len(service.sent) == 1
-    assert any(q.startswith("in:sent to:dana@example.com after:") for q in service.queries)
+    await _recover_twice_and_check(action, service, "unsure", 1)
 
 
-async def test_probe_is_unsure_when_a_similar_mail_differs(agent: dict[str, Any], gmail: Any) -> None:
+async def test_a_crash_before_the_send_is_unsure_not_sent_by_itself(agent: dict[str, Any], gmail: Any) -> None:
+    # Nothing proves the first attempt never reached Gmail, so the app does not
+    # try again: the owner settles it. "It did not go through after two tries"
+    # is never said of a send.
     _conn, service = gmail
-    action = await _sent_then_crashed(agent, gmail, keep_message_id=False, alter_body="Something else")
-    await agent_actions.run_once()
-    assert _row(action)["status"] == "unsure" and len(service.sent) == 1
+    action = await _crashed_before_the_send(agent)
+    await _recover_twice_and_check(action, service, "unsure", 0)
+    assert _row(action)["attempts"] == 1
 
 
-@pytest.mark.parametrize("date", [
-    # The same email went out five minutes before this action was claimed.
-    formatdate(time.time() - agent_actions.RECOVERY_GRACE.total_seconds() - 330, usegmt=True),
-    "",  # A copy with no Date cannot be placed in time.
+async def test_a_hand_sent_identical_email_is_not_taken_for_this_send(agent: dict[str, Any], gmail: Any) -> None:
+    # While the worker was down the owner sent the same text to the same person by hand.
+    _conn, service = gmail
+    service.store["by-hand"] = sent_copy("by-hand", subject=SEND["subject"], body=SEND["body"], date=service.date)
+    action = await _crashed_before_the_send(agent)
+    await _recover_twice_and_check(action, service, "unsure", 0)
+
+
+@pytest.mark.parametrize("returned_id, labels", [
+    ("<aishuffle-another-action@example.com>", ["SENT"]),  # The search answered with someone else's message.
+    ("", ["SENT"]),  # A hit with no Message-ID at all.
+    (None, ["DRAFT"]),  # Our Message-ID, but a draft, not a sent message.
 ])
-async def test_probe_never_takes_an_identical_mail_it_cannot_place_for_this_send(
-    agent: dict[str, Any], gmail: Any, date: str,
+async def test_a_search_hit_is_believed_only_with_our_exact_message_id_on_a_sent_message(
+    agent: dict[str, Any], gmail: Any, returned_id: str | None, labels: list[str],
 ) -> None:
     _conn, service = gmail
-    service.store["earlier"] = {
-        "id": "earlier", "threadId": "thr-earlier", "labelIds": ["SENT"],
-        "payload": {"mimeType": "text/plain", "headers": [
-            {"name": "From", "value": MAILBOX}, {"name": "To", "value": SEND["to"]},
-            {"name": "Subject", "value": SEND["subject"]}, *([{"name": "Date", "value": date}] if date else []),
-        ], "body": {"data": b64(SEND["body"])}},
-    }
-    action = await _prepare(agent, "mail.send", dict(SEND))
-    await _approve(action)
-    _claimed_by_a_dead_process(action)  # Died before the send call: nothing of ours is in Sent.
-    await agent_actions.run_once()
-    row = _row(action)
-    assert row["status"] == "unsure" and service.sent == []  # Not "sent", and never sent blindly.
+    action = await _crashed_before_the_send(agent)
+    own = f"<aishuffle-{action['id']}@example.com>"
+    service.store["hit"] = sent_copy("hit", message_id=own if returned_id is None else returned_id)
+    service.store["hit"]["labelIds"] = labels
+    service.ignore_msgid_query = True  # Gmail's answer to the query is not taken on trust.
+    await _recover_twice_and_check(action, service, "unsure", 0)
 
 
-@pytest.mark.parametrize("cut", ["next_page", "full_page"])
-async def test_probe_is_unsure_when_the_fallback_search_has_more_than_it_returned(
-    agent: dict[str, Any], gmail: Any, monkeypatch: MonkeyPatch, cut: str,
-) -> None:
-    # Two other recent emails to Dana fill the answer; ours could be on the next page.
-    _conn, service = gmail
-    if cut == "next_page":
-        service.page_size = 1  # One hit and a nextPageToken, well short of the limit.
-    else:
-        monkeypatch.setattr(action_executors, "_FALLBACK_LIMIT", 2)
-    for mid in ("other-1", "other-2"):
-        service.store[mid] = sent_copy(mid, subject=f"About {mid}", body="Something else")
-    action = await _prepare(agent, "mail.send", dict(SEND))
-    await _approve(action)
-    _claimed_by_a_dead_process(action)
-    await agent_actions.run_once()
-    assert _row(action)["status"] == "unsure" and service.sent == []
-
-
-async def test_the_fallback_search_starts_from_the_claim_not_the_decision(
-    agent: dict[str, Any], gmail: Any,
-) -> None:
-    # Approved three days ago, claimed now: an identical email the owner sent
-    # two days ago is outside the search, so it neither crowds nor confuses it.
-    _conn, service = gmail
-    service.store["two-days-ago"] = sent_copy("two-days-ago", date=formatdate(time.time() - 2 * 86400, usegmt=True))
-    action = await _prepare(agent, "mail.send", dict(SEND))
-    await _approve(action)
-    _claimed_by_a_dead_process(action)
-    with get_db() as conn:
-        conn.cursor().execute("UPDATE agent_actions SET decided_at=%s WHERE id=%s",
-                              (datetime.now(timezone.utc) - timedelta(days=3), action["id"]))
-    claimed = _when(_row(action)["claimed_at"])
-    await agent_actions.run_once()
-    fallback = next(q for q in service.queries if q.startswith("in:sent"))
-    assert fallback == f"in:sent to:dana@example.com after:{int(claimed.timestamp()) - 600}"
-    row = _row(action)
-    assert row["status"] == "done" and row["attempts"] == 2 and len(service.sent) == 1
-
-
-async def test_probe_never_takes_another_actions_identical_email_sent_seconds_earlier(
-    agent: dict[str, Any], gmail: Any,
-) -> None:
-    # A1 went out; A2 (same person, subject and text) was claimed seconds later
-    # and its process died before the send. A1's copy carries A1's Message-ID.
-    _conn, service = gmail
-    first = await _prepare(agent, "mail.send", dict(SEND), key="first")
-    await _approve(first)
-    await agent_actions.run_once()
-    assert _row(first)["status"] == "done" and len(service.sent) == 1
-    second = await _prepare(agent, "mail.send", dict(SEND), key="second")
-    await _approve(second)
-    _claimed_by_a_dead_process(second)
-    with get_db() as conn:  # Claimed just before A1's copy is dated: well inside the 30 s window.
-        conn.cursor().execute("UPDATE agent_actions SET claimed_at=%s WHERE id=%s",
-                              (parsedate_to_datetime(service.date) - timedelta(seconds=5), second["id"]))
-    assert await action_executors._Mail().probe(_row(second)) == "unknown"
-    await agent_actions._settle_interrupted(_row(second), "dead-process-token")
-    assert _row(second)["status"] == "unsure" and len(service.sent) == 1
-
-
-@pytest.mark.parametrize("to, cc", [
-    ("Dana Whitfield <dana@example.com>", "boss@example.com"),  # Also copied to someone.
-    ("dana@example.com, eve@example.com", ""),  # Also to someone else.
-])
-async def test_probe_never_takes_an_identical_email_to_other_people(
-    agent: dict[str, Any], gmail: Any, to: str, cc: str,
-) -> None:
-    # Gmail kept no client Message-ID on this copy; only its recipients differ from the card's.
-    _conn, service = gmail
-    service.store["theirs"] = sent_copy("theirs", to=to, cc=cc, date=service.date)
-    action = await _prepare(agent, "mail.send", dict(SEND))
-    await _approve(action)
-    _claimed_by_a_dead_process(action)
-    await agent_actions.run_once()
-    assert _row(action)["status"] == "unsure" and service.sent == []
+async def test_a_mailbox_switched_before_recovery_makes_a_send_unsure(agent: dict[str, Any], gmail: Any) -> None:
+    # Sent from support@, then the same connection was signed in again as
+    # another mailbox: what that mailbox holds says nothing about this send.
+    conn, service = gmail
+    action = await _sent_then_crashed(agent, gmail)
+    conn._email_address = service.address = "personal@example.org"
+    await _recover_twice_and_check(action, service, "unsure", 1)
+    assert not any(q.startswith("rfc822msgid:") for q in service.queries)
 
 
 async def test_probe_is_unsure_when_search_fails(agent: dict[str, Any], gmail: Any) -> None:
     _conn, service = gmail
     action = await _sent_then_crashed(agent, gmail)
     service.fail["list"] = http_error(500)
+    await _recover_twice_and_check(action, service, "unsure", 1)
+
+
+async def test_probe_without_a_usable_connector_is_unsure(agent: dict[str, Any], gmail: Any,
+                                                          monkeypatch: MonkeyPatch) -> None:
+    conn, service = gmail
+    gone = await _sent_then_crashed(agent, gmail)
+    monkeypatch.delitem(connector_manager._connectors, CID)
     await agent_actions.run_once()
-    assert _row(action)["status"] == "unsure" and len(service.sent) == 1
-
-
-async def test_probe_absent_after_the_settle_window_sends_once(agent: dict[str, Any], gmail: Any) -> None:
-    _conn, service = gmail
-    action = await _prepare(agent, "mail.send", dict(SEND))
-    await _approve(action)
-    _claimed_by_a_dead_process(action)  # Died before the send call.
-    await agent_actions.run_once()
-    row = _row(action)
-    assert row["status"] == "done" and row["attempts"] == 2 and len(service.sent) == 1
-
-
-async def test_a_second_attempt_that_also_dies_fails_at_the_two_attempt_limit(
-    agent: dict[str, Any], gmail: Any,
-) -> None:
-    # Both processes died after the claim and before the send: absent twice.
-    _conn, service = gmail
-    action = await _prepare(agent, "mail.send", dict(SEND))
-    await _approve(action)
-    _claimed_by_a_dead_process(action)
-    await agent_actions._recover()
-    assert _row(action)["status"] == "approved" and _row(action)["attempts"] == 1
-    _claimed_by_a_dead_process(action)
-    await agent_actions._recover()
-    row = _row(action)
-    assert row["status"] == "failed" and row["attempts"] == 2 and service.sent == []
-    assert row["error"] == "It did not go through after two tries."
-    await agent_actions.run_once()
-    assert service.sent == []
-
-
-async def test_probe_is_unsure_when_nothing_is_found_too_soon(agent: dict[str, Any], gmail: Any) -> None:
-    _conn, service = gmail
-    # Recovery waits longer than the settle window, but a call that fails
-    # outright is probed at once: then an empty search proves nothing yet.
-    action = await _sent_then_crashed(agent, gmail, searchable=False)
-    with get_db() as conn:
-        conn.cursor().execute("UPDATE agent_actions SET claimed_at=%s WHERE id=%s",
-                              (datetime.now(timezone.utc) - timedelta(seconds=40), action["id"]))
-    assert await action_executors._Mail().probe(_row(action)) == "unknown"
+    assert _row(gone)["status"] == "unsure"
+    monkeypatch.setitem(connector_manager._connectors, CID, conn)
+    monkeypatch.setattr(conn, "PACKAGE_SPEC", {"files": {"gmail_actions.py": "0" * 64}}, raising=False)
+    assert await action_executors._Mail().probe(_row(gone)) == "unknown"  # An older package can't be read safely.
     assert len(service.sent) == 1
 
 
-async def test_probe_without_the_connector_is_unsure(agent: dict[str, Any], gmail: Any,
-                                                    monkeypatch: MonkeyPatch) -> None:
-    _conn, service = gmail
-    action = await _sent_then_crashed(agent, gmail)
-    monkeypatch.delitem(connector_manager._connectors, CID)
+@pytest.mark.parametrize("stop", ["reply_read_failed", "helper_unknown", "service_gone"])
+async def test_a_path_that_stopped_before_the_send_keeps_it_approved_and_sends_once_later(
+    agent: dict[str, Any], gmail: Any, monkeypatch: MonkeyPatch, stop: str,
+) -> None:
+    # Each of these is answered before messages.send is called, so trying again is safe.
+    conn, service = gmail
+    service.store["m1"] = inbox_message("m1")
+    action = await _prepare(agent, "mail.reply", {"message_id": "m1", "body": "Hi Dana"})
+    await _approve(action)
+    real = conn.execute_action
+    if stop == "reply_read_failed":
+        service.fail["get"] = http_error(500)  # Reading the original before the send.
+    elif stop == "helper_unknown":
+        async def old_runtime(action_id: str, params: Any, context: Any = None) -> Any:
+            return {"success": False, "error": f"Unknown action: {action_id}"}
+        monkeypatch.setattr(conn, "execute_action", old_runtime)
+    else:
+        monkeypatch.setattr(conn, "_service", None)
     await agent_actions.run_once()
-    assert _row(action)["status"] == "unsure"
+    row = _row(action)
+    assert row["status"] == "approved" and row["attempts"] == 0 and service.sent == []
+    monkeypatch.setattr(conn, "execute_action", real)
+    monkeypatch.setattr(conn, "_service", service)
+    await agent_actions.run_once()
+    await agent_actions.run_once()
+    assert _row(action)["status"] == "done" and len(service.sent) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -828,6 +754,27 @@ async def test_trash_in_a_changed_mailbox_is_refused(agent: dict[str, Any], gmai
     assert row["status"] == "failed" and service.trashed == []
     assert row["error"] == ("This Gmail connection now signs in as someone-else@example.org, not "
                             "support@example.com as the card showed. Nothing was moved.")
+
+
+@pytest.mark.parametrize("switched", [False, True])
+async def test_trash_recovery_reads_only_the_cards_mailbox(agent: dict[str, Any], gmail: Any, switched: bool) -> None:
+    # Died after the claim. In the same mailbox the message is confirmed outside
+    # Trash and is moved once (moving again is harmless); after a mailbox switch
+    # nothing can be confirmed, so it is unsure and nothing is moved.
+    conn, service = gmail
+    service.store["m1"] = inbox_message("m1")
+    action = await _prepare(agent, "mail.trash", {"message_id": "m1"})
+    await _approve(action)
+    _claimed_by_a_dead_process(action)
+    if switched:
+        conn._email_address = service.address = "personal@example.org"
+    await agent_actions.run_once()
+    await agent_actions.run_once()
+    row = _row(action)
+    if switched:
+        assert row["status"] == "unsure" and service.trashed == []
+    else:
+        assert row["status"] == "done" and row["attempts"] == 2 and service.trashed == ["m1"]
 
 
 @pytest.mark.parametrize("change, status, trashed", [
@@ -912,8 +859,11 @@ async def test_an_outdated_connector_runtime_waits_for_its_update(
     monkeypatch.setattr(conn, "PACKAGE_SPEC", {"files": {"gmail_actions.py": "0" * 64}}, raising=False)
     await agent_actions.run_once()
     row = _row(action)
-    assert row["status"] == "approved" and service.sent == []
+    assert row["status"] == "approved" and row["attempts"] == 0 and service.sent == []
     assert "needs an update in Plugins" in agent_actions.view(row)["card"]["note"]
+    monkeypatch.delattr(conn, "PACKAGE_SPEC")  # Updated: this app's own gmail_actions again.
+    await agent_actions.run_once()
+    assert _row(action)["status"] == "done" and len(service.sent) == 1
 
 
 async def test_no_model_path_reaches_the_app_helpers(agent: dict[str, Any], gmail: Any,

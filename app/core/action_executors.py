@@ -15,9 +15,11 @@ difference refuses the send. Every send carries the app's own Message-ID
 (``<aishuffle-<action id>@<mailbox domain>>``) so an interrupted send can be
 looked for in Sent (:meth:`_Mail.probe`).
 
-Whether Gmail keeps a client-supplied Message-ID is not verified against a
-real account; the probe falls back to a search by recipient, subject and
-time with a body comparison, and says ``unknown`` whenever it is not certain.
+An interrupted send counts as sent only when that exact Message-ID is found
+on a SENT message in the card's mailbox; anything else is unsure for the
+owner to settle, never sent again by the app. Whether Gmail keeps a
+client-supplied Message-ID is not verified against a real account: if it
+does not, every interrupted send ends unsure, which is safe.
 """
 
 from __future__ import annotations
@@ -25,9 +27,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from datetime import datetime, timedelta, timezone
 from email.headerregistry import Address
-from email.utils import getaddresses, parseaddr, parsedate_to_datetime
+from email.utils import getaddresses, parseaddr
 from typing import Any, Literal
 
 from app.core import agent_actions
@@ -43,16 +44,8 @@ MAIL_KINDS = ("mail.send", "mail.reply", "mail.trash")
 MAX_RECIPIENTS = 50
 MAX_SUBJECT_CHARS = 900
 MAX_BODY_CHARS = 50_000
-#: A search that finds nothing proves "absent" only once Gmail has had this
-#: long since the claim to index a message that did go (unverified; kept short).
-SEARCH_SETTLE = timedelta(seconds=60)
-#: The fallback search starts this long before the claim (clock skew).
-SEARCH_SLACK = timedelta(minutes=10)
-#: A recovered match's Date may read this much before the claim (clock skew).
-CLAIM_SKEW = timedelta(seconds=30)
 #: How long a probe waits for the connector to come back after a restart.
 CONNECT_WAIT_SECONDS = 45
-_FALLBACK_LIMIT = 50
 #: Control characters and the Unicode line separators the email package also breaks lines on.
 _CONTROL = re.compile(r"[\x00-\x1f\x7f\x85  ]")
 #: An RFC 2047 encoded word: a mail client would show it decoded, not as the card does.
@@ -325,104 +318,54 @@ def _bare(address: str) -> str:
     return parseaddr(address)[1].lower()
 
 
-def _address_set(headers: list[str]) -> set[str]:
-    """The bare addresses in header values, lowercased."""
-    return {addr.lower() for _name, addr in getaddresses([h for h in headers if h]) if addr}
-
-
 # ---------------------------------------------------------------------------
-# Probing an interrupted send
+# Probing an interrupted action
 # ---------------------------------------------------------------------------
 
-def _when(value: Any) -> datetime | None:
-    if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
-    if isinstance(value, str) and value:
-        try:
-            return _when(datetime.fromisoformat(value.replace("Z", "+00:00")))
-        except ValueError:
-            return None
-    return None
+async def _bound(payload: dict[str, Any]) -> Any | None:
+    """The connector for a recovery read, or None when it can't be trusted to answer.
 
-
-def _same_text(a: str, b: str) -> bool:
-    def norm(text: str) -> str:
-        lines = (text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
-        return "\n".join(line.rstrip() for line in lines).strip()
-    # read_message keeps the first 10,000 characters of a body.
-    return norm(a)[:9000] == norm(b)[:9000]
-
-
-def _header_time(value: Any) -> datetime | None:
-    """A message's Date header as an aware time; None when missing or unreadable."""
-    if not isinstance(value, str) or not value.strip():
+    Only a connected, current connector whose signed-in mailbox (asked of
+    Gmail now) is the one the card stored: anything read from another
+    mailbox says nothing about this action.
+    """
+    instance = await _wait_for(str(payload.get("connector_id") or ""))
+    if instance is None or _outdated(instance):
         return None
     try:
-        return _when(parsedate_to_datetime(value))
-    except (TypeError, ValueError, IndexError):
+        live = await _mailbox(instance)
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 - an unconfirmed mailbox is no answer
         return None
-
-
-async def _search(instance: Any, query: str, limit: int) -> dict[str, Any] | None:
-    result = await _call(instance, "search_messages", {"query": query, "max_results": limit}, "")
-    return result if result.get("success") is True and isinstance(result.get("messages"), list) else None
+    shown = str(payload.get("from") or "")
+    return instance if shown and live.lower() == shown.lower() else None
 
 
 async def _probe_mail(action: dict[str, Any]) -> Probe:
+    """``sent`` only for a SENT message in the card's mailbox carrying exactly this
+    action's Message-ID; otherwise ``unknown``, never ``absent``.
+
+    A miss proves nothing: the owner may have deleted the copy, Gmail may not
+    have indexed it yet, or may not have kept the client Message-ID. So an
+    interrupted send is never sent again by itself; the owner settles it.
+    """
     payload = action.get("payload") or {}
-    instance = await _wait_for(str(payload.get("connector_id") or ""))
+    instance = await _bound(payload)
     if instance is None:
         return "unknown"
-    own_id = message_id_header(action["id"], str(payload.get("from") or ""))
-    found = await _search(instance, f"rfc822msgid:{own_id[1:-1]}", 5)
-    if found is None:
+    try:
+        own_id = message_id_header(action["id"], str(payload.get("from") or ""))
+    except ActionFailed:
         return "unknown"
-    if any("SENT" in (m.get("labels") or []) for m in found["messages"]):
-        return "sent"
-    # Gmail may not keep a client Message-ID: look for the same mail by recipient, subject and time.
-    # The send happens after the claim, so the claim (not the decision, which
-    # can be days older) bounds the search.
-    claimed = _when(action.get("claimed_at"))
-    to = _bare((payload.get("to") or [""])[0])
-    if claimed is None or not to:
-        return "unknown"
-    query = f"in:sent to:{to} after:{int((claimed - SEARCH_SLACK).timestamp())}"
-    listed = await _search(instance, query, _FALLBACK_LIMIT)
-    if listed is None:
-        return "unknown"
-    subject = str(payload.get("subject") or "").strip()
-    same = [m for m in listed["messages"] if str(m.get("subject") or "").strip() == subject]
-    # More pages (Gmail may stop a page short of the limit) could hold it.
-    truncated = bool(listed.get("has_more")) or len(listed["messages"]) >= _FALLBACK_LIMIT
-    want_to = _address_set(payload.get("to") or [])
-    want_cc = _address_set(payload.get("cc") or [])
-    identical: list[datetime | None] = []
-    for message in same:
-        read = await _call(instance, "read_message", {"message_id": message.get("id")}, "")
-        got = read.get("message") if read.get("success") is True else None
-        if not isinstance(got, dict):
-            return "unknown"  # A candidate that cannot be compared could be the one.
-        if not _same_text(str(got.get("body") or ""), str(payload.get("body") or "")):
-            continue
-        their_id = str(got.get("message_id") or "").strip()
-        if gmail_actions._APP_MESSAGE_ID.fullmatch(their_id) and their_id.lower() != own_id.lower():
-            continue  # Another action's identical email, never this one's.
-        if (_address_set([str(got.get("to") or "")]) != want_to
-                or _address_set([str(got.get("cc") or "")]) != want_cc):
-            continue  # Went to other people than the card showed.
-        identical.append(_header_time(got.get("date") or message.get("date")))
-    # The same text to the same people proves this send only when it is the one
-    # such message and dated after the claim: an identical earlier mail (the
-    # owner's, or another action's) must never be taken for this one. A
-    # same-subject candidate that is not identical still leaves it unknown.
-    if (len(identical) == 1 and not truncated and identical[0] is not None
-            and identical[0] >= claimed - CLAIM_SKEW):
-        return "sent"
-    if same or truncated:
-        return "unknown"  # Something like it is there, or too much to be sure.
-    if datetime.now(timezone.utc) - claimed < SEARCH_SETTLE:
-        return "unknown"  # Too soon for an empty search to mean it never went.
-    return "absent"
+    found = await _call(instance, "search_messages", {"query": f"rfc822msgid:{own_id[1:-1]}", "max_results": 5}, "")
+    messages = found.get("messages") if found.get("success") is True else None
+    for message in messages if isinstance(messages, list) else []:
+        # The returned header is compared here: the search query alone is not trusted.
+        if ("SENT" in (message.get("labels") or [])
+                and str(message.get("message_id") or "").strip() == own_id):
+            return "sent"
+    return "unknown"
 
 
 # ---------------------------------------------------------------------------
@@ -576,8 +519,10 @@ class _Trash:
         return {"message_id": done.get("message_id"), "trashed": True}
 
     async def probe(self, action: dict[str, Any]) -> Probe:
+        """Read the label in the card's mailbox. Moving to Trash again is harmless,
+        so a message confirmed outside Trash is ``absent`` (tried once more)."""
         payload = action.get("payload") or {}
-        instance = await _wait_for(str(payload.get("connector_id") or ""))
+        instance = await _bound(payload)
         if instance is None:
             return "unknown"
         read = await _call(instance, "read_message", {"message_id": payload.get("message_id")}, "")
