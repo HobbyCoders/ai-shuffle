@@ -553,6 +553,19 @@ async def _edited(row: dict[str, Any], edited_payload: Any) -> dict[str, Any]:
         raise DecideRefused(str(exc), row) from exc
 
 
+def _clean_request_id(request_id: Any) -> str | None:
+    """The caller's ``request_id``: text (trimmed, at most 200 characters) or None.
+
+    Anything else (a number, a flag, an object from raw control JSON) is
+    refused rather than turned into text; blank is None.
+    """
+    if request_id is None:
+        return None
+    if not isinstance(request_id, str):
+        raise DecideRefused("request_id must be text")
+    return request_id.strip()[:200] or None
+
+
 def _resend_needs_request_id(decision: str, request_id: str | None) -> None:
     """A send again needs the tap's own ``request_id``.
 
@@ -591,7 +604,7 @@ async def decide(
     expected_hash = expected_hash.strip()
     if edited_payload is not None and decision != "approve":
         raise DecideRefused("Only an approval can carry an edit")
-    request_id = str(request_id).strip()[:200] if request_id else None
+    request_id = _clean_request_id(request_id)
     _resend_needs_request_id(decision, request_id)
     edited = None
     if edited_payload is not None:
@@ -831,7 +844,7 @@ async def _owned(action_id: str, agent: dict[str, Any] | None) -> None:
 
 async def decide_anywhere(
     action_id: str, decision: str, *, expected_hash: str, edited_payload: dict[str, Any] | None = None,
-    request_id: str | None = None, via: str = "app",
+    request_id: str | None = None, via: str,
 ) -> dict[str, Any]:
     """:func:`decide` on the agent's home worker, wherever the owner is.
 
@@ -846,7 +859,8 @@ async def decide_anywhere(
     from app.core import owner_agent
     from app.core.owner_services import assistant_id
 
-    _resend_needs_request_id(decision, str(request_id).strip() if request_id else None)
+    request_id = _clean_request_id(request_id)
+    _resend_needs_request_id(decision, request_id)
     known = await _home()
     if known is None:
         await _owned(action_id, await run_sync(owner_agent.local_active))

@@ -214,7 +214,7 @@ async def decide_agent_action(action_id: str, body: ActionDecision) -> Any:
     try:
         decided = await agent_actions.decide_anywhere(
             action_id, body.decision, expected_hash=body.expected_hash,
-            edited_payload=body.edited_payload, request_id=body.request_id,
+            edited_payload=body.edited_payload, request_id=body.request_id, via="app",
         )
     except (agent_actions.DecideRefused, agent_actions.Unavailable) as exc:
         raise _refused(exc) from exc

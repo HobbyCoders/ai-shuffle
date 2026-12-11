@@ -256,10 +256,17 @@ async def test_decide_checks_the_hash_and_is_idempotent(agent: dict[str, Any], m
 
 @pytest.fixture
 def host_in_tokyo() -> Iterator[None]:
-    """The worker's own clock zone differs from the owner's (a container, a server abroad)."""
+    """The worker's own clock zone differs from the owner's (a container, a server abroad).
+
+    Windows has no ``time.tzset``: the host zone stays as it is there and the
+    assertions still run (they never depend on it).
+    """
     import os
     import time
 
+    if not hasattr(time, "tzset"):
+        yield
+        return
     before = os.environ.get("TZ")
     os.environ["TZ"] = "Asia/Tokyo"
     time.tzset()
@@ -839,7 +846,8 @@ async def test_a_local_decide_is_only_for_the_agent_held_here(
     successor = await owner_agent.ensure()
     assert successor["id"] != agent["id"]
     with pytest.raises(agent_actions.NotFound):
-        await agent_actions.decide_anywhere(action["id"], "approve", expected_hash=action["payload_hash"])
+        await agent_actions.decide_anywhere(action["id"], "approve", expected_hash=action["payload_hash"],
+                                            via="app")
 
 
 async def test_a_failed_retire_leaves_the_actions_and_the_agent_as_they_were(
@@ -915,12 +923,31 @@ async def test_a_forwarded_decide_whose_answer_was_lost_is_retried_once_safely(
 
     action = await _prepare(agent)
     calls = _forwarding(monkeypatch, agent, [control.MaybeApplied("timed out")])
-    decided = await agent_actions.decide_anywhere(action["id"], "approve", expected_hash=action["payload_hash"])
+    decided = await agent_actions.decide_anywhere(action["id"], "approve", expected_hash=action["payload_hash"],
+                                                  via="app")
     assert len(calls) == 2 and calls[0]["request_id"] == calls[1]["request_id"]
     assert decided["status"] == "approved" and decided["already"] is True  # The retry saw the first.
     assert await agent_actions.run_once() == 1 and len(mail.sent) == 1
     listed = await agent_actions.list_actions("all")
     assert listed["remote"] is True and listed["actions"][0]["status"] == "done"
+
+
+async def test_a_blank_request_id_on_approve_is_no_id(
+    agent: dict[str, Any], mail: FakeMail, monkeypatch: MonkeyPatch,
+) -> None:
+    from app.network import control
+
+    local = await _prepare(agent)
+    await agent_actions.decide(local["id"], "approve", via="app", expected_hash=local["payload_hash"],
+                               request_id="   ")
+    assert store.get(local["id"])["decided_request_id"] is None
+    forwarded = await _prepare(agent, key="turn-2:tool-1")
+    calls = _forwarding(monkeypatch, agent, [control.MaybeApplied("timed out")])
+    await agent_actions.decide_anywhere(forwarded["id"], "approve", expected_hash=forwarded["payload_hash"],
+                                        via="app", request_id="  ")
+    made = calls[0]["request_id"]  # One is made for the forwarded call, and kept for its retry.
+    assert made.strip() == made and len(made) == 32 and calls[1]["request_id"] == made
+    assert store.get(forwarded["id"])["decided_request_id"] == made
 
 
 async def test_a_forwarded_refusal_is_raised_again_and_an_offline_home_is_a_sentence(
@@ -932,12 +959,12 @@ async def test_a_forwarded_refusal_is_raised_again_and_an_offline_home_is_a_sent
     action = await _prepare(agent)
     _forwarding(monkeypatch, agent, [])
     with pytest.raises(agent_actions.NeedsCard) as refused:
-        await agent_actions.decide_anywhere(action["id"], "approve", expected_hash="0" * 64)
+        await agent_actions.decide_anywhere(action["id"], "approve", expected_hash="0" * 64, via="app")
     assert refused.value.shown["id"] == action["id"]
     monkeypatch.setattr(watch_placement, "label", lambda device: "Home server")
     calls = _forwarding(monkeypatch, agent, [control.RunnerUnreachable("no route")])
     with pytest.raises(agent_actions.Unavailable, match="Home server is unavailable"):
-        await agent_actions.decide_anywhere(action["id"], "skip", expected_hash=action["payload_hash"])
+        await agent_actions.decide_anywhere(action["id"], "skip", expected_hash=action["payload_hash"], via="app")
     assert len(calls) == 1  # Nothing reached the home worker: no retry, nothing decided.
     assert store.get(action["id"])["status"] == "waiting"
 
@@ -962,7 +989,14 @@ async def test_an_unsure_action_settled_from_another_worker(
         answer = await owner_agent.handle(dict(raw), "dev_away")
         assert answer["ok"] is False and answer["message"] == "Unknown decision source"
     with pytest.raises(agent_actions.DecideRefused, match="needs a request_id"):
-        await agent_actions.decide_anywhere(again["id"], agent_actions.RESEND, expected_hash=again["payload_hash"])
+        await agent_actions.decide_anywhere(again["id"], agent_actions.RESEND, expected_hash=again["payload_hash"],
+                                            via="app")
+    with pytest.raises(agent_actions.DecideRefused, match="needs a request_id"):  # Blank is no id.
+        await agent_actions.decide_anywhere(again["id"], agent_actions.RESEND, expected_hash=again["payload_hash"],
+                                            via="app", request_id="   ")
+    for odd in (123, True, {"id": "tap"}):  # Raw control JSON: never turned into text.
+        answer = await owner_agent.handle({**body, "via": "app", "request_id": odd}, "dev_away")
+        assert answer["ok"] is False and answer["message"] == "request_id must be text"
     assert store.get(again["id"])["status"] == "unsure"
     await agent_actions.run_once()
     assert mail.sent == []
@@ -973,7 +1007,7 @@ async def test_an_unsure_action_settled_from_another_worker(
                                                 expected_hash=gone["payload_hash"]))["status"] == "skipped"
     # The answer to a forwarded Send again is lost: the retry carries the same id and sends nothing more.
     calls = _forwarding(monkeypatch, agent, [control.MaybeApplied("timed out")])
-    resent = await agent_actions.decide_anywhere(again["id"], agent_actions.RESEND,
+    resent = await agent_actions.decide_anywhere(again["id"], agent_actions.RESEND, via="app",
                                                  expected_hash=again["payload_hash"], request_id="tap-1")
     assert len(calls) == 2 and calls[0]["request_id"] == calls[1]["request_id"] == "tap-1"
     assert calls[0]["via"] == "app" and resent["status"] == "approved" and resent["already"] is True

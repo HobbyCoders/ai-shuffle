@@ -220,13 +220,28 @@ def test_two_settlements_of_one_unsure_row_at_once_send_at_most_once(
     from app.core import agent_actions, owner_agent
     from app.db import agent_actions as store
 
+    import threading
+    import time
+
     agent_id = _agent()
     row = _unsure_row(agent_id, "k")
     digest = row["payload_hash"]
-    results = _race(
-        lambda: agent_actions._apply(row["id"], "resend", "app", digest, "phone", "tap-1", None, False),
-        lambda: agent_actions._apply(row["id"], rival, "app", digest, "laptop", "tap-2", None, False),
-    )
+    # Both transactions really overlap: they start together, and the first to
+    # settle holds its transaction open while the other reaches the row.
+    start = threading.Barrier(2)
+    real = store.settle_unsure
+
+    def held(*args: Any, **kwargs: Any) -> None:
+        real(*args, **kwargs)
+        time.sleep(0.5)  # Still inside that settlement's transaction.
+
+    monkeypatch.setattr(store, "settle_unsure", held)
+
+    def settle(decision: str, by: str, tap: str) -> Any:
+        start.wait()
+        return agent_actions._apply(row["id"], decision, "app", digest, by, tap, None, False)
+
+    results = _race(lambda: settle("resend", "phone", "tap-1"), lambda: settle(rival, "laptop", "tap-2"))
     applied = [result for result in results if isinstance(result, tuple) and result[1] is False]
     assert len(applied) == 1  # Exactly one settlement wins.
     for result in results:
