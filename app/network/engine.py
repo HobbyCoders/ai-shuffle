@@ -1449,6 +1449,10 @@ def scan_collection(collection: str, *, ctx: Optional[NetworkContext] = None, ow
         with get_db() as conn:
             cursor = conn.cursor()
             for record_id, row in changed[start:start + SCAN_PUBLISH_BATCH]:
+                if row is None and owner_only and _read_row(cursor, coll, record_id) is not None:
+                    # Missing from the owner query is not gone: the row moved
+                    # to another owner (a hand-off) or came back since phase one.
+                    continue
                 try:
                     if record(cursor, collection, record_id, row, ctx=ctx) is not None:
                         published += 1
@@ -2154,6 +2158,12 @@ def _apply_in_order(cursor, ctx: NetworkContext, env: Envelope, member: Member, 
                            losing_device_id=env.origin_device_id, losing_record={"_deleted": True},
                            winning_clock=int(existing["clock"]) if existing else env.clock,
                            winning_device_id=existing["origin_device_id"] if existing else ctx.device_id)
+        store.insert_op(cursor, env.to_dict(), _lane(coll))
+        return "lost"
+
+    if env.op == OP_DELETE and _foreign_session_tombstone(cursor, coll, env.record_id, env.origin_device_id):
+        # Keep the chat, its transcript and our sync record; keep the op for
+        # forwarding so the origin's stream has no gap.
         store.insert_op(cursor, env.to_dict(), _lane(coll))
         return "lost"
 
@@ -3003,6 +3013,27 @@ def _check_local(cursor, ctx: NetworkContext, coll: policy.Collection, record_id
                                losing_record=redact_secrets(losing), winning_clock=int(known["clock"]),
                                winning_device_id=known["origin_device_id"])
     return row is not None
+
+
+def _foreign_session_tombstone(cursor, coll: policy.Collection, record_id: str, origin_device_id: str) -> bool:
+    """A chat's tombstone signed by a worker that does not own it here.
+
+    A former owner whose scan missed a hand-off can sign one; applying it would
+    erase the new owner's chat and transcript. Only a known owner refuses: with
+    no row (events that arrived before their chat) or a legacy row with no
+    owner, the tombstone applies. A plain read, so no lock is taken before the
+    delete's own C then S; the apply already holds the chat's hand-off lock.
+    """
+    if coll.name != "sessions":
+        return False
+    cursor.execute("SELECT owner_device_id FROM sessions WHERE id = %s", (record_id,))
+    row = cursor.fetchone()
+    owner = row["owner_device_id"] if row else None
+    if owner is None or owner == origin_device_id:
+        return False
+    logger.info("Kept chat %s: its tombstone from %s does not come from its owner %s",
+                record_id, origin_device_id, owner)
+    return True
 
 
 def _keep_attachments_before_delete(cursor, ctx: NetworkContext, coll: policy.Collection, record_id: str,
@@ -4071,6 +4102,8 @@ def apply_snapshot_items(cursor, coll: policy.Collection, items: Sequence[Mappin
                                losing_record={"_deleted": True},
                                winning_clock=int(existing["clock"]) if existing else int(item["clock"]),
                                winning_device_id=existing["origin_device_id"] if existing else ctx.device_id)
+            continue
+        if item["deleted"] and _foreign_session_tombstone(cursor, coll, item["record_id"], item["origin_device_id"]):
             continue
         if item["deleted"]:
             if present is not False:  # see _apply_in_order

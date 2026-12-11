@@ -1,11 +1,13 @@
 """A chat deleted on its owner leaves no transcript on the workers that mirror it."""
+import pytest
+
 from app.db import database
 from app.db import network as store
 from app.db import session_events as events_db
 from app.db import sessions
 from app.db.base import get_db
 from app.network import engine, policy
-from tests.core.network.harness import converge, join
+from tests.core.network.harness import converge, exchange, join
 from tests.core.network.test_control import _new_session
 
 
@@ -84,3 +86,72 @@ def test_a_tombstone_clears_events_of_a_chat_whose_row_never_arrived(workers):
     assert _held(b, "early")["session_events"] == 0
     assert _held(b, "early")["session_event_counters"] == 0
     assert _held(b, "kept")["session_events"] == 2
+
+
+def _moved_to(worker, session_id, owner):
+    """The chat as a hand-off leaves it: ``owner`` runs it from now on."""
+    worker.sql("UPDATE sessions SET owner_device_id = ? WHERE id = ?", (owner.device_id, session_id))
+
+
+def _session_record(worker, session_id):
+    with worker.active():
+        with get_db() as conn:
+            return store.get_record(conn.cursor(), "sessions", session_id)
+
+
+def test_a_scan_that_missed_a_handoff_signs_no_tombstone(workers):
+    """The scan read its held list before the move committed, then the row after.
+
+    The chat is absent from the owner query only because it moved: the scan
+    must not sign a deletion for it.
+    """
+    a, b = workers("a"), workers("b")
+    with a.active():
+        engine.create_network("Home")
+    join(a, b)
+    _new_session(a, "moved", "Moved")
+    _moved_to(a, "moved", b)
+    with a.active():
+        engine.record_after_commit("sessions", "moved")  # the move, signed by A
+        assert not _session_record(a, "moved")["deleted"]
+        engine.scan_collection("sessions", owner_only=True, retain=())  # the stale held list
+    assert database_row(a, "moved")
+    record = _session_record(a, "moved")
+    assert not record["deleted"] and record["origin_device_id"] == a.device_id, record
+
+
+def database_row(worker, session_id):
+    with worker.active():
+        return database.get_session(session_id)
+
+
+@pytest.mark.parametrize("path", ["envelope", "snapshot"])
+def test_a_former_owners_tombstone_keeps_the_new_owners_chat(workers, path):
+    """A hand-off race: the former owner's tombstone reaches the new owner."""
+    a, b = workers("a"), workers("b")
+    with a.active():
+        engine.create_network("Home")
+    join(a, b)
+    _new_session(a, "moved", "Moved")
+    converge([a, b])
+    _moved_to(b, "moved", b)  # B accepted the move; its own version is not out yet
+    b.sql("INSERT INTO turns (id, session_id, state, source, prompt) "
+          "VALUES ('turn-on-b', 'moved', 'completed', 'user', 'asked on the new owner')")
+    with a.active():
+        with get_db() as conn:  # what the stale scan signs
+            assert engine.record(conn.cursor(), "sessions", "moved", None, ctx=engine.context()) is not None
+        chunk = engine.snapshot_chunk("sessions", 0) if path == "snapshot" else None
+    if path == "snapshot":
+        with b.active():
+            engine.apply_snapshot_chunk(chunk)
+    else:
+        exchange(a, b)
+    row = database_row(b, "moved")
+    assert row is not None and row["owner_device_id"] == b.device_id
+    held = _held(b, "moved")
+    assert held["session_events"] == 2 and held["session_event_counters"] == 1 and held["turns"] == 1, held
+    assert held["event_records"] == 2, held
+    record = _session_record(b, "moved")
+    assert not record["deleted"], record
+    with b.active():
+        assert not sessions.chat_was_deleted("moved")
