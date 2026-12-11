@@ -1,0 +1,26 @@
+{
+  "description": "In the agent's conversation (#2261 T5), starts a task whose run prepares one session.start card for a slow Dev sandbox chat ([script:task-handoff-queue-run]): a message the owner queues in that chat while it works must not hold back its report to the task.",
+  "steps": [
+    {
+      "text": "I'll get the size column added in Dev sandbox; I'll ask before starting a chat there.",
+      "tool_calls": [
+        {
+          "name": "AgentTask",
+          "input": {
+            "action": "create",
+            "title": "Add a size column",
+            "goal": "Get a size column added to the desks table in Dev sandbox. [script:task-handoff-queue-run]",
+            "steps": ["Hand the change to Dev sandbox", "Check the report"],
+            "every_minutes": 60,
+            "projects": ["Dev sandbox"],
+            "max_handoffs": 3,
+            "handoff_budget_usd": 2
+          }
+        }
+      ]
+    },
+    {
+      "text": "The task is set up."
+    }
+  ]
+}
