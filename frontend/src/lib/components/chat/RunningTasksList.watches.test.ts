@@ -1,9 +1,10 @@
 /**
  * Watches in the running-tasks panel (#371 step 3): each watch is a row with
  * what it watches, when it last fired and its cost, with Pause / Resume and a
- * confirmed, terminal Stop. Watches are the owner's, so every chat lists all
- * of them; Stop all never touches one. The watches API is mocked; the store
- * between it and the list is the real one.
+ * confirmed, terminal Stop. A chat lists the watches it created, plus any
+ * whose creating chat was deleted; Stop all never touches one. The watches
+ * API and the chat lookup are mocked; the stores between them and the list
+ * are the real ones.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup, within, waitFor } from '@testing-library/svelte';
@@ -42,7 +43,11 @@ const mocks = vi.hoisted(() => {
 		listInstalls: vi.fn(),
 		stopSessionTask: vi.fn(),
 		openSession: vi.fn(),
-		notifyError: vi.fn()
+		notifyError: vi.fn(),
+		sessions: store<{ id: string }[]>([{ id: 's1' }]),
+		/** Chats `GET /sessions/{id}/state` answers for; any other is a 404. */
+		existing: new Set<string>(),
+		apiGet: vi.fn()
 	};
 });
 
@@ -62,6 +67,8 @@ vi.mock('$lib/api/watches', () => ({
 	setWatchPreference: mocks.setWatchPreference
 }));
 vi.mock('$lib/api/installs', () => ({ listInstalls: mocks.listInstalls }));
+vi.mock('$lib/stores/app-data.svelte', () => ({ sessions: mocks.sessions }));
+vi.mock('$lib/api/client', () => ({ api: { get: mocks.apiGet } }));
 vi.mock('$lib/stores/notifications', () => ({ notify: { error: mocks.notifyError } }));
 vi.mock('$lib/services/session-navigation', () => ({ openSession: mocks.openSession, openSessionLink: vi.fn() }));
 vi.mock('$lib/utils/platform', () => ({ buildShell: () => (mocks.mobile ? 'mobile' : 'desktop') }));
@@ -69,6 +76,7 @@ vi.mock('$lib/utils/platform', () => ({ buildShell: () => (mocks.mobile ? 'mobil
 import RunningTasksList from './RunningTasksList.svelte';
 import { runningTasksOpen } from '$lib/stores/expansion-preferences';
 import { __resetWatches, watches as watchesStore } from '$lib/stores/watches';
+import { __resetWatchChats } from '$lib/stores/watch-chats';
 import { resetWorkerPresence } from '$lib/stores/worker-presence';
 import type { Install } from '$lib/api/installs';
 
@@ -126,7 +134,15 @@ const sheet = () => screen.getByRole('dialog', { name: 'Running tasks' });
 
 beforeEach(() => {
 	__resetWatches();
+	__resetWatchChats();
 	resetWorkerPresence();
+	mocks.sessions.set([{ id: 's1' }]);
+	mocks.existing = new Set();
+	mocks.apiGet.mockReset().mockImplementation(async (path: string) => {
+		const id = decodeURIComponent(/^\/sessions\/([^/]+)\/state$/.exec(path)?.[1] ?? '');
+		if (mocks.existing.has(id)) return { session_id: id };
+		throw { status: 404, detail: `Session not found: ${id}` };
+	});
 	mocks.mobile = false;
 	mocks.preferred = null;
 	mocks.installs = [NETWORK[0]];
@@ -147,6 +163,58 @@ beforeEach(() => {
 });
 
 afterEach(() => cleanup());
+
+describe('RunningTasksList: a chat lists the watches it created', () => {
+	it('another chat\'s watch is not listed or counted here, and its chat lists it', async () => {
+		mocks.sessions.set([{ id: 's1' }, { id: 's2' }]);
+		serve([watch('mine', { what: 'Mine' }), watch('theirs', { what: 'Theirs', creating_session_id: 's2', status: 'paused' })]);
+		const view = render(RunningTasksList, { sessionId: 's1', variant: 'inline' });
+		const toggle = await screen.findByTestId('tasks-toggle');
+		await screen.findByText('Mine');
+		expect(screen.queryByText('Theirs')).toBeNull();
+		expect(toggle.textContent).toContain('1 watch');
+		expect(toggle.textContent).toContain('Watching for changes');
+		// The sessions list vouches for s2: no lookup is needed.
+		expect(mocks.apiGet).not.toHaveBeenCalled();
+		view.unmount();
+
+		render(RunningTasksList, { sessionId: 's2', variant: 'inline' });
+		await screen.findByText('Theirs');
+		expect(screen.queryByText('Mine')).toBeNull();
+		expect(screen.getByTestId('tasks-toggle').textContent).toContain('All paused');
+	});
+
+	it('a chat with no watch of its own shows no list and no Watches head', async () => {
+		mocks.sessions.set([{ id: 's1' }, { id: 's2' }]);
+		mocks.preferred = 'dev_server';
+		serve([watch('theirs', { creating_session_id: 's2' })]);
+		render(RunningTasksList, { sessionId: 's1', variant: 'inline' });
+		await waitFor(() => expect(mocks.listWatches).toHaveBeenCalled());
+		await new Promise((r) => setTimeout(r, 20));
+		expect(screen.queryByTestId('tasks-toggle')).toBeNull();
+		expect(screen.queryByRole('heading', { name: /^Watches/ })).toBeNull();
+	});
+
+	it('a watch whose chat was deleted is listed here, with its chat button', async () => {
+		serve([watch('orphan', { what: 'Orphan', creating_session_id: 's-deleted' })]);
+		render(RunningTasksList, { sessionId: 's1', variant: 'inline' });
+		const row = (await screen.findByText('Orphan')).closest('li.row') as HTMLElement;
+		expect(mocks.apiGet).toHaveBeenCalledWith('/sessions/s-deleted/state', expect.anything());
+		expect(within(row).getByRole('button', { name: 'Open the chat for watch: Orphan' })).toBeTruthy();
+		expect(within(row).getByRole('button', { name: 'Stop watch: Orphan' })).toBeTruthy();
+		expect(screen.getByTestId('tasks-toggle').textContent).toContain('1 watch');
+	});
+
+	it('a watch whose chat exists but is not in the loaded list stays in its chat', async () => {
+		mocks.existing.add('s-old');
+		serve([watch('w1', { what: 'Old chat watch', creating_session_id: 's-old' }), watch('mine', { what: 'Mine' })]);
+		render(RunningTasksList, { sessionId: 's1', variant: 'inline' });
+		await screen.findByText('Mine');
+		await waitFor(() => expect(mocks.apiGet).toHaveBeenCalledWith('/sessions/s-old/state', expect.anything()));
+		await new Promise((r) => setTimeout(r, 20));
+		expect(screen.queryByText('Old chat watch')).toBeNull();
+	});
+});
 
 describe('RunningTasksList watches', () => {
 	it('shows a watch inline even when no task runs: what, last fired, cost, Pause and Stop', async () => {

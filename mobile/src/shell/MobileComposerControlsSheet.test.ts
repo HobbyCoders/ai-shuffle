@@ -292,6 +292,35 @@ describe('the sheets', () => {
 		expect(spy.mock.calls.some(([path]) => path === '/watches')).toBe(true);
 	});
 
+	// A chat lists the watches it created: another chat's watch gives this chat
+	// no Tasks button, and a deleted chat's watch is counted in every chat.
+	it('counts only this chat\'s watches and those whose chat was deleted', async () => {
+		const watch = (id: string, chat: string) => ({
+			id, kind: 'watch', what: id, status: 'active', last_fired_at: null, cost_usd: 0,
+			creating_session_id: chat, can_pause: true, can_stop: true
+		});
+		let list = [watch('theirs', 'chat-elsewhere')];
+		const get = api.get.bind(api);
+		vi.spyOn(api, 'get').mockImplementation(((path: string, options?: unknown) => {
+			if (path === '/watches') return Promise.resolve({ watches: list, preferred_worker_id: null });
+			if (path === '/sessions/chat-elsewhere/state') return Promise.resolve({ session_id: 'chat-elsewhere' });
+			if (path.startsWith('/sessions/') && path.endsWith('/state')) return Promise.reject({ status: 404, detail: 'Session not found' });
+			return get(path, options as never);
+		}) as typeof api.get);
+		activeSession.setDraft('');
+		const onTasksChange = vi.fn();
+		const view = render(MobileComposerControlsSheet, { props: props({ open: false, onTasksChange }) });
+		await waitFor(() => expect(onTasksChange).toHaveBeenCalled());
+		await new Promise((r) => setTimeout(r, 50));
+		expect(onTasksChange).not.toHaveBeenCalledWith(expect.objectContaining({ shown: true }));
+		view.unmount();
+		__resetWatches();
+
+		list = [watch('theirs', 'chat-elsewhere'), watch('orphan', 'chat-deleted')];
+		render(MobileComposerControlsSheet, { props: props({ open: false, onTasksChange }) });
+		await waitFor(() => expect(onTasksChange).toHaveBeenLastCalledWith({ shown: true, running: 0, label: '1 watch: Watching for changes' }));
+	});
+
 	// #1526: the marked default is the level that runs: checked, and named on the chip.
 	it('checks the model-default effort level and names it while nothing is pinned', async () => {
 		await openFromBar(/^Model/, { effortValue: null, effortDefaultValue: 'high' });

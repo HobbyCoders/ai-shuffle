@@ -27,11 +27,16 @@
 	 * composer sheet shows it as its "Running tasks" page. The host owns
 	 * the title, Back and Escape.
 	 *
-	 * Watches (#371 step 3) are the owner's, not this chat's, so every chat
-	 * lists all of them: what each watches, when it last fired and its cost,
-	 * with Pause / Resume and Stop (terminal, so it confirms). Stop all never
-	 * stops a watch. Each names the worker it runs on (#565) and can Move to
-	 * another; the Watches head says where new watches run and changes it. A
+	 * Watches (#371 step 3): a chat lists the watches it created, so the
+	 * agent's duties show only in the agent's conversation. A watch whose
+	 * creating chat was deleted (or cannot be confirmed, or is not named) is
+	 * listed in every chat instead, with "Open the chat it reports to", so it
+	 * can always be paused or stopped (running-tasks.ts `listedInChat`,
+	 * stores/watch-chats.ts). Each row: what it watches, when it last fired and
+	 * its cost, with Pause / Resume and Stop (terminal, so it confirms). Stop
+	 * all never stops a watch. Each names the worker it runs on (#565) and can
+	 * Move to another; the Watches head says where new watches run and changes
+	 * it, so a chat without watches of its own has no such head. A
 	 * move shows pending, unconfirmed, refused and fenced states as they are:
 	 * only the server's answer makes it "Moved". A row whose worker is offline
 	 * is the synced copy, not the watch itself, so its controls wait.
@@ -73,6 +78,7 @@
 	import { runningTasksOpen } from '$lib/stores/expansion-preferences';
 	import { swarms } from '$lib/stores/swarms';
 	import { watches } from '$lib/stores/watches';
+	import { chatAnswer, watchChats } from '$lib/stores/watch-chats';
 	import { refreshWorkerPresence, watchWorkerPresence, workerInstalls } from '$lib/stores/worker-presence';
 	import { usageTargetDeviceName } from '$lib/stores/usage-target';
 	import { stopSession, stopSessionTask } from '$lib/api/sessions';
@@ -100,6 +106,8 @@
 	import {
 		buildRows,
 		buildWatchRows,
+		chatExistsFrom,
+		chatsToConfirm,
 		countRows,
 		countSummary,
 		formatElapsed,
@@ -115,6 +123,7 @@
 		watchCostTitle,
 		watchCount,
 		watchSummary,
+		watchesForChat,
 		type RunFilter,
 		type RunRow,
 		type StoppedRecord,
@@ -247,16 +256,26 @@
 		sessionSwarms.filter((w) => !isSwarmActive(w) && !rows.some((r) => r.type === 'swarm' && r.id === w.id)).length
 	);
 	const showFinished = $derived(finishedSwarms > 0 && filter !== 'shell' && !query.trim());
-	const watchRows = $derived(buildWatchRows($watches.list, { stopping, stoppedHere: stoppedWatches }));
+	/** Every watch on the account; moves started here are reconciled across all of them. */
+	const allWatchRows = $derived(buildWatchRows($watches.list, { stopping, stoppedHere: stoppedWatches }));
+	// This chat lists the watches it created, and any whose creating chat is
+	// gone or unknown (listedInChat), so no watch is ever out of reach.
+	const listedChats = $derived(new Set(($sessions ?? []).map((s) => s.id)));
+	const chatExists = $derived(chatExistsFrom(listedChats, (id) => chatAnswer($watchChats, id)));
+	const watchRows = $derived(watchesForChat(allWatchRows, sessionId, chatExists));
+	$effect(() => watchChats.confirm(chatsToConfirm(allWatchRows, sessionId, listedChats)));
 	const liveWatches = $derived(watchRows.filter((w) => w.state !== 'stopped').length);
+	/** Live watches anywhere on the account, for the preference-only state. */
+	const accountLiveWatches = $derived(allWatchRows.filter((w) => w.state !== 'stopped').length);
 	const pausedWatches = $derived(watchRows.filter((w) => w.state === 'paused').length);
 	const shownWatches = $derived(visibleWatches(watchRows, filter, query));
 	/**
-	 * Nothing runs and no watch is live, but a worker is chosen for new
-	 * watches. The list stays reachable so a chosen worker that went offline
-	 * or left the network can still be changed or cleared (#565).
+	 * Nothing runs and no watch is live on the account, but a worker is chosen
+	 * for new watches. The list stays reachable so a chosen worker that went
+	 * offline or left the network can still be changed or cleared (#565). With
+	 * a watch live in another chat, this chat shows no Watches group at all.
 	 */
-	const prefOnly = $derived(!hasRunning && liveWatches === 0 && !!$watches.preferredWorkerId);
+	const prefOnly = $derived(!hasRunning && accountLiveWatches === 0 && !!$watches.preferredWorkerId);
 	/** Something to show: running work, a watch that is not stopped, or the preference. */
 	const hasContent = $derived(hasRunning || liveWatches > 0 || prefOnly);
 	$effect(() => { listed = variant === 'inline' && hasContent; });
@@ -581,7 +600,7 @@
 	// move so the server closes the old worker's transfer receipt; only its
 	// answer reads "Moved" (watches.reconcileMove).
 	$effect(() => {
-		for (const row of watchRows) {
+		for (const row of allWatchRows) {
 			const move = $watches.moves[row.id];
 			if (!move || move.confirming || (move.phase !== 'uncertain' && move.phase !== 'failed') || row.transferTo !== null) continue;
 			const at = placementOf(row, installs).worker;
@@ -814,7 +833,7 @@
 					: filter === 'watches'
 						? watchesUnknown
 							? 'Your watches could not be loaded.'
-							: 'No watches. Ask any chat to watch something for you.'
+							: 'No watches in this chat. Ask it to watch something for you.'
 						: watchesUnknown
 							? 'No tasks running. Your watches could not be loaded.'
 							: 'Nothing running'
@@ -1959,7 +1978,10 @@
 		.size-roomy .watch-text { display: contents; }
 		.size-roomy.watch .row-icon { grid-area: icon; align-self: start; }
 		.size-roomy.watch .row-name { grid-area: name; }
-		.size-roomy.watch .row-meta { grid-area: meta; }
+		/* With "Open the chat it reports to" beside Pause and Stop on a 320px
+		   sheet, the cost wraps under the time rather than cutting it short. */
+		.size-roomy.watch .row-meta { grid-area: meta; flex-wrap: wrap; row-gap: 0; }
+		.size-roomy.watch .meta-time { flex: none; max-width: 100%; }
 		.size-roomy.watch .row-actions { grid-area: actions; }
 		.size-roomy.watch .watch-place { grid-area: place; padding-bottom: 8px; }
 		.size-roomy.watch .paused-note { margin-top: 0; }
@@ -1977,17 +1999,37 @@
 			white-space: nowrap;
 		}
 	}
-	/* A phone-width browser on the web shell: same idea for compact rows. */
+	/* Phone widths (web and phone shells), the same idea for compact rows: the
+	   name takes the full width, "36m ago · $0.42" shares the next line with
+	   the actions (up to four), and the worker gets a line of its own, so no
+	   part of the meta can run under an action at 320px. */
 	@media (max-width: 520px) {
 		.size-compact.watch .row-inner {
-			grid-template-areas: 'icon name name' '. meta actions';
+			grid-template-columns: 20px auto minmax(0, 1fr) auto;
+			grid-template-areas: 'icon name name name' '. time cost actions' '. place place place';
 			row-gap: 0;
 			padding-top: 2px;
 		}
 		.size-compact.watch .row-icon { grid-area: icon; }
 		.size-compact.watch .row-name { grid-area: name; }
-		.size-compact.watch .row-meta { grid-area: meta; justify-self: start; }
+		.size-compact.watch .row-meta { display: contents; }
+		.size-compact.watch .meta-time { grid-area: time; }
+		.size-compact.watch .meta-cost { grid-area: cost; min-width: 0; }
+		.size-compact.watch .meta-cost::after { content: none; }
+		.size-compact.watch .meta-cost::before { content: '·'; margin-right: 6px; opacity: 0.6; }
+		.size-compact.watch .meta-place { grid-area: place; min-width: 0; padding-bottom: 4px; }
+		.size-compact.watch .meta-place::after { content: none; }
+		.size-compact.watch .row-meta > * { font-size: 0.6875rem; line-height: 1.25; text-align: left; justify-self: start; max-width: 100%; }
 		.size-compact.watch .row-actions { grid-area: actions; }
+		/* "36m ago" beside four actions; screen readers still hear "Fired". */
+		.size-compact.watch .fired-word {
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			overflow: hidden;
+			clip-path: inset(50%);
+			white-space: nowrap;
+		}
 	}
 	.watch .paused-note { color: color-mix(in oklab, var(--warning) 72%, var(--foreground)); }
 

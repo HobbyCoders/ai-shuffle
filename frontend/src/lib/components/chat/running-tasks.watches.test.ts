@@ -2,8 +2,14 @@
 import { describe, it, expect } from 'vitest';
 import {
 	buildWatchRows,
+	chatExistsFrom,
+	chatsToConfirm,
+	listedInChat,
 	visibleWatches,
-	watchKey
+	watchCount,
+	watchesForChat,
+	watchKey,
+	watchSummary
 } from './running-tasks';
 
 const base = { what: 'Inbox', last_fired_at: null, cost_usd: 0, can_pause: true, can_stop: true };
@@ -55,6 +61,60 @@ describe('buildWatchRows', () => {
 			{ id: 'a', status: 'active', what: '  ', description: 'GitHub CI on main', last_fired_at: '2026-10-01T00:00:00Z', cost_usd: 1.5, daily_budget_usd: 2, creating_session_id: 's1' }
 		]);
 		expect(row).toMatchObject({ name: 'GitHub CI on main', costUsd: 1.5, dailyBudgetUsd: 2, sessionId: 's1', lastFiredAt: Date.parse('2026-10-01T00:00:00Z') });
+	});
+});
+
+describe('watches a chat lists', () => {
+	const rows = buildWatchRows([
+		{ ...base, id: 'own', status: 'active', creating_session_id: 'chat-x' },
+		{ ...base, id: 'other', status: 'paused', can_pause: false, creating_session_id: 'chat-y' },
+		{ ...base, id: 'gone', status: 'active', creating_session_id: 'chat-deleted' },
+		{ ...base, id: 'checking', status: 'active', creating_session_id: 'chat-unloaded' },
+		// A row synced from an offline worker names no creating chat.
+		{ ...base, id: 'synced', status: 'active', creating_session_id: null }
+	]);
+	const listed = new Set(['chat-x', 'chat-y']);
+	const answers: Record<string, boolean> = { 'chat-deleted': false };
+	const exists = chatExistsFrom(listed, (id) => answers[id] ?? null);
+	const ids = (chat: string | null) => watchesForChat(rows, chat, exists).map((r) => r.id);
+
+	it('lists a watch in the chat that created it, not in another chat', () => {
+		expect(ids('chat-x')).toEqual(['own', 'gone', 'synced']);
+		expect(ids('chat-y')).toEqual(['other', 'gone', 'synced']);
+	});
+
+	it('lists a watch whose creating chat is gone, or not named, in every chat', () => {
+		expect(listedInChat('chat-deleted', 'chat-x', exists)).toBe(true);
+		expect(listedInChat('chat-deleted', null, exists)).toBe(true);
+		expect(listedInChat(null, 'chat-x', exists)).toBe(true);
+		expect(ids(null)).toEqual(['gone', 'synced']);
+	});
+
+	it('holds a watch back only while its chat is still being looked up', () => {
+		expect(exists('chat-unloaded')).toBeNull();
+		expect(listedInChat('chat-unloaded', 'chat-x', exists)).toBe(false);
+		// Its own chat lists it whatever the lookup says.
+		expect(listedInChat('chat-unloaded', 'chat-unloaded', exists)).toBe(true);
+		const answered = chatExistsFrom(listed, (id) => (id === 'chat-unloaded' ? false : answers[id] ?? null));
+		expect(listedInChat('chat-unloaded', 'chat-x', answered)).toBe(true);
+	});
+
+	it('looks up only creating chats the sessions list cannot vouch for', () => {
+		expect(chatsToConfirm(rows, 'chat-x', listed).sort()).toEqual(['chat-deleted', 'chat-unloaded']);
+		expect(chatsToConfirm(rows, 'chat-unloaded', listed)).toEqual(['chat-deleted']);
+	});
+
+	it('counts and sums up only the watches a chat lists', () => {
+		// chat-y: its own paused watch, the deleted chat's and the synced one.
+		const shown = watchesForChat(rows, 'chat-y', exists);
+		expect(watchSummary(shown)).toBe('3 watches · 1 paused');
+		// chat-x does not count chat-y's paused watch.
+		expect(watchSummary(watchesForChat(rows, 'chat-x', exists))).toBe('3 watches');
+		expect(visibleWatches(shown, 'watches', '')).toHaveLength(3);
+		// With every named chat known to exist, chat-x counts its own and the unnamed one.
+		const allKnown = chatExistsFrom(new Set(['chat-x', 'chat-y', 'chat-deleted', 'chat-unloaded']), () => null);
+		expect(watchCount(watchesForChat(rows, 'chat-x', allKnown).length)).toBe('2 watches');
+		expect(watchesForChat(rows, 'chat-x', allKnown).map((r) => r.id)).toEqual(['own', 'synced']);
 	});
 });
 

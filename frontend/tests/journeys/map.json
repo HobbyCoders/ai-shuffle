@@ -533,6 +533,16 @@
 			]
 		},
 		{
+			"why": "the running tasks and watches list under the last reply: a chat lists the watches it created and counts only those, a watch whose chat was deleted is listed in every chat, a phone row keeps its text clear of its actions, and Stop all stops a chat's running work",
+			"journeys": ["watch-confirm", "stop-with-queued-messages"],
+			"globs": [
+				"frontend/src/lib/components/chat/RunningTasksList.svelte",
+				"frontend/src/lib/components/chat/running-tasks.ts",
+				"frontend/src/lib/stores/watches.ts",
+				"frontend/src/lib/stores/watch-chats.ts"
+			]
+		},
+		{
 			"why": "what waits on you: the Needs you lane and the tab title stay real prompts only, whatever an older worker still sends about suggested tasks",
 			"journeys": ["retired-task-chips"],
 			"globs": [

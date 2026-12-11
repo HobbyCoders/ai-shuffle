@@ -40,7 +40,16 @@
 	import { startedChats } from '$lib/utils/background-work';
 	import { watches } from '$lib/stores/watches';
 	import { swarms } from '$lib/stores/swarms';
-	import { buildRows, plural, watchCount } from '$lib/components/chat/running-tasks';
+	import { watchChats, chatAnswer } from '$lib/stores/watch-chats';
+	import {
+		buildRows,
+		buildWatchRows,
+		chatExistsFrom,
+		chatsToConfirm,
+		plural,
+		watchCount,
+		watchesForChat
+	} from '$lib/components/chat/running-tasks';
 	import { closeDropdown } from '$lib/stores/header-dropdowns';
 	import ContextPillBar from '$lib/components/chat/ContextPillBar.svelte';
 	import ContextUsageBar from '$lib/components/chat/ContextUsageBar.svelte';
@@ -183,12 +192,21 @@
 	const runningTasks = $derived(runRows.filter((r) => r.type !== 'chat'));
 	const runningChats = $derived(runRows.length - runningTasks.length);
 	const runningCount = $derived(runRows.length);
-	// The owner's watches (#371) open the same list. They are long-lived, so
-	// they get the chip but not the Controls badge, which means work running now.
-	const liveWatches = $derived($watches.list.filter((w) => w.status !== 'stopped').length);
-	const pausedWatches = $derived($watches.list.filter((w) => w.status === 'paused').length);
-	// A worker chosen for new watches stays changeable with no watch live (#565).
-	const preferenceOnly = $derived(!runningCount && !liveWatches && !!$watches.preferredWorkerId);
+	// This chat's watches (#371) open the same list: the ones it created, and
+	// any whose creating chat is gone (watchesForChat, as the list itself does).
+	// They are long-lived, so they get the chip but not the Controls badge,
+	// which means work running now.
+	const accountWatchRows = $derived(buildWatchRows($watches.list));
+	const listedChats = $derived(new Set(($sessions ?? []).map((s) => s.id)));
+	const chatWatchRows = $derived(
+		watchesForChat(accountWatchRows, $activeSession.sessionId, chatExistsFrom(listedChats, (id) => chatAnswer($watchChats, id)))
+	);
+	$effect(() => watchChats.confirm(chatsToConfirm(accountWatchRows, $activeSession.sessionId, listedChats)));
+	const liveWatches = $derived(chatWatchRows.length);
+	const pausedWatches = $derived(chatWatchRows.filter((w) => w.state === 'paused').length);
+	// A worker chosen for new watches stays changeable with no watch live on
+	// the account (#565), as the list's preference-only state.
+	const preferenceOnly = $derived(!runningCount && !accountWatchRows.length && !!$watches.preferredWorkerId);
 	const runSummary = $derived(
 		runningCount
 			? [taskSummary(runningTasks), runningChats ? plural(runningChats, 'chat') : '', liveWatches ? watchCount(liveWatches) : ''].filter(Boolean).join(' · ')
