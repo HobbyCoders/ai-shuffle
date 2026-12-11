@@ -17,7 +17,7 @@ import time
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from email import policy
-from email.utils import formatdate
+from email.utils import formatdate, parsedate_to_datetime
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -28,6 +28,7 @@ from googleapiclient.errors import HttpError
 from pytest import MonkeyPatch
 
 from app.core import action_executors, agent_actions, owner_agent
+from app.core.action_executors import _when
 from app.core.connectors import gmail_actions
 from app.core.connectors.base import ConnectorStatus
 from app.core.connectors.gmail import GmailConnector
@@ -64,6 +65,17 @@ def inbox_message(mid: str, sender: str = "Dana Whitfield <dana@example.com>",
     }
 
 
+def sent_copy(mid: str, *, subject: str = "Your license key", body: str = "Hi Dana,\nHere it is.\n",
+              date: str | None = None, to: str = "Dana Whitfield <dana@example.com>", cc: str = "",
+              message_id: str = "") -> dict[str, Any]:
+    """A message already in Sent (the owner's own, or an earlier action's)."""
+    headers = [("From", MAILBOX), ("To", to), ("Cc", cc), ("Subject", subject),
+               ("Date", formatdate(usegmt=True) if date is None else date), ("Message-ID", message_id)]
+    return {"id": mid, "threadId": f"thr-{mid}", "labelIds": ["SENT"],
+            "payload": {"mimeType": "text/plain", "headers": [{"name": k, "value": v} for k, v in headers if v],
+                        "body": {"data": b64(body)}}}
+
+
 class _Call:
     def __init__(self, fn: Any) -> None:
         self._fn = fn
@@ -86,6 +98,7 @@ class FakeGmail:
         self.alter_body: str | None = None  # What Gmail stores instead of the sent body.
         self.date = ""  # The Date header the app's sends carry (pinned by the fixture).
         self.address = MAILBOX  # The mailbox the connection signs in as.
+        self.page_size = 500  # Most hits one list page returns, whatever maxResults says.
 
     def users(self) -> FakeGmail:
         return self
@@ -141,7 +154,11 @@ class FakeGmail:
             self.queries.append(q)
             self._raise("list")
             hits = [m for m in self.store.values() if m.get("searchable", True) and self._matches(m, q)]
-            return {"messages": [{"id": m["id"], "threadId": m["threadId"]} for m in hits[:maxResults]]}
+            page = min(maxResults, self.page_size)  # Gmail may stop a page short of maxResults.
+            answer: dict[str, Any] = {"messages": [{"id": m["id"], "threadId": m["threadId"]} for m in hits[:page]]}
+            if len(hits) > page:
+                answer["nextPageToken"] = "page-2"
+            return answer
         return _Call(run)
 
     @staticmethod
@@ -157,6 +174,10 @@ class FakeGmail:
                 return False
             if key == "to" and value.lower() not in self._header(message, "to").lower():
                 return False
+            if key == "after":
+                date = self._header(message, "date")  # Gmail uses its internal date; undated copies stay in.
+                if date and parsedate_to_datetime(date).timestamp() < int(value):
+                    return False
         return True
 
     def raw(self, i: int = -1) -> bytes:
@@ -619,6 +640,46 @@ async def test_probe_never_takes_an_identical_mail_it_cannot_place_for_this_send
     await agent_actions.run_once()
     row = _row(action)
     assert row["status"] == "unsure" and service.sent == []  # Not "sent", and never sent blindly.
+
+
+@pytest.mark.parametrize("cut", ["next_page", "full_page"])
+async def test_probe_is_unsure_when_the_fallback_search_has_more_than_it_returned(
+    agent: dict[str, Any], gmail: Any, monkeypatch: MonkeyPatch, cut: str,
+) -> None:
+    # Two other recent emails to Dana fill the answer; ours could be on the next page.
+    _conn, service = gmail
+    if cut == "next_page":
+        service.page_size = 1  # One hit and a nextPageToken, well short of the limit.
+    else:
+        monkeypatch.setattr(action_executors, "_FALLBACK_LIMIT", 2)
+    for mid in ("other-1", "other-2"):
+        service.store[mid] = sent_copy(mid, subject=f"About {mid}", body="Something else")
+    action = await _prepare(agent, "mail.send", dict(SEND))
+    await _approve(action)
+    _claimed_by_a_dead_process(action)
+    await agent_actions.run_once()
+    assert _row(action)["status"] == "unsure" and service.sent == []
+
+
+async def test_the_fallback_search_starts_from_the_claim_not_the_decision(
+    agent: dict[str, Any], gmail: Any,
+) -> None:
+    # Approved three days ago, claimed now: an identical email the owner sent
+    # two days ago is outside the search, so it neither crowds nor confuses it.
+    _conn, service = gmail
+    service.store["two-days-ago"] = sent_copy("two-days-ago", date=formatdate(time.time() - 2 * 86400, usegmt=True))
+    action = await _prepare(agent, "mail.send", dict(SEND))
+    await _approve(action)
+    _claimed_by_a_dead_process(action)
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE agent_actions SET decided_at=%s WHERE id=%s",
+                              (datetime.now(timezone.utc) - timedelta(days=3), action["id"]))
+    claimed = _when(_row(action)["claimed_at"])
+    await agent_actions.run_once()
+    fallback = next(q for q in service.queries if q.startswith("in:sent"))
+    assert fallback == f"in:sent to:dana@example.com after:{int(claimed.timestamp()) - 600}"
+    row = _row(action)
+    assert row["status"] == "done" and row["attempts"] == 2 and len(service.sent) == 1
 
 
 async def test_probe_is_unsure_when_search_fails(agent: dict[str, Any], gmail: Any) -> None:

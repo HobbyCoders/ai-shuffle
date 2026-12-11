@@ -350,20 +350,20 @@ async def _probe_mail(action: dict[str, Any]) -> Probe:
     if any("SENT" in (m.get("labels") or []) for m in found["messages"]):
         return "sent"
     # Gmail may not keep a client Message-ID: look for the same mail by recipient, subject and time.
-    since = _when(action.get("decided_at")) or _when(action.get("claimed_at"))
+    # The send happens after the claim, so the claim (not the decision, which
+    # can be days older) bounds the search.
     claimed = _when(action.get("claimed_at"))
     to = _bare((payload.get("to") or [""])[0])
-    if since is None or not to:
+    if claimed is None or not to:
         return "unknown"
-    query = f"in:sent to:{to} after:{int((since - SEARCH_SLACK).timestamp())}"
+    query = f"in:sent to:{to} after:{int((claimed - SEARCH_SLACK).timestamp())}"
     listed = await _search(instance, query, _FALLBACK_LIMIT)
     if listed is None:
         return "unknown"
-    if claimed is None:
-        return "unknown"
     subject = str(payload.get("subject") or "").strip()
     same = [m for m in listed["messages"] if str(m.get("subject") or "").strip() == subject]
-    truncated = len(listed["messages"]) >= _FALLBACK_LIMIT
+    # More pages (Gmail may stop a page short of the limit) could hold it.
+    truncated = bool(listed.get("has_more")) or len(listed["messages"]) >= _FALLBACK_LIMIT
     identical: list[datetime | None] = []
     for message in same:
         read = await _call(instance, "read_message", {"message_id": message.get("id")}, "")

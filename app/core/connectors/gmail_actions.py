@@ -312,7 +312,8 @@ async def _search_messages(conn, params, ctx):
         userId="me", q=query, maxResults=max_results,
     ))
     stubs = response.get("messages", []) or []
-    return _ok(messages=await _fetch_summaries(conn, stubs), count=len(stubs), query=query)
+    return _ok(messages=await _fetch_summaries(conn, stubs), count=len(stubs), query=query,
+               has_more=bool(response.get("nextPageToken")))
 
 
 @_handler("list_messages")
