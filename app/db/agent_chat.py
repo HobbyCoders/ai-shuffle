@@ -214,14 +214,18 @@ def command_id(connector_id: str, platform_chat_id: str, message_id: str) -> str
     return f"{COMMAND_PREFIX}{connector_id}:{platform_chat_id}:{message_id}"
 
 
-def set_command(connector_id: str, platform_chat_id: str, message_id: str) -> None:
-    """Record, before the turn is submitted, the command id it will carry."""
+def set_command(connector_id: str, platform_chat_id: str, message_id: str,
+                submitting: bool = True) -> None:
+    """Record, before the turn is submitted, the command id it will carry.
+
+    ``submitting=False`` clears it again when no turn was made (refused).
+    """
+    value = command_id(connector_id, platform_chat_id, message_id) if submitting else None
     with get_db() as conn:
         conn.cursor().execute(
             "UPDATE agent_chat_inbound SET command_id=%s WHERE connector_id=%s "
             "AND platform_chat_id=%s AND message_id=%s",
-            (command_id(connector_id, platform_chat_id, message_id), connector_id,
-             platform_chat_id, message_id),
+            (value, connector_id, platform_chat_id, message_id),
         )
 
 

@@ -342,10 +342,10 @@ async def _owner_message(instance: Any, link: dict[str, Any], agent: dict[str, A
         # Telegram passes a photo, file or voice note with no text.
         await _say(instance, chat, ATTACHMENT_REFUSAL)
         return
-    # The turn's command id is recorded on the claim first, so a pass can find
-    # the turn even if this stops between submitting it and recording it.
-    await run_sync(store.set_command, message.connector_id, chat, message_id)
     try:
+        # The turn's command id is recorded on the claim first, so a pass can
+        # find the turn even if this stops between submitting and recording it.
+        await run_sync(store.set_command, message.connector_id, chat, message_id)
         turn_id = await _submit(agent, message)
     except Exception:  # noqa: BLE001 - the claim is released, so a repeat can try again
         logger.warning("Agent chat could not start a turn", exc_info=True)
@@ -353,6 +353,8 @@ async def _owner_message(instance: Any, link: dict[str, Any], agent: dict[str, A
         await _say(instance, chat, BUSY)
         return
     if not turn_id:
+        # No turn will ever carry the id: nothing for a pass to look for.
+        await run_sync(store.set_command, message.connector_id, chat, message_id, False)
         await _say(instance, chat, REFUSED)
         return
     await run_sync(store.set_turn, message.connector_id, chat, message_id, turn_id)
