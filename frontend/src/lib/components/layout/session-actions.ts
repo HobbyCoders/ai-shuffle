@@ -8,6 +8,7 @@ import { forkSession, getErrorMessage } from '$lib/api/client';
 import { appData } from '$lib/stores/app-data.svelte';
 import { activeSession } from '$lib/stores/active-session';
 import { ownerAgent } from '$lib/stores/agent.svelte';
+import { agentActions } from '$lib/stores/agentActions.svelte';
 import { notify } from '$lib/stores/notifications';
 import { copyText, COPY_ERROR_MESSAGE } from '$lib/utils/clipboard';
 import type { ForkTarget } from './fork-targets';
@@ -35,6 +36,10 @@ export const RETIRE_AGENT_CONFIRM = {
 export async function retireAgent(): Promise<void> {
 	try {
 		await ownerAgent.retire();
+		// Its actions were cancelled with it: forget the old answers and ask
+		// again for the cards still drawn, so none keeps offering Approve.
+		agentActions.reset();
+		void agentActions.refresh();
 		notify('Agent retired', { severity: 'success' });
 	} catch (e) {
 		// The server says why (its worker is offline, or needs an update).

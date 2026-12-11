@@ -711,6 +711,22 @@ function appendMessage(state, msg, seq) {
 }
 function insertAgentPost(state, msg, seq) {
   if (state.messageOriginSeq.has(msg.id) || state.messages.some((m) => m.id === msg.id)) return state;
+  const data = msg.systemData;
+  const postId = str(data?.post_id);
+  const index = postId ? state.messages.findIndex(
+    (m) => m.systemSubtype === "agent_post" && str(m.systemData?.post_id) === postId
+  ) : -1;
+  if (index >= 0) {
+    const shown = state.messages[index];
+    const revision = (value) => typeof value === "number" && Number.isFinite(value) ? value : 0;
+    if (revision(data?.revision) <= revision(shown.systemData?.revision)) {
+      return state;
+    }
+    return {
+      ...state,
+      messages: replaceById(state.messages, shown.id, { content: msg.content, systemData: msg.systemData })
+    };
+  }
   const messages = state.messages;
   let at = messages.length;
   while (at > 0 && !state.messageOriginSeq.has(messages[at - 1].id)) at--;
@@ -2411,7 +2427,7 @@ function materializeProjection(body, records, epoch, runtime) {
 }
 
 // scripts/transcript-reducer-node.ts
-var REDUCER_FINGERPRINT = "05d7f46e45aa339b1d04921330e51252f6f09e0d2e40b738aa34132cc9352eaa";
+var REDUCER_FINGERPRINT = "9334c28e2bb671300a577ff53d7724de92122f18d699b1a27fd62a3f9d206bbb";
 var RPC_VERSION = 1;
 var MAX_PACKET_BYTES = 24 * 1024 * 1024;
 function dispatch(method, params) {

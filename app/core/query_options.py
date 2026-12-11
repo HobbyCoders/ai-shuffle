@@ -1858,7 +1858,15 @@ def build_options_from_profile(
     from app.core.agent_settings import watch_turn_in_conversation, widen_access
 
     if agent_conversation or watch_turn_in_conversation(session_id, assistant_proactive, False):
+        from app.core.action_tools import CONVERSATION_NAMES as _action_names
+
         access = widen_access(access, config, agent_conversation=True, proactive=assistant_proactive)
+        # PrepareAction and DecideAction, on the same terms (#2261 phase 2).
+        access = widen_access(access, config, agent_conversation=True, proactive=assistant_proactive,
+                              names=_action_names)
+        from app.core.agent_tasks import widen_access as widen_tasks
+
+        access = widen_tasks(access, config, session_mode=session_mode, proactive=assistant_proactive)
     allowed_tools = list(access.allowed or [])
     disallowed_tools = list(access.disallowed or [])
 
@@ -1931,14 +1939,20 @@ def build_options_from_profile(
     # harness-level tools that the CLI ships natively; the app provides its own
     # implementations bridged to AI Shuffle infrastructure.
     from app.mcp.builtin_tools import get_builtin_tool_names
-    # AgentSettings only where it is registered: the agent's conversation, on
-    # a turn the owner typed (#2261).
+    # AgentSettings, PrepareAction and DecideAction only where they are
+    # registered: the agent's conversation, on a turn the owner sent (#2261);
+    # AgentTask only on its code lane.
+    from app.core.action_tools import CONVERSATION_NAMES as _action_names
     from app.core.agent_settings import TOOL_NAMES as _agent_settings_names
+    from app.core.agent_tasks import TOOL_NAMES as _agent_task_names
     _agent_settings_listed = agent_conversation and assistant_proactive is None
+    _conversation_only = {*_agent_settings_names, *_action_names}
+    _agent_task_listed = _agent_settings_listed and session_mode == "code"
     mcp_allowed_tools.extend(
         _drop_orphan_task_managers(
             [n for n in get_builtin_tool_names()
-             if _agent_settings_listed or n not in _agent_settings_names],
+             if (_agent_settings_listed or n not in _conversation_only)
+             and (_agent_task_listed or n not in _agent_task_names)],
             access.allowed, access.disallowed,
         )
     )
@@ -2165,6 +2179,7 @@ def build_options_from_profile(
             is_admin=not api_user_id,
             owner_session=owner_session,
             agent_settings=assistant_proactive is None,
+            agent_task=session_mode == "code",
             model=model_to_use,
             provider_id=provider_id,
             # This server may outlive newer, equivalent MCP instances on reuse.

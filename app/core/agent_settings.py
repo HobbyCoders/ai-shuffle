@@ -518,20 +518,24 @@ def watch_turn_in_conversation(session_id: str | None, proactive: Any, owner_lan
     return proactive is not None and (owner_lane or is_agent_conversation(session_id))
 
 
-def widen_access(access: Any, config: Any, *, agent_conversation: bool, proactive: Any = None) -> Any:
-    """``access`` plus ``AgentSettings`` in the agent's own conversation.
+def widen_access(access: Any, config: Any, *, agent_conversation: bool, proactive: Any = None,
+                 names: tuple[str, ...] = TOOL_NAMES) -> Any:
+    """``access`` plus ``AgentSettings`` (or ``names``) in the agent's own conversation.
 
-    The chat lane's ceiling lists the owner's tools by name; this tool exists
-    only in one conversation, so it is added here, after the ceiling, and
-    only to an allow list (an unrestricted surface already admits it). The
-    agent's own tool lists still decide: a config whose allow list leaves the
-    tool out, or whose deny list covers it, keeps it out.
+    The chat lane's ceiling lists the owner's tools by name; these tools exist
+    only in one conversation, so they are added here, after the ceiling, and
+    only to an allow list (an unrestricted surface already admits them). The
+    agent's own tool lists still decide: a config whose allow list leaves a
+    tool out, or whose deny list covers it, keeps it out. ``names`` is every
+    spelling of the conversation-only tools to add (``action_tools.
+    CONVERSATION_NAMES`` for ``PrepareAction`` and ``DecideAction``).
 
     A turn a watch started (``proactive``: a live alert carrying untrusted
-    event data, or a work run) never gets it, on any lane and whatever its
-    grant names: it is denied outright, so only a message the owner typed can
-    change the settings. Callers pass ``agent_conversation`` for such a turn
-    whatever its lane.
+    event data, or a work run) never gets them, on any lane and whatever its
+    grant names: they are denied outright, so only a message the owner typed
+    can change the settings or decide an action. Callers pass
+    ``agent_conversation`` for such a turn whatever its lane. ``AgentTask``
+    passes its own ``names``.
     """
     from app.core.tool_access import ToolAccess, resolve_tool_access, tool_permitted
 
@@ -539,14 +543,14 @@ def widen_access(access: Any, config: Any, *, agent_conversation: bool, proactiv
         return access
     if proactive is not None:
         denied = list(access.disallowed or [])
-        kept = [name for name in access.allowed or [] if name not in TOOL_NAMES]
+        kept = [name for name in access.allowed or [] if name not in names]
         return ToolAccess(allowed=kept or access.allowed,
-                          disallowed=[*denied, *(name for name in TOOL_NAMES if name not in denied)])
+                          disallowed=[*denied, *(name for name in names if name not in denied)])
     allowed = access.allowed
     if not allowed:
         return access
     own = resolve_tool_access(config)
-    extra = [name for name in TOOL_NAMES if name not in allowed
+    extra = [name for name in names if name not in allowed
              and tool_permitted(name, own.allowed, own.disallowed)
              and tool_permitted(name, None, access.disallowed)]
     if not extra:

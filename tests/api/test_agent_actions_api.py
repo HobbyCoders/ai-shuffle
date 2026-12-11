@@ -91,6 +91,50 @@ async def test_an_edit_over_the_size_limit_is_refused_not_a_server_error(
     assert store.get(action["id"])["status"] == "waiting"
 
 
+async def test_the_unsure_card_settles_or_sends_again(client: TestClient, mail: FakeMail) -> None:
+    from app.db.base import get_db
+
+    first = await _prepared(client)
+    second = await _prepared(client, key="turn-2:tool-1")
+    with get_db() as conn:
+        conn.cursor().execute(
+            "UPDATE agent_actions SET status='unsure',decision='approve',decided_via='app',decided_at=NOW() "
+            "WHERE id IN (%s,%s)", (first["id"], second["id"]))
+    went = client.post(f"{URL}/{first['id']}/decide",
+                       json={"decision": "done", "expected_hash": first["payload_hash"]})
+    assert went.status_code == 200 and went.json()["action"]["status"] == "done"
+    resend = {"decision": "send_again", "expected_hash": second["payload_hash"]}
+    # The first value (#2277) is refused like any unknown decision, with or without a count.
+    for extra in ({}, {"expected_attempts": 0}):
+        first_value = client.post(f"{URL}/{second['id']}/decide",
+                                  json={**resend, "decision": "resend", "request_id": "c-old", **extra})
+        assert first_value.status_code == 422 and "send_again" in first_value.text, first_value.text
+    for count in (None, "0", 0.5, -1, True):  # Required for a resend, and a whole number.
+        body = {**resend, "request_id": "c-0"} | ({} if count is None else {"expected_attempts": count})
+        odd = client.post(f"{URL}/{second['id']}/decide", json=body)
+        assert odd.status_code == 422 and "expected_attempts" in odd.text, (count, odd.text)
+    stale = client.post(f"{URL}/{second['id']}/decide", json={**resend, "request_id": "c-9", "expected_attempts": 1})
+    assert stale.status_code == 409 and stale.json()["detail"]["code"] == "needs_card"
+    assert stale.json()["detail"]["action"]["attempts"] == 0 and store.get(second["id"])["status"] == "unsure"
+    await agent_actions.run_once()
+    assert mail.sent == []  # The stale card sent nothing.
+    again = client.post(f"{URL}/{second['id']}/decide", json={**resend, "request_id": "c-1", "expected_attempts": 0})
+    assert again.status_code == 200 and again.json()["action"]["status"] == "approved"
+    assert again.json()["already"] is False
+    repeat = client.post(f"{URL}/{second['id']}/decide", json={**resend, "request_id": "c-1", "expected_attempts": 0})
+    assert repeat.status_code == 200 and repeat.json()["already"] is True
+    assert client.get(URL, params={"state": "needs_owner"}).json()["actions"] == []
+    await agent_actions.run_once()
+    assert [sent[0] for sent in mail.sent] == [second["id"]]  # Sent once.
+    waiting = await _prepared(client, key="turn-3:tool-1")
+    refused = client.post(f"{URL}/{waiting['id']}/decide", json={
+        "decision": "send_again", "expected_hash": waiting["payload_hash"], "request_id": "c-2",
+        "expected_attempts": 0})
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "refused"
+    no_id = client.post(f"{URL}/{second['id']}/decide", json={**resend, "expected_attempts": 0})
+    assert no_id.status_code == 422 and "request_id" in no_id.text
+
+
 async def test_owner_only_and_same_origin(client: TestClient, mail: FakeMail) -> None:
     action = await _prepared(client)
     database.create_api_user("connector-user", "Telegram connector", auth.hash_api_key("connector-key"))

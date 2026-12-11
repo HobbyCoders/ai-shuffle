@@ -47,6 +47,63 @@ class NeedsYouNotificationsTest {
         assertEquals(1, manager.activeNotifications.size)
         assertEquals(posted.id, manager.activeNotifications.single().id)
     }
+    @Test fun agentTextIsPrivateTheLockScreenIsFixedAndTheTapFocusesTheCard() {
+        val notice = AgentNotice("Ada", "Reply to Dana Whitfield is ready to send", "post-1", "action")
+        NeedsYouNotifications.display(app, command(1), server, notice)
+        val notification = manager.activeNotifications.single().notification
+        assertEquals("Ada", notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertEquals(notice.body, notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        assertEquals(Notification.VISIBILITY_PRIVATE, notification.visibility)
+        val lockScreen = notification.publicVersion
+        assertEquals("AI Shuffle", lockScreen.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertEquals("Something is waiting for your OK", lockScreen.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        // No approve button, or any button.
+        assertTrue(notification.actions.isNullOrEmpty())
+        val tap = shadowOf(notification.contentIntent).savedIntent
+        assertEquals("post-1", tap.getStringExtra(NeedsYouNotifications.EXTRA_FOCUS))
+        assertEquals("chat-123", tap.getStringExtra("push_session_id"))
+        // A later update the worker had no text for drops the old text and focus.
+        NeedsYouNotifications.display(app, command(2, "update"), server, null)
+        val updated = manager.activeNotifications.single().notification
+        assertEquals("AI Shuffle", updated.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertEquals("A chat needs you: Plan", updated.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        assertNull(shadowOf(updated.contentIntent).savedIntent.getStringExtra(NeedsYouNotifications.EXTRA_FOCUS))
+    }
+    @Test fun anUnreachableWorkerStillShowsTheFixedTextWithAFixedLockScreen() {
+        // What receive() passes on when the fetch fails or times out.
+        NeedsYouNotifications.display(app, command(1), server, AgentNoticeFetcher.fetch(server, command(1)) { null })
+        val notification = manager.activeNotifications.single().notification
+        assertEquals("AI Shuffle", notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertEquals("A chat needs you: Plan", notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        assertEquals("A chat needs you", notification.publicVersion.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        assertNull(shadowOf(notification.contentIntent).savedIntent.getStringExtra(NeedsYouNotifications.EXTRA_FOCUS))
+    }
+    @Test fun aPushForAnUnboundWorkerFetchesNothing() {
+        var fetched = false
+        NeedsYouNotifications.receive(app, mapOf("type" to "attention", "worker_id" to "dev_unbound",
+            "session_id" to "chat-123", "version" to "1", "episode" to "e", "action" to "alert",
+            "expires_at" to (System.currentTimeMillis() / 1000 + 600).toString()),
+            fetch = { _, _ -> fetched = true; null })
+        assertFalse(fetched)
+        assertEquals(0, manager.activeNotifications.size)
+    }
+    @Test fun aVersionAlreadyShownAsksTheWorkerNothingANewerOneDoes() {
+        val fetched = mutableListOf<Long>()
+        fun push(version: Long) = NeedsYouNotifications.receive(app, mapOf("type" to "attention", "worker_id" to "dev_worker",
+            "session_id" to "chat-123", "version" to version.toString(), "episode" to "episode-one", "action" to "alert",
+            "body" to "A chat needs you", "expires_at" to (System.currentTimeMillis() / 1000 + 600).toString()),
+            fetch = { _, command -> fetched += command.version; AgentNotice("Ada", "New text", "post-$version", "post") },
+            serverFor = { _, worker -> server.takeIf { worker == "dev_worker" } })
+        push(1)
+        assertEquals(listOf(1L), fetched)
+        // A push-state resync of what is on screen: no request, nothing changes.
+        push(1)
+        assertEquals(listOf(1L), fetched)
+        assertEquals("New text", manager.activeNotifications.single().notification.extras
+            .getCharSequence(Notification.EXTRA_TEXT).toString())
+        push(2)
+        assertEquals(listOf(1L, 2L), fetched)
+    }
     @Test fun persistedReceiptsBlockReplayAfterClearAndMissingSyncCancels() {
         NeedsYouNotifications.display(app, command(1), server)
         NeedsYouNotifications.display(app, command(2, "clear"), server)

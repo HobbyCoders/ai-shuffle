@@ -222,7 +222,8 @@ async def test_the_run_has_only_its_granted_tools_and_its_outcome_tool(
 ) -> None:
     watch = await make_duty(chat)
     ev = await fire(watch, pending_event(watch))
-    assert set(outcome_tool(ev, watch)) == {"GetUsage", duty_runs.OUTCOME_TOOL}
+    assert set(outcome_tool(ev, watch)) == {
+        "GetUsage", duty_runs.OUTCOME_TOOL, duty_runs.PREPARE_TOOL}
     meta = watches.metadata(store.get(watch["id"]), ev)
     sid = work_session_id(ev["id"])
     assert proactive_tool_denial(meta, sid, "mcp__builtins__DutyOutcome", {}) is None
@@ -802,11 +803,12 @@ async def test_a_work_run_gets_no_agent_settings_identity_or_state_note(
         profile, session_id=sid, overrides=turn["overrides"])
     server = options.mcp_servers["builtins"]
     names = {t.name for t in recorded_sdk_server_tools(server)}
-    assert names == {"GetUsage", duty_runs.OUTCOME_TOOL}
+    assert names == {"GetUsage", duty_runs.OUTCOME_TOOL, duty_runs.PREPARE_TOOL}
     assert server["schema_signature"] == "work-run"
     surface = harness_adapter._delegated_surface(options) or []
     for listed in (options.allowed_tools, options.aih_tool_allowlist, surface):
-        assert not [n for n in listed or [] if n.endswith("AgentSettings")], listed
+        assert not [n for n in listed or []
+                    if n.endswith(("AgentSettings", "DecideAction"))], listed
     assert agent_identity.HEADER not in str(options.system_prompt)
     assert options.aih_agent_conversation is False
     assert agent_state.turn_note(sid) is None

@@ -183,6 +183,99 @@ def test_an_insert_racing_a_retire_never_leaves_a_waiting_row(monkeypatch: Monke
     assert store.list_for_agent(agent_id) == []
 
 
+def _unsure_row(agent_id: str, key: str) -> dict[str, Any]:
+    from app.db import agent_actions as store
+    from app.db.base import get_db
+
+    row, _ = store.insert(_row(agent_id, key))
+    with get_db() as conn:
+        conn.cursor().execute(
+            "UPDATE agent_actions SET status='unsure',decision='approve',decided_via='app',decided_at=NOW(),"
+            "attempt_token='dead',attempts=1,claimed_at=NOW() WHERE id=%s", (row["id"],))
+    # The row as an unsure card draws it (attempts 1), not as inserted: a Send
+    # again names the count its card showed, and a stale count is refused.
+    return store.get(row["id"])
+
+
+def test_settle_unsure_writes_only_an_unsure_row() -> None:
+    from app.db import agent_actions as store
+    from app.db.base import get_db
+
+    agent_id = _agent()
+    row = _unsure_row(agent_id, "k")
+    with get_db() as conn:
+        store.settle_unsure(conn, row["id"], status="approved", decision="send_again", via="app", by=None,
+                            request_id="tap-1", result=None, error=None)
+    settled = store.get(row["id"])
+    assert (settled["status"], settled["attempt_token"], settled["claimed_at"]) == ("approved", None, None)
+    assert settled["decided_request_id"] == "tap-1" and settled["attempts"] == 1
+    with get_db() as conn:  # No longer unsure: a second write changes nothing.
+        store.settle_unsure(conn, row["id"], status="skipped", decision="dismiss", via="app", by=None,
+                            request_id="tap-2", result={"owner": "did_not_go"}, error=None)
+    assert store.get(row["id"])["status"] == "approved"
+
+
+@pytest.mark.parametrize("rival", ["dismiss", "send_again"])
+def test_two_settlements_of_one_unsure_row_at_once_send_at_most_once(
+    monkeypatch: MonkeyPatch, rival: str,
+) -> None:
+    from app.core import agent_actions, owner_agent
+    from app.db import agent_actions as store
+
+    import threading
+    import time
+
+    agent_id = _agent()
+    row = _unsure_row(agent_id, "k")
+    digest = row["payload_hash"]
+    # Both transactions really overlap: they start together, and the first to
+    # settle holds its transaction open while the other reaches the row.
+    start = threading.Barrier(2)
+    real = store.settle_unsure
+
+    def held(*args: Any, **kwargs: Any) -> None:
+        real(*args, **kwargs)
+        time.sleep(0.5)  # Still inside that settlement's transaction.
+
+    monkeypatch.setattr(store, "settle_unsure", held)
+
+    def settle(decision: str, by: str, tap: str) -> Any:
+        start.wait()
+        shown = row["attempts"] if decision == "send_again" else None
+        return agent_actions._apply(row["id"], decision, "app", digest, by, tap, None, False, shown)
+
+    results = _race(lambda: settle("send_again", "phone", "tap-1"), lambda: settle(rival, "laptop", "tap-2"))
+    applied = [result for result in results if isinstance(result, tuple) and result[1] is False]
+    assert len(applied) == 1  # Exactly one settlement wins.
+    for result in results:
+        if isinstance(result, Exception):
+            assert isinstance(result, agent_actions.AlreadyDecided)
+        elif result[1] is True:
+            assert result[0]["decision"] == "send_again"  # The other tap of the same button.
+
+    class Mail:
+        sent: list[str] = []
+
+        async def execute(self, action: dict[str, Any], token: str) -> dict[str, Any]:
+            self.sent.append(action["id"])
+            return {}
+
+        async def probe(self, action: dict[str, Any]) -> str:
+            return "unknown"
+
+    mail = Mail()
+    monkeypatch.setattr(agent_actions, "EXECUTORS", {("mail.send", "fake_mail"): mail})
+    monkeypatch.setattr(owner_agent, "local_active", lambda: {"id": agent_id})
+    monkeypatch.setattr(owner_agent, "publish", lambda: None)
+    asyncio.run(agent_actions.run_once())
+    asyncio.run(agent_actions.run_once())
+    final = store.get(row["id"])
+    if final["decision"] == "send_again":
+        assert final["status"] == "done" and mail.sent == [row["id"]]
+    else:
+        assert final["status"] == "skipped" and mail.sent == []
+
+
 def test_an_existing_database_gains_the_tables_on_upgrade() -> None:
     from app.db import base, database
 

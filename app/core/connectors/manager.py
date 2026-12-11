@@ -990,6 +990,13 @@ class ConnectorManager:
             self._message_locks[key] = lock
         place = asyncio.ensure_future(lock.acquire())
         try:
+            # The owner agent's linked chat and its /agent command (#2261):
+            # handled whole there, never as an API-user turn. Its owner
+            # messages wait for ``place``, so they keep their order.
+            from app.core import agent_chat
+
+            if await agent_chat.intercept(message, place):
+                return
             if await answer_from_chat(message):
                 return
             await place

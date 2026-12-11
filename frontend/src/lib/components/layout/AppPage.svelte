@@ -24,6 +24,7 @@
 	import { isAuthenticated, isAdmin } from '$lib/stores/auth.svelte';
 	import { memoryHealth } from '$lib/stores/memory-health.svelte';
 	import { ownerAgent } from '$lib/stores/agent.svelte';
+	import { agentActions } from '$lib/stores/agentActions.svelte';
 	import { activeSession, backgroundPermissions } from '$lib/stores/active-session';
 	import { isTranscriptProseDismissed, observeSessionRows, proseQuestionDismissals, proseQuestionSessions } from '$lib/stores/session/prose-questions';
 	import { vaultPending } from '$lib/stores/vault';
@@ -65,6 +66,7 @@
 	import { openBroadcastDialog } from '$lib/stores/broadcast-dialog.svelte';
 	import { initGlobalStt } from '$lib/services/globalStt';
 	import { pendingDeepLink, deepLinkSessionId as deepLinkSessionIdFrom } from '$lib/stores/pending-deep-link';
+	import { pendingFocus, deepLinkFocus } from '$lib/stores/deep-link-focus';
 
 	interface Props {
 		/** Renders the app shell (sidebar/top bar chrome) around MainPanel. */
@@ -244,6 +246,8 @@
 		if (!opening) recoveringOpening.set(null);
 		if (deepLinkSessionId) {
 			pendingDeepLink.set(deepLinkSessionId);
+			// A tapped agent notification also names the card to show (#2261).
+			pendingFocus.set(deepLinkFocus(bootSearch, deepLinkSessionId));
 			// Never a permanent spinner: if boot fails before the open, let go.
 			setTimeout(() => pendingDeepLink.update((id) => (id === deepLinkSessionId ? null : id)), 20_000);
 			// Show the linked chat from the first frame. The view saved by the
@@ -380,6 +384,7 @@
 			}
 			const url = new URL(window.location.href);
 			url.searchParams.delete('session');
+			url.searchParams.delete('focus');
 			history.replaceState(history.state, '', url.pathname + url.search + url.hash);
 			// The open has bound the session (or will on the next frame when the
 			// sidebar overlay closes first); its own loading state takes over.
@@ -611,11 +616,12 @@
 	// The owner's agent (#2261): the pinned row, the start entry and the
 	// agent chat's greeting read it. Watched here, not in the sidebar, because
 	// the phone's drawer mounts the sidebar only while it is open. Signing out
-	// or losing owner rights forgets it (same cleanup rule as above).
+	// or losing owner rights forgets it, and its actions with it (same cleanup
+	// rule as above): no email body or recipient outlives the session.
 	$effect(() => {
 		if (!$isAuthenticated || !$isAdmin) return;
 		const stop = untrack(() => ownerAgent.watch());
-		return () => untrack(() => { stop(); ownerAgent.reset(); });
+		return () => untrack(() => { stop(); ownerAgent.reset(); agentActions.reset(); });
 	});
 	const groupToolCalls = $derived(chatPreferences.current?.groupToolCalls !== false);
 	const openId = $derived($activeSession?.sessionId ?? null);

@@ -1651,6 +1651,16 @@ def load_event_messages(session_id: str) -> tuple[list[dict], bool]:
     return project_event_messages(session_id, chain((first,), source)), True
 
 
+def _agent_post_revision(data) -> float:
+    """An agent post's revision as the UI reducer reads it: a finite number, else 0."""
+    import math
+
+    value = data.get("revision") if isinstance(data, dict) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return 0
+    return value
+
+
 def project_event_messages(session_id: str, rows, *, epoch=None) -> list[dict]:
     """The REST fold, shared by full replay and proven complete source windows."""
     import re
@@ -1662,6 +1672,9 @@ def project_event_messages(session_id: str, rows, *, epoch=None) -> list[dict]:
     tools: dict[str, dict] = {}
     # Approval cards asked in words, by card id (see _approval_card).
     approvals: dict[str, dict] = {}
+    # Owner-agent post cards by post_id: a later revision updates the card in
+    # place (see _agent_post_revision), as the UI reducer's insertAgentPost.
+    posts: dict[str, dict] = {}
     origins: dict[str, int] = {}
     open_message = None
     current_profile = None
@@ -1801,6 +1814,7 @@ def project_event_messages(session_id: str, rows, *, epoch=None) -> list[dict]:
                 origins = {m["id"]: origins[m["id"]] for m in messages}
                 tools = {m["toolId"]: m for m in messages if m.get("toolId")}
                 approvals = {k: m for k, m in approvals.items() if k in origins}
+                posts = {k: m for k, m in posts.items() if m["id"] in origins}
                 continue
             data = event.get("data") or {}
             if event.get("subtype") == "unsent_restored":
@@ -1810,9 +1824,21 @@ def project_event_messages(session_id: str, rows, *, epoch=None) -> list[dict]:
                             if not ((m.get("metadata") or {}).get("not_sent") and m["id"] == restored)]
                 origins.pop(restored, None)
                 continue
+            post_id = data.get("post_id") if event.get("subtype") == "agent_post" else None
+            if isinstance(post_id, str) and post_id in posts:
+                # A later revision of a card already shown replaces its data
+                # where it sits; a revision no newer changes nothing. Like the
+                # reducer, it closes no open reply.
+                shown = posts[post_id]
+                if _agent_post_revision(data) > _agent_post_revision(shown["systemData"]):
+                    shown["content"] = data.get("content") or data.get("text") or ""
+                    shown["systemData"] = data
+                continue
             open_message = None
-            append(event, role="system", type="system", content=data.get("content") or data.get("text") or "",
-                   systemSubtype=event.get("subtype"), systemData=data)
+            card = append(event, role="system", type="system", content=data.get("content") or data.get("text") or "",
+                          systemSubtype=event.get("subtype"), systemData=data)
+            if isinstance(post_id, str) and post_id:
+                posts[post_id] = card
         elif kind == "system.compaction_boundary":
             open_message = None
             data = event.get("data") or {}
@@ -1841,6 +1867,7 @@ def project_event_messages(session_id: str, rows, *, epoch=None) -> list[dict]:
                 origins = {m["id"]: origins[m["id"]] for m in messages}
                 tools = {m["toolId"]: m for m in messages if m.get("toolId")}
                 approvals = {k: m for k, m in approvals.items() if k in origins}
+                posts = {k: m for k, m in posts.items() if m["id"] in origins}
                 if open_message is not None and open_message["id"] not in origins:
                     open_message = None
         elif kind in ("turn.completed", "turn.aborted", "turn.parked"):
