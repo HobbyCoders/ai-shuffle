@@ -146,6 +146,23 @@ def test_a_scan_that_missed_a_handoff_signs_no_tombstone(workers):
     assert not record["deleted"] and record["origin_device_id"] == a.device_id, record
 
 
+def test_a_scan_retracts_once_a_row_owned_by_no_member(workers):
+    """An owner nobody in the network will hear from: the chat is retracted once, as before."""
+    a = workers("a")
+    with a.active():
+        engine.create_network("Home")
+        _new_session(a, "orphan", "Orphan")
+    a.sql("UPDATE sessions SET owner_device_id = 'not-a-member-device', instance_id = NULL WHERE id = 'orphan'")
+    with a.active():
+        engine.record_after_commit("sessions", "orphan")  # its last version, signed here
+        for _ in range(3):
+            engine.scan_collection("sessions", owner_only=True, retain=())
+    ops = [r["op"] for r in a.sql("SELECT op FROM sync_ops WHERE collection = 'sessions' "
+                                  "AND record_id = 'orphan' ORDER BY seq")]
+    assert ops.count("delete") == 1 and ops[-1] == "delete", ops
+    assert _session_record(a, "orphan")["deleted"]
+
+
 def database_row(worker, session_id):
     with worker.active():
         return database.get_session(session_id)
