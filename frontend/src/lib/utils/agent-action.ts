@@ -187,20 +187,22 @@ export function cardView(card: AgentActionCard | null | undefined): CardView {
 	return { ...base, layout: 'email', addresses, subject: filled(c.subject), body, inReplyTo, rows: rowsOf(c, EMAIL_KEYS) };
 }
 
+/** Card types that are a message, whose `text` the owner may edit when the envelope allows it. */
+const MESSAGE_TYPES = new Set(['chat.post']);
+
 /**
  * The payload key the owner may edit on the card, never a recipient: an
  * email's `body` (unless its envelope names other editable keys), or a
- * `text` the envelope names as editable (a message). A type this app does
- * not know offers no body edit, whatever it says. Null: no Edit.
+ * message's `text` when the envelope names it as editable. A type this app
+ * does not know offers no edit, whatever it says. Null: no Edit.
  */
 export function editableBodyKey(card: AgentActionCard | null | undefined, payload: Record<string, unknown> | null | undefined): string | null {
 	if (!card || !payload) return null;
-	// Nothing on a session card is editable: the prompt goes as proposed.
-	if (card.type === 'session.start') return null;
 	const email = cardView(card).layout === 'email';
+	const message = typeof card.type === 'string' && MESSAGE_TYPES.has(card.type);
 	const named = Array.isArray(card.editable) ? card.editable.filter((k): k is string => typeof k === 'string') : null;
-	// The body only on an email; `text` only when the envelope says so.
-	const key = named ? named.find((k) => (k === 'body' && email) || k === 'text') : email ? 'body' : undefined;
+	// The body only on an email; `text` only on a message whose envelope says so.
+	const key = named ? named.find((k) => (k === 'body' && email) || (k === 'text' && message)) : email ? 'body' : undefined;
 	return key && typeof payload[key] === 'string' ? key : null;
 }
 
