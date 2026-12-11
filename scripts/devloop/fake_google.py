@@ -30,7 +30,9 @@ at it:
   "headers"}`` (``from`` and ``headers`` shape only the RAW copy, as a Send As
   alias or a Reply-To would), or ``{"discard": true}`` deletes it;
   ``POST /_fake/send`` ``{"stall": seconds}`` makes every ``send_message``
-  answer that late, with a 503 and the draft left unsent (0 turns it off);
+  answer that late, with a 503 and the draft left unsent (0 turns it off),
+  and ``{"error": text}`` makes it answer an ``isError`` result with that
+  text, the draft left unsent ("" turns it off);
   ``GET /_fake/state`` lists threads, drafts and sends.
 
 ``--point DIR`` writes ``fake-google-url`` into each dev worker's directory (the
@@ -93,6 +95,7 @@ class State:
         self.sent: list[dict[str, Any]] = []
         self.serial = 1
         self.send_stall = 0.0  # Seconds a send_message waits before answering (0: at once).
+        self.send_error = ""  # Text of an isError reply every send_message gets ("": none).
 
     def record(self, entry: dict[str, Any]) -> None:
         if self.log is None:
@@ -194,6 +197,8 @@ def _tool_result(state: State, service: str, tool: str, args: dict[str, Any]) ->
         if tool == "send_message" and args.get("draftId") and state.send_stall:
             # Google takes longer than the app waits: the draft stays, nothing is sent.
             raise Stall(state.send_stall)
+        if tool == "send_message" and args.get("draftId") and state.send_error:
+            raise ToolError(state.send_error)  # An unclassified tool error; the draft stays.
         if tool == "send_message" and args.get("draftId"):
             draft = state.drafts.pop(str(args["draftId"]), None)
             if draft is None:
@@ -317,11 +322,13 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
                 self._json(200, {"thread_id": f"thread-{n}", "message_id": f"msg-{n}", "count": count})
                 return
             if parts.path == "/_fake/send":
-                stall = float(json.loads(raw or b"{}").get("stall") or 0)
+                control = json.loads(raw or b"{}")
                 with state.lock:
-                    state.send_stall = max(0.0, min(stall, 600.0))
-                state.record({"path": parts.path, "stall": state.send_stall})
-                self._json(200, {"stall": state.send_stall})
+                    state.send_stall = max(0.0, min(float(control.get("stall") or 0), 600.0))
+                    state.send_error = str(control.get("error") or "")[:200]
+                answer = {"stall": state.send_stall, "error": state.send_error}
+                state.record({"path": parts.path, **answer})
+                self._json(200, answer)
                 return
             if parts.path.startswith("/_fake/drafts/"):
                 change = json.loads(raw or b"{}")
