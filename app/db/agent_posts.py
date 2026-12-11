@@ -91,6 +91,8 @@ def create_schema(cursor: Any) -> None:
         "CREATE INDEX IF NOT EXISTS idx_agent_post_releases_open "
         "ON agent_post_releases(agent_id) WHERE announced_at IS NULL"
     )
+    # Whether the release raised its alert (NULL: closed before this column).
+    cursor.execute("ALTER TABLE agent_post_releases ADD COLUMN IF NOT EXISTS alerted BOOLEAN")
 
 
 def event_id_for(post_id: str, revision: int = 0) -> str:
@@ -191,15 +193,18 @@ def upsert_progress(
     One transaction under the row lock, so two updates never take the same
     revision and a delivery never sees half an update. The first save is
     revision 1 (event ``agent-post:<id>:1``). A post already ``done`` is
-    final: a later update (a retried or late run) changes nothing. Raises
-    ``ValueError`` when the id belongs to another agent or is not a progress
-    post.
+    final: a later update (a retried or late run) changes nothing. An update
+    writes only the optional fields it passes, so a later "Step 2" keeps the
+    duty, run and trigger of "Step 1"; the duty, once set, never changes.
+    Raises ``ValueError`` when the id belongs to another agent, is not a
+    progress post, or names a different duty.
     """
-    fields = {
-        "text": text[:MAX_TEXT_CHARS], "done": bool(done), "task_id": task_id,
+    optional = {
         "watch_id": watch_id, "run_session_id": run_session_id, "trigger": trigger,
         "duration_ms": duration_ms, "cost_usd": cost_usd,
     }
+    fields = {"text": text[:MAX_TEXT_CHARS], "done": bool(done),
+              **{name: value for name, value in optional.items() if value is not None}}
     with get_db() as conn:
         c = conn.cursor()
         post = lock(post_id, conn)
@@ -218,6 +223,8 @@ def upsert_progress(
             post = lock(post_id, conn)  # Made by a concurrent first update.
         if post["agent_id"] != agent_id or post.get("kind") != KIND_PROGRESS:
             raise ValueError("That post is not this agent's progress line")
+        if watch_id is not None and post.get("watch_id") not in (None, watch_id):
+            raise ValueError("That progress line belongs to another duty")
         if post["done"]:
             return post
         return _rearm(c, post, **fields)
@@ -375,8 +382,12 @@ def releases_to_announce(agent_id: str) -> list[dict[str, Any]]:
 def mark_announced(release_ids: list[str]) -> None:
     """Close these releases together: a restart finds all of them open or none.
 
-    Their posts that alert count as alerted (the release's one alert covered
-    them), in the same transaction, so a post re-armed later never alerts again.
+    Each records whether it alerted (it showed a post that alerts, as
+    ``releases_to_announce`` counts them), read before its posts are marked
+    below: a silent release (progress updates only) is closed but is not this
+    morning's alert (``announced_since``). Their posts that alert count as
+    alerted (the release's one alert covered them), in the same transaction,
+    so a post re-armed later never alerts again.
     """
     if not release_ids:
         return
@@ -384,9 +395,11 @@ def mark_announced(release_ids: list[str]) -> None:
     with get_db() as conn:
         c = conn.cursor()
         c.execute(
-            f"UPDATE agent_post_releases SET announced_at=NOW() WHERE id IN ({marks})"
-            " AND announced_at IS NULL",
-            tuple(release_ids),
+            "UPDATE agent_post_releases SET announced_at=NOW(), alerted=EXISTS(SELECT 1 FROM"
+            " agent_posts p JOIN session_events e ON e.id=p.event_id"
+            f" WHERE p.release_id=agent_post_releases.id AND {_alerts('p.')})"
+            f" WHERE id IN ({marks}) AND announced_at IS NULL",
+            (KIND_PROGRESS, *release_ids),
         )
         c.execute(
             f"UPDATE agent_posts SET alerted_at=NOW() WHERE release_id IN ({marks})"
@@ -402,11 +415,16 @@ def _alerts(table: str = "") -> str:
 
 
 def announced_since(agent_id: str, since: datetime) -> bool:
-    """Whether a release of the agent was announced at or after ``since``."""
+    """Whether a release of the agent alerted at or after ``since``.
+
+    A silent release (``alerted`` false) does not count. A release closed
+    before ``alerted`` existed (NULL) counts, as it did then.
+    """
     with get_db() as conn:
         c = conn.cursor()
         c.execute(
-            "SELECT 1 FROM agent_post_releases WHERE agent_id=%s AND announced_at>=%s LIMIT 1",
+            "SELECT 1 FROM agent_post_releases WHERE agent_id=%s AND announced_at>=%s"
+            " AND alerted IS NOT FALSE LIMIT 1",
             (agent_id, since),
         )
         return c.fetchone() is not None

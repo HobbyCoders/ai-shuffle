@@ -445,6 +445,26 @@ async def test_a_brief_arriving_after_the_grace_does_not_start_a_second_morning_
     assert late.kwargs["explicit_id"] != first.kwargs["explicit_id"] and not late.kwargs.get("fresh")
 
 
+async def test_a_morning_of_progress_updates_alone_leaves_the_late_brief_its_fresh_alert(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, monkeypatch: MonkeyPatch,
+) -> None:
+    """A task that updated overnight releases silently; it is not this morning's alert."""
+    ended = this_morning()
+    quiet_now()
+    brief = await make_brief(chat, at=ended)
+    agent_poster.upsert_progress(agent()["id"], "overnight-task", "Step 2 of 3, overnight")
+    assert await agent_poster.run_once() == 0
+    morning(ended)
+    ev = await fire_brief(brief)
+    monkeypatch.setattr(agent_poster, "_now", lambda: ended + agent_poster.RELEASE_GRACE)
+    assert await agent_poster.run_once() == 1  # The grace: the update, silently.
+    assert alerts() == [] and open_releases() == []
+    await finish_brief(brief, ev)
+    assert await agent_poster.run_once() == 1
+    [call] = alerts()
+    assert call.kwargs["fresh"] is True
+
+
 async def test_a_brief_that_starts_on_a_later_day_does_not_hold_this_morning(
     owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock,
 ) -> None:

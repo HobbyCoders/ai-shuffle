@@ -1,4 +1,4 @@
-"""An existing ``agent_posts`` table gains the progress and file columns on upgrade (#2261 T3, T4).
+"""Existing ``agent_posts`` and release tables gain their new columns on upgrade (#2261 T3, T4).
 
 ``init_database`` reruns the column pass only when the stored migration
 fingerprint differs from this build's, so ``app/db/agent_posts.py`` must be
@@ -8,6 +8,8 @@ already carries the previous build's value. Exercised through the real
 """
 
 from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
 
 from app.db import agent_posts, database
 from tests.db.migration_helpers import column_names
@@ -30,6 +32,13 @@ def _previous_build_table(conn) -> None:
         "INSERT INTO agent_posts (id,agent_id,text,status,event_id,session_id) "
         "VALUES ('old-1','agent-1','Delivered before the upgrade','posted','agent-post:old-1','chat-1')"
     )
+    conn.execute("DROP TABLE agent_post_releases")
+    conn.execute("""CREATE TABLE agent_post_releases (
+        id TEXT PRIMARY KEY, agent_id TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP, announced_at TIMESTAMPTZ
+    )""")
+    conn.execute("INSERT INTO agent_post_releases (id,agent_id,announced_at) "
+                 "VALUES ('release-1','agent-1',CURRENT_TIMESTAMP)")
     conn.execute("UPDATE system_settings SET value='from-the-previous-build' WHERE key=?",
                  (database.MIGRATIONS_FINGERPRINT_KEY,))
     conn.commit()
@@ -40,10 +49,14 @@ def test_an_existing_table_gains_the_columns_and_keeps_its_posts(mock_db) -> Non
     database.init_database()
     _previous_build_table(conn)
     assert not NEW_COLUMNS & column_names(conn, "agent_posts")
+    assert "alerted" not in column_names(conn, "agent_post_releases")
 
     database.init_database()
 
     assert NEW_COLUMNS <= column_names(conn, "agent_posts")
+    assert "alerted" in column_names(conn, "agent_post_releases")
+    # A release announced before the column existed still counts as this morning's alert.
+    assert agent_posts.announced_since("agent-1", datetime.now(timezone.utc) - timedelta(hours=1))
     old = agent_posts.get("old-1")
     assert (old["text"], old["status"], old["revision"], old["done"]) == (
         "Delivered before the upgrade", "posted", 0, False)
