@@ -595,6 +595,23 @@ async def test_a_reply_to_an_encoded_subject_shows_and_sends_it_decoded(agent: d
         await _prepare(agent, "mail.reply", {"message_id": "m2", "body": "x"}, key="m2")
 
 
+async def test_adjacent_encoded_words_join_and_an_edge_line_break_is_refused_not_trimmed(
+    agent: dict[str, Any], gmail: Any,
+) -> None:
+    # RFC 2047: the space between two encoded words is not part of the text.
+    _conn, service = gmail
+    service.store["m1"] = inbox_message("m1", subject="=?UTF-8?Q?Caf=C3=A9?= =?US-ASCII?Q?teria?=")
+    action = await _prepare(agent, "mail.reply", {"message_id": "m1", "body": "Table for two."})
+    assert action["payload"]["subject"] == "Re: Caféteria"
+    assert action["card"]["in_reply_to"]["subject"] == "Caféteria"
+    # A line break at the very end of the decoded subject or sender is refused, not stripped away.
+    service.store["m2"] = inbox_message("m2", subject="=?UTF-8?Q?Hello=0A?=")
+    service.store["m3"] = inbox_message("m3", sender="=?UTF-8?Q?Dana=0A?= <dana@example.com>")
+    for mid in ("m2", "m3"):
+        with pytest.raises(ValueError, match="malformed header"):
+            await _prepare(agent, "mail.reply", {"message_id": mid, "body": "x"}, key=mid)
+
+
 @pytest.mark.parametrize("change", ["thread", "message_id"])
 async def test_a_reply_whose_original_changed_after_approval_is_refused(
     agent: dict[str, Any], gmail: Any, change: str,

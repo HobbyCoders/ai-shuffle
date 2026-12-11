@@ -27,8 +27,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from email.errors import HeaderParseError
-from email.header import decode_header, make_header
+from email import policy
 from email.headerregistry import Address
 from email.utils import getaddresses, parseaddr
 from typing import Any, Literal
@@ -262,11 +261,19 @@ def _addresses(value: Any, what: str) -> list[str]:
 
 
 def _decoded(value: Any) -> str:
-    """A header Gmail returned, as a mail client shows it (RFC 2047 words decoded)."""
+    """A header Gmail returned, as a mail client shows it (RFC 2047 words decoded).
+
+    The standard parser joins adjacent encoded words as RFC 2047 says (the
+    legacy decoder puts a space between them). The full decoded value, line
+    breaks included, is refused here before anything strips or cuts it.
+    """
     try:
-        return str(make_header(decode_header(str(value or ""))))
-    except (HeaderParseError, LookupError, UnicodeError, ValueError):
-        raise ValueError("The original message has a malformed header, so it can't be answered here.") from None
+        decoded = str(policy.default.header_factory("X-Original", str(value or "")))
+    except Exception:  # noqa: BLE001 - any parser failure is a malformed header
+        decoded = "\n"
+    if _CONTROL.search(decoded):
+        raise ValueError("The original message has a malformed header, so it can't be answered here.")
+    return decoded
 
 
 def _subject(value: Any) -> str:
