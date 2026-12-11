@@ -352,6 +352,35 @@ async def test_an_unclear_error_is_never_resent_even_when_sent_looks_empty(
     assert _row(action)["status"] == "unsure" and service.sent == []
 
 
+async def test_a_packaged_connector_dying_mid_call_is_never_sent_or_trashed_again(
+    agent: dict[str, Any], gmail: Any, monkeypatch: MonkeyPatch,
+) -> None:
+    # A Gmail plugin runs in its own worker: when that worker stops during the
+    # call, the proxy raises (package_proxy: "Connector worker stopped") even
+    # though Gmail may already have taken the request, and Sent may not show it yet.
+    conn, service = gmail
+    monkeypatch.setattr(action_executors, "SEARCH_SETTLE", timedelta(0))
+    service.searchable = False
+    service.store["m1"] = inbox_message("m1")
+    real = conn.execute_action
+
+    async def dies_after_the_call(action_id: str, params: Any, context: Any = None) -> Any:
+        answer = await real(action_id, params, context=context)
+        if action_id.startswith(gmail_actions.APP_PREFIX) and action_id != "app.reply_context":
+            raise RuntimeError("Connector worker stopped")
+        return answer
+
+    monkeypatch.setattr(conn, "execute_action", dies_after_the_call)
+    send = await _prepare(agent, "mail.send", dict(SEND), key="send")
+    trash = await _prepare(agent, "mail.trash", {"message_id": "m1"}, key="trash")
+    for action in (send, trash):
+        await _approve(action)
+    for _ in range(3):
+        await agent_actions.run_once()
+    assert len(service.sent) == 1 and _row(send)["status"] == "unsure"
+    assert service.trashed == ["m1"] and _row(trash)["status"] == "done"  # Its probe reads the label.
+
+
 async def test_a_changed_mailbox_refuses_the_send(agent: dict[str, Any], gmail: Any) -> None:
     conn, service = gmail
     action = await _prepare(agent, "mail.send", dict(SEND))

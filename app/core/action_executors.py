@@ -141,6 +141,18 @@ def _settle(result: dict[str, Any], what: str) -> dict[str, Any]:
     raise MayStillComplete(error or "No clear answer from Gmail")
 
 
+async def _write(instance: Any, helper: str, params: dict[str, Any], action_id: str) -> dict[str, Any]:
+    """An ``app.*`` write helper; a raised error (a packaged connector's worker
+    stopping mid-call, say) may come after Gmail took the request, so it is
+    never a reason to send again."""
+    try:
+        return await _call(instance, helper, params, action_id)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - may have reached Gmail
+        raise MayStillComplete(str(exc) or "No clear answer from Gmail") from exc
+
+
 async def _wait_for(connector_id: str) -> Any | None:
     """The live connector, waiting a little for one that is still starting."""
     from app.core.connectors.base import ConnectorStatus
@@ -401,7 +413,7 @@ class _Mail:
 
     async def execute(self, action: dict[str, Any], token: str) -> dict[str, Any]:
         instance = _runnable(action["payload"])
-        result = await _call(instance, "app.send", self._params(action), action["id"])
+        result = await _write(instance, "app.send", self._params(action), action["id"])
         sent = _settle(result, "sent")
         return {"message_id": sent.get("message_id"), "thread_id": sent.get("thread_id"),
                 "rfc822_message_id": sent.get("rfc822_message_id")}
@@ -486,7 +498,7 @@ class _Trash:
 
     async def execute(self, action: dict[str, Any], token: str) -> dict[str, Any]:
         instance = _runnable(action["payload"])
-        result = await _call(instance, "app.trash", {"message_id": action["payload"]["message_id"]}, action["id"])
+        result = await _write(instance, "app.trash", {"message_id": action["payload"]["message_id"]}, action["id"])
         done = _settle(result, "moved")
         return {"message_id": done.get("message_id"), "trashed": True}
 
