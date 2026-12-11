@@ -151,7 +151,7 @@ class ActionDecision(BaseModel):
     ``request_id`` makes a retry of this request safe.
     """
     model_config = ConfigDict(extra="forbid")
-    decision: Literal["approve", "skip", "done", "dismiss"]
+    decision: Literal["approve", "skip", "done", "dismiss", "resend"]
     expected_hash: str = Field(..., min_length=64, max_length=64, pattern="^[0-9a-f]{64}$")
     edited_payload: dict[str, Any] | None = None
     request_id: str | None = Field(None, min_length=1, max_length=200)
@@ -192,6 +192,10 @@ async def list_agent_actions(
 @_agent_routes.post("/agent/actions/{action_id}/decide")
 async def decide_agent_action(action_id: str, body: ActionDecision) -> Any:
     """Approve, skip, mark done or dismiss one action, exactly as its card showed it.
+
+    An ``unsure`` action (nobody could tell whether it went) takes ``done``
+    (it went), ``dismiss`` (it didn't; the owner handles it) or ``resend``
+    (send it once more; this card button is the only way to cause that).
 
     ``{"action": {...}, "already": bool}``; 409 ``{"detail": {"code",
     "message", "action"}}`` when refused (``needs_card``: the card is out of

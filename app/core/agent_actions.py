@@ -21,7 +21,8 @@ Exactly once:
 4. A row left ``executing`` by a crash or restart is probed: ``sent`` ->
    ``done``; ``absent`` -> ``approved`` (sent once more, at most
    :data:`MAX_ATTEMPTS` in all); ``unknown`` -> ``unsure``, which nothing
-   ever sends again.
+   sends again automatically. The owner settles it: it went (``done``), it
+   didn't (``dismiss``), or, only from the card's button, :data:`RESEND`.
 
 Executors register per ``(kind, provider)`` (:func:`register`). The app picks
 the provider for a kind, never the caller's text: the one registered
@@ -50,8 +51,12 @@ logger = logging.getLogger(__name__)
 NEVER_KINDS = frozenset({"money.pay", "money.refund", "money.move", "account.password"})
 #: The provider stored on a never-kind's row: nobody but the owner.
 OWNER_PROVIDER = "owner"
-DECISIONS = ("approve", "skip", "done", "dismiss")
+#: "Send again" on an ``unsure`` row: only the card's own button (via ``app``).
+RESEND = "resend"
+DECISIONS = ("approve", "skip", "done", "dismiss", RESEND)
 VIAS = ("app", "typed", "chat_app")
+#: How the owner settles an ``unsure`` row: it went, it didn't go, send it again.
+UNSURE_DECISIONS = ("done", "dismiss", RESEND)
 #: Longest one executor call (and, separately, one probe) may take.
 EXECUTE_TIMEOUT_SECONDS = 120
 #: How long a claimed row may stay ``executing`` without a live call in this
@@ -388,6 +393,7 @@ class NotFound(DecideRefused):
 
 _DONE_WORDS = {
     "approve": "approved", "skip": "skipped", "done": "marked done", "dismiss": "dismissed",
+    RESEND: "set to send again",
 }
 _VIA_WORDS = {"app": "from the app", "typed": "in the conversation", "chat_app": "from the chat app",
               "rule": "by a standing rule"}
@@ -407,7 +413,7 @@ def _when(value: Any) -> str:
 
 def already_sentence(row: dict[str, Any]) -> str:
     """"Already approved at 9:41 AM from the app" for a decided row."""
-    if row.get("decision") == "approve" and row["status"] == store.DONE:
+    if row.get("decision") in ("approve", RESEND) and row["status"] == store.DONE:
         verb = "sent"
     else:
         verb = _DONE_WORDS.get(row.get("decision") or "", "decided")
@@ -421,6 +427,8 @@ def _status_refusal(row: dict[str, Any], decision: str) -> DecideRefused | None:
         return NeedsCard("This card was replaced by a newer version; decide the new card.", row)
     if status == store.CANCELLED:
         return DecideRefused("This action was cancelled when the agent was retired.", row)
+    if decision == RESEND:
+        return DecideRefused("Only an action that may not have gone can be sent again.", row)
     if decision in ("done", "dismiss") and status != store.HANDED:
         return DecideRefused("Only a hand-off can be marked done or dismissed.", row)
     if decision in ("approve", "skip") and status == store.HANDED:
@@ -441,6 +449,10 @@ def _apply(
     even though an edit moved the hash) or no new edit and the row's current
     hash. Anything else would be answered as if it had been applied when it
     was not, so it is refused with when and from where it was decided.
+
+    An ``unsure`` row is settled by :data:`UNSURE_DECISIONS` (see
+    :func:`_settle_unsure`); ``approve`` or ``skip`` on it is answered as on
+    any decided row, so a stale card's approval can never send it again.
     """
     from app.db.base import get_db
 
@@ -448,11 +460,13 @@ def _apply(
         row = store.lock(action_id, conn)
         if row is None:
             raise NotFound("That action does not exist.")
+        if request_id and row.get("decided_request_id") == request_id and row.get("decision") == decision:
+            return row, True  # A retried forwarded call: answered as the first time.
+        if row["status"] == store.UNSURE and decision in UNSURE_DECISIONS:
+            # No edit can reach here: decide() takes one only with "approve".
+            return _settle_unsure(conn, row, decision, via, expected_hash, by, request_id), False
         if row.get("decision"):
-            if row["decision"] == decision and (
-                (request_id and row.get("decided_request_id") == request_id)
-                or (not has_edit and row["payload_hash"] == expected_hash)
-            ):
+            if row["decision"] == decision and not has_edit and row["payload_hash"] == expected_hash:
                 return row, True
             raise AlreadyDecided(already_sentence(row), row)
         refused = _status_refusal(row, decision)
@@ -469,6 +483,38 @@ def _apply(
         store.record_decision(conn, action_id, status=status, decision=decision, via=via, by=by,
                               request_id=request_id, **extra)
         return store.lock(action_id, conn), False
+
+
+#: ``decision`` on an ``unsure`` row -> (status, result, error).
+_UNSURE_OUTCOMES: dict[str, tuple[str, dict[str, Any] | None, str | None]] = {
+    "done": (store.DONE, {"owner": "confirmed_sent"}, None),
+    "dismiss": (store.SKIPPED, {"owner": "did_not_go"},
+                "You said it didn't go; you're handling it, and nothing more will be sent."),
+    RESEND: (store.APPROVED, None, None),
+}
+
+
+def _settle_unsure(
+    conn: Any, row: dict[str, Any], decision: str, via: str, expected_hash: str, by: str | None,
+    request_id: str | None,
+) -> dict[str, Any]:
+    """The owner settles a send nobody could confirm, in the caller's locked transaction.
+
+    ``done``: they checked and it went. ``dismiss``: it didn't go and they'll
+    handle it (``skipped``, not counted as waiting). :data:`RESEND`: send the
+    stored text once more through the normal claim, only from the card's
+    button (via ``app``): a typed sentence or a chat-app code can settle it
+    but never cause a send.
+    """
+    if decision == RESEND and via != "app":
+        raise DecideRefused("Only the Send again button on the card can send this again. "
+                            "Here you can say it went or it didn't go.", row)
+    if row["payload_hash"] != expected_hash:
+        raise NeedsCard("This action changed since that card was shown; look at it again.", row)
+    status, result, error = _UNSURE_OUTCOMES[decision]
+    store.settle_unsure(conn, row["id"], status=status, decision=decision, via=via, by=by,
+                        request_id=request_id, result=result, error=error)
+    return store.lock(row["id"], conn)
 
 
 async def _edited(row: dict[str, Any], edited_payload: Any) -> dict[str, Any]:
@@ -507,8 +553,9 @@ async def decide(
     one raises :class:`AlreadyDecided` saying when and from where it was
     decided. ``request_id`` makes a forwarded call safe to retry: a retry
     with the same id answers as the first call did. ``done`` and ``dismiss``
-    apply only to ``handed`` rows; ``edited_payload`` only with ``approve``
-    (the original is kept in ``original_payload``).
+    apply to ``handed`` and ``unsure`` rows; :data:`RESEND` only to an
+    ``unsure`` row and only via ``app``; ``edited_payload`` only with
+    ``approve`` (the original is kept in ``original_payload``).
     """
     if decision not in DECISIONS:
         raise DecideRefused("Unknown decision")

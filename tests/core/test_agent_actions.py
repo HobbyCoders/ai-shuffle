@@ -505,6 +505,113 @@ async def test_a_call_that_times_out_is_never_sent_again(
     assert store.get(other["id"])["status"] == "done"  # A probe that finds it is still believed.
 
 
+async def _unsure(agent: dict[str, Any], mail: FakeMail) -> dict[str, Any]:
+    """An action whose interrupted send nobody could confirm."""
+    action = await _claimed_by_a_dead_process(agent)
+    mail.probe_answer = "unknown"
+    await agent_actions.run_once()
+    assert store.get(action["id"])["status"] == "unsure" and mail.sent == []
+    mail.probes = 0
+    return action
+
+
+@pytest.mark.parametrize(("decision", "via", "status", "result"), [
+    ("done", "app", "done", {"owner": "confirmed_sent"}),
+    ("done", "typed", "done", {"owner": "confirmed_sent"}),
+    ("dismiss", "chat_app", "skipped", {"owner": "did_not_go"}),
+])
+async def test_the_owner_says_whether_an_unsure_action_went(
+    agent: dict[str, Any], mail: FakeMail, decision: str, via: str, status: str, result: dict[str, str],
+) -> None:
+    action = await _unsure(agent, mail)
+    assert owner_agent.waiting_count(agent) == 1
+    with pytest.raises(agent_actions.NeedsCard):
+        await agent_actions.decide(action["id"], decision, via=via, expected_hash="0" * 64)
+    settled = await agent_actions.decide(action["id"], decision, via=via, expected_hash=action["payload_hash"])
+    assert (settled["status"], settled["result"], settled["already"]) == (status, result, False)
+    assert settled["decision"] == decision and settled["decided_via"] == via
+    assert owner_agent.waiting_count(agent) == 0 and _published_count() == 0
+    again = await agent_actions.decide(action["id"], decision, via=via, expected_hash=action["payload_hash"])
+    assert again["already"] is True
+    with pytest.raises(agent_actions.AlreadyDecided):  # Settled: it can't be turned into a send.
+        await agent_actions.decide(action["id"], agent_actions.RESEND, via="app",
+                                   expected_hash=action["payload_hash"])
+    for _ in range(2):
+        await agent_actions.run_once()
+    assert mail.sent == [] and mail.probes == 0
+
+
+async def test_send_again_only_from_the_cards_button_and_only_once(agent: dict[str, Any], mail: FakeMail) -> None:
+    action = await _unsure(agent, mail)
+    digest = action["payload_hash"]
+    for via in ("typed", "chat_app"):  # A sentence or a chat-app code never causes a send.
+        with pytest.raises(agent_actions.DecideRefused, match="Send again button"):
+            await agent_actions.decide(action["id"], agent_actions.RESEND, via=via, expected_hash=digest)
+    with pytest.raises(agent_actions.NeedsCard):
+        await agent_actions.decide(action["id"], agent_actions.RESEND, via="app", expected_hash="0" * 64)
+    stale = await _approve(action)  # A card still showing the first approval.
+    assert stale["already"] is True and stale["status"] == "unsure"
+    with pytest.raises(agent_actions.AlreadyDecided):
+        await agent_actions.decide(action["id"], "skip", via="app", expected_hash=digest)
+    await agent_actions.run_once()
+    assert mail.sent == []
+
+    resent = await agent_actions.decide(action["id"], agent_actions.RESEND, via="app", expected_hash=digest,
+                                        request_id="card-9")
+    assert (resent["status"], resent["already"]) == ("approved", False)
+    assert owner_agent.waiting_count(agent) == 0 and _published_count() == 0
+    retry = await agent_actions.decide(action["id"], agent_actions.RESEND, via="app", expected_hash=digest,
+                                       request_id="card-9")
+    assert retry["already"] is True
+    await agent_actions.run_once()
+    row = store.get(action["id"])
+    assert row["status"] == "done" and len(mail.sent) == 1 and mail.sent[0][1] == MAIL
+    again = await agent_actions.decide(action["id"], agent_actions.RESEND, via="app", expected_hash=digest)
+    assert again["already"] is True
+    with pytest.raises(agent_actions.AlreadyDecided, match="Already sent at"):
+        await agent_actions.decide(action["id"], "dismiss", via="app", expected_hash=digest)
+    await agent_actions.run_once()
+    assert len(mail.sent) == 1
+
+
+async def test_a_resend_that_times_out_is_unsure_again_and_never_sent_by_itself(
+    agent: dict[str, Any], mail: FakeMail, monkeypatch: MonkeyPatch,
+) -> None:
+    import asyncio
+
+    action = await _unsure(agent, mail)
+
+    async def hang(row: dict[str, Any], token: str) -> dict[str, Any]:
+        mail.sent.append((row["id"], row["payload"], token))
+        await asyncio.sleep(5)
+        return {}
+
+    monkeypatch.setattr(mail, "execute", hang)
+    monkeypatch.setattr(agent_actions, "EXECUTE_TIMEOUT_SECONDS", 0.05)
+    mail.probe_answer = "absent"
+    await agent_actions.decide(action["id"], agent_actions.RESEND, via="app",
+                               expected_hash=action["payload_hash"], request_id="card-1")
+    for _ in range(3):
+        await agent_actions.run_once()
+    assert store.get(action["id"])["status"] == "unsure" and len(mail.sent) == 1
+    assert owner_agent.waiting_count(agent) == 1
+    retry = await agent_actions.decide(action["id"], agent_actions.RESEND, via="app",
+                                       expected_hash=action["payload_hash"], request_id="card-1")
+    assert retry["already"] is True  # The same tap, retried, is not a second "send again".
+    await agent_actions.run_once()
+    assert len(mail.sent) == 1
+
+
+async def test_send_again_is_only_for_an_unsure_action(agent: dict[str, Any], mail: FakeMail) -> None:
+    waiting = await _prepare(agent)
+    handed = await _prepare(agent, key="refund", kind="money.refund", payload={"order": "A-1"})
+    for action in (waiting, handed):
+        with pytest.raises(agent_actions.DecideRefused, match="may not have gone"):
+            await agent_actions.decide(action["id"], agent_actions.RESEND, via="app",
+                                       expected_hash=action["payload_hash"])
+    assert await agent_actions.run_once() == 0 and mail.sent == []
+
+
 async def test_not_running_here_leaves_it_approved_and_a_refusal_fails_it(
     agent: dict[str, Any], mail: FakeMail,
 ) -> None:

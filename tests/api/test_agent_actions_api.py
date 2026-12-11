@@ -91,6 +91,28 @@ async def test_an_edit_over_the_size_limit_is_refused_not_a_server_error(
     assert store.get(action["id"])["status"] == "waiting"
 
 
+async def test_the_unsure_card_settles_or_sends_again(client: TestClient, mail: FakeMail) -> None:
+    from app.db.base import get_db
+
+    first = await _prepared(client)
+    second = await _prepared(client, key="turn-2:tool-1")
+    with get_db() as conn:
+        conn.cursor().execute(
+            "UPDATE agent_actions SET status='unsure',decision='approve',decided_via='app',decided_at=NOW() "
+            "WHERE id IN (%s,%s)", (first["id"], second["id"]))
+    went = client.post(f"{URL}/{first['id']}/decide",
+                       json={"decision": "done", "expected_hash": first["payload_hash"]})
+    assert went.status_code == 200 and went.json()["action"]["status"] == "done"
+    again = client.post(f"{URL}/{second['id']}/decide",
+                        json={"decision": "resend", "expected_hash": second["payload_hash"], "request_id": "c-1"})
+    assert again.status_code == 200 and again.json()["action"]["status"] == "approved"
+    assert client.get(URL, params={"state": "needs_owner"}).json()["actions"] == []
+    waiting = await _prepared(client, key="turn-3:tool-1")
+    refused = client.post(f"{URL}/{waiting['id']}/decide",
+                          json={"decision": "resend", "expected_hash": waiting["payload_hash"]})
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "refused"
+
+
 async def test_owner_only_and_same_origin(client: TestClient, mail: FakeMail) -> None:
     action = await _prepared(client)
     database.create_api_user("connector-user", "Telegram connector", auth.hash_api_key("connector-key"))
