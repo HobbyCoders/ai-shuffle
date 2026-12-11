@@ -520,11 +520,7 @@ def watch_turn_in_conversation(session_id: str | None, proactive: Any, owner_lan
 
 def widen_access(access: Any, config: Any, *, agent_conversation: bool, proactive: Any = None,
                  names: tuple[str, ...] = TOOL_NAMES) -> Any:
-<<<<<<< HEAD
     """``access`` plus ``AgentSettings`` (or ``names``) in the agent's own conversation.
-=======
-    """``access`` plus ``AgentSettings`` in the agent's own conversation.
->>>>>>> a37a02969
 
     The chat lane's ceiling lists the owner's tools by name; these tools exist
     only in one conversation, so they are added here, after the ceiling, and
@@ -535,17 +531,10 @@ def widen_access(access: Any, config: Any, *, agent_conversation: bool, proactiv
     CONVERSATION_NAMES`` for ``PrepareAction`` and ``DecideAction``).
 
     A turn a watch started (``proactive``: a live alert carrying untrusted
-<<<<<<< HEAD
     event data, or a work run) never gets them, on any lane and whatever its
     grant names: they are denied outright, so only a message the owner typed
     can change the settings or decide an action. Callers pass
     ``agent_conversation`` for such a turn whatever its lane.
-=======
-    event data, or a work run) never gets it, on any lane and whatever its
-    grant names: it is denied outright, so only a message the owner typed can
-    change the settings. Callers pass ``agent_conversation`` for such a turn
-    whatever its lane. ``names``: the tool to widen (``AgentTask`` passes its own).
->>>>>>> a37a02969
     """
     from app.core.tool_access import ToolAccess, resolve_tool_access, tool_permitted
 
