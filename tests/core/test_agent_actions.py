@@ -254,6 +254,67 @@ async def test_decide_checks_the_hash_and_is_idempotent(agent: dict[str, Any], m
     assert await agent_actions.run_once() == 0 and len(mail.sent) == 1
 
 
+@pytest.fixture
+def host_in_tokyo() -> Iterator[None]:
+    """The worker's own clock zone differs from the owner's (a container, a server abroad)."""
+    import os
+    import time
+
+    before = os.environ.get("TZ")
+    os.environ["TZ"] = "Asia/Tokyo"
+    time.tzset()
+    try:
+        yield
+    finally:
+        if before is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = before
+        time.tzset()
+
+
+UTC_1733 = datetime(2026, 12, 11, 17, 33, tzinfo=timezone.utc)
+LATER_THAT_DAY = datetime(2026, 12, 11, 22, 0, tzinfo=timezone.utc)
+
+
+async def test_a_decision_time_reads_in_the_owners_zone_not_the_hosts(
+    agent: dict[str, Any], mail: FakeMail, host_in_tokyo: None,
+) -> None:
+    from zoneinfo import ZoneInfo
+
+    from app.db.settings import set_user_preference
+
+    set_user_preference("admin", "owner", "timezone", "America/New_York")
+    assert agent_actions._when(UTC_1733, LATER_THAT_DAY) == "12:33 PM"
+    assert agent_actions._when(UTC_1733.replace(tzinfo=None), LATER_THAT_DAY) == "12:33 PM"  # Stored UTC.
+    # 3 AM UTC on the 11th is 10 PM on the 10th for the owner: another day, so it carries its date.
+    assert agent_actions._when(datetime(2026, 12, 11, 3, 0, tzinfo=timezone.utc), LATER_THAT_DAY) \
+        == "Thu 10 Dec, 10:00 PM"
+    # The sentence a chat-app or typed repeat gets, end to end.
+    action = await _prepare(agent)
+    await _approve(action)
+    with pytest.raises(agent_actions.AlreadyDecided) as refused:
+        await agent_actions.decide(action["id"], "skip", via="chat_app", expected_hash=action["payload_hash"])
+    stored = store.get(action["id"])["decided_at"]
+    stored = datetime.fromisoformat(stored) if isinstance(stored, str) else stored
+    stored = stored if stored.tzinfo else stored.replace(tzinfo=timezone.utc)
+    decided = stored.astimezone(ZoneInfo("America/New_York"))
+    assert str(refused.value) == f"Already approved at {decided.strftime('%I:%M %p').lstrip('0')} from the app."
+
+
+@pytest.mark.parametrize("preference", [None, "local"])
+async def test_without_a_known_zone_the_time_says_utc(
+    agent: dict[str, Any], host_in_tokyo: None, preference: str | None,
+) -> None:
+    from app.db.settings import set_user_preference
+
+    if preference:  # "Follow the browser": a zone the worker cannot know.
+        set_user_preference("admin", "owner", "timezone", preference)
+    assert agent_actions._when(UTC_1733, LATER_THAT_DAY) == "5:33 PM UTC"
+    assert agent_actions._when(datetime(2026, 12, 10, 17, 33, tzinfo=timezone.utc), LATER_THAT_DAY) \
+        == "Thu 10 Dec, 5:33 PM UTC"
+
+
 async def test_skip_is_final_and_nothing_runs(agent: dict[str, Any], mail: FakeMail) -> None:
     action = await _prepare(agent)
     skipped = await agent_actions.decide(action["id"], "skip", via="typed", expected_hash=action["payload_hash"])

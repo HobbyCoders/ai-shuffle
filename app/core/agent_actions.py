@@ -399,15 +399,29 @@ _VIA_WORDS = {"app": "from the app", "typed": "in the conversation", "chat_app":
               "rule": "by a standing rule"}
 
 
-def _when(value: Any) -> str:
+def _when(value: Any, now: datetime | None = None) -> str:
+    """A decision time as the owner reads it, never in the host's zone.
+
+    In the owner's zone (the one the morning brief and quiet hours use).
+    Without one that zone is UTC, so the time says "UTC": a bare hour would
+    read as the owner's own clock and be wrong. Another day than today (in
+    that zone) carries its date.
+    """
     from app.core.spending_limits import owner_timezone
 
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            return "earlier"
     if not isinstance(value, datetime):
         return "earlier"
-    tz, _name = owner_timezone()
+    if value.tzinfo is None:  # Stored in UTC; never read as the host's local time.
+        value = value.replace(tzinfo=timezone.utc)
+    tz, name = owner_timezone()
     local = value.astimezone(tz)
-    today = datetime.now(timezone.utc).astimezone(tz).date()
-    clock = local.strftime("%I:%M %p").lstrip("0")
+    today = (now or datetime.now(timezone.utc)).astimezone(tz).date()
+    clock = local.strftime("%I:%M %p").lstrip("0") + (" UTC" if name == "UTC" else "")
     return clock if local.date() == today else f"{local:%a} {local.day} {local:%b}, {clock}"
 
 
