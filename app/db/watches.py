@@ -252,7 +252,7 @@ NEXT_AT_MIN = timedelta(minutes=15)
 NEXT_AT_MAX = timedelta(days=7)
 
 
-def set_next_at(watch_id: str, at: Any) -> datetime | None:
+def set_next_at(watch_id: str, at: Any, *, conn: Any = None) -> datetime | None:
     """Move schedule watch ``watch_id``'s next run to ``at``; the time stored, or None.
 
     ``at`` is clamped to between :data:`NEXT_AT_MIN` and :data:`NEXT_AT_MAX`
@@ -262,10 +262,13 @@ def set_next_at(watch_id: str, at: Any) -> datetime | None:
     that committed first is built on, never overwritten with an older cursor.
     A paused watch takes it (a resume sets the time before it reactivates);
     a stopped, moving or missing watch, or one that is not a schedule, does not.
+    ``conn``: the caller's transaction, neither committed nor rolled back here.
     """
+    from contextlib import nullcontext
+
     from app.core.watch_values import at as moment_of
 
-    with get_db() as conn:
+    with nullcontext(conn) if conn is not None else get_db() as conn:
         c = conn.cursor()
         c.execute("SELECT * FROM watches WHERE id=%s FOR UPDATE", (watch_id,))
         watch = parse(c.fetchone())
