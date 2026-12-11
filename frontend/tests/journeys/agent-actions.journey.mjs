@@ -6,11 +6,15 @@
 // handed to the owner with Done and Dismiss. A strip above the composer, in
 // the agent's conversation only, counts what waits and jumps to the oldest
 // card with a ring. An unsure send opens with It went, It didn't go and Send
-// again, which goes on the same card. Guards: a card drawn twice, an approval
-// that does not send the hash the card showed, an edit that changes anything
-// but the body, a link or image in the body rendered, a decided card that
-// still offers buttons, the strip's count not following, Send again drawing a
-// second card, a card or button running outside the chat at phone widths.
+// again, which goes on the same card. A coding session's long prompt starts
+// folded and opens whole. Guards: a card drawn twice, a decision that does not
+// send the hash of what the card draws (an edited send that ended unsure
+// included), an edit that changes anything but the body, a link or image in
+// the body rendered, a decided card that still offers buttons, the strip's
+// count not following or its edges off the composer's, the jump not ringing
+// or focusing the card, Send again drawing a second card, a card or button
+// running outside the chat at 412 and 360 px (a 200-character unbroken string
+// in a body and a hand-off).
 //
 // The agent is simulated in the page (lib/owner-agent.mjs), its actions API
 // included: decisions are answered the way the server answers them (the
@@ -25,8 +29,11 @@ import { frames, markTime } from './lib/timeline.mjs';
 
 const DELIVERED = 'the cards arrive';
 const DONE = 'all decided';
-const HOSTILE = 'Thanks Dana, Friday works.\n\n![pixel](https://tracker.example/p.gif) [details](https://tracker.example/?d=secret) <img src=x onerror="alert(1)">';
+// 200 characters with no space: a card must wrap it, never run off the phone.
+const UNBROKEN = `https://files.example/${'x'.repeat(178)}`;
+const HOSTILE = `Thanks Dana, Friday works.\n\n![pixel](https://tracker.example/p.gif) [details](https://tracker.example/?d=secret) <img src=x onerror="alert(1)">\n\n${UNBROKEN}`;
 const EDITED = 'Hi Kim,\n\nThursday at 3 works better for me. See you then.';
+const PROMPT = Array.from({ length: 40 }, (_, i) => `Step ${i + 1}: open the module, run its tests and write down what changed.`).join('\n');
 
 const hash = (c) => c.repeat(64);
 const ago = (hours) => new Date(Date.now() - hours * 3_600_000).toISOString();
@@ -61,19 +68,37 @@ const DECIDE_ACTIONS = [
 	}),
 	action('act-refund', {
 		kind: 'money.refund', summary: 'Refund the duplicate order', status: 'handed', hours: 1, letter: 'd', rule: 'never',
-		card: { type: 'handoff', fields: { order: 'A-1042', amount: '$18.00' } }, payload: { order: 'A-1042', amount: '$18.00' }
+		// A long unbroken key and value: the label column is capped, both wrap.
+		card: { type: 'handoff', fields: { order: 'A-1042', amount: '$18.00', duplicate_order_confirmation_reference_number: UNBROKEN } },
+		payload: { order: 'A-1042', amount: '$18.00' }
 	})
 ];
 
+// Lee's was edited before it was approved: the post still carries the
+// proposal's hash ('f'), the stored row the edit's ('g'). Settling it must
+// send the hash of the edited version the card draws.
+const LEE_EDITED = 'Hi Lee,\n\nHere is the agenda, with the room added.';
 const UNSURE_ACTIONS = [
-	email('act-sam', { summary: 'Send Sam the invoice', kind: 'mail.send', to: 'sam@example.com', subject: 'Invoice 42', body: 'Hi Sam,\n\nThe invoice is attached.', status: 'unsure', hours: 2, letter: 'e' }),
+	email('act-sam', { summary: 'Send Sam the invoice', kind: 'mail.send', to: 'sam@example.com', subject: 'Invoice 42', body: `Hi Sam,\n\nThe invoice is attached.\n\n${UNBROKEN}`, status: 'unsure', hours: 2, letter: 'e' }),
 	email('act-lee', { summary: 'Send Lee the agenda', kind: 'mail.send', to: 'lee@example.com', subject: 'Agenda', body: 'Hi Lee,\n\nHere is the agenda.', status: 'unsure', hours: 1, letter: 'f' })
-].map((a) => ({ ...a, decision: 'approve', decided_via: 'app', decided_at: a.created_at, attempts: 1 }));
+].map((a) => ({ ...a, decision: 'approve', decided_via: 'app', decided_at: a.created_at, attempts: 1 }))
+	.map((a) => a.id !== 'act-lee' ? a : {
+		...a, entry_hash: a.payload_hash, payload_hash: hash('g'), edited: true, original_payload: a.payload,
+		payload: { ...a.payload, body: LEE_EDITED }, card: { ...a.card, body: LEE_EDITED }, proposed_card: a.card
+	});
 
-/** One post per action, as the agent posts them. */
+const SESSION_ACTIONS = [
+	action('act-run', {
+		kind: 'session.start', summary: 'Start a session to fix the flaky checkout test', status: 'waiting', hours: 1, letter: 'h',
+		card: { type: 'session.start', project: { id: 'p1', name: 'Shop site' }, prompt: PROMPT, model: 'model-x', model_label: 'Model X' },
+		payload: { project_id: 'p1', prompt: PROMPT, model: 'model-x' }
+	})
+];
+
+/** One post per action, as the agent posts them (with what was proposed, before any edit). */
 async function deliver(page, conversation, actions) {
 	for (const [i, a] of actions.entries()) {
-		const entry = { action_id: a.id, code: a.code, kind: a.kind, summary: a.summary, card: a.card, payload_hash: a.payload_hash };
+		const entry = { action_id: a.id, code: a.code, kind: a.kind, summary: a.summary, card: a.proposed_card ?? a.card, payload_hash: a.entry_hash ?? a.payload_hash };
 		const reached = await deliverAgentPost(page, conversation, { post_id: a.post_id, text: a.summary, proposed_actions: [entry] }, { seq: 1_000_000 + i });
 		expect(reached > 0, 'the conversation had an open feed to deliver into');
 	}
@@ -119,11 +144,23 @@ async function checkLayout(page, where) {
 	expect(report.scroll <= report.width, `${where}: the page does not scroll sideways (${report.scroll} > ${report.width})`);
 }
 
+/** Two animation frames: a resize has been laid out and painted. */
+const painted = (page) => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
 /** The phone variant runs at the 412 px the phone card is designed for. */
 async function phoneWidth(page, variant, width = 412) {
 	if (variant.viewport !== 'phone') return;
 	await page.setViewportSize({ width, height: page.viewportSize().height });
-	await page.waitForTimeout(300);
+	await page.waitForFunction((w) => document.documentElement.clientWidth === w, width, { timeout: 5_000 });
+	await painted(page);
+}
+
+/** On the phone, also at 360 px (the narrowest phone it is checked at), then back. */
+async function checkNarrowest(page, variant, where) {
+	if (variant.viewport !== 'phone') return;
+	await phoneWidth(page, variant, 360);
+	await checkLayout(page, `360px ${where}`);
+	await phoneWidth(page, variant, 412);
 }
 
 async function openConversation(ctx, actions) {
@@ -150,6 +187,15 @@ await runJourney({
 				const strip = page.getByTestId('waiting-strip');
 				await page.waitForFunction(() => document.querySelector('[data-testid="waiting-strip"]')?.getAttribute('data-waiting-count') === '4', null, { timeout: 10_000 });
 				await checkLayout(page, `${variant.viewport} waiting`);
+				await checkNarrowest(page, variant, 'waiting');
+				// The strip sits in the composer's column, edge to edge with it.
+				const edges = await page.evaluate(() => {
+					const strip = document.querySelector('[data-testid="waiting-strip"]').getBoundingClientRect();
+					const composer = document.querySelector('.chat-input-container').getBoundingClientRect();
+					return { strip: [strip.left, strip.right], composer: [composer.left, composer.right] };
+				});
+				expect(Math.abs(edges.strip[0] - edges.composer[0]) <= 1 && Math.abs(edges.strip[1] - edges.composer[1]) <= 1,
+					`the strip lines up with the composer, got ${JSON.stringify(edges)}`);
 
 				// The body is the agent's (maybe copied from mail): plain text only.
 				const body = cardOf(page, 'act-dana').getByTestId('action-body');
@@ -161,11 +207,14 @@ await runJourney({
 				// The strip jumps to the oldest waiting card, with a ring.
 				await cardOf(page, 'act-refund').scrollIntoViewIfNeeded();
 				await strip.getByRole('button', { name: /^Show the oldest waiting card: Reply to Dana/ }).click();
+				// The ring lasts two seconds from the click: checked at once.
+				const landed = await cardOf(page, 'act-dana').evaluate((el) => ({ ring: el.getAnimations().length > 0, focused: document.activeElement === el }));
+				expect(landed.ring, 'the jumped-to card rings');
+				expect(landed.focused, 'focus moves to the jumped-to card');
 				await page.waitForFunction(() => {
 					const r = document.querySelector('[data-agent-action="act-dana"]').getBoundingClientRect();
 					return r.top >= 0 && r.top < innerHeight - 40;
 				}, null, { timeout: 5_000 });
-				expect(await cardOf(page, 'act-dana').evaluate((el) => el.getAnimations().length > 0), 'the jumped-to card rings');
 
 				// Approve sends the hash of what the card showed.
 				await cardOf(page, 'act-dana').getByRole('button', { name: 'Approve and send' }).click();
@@ -235,10 +284,15 @@ await runJourney({
 				expect(((await sam.getByTestId('action-body').textContent()) || '').includes('The invoice is attached.'), 'it shows what went');
 				expect(((await sam.getByTestId('resend-warning').textContent()) || '').includes('second time'), 'Send again warns it can send twice');
 				await checkLayout(page, `${variant.viewport} unsure`);
+				await checkNarrowest(page, variant, 'unsure');
 
-				await cardOf(page, 'act-lee').getByRole('button', { name: 'It went' }).click();
+				// Edited, then unsure: it draws the edit, and settles with the edit's hash.
+				const lee = cardOf(page, 'act-lee');
+				expect(((await lee.getByTestId('action-body').textContent()) || '') === LEE_EDITED, 'the edited unsure card shows the body that went');
+				await lee.getByRole('button', { name: 'It went' }).click();
 				await page.waitForFunction(() => document.querySelector('[data-agent-action="act-lee"]')?.getAttribute('data-action-status') === 'done', null, { timeout: 10_000 });
-				expect((await lastDecision(page)).decision === 'done', 'It went settles it as done');
+				const went = await lastDecision(page);
+				expect(went.decision === 'done' && went.expected_hash === hash('g'), `It went settles it with the drawn hash, got ${JSON.stringify(went)}`);
 
 				await sam.getByRole('button', { name: 'Send again' }).click();
 				await page.waitForFunction(() => document.querySelector('[data-agent-action="act-sam"]')?.getAttribute('data-action-status') === 'approved', null, { timeout: 10_000 });
@@ -248,6 +302,37 @@ await runJourney({
 				expect((await sam.getByRole('button', { name: 'Send again' }).count()) === 0, 'Send again is gone once pressed');
 				expect((await page.locator('[data-agent-action="act-sam"]').count()) === 1, 'no second card');
 				await checkLayout(page, `${variant.viewport} settled`);
+			}
+		},
+		{
+			// A coding session to start: project, model and the whole prompt,
+			// folded when long and opened whole, with nothing to edit.
+			name: 'start-session',
+			setup: (ctx) => openConversation(ctx, SESSION_ACTIONS),
+			async act({ page, variant, conversation }) {
+				await phoneWidth(page, variant);
+				await deliver(page, conversation, SESSION_ACTIONS);
+				const run = cardOf(page, 'act-run');
+				const env = ((await run.locator('.env').first().textContent()) || '').replace(/\s+/g, ' ');
+				expect(env.includes('Shop site') && env.includes('Model X'), `the card names the project and model, got ${JSON.stringify(env)}`);
+				expect((await run.getByRole('button', { name: 'Edit' }).count()) === 0, 'nothing on a session card is editable');
+				const body = run.getByTestId('action-body');
+				const folded = await body.evaluate((el) => ({ folded: el.classList.contains('folded'), clipped: el.scrollHeight > el.clientHeight + 1, text: el.textContent }));
+				expect(folded.folded && folded.clipped, `a long prompt starts folded, got ${JSON.stringify({ ...folded, text: undefined })}`);
+				expect(folded.text === PROMPT, 'folded, never cut: the whole prompt is in the card');
+				const unfold = run.getByTestId('action-unfold');
+				expect(((await unfold.textContent()) || '').includes(`Show the whole prompt (${PROMPT.length.toLocaleString('en-US')} characters)`), 'the button says how long it is');
+				await checkLayout(page, `${variant.viewport} session folded`);
+				await unfold.click();
+				const opened = await body.evaluate((el) => ({ folded: el.classList.contains('folded'), clipped: el.scrollHeight > el.clientHeight + 1 }));
+				expect(!opened.folded && !opened.clipped, `opened, the whole prompt shows, got ${JSON.stringify(opened)}`);
+				expect(((await unfold.textContent()) || '').trim() === 'Show less', 'and it can fold again');
+				await checkLayout(page, `${variant.viewport} session unfolded`);
+				await checkNarrowest(page, variant, 'session unfolded');
+				await run.getByRole('button', { name: 'Approve and start' }).click();
+				const started = await decided(page, 'act-run', 'done');
+				expect(started.startsWith('Started exactly as approved'), `started: got ${JSON.stringify(started)}`);
+				expect((await lastDecision(page)).expected_hash === hash('h'), 'it starts against the hash it showed');
 			}
 		}
 	],
