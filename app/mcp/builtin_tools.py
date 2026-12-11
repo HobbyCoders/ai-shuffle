@@ -3181,6 +3181,11 @@ def create_builtin_tools_server(
         except Exception:
             logger.debug("Connector gateway tool registration skipped", exc_info=True)
 
+    if work_run is None:
+        # Google's Gmail, Calendar and Drive read/draft tools: only in the
+        # owner agent's conversation (app/core/google_workspace/tools.py).
+        from app.core.google_workspace.tools import conversation_tools
+        all_tools = conversation_tools(all_tools, session_id, owner_session)
     if work_run is not None:
         all_tools = _work_run_tools(all_tools, work_run, session_id)
 
@@ -3201,9 +3206,10 @@ def create_builtin_tools_server(
     # session that gains or loses WorkingRecord needs a fresh server.
     # The same holds for the owner agent's conversation and AgentSettings,
     # and for a duty's work run, which has its own surface.
+    from app.core.google_workspace.tools import signature as google_signature
     server["schema_signature"] = "work-run" if work_run is not None else (
         ("working-record" if working_record_tools else "no-working-record")
-        + ("+agent-settings" if agent_settings_tools else ""))
+        + google_signature(all_tools) + ("+agent-settings" if agent_settings_tools else ""))
     return server
 
 
@@ -3228,7 +3234,10 @@ def _work_run_tools(all_tools: list, work_run: dict, session_id: Optional[str]) 
         from app.core.duty_runs import outcome_tools
 
         extra.extend(outcome_tools(session_id))
-    return [t for t in [*all_tools, *extra] if getattr(t, "name", None) in granted]
+    # Google's tools for the granted capabilities; one mail family only.
+    from app.core.google_workspace.tools import work_run_tools as google_tools
+    candidates = google_tools([*all_tools, *extra], granted)
+    return [t for t in candidates if getattr(t, "name", None) in granted]
 
 
 #: The builtins server config's slot for the session's tool filter. On the
@@ -3299,6 +3308,10 @@ def get_builtin_tool_names() -> List[str]:
         "mcp__builtins__GitHubRead",
         "mcp__builtins__DutyOutcome",
     ]
+    # Google's read/draft tools and its status tool (google_workspace.tools):
+    # registered only in the owner agent's conversation and duty runs.
+    from app.core.google_workspace.tools import MODEL_TOOLS, STATUS_TOOL
+    names.extend(f"mcp__builtins__{name}" for name in (*MODEL_TOOLS, STATUS_TOOL))
     # Connector gateway tools share the `builtins` server namespace. Allow-list
     # them unconditionally — per-session REGISTRATION (only for linked
     # sessions, in create_builtin_tools_server) is what gates real availability.

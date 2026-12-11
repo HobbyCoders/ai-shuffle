@@ -53,6 +53,7 @@ from typing import Any, List, Mapping, Optional, Tuple
 from fluid.permissions.edit_guard import edit_stays_in_project
 from fluid.permissions.modes import ACCEPT_EDITS_TOOLS as _FLUID_ACCEPT_EDITS_TOOLS
 
+from app.core.google_workspace.tools import CAPABILITY_TOOLS as _GOOGLE_TOOLS
 from app.core.tool_access import (
     DENY_ALL,
     ToolAccess,
@@ -1085,8 +1086,12 @@ WORK_CAPABILITY_TOOLS: dict[str, Tuple[str, ...]] = {
     "github.read": ("GitHubRead",),
     "sessions.read": ("ListSessions", "SessionView", "SessionSearch"),
     "usage.read": ("GetUsage",),
-    "mail.read": ("gmail_actions", "gmail_invoke"),
-    "mail.draft": ("gmail_actions", "gmail_invoke"),
+    # The old Gmail connector pair and Google's own tools: only one family is
+    # registered for a run (``google_workspace.backend.mail_backend``).
+    "mail.read": ("gmail_actions", "gmail_invoke", *_GOOGLE_TOOLS["mail.read"]),
+    "mail.draft": ("gmail_actions", "gmail_invoke", *_GOOGLE_TOOLS["mail.draft"]),
+    "calendar.read": _GOOGLE_TOOLS["calendar.read"],
+    "drive.read": _GOOGLE_TOOLS["drive.read"],
 }
 WORK_FILE_TOOLS = frozenset(WORK_CAPABILITY_TOOLS["files"])
 
@@ -1112,10 +1117,11 @@ WORK_MAIL_ACTIONS: dict[str, frozenset] = {
     "mail.draft": frozenset({"create_draft"}),
 }
 
-#: A fetched URL can carry mail text out, so a duty that reads or drafts mail
-#: may not also fetch web pages. Refused when the duty is created and again
-#: here, at the permission check.
+#: A fetched URL can carry mail, calendar or Drive text out, so a duty with
+#: any of these capabilities may not also fetch web pages. Refused when the
+#: duty is created and again here, at the permission check.
 WORK_MAIL_EXCLUDES = frozenset({"web.fetch"})
+WORK_DATA_CAPABILITIES = frozenset({"mail.read", "mail.draft", *_GOOGLE_TOOLS})
 
 # Named on the deny list whatever the capabilities, unless one grants it: the
 # read-only ceiling's list, every orchestration tool, Cron and watch tools,
@@ -1293,7 +1299,7 @@ def work_capabilities(capabilities: Any) -> frozenset:
     (``app.core.duty_capabilities.validate``) and again by the ceiling.
 
     Raises ValueError for an unknown capability, a capability list that is not
-    a list of names, or mail together with ``web.fetch``.
+    a list of names, or mail, calendar or Drive together with ``web.fetch``.
     """
     if not isinstance(capabilities, (list, tuple)) or not all(
         isinstance(capability, str) for capability in capabilities
@@ -1306,9 +1312,10 @@ def work_capabilities(capabilities: Any) -> frozenset:
             f" Use {', '.join(WORK_CAPABILITY_TOOLS)}."
         )
     granted = frozenset(capabilities)
-    if granted & set(WORK_MAIL_ACTIONS) and granted & WORK_MAIL_EXCLUDES:
+    if granted & WORK_DATA_CAPABILITIES and granted & WORK_MAIL_EXCLUDES:
         raise ValueError(
-            "A duty that reads or drafts mail cannot also fetch web pages (web.fetch)"
+            "A duty that reads mail, calendar or Drive, or drafts mail, cannot also fetch"
+            " web pages (web.fetch)"
         )
     return granted
 

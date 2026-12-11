@@ -32,6 +32,7 @@ from app.api import events as events_api
 from app.api import artifacts as artifacts_api
 from app.api import network as network_api
 from app.api import plugin_oauth as plugin_oauth_api
+from app.api import google_signin as google_signin_api
 from app.api import terminals as terminals_api
 
 # Import middleware
@@ -818,6 +819,7 @@ app.include_router(git.router)
 app.include_router(git_operations.router)
 # Before plugins.router: its catch-all /{plugin_id:path} would take /oauth/*.
 app.include_router(plugin_oauth_api.router)
+app.include_router(google_signin_api.router)
 app.include_router(plugins.router)
 app.include_router(notes.router)
 app.include_router(hooks.router)

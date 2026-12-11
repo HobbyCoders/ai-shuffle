@@ -842,7 +842,7 @@ def tools(session_id: str) -> list[Any]:
             " 'prov:<providerId>:<modelId>'), provider_id?, capabilities, per_run_cap_usd};"
             " capabilities are "
             + ", ".join(CAPABILITIES)
-            + "; mail.read or mail.draft cannot be combined with web.fetch. A duty stays on"
+            + "; mail.*, calendar.read and drive.read cannot be combined with web.fetch. A duty stays on"
             " this worker. A morning brief is a duty with duty.kind 'brief' (one per agent;"
             " asking again replaces it) and source {kind:'schedule'}: daily_at defaults to the"
             " end of quiet hours, model to the drafting model; only when the owner asks."

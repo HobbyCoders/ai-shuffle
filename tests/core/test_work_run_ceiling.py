@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from app.core import github_read
+from app.core.google_workspace import tools as google_tools
 from app.core.session_modes import (
     WORK_CAPABILITY_TOOLS,
     WORK_OUTCOME_TOOL,
@@ -20,7 +21,10 @@ from app.core.session_modes import (
 )
 
 EVERY_CAPABILITY_BUT_FETCH = [c for c in WORK_CAPABILITY_TOOLS if c != "web.fetch"]
-EVERY_CAPABILITY_BUT_MAIL = [c for c in WORK_CAPABILITY_TOOLS if not c.startswith("mail.")]
+# Mail, calendar and Drive may not be combined with web.fetch.
+EVERY_CAPABILITY_BUT_MAIL = [c for c in WORK_CAPABILITY_TOOLS
+                             if not c.startswith(("mail.", "calendar.", "drive."))]
+GOOGLE = google_tools.CAPABILITY_TOOLS
 
 
 @pytest.fixture
@@ -41,8 +45,12 @@ def test_each_capability_grants_exactly_its_tools(scratch: Path) -> None:
         "github.read": {"GitHubRead"},
         "sessions.read": {"ListSessions", "SessionView", "SessionSearch"},
         "usage.read": {"GetUsage"},
-        "mail.read": {"gmail_actions", "gmail_invoke"},
-        "mail.draft": {"gmail_actions", "gmail_invoke"},
+        # The old connector pair and Google's own tools: a run registers only
+        # one family (google_workspace.tools.select).
+        "mail.read": {"gmail_actions", "gmail_invoke", *GOOGLE["mail.read"]},
+        "mail.draft": {"gmail_actions", "gmail_invoke", *GOOGLE["mail.draft"]},
+        "calendar.read": set(GOOGLE["calendar.read"]),
+        "drive.read": set(GOOGLE["drive.read"]),
     }
     assert set(WORK_CAPABILITY_TOOLS) == set(expected)
     for capability, tools in expected.items():
@@ -69,6 +77,8 @@ def test_each_capability_grants_exactly_its_tools(scratch: Path) -> None:
         (["mail.read", "web.fetch"], "cannot also fetch"),
         (["mail.draft", "web.fetch"], "cannot also fetch"),
         (["mail.read", "mail.draft", "web.fetch", "files"], "cannot also fetch"),
+        (["calendar.read", "web.fetch"], "cannot also fetch"),
+        (["drive.read", "web.fetch"], "cannot also fetch"),
     ],
 )
 def test_capability_lists_it_cannot_vouch_for_are_refused(

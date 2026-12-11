@@ -1,0 +1,135 @@
+"""Which family serves a run's ``mail.read`` / ``mail.draft``: Google's or the old connector's.
+
+:func:`mail_backend` is the one decision. It answers ``google`` only when the
+stored grant carries the mail scopes, this worker can use it, and a probe
+search through Google's servers has returned inbound mail for that same
+grant. Everything else answers ``connector``: the old Gmail connector pair
+keeps serving mail, as in phase 1. Only one family is ever registered for a
+run (``tools.select``).
+
+The probe is a ``search_threads`` for inbound mail (:data:`PROBE_QUERY`).
+Its result lives in memory on this worker: after a restart, or a new grant,
+the first decision is ``connector`` while the probe runs in the background.
+Once Google has read inbound mail for a grant the answer stays ``google``
+until a later probe finds the inbox withheld again.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+GOOGLE, CONNECTOR = "google", "connector"
+PROBE_QUERY = "in:inbox -from:me"
+#: Re-probe a grant this long after the last probe.
+PROBE_TTL = 6 * 3600
+#: After a probe that could not reach Google, wait this long before retrying.
+RETRY_AFTER = 15 * 60
+
+# What the last probe found, for one grant fingerprint.
+_state: dict[str, Any] = {"fingerprint": None, "readable": False, "withheld": 0, "reasons": {},
+                          "checked_at": 0.0, "attempted_at": 0.0}
+_task: Any = None  # asyncio.Task or concurrent.futures.Future of the running probe
+# The app's event loop, remembered whenever this module runs on it, so a
+# decision made in a worker thread (``run_sync``) can still start the probe.
+_loop: asyncio.AbstractEventLoop | None = None
+
+
+def remember_loop() -> None:
+    """Note the running loop (call from async code)."""
+    global _loop
+    try:
+        _loop = asyncio.get_running_loop()
+    except RuntimeError:
+        pass
+
+
+def _mail_ready(state: dict[str, Any]) -> bool:
+    return (bool(state.get("signed_in")) and bool(state.get("usable"))
+            and {"mail.read", "mail.draft"}.issubset(state.get("capabilities") or []))
+
+
+def mail_backend() -> str:
+    """``google`` or ``connector`` for this run's mail. Sync (database read).
+
+    Schedules a background probe when the grant has not been probed (or the
+    probe is stale) and an event loop is running in this thread.
+    """
+    from app.core.google_workspace import grant
+
+    state = grant.status()
+    if not _mail_ready(state):
+        return CONNECTOR
+    fingerprint = grant.fingerprint(state)
+    now = time.time()
+    same = _state["fingerprint"] == fingerprint
+    if not same or now - _state["checked_at"] > PROBE_TTL:
+        _schedule(now)
+    return GOOGLE if same and _state["readable"] else CONNECTOR
+
+
+def last_probe() -> dict[str, Any]:
+    """What the last probe found (no secrets, no mail text)."""
+    return {key: _state[key] for key in ("readable", "withheld", "reasons", "checked_at")}
+
+
+def _schedule(now: float) -> None:
+    global _task, _loop
+    if _task is not None and not _task.done():
+        return
+    if now - _state["attempted_at"] < RETRY_AFTER and _state["checked_at"] < _state["attempted_at"]:
+        return  # the last attempt failed recently
+    try:
+        _loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = _loop
+        if loop is None or loop.is_closed():
+            return  # no loop known yet; the next caller on the loop probes
+        _task = asyncio.run_coroutine_threadsafe(probe(), loop)
+        return
+    _task = _loop.create_task(probe())
+
+
+async def probe() -> dict[str, Any]:
+    """Search inbound mail through Google and record whether it was readable.
+    Also refreshes the live tool check for Gmail. Never raises."""
+    from app.core.google_workspace import GoogleError, GoogleWithheld, grant, mcp_client, tools
+    from app.db.async_database import run_sync
+
+    remember_loop()
+    _state["attempted_at"] = time.time()
+    state = await run_sync(grant.status)
+    if not _mail_ready(state):
+        return last_probe()
+    fingerprint = grant.fingerprint(state)
+    try:
+        dropped = await tools.check_live("gmail")
+        if "search_threads" in dropped:
+            raise GoogleError("bad_response")
+        try:
+            result = await mcp_client.call_tool(
+                "gmail", "search_threads",
+                {"query": PROBE_QUERY, "pageSize": 5, "view": "THREAD_VIEW_IDS_ONLY"}, toolset="self")
+            from app.core.google_workspace import withheld
+
+            count, reasons = withheld(result)
+            readable = bool(result.get("threads"))
+        except GoogleWithheld as exc:
+            count, reasons, readable = exc.count, exc.reasons, False
+    except GoogleError as exc:
+        logger.info("Google mail probe did not complete (%s); mail stays on the connector", exc.reason)
+        return last_probe()
+    _state.update(fingerprint=fingerprint, readable=readable, withheld=count, reasons=reasons,
+                  checked_at=time.time())
+    logger.info("Google mail probe: inbound readable=%s, withheld=%d", readable, count)
+    return last_probe()
+
+
+def reset() -> None:
+    """Forget the probe (sign-in, sign-out, tests)."""
+    global _task
+    _state.update(fingerprint=None, readable=False, withheld=0, reasons={}, checked_at=0.0, attempted_at=0.0)
+    _task = None

@@ -701,6 +701,17 @@ for _connector in ("bluebubbles", "discord", "gmail", "homeassistant", "hue", "i
                    "plaid", "signal", "slack", "spotify", "telegram", "whatsapp"):
     TOOL_LEVELS[f"{_connector}_actions"] = LOW
     TOOL_LEVELS[f"{_connector}_invoke"] = HIGH
+# Google's own Gmail, Calendar and Drive tools (app.core.google_workspace):
+# each reads private data or writes a draft, like ``gmail_invoke``. The status
+# tool returns only who is signed in and which capabilities.
+def _google_levels() -> None:
+    from app.core.google_workspace.tools import MODEL_TOOLS, STATUS_TOOL
+
+    TOOL_LEVELS.update(dict.fromkeys(MODEL_TOOLS, HIGH))
+    TOOL_LEVELS[STATUS_TOOL] = LOW
+
+
+_google_levels()
 
 
 _PREFIXES = ("mcp__fluid_bundled__", "mcp__builtins__", "mcp__attachments__")
