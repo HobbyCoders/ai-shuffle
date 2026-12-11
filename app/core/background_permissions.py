@@ -855,10 +855,11 @@ async def google_fence_asks(name: Any, tool_input: Any, session_id: Optional[str
 
 
 # One call can pass two checkpoints on the CLI and ACP legs (the runtime's
-# own prompt and the host's dispatch or PreToolUse check). An exact call the
-# owner approved there is not put to them a second time within this window.
-# Never recorded on the native leg, whose one check is the engine's.
-FENCE_APPROVAL_REUSE_SECONDS = 60.0
+# own prompt and the host's dispatch or PreToolUse check). The owner's yes at
+# the first serves the second check of that same call only: it is used once,
+# within this window, so a repeated call (whose file may have changed) asks
+# again. Never recorded on the native leg, whose one check is the engine's.
+FENCE_APPROVAL_REUSE_SECONDS = 5.0
 _fence_approvals: Dict[tuple, float] = {}
 
 
@@ -889,12 +890,13 @@ def remember_fence_approval(session_id: Optional[str], name: Any, tool_input: An
 
 
 def fence_approved(session_id: Optional[str], name: Any, tool_input: Any) -> bool:
-    """Whether the owner approved this exact call within the window."""
+    """Whether the owner just approved this exact call at its first
+    checkpoint; the approval is spent by this answer."""
     import time
 
     if not session_id:
         return False
-    at = _fence_approvals.get(_approval_key(session_id, name, tool_input))
+    at = _fence_approvals.pop(_approval_key(session_id, name, tool_input), None)
     return at is not None and time.monotonic() - at <= FENCE_APPROVAL_REUSE_SECONDS
 
 

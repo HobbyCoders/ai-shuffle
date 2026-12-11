@@ -45,7 +45,7 @@ A duty with any of these cannot also have `web.fetch`, `web.search` or `github.r
 
 ## In your conversation with the agent
 
-Once your agent's conversation has had Google's tools, anything that could carry text out of your worker asks you first for each distinct outgoing call and shows what it would send. The same call with the same content, repeated within a minute, uses the answer you just gave. This stays on for that conversation for good, even after you sign out or restart the worker, because what it read is still in the conversation. It covers web search and fetch, image and other media tools, plugin and MCP tools, chat-app posts, starting or messaging other chats, handing work to another worker, adding to your working record and renaming the agent. It applies in every permission mode, including Bypass. That conversation, and any fork of it, also stays on its worker: it can't be moved, handed off or forked to another worker. Choosing **Always allow**, a saved rule or a hook that approves tools does not stop the questions. When nobody can answer, such as a scheduled wake-up, the call is refused.
+Once your agent's conversation has had Google's tools, anything that could carry text out of your worker asks you first for each distinct outgoing call and shows what it would send. When one call passes two checks on its way out, your answer at the first covers the second; the same call made again asks again. This stays on for that conversation for good, even after you sign out or restart the worker, because what it read is still in the conversation. It covers web search and fetch, image and other media tools, plugin and MCP tools, chat-app posts, starting or messaging other chats, handing work to another worker, adding to your working record and renaming the agent. It applies in every permission mode, including Bypass. That conversation, and any fork of it, also stays on its worker: it can't be moved, handed off or forked to another worker. Choosing **Always allow**, a saved rule or a hook that approves tools does not stop the questions. When nobody can answer, such as a scheduled wake-up, the call is refused.
 
 Reading files on the worker, Google's own read tools and the sign-in check never ask.
 
@@ -65,7 +65,7 @@ Your agent cannot read withheld messages, and trying again does not help.
 
 ## Sign out
 
-Choose **Sign out of Google** on the sign-in page. Your agent's access is removed on that worker at once, and your other paired workers lose it when they next sync. A sign-in window still open from before is cancelled and cannot sign you back in.
+Choose **Sign out of Google** on the sign-in page. Your agent's access is removed on that worker at once, and your other paired workers lose it when they next sync. A sign-in window still open from before on the worker where you signed out is cancelled and cannot sign you back in. One opened on another worker is not: finishing it there signs you in again.
 
 If a Gmail connector uses the same Google client, AI Shuffle does not remove the sign-in at Google, because Google would sign the connector out too. The connector stays connected, and Google keeps listing the app until you remove it under **Google Account → Security → Third-party apps and services**. To keep the two fully separate, give this sign-in its own Google Cloud project and client.
 

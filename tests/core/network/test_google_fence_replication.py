@@ -86,6 +86,33 @@ def test_a_row_without_the_fact_keeps_the_hash_an_older_build_stored():
     assert engine.content_hash(_CURRENT, plain) == engine.content_hash(OLD, engine.serialize_row(OLD, dict(row)))
 
 
+def test_fork_to_this_worker_on_a_fenced_mirror_is_refused_before_the_owner_forks(workers, monkeypatch):
+    from app.api.sessions_fork import fork_router
+    from app.network import control
+
+    a, b = _pair(workers)
+    with a.active():
+        fence.mark("s1")
+        engine.scan_all()
+    converge([a, b])
+    asked = []
+
+    async def owner_call(*args, **kwargs):
+        asked.append(args)
+        raise AssertionError("the owner was asked to fork")
+
+    monkeypatch.setattr(control, "call", owner_call)
+    with b.active():
+        app = FastAPI()
+        app.include_router(fork_router)
+        app.dependency_overrides[require_auth] = lambda: "admin"
+        before = len(database.get_sessions())
+        resp = TestClient(app).post("/s1/fork", json={"target_instance_id": b.device_id})
+        assert resp.status_code == 409, resp.text
+        assert resp.json()["detail"] == f"{fence.MOVE_REFUSAL} Nothing was forked."
+        assert len(database.get_sessions()) == before and asked == []
+
+
 def test_fork_here_on_the_mirror_is_fenced(workers):
     a, b = _pair(workers)
     with a.active():

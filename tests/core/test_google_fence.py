@@ -165,6 +165,27 @@ def test_a_chat_with_the_fact_never_starts_running_on_another_worker(rows, monke
         handoff.begin(SID, "dev_elsewhere")
 
 
+async def test_hand_off_session_on_a_fenced_chat_is_refused_before_anything_is_queued(rows, monkeypatch):
+    from app.core import session_handoff
+    from app.mcp.builtin_tools import create_builtin_tools_server
+
+    fence.mark(CONVERSATION)
+    queued = []
+    monkeypatch.setattr(session_handoff, "_save", lambda *a: queued.append(a))
+    monkeypatch.setattr(session_handoff, "_queue_owner", lambda *a: queued.append(a))
+    monkeypatch.setattr(session_handoff, "resolve_worker",
+                        lambda worker: {"device_id": "dev_other", "device_name": "Other"})
+    server = create_builtin_tools_server(session_id=CONVERSATION, is_admin=True, owner_session=True)
+    tools = {t.name: t for t in getattr(server, "tools", None) or server["instance"].tools}
+    result = await tools["HandOffSession"].handler({"worker": "Other"})
+    assert result.get("isError") or result.get("is_error"), result
+    assert fence.MOVE_REFUSAL in json.dumps(result)
+    # The owner's "Move when this turn ends" is refused the same way.
+    with pytest.raises(ValueError, match="read your Google mail"):
+        await session_handoff.queue_move(CONVERSATION, "dev_other", stop=True)
+    assert queued == [] and session_handoff.pending_for(CONVERSATION) is None
+
+
 def test_the_fact_travels_with_the_owners_row():
     """Paired workers get it, so a copy made there is fenced
     (tests/core/network/test_google_fence_replication.py)."""
@@ -541,9 +562,23 @@ async def test_one_approval_covers_the_same_call_at_the_second_cli_checkpoint(tm
         assert isinstance(await callback("WebSearch", OUTWARD["WebSearch"], call), PermissionResultAllow)
         assert isinstance(await callback("WebSearch", OUTWARD["WebSearch"], call), PermissionResultAllow)
         assert prompt.await_count == 1
-        # A different call is asked again.
-        assert isinstance(await callback("WebSearch", {"query": "other"}, call), PermissionResultAllow)
+        # The same call made again (its file may have changed) asks again.
+        assert isinstance(await callback("WebSearch", OUTWARD["WebSearch"], call), PermissionResultAllow)
         assert prompt.await_count == 2
+        # A different call is asked too.
+        assert isinstance(await callback("WebSearch", {"query": "other"}, call), PermissionResultAllow)
+        assert prompt.await_count == 3
+
+
+def test_an_approval_is_spent_by_its_second_checkpoint_and_expires():
+    sid = "fence-reuse"
+    ap.remember_fence_approval(sid, "mcp__fluid_bundled__WebFetch", {"url": "u"})
+    assert ap.fence_approved(sid, "WebFetch", {"url": "u"})
+    assert not ap.fence_approved(sid, "WebFetch", {"url": "u"})
+    ap.remember_fence_approval(sid, "WebFetch", {"url": "u"})
+    with patch("time.monotonic", return_value=10**9):
+        assert not ap.fence_approved(sid, "WebFetch", {"url": "u"})
+    assert ap.FENCE_APPROVAL_REUSE_SECONDS == 5.0
 
 
 def test_outgoing_text_is_the_whole_input_truncated():
