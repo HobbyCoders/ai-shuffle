@@ -1,4 +1,6 @@
 """A chat deleted on its owner leaves no transcript on the workers that mirror it."""
+import json
+
 import pytest
 
 from app.db import database
@@ -277,6 +279,39 @@ def test_a_chat_deleted_from_the_mirror_leaves_no_event_records(workers):
     assert _own_ops(b) == own_ops
     # The owner keeps its own event versions for the 30-day prune.
     assert _held(a, "gone")["event_records"] == 2
+
+
+@pytest.mark.asyncio
+async def test_a_mirror_delete_whose_tombstone_arrived_first_succeeds(workers, monkeypatch):
+    """The owner's tombstone removes the row on the mirror before its own cleanup runs."""
+    from fastapi import BackgroundTasks
+
+    from app.api import sessions as sessions_api
+    from app.network import control
+
+    a, b = workers("a"), workers("b")
+    with a.active():
+        engine.create_network("Home")
+    join(a, b)
+    _new_session(a, "gone", "Gone")
+    converge([a, b])
+
+    async def call(device, action, body, **kwargs):
+        assert (device, action) == (a.device_id, "session-delete")
+        with a.active():
+            response = await control.handle(action, body, from_device=b.device_id)
+            engine.scan_all()
+        exchange(a, b)  # the tombstone lands before the mirror's cleanup
+        return json.loads(response.body)  # what the control transport hands back
+
+    monkeypatch.setattr(control, "call", call)
+    with b.active():
+        await sessions_api._delete_session(database.get_session("gone"), BackgroundTasks())
+        assert database.get_session("gone") is None
+        assert sessions.chat_was_deleted("gone")
+    # The absent-row cleanup still ran: the counter the tombstone left is gone.
+    assert _held(b, "gone") == {"session_events": 0, "session_event_counters": 0, "turns": 0,
+                                "event_records": 0}
 
 
 def test_a_tombstone_through_sync_clears_events_whose_row_never_arrived(workers):

@@ -2118,7 +2118,8 @@ def _delete_session_rows(session_id: str, matches: Optional[Callable[[dict], boo
         # A copy of another worker's chat (deleted here once its owner
         # confirmed) drops its event versions with its events: the owner's
         # tombstone that follows finds no events left to name them.
-        mirror = worker[0] is not None and row.get("owner_device_id") not in (None, worker[0])
+        mirror = (worker[0] is not None and row is not None
+                  and row.get("owner_device_id") not in (None, worker[0]))
         for table in _SESSION_RUNTIME_TABLES:
             if mirror and table == "session_events":
                 from app.db import network as network_store
