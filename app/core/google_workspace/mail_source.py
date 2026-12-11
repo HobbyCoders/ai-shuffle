@@ -181,7 +181,8 @@ async def poll(watch: dict[str, Any], now: float | None = None) -> tuple[list[tu
     if len(seen) > SEEN_MAX:
         # Forgetting one could report it twice: stop instead, with nothing recorded.
         raise ValueError(f"More than {SEEN_MAX} Gmail threads matched this duty since its last full "
-                         "check; narrow its query.")
+                         "check. To narrow its query, replace the duty with a narrower one; threads "
+                         "from before the new duty starts will not be reported.")
     events: list[tuple[str, dict[str, Any]]] = []
     withheld_at = float(cursor.get("withheld_at") or 0)
     if batch:
