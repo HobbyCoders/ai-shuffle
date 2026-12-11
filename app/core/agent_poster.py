@@ -239,7 +239,8 @@ def _open_beneath(base: Path, path: Path) -> int:
     NTFS junction, which an unprivileged process can create, is followed
     here. What protects there is the caller's earlier
     ``path.resolve(strict=True) != path`` check; only the protection against
-    a folder swapped after that check is missing on Windows.
+    a path component, including the final file, swapped after that check is
+    missing on Windows.
     """
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     if os.open not in os.supports_dir_fd:
