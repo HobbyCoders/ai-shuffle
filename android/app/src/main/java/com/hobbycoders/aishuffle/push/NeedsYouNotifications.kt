@@ -14,9 +14,19 @@ import com.hobbycoders.aishuffle.model.Server
 import com.hobbycoders.aishuffle.ui.ChatActivity
 import org.json.JSONObject
 
-/** The single Needs you channel. Receipts are committed BEFORE display. */
+/**
+ * The single Needs you channel. Receipts are committed BEFORE display.
+ *
+ * An alert from the owner's agent shows the text its worker gives
+ * ([AgentNoticeFetcher], at most 5 seconds) on the unlocked notification, and
+ * fixed words on the lock screen; anything else, or a worker that cannot be
+ * reached, shows [FIXED_TEXT]. The notification has no action buttons.
+ */
 internal object NeedsYouNotifications {
     const val CHANNEL = "needs-you"
+    const val FIXED_TEXT = "A chat needs you"
+    /** The post id whose card the opened conversation scrolls to. */
+    const val EXTRA_FOCUS = "push_focus"
     private const val PREFS = "needs_you_push"
     private const val TAG_PREFIX = "needs-you:"
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -45,14 +55,19 @@ internal object NeedsYouNotifications {
             it.deviceId == mapping.optString("device") && it.baseUrl == mapping.optString("origin") && authorized(context, it)
         }
     }
-    @Synchronized
-    fun receive(context: Context, data: Map<String, String>) {
+    /**
+     * Not synchronized: the text is fetched outside the lock, so a slow worker
+     * never holds up another chat's push. [display] orders them by version.
+     */
+    fun receive(context: Context, data: Map<String, String>,
+                fetch: (Server, AttentionCommand) -> AgentNotice? = { server, command -> AgentNoticeFetcher.fetch(server, command) }) {
         val command = AttentionCommand.parse(data, System.currentTimeMillis() / 1000) ?: return
         val server = server(context, command.worker) ?: return
-        display(context, command, server)
+        val notice = if (command.action == "clear") null else fetch(server, command)
+        display(context, command, server, notice)
     }
     @Synchronized
-    internal fun display(context: Context, command: AttentionCommand, server: Server) {
+    internal fun display(context: Context, command: AttentionCommand, server: Server, notice: AgentNotice? = null) {
         val prefs = prefs(context)
         val key = "receipt:${command.session}"
         val old = runCatching { JSONObject(prefs.getString(key, "{}")!!) }.getOrDefault(JSONObject())
@@ -67,16 +82,23 @@ internal object NeedsYouNotifications {
         if (!manager.areNotificationsEnabled()) return
         val tap = Intent(context, ChatActivity::class.java).putExtra(ChatActivity.EXTRA_SERVER_ID, server.id)
             .putExtra("push_worker_id", command.worker).putExtra("push_session_id", command.session)
+            .apply { if (notice != null) putExtra(EXTRA_FOCUS, notice.focus) }
             .setData(android.net.Uri.parse("shuffle-attention:${command.session}"))
         val intent = PendingIntent.getActivity(context, 0, tap, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         // For a NEW episode, remove the previous notification so onlyAlertOnce
         // doesn't suppress its first alert. All updates/retries remain silent.
         if (decision.alert) manager.cancel(tag, 0)
+        // The lock screen shows only this: fixed words, no name or mail text.
+        val lockScreen = NotificationCompat.Builder(context, CHANNEL).setSmallIcon(R.drawable.ic_shuffle)
+            .setContentTitle("AI Shuffle").setContentText(AgentNotice.publicText(notice?.kind)).build()
+        val text = notice?.body ?: command.body
         try {
             manager.notify(tag, 0, NotificationCompat.Builder(context, CHANNEL)
-                .setSmallIcon(R.drawable.ic_shuffle).setContentTitle("AI Shuffle").setContentText(command.body)
+                .setSmallIcon(R.drawable.ic_shuffle).setContentTitle(notice?.title ?: "AI Shuffle").setContentText(text)
+                .apply { if (notice != null) setStyle(NotificationCompat.BigTextStyle().bigText(text)) }
                 .setContentIntent(intent).setAutoCancel(true).setOnlyAlertOnce(true)
                 .setSilent(!decision.alert).setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                .setPublicVersion(lockScreen)
                 .build())
         } catch (_: SecurityException) { /* Permission can be revoked between check and display. */ }
     }

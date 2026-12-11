@@ -117,6 +117,7 @@
 	import { beforeTranscriptCovered, exposedReadingViewport } from './transcript-reading-area';
 	import { classifyTranscriptRender } from '$lib/components/layout/chat-empty-state';
 	import { pendingDeepLink, deepLinkLoading } from '$lib/stores/pending-deep-link';
+	import { pendingFocus, agentPostCard, focusAgentPost, type PendingFocus } from '$lib/stores/deep-link-focus';
 	import { applyPerformanceProfile } from '$lib/utils/perf-profile';
 	import {
 		createTurnNavigationSignature,
@@ -2387,6 +2388,41 @@
 			scrollToBottomUntilStable();
 			scheduleLatestTurnTailRefresh();
 		});
+	});
+
+	// A tapped agent notification (#2261) names a post card: once the linked
+	// chat has opened and loaded, release the bottom pin and bring that card
+	// into view. A card not drawn within FOCUS_WAIT_MS (older than the mounted
+	// window, or gone) leaves the chat at the bottom, where the newest post is.
+	const FOCUS_WAIT_MS = 15_000;
+	let focusDeadline: { focus: PendingFocus; at: number } | null = null;
+	$effect(() => {
+		const focus = $pendingFocus;
+		const sessionId = $activeSession.sessionId;
+		const settled = $pendingDeepLink === null && !$activeSession.isLoadingSession;
+		const container = containerRef;
+		if (!focus || !settled || !container) return;
+		if (sessionId !== focus.sessionId) {
+			if (sessionId) pendingFocus.set(null); // The reader went elsewhere.
+			return;
+		}
+		if (focusDeadline?.focus !== focus) focusDeadline = { focus, at: Date.now() + FOCUS_WAIT_MS };
+		const deadline = focusDeadline.at;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const attempt = () => {
+			if (agentPostCard(container, focus.postId)) {
+				disengageAutoScroll();
+				focusAgentPost(focus.postId, container);
+				pendingFocus.set(null);
+			} else if (Date.now() >= deadline) {
+				pendingFocus.set(null);
+			} else {
+				timer = setTimeout(attempt, 250);
+			}
+		};
+		// After the frame that settles the opened chat at the bottom.
+		timer = setTimeout(attempt, 50);
+		return () => clearTimeout(timer);
 	});
 
 	// Observe container size changes (e.g., when input area expands/contracts)
