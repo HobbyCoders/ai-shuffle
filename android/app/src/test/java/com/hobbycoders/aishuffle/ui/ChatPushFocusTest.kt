@@ -18,4 +18,11 @@ class ChatPushFocusTest {
         assertEquals("", ChatActivity.pushQuery(null, "post-1"))
         assertEquals("", ChatActivity.pushQuery("chat?x=1", "post-1"))
     }
+
+    @Test fun aFinishedTasksProgressCardIsTheFocus() {
+        assertEquals("?session=chat-123&focus=task-progress:quotes-42",
+            ChatActivity.pushQuery("chat-123", "task-progress:quotes-42"))
+        // The chat keeps the session id rule: no colon there.
+        assertEquals("", ChatActivity.pushQuery("task-progress:quotes-42", "post-1"))
+    }
 }

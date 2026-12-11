@@ -30,9 +30,16 @@
 	const post = $derived(agentPostView(message));
 	const html = $derived(post.text ? sanitizeHtml(renderUntrustedMarkdown(post.text)) : '');
 	const name = $derived(ownerAgent.current?.name || 'Agent');
+	// The post's stable id, which a tapped phone alert names (deep-link-focus).
+	// The card's message id is its first event's, and carries a revision when
+	// that event was already an update (a progress line, a file added early).
+	const postId = $derived.by(() => {
+		const id = message.systemData?.post_id;
+		return typeof id === 'string' ? id : message.id.replace(/^agent-post:/, '');
+	});
 </script>
 
-<div class="agent-post w-full" role="article" data-agent-post={message.id}>
+<div class="agent-post w-full" role="article" data-agent-post={postId}>
 	<TurnSpeaker {name} timestamp={message.timestamp} />
 	{#if post.title}
 		<div class="post-title">{post.title}</div>
