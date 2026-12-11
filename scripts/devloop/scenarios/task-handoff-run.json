@@ -1,0 +1,63 @@
+{
+  "description": "A task's background run (#2261 T5) that needs work in a project: PrepareAction(kind session.start) for a Dev sandbox chat whose prompt carries [script:handoff-chat], then a post that carries the card. Once the chat's report is on the task (step_reached 1), the next run finishes the task. Put [script:task-handoff-run] in a task's goal.",
+  "steps": [
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "mcp__builtins__PrepareAction",
+          "input": {
+            "kind": "session.start",
+            "payload": {
+              "project": "Dev sandbox",
+              "prompt": "In the desks table, add a price column (default 0) and a test for it, then report what changed. [script:handoff-chat]"
+            },
+            "summary": "Start a Dev sandbox chat to add the price column",
+            "why": "The first step needs a code change in Dev sandbox."
+          }
+        }
+      ]
+    },
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "mcp__builtins__DutyOutcome",
+          "input": {
+            "outcome": "post",
+            "text": "The price column needs a code change in Dev sandbox. Approve the card and I'll start a chat there.",
+            "progress": "Waiting for you to approve the Dev sandbox chat.",
+            "step": 1
+          }
+        }
+      ]
+    },
+    {
+      "text": "Done."
+    }
+  ],
+  "variants": [
+    {
+      "when": "\"step_reached\": 1",
+      "steps": [
+        {
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "mcp__builtins__DutyOutcome",
+              "input": {
+                "outcome": "nothing",
+                "progress": "Dev sandbox added the price column and its test; the task is done.",
+                "step": 2,
+                "done": true
+              }
+            }
+          ]
+        },
+        {
+          "text": "Done."
+        }
+      ]
+    }
+  ]
+}

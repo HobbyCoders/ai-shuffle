@@ -1,0 +1,63 @@
+{
+  "description": "A task's background run (#2261 T2) that picks up where the last one stopped, keyed off the task block's step_reached: run 1 updates the progress card, run 2 updates it again, run 3 writes a file into its scratch folder and finishes the task with the file attached. Put [script:task-desks-run] in a task's goal.",
+  "captures": {"scratch": "Files only inside (\\S+), always by absolute path"},
+  "steps": [
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "mcp__builtins__DutyOutcome",
+          "input": {"outcome": "nothing", "progress": "Found seven desks under $600; narrowing to three.",
+                    "step": 1, "next_check_minutes": 30}
+        }
+      ]
+    },
+    {"text": "Done."}
+  ],
+  "variants": [
+    {
+      "when": "\"step_reached\": 1",
+      "steps": [
+        {
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "mcp__builtins__DutyOutcome",
+              "input": {"outcome": "nothing",
+                        "progress": "Compared the three: the Flexi E7 is the steadiest, the Fezibo the cheapest.",
+                        "step": 2, "next_check_minutes": 30}
+            }
+          ]
+        },
+        {"text": "Done."}
+      ]
+    },
+    {
+      "when": "\"step_reached\": 2",
+      "steps": [
+        {
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "Write",
+              "input": {"file_path": "{scratch}/desk-comparison.md",
+                        "content": "# Standing desks under $600\n\n| Desk | Price | Notes |\n|---|---|---|\n| Flexi E7 | $520 | Steadiest at full height |\n| Uplift V2 | $590 | Most add-ons |\n| Fezibo | $280 | Cheapest |\n"}
+            }
+          ]
+        },
+        {
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "mcp__builtins__DutyOutcome",
+              "input": {"outcome": "nothing",
+                        "progress": "Done: the Flexi E7 is the pick; the comparison is attached.",
+                        "step": 3, "done": true, "files": ["{scratch}/desk-comparison.md"]}
+            }
+          ]
+        },
+        {"text": "Done."}
+      ]
+    }
+  ]
+}

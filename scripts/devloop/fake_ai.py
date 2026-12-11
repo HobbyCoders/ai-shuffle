@@ -25,6 +25,12 @@ Reply selection is stateless and keyed off the request alone:
   ``Answer to your question:``) is not a new prompt: it counts as one more
   round of the scenario that asked, and ``{answer}`` in a step's text is
   replaced by it.
+* A scenario's ``variants`` (``[{"when": TEXT, "steps": [...]}]``) replace its
+  ``steps`` with the first variant whose ``when`` occurs in the prompt, so one
+  scenario can play differently on repeated runs whose prompt carries state
+  (a task's ``"step_reached": 2``). Its ``captures`` (``{"name": REGEX}``)
+  fill ``{name}`` in step text and tool-call inputs with the regex's first
+  group found in the prompt (a run's scratch folder, say).
 * A step's ``cost_usd`` is reported as the streamed chat-completions
   ``usage.cost`` (the provider-reported cost the app books), for spending caps.
 * Provider safety checks: a step's ``served_model`` (or the tag option
@@ -250,6 +256,31 @@ class ScenarioError(ValueError):
 def validate_scenario(name: str, data: Any) -> dict:
     if not isinstance(data, dict) or not isinstance(data.get("steps"), list) or not data["steps"]:
         raise ScenarioError(f"{name}: needs a non-empty 'steps' list")
+    variants = data.get("variants", [])
+    if not isinstance(variants, list):
+        raise ScenarioError(f"{name}: variants must be a list")
+    for number, variant in enumerate(variants, 1):
+        if not isinstance(variant, dict) or not isinstance(variant.get("when"), str) \
+                or not variant["when"]:
+            raise ScenarioError(f"{name} variant {number}: needs a non-empty 'when' string")
+        validate_scenario(f"{name} variant {number}", {"steps": variant.get("steps")})
+    captures = data.get("captures", {})
+    if not isinstance(captures, dict):
+        raise ScenarioError(f"{name}: captures must be an object of name -> regex")
+    for key, pattern in captures.items():
+        try:
+            if re.compile(pattern).groups < 1:
+                raise ScenarioError(f"{name}: capture {key} needs one group")
+        except (TypeError, re.error) as exc:
+            raise ScenarioError(f"{name}: capture {key}: {exc}") from exc
+    _validate_steps(name, data)
+    for key in ("tps", "latency_ms"):
+        if key in data and not isinstance(data[key], (int, float)):
+            raise ScenarioError(f"{name}: {key} must be a number")
+    return data
+
+
+def _validate_steps(name: str, data: dict) -> None:
     for number, step in enumerate(data["steps"], 1):
         if not isinstance(step, dict):
             raise ScenarioError(f"{name} step {number}: must be an object")
@@ -274,10 +305,34 @@ def validate_scenario(name: str, data: Any) -> dict:
                 raise ScenarioError(f"{name} step {number}: each tool call needs a name")
         if "error" in step and not isinstance(step["error"].get("status"), int):
             raise ScenarioError(f"{name} step {number}: error needs an integer status")
-    for key in ("tps", "latency_ms"):
-        if key in data and not isinstance(data[key], (int, float)):
-            raise ScenarioError(f"{name}: {key} must be a number")
-    return data
+
+
+def scenario_steps(scenario: dict, prompt: str) -> tuple[list[dict], str | None]:
+    """The steps ``prompt`` plays: the first matching variant's, else the
+    scenario's, with its captures filled in. Also the matched ``when``."""
+    steps, matched = scenario["steps"], None
+    for variant in scenario.get("variants") or []:
+        if variant["when"] in prompt:
+            steps, matched = variant["steps"], variant["when"]
+            break
+    captured = {}
+    for key, pattern in (scenario.get("captures") or {}).items():
+        match = re.search(pattern, prompt)
+        captured[key] = match.group(1) if match else f"({key} not found)"
+    return (_filled(steps, captured) if captured else steps), matched
+
+
+def _filled(value: Any, captured: dict[str, str]) -> Any:
+    """``value`` with every ``{name}`` of ``captured`` filled in, recursively."""
+    if isinstance(value, str):
+        for key, found in captured.items():
+            value = value.replace("{" + key + "}", found)
+        return value
+    if isinstance(value, list):
+        return [_filled(item, captured) for item in value]
+    if isinstance(value, dict):
+        return {key: _filled(item, captured) for key, item in value.items()}
+    return value
 
 
 def _validate_refusal(where: str, refusal: Any) -> None:
@@ -659,7 +714,7 @@ class FakeAI:
         if scenario is None:
             return Plan(text=f"[fake-ai] Unknown scenario '{name}'. Available: "
                              f"{', '.join(sorted(scenarios))}."), facts
-        steps = scenario["steps"]
+        steps, facts["variant"] = scenario_steps(scenario, prompt)
         step = steps[min(round_, len(steps) - 1)]
         plan = Plan(
             # A step's own pace wins: one scenario can stream a long opener fast

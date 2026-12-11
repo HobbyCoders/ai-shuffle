@@ -111,3 +111,41 @@ def test_a_step_cost_is_reported_as_chat_completions_usage_cost(tmp_path: Path) 
 
         assert usage("[script:priced] go")["cost"] == 0.25
         assert "cost" not in usage("plain")
+
+
+def test_a_variant_plays_when_its_text_is_in_the_prompt_and_captures_fill_inputs(
+    tmp_path: Path,
+) -> None:
+    """One scenario plays differently on repeated runs whose prompt carries
+    state, and ``{name}`` captures from the prompt reach tool-call inputs."""
+    scenarios = tmp_path / "scenarios"
+    scenarios.mkdir()
+    (scenarios / "default.json").write_text(json.dumps({"steps": [{"text": "hi"}]}))
+    (scenarios / "runs.json").write_text(json.dumps({
+        "captures": {"dir": r"inside (\S+), always"},
+        "steps": [{"text": "first run"}],
+        "variants": [{"when": '"step_reached": 1', "steps": [{"text": "", "tool_calls": [
+            {"name": "Write", "input": {"file_path": "{dir}/notes.md", "content": "x"}}]}]}],
+    }))
+    with FakeAI(scenarios, log_path=tmp_path / "requests.jsonl") as server:
+        def reply(prompt: str) -> list[dict]:
+            response = httpx.post(server.url + "/v1/chat/completions", json={
+                "model": "fake-ai", "stream": True,
+                "tools": [{"type": "function", "function": {"name": "Write", "parameters": {}}}],
+                "messages": [{"role": "user", "content": prompt}]})
+            return [json.loads(line[6:]) for line in response.text.splitlines()
+                    if line.startswith("data: {")]
+
+        def text(chunks: list[dict]) -> str:
+            return "".join(c["choices"][0]["delta"].get("content") or ""
+                           for c in chunks if c.get("choices"))
+
+        assert text(reply('[script:runs] Files only inside /s/w1, always. {"step_reached": 0}')) \
+            == "first run"
+        chunks = reply('[script:runs] Files only inside /s/w1, always. {"step_reached": 1}')
+        deltas = [tc for c in chunks if c.get("choices")
+                  for tc in c["choices"][0]["delta"].get("tool_calls") or []]
+        assert {tc["function"]["name"] for tc in deltas if tc["function"].get("name")} == {"Write"}
+        arguments = "".join(tc["function"].get("arguments") or "" for tc in deltas)
+        assert json.loads(arguments) == {"file_path": "/s/w1/notes.md", "content": "x"}
+        assert _log(server)[-1]["variant"] == '"step_reached": 1'
