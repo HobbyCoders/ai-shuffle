@@ -157,3 +157,34 @@ test('on the worker-served phone UI, worker files stay native and the UI\'s own 
   assert.equal(h.messages[0].type, 'begin'); assert.equal(h.messages[0].size, payload.length);
   assert.equal(h.messages.at(-1).type, 'finish');
 });
+test('the exact Google sign-in link asks for a computer and is never saved; near misses keep the download policy', async () => {
+  const runtime = {apiOrigin: 'https://worker.example'};
+  for (const href of ['https://worker.example/api/v1/google/sign-in', '/api/v1/google/sign-in']) {
+    const f = fixture(undefined, {runtime});
+    let prevented = false;
+    f.handlers.click({target: new f.Anchor(href, null), defaultPrevented: false, preventDefault() { prevented = true; }});
+    await settled();
+    assert.equal(prevented, true, href);
+    assert.deepEqual(f.messages.map(m => [m.type, m.reason]), [['error', 'google_sign_in']], href);
+    // A script's anchor.click() is held to the same rule.
+    const g = fixture(undefined, {runtime});
+    new g.Anchor(href, null).click();
+    await settled();
+    assert.deepEqual(g.messages.map(m => [m.type, m.reason]), [['error', 'google_sign_in']], href);
+  }
+  // A query, fragment, trailing slash or the callback is not the sign-in link:
+  // each is a worker URL and keeps today's authenticated native save.
+  for (const href of ['https://worker.example/api/v1/google/sign-in?next=x', 'https://worker.example/api/v1/google/sign-in#x',
+    'https://worker.example/api/v1/google/sign-in/', 'https://worker.example/api/v1/google/callback?state=s']) {
+    const f = fixture(undefined, {runtime});
+    f.handlers.click({target: new f.Anchor(href, null), defaultPrevented: false, preventDefault() {}});
+    await settled();
+    assert.equal(f.messages[0].type, 'url', href);
+  }
+  // Another origin's same path is an ordinary external link, untouched.
+  const other = fixture(undefined, {runtime});
+  other.handlers.click({target: new other.Anchor('https://outside.example/api/v1/google/sign-in', null), defaultPrevented: false,
+    preventDefault() { assert.fail('External navigation was captured'); }});
+  await settled();
+  assert.equal(other.messages.length, 0);
+});

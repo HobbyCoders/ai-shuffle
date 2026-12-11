@@ -36,6 +36,8 @@ SIGN_IN_PATH = "/api/v1/google/sign-in"
 _MESSAGES = {
     "not_signed_in": "Google is not signed in. Sign in from the desktop app at " + SIGN_IN_PATH + ".",
     "refused": "Google refused the saved sign-in. Sign in again at " + SIGN_IN_PATH + ".",
+    "revoked": ("Google no longer accepts the saved sign-in (access was removed or it expired). Sign in again "
+                "at " + SIGN_IN_PATH + "."),
     "client_changed": ("The Google sign-in client changed since this sign-in. Sign in again at "
                        + SIGN_IN_PATH + "."),
     "no_client": ("This worker has no Google sign-in client. Enter it in Settings > Plugins > Google app, "

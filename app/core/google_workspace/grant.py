@@ -75,6 +75,8 @@ _PROBLEMS = {
     "client_changed": ("You are signed in to Google with a sign-in client that is no longer the one saved "
                        "in Settings > Plugins > Google app, so sign in to Google again."),
     "unreadable": ("The saved Google sign-in cannot be read on this worker, so sign in to Google again."),
+    "revoked": ("Google no longer accepts your sign-in (access was removed in your Google account, or it "
+                "expired), so sign in to Google again."),
 }
 
 
@@ -148,17 +150,38 @@ def _oauth_config():
 # ─── storage ──────────────────────────────────────────────────────────────────
 
 
-def _raw() -> dict[str, Any] | None:
+def _row() -> tuple[dict[str, Any] | None, bool]:
+    """The stored row and whether the WHOLE value was sealed.
+
+    Two shapes are read: this build's (JSON with a sealed ``refresh_token``
+    leaf) and the one a peer that predates this setting's nested secrets
+    stores (the whole value sealed as one ``enc:`` envelope around plain
+    JSON). Raises :class:`GoogleNeedsSignIn` (``unreadable``) for a whole
+    value this worker cannot decrypt."""
+    from app.core import encryption
     from app.db import database
 
     value = database.get_system_setting(SETTING)
     if not value:
-        return None
+        return None, False
+    whole = encryption.is_encrypted(value)
+    if whole:
+        try:
+            value = encryption.decrypt_value(value)
+        except (RuntimeError, ValueError, TypeError):
+            raise GoogleNeedsSignIn("unreadable") from None
     try:
         data = json.loads(value)
     except ValueError:
+        return None, False
+    return (data, whole) if isinstance(data, dict) else (None, False)
+
+
+def _raw() -> dict[str, Any] | None:
+    try:
+        return _row()[0]
+    except GoogleNeedsSignIn:
         return None
-    return data if isinstance(data, dict) else None
 
 
 def load() -> Grant | None:
@@ -167,14 +190,17 @@ def load() -> Grant | None:
     decrypt or parse."""
     from app.core import encryption
 
-    data = _raw()
+    data, whole = _row()
     if data is None:
         return None
     sealed = data.get("refresh_token")
     try:
-        if not isinstance(sealed, str) or not encryption.is_encrypted(sealed):
+        if whole and isinstance(sealed, str) and sealed and not encryption.is_encrypted(sealed):
+            token = sealed  # inside a whole-value envelope: sealed at rest already
+        elif not isinstance(sealed, str) or not encryption.is_encrypted(sealed):
             raise ValueError("refresh token is not sealed")
-        token = encryption.decrypt_value(sealed)
+        else:
+            token = encryption.decrypt_value(sealed)
     except (RuntimeError, ValueError, TypeError):
         raise GoogleNeedsSignIn("unreadable") from None
     scopes = data.get("scopes")
@@ -255,6 +281,8 @@ def status() -> dict[str, Any]:
         problem = "no_client"
     elif config["client_id"] != grant.client_id:
         problem = "client_changed"
+    elif _digest(grant.refresh_token) in _refused:
+        problem = "revoked"
     capabilities = capabilities_for(grant.scopes)
     missing = [name for name in CAPABILITY_SCOPES if name not in capabilities]
     result: dict[str, Any] = {
@@ -280,6 +308,10 @@ def fingerprint(state: dict[str, Any] | None = None) -> str:
 
 # digest(refresh token) -> (access token, expires at, epoch seconds)
 _tokens: dict[str, tuple[str, float]] = {}
+# Digests of refresh tokens Google CONFIRMED it no longer accepts
+# (``invalid_grant``) on this worker. Timeouts and 5xx never land here; a new
+# sign-in brings a new refresh token and so a new digest.
+_refused: set[str] = set()
 _locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = weakref.WeakKeyDictionary()
 
 
@@ -320,6 +352,8 @@ async def access_token(*, stale: str | None = None) -> str:
     if grant is None:
         raise GoogleNeedsSignIn()
     key = _digest(grant.refresh_token)
+    if key in _refused:
+        raise GoogleNeedsSignIn("revoked")
     async with _lock():
         cached = _tokens.get(key)
         if cached and (stale is None or cached[0] != stale) and cached[1] - REFRESH_MARGIN > time.time():
@@ -333,6 +367,11 @@ async def access_token(*, stale: str | None = None) -> str:
         except plugin_oauth.PluginOAuthError as exc:
             if exc.reason in ("refused", "needs_sign_in"):
                 _tokens.pop(key, None)
+            if exc.invalid_grant:
+                # Confirmed: the owner removed access, or the grant expired.
+                _refused.add(key)
+                logger.info("Google no longer accepts the Workspace sign-in on this worker")
+                raise GoogleNeedsSignIn("revoked") from None
             raise _map_oauth_error(exc) from None
         expires = tokens.expires_at if tokens.expires_at is not None else time.time() + 3000
         # One grant per install: drop tokens of an older sign-in.
@@ -401,15 +440,38 @@ async def complete(auth, code: str, *, device_id: str = "") -> dict[str, Any]:
                   granted_on_device=device_id)
     await run_sync(save, grant)
     _tokens.clear()
+    _refused.clear()
     _tokens[_digest(grant.refresh_token)] = (
         tokens.access_token, tokens.expires_at if tokens.expires_at is not None else time.time() + 3000)
     return await run_sync(status)
 
 
+def connector_shares_client(client_id: str) -> bool:
+    """Whether a Gmail connector holds a sign-in from the same Google client.
+
+    Google revokes every token of a Cloud project together, so revoking the
+    Workspace grant would also cut off that connector while its row still
+    says connected."""
+    from app.db import database
+
+    if not client_id:
+        return False
+    for row in database.get_all_connectors():
+        config = row.get("config") if isinstance(row, dict) else None
+        if (row.get("type") == "gmail" and isinstance(config, dict)
+                and config.get("client_id") == client_id and config.get("refresh_token")):
+            return True
+    return False
+
+
 async def sign_out() -> dict[str, Any]:
     """Revoke the refresh token at Google, then delete the row (the deletion
     syncs) and forget the access tokens. Revoking first keeps a failed delete
-    retryable; a revoke Google does not accept still removes the grant."""
+    retryable; a revoke Google does not accept still removes the grant.
+
+    When a Gmail connector is signed in with the same Google client, the
+    grant is removed here WITHOUT revoking it at Google (``kept_at_google``):
+    Google's revoke would also end the connector's sign-in."""
     from app.core import plugin_oauth
     from app.db.async_database import run_sync
 
@@ -417,13 +479,15 @@ async def sign_out() -> dict[str, Any]:
         grant = await run_sync(load)
     except GoogleNeedsSignIn:
         grant = None  # unreadable here: nothing to revoke, still remove it
-    revoked = False
+    revoked = kept = False
     if grant is not None:
-        async with http_client() as http:
-            revoked = await plugin_oauth.revoke_token(
-                _oauth_config(), plugin_oauth.OAuthClient(grant.client_id), grant.refresh_token, http=http)
-        if not revoked:
-            logger.warning("Google did not confirm revoking the Workspace sign-in; removing it anyway")
+        kept = await run_sync(connector_shares_client, grant.client_id)
+        if not kept:
+            async with http_client() as http:
+                revoked = await plugin_oauth.revoke_token(
+                    _oauth_config(), plugin_oauth.OAuthClient(grant.client_id), grant.refresh_token, http=http)
+            if not revoked:
+                logger.warning("Google did not confirm revoking the Workspace sign-in; removing it anyway")
     removed = await run_sync(delete)
     _tokens.clear()
-    return {"signed_out": removed, "revoked": revoked}
+    return {"signed_out": removed, "revoked": revoked, "kept_at_google": kept}

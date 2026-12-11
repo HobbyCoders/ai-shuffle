@@ -58,6 +58,8 @@ class FakeGoogle:
         self.results: dict[str, dict[str, Any]] = {}
         self.annotations: dict[str, dict[str, Any]] = {}
         self.session_headers: list[str] = []
+        # What the token endpoint answers a refresh with instead of a token.
+        self.refresh_failure: httpx.Response | None = None
 
     def _token(self) -> str:
         self.issued += 1
@@ -74,6 +76,8 @@ class FakeGoogle:
                                                  "token_type": "Bearer"})
             assert form["refresh_token"] == [REFRESH] and form["client_secret"] == [CLIENT_SECRET]
             self.refreshes += 1
+            if self.refresh_failure is not None:
+                return self.refresh_failure
             return httpx.Response(200, json={"access_token": self._token(), "expires_in": 3599,
                                              "scope": self.scope, "token_type": "Bearer"})
         if host == "oauth2.googleapis.com" and path == "/revoke":
@@ -123,14 +127,21 @@ def google(monkeypatch):
         redirect_uri="https://preview.test" + connector_oauth.CALLBACK),
         SimpleNamespace(base_url="https://preview.test/")))
     grant.forget_tokens()
+    grant._refused.clear()
     backend.reset()
     tools._checked.clear()
+    routes._pending.clear()
+    routes._tickets.clear()
     yield fake
     database.delete_system_setting(grant.SETTING)
     database.delete_system_setting(connector_oauth.SETTING)
+    database.delete_connector("same-client-gmail")
     grant.forget_tokens()
+    grant._refused.clear()
     backend.reset()
     tools._checked.clear()
+    routes._pending.clear()
+    routes._tickets.clear()
 
 
 async def _sign_in() -> dict[str, Any]:
@@ -211,7 +222,7 @@ async def test_sign_out_revokes_and_removes_the_grant(google):
     await _sign_in()
     assert await grant.access_token()
     result = await grant.sign_out()
-    assert result == {"signed_out": True, "revoked": True}
+    assert result == {"signed_out": True, "revoked": True, "kept_at_google": False}
     assert google.revoked == [REFRESH]
     assert database.get_system_setting(grant.SETTING) is None
     assert grant._tokens == {}
@@ -220,23 +231,101 @@ async def test_sign_out_revokes_and_removes_the_grant(google):
         await gw.call("gmail", "list_labels", {})
 
 
+async def test_sign_out_keeps_a_gmail_connector_on_the_same_client_signed_in(google):
+    """Google revokes every token of a Cloud project together: with a Gmail
+    connector on the same client, sign-out removes the grant here only."""
+    await _sign_in()
+    await asyncio.to_thread(database.create_connector, "same-client-gmail", "gmail", "Mail", {
+        "client_id": CLIENT_ID, "client_secret": encryption.encrypt_value(CLIENT_SECRET),
+        "refresh_token": encryption.encrypt_value("connector-refresh")}, [])
+    result = await grant.sign_out()
+    assert result == {"signed_out": True, "revoked": False, "kept_at_google": True}
+    assert google.revoked == []
+    assert database.get_system_setting(grant.SETTING) is None and not gw.status()["signed_in"]
+
+    # The page says so, and where to remove access completely.
+    await _sign_in()
+    with TestClient(_app(local=True), base_url="http://localhost:8000") as client:
+        page = client.post("/api/v1/google/sign-out?page=1")
+    assert page.status_code == 200 and google.revoked == []
+    assert "Gmail connector uses the same Google sign-in client" in page.text
+    assert "Google Account &gt; Security &gt; Third-party apps and services" in page.text
+
+    # A connector on ANOTHER client does not stop the revoke.
+    await _sign_in()
+    await asyncio.to_thread(database.update_connector, "same-client-gmail",
+                            config={"client_id": "other.apps.googleusercontent.com",
+                                    "refresh_token": encryption.encrypt_value("connector-refresh")})
+    assert (await grant.sign_out())["revoked"] is True and google.revoked == [REFRESH]
+
+
+async def test_a_grant_google_no_longer_accepts_needs_sign_in_and_retires_the_google_family(google, tmp_path):
+    await _google_mail_ready(google)
+    granted = work_run_ceiling(["mail.read"], tmp_path.resolve()).tools
+    connector = [SimpleNamespace(name="gmail_actions"), SimpleNamespace(name="gmail_invoke")]
+    assert _names(tools.work_run_tools(connector, granted)) == set(tools.CAPABILITY_TOOLS["mail.read"])
+
+    # Transient: a timeout-like 503 changes nothing about the grant.
+    grant.forget_tokens()
+    google.refresh_failure = httpx.Response(503, json={"error": "backend_error"})
+    with pytest.raises(gw.GoogleError) as caught:
+        await gw.call("gmail", "list_labels", {})
+    assert caught.value.reason == "unavailable" and not isinstance(caught.value, gw.GoogleNeedsSignIn)
+    assert gw.status()["usable"] and backend.mail_backend() == backend.GOOGLE
+
+    # Confirmed: the owner removed access in his Google account.
+    google.refresh_failure = httpx.Response(400, json={"error": "invalid_grant",
+                                                       "error_description": "Token has been expired or revoked."})
+    with pytest.raises(gw.GoogleNeedsSignIn) as caught:
+        await gw.call("gmail", "list_labels", {})
+    assert caught.value.reason == "revoked"
+    refreshes = google.refreshes
+    state = gw.status()
+    assert state["signed_in"] and not state["usable"] and state["problem"] == "revoked"
+    assert "sign in to Google again" in state["message"]
+    _no_secret(json.dumps(state))
+    assert database.get_system_setting(grant.SETTING) is not None  # the row stays
+    # The stale family is not chosen again, and Google is not asked again.
+    assert backend.mail_backend() == backend.CONNECTOR
+    assert _names(tools.work_run_tools(connector, granted)) == {"gmail_actions", "gmail_invoke"}
+    with pytest.raises(gw.GoogleNeedsSignIn):
+        await gw.call("gmail", "list_labels", {})
+    assert google.refreshes == refreshes
+    # A new sign-in clears it.
+    google.refresh_failure = None
+    await _sign_in()
+    assert gw.status()["usable"]
+
+
 # ─── the routes ───────────────────────────────────────────────────────────────
 
 
-def _app(local: bool) -> Any:
+def _app(local: bool, *, tunnel: bool = False, owner: str | None = "owner-session") -> Any:
+    """The routes behind a fake listener. ``tunnel``: the protected loopback
+    listener the managed HTTPS connection forwards to (``serve.py`` sets the
+    flag there only). ``owner``: the credential the callback sees."""
     app = FastAPI()
     app.include_router(routes.router)
     app.dependency_overrides[routes.require_admin] = lambda: "owner-session"
-    app.dependency_overrides[routes.optional_owner] = lambda: "owner-session"
+    app.dependency_overrides[routes.optional_owner] = lambda: owner
 
     async def asgi(scope, receive, send):
         if scope["type"] == "http":
-            scope = dict(scope, client=("127.0.0.1", 50000) if local else ("192.0.2.10", 50000))
-            scope["shuffle.ingress"] = "local" if local else "lan"
-            scope["shuffle.forwarded_https"] = False
+            scope = dict(scope, client=("127.0.0.1", 50000) if local or tunnel else ("192.0.2.10", 50000))
+            scope["shuffle.ingress"] = "remote" if tunnel else "local" if local else "lan"
+            scope["shuffle.forwarded_https"] = tunnel
         await app(scope, receive, send)
 
     return asgi
+
+
+def _set_cookie(response: httpx.Response) -> tuple[str, str, str]:
+    """(name, value, attributes) of the binding cookie a response sets."""
+    header = next(v for k, v in response.headers.multi_items()
+                  if k == "set-cookie" and v.startswith(routes.COOKIE_PREFIX))
+    pair, _, attributes = header.partition(";")
+    name, _, value = pair.partition("=")
+    return name, value, attributes.lower()
 
 
 def test_plain_http_off_loopback_is_refused_with_one_sentence(google):
@@ -283,9 +372,121 @@ def test_loopback_sign_in_is_single_use_and_bound_to_the_browser(google):
         status = client.get("/api/v1/google/status").json()
         _no_secret(json.dumps(status))
         assert status["email"] == "owner@example.test" and status["sign_in_secure_here"] is True
-        out = client.post("/api/v1/google/sign-out")
-        assert out.json() == {"signed_out": True, "revoked": True}
+        out = client.post("/api/v1/google/sign-out").json()
+        assert out["signed_out"] and out["revoked"] and not out["kept_at_google"]
     assert database.get_system_setting(grant.SETTING) is None
+
+
+TUNNEL = "https://worker-1.example.test"
+
+
+def test_https_through_the_managed_connection_uses_its_verified_origin(google, monkeypatch):
+    """TLS ends at the managed tunnel: the request's own scheme stays http.
+    The advertised callback, the cookie and the callback check all use the
+    hub-verified address; a forwarded or spoofed host is never taken."""
+    from app.core import managed_connection
+
+    monkeypatch.setattr(managed_connection, "_url", TUNNEL)
+    with TestClient(_app(local=False, tunnel=True), base_url="http://worker-1.example.test") as client:
+        page = client.get("/api/v1/google/sign-in")
+        assert page.status_code == 200 and TUNNEL + "/api/v1/google/callback" in page.text
+        started = client.post("/api/v1/google/sign-in", follow_redirects=False)
+        assert started.status_code == 303
+        query = parse_qs(urlsplit(started.headers["location"]).query)
+        assert query["redirect_uri"] == [TUNNEL + "/api/v1/google/callback"]
+        name, value, attributes = _set_cookie(started)
+        assert "secure" in attributes and "httponly" in attributes
+        state = query["state"][0]
+        done = client.get(f"/api/v1/google/callback?state={state}&code=one-time-code",
+                          headers={"cookie": f"{name}={value}"})
+        assert done.status_code == 200 and "Signed in to Google as owner@example.test" in done.text
+        assert client.get("/api/v1/google/status").json()["sign_in_secure_here"] is True
+
+    # Another Host through the same tunnel listener, even with a forwarded
+    # host naming the right one, is refused.
+    with TestClient(_app(local=False, tunnel=True), base_url="http://attacker.example") as client:
+        for method in ("get", "post"):
+            response = getattr(client, method)("/api/v1/google/sign-in", follow_redirects=False,
+                                               headers={"x-forwarded-host": "worker-1.example.test"})
+            assert response.status_code == 403 and "accounts.google.com" not in response.text
+    # No verified address yet (the connection is not up): refused too.
+    monkeypatch.setattr(managed_connection, "_url", None)
+    with TestClient(_app(local=False, tunnel=True), base_url="http://worker-1.example.test") as client:
+        assert client.post("/api/v1/google/sign-in", follow_redirects=False).status_code == 403
+
+
+LISTENER = "a" * 64
+
+
+@pytest.fixture
+def desktop():
+    from app.core import desktop_listener
+
+    desktop_listener.configure(LISTENER)
+    yield {desktop_listener.HEADER: LISTENER}
+    desktop_listener.configure(None)
+
+
+def test_desktop_sign_in_continues_in_the_system_browser_through_a_one_time_ticket(google, desktop):
+    """Google refuses embedded browsers: the app's window gets a one-time
+    link, the system browser redeems it once on loopback and finishes by
+    state + cookie + PKCE, without the app's credential."""
+    with TestClient(_app(local=True), base_url="http://127.0.0.1:8000", headers=desktop) as app_window:
+        page = app_window.get("/api/v1/google/sign-in")
+        assert "http://127.0.0.1:8000/api/v1/google/callback" in page.text and "in your browser" in page.text
+        started = app_window.post("/api/v1/google/sign-in", follow_redirects=False)
+        # No redirect to Google and no cookie inside the app: a link for the browser.
+        assert started.status_code == 200 and "accounts.google.com" not in started.text
+        assert not [c for c in app_window.cookies.jar if c.name.startswith(routes.COOKIE_PREFIX)]
+        link = started.text.split('href="', 1)[1].split('"', 1)[0].replace("&amp;", "&")
+        assert link.startswith(routes.HANDOFF + "?ticket=") and 'target="_blank"' in started.text
+        # Opened inside the app (it carries the listener token): refused, ticket kept.
+        inside = app_window.get(link, follow_redirects=False)
+        assert inside.status_code == 409 and "web browser" in inside.text
+
+    # Not from this computer: refused.
+    with TestClient(_app(local=False), base_url="http://192.0.2.5:8000") as remote:
+        assert remote.get(link, follow_redirects=False).status_code == 403
+
+    # The system browser: no listener token, no owner credential.
+    with TestClient(_app(local=True, owner=None), base_url="http://127.0.0.1:8000") as browser:
+        redeemed = browser.get(link, follow_redirects=False)
+        assert redeemed.status_code == 303
+        query = parse_qs(urlsplit(redeemed.headers["location"]).query)
+        assert urlsplit(redeemed.headers["location"]).netloc == "accounts.google.com"
+        assert query["redirect_uri"] == ["http://127.0.0.1:8000/api/v1/google/callback"]
+        assert query["code_challenge_method"] == ["S256"]
+        state = query["state"][0]
+        # The ticket works once.
+        assert browser.get(link, follow_redirects=False).status_code == 400
+        # Another browser on the same computer cannot finish it.
+        with TestClient(_app(local=True, owner=None), base_url="http://127.0.0.1:8000") as other:
+            assert other.get(f"/api/v1/google/callback?state={state}&code=x").status_code == 400
+        done = browser.get(f"/api/v1/google/callback?state={state}&code=one-time-code")
+        assert done.status_code == 200 and "Signed in to Google as owner@example.test" in done.text
+        assert "close this window" in done.text
+        assert grant.load().refresh_token == REFRESH
+
+
+def test_a_desktop_flow_whose_ticket_was_never_redeemed_cannot_finish(google, desktop):
+    with TestClient(_app(local=True), base_url="http://127.0.0.1:8000", headers=desktop) as app_window:
+        app_window.post("/api/v1/google/sign-in", follow_redirects=False)
+    (state,) = routes._pending
+    # Even with a cookie of the right name and the app's own credential.
+    with TestClient(_app(local=True), base_url="http://127.0.0.1:8000", headers=desktop) as app_window:
+        app_window.cookies.set(routes.COOKIE_PREFIX + state[:16], "guessed", path=routes.CALLBACK)
+        assert app_window.get(f"/api/v1/google/callback?state={state}&code=x").status_code == 400
+    assert grant.load() is None
+
+
+def test_an_expired_desktop_ticket_is_refused(google, desktop):
+    with TestClient(_app(local=True), base_url="http://127.0.0.1:8000", headers=desktop) as app_window:
+        started = app_window.post("/api/v1/google/sign-in", follow_redirects=False)
+    link = started.text.split('href="', 1)[1].split('"', 1)[0].replace("&amp;", "&")
+    for key, (state, _) in list(routes._tickets.items()):
+        routes._tickets[key] = (state, 0.0)  # its few minutes are up
+    with TestClient(_app(local=True, owner=None), base_url="http://127.0.0.1:8000") as browser:
+        assert browser.get(link, follow_redirects=False).status_code == 400
 
 
 # ─── the client ───────────────────────────────────────────────────────────────
@@ -427,20 +628,34 @@ async def test_one_mail_family_per_run(google, tmp_path):
 
     granted = ceiling(["mail.read", "mail.draft"], tmp_path.resolve()).tools
     connector = [SimpleNamespace(name="gmail_actions"), SimpleNamespace(name="gmail_invoke")]
+    google_family = {*tools.CAPABILITY_TOOLS["mail.read"], *tools.CAPABILITY_TOOLS["mail.draft"]}
     # No grant: the connector serves mail.
     assert _names(tools.work_run_tools(connector, granted)) == {"gmail_actions", "gmail_invoke"}
-    # Signed in but the probe found the inbox withheld: still the connector.
+    # Signed in, first probe not run yet: the connector, until it completes.
     await _sign_in()
-    google.results["search_threads"] = {"threads": [], "omittedContent": OMITTED}
-    probe = await backend.probe()
-    assert probe["readable"] is False and probe["withheld"] == 3
+    backend.reset()
     assert backend.mail_backend() == backend.CONNECTOR
-    assert _names(tools.work_run_tools(connector, granted)) == {"gmail_actions", "gmail_invoke"}
-    # Inbound mail readable through Google: Google's tools only.
-    google.results["search_threads"] = {"threads": [{"id": "t1"}]}
-    await backend.probe()
-    picked = _names(tools.work_run_tools(connector, granted))
-    assert picked == {*tools.CAPABILITY_TOOLS["mail.read"], *tools.CAPABILITY_TOOLS["mail.draft"]}
+    # Whatever a completed probe found, the grant works and Google serves
+    # mail: withheld mail is reported as withheld, never read through the
+    # connector instead; an empty inbox and an empty first page are mail too.
+    for found, readable, count in (
+            ({"threads": [], "omittedContent": OMITTED}, False, 3),
+            ({"threads": []}, False, 0),
+            ({"threads": [], "nextPageToken": "p2"}, False, 0),
+            ({"threads": [{"id": "t1"}]}, True, 0)):
+        backend.reset()
+        google.results["search_threads"] = found
+        probe = await backend.probe()
+        assert probe["ok"] is True and probe["readable"] is readable and probe["withheld"] == count, found
+        assert backend.mail_backend() == backend.GOOGLE, found
+        assert _names(tools.work_run_tools(connector, granted)) == google_family, found
+    # A probe that cannot reach Google decides nothing: still the connector
+    # for a grant no probe has completed for.
+    backend.reset()
+    google.results.pop("search_threads")
+    google.reject_tokens.update(f"access-token-{n}" for n in range(1, 50))
+    assert (await backend.probe())["ok"] is False
+    assert backend.mail_backend() == backend.CONNECTOR
 
 
 async def test_after_a_restart_the_app_probes_a_stored_grant_at_start(google, monkeypatch):
@@ -559,13 +774,15 @@ async def test_omitted_content_produces_the_withheld_sentence(google):
     assert (await gw.call("gmail", "search_threads", {}))["nextPageToken"] == "p2"
 
 
-# ─── the web.fetch rule ───────────────────────────────────────────────────────
+# ─── capabilities that send text out ──────────────────────────────────────────
 
 
+@pytest.mark.parametrize("outward", ["web.fetch", "web.search", "github.read"])
 @pytest.mark.parametrize("capability", ["mail.read", "mail.draft", "calendar.read", "drive.read"])
-def test_web_fetch_is_refused_next_to_any_google_capability(capability, tmp_path):
-    with pytest.raises(ValueError, match="cannot also fetch"):
-        duty_capabilities.validate([capability, "web.fetch"])
-    with pytest.raises(ValueError, match="cannot also fetch"):
-        work_run_ceiling([capability, "web.fetch"], tmp_path.resolve())
-    assert duty_capabilities.validate([capability, "web.search"])
+def test_outward_capabilities_are_refused_next_to_any_google_capability(capability, outward, tmp_path):
+    # A search query or a GitHub path carries text out as surely as a fetched URL.
+    with pytest.raises(ValueError, match="Split the work into two duties"):
+        duty_capabilities.validate([capability, outward])
+    with pytest.raises(ValueError, match="Split the work into two duties"):
+        work_run_ceiling([capability, outward], tmp_path.resolve())
+    assert duty_capabilities.validate([capability, "files"])

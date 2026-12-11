@@ -209,8 +209,11 @@ async def test_real_option_builder_preserves_owner_agent_and_narrows_scope(admit
 # fences: registry dispatch on both legs, the delegated CLI hook, the gateway.
 # ---------------------------------------------------------------------------
 
-WIDE = ["files", "web.search", "github.read", "sessions.read", "usage.read",
-        "mail.read", "mail.draft"]
+# The widest duty the vocabulary admits with mail: web.search and github.read
+# send model-chosen text out and are refused next to mail (two duties).
+WIDE = ["files", "sessions.read", "usage.read", "mail.read", "mail.draft"]
+#: The widest duty without mail, for the outward readers.
+WIDE_OUT = ["files", "web.search", "github.read", "sessions.read", "usage.read"]
 
 
 @pytest.fixture
@@ -348,16 +351,35 @@ async def test_work_run_registry_fence_in_bypass_on_both_legs(
         ("Write", {"file_path": str(scratch / "out" / "draft.md"), "content": "x"}),
         ("gmail_invoke", {"action": "read_message", "params": {"message_id": "m1"}}),
         ("mcp__builtins__gmail_invoke", {"action": "create_draft", "params": {}}),
-        ("GitHubRead", {"path": "repos/o/r/issues?state=open"}),
     ]
     for name, data in allowed:
         outcome = await registry.dispatch(name, data)
         assert not outcome.is_error, (name, outcome.text)
     assert [name for name, _ in ran] == [name for name, _ in allowed]
+    # Next to mail, GitHub is not granted: its paths and queries leave the worker.
+    assert (await registry.dispatch("GitHubRead", {"path": "repos/o/r/issues?state=open"})).is_error
+    assert [name for name, _ in ran] == [name for name, _ in allowed]
 
     # Provenance is still rechecked on every call.
     store.set_status(watch["id"], "admin", "paused")
     assert (await registry.dispatch("Read", {"file_path": str(scratch / "notes.md")})).is_error
+
+
+@pytest.mark.parametrize("native", [True, False])
+async def test_work_run_without_mail_may_read_github(admitted: Any, workspace: Path, native: bool) -> None:
+    _watch, event, meta = make_work(admitted, WIDE_OUT)
+    registry = await ha.HarnessAdapter()._build_registry(work_options(event, meta), native=native)
+    ran: list[str] = []
+
+    async def record(data: Any, ctx: Any) -> Any:
+        ran.append("GitHubRead")
+        return ToolOutcome(text="ran")
+
+    registry.register_builtin(ToolSpec(name="GitHubRead", description="stand-in", input_schema={}, risk="safe"),
+                              record)
+    outcome = await registry.dispatch("GitHubRead", {"path": "repos/o/r/issues?state=open"})
+    assert not outcome.is_error, outcome.text
+    assert ran == ["GitHubRead"]
 
 
 async def test_work_run_cli_hook_denies_in_bypass(admitted: Any, workspace: Path) -> None:
@@ -1341,8 +1363,8 @@ async def test_mail_with_web_fetch_is_refused_at_the_permission_check(
     sid = event["session_id"]
     for name, data in [("WebFetch", {"url": "https://example.com/?q=x"}),
                        ("gmail_invoke", {"action": "read_message"})]:
-        assert "cannot also fetch" in modes.proactive_tool_denial(meta, sid, name, data)
-    with pytest.raises(ValueError, match="cannot also fetch"):
+        assert "cannot also search the web" in modes.proactive_tool_denial(meta, sid, name, data)
+    with pytest.raises(ValueError, match="cannot also search the web"):
         watches.assert_allowed(meta, sid)
     assert watches.tool_surface(meta) == []
     assert modes.proactive_denied_tools(meta) == [modes.DENY_ALL]

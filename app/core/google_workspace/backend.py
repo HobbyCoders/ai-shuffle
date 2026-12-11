@@ -1,18 +1,24 @@
 """Which family serves a run's ``mail.read`` / ``mail.draft``: Google's or the old connector's.
 
-:func:`mail_backend` is the one decision. It answers ``google`` only when the
+:func:`mail_backend` is the one decision. It answers ``google`` when the
 stored grant carries the mail scopes, this worker can use it, and a probe
-search through Google's servers has returned inbound mail for that same
-grant. Everything else answers ``connector``: the old Gmail connector pair
-keeps serving mail, as in phase 1. Only one family is ever registered for a
-run (``tools.select``).
+search through Google's servers has completed for that same grant, whatever
+the search found: readable mail, an empty inbox, an empty first page with a
+next-page token, or mail Google withheld. Withheld mail is reported to the
+run as withheld (``tools``); it never sends the run to the old connector,
+which could read through the Gmail API what Google's servers withheld.
+
+``connector`` (the old Gmail connector pair, as in phase 1) is the answer only
+when there is no usable grant (none, missing mail scopes, a client this worker
+cannot renew with, or a sign-in Google has confirmed it no longer accepts),
+or while the first probe for the grant has not completed. Only one family is
+ever registered for a run (``tools.select``).
 
 The probe is a ``search_threads`` for inbound mail (:data:`PROBE_QUERY`).
 Its result lives in memory on this worker: the app probes a stored grant at
-start (:func:`start`), and until a probe for the current grant has finished
-(just after a restart, or a new grant) the decision is ``connector``.
-Once Google has read inbound mail for a grant the answer stays ``google``
-until a later probe finds the inbox withheld again.
+start (:func:`start`), and until a probe for the current grant has completed
+(just after a restart, or a new grant) the decision is ``connector``. A probe
+that cannot reach Google changes nothing.
 """
 from __future__ import annotations
 
@@ -31,7 +37,7 @@ PROBE_TTL = 6 * 3600
 RETRY_AFTER = 15 * 60
 
 # What the last probe found, for one grant fingerprint.
-_state: dict[str, Any] = {"fingerprint": None, "readable": False, "withheld": 0, "reasons": {},
+_state: dict[str, Any] = {"fingerprint": None, "ok": False, "readable": False, "withheld": 0, "reasons": {},
                           "checked_at": 0.0, "attempted_at": 0.0}
 _task: Any = None  # asyncio.Task or concurrent.futures.Future of the running probe
 # The app's event loop, remembered whenever this module runs on it, so a
@@ -69,12 +75,12 @@ def mail_backend() -> str:
     same = _state["fingerprint"] == fingerprint
     if not same or now - _state["checked_at"] > PROBE_TTL:
         _schedule(now)
-    return GOOGLE if same and _state["readable"] else CONNECTOR
+    return GOOGLE if same and _state["ok"] else CONNECTOR
 
 
 def last_probe() -> dict[str, Any]:
     """What the last probe found (no secrets, no mail text)."""
-    return {key: _state[key] for key in ("readable", "withheld", "reasons", "checked_at")}
+    return {key: _state[key] for key in ("ok", "readable", "withheld", "reasons", "checked_at")}
 
 
 def _schedule(now: float) -> None:
@@ -95,8 +101,9 @@ def _schedule(now: float) -> None:
 
 
 async def probe() -> dict[str, Any]:
-    """Search inbound mail through Google and record whether it was readable.
-    Also refreshes the live tool check for Gmail. Never raises."""
+    """Search inbound mail through Google and record that the grant works
+    (and what the search found). Also refreshes the live tool check for
+    Gmail. Never raises."""
     from app.core.google_workspace import GoogleError, GoogleWithheld, grant, mcp_client, tools
     from app.db.async_database import run_sync
 
@@ -117,15 +124,17 @@ async def probe() -> dict[str, Any]:
             from app.core.google_workspace import withheld
 
             count, reasons = withheld(result)
+            # An empty inbox, or an empty first page with a next-page token,
+            # is still a working grant.
             readable = bool(result.get("threads"))
         except GoogleWithheld as exc:
             count, reasons, readable = exc.count, exc.reasons, False
     except GoogleError as exc:
         logger.info("Google mail probe did not complete (%s); mail stays on the connector", exc.reason)
         return last_probe()
-    _state.update(fingerprint=fingerprint, readable=readable, withheld=count, reasons=reasons,
+    _state.update(fingerprint=fingerprint, ok=True, readable=readable, withheld=count, reasons=reasons,
                   checked_at=time.time())
-    logger.info("Google mail probe: inbound readable=%s, withheld=%d", readable, count)
+    logger.info("Google mail probe: grant works, inbound readable=%s, withheld=%d", readable, count)
     return last_probe()
 
 
@@ -150,5 +159,6 @@ def start() -> None:
 def reset() -> None:
     """Forget the probe (sign-in, sign-out, tests)."""
     global _task
-    _state.update(fingerprint=None, readable=False, withheld=0, reasons={}, checked_at=0.0, attempted_at=0.0)
+    _state.update(fingerprint=None, ok=False, readable=False, withheld=0, reasons={}, checked_at=0.0,
+                  attempted_at=0.0)
     _task = None

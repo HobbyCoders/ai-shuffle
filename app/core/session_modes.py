@@ -1126,10 +1126,12 @@ WORK_MAIL_ACTIONS: dict[str, frozenset] = {
     "mail.draft": frozenset({"create_draft"}),
 }
 
-#: A fetched URL can carry mail, calendar or Drive text out, so a duty with
-#: any of these capabilities may not also fetch web pages. Refused when the
-#: duty is created and again here, at the permission check.
-WORK_MAIL_EXCLUDES = frozenset({"web.fetch"})
+#: Each of these sends text the model chooses to someone else: a fetched URL,
+#: a search query (the search provider), a GitHub path or query. Any of them
+#: could carry mail, calendar or Drive text out, so a duty with any of those
+#: capabilities may not also have one of these. Refused when the duty is
+#: created and again here, at the permission check.
+WORK_MAIL_EXCLUDES = frozenset({"web.fetch", "web.search", "github.read"})
 WORK_DATA_CAPABILITIES = frozenset({"mail.read", "mail.draft", *_GOOGLE_TOOLS})
 
 # Named on the deny list whatever the capabilities, unless one grants it: the
@@ -1308,7 +1310,8 @@ def work_capabilities(capabilities: Any) -> frozenset:
     (``app.core.duty_capabilities.validate``) and again by the ceiling.
 
     Raises ValueError for an unknown capability, a capability list that is not
-    a list of names, or mail, calendar or Drive together with ``web.fetch``.
+    a list of names, or mail, calendar or Drive together with ``web.fetch``,
+    ``web.search`` or ``github.read``.
     """
     if not isinstance(capabilities, (list, tuple)) or not all(
         isinstance(capability, str) for capability in capabilities
@@ -1321,10 +1324,12 @@ def work_capabilities(capabilities: Any) -> frozenset:
             f" Use {', '.join(WORK_CAPABILITY_TOOLS)}."
         )
     granted = frozenset(capabilities)
-    if granted & WORK_DATA_CAPABILITIES and granted & WORK_MAIL_EXCLUDES:
+    outward = sorted(granted & WORK_MAIL_EXCLUDES)
+    if granted & WORK_DATA_CAPABILITIES and outward:
         raise ValueError(
-            "A duty that reads mail, calendar or Drive, or drafts mail, cannot also fetch"
-            " web pages (web.fetch)"
+            "A duty that reads mail, calendar or Drive, or drafts mail, cannot also search the web,"
+            f" fetch web pages or read GitHub ({', '.join(outward)}): those send text out and could"
+            " carry what it read with them. Split the work into two duties."
         )
     return granted
 

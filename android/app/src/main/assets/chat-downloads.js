@@ -115,18 +115,36 @@
       bridge.postMessage(JSON.stringify(started ? {type: 'abort', id} : {type: 'error', id, reason: error.message === 'size' ? 'size' : 'unsupported'}));
     }
   }
+  // The agent's Google sign-in link (the same exact rule as the web UI's
+  // file-link-guard: that path on the worker or page origin, no query, fragment
+  // or trailing slash). Google's consent never opens in this WebView and the
+  // page is not a file: the app says where to sign in instead.
+  const GOOGLE_SIGN_IN = '/api/v1/google/sign-in';
+  function googleSignIn(href) {
+    try {
+      const url = new URL(href, location.href);
+      return !url.username && !url.password && url.pathname === GOOGLE_SIGN_IN && !url.search && !url.hash &&
+        (url.origin === workerOrigin() || url.origin === location.origin);
+    } catch (_) { return false; }
+  }
+  function signInElsewhere() {
+    bridge.postMessage(JSON.stringify({type: 'error', id: crypto.randomUUID(), reason: 'google_sign_in'}));
+  }
   function handles(anchor) {
     return anchor instanceof HTMLAnchorElement && (anchor.hasAttribute('download') ||
       anchor.href.startsWith('blob:') || anchor.href.startsWith('data:') || workerUrl(anchor.href) !== null);
   }
   const click = HTMLAnchorElement.prototype.click;
   HTMLAnchorElement.prototype.click = function () {
+    if (googleSignIn(this.href)) { signInElsewhere(); return; }
     if (handles(this)) { void save(this); return; }
     return click.call(this);
   };
   document.addEventListener('click', event => {
     const anchor = event.target instanceof Element ? event.target.closest('a') : null;
-    if (!handles(anchor) || event.defaultPrevented) return;
+    if (!(anchor instanceof HTMLAnchorElement) || event.defaultPrevented) return;
+    if (googleSignIn(anchor.href)) { event.preventDefault(); signInElsewhere(); return; }
+    if (!handles(anchor)) return;
     event.preventDefault();
     void save(anchor);
   }, true);

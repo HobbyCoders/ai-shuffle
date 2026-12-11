@@ -1,0 +1,72 @@
+<!--
+title: Google for your agent
+description: Let your agent read and draft mail, and read your calendar and Drive, through Google's own servers
+order: 15
+-->
+
+# Google for your agent
+
+Sign in to Google once, and your agent can read your mail and write drafts, and read your calendar and Google Drive, through Google's own servers. It works on every worker in your network, including the always-on one, without you signing in there again.
+
+Your agent can never send, reply, forward, delete, label or file mail this way. Those tools are never given to it, in any chat or duty.
+
+## You need
+
+- The Google sign-in client from the [Gmail connector setup](/docs/connectors/gmail#set-up): a Google Cloud project with a **Web application** OAuth client, saved in **Google app setup (administrator)**. The same client works for both.
+- On the consent screen, these scopes in addition to the Gmail connector's: `gmail.readonly`, `gmail.compose`, `calendar.readonly` and `drive.readonly`.
+- A secure way to sign in: the AI Shuffle desktop app, or AI Shuffle in a browser over HTTPS.
+
+## Register the return addresses
+
+Add each address you will sign in from to your Google client's **Authorized redirect URIs**:
+
+| Where you sign in | Address to register |
+| --- | --- |
+| The desktop app | `http://127.0.0.1:8000/api/v1/google/callback` (the port of the desktop app's own worker) |
+| A browser over HTTPS | `https://your-server.example.com/api/v1/google/callback` |
+
+The sign-in page shows the exact address for the way you opened it.
+
+## Sign in
+
+Ask your agent "Am I signed in to Google?". It replies with a **Sign in to Google** link.
+
+- **Desktop app:** the link opens a sign-in window. Choose **Sign in to Google in your browser**, then **Open Google sign-in in your browser**. Google does not allow its sign-in inside apps, so it continues in your web browser. The link works once, for a few minutes.
+- **Browser over HTTPS:** the link opens a sign-in window that goes straight to Google.
+- **Phone, or a plain `http://` address on your network:** Google refuses the sign-in there. Sign in on a computer with the desktop app or a browser over HTTPS.
+
+Allow every permission Google asks for. When the window says **Signed in to Google**, close it and ask your agent again. It now names the account and what it can use.
+
+## Duties
+
+Give a duty the capabilities it needs: `mail.read`, `mail.draft`, `calendar.read` or `drive.read`.
+
+A duty with any of these cannot also have `web.fetch`, `web.search` or `github.read`: each of those sends text the agent chooses to another service, which could carry your mail, calendar or files out. Split the work into two duties instead.
+
+## Withheld mail
+
+Google sometimes holds messages back from apps. When it does, your agent says how many threads were withheld and why. It never reports them as no mail.
+
+| Google's reason | What it means |
+| --- | --- |
+| Data protection policy | Your Google Workspace admin settings keep these messages from apps. |
+| Spam, confidential, encrypted | Google keeps these messages from apps. |
+| Suspicious sender or content, suspected prompt injection | Google flagged these messages as unsafe for an AI to read. |
+
+Your agent cannot read withheld messages, and trying again does not help.
+
+## Sign out
+
+Choose **Sign out of Google** on the sign-in page. Your agent loses access on every worker.
+
+If a Gmail connector uses the same Google client, AI Shuffle does not remove the sign-in at Google, because Google would sign the connector out too. To remove access completely, open **Google Account → Security → Third-party apps and services**. To keep the two fully separate, give this sign-in its own Google Cloud project and client.
+
+## Troubleshooting
+
+**"Google no longer accepts your sign-in".** Access was removed in your Google account, or the sign-in expired. In Testing mode, Google ends sign-ins after about 7 days. Sign in again.
+
+**"This worker has no Google sign-in client to renew it with".** The Google client is set only through environment variables on another worker, so this one cannot renew the sign-in. Save the same client in **Google app setup (administrator)** on this worker.
+
+**"A sign-in client that is no longer the one saved".** You saved a different client since signing in. Sign in again.
+
+**"redirect_uri_mismatch".** Register the exact address the sign-in page shows.
