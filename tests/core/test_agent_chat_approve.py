@@ -34,6 +34,7 @@ from tests.core.test_agent_chat import (
     chat_turns,
     link,
     msg,
+    queued_behind_a_busy_chat,
     send,
 )
 from tests.core.test_agent_chat import (
@@ -372,6 +373,28 @@ async def test_a_code_never_shown_here_or_unknown_decides_nothing(
     unknown = next(f"{n:04d}" for n in range(10000) if f"{n:04d}" != action["code"])
     await send(msg(f"send {unknown}"))
     assert bot.texts()[-1] == agent_chat.NO_SUCH_CODE.format(code=unknown)
+
+
+@pytest.mark.parametrize("change", ["unlinked", "owner removed", "agent retired"])
+async def test_a_code_that_waited_behind_the_chat_is_decided_by_what_is_true_now(
+    bot: FakeTelegram, agent: dict[str, Any], mail: FakeMail, monkeypatch: MonkeyPatch, change: str,
+) -> None:
+    from app.core import owner_agent
+
+    await link(bot)
+    action = await mirrored(agent)
+
+    def meanwhile() -> Any:
+        if change == "unlinked":
+            return store.unlink(store.links()[0]["id"])
+        if change == "owner removed":
+            return database.update_connector(CID, config={"owner_sender_ids": []})
+        return owner_agent.retire_here()
+
+    await queued_behind_a_busy_chat(monkeypatch, msg(f"send {action['code']}"), meanwhile=meanwhile)
+    # Retiring the agent cancels its open actions; nothing here approves one.
+    assert row(action)["status"] == ("cancelled" if change == "agent retired" else "waiting")
+    assert row(action)["decided_via"] != "chat_app" and mail.sent == []
 
 
 async def test_decided_elsewhere_first_says_when_and_from_where(
